@@ -43,6 +43,21 @@ async function storeTicket(state: StoredTicket): Promise<{
   return { ticket: `${id.toString()}.${secret}`, secret, stub };
 }
 
+/** Every stored key and the alarm an object holds, proving a burned ticket left nothing behind. */
+async function ticketStorage(stub: DurableObjectStub<ConnectionTicketDO>): Promise<{
+  ticket: unknown;
+  sentinel: unknown;
+  alarm: number | null;
+  keys: string[];
+}> {
+  return runInDurableObject(stub, async (_instance: ConnectionTicketDO, state) => ({
+    ticket: await state.storage.get('ticket'),
+    sentinel: await state.storage.get('sentinel'),
+    alarm: await state.storage.getAlarm(),
+    keys: [...(await state.storage.list()).keys()],
+  }));
+}
+
 function workerEnv(): string {
   return (env as unknown as { WORKER_ENV: string }).WORKER_ENV;
 }
@@ -374,17 +389,60 @@ describe('event-service WebSocket connection tickets', () => {
       ticket: { userId: 'user-ticket-consume-cleanup', secret, expiresAt },
       alarm: expiresAt,
     });
+    await runInDurableObject(stub, async (_instance: ConnectionTicketDO, state) => {
+      await state.storage.put('sentinel', 'deleteAll must remove this too');
+    });
 
     await expect(stub.consume(secret)).resolves.toEqual({ userId: 'user-ticket-consume-cleanup' });
 
-    await expect(
-      runInDurableObject(stub, async (_instance: ConnectionTicketDO, state) => ({
-        ticket: await state.storage.get('ticket'),
-        alarm: await state.storage.getAlarm(),
-      }))
-    ).resolves.toEqual({
+    await expect(ticketStorage(stub)).resolves.toEqual({
       ticket: undefined,
+      sentinel: undefined,
       alarm: null,
+      keys: [],
+    });
+  });
+
+  it('clears every key when a wrong secret burns the ticket', async () => {
+    const { stub, secret } = await storeTicket({
+      userId: 'user-ticket-wrong-secret-cleanup',
+      expiresAt: Date.now() + 30_000,
+    });
+    await runInDurableObject(stub, async (_instance: ConnectionTicketDO, state) => {
+      await state.storage.put('sentinel', 'deleteAll must remove this too');
+    });
+
+    await expect(stub.consume(`${secret}-forged`)).resolves.toBeNull();
+
+    await expect(ticketStorage(stub)).resolves.toEqual({
+      ticket: undefined,
+      sentinel: undefined,
+      alarm: null,
+      keys: [],
+    });
+  });
+
+  it('clears every key when an expired ticket is consumed', async () => {
+    const { stub, secret } = await storeTicket({
+      userId: 'user-ticket-expired-consume-cleanup',
+      expiresAt: Date.now() + 30_000,
+    });
+    await runInDurableObject(stub, async (_instance: ConnectionTicketDO, state) => {
+      await state.storage.put('sentinel', 'deleteAll must remove this too');
+      await state.storage.put('ticket', {
+        userId: 'user-ticket-expired-consume-cleanup',
+        secret,
+        expiresAt: Date.now() - 1,
+      });
+    });
+
+    await expect(stub.consume(secret)).resolves.toBeNull();
+
+    await expect(ticketStorage(stub)).resolves.toEqual({
+      ticket: undefined,
+      sentinel: undefined,
+      alarm: null,
+      keys: [],
     });
   });
 
@@ -394,6 +452,7 @@ describe('event-service WebSocket connection tickets', () => {
       expiresAt: Date.now() + 30_000,
     });
     await runInDurableObject(stub, async (_instance: ConnectionTicketDO, state) => {
+      await state.storage.put('sentinel', 'deleteAll must remove this too');
       await state.storage.put('ticket', {
         userId: 'user-ticket-alarm-cleanup',
         secret,
@@ -403,14 +462,11 @@ describe('event-service WebSocket connection tickets', () => {
 
     await expect(runDurableObjectAlarm(stub)).resolves.toBe(true);
 
-    await expect(
-      runInDurableObject(stub, async (_instance: ConnectionTicketDO, state) => ({
-        ticket: await state.storage.get('ticket'),
-        alarm: await state.storage.getAlarm(),
-      }))
-    ).resolves.toEqual({
+    await expect(ticketStorage(stub)).resolves.toEqual({
       ticket: undefined,
+      sentinel: undefined,
       alarm: null,
+      keys: [],
     });
   });
 

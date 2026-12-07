@@ -1,0 +1,12 @@
+workload: web-health-check
+environments:
+  - production
+identity:
+  kind: worker-binding
+secrets: []
+audiences:
+  - web
+scopes:
+  - web:uptime.read
+  - web:code-reviews-health.read
+  - web:dispatch-health.read

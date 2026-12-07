@@ -72,6 +72,7 @@ import kilocodeLandingPolicy from '../../policy/kilocode-landing.yaml';
 import latencyIngestPolicy from '../../policy/latency-ingest.yaml';
 import communityContributionsDashboardPolicy from '../../policy/community-contributions-dashboard.yaml';
 import modelsHealthCheckPolicy from '../../policy/models-health-check.yaml';
+import webHealthCheckPolicy from '../../policy/web-health-check.yaml';
 import notificationsPolicy from '../../policy/notifications.yaml';
 import o11yPolicy from '../../policy/o11y.yaml';
 import pagesDevPolicy from '../../policy/pages-dev.yaml';
@@ -162,6 +163,7 @@ const sources: Record<PolicyFile, string> = {
   'ci-db-migrate-app.yaml': ciDbMigrateAppPolicy,
   'community-contributions-dashboard.yaml': communityContributionsDashboardPolicy,
   'models-health-check.yaml': modelsHealthCheckPolicy,
+  'web-health-check.yaml': webHealthCheckPolicy,
   'notifications.yaml': notificationsPolicy,
   'o11y.yaml': o11yPolicy,
   'pages-dev.yaml': pagesDevPolicy,

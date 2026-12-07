@@ -3,7 +3,7 @@
   "account_id": "e115e769bcdd4c3d66af59d3332cb394",
   "name": "kilo-mcp",
   "main": "src/index.ts",
-  "compatibility_date": "2025-09-01",
+  "compatibility_date": "2026-06-03",
   "compatibility_flags": ["nodejs_compat"],
   // Production is reached only through its custom domain, so the OAuth issuer
   // is always https://mcp.kiloapps.io (the issuer is derived by the

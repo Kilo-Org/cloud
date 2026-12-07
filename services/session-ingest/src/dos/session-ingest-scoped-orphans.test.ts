@@ -51,11 +51,15 @@ function makeHarness(liveKeys: ReadonlySet<string>) {
     from: () => selectQuery,
     where: (condition: SQL) => {
       lastParams = dialect.sqlToQuery(condition).params.map(String);
-      if (lastParams[0]?.startsWith('ref/')) lookups.push(lastParams);
       return selectQuery;
     },
     get: () => undefined,
-    all: () => lastParams.filter(key => liveKeys.has(key)).map(key => ({ key })),
+    all: () => {
+      // Only the orphan lookup uses `.all()`; the deletion-marker probe uses `.get()`. Recording
+      // here, rather than in `where`, keeps a zero-bind `IN` query visible to the empty-batch test.
+      lookups.push(lastParams);
+      return lastParams.filter(key => liveKeys.has(key)).map(key => ({ key }));
+    },
   };
 
   drizzleMocks.db = { select: vi.fn(() => selectQuery) };

@@ -113,31 +113,47 @@ describe('TenantConnectionDO WebSocket close', () => {
   it('releases the roster before closing after a transport error', async () => {
     const socket = makeSocket();
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    try {
-      await makeDO().webSocketError(socket as never, new Error('socket error'));
-    } finally {
-      error.mockRestore();
-    }
+    await makeDO().webSocketError(socket as never, new Error('socket error'));
 
     expect(rosterMocks.releaseLiveRoster).toHaveBeenCalledTimes(1);
     expect(socket.close).toHaveBeenCalledWith(1011, 'Connection error');
+    expect(error).toHaveBeenCalledWith('Tenant connection WebSocket error', {
+      errorClass: 'Error',
+    });
+    error.mockRestore();
+  });
+
+  it('closes only after the roster release settles', async () => {
+    const release = Promise.withResolvers<void>();
+    rosterMocks.releaseLiveRoster.mockReturnValueOnce(release.promise);
+    const socket = makeSocket();
+
+    const closing = makeDO().webSocketClose(socket as never, 1000, 'done');
+    const releaseCalls = rosterMocks.releaseLiveRoster.mock;
+    for (let turn = 0; turn < 20 && releaseCalls.calls.length === 0; turn += 1) {
+      await Promise.resolve();
+    }
+    expect(rosterMocks.releaseLiveRoster).toHaveBeenCalledTimes(1);
+    expect(socket.close).not.toHaveBeenCalled();
+
+    release.resolve();
+    await closing;
+    expect(socket.close).toHaveBeenCalledWith(1000, 'done');
   });
 
   it('still completes the handshake when the release fails', async () => {
     rosterMocks.releaseLiveRoster.mockRejectedValue(new TypeError('database down'));
     const socket = makeSocket();
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    try {
-      await makeDO().webSocketClose(socket as never, 1000, 'done');
-      await makeDO().webSocketError(socket as never, new Error('socket error'));
-    } finally {
-      error.mockRestore();
-    }
+
+    await makeDO().webSocketClose(socket as never, 1000, 'done');
+    await makeDO().webSocketError(socket as never, new Error('socket error'));
 
     expect(error).toHaveBeenCalledWith('Failed to release tenant roster claims', {
       errorClass: 'TypeError',
     });
     expect(socket.close).toHaveBeenNthCalledWith(1, 1000, 'done');
     expect(socket.close).toHaveBeenNthCalledWith(2, 1011, 'Connection error');
+    error.mockRestore();
   });
 });

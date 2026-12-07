@@ -17,6 +17,7 @@ import type { InterruptTicket } from '../types/tenant-roster';
 
 function makeStorage() {
   const store = new Map<string, unknown>();
+  const operations: string[] = [];
   let alarm: number | null = null;
 
   const storage = {
@@ -32,9 +33,11 @@ function makeStorage() {
     },
     sync: async () => undefined,
     deleteAlarm: async () => {
+      operations.push('deleteAlarm');
       alarm = null;
     },
     deleteAll: async () => {
+      operations.push('deleteAll');
       store.clear();
     },
     transaction: async <T>(
@@ -53,14 +56,14 @@ function makeStorage() {
     },
   };
 
-  return { store, storage, getAlarm: () => alarm };
+  return { store, storage, getAlarm: () => alarm, operations };
 }
 
 function makeDO() {
-  const { store, storage, getAlarm } = makeStorage();
+  const { store, storage, getAlarm, operations } = makeStorage();
   const waitUntil = vi.fn<(work: Promise<void>) => void>();
   const instance = new ConnectionTicketDO({ storage, waitUntil } as never, {} as never);
-  return { instance, store, storage, getAlarm, waitUntil };
+  return { instance, store, storage, getAlarm, operations, waitUntil };
 }
 
 const SECRET = 'ticket-secret';
@@ -314,7 +317,7 @@ describe('ConnectionTicketDO', () => {
   });
 
   it('drops storage and the alarm after a burned attempt leaves no ticket', async () => {
-    const { instance, store, getAlarm } = makeDO();
+    const { instance, store, getAlarm, operations } = makeDO();
     await instance.mint({
       tenant: 'account',
       userId: 'usr_1',
@@ -326,6 +329,8 @@ describe('ConnectionTicketDO', () => {
 
     expect(store.size).toBe(0);
     expect(getAlarm()).toBeNull();
+    // The alarm goes before the keys: deleting it afterwards would recreate an empty alarm row.
+    expect(operations).toEqual(['deleteAlarm', 'deleteAll']);
   });
 
   it('drops storage and the alarm after the last interrupt is consumed', async () => {
@@ -364,7 +369,7 @@ describe('ConnectionTicketDO', () => {
   });
 
   it('sweeps an expired interrupt and stops the alarm', async () => {
-    const { instance, store, getAlarm } = makeDO();
+    const { instance, store, getAlarm, operations } = makeDO();
     const interrupt = makeInterrupt(Date.now() + 60_000);
     await instance.mintInterrupt(interrupt);
     store.set('interrupt', { ...interrupt, expiresAt: Date.now() - 1 });
@@ -373,5 +378,6 @@ describe('ConnectionTicketDO', () => {
 
     expect(store.size).toBe(0);
     expect(getAlarm()).toBeNull();
+    expect(operations).toEqual(['deleteAlarm', 'deleteAll']);
   });
 });

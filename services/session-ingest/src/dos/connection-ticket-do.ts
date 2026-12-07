@@ -150,8 +150,11 @@ export class ConnectionTicketDO extends DurableObject<Env> {
     }
 
     if (expiries.length === 0) {
-      await this.ctx.storage.deleteAll();
+      // Clear the alarm first: `deleteAll` already resets it on the current compatibility date,
+      // and deleting after it would leave an empty alarm row behind. This order is safe on every
+      // runtime version and leaves storage empty.
       await this.ctx.storage.deleteAlarm();
+      await this.ctx.storage.deleteAll();
       return;
     }
 

@@ -860,19 +860,24 @@ export class UserConnectionDO extends DurableObject<Env> {
       await this.runAlarmPhase('stale_heartbeats', () => this.closeStaleHeartbeats(now));
     } finally {
       // The alarm is the only wake-up these queues have: re-arm it even when a
-      // phase failed, so the remaining work is retried on the next tick.
+      // phase failed, so the remaining work is retried on the next tick. If either scheduler
+      // fails, rethrow so Cloudflare retries the alarm instead of treating it as delivered.
+      let scheduleError: unknown;
       try {
         this.scheduleNextAlarm(now);
       } catch (error) {
+        scheduleError = error;
         console.error('Failed to schedule the next alarm', { errorClass: errorClass(error) });
       }
       try {
         this.scheduleDurablePendingAlarm();
       } catch (error) {
+        if (scheduleError === undefined) scheduleError = error;
         console.error('Failed to schedule the durable pending alarm', {
           errorClass: errorClass(error),
         });
       }
+      if (scheduleError !== undefined) throw scheduleError;
     }
   }
 
@@ -3710,21 +3715,35 @@ export class UserConnectionDO extends DurableObject<Env> {
   }
 
   private async recheckWebGrants(now: number): Promise<void> {
-    const due: Promise<void>[] = [];
+    const due: Array<{ ws: WebSocket; checked: Promise<void> }> = [];
     for (const ws of this.ctx.getWebSockets('web')) {
       const attachment = ws.deserializeAttachment() as WSAttachment | null;
       if (attachment?.role !== 'web' || attachment.replaced === true || !attachment.grant) continue;
       if (now >= this.webGrantRefreshAt(attachment) || now >= attachment.grant.expiresAt * 1000) {
-        due.push(this.recheckWebGrant(ws, attachment.grant));
+        due.push({ ws, checked: this.recheckWebGrant(ws, attachment.grant) });
       }
     }
-    // One failed UTS or feed check must leave the other viewers' checks running.
-    const results = await Promise.allSettled(due);
-    for (const result of results) {
-      if (result.status === 'rejected') {
-        console.error('Web grant recheck failed', { errorClass: errorClass(result.reason) });
-      }
+    // One failed UTS or feed check must leave the other viewers' checks running, and its viewer
+    // must back off so the next alarm is not immediate.
+    const results = await Promise.allSettled(due.map(entry => entry.checked));
+    for (const [index, result] of results.entries()) {
+      if (result.status !== 'rejected') continue;
+      console.error('Web grant recheck failed', { errorClass: errorClass(result.reason) });
+      this.deferWebGrantRetry(due[index]?.ws);
     }
+  }
+
+  /** Holds a viewer whose check threw for the retry window, capped by its freshness deadline. */
+  private deferWebGrantRetry(ws: WebSocket | undefined): void {
+    if (ws === undefined || ws.readyState !== WebSocket.OPEN) return;
+    const attachment = ws.deserializeAttachment() as WSAttachment | null;
+    if (attachment?.role !== 'web' || attachment.replaced === true || !attachment.grant) return;
+    const now = Date.now();
+    const deadline = attachment.grantCheckBy;
+    if (deadline === undefined || deadline <= now) return;
+    const retryAt = Math.min(deadline, now + UserConnectionDO.WEB_GRANT_RETRY_MS);
+    if ((attachment.grantRetryAt ?? 0) >= retryAt) return;
+    ws.serializeAttachment({ ...attachment, grantRetryAt: retryAt });
   }
 
   private async recheckWebGrant(ws: WebSocket, grant: LiveGrant): Promise<void> {

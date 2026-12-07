@@ -2587,9 +2587,11 @@ describe('UserConnectionDO', () => {
   });
 
   describe('alarm failure boundaries', () => {
-    it('keeps checking the remaining viewers when one grant check throws', async () => {
-      const { doInstance, mockCtx } = setup();
-      const now = Math.floor(Date.now() / 1000);
+    it('keeps checking the remaining viewers and backs off the one that threw', async () => {
+      const { doInstance, mockCtx, ctx } = setup();
+      const start = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+      const now = Math.floor(start / 1000);
       const viewer = (connectionId: string) =>
         createMockWs(['web'], {
           role: 'web',
@@ -2602,29 +2604,38 @@ describe('UserConnectionDO', () => {
             issuedAt: now - 10,
             expiresAt: now + 600,
           },
-          grantCheckBy: Date.now() + 10_000,
+          grantCheckBy: start + 10_000,
         });
       const failing = viewer('failing');
       const checked = viewer('checked');
       mockCtx.addSocket(failing);
       mockCtx.addSocket(checked);
+      const healthy = Promise.withResolvers<RecordCheckResult>();
       const check = vi
         .spyOn(utsGate, 'checkUtsSession')
         .mockRejectedValueOnce(new Error('feed down'))
-        .mockResolvedValueOnce({ ok: true, feedHeadAt: Date.now() + 60_000 });
+        .mockReturnValueOnce(healthy.promise);
       const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-      try {
-        await doInstance.alarm();
-      } finally {
-        error.mockRestore();
-      }
+      ctx.storage.setAlarm.mockClear();
 
+      const alarm = doInstance.alarm();
+      for (let turn = 0; turn < 20 && check.mock.calls.length < 2; turn += 1) {
+        await Promise.resolve();
+      }
       expect(check).toHaveBeenCalledTimes(2);
-      expect(checked.deserializeAttachment()).toMatchObject({
-        grantCheckBy: expect.any(Number),
-      });
+      // The healthy viewer's check is still pending, so its lease is untouched.
+      expect(checked.deserializeAttachment()).toMatchObject({ grantCheckBy: start + 10_000 });
+
+      healthy.resolve({ ok: true, feedHeadAt: start + 60_000 });
+      await alarm;
+
+      expect(checked.deserializeAttachment()).toMatchObject({ grantCheckBy: start + 90_000 });
+      expect(failing.deserializeAttachment()).toMatchObject({ grantRetryAt: start + 5_000 });
+      expect(ctx.storage.setAlarm).toHaveBeenCalledWith(start + 5_000);
       expect(error).toHaveBeenCalledWith('Web grant recheck failed', { errorClass: 'Error' });
       expect(failing.close).not.toHaveBeenCalled();
+      error.mockRestore();
+      clock.mockRestore();
     });
 
     it('re-arms the alarm and keeps running later phases when one phase throws', async () => {
@@ -2643,11 +2654,8 @@ describe('UserConnectionDO', () => {
       const ready = vi.spyOn(proto, 'fireReadyPushes').mockResolvedValue(undefined);
       const resets = vi.spyOn(proto, 'firePendingAttentionResets').mockResolvedValue(undefined);
       const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-      try {
-        await doInstance.alarm();
-      } finally {
-        error.mockRestore();
-      }
+
+      await doInstance.alarm();
 
       expect(ready).toHaveBeenCalledTimes(1);
       expect(resets).toHaveBeenCalledTimes(1);
@@ -2656,6 +2664,28 @@ describe('UserConnectionDO', () => {
         phase: 'recheck_web_grants',
         errorClass: 'Error',
       });
+      error.mockRestore();
+    });
+
+    it('rethrows a failed re-arm and still tries the durable scheduler', async () => {
+      const { doInstance } = setup();
+      const proto = UserConnectionDO.prototype as unknown as {
+        scheduleNextAlarm(now: number): void;
+        scheduleDurablePendingAlarm(): void;
+      };
+      vi.spyOn(proto, 'scheduleNextAlarm').mockImplementation(() => {
+        throw new Error('alarm re-arm failed');
+      });
+      const durable = vi.spyOn(proto, 'scheduleDurablePendingAlarm');
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+      await expect(doInstance.alarm()).rejects.toThrow('alarm re-arm failed');
+
+      expect(durable).toHaveBeenCalledTimes(1);
+      expect(error).toHaveBeenCalledWith('Failed to schedule the next alarm', {
+        errorClass: 'Error',
+      });
+      error.mockRestore();
     });
   });
 

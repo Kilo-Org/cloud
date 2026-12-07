@@ -10,11 +10,11 @@ import migrations from '../../drizzle/migrations';
 export const SESSION_ACCESS_CACHE_TTL_MS = 60_000;
 
 /**
- * How long a deleted session's tombstone blocks re-caching. Longer than a cached validation's
- * TTL, so a check already in flight when the session was deleted cannot re-cache it, yet still
- * bounded so the tombstones do not accumulate forever.
+ * How long a deleted session's tombstone blocks re-caching. Worktree deletion clears this cache
+ * before it commits the PostgreSQL deletes, so a stalled transaction must not outlive the fence;
+ * a day is far longer than any such transaction and still bounds per-user storage.
  */
-export const SESSION_ACCESS_TOMBSTONE_TTL_MS = 2 * SESSION_ACCESS_CACHE_TTL_MS;
+export const SESSION_ACCESS_TOMBSTONE_TTL_MS = 24 * 60 * 60 * 1000;
 
 const DELETED_SESSION_KEY_PREFIX = 'deletedSession/';
 

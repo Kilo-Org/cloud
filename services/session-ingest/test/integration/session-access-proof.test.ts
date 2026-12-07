@@ -20,7 +20,8 @@ vi.mock('@kilocode/db/client', () => ({
   }),
 }));
 
-const { confirmPersonalDiffUpload, provePersonalDiffUpload } = await import('../../src/services/session-access');
+const { confirmPersonalDiffUpload, provePersonalDiffUpload } =
+  await import('../../src/services/session-access');
 
 const env = { HYPERDRIVE: { connectionString: 'postgres://test' } } as never;
 const items = [{ type: 'session_diff', orgId: null, data: [] }] as never;

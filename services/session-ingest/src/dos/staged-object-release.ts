@@ -11,4 +11,3 @@ export function mayReleaseStagedObject(input: {
   if (input.ownsStagedObject) return true;
   return input.createdReservation && input.currentEtagMatches;
 }
-

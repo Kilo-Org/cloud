@@ -46,6 +46,7 @@ import {
   cloudAgentTrpcFetch,
   cloudAgentTrpcHeaders,
 } from './sender-auth';
+import { createConnectRetryFetch } from './connect-retry-fetch';
 import { parseCustomerBillingFailure, type PreparationAttempt } from '@kilocode/cloud-agent-sdk';
 import { retryableServiceCredentialFailure } from '@kilocode/web-shared/lib/service-credential-failure';
 import {
@@ -1000,14 +1001,16 @@ export class CloudAgentNextClient {
                   options.delegatedAuthority === true
                 )),
           }),
-          fetch: forwardedUtsBearer
-            ? (input, init) => fetch(input, { ...init, redirect: 'error' })
-            : (input, init) =>
-                cloudAgentTrpcFetch(
-                  url,
-                  input,
-                  admission === undefined ? init : { ...init, redirect: 'error' }
-                ),
+          fetch: createConnectRetryFetch(
+            forwardedUtsBearer
+              ? (input, init) => fetch(input, { ...init, redirect: 'error' })
+              : (input, init) =>
+                  cloudAgentTrpcFetch(
+                    url,
+                    input,
+                    admission === undefined ? init : { ...init, redirect: 'error' }
+                  )
+          ),
         }),
       ],
     }) as unknown as CloudAgentNextTRPCClient;

@@ -15,6 +15,20 @@ const ENDPOINT_WITH_QUERY =
   'https://ingest.example.com/api/sessions/active?session=query-secret&page=1';
 const INTERNAL_SERVICE_TOKEN = 'internal-service-token-secret';
 
+const CONNECT_RETRY = {
+  destination: 'session-ingest',
+  procedure: 'active_sessions_list',
+} as const;
+
+/** The rejection Node's `fetch` produces when the connector timed out. */
+function connectFailure(code = 'UND_ERR_CONNECT_TIMEOUT') {
+  return Object.assign(new TypeError('fetch failed'), {
+    cause: Object.assign(new Error('Connect Timeout Error'), { code }),
+  });
+}
+
+const originalEnv = { ...process.env };
+
 /** A fetch stand-in that never settles. */
 function neverSettlingFetch() {
   return jest.fn<typeof fetch>(() => new Promise<Response>(() => {}));
@@ -156,6 +170,216 @@ describe('fetchWithinBudget', () => {
     expect(rendered).not.toContain('?session=');
     expect(rendered).not.toContain(INTERNAL_SERVICE_TOKEN);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('fetchWithinBudget connect retry', () => {
+  let log: jest.SpiedFunction<typeof console.log>;
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    log.mockRestore();
+    process.env = { ...originalEnv };
+    jest.restoreAllMocks();
+    jest.useRealTimers();
+  });
+
+  function retryLines() {
+    return log.mock.calls
+      .map(call => {
+        try {
+          return JSON.parse(String(call[0])) as Record<string, unknown>;
+        } catch {
+          return undefined;
+        }
+      })
+      .filter(line => line?.type === 'worker_connect_retry');
+  }
+
+  test('recovers a connect failure with one replay inside the same budget', async () => {
+    const response = new Response('{"sessions":[]}', { status: 200 });
+    const fetchMock = jest
+      .fn<typeof fetch>()
+      .mockRejectedValueOnce(connectFailure())
+      .mockResolvedValueOnce(response);
+
+    const result = await fetchWithinBudget(
+      ENDPOINT_WITH_QUERY,
+      {},
+      { fetch: fetchMock, connectRetry: CONNECT_RETRY }
+    );
+
+    expect(result).toBe(response);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    // Both attempts carry the connect-limited dispatcher, so the stalled
+    // connect ends early enough to leave the replay room inside the budget.
+    expect(fetchMock.mock.calls[0]?.[1]).toHaveProperty('dispatcher');
+    expect(fetchMock.mock.calls[1]?.[1]).toHaveProperty('dispatcher');
+    // A redirect is refused, never followed into a replay of the original call.
+    expect(fetchMock.mock.calls[0]?.[1]?.redirect).toBe('error');
+    expect(retryLines()).toEqual([
+      {
+        type: 'worker_connect_retry',
+        destination: 'session-ingest',
+        procedure: 'active_sessions_list',
+        attempts: 2,
+        outcome: 'recovered',
+      },
+    ]);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  test('does not replay an application response', async () => {
+    const response = new Response('upstream error', { status: 503 });
+    const fetchMock = jest.fn<typeof fetch>().mockResolvedValueOnce(response);
+
+    const result = await fetchWithinBudget(
+      ENDPOINT_WITH_QUERY,
+      {},
+      { fetch: fetchMock, connectRetry: CONNECT_RETRY }
+    );
+
+    expect(result).toBe(response);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(retryLines()).toEqual([]);
+  });
+
+  test('does not replay a response-header timeout', async () => {
+    const headersTimeout = connectFailure('UND_ERR_HEADERS_TIMEOUT');
+    const fetchMock = jest.fn<typeof fetch>().mockRejectedValueOnce(headersTimeout);
+
+    const outcome = fetchWithinBudget(
+      ENDPOINT_WITH_QUERY,
+      {},
+      { fetch: fetchMock, connectRetry: CONNECT_RETRY }
+    ).catch((error: unknown) => error);
+
+    expect(await outcome).toBe(headersTimeout);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(retryLines()).toEqual([]);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  test('does not replay a post-send socket failure', async () => {
+    const socketFailure = connectFailure('UND_ERR_SOCKET');
+    const fetchMock = jest.fn<typeof fetch>().mockRejectedValueOnce(socketFailure);
+
+    const outcome = fetchWithinBudget(
+      ENDPOINT_WITH_QUERY,
+      {},
+      { fetch: fetchMock, connectRetry: CONNECT_RETRY }
+    ).catch((error: unknown) => error);
+
+    expect(await outcome).toBe(socketFailure);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(retryLines()).toEqual([]);
+  });
+
+  test('does not replay when the budget cannot fit a useful second attempt', async () => {
+    const fetchMock = jest.fn<typeof fetch>(
+      () =>
+        new Promise<Response>((_resolve, reject) => {
+          setTimeout(() => reject(connectFailure()), 500);
+        })
+    );
+
+    const outcome = fetchWithinBudget(
+      ENDPOINT_WITH_QUERY,
+      {},
+      { fetch: fetchMock, budgetMs: 1_000, connectRetry: CONNECT_RETRY }
+    ).catch((error: unknown) => error);
+
+    await jest.advanceTimersByTimeAsync(500);
+
+    const error = await outcome;
+    expect(error).toMatchObject({ cause: { code: 'UND_ERR_CONNECT_TIMEOUT' } });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(retryLines()).toEqual([
+      {
+        type: 'worker_connect_retry',
+        destination: 'session-ingest',
+        procedure: 'active_sessions_list',
+        attempts: 1,
+        outcome: 'skipped',
+        skippedReason: 'deadline',
+        failureCode: 'UND_ERR_CONNECT_TIMEOUT',
+      },
+    ]);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  test('does not replay after the caller cancelled', async () => {
+    const caller = new AbortController();
+    const callerReason = new Error('caller cancelled');
+    const fetchMock = jest.fn<typeof fetch>(() => {
+      caller.abort(callerReason);
+      return Promise.reject(connectFailure());
+    });
+
+    const outcome = fetchWithinBudget(
+      ENDPOINT_WITH_QUERY,
+      { signal: caller.signal },
+      { fetch: fetchMock, connectRetry: CONNECT_RETRY }
+    ).catch((error: unknown) => error);
+
+    expect(await outcome).toBe(callerReason);
+    await jest.advanceTimersByTimeAsync(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(retryLines()).toEqual([
+      {
+        type: 'worker_connect_retry',
+        destination: 'session-ingest',
+        procedure: 'active_sessions_list',
+        attempts: 1,
+        outcome: 'skipped',
+        skippedReason: 'cancelled',
+        failureCode: 'UND_ERR_CONNECT_TIMEOUT',
+      },
+    ]);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  test('retries a connect failure only for a caller that opted in', async () => {
+    const fetchMock = jest.fn<typeof fetch>().mockRejectedValueOnce(connectFailure());
+
+    const outcome = fetchWithinBudget(ENDPOINT_WITH_QUERY, {}, { fetch: fetchMock }).catch(
+      (error: unknown) => error
+    );
+
+    expect(await outcome).toMatchObject({ cause: { code: 'UND_ERR_CONNECT_TIMEOUT' } });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(retryLines()).toEqual([]);
+  });
+
+  test('the local fault case makes the first attempt fail and the replay recover', async () => {
+    process.env.WORKER_CONNECT_RETRY_FAULT = 'first-attempt';
+    delete process.env.VERCEL;
+    delete process.env.VERCEL_ENV;
+    delete process.env.VERCEL_TARGET_ENV;
+    const response = new Response('{"sessions":[]}', { status: 200 });
+    const fetchMock = jest.fn<typeof fetch>().mockResolvedValue(response);
+
+    const result = await fetchWithinBudget(
+      ENDPOINT_WITH_QUERY,
+      {},
+      { fetch: fetchMock, connectRetry: CONNECT_RETRY }
+    );
+
+    expect(result).toBe(response);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(retryLines()).toEqual([
+      {
+        type: 'worker_connect_retry',
+        destination: 'session-ingest',
+        procedure: 'active_sessions_list',
+        attempts: 2,
+        outcome: 'recovered',
+      },
+    ]);
   });
 });
 

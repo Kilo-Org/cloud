@@ -445,7 +445,13 @@ export async function fetchSessionMessagesPage(
       headers: { Authorization: `Bearer ${token}` },
       ...transport,
     },
-    { budgetMs: deadlineAt - Date.now() }
+    {
+      budgetMs: deadlineAt - Date.now(),
+      // A transcript page is an idempotent read: one replay after a connect
+      // that delivered nothing recovers a transient stall inside the same
+      // messages-page budget.
+      connectRetry: { destination: 'session-ingest', procedure: 'session_messages_page' },
+    }
   );
 
   if (response.status === 404) {

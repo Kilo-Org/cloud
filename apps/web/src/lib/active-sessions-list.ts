@@ -571,7 +571,13 @@ export async function listActiveSessions({
           ...init,
           signal,
         },
-        { budgetMs: remainingBudgetMs }
+        {
+          budgetMs: remainingBudgetMs,
+          // A session list is an idempotent read: one replay after a connect
+          // that delivered nothing recovers a transient stall inside the same
+          // 4.5-second budget.
+          connectRetry: { destination: 'session-ingest', procedure: 'active_sessions_list' },
+        }
       );
 
       upstreamStatus = response.status;

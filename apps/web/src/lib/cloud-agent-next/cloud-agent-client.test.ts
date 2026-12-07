@@ -2093,3 +2093,39 @@ describe('CloudAgentNextClient.getSessionIfPresent', () => {
     });
   });
 });
+
+describe('CloudAgentNextClient transport', () => {
+  it('retries a connect failure once for an eligible procedure', async () => {
+    mockCreateTRPCClient.mockReturnValueOnce({});
+    new CloudAgentNextClient('auth-token');
+    const linkOptions = mockHttpLink.mock.calls[0]?.[0];
+
+    const response = new Response('{"wakeup":null}', { status: 200 });
+    const fetchMock = jest
+      .fn<typeof fetch>()
+      .mockRejectedValueOnce(
+        Object.assign(new TypeError('fetch failed'), {
+          cause: Object.assign(new Error('Connect Timeout Error'), {
+            code: 'UND_ERR_CONNECT_TIMEOUT',
+          }),
+        })
+      )
+      .mockResolvedValueOnce(response);
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    try {
+      const result = await linkOptions?.fetch(
+        'http://cloud-agent-next/trpc/getWakeup?input=%7B%22sessionId%22%3A%22session-1%22%7D',
+        { method: 'GET' }
+      );
+
+      expect(result).toBe(response);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      globalThis.fetch = originalFetch;
+      log.mockRestore();
+    }
+  });
+});

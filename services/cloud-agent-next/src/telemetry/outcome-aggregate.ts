@@ -6,6 +6,11 @@ import {
   cloud_agent_sessions,
   type CloudAgentSessionRunStatus,
 } from '@kilocode/db/schema';
+import {
+  CloudAgentFailureCodeSchema,
+  classifyCloudAgentFailure,
+  type CloudAgentFailureReason,
+} from '@kilocode/worker-utils/cloud-agent-failure';
 import { getPgDb } from '../db/pg.js';
 import type { Env } from '../types.js';
 import { logger } from '../logger.js';
@@ -26,6 +31,7 @@ export const RUNTIME_HARNESS_BUCKETS = ['kilo', 'kilo2', 'unknown'] as const;
 export const AGENT_EXECUTION_METRIC = 'agent_execution';
 export const AGENT_FAILURE_METRIC = 'agent_failure';
 export const AGENT_SETUP_FAILURE_METRIC = 'agent_setup_failure';
+export const AGENT_INTERRUPTION_METRIC = 'agent_interruption';
 export const AGENT_OPEN_METRIC = 'agent_open';
 export const COLLECTION_METRIC = 'collection';
 
@@ -85,6 +91,25 @@ export type AgentFailureRow = {
   stage: string;
   code: string;
   reason: string;
+  count: number;
+};
+
+/**
+ * One interrupted-run cell. `agent_execution` reports only how many turns were
+ * interrupted, so this metric carries the interruption reason the run row
+ * already stores and the responsibility the classifier assigns to it. It is
+ * additive diagnostics: it never reclassifies an interruption and never joins
+ * the completed-and-failed denominator.
+ */
+export type AgentInterruptionRow = {
+  generation: OutcomeGeneration;
+  role: OutcomeRole;
+  productOrigin: ProductOrigin;
+  runtimeHarness: RuntimeHarnessBucket;
+  status: 'interrupted';
+  responsibility: FailureResponsibility;
+  code: string;
+  reason: CloudAgentFailureReason;
   count: number;
 };
 
@@ -261,6 +286,28 @@ function compareByOrigin(
   return leftOrigin - rightOrigin;
 }
 
+type BreakdownCell = {
+  generation: string;
+  productOrigin: string;
+  role: string;
+  runtimeHarness: string;
+  responsibility: string;
+};
+
+/** Orders breakdown rows by their cell before their classification fields. */
+function compareBreakdownCell(left: BreakdownCell, right: BreakdownCell): number {
+  const byOrigin = compareByOrigin(left, right);
+  if (byOrigin !== 0) return byOrigin;
+  if (left.role !== right.role) return left.role < right.role ? -1 : 1;
+  if (left.runtimeHarness !== right.runtimeHarness) {
+    return left.runtimeHarness < right.runtimeHarness ? -1 : 1;
+  }
+  if (left.responsibility !== right.responsibility) {
+    return left.responsibility < right.responsibility ? -1 : 1;
+  }
+  return 0;
+}
+
 export function assembleFailureRows(runCounts: RunCountRow[]): AgentFailureRow[] {
   return runCounts
     .filter(row => row.status === 'failed' && row.runCount > 0)
@@ -276,16 +323,50 @@ export function assembleFailureRows(runCounts: RunCountRow[]): AgentFailureRow[]
       count: row.runCount,
     }))
     .sort((left, right) => {
-      const byOrigin = compareByOrigin(left, right);
-      if (byOrigin !== 0) return byOrigin;
-      if (left.role !== right.role) return left.role < right.role ? -1 : 1;
-      if (left.runtimeHarness !== right.runtimeHarness) {
-        return left.runtimeHarness < right.runtimeHarness ? -1 : 1;
-      }
-      if (left.responsibility !== right.responsibility) {
-        return left.responsibility < right.responsibility ? -1 : 1;
-      }
+      const byCell = compareBreakdownCell(left, right);
+      if (byCell !== 0) return byCell;
       if (left.stage !== right.stage) return left.stage < right.stage ? -1 : 1;
+      if (left.code !== right.code) return left.code < right.code ? -1 : 1;
+      return left.reason < right.reason ? -1 : left.reason > right.reason ? 1 : 0;
+    });
+}
+
+/**
+ * Attributes an interruption from the classification code the run row already
+ * stores. The responsibility mapping stays in the classifier, so a diagnostic
+ * metric cannot drift from the taxonomy the rest of the system reports. The
+ * column is unconstrained text, so an unrecognized value is reported honestly
+ * as unknown instead of being forced into an ownership bucket.
+ */
+function classifyInterruption(failureCode: string): {
+  responsibility: FailureResponsibility;
+  reason: CloudAgentFailureReason;
+} {
+  const code = CloudAgentFailureCodeSchema.safeParse(failureCode);
+  if (!code.success) return { responsibility: 'unknown', reason: 'unclassified' };
+  return classifyCloudAgentFailure({ source: 'run', stage: 'interruption', code: code.data });
+}
+
+export function assembleInterruptionRows(runCounts: RunCountRow[]): AgentInterruptionRow[] {
+  return runCounts
+    .filter(row => row.status === 'interrupted' && row.runCount > 0)
+    .map(row => {
+      const classified = classifyInterruption(row.failureCode);
+      return {
+        generation: row.generation,
+        role: row.role,
+        productOrigin: row.origin,
+        runtimeHarness: row.runtimeHarness,
+        status: 'interrupted' as const,
+        responsibility: classified.responsibility,
+        code: row.failureCode,
+        reason: classified.reason,
+        count: row.runCount,
+      };
+    })
+    .sort((left, right) => {
+      const byCell = compareBreakdownCell(left, right);
+      if (byCell !== 0) return byCell;
       if (left.code !== right.code) return left.code < right.code ? -1 : 1;
       return left.reason < right.reason ? -1 : left.reason > right.reason ? 1 : 0;
     });
@@ -355,6 +436,17 @@ function emitExecutionAggregate(
         ...row,
       })
       .info('Cloud Agent execution failure');
+  }
+  for (const row of assembleInterruptionRows(aggregate.runCounts)) {
+    logger
+      .withFields({
+        metric: AGENT_INTERRUPTION_METRIC,
+        observedAt,
+        windowStart: window.start,
+        windowEnd: window.end,
+        ...row,
+      })
+      .info('Cloud Agent interruption outcome');
   }
   for (const row of assembleSetupFailureRows(aggregate.sessionSetupFailures)) {
     logger

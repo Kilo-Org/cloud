@@ -40,8 +40,8 @@ describe('native Durable Object retries', () => {
     const first = await stub.phase();
     expect(first.switchedAt).toEqual({});
     expect(await stub.phase()).toEqual(first);
-    expect(
-      await runInDurableObject(stub, (_instance, state) => state.storage.list())
-    ).toEqual(before);
+    expect(await runInDurableObject(stub, (_instance, state) => state.storage.list())).toEqual(
+      before
+    );
   });
 });

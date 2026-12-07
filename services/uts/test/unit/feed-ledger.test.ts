@@ -201,7 +201,6 @@ describe('heads', () => {
     expect(ledger.backfillWantedAt(T0)).toBeNull();
     const second = await signed(ledger, T0 + 10_000);
     expect(second).toBe(first);
-    expect(second.compact).toBe(first.compact);
     expect(ledger.backfillWantedAt(T0 + 10_000)).toBeNull();
   });
 

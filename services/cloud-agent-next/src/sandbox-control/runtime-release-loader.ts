@@ -13,17 +13,49 @@ export type RuntimeArtifactReader = {
   get?(key: string): Promise<{ size: number; body: ReadableStream<Uint8Array> } | null>;
 };
 
+/** The preflight steps whose storage errors stay transient but need attribution. */
+export type RuntimeReleaseStep = 'runtime_release_read' | 'runtime_release_artifact_head';
+
+/**
+ * An R2 failure in the runtime-release preflight. It keeps an Error's message
+ * and stays transient; `step` names the failing subsystem for the create
+ * diagnostic so triage does not attribute it to the container provider. A
+ * non-Error rejection keeps the base diagnostic's `unknown` cause text.
+ */
+export class RuntimeReleaseStorageError extends Error {
+  constructor(
+    readonly step: RuntimeReleaseStep,
+    cause: unknown
+  ) {
+    super(cause instanceof Error ? cause.message : 'unknown', { cause });
+    this.name = 'RuntimeReleaseStorageError';
+  }
+}
+
+async function storageStep<T>(step: RuntimeReleaseStep, operation: () => Promise<T>): Promise<T> {
+  try {
+    return await operation();
+  } catch (error) {
+    throw new RuntimeReleaseStorageError(step, error);
+  }
+}
+
 async function readDescriptor(reference: string, reader: RuntimeArtifactReader): Promise<string> {
   // Existing allocations can retain the original inline descriptor format.
   if (!SHA256_PATTERN.test(reference)) return reference;
-  if (!reader.get) throw new ProviderCreationError('invalid_configuration');
-  const object = await reader.get(runtimeArtifactReleaseKey(reference));
+  const read = reader.get?.bind(reader);
+  if (!read) throw new ProviderCreationError('invalid_configuration');
+  const object = await storageStep('runtime_release_read', () =>
+    read(runtimeArtifactReleaseKey(reference))
+  );
   if (!object) throw new ProviderCreationError('invalid_configuration');
   if (object.size > RUNTIME_DESCRIPTOR_MAX_BYTES) {
     await object.body.cancel().catch(() => {});
     throw new ProviderCreationError('invalid_configuration');
   }
-  const result = await readBoundedStream(object.body, RUNTIME_DESCRIPTOR_MAX_BYTES);
+  const result = await storageStep('runtime_release_read', () =>
+    readBoundedStream(object.body, RUNTIME_DESCRIPTOR_MAX_BYTES)
+  );
   if (!result.ok) throw new ProviderCreationError('invalid_configuration');
   const digest = new Uint8Array(
     await crypto.subtle.digest('SHA-256', new Uint8Array(result.bytes).buffer)
@@ -47,7 +79,9 @@ export async function loadRuntimeRelease(
     throw new ProviderCreationError('invalid_configuration');
   }
   for (const artifact of release.artifacts) {
-    const object = await reader.head(runtimeArtifactObjectKey(artifact.sha256));
+    const object = await storageStep('runtime_release_artifact_head', () =>
+      reader.head(runtimeArtifactObjectKey(artifact.sha256))
+    );
     if (object === null || object.size !== artifact.transferBytes)
       throw new ProviderCreationError('invalid_configuration');
   }

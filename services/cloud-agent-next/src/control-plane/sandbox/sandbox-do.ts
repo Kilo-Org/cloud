@@ -563,6 +563,7 @@ import {
   type ProviderHelloDecision,
 } from './provider-lifecycle.js';
 import { providerFailureReason } from '../../sandbox-control/provider-failure.js';
+import { RuntimeReleaseStorageError } from '../../sandbox-control/runtime-release-loader.js';
 import { NativeStartupProbeTimeoutError } from '../../sandbox-control/cloudflare-containers-provider.js';
 import {
   egressRequestSupported,
@@ -7071,6 +7072,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           {
             allocationName: this.providerPin?.allocationName ?? this.sandboxId,
             stage: createdRef === null ? 'create' : 'launch',
+            step: error instanceof RuntimeReleaseStorageError ? error.step : undefined,
             launchFailure,
             permanentReason:
               error instanceof ProviderCreationError ? (error.permanentReason ?? 'none') : 'none',

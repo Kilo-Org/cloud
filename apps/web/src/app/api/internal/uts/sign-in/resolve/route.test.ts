@@ -411,13 +411,20 @@ async function drainCommittedEffects(subject: string) {
         eq(uts_web_authority_outbox.stream, 'user'),
         eq(uts_web_authority_outbox.subject, subject)
       ),
-      columns: { operation_id: true },
+      columns: {
+        operation_id: true,
+        kind: true,
+        due_at: true,
+        attempts: true,
+        dead_reason: true,
+        lease_id: true,
+      },
     });
     if (!pending) return;
     // A pass claims one operation per subject, so a replaced method and its session end take two.
     await drainWebAuthority({ lookupSso: async () => null, send: async () => ({ state: 'done' }) });
+    if (pass === 9) throw new Error(`The authority outbox did not drain: ${JSON.stringify(pending)}`);
   }
-  throw new Error('The authority outbox did not drain');
 }
 
 it('copies an SSO member with no recorded WorkOS proof from the identity UTS authenticated', async () => {

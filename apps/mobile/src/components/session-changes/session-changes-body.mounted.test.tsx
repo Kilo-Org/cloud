@@ -43,7 +43,7 @@ vi.mock('@/components/session-changes/session-changes-file-view', () => ({
 vi.mock('@/components/session-changes/session-diff-file-list', () => ({
   SessionDiffFileList: 'SessionDiffFileList',
 }));
-vi.mock('@/components/ui/icons', () => ({ FileDiff: 'FileDiff' }));
+vi.mock('@/components/ui/icons', () => ({ FileDiff: 'FileDiff', UserRound: 'UserRound' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 
 let renderer: TestRenderer.ReactTestRenderer | undefined = undefined;

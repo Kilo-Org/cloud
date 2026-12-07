@@ -227,7 +227,7 @@ const REPLAY_SOURCE_GRACE_MS = 10 * 60_000;
 /**
  * How long a certified upload may wait for the queue to publish its proof. The queue retries for
  * at least three five-minute delays and backlog can delay a delivery past that, so the window is a
- * generous six hours past the upload's own timestamp (the queue's message `ingestedAt`).
+ * generous six hours from the first materialization. A late first delivery still gets a receipt.
  */
 export const PERSONAL_DIFF_PENDING_MS = 6 * 60 * 60_000;
 
@@ -240,7 +240,7 @@ function pendingDiffProof(value: string | null) {
   const receipt = value.slice(separator + 1, uploadSeparator);
   const uploadKey = value.slice(uploadSeparator + 1);
   if (!Number.isSafeInteger(expiresAt) || !uploadKey || Date.now() >= expiresAt) return null;
-  return { receipt, uploadKey };
+  return { receipt, uploadKey, expiresAt };
 }
 
 function writeIngestMetaValue(
@@ -953,6 +953,15 @@ export class SessionIngestDO extends DurableObject<Env> {
     // replaces identical rows, so it moves nothing, and a total that exists is never re-seeded.
     const writeLiveRows = () => {
       if (withLiveWriteLock && this.isDeleted()) return false;
+      // A concurrent cleanup can retire a staged replay between the stage RPC and this write.
+      // The key must never become the live diff after its body was handed to retirement.
+      if (r2References) {
+        for (const key of Object.values(r2References)) {
+          if (this.replayableDiffRecord(key)?.startsWith(RETIRED_PREFIX)) {
+            throw new Error('Session ingest replay object was retired');
+          }
+        }
+      }
       writeIngestMetaIfChanged(this.db, { key: 'kiloUserId', incomingValue: kiloUserId });
       writeIngestMetaIfChanged(this.db, { key: 'sessionId', incomingValue: sessionId });
       writeIngestMetaIfChanged(this.db, {
@@ -1227,8 +1236,15 @@ export class SessionIngestDO extends DurableObject<Env> {
           readIngestMetaValue(this.db, 'provenPersonalDiffUpload') === pendingUpload.uploadKey &&
           readIngestMetaValue(this.db, 'provenPersonalDiffVersion') === version;
         if (!exactReplay) {
+          const existingPending = pendingDiffProof(
+            readIngestMetaValue(this.db, 'pendingPersonalDiffReceipt')
+          );
+          // The window starts when the diff is first materialized, so a first delivery that
+          // arrives late still publishes. A redelivery of the same upload keeps its deadline.
           const expiresAt = pendingUpload
-            ? (ingestedAt ?? Date.now()) + PERSONAL_DIFF_PENDING_MS
+            ? existingPending?.uploadKey === pendingUpload.uploadKey
+              ? existingPending.expiresAt
+              : Date.now() + PERSONAL_DIFF_PENDING_MS
             : 0;
           if (
             pendingUpload &&
@@ -2593,10 +2609,16 @@ export class SessionIngestDO extends DurableObject<Env> {
     if (rows.length > 0) {
       await this.env.SESSION_INGEST_R2.delete(rows.map(row => row.key.slice(REPLAY_PREFIX.length)));
       const keys = rows.map(row => row.key);
-      for (let index = 0; index < keys.length; index += SCALAR_LOOKUP_MAX_KEYS) {
+      const tracking = keys.flatMap(key => [
+        key,
+        `${REPLAY_STAGED_PREFIX}${key.slice(REPLAY_PREFIX.length)}`,
+      ]);
+      // Two params per key, so half the bind budget keeps each DELETE inside the limit.
+      const batch = Math.floor(SCALAR_LOOKUP_MAX_KEYS / 2);
+      for (let index = 0; index < tracking.length; index += batch) {
         this.db
           .delete(ingestMeta)
-          .where(inArray(ingestMeta.key, keys.slice(index, index + SCALAR_LOOKUP_MAX_KEYS)))
+          .where(inArray(ingestMeta.key, tracking.slice(index, index + batch)))
           .run();
       }
     } else {
@@ -2632,14 +2654,8 @@ export class SessionIngestDO extends DurableObject<Env> {
       .where(like(ingestMeta.key, `${REPLAY_PREFIX}%`))
       .limit(200)
       .all();
-    const current = this.db
-      .select({ key: ingestItems.item_data_r2_key })
-      .from(ingestItems)
-      .where(eq(ingestItems.item_id, 'session_diff'))
-      .get()?.key;
     const bySource = new Map<string, string[]>();
     for (const row of rows) {
-      if (row.key === `${REPLAY_PREFIX}${current ?? ''}`) continue;
       if (row.value === null || row.value.startsWith(RETIRED_PREFIX)) continue;
       if (this.replayStages.has(row.value)) continue;
       const stagedAt = this.db
@@ -2704,8 +2720,10 @@ export class SessionIngestDO extends DurableObject<Env> {
       }
     });
     if (reclaimable.length > 0) await this.env.SESSION_INGEST_R2.delete(reclaimable);
+    // Only the rows whose R2 body is gone are removed. The live diff keeps its retired row so a
+    // later replacement can reclaim it if this delete failed later.
     this.ctx.storage.transactionSync(() => {
-      for (const key of keys) {
+      for (const key of reclaimable) {
         this.db
           .delete(ingestMeta)
           .where(inArray(ingestMeta.key, [`${prefix}${key}`, `${REPLAY_STAGED_PREFIX}${key}`]))
@@ -2775,11 +2793,12 @@ export class SessionIngestDO extends DurableObject<Env> {
     if (params.replayableFrom) {
       const sourceExists = await this.env.SESSION_INGEST_R2.head?.(params.replayableFrom);
       const prior = this.replayableDiffRecord(params.key);
+      const priorActive = prior !== undefined && !prior.startsWith(RETIRED_PREFIX);
       if (
         !sourceExists ||
         this.isDeleted() ||
         this.replayReleases.has(params.replayableFrom) ||
-        (prior !== undefined && prior !== params.replayableFrom)
+        (priorActive && prior !== params.replayableFrom)
       ) {
         await cancelBody();
         return false;

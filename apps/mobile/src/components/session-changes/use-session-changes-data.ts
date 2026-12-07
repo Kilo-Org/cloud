@@ -172,7 +172,9 @@ export function useSessionChangesData(sessionId: string) {
   const [reauthorizing, setReauthorizing] = useState(false);
   const [reauthorizeError, setReauthorizeError] = useState<string | null>(null);
   const reauthorize = useCallback(async () => {
-    if (reauthorizing) return;
+    if (reauthorizing) {
+      return;
+    }
     setReauthorizing(true);
     setReauthorizeError(null);
     try {

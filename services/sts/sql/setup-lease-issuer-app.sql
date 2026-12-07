@@ -155,6 +155,32 @@ BEGIN
         pg_catalog.current_setting('debug_print_rewritten');
     END;
   END IF;
+  IF pg_catalog.current_setting('debug_print_plan') <> 'off' THEN
+    BEGIN
+      EXECUTE 'SET LOCAL debug_print_plan = off';
+    EXCEPTION WHEN insufficient_privilege THEN
+      RAISE EXCEPTION 'debug_print_plan=% cannot be disabled',
+        pg_catalog.current_setting('debug_print_plan');
+    END;
+  END IF;
+  IF pg_catalog.current_setting('auto_explain.log_min_duration', true) IS NOT NULL THEN
+    IF pg_catalog.current_setting('auto_explain.log_min_duration') <> '-1' THEN
+      BEGIN
+        EXECUTE 'SET LOCAL auto_explain.log_min_duration = -1';
+      EXCEPTION WHEN insufficient_privilege THEN
+        RAISE EXCEPTION 'auto_explain.log_min_duration=% cannot be disabled',
+          pg_catalog.current_setting('auto_explain.log_min_duration');
+      END;
+    END IF;
+    IF pg_catalog.current_setting('auto_explain.log_verbose') <> 'off' THEN
+      BEGIN
+        EXECUTE 'SET LOCAL auto_explain.log_verbose = off';
+      EXCEPTION WHEN insufficient_privilege THEN
+        RAISE EXCEPTION 'auto_explain.log_verbose=% cannot be disabled',
+          pg_catalog.current_setting('auto_explain.log_verbose');
+      END;
+    END IF;
+  END IF;
   IF pg_catalog.current_setting('pgaudit.log', true) IS NOT NULL
     AND pg_catalog.current_setting('pgaudit.log') <> 'none' THEN
     BEGIN
@@ -201,6 +227,19 @@ BEGIN
     RAISE EXCEPTION 'rewritten parse trees are logged (debug_print_rewritten=%)',
       pg_catalog.current_setting('debug_print_rewritten');
   END IF;
+  IF pg_catalog.current_setting('debug_print_plan') <> 'off' THEN
+    RAISE EXCEPTION 'execution plans are logged (debug_print_plan=%)',
+      pg_catalog.current_setting('debug_print_plan');
+  END IF;
+  IF pg_catalog.current_setting('auto_explain.log_min_duration', true) IS NOT NULL
+    AND (
+      pg_catalog.current_setting('auto_explain.log_min_duration') <> '-1'
+      OR pg_catalog.current_setting('auto_explain.log_verbose') <> 'off'
+    ) THEN
+    RAISE EXCEPTION 'auto_explain is enabled (log_min_duration=%, log_verbose=%)',
+      pg_catalog.current_setting('auto_explain.log_min_duration'),
+      pg_catalog.current_setting('auto_explain.log_verbose');
+  END IF;
   IF COALESCE(pg_catalog.current_setting('pgaudit.log', true), 'none') <> 'none' THEN
     RAISE EXCEPTION 'pgaudit logging is enabled (pgaudit.log=%)',
       pg_catalog.current_setting('pgaudit.log');
@@ -212,21 +251,15 @@ CREATE TEMP TABLE kilo_mig_lease_secret (password text NOT NULL) ON COMMIT DROP;
 \copy kilo_mig_lease_secret (password) FROM PROGRAM 'P="$KILO_LEASE_ISSUER_PASSWORD"; case "$P" in ""|*[!A-Za-z0-9._~+/=-]*) exit 22;; esac; L=${#P}; [ "$L" -ge 32 ] || exit 22; printf "PGCOPY\n\377\r\n\0"; printf "\0\0\0\0\0\0\0\0"; printf "\0\1"; printf "\\$(printf "%03o" $(( (L>>24)&255 )))\\$(printf "%03o" $(( (L>>16)&255 )))\\$(printf "%03o" $(( (L>>8)&255 )))\\$(printf "%03o" $(( L&255 )))"; printf "%s" "$P"; printf "\377\377"' WITH (FORMAT binary)
 
 SELECT FROM pg_catalog.set_config('kilo_mig_lease.migration_role', :'migration_role', true);
-DO $$
-DECLARE
-  pw text;
-BEGIN
-  SELECT password INTO STRICT pw FROM kilo_mig_lease_secret;
-  PERFORM pg_catalog.set_config('kilo_mig_lease.issuer_password', pw, true);
-END
-$$;
+-- The password stays only in the transaction-local temp table: no GUC and no parameterized
+-- query carries it, so plan/explain logging cannot substitute it as a bound constant.
 
 
 -- 1. Validate caller, password strength, and the existing migration role (fail closed).
 DO $$
 DECLARE
   mig_role text := pg_catalog.current_setting('kilo_mig_lease.migration_role');
-  pw text := pg_catalog.current_setting('kilo_mig_lease.issuer_password');
+  pw text;
   pg_ver int := pg_catalog.current_setting('server_version_num')::int;
   mig_oid oid;
   mig_attrs record;
@@ -240,6 +273,7 @@ BEGIN
   IF session_user <> 'postgres' OR current_user <> 'postgres' THEN
     RAISE EXCEPTION 'setup-lease-issuer-app.sql must be run as postgres, not %', session_user;
   END IF;
+  SELECT password INTO STRICT pw FROM kilo_mig_lease_secret;
   IF pw !~ '^[A-Za-z0-9._~+/=-]{32,}$' THEN
     RAISE EXCEPTION 'KILO_LEASE_ISSUER_PASSWORD must be 32+ characters from [A-Za-z0-9._~+/=-]';
   END IF;
@@ -343,9 +377,10 @@ $$;
 DO $$
 DECLARE
   mig_role text := pg_catalog.current_setting('kilo_mig_lease.migration_role');
-  pw text := pg_catalog.current_setting('kilo_mig_lease.issuer_password');
+  pw text;
   state text;
 BEGIN
+  SELECT password INTO STRICT pw FROM kilo_mig_lease_secret;
   BEGIN
     IF to_regrole('kilo_lease_issuer') IS NULL THEN
       EXECUTE format(
@@ -370,7 +405,6 @@ BEGIN
       RAISE EXCEPTION 'kilo_lease_issuer role setup failed (SQLSTATE %)', btrim(state)
         USING ERRCODE = btrim(state);
   END;
-  PERFORM pg_catalog.set_config('kilo_mig_lease.issuer_password', '', true);
 
   IF EXISTS (
     SELECT 1 FROM pg_catalog.pg_roles

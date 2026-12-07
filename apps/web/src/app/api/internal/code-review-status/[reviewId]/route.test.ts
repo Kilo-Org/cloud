@@ -6219,7 +6219,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       // A manual review checks out the merge request ref, but the project runs
       // only branch pipelines, so the status names the source branch.
       expect(mockResolveGitLabCommitStatusRef).toHaveBeenCalledWith(
-        expect.objectContaining({ projectId: 42, mergeRequestIid: 1 })
+        expect.objectContaining({ projectId: 42, mergeRequestIid: 1, sha: 'abc123' })
       );
       expect(mockSetCommitStatus).toHaveBeenCalledWith(
         'mock-token',

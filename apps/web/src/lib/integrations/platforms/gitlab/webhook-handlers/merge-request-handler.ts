@@ -571,6 +571,7 @@ export async function handleMergeRequestCodeReview(
             accessToken: pratToken,
             projectId: project.id,
             mergeRequestIid: mr.iid,
+            sha: headSha,
             instanceUrl,
             fallbackRef: checkoutRef,
           });
@@ -767,36 +768,18 @@ async function setCancelledGitLabStatuses(args: {
     }
     return token;
   };
-  // One merge request read per target, not one per superseded commit.
-  const statusRefs = new Map<string, Promise<string>>();
-  const getStatusRef = (review: {
-    platformProjectId: number;
-    mergeRequestIid: number;
-    ref: string;
-  }) => {
-    const key = `${review.platformProjectId}:${review.mergeRequestIid}`;
-    let ref = statusRefs.get(key);
-    if (!ref) {
-      ref = (async () => {
-        const accessToken = await getProjectAccessToken(review.platformProjectId);
-        return resolveGitLabCommitStatusRef({
-          accessToken,
-          projectId: review.platformProjectId,
-          mergeRequestIid: review.mergeRequestIid,
-          instanceUrl: args.instanceUrl,
-          fallbackRef: review.ref,
-        });
-      })();
-      statusRefs.set(key, ref);
-    }
-    return ref;
-  };
-
   await Promise.allSettled(
     gitlabCancelledReviews.map(async review => {
       try {
         const pratToken = await getProjectAccessToken(review.platformProjectId);
-        const ref = await getStatusRef(review);
+        const ref = await resolveGitLabCommitStatusRef({
+          accessToken: pratToken,
+          projectId: review.platformProjectId,
+          mergeRequestIid: review.mergeRequestIid,
+          sha: review.headSha,
+          instanceUrl: args.instanceUrl,
+          fallbackRef: review.ref,
+        });
         await setCommitStatus(
           pratToken,
           review.platformProjectId,
@@ -913,6 +896,7 @@ async function migrateInFlightReviewsToMergeCommitHead(args: {
         accessToken: pratToken,
         projectId: args.projectId,
         mergeRequestIid: args.reviewScope.prNumber,
+        sha: args.newHeadSha,
         instanceUrl,
         fallbackRef: args.checkoutRef,
       });

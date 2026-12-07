@@ -1370,11 +1370,20 @@ export type GitLabMergeRequestDetail = Omit<GitLabMergeRequest, 'diff_refs'> & {
   created_at?: string;
   updated_at?: string;
   project_id?: number;
+  source_project_id?: number;
+  target_project_id?: number;
   has_conflicts?: boolean;
   merge_status?: string;
   merge_when_pipeline_succeeds?: boolean;
   force_remove_source_branch?: boolean;
-  head_pipeline?: { id: number; sha: string; ref: string; status: string; web_url: string } | null;
+  head_pipeline?: {
+    id: number;
+    sha: string;
+    ref: string;
+    status: string;
+    web_url: string;
+    project_id?: number;
+  } | null;
   references?: { full?: string };
   // Empty while computing; capped totals have a trailing `+` (for example `1000+`).
   changes_count?: string | null;
@@ -1410,6 +1419,48 @@ export async function fetchGitLabMergeRequest(params: {
   }
 
   return readGitLabObject<GitLabMergeRequestDetail>(response, 'MR fetch');
+}
+
+export type GitLabMergeRequestPipeline = {
+  id: number;
+  sha: string;
+  ref: string;
+  status?: string;
+};
+
+/**
+ * The pipelines GitLab associates with a merge request, newest first. A merge
+ * request keeps pipelines for earlier commits, which is how a status for a
+ * superseded commit finds the ref its own pipeline ran on.
+ */
+export async function fetchGitLabMergeRequestPipelines(params: {
+  accessToken: string;
+  projectId: string | number;
+  mrIid: number;
+  instanceUrl?: string;
+}): Promise<GitLabMergeRequestPipeline[]> {
+  const encodedProjectId =
+    typeof params.projectId === 'string' ? encodeURIComponent(params.projectId) : params.projectId;
+  const instanceUrl = params.instanceUrl ?? DEFAULT_GITLAB_URL;
+
+  const response = await fetchGitLab(
+    buildGitLabUrl(
+      instanceUrl,
+      `/api/v4/projects/${encodedProjectId}/merge_requests/${params.mrIid}/pipelines?per_page=100`
+    ),
+    {
+      headers: {
+        Authorization: `Bearer ${params.accessToken}`,
+      },
+    }
+  );
+
+  if (!response.ok) {
+    logExceptInTest('GitLab MR pipelines fetch failed:', { status: response.status });
+    throw new Error(`GitLab MR pipelines fetch failed: ${response.status}`);
+  }
+
+  return readGitLabList<GitLabMergeRequestPipeline>(response, 'MR pipelines fetch');
 }
 
 /** Canonical marker that identifies a Kilo review summary note. */

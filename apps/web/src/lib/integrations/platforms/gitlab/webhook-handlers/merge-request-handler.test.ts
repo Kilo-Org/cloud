@@ -596,9 +596,18 @@ describe('handleMergeRequestCodeReview', () => {
     }
   );
 
-  it('cancels superseded DB rows, interrupts queued/running only, and creates the new review', async () => {
+  it('cancels each superseded commit on the pipeline its own commit ran on', async () => {
     mockGetBotUserId.mockResolvedValue('bot-user-1');
     mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, projectSelected: true });
+    // The pipeline ref changed across the push: one superseded commit ran on the
+    // merge request pipeline, another on the source branch, and one names none.
+    mockResolveGitLabCommitStatusRef.mockImplementation(
+      async ({ sha, fallbackRef }: { sha: string; fallbackRef: string }) => {
+        if (sha === 'old-pending-sha') return 'refs/merge-requests/42/head';
+        if (sha === 'old-running-sha') return undefined;
+        return fallbackRef;
+      }
+    );
     mockCancelSupersededReviewsForPR.mockResolvedValue([
       {
         id: 'pending-review',
@@ -686,7 +695,7 @@ describe('handleMergeRequestCodeReview', () => {
       123,
       'old-pending-sha',
       'canceled',
-      { description: 'Superseded by new push', ref: 'feature/widgets' },
+      { description: 'Superseded by new push', ref: 'refs/merge-requests/42/head' },
       'https://gitlab.example.com'
     );
     expect(mockSetCommitStatus).toHaveBeenCalledWith(
@@ -702,8 +711,17 @@ describe('handleMergeRequestCodeReview', () => {
       123,
       'old-running-sha',
       'canceled',
-      { description: 'Superseded by new push', ref: 'feature/widgets' },
+      { description: 'Superseded by new push' },
       'https://gitlab.example.com'
+    );
+    expect(mockResolveGitLabCommitStatusRef).toHaveBeenCalledWith(
+      expect.objectContaining({ sha: 'old-pending-sha' })
+    );
+    expect(mockResolveGitLabCommitStatusRef).toHaveBeenCalledWith(
+      expect.objectContaining({ sha: 'old-queued-sha' })
+    );
+    expect(mockResolveGitLabCommitStatusRef).toHaveBeenCalledWith(
+      expect.objectContaining({ sha: 'old-running-sha' })
     );
     expect(mockSetCommitStatus).toHaveBeenCalledWith(
       'prat-token',
@@ -985,6 +1003,7 @@ describe('handleMergeRequestCodeReview', () => {
       expect.objectContaining({
         projectId: 123,
         mergeRequestIid: 42,
+        sha: 'abc123',
         fallbackRef: 'feature/widgets',
       })
     );

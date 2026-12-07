@@ -1267,6 +1267,7 @@ async function updatePRGateCheck(
       accessToken,
       projectId: projectId ?? review.repo_full_name,
       mergeRequestIid: review.pr_number,
+      sha: review.head_sha,
       instanceUrl,
       fallbackRef: review.head_ref,
     });

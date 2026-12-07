@@ -3031,6 +3031,9 @@ importers:
       '@kilocode/secrets-client':
         specifier: workspace:*
         version: link:../../packages/secrets-client
+      '@kilocode/sts-contracts':
+        specifier: workspace:*
+        version: link:../../packages/sts-contracts
       '@kilocode/worker-utils':
         specifier: workspace:*
         version: link:../../packages/worker-utils

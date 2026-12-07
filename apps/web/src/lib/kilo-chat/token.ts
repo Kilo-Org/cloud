@@ -32,6 +32,7 @@ const EVENT_SUBSCRIBE_SCOPE = 'event-service:events.subscribe';
  */
 export type KiloChatSession = {
   user: User;
+  deviceSessionId?: string;
   browserSessionFamily?: 'uts';
   /**
    * The auth boundary's marker for a *current, scoped* UTS browser authority. A verified
@@ -171,10 +172,16 @@ async function mintBrowserServiceToken(
  * The legacy HS256 mint, byte-identical to the response main has always served: exactly `token`,
  * `expiresAt` and `userId`. Installed mobile clients still take it from `kiloChat.getToken`.
  */
-export async function createKiloChatTokenResponse(user: User): Promise<KiloChatTokenResponse> {
+export async function createKiloChatTokenResponse(
+  user: User,
+  deviceSessionId?: string
+): Promise<KiloChatTokenResponse> {
   const token = await generateApiToken(
     user,
-    { tokenSource: 'kilo-chat' },
+    {
+      tokenSource: 'kilo-chat',
+      ...(deviceSessionId ? { deviceSessionId } : {}),
+    },
     { expiresIn: KILO_CHAT_TOKEN_TTL_SECONDS }
   );
   const expiresAt = new Date(Date.now() + KILO_CHAT_TOKEN_TTL_SECONDS * 1000).toISOString();

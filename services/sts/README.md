@@ -643,6 +643,10 @@ only Code Review holds the session-update scope. Web, AI Gateway, and Auto Routi
 read-only Benchmark routing-table scope. The token's subject names the caller. The two region
 scopes go to `ai-gateway` alone: only the gateway runs in the US region (the web app runs in
 Frankfurt only), and STS refuses the `web` workload its own audience.
+The `web` workload alone can mint `session-ingest:device-sessions.close` and
+`event-service:device-sessions.close` for production and local development. Each scope
+admits the matching internal close route only. Neither route accepts a shared secret.
+
 `session-ingest:session-access.invalidate` is an STS scope; UTS's user scopes under the same
 audience are a separate registry.
 

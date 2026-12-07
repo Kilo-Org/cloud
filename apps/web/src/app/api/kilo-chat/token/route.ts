@@ -28,6 +28,7 @@ export async function POST() {
 
   const issuance = await issueKiloChatToken({
     user: auth.user,
+    deviceSessionId: auth.deviceSessionId,
     browserSessionFamily: auth.browserSessionFamily,
     scopedUtsBrowserSession: auth.scopedUtsBrowserSession,
     webSessionId: auth.webSessionId,

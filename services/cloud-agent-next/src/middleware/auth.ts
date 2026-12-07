@@ -922,7 +922,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
     } catch (error) {
       // A failed credential lookup (e.g. a database outage) is not an invalid credential.
       logger
-        .withFields({ error: error instanceof Error ? error.message : String(error) })
+        .withFields({ errorClass: error instanceof Error ? error.name : typeof error })
         .error('Authentication check unavailable');
       return buildTrpcErrorResponse(
         503,
@@ -932,6 +932,9 @@ export const authMiddleware = createMiddleware<HonoContext>(
     }
 
     if (!result.success) {
+      if (result.unavailable) {
+        return buildTrpcErrorResponse(503, result.error, procedureName ?? undefined);
+      }
       logger.withFields({ error: result.error }).warn('Authentication failed');
       return buildTrpcErrorResponse(401, result.error, procedureName ?? undefined);
     }

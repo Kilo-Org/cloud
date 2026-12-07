@@ -2,6 +2,8 @@ import { EVENT_SERVICE_AUDIENCE } from '@kilocode/worker-utils/internal-service-
 import {
   findKiloUserPepper,
   type GetKiloUserPepper,
+  type GetActiveDeviceSession,
+  type KiloBearerRefusal,
   type KiloUserPepperResult,
   verifyKiloBearerAgainstCurrentPepper,
 } from '@kilocode/worker-utils/kilo-token-auth';
@@ -10,6 +12,7 @@ import {
   type UtsFeedBinding,
   type UtsUserGate,
 } from '@kilocode/worker-uts-auth';
+import { findActiveDeviceSession } from '@kilocode/worker-utils/device-session-auth';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   logSecretUnavailable,
@@ -21,13 +24,16 @@ import {
   type SecretRefusal,
 } from './secrets';
 
-export type AuthResult = { userId: string };
+export class DeviceSessionCheckError extends Error {}
+
+export type AuthResult = { userId: string; deviceSessionId?: string };
 export type AuthEnv = Pick<Env, 'WORKER_ENV'> &
   EventServiceSecretsEnv & {
     HYPERDRIVE: Pick<Env['HYPERDRIVE'], 'connectionString'>;
   };
 export type AuthenticateTokenOptions = {
   getUserPepper?: GetKiloUserPepper;
+  getActiveDeviceSession?: GetActiveDeviceSession;
   /** The invocation's context, so a bundle revalidation runs under its `waitUntil`. */
   ctx?: SecretsExecutionContext;
 };
@@ -97,6 +103,27 @@ export async function authenticateToken(
     connectionString: env.HYPERDRIVE.connectionString,
     resourceAudience: { audience: EVENT_SERVICE_AUDIENCE, mode: 'allow-legacy' },
     ...(options.getUserPepper ? { getUserPepper: options.getUserPepper } : {}),
+    getActiveDeviceSession: async (...args) => {
+      try {
+        return await (options.getActiveDeviceSession ?? findActiveDeviceSession)(...args);
+      } catch {
+        console.error(
+          JSON.stringify({
+            event: 'device_session_check_failed',
+            receiver: 'event-service',
+            stage: 'legacy_auth',
+          })
+        );
+        throw new DeviceSessionCheckError('Device session check failed');
+      }
+    },
+    onRefusal: (reason: KiloBearerRefusal) => {
+      if (reason === 'device_session_revoked') {
+        console.warn(
+          JSON.stringify({ event: reason, receiver: 'event-service', stage: 'legacy_auth' })
+        );
+      }
+    },
   });
 }
 
@@ -107,7 +134,7 @@ export type BearerAuthEnv = AuthEnv & {
 export type BearerAuthStage = 'bearer_gate' | 'legacy_auth' | 'uts_account';
 
 export type BearerAuthResult =
-  | { outcome: 'user'; userId: string }
+  | ({ outcome: 'user' } & AuthResult)
   | { outcome: 'unauthorized' }
   /** A UTS answer to send as is: 401/403 with the challenge, 503 with Retry-After, or 500. */
   | { outcome: 'refused'; response: Response };
@@ -138,7 +165,13 @@ export async function authenticateBearer(
   if (decision.kind === 'legacy') {
     options.onStage?.('legacy_auth');
     const auth = await authenticateToken(token, env, options);
-    return auth ? { outcome: 'user', userId: auth.userId } : { outcome: 'unauthorized' };
+    return auth
+      ? {
+          outcome: 'user',
+          userId: auth.userId,
+          ...(auth.deviceSessionId ? { deviceSessionId: auth.deviceSessionId } : {}),
+        }
+      : { outcome: 'unauthorized' };
   }
 
   options.onStage?.('uts_account');

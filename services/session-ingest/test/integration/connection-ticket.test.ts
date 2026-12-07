@@ -61,6 +61,25 @@ describe('connection ticket integration', () => {
     await expect(consumeTicket(ticket)).resolves.toBeNull();
   });
 
+  it('retains verified device context during one-use redemption', async () => {
+    const { secret, getStub } = createConnectionTicket(env.CONNECTION_TICKET_DO);
+    const deviceSessionId = crypto.randomUUID();
+    const stub = getStub();
+    await stub.mint({
+      tenant: 'account',
+      userId: 'user-1',
+      deviceSessionId,
+      expiresAt: Date.now() + 30_000,
+      secret,
+    });
+    expect(await stub.consume(secret)).toEqual({
+      tenant: 'account',
+      userId: 'user-1',
+      deviceSessionId,
+    });
+    expect(await stub.consume(secret)).toBeNull();
+  });
+
   it('carries the same account and grant through a one-use ticket', async () => {
     const { ticket, secret, getStub } = createConnectionTicket(env.CONNECTION_TICKET_DO);
     const now = Math.floor(Date.now() / 1000);

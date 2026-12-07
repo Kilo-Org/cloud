@@ -9,6 +9,7 @@
  */
 
 import { DurableObject } from 'cloudflare:workers';
+import { retryable } from 'cloudflare:durable-objects';
 import type { KiloClawEnv } from '../../types';
 import { getInstanceById, getInstanceByIdIncludingDestroyed, getWorkerDb } from '../../db';
 import type { OpenclawFileWriteValidation } from '../gateway-controller-types';
@@ -239,6 +240,20 @@ function formatJsonLogString(value: string): string {
 }
 
 export class KiloClawInstance extends DurableObject<KiloClawEnv> {
+  /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+  static {
+    // Pure reads only: loadState() hydrates in-memory fields from storage and
+    // these three return that state (plus the provider adapter's static
+    // capabilities) without writing storage or calling a provider.
+    // getStatus/getDebugState stay unmarked: they dispatch a live Fly check.
+    retryable(
+      this.prototype.getProviderMetadata,
+      this.prototype.getGmailOidcEmail,
+      this.prototype.getConfig
+    );
+  }
+  /* oxlint-enable typescript/unbound-method */
+
   private s: InstanceMutableState = createMutableState();
   private startInProgress = false;
 

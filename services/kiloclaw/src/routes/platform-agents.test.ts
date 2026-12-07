@@ -303,13 +303,13 @@ describe('platform agent config routes', () => {
     expect(body.error).not.toContain('DO unreachable');
   });
 
-  // ── retry policy (non-idempotent mutations must not auto-replay) ─────
+  // ── single-attempt caller policy (native DO retries only) ────────────
 
   function retryableError(message: string) {
     return Object.assign(new Error(message), { retryable: true });
   }
 
-  it('does not auto-retry createAgent on a retryable DO error', async () => {
+  it('does not replay createAgent on a retryable DO error', async () => {
     const createAgent = vi.fn().mockRejectedValue(retryableError('DO transient'));
     const response = await platform.request(
       '/agents',
@@ -323,7 +323,7 @@ describe('platform agent config routes', () => {
     expect(createAgent).toHaveBeenCalledTimes(1);
   });
 
-  it('does not auto-retry deleteAgent on a retryable DO error', async () => {
+  it('does not replay deleteAgent on a retryable DO error', async () => {
     const deleteAgent = vi.fn().mockRejectedValue(retryableError('DO transient'));
     const response = await platform.request(
       '/agents/work?userId=user-1',
@@ -335,22 +335,21 @@ describe('platform agent config routes', () => {
     expect(deleteAgent).toHaveBeenCalledTimes(1);
   });
 
-  it('still auto-retries reads (listAgents) on a retryable DO error', async () => {
-    vi.useFakeTimers();
-    try {
-      const listAgents = vi
-        .fn()
-        .mockRejectedValueOnce(retryableError('DO transient'))
-        .mockResolvedValueOnce({ etag: 'e1', defaults: DEFAULTS_SUMMARY, agents: [] });
+  it('makes a single attempt for a read on a retryable DO error', async () => {
+    const listAgents = vi.fn().mockRejectedValue(retryableError('DO transient'));
+    const response = await platform.request('/agents?userId=user-1', {}, baseEnv({ listAgents }));
 
-      const requestPromise = platform.request('/agents?userId=user-1', {}, baseEnv({ listAgents }));
-      await vi.runAllTimersAsync();
-      const response = await requestPromise;
+    expect(response.status).toBe(500);
+    expect(listAgents).toHaveBeenCalledTimes(1);
+  });
 
-      expect(response.status).toBe(200);
-      expect(listAgents).toHaveBeenCalledTimes(2);
-    } finally {
-      vi.useRealTimers();
-    }
+  it('makes a single attempt when the DO reports overloaded', async () => {
+    const listAgents = vi
+      .fn()
+      .mockRejectedValue(Object.assign(new Error('DO overloaded'), { overloaded: true }));
+    const response = await platform.request('/agents?userId=user-1', {}, baseEnv({ listAgents }));
+
+    expect(response.status).toBe(500);
+    expect(listAgents).toHaveBeenCalledTimes(1);
   });
 });

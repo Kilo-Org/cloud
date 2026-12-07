@@ -20,6 +20,12 @@ vi.mock('cloudflare:workers', () => ({
   },
 }));
 
+// Node has no workerd retry layer; the DO's static retryable() block needs the
+// workerd-only module to exist.
+vi.mock('cloudflare:durable-objects', () => ({
+  retryable: () => {},
+}));
+
 // -- Mock fly/apps --
 vi.mock('../fly/apps', async () => {
   const { appNameFromUserId } = await vi.importActual('../fly/apps');
@@ -499,6 +505,29 @@ describe('ensureEnvKey', () => {
     await appDO.ensureEnvKey('user-1', undefined);
 
     expect(storage._store.get('flyAppName')).toBeUndefined();
+    expect(secretsClient.setAppSecret).not.toHaveBeenCalled();
+  });
+});
+
+describe('retryable read methods', () => {
+  it('repeats getEnvKey, getAppName and getDiagnostics without writes', async () => {
+    const { appDO, storage } = createAppDO();
+    await appDO.ensureApp('user-1');
+    vi.clearAllMocks();
+    const putSpy = vi.spyOn(storage, 'put');
+    const setAlarmSpy = vi.spyOn(storage, 'setAlarm');
+
+    const readAll = () =>
+      Promise.all([appDO.getEnvKey('user-1'), appDO.getAppName(), appDO.getDiagnostics()]);
+
+    const first = await readAll();
+    const second = await readAll();
+
+    expect(second).toEqual(first);
+    expect(first[0]).toBeTruthy();
+    expect(putSpy).not.toHaveBeenCalled();
+    expect(setAlarmSpy).not.toHaveBeenCalled();
+    expect(appsClient.getApp).not.toHaveBeenCalled();
     expect(secretsClient.setAppSecret).not.toHaveBeenCalled();
   });
 });

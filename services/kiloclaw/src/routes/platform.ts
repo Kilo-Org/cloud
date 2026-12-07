@@ -10,7 +10,6 @@ import { Hono } from 'hono';
 import type { Context } from 'hono';
 import * as fly from '../fly/client';
 import type { InstanceStatus } from '../durable-objects/kiloclaw-instance/types';
-import type { FileWriteResponse } from '../durable-objects/gateway-controller-types';
 import { isAgentConfigErrorEnvelope } from '../durable-objects/gateway-controller-types';
 import type { AppEnv } from '../types';
 import {
@@ -46,12 +45,7 @@ import {
 import { upsertCatalogVersion } from '../lib/catalog-registration';
 import { runScheduledActionNoticesSweep } from '../scheduled/scheduled-action-notices';
 import { flattenError, z } from 'zod';
-import {
-  KiloclawStartReasonSchema,
-  KiloclawStopReasonSchema,
-  withDORetry,
-  type DORetryConfig,
-} from '@kilocode/worker-utils';
+import { KiloclawStartReasonSchema, KiloclawStopReasonSchema } from '@kilocode/worker-utils';
 import { readBillingCorrelationHeaders } from '@kilocode/worker-utils/kiloclaw-billing-observability';
 import {
   getOrphanVolumeContextProtections,
@@ -415,49 +409,20 @@ export async function resolveInstanceDoKey(
 }
 
 /**
- * Create a fresh KiloClawInstance DO stub.
- * Returns a factory (not the stub itself) so withDORetry can get a fresh stub per attempt.
+ * Resolve the KiloClawInstance DO stub for a user (and optional instanceId).
+ *
+ * Callers make one attempt. Durable Object calls get native runtime retries,
+ * and the DO marks only its provably idempotent reads with retryable(); the
+ * route layer must not replay non-idempotent mutations.
  */
-async function instanceStubFactory(
+async function resolveInstanceStub(
   env: AppEnv['Bindings'],
   userId: string,
   instanceId?: string
-): Promise<() => KiloClawInstanceStub> {
+): Promise<KiloClawInstanceStub> {
   const doKey = await resolveInstanceDoKey(env, userId, instanceId);
-  return () => env.KILOCLAW_INSTANCE.get(env.KILOCLAW_INSTANCE.idFromName(doKey));
+  return env.KILOCLAW_INSTANCE.get(env.KILOCLAW_INSTANCE.idFromName(doKey));
 }
-
-async function withResolvedDORetry<TResult>(
-  env: AppEnv['Bindings'],
-  userId: string,
-  instanceId: string | undefined,
-  operation: (stub: KiloClawInstanceStub) => Promise<TResult>,
-  operationName: string,
-  config?: DORetryConfig
-): Promise<TResult> {
-  return withDORetry(
-    await instanceStubFactory(env, userId, instanceId),
-    operation,
-    operationName,
-    config
-  );
-}
-
-/**
- * Opt non-idempotent operations out of automatic DO retries. Cloudflare's
- * `.retryable` retries are only safe for idempotent operations: agent
- * create/delete are non-idempotent, and etag-guarded updates are not
- * response-idempotent, so an auto-replay after a lost-but-committed success
- * would surface a misleading agent_exists / agent_not_found / config_etag_conflict
- * for an action that already succeeded. With retries disabled, a transient DO
- * failure surfaces to the caller, who retries explicitly once state has settled
- * and the typed outcome is accurate. Reads keep the default retry.
- */
-const NO_DO_RETRY: DORetryConfig = {
-  maxAttempts: 1,
-  baseBackoffMs: 0,
-  maxBackoffMs: 0,
-};
 
 type ProvisionedInstanceRecord = {
   id: string;
@@ -787,13 +752,8 @@ async function requireProviderCapability(
     capabilities: Record<ProviderCapability, boolean>;
   };
   try {
-    metadata = await withResolvedDORetry(
-      c.env,
-      userId,
-      instanceId,
-      stub => stub.getProviderMetadata(),
-      'getProviderMetadata'
-    );
+    const stub = await resolveInstanceStub(c.env, userId, instanceId);
+    metadata = await stub.getProviderMetadata();
   } catch (error) {
     if (options?.failOpen) {
       console.warn(`[platform] ${operation}: provider capability lookup failed, proceeding`, error);
@@ -899,13 +859,8 @@ async function checkInstanceRunningState(
   userId: string,
   instanceId: string | undefined
 ): Promise<InstanceRunningCheck> {
-  const status = await withResolvedDORetry(
-    env,
-    userId,
-    instanceId,
-    stub => stub.getStatus(),
-    'getStatus'
-  );
+  const stub = await resolveInstanceStub(env, userId, instanceId);
+  const status = await stub.getStatus();
 
   // Layer 1: DO cached state says not running. Trust it (cheapest path).
   if (status.status !== 'running') {
@@ -1514,34 +1469,28 @@ platform.post('/provision', async c => {
       requestedInstanceType ??
       (shouldInsertInstanceRecord ? provisionEntitlement?.selfServiceInstanceType : undefined);
     freshProviderWorkStarted = shouldInsertInstanceRecord;
-    provision = await withResolvedDORetry(
-      c.env,
+    const stub = await resolveInstanceStub(c.env, userId, provisionedInstanceId);
+    provision = await stub.provision(
       userId,
-      provisionedInstanceId,
-      stub =>
-        stub.provision(
-          userId,
-          {
-            envVars,
-            encryptedSecrets,
-            channels,
-            kilocodeApiKey,
-            kilocodeApiKeyExpiresAt,
-            kilocodeDefaultModel,
-            userTimezone,
-            userLocation,
-            instanceType,
-            region,
-            pinnedImageTag,
-          },
-          {
-            instanceId: provisionedInstanceId,
-            orgId,
-            provider: selectedProvider,
-            freshProvision: shouldInsertInstanceRecord,
-          }
-        ),
-      'provision'
+      {
+        envVars,
+        encryptedSecrets,
+        channels,
+        kilocodeApiKey,
+        kilocodeApiKeyExpiresAt,
+        kilocodeDefaultModel,
+        userTimezone,
+        userLocation,
+        instanceType,
+        region,
+        pinnedImageTag,
+      },
+      {
+        instanceId: provisionedInstanceId,
+        orgId,
+        provider: selectedProvider,
+        freshProvision: shouldInsertInstanceRecord,
+      }
     );
     if (instanceId) {
       const activeAfterProvision = await getActiveProvisionContextInstance(c.env, userId, orgId);
@@ -1639,13 +1588,8 @@ platform.post('/provision', async c => {
         error: message,
         durationMs: performance.now() - insertStartedAt,
       });
-      await withResolvedDORetry(
-        c.env,
-        userId,
-        provisionedInstanceId,
-        stub => stub.destroy({ reason: 'bootstrap_cleanup_failure' }),
-        'destroy'
-      ).catch(destroyErr => {
+      const stub = await resolveInstanceStub(c.env, userId, provisionedInstanceId);
+      await stub.destroy({ reason: 'bootstrap_cleanup_failure' }).catch(destroyErr => {
         console.error(
           '[platform] Failed to destroy provisioned instance after bootstrap error:',
           destroyErr
@@ -1664,13 +1608,7 @@ platform.post('/provision', async c => {
         );
       });
       if (instanceMarkedDestroyed) {
-        await withResolvedDORetry(
-          c.env,
-          userId,
-          provisionedInstanceId,
-          stub => stub.allowProvisionReservationReleaseOnFinalize(),
-          'allowProvisionReservationReleaseOnFinalize'
-        ).catch(releaseSignalError => {
+        await stub.allowProvisionReservationReleaseOnFinalize().catch(releaseSignalError => {
           console.error(
             '[platform] Failed to confirm reservation cleanup release; DO will retry after Postgres confirmation:',
             releaseSignalError
@@ -1781,13 +1719,8 @@ platform.post('/provision', async c => {
         durationMs: performance.now() - bootstrapStartedAt,
       });
       if (shouldInsertInstanceRecord) {
-        await withResolvedDORetry(
-          c.env,
-          userId,
-          provisionedInstanceId,
-          stub => stub.destroy({ reason: 'bootstrap_cleanup_failure' }),
-          'destroy'
-        ).catch(destroyErr => {
+        const stub = await resolveInstanceStub(c.env, userId, provisionedInstanceId);
+        await stub.destroy({ reason: 'bootstrap_cleanup_failure' }).catch(destroyErr => {
           console.error(
             '[platform] Failed to destroy provisioned instance after subscription bootstrap error:',
             destroyErr
@@ -1806,13 +1739,7 @@ platform.post('/provision', async c => {
           );
         });
         if (instanceMarkedDestroyed) {
-          await withResolvedDORetry(
-            c.env,
-            userId,
-            provisionedInstanceId,
-            stub => stub.allowProvisionReservationReleaseOnFinalize(),
-            'allowProvisionReservationReleaseOnFinalize'
-          ).catch(releaseSignalError => {
+          await stub.allowProvisionReservationReleaseOnFinalize().catch(releaseSignalError => {
             console.error(
               '[platform] Failed to confirm reservation cleanup release; DO will retry after Postgres confirmation:',
               releaseSignalError
@@ -2098,21 +2025,15 @@ platform.patch('/kilocode-config', async c => {
   } = result.data;
 
   try {
-    const updated = await withResolvedDORetry(
-      c.env,
-      userId,
-      iidResult.instanceId,
-      stub =>
-        stub.updateKiloCodeConfig({
-          kilocodeApiKey,
-          kilocodeApiKeyExpiresAt,
-          kilocodeDefaultModel,
-          vectorMemoryEnabled,
-          vectorMemoryModel,
-          dreamingEnabled,
-        }),
-      'updateKiloCodeConfig'
-    );
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+    const updated = await stub.updateKiloCodeConfig({
+      kilocodeApiKey,
+      kilocodeApiKeyExpiresAt,
+      kilocodeDefaultModel,
+      vectorMemoryEnabled,
+      vectorMemoryModel,
+      dreamingEnabled,
+    });
     return c.json(updated, 200);
   } catch (err) {
     const { message, status } = sanitizeError(err, 'kilocode-config patch');
@@ -2130,13 +2051,8 @@ platform.patch('/web-search-config', async c => {
   const { userId, exaMode } = result.data;
 
   try {
-    const updated = await withResolvedDORetry(
-      c.env,
-      userId,
-      iidResult.instanceId,
-      stub => stub.updateWebSearchConfig({ exaMode }),
-      'updateWebSearchConfig'
-    );
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+    const updated = await stub.updateWebSearchConfig({ exaMode });
     return c.json(updated, 200);
   } catch (err) {
     const { message, status } = sanitizeError(err, 'web-search-config patch');
@@ -2154,13 +2070,8 @@ platform.patch('/channels', async c => {
   const { userId, channels } = result.data;
 
   try {
-    const updated = await withResolvedDORetry(
-      c.env,
-      userId,
-      iidResult.instanceId,
-      stub => stub.updateChannels(channels),
-      'updateChannels'
-    );
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+    const updated = await stub.updateChannels(channels);
     return c.json(updated, 200);
   } catch (err) {
     const { message, status } = sanitizeError(err, 'channels patch');
@@ -2192,13 +2103,8 @@ platform.patch('/exec-preset', async c => {
   const { userId, security, ask } = result.data;
 
   try {
-    const updated = await withResolvedDORetry(
-      c.env,
-      userId,
-      iidResult.instanceId,
-      stub => stub.updateExecPreset({ security, ask }),
-      'updateExecPreset'
-    );
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+    const updated = await stub.updateExecPreset({ security, ask });
     return c.json(updated, 200);
   } catch (err) {
     const { message, status } = sanitizeError(err, 'exec-preset patch');
@@ -2216,13 +2122,8 @@ platform.patch('/bot-identity', async c => {
   const { userId, botName, botNature, botVibe, botEmoji } = result.data;
 
   try {
-    const updated = await withResolvedDORetry(
-      c.env,
-      userId,
-      iidResult.instanceId,
-      stub => stub.updateBotIdentity({ botName, botNature, botVibe, botEmoji }),
-      'updateBotIdentity'
-    );
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+    const updated = await stub.updateBotIdentity({ botName, botNature, botVibe, botEmoji });
     return c.json(updated, 200);
   } catch (err) {
     const { message, status } = sanitizeError(err, 'bot-identity patch');
@@ -2245,13 +2146,8 @@ platform.post('/google-credentials', async c => {
   const { userId, googleCredentials } = result.data;
 
   try {
-    const updated = await withResolvedDORetry(
-      c.env,
-      userId,
-      iidResult.instanceId,
-      stub => stub.updateGoogleCredentials(googleCredentials),
-      'updateGoogleCredentials'
-    );
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+    const updated = await stub.updateGoogleCredentials(googleCredentials);
     return c.json(updated, 200);
   } catch (err) {
     const { message, status } = sanitizeError(err, 'google-credentials');
@@ -2267,13 +2163,8 @@ platform.delete('/google-credentials', async c => {
   if ('error' in iidResult) return iidResult.error;
 
   try {
-    const updated = await withResolvedDORetry(
-      c.env,
-      userId,
-      iidResult.instanceId,
-      stub => stub.clearGoogleCredentials(),
-      'clearGoogleCredentials'
-    );
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+    const updated = await stub.clearGoogleCredentials();
     return c.json(updated, 200);
   } catch (err) {
     const { message, status } = sanitizeError(err, 'google-credentials delete');
@@ -2291,13 +2182,8 @@ platform.post('/gmail-notifications', async c => {
   const { userId } = result.data;
 
   try {
-    const updated = await withResolvedDORetry(
-      c.env,
-      userId,
-      iidResult.instanceId,
-      stub => stub.updateGmailNotifications(true),
-      'enableGmailNotifications'
-    );
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+    const updated = await stub.updateGmailNotifications(true);
     return c.json(updated, 200);
   } catch (err) {
     const { message, status } = sanitizeError(err, 'gmail-notifications enable');
@@ -2313,13 +2199,8 @@ platform.delete('/gmail-notifications', async c => {
   if ('error' in iidResult) return iidResult.error;
 
   try {
-    const updated = await withResolvedDORetry(
-      c.env,
-      userId,
-      iidResult.instanceId,
-      stub => stub.updateGmailNotifications(false),
-      'disableGmailNotifications'
-    );
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+    const updated = await stub.updateGmailNotifications(false);
     return c.json(updated, 200);
   } catch (err) {
     const { message, status } = sanitizeError(err, 'gmail-notifications disable');
@@ -2342,21 +2223,15 @@ platform.post('/google-oauth-connection', async c => {
   const { userId, googleOAuthConnection } = result.data;
 
   try {
-    const updated = await withResolvedDORetry(
-      c.env,
-      userId,
-      iidResult.instanceId,
-      stub =>
-        stub.updateGoogleOAuthConnection({
-          status: googleOAuthConnection.status,
-          accountEmail: googleOAuthConnection.accountEmail,
-          accountSubject: googleOAuthConnection.accountSubject,
-          scopes: googleOAuthConnection.scopes,
-          capabilities: googleOAuthConnection.capabilities,
-          lastError: googleOAuthConnection.lastError,
-        }),
-      'updateGoogleOAuthConnection'
-    );
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+    const updated = await stub.updateGoogleOAuthConnection({
+      status: googleOAuthConnection.status,
+      accountEmail: googleOAuthConnection.accountEmail,
+      accountSubject: googleOAuthConnection.accountSubject,
+      scopes: googleOAuthConnection.scopes,
+      capabilities: googleOAuthConnection.capabilities,
+      lastError: googleOAuthConnection.lastError,
+    });
     return c.json(updated, 200);
   } catch (err) {
     const { message, status } = sanitizeError(err, 'google-oauth-connection');
@@ -2372,13 +2247,8 @@ platform.delete('/google-oauth-connection', async c => {
   if ('error' in iidResult) return iidResult.error;
 
   try {
-    const updated = await withResolvedDORetry(
-      c.env,
-      userId,
-      iidResult.instanceId,
-      stub => stub.clearGoogleOAuthConnection(),
-      'clearGoogleOAuthConnection'
-    );
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+    const updated = await stub.clearGoogleOAuthConnection();
     return c.json(updated, 200);
   } catch (err) {
     const { message, status } = sanitizeError(err, 'google-oauth-connection delete');
@@ -2397,13 +2267,8 @@ platform.post('/gmail-history-id', async c => {
   const { userId, historyId } = result.data;
 
   try {
-    await withResolvedDORetry(
-      c.env,
-      userId,
-      iidResult.instanceId,
-      stub => stub.updateGmailHistoryId(historyId),
-      'updateGmailHistoryId'
-    );
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+    await stub.updateGmailHistoryId(historyId);
     return c.json({ ok: true }, 200);
   } catch (err) {
     const { message, status } = sanitizeError(err, 'gmail-history-id update');
@@ -2420,13 +2285,8 @@ platform.get('/gmail-oidc-email', async c => {
   if ('error' in iidResult) return iidResult.error;
 
   try {
-    const result = await withResolvedDORetry(
-      c.env,
-      userId,
-      iidResult.instanceId,
-      stub => stub.getGmailOidcEmail(),
-      'getGmailOidcEmail'
-    );
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+    const result = await stub.getGmailOidcEmail();
     return c.json(result);
   } catch (err) {
     const { message, status } = sanitizeError(err, 'gmail-oidc-email');
@@ -2444,13 +2304,8 @@ platform.patch('/secrets', async c => {
   const { userId, secrets, meta } = result.data;
 
   try {
-    const updated = await withResolvedDORetry(
-      c.env,
-      userId,
-      iidResult.instanceId,
-      stub => stub.updateSecrets(secrets, meta),
-      'updateSecrets'
-    );
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+    const updated = await stub.updateSecrets(secrets, meta);
     return c.json(updated, 200);
   } catch (err) {
     const { message, status } = sanitizeError(err, 'secrets patch');
@@ -2468,13 +2323,8 @@ platform.get('/pairing', async c => {
   const forceRefresh = c.req.query('refresh') === 'true';
 
   try {
-    const pairing = await withResolvedDORetry(
-      c.env,
-      userId,
-      iidResult.instanceId,
-      stub => stub.listPairingRequests(forceRefresh),
-      'listPairingRequests'
-    );
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+    const pairing = await stub.listPairingRequests(forceRefresh);
     return c.json(pairing, 200);
   } catch (err) {
     const { message, status } = sanitizeError(err, 'pairing list');
@@ -2498,13 +2348,8 @@ platform.post('/pairing/approve', async c => {
   const { userId, channel, code } = result.data;
 
   try {
-    const approved = await withResolvedDORetry(
-      c.env,
-      userId,
-      iidResult.instanceId,
-      stub => stub.approvePairingRequest(channel, code),
-      'approvePairingRequest'
-    );
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+    const approved = await stub.approvePairingRequest(channel, code);
     return c.json(approved, approved.success ? 200 : 500);
   } catch (err) {
     const { message, status } = sanitizeError(err, 'pairing approve');
@@ -2522,13 +2367,8 @@ platform.get('/device-pairing', async c => {
   const forceRefresh = c.req.query('refresh') === 'true';
 
   try {
-    const pairing = await withResolvedDORetry(
-      c.env,
-      userId,
-      iidResult.instanceId,
-      stub => stub.listDevicePairingRequests(forceRefresh),
-      'listDevicePairingRequests'
-    );
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+    const pairing = await stub.listDevicePairingRequests(forceRefresh);
     return c.json(pairing, 200);
   } catch (err) {
     const { message, status } = sanitizeError(err, 'device pairing list');
@@ -2551,13 +2391,8 @@ platform.post('/device-pairing/approve', async c => {
   const { userId, requestId } = result.data;
 
   try {
-    const approved = await withResolvedDORetry(
-      c.env,
-      userId,
-      iidResult.instanceId,
-      stub => stub.approveDevicePairingRequest(requestId),
-      'approveDevicePairingRequest'
-    );
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+    const approved = await stub.approveDevicePairingRequest(requestId);
     return c.json(approved, approved.success ? 200 : 500);
   } catch (err) {
     const { message, status } = sanitizeError(err, 'device pairing approve');
@@ -2578,13 +2413,8 @@ platform.get('/gateway/status', async c => {
     const sentinel = await shortCircuitIfNotRunning(c.env, userId, iidResult.instanceId);
     if (sentinel) return sentinel;
 
-    const gatewayStatus = await withResolvedDORetry(
-      c.env,
-      userId,
-      iidResult.instanceId,
-      stub => stub.getGatewayProcessStatus(),
-      'getGatewayProcessStatus'
-    );
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+    const gatewayStatus = await stub.getGatewayProcessStatus();
     return c.json(gatewayStatus, 200);
   } catch (err) {
     const { message, status } = sanitizeError(err, 'gateway status');
@@ -2614,13 +2444,8 @@ platform.get('/gateway/ready', async c => {
       return c.json({ ready: false, reason: 'instance_not_running', status: check.status }, 200);
     }
 
-    const result = await withResolvedDORetry(
-      c.env,
-      userId,
-      iidResult.instanceId,
-      stub => stub.getGatewayReady(),
-      'getGatewayReady'
-    );
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+    const result = await stub.getGatewayReady();
     return c.json(result ?? { ready: false, error: 'controller too old' }, 200);
   } catch (err) {
     const { message } = sanitizeError(err, 'gateway ready');
@@ -2641,13 +2466,8 @@ platform.get('/controller-version', async c => {
     const sentinel = await shortCircuitIfNotRunning(c.env, userId, iidResult.instanceId);
     if (sentinel) return sentinel;
 
-    const result = await withResolvedDORetry(
-      c.env,
-      userId,
-      iidResult.instanceId,
-      stub => stub.getControllerVersion(),
-      'getControllerVersion'
-    );
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+    const result = await stub.getControllerVersion();
     // null means the controller is too old to have /_kilo/version
     return c.json(result ?? { version: null, commit: null }, 200);
   } catch (err) {
@@ -2666,13 +2486,8 @@ platform.post('/gateway/start', async c => {
   if ('error' in iidResult) return iidResult.error;
 
   try {
-    const response = await withResolvedDORetry(
-      c.env,
-      result.data.userId,
-      iidResult.instanceId,
-      stub => stub.startGatewayProcess(),
-      'startGatewayProcess'
-    );
+    const stub = await resolveInstanceStub(c.env, result.data.userId, iidResult.instanceId);
+    const response = await stub.startGatewayProcess();
     return c.json(response, 200);
   } catch (err) {
     const { message, status } = sanitizeError(err, 'gateway start');
@@ -2688,13 +2503,8 @@ platform.post('/gateway/stop', async c => {
   if ('error' in iidResult) return iidResult.error;
 
   try {
-    const response = await withResolvedDORetry(
-      c.env,
-      result.data.userId,
-      iidResult.instanceId,
-      stub => stub.stopGatewayProcess(),
-      'stopGatewayProcess'
-    );
+    const stub = await resolveInstanceStub(c.env, result.data.userId, iidResult.instanceId);
+    const response = await stub.stopGatewayProcess();
     return c.json(response, 200);
   } catch (err) {
     const { message, status } = sanitizeError(err, 'gateway stop');
@@ -2710,13 +2520,8 @@ platform.post('/gateway/restart', async c => {
   if ('error' in iidResult) return iidResult.error;
 
   try {
-    const response = await withResolvedDORetry(
-      c.env,
-      result.data.userId,
-      iidResult.instanceId,
-      stub => stub.restartGatewayProcess(),
-      'restartGatewayProcess'
-    );
+    const stub = await resolveInstanceStub(c.env, result.data.userId, iidResult.instanceId);
+    const response = await stub.restartGatewayProcess();
     return c.json(response, 200);
   } catch (err) {
     const { message, status } = sanitizeError(err, 'gateway restart');
@@ -2739,13 +2544,8 @@ platform.post('/config/restore', async c => {
   const { userId, version } = result.data;
 
   try {
-    const response = await withResolvedDORetry(
-      c.env,
-      userId,
-      iidResult.instanceId,
-      stub => stub.restoreConfig(version),
-      'restoreConfig'
-    );
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+    const response = await stub.restoreConfig(version);
     return c.json(response, 200);
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Unknown error';
@@ -2766,13 +2566,8 @@ platform.get('/openclaw-config', async c => {
   if ('error' in iidResult) return iidResult.error;
 
   try {
-    const config = await withResolvedDORetry(
-      c.env,
-      userId,
-      iidResult.instanceId,
-      stub => stub.getOpenclawConfig(),
-      'getOpenclawConfig'
-    );
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+    const config = await stub.getOpenclawConfig();
     if (!config) {
       return jsonError('Failed to get OpenClaw config', 404, 'controller_route_unavailable');
     }
@@ -2800,13 +2595,8 @@ platform.post('/openclaw-config', async c => {
   const { userId, config, etag } = result.data;
 
   try {
-    const response = await withResolvedDORetry(
-      c.env,
-      userId,
-      iidResult.instanceId,
-      stub => stub.replaceConfigOnMachine(config, etag),
-      'replaceConfigOnMachine'
-    );
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+    const response = await stub.replaceConfigOnMachine(config, etag);
     if (!response) {
       return jsonError('Failed to update OpenClaw config', 404, 'controller_route_unavailable');
     }
@@ -2833,13 +2623,8 @@ platform.patch('/openclaw-config', async c => {
   const { userId, patch } = result.data;
 
   try {
-    const response = await withResolvedDORetry(
-      c.env,
-      userId,
-      iidResult.instanceId,
-      stub => stub.patchOpenclawConfig(patch),
-      'patchOpenclawConfig'
-    );
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+    const response = await stub.patchOpenclawConfig(patch);
     return c.json(response, 200);
   } catch (err) {
     const { message, status, code } = sanitizeOpenclawConfigError(err, 'openclaw-config patch');
@@ -2864,13 +2649,8 @@ platform.get('/agents', async c => {
   if ('error' in iidResult) return iidResult.error;
 
   try {
-    const response = await withResolvedDORetry(
-      c.env,
-      userId,
-      iidResult.instanceId,
-      stub => stub.listAgents().then(r => r),
-      'listAgents'
-    );
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+    const response = await stub.listAgents().then(r => r);
     if (isAgentConfigErrorEnvelope(response)) {
       const { message, status, code } = reconstructAgentError('agents list', response.agentError);
       return jsonError(message, status, code);
@@ -2894,13 +2674,8 @@ platform.get('/agents/:agentId', async c => {
   const agentId = c.req.param('agentId');
 
   try {
-    const response = await withResolvedDORetry(
-      c.env,
-      userId,
-      iidResult.instanceId,
-      stub => stub.getAgent(agentId).then(r => r),
-      'getAgent'
-    );
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+    const response = await stub.getAgent(agentId).then(r => r);
     if (isAgentConfigErrorEnvelope(response)) {
       const { message, status, code } = reconstructAgentError('agent read', response.agentError);
       return jsonError(message, status, code);
@@ -2928,14 +2703,8 @@ platform.post('/agents', async c => {
   const { userId, agent } = result.data;
 
   try {
-    const response = await withResolvedDORetry(
-      c.env,
-      userId,
-      iidResult.instanceId,
-      stub => stub.createAgent(agent).then(r => r),
-      'createAgent',
-      NO_DO_RETRY
-    );
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+    const response = await stub.createAgent(agent).then(r => r);
     if (isAgentConfigErrorEnvelope(response)) {
       const { message, status, code } = reconstructAgentError('agent create', response.agentError);
       return jsonError(message, status, code);
@@ -2964,14 +2733,8 @@ platform.patch('/agents/:agentId', async c => {
   const { userId, patch } = result.data;
 
   try {
-    const response = await withResolvedDORetry(
-      c.env,
-      userId,
-      iidResult.instanceId,
-      stub => stub.updateAgent(agentId, patch).then(r => r),
-      'updateAgent',
-      NO_DO_RETRY
-    );
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+    const response = await stub.updateAgent(agentId, patch).then(r => r);
     if (isAgentConfigErrorEnvelope(response)) {
       const { message, status, code } = reconstructAgentError('agent update', response.agentError);
       return jsonError(message, status, code);
@@ -2999,14 +2762,8 @@ platform.patch('/agent-defaults', async c => {
   const { userId, patch } = result.data;
 
   try {
-    const response = await withResolvedDORetry(
-      c.env,
-      userId,
-      iidResult.instanceId,
-      stub => stub.updateAgentDefaults(patch).then(r => r),
-      'updateAgentDefaults',
-      NO_DO_RETRY
-    );
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+    const response = await stub.updateAgentDefaults(patch).then(r => r);
     if (isAgentConfigErrorEnvelope(response)) {
       const { message, status, code } = reconstructAgentError(
         'agent-defaults update',
@@ -3033,14 +2790,8 @@ platform.delete('/agents/:agentId', async c => {
   const agentId = c.req.param('agentId');
 
   try {
-    const response = await withResolvedDORetry(
-      c.env,
-      userId,
-      iidResult.instanceId,
-      stub => stub.deleteAgent(agentId).then(r => r),
-      'deleteAgent',
-      NO_DO_RETRY
-    );
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+    const response = await stub.deleteAgent(agentId).then(r => r);
     if (isAgentConfigErrorEnvelope(response)) {
       const { message, status, code } = reconstructAgentError('agent delete', response.agentError);
       return jsonError(message, status, code);
@@ -3069,14 +2820,8 @@ platform.put('/agents/:agentId/bindings', async c => {
   const { userId, bindings } = result.data;
 
   try {
-    const response = await withResolvedDORetry(
-      c.env,
-      userId,
-      iidResult.instanceId,
-      stub => stub.updateAgentBindings(agentId, bindings).then(r => r),
-      'updateAgentBindings',
-      NO_DO_RETRY
-    );
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+    const response = await stub.updateAgentBindings(agentId, bindings).then(r => r);
     if (isAgentConfigErrorEnvelope(response)) {
       const { message, status, code } = reconstructAgentError(
         'agent bindings update',
@@ -3182,13 +2927,8 @@ platform.get('/morning-briefing/status', async c => {
     const sentinel = await shortCircuitIfNotRunning(c.env, userId, iidResult.instanceId);
     if (sentinel) return sentinel;
 
-    const result = await withResolvedDORetry(
-      c.env,
-      userId,
-      iidResult.instanceId,
-      stub => stub.getMorningBriefingStatus(),
-      'getMorningBriefingStatus'
-    );
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+    const result = await stub.getMorningBriefingStatus();
     if (!result) {
       // Controller predates this route. The dashboard polls status every 30s,
       // so a 404 here would generate continuous user-facing errors. Return a
@@ -3235,14 +2975,9 @@ platform.post('/morning-briefing/enable', async c => {
 
   const { userId, cron, timezone } = result.data;
   try {
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
     const response = await withMorningBriefingWarmupRetry(() =>
-      withResolvedDORetry(
-        c.env,
-        userId,
-        iidResult.instanceId,
-        stub => stub.enableMorningBriefing({ cron, timezone }),
-        'enableMorningBriefing'
-      )
+      stub.enableMorningBriefing({ cron, timezone })
     );
     if (!response) {
       return jsonError(
@@ -3269,15 +3004,8 @@ platform.post('/morning-briefing/disable', async c => {
   if ('error' in iidResult) return iidResult.error;
 
   try {
-    const response = await withMorningBriefingWarmupRetry(() =>
-      withResolvedDORetry(
-        c.env,
-        result.data.userId,
-        iidResult.instanceId,
-        stub => stub.disableMorningBriefing(),
-        'disableMorningBriefing'
-      )
-    );
+    const stub = await resolveInstanceStub(c.env, result.data.userId, iidResult.instanceId);
+    const response = await withMorningBriefingWarmupRetry(() => stub.disableMorningBriefing());
     if (!response) {
       return jsonError(
         'Morning Briefing unavailable (controller too old)',
@@ -3304,14 +3032,9 @@ platform.post('/morning-briefing/interests', async c => {
 
   const { userId, topics } = result.data;
   try {
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
     const response = await withMorningBriefingWarmupRetry(() =>
-      withResolvedDORetry(
-        c.env,
-        userId,
-        iidResult.instanceId,
-        stub => stub.updateBriefingInterests({ topics }),
-        'updateBriefingInterests'
-      )
+      stub.updateBriefingInterests({ topics })
     );
     if (!response) {
       return jsonError(
@@ -3343,14 +3066,9 @@ platform.post('/morning-briefing/user-location', async c => {
   const { userId, userLocation } = result.data;
   const normalized = userLocation === null ? null : userLocation.length > 0 ? userLocation : null;
   try {
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
     const response = await withMorningBriefingWarmupRetry(() =>
-      withResolvedDORetry(
-        c.env,
-        userId,
-        iidResult.instanceId,
-        stub => stub.updateUserLocation({ userLocation: normalized }),
-        'updateUserLocation'
-      )
+      stub.updateUserLocation({ userLocation: normalized })
     );
     if (!response) {
       return jsonError(
@@ -3380,17 +3098,10 @@ platform.post('/morning-briefing/run', async c => {
   if ('error' in iidResult) return iidResult.error;
 
   try {
-    const response = await withMorningBriefingWarmupRetry(
-      () =>
-        withResolvedDORetry(
-          c.env,
-          result.data.userId,
-          iidResult.instanceId,
-          stub => stub.runMorningBriefing(),
-          'runMorningBriefing'
-        ),
-      { includeTimeout: false }
-    );
+    const stub = await resolveInstanceStub(c.env, result.data.userId, iidResult.instanceId);
+    const response = await withMorningBriefingWarmupRetry(() => stub.runMorningBriefing(), {
+      includeTimeout: false,
+    });
     if (!response) {
       return jsonError(
         'Morning Briefing unavailable (controller too old)',
@@ -3428,15 +3139,9 @@ platform.post('/morning-briefing/onboarding-briefing', async c => {
   if ('error' in iidResult) return iidResult.error;
 
   try {
+    const stub = await resolveInstanceStub(c.env, result.data.userId, iidResult.instanceId);
     const response = await withMorningBriefingWarmupRetry(
-      () =>
-        withResolvedDORetry(
-          c.env,
-          result.data.userId,
-          iidResult.instanceId,
-          stub => stub.startOnboardingBriefing(result.data.settingsHref),
-          'startOnboardingBriefing'
-        ),
+      () => stub.startOnboardingBriefing(result.data.settingsHref),
       { includeTimeout: false }
     );
     if (!response) {
@@ -3474,13 +3179,8 @@ platform.get('/morning-briefing/read/:day', async c => {
   if ('error' in iidResult) return iidResult.error;
 
   try {
-    const response = await withResolvedDORetry(
-      c.env,
-      userId,
-      iidResult.instanceId,
-      stub => stub.readMorningBriefing(day),
-      'readMorningBriefing'
-    );
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+    const response = await stub.readMorningBriefing(day);
     if (!response) {
       return jsonError(
         'Morning Briefing unavailable (controller too old)',
@@ -3509,13 +3209,8 @@ platform.get('/files/tree', async c => {
   if ('error' in iidResult) return iidResult.error;
 
   try {
-    const result = await withResolvedDORetry(
-      c.env,
-      userId,
-      iidResult.instanceId,
-      stub => stub.getFileTree(filePath),
-      'getFileTree'
-    );
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+    const result = await stub.getFileTree(filePath);
     if (!result) {
       return jsonError(
         'File browsing not available (controller too old)',
@@ -3544,13 +3239,8 @@ platform.get('/files/read', async c => {
   if ('error' in iidResult) return iidResult.error;
 
   try {
-    const result = await withResolvedDORetry(
-      c.env,
-      userId,
-      iidResult.instanceId,
-      stub => stub.readFile(filePath),
-      'readFile'
-    );
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+    const result = await stub.readFile(filePath);
     if (!result) {
       return jsonError(
         'File reading not available (controller too old)',
@@ -3607,13 +3297,8 @@ platform.post('/files/write', async c => {
 
   const { userId, path: filePath, content, etag } = result.data;
   try {
-    const response = await withResolvedDORetry(
-      c.env,
-      userId,
-      iidResult.instanceId,
-      stub => stub.writeFile(filePath, content, etag),
-      'writeFile'
-    );
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+    const response = await stub.writeFile(filePath, content, etag);
     if (!response) {
       return jsonError(
         'File writing not available (controller too old)',
@@ -3637,13 +3322,8 @@ platform.post('/files/write-openclaw-config', async c => {
 
   const { userId, content, etag, mode } = result.data;
   try {
-    const response = await withResolvedDORetry<FileWriteResponse | null>(
-      c.env,
-      userId,
-      iidResult.instanceId,
-      stub => stub.writeOpenclawConfigFile(content, etag, mode),
-      'writeOpenclawConfigFile'
-    );
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+    const response = await stub.writeOpenclawConfigFile(content, etag, mode);
     if (!response) {
       return jsonError(
         'OpenClaw validation-aware writing not available (controller too old)',
@@ -3671,25 +3351,14 @@ platform.post('/files/import-openclaw-workspace', async c => {
   const { userId, files } = result.data;
 
   try {
-    const status = await withResolvedDORetry(
-      c.env,
-      userId,
-      iidResult.instanceId,
-      stub => stub.getStatus(),
-      'getStatus'
-    );
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+    const status = await stub.getStatus();
 
     if (status.status !== 'running') {
       return jsonError('Instance is not running', 503, 'instance_not_running');
     }
 
-    const response = await withResolvedDORetry(
-      c.env,
-      userId,
-      iidResult.instanceId,
-      stub => stub.importOpenclawWorkspace(files),
-      'importOpenclawWorkspace'
-    );
+    const response = await stub.importOpenclawWorkspace(files);
     if (!response) {
       return jsonError(
         'OpenClaw import not available (controller too old)',
@@ -3729,25 +3398,14 @@ platform.post('/files/export-openclaw-workspace', async c => {
   }
 
   try {
-    const status = await withResolvedDORetry(
-      c.env,
-      userId,
-      iidResult.instanceId,
-      stub => stub.getStatus(),
-      'getStatus'
-    );
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+    const status = await stub.getStatus();
 
     if (status.status !== 'running') {
       return jsonError('Instance is not running', 503, 'instance_not_running');
     }
 
-    const exportResult = await withResolvedDORetry(
-      c.env,
-      userId,
-      iidResult.instanceId,
-      stub => stub.exportOpenclawWorkspace({ format, password }),
-      'exportOpenclawWorkspace'
-    );
+    const exportResult = await stub.exportOpenclawWorkspace({ format, password });
     if (!exportResult) {
       return jsonError(
         'OpenClaw export not available (controller too old)',
@@ -3780,13 +3438,8 @@ platform.post('/doctor', async c => {
   if ('error' in iidResult) return iidResult.error;
 
   try {
-    const doctor = await withResolvedDORetry(
-      c.env,
-      result.data.userId,
-      iidResult.instanceId,
-      stub => stub.runDoctor(),
-      'runDoctor'
-    );
+    const stub = await resolveInstanceStub(c.env, result.data.userId, iidResult.instanceId);
+    const doctor = await stub.runDoctor();
     return c.json(doctor, 200);
   } catch (err) {
     const { message, status } = sanitizeError(err, 'doctor');
@@ -3815,16 +3468,11 @@ platform.post('/doctor-controller/start', async c => {
     // The DO returns a discriminated union: success | { conflict } | null.
     // `.then(r => r)` collapses CF Workers' RPC Promise wrapping back to a
     // plain Promise union (same pattern as startKiloCliRun).
-    const response = await withResolvedDORetry(
-      c.env,
-      result.data.userId,
-      iidResult.instanceId,
-      // Default is `true` to match the Fly-exec flow (which always passed
-      // --fix) and the admin UI checkbox default. Explicit `false` opts into
-      // read-only diagnostics.
-      stub => stub.startDoctorViaController(result.data.fix ?? true).then(r => r),
-      'startDoctorViaController'
-    );
+    const stub = await resolveInstanceStub(c.env, result.data.userId, iidResult.instanceId);
+    // Default is `true` to match the Fly-exec flow (which always passed
+    // --fix) and the admin UI checkbox default. Explicit `false` opts into
+    // read-only diagnostics.
+    const response = await stub.startDoctorViaController(result.data.fix ?? true).then(r => r);
     if (!response) {
       return jsonError(
         'Doctor runner not available (controller too old)',
@@ -3851,13 +3499,8 @@ platform.get('/doctor-controller/status', async c => {
   if ('error' in iidResult) return iidResult.error;
 
   try {
-    const response = await withResolvedDORetry(
-      c.env,
-      userId,
-      iidResult.instanceId,
-      stub => stub.getDoctorViaControllerStatus().then(r => r),
-      'getDoctorViaControllerStatus'
-    );
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+    const response = await stub.getDoctorViaControllerStatus().then(r => r);
     if (!response) {
       return jsonError(
         'Doctor runner not available (controller too old)',
@@ -3882,13 +3525,8 @@ platform.post('/doctor-controller/cancel', async c => {
   if ('error' in iidResult) return iidResult.error;
 
   try {
-    const response = await withResolvedDORetry(
-      c.env,
-      result.data.userId,
-      iidResult.instanceId,
-      stub => stub.cancelDoctorViaController().then(r => r),
-      'cancelDoctorViaController'
-    );
+    const stub = await resolveInstanceStub(c.env, result.data.userId, iidResult.instanceId);
+    const response = await stub.cancelDoctorViaController().then(r => r);
     if (!response) {
       return jsonError(
         'Doctor runner not available (controller too old)',
@@ -3921,13 +3559,8 @@ platform.post('/kilo-cli-run/start', async c => {
     // CF Workers' RPC type wrapping turns this into `Promise<A> | Promise<B>`
     // instead of `Promise<A | B>`, which breaks narrowing. The `.then(r => r)`
     // collapses the RPC wrapper back to a plain Promise union.
-    const response = await withResolvedDORetry(
-      c.env,
-      result.data.userId,
-      iidResult.instanceId,
-      stub => stub.startKiloCliRun(result.data.prompt).then(r => r),
-      'startKiloCliRun'
-    );
+    const stub = await resolveInstanceStub(c.env, result.data.userId, iidResult.instanceId);
+    const response = await stub.startKiloCliRun(result.data.prompt).then(r => r);
     if (!response) {
       return jsonError(
         'Kilo CLI agent not available (controller too old)',
@@ -3951,13 +3584,8 @@ platform.get('/kilo-cli-run/status', async c => {
   if ('error' in iidResult) return iidResult.error;
 
   try {
-    const response = await withResolvedDORetry(
-      c.env,
-      userId,
-      iidResult.instanceId,
-      stub => stub.getKiloCliRunStatus(),
-      'getKiloCliRunStatus'
-    );
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+    const response = await stub.getKiloCliRunStatus();
     return c.json(response, 200);
   } catch (err) {
     const { message, status } = sanitizeError(err, 'kilo-cli-run status');
@@ -3974,13 +3602,8 @@ platform.post('/kilo-cli-run/cancel', async c => {
   try {
     // The DO returns a discriminated union: success | { conflict }.
     // See startKiloCliRun for the same pattern and the reason for .then(r => r).
-    const response = await withResolvedDORetry(
-      c.env,
-      result.data.userId,
-      iidResult.instanceId,
-      stub => stub.cancelKiloCliRun().then(r => r),
-      'cancelKiloCliRun'
-    );
+    const stub = await resolveInstanceStub(c.env, result.data.userId, iidResult.instanceId);
+    const response = await stub.cancelKiloCliRun().then(r => r);
     const conflictResponse = kiloCliRunConflictResponse(response);
     if (conflictResponse) return conflictResponse;
     return c.json(response, 200);
@@ -4016,13 +3639,8 @@ async function handleStartRequest(c: Context<AppEnv>, mode: 'sync' | 'async') {
     const asyncStartOptions = result.data.reason ? { reason: result.data.reason } : undefined;
 
     if (mode === 'async') {
-      await withResolvedDORetry(
-        c.env,
-        result.data.userId,
-        instanceId,
-        stub => stub.startAsync(result.data.userId, asyncStartOptions),
-        'startAsync'
-      );
+      const stub = await resolveInstanceStub(c.env, result.data.userId, instanceId);
+      await stub.startAsync(result.data.userId, asyncStartOptions);
 
       writeEvent(c.env, {
         event: 'instance.async_start_requested',
@@ -4035,13 +3653,8 @@ async function handleStartRequest(c: Context<AppEnv>, mode: 'sync' | 'async') {
       return c.json({ ok: true });
     }
 
-    const startResult = await withResolvedDORetry(
-      c.env,
-      result.data.userId,
-      instanceId,
-      stub => stub.start(result.data.userId, startOptions),
-      'start'
-    );
+    const stub = await resolveInstanceStub(c.env, result.data.userId, instanceId);
+    const startResult = await stub.start(result.data.userId, startOptions);
 
     if (startResult.currentStatus === 'running') {
       writeEvent(c.env, {
@@ -4089,13 +3702,8 @@ platform.post('/force-retry-recovery', async c => {
   const startedAt = performance.now();
 
   try {
-    const { ok } = await withResolvedDORetry(
-      c.env,
-      result.data.userId,
-      iidResult.instanceId,
-      stub => stub.forceRetryRecovery(),
-      'forceRetryRecovery'
-    );
+    const stub = await resolveInstanceStub(c.env, result.data.userId, iidResult.instanceId);
+    const { ok } = await stub.forceRetryRecovery();
     writeEvent(c.env, {
       event: 'instance.force_retry_recovery_succeeded',
       delivery: 'http',
@@ -4126,13 +3734,8 @@ platform.post('/cleanup-recovery-previous-volume', async c => {
   if ('error' in iidResult) return iidResult.error;
 
   try {
-    const response = await withResolvedDORetry(
-      c.env,
-      result.data.userId,
-      iidResult.instanceId,
-      stub => stub.cleanupRecoveryPreviousVolume(),
-      'cleanupRecoveryPreviousVolume'
-    );
+    const stub = await resolveInstanceStub(c.env, result.data.userId, iidResult.instanceId);
+    const response = await stub.cleanupRecoveryPreviousVolume();
     return c.json(response);
   } catch (err) {
     const { message, status } = sanitizeError(err, 'cleanup-recovery-previous-volume');
@@ -4154,13 +3757,8 @@ platform.post('/stop', async c => {
 
   try {
     const stopOptions = result.data.reason ? { reason: result.data.reason } : undefined;
-    const stopResult = await withResolvedDORetry(
-      c.env,
-      result.data.userId,
-      instanceId,
-      stub => stub.stop(stopOptions),
-      'stop'
-    );
+    const stub = await resolveInstanceStub(c.env, result.data.userId, instanceId);
+    const stopResult = await stub.stop(stopOptions);
     return c.json({ ok: true, ...stopResult });
   } catch (err) {
     const { message, status } = sanitizeError(err, 'stop');
@@ -4183,7 +3781,7 @@ platform.post('/destroy', async c => {
   let orgId: string | null = null;
   if (instanceId) {
     try {
-      const statusStub = (await instanceStubFactory(c.env, userId, instanceId))();
+      const statusStub = c.env.KILOCLAW_INSTANCE.get(c.env.KILOCLAW_INSTANCE.idFromName(doKey));
       const status = await statusStub.getStatus();
       orgId = status.orgId;
     } catch {
@@ -4198,13 +3796,8 @@ platform.post('/destroy', async c => {
 
   try {
     const destroyOptions = result.data.reason ? { reason: result.data.reason } : undefined;
-    const destroyResult = await withResolvedDORetry(
-      c.env,
-      userId,
-      instanceId,
-      stub => stub.destroy(destroyOptions),
-      'destroy'
-    );
+    const stub = await resolveInstanceStub(c.env, userId, instanceId);
+    const destroyResult = await stub.destroy(destroyOptions);
 
     // Remove the instance from the registry (best-effort).
     // When instanceId is provided, destroy by instanceId directly.
@@ -4268,13 +3861,8 @@ platform.get('/status', async c => {
   const { instanceId } = iidResult;
 
   try {
-    const status = await withResolvedDORetry(
-      c.env,
-      userId,
-      instanceId,
-      stub => stub.getStatus(),
-      'getStatus'
-    );
+    const stub = await resolveInstanceStub(c.env, userId, instanceId);
+    const status = await stub.getStatus();
     return c.json(status);
   } catch (err) {
     const { message, status } = sanitizeError(err, 'status');
@@ -4590,13 +4178,8 @@ platform.get('/debug-status', async c => {
     // No guard here: getDebugState() reads DO storage only and never proxies
     // through Fly's edge to the machine. The wake-up bug (services that proxy
     // to port 18789) does not apply.
-    const status = await withResolvedDORetry(
-      c.env,
-      userId,
-      instanceId,
-      stub => stub.getDebugState(),
-      'getDebugState'
-    );
+    const stub = await resolveInstanceStub(c.env, userId, instanceId);
+    const status = await stub.getDebugState();
     return c.json(status);
   } catch (err) {
     const { message, status } = sanitizeError(err, 'debug-status');
@@ -4672,13 +4255,8 @@ platform.get('/gateway-token', async c => {
   }
 
   try {
-    const status = await withResolvedDORetry(
-      c.env,
-      userId,
-      instanceId,
-      stub => stub.getStatus(),
-      'getStatus'
-    );
+    const stub = await resolveInstanceStub(c.env, userId, instanceId);
+    const status = await stub.getStatus();
 
     if (!status.sandboxId) {
       return c.json({ error: 'Instance not provisioned' }, 404);
@@ -4713,13 +4291,8 @@ platform.get('/volume-snapshots', async c => {
   if (unsupported) return unsupported;
 
   try {
-    const snapshots = await withResolvedDORetry(
-      c.env,
-      userId,
-      iidResult.instanceId,
-      stub => stub.listVolumeSnapshots(),
-      'listVolumeSnapshots'
-    );
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+    const snapshots = await stub.listVolumeSnapshots();
     return c.json({ snapshots });
   } catch (err) {
     const { message, status } = sanitizeError(err, 'volume-snapshots');
@@ -4748,13 +4321,8 @@ platform.get('/candidate-volumes', async c => {
   if (unsupported) return unsupported;
 
   try {
-    const result = await withResolvedDORetry(
-      c.env,
-      userId,
-      iidResult.instanceId,
-      stub => stub.listCandidateVolumes(),
-      'listCandidateVolumes'
-    );
+    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+    const result = await stub.listCandidateVolumes();
     return c.json(result);
   } catch (err) {
     const { message, status } = sanitizeError(err, 'candidate-volumes');
@@ -4787,13 +4355,8 @@ platform.post('/reassociate-volume', async c => {
   if (unsupported) return unsupported;
 
   try {
-    const response = await withResolvedDORetry(
-      c.env,
-      result.data.userId,
-      iidResult.instanceId,
-      stub => stub.reassociateVolume(result.data.newVolumeId, result.data.reason),
-      'reassociateVolume'
-    );
+    const stub = await resolveInstanceStub(c.env, result.data.userId, iidResult.instanceId);
+    const response = await stub.reassociateVolume(result.data.newVolumeId, result.data.reason);
     return c.json(response);
   } catch (err) {
     const { message, status } = sanitizeError(err, 'reassociate-volume');
@@ -4841,24 +4404,25 @@ function liveDoVolumeIds(debug: {
 }
 
 /**
- * Build a DO stub factory for the orphan-volume endpoints, deriving the DO
- * key deterministically from the sandbox ID via `doKeyFromActiveInstance`.
+ * Resolve the DO stub for the orphan-volume endpoints, deriving the DO key
+ * deterministically from the sandbox ID via `doKeyFromActiveInstance`.
  *
- * Deliberately NOT `withResolvedDORetry`: that resolver does a second,
+ * Deliberately NOT `resolveInstanceStub`: that resolver does a second,
  * best-effort Postgres lookup and falls back to the raw instanceId on any
  * hiccup. For a legacy (non-`ki_`) sandbox the real DO is user-keyed, so
  * that fallback would read an unrelated, empty instanceId-keyed DO —
  * `getDebugState()` would report `status: null` and no tracked volumes,
  * silently passing the destroy guards against the wrong instance. The key
- * derivation runs inside the returned factory so a malformed sandbox
- * surfaces as a DO-call failure (fail closed) rather than a sync throw.
+ * derivation can throw, so callers get the failure as a DO-call failure
+ * (fail closed) rather than a silent mismatch.
  */
-function orphanVolumeDoStubFactory(
+function resolveOrphanVolumeStub(
   env: AppEnv['Bindings'],
   identity: { id: string; sandboxId: string }
-): () => KiloClawInstanceStub {
-  return () =>
-    env.KILOCLAW_INSTANCE.get(env.KILOCLAW_INSTANCE.idFromName(doKeyFromActiveInstance(identity)));
+): KiloClawInstanceStub {
+  return env.KILOCLAW_INSTANCE.get(
+    env.KILOCLAW_INSTANCE.idFromName(doKeyFromActiveInstance(identity))
+  );
 }
 
 async function resolveOrphanVolumeFlyAppName(
@@ -4909,11 +4473,7 @@ platform.get('/admin/orphan-volume-scan', async c => {
   // failure would otherwise read as a false negative.
   const [volumesResult, debugResult] = await Promise.allSettled([
     fly.listVolumes({ apiToken, appName: flyApp }),
-    withDORetry(
-      orphanVolumeDoStubFactory(c.env, { id: instanceId, sandboxId }),
-      stub => stub.getDebugState(),
-      'getDebugState'
-    ),
+    resolveOrphanVolumeStub(c.env, { id: instanceId, sandboxId }).getDebugState(),
   ]);
 
   let volumes: FlyVolume[] = [];
@@ -5147,11 +4707,8 @@ platform.post('/admin/orphan-volume-destroy', async c => {
   //    cannot confirm DO state. "Cannot confirm" fails closed.
   let debug: Awaited<ReturnType<KiloClawInstanceStub['getDebugState']>>;
   try {
-    debug = await withDORetry(
-      orphanVolumeDoStubFactory(c.env, instance),
-      stub => stub.getDebugState(),
-      'getDebugState'
-    );
+    const stub = resolveOrphanVolumeStub(c.env, instance);
+    debug = await stub.getDebugState();
   } catch (err) {
     const { message } = sanitizeError(err, 'orphan-volume-destroy getDebugState');
     return c.json(
@@ -5227,18 +4784,12 @@ platform.post('/resize-machine', async c => {
   if ('error' in iidResult) return iidResult.error;
 
   try {
-    const response = await withResolvedDORetry(
-      c.env,
-      result.data.userId,
-      iidResult.instanceId,
-      stub =>
-        stub.resizeMachine({
-          targetTierKey: result.data.instanceType,
-          actorId: result.data.actorId,
-          actorEmail: result.data.actorEmail,
-        }),
-      'resizeMachine'
-    );
+    const stub = await resolveInstanceStub(c.env, result.data.userId, iidResult.instanceId);
+    const response = await stub.resizeMachine({
+      targetTierKey: result.data.instanceType,
+      actorId: result.data.actorId,
+      actorEmail: result.data.actorEmail,
+    });
     return c.json(response);
   } catch (err) {
     const { message, status } = sanitizeError(err, 'resize-machine');
@@ -5265,19 +4816,13 @@ platform.post('/admin-size-override/set', async c => {
   if ('error' in iidResult) return iidResult.error;
 
   try {
-    const response = await withResolvedDORetry(
-      c.env,
-      result.data.userId,
-      iidResult.instanceId,
-      stub =>
-        stub.setAdminMachineSizeOverride({
-          size: result.data.size,
-          reason: result.data.reason,
-          actorId: result.data.actorId,
-          actorEmail: result.data.actorEmail,
-        }),
-      'setAdminMachineSizeOverride'
-    );
+    const stub = await resolveInstanceStub(c.env, result.data.userId, iidResult.instanceId);
+    const response = await stub.setAdminMachineSizeOverride({
+      size: result.data.size,
+      reason: result.data.reason,
+      actorId: result.data.actorId,
+      actorEmail: result.data.actorEmail,
+    });
     return c.json(response);
   } catch (err) {
     const { message, status } = sanitizeError(err, 'admin-size-override-set');
@@ -5300,18 +4845,12 @@ platform.post('/admin-size-override/clear', async c => {
   if ('error' in iidResult) return iidResult.error;
 
   try {
-    const response = await withResolvedDORetry(
-      c.env,
-      result.data.userId,
-      iidResult.instanceId,
-      stub =>
-        stub.clearAdminMachineSizeOverride({
-          reason: result.data.reason,
-          actorId: result.data.actorId,
-          actorEmail: result.data.actorEmail,
-        }),
-      'clearAdminMachineSizeOverride'
-    );
+    const stub = await resolveInstanceStub(c.env, result.data.userId, iidResult.instanceId);
+    const response = await stub.clearAdminMachineSizeOverride({
+      reason: result.data.reason,
+      actorId: result.data.actorId,
+      actorEmail: result.data.actorEmail,
+    });
     return c.json(response);
   } catch (err) {
     const { message, status } = sanitizeError(err, 'admin-size-override-clear');
@@ -5343,13 +4882,8 @@ platform.post('/restore-volume-snapshot', async c => {
   if (unsupported) return unsupported;
 
   try {
-    const response = await withResolvedDORetry(
-      c.env,
-      result.data.userId,
-      iidResult.instanceId,
-      stub => stub.enqueueSnapshotRestore(result.data.snapshotId),
-      'enqueueSnapshotRestore'
-    );
+    const stub = await resolveInstanceStub(c.env, result.data.userId, iidResult.instanceId);
+    const response = await stub.enqueueSnapshotRestore(result.data.snapshotId);
     return c.json(response);
   } catch (err) {
     const { message, status } = sanitizeError(err, 'restore-volume-snapshot');
@@ -5542,13 +5076,8 @@ platform.post('/versions/apply-pin', async c => {
   const { userId, instanceId, imageTag } = result.data;
 
   try {
-    const applied = await withResolvedDORetry(
-      c.env,
-      userId,
-      instanceId,
-      stub => stub.applyPinnedVersion(imageTag),
-      'applyPinnedVersion'
-    );
+    const stub = await resolveInstanceStub(c.env, userId, instanceId);
+    const applied = await stub.applyPinnedVersion(imageTag);
     return c.json({ ok: true, ...applied });
   } catch (err) {
     const { message, status } = sanitizeError(err, 'apply-pin');
@@ -5801,13 +5330,8 @@ platform.post('/destroy-fly-machine', async c => {
 
     // Trigger immediate reconcile so the DO discovers the machine is gone.
     try {
-      await withResolvedDORetry(
-        c.env,
-        userId,
-        iidResult.instanceId,
-        stub => stub.forceRetryRecovery(),
-        'forceRetryRecovery'
-      );
+      const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+      await stub.forceRetryRecovery();
     } catch (err) {
       console.warn(
         `[platform] destroy-fly-machine: forceRetryRecovery failed for user=${userId}:`,
@@ -5890,13 +5414,8 @@ platform.post('/extend-volume', async c => {
 
     // Catch the DO up to the new on-disk size so resize-policy comparisons stay honest.
     try {
-      await withResolvedDORetry(
-        c.env,
-        userId,
-        iidResult.instanceId,
-        stub => stub.recordVolumeExtend(targetSizeGb),
-        'recordVolumeExtend'
-      );
+      const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+      await stub.recordVolumeExtend(targetSizeGb);
     } catch (err) {
       // Don't fail the whole request — Fly is already extended; the request
       // would have to be retried anyway and the Fly extend is idempotent
@@ -5955,13 +5474,8 @@ platform.post('/scheduled-action/wake', async c => {
   const { userId, instanceId } = result.data;
 
   try {
-    const woken = await withResolvedDORetry(
-      c.env,
-      userId,
-      instanceId,
-      stub => stub.notifyScheduledActionPending(),
-      'notifyScheduledActionPending'
-    );
+    const stub = await resolveInstanceStub(c.env, userId, instanceId);
+    const woken = await stub.notifyScheduledActionPending();
     return c.json(woken);
   } catch (err) {
     const { message, status } = sanitizeError(err, 'scheduled-action-wake');

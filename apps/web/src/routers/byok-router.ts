@@ -138,7 +138,7 @@ import {
   PRIVATE_PROVIDER_CREDENTIALS_CHANGE_MESSAGES,
 } from '@/lib/byok/private-provider-origin';
 import {
-  getByokPrivateProviderBaseUrls,
+  getByokPrivateModelBaseUrls,
   getByokPrivateProviderModelsUrl,
 } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/route';
 
@@ -340,12 +340,12 @@ async function rejectUnavailablePrivateProviders(organizationId: string) {
 }
 
 /**
- * Applies the upstream URL policy to every base URL of `definition`. The policy depends only on the
- * scheme and host, so each origin is checked once.
+ * Applies the upstream URL policy to every base URL `definition`'s models use. The policy depends
+ * only on the scheme and host, so each origin is checked once.
  */
 async function rejectDisallowedPrivateProviderUrls(definition: ByokPrivateProviderDefinition) {
   const byOrigin = new Map<string, string>();
-  for (const baseUrl of getByokPrivateProviderBaseUrls(definition)) {
+  for (const baseUrl of getByokPrivateModelBaseUrls(definition)) {
     const origin = getPrivateProviderOrigin(baseUrl) ?? baseUrl;
     if (!byOrigin.has(origin)) byOrigin.set(origin, baseUrl);
   }

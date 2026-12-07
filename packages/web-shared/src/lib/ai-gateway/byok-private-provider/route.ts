@@ -225,6 +225,13 @@ export function getByokPrivateProviderBaseUrls(
   }
 }
 
+/** The API roots `definition`'s models send requests to, a subset of `getByokPrivateProviderBaseUrls`. */
+export function getByokPrivateModelBaseUrls(definition: ByokPrivateProviderDefinition): string[] {
+  return [
+    ...new Set(definition.models.map(model => getRouteConnection(definition, model).baseUrl)),
+  ];
+}
+
 /**
  * Where `GET …/models` lists the models requests can use, or null for provider types without such
  * a list: Azure lists its base catalog rather than the resource's deployments, Vertex AI has none,

@@ -51,6 +51,7 @@ jest.mock('@/lib/providers/direct-byok/models-dev', () => ({
 }));
 
 let afterPrivateProviderUrlCheck: (() => Promise<void>) | undefined;
+const checkedPrivateProviderUrls: string[] = [];
 
 jest.mock('@/lib/byok/private-provider-upstream', () => {
   const actual = jest.requireActual<typeof privateProviderUpstream>(
@@ -59,6 +60,7 @@ jest.mock('@/lib/byok/private-provider-upstream', () => {
   return {
     ...actual,
     findByokPrivateProviderBaseUrlViolation: async (baseUrl: string) => {
+      checkedPrivateProviderUrls.push(baseUrl);
       const violation = await actual.findByokPrivateProviderBaseUrlViolation(baseUrl);
       await afterPrivateProviderUrlCheck?.();
       return violation;
@@ -235,6 +237,7 @@ describe('BYOK private providers', () => {
     restoreFetch?.();
     restoreFetch = undefined;
     afterPrivateProviderUrlCheck = undefined;
+    checkedPrivateProviderUrls.length = 0;
     setNodeEnv(originalNodeEnv);
     await db.delete(byok_api_keys).where(eq(byok_api_keys.organization_id, organization.id));
     await db.delete(byok_api_keys).where(eq(byok_api_keys.organization_id, otherOrganization.id));
@@ -410,6 +413,14 @@ describe('BYOK private providers', () => {
       const created = await createPrivateProvider(BEDROCK, AWS_CREDENTIALS);
       expect(created.private_provider).toEqual(BEDROCK);
       expect(JSON.parse(decryptStoredKey(await storedRow(created.id)))).toEqual(AWS_CREDENTIALS);
+    });
+
+    test('checks the URL policy of the Bedrock endpoints the models use only', async () => {
+      // Not every region has every Bedrock endpoint, so an unused one must not block saving.
+      await createPrivateProvider({ ...BEDROCK, models: [BEDROCK.models[0]] }, AWS_CREDENTIALS);
+      expect(checkedPrivateProviderUrls).toEqual([
+        'https://bedrock-runtime.us-east-1.amazonaws.com/anthropic/v1',
+      ]);
     });
 
     test.each([

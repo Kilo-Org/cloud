@@ -4,7 +4,7 @@ import type {
 } from '../../src/shared/control-plane-protocol.js';
 import { redactSecrets } from './redact-output.js';
 import { type ExecResult, type ProcessOptions, type ProcessOutputStream } from './utils.js';
-import { WrapperBootstrapError, workspaceBootstrapError } from './bootstrap-error.js';
+import { workspaceBootstrapError } from './bootstrap-error.js';
 import { gitFailureDetail, gitOperationError, type GitRouteClass } from './git-errors.js';
 
 const LONG_GIT_COMMAND_INACTIVITY_TIMEOUT_MS = 120_000;
@@ -12,13 +12,13 @@ const LONG_GIT_COMMAND_HARD_TIMEOUT_MS = 300_000;
 const GIT_PROGRESS_PATTERN =
   /\b(Receiving objects|Resolving deltas|Updating files|Checking out files|Compressing objects):\s+(\d+)%/g;
 
-// The probe reads local tree metadata only. It stays inside the shared clone
-// budget and never fetches a blob.
+// The probe reads local tree metadata only. It runs alongside the checkout and
+// is never awaited on the checkout's critical path, so its bounded time cannot
+// consume the shared clone budget or change the checkout result.
 const REVIEW_METADATA_PROBE_TIMEOUT_MS = 10_000;
 const REVIEW_TREE_COUNT_MAX_OUTPUT_BYTES = 1_024;
 const REVIEW_GITATTRIBUTES_MAX_OUTPUT_BYTES = 64 * 1_024;
 const ROOT_GITATTRIBUTES = '.gitattributes';
-const LFS_FILTER_RULE = /\bfilter=lfs\b/;
 const TREE_ENTRY_PATTERN = /^[0-7]{6} blob ([0-9a-f]{40}|[0-9a-f]{64})\t\.gitattributes\0$/;
 
 const GITHUB_PULL_REF_PATTERN = /^refs\/pull\/\d+\/head$/;
@@ -36,10 +36,12 @@ export type GitReviewRefOptions = {
   onProgress?: (message: string) => void;
   redact?: (text: string) => string;
   /**
-   * Fresh synthetic review checkout diagnostics, collected on success and on a
-   * checkout timeout only. Never paths, refs, URLs or object IDs.
+   * Fresh synthetic review checkout diagnostics. The promise is offered as soon
+   * as the checkout result and its timings exist; the probe may still run. The
+   * caller must await it outside the checkout's budget. Never paths, refs, URLs
+   * or object IDs.
    */
-  onReviewCheckout?: (diagnostics: ControlPlaneReviewCheckoutDiagnostics) => void;
+  onReviewCheckoutPending?: (diagnostics: Promise<ControlPlaneReviewCheckoutDiagnostics>) => void;
   /** Diagnostic route class only; never the URL, host or token. */
   route?: GitRouteClass;
 };
@@ -75,6 +77,11 @@ function gitProgressReporter(
     const latest = [...bufferedOutput.matchAll(GIT_PROGRESS_PATTERN)].at(-1);
     if (!latest) return;
 
+    // The phase is telemetry, not a UI update. Record it on every recognized
+    // line, before the report throttle can suppress a later phase.
+    const phase = checkoutPhaseOf(latest[1]);
+    if (phase !== undefined) onPhase?.(phase);
+
     const progressText = `${latest[1]}: ${latest[2]}%`;
     if (progressText === lastReportedProgress) return;
 
@@ -84,8 +91,6 @@ function gitProgressReporter(
     lastReportedProgress = progressText;
     lastReportedAt = now;
     onProgress?.(`${prefix} ${progressText}`);
-    const phase = checkoutPhaseOf(latest[1]);
-    if (phase !== undefined) onPhase?.(phase);
   };
 }
 
@@ -188,7 +193,25 @@ async function probeRootLfsRule(
   ) {
     return 'unknown';
   }
-  return LFS_FILTER_RULE.test(content.stdout) ? 'declared' : 'not_declared';
+  return declaresLfsFilter(content.stdout) ? 'declared' : 'not_declared';
+}
+
+/**
+ * Matches an exact `filter=lfs` attribute token on a rule line. Comments,
+ * path patterns and other filter names such as `filter=lfs-custom` do not
+ * declare LFS.
+ */
+function declaresLfsFilter(attributes: string): boolean {
+  for (const line of attributes.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed === '' || trimmed.startsWith('#')) continue;
+    const tokens = trimmed.split(/\s+/);
+    if (tokens.length < 2) continue;
+    for (const token of tokens.slice(1)) {
+      if (token.replace(/^"|"$/g, '') === 'filter=lfs') return true;
+    }
+  }
+  return false;
 }
 
 async function probeReviewCheckout(
@@ -204,6 +227,10 @@ async function probeReviewCheckout(
   };
 }
 
+function monotonicMs(): number {
+  return performance.now();
+}
+
 function isMissingRemoteRef(result: ExecResult): boolean {
   return MISSING_REMOTE_REF_PATTERN.test(result.stderr);
 }
@@ -214,7 +241,7 @@ export function isSyntheticReviewRef(branchName: string): boolean {
 
 export async function checkoutSyntheticReviewRef(options: GitReviewRefOptions): Promise<void> {
   const redact = options.redact ?? redactSecrets;
-  const fetchStartedAt = Date.now();
+  const fetchStartedAt = monotonicMs();
   const fetchResult = await options.runGit(
     ['fetch', '--progress', 'origin', options.branchName],
     longGitOptions(
@@ -224,7 +251,7 @@ export async function checkoutSyntheticReviewRef(options: GitReviewRefOptions): 
       'Fetching review branch...'
     )
   );
-  const reviewRefFetchMs = Date.now() - fetchStartedAt;
+  const reviewRefFetchMs = Math.max(0, Math.round(monotonicMs() - fetchStartedAt));
   if (fetchResult.exitCode !== 0) {
     if (isMissingRemoteRef(fetchResult)) {
       throw workspaceBootstrapError(
@@ -237,10 +264,15 @@ export async function checkoutSyntheticReviewRef(options: GitReviewRefOptions): 
     throw gitOperationError(fetchResult, 'checkout', redact, options.route);
   }
 
+  // Start the probe before the checkout, but do not await it here. The checkout
+  // begins immediately and its result and timeout classification never depend
+  // on the probe.
   const probe =
-    options.onReviewCheckout === undefined ? undefined : await probeReviewCheckout(options);
+    options.onReviewCheckoutPending === undefined
+      ? undefined
+      : probeReviewCheckout(options).catch(() => ({ rootLfsRule: 'unknown' as const }));
   let lastPhase: ControlPlaneCheckoutPhase | undefined;
-  const checkoutStartedAt = Date.now();
+  const checkoutStartedAt = monotonicMs();
   const checkoutResult = await options.runGit(
     ['checkout', '--progress', '-B', options.branchName, 'FETCH_HEAD'],
     reviewCheckoutOptions(
@@ -253,25 +285,17 @@ export async function checkoutSyntheticReviewRef(options: GitReviewRefOptions): 
       }
     )
   );
-  const diagnostics: ControlPlaneReviewCheckoutDiagnostics | undefined =
-    probe === undefined
-      ? undefined
-      : {
-          ...probe,
-          reviewRefFetchMs,
-          checkoutMs: Date.now() - checkoutStartedAt,
-          ...(lastPhase === undefined ? {} : { checkoutPhase: lastPhase }),
-        };
-  if (checkoutResult.exitCode !== 0) {
-    const failure = gitOperationError(checkoutResult, 'checkout', redact, options.route);
-    if (
-      diagnostics !== undefined &&
-      failure instanceof WrapperBootstrapError &&
-      failure.subtype === 'git_checkout_timeout'
-    ) {
-      options.onReviewCheckout?.(diagnostics);
-    }
-    throw failure;
+  const checkoutMs = Math.max(0, Math.round(monotonicMs() - checkoutStartedAt));
+  if (probe !== undefined) {
+    const pending = probe.then(probeResult => ({
+      ...probeResult,
+      reviewRefFetchMs,
+      checkoutMs,
+      ...(lastPhase === undefined ? {} : { checkoutPhase: lastPhase }),
+    }));
+    options.onReviewCheckoutPending?.(pending);
   }
-  if (diagnostics !== undefined) options.onReviewCheckout?.(diagnostics);
+  if (checkoutResult.exitCode !== 0) {
+    throw gitOperationError(checkoutResult, 'checkout', redact, options.route);
+  }
 }

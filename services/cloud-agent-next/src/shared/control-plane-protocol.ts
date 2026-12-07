@@ -1436,7 +1436,7 @@ const controlPlaneSessionReadyFrameSchema = z
      * Fresh synthetic review checkout diagnostics. Present only when the route
      * checked out a synthetic review ref after a blobless clone.
      */
-    reviewCheckout: controlPlaneReviewCheckoutDiagnosticsSchema.optional(),
+    reviewCheckout: controlPlaneReviewCheckoutDiagnosticsSchema.optional().catch(undefined),
     /**
      * Non-fatal session setup/start failures. Present only on a start that ran
      * commands; a workspace snapshot restore runs none and reports none.
@@ -1495,7 +1495,7 @@ const controlPlaneSessionFailedFrameSchema = z
     step: controlPlanePreparationStepSchema.optional(),
     subtype: controlPlaneWorkspaceFailureSubtypeSchema.optional().catch(undefined),
     /** Present when a fresh synthetic review checkout failed with a checkout timeout. */
-    reviewCheckout: controlPlaneReviewCheckoutDiagnosticsSchema.optional(),
+    reviewCheckout: controlPlaneReviewCheckoutDiagnosticsSchema.optional().catch(undefined),
   })
   .strict();
 

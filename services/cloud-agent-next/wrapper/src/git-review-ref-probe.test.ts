@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -24,6 +24,10 @@ function runGit(cwd: string, args: string[]): string {
   return execFileSync('git', args, { cwd, env: ENV, encoding: 'utf8' }).trim();
 }
 
+function delay(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
 let root: string;
 let origin: string;
 let workspace: string;
@@ -32,7 +36,6 @@ beforeAll(async () => {
   root = await fs.mkdtemp(path.join(os.tmpdir(), 'review-probe-'));
   origin = path.join(root, 'origin.git');
   const seed = path.join(root, 'seed');
-  workspace = path.join(root, 'workspace');
   await fs.mkdir(seed);
   runGit(seed, ['init', '-q', '-b', 'main']);
   await fs.writeFile(path.join(seed, '.gitattributes'), '*.bin filter=lfs\n');
@@ -44,6 +47,10 @@ beforeAll(async () => {
   runGit(origin, ['config', 'uploadpack.allowFilter', 'true']);
   runGit(seed, ['remote', 'add', 'origin', origin]);
   runGit(seed, ['push', '-q', 'origin', 'main', 'refs/pull/1/head:refs/pull/1/head']);
+});
+
+beforeEach(async () => {
+  workspace = path.join(root, `workspace-${Math.random().toString(36).slice(2)}`);
   runGit(root, [
     'clone',
     '-q',
@@ -52,45 +59,67 @@ beforeAll(async () => {
     `file://${origin}`,
     workspace,
   ]);
-  // Fetch the review ref and only its root attributes blob. Every other blob
-  // stays missing, so the probe has nothing to read for the tree count and the
-  // checkout still has to fetch the README.
-  runGit(workspace, ['fetch', '-q', 'origin', 'refs/pull/1/head']);
-  execFileSync('git', ['show', 'FETCH_HEAD:.gitattributes'], {
-    cwd: workspace,
-    env: ENV,
-    stdio: 'ignore',
-  });
+});
+
+afterEach(async () => {
+  await fs.rm(workspace, { recursive: true, force: true });
 });
 
 afterAll(async () => {
   await fs.rm(root, { recursive: true, force: true });
 });
 
+async function runProbe(options: {
+  preloadAttributes: boolean;
+  delayCheckoutMs?: number;
+}): Promise<{
+  diagnostics: ControlPlaneReviewCheckoutDiagnostics;
+  calls: Array<{ args: string[]; stderr: string }>;
+}> {
+  runGit(workspace, ['fetch', '-q', 'origin', 'refs/pull/1/head']);
+  if (options.preloadAttributes) {
+    execFileSync('git', ['show', 'FETCH_HEAD:.gitattributes'], {
+      cwd: workspace,
+      env: ENV,
+      stdio: 'ignore',
+    });
+  }
+  const calls: Array<{ args: string[]; stderr: string }> = [];
+  let pending: Promise<ControlPlaneReviewCheckoutDiagnostics> | undefined;
+  await checkoutSyntheticReviewRef({
+    runGit: async (args, processOptions) => {
+      if (args[0] === 'checkout' && options.delayCheckoutMs !== undefined) {
+        await delay(options.delayCheckoutMs);
+      }
+      const result = await git(args, {
+        ...processOptions,
+        cwd: workspace,
+        env: ENV,
+        inheritEnv: false,
+      });
+      calls.push({ args, stderr: result.stderr });
+      return result;
+    },
+    workspacePath: workspace,
+    branchName: 'refs/pull/1/head',
+    onReviewCheckoutPending: value => {
+      pending = value;
+    },
+  });
+  if (pending === undefined) throw new Error('missing review checkout diagnostics');
+  return { diagnostics: await pending, calls };
+}
+
 describe('review checkout metadata probe', () => {
-  it('reads local tree metadata without fetching a blob', async () => {
-    const calls: Array<{ args: string[]; stderr: string }> = [];
-    const diagnostics: ControlPlaneReviewCheckoutDiagnostics[] = [];
-    await checkoutSyntheticReviewRef({
-      runGit: async (args, options) => {
-        const result = await git(args, {
-          ...options,
-          cwd: workspace,
-          env: ENV,
-          inheritEnv: false,
-        });
-        calls.push({ args, stderr: result.stderr });
-        return result;
-      },
-      workspacePath: workspace,
-      branchName: 'refs/pull/1/head',
-      onReviewCheckout: value => diagnostics.push(value),
+  it('reports unknown on a cold blobless checkout and leaves the fetch to checkout', async () => {
+    const { diagnostics, calls } = await runProbe({
+      preloadAttributes: false,
+      delayCheckoutMs: 250,
     });
 
-    expect(diagnostics).toHaveLength(1);
-    expect(diagnostics[0]).toMatchObject({
+    expect(diagnostics).toMatchObject({
       treeEntryCount: 2,
-      rootLfsRule: 'declared',
+      rootLfsRule: 'unknown',
       reviewRefFetchMs: expect.any(Number),
       checkoutMs: expect.any(Number),
     });
@@ -99,6 +128,23 @@ describe('review checkout metadata probe', () => {
     for (const probe of probes) expect(probe.stderr).not.toContain('fetch origin');
     const checkout = calls.find(call => call.args[0] === 'checkout');
     expect(checkout?.stderr).toContain('fetch origin');
+    expect(await fs.readFile(path.join(workspace, '.gitattributes'), 'utf8')).toBe(
+      '*.bin filter=lfs\n'
+    );
+  });
+
+  it('reads a preloaded local attributes blob without fetching a blob', async () => {
+    const { diagnostics, calls } = await runProbe({ preloadAttributes: true });
+
+    expect(diagnostics).toMatchObject({
+      treeEntryCount: 2,
+      rootLfsRule: 'declared',
+      reviewRefFetchMs: expect.any(Number),
+      checkoutMs: expect.any(Number),
+    });
+    const probes = calls.filter(call => call.args[0] === '--no-lazy-fetch');
+    expect(probes).toHaveLength(3);
+    for (const probe of probes) expect(probe.stderr).not.toContain('fetch origin');
     expect(await fs.readdir(workspace)).toContain('README');
   });
 });

@@ -303,6 +303,14 @@ function usesSyntheticReviewCheckout(spec: ControlPlaneRouteSpec): boolean {
   return spec.branchMode !== 'working' && isSyntheticReviewRef(checkoutBranch(spec));
 }
 
+/**
+ * Review checkout diagnostics belong to code-review preparations only. The
+ * checkout path itself is unchanged for any session that asks for the ref.
+ */
+function collectsReviewCheckoutDiagnostics(spec: ControlPlaneRouteSpec): boolean {
+  return spec.createdOnPlatform === 'code-review' && usesSyntheticReviewCheckout(spec);
+}
+
 type InflightCleanup = {
   promise: Promise<void>;
   controller: AbortController;
@@ -316,6 +324,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
   const timers = deps.timers.wrapper;
   const log = deps.log ?? ((): void => undefined);
   const reviewCheckoutDiagnostics = new Map<string, ControlPlaneReviewCheckoutDiagnostics>();
+  const pendingReviewCheckout = new Map<string, Promise<ControlPlaneReviewCheckoutDiagnostics>>();
 
   function takeReviewCheckoutDiagnostics(
     sessionId: string
@@ -323,6 +332,14 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     const diagnostics = reviewCheckoutDiagnostics.get(sessionId);
     reviewCheckoutDiagnostics.delete(sessionId);
     return diagnostics;
+  }
+
+  function takePendingReviewCheckout(
+    sessionId: string
+  ): Promise<ControlPlaneReviewCheckoutDiagnostics> | undefined {
+    const pending = pendingReviewCheckout.get(sessionId);
+    pendingReviewCheckout.delete(sessionId);
+    return pending;
   }
   const workspaceHistory = createWorkspaceHistoryPreloader({
     readRecent: deps.readRecentHistory,
@@ -443,7 +460,12 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     });
   }
 
-  function emitFailure(sessionId: string, step: ControlPlanePreparationStep, error: unknown): void {
+  function emitFailure(
+    sessionId: string,
+    step: ControlPlanePreparationStep,
+    error: unknown,
+    reviewCheckout?: ControlPlaneReviewCheckoutDiagnostics
+  ): void {
     // The ruleset apply runs inside the same session step that commits the
     // import, so both ruleset failures report the session-import reason instead
     // of the generic workspace one.
@@ -453,7 +475,8 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         : error instanceof WrapperBootstrapError
           ? error.subtype
           : undefined;
-    const reviewCheckout = takeReviewCheckoutDiagnostics(sessionId);
+    // The protocol documents the field on failures as checkout-timeout only.
+    const checkoutDiagnostics = subtype === 'git_checkout_timeout' ? reviewCheckout : undefined;
     deps.emit({
       type: 'session.failed',
       sessionId,
@@ -464,7 +487,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
           : 'workspace_setup_failed',
       step,
       ...(subtype === undefined ? {} : { subtype }),
-      ...(reviewCheckout === undefined ? {} : { reviewCheckout }),
+      ...(checkoutDiagnostics === undefined ? {} : { reviewCheckout: checkoutDiagnostics }),
     });
     // Closed native record; the free-text error and git failure stay in the file log.
     deps.onNativeDiagnostic?.('wrapper.lifecycle', {
@@ -623,14 +646,15 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         signal,
         redact,
         route: gitRoute,
-        // A restored snapshot already has the working tree's blobs; the probe
-        // reads metadata only and is collected for a fresh review checkout.
-        ...(restoring
-          ? {}
-          : {
-              onReviewCheckout: diagnostics =>
-                reviewCheckoutDiagnostics.set(spec.sessionId, diagnostics),
-            }),
+        // A restored snapshot already has the working tree's blobs. Only a
+        // fresh code-review checkout collects the metadata probe, and it runs
+        // alongside the checkout rather than before it.
+        ...(!restoring && collectsReviewCheckoutDiagnostics(spec)
+          ? {
+              onReviewCheckoutPending: pending =>
+                pendingReviewCheckout.set(spec.sessionId, pending),
+            }
+          : {}),
       });
     } else {
       let checkoutArgs = ['checkout', '-B', branch, `origin/${branch}`];
@@ -1035,6 +1059,13 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       log,
     });
     signal.throwIfAborted();
+    // The probe ran beside the checkout. Await it here, after the clone step's
+    // budget has closed, so its time cannot change the checkout result.
+    const pendingReviewCheckout = takePendingReviewCheckout(spec.sessionId);
+    if (pendingReviewCheckout !== undefined) {
+      const diagnostics = await pendingReviewCheckout.catch(() => undefined);
+      if (diagnostics !== undefined) reviewCheckoutDiagnostics.set(spec.sessionId, diagnostics);
+    }
     log(
       `control-plane workspace inspect session=${spec.sessionId} inspection=${reconciled.inspections.join(',')} elapsedMs=${Date.now() - inspectStartedAt}`
     );
@@ -1394,6 +1425,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     const sessionId = spec.sessionId;
     const signal = owner.controller.signal;
     reviewCheckoutDiagnostics.delete(sessionId);
+    pendingReviewCheckout.delete(sessionId);
     let currentStep: ControlPlanePreparationStep = 'kilo_runtime';
     const kiloConfig = spec.kilo;
     // Spec §6: behind the runtime credential proxy the wrapper talks to the
@@ -1779,7 +1811,15 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
           error instanceof WrapperBootstrapError && error.gitFailure ? ` ${error.gitFailure}` : ''
         }`
       );
-      emitFailure(sessionId, currentStep, error);
+      const pendingReviewCheckout = takePendingReviewCheckout(sessionId);
+      const reviewCheckout =
+        error instanceof WrapperBootstrapError &&
+        error.subtype === 'git_checkout_timeout' &&
+        pendingReviewCheckout !== undefined
+          ? await pendingReviewCheckout.catch(() => undefined)
+          : undefined;
+      takeReviewCheckoutDiagnostics(sessionId);
+      emitFailure(sessionId, currentStep, error, reviewCheckout);
     }
   }
 
@@ -1987,6 +2027,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     },
     release(sessionId) {
       reviewCheckoutDiagnostics.delete(sessionId);
+      pendingReviewCheckout.delete(sessionId);
       const preparation = preparing.get(sessionId);
       preparation?.controller.abort();
       const route = prepared.get(sessionId);

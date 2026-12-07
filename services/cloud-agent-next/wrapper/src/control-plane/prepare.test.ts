@@ -1727,6 +1727,7 @@ describe('createPreparationManager', () => {
 
       await harness.manager.prepare(
         routeSpec({
+          createdOnPlatform: 'code-review',
           git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
           branch: 'refs/pull/12/head',
         })
@@ -1754,6 +1755,7 @@ describe('createPreparationManager', () => {
 
       await harness.manager.prepare(
         routeSpec({
+          createdOnPlatform: 'code-review',
           git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
           branch: 'refs/pull/12/head',
         })
@@ -1802,6 +1804,42 @@ describe('createPreparationManager', () => {
       expect(lastFrame(harness.frames)).toMatchObject({
         type: 'session.ready',
         workspace: 'adopted',
+      });
+      expect(lastFrame(harness.frames)).not.toHaveProperty('reviewCheckout');
+    });
+
+    it('does not collect diagnostics when an ordinary session requests a synthetic ref', async () => {
+      const harness = createHarness();
+
+      await harness.manager.prepare(
+        routeSpec({
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+          branch: 'refs/pull/12/head',
+        })
+      );
+
+      expect(
+        harness.gitCalls.some(args => args[0] === 'fetch' && args[3] === 'refs/pull/12/head')
+      ).toBe(true);
+      expect(lastFrame(harness.frames)).toMatchObject({ type: 'session.ready' });
+      expect(lastFrame(harness.frames)).not.toHaveProperty('reviewCheckout');
+    });
+
+    it('does not attach checkout diagnostics to a later preparation failure', async () => {
+      const harness = createHarness();
+      harness.setEnsureRejects(true);
+
+      await harness.manager.prepare(
+        routeSpec({
+          createdOnPlatform: 'code-review',
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+          branch: 'refs/pull/12/head',
+        })
+      );
+
+      expect(lastFrame(harness.frames)).toMatchObject({
+        type: 'session.failed',
+        step: 'kilo_runtime',
       });
       expect(lastFrame(harness.frames)).not.toHaveProperty('reviewCheckout');
     });

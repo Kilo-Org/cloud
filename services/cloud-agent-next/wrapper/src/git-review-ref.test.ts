@@ -9,30 +9,50 @@ function result(exitCode = 0, stdout = '', stderr = ''): ExecResult {
   return { exitCode, stdout, stderr };
 }
 
+function delay(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
 function reviewGit(
   options: {
     checkout?: ExecResult;
-    checkoutOutput?: string;
+    checkoutOutputs?: string[];
     attributes?: string;
+    probeDelayMs?: number;
     onCall?: (args: string[], processOptions?: ProcessOptions) => void;
   } = {}
 ) {
   return async (args: string[], processOptions?: ProcessOptions): Promise<ExecResult> => {
     options.onCall?.(args, processOptions);
     if (args[0] === 'fetch') return result();
-    if (args[0] === '--no-lazy-fetch' && args[1] === 'ls-tree' && args.includes('-r')) {
-      processOptions?.onOutput?.('stdout', 'blob\0blob\0tree\0');
-      return result(0, 'blob\0blob\0tree\0');
+    if (args[0] === '--no-lazy-fetch') {
+      if (options.probeDelayMs !== undefined) await delay(options.probeDelayMs);
+      if (args[1] === 'ls-tree' && args.includes('-r')) {
+        processOptions?.onOutput?.('stdout', 'blob\0blob\0tree\0');
+        return result(0, 'blob\0blob\0tree\0');
+      }
+      if (args[1] === 'ls-tree') return result(0, GITATTRIBUTES_ENTRY);
+      if (args[1] === 'cat-file') return result(0, options.attributes ?? '* filter=lfs\n');
     }
-    if (args[0] === '--no-lazy-fetch' && args[1] === 'ls-tree')
-      return result(0, GITATTRIBUTES_ENTRY);
-    if (args[0] === '--no-lazy-fetch' && args[1] === 'cat-file')
-      return result(0, options.attributes ?? '* filter=lfs\n');
-    if (options.checkoutOutput !== undefined) {
-      processOptions?.onOutput?.('stderr', options.checkoutOutput);
+    for (const output of options.checkoutOutputs ?? []) {
+      processOptions?.onOutput?.('stderr', output);
     }
     return options.checkout ?? result();
   };
+}
+
+async function collectDiagnostics(
+  runGit: (args: string[], processOptions?: ProcessOptions) => Promise<ExecResult>
+): Promise<ControlPlaneReviewCheckoutDiagnostics> {
+  const pending: Array<Promise<ControlPlaneReviewCheckoutDiagnostics>> = [];
+  await checkoutSyntheticReviewRef({
+    runGit,
+    workspacePath: '/workspace',
+    branchName: 'refs/pull/7/head',
+    onReviewCheckoutPending: value => pending.push(value),
+  });
+  expect(pending).toHaveLength(1);
+  return await pending[0]!;
 }
 
 describe('git review refs', () => {
@@ -128,17 +148,16 @@ describe('git review refs', () => {
     });
   });
 
-  it('checks out FETCH_HEAD after a successful fetch within the base bounds', async () => {
+  it('checks out FETCH_HEAD within the base bounds and offers diagnostics', async () => {
     const calls: { args: string[]; options?: ProcessOptions }[] = [];
-    const diagnostics: ControlPlaneReviewCheckoutDiagnostics[] = [];
+    const pending: Array<Promise<ControlPlaneReviewCheckoutDiagnostics>> = [];
     await checkoutSyntheticReviewRef({
       runGit: reviewGit({
-        checkoutOutput: 'Updating files: 50%',
         onCall: (args, processOptions) => calls.push({ args, options: processOptions }),
       }),
       workspacePath: '/workspace',
       branchName: 'refs/merge-requests/99/head',
-      onReviewCheckout: value => diagnostics.push(value),
+      onReviewCheckoutPending: value => pending.push(value),
     });
 
     const fetch = calls.find(call => call.args[0] === 'fetch');
@@ -161,25 +180,17 @@ describe('git review refs', () => {
     // wall-clock bound applies.
     expect(checkout?.options).toMatchObject({ hardTimeoutMs: 300_000 });
     expect(checkout?.options).not.toHaveProperty('inactivityTimeoutMs');
-    expect(diagnostics).toEqual([
-      {
-        treeEntryCount: 3,
-        rootLfsRule: 'declared',
-        reviewRefFetchMs: expect.any(Number),
-        checkoutMs: expect.any(Number),
-        checkoutPhase: 'updating_files',
-      },
-    ]);
+    expect(await pending[0]).toEqual({
+      treeEntryCount: 3,
+      rootLfsRule: 'declared',
+      reviewRefFetchMs: expect.any(Number),
+      checkoutMs: expect.any(Number),
+    });
   });
 
   it('probes only local metadata with lazy fetching disabled', async () => {
     const calls: string[][] = [];
-    await checkoutSyntheticReviewRef({
-      runGit: reviewGit({ onCall: args => calls.push(args) }),
-      workspacePath: '/workspace',
-      branchName: 'refs/pull/7/head',
-      onReviewCheckout: () => undefined,
-    });
+    await collectDiagnostics(reviewGit({ onCall: args => calls.push(args) }));
 
     const probes = calls.filter(args => args[0] === '--no-lazy-fetch');
     expect(probes).toEqual([
@@ -190,8 +201,8 @@ describe('git review refs', () => {
     expect(calls.some(args => args.includes('-l'))).toBe(false);
   });
 
-  it('collects diagnostics when the checkout hits its timeout', async () => {
-    const diagnostics: ControlPlaneReviewCheckoutDiagnostics[] = [];
+  it('offers diagnostics when the checkout hits its timeout', async () => {
+    const pending: Array<Promise<ControlPlaneReviewCheckoutDiagnostics>> = [];
     let failure: unknown;
     try {
       await checkoutSyntheticReviewRef({
@@ -200,59 +211,78 @@ describe('git review refs', () => {
         }),
         workspacePath: '/workspace',
         branchName: 'refs/pull/7/head',
-        onReviewCheckout: value => diagnostics.push(value),
+        onReviewCheckoutPending: value => pending.push(value),
       });
     } catch (error) {
       failure = error;
     }
 
     expect(failure).toMatchObject({ subtype: 'git_checkout_timeout' });
-    expect(diagnostics).toEqual([
-      {
-        treeEntryCount: 3,
-        rootLfsRule: 'declared',
-        reviewRefFetchMs: expect.any(Number),
-        checkoutMs: expect.any(Number),
-      },
-    ]);
+    expect(await pending[0]).toEqual({
+      treeEntryCount: 3,
+      rootLfsRule: 'declared',
+      reviewRefFetchMs: expect.any(Number),
+      checkoutMs: expect.any(Number),
+    });
   });
 
-  it('does not collect diagnostics for a non-timeout checkout failure', async () => {
-    const diagnostics: ControlPlaneReviewCheckoutDiagnostics[] = [];
+  it('does not wait for a slow probe before returning the checkout result', async () => {
+    const pending: Array<Promise<ControlPlaneReviewCheckoutDiagnostics>> = [];
+    const startedAt = performance.now();
+    await checkoutSyntheticReviewRef({
+      runGit: reviewGit({ probeDelayMs: 150 }),
+      workspacePath: '/workspace',
+      branchName: 'refs/pull/7/head',
+      onReviewCheckoutPending: value => pending.push(value),
+    });
+    const elapsedMs = performance.now() - startedAt;
+
+    expect(elapsedMs).toBeLessThan(100);
+    expect(await pending[0]).toMatchObject({ rootLfsRule: 'declared' });
+  });
+
+  it('keeps a slow probe from changing the checkout timeout classification', async () => {
+    const pending: Array<Promise<ControlPlaneReviewCheckoutDiagnostics>> = [];
     let failure: unknown;
+    const startedAt = performance.now();
     try {
       await checkoutSyntheticReviewRef({
-        runGit: reviewGit({ checkout: result(128, '', 'fatal: checkout failed') }),
+        runGit: reviewGit({
+          probeDelayMs: 150,
+          checkout: { exitCode: 124, stdout: '', stderr: '', terminationReason: 'hard_timeout' },
+        }),
         workspacePath: '/workspace',
         branchName: 'refs/pull/7/head',
-        onReviewCheckout: value => diagnostics.push(value),
+        onReviewCheckoutPending: value => pending.push(value),
       });
     } catch (error) {
       failure = error;
     }
+    const elapsedMs = performance.now() - startedAt;
 
-    expect(failure).toMatchObject({ subtype: 'workspace_setup_unknown' });
-    expect(diagnostics).toEqual([]);
+    expect(elapsedMs).toBeLessThan(100);
+    expect(failure).toMatchObject({ subtype: 'git_checkout_timeout' });
+    expect(await pending[0]).toMatchObject({ rootLfsRule: 'declared' });
   });
 
-  it('reports an unknown root LFS rule when the attributes blob is not local', async () => {
-    const diagnostics: ControlPlaneReviewCheckoutDiagnostics[] = [];
-    await checkoutSyntheticReviewRef({
-      runGit: async (args, processOptions) => {
-        if (args[0] === 'fetch') return result();
-        if (args[0] === '--no-lazy-fetch' && args.includes('-r')) return result();
-        if (args[0] === '--no-lazy-fetch' && args[1] === 'ls-tree')
-          return result(0, GITATTRIBUTES_ENTRY);
-        if (args[0] === '--no-lazy-fetch' && args[1] === 'cat-file')
-          return result(128, '', 'bad file');
-        processOptions?.onOutput?.('stderr', 'Updating files: 10%');
-        return result();
-      },
-      workspacePath: '/workspace',
-      branchName: 'refs/pull/7/head',
-      onReviewCheckout: value => diagnostics.push(value),
-    });
+  it('records the last phase before the UI report throttle', async () => {
+    const diagnostics = await collectDiagnostics(
+      reviewGit({ checkoutOutputs: ['Receiving objects: 10%', 'Updating files: 5%'] })
+    );
 
-    expect(diagnostics[0]).toMatchObject({ rootLfsRule: 'unknown' });
+    expect(diagnostics.checkoutPhase).toBe('updating_files');
+  });
+
+  const lfsCases: Array<[string, 'declared' | 'not_declared' | 'unknown']> = [
+    ['*.bin filter=lfs\n', 'declared'],
+    ['*.bin filter=lfs -text\n', 'declared'],
+    ['# *.bin filter=lfs\n', 'not_declared'],
+    ['*.bin filter=lfs-custom\n', 'not_declared'],
+    ['*.bin diff=lfs\n', 'not_declared'],
+    ['filter=lfs\n', 'not_declared'],
+  ];
+  it.each(lfsCases)('parses the root LFS rule %j as %s', async (attributes, expected) => {
+    const diagnostics = await collectDiagnostics(reviewGit({ attributes }));
+    expect(diagnostics.rootLfsRule).toBe(expected);
   });
 });

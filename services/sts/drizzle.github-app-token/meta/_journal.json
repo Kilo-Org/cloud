@@ -8,6 +8,13 @@
       "when": 1796413992095,
       "tag": "0000_github_app_token",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1796662284882,
+      "tag": "0001_previous_zeigeist",
+      "breakpoints": true
     }
   ]
 }

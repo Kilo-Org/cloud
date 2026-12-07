@@ -22,12 +22,15 @@ const ISO_HOUR_FORMAT = 'YYYY-MM-DD"T"HH24:MI:SS.000"Z"';
  * `USAGE_HOURLY_START`, where the builder starts, are ignored. Null when
  * nothing is built.
  */
-async function loadUsageCoverage(): Promise<UsageCoverage | null> {
+async function loadUsageCoverage(routingUsageOnly: boolean): Promise<UsageCoverage | null> {
+  const table = sql.identifier(
+    routingUsageOnly ? 'routing_usage_hourly_hours' : 'usage_hourly_hours'
+  );
   const [row] = await timedUsageQuery(
     {
       db: readDb,
       route: 'usageAnalytics.coverage',
-      queryLabel: 'coverage',
+      queryLabel: routingUsageOnly ? 'routing_usage_coverage' : 'coverage',
       scope: 'user',
       period: null,
       omitErrorMessage: true,
@@ -38,7 +41,7 @@ async function loadUsageCoverage(): Promise<UsageCoverage | null> {
       const result = await tx.execute<{ start_hour: string | null; end_hour: string | null }>(sql`
         WITH recorded AS (
           SELECT hour, lag(hour) OVER (ORDER BY hour) AS previous_hour
-          FROM usage_hourly_hours
+          FROM ${table}
           WHERE hour >= ${USAGE_HOURLY_START}::timestamptz
         )
         SELECT
@@ -72,13 +75,18 @@ export async function getUsageCoverage({
   if (cached && now - cached.loadedAt < Math.min(maxAgeMs, COVERAGE_CACHE_MS)) {
     return cached.coverage;
   }
-  const coverage = loadUsageCoverage();
+  const coverage = loadUsageCoverage(false);
   const entry = { loadedAt: now, coverage };
   cached = entry;
   coverage.catch(() => {
     if (cached === entry) cached = null;
   });
   return coverage;
+}
+
+/** Hours built with routing usage data. Label/identity availability for an org is a separate measure. */
+export function getRoutingUsageCoverage(): Promise<UsageCoverage | null> {
+  return loadUsageCoverage(true);
 }
 
 export function clearUsageCoverageCacheForTest(): void {

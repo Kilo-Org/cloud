@@ -4,6 +4,7 @@ import { usage_hourly, usage_hourly_hours } from '@kilocode/db/schema';
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
 import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
+import { resolveLookupIds } from '@/lib/usage-analytics/lookup-ids';
 import { usageHourlyRequestSource } from '@/lib/usage-analytics/request-source';
 
 /**
@@ -28,7 +29,7 @@ const INSERT_BATCH_SIZE = 1_000;
 
 // A busy hour is ~800k usage rows, so a 5-minute slice reads ~70k and takes
 // about 0.2s warm. Slicing keeps each statement short on the primary.
-const SLICE_MS = 5 * 60 * 1000;
+export const SLICE_MS = 5 * 60 * 1000;
 // Capping each hour at half the run's budget keeps one slow hour, which a
 // later run would restart from scratch, from starving the hours after it.
 export const HOUR_BUDGET_MS = 100_000;
@@ -38,7 +39,7 @@ export const HOUR_BUDGET_MS = 100_000;
 export const MIN_HOUR_START_BUDGET_MS = 35_000;
 const SLICE_STATEMENT_TIMEOUT_MS = 60_000;
 // The default 32MB spills the usage-side hash join to disk at a busy hour.
-const SLICE_WORK_MEM = '128MB';
+export const SLICE_WORK_MEM = '128MB';
 
 type UsageHourlyKey = {
   user_numeric_id: number | null;
@@ -259,54 +260,6 @@ function mergeSlice(
     }
   }
   return { skipped, salesDemo, userless };
-}
-
-type Tx = Parameters<Parameters<DrizzleDatabase['transaction']>[0]>[0];
-
-type LookupTable = 'usage_model' | 'usage_provider' | 'usage_project';
-
-/**
- * Maps each distinct non-null value to its id in the lookup `table` (whose id
- * column is `<table>_id` and value column is `<table>`), inserting the values
- * that are missing. Existing values are read first and only the missing ones are
- * inserted, so the serial is not advanced for every hour's known values. Missing
- * values are inserted in sorted order so concurrent builds of different hours
- * lock the unique index entries in the same order.
- */
-async function resolveLookupIds(
-  tx: Tx,
-  table: LookupTable,
-  values: Iterable<string | null>
-): Promise<Map<string, number>> {
-  const distinct = [...new Set([...values].filter((value): value is string => value !== null))];
-  const ids = new Map<string, number>();
-  const tableId = sql.identifier(table);
-  const idColumn = sql.identifier(`${table}_id`);
-  const select = async (wanted: string[]) => {
-    const result = await tx.execute<{ id: number; value: string }>(sql`
-      SELECT ${idColumn} AS id, ${tableId} AS value
-      FROM ${tableId}
-      WHERE ${tableId} IN (SELECT jsonb_array_elements_text(${JSON.stringify(wanted)}::jsonb))
-    `);
-    for (const row of result.rows) ids.set(row.value, row.id);
-  };
-
-  for (let index = 0; index < distinct.length; index += INSERT_BATCH_SIZE) {
-    await select(distinct.slice(index, index + INSERT_BATCH_SIZE));
-  }
-  const missing = distinct.filter(value => !ids.has(value)).sort();
-  for (let index = 0; index < missing.length; index += INSERT_BATCH_SIZE) {
-    const batch = missing.slice(index, index + INSERT_BATCH_SIZE);
-    await tx.execute(sql`
-      INSERT INTO ${tableId} (${tableId})
-      SELECT value FROM jsonb_array_elements_text(${JSON.stringify(batch)}::jsonb) AS value
-      ORDER BY value
-      ON CONFLICT DO NOTHING
-    `);
-    // Also picks up values another build inserted in the meantime.
-    await select(batch);
-  }
-  return ids;
 }
 
 export type UsageHourlyHourBuild = {

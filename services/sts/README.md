@@ -2642,7 +2642,7 @@ first; the production deploy policy (step 5) follows the staging proof.
    (`scripts/sts-deployment-watch.mjs watch`): it lists the Cloudflare deployments of `sts` and
    `sts-staging` (`GET /accounts/<account>/workers/scripts/<script>/deployments`) and the jobs named
    `Deploy services/sts` of `deploy-production.yml` (production) and
-   `deploy-workers.yml` (either), and posts to Slack (`DEPLOY_NOTIFY_SLACK_WEBHOOK_URL`) each
+   `deploy-workers.yml` (production), and posts to Slack (`DEPLOY_NOTIFY_SLACK_WEBHOOK_URL`) each
    deployment in the window (below) that is not a `wrangler deploy` (source
    `wrangler`, `workers/triggered_by` `deployment`) inside a span of a deploy job run on `main` of
    this repository, for its environment (from 1 minute before the job started to 2 minutes after it

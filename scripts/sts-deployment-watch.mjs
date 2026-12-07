@@ -200,9 +200,10 @@ const NOT_RUNNING_JOB_STATUSES = ['queued', 'waiting', 'pending', 'requested'];
 const RAN_JOB_CONCLUSIONS = ['success', 'failure'];
 
 /**
- * The STS deploy jobs of the given runs: their environment and a time span (ms). A normal manual
- * workflow can target either environment. A pin can only account for the exact deployment it
- * recorded; its job name and elapsed time alone do not establish that it changed STS.
+ * The STS deploy jobs of the given runs: their environment and a time span (ms). The production
+ * deploy and a manual `deploy-workers.yml` dispatch both target production. A pin can only
+ * account for the exact deployment it recorded; its job name and elapsed time alone do not
+ * establish that it changed STS.
  */
 export function deployJobSpans(runs, now) {
   const spans = [];

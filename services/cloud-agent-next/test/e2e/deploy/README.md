@@ -29,7 +29,7 @@ its first step, which checks it. A passing run additionally needs:
   fence rejects production ones;
 - a Kilo backend that signs control tokens and stream tickets with
   `NEXTAUTH_SECRET_DEV`, a personal API token issued by it, that backend given
-  as `CLOUD_AGENT_E2E_BACKEND_URL` in the driver's environment, and the
+  as `E2E_BACKEND_URL` in the driver's environment, and the
   renderer's `KILOCODE_BACKEND_BASE_URL`, now `https://api.kilo.ai`, changed to
   match.
 
@@ -95,7 +95,7 @@ The scripts read these environment variables and secrets directly:
 - `E2E_WORKER_HOSTNAME`, `E2E_ACCESS_AUD`, `E2E_ACCESS_TEAM_DOMAIN`,
   `E2E_FAKE_LLM_HOSTNAME`, `E2E_FAKE_LLM_ACCESS_AUD`: the deployed hostnames and
   Access applications.
-- `CLOUD_AGENT_E2E_BACKEND_URL`: the driver's non-production backend.
+- `E2E_BACKEND_URL`: the driver's non-production backend.
 
 Prerequisites, in order:
 
@@ -117,10 +117,9 @@ Prerequisites, in order:
    `E2E_ACCESS_AUD=<AUD from step 4>` and
    `E2E_ACCESS_TEAM_DOMAIN=engineering-e11.cloudflareaccess.com`.
 7. Export the remaining script inputs: `E2E_FAKE_LLM_HOSTNAME=fake-llm.kiloapps.ai`,
-   `E2E_FAKE_LLM_ACCESS_AUD=<the fake LLM application's AUD>`,
-   `E2E_INTERNAL_API_SECRET` (or `E2E_AUTH_FILE`), and the driver's
-   `CLOUD_AGENT_E2E_BACKEND_URL=<non-production backend that signs with
-   NEXTAUTH_SECRET_DEV>`. The Access secret is exported separately in step 5.
+   `E2E_FAKE_LLM_ACCESS_AUD=<the fake LLM application's AUD>` and
+   `E2E_INTERNAL_API_SECRET` (or `E2E_AUTH_FILE`). The Access secret is exported
+   separately in step 5; the driver's three URLs are exported in step 13.
 8. Confirm `CLOUDFLARE_API_TOKEN` holds account **Workers Scripts Write** (or
    Workers Editor/Admin), the permission the
    [Attach Worker Domain API](https://developers.cloudflare.com/api/resources/workers/subresources/domains/methods/update/)
@@ -195,11 +194,20 @@ Prerequisites, in order:
     `E2E_ACCESS_CLIENT_ID=…` and `E2E_ACCESS_CLIENT_SECRET=…` lines. It runs
     every wrangler call with `WRANGLER_WRITE_LOGS=false`, so Wrangler 4 writes
     no log file on the VM; the deploy scripts do the same.
-13. Tests: run the driver with the package's own `tsx`. Check, names only, that
-    both Access secrets exist on the Worker, and stop with a pointer to step 12
-    otherwise. The driver proves the closed path (anonymous refused; with
-    the service token, `WORKER_URL/health` and the fake LLM answer) before the
-    run.
+13. Tests: first check, names only, that both Access secrets exist on the
+    Worker, and stop with a pointer to step 12 otherwise. Then prove the closed
+    path yourself: an anonymous request to each hostname must be refused by
+    Access (`check-access-closed.sh <hostname>`), and with the service token
+    `WORKER_URL/health` and the fake LLM's `/health` must answer. Finally run
+    the driver with the package's own `tsx`, exporting all three URLs
+    explicitly:
+
+    ```sh
+    WORKER_URL="https://<E2E_WORKER_HOSTNAME>" \
+      E2E_BACKEND_URL="<non-production backend that signs with NEXTAUTH_SECRET_DEV>" \
+      FAKE_LLM_URL="https://<E2E_FAKE_LLM_HOSTNAME>" \
+      pnpm exec tsx test/e2e/matrix.ts --profile deployed
+    ```
 14. Rollback: redeploy the previous version id of each Worker. The readback
     prints each Worker's active version id (outside the comparison), so the
     run log of step 11 names the versions to return to; Cloudflare keeps the
@@ -234,7 +242,7 @@ What a full run can do today. The driver runs every scenario once the
 deploy succeeds, but a passing run is not possible yet: the closed e2e Worker
 binds no Hyperdrive, Session Ingest, usage meter, Git Token Service or runtime
 bucket (none has a staging replacement in the repository), and the run needs a
-backend that signs with `NEXTAUTH_SECRET_DEV` (`CLOUD_AGENT_E2E_BACKEND_URL`) and a user token
+backend that signs with `NEXTAUTH_SECRET_DEV` (`E2E_BACKEND_URL`) and a user token
 it issued. With those missing, the deploy, the readback and the closed-path
 proof can pass; scenarios that create sessions fail at the first database,
 ingest or runtime-download call.
@@ -412,9 +420,9 @@ script never falls back to another token and never prints the token value.
 | `E2E_AUTH_FILE` | no | Optional mode-600 JSON file for a deployed run: `{ token, userId?, email?, fakeLlmAdminToken?, e2eInternalApiSecret? }`. Supplies the user token when `E2E_USER_TOKEN` is unset or empty, and the identity (`userId` derived from the token when omitted; `email` optional). `deploy-fake-llm.sh` reads its `fakeLlmAdminToken` field when `FAKE_LLM_ADMIN_TOKEN` is unset or empty; `deploy-e2e-worker.sh` and the deployed driver read its `e2eInternalApiSecret` field when `E2E_INTERNAL_API_SECRET` is unset or empty. |
 | `E2E_USER_TOKEN` | no | An ordinary personal Kilo API token issued by the backend at `E2E_BACKEND_URL`. The driver sends it only to that backend: it exchanges it for short-lived control tokens and uses it for backend requests, including stream tickets. The Worker never receives it; it verifies the backend-issued control tokens and stream tickets with `NEXTAUTH_SECRET_DEV`, so a token for `https://api.kilo.ai` cannot drive a passing run. Takes precedence over the auth file's `token` field and needs no separate `userId`/`email`. Not read by `deploy-fake-llm.sh`. |
 | `E2E_INTERNAL_API_SECRET` | required for the deployed driver; optional for deploy | Value deployed as the `cloud-agent-e2e-test` Worker's `INTERNAL_API_SECRET` secret when a source supplies it, and always presented by the driver as both the surface key and the internal tRPC key. Needed for the first deploy or a rotation; a redeploy without it keeps the deployed value. When unset or empty, both `deploy-e2e-worker.sh` and the deployed driver resolve it from the `E2E_AUTH_FILE`'s `e2eInternalApiSecret` field. The shared `requireE2eInternalSecret` rules require at least 16 characters, no whitespace, and not the development default; the dotenv alphabet `[A-Za-z0-9._~-]` is a local-renderer concern only, so a base64 value is accepted here. Must differ from production's `INTERNAL_API_SECRET` (an operator requirement the scripts cannot prove). |
-| `FAKE_LLM_URL` | yes, for the driver | `https://<E2E_FAKE_LLM_HOSTNAME>`; the driver builds it from `E2E_FAKE_LLM_HOSTNAME`. |
+| `FAKE_LLM_URL` | yes, for the driver | `https://<E2E_FAKE_LLM_HOSTNAME>`; the operator exports it in the test shell. |
 | `FAKE_LLM_ADMIN_TOKEN` | yes | Bearer for the fake's `/test/*` routes. Uploaded as the Worker secret by `deploy-fake-llm.sh` and exported for the driver. When unset or empty, the script resolves it from `E2E_AUTH_FILE`. Never the development default. |
-| `WORKER_URL` | yes, for the driver | `https://<E2E_WORKER_HOSTNAME>`; the driver builds it from `E2E_WORKER_HOSTNAME`. The Worker has no `workers.dev` or preview address. |
+| `WORKER_URL` | yes, for the driver | `https://<E2E_WORKER_HOSTNAME>`; the operator exports it in the test shell. The Worker has no `workers.dev` or preview address. |
 | `E2E_WORKER_HOSTNAME` | no | Deploy: the one custom domain of the Worker. Unset renders a Worker with no address. |
 | `E2E_ACCESS_AUD`, `E2E_ACCESS_TEAM_DOMAIN` | with a hostname | Deploy: the Access application audience tag and `<team>.cloudflareaccess.com`, rendered as Worker vars. The Worker refuses every request whose `Cf-Access-Jwt-Assertion` does not verify against them, and everything when either is missing. |
 | `E2E_ACCESS_CLIENT_ID`, `E2E_ACCESS_CLIENT_SECRET` | driver, with a hostname | The Access service token. The operator exports it from the Access application and the driver sends it on every request to `WORKER_URL` and `FAKE_LLM_URL` and registers it on callback targets to the Worker's own origin. Set both or neither. The Worker holds the same values as operator-uploaded Worker secrets; the deploy script never reads or uploads them. |
@@ -597,7 +605,7 @@ The deployed stack is run from an operator machine: deploy first, check the
 variables and the Worker's Access secret names, then run the parallel runner
 (`matrix.ts --profile deployed`) with the package's own `tsx`. `parallel`
 defaults to `4` and sets `E2E_PARALLEL`; `only` selects scenarios; the backend
-is the environment variable `CLOUD_AGENT_E2E_BACKEND_URL` and must be a
+is the environment variable `E2E_BACKEND_URL` and must be a
 non-production backend. See
 [`../README.md`](../README.md#the-matrix-runner) for the scenario matrix and
 the env contract.

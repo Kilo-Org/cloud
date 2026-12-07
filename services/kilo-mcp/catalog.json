@@ -4196,7 +4196,8 @@
                 "reasoning-details",
                 "reasoning-content",
                 "reasoning",
-                "gemini-thought"
+                "gemini-thought",
+                "mistral-thinking"
               ]
             },
             "send_prompt_cache_key": {
@@ -4405,7 +4406,8 @@
                       "reasoning-details",
                       "reasoning-content",
                       "reasoning",
-                      "gemini-thought"
+                      "gemini-thought",
+                      "mistral-thinking"
                     ]
                   },
                   "send_prompt_cache_key": {
@@ -5291,7 +5293,8 @@
                 "reasoning-details",
                 "reasoning-content",
                 "reasoning",
-                "gemini-thought"
+                "gemini-thought",
+                "mistral-thinking"
               ]
             },
             "send_prompt_cache_key": {
@@ -5500,7 +5503,8 @@
                       "reasoning-details",
                       "reasoning-content",
                       "reasoning",
-                      "gemini-thought"
+                      "gemini-thought",
+                      "mistral-thinking"
                     ]
                   },
                   "send_prompt_cache_key": {

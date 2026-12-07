@@ -5,27 +5,42 @@ are merely guidelines.
 
 ## DO call retries
 
-Retry Durable Object stub calls with `withDORetry` from `@kilocode/worker-utils`
-(`packages/worker-utils/src/do-retry.ts`) rather than hand-rolling retry/backoff
-loops. It creates a fresh stub per attempt (required, since certain errors break a
-stub), retries only errors with Cloudflare's documented `.retryable === true`
-property, and applies jittered exponential backoff.
+Cloudflare's native automatic retries own retrying. Mark a Durable Object method
+with `retryable` from `cloudflare:durable-objects` only when it is provably pure
+or idempotent, and do so in a `static {}` block on the original prototype
+function. Leave mutating RPCs unmarked.
 
 ```ts
-const result = await withDORetry(
-  () => env.MY_DO.get(env.MY_DO.idFromName(key)), // fresh stub per attempt
-  stub => stub.getMetadata(),
-  'getMetadata'
-);
+import { retryable } from 'cloudflare:durable-objects';
+import { DurableObject } from 'cloudflare:workers';
+
+export class MyDO extends DurableObject<Env> {
+  static {
+    /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+    retryable(this.prototype.getMetadata);
+    /* oxlint-enable typescript/unbound-method */
+  }
+
+  async getMetadata() {
+    // ...
+  }
+}
 ```
 
-Services that need service-local log correlation wrap it with their own logger
-bound in, e.g. `services/cloud-agent-next/src/utils/do-retry.ts` and
-`services/webhook-agent-ingest/src/util/do-retry.ts` — both are thin
-logger-binding adapters over the shared `withDORetry`, not reimplementations.
-Prefer this pattern (a local `withDORetry` re-export bound to the service logger)
-over calling the base helper directly with no logger, and over copying the retry
-loop itself.
+Bound the retry budget on the stub. `get`/`getByName` take
+`{ retry: { maxRetries, timeoutMs } }`, and `stubRetryForDeadline(deadlineAt)`
+from `@kilocode/worker-utils` converts a caller deadline into that option. A
+stub `retry` bounds only where a retry may start; it does not enforce a caller's
+deadline.
+
+When the caller owns the deadline, abort signal or liveness check, wrap the one
+stub call in `withCallScope` from `@kilocode/worker-utils`. It runs the
+operation once, with no retry loop or backoff, and rejects with a `TimeoutError`
+when the scope expires; `isDurableObjectRetryDeadline` recognizes that error.
+Every other call runs once.
+
+Do not reintroduce an application-level retry loop around DO calls, with
+jittered backoff or a fresh stub per attempt. Retries belong to the runtime.
 
 ## DO stub helper
 

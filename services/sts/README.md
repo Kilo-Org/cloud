@@ -614,7 +614,7 @@ Token and secret grants (secrets of the Worker-binding workloads are in their fi
 | `web` | `auto-routing`: `auto-routing:admin.read`, `auto-routing:admin.write`; `auto-routing-benchmark`: `auto-routing-benchmark:admin.read`, `auto-routing-benchmark:admin.write`, `auto-routing-benchmark:routing-tables.read` | | production only (`environmentGrants`) |
 | `web` | `kilo-chat`: `kilo-chat:messages.post-as-user` | | production only (`environmentGrants`) |
 | `web` | `cloud-agent-next`: `cloud-agent-next:session.prepare`, `cloud-agent-next:session.cleanup`, `cloud-agent-next:balance.bypass`, `cloud-agent-next:code-review-billing.read`, `cloud-agent-next:container-billing.read`, `cloud-agent-next:byoc-enrollment.read`, `cloud-agent-next:byoc-runtime-identity.read`, `cloud-agent-next:byoc-snapshot-build.start`, `cloud-agent-next:byoc-snapshot-build.cleanup`, `cloud-agent-next:byoc.aws-setup`, `cloud-agent-next:streams.close`, `cloud-agent-next:widget-approval-key.read` | | production only (`environmentGrants`) |
-| `web` | `uts`: `uts:accounts.import`, `uts:accounts.read` (D151), `uts:grants.live.read`, `uts:workflow-token.mint` | | production only (`environmentGrants`) |
+| `web` | `uts`: `uts:accounts.import`, `uts:accounts.read` (D151), the bot work-grant pair `uts:token-exchange` and `uts:work-grant.revoke`, `uts:grants.live.read`, `uts:workflow-token.mint` | | production only (`environmentGrants`) |
 | `kilo-mcp` | `uts`: `uts:token-exchange` | none | production |
 | `ai-gateway` | `usage-ingest`: `usage-ingest:usage.publish`; `o11y`: `o11y:api-metrics.write`; `ai-gateway-secure-proxy`: `ai-gateway-secure-proxy:request.forward` | none | custom staging, production |
 | `ai-gateway` | | `POSTGRES_URL`, `POSTGRES_REPLICA_US_URL`, `POSTGRES_REPLICA_EU_URL`, `POSTGRES_REPLICA_EU_URL_2` | production only |
@@ -634,9 +634,12 @@ Token and secret grants (secrets of the Worker-binding workloads are in their fi
 | `kilo-code-review-worker` | `web`: `web:code-review.status-callback`; `cloud-agent-next`: `cloud-agent-next:session.prepare`, `cloud-agent-next:session.update`, `cloud-agent-next:balance.bypass` | in its file | production |
 
 For the Web proof, staging grants `web` only the UTS feed read scope and the current client key.
-Production grants `web` the `uts` audience's two D151 account scopes (`uts:accounts.import` and
-`uts:accounts.read`), not the feed. The `bouncer` grants are production only because Bouncer
-(`Kilo-Org/bouncer`) runs in production only and accepts only production STS tokens.
+Production grants `web` the `uts` audience's D151 account scopes (`uts:accounts.import` and
+`uts:accounts.read`), its listed lifecycle and mint scopes, and the bot work-grant pair
+(`uts:token-exchange` to exchange a user's installation-bound grant at UTS, `uts:work-grant.revoke`
+to revoke it when the user unlinks the bot), not the feed. UTS admits the `web` exchange actor for
+the Slack, GitHub and Discord installation rules alone. The `bouncer` grants are production only
+because Bouncer (`Kilo-Org/bouncer`) runs in production only and accepts only production STS tokens.
 The phase 2 C1 grants are production only except the two AI gateway scopes for the web app,
 which run in staging too. Each scope's docblock in `packages/sts-contracts/src/scopes.ts` names
 its senders, and the policy tests pin them.

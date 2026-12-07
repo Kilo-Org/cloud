@@ -952,7 +952,8 @@ export const STS_WEB_PAGES_AUTH_ORGANIZATION_MEMBERS_READ = {
  * usage-ingest back, each with a token of the other's canary scope. `canary` holds only the
  * reserved denied probe. The UTS scopes are those UTS and its feed accept from a service: the web
  * app reads the revocation feed and ends or revokes a subject's sessions and credentials;
- * `uts:token-exchange` authenticates kilo-mcp's RFC 8693 exchange; `uts:accounts.import` and
+ * `uts:token-exchange` authenticates kilo-mcp's RFC 8693 exchange and the web app's exchange of a
+ * user's installation-bound bot work grant; `uts:accounts.import` and
  * `uts:accounts.read` are the web app's one-account import and its existence read (D151). The
  * service-only scopes of phase 4 are the Secure Proxy forward (`STS_SECURE_PROXY_FORWARD`), the
  * usage publish to Usage Ingest (`STS_USAGE_PUBLISH`), the usage record at the web app

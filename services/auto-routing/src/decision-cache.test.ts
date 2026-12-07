@@ -93,7 +93,7 @@ function createFakeStorage() {
         entries.delete(key);
       }
     }),
-    list: async () => new Map(entries),
+    list: vi.fn(async () => new Map(entries)),
   };
 }
 
@@ -221,6 +221,7 @@ describe('AutoRoutingDecisionCacheDO', () => {
     storage.clearAlarmForTest();
     await cacheDO.alarm();
 
+    expect(storage.list).toHaveBeenCalledTimes(1);
     expect([...storage.entries.keys()]).toEqual(['model:fresh']);
     await expect(storage.getAlarm()).resolves.not.toBeNull();
   });

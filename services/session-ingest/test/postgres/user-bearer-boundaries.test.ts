@@ -315,8 +315,7 @@ function makeEnv(overrides: Partial<Env> = {}): Env {
       get: () => ({ consume: consumeTicket }),
     },
     USER_CONNECTION_DO: {
-      idFromName: (id: string) => id,
-      get: () => ({
+      getByName: () => ({
         fetch: () => new Response(null, { status: 204 }),
         clearSession,
         notifySessionEvent,

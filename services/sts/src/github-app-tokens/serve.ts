@@ -6,7 +6,7 @@ import {
 import type { GithubAppTokenDenialReason } from '../audit/denials';
 import type { WaitUntil } from '../broker';
 import type { CiCaller } from '../ci-serve';
-import { callCiObject, githubAuditCaller, recordCiDenial } from '../ci-serve';
+import { callCiObject, appTokenAuditCaller, recordCiDenial } from '../ci-serve';
 import {
   GITHUB_APP_TOKEN_OBJECT_DEADLINE_MS,
   GITHUB_APP_TOKEN_RETRY_AFTER_SECONDS,
@@ -96,10 +96,11 @@ function selectGrant(
 }
 
 /**
- * A GitHub App installation token for a verified GitHub job: the policy must list at least one
+ * A GitHub App installation token for a verified caller: the policy must list at least one
  * `github-app-token` grant (default deny; the loader admits one only on a GitHub policy bound to
- * a protected environment on `main`). The caller may ask for a subset of one grant entry, never
- * more and never a union across entries. Then one object hop, bounded by
+ * a protected environment on `main`, or on a Vercel policy's production target with read-only
+ * permissions). The caller may ask for a subset of one grant entry, never more and never a union
+ * across entries. Then one object hop, bounded by
  * `GITHUB_APP_TOKEN_OBJECT_DEADLINE_MS` and never retried (a creation may have made a token),
  * which enforces the workload's limits, signs the App JWT, mints the token and commits its audit
  * row.
@@ -124,8 +125,8 @@ export async function serveGithubAppToken(
     recordGithubAppTokenDenial(env, config, caller, waitUntil, reason);
     return { status: 'denied', reason };
   }
-  // The loader admits the grant on GitHub policies only; a token without a run cannot own one.
-  const auditCaller = githubAuditCaller(caller);
+  // A GitHub job or a Vercel deployment owns a grant; any other verified caller holds none.
+  const auditCaller = appTokenAuditCaller(caller);
   if (auditCaller === null) {
     recordGithubAppTokenDenial(env, config, caller, waitUntil, 'identity_rejected');
     return { status: 'denied', reason: 'identity_rejected' };

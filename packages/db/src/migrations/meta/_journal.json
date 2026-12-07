@@ -3067,6 +3067,13 @@
       "when": 1796637699671,
       "tag": "0437_enkrypt_usage_v2",
       "breakpoints": true
+    },
+    {
+      "idx": 438,
+      "version": "7",
+      "when": 1796646416304,
+      "tag": "0438_drop_legacy_enkrypt_usage",
+      "breakpoints": true
     }
   ]
 }

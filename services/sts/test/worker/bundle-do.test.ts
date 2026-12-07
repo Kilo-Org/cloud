@@ -940,7 +940,6 @@ describe('empty bundle objects', () => {
 
   it.each([
     { fill: 'unavailable', value: 'push', version: 2, source: 'own' },
-    { fill: 'retry_soon', value: 'push', version: 2, source: 'own' },
     { fill: 1, value: 'push', version: 2, source: 'own' },
     { fill: 3, value: 'fill', version: 3, source: 'shared' },
   ] as const)('serves the winning equal-time revision when the fill result is $fill', async row => {

@@ -243,21 +243,17 @@ export class RefresherDO extends DurableObject<Env> {
         const read = await pending;
         if (read.status === 'ok') return await this.#fillResult(policy, read.view, false);
         await this.#scheduleAlarm(Date.now(), false);
-      } else if (claim === 'replay' && stored === null) {
-        // The claim survived but has no observable result. A new logical read may try again.
-        return { status: 'retry_soon' };
       }
     }
     if (stored === null) return { status: 'unavailable' };
     return await this.#fillResult(policy, stored, true);
   }
 
-  #claimFill(workload: string, fillId: number): 'claimed' | 'replay' | 'superseded' {
+  #claimFill(workload: string, fillId: number): 'claimed' | 'superseded' {
     const key = `${FILL_ID_PREFIX}${workload}`;
     const kv = this.ctx.storage.kv;
     const previous = kv.get<number>(key) ?? 0;
-    if (fillId === previous) return 'replay';
-    if (fillId < previous) return 'superseded';
+    if (fillId <= previous) return 'superseded';
     // This stays put if login or a read is interrupted. A retry can join the running read or
     // use the committed snapshot, but cannot start a second manager operation for the same fill.
     kv.put(key, fillId);

@@ -323,7 +323,8 @@ describe('manager reads', () => {
     ).catch(() => undefined);
 
     const restarted = getRefresherStub(env, config);
-    expect(await restarted.buildBundleV2(request)).toEqual({ status: 'retry_soon' });
+    // A fill id at or below the stored claim is superseded: it never starts the manager work again.
+    expect(await restarted.buildBundleV2(request)).toEqual({ status: 'unavailable' });
     expect(manager.loginBodies).toHaveLength(1);
     expect(manager.reads).toHaveLength(2);
 

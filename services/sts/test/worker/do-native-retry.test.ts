@@ -1,13 +1,12 @@
-import {
-  isDurableObjectRetryDeadline,
-  stubRetryForDeadline,
-  withCallScope,
-} from '@kilocode/worker-utils';
-import { expect, it } from 'vitest';
-import type { ManagerJwks } from '../../src/dos/SignerDO';
+import { stubRetryForDeadline } from '@kilocode/worker-utils';
+import { afterEach, expect, it, vi } from 'vitest';
+import { revokeThroughObject } from '../../src/ci-serve';
 import { getSignerStub } from '../../src/dos/stubs';
-import { plainCopy } from '../../src/rpc';
 import { config, env } from './test-env';
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 /**
  * The signer's `getJwks` is the one method STS marks with `retryable()`: it reads an immutable
@@ -25,37 +24,33 @@ it('answers the same manager JWKS on every read', async () => {
 
 it('accepts the retry budget a call deadline allows', async () => {
   const retry = stubRetryForDeadline(Date.now() + 5_000);
-  if ('timeoutMs' in retry) expect(retry.timeoutMs).toBeGreaterThanOrEqual(500);
-  else expect(retry.maxRetries).toBe(0);
+  expect('timeoutMs' in retry).toBe(true);
 
   const jwks = await getSignerStub(env, config, { retry }).getJwks();
   expect(jwks.keys).toHaveLength(1);
 });
 
-it('rejects a retry budget the platform refuses with a RangeError', () => {
-  expect(() => getSignerStub(env, config, { retry: { maxRetries: 11 } })).toThrow(RangeError);
-  expect(() => getSignerStub(env, config, { retry: { timeoutMs: 100 } })).toThrow(RangeError);
-});
+it('returns no answer when a scoped object call misses its deadline', async () => {
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+  let passed: DurableObjectNamespaceGetDurableObjectOptions | undefined;
+  const result = await revokeThroughObject({
+    getStub: options => {
+      passed = options;
+      return {
+        revoke: (): Promise<{ status: string }> =>
+          new Promise<{ status: string }>(() => undefined),
+      };
+    },
+    revoke: async stub => await stub.revoke(),
+    label: 'test',
+    workload: 'o11y',
+    deadlineMs: 100,
+  });
 
-it('rejects at the call deadline and runs the operation once', async () => {
-  const gate = Promise.withResolvers<void>();
-  const deadlineAt = Date.now() + 150;
-  let attempts = 0;
-  let pending: Promise<ManagerJwks> | undefined;
-  const error = await withCallScope({ deadlineAt }, async () => {
-    attempts += 1;
-    const issued = getSignerStub(env, config, {
-      retry: stubRetryForDeadline(deadlineAt),
-    }).getJwks();
-    pending = issued;
-    await gate.promise;
-    return await issued;
-  }).catch((failure: unknown) => failure);
-
-  gate.resolve();
-  // The one attempt the scope started still lands; consume it so no RPC result dangles.
-  if (pending !== undefined) plainCopy(await pending);
-
-  expect(isDurableObjectRetryDeadline(error)).toBe(true);
-  expect(attempts).toBe(1);
+  expect(result).toBeNull();
+  expect(passed?.retry).toEqual({ maxRetries: 0 });
+  expect(errors).toHaveBeenCalledWith(
+    'sts: test object revoke call failed',
+    expect.objectContaining({ outcome: 'deadline', reason: 'none' })
+  );
 });

@@ -326,15 +326,15 @@ export class BundleDO extends DurableObject<Env> {
             retry: stubRetryForDeadline(deadlineAt),
           }).buildBundleV2(request)
         );
-        if (result.status === 'built') return result.bundle;
-        return result.status === 'retry_soon' ? 'retry_soon' : null;
+        return result.status === 'built' ? result.bundle : null;
       });
-      if (fill === null || fill === 'retry_soon') return this.#readBundle() ?? fill;
+      if (fill === null) return this.#readBundle();
       const bundle = VersionedWorkloadBundleSchema.parse(fill);
       return (await this.#writeBundle(bundle)).row;
     } catch (error) {
       console.warn('sts: bundle fill failed', { workload, reason: errorName(error) });
-      return this.#readBundle();
+      // An interrupted fill is not a manager outage: tell the client to retry the cold fill soon.
+      return this.#readBundle() ?? 'retry_soon';
     }
   }
 

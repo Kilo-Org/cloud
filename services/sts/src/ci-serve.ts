@@ -78,10 +78,8 @@ export async function revokeThroughObject<Stub, Reply extends object>(input: {
 }): Promise<Reply | null> {
   const deadlineAt = Date.now() + input.deadlineMs;
   try {
-    return plainCopy(
-      await withCallScope({ deadlineAt }, async () =>
-        await input.revoke(input.getStub({ retry: stubRetryForDeadline(deadlineAt) }))
-      )
+    return await withCallScope({ deadlineAt }, async () =>
+      plainCopy(await input.revoke(input.getStub({ retry: stubRetryForDeadline(deadlineAt) })))
     );
   } catch (error) {
     const deadline = isDurableObjectRetryDeadline(error);

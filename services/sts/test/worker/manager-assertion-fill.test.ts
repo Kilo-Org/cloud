@@ -64,8 +64,8 @@ it('does not replay a manager assertion whose reply was lost', async () => {
     },
   });
 
-  // One application attempt: a retryable transport failure is not replayed, so the fill fails
-  // and the empty bundle object answers unavailable.
+  // One application attempt: a retryable transport failure is not replayed. The refresher records
+  // the manager failure and reports unavailable, so the empty object waits the manager interval.
   expect(
     await runInDurableObject(bundle, (_instance, state) =>
       new BundleDO(state, { ...env, STS_REFRESHER_DO: refreshers }).getBundle(
@@ -77,7 +77,7 @@ it('does not replay a manager assertion whose reply was lost', async () => {
   ).toEqual({
     status: 'unavailable',
     reason: 'manager_unreachable_no_copy',
-    retryAfterSeconds: 1,
+    retryAfterSeconds: 60,
   });
   expect(attempts).toHaveLength(1);
   expect(manager.loginBodies).toHaveLength(0);

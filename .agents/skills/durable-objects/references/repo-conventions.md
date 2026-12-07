@@ -33,19 +33,19 @@ runtime retries an unmarked method when the failure happened before delivery,
 and a `retryable()`-marked method also when delivery is ambiguous, because the
 mark tells the runtime that a replay is safe.
 
-Bound the retry budget on the stub when a call needs one. `get`/`getByName` take
-`{ retry: { maxRetries, timeoutMs } }`, and `stubRetryForDeadline(deadlineAt)`
-from `@kilocode/worker-utils` converts a caller deadline into that option.
-`retry.timeoutMs` bounds the retry window: the runtime stops starting new
-retries when it expires and can cancel a retry already in flight, but it never
-cancels the initial attempt.
+Bound or disable the retry budget on the stub when a call needs non-default
+behavior. `get`/`getByName` take `{ retry: { maxRetries, timeoutMs } }` (when
+omitted, Cloudflare's runtime defaults apply), and
+`stubRetryForDeadline(deadlineAt)` from `@kilocode/worker-utils` converts a
+caller deadline into that option. `retry.timeoutMs` bounds the retry window:
+the runtime stops starting new retries when it expires and can cancel a retry
+already in flight, but it never cancels the initial attempt.
 
 A stub `retry` does not enforce a caller-side deadline. Callers that need a hard
 caller-side deadline, abort signal, or liveness check wrap the single stub
 invocation in `withCallScope` from `@kilocode/worker-utils`. It runs the
 operation once, with no retry loop or backoff, and rejects with a `TimeoutError`
 when the scope expires; `isDurableObjectRetryDeadline` recognizes that error.
-Every other call relies on the runtime defaults.
 
 Do not reintroduce an application-level retry loop around DO calls, with
 jittered backoff or a fresh stub per attempt. Retries belong to the runtime.

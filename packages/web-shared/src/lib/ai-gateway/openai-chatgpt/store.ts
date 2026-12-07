@@ -337,7 +337,10 @@ export type OpenAiChatGptStoredConnectionUnreadable = {
   createdBy: string;
 };
 
-/** The owner's row exists but is turned off. It is never decrypted. */
+/**
+ * The owner's row exists but is disabled: turned off by a person, or disabled after OpenAI
+ * rejected its tokens. It is never decrypted, so the two are not told apart.
+ */
 export type OpenAiChatGptStoredConnectionDisabled = { kind: 'disabled' };
 
 /**

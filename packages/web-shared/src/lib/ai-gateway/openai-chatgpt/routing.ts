@@ -159,7 +159,8 @@ export type OpenAiChatGptRoutingResult =
     }
   | {
       /**
-       * An owner's connection for an eligible request is turned off and no later candidate
+       * An owner's connection for an eligible request is disabled (turned off, or after a terminal
+       * refresh failure) and no later candidate
        * served it. The request takes the ordinary route; the result only lets the routing
        * decision say why the connection was not used.
        */
@@ -255,7 +256,7 @@ function logSharedConnectorGone(organizationId: string, connectorId: string): vo
 
 /**
  * The owner's stored connection when it may serve traffic, `unreadable` when the KMS service did
- * not open it, `disabled` when the row is turned off, or null. The shared-services connector rule
+ * not open it, `disabled` when the row is disabled, or null. The shared-services connector rule
  * applies here so routing and the models-list tag cannot disagree; only a caller that reports the
  * condition passes `onSharedConnectorGone`.
  */
@@ -294,7 +295,7 @@ async function readServableStoredConnection(
 /**
  * The upstream model one specific owner's connection would serve the request
  * with, `unreadable` when the KMS service did not open that connection,
- * `disabled` when the connection is turned off, or null when that connection is
+ * `disabled` when the connection is disabled, or null when that connection is
  * not eligible. `disabled` is only reported for a request the connection would
  * otherwise have been eligible for.
  */
@@ -626,7 +627,7 @@ export function buildOpenAiChatGptProvider(
  * instead of silently running on another billing path. An `unreadable` result is
  * returned for the same reason when the KMS service cannot open the connection
  * or seal its refreshed tokens, such as during an outage. A `disabled` result is returned
- * when an owner's connection is turned off for an eligible request and no later candidate
+ * when an owner's connection is disabled for an eligible request and no later candidate
  * served it; the request takes the ordinary route. Without the partner key
  * the deployment is not configured for token sharing, so every request takes
  * the ordinary gateway route instead and no stored credential is consulted.

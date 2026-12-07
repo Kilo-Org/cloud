@@ -354,6 +354,12 @@ import {
   reportAnchorForQueue,
   type ControlPlaneReportFacts,
 } from './reports.js';
+import {
+  logOrganizationUnavailableCause,
+  readOrganizationVisibilityFacts,
+  type OrganizationVisibilityFacts,
+} from '../../telemetry/organization-visibility.js';
+import { getPgDb } from '../../db/pg.js';
 import { createMessageCallbacks, lastSeenBranch, type MessageCallbacks } from './callbacks.js';
 import {
   createReportOutbox,
@@ -1038,6 +1044,17 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     options?: DurableObjectNamespaceGetDurableObjectOptions
   ) => ControlPlaneSandboxPeer | null = (sandboxId, options) =>
     this.resolveSandboxPeer(sandboxId, options);
+
+  /**
+   * Account-profile inputs for a failed `organization_unavailable` turn. The
+   * default reads PostgreSQL through Hyperdrive; tests inject a fake to drive
+   * slow and failed reads without a database.
+   */
+  organizationVisibilityFacts: (input: {
+    userId: string;
+    organizationId: string;
+  }) => Promise<OrganizationVisibilityFacts> = input =>
+    readOrganizationVisibilityFacts(getPgDb(this.env), input);
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -6274,6 +6291,42 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     this.persistBatchCallback(changed, facts);
     await this.repairOutboxes();
     await this.armAlarm();
+    this.recordOrganizationUnavailableCause(changed, facts);
+  }
+
+  /**
+   * Attributes a settled `organization_unavailable` failure to the Cloud-side
+   * state that keeps the organization out of the account profile. Diagnostic
+   * only: it is scheduled with `waitUntil`, so settlement, readiness and the
+   * outcome acknowledgment never wait on PostgreSQL. One batch produces one
+   * observation and one profile read.
+   */
+  private recordOrganizationUnavailableCause(
+    changed: readonly SessionMessage[],
+    facts: ControlPlaneReportFacts | undefined
+  ): void {
+    if (facts?.assistantReason !== 'organization_unavailable') return;
+    const affectedTurns = changed.filter(message => message.state === 'failed').length;
+    if (affectedTurns === 0) return;
+    this.ctx.waitUntil(
+      (async () => {
+        try {
+          const metadata = await this.getMetadata();
+          const userId = metadata?.identity.userId;
+          const organizationId = metadata?.identity.orgId;
+          await logOrganizationUnavailableCause({
+            affectedTurns,
+            ...(userId === undefined || organizationId === undefined
+              ? {}
+              : {
+                  readFacts: () => this.organizationVisibilityFacts({ userId, organizationId }),
+                }),
+          });
+        } catch {
+          // Diagnostic only: a failed attribution never fails a settled turn.
+        }
+      })()
+    );
   }
 
   /**

@@ -1,18 +1,23 @@
 import { randomUUID } from 'node:crypto';
-import { eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import {
   blacklisted_domains,
   kilocode_users,
+  organization_membership_removals,
   organizations,
   organization_memberships,
   user_auth_provider,
   uts_account_import_outbox,
   uts_web_authority_outbox,
   uts_web_authority_versions,
+  type User,
 } from '@kilocode/db/schema';
 import type { AccountImportDelivery, WebMirrorImportRequest } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { defineTestUserInsert } from '@kilocode/web-shared/tests/helpers/user.helper';
+import {
+  defineTestUserInsert,
+  deleteTransactionalEmailLogForUsers,
+} from '@kilocode/web-shared/tests/helpers/user.helper';
 import { clearEmailBlacklistCache } from '@kilocode/web-shared/lib/blacklist-domains-config';
 import { WORKOS_PROOF_ISSUER } from '@kilocode/web-shared/lib/uts-bff/auth-method-proof';
 import { createSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
@@ -91,10 +96,14 @@ afterEach(async () => {
     await db
       .delete(organization_memberships)
       .where(inArray(organization_memberships.organization_id, organizationIds));
+    await db
+      .delete(organization_membership_removals)
+      .where(inArray(organization_membership_removals.organization_id, organizationIds));
     await db.delete(organizations).where(inArray(organizations.id, organizationIds));
     organizationIds.length = 0;
   }
   if (users.length === 0) return;
+  await deleteTransactionalEmailLogForUsers(users);
   await clearUtsCopyFixtures(users);
   await db.delete(user_auth_provider).where(inArray(user_auth_provider.kilo_user_id, users));
   await db.delete(kilocode_users).where(inArray(kilocode_users.id, users));
@@ -267,6 +276,33 @@ async function seedWorkosSignup(domainSuffix = 'example.test') {
   return input;
 }
 
+/** An existing Web account on the fixture's domain, with exactly the given sign-in methods. */
+async function seedDomainAccount(
+  input: { email: string },
+  signInMethods: { provider: 'google' | 'email' | 'workos' | 'linkedin'; subject: string }[],
+  user: Partial<User> = {}
+) {
+  const id = randomUUID();
+  users.push(id);
+  await db.insert(kilocode_users).values(
+    defineTestUserInsert({
+      id,
+      google_user_email: input.email,
+      hosted_domain: null,
+      ...user,
+    })
+  );
+  for (const method of signInMethods)
+    await db.insert(user_auth_provider).values({
+      provider: method.provider,
+      provider_account_id: method.subject,
+      kilo_user_id: id,
+      email: input.email,
+      avatar_url: '',
+    });
+  return id;
+}
+
 it('provisions an exact first-time WorkOS user and membership before importing, without creating another user on retry', async () => {
   const input = await seedWorkosSignup();
   const id = input.appOrganizationId;
@@ -345,7 +381,26 @@ const workosProofOf = async (id: string) =>
       where: eq(user_auth_provider.kilo_user_id, id),
       columns: { uts_import_proof: true },
     })
-  )?.uts_import_proof;
+  )?.uts_import_proof ?? null;
+
+const membershipOf = async (organizationId: string, id: string) =>
+  db.query.organization_memberships.findFirst({
+    where: and(
+      eq(organization_memberships.organization_id, organizationId),
+      eq(organization_memberships.kilo_user_id, id)
+    ),
+    columns: { role: true },
+  });
+
+const methodsOf = (id: string) =>
+  db
+    .select({
+      provider: user_auth_provider.provider,
+      subject: user_auth_provider.provider_account_id,
+    })
+    .from(user_auth_provider)
+    .where(eq(user_auth_provider.kilo_user_id, id))
+    .orderBy(user_auth_provider.provider);
 
 it('copies an SSO member with no recorded WorkOS proof from the identity UTS authenticated', async () => {
   // A deletion request support no longer acts on does not hold the account.
@@ -396,6 +451,174 @@ it('holds an account while support can still carry out its deletion request', as
   const { id, input } = await seedWorkosMember(daysAgo(13));
   expect(await (await call(input)).json()).toEqual({ outcome: 'refused' });
   expect(await workosProofOf(id)).toBeNull();
+  expect(mockSend).not.toHaveBeenCalled();
+});
+
+it('joins an existing WorkOS member the organization has no membership for', async () => {
+  const input = await seedWorkosSignup();
+  const id = await seedDomainAccount(input, [{ provider: 'workos', subject: input.subject }]);
+  expect(await (await call(input)).json()).toEqual({ outcome: 'ready', accountId: id });
+  expect(await membershipOf(input.appOrganizationId, id)).toEqual({ role: 'member' });
+  expect(await workosProofOf(id)).toMatchObject({
+    provider: 'workos',
+    subject: input.subject,
+    workosConnectionId: input.connection,
+    workosOrganizationId: input.organization,
+  });
+  expect(mockSend).toHaveBeenCalledWith(expect.objectContaining({ app_user_id: id }));
+});
+
+it('refuses to rejoin a WorkOS member its organization removed', async () => {
+  const input = await seedWorkosSignup();
+  const id = await seedDomainAccount(input, [{ provider: 'workos', subject: input.subject }]);
+  await db.insert(organization_membership_removals).values({
+    organization_id: input.appOrganizationId,
+    kilo_user_id: id,
+    previous_role: 'member',
+  });
+  expect(await (await call(input)).json()).toEqual({ outcome: 'refused' });
+  expect(await membershipOf(input.appOrganizationId, id)).toBeUndefined();
+  expect(await workosProofOf(id)).toBeNull();
+  expect(mockSend).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['blocked', { blocked_at: '2026-01-01T00:00:00.000Z', blocked_reason: 'abuse' }],
+  ['requesting deletion', { account_deletion_requested_at: daysAgo(2) }],
+] satisfies [string, Partial<User>][])(
+  'refuses to rejoin a WorkOS member that is %s',
+  async (_state, accountStatus) => {
+    const input = await seedWorkosSignup();
+    const id = await seedDomainAccount(
+      input,
+      [{ provider: 'workos', subject: input.subject }],
+      accountStatus
+    );
+    expect(await (await call(input)).json()).toEqual({ outcome: 'refused' });
+    expect(await membershipOf(input.appOrganizationId, id)).toBeUndefined();
+    expect(await workosProofOf(id)).toBeNull();
+    expect(mockSend).not.toHaveBeenCalled();
+  }
+);
+
+it('does not join a WorkOS member whose primary address left the proven domain', async () => {
+  const input = await seedWorkosSignup();
+  const id = await seedDomainAccount(
+    { email: `member@${randomUUID()}.example.test` },
+    [{ provider: 'workos', subject: input.subject }]
+  );
+  expect(await (await call(input)).json()).toEqual({ outcome: 'refused' });
+  expect(await membershipOf(input.appOrganizationId, id)).toBeUndefined();
+  expect(mockSend).not.toHaveBeenCalled();
+});
+
+it('links the live WorkOS identity onto the pre-SSO account that holds the proven mailbox', async () => {
+  const input = await seedWorkosSignup();
+  const id = await seedDomainAccount(input, [{ provider: 'google', subject: randomUUID() }]);
+  expect(await (await call(input)).json()).toEqual({ outcome: 'ready', accountId: id });
+  expect(await methodsOf(id)).toEqual([{ provider: 'workos', subject: input.subject }]);
+  expect(await workosProofOf(id)).toMatchObject({ provider: 'workos', subject: input.subject });
+  expect(await membershipOf(input.appOrganizationId, id)).toEqual({ role: 'member' });
+  expect(mockSend).toHaveBeenCalledWith(
+    expect.objectContaining({
+      app_user_id: id,
+      primary_email: input.email,
+      sso_authority: {
+        app_organization_id: input.appOrganizationId,
+        role: 'member',
+        workos_connection_id: input.connection,
+        workos_organization_id: input.organization,
+      },
+    })
+  );
+});
+
+it('reconciles a pre-SSO account whose stored address differs only in case', async () => {
+  const input = await seedWorkosSignup();
+  const id = await seedDomainAccount(
+    { email: input.email.replace('member@', 'Member@') },
+    [{ provider: 'google', subject: randomUUID() }]
+  );
+  expect(await (await call(input)).json()).toEqual({ outcome: 'ready', accountId: id });
+  expect(await methodsOf(id)).toEqual([{ provider: 'workos', subject: input.subject }]);
+  expect(await workosProofOf(id)).toMatchObject({ provider: 'workos', subject: input.subject });
+  expect(await membershipOf(input.appOrganizationId, id)).toEqual({ role: 'member' });
+});
+
+it('refuses a removed pre-SSO account before replacing its sign-in methods', async () => {
+  const input = await seedWorkosSignup();
+  const google = randomUUID();
+  const id = await seedDomainAccount(input, [{ provider: 'google', subject: google }]);
+  await db.insert(organization_membership_removals).values({
+    organization_id: input.appOrganizationId,
+    kilo_user_id: id,
+    previous_role: 'member',
+  });
+  expect(await (await call(input)).json()).toEqual({ outcome: 'refused' });
+  expect(await methodsOf(id)).toEqual([{ provider: 'google', subject: google }]);
+  expect(await membershipOf(input.appOrganizationId, id)).toBeUndefined();
+  expect(await workosProofOf(id)).toBeNull();
+  expect(mockSend).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['blocked', { blocked_at: '2026-01-01T00:00:00.000Z', blocked_reason: 'abuse' }],
+  ['requesting deletion', { account_deletion_requested_at: daysAgo(2) }],
+] satisfies [string, Partial<User>][])(
+  'refuses a pre-SSO account that is %s before replacing its sign-in methods',
+  async (_state, accountStatus) => {
+    const input = await seedWorkosSignup();
+    const google = randomUUID();
+    const id = await seedDomainAccount(
+      input,
+      [{ provider: 'google', subject: google }],
+      accountStatus
+    );
+    expect(await (await call(input)).json()).toEqual({ outcome: 'refused' });
+    expect(await methodsOf(id)).toEqual([{ provider: 'google', subject: google }]);
+    expect(await membershipOf(input.appOrganizationId, id)).toBeUndefined();
+    expect(mockSend).not.toHaveBeenCalled();
+  }
+);
+
+it('refuses to link a bot account that holds the proven mailbox', async () => {
+  const input = await seedWorkosSignup();
+  const google = randomUUID();
+  const id = await seedDomainAccount(input, [{ provider: 'google', subject: google }], {
+    is_bot: true,
+  });
+  expect(await (await call(input)).json()).toEqual({ outcome: 'refused' });
+  expect(await methodsOf(id)).toEqual([{ provider: 'google', subject: google }]);
+  expect(await membershipOf(input.appOrganizationId, id)).toBeUndefined();
+  expect(mockSend).not.toHaveBeenCalled();
+});
+
+it('links nothing when WorkOS no longer ties the connection to the SSO organization', async () => {
+  const input = await seedWorkosSignup();
+  const google = randomUUID();
+  const id = await seedDomainAccount(input, [{ provider: 'google', subject: google }]);
+  jest.mocked(lookupSso).mockResolvedValue({
+    id: input.organization,
+    connectionIds: ['conn_replacement'],
+    verifiedDomains: [input.domain],
+  });
+  expect(await (await call(input)).json()).toEqual({ outcome: 'refused' });
+  expect(await methodsOf(id)).toEqual([{ provider: 'google', subject: google }]);
+  expect(await workosProofOf(id)).toBeNull();
+  expect(mockSend).not.toHaveBeenCalled();
+});
+
+it('links nothing when the domain no longer requires SSO', async () => {
+  const input = await seedWorkosSignup();
+  const google = randomUUID();
+  const id = await seedDomainAccount(input, [{ provider: 'google', subject: google }]);
+  await db
+    .update(organizations)
+    .set({ sso_domain: null })
+    .where(eq(organizations.id, input.appOrganizationId));
+  expect(await (await call(input)).json()).toEqual({ outcome: 'refused' });
+  expect(await methodsOf(id)).toEqual([{ provider: 'google', subject: google }]);
+  expect(await membershipOf(input.appOrganizationId, id)).toBeUndefined();
   expect(mockSend).not.toHaveBeenCalled();
 });
 

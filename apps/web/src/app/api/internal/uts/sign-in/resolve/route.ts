@@ -10,6 +10,7 @@ import { exactProviderKey } from '@/lib/auth/uts-signin-identity';
 import { deliverSnapshot, pendingAuthority, ssoRequiredFor } from '@/lib/auth/uts-signin-settle';
 import {
   kilocode_users as users,
+  organization_membership_removals,
   passkey_credentials as passkeys,
   user_auth_provider as methods,
   uts_mailbox_proof_corrections,
@@ -27,6 +28,7 @@ import {
   getLowerDomainFromEmail,
   normalizeEmail,
 } from '@kilocode/web-shared/lib/email-address';
+import { addSsoUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
   hasPendingDeletionRequest,
@@ -43,6 +45,7 @@ import { webMirrorAccountOperator } from '@kilocode/web-shared/lib/uts-bff/accou
 import {
   utsAuthMethodProofSchema,
   WORKOS_PROOF_ISSUER,
+  type UtsAuthMethodProof,
 } from '@kilocode/web-shared/lib/uts-bff/auth-method-proof';
 import { loadWebAccountMirror } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
 import {
@@ -151,6 +154,15 @@ async function enrollMailbox(
 
 type WorkosSignIn = Extract<UtsSignInResolveRequest, { provider: 'workos' }>;
 
+type ExistingAccount = {
+  id: string;
+  google_user_email: string;
+  is_bot: boolean;
+  blocked_at: string | null;
+  blocked_reason: string | null;
+  account_deletion_requested_at: string | null;
+};
+
 /** The proof of the WorkOS identity UTS authenticated, when WorkOS still ties it to this org. */
 async function workosProof(input: WorkosSignIn, environment: WebStsDeployment['environment']) {
   if (getLowerDomainFromEmail(getDeliveredEmailAddress(input.email)) !== input.domain) return null;
@@ -179,11 +191,10 @@ async function workosProof(input: WorkosSignIn, environment: WebStsDeployment['e
   });
 }
 
-async function provisionWorkos(input: WorkosSignIn, environment: WebStsDeployment['environment']) {
+async function provisionWorkos(input: WorkosSignIn, proof: UtsAuthMethodProof) {
   const email = getDeliveredEmailAddress(input.email);
-  if ((await isEmailBlacklisted(email)) || (await isBlockedTLD(email))) return refused;
-  const proof = await workosProof(input, environment);
-  if (!proof) return refused;
+  if ((await isEmailBlacklisted(email)) || (await isBlockedTLD(email)))
+    return { outcome: 'refused', reason: 'email_domain_blocked' } as const;
   const result = await createOrUpdateUser(
     {
       provider: 'workos',
@@ -205,21 +216,160 @@ async function provisionWorkos(input: WorkosSignIn, environment: WebStsDeploymen
       ssoSignup: { organizationId: input.appOrganizationId, domain: input.domain, proof },
     }
   );
-  if (result.success) return { id: result.user.id };
+  if (result.success) return { outcome: 'created', id: result.user.id } as const;
   if (result.error === 'EMAIL-ALREADY-USED') {
     const raced = await db.query.user_auth_provider.findFirst({
       where: exactProviderKey(input.provider, input.subject),
       columns: { kilo_user_id: true },
     });
-    return raced ? { id: raced.kilo_user_id } : emailInUse;
+    return raced
+      ? ({ outcome: 'linked', id: raced.kilo_user_id } as const)
+      : { outcome: 'email_in_use' } as const;
   }
-  return result.error === 'SIGNUP-UNAVAILABLE' ? retry : refused;
+  return result.error === 'SIGNUP-UNAVAILABLE'
+    ? retry
+    : ({ outcome: 'refused', reason: 'signup_refused' } as const);
+}
+
+type MailboxOwner =
+  | { outcome: 'none' }
+  | { outcome: 'ambiguous' }
+  | { outcome: 'owner'; account: ExistingAccount };
+
+/** The account whose primary address delivers to this mailbox, when exactly one does. */
+async function mailboxOwner(email: string): Promise<MailboxOwner> {
+  const found = await db
+    .select({
+      id: users.id,
+      google_user_email: users.google_user_email,
+      is_bot: users.is_bot,
+      blocked_at: users.blocked_at,
+      blocked_reason: users.blocked_reason,
+      account_deletion_requested_at: users.account_deletion_requested_at,
+    })
+    .from(users)
+    .where(primaryMailboxIndex(email))
+    .orderBy(users.id)
+    .limit(2);
+  if (found.length === 0) return { outcome: 'none' };
+  const [account] = found;
+  if (found.length !== 1 || getDeliveredEmailAddress(account.google_user_email) !== email)
+    return { outcome: 'ambiguous' };
+  return { outcome: 'owner', account };
+}
+
+/**
+ * Why this existing account must not take the live WorkOS identity, or `null` when it may. The
+ * removal tombstone is checked before any write, so a sign-in never replaces the sign-in methods
+ * of an account the organization removed.
+ */
+async function workosIdentityRefusal(account: ExistingAccount, input: WorkosSignIn) {
+  if (
+    account.is_bot ||
+    account.id.startsWith('uts_') ||
+    account.id.startsWith('sales-demo-member-')
+  )
+    return 'account_ineligible';
+  if (isGoneOrDeletingBlockedReason(account.blocked_reason)) return 'account_deleted';
+  if (isBlockedAccount(account)) return 'account_blocked';
+  if (hasPendingDeletionRequest(account)) return 'account_deletion_requested';
+  if (getLowerDomainFromEmail(account.google_user_email) !== input.domain) return 'domain_mismatch';
+  const removal = await db.query.organization_membership_removals.findFirst({
+    where: and(
+      eq(organization_membership_removals.organization_id, input.appOrganizationId),
+      eq(organization_membership_removals.kilo_user_id, account.id)
+    ),
+    columns: { id: true },
+  });
+  return removal ? 'organization_removed' : null;
+}
+
+/**
+ * Settles the live WorkOS identity onto the Web account that holds it: the exact WorkOS subject,
+ * or else the one account whose primary address delivers to the proven mailbox. Linking replaces
+ * the account's sign-in methods exactly as a Web SSO sign-in does, so a stale WorkOS profile id is
+ * replaced rather than refused.
+ */
+async function reconcileWorkosSignIn(
+  input: WorkosSignIn,
+  proof: UtsAuthMethodProof,
+  exactId: string | undefined
+): Promise<
+  | { outcome: 'account'; id: string }
+  | { outcome: 'refused'; reason: string }
+  | typeof retry
+  | typeof emailInUse
+> {
+  let account: ExistingAccount | undefined;
+  if (exactId !== undefined) {
+    account = await db.query.kilocode_users.findFirst({
+      where: eq(users.id, exactId),
+      columns: {
+        id: true,
+        google_user_email: true,
+        is_bot: true,
+        blocked_at: true,
+        blocked_reason: true,
+        account_deletion_requested_at: true,
+      },
+    });
+    if (!account) return { outcome: 'refused', reason: 'account_missing' };
+  } else {
+    const owner = await mailboxOwner(getDeliveredEmailAddress(input.email));
+    if (owner.outcome === 'ambiguous') return { outcome: 'refused', reason: 'account_ambiguous' };
+    account = owner.outcome === 'owner' ? owner.account : undefined;
+  }
+  if (!account) {
+    const provisioned = await provisionWorkos(input, proof);
+    if (provisioned.outcome === 'created') return { outcome: 'account', id: provisioned.id };
+    if (provisioned.outcome === 'linked')
+      return reconcileWorkosSignIn(input, proof, provisioned.id);
+    return provisioned;
+  }
+  const reason = await workosIdentityRefusal(account, input);
+  if (reason) return { outcome: 'refused', reason };
+  let id = account.id;
+  if (exactId === undefined) {
+    // The stored spelling resolves the account exactly, so a case variant cannot insert another.
+    const linked = await createOrUpdateUser(
+      {
+        provider: 'workos',
+        provider_account_id: input.subject,
+        google_user_email: account.google_user_email,
+        google_user_name: '',
+        google_user_image_url: '',
+        hosted_domain: input.domain,
+      },
+      undefined,
+      true,
+      input.clientIp ? new Headers({ 'x-forwarded-for': input.clientIp }) : undefined
+    );
+    if (!linked.success)
+      return linked.error === 'SIGNUP-UNAVAILABLE'
+        ? retry
+        : { outcome: 'refused', reason: 'link_refused' };
+    id = linked.user.id;
+  }
+  await recordUtsSignInObservation(
+    id,
+    { provider: 'workos', provider_account_id: input.subject },
+    proof
+  );
+  await addSsoUserToOrganization(input.appOrganizationId, id, { isNewUser: false });
+  return { outcome: 'account', id };
 }
 
 async function resolve(
   input: UtsSignInResolveRequest,
   environment: WebStsDeployment['environment']
 ): Promise<UtsSignInResolveResponse> {
+  // The reason names no account or credential, only which check refused the copy.
+  const refuse = (reason: string, outcome: typeof refused | typeof ssoRequired = refused) => {
+    console.warn(
+      JSON.stringify({ event: 'uts.sign_in_resolve.refused', provider: input.provider, reason })
+    );
+    return outcome;
+  };
   let id: string | undefined;
   if (input.provider === 'email') {
     const enrolled = await enrollMailbox(getDeliveredEmailAddress(input.subject));
@@ -244,31 +394,17 @@ async function resolve(
     }
     id = method?.kilo_user_id;
     if (input.provider === 'workos') {
-      if (id === undefined) {
-        const provisioned = await provisionWorkos(input, environment);
-        if ('outcome' in provisioned) return provisioned;
-        id = provisioned.id;
-      } else {
-        // UTS authenticated this exact subject in its own WorkOS callback: that is its proof.
-        const proof = await workosProof(input, environment);
-        if (!proof) return refused;
-        await recordUtsSignInObservation(
-          id,
-          { provider: 'workos', provider_account_id: input.subject },
-          proof
-        );
-      }
+      // UTS authenticated this exact subject in its own WorkOS callback: that is its proof.
+      const proof = await workosProof(input, environment);
+      if (!proof) return refuse('workos_identity');
+      const settled = await reconcileWorkosSignIn(input, proof, id);
+      if (settled.outcome === 'refused') return refuse(settled.reason);
+      if (settled.outcome !== 'account') return settled;
+      id = settled.id;
     }
   }
   if (id === undefined) return missing;
   const subject = id;
-  // The reason names no account or credential, only which check refused the copy.
-  const refuse = (reason: string, outcome: typeof refused | typeof ssoRequired = refused) => {
-    console.warn(
-      JSON.stringify({ event: 'uts.sign_in_resolve.refused', provider: input.provider, reason })
-    );
-    return outcome;
-  };
   // The owner's own row answers a blocked or deleted status before anything downstream: the copy
   // may refuse such an account for another reason and the SSO redirect may still be configured,
   // but neither may hide that the account is gone.

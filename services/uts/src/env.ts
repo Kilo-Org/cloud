@@ -58,6 +58,8 @@ const EnvVarsSchema = z
     UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE: z.enum(['on', 'off']).optional(),
     UTS_ACCOUNT_IMPORT_BULK_RECEIVER: z.enum(['on', 'off']).optional(),
     UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE: z.enum(['on', 'off']).optional(),
+    /** The one app user id production's account import and read admit; the same one Web pins. */
+    UTS_ACCOUNT_IMPORT_CANARY_ID: z.string().min(1).optional(),
     DO_JURISDICTION: z.enum(['eu', 'none']),
     PAT_LOOKUP_CONNECTIONS: z
       .string()
@@ -161,6 +163,8 @@ export type UtsConfig = {
   accountImportBulkReceiver?: true;
   /** Enforces the synced SSO domain policy at the account import boundary. */
   accountImportSsoPolicy?: true;
+  /** Production's one admitted app user id; absent refuses every id there. */
+  accountImportCanaryId?: string;
   /** Development only: the stand-in manager's origin (src/manager/config.ts). */
   managerBaseUrl: string | null;
   /** The identity-store login rotation switch (src/rotation/config.ts); off unless `LOGIN_ROTATION=on`. */
@@ -305,6 +309,9 @@ export function readConfig(env: Env): UtsConfig {
     ...(vars.UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE === 'on'
       ? { accountImportSsoPolicy: true as const }
       : {}),
+    ...(vars.UTS_ACCOUNT_IMPORT_CANARY_ID === undefined
+      ? {}
+      : { accountImportCanaryId: vars.UTS_ACCOUNT_IMPORT_CANARY_ID }),
     managerBaseUrl: vars.MANAGER_BASE_URL ?? null,
     loginRotation:
       vars.LOGIN_ROTATION === 'on'

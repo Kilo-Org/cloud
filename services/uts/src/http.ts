@@ -546,7 +546,7 @@ export async function handleRequest(
   }
   const canary = {
     environment: config.environment,
-    appUserId: env.UTS_ACCOUNT_IMPORT_CANARY_ID ?? null,
+    appUserId: config.accountImportCanaryId ?? null,
   };
   const importContinuity = importContinuityFor(env, config, secrets);
   const internal = await handleInternalRequest(request, pathname, {

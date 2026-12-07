@@ -159,7 +159,13 @@ export async function readThirdPartyRefresh(tx: UtsDb, tokenHash: Uint8Array, lo
         (SELECT membership.status FROM ${orgMemberships} AS membership
           WHERE membership.org_id = ${thirdPartyGrantFamilies.orgId} AND membership.account_id = ${thirdPartyGrantFamilies.accountId}) IS NOT DISTINCT FROM 'active'
         AND ((SELECT policy.enforcement FROM ${orgSsoPolicies} AS policy
-          WHERE policy.org_id = ${thirdPartyGrantFamilies.orgId}) IS DISTINCT FROM 'required' OR 'sso' = ANY(${thirdPartyGrantFamilies.amr}))
+          WHERE policy.org_id = ${thirdPartyGrantFamilies.orgId}) IS DISTINCT FROM 'required' OR EXISTS (
+          SELECT 1 FROM ${ssoConnections}
+          WHERE ${ssoConnections.orgId} = ${thirdPartyGrantFamilies.orgId}
+            AND ${ssoConnections.status} = 'active'
+            AND ${ssoConnections.workosConnectionId} = ${thirdPartyGrantFamilies.selectedSsoConnection}
+            AND ${ssoConnections.workosOrganizationId} = ${thirdPartyGrantFamilies.selectedSsoOrganization}
+        ))
       )))`,
     })
     .from(thirdPartyRefreshTokens)

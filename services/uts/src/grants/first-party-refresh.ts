@@ -1,6 +1,8 @@
 import {
+  KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_CLI_CLIENT_ID,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_MOBILE_CLIENT_ID,
 } from '@kilocode/uts-contracts';
 import { and, eq, isNotNull, sql } from 'drizzle-orm';
 import { auditClientId, writeAuditEvent } from '../audit/write';
@@ -9,6 +11,7 @@ import { deviceSessions, refreshGrants } from '../db/schema';
 import {
   cliOrgGrantAuthorityIsCurrent,
   selectedOrgAuthorityIsCurrent,
+  selectedOrgSsoIsCurrent,
 } from '../subjects/selected-sso';
 import { claimDeniedAudit } from '../token/denied-audit';
 import { accessTokenLifetimeSeconds } from '../token/mint';
@@ -33,6 +36,7 @@ const selectedOrgProof = {
   organization: refreshGrants.selectedSsoOrganization,
   activation: refreshGrants.selectedSsoActivation,
   clientId: refreshGrants.clientId,
+  scopes: refreshGrants.allowedScopes,
 };
 
 async function grantProofIsCurrent(
@@ -44,11 +48,25 @@ async function grantProofIsCurrent(
     organization: string | null;
     activation: string | null;
     clientId: string;
+    scopes: readonly string[];
   }
 ) {
   if (source.orgId === null) return false;
   if (source.clientId === KILO_CLI_CLIENT_ID) {
     return cliOrgGrantAuthorityIsCurrent(
+      tx,
+      source.accountId,
+      source.orgId,
+      source.connection,
+      source.organization,
+      source.activation
+    );
+  }
+  if (
+    source.clientId === KILO_MOBILE_CLIENT_ID &&
+    source.scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE)
+  ) {
+    return selectedOrgSsoIsCurrent(
       tx,
       source.accountId,
       source.orgId,

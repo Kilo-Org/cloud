@@ -2,6 +2,7 @@ import {
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE as MOBILE_SCOPE,
   KILO_CLI_CLIENT_ID,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE as MCP_SCOPE,
+  KILO_MOBILE_CLIENT_ID,
   isKiloExtensionRedirect,
   isKiloExtensionReleaseRedirect,
 } from '@kilocode/uts-contracts';
@@ -30,6 +31,7 @@ import {
   selectedCliOrgAuthority,
   selectedOrgAuthorityIsCurrent,
   selectedOrgSsoFromBrowser,
+  selectedOrgSsoIsCurrent,
   selectedOrgSsoRequirement,
 } from '../subjects/selected-sso';
 import { base64url } from '../token/credentials';
@@ -259,6 +261,18 @@ export async function exchangeCode(tx: UtsDb, input: ExchangeCodeInput): Promise
       }
     } else if (source.orgId === null) {
       return { outcome: 'invalid_grant', feedEntries: [] };
+    } else if (clientId === KILO_MOBILE_CLIENT_ID && source.scopes.includes(MOBILE_SCOPE)) {
+      if (
+        !(await selectedOrgSsoIsCurrent(
+          tx,
+          source.accountId,
+          source.orgId,
+          source.selectedSsoConnection,
+          source.selectedSsoOrganization,
+          source.selectedSsoActivation
+        ))
+      )
+        return { outcome: 'invalid_grant', feedEntries: [] };
     } else if (
       !(await selectedOrgAuthorityIsCurrent(tx, source.accountId, source.orgId, {
         connection: source.selectedSsoConnection,
@@ -396,12 +410,19 @@ export async function exchangeCode(tx: UtsDb, input: ExchangeCodeInput): Promise
         throw new Error('refresh grant insert returned no deadline');
       deadline = idleExpiry;
     } else {
+      const codeOrgSso =
+        code.orgId !== null &&
+        code.browserSessionId !== null &&
+        code.selectedSsoConnection !== null &&
+        code.selectedSsoOrganization !== null;
       await tx.execute(sql`INSERT INTO ${thirdPartyGrantFamilies} (
         id, account_id, client_id, consent_id, scopes, org_id, auth_time, amr, expires_at,
         selected_sso_browser_session_id, selected_sso_connection, selected_sso_organization
       ) VALUES (${grantId}, ${code.accountId}, ${clientId}, ${code.consentId}, ${sql.param(code.scopes)}::text[],
         ${code.orgId}, ${code.authTime}, ${sql.param(code.amr)}::uts.auth_method[], now() + interval '90 days',
-        ${source?.browserSessionId ?? null}, ${source?.selectedSsoConnection ?? null}, ${source?.selectedSsoOrganization ?? null})`);
+        ${codeOrgSso ? code.browserSessionId : null},
+        ${codeOrgSso ? code.selectedSsoConnection : null},
+        ${codeOrgSso ? code.selectedSsoOrganization : null})`);
       const inserted =
         await tx.execute(sql`INSERT INTO ${thirdPartyRefreshTokens} (family_id, token_hash, idle_expires_at)
         VALUES (${grantId}, ${refreshTokenHash}, now() + interval '30 days') RETURNING idle_expires_at::text AS deadline`);

@@ -26,8 +26,6 @@ export function isCliOrgPermissionPolicy(
   );
 }
 
-export const CLI_ORG_PERMISSION_POLICY_SCOPE = KILO_API_UTS_SCOPES.permissionPolicyRead;
-
 export async function organizationAuthorityUnheld(tx: UtsDb, orgId: string | null) {
   if (orgId === null) return true;
   if (!(await tryLockOrganizationAuthorityShared(tx, orgId))) return false;
@@ -277,18 +275,6 @@ export async function browserSessionSatisfiesOrgSso(
     )
     .for('share', { of: connection, noWait: true });
   return proof !== undefined;
-}
-
-export function orgRequirementMet(
-  orgId: string | null,
-  membership: string | null,
-  enforcement: string | null,
-  amr: readonly string[] | null
-) {
-  return (
-    orgId === null ||
-    (membership === 'active' && (enforcement !== 'required' || amr?.includes('sso') === true))
-  );
 }
 
 export async function selectedOrgSsoFromBrowser(

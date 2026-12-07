@@ -172,16 +172,9 @@ async function ingestStagedSessionItems(
   mergedChanges: Map<string, string | null>,
   mergedAttentionSignals: AttentionSignal[]
 ): Promise<{ accepted: boolean; hasReplayableDiffs: boolean }> {
-  const chunker = createIngestChunker(
-    env,
-    msg,
-    mergedChanges,
-    mergedAttentionSignals
-  );
-  const { parseError, complete } = await streamSessionItems(
-    msg.r2Key,
-    body,
-    rawItem => chunker.stage(rawItem)
+  const chunker = createIngestChunker(env, msg, mergedChanges, mergedAttentionSignals);
+  const { parseError, complete } = await streamSessionItems(msg.r2Key, body, rawItem =>
+    chunker.stage(rawItem)
   );
 
   await chunker.retainOrganizationFence();

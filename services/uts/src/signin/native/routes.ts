@@ -315,10 +315,7 @@ export function scopeRefusal(
   }
   // A personal-only scope cannot be minted for an organization. Refusing here keeps the
   // native sign-in from storing a code that the token exchange must then discard.
-  if (
-    orgId !== null &&
-    orgScopeRefusal(scopes, orgId, undefined, deps.scopes) !== null
-  ) {
+  if (orgId !== null && orgScopeRefusal(scopes, orgId, undefined, deps.scopes) !== null) {
     return refusal('invalid_scope', 'a requested scope is personal only');
   }
   if (

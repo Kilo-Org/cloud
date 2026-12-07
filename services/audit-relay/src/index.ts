@@ -1,4 +1,3 @@
-import { withDORetry } from './do-retry';
 import {
   CREDENTIAL_ISSUANCE_METADATA_PATH,
   CREDENTIAL_ISSUANCE_PATH,
@@ -27,11 +26,7 @@ export default {
       (request.method === 'GET' || request.method === 'HEAD') &&
       url.pathname === '/.well-known/audit-checkpoint-keys.json'
     ) {
-      const keys = await withDORetry(
-        () => getSignerDOStub(env),
-        stub => stub.publicKeys(),
-        'publicKeys'
-      );
+      const keys = await getSignerDOStub(env).publicKeys();
       return Response.json({ keys }, { headers: { 'cache-control': 'public, max-age=60' } });
     }
     return new Response('Not Found', { status: 404 });

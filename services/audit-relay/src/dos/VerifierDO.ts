@@ -1,5 +1,5 @@
+import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
-import { withDORetry } from '../do-retry';
 import type { Env } from '../env';
 import { pageArchiveHole } from '../page';
 import { archiveObjectKey, archiveSequenceOf, archiveStreamPrefix } from '../relay/archive';
@@ -21,6 +21,12 @@ function verifierName(stream: string): string {
 
 /** The class name preserves storage; there is no checkpoint verification or signing. */
 export class VerifierDO extends DurableObject<Env> {
+  static {
+    /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+    retryable(this.prototype.readSweepCursor);
+    /* oxlint-enable typescript/unbound-method */
+  }
+
   private checking: Promise<void> | undefined;
 
   async check(stream: string): Promise<void> {
@@ -43,17 +49,9 @@ export class VerifierDO extends DurableObject<Env> {
     let legacyFloor = savedFloor ?? 0;
     if (state === undefined) {
       // Existing counters are the migration inventory. A new archive writes no custody rows.
-      await withDORetry(
-        () => getStreamDOStub(this.env, stream),
-        stub => stub.resumeLegacyDrain(stream),
-        'resumeLegacyDrain'
-      );
+      await getStreamDOStub(this.env, stream).resumeLegacyDrain(stream);
       if (savedFloor === undefined) {
-        legacyFloor = await withDORetry(
-          () => getRegistryDOStub(this.env),
-          stub => stub.legacyFloor(stream),
-          'legacyFloor'
-        );
+        legacyFloor = await getRegistryDOStub(this.env).legacyFloor(stream);
       }
       const seed = await this.completeLegacyFloor(stream, legacyFloor);
       if (seed === null) return;

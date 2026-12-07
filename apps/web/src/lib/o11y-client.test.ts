@@ -328,9 +328,18 @@ describe('o11y alerting client, sts', () => {
       expect(consoleError).toHaveBeenCalledWith(
         'o11y alerting: no STS token; request refused',
         kind === 'denied'
-          ? { errorName: 'ServiceTokenError', reason: 'denied', deniedReason: 'scope_not_allowed' }
+          ? {
+              errorName: 'ServiceTokenError',
+              reason: 'denied',
+              deniedReason: 'scope_not_allowed',
+              code: 'denied',
+            }
           : kind === 'unavailable'
-            ? { errorName: 'ServiceTokenError', reason: 'unavailable' }
+            ? {
+                errorName: 'ServiceTokenError',
+                reason: 'unavailable',
+                code: 'upstream_unavailable',
+              }
             : { errorName: 'Error' }
       );
     }

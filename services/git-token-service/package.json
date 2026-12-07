@@ -9,7 +9,7 @@
     "test": "vitest run",
     "typecheck": "tsgo --noEmit",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/git-token-service/src",
-    "types": "wrangler types --env-interface CloudflareEnv worker-configuration.d.ts"
+    "types": "wrangler types worker-configuration.d.ts --env-interface GitTokenServiceBindings --env-file .dev.vars.example"
   },
   "dependencies": {
     "@kilocode/db": "workspace:*",

@@ -308,6 +308,62 @@ describe.each(CASES)('$workload', c => {
   });
 });
 
+describe('handbook Wauzers owner sync', () => {
+  const c: Case = {
+    workload: 'ci-handbook-sync-wauzers-owners',
+    repository: 'Kilo-Org/handbook',
+    repositoryId: '1070863450',
+    environment: 'Production',
+    workflow: 'sync-wauzers-owners.yml',
+    events: ['push', 'workflow_dispatch'],
+  };
+
+  it('can fetch only the webhook from its production bundle', () => {
+    const { policy } = policyOf(c);
+    expect(policy).toMatchObject({
+      environments: ['production'],
+      secrets: ['KILO_DBT_WEBHOOK_URL'],
+      audiences: [],
+      scopes: [],
+      dynamic: [],
+      environmentGrants: {},
+    });
+    expect(bundleFolder(policy)).toEqual({
+      root: '/ci',
+      path: '/ci/ci-handbook-sync-wauzers-owners',
+    });
+  });
+
+  it.each(c.events)('authenticates a direct job on main for %s', async event => {
+    expect(await verify(production, claims(c, event))).toMatchObject({
+      status: 'verified',
+      workload: c.workload,
+    });
+  });
+
+  const rejectedClaims: Record<string, string>[] = [
+    { repository_id: '1' },
+    { repository_owner_id: '1' },
+    { environment: 'unlisted', sub: subject({ ...c, environment: 'unlisted' }) },
+    { event_name: 'schedule' },
+    { ref: 'refs/heads/feature' },
+    { job_workflow_ref: workflow({ ...c, workflow: 'other.yml' }) },
+    { workflow_ref: workflow({ ...c, workflow: 'other.yml' }) },
+  ];
+  it.each(rejectedClaims)('refuses changed claims %j', async changes => {
+    expect(await verify(production, { ...claims(c), ...changes })).toMatchObject({
+      status: 'denied',
+    });
+  });
+
+  it('does not authenticate on staging STS', async () => {
+    expect(await verify(staging, claims(c))).toMatchObject({
+      status: 'denied',
+      reason: 'environment_mismatch',
+    });
+  });
+});
+
 describe('cross-policy resolution', () => {
   it('resolves each kilo-bench workflow to its own workload on the bench environment', async () => {
     for (const c of CASES.filter(entry => entry.repository === 'Kilo-Org/kilo-bench')) {

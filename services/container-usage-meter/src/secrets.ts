@@ -3,8 +3,8 @@ import { SecretUnavailableError } from '@kilocode/secrets-client';
 type LegacySecretValue = string | { get(): Promise<string> };
 
 /**
- * `WORKER_ENV` fixes where the legacy read goes. `production` (the deployed Worker) sends a
- * `web:compute-balance-alert.send` STS token (`productionWebInternalAuth`) and reads no secret.
+ * `WORKER_ENV` fixes how the balance alert authorizes. Production sends a
+ * `web:compute-balance-alert.send` STS token (`productionWebInternalAuth`), not this legacy secret.
  * `development` (local `wrangler dev`, which `.dev.vars` sets) reads the Secrets Store binding
  * below. Any other value, an absent one included, reads neither and refuses.
  */

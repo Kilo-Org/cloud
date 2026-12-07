@@ -1,9 +1,5 @@
 import { createPrivateKey, createPublicKey } from 'node:crypto';
-import {
-  decryptKeyedEnvelope,
-  encryptKeyedEnvelope,
-  EncryptionConfigurationError,
-} from '@kilocode/encryption';
+import { decryptKeyedEnvelope, encryptKeyedEnvelope } from '@kilocode/encryption';
 import { getWorkerDb } from '@kilocode/db/client';
 import {
   kilocode_users,
@@ -83,10 +79,9 @@ export type BitbucketAuthorizationResult =
 
 type WorkerDb = ReturnType<typeof getWorkerDb>;
 type WorkerTransaction = Parameters<Parameters<WorkerDb['transaction']>[0]>[0];
-type Secret = SecretsStoreSecret | string | undefined;
 type BitbucketAuthorizationEnv = Pick<CloudflareEnv, 'HYPERDRIVE' | 'STS'> & {
-  BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID?: Secret;
-  BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY?: Secret;
+  BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID?: string;
+  BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY?: string;
 };
 
 type ActiveAuthorization = {
@@ -132,12 +127,6 @@ const BITBUCKET_OAUTH_SCOPE_ALIASES: Record<string, readonly string[]> = {
   'read:pullrequest:bitbucket-legacy': ['pullrequest'],
   offline_access: [],
 };
-
-async function resolveSecret(secret: Secret): Promise<string | null> {
-  if (!secret) return null;
-  const value = typeof secret === 'string' ? secret : await secret.get();
-  return value || null;
-}
 
 function normalizedScopes(scope: string): string[] | null {
   const scopes = new Set<string>();
@@ -528,10 +517,16 @@ export class BitbucketAuthorizationService {
     }
     if (refreshed.status !== 'available') return { status: 'temporarily_unavailable' };
 
-    const [accessTokenEncrypted, refreshTokenEncrypted] = await Promise.all([
-      this.encryptCredential(refreshed.accessToken, authorization, 'access'),
-      this.encryptCredential(refreshed.refreshToken, authorization, 'refresh'),
-    ]);
+    const accessTokenEncrypted = this.encryptCredential(
+      refreshed.accessToken,
+      authorization,
+      'access'
+    );
+    const refreshTokenEncrypted = this.encryptCredential(
+      refreshed.refreshToken,
+      authorization,
+      'refresh'
+    );
     if (!accessTokenEncrypted || !refreshTokenEncrypted) {
       return { status: 'temporarily_unavailable' };
     }
@@ -575,7 +570,7 @@ export class BitbucketAuthorizationService {
     kind: 'access' | 'refresh'
   ): Promise<string | null> {
     try {
-      const keyId = await resolveSecret(this.env.BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID);
+      const keyId = this.env.BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID;
       const encodedPrivateKey = await readGitTokenServiceSecret(
         this.env,
         'BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY',
@@ -598,16 +593,14 @@ export class BitbucketAuthorizationService {
     }
   }
 
-  private async encryptCredential(
+  private encryptCredential(
     value: string,
     authorization: ActiveAuthorization,
     kind: 'access' | 'refresh'
-  ): Promise<string | null> {
+  ): string | null {
     try {
-      const keyId = await resolveSecret(this.env.BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID);
-      const encodedPublicKey = await resolveSecret(
-        this.env.BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY
-      );
+      const keyId = this.env.BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID;
+      const encodedPublicKey = this.env.BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY;
       if (!keyId || !encodedPublicKey) return null;
       const publicKeyPem = Buffer.from(encodedPublicKey, 'base64').toString('utf8');
       const publicKey = createPublicKey(publicKeyPem);
@@ -618,8 +611,7 @@ export class BitbucketAuthorizationService {
         { keyId, publicKeyPem },
         credentialAad(authorization.credential, authorization.owner, kind)
       );
-    } catch (error) {
-      if (error instanceof EncryptionConfigurationError) return null;
+    } catch {
       return null;
     }
   }

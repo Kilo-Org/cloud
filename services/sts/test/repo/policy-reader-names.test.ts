@@ -144,16 +144,15 @@ describe('policy secrets match the reader that serves them', () => {
     expect(unknown).toEqual([]);
   });
 
-  // A Worker with no bundle reader is skipped above, so a re-granted secret would go unnoticed.
-  it.each(['container-usage-meter', 'cloudflare-security-sync'])(
-    'grants %s no secret while it declares no bundle reader',
-    workload => {
-      const entry = policies.find(candidate => candidate.policy.workload === workload);
-      if (entry === undefined) throw new Error(`no shipped policy for ${workload}`);
-      expect(entry.policy.environments).toEqual(['production']);
-      expect(entry.policy.secrets).toEqual([]);
-    }
-  );
+  it.each([
+    ['cloudflare-security-sync', []],
+    ['container-usage-meter', ['CONTAINER_BILLING_CLOUD_AGENT_USER_IDS']],
+  ])('limits %s to its explicit bundle grants', (workload, names) => {
+    const entry = policies.find(candidate => candidate.policy.workload === workload);
+    if (entry === undefined) throw new Error(`no shipped policy for ${workload}`);
+    expect(entry.policy.environments).toEqual(['production']);
+    expect(entry.policy.secrets).toEqual(names);
+  });
 
   for (const [workload, reader] of readerOf) {
     it(`${workload} maps each lookup name to a secret of its own manifest`, () => {

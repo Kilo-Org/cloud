@@ -1,8 +1,6 @@
 # The git-token-service Worker (services/git-token-service/wrangler.jsonc). It reads its runtime
-# secrets over the `STS` SecretsBroker binding; production sets SECRETS_SOURCE to `sts`, and the
-# Secrets Store bindings and plain Worker secrets stay bound for rollback. NEXTAUTH_SECRET,
-# GITHUB_APP_CLIENT_SECRET and GITLAB_CLIENT_SECRET resolve from /shared; every other name resolves
-# from /workloads/git-token-service.
+# secrets over the STS SecretsBroker binding. NEXTAUTH_SECRET, GITHUB_APP_CLIENT_SECRET and
+# GITLAB_CLIENT_SECRET resolve from /shared; all other names resolve from /workloads/git-token-service.
 #
 # Public identifiers stay plain Worker vars/reads on `env` and are not granted here: GITHUB_APP_ID,
 # GITHUB_APP_CLIENT_ID, GITHUB_LITE_APP_ID, GITLAB_CLIENT_ID,

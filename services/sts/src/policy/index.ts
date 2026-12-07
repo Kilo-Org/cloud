@@ -21,6 +21,7 @@ import ciDeployCloudPolicy from '../../policy/ci-deploy-cloud.yaml';
 import ciDeployKiloBenchPolicy from '../../policy/ci-deploy-kilo-bench.yaml';
 import ciDeployKilocodeLandingPolicy from '../../policy/ci-deploy-kilocode-landing.yaml';
 import ciHandbookKiloReviewPolicy from '../../policy/ci-handbook-kilo-review.yaml';
+import ciHandbookSyncWauzersOwnersPolicy from '../../policy/ci-handbook-sync-wauzers-owners.yaml';
 import ciHandbookWeeklyDigestPolicy from '../../policy/ci-handbook-weekly-digest.yaml';
 import ciKiloBenchDeepswePolicy from '../../policy/ci-kilo-bench-deepswe.yaml';
 import ciKiloBenchEvalPolicy from '../../policy/ci-kilo-bench-eval.yaml';
@@ -135,6 +136,7 @@ const sources: Record<PolicyFile, string> = {
   'ci-deploy-kilo-bench.yaml': ciDeployKiloBenchPolicy,
   'ci-deploy-kilocode-landing.yaml': ciDeployKilocodeLandingPolicy,
   'ci-handbook-kilo-review.yaml': ciHandbookKiloReviewPolicy,
+  'ci-handbook-sync-wauzers-owners.yaml': ciHandbookSyncWauzersOwnersPolicy,
   'ci-handbook-weekly-digest.yaml': ciHandbookWeeklyDigestPolicy,
   'ci-kilo-bench-deepswe.yaml': ciKiloBenchDeepswePolicy,
   'ci-kilo-bench-eval.yaml': ciKiloBenchEvalPolicy,

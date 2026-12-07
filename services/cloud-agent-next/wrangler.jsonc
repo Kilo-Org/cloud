@@ -66,10 +66,12 @@
     "GITHUB_LITE_APP_SLUG": "kiloconnect-lite",
     "GITHUB_LITE_APP_BOT_USER_ID": "257753004",
     "WORKER_URL": "https://cloud-agent-next.kilosessions.ai",
+    "CLOUD_AGENT_SENTRY_DSN": "https://df8ec0d2b1218b4445eabb7c18e14595@o4506633492365312.ingest.us.sentry.io/4512260752146432",
     "R2_ENDPOINT": "https://e115e769bcdd4c3d66af59d3332cb394.r2.cloudflarestorage.com",
     "CLI_TIMEOUT_SECONDS": "900",
     "REAPER_INTERVAL_MS": "300000",
     "R2_ATTACHMENTS_BUCKET": "cloud-agent-attachments",
+    "R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID": "eb6284da233a96c4618b5fb595db7d83",
     "WORKSPACE_ARTIFACTS_BUCKET_NAME": "cloud-agent-workspace-artifacts",
     // The web origins that open /stream and /terminal. The staging web target
     // reaches this Worker too, because cloud-agent-next has no staging

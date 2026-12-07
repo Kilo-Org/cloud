@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { resolveWorkloadSecrets, type FolderCopy } from '../../src/bundle/resolve';
+import {
+  acceptFolderRead,
+  resolveWorkloadSecrets,
+  sharedReferenceTargets,
+  type FolderCopy,
+} from '../../src/bundle/resolve';
 import { SecretsBroker } from '../../src/broker';
 import { policyIndex } from '../../src/policy';
 import { bundleFolder } from '../../src/policy/schema';
@@ -118,7 +123,7 @@ describe('the uts policy', () => {
     expect(policyIndex.get('staging', 'uts')?.aliases).toBeUndefined();
   });
 
-  it('resolves an aliased production name from a plain row, an approved reference, and nothing else', () => {
+  it('serves a plain own row first, then only an approved /shared reference', () => {
     const policy = policyIndex.get('production', 'uts');
     if (policy === null) throw new Error('expected the uts policy');
     const path = bundleFolder(policy).path;
@@ -128,50 +133,66 @@ describe('the uts policy', () => {
       entries: aliases.map(([, target]) => ({
         path: '/shared',
         name: target,
-        value: `shared:${target}`,
+        value: `shared-value:${target}`,
         id: `/shared/${target}`,
         version: 1,
       })),
       refused: [],
     };
-    const row = (name: string, target?: string) => ({
+    const row = (name: string, value: string) => ({
       path,
       name,
-      value: target === undefined ? `local:${name}` : `shared:${target}`,
+      value,
       id: `${path}/${name}`,
       version: 1,
-      ...(target === undefined ? {} : { sharedTarget: target }),
     });
-    const resolve = (entries: FolderCopy['entries']) =>
-      resolveWorkloadSecrets(
-        path,
-        names,
-        { entries, refused: [] },
-        shared,
-        policy.aliases,
-        policy.localOnlySecrets
+    const reference = (name: string, target: string) =>
+      row(name, `\${production.shared.${target}}`);
+    const accept = (entries: FolderCopy['entries']) =>
+      acceptFolderRead(
+        entries,
+        null,
+        'production',
+        sharedReferenceTargets(shared),
+        new Map([[path, policy.aliases ?? {}]])
       );
+    const resolve = (own: FolderCopy) =>
+      resolveWorkloadSecrets(path, names, own, shared, policy.aliases, policy.localOnlySecrets);
 
-    // Wave 2 rollout: /workloads/uts still holds plain values, so the aliases refuse nothing.
-    expect(resolve(names.map(name => row(name))).missing).toEqual([]);
+    // Wave 2 rollout: /workloads/uts still holds plain values, so every own value wins.
+    const plain = resolve({
+      entries: aliases.map(([name]) => row(name, `own-value:${name}`)),
+      refused: [],
+    });
+    expect(plain.missing).toEqual([]);
+    for (const [name] of aliases) {
+      expect(plain.secrets[name]).toMatchObject({ value: `own-value:${name}`, source: 'own' });
+    }
 
-    // Wave 3 cutover: each row references the canonical /shared row the policy approves.
-    const referenced = resolve(aliases.map(([name, target]) => row(name, target)));
+    // Wave 3 cutover: each raw reference resolves to the canonical /shared row it names.
+    const referenced = resolve(
+      accept(aliases.map(([name, target]) => reference(name, target))).copy
+    );
     expect(referenced.missing).toEqual([]);
     for (const [name, target] of aliases) {
       expect(referenced.secrets[name]).toMatchObject({
-        value: `shared:${target}`,
+        value: `shared-value:${target}`,
+        source: 'own',
         sharedTarget: target,
       });
     }
 
-    // A reference to a row the policy does not approve for that name is refused.
-    const wrongTarget = resolve(
-      aliases.map(([name, target]) =>
-        name === 'SIGNIN_OPENAI_CLIENT_SECRET' ? row(name, 'MAILGUN_API_KEY') : row(name, target)
-      )
+    // A reference to another row /shared holds is refused and left out of the bundle.
+    const refused = resolve(
+      accept([
+        ...aliases
+          .filter(([name]) => name !== 'SIGNIN_OPENAI_CLIENT_SECRET')
+          .map(([name, target]) => reference(name, target)),
+        reference('SIGNIN_OPENAI_CLIENT_SECRET', 'MAILGUN_API_KEY'),
+      ]).copy
     );
-    expect(wrongTarget.missing).toEqual(['SIGNIN_OPENAI_CLIENT_SECRET']);
+    expect(refused.secrets).not.toHaveProperty('SIGNIN_OPENAI_CLIENT_SECRET');
+    expect(refused.missing).toEqual(['SIGNIN_OPENAI_CLIENT_SECRET']);
   });
 
   it('is a policy, not a registration', () => {

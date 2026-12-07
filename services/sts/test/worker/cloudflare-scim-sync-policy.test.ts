@@ -59,7 +59,9 @@ describe('shipped cloudflare-scim-sync policy', () => {
     });
 
     // Without its own row the API key is missing even though /shared holds a same-named row.
-    expect(resolve([])).toMatchObject({
+    const sharedOnly = resolve([]);
+    expect(sharedOnly.secrets).not.toHaveProperty('WORKOS_API_KEY');
+    expect(sharedOnly).toMatchObject({
       missing: ['WORKOS_API_KEY'],
       secrets: { WORKOS_CLIENT_ID: { value: 'shared:WORKOS_CLIENT_ID', source: 'shared' } },
     });

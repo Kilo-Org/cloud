@@ -1,5 +1,10 @@
 import { beforeAll, describe, expect, it } from 'vitest';
-import { resolveWorkloadSecrets, type FolderCopy } from '../../src/bundle/resolve';
+import {
+  acceptFolderRead,
+  resolveWorkloadSecrets,
+  sharedReferenceTargets,
+  type FolderCopy,
+} from '../../src/bundle/resolve';
 import { IdentityVerifier } from '../../src/identity/verify';
 import { policyIndex } from '../../src/policy';
 import { bundleFolder } from '../../src/policy/schema';
@@ -151,31 +156,41 @@ describe('shipped community dashboard policies', () => {
     });
   });
 
-  it('aliases the Supabase key to the canonical /shared row and never falls back for the local names', () => {
+  it('serves the plain own row, then only the approved /shared reference, and keeps the local-only names home', () => {
     const policy = policyIndex.get('production', DASHBOARD_WORKLOAD);
     if (policy === null) throw new Error('Expected a production policy');
     expect(policy.localOnlySecrets).toEqual(LOCAL_ONLY);
     expect(policy.aliases).toEqual({ SUPABASE_SECRET_KEY: SUPABASE_CANONICAL });
 
     const path = bundleFolder(policy).path;
-    const sharedNames = [...LOCAL_ONLY, SUPABASE_CANONICAL, CRON_SECRET];
+    const aliases = policy.aliases ?? {};
     const shared: FolderCopy = {
-      entries: sharedNames.map(name => ({
+      entries: [...LOCAL_ONLY, SUPABASE_CANONICAL, CRON_SECRET].map(name => ({
         path: '/shared',
         name,
-        value: `shared:${name}`,
+        value: `shared-value:${name}`,
         id: `/shared/${name}`,
         version: 1,
       })),
       refused: [],
     };
-    const ownEntry = (name: string) => ({
+    const row = (name: string, value: string) => ({
       path,
       name,
-      value: `local:${name}`,
+      value,
       id: `${path}/${name}`,
       version: 1,
     });
+    const reference = (name: string, target: string) =>
+      row(name, `\${production.shared.${target}}`);
+    const accept = (entries: FolderCopy['entries']) =>
+      acceptFolderRead(
+        entries,
+        null,
+        'production',
+        sharedReferenceTargets(shared),
+        new Map([[path, aliases]])
+      );
     const resolve = (own: FolderCopy) =>
       resolveWorkloadSecrets(
         path,
@@ -186,55 +201,51 @@ describe('shipped community dashboard policies', () => {
         policy.localOnlySecrets
       );
 
-    // Wave 2 rollout: the Supabase row is still a plain local value, so the alias accepts it.
-    const plain = resolve({ entries: LOCAL_SECRETS.map(ownEntry), refused: [] });
+    // Wave 2 rollout: every own row is a distinct plain value, so nothing switches to /shared.
+    const plain = resolve({
+      entries: LOCAL_SECRETS.map(name => row(name, `own-value:${name}`)),
+      refused: [],
+    });
     expect(plain.missing).toEqual([]);
-    expect(Object.keys(plain.secrets).sort()).toEqual([...DASHBOARD_SECRETS].sort());
     expect(plain.secrets[CRON_SECRET]).toMatchObject({
-      value: `shared:${CRON_SECRET}`,
+      value: `shared-value:${CRON_SECRET}`,
       source: 'shared',
     });
     for (const name of LOCAL_SECRETS) {
-      expect(plain.secrets[name]).toMatchObject({ value: `local:${name}`, source: 'own' });
+      expect(plain.secrets[name]).toMatchObject({ value: `own-value:${name}`, source: 'own' });
     }
 
-    // Wave 3 cutover: the Supabase row references the approved canonical /shared row.
-    const referenced = resolve({
-      entries: [
-        ...LOCAL_ONLY.map(ownEntry),
-        {
-          ...ownEntry('SUPABASE_SECRET_KEY'),
-          value: `shared:${SUPABASE_CANONICAL}`,
-          sharedTarget: SUPABASE_CANONICAL,
-        },
-      ],
-      refused: [],
-    });
+    // Wave 3 cutover: the raw reference resolves to the canonical /shared value.
+    const referenced = resolve(
+      accept([
+        ...LOCAL_ONLY.map(name => row(name, `own-value:${name}`)),
+        reference('SUPABASE_SECRET_KEY', SUPABASE_CANONICAL),
+      ]).copy
+    );
     expect(referenced.missing).toEqual([]);
     expect(referenced.secrets['SUPABASE_SECRET_KEY']).toMatchObject({
-      value: `shared:${SUPABASE_CANONICAL}`,
+      value: `shared-value:${SUPABASE_CANONICAL}`,
       source: 'own',
       sharedTarget: SUPABASE_CANONICAL,
     });
 
-    // A reference to another row /shared holds is not approved for this name.
-    const wrongTarget = resolve({
-      entries: [
-        ...LOCAL_ONLY.map(ownEntry),
-        {
-          ...ownEntry('SUPABASE_SECRET_KEY'),
-          value: `shared:${CRON_SECRET}`,
-          sharedTarget: CRON_SECRET,
-        },
-      ],
-      refused: [],
-    });
+    // A reference to another /shared row the policy does not approve is refused.
+    const wrongTarget = resolve(
+      accept([
+        ...LOCAL_ONLY.map(name => row(name, `own-value:${name}`)),
+        reference('SUPABASE_SECRET_KEY', CRON_SECRET),
+      ]).copy
+    );
+    expect(wrongTarget.secrets).not.toHaveProperty('SUPABASE_SECRET_KEY');
     expect(wrongTarget.missing).toEqual(['SUPABASE_SECRET_KEY']);
 
-    // Without its own folder the three local-only names and the Supabase name are missing: the
-    // alias approves a local reference, never a same-named /shared fallback.
+    // The three local-only names never fall through to a same-named /shared row; the Supabase
+    // name has no same-named /shared row, so only the cron secret resolves.
     const sharedOnly = resolve({ entries: [], refused: [] });
-    expect(Object.keys(sharedOnly.secrets)).toEqual([CRON_SECRET]);
+    for (const name of LOCAL_ONLY) {
+      expect(sharedOnly.secrets).not.toHaveProperty(name);
+    }
+    expect(sharedOnly.secrets).toHaveProperty(CRON_SECRET);
     expect(sharedOnly.missing).toEqual(['SUPABASE_SECRET_KEY', ...LOCAL_ONLY]);
   });
 

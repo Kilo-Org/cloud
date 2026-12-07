@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { resolveWorkloadSecrets, type FolderCopy } from '../../src/bundle/resolve';
+import {
+  acceptFolderRead,
+  resolveWorkloadSecrets,
+  sharedReferenceTargets,
+  type FolderCopy,
+} from '../../src/bundle/resolve';
 import { policyIndex } from '../../src/policy';
 import { bundleFolder, policyFileProblems } from '../../src/policy/schema';
 
@@ -7,6 +12,8 @@ import { bundleFolder, policyFileProblems } from '../../src/policy/schema';
 // routes with STS tokens (U1) instead of the shared deployment secret.
 const EXCHANGE = 'PAGES_KILO_EXCHANGE_SECRET';
 const CANONICAL_EXCHANGE = 'PAGES_DEV_AUTH_SECRET';
+/** A real /shared row this policy does not approve for the exchange name. */
+const OTHER_TARGET = 'SENTRY_AUTH_TOKEN';
 
 describe('shipped pages-dev policy', () => {
   it('grants the four bundle names and the two pages-auth web scopes in production only', () => {
@@ -33,57 +40,81 @@ describe('shipped pages-dev policy', () => {
     expect(policyIndex.get('staging', 'pages-dev')).toBeNull();
   });
 
-  it('resolves the exchange secret from a plain row, the approved /shared reference, and nothing else', () => {
+  it('accepts only the approved /shared reference and always serves a plain own row first', () => {
     const policy = policyIndex.get('production', 'pages-dev');
     if (policy === null) throw new Error('pages-dev is not served in production');
     const path = bundleFolder(policy).path;
+    const aliases = policy.aliases ?? {};
     const shared: FolderCopy = {
-      entries: [
-        {
-          path: '/shared',
-          name: CANONICAL_EXCHANGE,
-          value: `shared:${CANONICAL_EXCHANGE}`,
-          id: `/shared/${CANONICAL_EXCHANGE}`,
-          version: 1,
-        },
-      ],
+      entries: [CANONICAL_EXCHANGE, OTHER_TARGET].map(name => ({
+        path: '/shared',
+        name,
+        value: `shared-value:${name}`,
+        id: `/shared/${name}`,
+        version: 1,
+      })),
       refused: [],
     };
-    const ownRow = (value: string, sharedTarget?: string) => ({
+    const reference = (target: string) => ({
       path,
       name: EXCHANGE,
-      value,
+      value: `\${production.shared.${target}}`,
       id: `${path}/${EXCHANGE}`,
       version: 1,
-      ...(sharedTarget === undefined ? {} : { sharedTarget }),
     });
-    const resolve = (entries: FolderCopy['entries']) =>
+    const accept = (entries: FolderCopy['entries']) =>
+      acceptFolderRead(
+        entries,
+        null,
+        'production',
+        sharedReferenceTargets(shared),
+        new Map([[path, aliases]])
+      );
+    const resolve = (own: FolderCopy) =>
       resolveWorkloadSecrets(
         path,
         [EXCHANGE],
-        { entries, refused: [] },
+        own,
         shared,
         policy.aliases,
         policy.localOnlySecrets
       );
 
-    // Wave 2 rollout: /workloads/pages-dev still holds the plain value.
-    expect(resolve([ownRow(`local:${EXCHANGE}`)])).toMatchObject({
-      missing: [],
-      secrets: { [EXCHANGE]: { value: `local:${EXCHANGE}`, source: 'own' } },
+    // Wave 2 rollout: a plain own row is served as written, never the same-named /shared row.
+    const plain = resolve({
+      entries: [
+        {
+          path,
+          name: EXCHANGE,
+          value: 'own-plain-value',
+          id: `${path}/${EXCHANGE}`,
+          version: 1,
+        },
+      ],
+      refused: [],
     });
-    // Wave 3 cutover: the row references the canonical /shared row.
-    expect(resolve([ownRow(`shared:${CANONICAL_EXCHANGE}`, CANONICAL_EXCHANGE)])).toMatchObject({
+    expect(plain).toMatchObject({
+      missing: [],
+      secrets: { [EXCHANGE]: { value: 'own-plain-value', source: 'own' } },
+    });
+
+    // Wave 3 cutover: the raw Infisical reference resolves to the canonical /shared value.
+    const approved = accept([reference(CANONICAL_EXCHANGE)]);
+    expect(resolve(approved.copy)).toMatchObject({
       missing: [],
       secrets: {
         [EXCHANGE]: {
-          value: `shared:${CANONICAL_EXCHANGE}`,
+          value: `shared-value:${CANONICAL_EXCHANGE}`,
           source: 'own',
           sharedTarget: CANONICAL_EXCHANGE,
         },
       },
     });
-    // Another /shared target is not approved for this name.
-    expect(resolve([ownRow('shared:OTHER', 'OTHER')]).missing).toEqual([EXCHANGE]);
+
+    // A reference to another row /shared holds is refused and left out of the bundle.
+    const unapproved = accept([reference(OTHER_TARGET)]);
+    const refused = resolve(unapproved.copy);
+    expect(refused.secrets).not.toHaveProperty(EXCHANGE);
+    expect(refused.missing).toEqual([EXCHANGE]);
   });
 });

@@ -1713,7 +1713,12 @@ export const organizationAdminRouter = createTRPCRouter({
       // Add mode-based and stripe_status conditions
       const statusConditions: (SQL | undefined)[] = whereCondition ? [whereCondition] : [];
 
-      if (mode === 'paying') {
+      // mode is a page-level scope with no filter control, so a search ignores
+      // it; otherwise an org outside the page's scope (e.g. an enterprise org
+      // without a seats purchase on the paying page) can't be found at all.
+      const effectiveMode = searchTerm ? 'all' : mode;
+
+      if (effectiveMode === 'paying') {
         // Old form required a seats purchase; sales-demo orgs have none;
         // include them so admins can reopen.
         statusConditions.push(
@@ -1725,7 +1730,7 @@ export const organizationAdminRouter = createTRPCRouter({
             sql`${organizations.settings}->>'is_sales_demo' = 'true'`
           )
         );
-      } else if (mode === 'trial') {
+      } else if (effectiveMode === 'trial') {
         // Trial: has never had a seats purchase. Exclude sales-demo orgs so
         // they don't appear on both the paying and trial lists.
         statusConditions.push(

@@ -126,6 +126,7 @@ export function signInResolver(
       return { outcome: 'retry' };
     }
     if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
       logLazyImportFailed({
         stage: 'http',
         reason: 'not_ok',

@@ -622,39 +622,6 @@ async function main() {
       row.rowCount === 0
   );
 
-  // The user-created event: an account with a UTS id, read and acknowledged over the outbox.
-  const created = `uts_${Array.from(randomBytes(26), byte => 'abcdefghijklmnopqrstuvwxyz234567'[byte % 32]).join('')}`;
-  await admin.query(
-    "INSERT INTO uts.accounts (id, primary_email) VALUES ($1, 'created-e2e@example.com')",
-    [created]
-  );
-  const read = await internal('/internal/app-events/read', { limit: 100 }, 'uts:app-events.read');
-  const events = z
-    .object({
-      events: z.array(
-        z
-          .object({ event_id: z.uuid(), type: z.string(), account: z.object({ id: z.string() }) })
-          .loose()
-      ),
-    })
-    .parse(read.body).events;
-  const event = events.find(item => item.account.id === created);
-  const ack = await internal(
-    '/internal/app-events/ack',
-    { event_ids: [event?.event_id ?? randomUUID()] },
-    'uts:app-events.read'
-  );
-  const reread = await internal('/internal/app-events/read', { limit: 100 }, 'uts:app-events.read');
-  log(
-    'user.created: read, acknowledged, gone',
-    {
-      event,
-      ack: ack.body,
-      leftAfterAck: JSON.stringify(reread.body).includes(created),
-    },
-    event?.type === 'user.created' && !JSON.stringify(reread.body).includes(created)
-  );
-
   // Audit rows of the run.
   const rows = await admin.query<{
     id: string;

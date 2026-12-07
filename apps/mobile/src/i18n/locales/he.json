@@ -3963,8 +3963,6 @@
     "retryableAdmission": "לא ניתן היה לאמת את המכשיר הזה. נסה שוב.",
     "couldNotOpenBrowser": "לא ניתן היה לפתוח את הדפדפן. נסה שוב.",
     "signInTimedOut": "תם הזמן שהוקצב להתחברות. נסה שוב.",
-    "accessDeniedByUser": "המשתמש דחה את בקשת הגישה.",
-    "codeExpired": "תוקף הקוד פג.",
     "tooManySignInAttempts": "יותר מדי ניסיונות התחברות. המתן ונסה שוב."
   },
   "models": {

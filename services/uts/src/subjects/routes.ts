@@ -1,8 +1,6 @@
 import {
   type AccountImportContinuity,
   AccountImportRequestSchema,
-  AppEventsAckRequestSchema,
-  AppEventsReadRequestSchema,
   type AuthorityHoldAction,
   AuthorityHoldActionSchema,
   AuthorityKindSchema,
@@ -21,9 +19,6 @@ import {
   UTS_ACCOUNT_IMPORT_CONTINUITY_PATH,
   UTS_ACCOUNT_IMPORT_PATH,
   UTS_ACCOUNT_IMPORT_SCOPE,
-  UTS_APP_EVENTS_ACK_PATH,
-  UTS_APP_EVENTS_READ_PATH,
-  UTS_APP_EVENTS_SCOPE,
   UTS_AUTHORITY_HOLD_PATH_PREFIX,
   UTS_AUTHORITY_PATH_PREFIX,
   UTS_AUTHORITY_SCOPE,
@@ -58,14 +53,11 @@ import {
   type BulkImportDeps,
 } from './bulk-readiness';
 import {
-  type AppEventsResult,
   type AuthorityResult,
   type AuthoritySyncKind,
   type ImportResult,
   SSO_SYNC_RETRY_SECONDS,
   type SubjectDeps,
-  ackAppEvents,
-  readAppEvents,
   runAccountImport,
   runAuthorityHold,
   runAuthoritySync,
@@ -114,9 +106,7 @@ type Route =
   | { kind: 'organization_hold' }
   | { kind: 'selected_org_mcp_current' }
   | { kind: 'selected_org_mobile_current' }
-  | { kind: 'readiness'; heartbeat: boolean }
-  | { kind: 'events_read' }
-  | { kind: 'events_ack' };
+  | { kind: 'readiness'; heartbeat: boolean };
 
 const AUTHORITY_SYNC_PAUSED_RETRY_SECONDS = 60;
 
@@ -153,8 +143,6 @@ function routeOf(pathname: string): Route | null {
   }
   if (pathname === UTS_ACCOUNT_IMPORT_PATH) return { kind: 'import' };
   if (pathname === UTS_ACCOUNT_IMPORT_CONTINUITY_PATH) return { kind: 'import_continuity' };
-  if (pathname === UTS_APP_EVENTS_READ_PATH) return { kind: 'events_read' };
-  if (pathname === UTS_APP_EVENTS_ACK_PATH) return { kind: 'events_ack' };
   return null;
 }
 
@@ -174,9 +162,6 @@ function scopeOf(route: Route): string {
     case 'selected_org_mcp_current':
     case 'selected_org_mobile_current':
       return UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE;
-    case 'events_read':
-    case 'events_ack':
-      return UTS_APP_EVENTS_SCOPE;
   }
 }
 
@@ -261,17 +246,6 @@ function authorityResponse(result: AuthorityResult): Response {
   }
 }
 
-function eventsResponse(result: AppEventsResult): Response {
-  switch (result.outcome) {
-    case 'read':
-      return jsonResponse({ events: result.events }, 200);
-    case 'acknowledged':
-      return jsonResponse({ acknowledged: result.acknowledged }, 200);
-    case 'unavailable':
-      return unavailable(result.retryAfterSeconds);
-  }
-}
-
 type RoutedRoute = Exclude<
   Route,
   {
@@ -302,16 +276,6 @@ async function routeResponse(
       if (result.outcome === 'invalid_request') return invalidRequest();
       if (result.outcome === 'unavailable') return unavailable(result.retryAfterSeconds);
       return jsonResponse(result, result.outcome === 'refused' ? 409 : 200);
-    }
-    case 'events_read': {
-      const parsed = AppEventsReadRequestSchema.safeParse(body);
-      if (!parsed.success) return invalidRequest();
-      return eventsResponse(await readAppEvents(deps, parsed.data.limit));
-    }
-    case 'events_ack': {
-      const parsed = AppEventsAckRequestSchema.safeParse(body);
-      if (!parsed.success) return invalidRequest();
-      return eventsResponse(await ackAppEvents(deps, parsed.data.event_ids));
     }
   }
 }

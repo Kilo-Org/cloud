@@ -88,45 +88,6 @@ export const ciTrustPoliciesView = utsRead
   })
   .existing();
 
-export const orgMembershipsView = utsRead
-  .view('org_memberships', {
-    orgId: uuid('org_id'),
-    accountId: accountId('account_id'),
-    role: tables.orgRole(),
-    status: tables.membershipStatus(),
-    updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' }),
-  })
-  .existing();
-
-export const ssoConnectionsView = utsRead
-  .view('sso_connections', {
-    id: uuid(),
-    orgId: uuid('org_id'),
-    status: tables.ssoConnectionStatus(),
-    createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }),
-    updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' }),
-  })
-  .existing();
-
-export const ssoDomainsView = utsRead
-  .view('sso_domains', {
-    id: uuid(),
-    orgId: uuid('org_id'),
-    domain: text(),
-    status: tables.ssoDomainStatus(),
-    requestedAt: timestamp('requested_at', { withTimezone: true, mode: 'string' }),
-    verifiedAt: timestamp('verified_at', { withTimezone: true, mode: 'string' }),
-  })
-  .existing();
-
-export const orgSsoPoliciesView = utsRead
-  .view('org_sso_policies', {
-    orgId: uuid('org_id'),
-    enforcement: tables.ssoEnforcement(),
-    updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' }),
-  })
-  .existing();
-
 export const accountsView = utsRead
   .view('accounts', {
     id: accountId('id'),
@@ -222,21 +183,6 @@ export const refreshGrantsView = utsRead
   })
   .existing();
 
-export const thirdPartyGrantsView = utsRead
-  .view('third_party_grants', {
-    id: uuid(),
-    accountId: accountId('account_id'),
-    clientId: clientId('client_id'),
-    clientName: text('client_name'),
-    scopes: scopeSet('scopes'),
-    orgId: uuid('org_id'),
-    createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }),
-    expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'string' }),
-    status: tables.grantStatus(),
-    revokedAt: timestamp('revoked_at', { withTimezone: true, mode: 'string' }),
-  })
-  .existing();
-
 export const thirdPartyConsentsView = utsRead
   .view('third_party_consents', {
     id: uuid(),
@@ -266,27 +212,6 @@ export const personalAccessTokensView = utsRead
     lastUsedCountry: countryCode('last_used_country'),
     status: tables.credentialStatus(),
     revokedAt: timestamp('revoked_at', { withTimezone: true, mode: 'string' }),
-  })
-  .existing();
-
-export const orgBotKeysView = utsRead
-  .view('org_bot_keys', {
-    id: uuid(),
-    orgId: uuid('org_id'),
-    createdBy: accountId('created_by'),
-    name: text(),
-    lastFour: text('last_four'),
-    audience: audience('audience'),
-    scope: scope('scope'),
-    createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }),
-    expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'string' }),
-    lastUsedAt: timestamp('last_used_at', { withTimezone: true, mode: 'string' }),
-    status: tables.botKeyStatus(),
-    flaggedAt: timestamp('flagged_at', { withTimezone: true, mode: 'string' }),
-    keptBy: accountId('kept_by'),
-    keptAt: timestamp('kept_at', { withTimezone: true, mode: 'string' }),
-    revokedAt: timestamp('revoked_at', { withTimezone: true, mode: 'string' }),
-    revokedBy: accountId('revoked_by'),
   })
   .existing();
 

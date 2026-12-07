@@ -1,14 +1,8 @@
 import { Buffer } from 'node:buffer';
 import { parseBotKey, parsePat } from '@kilocode/verify';
 import { describe, expect, it } from 'vitest';
-import {
-  createSecret,
-  hashOfHex,
-  hexOfHash,
-  isWellFormedSecret,
-  lastFour,
-  secretHash,
-} from '../../src/pat/format';
+import { createSecret, hashOfHex, lastFour, secretHash } from '../../src/pat/format';
+import { hexOfHash, isWellFormedSecret } from '../pat-format-support';
 import { credentialScopeCheck } from '../../src/scopes/policy';
 
 /**

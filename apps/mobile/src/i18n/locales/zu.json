@@ -3893,8 +3893,6 @@
     "retryableAdmission": "Le divayisi ayikwazanga ukuqinisekiswa. Zama futhi.",
     "couldNotOpenBrowser": "Asikwazanga ukuvula isiphequluli. Sicela uzame futhi.",
     "signInTimedOut": "Ukungena kuphelelwe yisikhathi. Sicela uzame futhi.",
-    "accessDeniedByUser": "Umsebenzisi unqabele ukufinyelela.",
-    "codeExpired": "Ikhodi iphelelwe yisikhathi.",
     "tooManySignInAttempts": "Imizamo eminingi kakhulu yokungena. Sicela ulinde bese uzama futhi."
   },
   "models": {

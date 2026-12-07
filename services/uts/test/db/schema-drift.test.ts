@@ -45,7 +45,6 @@ const SAMPLE_OVERRIDES: Record<string, unknown> = {
   'unconfirmed_mailbox_receipts.outcome': 'applied',
   'unconfirmed_mailbox_receipts.mailbox_action': 'confirm_with_existing_method',
   'credential_removal_fences.legacy_class': 'passkey',
-  'app_account_events.event_type': 'user.created',
   'authority_holds.state': 'prepared',
   'web_authority_readiness.environment': 'development',
   'web_organization_authority_holds.state': 'prepared',

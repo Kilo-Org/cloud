@@ -1,5 +1,4 @@
 import type { UtsNoticeKind } from '@kilocode/uts-contracts';
-import { z } from 'zod';
 import type { NOTICE_ATTEMPT_OUTCOMES } from '../db/enums';
 import { isMailAddress } from '../signin/email/address';
 
@@ -45,102 +44,6 @@ export type NoticeTransports = { push: PushTransport | null; email: EmailTranspo
 
 /** Every provider call gives up after this long and counts as a retryable failure. */
 export const PROVIDER_TIMEOUT_MS = 10_000;
-
-/**
- * The `notifications` Worker's RPC for a security notice, on its named entrypoint
- * `SecurityNotices`, which the mint Worker binds with its own deployed name as `props.caller`
- * (`UTS_MINT_DEPLOYMENTS`): one push to every Expo token of the user, with no presence,
- * preference or rate-limit suppression (a security notice is never muted), deduplicated by
- * `idempotencyKey`. Its answer uses the outcome vocabulary of that Worker's `dispatchPush`.
- */
-export type SecurityPushService = {
-  dispatchSecurityNotice(input: {
-    userId: string;
-    idempotencyKey: string;
-    kind: UtsNoticeKind;
-    title: string;
-    body: string;
-  }): Promise<unknown>;
-};
-
-const DispatchOutcomeSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('delivered'), tokenCount: z.number().int().nonnegative() }),
-  z.object({ kind: z.literal('duplicate') }),
-  z.object({ kind: z.literal('no_tokens') }),
-  z.object({ kind: z.literal('failed'), error: z.string() }),
-]);
-
-type Timed<Result> = { status: 'answered'; value: Result } | { status: 'timed_out' };
-
-/** `work`'s result, or `timed_out` once `PROVIDER_TIMEOUT_MS` passes first. */
-async function withinProviderTimeout<Result>(work: Promise<Result>): Promise<Timed<Result>> {
-  const { promise: timeout, resolve } = Promise.withResolvers<Timed<Result>>();
-  const timer = setTimeout(() => resolve({ status: 'timed_out' }), PROVIDER_TIMEOUT_MS);
-  try {
-    return await Promise.race([
-      work.then((value): Timed<Result> => ({ status: 'answered', value })),
-      timeout,
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-function logRefusal(kind: UtsNoticeKind, reason: 'threw' | 'invalid_answer', error?: unknown) {
-  console.error(
-    JSON.stringify({
-      event: 'uts.notice.push_refused',
-      kind,
-      reason,
-      ...(error === undefined ? {} : { error: error instanceof Error ? error.name : 'unknown' }),
-    })
-  );
-}
-
-/**
- * Push through the `notifications` Worker's service binding. An answer outside its outcome union
- * is a permanent failure of push for that notice, which is logged and not retried, and email still
- * goes out. A call that throws is retried like a timeout: a binding call throws for a network or
- * deploy fault as well as for a refusal, and the two cannot be told apart, so a push-only notice
- * (`sign_in_code_stopped`) is not given up after one fault; a refusal that throws every time fails
- * after the notice's 3 rounds.
- */
-export function notificationsServicePush(service: SecurityPushService): PushTransport {
-  return async message => {
-    let answer;
-    try {
-      answer = await withinProviderTimeout(
-        service.dispatchSecurityNotice({
-          userId: message.accountId,
-          idempotencyKey: message.idempotencyKey,
-          kind: message.kind,
-          title: message.title,
-          body: message.body,
-        })
-      );
-    } catch (error) {
-      logRefusal(message.kind, 'threw', error);
-      return 'retryable_failure';
-    }
-    if (answer.status === 'timed_out') return 'retryable_failure';
-    const outcome = DispatchOutcomeSchema.safeParse(answer.value);
-    if (!outcome.success) {
-      logRefusal(message.kind, 'invalid_answer');
-      return 'permanent_failure';
-    }
-    switch (outcome.data.kind) {
-      case 'delivered':
-        return outcome.data.tokenCount > 0 ? 'sent' : 'no_target';
-      // An earlier round with the same key reached the devices.
-      case 'duplicate':
-        return 'sent';
-      case 'no_tokens':
-        return 'no_target';
-      case 'failed':
-        return 'retryable_failure';
-    }
-  };
-}
 
 export type MailgunConfig = {
   /** The API host of the region that holds the sending domain, such as `https://api.mailgun.net`. */

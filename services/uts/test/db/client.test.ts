@@ -27,7 +27,7 @@ import {
   GatePassRowSchema,
 } from '../../src/db/rows';
 import { accounts, auditEvents, authorizationCodes } from '../../src/db/schema';
-import { hexOfHash } from '../../src/pat/format';
+import { hexOfHash } from '../pat-format-support';
 import { handlePatLookup } from '../../src/pat/http';
 import { identityStorePatLookup, lookupPatHash } from '../../src/pat/lookup';
 import type { LoginRole } from './connection';

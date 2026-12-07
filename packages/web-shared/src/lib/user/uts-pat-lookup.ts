@@ -31,6 +31,8 @@ async function boundedBy<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   const aborted = Promise.withResolvers<never>();
   const onAbort = () => aborted.reject(signal.reason);
   signal.addEventListener('abort', onAbort, { once: true });
+  // An abort leaves `work` unfinished, so its rejection must stay handled.
+  void work.catch(() => undefined);
   try {
     return await Promise.race([work, aborted.promise]);
   } finally {

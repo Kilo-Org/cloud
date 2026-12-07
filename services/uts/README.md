@@ -1488,7 +1488,6 @@ delivers the notice.
 
 | Channel | Provider | Adapter |
 |---|---|---|
-| Push | Expo push through the `notifications` Worker, which holds the users' Expo push tokens and the Expo access token: its named entrypoint `SecurityNotices`, bound with the mint Worker's deployed name (`UTS_MINT_DEPLOYMENTS` in `@kilocode/uts-contracts`) as `props.caller`; RPC `dispatchSecurityNotice` `{ userId, idempotencyKey, kind, title, body }` with no presence, preference or rate-limit suppression | `notificationsServicePush` |
 | Email | Mailgun messages API, a plain-text and an HTML part, tracking off, one message per address | `mailgunEmail` |
 
 Locally both channels use `fakeTransports` (`src/notices/fake-transports.ts`), which send nothing.
@@ -1528,8 +1527,7 @@ statement wrote.
 - `/internal/accounts/import`: `uts:accounts.import`;
 - `/internal/accounts/check`: `uts:accounts.read`, one `{ app_user_id }` answered `{ exists }` from
   the read replica's `uts_read.accounts` view, never cached and never echoing the id;
-- `/internal/authority/email`, `/membership`, `/sso-organization`: `uts:authority.sync`;
-- `/internal/app-events/read` and `/ack`: `uts:app-events.read`.
+- `/internal/authority/email`, `/membership`, `/sso-organization`: `uts:authority.sync`.
 
 Production admits the web app on exactly the two identity-import scopes above
 (`uts:accounts.import`, `uts:accounts.read`). This change opens no additional `/internal/` route.
@@ -1792,22 +1790,12 @@ when another organization's sync takes the connection or domain during this one.
 the version already applied is `already_applied` without these checks, so a late older sync never
 waits on a connection or domain that moved on. UTS holds no DNS challenge for a synced domain (the
 app verified it through WorkOS), so `dns_challenge_hash` is required only while a domain is
-pending. The authority check behind the legacy bridge and `sso_app_organization` is
-`uts.sso_app_organization` through `src/subjects/authority.ts`: verified
-only when the connection is active, belongs to that WorkOS organization, maps to the app
-organization, and the active account holds an active membership there.
-
-**The user-created event.** Inserting an account with a `uts_` id writes one `uts.app_account_events`
-row in the same statement (trigger `accounts_user_created`). The app reads the oldest with
-`/internal/app-events/read` `{ limit }` and acknowledges with `/internal/app-events/ack`
-`{ event_ids }`, which deletes them; a deleted account takes its unread event along. Each event is
-`{ event_id, type: "user.created", occurred_at, account: { id, primary_email } }`; the app creates
-its user row with `account.id` as the user id, idempotently.
+pending.
 
 `scripts/subjects-e2e.ts` (`UTS_E2E_BASE_URL`, `UTS_E2E_FEED_URL`, `UTS_E2E_ADMIN_URL`) plays the
 outbox against the mint and feed Workers: the import cases, each operation's effect on a CLI grant,
 a mobile grant, a PAT and a browser session with its feed entries, the unblock wait, a 503 while no
-feed object answers, terminal deletion, the user-created event and the audit rows.
+feed object answers, terminal deletion and the audit rows.
 
 ## Tests
 

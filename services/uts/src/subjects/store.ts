@@ -1,6 +1,5 @@
 import {
   type AccountImportRequest,
-  type AppUserCreatedEvent,
   type AuthorityHoldAction,
   type AuthorityHoldAnswer,
   type AuthorityHoldPrepare,
@@ -15,8 +14,8 @@ import {
   type WebMirrorImportRequest,
 } from '@kilocode/uts-contracts';
 import { and, eq, inArray } from 'drizzle-orm';
-import { IdentityStoreError, type IdentityStore } from '../db/client';
-import { accounts, appAccountEvents, orgMemberships } from '../db/schema';
+import type { IdentityStore } from '../db/client';
+import { accounts, orgMemberships } from '../db/schema';
 import type { FeedEntry } from '../revocation/entries';
 import type { ImportContinuity } from './import-continuity';
 import { abortedImport, importAccountRows } from './account-import';
@@ -138,8 +137,6 @@ export type SubjectStore = {
   ): Promise<MembershipProjectionAnswer>;
   syncSsoOrganization(input: SsoOrganizationSyncInput): Promise<SyncRow>;
   authorityHold(input: AuthorityHoldInput): Promise<AuthorityHoldAnswer>;
-  readAppEvents(limit: number): Promise<AppUserCreatedEvent[]>;
-  ackAppEvents(eventIds: readonly string[]): Promise<number>;
 };
 
 /** Runs `work` with the subject store of one request's identity-store connection. */
@@ -191,11 +188,7 @@ export function identityStoreSubjects(
           if (bulk && (await freshReadiness(tx, environment)).length === 0)
             return { outcome: 'not_ready' };
           const result = await reconcileWebAccount(tx, request, environment, rpId);
-          if (
-            bulk &&
-            result.outcome === 'imported' &&
-            (await freshReadiness(tx, environment)).length === 0
-          )
+          if (bulk && (await freshReadiness(tx, environment)).length === 0)
             throw MIRROR_READINESS_EXPIRED;
           return result;
         });
@@ -321,43 +314,5 @@ export function identityStoreSubjects(
     syncSsoOrganization: input => syncSsoOrganization(store, input),
 
     authorityHold: input => authorityHold(store, input, requireFreshHold),
-
-    async readAppEvents(limit) {
-      const rows = await store.drizzle(db =>
-        db
-          .select({
-            eventId: appAccountEvents.eventId,
-            accountId: appAccountEvents.accountId,
-            primaryEmail: appAccountEvents.primaryEmail,
-            occurredAt: appAccountEvents.occurredAt,
-          })
-          .from(appAccountEvents)
-          .orderBy(appAccountEvents.occurredAt, appAccountEvents.eventId)
-          .limit(Math.min(Math.max(limit, 1), 100))
-      );
-      return rows.map((row): AppUserCreatedEvent => ({
-        event_id: row.eventId,
-        type: 'user.created',
-        occurred_at: new Date(row.occurredAt).toISOString(),
-        account: { id: row.accountId, primary_email: row.primaryEmail },
-      }));
-    },
-
-    async ackAppEvents(eventIds) {
-      if (eventIds.length > 100) {
-        throw new IdentityStoreError('permanent', {
-          sqlState: '22023',
-          constraint: undefined,
-          table: undefined,
-          systemCode: undefined,
-        });
-      }
-      return await store.transaction(async tx => {
-        const deleted = await tx
-          .delete(appAccountEvents)
-          .where(inArray(appAccountEvents.eventId, eventIds));
-        return deleted.rowCount ?? 0;
-      });
-    },
   };
 }

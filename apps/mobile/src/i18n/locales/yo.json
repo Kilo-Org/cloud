@@ -3836,8 +3836,6 @@
     "retryableAdmission": "A kò lè jẹ́rìí ẹ̀rọ yìí. Gbìyànjú lẹ́ẹ̀kan sí i.",
     "couldNotOpenBrowser": "A kò lè ṣí aṣàwákiri. Jọ̀wọ́ tún gbìyànjú.",
     "signInTimedOut": "Àkókò ìwọlé ti parí. Jọ̀wọ́ tún gbìyànjú.",
-    "accessDeniedByUser": "Olùlò kò gba àyè sí i.",
-    "codeExpired": "Kóòdù ti kọjá àkókò rẹ̀.",
     "tooManySignInAttempts": "Ìgbìyànjú ìwọlé ti pọ̀ jù. Jọ̀wọ́ dúró, kí o sì gbìyànjú lẹ́ẹ̀kan sí i."
   },
   "models": {

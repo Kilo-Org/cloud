@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import {
-  type AppUserCreatedEvent,
   SubjectOperationAnswerSchema,
   UTS_ACCOUNT_IMPORT_CONTINUITY_PATH,
   UTS_ACCOUNT_IMPORT_SCOPE,
@@ -104,18 +103,6 @@ function deps(stub: Stub = {}): InternalDeps & {
         batch_digest: 'a'.repeat(64),
         applied_count: 0,
       };
-    },
-    async readAppEvents(limit) {
-      const event: AppUserCreatedEvent = {
-        event_id: randomUUID(),
-        type: 'user.created',
-        occurred_at: new Date(T0).toISOString(),
-        account: { id: `uts_${'c'.repeat(26)}`, primary_email: 'new@example.com' },
-      };
-      return Array.from({ length: Math.min(limit, 1) }, () => event);
-    },
-    async ackAppEvents(ids) {
-      return ids.length;
     },
   };
   const publish: FeedPublish = async entries => {
@@ -256,8 +243,6 @@ describe('admission', () => {
       ...Object.keys(UTS_SUBJECT_OPERATIONS).map(name => `/internal/subjects/${name}`),
       '/internal/accounts/import',
       '/internal/authority/email',
-      '/internal/app-events/read',
-      '/internal/app-events/ack',
     ]) {
       const answer = await call(post(path, operationBody(), REVOKE), routeDeps);
       expect({ path, ...answer }).toEqual({
@@ -506,7 +491,7 @@ describe('credential removal authority', () => {
   });
 });
 
-describe('import, authority sync and app events', () => {
+describe('import and authority sync', () => {
   it('maps each answer to its status', async () => {
     const importBody = {
       app_user_id: 'oauth/google:1',
@@ -733,18 +718,6 @@ describe('import, authority sync and app events', () => {
       ).toBe(400);
       expect(refusedDeps.ssoSyncs).toEqual([]);
     }
-
-    const events = 'web uts:app-events.read';
-    const read = await call(post('/internal/app-events/read', { limit: 5 }, events), deps());
-    expect(read).toMatchObject({ status: 200, body: { events: [{ type: 'user.created' }] } });
-    const ack = await call(
-      post('/internal/app-events/ack', { event_ids: [randomUUID(), randomUUID()] }, events),
-      deps()
-    );
-    expect(ack).toEqual({ status: 200, retryAfter: null, body: { acknowledged: 2 } });
-    expect(
-      (await call(post('/internal/app-events/read', { limit: 101 }, events), deps())).status
-    ).toBe(400);
   });
 });
 

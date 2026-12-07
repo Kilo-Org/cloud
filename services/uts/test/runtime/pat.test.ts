@@ -3,7 +3,8 @@ import { KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_INFERENCE_SCOPE } from '@kilocode/u
 import { describe, expect, it } from 'vitest';
 import { type Env, MAX_PAT_LOOKUPS_IN_FLIGHT, patLookupsInFlight, readConfig } from '../../src/env';
 import { handleRequest } from '../../src/http';
-import { createSecret, hexOfHash, secretHash } from '../../src/pat/format';
+import { createSecret, secretHash } from '../../src/pat/format';
+import { hexOfHash } from '../pat-format-support';
 import {
   PAT_LOOKUP_DEADLINE_MS,
   PAT_LOOKUP_LEASE_MS,

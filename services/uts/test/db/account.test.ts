@@ -8,7 +8,8 @@ import { createBotKey, createPat } from '../../src/account/credential-writes';
 import { type AccountStore, identityStoreAccount } from '../../src/account/store';
 import { IdentityStore } from '../../src/db/client';
 import { lookupBotKey, lookupPat } from '../../src/db/lookups';
-import { createSecret, hexOfHash, lastFour } from '../../src/pat/format';
+import { createSecret, lastFour } from '../../src/pat/format';
+import { hexOfHash } from '../pat-format-support';
 import { TestDatabase, insertAccount, insertGatePass, sqlStateOf } from './harness';
 
 /**
@@ -61,9 +62,14 @@ async function waitUntilBlocked(pid: number): Promise<void> {
   throw new Error(`session ${pid} never waited for a lock`);
 }
 
-type Session = { accountId: string; grantId: string; deviceSessionId: string };
+type Session = {
+  accountId: string;
+  grantId: string;
+  deviceSessionId: string;
+  orgId: string | null;
+};
 /** What an account statement takes from the token: its subject and the session its `sid` names. */
-type Caller = Pick<Session, 'accountId' | 'grantId'>;
+type Caller = Pick<Session, 'accountId' | 'grantId' | 'orgId'>;
 
 /** A first-party grant whose device session signed in `minutesAgo` minutes ago with `amr`. */
 async function session(
@@ -84,7 +90,7 @@ async function session(
      RETURNING id`,
     [accountId, device.rows[0].id, randomBytes(32), randomBytes(32)]
   );
-  return { accountId, grantId: grant.rows[0].id, deviceSessionId: device.rows[0].id };
+  return { accountId, grantId: grant.rows[0].id, deviceSessionId: device.rows[0].id, orgId: null };
 }
 
 async function membership(orgId: string, accountId: string, role: string, enforcement?: string) {
@@ -99,6 +105,18 @@ async function membership(orgId: string, accountId: string, role: string, enforc
       [orgId, enforcement]
     );
   }
+}
+
+/** An active SSO connection of `orgId`, as the authority sync leaves it. */
+async function ssoConnection(orgId: string) {
+  const connection = `conn_${randomUUID()}`;
+  const organization = `org_${randomUUID()}`;
+  const result = await owner.query<{ activation: string }>(
+    `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
+     VALUES ($1, $2, $3) RETURNING selected_sso_activation::text AS activation`,
+    [orgId, connection, organization]
+  );
+  return { connection, organization, activation: result.rows[0].activation };
 }
 
 function patInput(
@@ -468,6 +486,26 @@ describe('PAT list and revoke', () => {
     });
   });
 
+  it('lists and revokes only its own organization’s PATs for an org-bound caller', async () => {
+    const holder = await session();
+    const orgId = randomUUID();
+    await membership(orgId, holder.accountId, 'member');
+    const personal = await createdPat(holder);
+    const bound = await createdPat(holder, { orgId });
+    const orgBound = { ...holder, orgId };
+    const listed = await account.listPats(orgBound);
+    expect(
+      listed.outcome === 'listed' ? listed.pats.map(pat => [pat.id, pat.org]) : listed
+    ).toEqual([[bound.id, orgId]]);
+    expect(await account.revokePat({ environment, ...orgBound, patId: personal.id })).toEqual({
+      outcome: 'not_found',
+      feedEntries: [],
+    });
+    expect((await account.revokePat({ environment, ...orgBound, patId: bound.id })).outcome).toBe(
+      'revoked'
+    );
+  });
+
   it('revokes once, with a 15-minute feed entry returned and stored, an audit row, and the lookup stops', async () => {
     const holder = await session();
     const { token, id } = await createdPat(holder);
@@ -810,7 +848,7 @@ async function webSession(
     ]
   );
   const sessionId = result.rows[0].id;
-  return { accountId, grantId: sessionId, browserSessionId: sessionId };
+  return { accountId, grantId: sessionId, browserSessionId: sessionId, orgId: null };
 }
 
 describe('the web BFF’s browser session on the account statements', () => {
@@ -850,7 +888,7 @@ describe('the web BFF’s browser session on the account statements', () => {
     const victim = await webSession();
     const victimPat = await createdPat(victim);
     // The signed-in user's subject with another account's browser session in `sid`.
-    const crossed = { accountId: web.accountId, grantId: victim.grantId };
+    const crossed = { accountId: web.accountId, grantId: victim.grantId, orgId: null };
     expect((await account.createPat(patInput(crossed).input)).outcome).toBe('invalid_session');
     expect(await account.listPats(crossed)).toEqual({ outcome: 'invalid_session' });
     expect(await account.revokePat({ environment, ...crossed, patId: victimPat.id })).toEqual({
@@ -935,9 +973,22 @@ describe('the web BFF’s browser session on the account statements', () => {
     expect((await account.createPat(patInput(web, { orgId: ssoOrg }).input)).outcome).toBe(
       'org_denied'
     );
+    const proof = await ssoConnection(ssoOrg);
     const ssoWeb = await webSession({ accountId: web.accountId, amr: ['sso'] });
+    await owner.query(
+      `UPDATE uts.browser_sessions SET sso_connection_id = $2, sso_organization_id = $3,
+         selected_sso_activation = $4 WHERE id = $1`,
+      [ssoWeb.browserSessionId, proof.connection, proof.organization, proof.activation]
+    );
     expect((await account.createPat(patInput(ssoWeb, { orgId: ssoOrg }).input)).outcome).toBe(
       'created'
+    );
+    // An SSO sign-in for one organization does not admit the member to another that requires SSO.
+    const otherOrg = randomUUID();
+    await membership(otherOrg, web.accountId, 'member', 'required');
+    await ssoConnection(otherOrg);
+    expect((await account.createPat(patInput(ssoWeb, { orgId: otherOrg }).input)).outcome).toBe(
+      'org_denied'
     );
     expect((await account.createPat(patInput(ssoWeb, { orgId: randomUUID() }).input)).outcome).toBe(
       'org_denied'

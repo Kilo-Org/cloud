@@ -162,25 +162,18 @@ describe('cron maintenance alerts', () => {
     expect(caughtUp).toEqual([]);
   });
 
-  it('cleans expired bot stops only while bot runtime delegations are on', async () => {
+  it('cleans expired bot stops', async () => {
     const id = crypto.randomUUID();
     await owner.query(
       `INSERT INTO uts.bot_runtime_stops (environment, id, expires_at)
        VALUES ('development', $1, now() - interval '1 minute')`,
       [id]
     );
-    const remains = async () =>
-      (await owner.query('SELECT 1 FROM uts.bot_runtime_stops WHERE id = $1', [id])).rowCount;
-    for (const options of [undefined, { botRuntimeDelegations: false }]) {
-      const lines = await logLines(() => withStore(store => runMaintenance(store, options)));
-      expect(lines.filter(line => line.event === 'uts.maintenance.failed')).toEqual([]);
-      expect(await remains()).toBe(1);
-    }
-    const lines = await logLines(() =>
-      withStore(store => runMaintenance(store, { botRuntimeDelegations: true }))
-    );
+    const lines = await logLines(() => withStore(store => runMaintenance(store)));
     expect(lines.filter(line => line.event === 'uts.maintenance.failed')).toEqual([]);
-    expect(await remains()).toBe(0);
+    expect(
+      (await owner.query('SELECT 1 FROM uts.bot_runtime_stops WHERE id = $1', [id])).rowCount
+    ).toBe(0);
   });
 
   it('cleans up without waiting for a locked expired stop', async () => {

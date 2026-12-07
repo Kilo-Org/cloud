@@ -87,8 +87,11 @@ export function workloadFeedFetch(readToken: ReadToken): FeedFetch {
     const onAbort = () => aborted.reject(signal.reason);
     signal.addEventListener('abort', onAbort, { once: true });
     let token: string;
+    const reading = readToken();
+    // An abort leaves the read unfinished, so its rejection must stay handled.
+    void reading.catch(() => undefined);
     try {
-      token = await Promise.race([readToken(), aborted.promise]);
+      token = await Promise.race([reading, aborted.promise]);
     } finally {
       signal.removeEventListener('abort', onAbort);
     }

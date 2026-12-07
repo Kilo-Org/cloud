@@ -12,7 +12,7 @@ import {
   refreshGrants,
   tickets,
 } from '../db/schema';
-import { orgRequirementMet } from '../subjects/selected-sso';
+import { browserSessionSatisfiesOrgSso, orgRequirementMet } from '../subjects/selected-sso';
 import type { RedeemTicketResult } from './store';
 
 type Ticket = typeof tickets.$inferSelect;
@@ -52,14 +52,11 @@ async function sourceIsLive(tx: UtsDb, ticket: Ticket) {
   }
   const [live] = await tx
     .select({
-      amr: browserSessions.handleAmr,
       membership: orgMemberships.status,
-      enforcement: orgSsoPolicies.enforcement,
     })
     .from(browserSessions)
     .innerJoin(accounts, eq(accounts.id, browserSessions.accountId))
     .leftJoin(orgMemberships, membershipMatch)
-    .leftJoin(orgSsoPolicies, policyMatch)
     .where(
       and(
         sql`${browserSessions.id} = ${ticket.webSessionId}::uuid`,
@@ -71,9 +68,12 @@ async function sourceIsLive(tx: UtsDb, ticket: Ticket) {
         subjectNotRevoked(tx, browserSessions.accountId, browserSessions.handleIssuedAt)
       )
     );
+  if (live === undefined) return false;
+  if (ticket.orgId === null) return true;
   return (
-    live !== undefined &&
-    orgRequirementMet(ticket.orgId, live.membership, live.enforcement, live.amr)
+    live.membership === 'active' &&
+    ticket.webSessionId !== null &&
+    (await browserSessionSatisfiesOrgSso(tx, ticket.webSessionId, ticket.accountId, ticket.orgId))
   );
 }
 

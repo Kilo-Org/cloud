@@ -400,8 +400,10 @@ async function observeMint(
 ): Promise<void> {
   const deadline = Promise.withResolvers<never>();
   const timer = setTimeout(() => deadline.reject(new Error('receipt deadline')), 500);
+  const work = record(observation);
+  void work.catch(() => undefined);
   try {
-    await Promise.race([record(observation), deadline.promise]);
+    await Promise.race([work, deadline.promise]);
   } catch {
     console.error(JSON.stringify({ event: 'uts.credential_issuance.gap', flow: observation.flow }));
   } finally {

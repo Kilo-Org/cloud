@@ -29,9 +29,10 @@ import {
   cliOrgGrantAuthorityIsCurrent,
   isCliOrgPermissionPolicy,
   selectedCliOrgAuthority,
-  orgSsoRequired,
+  selectedOrgAuthorityIsCurrent,
   selectedOrgSsoFromBrowser,
   selectedOrgSsoIsCurrent,
+  selectedOrgSsoRequirement,
 } from '../subjects/selected-sso';
 import { base64url } from '../token/credentials';
 import { accessTokenLifetimeSeconds } from '../token/mint';
@@ -151,7 +152,9 @@ export async function issueCode(tx: UtsDb, input: IssueCodeInput): Promise<Issue
   const requiresProof =
     mcp ||
     mobile ||
-    (extension && orgId !== null && (await orgSsoRequired(tx, accountId, orgId))) ||
+    (extension &&
+      orgId !== null &&
+      (await selectedOrgSsoRequirement(tx, accountId, orgId)) === 'required') ||
     cliOrg?.kind === 'required';
   const proof =
     requiresProof && browserSessionId !== null && orgId !== null
@@ -283,18 +286,15 @@ export async function exchangeCode(tx: UtsDb, input: ExchangeCodeInput): Promise
         ) {
           return { outcome: 'invalid_grant', feedEntries: [] };
         }
+      } else if (source.orgId === null) {
+        return { outcome: 'invalid_grant', feedEntries: [] };
       } else if (
-        source.orgId === null ||
-        (clientId === 'kilo-extension'
-          ? (await orgSsoRequired(tx, source.accountId, source.orgId)) &&
-            !(await selectedOrgSsoIsCurrent(
-              tx,
-              source.accountId,
-              source.orgId,
-              source.selectedSsoConnection,
-              source.selectedSsoOrganization,
-              source.selectedSsoActivation
-            ))
+        clientId === 'kilo-extension'
+          ? !(await selectedOrgAuthorityIsCurrent(tx, source.accountId, source.orgId, {
+              connection: source.selectedSsoConnection,
+              organization: source.selectedSsoOrganization,
+              activation: source.selectedSsoActivation,
+            }))
           : !(await selectedOrgSsoIsCurrent(
               tx,
               source.accountId,
@@ -302,7 +302,7 @@ export async function exchangeCode(tx: UtsDb, input: ExchangeCodeInput): Promise
               source.selectedSsoConnection,
               source.selectedSsoOrganization,
               source.selectedSsoActivation
-            )))
+            ))
       ) {
         return { outcome: 'invalid_grant', feedEntries: [] };
       }

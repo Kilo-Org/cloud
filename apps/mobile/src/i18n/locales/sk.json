@@ -4033,8 +4033,6 @@
     "retryableAdmission": "Toto zariadenie sa nepodarilo overiť. Skús to znova.",
     "couldNotOpenBrowser": "Prehliadač sa nepodarilo otvoriť. Skús to znova.",
     "signInTimedOut": "Čas na prihlásenie vypršal. Skús to znova.",
-    "accessDeniedByUser": "Používateľ zamietol prístup.",
-    "codeExpired": "Platnosť kódu vypršala.",
     "tooManySignInAttempts": "Príliš veľa pokusov o prihlásenie. Chvíľu počkaj a skús to znova."
   },
   "models": {

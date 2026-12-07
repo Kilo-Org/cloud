@@ -8,8 +8,7 @@ import { UTS_OAUTH_PROVIDERS } from './signin-methods';
 /**
  * Subject operations, identity import and authority sync (design 5.2, 5.6). The web app and Workers
  * tell UTS about authority writes the app still owns: a block, a deletion, a recovery, an ended
- * session set, a primary email, an organization's SSO setup and a membership. UTS also hands the
- * app one event of its own, `user.created`, for each account a UTS sign-in creates.
+ * session set, a primary email, an organization's SSO setup and a membership.
  *
  * The web app calls `POST <issuer>/internal/...` with `Authorization: Bearer <STS token>`, audience
  * `uts` and the scope of the route; each STS token carries one scope.
@@ -31,8 +30,6 @@ export const UTS_EXACT_PORTABLE_REPLAY = 'exact_active_portable';
 export type ImportReplayMode = typeof UTS_EXACT_PORTABLE_REPLAY;
 export const UTS_AUTHORITY_PATH_PREFIX = '/internal/authority/';
 export const UTS_UNCONFIRMED_MAILBOX_PATH = `${UTS_AUTHORITY_PATH_PREFIX}email-unconfirmed`;
-export const UTS_APP_EVENTS_READ_PATH = '/internal/app-events/read';
-export const UTS_APP_EVENTS_ACK_PATH = '/internal/app-events/ack';
 
 /** The app's authoritative per-subject (or per-organization) authority version: 0 to 2^53 - 1. */
 export const SourceVersionSchema = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
@@ -339,7 +336,6 @@ export type AccountImportAnswer = z.infer<typeof AccountImportAnswerSchema>;
 /** The authority sync kinds: `POST /internal/authority/<kind>`, scope `uts:authority.sync`. */
 export const UTS_AUTHORITY_SCOPE = 'uts:authority.sync';
 export const UTS_ACCOUNT_IMPORT_SCOPE = 'uts:accounts.import';
-export const UTS_APP_EVENTS_SCOPE = 'uts:app-events.read';
 
 /**
  * `POST /internal/accounts/check`, scope `uts:accounts.read`: whether UTS holds an account with
@@ -543,30 +539,3 @@ export const AuthorityAnswerSchema = z.discriminatedUnion('outcome', [
  */
 export const UTS_AUTHORITY_CONFLICT_RETRY_SECONDS = 30;
 export type AuthorityAnswer = z.infer<typeof AuthorityAnswerSchema>;
-
-/**
- * The event UTS writes, in the statement that creates the account, for every account a UTS
- * sign-in creates (`uts_` ids only; an imported account already has its app row). The app creates
- * its user row with `account.id` as the user id, so the account's `sub` names the same user in
- * both places. The app applies it idempotently by `account.id` and acknowledges `event_id`.
- */
-export const AppUserCreatedEventSchema = z.strictObject({
-  event_id: z.uuid(),
-  type: z.literal('user.created'),
-  occurred_at: z.iso.datetime(),
-  account: z.strictObject({
-    id: z.string().regex(UTS_CREATED_ACCOUNT_ID),
-    primary_email: EmailSchema,
-  }),
-});
-export type AppUserCreatedEvent = z.infer<typeof AppUserCreatedEventSchema>;
-
-/** `POST /internal/app-events/read`: the oldest unacknowledged events, at most `limit`. */
-export const AppEventsReadRequestSchema = z.strictObject({
-  limit: z.number().int().min(1).max(100),
-});
-
-/** `POST /internal/app-events/ack`: acknowledged events leave the outbox; unknown ids count 0. */
-export const AppEventsAckRequestSchema = z.strictObject({
-  event_ids: z.array(z.uuid()).min(1).max(100),
-});

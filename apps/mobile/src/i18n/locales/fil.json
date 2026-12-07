@@ -3893,8 +3893,6 @@
     "retryableAdmission": "Hindi mapatunayan ang device na ito. Subukan muli.",
     "couldNotOpenBrowser": "Hindi mabuksan ang browser. Pakisubukan muli.",
     "signInTimedOut": "Naubos ang oras para sa pag-sign in. Pakisubukan muli.",
-    "accessDeniedByUser": "Tinanggihan ng user ang access.",
-    "codeExpired": "Wala nang bisa ang code.",
     "tooManySignInAttempts": "Masyadong maraming pagtatangkang mag-sign in. Pakihintay at subukan muli."
   },
   "models": {

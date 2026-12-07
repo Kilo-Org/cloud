@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { IdentityStoreError, type WaitUntil, withIdentityStore } from '../db/client';
 import { orgBotKeys, personalAccessTokens } from '../db/tables';
 import type { Env } from '../env';
@@ -159,7 +159,7 @@ export async function touchBotKeyLastUsed(
         .where(
           and(
             eq(orgBotKeys.id, botKeyId),
-            eq(orgBotKeys.status, 'active'),
+            inArray(orgBotKeys.status, ['active', 'kept', 'flagged']),
             sql`(${orgBotKeys.lastUsedAt} is null
                  or ${orgBotKeys.lastUsedAt} < now() - interval '1 hour')`
           )

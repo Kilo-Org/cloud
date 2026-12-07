@@ -148,11 +148,10 @@ async function handleLookup(request: Request, deps: LookupDeps): Promise<Respons
     timeout.resolve(lookupResponse({ status: 'unavailable', retryAfterSeconds: 2 }));
     controller.abort();
   }, DEADLINE_MS);
+  const work = serve(request, authorization, deps, controller.signal);
+  void work.catch(() => undefined);
   try {
-    return await Promise.race([
-      timeout.promise,
-      serve(request, authorization, deps, controller.signal),
-    ]);
+    return await Promise.race([timeout.promise, work]);
   } finally {
     clearTimeout(timer);
   }

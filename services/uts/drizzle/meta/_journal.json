@@ -309,6 +309,13 @@
       "when": 1796515201000,
       "tag": "0043_drop_slice12_routines",
       "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1796515202000,
+      "tag": "0044_drop_dead_uts_objects",
+      "breakpoints": true
     }
   ]
 }

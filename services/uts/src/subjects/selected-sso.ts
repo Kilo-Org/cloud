@@ -53,7 +53,7 @@ function authorityChanging(): never {
   });
 }
 
-async function lockSelectedOrgAuthority(tx: UtsDb, subject: string, orgId: string) {
+export async function lockSelectedOrgAuthority(tx: UtsDb, subject: string, orgId: string) {
   const { rows } = await tx.execute<{ locked: boolean }>(sql`
     select pg_try_advisory_xact_lock_shared(hashtextextended('uts.subject:' || ${subject}::text, 0)) as locked
   `);
@@ -117,37 +117,15 @@ export async function selectedCliOrgAuthority(tx: UtsDb, subject: string, orgId:
 }
 
 /**
- * Whether the selected organization still permits the account, under one lock. An organization
- * that requires SSO needs the proof to match its current connection; any other organization needs
- * an active membership.
+ * Whether `proof` names the organization's current active connection and the account's active
+ * membership, under the authority lock the caller holds.
  */
-export async function selectedOrgAuthorityIsCurrent(
+async function selectedOrgSsoProof(
   tx: UtsDb,
   subject: string,
   orgId: string,
   proof: { connection: string | null; organization: string | null; activation: string | null }
 ): Promise<boolean> {
-  await lockSelectedOrgAuthority(tx, subject, orgId);
-  const [policy] = await tx
-    .select({ enforcement: orgSsoPolicies.enforcement })
-    .from(orgSsoPolicies)
-    .where(eq(orgSsoPolicies.orgId, orgId));
-  if (policy?.enforcement !== 'required') {
-    const [member] = await tx
-      .select({ accountId: orgMemberships.accountId })
-      .from(orgMemberships)
-      .innerJoin(accounts, eq(accounts.id, orgMemberships.accountId))
-      .where(
-        and(
-          eq(orgMemberships.orgId, orgId),
-          eq(orgMemberships.accountId, subject),
-          eq(orgMemberships.status, 'active'),
-          eq(accounts.status, 'active')
-        )
-      )
-      .for('share', { noWait: true });
-    return member !== undefined;
-  }
   if (proof.connection === null || proof.organization === null || proof.activation === null) {
     return false;
   }
@@ -170,6 +148,23 @@ export async function selectedOrgAuthorityIsCurrent(
     )
     .for('share', { noWait: true });
   return current !== undefined;
+}
+
+/**
+ * Whether the selected organization still permits the account, under one lock. An organization
+ * that requires SSO needs the proof to match its current connection; any other organization needs
+ * an active membership.
+ */
+export async function selectedOrgAuthorityIsCurrent(
+  tx: UtsDb,
+  subject: string,
+  orgId: string,
+  proof: { connection: string | null; organization: string | null; activation: string | null }
+): Promise<boolean> {
+  const requirement = await selectedOrgSsoRequirement(tx, subject, orgId);
+  if (requirement === 'not_member') return false;
+  if (requirement === 'open') return true;
+  return await selectedOrgSsoProof(tx, subject, orgId, proof);
 }
 
 /**
@@ -223,15 +218,6 @@ export async function cliOrgGrantAuthorityIsCurrent(
   );
 }
 
-export async function orgSsoRequired(tx: UtsDb, subject: string, orgId: string): Promise<boolean> {
-  await lockSelectedOrgAuthority(tx, subject, orgId);
-  const [policy] = await tx
-    .select({ enforcement: orgSsoPolicies.enforcement })
-    .from(orgSsoPolicies)
-    .where(eq(orgSsoPolicies.orgId, orgId));
-  return policy?.enforcement === 'required';
-}
-
 export async function selectedOrgSsoIsCurrent(
   tx: UtsDb,
   subject: string | null,
@@ -240,34 +226,56 @@ export async function selectedOrgSsoIsCurrent(
   workosOrg: string | null,
   activation: string | null
 ): Promise<boolean> {
-  if (
-    subject === null ||
-    orgId === null ||
-    connection === null ||
-    workosOrg === null ||
-    activation === null
-  ) {
-    return false;
-  }
+  if (subject === null || orgId === null) return false;
   await lockSelectedOrgAuthority(tx, subject, orgId);
+  return await selectedOrgSsoProof(tx, subject, orgId, {
+    connection,
+    organization: workosOrg,
+    activation,
+  });
+}
+
+/**
+ * Whether a browser session admits the account to the selected organization, under its authority
+ * lock. An organization that does not require SSO admits the member on the caller's membership
+ * check alone; a required one admits only a session whose SSO proof names the organization's
+ * current active connection, so an SSO sign-in for another organization does not count.
+ */
+export async function browserSessionSatisfiesOrgSso(
+  tx: UtsDb,
+  browserSessionId: string,
+  subject: string,
+  orgId: string
+): Promise<boolean> {
+  await lockSelectedOrgAuthority(tx, subject, orgId);
+  const [policy] = await tx
+    .select({ enforcement: orgSsoPolicies.enforcement })
+    .from(orgSsoPolicies)
+    .where(eq(orgSsoPolicies.orgId, orgId));
+  if (policy?.enforcement !== 'required') return true;
+  const connection = alias(ssoConnections, 'sso_connection');
   const [proof] = await tx
-    .select({ id: ssoConnections.id })
-    .from(ssoConnections)
-    .innerJoin(orgMemberships, eq(orgMemberships.orgId, ssoConnections.orgId))
-    .innerJoin(accounts, eq(accounts.id, orgMemberships.accountId))
-    .where(
+    .select({ id: connection.id })
+    .from(browserSessions)
+    .innerJoin(
+      connection,
       and(
-        eq(ssoConnections.orgId, orgId),
-        eq(ssoConnections.workosConnectionId, connection),
-        eq(ssoConnections.workosOrganizationId, workosOrg),
-        eq(ssoConnections.selectedSsoActivation, activation),
-        eq(ssoConnections.status, 'active'),
-        eq(orgMemberships.accountId, subject),
-        eq(orgMemberships.status, 'active'),
-        eq(accounts.status, 'active')
+        eq(connection.orgId, orgId),
+        eq(connection.workosConnectionId, browserSessions.ssoConnectionId),
+        eq(connection.workosOrganizationId, browserSessions.ssoOrganizationId),
+        eq(connection.selectedSsoActivation, browserSessions.selectedSsoActivation),
+        eq(connection.status, 'active')
       )
     )
-    .for('share', { noWait: true });
+    .where(
+      and(
+        eq(browserSessions.id, browserSessionId),
+        eq(browserSessions.accountId, subject),
+        eq(browserSessions.status, 'active'),
+        sql`now() < least(${browserSessions.expiresAt}, ${browserSessions.idleExpiresAt})`
+      )
+    )
+    .for('share', { of: connection, noWait: true });
   return proof !== undefined;
 }
 

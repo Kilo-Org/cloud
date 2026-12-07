@@ -152,8 +152,8 @@ describe('login-screen error mapping', () => {
   });
 
   it('translates a keyed error descriptor at render', () => {
-    expect(errorMessage('error', { kind: 'key', key: 'authErrors.codeExpired' })).toBe(
-      'Code expired'
+    expect(errorMessage('error', { kind: 'key', key: 'authErrors.invalidToken' })).toBe(
+      'Sign-in failed. Please try again.'
     );
   });
 

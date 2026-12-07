@@ -44,7 +44,7 @@ export async function handlePreviewSessionRequest(request: Request, deps: LocalC
       if ('target' in parsed.data) {
         const resource = previewTicketResource(parsed.data.target);
         const owner = await withIdentityStore(connectionString, deps.context, store =>
-          store.drizzle(db => inspectPreviewEntry(db, ticketHash, resource))
+          store.transaction(tx => inspectPreviewEntry(tx, ticketHash, resource))
         );
         return owner ? jsonResponse(owner, 200) : localCredentialRefused();
       }
@@ -64,7 +64,7 @@ export async function handlePreviewSessionRequest(request: Request, deps: LocalC
     const { credential, host } = parsed.data;
     const hash = byteaParameter(await sha256(credential));
     const claims = await withIdentityStore(connectionString, deps.context, store =>
-      store.drizzle(db => verifyPreviewSession(db, hash, host))
+      store.transaction(tx => verifyPreviewSession(tx, hash, host))
     );
     return claims ? jsonResponse(claims, 200) : localCredentialRefused();
   } catch {

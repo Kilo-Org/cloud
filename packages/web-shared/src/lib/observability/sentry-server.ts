@@ -6,6 +6,7 @@
 import { httpIntegration, init } from '@sentry/nextjs';
 import type { Event } from '@sentry/nextjs';
 import { TRPC_ERROR_CODES_BY_KEY } from '@trpc/server/rpc';
+import { readCloudAgentErrorFields } from '@kilocode/app-shared/cloud-agent-error';
 import { isControlPlaneReadBudgetExceededError } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
 import { RESTRICTED_DATA_COLLECTION } from '@kilocode/web-shared/lib/observability/sentry-data-collection';
 import { isAnswerBudgetError } from '@kilocode/web-shared/lib/observability/answer-budget-error';
@@ -110,12 +111,17 @@ const TRPC_4XX_CODES = new Set([
 ]);
 
 function isTRPC4xxError(error: unknown): boolean {
-  return (
-    error instanceof Error &&
-    'code' in error &&
-    typeof error.code === 'string' &&
-    TRPC_4XX_CODES.has(error.code)
-  );
+  if (!(error instanceof Error)) return false;
+  // A TRPCError keeps its code on `.code`; a TRPCClientError, which the Cloud
+  // Agent client captures before the router converts it, keeps it on
+  // `data.code` (or `shape.data.code`).
+  const code =
+    'code' in error && typeof error.code === 'string'
+      ? error.code
+      : error.name === 'TRPCClientError'
+        ? readCloudAgentErrorFields(error).code
+        : undefined;
+  return code !== undefined && TRPC_4XX_CODES.has(code);
 }
 
 const CLOUD_AGENT_READ_PROCEDURES = new Set([

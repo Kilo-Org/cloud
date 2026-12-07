@@ -117,7 +117,6 @@ import {
   isValidGitUrl,
   normalizeGitUrl,
   sanitizeGitUrl,
-  withDORetry,
 } from '@kilocode/worker-utils';
 import { app } from './app';
 import { mapSessionEventRow, notifyUserSessionEvent } from './session-events';
@@ -445,11 +444,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
     // Keep the probe for worktree and older deletes that wrote only a DO tombstone.
     let destinationRetired = false;
     try {
-      destinationRetired = await withDORetry(
-        () => getSessionIngestDO(this.env, parsed),
-        stub => stub.isDeleted(),
-        'SessionIngestDO.isDeleted'
-      );
+      destinationRetired = await getSessionIngestDO(this.env, parsed).isDeleted();
     } catch (error) {
       console.error('Failed to probe destination availability before Cloud Agent session create', {
         kiloUserId: parsed.kiloUserId,
@@ -530,15 +525,10 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
       }
       // The insert did not commit: reset the unpublished destination clone and
       // its R2 objects, then rethrow so the caller treats it as retryable.
-      await withDORetry(
-        () =>
-          getSessionIngestDO(this.env, {
-            kiloUserId: parsed.kiloUserId,
-            sessionId: parsed.sessionId,
-          }),
-        stub => stub.resetCloneStage(parsed.kiloUserId, parsed.sessionId),
-        'SessionIngestDO.resetCloneStage'
-      );
+      await getSessionIngestDO(this.env, {
+        kiloUserId: parsed.kiloUserId,
+        sessionId: parsed.sessionId,
+      }).resetCloneStage(parsed.kiloUserId, parsed.sessionId);
       throw error;
     }
 
@@ -549,11 +539,9 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
 
     if (existingRow && hasMeaningfulChange && persistedRow) {
       try {
-        await withDORetry(
-          () => getSessionAccessCacheDO(this.env, { kiloUserId: parsed.kiloUserId }),
-          sessionCache => sessionCache.remove(parsed.sessionId),
-          'SessionAccessCacheDO.remove'
-        );
+        await getSessionAccessCacheDO(this.env, {
+          kiloUserId: parsed.kiloUserId,
+        }).remove(parsed.sessionId);
       } catch (cacheError) {
         console.error('Failed to invalidate session access after Cloud Agent session write', {
           sessionId: parsed.sessionId,
@@ -918,15 +906,10 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
       return null;
     }
 
-    const rawHistory = await withDORetry<ReturnType<typeof getSessionIngestDO>, unknown>(
-      () =>
-        getSessionIngestDO(this.env, {
-          kiloUserId: parsed.kiloUserId,
-          sessionId: parsed.kiloSessionId,
-        }),
-      stub => stub.readKiloSdkMessages({ limit: parsed.limit, before: parsed.before }),
-      'SessionIngestDO.readKiloSdkMessages'
-    );
+    const rawHistory = await getSessionIngestDO(this.env, {
+      kiloUserId: parsed.kiloUserId,
+      sessionId: parsed.kiloSessionId,
+    }).readKiloSdkMessages({ limit: parsed.limit, before: parsed.before });
     const parsedHistory = persistedKiloSdkMessageHistorySchema.nullable().safeParse(rawHistory);
 
     return {
@@ -956,15 +939,10 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
       return null;
     }
 
-    const rawHistory = await withDORetry<ReturnType<typeof getSessionIngestDO>, unknown>(
-      () =>
-        getSessionIngestDO(this.env, {
-          kiloUserId: parsed.kiloUserId,
-          sessionId: parsed.kiloSessionId,
-        }),
-      stub => stub.readKiloSdkMessages({ limit: parsed.limit, before: parsed.before }),
-      'SessionIngestDO.readKiloSdkMessages'
-    );
+    const rawHistory = await getSessionIngestDO(this.env, {
+      kiloUserId: parsed.kiloUserId,
+      sessionId: parsed.kiloSessionId,
+    }).readKiloSdkMessages({ limit: parsed.limit, before: parsed.before });
     const parsedHistory = persistedKiloSdkMessageHistorySchema.nullable().safeParse(rawHistory);
 
     return {
@@ -1550,15 +1528,10 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
     kiloSessionId: string;
     cloudAgentSessionId: string;
   }): Promise<CloudAgentRootSessionSnapshot> {
-    const rawSnapshot = await withDORetry<ReturnType<typeof getSessionIngestDO>, unknown>(
-      () =>
-        getSessionIngestDO(this.env, {
-          kiloUserId: params.kiloUserId,
-          sessionId: params.kiloSessionId,
-        }),
-      stub => stub.readKiloSdkSessionSnapshot(),
-      'SessionIngestDO.readKiloSdkSessionSnapshot'
-    );
+    const rawSnapshot = await getSessionIngestDO(this.env, {
+      kiloUserId: params.kiloUserId,
+      sessionId: params.kiloSessionId,
+    }).readKiloSdkSessionSnapshot();
     const snapshot = kiloSdkSessionSnapshotOutcomeSchema.safeParse(rawSnapshot);
 
     return {
@@ -1640,22 +1613,13 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
 
     if (parsed.cloneSourceSessionId !== undefined) {
       const cloneSourceSessionId = parsed.cloneSourceSessionId;
-      const inspected = await withDORetry<
-        ReturnType<typeof getSessionIngestDO>,
-        InspectCloneStageResult
-      >(
-        () =>
-          getSessionIngestDO(this.env, {
-            kiloUserId: parsed.kiloUserId,
-            sessionId: parsed.sessionId,
-          }),
-        stub =>
-          stub.inspectCloneStage({
-            sourceSessionId: cloneSourceSessionId,
-            destinationSessionId: parsed.sessionId,
-          }),
-        'SessionIngestDO.inspectCloneStage'
-      );
+      const inspected: InspectCloneStageResult = await getSessionIngestDO(this.env, {
+        kiloUserId: parsed.kiloUserId,
+        sessionId: parsed.sessionId,
+      }).inspectCloneStage({
+        sourceSessionId: cloneSourceSessionId,
+        destinationSessionId: parsed.sessionId,
+      });
 
       // Rollback owns the destination by source and destination only. A stage
       // built with a message cut reports `mismatch` for a cut-less inspect, yet
@@ -1672,26 +1636,19 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
 
       const errors: string[] = [];
       try {
-        await withDORetry(
-          () =>
-            getSessionIngestDO(this.env, {
-              kiloUserId: parsed.kiloUserId,
-              sessionId: parsed.sessionId,
-            }),
-          stub => stub.resetCloneStage(parsed.kiloUserId, parsed.sessionId),
-          'SessionIngestDO.resetCloneStage'
-        );
+        await getSessionIngestDO(this.env, {
+          kiloUserId: parsed.kiloUserId,
+          sessionId: parsed.sessionId,
+        }).resetCloneStage(parsed.kiloUserId, parsed.sessionId);
       } catch (error) {
         errors.push(
           `SessionIngestDO.resetCloneStage: ${error instanceof Error ? error.message : String(error)}`
         );
       }
       try {
-        await withDORetry(
-          () => getSessionAccessCacheDO(this.env, { kiloUserId: parsed.kiloUserId }),
-          sessionCache => sessionCache.remove(parsed.sessionId),
-          'SessionAccessCacheDO.remove'
-        );
+        await getSessionAccessCacheDO(this.env, {
+          kiloUserId: parsed.kiloUserId,
+        }).remove(parsed.sessionId);
       } catch (error) {
         errors.push(
           `SessionAccessCacheDO.remove: ${error instanceof Error ? error.message : String(error)}`
@@ -1711,15 +1668,10 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
     // single DO request to prevent a TOCTOU race where ingest data arrives
     // between an isEmpty() check and a subsequent clear() call.
     if (parsed.onlyIfEmpty) {
-      const cleared = await withDORetry(
-        () =>
-          getSessionIngestDO(this.env, {
-            kiloUserId: parsed.kiloUserId,
-            sessionId: parsed.sessionId,
-          }),
-        stub => stub.clearIfEmpty(),
-        'SessionIngestDO.clearIfEmpty'
-      );
+      const cleared = await getSessionIngestDO(this.env, {
+        kiloUserId: parsed.kiloUserId,
+        sessionId: parsed.sessionId,
+      }).clearIfEmpty();
       if (!cleared) {
         return;
       }
@@ -1730,11 +1682,9 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
     // Clear caches — best-effort; don't fail the delete if DOs are unavailable.
     const cacheErrors: string[] = [];
     try {
-      await withDORetry(
-        () => getSessionAccessCacheDO(this.env, { kiloUserId: parsed.kiloUserId }),
-        sessionCache => sessionCache.remove(parsed.sessionId),
-        'SessionAccessCacheDO.remove'
-      );
+      await getSessionAccessCacheDO(this.env, {
+        kiloUserId: parsed.kiloUserId,
+      }).remove(parsed.sessionId);
     } catch (error) {
       cacheErrors.push(
         `SessionAccessCacheDO.remove: ${error instanceof Error ? error.message : String(error)}`
@@ -1744,15 +1694,10 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
     // When onlyIfEmpty was set, the DO was already cleared atomically above.
     if (!parsed.onlyIfEmpty) {
       try {
-        await withDORetry(
-          () =>
-            getSessionIngestDO(this.env, {
-              kiloUserId: parsed.kiloUserId,
-              sessionId: parsed.sessionId,
-            }),
-          stub => stub.clear(),
-          'SessionIngestDO.clear'
-        );
+        await getSessionIngestDO(this.env, {
+          kiloUserId: parsed.kiloUserId,
+          sessionId: parsed.sessionId,
+        }).clear();
       } catch (error) {
         cacheErrors.push(
           `SessionIngestDO.clear: ${error instanceof Error ? error.message : String(error)}`

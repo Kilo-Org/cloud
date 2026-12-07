@@ -85,10 +85,7 @@ async function kiloRouteServes(
  * `kiloRouteServes`), or else one of the caller's keys, which the settings exempt (see
  * `getGatewaySettingsRefusal`).
  */
-async function isCatalogModelServable(
-  routing: CandidateRouting,
-  model: string
-): Promise<boolean> {
+async function isCatalogModelServable(routing: CandidateRouting, model: string): Promise<boolean> {
   const { policy, loadStoredByokKeys } = routing;
   const access = await resolveModelProviderAccess({
     model,
@@ -137,10 +134,7 @@ async function isCatalogModelServable(
  * provider model id the caller's key serves is the caller's own route, and with no usable key it
  * fails whatever the settings, so only a catalog-mode key's rewrite to a catalog id matters.
  */
-async function isCandidateServable(
-  routing: CandidateRouting,
-  modelId: string
-): Promise<boolean> {
+async function isCandidateServable(routing: CandidateRouting, modelId: string): Promise<boolean> {
   const { loadStoredByokKeys } = routing;
   const requested = await classifyRequestedModel(
     modelId,

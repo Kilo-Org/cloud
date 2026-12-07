@@ -1,7 +1,7 @@
 // Monitor of the STS Worker outside STS (services/sts README, Cloudflare deploy tokens, setup
 // step 7). STS's own window check cannot report a change to the STS Worker of its environment, so
-// this job, run by GitHub on a schedule, lists the Cloudflare deployments of `sts` and
-// `sts-staging` and reports each one that no STS deploy job of this repository made.
+// this job, run by GitHub on a schedule, lists the Cloudflare deployments of `sts` and reports each
+// one that no STS deploy job of this repository made.
 //
 // `watch` reads Cloudflare with a token that holds only Workers Scripts Read, and GitHub with the
 // job's own token (actions: read). The window opens at the start of the newest automatic (attempt
@@ -17,8 +17,8 @@ import { appendFileSync } from 'node:fs';
 
 export const CLOUDFLARE_ACCOUNT_ID = 'e115e769bcdd4c3d66af59d3332cb394';
 
-/** The STS Worker script of each environment, as named in services/sts/wrangler.jsonc. */
-export const STS_SCRIPTS = { production: 'sts', staging: 'sts-staging' };
+/** The STS Worker script of each covered environment, as named in services/sts/wrangler.jsonc. */
+export const STS_SCRIPTS = { production: 'sts' };
 
 const PIN_WORKFLOW = '.github/workflows/worker-version-deploy.yml';
 const PIN_JOB = 'deploy / Deploy pinned sts';
@@ -93,7 +93,7 @@ export const HEALTH_MARKER_STEP = 'Keep the page outstanding';
  */
 export const LEDGER_PREFIX = 'sts-watch-ledger: ';
 const LEDGER_OUTCOMES = ['reported', 'acknowledged', 'pending'];
-const LEDGER_KEY = /^(production|staging):[0-9A-Za-z._-]{1,128}$/;
+const LEDGER_KEY = /^production:[0-9A-Za-z._-]{1,128}$/;
 
 /**
  * The health receipt: the scheduled-success id a run observed, and what it decided. It is printed
@@ -337,7 +337,7 @@ export function slackPayload({ found, clamped, clampReason, since }, runUrl) {
   const nextStep =
     found.length > 0
       ? `First action: compare the deployed Worker version and timestamp with the canonical deploy job — ${DEPLOY_OWNER}; contact the STS incident owner immediately if they do not match. Containment is the incident owner's decision. Runbook: <${UNEXPECTED_DEPLOY_RUNBOOK}|unexpected STS deployment>`
-      : `First action: compare the \`sts\` and \`sts-staging\` deployments before ${new Date(since).toISOString()} in the Cloudflare dashboard with the \`Deploy services/sts\` jobs of that window. Only ${DEPLOY_OWNER} may deploy STS. Runbook: <${WATCH_STALE_RUNBOOK}|watch coverage loss>`;
+      : `First action: compare the \`sts\` deployments before ${new Date(since).toISOString()} in the Cloudflare dashboard with the \`Deploy services/sts\` jobs of that window. Only ${DEPLOY_OWNER} may deploy STS. Runbook: <${WATCH_STALE_RUNBOOK}|watch coverage loss>`;
   return {
     text,
     blocks: [

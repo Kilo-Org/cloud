@@ -97,7 +97,7 @@ function job(
 function deployment(environment, created, id = created, extra = {}) {
   return {
     environment,
-    script: STS_SCRIPTS[environment],
+    script: STS_SCRIPTS[environment] ?? environment,
     deployment: {
       id,
       created_on: created,
@@ -157,10 +157,9 @@ test('both workflows run on main of the canonical repository with read-only perm
   );
 });
 
-test('watches the STS script names that services/sts/wrangler.jsonc deploys', () => {
+test('watches the STS script name that services/sts/wrangler.jsonc deploys', () => {
   assert.match(stsConfig, /^ {2}"name": "sts",$/m);
-  assert.match(stsConfig, /"name": "sts-staging",/);
-  assert.deepEqual(STS_SCRIPTS, { production: 'sts', staging: 'sts-staging' });
+  assert.deepEqual(STS_SCRIPTS, { production: 'sts' });
 });
 
 test('the runbook links name headings that services/sts/README.md has', () => {
@@ -835,12 +834,29 @@ test('the page bound reports unknown while a short history reports none', async 
   assert.deepEqual(await scheduledWatermark(absent.fetchImpl, GH), { none: true });
 });
 
-const deploymentsOf =
-  (production, staging = []) =>
-  url => ({
-    success: true,
-    result: { deployments: url.endsWith('/sts/deployments') ? production : staging },
-  });
+const deploymentsOf = production => url => {
+  if (!url.endsWith(`/workers/scripts/${STS_SCRIPTS.production}/deployments`))
+    throw new Error(`watch requested an unexpected Cloudflare script: ${url}`);
+  return { success: true, result: { deployments: production } };
+};
+
+test('watch reads only the sts script, so a retired sts-staging worker cannot fail it', async () => {
+  const stub = stubFetch({ cloudflare: deploymentsOf([]) });
+  const scripts = [];
+  const fetchImpl = (url, init) => {
+    if (!url.includes('/workers/scripts/')) return stub.fetchImpl(url, init);
+    scripts.push(url);
+    // A retired worker answers 404: the watch must not ask, and must not depend on it.
+    if (!url.endsWith(`/workers/scripts/${STS_SCRIPTS.production}/deployments`))
+      return Promise.resolve({ ok: false, status: 404, json: async () => ({}) });
+    return stub.fetchImpl(url, init);
+  };
+  const result = await watch({ env: ENV, fetch: fetchImpl, now: NOW });
+  assert.equal(scripts.length, 1);
+  assert.match(scripts[0], /\/workers\/scripts\/sts\/deployments$/);
+  assert.ok(stub.calls.every(url => !url.includes('sts-staging')));
+  assert.equal(result.found, '0');
+});
 
 test('watch finds a fresh pin attempt on an old run and still reports unrelated deployments', async () => {
   const expected = pinDeployment().deployment;
@@ -1122,6 +1138,8 @@ test('a forged ledger line cannot suppress, and a BOM-prefixed real one does', a
       `${prefix}{"key":"production:A","outcome":"posted"}`,
       `${prefix}{"key":"production:A","outcome":"reported","extra":1}`,
       `${prefix}{"key":"production:A","outcome":"reported"} trailing`,
+      // A key of the retired staging environment is not a production key.
+      `${prefix}{"key":"staging:A","outcome":"reported"}`,
       `${LEDGER_PREFIX}{"key":"production:A","outcome":"reported"}`,
       `2026-11-27 11:45 ${LEDGER_PREFIX}{"key":"production:A","outcome":"reported"}`,
     ],

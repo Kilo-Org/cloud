@@ -2678,8 +2678,8 @@ first; the production deploy policy (step 5) follows the staging proof.
 7. **Monitor of the STS Worker, outside STS.** The window check runs inside STS, so it cannot
    report a change to the STS Worker of its own environment.
    `.github/workflows/sts-deployment-watch.yml` runs every 15 minutes on `main`
-   (`scripts/sts-deployment-watch.mjs watch`): it lists the Cloudflare deployments of `sts` and
-   `sts-staging` (`GET /accounts/<account>/workers/scripts/<script>/deployments`) and the jobs named
+   (`scripts/sts-deployment-watch.mjs watch`): it lists the Cloudflare deployments of `sts`
+   (`GET /accounts/<account>/workers/scripts/sts/deployments`) and the jobs named
    `Deploy services/sts` of `deploy-production.yml` (production) and
    `deploy-workers.yml` (production), and posts to Slack (`DEPLOY_NOTIFY_SLACK_WEBHOOK_URL`) each
    deployment in the window (below) that is not a `wrangler deploy` (source
@@ -2815,7 +2815,7 @@ clients or Vercel instances: only GitHub deploy jobs with this grant mint.
 
 ### Unexpected STS deployment (runbook)
 
-The watch pages when `sts` or `sts-staging` gained a Cloudflare deployment that no normal STS
+The watch pages when `sts` gained a Cloudflare deployment that no normal STS
 deploy job or authorized production pin accounts for. A replaced Worker can read every bundle and
 the Cloudflare minting token, so treat this page as a possible leak.
 
@@ -2851,7 +2851,7 @@ unchecked.
    restore or rotate it from this page alone. If the token is known good, check the schedule and
    that the workflow file parses, then dispatch the watch by hand; a manual dispatch completes one
    check but does not restore the schedule lane or advance the automatic watermark.
-2. **Cover the gap by hand while it is broken:** list the deployments of `sts` and `sts-staging` in
+2. **Cover the gap by hand while it is broken:** list the deployments of `sts` in
    the Cloudflare dashboard and compare them with the STS deploy and production pin jobs of the window.
 3. **Confirm the episode ended.** Only a successful **automatic** scheduled run resets it; a manual
    dispatch completes one check but does not restore the schedule or reset the episode. This health

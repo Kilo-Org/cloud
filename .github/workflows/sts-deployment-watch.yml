@@ -1,7 +1,7 @@
 name: STS deployment watch
 
 # The monitor of the STS Worker outside STS (services/sts README, Cloudflare deploy tokens, setup
-# step 7): every Cloudflare deployment of `sts` or `sts-staging` that no STS deploy job of this
+# step 7): every Cloudflare deployment of `sts` that no STS deploy job of this
 # repository made is posted to Slack, once. Its token and webhook must not come from the STS
 # deployment it monitors: STS cannot report a replacement of itself. The minting
 # credential STS holds can delete or roll this job's Cloudflare token, so a run that cannot check

@@ -71,13 +71,14 @@ const REFUSED_MINT_MESSAGE = 'The minted GitHub App installation token was alrea
 
 /** Deletes a claim only while it still holds this owner: a late owner cannot release another's. */
 const RELEASE_CLAIM_SCRIPT = `if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end`;
-/** Advances the pointer only to a not-older publish, so a late writer can never point at its entry. */
-const ADVANCE_POINTER_SCRIPT = `local current = redis.call('get', KEYS[1])
+/** Advances the pointer only while its owner holds the claim and the publish is not older. */
+const ADVANCE_POINTER_SCRIPT = `if redis.call('get', KEYS[2]) ~= ARGV[3] then return 0 end
+local current = redis.call('get', KEYS[1])
 if current then
   local currentAt = tonumber(string.match(current, '^(%d+):'))
   if currentAt and currentAt > tonumber(ARGV[2]) then return 0 end
 end
-redis.call('set', KEYS[1], ARGV[1], 'EX', ARGV[3])
+redis.call('set', KEYS[1], ARGV[1], 'EX', ARGV[4])
 return 1`;
 
 const SYSTEM_CLOCK: Clock = {
@@ -108,8 +109,17 @@ export type TokenPointer = { id: string; publishedAt: number };
  */
 export type SharedPointer = {
   read(): Promise<TokenPointer | null | undefined>;
-  /** Points readers at `id` unless a not-older publish already holds the pointer. */
-  advance(id: string, publishedAt: number, ttlSeconds: number): Promise<boolean>;
+  /**
+   * Points readers at `id` only while `owner` still holds the claim and the publish is not older,
+   * under its own Redis deadline bounded by `timeoutMs`.
+   */
+  advance(
+    id: string,
+    publishedAt: number,
+    ttlSeconds: number,
+    owner: string,
+    timeoutMs: number
+  ): Promise<boolean>;
 };
 
 /** A claim attempt's answer: this read owns it, another does, or Redis cannot answer. */
@@ -137,14 +147,18 @@ const LATE: unique symbol = Symbol('late');
  */
 async function redisWithin<T>(
   operation: (redis: RedisClient) => Promise<T>,
-  settledLate: (value: T) => void = () => {}
+  settledLate: (value: T) => void = () => {},
+  timeoutMs: number = REDIS_TIMEOUT_MS
 ): Promise<T | typeof LATE> {
   let late = false;
   const deadline = Promise.withResolvers<typeof LATE>();
-  const handle = setTimeout(() => {
-    late = true;
-    deadline.resolve(LATE);
-  }, REDIS_TIMEOUT_MS);
+  const handle = setTimeout(
+    () => {
+      late = true;
+      deadline.resolve(LATE);
+    },
+    Math.max(0, timeoutMs)
+  );
   const pending = (async (): Promise<T | typeof LATE> => {
     try {
       const redis = await getRedisClient();
@@ -215,13 +229,16 @@ export const redisPointer: SharedPointer = {
     if (answer === LATE) return undefined;
     return parsePointer(answer);
   },
-  async advance(id, publishedAt, ttlSeconds) {
-    const answer = await redisWithin(redis =>
-      redis.eval(
-        ADVANCE_POINTER_SCRIPT,
-        [POINTER_KEY],
-        [`${publishedAt}:${id}`, String(publishedAt), String(ttlSeconds)]
-      )
+  async advance(id, publishedAt, ttlSeconds, owner, timeoutMs) {
+    const answer = await redisWithin(
+      redis =>
+        redis.eval(
+          ADVANCE_POINTER_SCRIPT,
+          [POINTER_KEY, REDIS_CLAIM_KEY],
+          [`${publishedAt}:${id}`, String(publishedAt), owner, String(ttlSeconds)]
+        ),
+      undefined,
+      timeoutMs
     );
     return answer !== LATE && Number(answer) === 1;
   },
@@ -353,11 +370,13 @@ export class SharedInstallationToken {
     if (afterJitter !== null) return this.adopt(afterJitter);
 
     const claim = await this.claim();
-    if (claim.kind === 'published') return this.adopt(claim.entry);
+    // A post-claim hit is served through the same tombstone check as a mint: the claim is already
+    // released, so an eviction during that release still wins over the adopted entry.
+    if (claim.kind === 'published') return await this.servePublished(claim.entry);
     if (claim.kind === 'unavailable') return await this.mintAlone();
     if (claim.kind === 'held') return await this.pollForShared(null, null);
     try {
-      const entry = await this.mintAndPublish(claim.deadline);
+      const entry = await this.mintAndPublish(claim.deadline, claim.owner);
       await this.releaseClaim(claim.owner);
       return await this.servePublished(entry);
     } catch (error) {
@@ -416,6 +435,20 @@ export class SharedInstallationToken {
     let wait = this.settings.pollIntervalMs;
     let claim = held;
     let found: CachedToken | null = null;
+    /**
+     * Mints this instance's own token when no claim can be had. A limit is recorded in `limited`,
+     * so no later poll mints again; a recovered Redis can still publish a peer's token.
+     */
+    const mintOwn = async (): Promise<CachedToken | null> => {
+      if (limited !== null) return null;
+      try {
+        return await this.mint(this.settings.ownerBudgetMs);
+      } catch (error) {
+        if (!(error instanceof MintRateLimitedError)) throw error;
+        limited = error;
+        return null;
+      }
+    };
     try {
       while (found === null && this.clock.now() < deadline) {
         const pause = Math.floor(wait / 2 + this.clock.random() * (wait / 2));
@@ -434,15 +467,16 @@ export class SharedInstallationToken {
         // The pointer read above was async: the deadline may have passed while it ran.
         if (this.clock.now() >= deadline) break;
         const holder = await this.lock.owner(REDIS_CLAIM_KEY);
+        // The holder read was async: a deadline it crossed never starts a standalone mint.
+        if (this.clock.now() >= deadline) break;
         if (holder === undefined) {
           // Redis stopped answering: mint alone instead of waiting for a pointer that cannot move.
-          found = await this.mintAloneEntry(limited);
-          if (found === null) continue;
+          const own = await mintOwn();
+          if (own === null) continue;
+          found = own;
           break;
         }
         if (holder !== null) continue;
-        // The holder read was async too: re-check the deadline before claiming.
-        if (this.clock.now() >= deadline) break;
 
         const next = await this.claim();
         // A claim that crossed the deadline is abandoned before any mint starts.
@@ -455,14 +489,15 @@ export class SharedInstallationToken {
           break;
         }
         if (next.kind === 'unavailable') {
-          found = await this.mintAloneEntry(limited);
-          if (found === null) continue;
+          const own = await mintOwn();
+          if (own === null) continue;
+          found = own;
           break;
         }
         if (next.kind !== 'owned') continue;
         claim = next;
         try {
-          found = await this.mintAndPublish(next.deadline);
+          found = await this.mintAndPublish(next.deadline, next.owner);
           break;
         } catch (error) {
           if (!(error instanceof MintRateLimitedError)) throw error;
@@ -482,34 +517,18 @@ export class SharedInstallationToken {
     return await this.servePublished(found);
   }
 
-  /**
-   * Mints this instance's own token, or answers `null` when STS rate-limits it: a limited owner
-   * stops minting and waits for a peer instead of spending the hourly budget again.
-   */
-  private async mintAloneEntry(limited: MintRateLimitedError | null): Promise<CachedToken | null> {
-    if (limited !== null) return null;
-    try {
-      return await this.mintAndPublish(this.clock.now() + this.settings.ownerBudgetMs);
-    } catch (error) {
-      if (!(error instanceof MintRateLimitedError)) throw error;
-      return null;
-    }
-  }
-
-  /** No Redis is available: this instance mints alone, behind its own single flight. */
+  /** No Redis is available: this instance mints alone and keeps the token in its own memory. */
   private async mintAlone(): Promise<string> {
-    return await this.servePublished(
-      await this.mintAndPublish(this.clock.now() + this.settings.ownerBudgetMs)
-    );
+    return await this.servePublished(await this.mint(this.settings.ownerBudgetMs));
   }
 
   /**
    * One owner lifecycle under the single end-to-end budget the claim started: the mint and the
    * entry write share it, and the pointer advance happens only while it has time left.
    */
-  private async mintAndPublish(deadline: number): Promise<CachedToken> {
+  private async mintAndPublish(deadline: number, owner: string): Promise<CachedToken> {
     const entry = await this.mint(this.remaining(deadline));
-    return await this.publish(entry, deadline);
+    return await this.publish(entry, deadline, owner);
   }
 
   private remaining(deadline: number): number {
@@ -522,19 +541,32 @@ export class SharedInstallationToken {
    * tombstone a peer wrote while that write ran is checked again. A refused token is never served
    * and never reaches memory; the caller serves it only after releasing the claim.
    */
-  private async publish(entry: CachedToken, deadline: number): Promise<CachedToken> {
-    if (await this.isRefused(entry.token)) throw new Error(REFUSED_MINT_MESSAGE);
-    await this.writeShared(entry, deadline);
-    if (await this.isRefused(entry.token)) throw new Error(REFUSED_MINT_MESSAGE);
+  private async publish(entry: CachedToken, deadline: number, owner: string): Promise<CachedToken> {
+    const before = this.remaining(deadline);
+    if (
+      before > 0 &&
+      (await this.isRefused(entry.token, Math.min(this.settings.cacheTimeoutMs, before)))
+    ) {
+      throw new Error(REFUSED_MINT_MESSAGE);
+    }
+    await this.writeShared(entry, deadline, owner);
+    const after = this.remaining(deadline);
+    if (
+      after > 0 &&
+      (await this.isRefused(entry.token, Math.min(this.settings.cacheTimeoutMs, after)))
+    ) {
+      throw new Error(REFUSED_MINT_MESSAGE);
+    }
     return entry;
   }
 
   /**
    * Writes the token to its own immutable key and points Redis at it, but only when that write
-   * succeeds inside the owner's budget. A write that lands later creates an entry no pointer
-   * names, so it can never replace a newer token on any instance: there is nothing to reconcile.
+   * succeeds inside the owner's budget and only while this owner still holds the claim. A write
+   * that lands later creates an entry no pointer names, so it can never replace a newer token on
+   * any instance: there is nothing to reconcile.
    */
-  private async writeShared(entry: CachedToken, deadline: number): Promise<void> {
+  private async writeShared(entry: CachedToken, deadline: number, owner: string): Promise<void> {
     const ttlSeconds = Math.ceil((entry.renewAtMs - this.clock.now()) / 1000);
     const budget = Math.min(this.settings.publishTimeoutMs, this.remaining(deadline));
     if (ttlSeconds <= 0 || budget <= 0) return;
@@ -546,10 +578,16 @@ export class SharedInstallationToken {
         () => false
       );
     if (!(await this.writeWithin(write, budget))) return;
-    if (this.remaining(deadline) <= 0) return;
-    // The advance itself is bounded by the 1 s Redis deadline, so the owner still ends before the
-    // 40 s wait it must stay inside.
-    await this.pointer.advance(id, this.clock.now(), ttlSeconds);
+    const left = this.remaining(deadline);
+    if (left <= 0) return;
+    // The advance runs only while this owner still holds the claim, under the owner's time left.
+    await this.pointer.advance(
+      id,
+      this.clock.now(),
+      ttlSeconds,
+      owner,
+      Math.min(REDIS_TIMEOUT_MS, left)
+    );
   }
 
   /** Waits for the immutable entry write at most `budgetMs`; a later settlement points nowhere. */
@@ -595,19 +633,27 @@ export class SharedInstallationToken {
   }
 
   /** Whether this exact token was refused here or deployment-wide (a tombstone), bounded. */
-  private async isRefused(token: string): Promise<boolean> {
+  private async isRefused(
+    token: string,
+    timeoutMs: number = this.settings.cacheTimeoutMs
+  ): Promise<boolean> {
     if (this.refused.has(token)) return true;
     const key = `${REFUSED_PREFIX}${await tokenDigest(token)}`;
-    return REFUSAL_SCHEMA.safeParse(await this.cacheCall(cache => cache.get(key), null)).success;
+    return REFUSAL_SCHEMA.safeParse(await this.cacheCall(cache => cache.get(key), null, timeoutMs))
+      .success;
   }
 
   /**
    * One Runtime Cache call under a short deadline. A cache that fails or answers late is the same
    * as no cache: the fallback goes on, and no cache error ever reaches a caller carrying a value.
    */
-  private async cacheCall<T>(call: (cache: SharedCache) => Promise<T>, fallback: T): Promise<T> {
+  private async cacheCall<T>(
+    call: (cache: SharedCache) => Promise<T>,
+    fallback: T,
+    timeoutMs: number = this.settings.cacheTimeoutMs
+  ): Promise<T> {
     const late = Promise.withResolvers<T>();
-    const handle = setTimeout(() => late.resolve(fallback), this.settings.cacheTimeoutMs);
+    const handle = setTimeout(() => late.resolve(fallback), Math.max(0, timeoutMs));
     const pending = Promise.resolve()
       .then(() => call(this.cache()))
       .catch(() => fallback);

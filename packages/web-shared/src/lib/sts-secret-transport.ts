@@ -95,6 +95,18 @@ export function stsIssuerOfDeployment(runtime: VercelRuntime, stsUrl: string): s
 }
 
 /**
+ * Rethrows a bundle failure without its `cause`: a malformed STS response can attach the response
+ * text there, and callers log the error (`cloud-agent-pending-uploads.ts`). The reason keeps the
+ * retryability a caller decides on, and `secretName` only names the failing read in the message.
+ */
+function rethrowWithoutCause(error: unknown, secretName?: string): never {
+  if (error instanceof SecretUnavailableError && error.cause !== undefined) {
+    throw new SecretUnavailableError(error.reason, secretName === undefined ? {} : { secretName });
+  }
+  throw error;
+}
+
+/**
  * One bundle client per process, built on the first read. Before building it, the read checks that
  * `STS_URL` names an issuer this deployment may present its identity to (its environment's, or the
  * loopback one a local run serves), so a staging deployment configured with production STS (or the
@@ -170,30 +182,32 @@ export function createStsSecretReader(options: {
         secretName: name,
       });
     } catch (error) {
-      if (error instanceof SecretUnavailableError && error.cause !== undefined) {
-        throw new SecretUnavailableError(error.reason, { secretName: name });
-      }
-      throw error;
+      rethrowWithoutCause(error, name);
     }
   };
 
   read.readMany = async names => {
-    const secrets = client();
-    // One `getMany` serves the snapshot read and the required-name check, so every returned value
-    // and every `missing` mark comes from the bundle version whose completeness was verified.
-    const read = await secrets.getMany(
-      [...new Set([...(options.requiredNames ?? []), ...names])],
-      ctx
-    );
-    await verifyRequired(read);
-    const values: Record<string, string> = {};
-    const missing = new Set<string>();
-    for (const name of names) {
-      const value = read.values[name];
-      if (Object.hasOwn(read.values, name) && value !== undefined) values[name] = value;
-      else if (read.missing.has(name)) missing.add(name);
+    try {
+      const secrets = client();
+      // One `getMany` serves the snapshot read and the required-name check, so every returned
+      // value and every `missing` mark comes from the bundle version whose completeness was
+      // verified.
+      const read = await secrets.getMany(
+        [...new Set([...(options.requiredNames ?? []), ...names])],
+        ctx
+      );
+      await verifyRequired(read);
+      const values: Record<string, string> = {};
+      const missing = new Set<string>();
+      for (const name of names) {
+        const value = read.values[name];
+        if (Object.hasOwn(read.values, name) && value !== undefined) values[name] = value;
+        else if (read.missing.has(name)) missing.add(name);
+      }
+      return { values, missing };
+    } catch (error) {
+      rethrowWithoutCause(error);
     }
-    return { values, missing };
   };
 
   return read;

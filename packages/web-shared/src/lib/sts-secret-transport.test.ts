@@ -359,6 +359,35 @@ describe('createStsSecretReader', () => {
   });
 
   it.each([
+    ['unavailable', true],
+    ['denied', false],
+  ] as const)(
+    'drops the cause of a failed snapshot read and keeps the %s reason',
+    async (reason, retryable) => {
+      const marker = 'synthetic-credential-marker';
+      const secrets: Secrets = {
+        get: jest.fn(),
+        getMany: jest.fn(async () => {
+          throw new SecretUnavailableError(reason, { cause: new SyntaxError(marker) });
+        }),
+        snapshot: jest.fn(),
+      };
+      const read = createStsSecretReader({
+        ...production,
+        createSecrets: () => secrets,
+        waitUntil: () => undefined,
+      });
+      const readMany = read.readMany;
+      if (readMany === undefined) throw new Error('expected a snapshot read');
+
+      const result = readMany(['INTERNAL_API_SECRET']);
+      await expect(result).rejects.toMatchObject({ reason, retryable });
+      await expect(result).rejects.not.toHaveProperty('cause');
+      await expect(result).rejects.not.toHaveProperty('message', expect.stringContaining(marker));
+    }
+  );
+
+  it.each([
     ['staging with production STS', 'staging', STS_ISSUERS.production],
     ['production with staging STS', 'production', STS_ISSUERS.staging],
     ['a preview with production STS', 'preview', STS_ISSUERS.production],

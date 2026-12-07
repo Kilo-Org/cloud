@@ -1,17 +1,14 @@
 import {
-  KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_CLI_CLIENT_ID,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
 } from '@kilocode/uts-contracts';
-import { and, eq, isNotNull, or, sql } from 'drizzle-orm';
+import { and, eq, isNotNull, sql } from 'drizzle-orm';
 import { auditClientId, writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import { deviceSessions, refreshGrants } from '../db/schema';
 import {
-  CLI_ORG_PERMISSION_POLICY_SCOPE,
   cliOrgGrantAuthorityIsCurrent,
   selectedOrgAuthorityIsCurrent,
-  selectedOrgSsoIsCurrent,
 } from '../subjects/selected-sso';
 import { claimDeniedAudit } from '../token/denied-audit';
 import { accessTokenLifetimeSeconds } from '../token/mint';
@@ -29,15 +26,6 @@ import type {
 } from './store';
 import { selectedOrgMcpGrantIsCurrent } from './third-party-refresh';
 
-const pendingInteractions = and(
-  isNotNull(refreshGrants.orgId),
-  sql`${KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE} = ANY(${refreshGrants.allowedScopes})`
-);
-const cliOrgPermissionPolicy = and(
-  eq(refreshGrants.clientId, KILO_CLI_CLIENT_ID),
-  isNotNull(refreshGrants.orgId),
-  sql`${CLI_ORG_PERMISSION_POLICY_SCOPE} = ANY(${refreshGrants.allowedScopes})`
-);
 const selectedOrgProof = {
   accountId: refreshGrants.accountId,
   orgId: refreshGrants.orgId,
@@ -59,21 +47,17 @@ async function grantProofIsCurrent(
   }
 ) {
   if (source.orgId === null) return false;
-  if (source.clientId === 'kilo-extension') {
-    return selectedOrgAuthorityIsCurrent(tx, source.accountId, source.orgId, source);
+  if (source.clientId === KILO_CLI_CLIENT_ID) {
+    return cliOrgGrantAuthorityIsCurrent(
+      tx,
+      source.accountId,
+      source.orgId,
+      source.connection,
+      source.organization,
+      source.activation
+    );
   }
-  const check =
-    source.clientId === KILO_CLI_CLIENT_ID
-      ? cliOrgGrantAuthorityIsCurrent
-      : selectedOrgSsoIsCurrent;
-  return check(
-    tx,
-    source.accountId,
-    source.orgId,
-    source.connection,
-    source.organization,
-    source.activation
-  );
+  return selectedOrgAuthorityIsCurrent(tx, source.accountId, source.orgId, source);
 }
 
 export async function refreshFirstParty(
@@ -81,26 +65,12 @@ export async function refreshFirstParty(
   input: FirstPartyRefreshInput
 ): Promise<FirstPartyRefreshResult> {
   const token = sql`${refreshGrants.tokenHash} = ${input.tokenHash}`;
-  const selected =
-    input.clientId === 'kilo-extension'
-      ? and(
-          eq(refreshGrants.id, input.grantId),
-          eq(refreshGrants.clientId, input.clientId),
-          isNotNull(refreshGrants.orgId)
-        )
-      : input.clientId === 'kilo-mobile'
-        ? pendingInteractions
-        : input.clientId === KILO_CLI_CLIENT_ID
-          ? cliOrgPermissionPolicy
-          : undefined;
-  if (selected) {
-    const [source] = await tx
-      .select(selectedOrgProof)
-      .from(refreshGrants)
-      .where(and(token, selected))
-      .for('no key update', { noWait: true });
-    if (source && !(await grantProofIsCurrent(tx, source))) return { outcome: 'invalid_grant' };
-  }
+  const [source] = await tx
+    .select(selectedOrgProof)
+    .from(refreshGrants)
+    .where(and(token, eq(refreshGrants.clientId, input.clientId), isNotNull(refreshGrants.orgId)))
+    .for('no key update', { noWait: true });
+  if (source && !(await grantProofIsCurrent(tx, source))) return { outcome: 'invalid_grant' };
 
   const grant = await readFirstPartyRefresh(tx, input.tokenHash);
   if (!grant?.live || grant.id !== input.grantId || grant.clientId !== input.clientId) {
@@ -224,12 +194,7 @@ export async function introspectRefresh(
         sql`${refreshGrants.tokenHash} = ${input.tokenHash}`,
         eq(refreshGrants.clientId, input.clientId),
         sql`${refreshGrants.dpopJkt} = ${input.proof.jkt}`,
-        or(
-          isNotNull(refreshGrants.selectedSsoActivation),
-          pendingInteractions,
-          cliOrgPermissionPolicy,
-          and(eq(refreshGrants.clientId, 'kilo-extension'), isNotNull(refreshGrants.orgId))
-        )
+        isNotNull(refreshGrants.orgId)
       )
     )
     .for('share', { noWait: true });

@@ -28,7 +28,6 @@ import { AuthorizationServerMetadataSchema } from './metadata';
 import { BFF_ATTRIBUTION_RESOURCE_SCOPES, bffAttributionResourceScopes } from './scopes';
 import {
   GATEWAY_CI_BOTS,
-  GATEWAY_CI_BOT_WORKLOADS,
   gatewayCiBotAccountId,
   gatewayCiBotMaxLifetimeSeconds,
   isGatewayCiBotAccountId,
@@ -1087,9 +1086,11 @@ describe('the account check contract', () => {
 });
 
 describe('the Gateway CI bot workloads', () => {
+  const workloads = Object.keys(GATEWAY_CI_BOTS) as Array<keyof typeof GATEWAY_CI_BOTS>;
+
   it('register one exact internal bot per job under the fixed Kilo payer', () => {
     expect(KILO_CI_BOT_PAYER_ORGANIZATION_ID).toBe('9d278969-5453-4ae3-a51f-a8d2274a7b56');
-    expect(GATEWAY_CI_BOT_WORKLOADS).toEqual([
+    expect(workloads).toEqual([
       'ci-kilocode-docs-sync',
       'ci-kilocode-v2-port-tracker',
       'ci-kilocode-landing-review-bot',
@@ -1107,7 +1108,7 @@ describe('the Gateway CI bot workloads', () => {
       'ci-kilo-bench-frontier',
       'ci-kilo-bench-smoke',
     ];
-    for (const workload of GATEWAY_CI_BOT_WORKLOADS) {
+    for (const workload of workloads) {
       const bot = GATEWAY_CI_BOTS[workload];
       expect(isGatewayCiBotWorkload(workload)).toBe(true);
       expect(bot.accountId).toBe(`bot-internal-${bot.slug}`);

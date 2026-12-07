@@ -387,7 +387,7 @@ describe('authorization codes', () => {
         orgId,
         amr: ['sso'],
       })
-    ).toEqual({ outcome: 'issued', orgRole: 'member' });
+    ).toEqual({ outcome: 'access_denied' });
   });
 
   it('needs an active consent that covers the scopes for a third-party client', async () => {

@@ -207,13 +207,14 @@ describe('uts.create_workflow_grant', () => {
       "INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'required', 1)",
       [org]
     );
-    await owner.query(
-      'INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id) VALUES ($1, $2, $3)',
+    const other = await owner.query<{ activation: string }>(
+      `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
+       VALUES ($1, $2, $3) RETURNING selected_sso_activation::text AS activation`,
       [otherOrg, connection, workosOrg]
     );
     await owner.query(
-      "UPDATE uts.browser_sessions SET amr = '{sso}', handle_amr = '{sso}', sso_connection_id = $2, sso_organization_id = $3 WHERE id = $1",
-      [session.sessionId, connection, workosOrg]
+      "UPDATE uts.browser_sessions SET amr = '{sso}', handle_amr = '{sso}', sso_connection_id = $2, sso_organization_id = $3, selected_sso_activation = $4 WHERE id = $1",
+      [session.sessionId, connection, workosOrg, other.rows[0].activation]
     );
     const consent = () =>
       grants.create({
@@ -227,14 +228,15 @@ describe('uts.create_workflow_grant', () => {
       });
     expect(await consent()).toEqual({ outcome: 'org_denied' });
     const requestedConnection = `conn_${randomUUID()}`;
-    await owner.query(
-      'INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id) VALUES ($1, $2, $3)',
+    const requested = await owner.query<{ activation: string }>(
+      `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
+       VALUES ($1, $2, $3) RETURNING selected_sso_activation::text AS activation`,
       [org, requestedConnection, workosOrg]
     );
-    await owner.query('UPDATE uts.browser_sessions SET sso_connection_id = $2 WHERE id = $1', [
-      session.sessionId,
-      requestedConnection,
-    ]);
+    await owner.query(
+      'UPDATE uts.browser_sessions SET sso_connection_id = $2, selected_sso_activation = $3 WHERE id = $1',
+      [session.sessionId, requestedConnection, requested.rows[0].activation]
+    );
     expect(await consent()).toMatchObject({ outcome: 'created' });
   });
 

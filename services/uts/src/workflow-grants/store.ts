@@ -14,14 +14,14 @@ import {
   browserSessions,
   dpopProofs,
   orgMemberships,
-  orgSsoPolicies,
   revocations,
-  ssoConnections,
   workflowGrants,
   workSources,
 } from '../db/schema';
 import type { FeedEntry } from '../revocation/entries';
 import { feedEntriesOfTransaction, liveFeedEntries } from '../revocation/store';
+import { lockSubject } from '../subjects/authority-locks';
+import { browserSessionSatisfiesOrgSso } from '../subjects/selected-sso';
 
 export type WorkflowGrantInput = {
   environment: UtsEnvironment;
@@ -154,12 +154,6 @@ export async function readWorkflowAuthorizer(tx: UtsDb, handleHash: Uint8Array) 
   return live;
 }
 
-export async function lockWorkflowAuthorizer(tx: UtsDb, accountId: string) {
-  await tx.execute(
-    sql`select pg_advisory_xact_lock(hashtextextended('uts.subject:' || ${accountId}, 0))`
-  );
-}
-
 export async function createWorkflowGrant(
   tx: UtsDb,
   input: WorkflowGrantInput,
@@ -192,7 +186,7 @@ export async function createWorkflowGrant(
   if (accepted === undefined) return { outcome: 'assertion_replay' };
   const candidate = await readWorkflowAuthorizer(tx, input.handleHash);
   if (candidate === undefined) return { outcome: 'invalid_session' };
-  await lockWorkflowAuthorizer(tx, candidate.accountId);
+  await lockSubject(tx, candidate.accountId);
   const live = await readWorkflowAuthorizer(tx, input.handleHash);
   if (live === undefined) return { outcome: 'invalid_session' };
   const { orgId, scopes } = input;
@@ -203,19 +197,13 @@ export async function createWorkflowGrant(
       .select({
         status: orgMemberships.status,
         role: orgMemberships.role,
-        enforcement: orgSsoPolicies.enforcement,
-        activeSso: sql<boolean>`exists (select 1 from ${ssoConnections}
-        where ${ssoConnections.orgId} = ${orgMemberships.orgId} and ${ssoConnections.status} = 'active'
-          and ${ssoConnections.workosConnectionId} = ${live.ssoConnectionId}
-          and ${ssoConnections.workosOrganizationId} = ${live.ssoOrganizationId})`,
       })
       .from(orgMemberships)
-      .leftJoin(orgSsoPolicies, eq(orgSsoPolicies.orgId, orgMemberships.orgId))
       .where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.accountId, live.accountId)));
     if (
       member?.status !== 'active' ||
       !allowsScopes(scopes, member.role) ||
-      (member.enforcement === 'required' && (!live.amr?.includes('sso') || !member.activeSso))
+      !(await browserSessionSatisfiesOrgSso(tx, live.id, live.accountId, orgId))
     ) {
       return { outcome: 'org_denied' };
     }

@@ -8,12 +8,14 @@ import {
   deviceSessions,
   orgBotKeys,
   orgMemberships,
-  orgSsoPolicies,
   personalAccessTokens,
   refreshGrants,
   revocations,
 } from '../db/schema';
-import { browserSessionSatisfiesOrgSso, orgRequirementMet } from '../subjects/selected-sso';
+import {
+  browserSessionSatisfiesOrgSso,
+  selectedOrgAuthorityIsCurrent,
+} from '../subjects/selected-sso';
 import type { AccountSession } from './store';
 
 const AuthMethods = z.array(z.enum(AUTH_METHODS)).nullable();
@@ -24,6 +26,9 @@ export type CredentialHolder = {
   clientId: string;
   deviceSessionId: string | null;
   browserSessionId: string | null;
+  selectedSsoConnection: string | null;
+  selectedSsoOrganization: string | null;
+  selectedSsoActivation: string | null;
 };
 
 /**
@@ -53,6 +58,9 @@ export function accountSession(db: UtsDb, { accountId, grantId }: AccountSession
       clientId: refreshGrants.clientId,
       deviceSessionId: sql<string | null>`${deviceSessions.id}`.as('device_session_id'),
       browserSessionId: sql<string | null>`NULL::uuid`.as('browser_session_id'),
+      selectedSsoConnection: refreshGrants.selectedSsoConnection,
+      selectedSsoOrganization: refreshGrants.selectedSsoOrganization,
+      selectedSsoActivation: refreshGrants.selectedSsoActivation,
     })
     .from(refreshGrants)
     .innerJoin(deviceSessions, eq(deviceSessions.id, refreshGrants.deviceSessionId))
@@ -75,6 +83,9 @@ export function accountSession(db: UtsDb, { accountId, grantId }: AccountSession
           clientId: sql<string>`'kilo-web'`.as('client_id'),
           deviceSessionId: sql<string | null>`NULL::uuid`.as('device_session_id'),
           browserSessionId: sql<string | null>`${browserSessions.id}`.as('browser_session_id'),
+          selectedSsoConnection: sql<string | null>`NULL`.as('selected_sso_connection'),
+          selectedSsoOrganization: sql<string | null>`NULL`.as('selected_sso_organization'),
+          selectedSsoActivation: sql<string | null>`NULL`.as('selected_sso_activation'),
         })
         .from(browserSessions)
         .innerJoin(accounts, eq(accounts.id, browserSessions.accountId))
@@ -129,7 +140,6 @@ export async function readBotKeys(db: UtsDb, input: AccountSession & { orgId: st
   const [holder] = await accountSession(db, input).limit(1);
   if (holder === undefined) return undefined;
   const member = orgMemberships;
-  const policy = orgSsoPolicies;
   const keys = orgBotKeys;
   let admitted: boolean;
   if (holder.browserSessionId !== null) {
@@ -140,11 +150,11 @@ export async function readBotKeys(db: UtsDb, input: AccountSession & { orgId: st
       input.orgId
     );
   } else {
-    const [row] = await db
-      .select({ enforcement: policy.enforcement })
-      .from(policy)
-      .where(eq(policy.orgId, input.orgId));
-    admitted = orgRequirementMet(input.orgId, 'active', row?.enforcement ?? null, holder.amr);
+    admitted = await selectedOrgAuthorityIsCurrent(db, input.accountId, input.orgId, {
+      connection: holder.selectedSsoConnection,
+      organization: holder.selectedSsoOrganization,
+      activation: holder.selectedSsoActivation,
+    });
   }
   const admin = db
     .select({ one: sql`1` })

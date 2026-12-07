@@ -12,7 +12,7 @@ import { subjectNotRevoked } from '../bff/session-queries';
 import type { UtsDb } from '../db/client';
 import { accounts, browserSessions, orgMemberships, previewSessions, tickets } from '../db/schema';
 import { roleAllowsScopes } from '../grants/refresh-queries';
-import { browserSessionSatisfiesOrgSso } from '../subjects/selected-sso';
+import { browserSessionSatisfiesOrgSso, lockSelectedOrgAuthority } from '../subjects/selected-sso';
 import { redeemTicket } from '../tickets/redeem';
 
 const parentDeadline = sql`least(${browserSessions.expiresAt}, ${browserSessions.idleExpiresAt})`;
@@ -69,6 +69,12 @@ const entry = and(
 );
 
 export async function inspectPreviewEntry(db: UtsDb, hash: Buffer, resource: string) {
+  const [bound] = await db
+    .select({ accountId: tickets.accountId, orgId: tickets.orgId })
+    .from(tickets)
+    .where(eq(tickets.ticketHash, hash));
+  if (!bound) return null;
+  if (bound.orgId !== null) await lockSelectedOrgAuthority(db, bound.accountId, bound.orgId);
   const [owner] = await db
     .select({ ...parentAuthority })
     .from(tickets)
@@ -103,11 +109,16 @@ export async function issuePreviewSession(
   const resource = previewTicketResource(binding);
   const match = and(eq(tickets.ticketHash, ticketHash), eq(tickets.resource, resource), entry);
   const [locked] = await tx
-    .select({ requestTime: sql<string>`statement_timestamp()::text` })
+    .select({
+      requestTime: sql<string>`statement_timestamp()::text`,
+      accountId: tickets.accountId,
+      orgId: tickets.orgId,
+    })
     .from(tickets)
     .where(and(match, gt(tickets.expiresAt, sql`statement_timestamp()`)))
     .for('update');
   if (!locked) return null;
+  if (locked.orgId !== null) await lockSelectedOrgAuthority(tx, locked.accountId, locked.orgId);
   const deadline = sql`date_trunc('second', least(${parentDeadline}, ${locked.requestTime}::timestamptz + interval '1 hour'))`;
   const [parent] = await tx
     .select({
@@ -156,6 +167,13 @@ export async function issuePreviewSession(
 }
 
 export async function verifyPreviewSession(db: UtsDb, hash: Buffer, host: string) {
+  const [bound] = await db
+    .select({ accountId: tickets.accountId, orgId: tickets.orgId })
+    .from(previewSessions)
+    .innerJoin(tickets, eq(tickets.ticketHash, previewSessions.ticketHash))
+    .where(eq(previewSessions.credentialHash, hash));
+  if (!bound) return null;
+  if (bound.orgId !== null) await lockSelectedOrgAuthority(db, bound.accountId, bound.orgId);
   const [row] = await db
     .select({
       binding: previewSessions.binding,

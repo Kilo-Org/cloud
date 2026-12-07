@@ -4,7 +4,7 @@ import { z } from 'zod';
 import type { UtsDb } from '../db/client';
 import { authorizationCodes, browserSessions, stepUps } from '../db/schema';
 import { roleAllowsScopes, selectTokenScopes } from '../grants/refresh-queries';
-import { browserSessionSatisfiesOrgSso } from '../subjects/selected-sso';
+import { browserSessionSatisfiesOrgSso, lockSelectedOrgAuthority } from '../subjects/selected-sso';
 import { accessTokenLifetimeSeconds } from '../token/mint';
 import { writeSessionAudit } from './session-audit';
 import {
@@ -134,6 +134,7 @@ export async function exchangeWebCode(tx: UtsDb, input: WebCodeInput): Promise<W
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome };
   if (chosen.scopes.some(scope => utsScopeEntry(scope)?.stepUp))
     return { outcome: 'invalid_scope' };
+  if (code.orgId !== null) await lockSelectedOrgAuthority(tx, code.accountId, code.orgId);
   const authority = await readSessionAuthority(tx, code.accountId, code.orgId);
   if (
     authority?.status !== 'active' ||

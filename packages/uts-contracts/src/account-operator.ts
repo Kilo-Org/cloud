@@ -7,15 +7,12 @@ import {
   AccountCheckAnswerSchema,
   AccountImportAnswerSchema,
   AccountImportRequestSchema,
-  canAttestPortableImport,
   UTS_ACCOUNT_EMAIL_EXISTS_PATH,
   UTS_ACCOUNT_EMAIL_RESERVED_PATH,
   UTS_ACCOUNT_CHECK_PATH,
   UTS_ACCOUNT_CHECK_SCOPE,
   UTS_ACCOUNT_IMPORT_PATH,
   UTS_ACCOUNT_IMPORT_SCOPE,
-  UTS_EXACT_PORTABLE_REPLAY,
-  UTS_IMPORT_REPLAY_HEADER,
   UTS_INTERNAL_AUDIENCE,
   UTS_SUBJECT_OPERATIONS,
   UTS_SUBJECT_OPERATIONS_PATH_PREFIX,
@@ -25,7 +22,6 @@ import {
   type AccountImportAnswer,
   WebMirrorImportRequestSchema,
   type WebMirrorImportRequest,
-  type ImportReplayMode,
 } from './subjects';
 import { UTS_ENDPOINTS } from './environment';
 
@@ -99,8 +95,7 @@ export function createUtsAccountOperator({
     path: string,
     scope: OperatorScope,
     data: object,
-    deadline?: AbortSignal,
-    exactReplay?: ImportReplayMode
+    deadline?: AbortSignal
   ): Promise<SendOutcome> {
     if (deadline?.aborted) return { kind: 'cancelled' };
     let token: string | typeof CANCELLED;
@@ -117,7 +112,6 @@ export function createUtsAccountOperator({
         headers: {
           Authorization: `Bearer ${token}`,
           'Content-Type': 'application/json',
-          ...(exactReplay ? { [UTS_IMPORT_REPLAY_HEADER]: exactReplay } : {}),
         },
         body: JSON.stringify(data),
         redirect: 'error',
@@ -150,26 +144,20 @@ export function createUtsAccountOperator({
 
   async function deliverImport(
     snapshot: AccountImportRequest | WebMirrorImportRequest,
-    deadline?: AbortSignal,
-    exactReplay?: ImportReplayMode
+    deadline?: AbortSignal
   ): Promise<AccountImportDelivery> {
     const mirror = 'mode' in snapshot;
     const request = mirror
       ? WebMirrorImportRequestSchema.safeParse(snapshot)
       : AccountImportRequestSchema.safeParse(snapshot);
-    if (
-      !request.success ||
-      (exactReplay === UTS_EXACT_PORTABLE_REPLAY &&
-        (mirror || request.data.status === 'deleted' || !canAttestPortableImport(request.data)))
-    ) {
+    if (!request.success) {
       return { result: { outcome: 'unsupported_snapshot' }, status: null, retryAfterMs: 0 };
     }
     const response = await send(
       UTS_ACCOUNT_IMPORT_PATH,
       UTS_ACCOUNT_IMPORT_SCOPE,
       request.data,
-      deadline,
-      exactReplay
+      deadline
     );
     if (response.kind === 'cancelled')
       return { result: { outcome: 'budget_exhausted' }, status: null, retryAfterMs: 0 };
@@ -184,9 +172,7 @@ export function createUtsAccountOperator({
         answer.source_version === (mirror ? request.data.source_version : undefined)
       ) {
         const { account_id: _accountId, ...receipt } = answer;
-        if (!('replay_attestation' in receipt) || receipt.replay_attestation === exactReplay) {
-          result = receipt;
-        }
+        result = receipt;
       }
     } else if (response.status === 409) {
       if (answer?.outcome === 'refused' || answer?.outcome === 'retry_later') result = answer;
@@ -244,11 +230,8 @@ export function createUtsAccountOperator({
       if (response.kind === 'cancelled' && deadline?.aborted) return { status: 'budget_exhausted' };
       return { status: 'unavailable', retryAfterMs: 0 };
     },
-    async importAccount(
-      snapshot: AccountImportRequest,
-      { exactReplay }: { exactReplay?: ImportReplayMode } = {}
-    ) {
-      return (await deliverImport(snapshot, undefined, exactReplay)).result;
+    async importAccount(snapshot: AccountImportRequest) {
+      return (await deliverImport(snapshot)).result;
     },
     async checkAccount(appUserId: string) {
       const response = await send(UTS_ACCOUNT_CHECK_PATH, UTS_ACCOUNT_CHECK_SCOPE, {

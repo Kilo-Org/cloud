@@ -3,16 +3,9 @@ import { z } from 'zod';
 import { writeSessionAudit } from '../bff/session-audit';
 import { byteaParameter, readSessionAuthority } from '../bff/session-queries';
 import type { UtsDb } from '../db/client';
-import {
-  accounts,
-  deviceSessions,
-  orgMemberships,
-  orgSsoPolicies,
-  refreshGrants,
-  tickets,
-} from '../db/schema';
+import { accounts, deviceSessions, refreshGrants, tickets } from '../db/schema';
 import { consumeProof, roleAllowsScopes } from '../grants/refresh-queries';
-import { orgRequirementMet } from '../subjects/selected-sso';
+import { lockSelectedOrgAuthority, selectedOrgAuthorityIsCurrent } from '../subjects/selected-sso';
 import type {
   IssueTicketInput,
   IssueScopeTicketInput,
@@ -56,21 +49,10 @@ async function issue(
   const [row] = await tx
     .select({
       grant: refreshGrants,
-      amr: deviceSessions.amr,
-      membership: orgMemberships.status,
-      enforcement: orgSsoPolicies.enforcement,
     })
     .from(refreshGrants)
     .innerJoin(deviceSessions, eq(refreshGrants.deviceSessionId, deviceSessions.id))
     .innerJoin(accounts, eq(refreshGrants.accountId, accounts.id))
-    .leftJoin(
-      orgMemberships,
-      and(
-        eq(orgMemberships.orgId, refreshGrants.orgId),
-        eq(orgMemberships.accountId, refreshGrants.accountId)
-      )
-    )
-    .leftJoin(orgSsoPolicies, eq(orgSsoPolicies.orgId, refreshGrants.orgId))
     .where(
       and(
         eq(refreshGrants.tokenHash, byteaParameter(input.tokenHash)),
@@ -86,6 +68,11 @@ async function issue(
     );
   if (!row) return { outcome: 'invalid_grant' };
   const { grant } = row;
+  const proof = {
+    connection: grant.selectedSsoConnection,
+    organization: grant.selectedSsoOrganization,
+    activation: grant.selectedSsoActivation,
+  };
   if (
     !scoped &&
     (grant.selectedSsoActivation !== null ||
@@ -126,20 +113,20 @@ async function issue(
     if (orgId !== null && requestedOrgId !== null && requestedOrgId !== orgId)
       return { outcome: 'org_denied' };
     orgId ??= requestedOrgId;
+    if (orgId !== null) await lockSelectedOrgAuthority(tx, grant.accountId, orgId);
     const authority =
       orgId === null ? undefined : await readSessionAuthority(tx, grant.accountId, orgId);
     if (
-      !orgRequirementMet(
-        orgId,
-        authority?.membership ?? null,
-        authority?.enforcement ?? null,
-        row.amr
-      ) ||
+      (orgId !== null &&
+        !(await selectedOrgAuthorityIsCurrent(tx, grant.accountId, orgId, proof))) ||
       !roleAllowsScopes([scoped.scope], authority?.role ?? null)
     )
       return { outcome: 'org_denied' };
   } else {
-    if (!orgRequirementMet(grant.orgId, row.membership, row.enforcement, row.amr))
+    if (
+      grant.orgId !== null &&
+      !(await selectedOrgAuthorityIsCurrent(tx, grant.accountId, grant.orgId, proof))
+    )
       return { outcome: 'invalid_grant' };
     if (!grant.allowedScopes.some(scope => scope.startsWith(`${input.audience}:`)))
       return { outcome: 'invalid_target' };

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { createUtsAccountOperator } from './account-operator';
-import type { AccountImportRequest } from './subjects';
+import type { AccountImportRequest, WebMirrorImportRequest } from './subjects';
 
 const snapshot: AccountImportRequest = {
   app_user_id: 'fixture',
@@ -202,6 +202,35 @@ describe('account import delivery', () => {
       status: null,
       retryAfterMs: 0,
     });
+  });
+});
+
+describe('versioned mirror import delivery', () => {
+  const mirror: WebMirrorImportRequest = { ...snapshot, mode: 'web_mirror', rp_id: 'example.test' };
+  const receipt = { outcome: 'already_imported', account_id: snapshot.app_user_id };
+  const answering = (body: object, status: number) =>
+    createUtsAccountOperator({
+      issuer,
+      fetchImpl: vi.fn<typeof fetch>().mockResolvedValue(Response.json(body, { status })),
+      mint: async () => 'synthetic-token',
+    });
+
+  it.each([
+    [receipt, 200],
+    [{ ...receipt, source_version: 41 }, 200],
+    [{ ...receipt, source_version: 43 }, 200],
+    [{ ...receipt, source_version: 42, account_id: 'oauth/another' }, 200],
+    [{ ...receipt, source_version: 42 }, 409],
+  ])('does not settle a mismatched success body or status', async (body, status) => {
+    await expect(answering(body, status).deliverAccountImport(mirror)).resolves.toMatchObject({
+      result: { outcome: 'unavailable' },
+    });
+  });
+
+  it('accepts a mirror receipt of the exact attempted owner and version', async () => {
+    await expect(
+      answering({ ...receipt, source_version: 42 }, 200).deliverAccountImport(mirror)
+    ).resolves.toMatchObject({ result: { outcome: 'already_imported', source_version: 42 } });
   });
 });
 

@@ -53,6 +53,11 @@ const EnvVarsSchema = z
      * has no abuse-control proof yet, so a deployment stays closed until one ships.
      */
     UTS_NATIVE_EMAIL_SIGNIN: z.enum(['on', 'off']).optional(),
+    /** Each switch reads `on` to serve its route; absent or `off` keeps it off. */
+    UTS_MCP_ORG_PENDING_INTERACTIONS_MODE: z.enum(['on', 'off']).optional(),
+    UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE: z.enum(['on', 'off']).optional(),
+    UTS_ACCOUNT_IMPORT_BULK_RECEIVER: z.enum(['on', 'off']).optional(),
+    UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE: z.enum(['on', 'off']).optional(),
     DO_JURISDICTION: z.enum(['eu', 'none']),
     PAT_LOOKUP_CONNECTIONS: z
       .string()
@@ -148,6 +153,14 @@ export type UtsConfig = {
   extensionRedirectUris?: readonly string[];
   /** Serves the native email sign-in; absent until an abuse-control proof ships for the start. */
   nativeEmailSignin?: true;
+  /** Serves the MCP organization pending-interactions scopes; absent keeps them unserved. */
+  mcpOrgPendingInteractions?: true;
+  /** Serves the mobile organization pending-interactions scope; absent keeps it unserved. */
+  mobileOrgPendingInteractions?: true;
+  /** Admits mirror imports through the bulk writer; absent keeps the on-demand writer. */
+  accountImportBulkReceiver?: true;
+  /** Enforces the synced SSO domain policy at the account import boundary. */
+  accountImportSsoPolicy?: true;
   /** Development only: the stand-in manager's origin (src/manager/config.ts). */
   managerBaseUrl: string | null;
   /** The identity-store login rotation switch (src/rotation/config.ts); off unless `LOGIN_ROTATION=on`. */
@@ -280,6 +293,18 @@ export function readConfig(env: Env): UtsConfig {
       ? {}
       : { extensionRedirectUris: vars.UTS_EXTENSION_REDIRECT_URIS }),
     ...(vars.UTS_NATIVE_EMAIL_SIGNIN === 'on' ? { nativeEmailSignin: true as const } : {}),
+    ...(vars.UTS_MCP_ORG_PENDING_INTERACTIONS_MODE === 'on'
+      ? { mcpOrgPendingInteractions: true as const }
+      : {}),
+    ...(vars.UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE === 'on'
+      ? { mobileOrgPendingInteractions: true as const }
+      : {}),
+    ...(vars.UTS_ACCOUNT_IMPORT_BULK_RECEIVER === 'on'
+      ? { accountImportBulkReceiver: true as const }
+      : {}),
+    ...(vars.UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE === 'on'
+      ? { accountImportSsoPolicy: true as const }
+      : {}),
     managerBaseUrl: vars.MANAGER_BASE_URL ?? null,
     loginRotation:
       vars.LOGIN_ROTATION === 'on'

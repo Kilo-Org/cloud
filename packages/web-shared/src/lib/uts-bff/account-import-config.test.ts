@@ -48,32 +48,3 @@ it('selects only the configured live drain scope and fails closed otherwise', ()
   ).toBeNull();
   expect(utsAccountImportDrain({ ...production, UTS_ACCOUNT_IMPORT_DRAIN: 'all' })).toBeNull();
 });
-
-it('keeps the dry-run and canary send fences of a still-set backfill flag', () => {
-  const enabled = {
-    ...production,
-    UTS_ACCOUNT_IMPORT_SCRUB: 'on',
-    UTS_ACCOUNT_IMPORT_DRAIN: 'all',
-    UTS_ACCOUNT_IMPORT_CANARY_ID: 'fixture',
-  };
-  expect(utsAccountImportDrain({ ...enabled, UTS_ACCOUNT_IMPORT_BACKFILL: 'dry-run' })).toBeNull();
-  expect(
-    utsAccountImportDrain({
-      ...enabled,
-      UTS_ACCOUNT_IMPORT_BACKFILL: 'dry-run',
-      UTS_ACCOUNT_IMPORT_DRAIN: 'canary',
-    })
-  ).toBeNull();
-  expect(utsAccountImportDrain({ ...enabled, UTS_ACCOUNT_IMPORT_BACKFILL: 'canary' })).toBeNull();
-  expect(
-    utsAccountImportDrain({
-      ...enabled,
-      UTS_ACCOUNT_IMPORT_BACKFILL: 'canary',
-      UTS_ACCOUNT_IMPORT_DRAIN: 'canary',
-    })
-  ).toEqual({ mode: 'canary', userId: 'fixture' });
-  expect(utsAccountImportDrain({ ...enabled, UTS_ACCOUNT_IMPORT_BACKFILL: 'all' })).toEqual({
-    mode: 'all',
-  });
-  expect(utsAccountImportDrain({ ...enabled, UTS_ACCOUNT_IMPORT_BACKFILL: 'ALL' })).toBeNull();
-});

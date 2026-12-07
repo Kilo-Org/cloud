@@ -6,6 +6,7 @@ import { accounts, deviceCodes, deviceSessions, refreshGrants } from '../../db/s
 import { endGrant } from '../../grants/end';
 import { consumeProof, selectTokenScopes } from '../../grants/refresh-queries';
 import { recordDeviceSignIn } from '../../notices/sign-in';
+import { feedEntriesOfTransaction } from '../../revocation/store';
 import { bytes, col, requireInputs } from '../identity-settlement';
 import type { DeviceExchangeInput, DeviceExchangeResult } from '../store';
 import { writeSignInAudit } from '../store-effects';
@@ -63,7 +64,7 @@ export async function exchangeDeviceCode(
     .from(code)
     .where(eq(code.deviceCodeHash, bytes(deviceCodeHash)))
     .for('update');
-  if (!stored || stored.clientId !== clientId) return { outcome: 'invalid_grant' };
+  if (!stored || stored.clientId !== clientId) return { outcome: 'invalid_grant', feedEntries: [] };
   const retry = stored.status === 'consumed';
   if (retry) {
     if (!stored.live || stored.grantId !== grantId || !stored.jkt?.equals(jkt)) {
@@ -88,11 +89,14 @@ export async function exchangeDeviceCode(
           }
         );
       }
-      return { outcome: 'invalid_grant' };
+      return {
+        outcome: 'invalid_grant',
+        feedEntries: revoked === null ? [] : await feedEntriesOfTransaction(tx),
+      };
     }
   } else {
-    if (!stored.live) return { outcome: 'expired_token' };
-    if (stored.status === 'denied') return { outcome: 'access_denied' };
+    if (!stored.live) return { outcome: 'expired_token', feedEntries: [] };
+    if (stored.status === 'denied') return { outcome: 'access_denied', feedEntries: [] };
     if (stored.status === 'pending') {
       await tx
         .update(code)
@@ -103,19 +107,22 @@ export async function exchangeDeviceCode(
             : {}),
         })
         .where(eq(code.id, stored.id));
-      return { outcome: stored.early ? 'slow_down' : 'authorization_pending' };
+      return {
+        outcome: stored.early ? 'slow_down' : 'authorization_pending',
+        feedEntries: [],
+      };
     }
   }
 
-  if (!(await consumeProof(tx, jkt, proof.jti))) return { outcome: 'dpop_replay' };
+  if (!(await consumeProof(tx, jkt, proof.jti))) return { outcome: 'dpop_replay', feedEntries: [] };
   const chosen = selectTokenScopes(stored.scopes, input);
-  if (chosen.outcome !== 'ok') return { outcome: chosen.outcome };
+  if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };
   const { accountId, authTime, amr } = DeviceAuthoritySchema.parse(stored);
   const [account] = await tx
     .select({ status: accounts.status })
     .from(accounts)
     .where(eq(accounts.id, accountId));
-  if (account?.status !== 'active') return { outcome: 'invalid_grant' };
+  if (account?.status !== 'active') return { outcome: 'invalid_grant', feedEntries: [] };
 
   let refreshExpiresAt: string;
   let previous: Buffer | undefined;
@@ -162,7 +169,7 @@ export async function exchangeDeviceCode(
       .from(grant)
       .where(eq(grant.id, grantId))
       .for('update');
-    if (current?.status !== 'active') return { outcome: 'invalid_grant' };
+    if (current?.status !== 'active') return { outcome: 'invalid_grant', feedEntries: [] };
     await tx.update(grant).set({ tokenHash: refresh }).where(eq(grant.id, grantId));
     refreshExpiresAt = current.expires;
     previous = current.tokenHash;

@@ -238,6 +238,7 @@ export type DeviceExchangeResult =
         | 'invalid_scope'
         | 'invalid_target'
         | 'dpop_replay';
+      feedEntries: FeedEntry[];
     };
 
 export type SignInStore = {

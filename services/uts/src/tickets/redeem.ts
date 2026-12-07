@@ -8,11 +8,14 @@ import {
   browserSessions,
   deviceSessions,
   orgMemberships,
-  orgSsoPolicies,
   refreshGrants,
   tickets,
 } from '../db/schema';
-import { browserSessionSatisfiesOrgSso, orgRequirementMet } from '../subjects/selected-sso';
+import {
+  lockSelectedOrgAuthority,
+  browserSessionSatisfiesOrgSso,
+  selectedOrgAuthorityIsCurrent,
+} from '../subjects/selected-sso';
 import type { RedeemTicketResult } from './store';
 
 type Ticket = typeof tickets.$inferSelect;
@@ -22,19 +25,16 @@ async function sourceIsLive(tx: UtsDb, ticket: Ticket) {
     sql`${orgMemberships.orgId} = ${ticket.orgId}::uuid`,
     eq(orgMemberships.accountId, ticket.accountId)
   );
-  const policyMatch = sql`${orgSsoPolicies.orgId} = ${ticket.orgId}::uuid`;
   if (ticket.grantId !== null) {
     const [live] = await tx
       .select({
-        amr: deviceSessions.amr,
-        membership: orgMemberships.status,
-        enforcement: orgSsoPolicies.enforcement,
+        connection: refreshGrants.selectedSsoConnection,
+        organization: refreshGrants.selectedSsoOrganization,
+        activation: refreshGrants.selectedSsoActivation,
       })
       .from(refreshGrants)
       .innerJoin(deviceSessions, eq(deviceSessions.id, refreshGrants.deviceSessionId))
       .innerJoin(accounts, eq(accounts.id, refreshGrants.accountId))
-      .leftJoin(orgMemberships, membershipMatch)
-      .leftJoin(orgSsoPolicies, policyMatch)
       .where(
         and(
           eq(refreshGrants.id, ticket.grantId),
@@ -47,9 +47,11 @@ async function sourceIsLive(tx: UtsDb, ticket: Ticket) {
       );
     return (
       live !== undefined &&
-      orgRequirementMet(ticket.orgId, live.membership, live.enforcement, live.amr)
+      (ticket.orgId === null ||
+        (await selectedOrgAuthorityIsCurrent(tx, ticket.accountId, ticket.orgId, live)))
     );
   }
+  if (ticket.orgId !== null) await lockSelectedOrgAuthority(tx, ticket.accountId, ticket.orgId);
   const [live] = await tx
     .select({
       membership: orgMemberships.status,

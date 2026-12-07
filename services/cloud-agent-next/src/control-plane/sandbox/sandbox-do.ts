@@ -3584,8 +3584,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
               nextAllocationId: crypto.randomUUID(),
               retryAllowed: await this.retryAllowed(),
             });
-            this.launchReadyRuntimeRefresh(await this.readAllocation());
           });
+          await this.runAlarmObligation(
+            SANDBOX_ALARM_OBLIGATIONS.readyRuntimeRefresh,
+            async () => {
+              this.launchReadyRuntimeRefresh(await this.readAllocation());
+            }
+          );
         } finally {
           await this.armAlarm(await this.readAllocation());
         }

@@ -4010,50 +4010,53 @@ export class SandboxSessionV2 extends DurableObject<Env> {
             await this.recoverQueued(this.transportPass(false));
           }
         });
-        await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.cloudWakeups, async () => {
-          if (this.wakeups.nextAt() !== null && !this.cloudWakeupEnabled()) {
-            const pending = this.wakeups.latest();
-            if (pending?.state === 'pending') {
-              this.wakeups.cancel(pending.id);
-              logControlDiagnostic('cloud_wakeup_cancelled', {
-                sessionId: this.sessionId,
-                reason: 'organization_disabled',
-              });
-              this.publishWakeupEnd(pending.id);
+        const wakeupAt = this.wakeups.nextAt();
+        if (wakeupAt !== null && wakeupAt <= Date.now()) {
+          await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.cloudWakeups, async () => {
+            if (this.wakeups.nextAt() !== null && !this.cloudWakeupEnabled()) {
+              const pending = this.wakeups.latest();
+              if (pending?.state === 'pending') {
+                this.wakeups.cancel(pending.id);
+                logControlDiagnostic('cloud_wakeup_cancelled', {
+                  sessionId: this.sessionId,
+                  reason: 'organization_disabled',
+                });
+                this.publishWakeupEnd(pending.id);
+              }
             }
-          }
-          const wakeup = await this.wakeups.fire({
-            now: Date.now(),
-            expiresAt:
-              this.wakeups.nextAt() === null ? null : await this.wakeupAuthorizationExpiry(),
-            isAdmitted: messageId =>
-              this.db
-                .select({ id: controlPlaneMessages.message_id })
-                .from(controlPlaneMessages)
-                .where(eq(controlPlaneMessages.message_id, messageId))
-                .get() !== undefined,
-            admit: async (messageId, prompt) => {
-              const intent = this.messages.findLast(
-                message => message.intent.turn.type === 'prompt'
-              )?.intent;
-              const agent = intent?.agent;
-              if (intent === undefined || agent?.model === undefined) return false;
-              return (
-                (await this.admitMessage(
-                  await this.withSessionCallbackContext({
-                    messageId,
-                    turn: { type: 'prompt', prompt },
-                    agent: { ...agent, model: agent.model },
-                    ...(intent.finalization === undefined
-                      ? {}
-                      : { finalization: intent.finalization }),
-                  })
-                )) === 'ok'
-              );
-            },
+            const wakeup = await this.wakeups.fire({
+              now: Date.now(),
+              expiresAt:
+                this.wakeups.nextAt() === null ? null : await this.wakeupAuthorizationExpiry(),
+              isAdmitted: messageId =>
+                this.db
+                  .select({ id: controlPlaneMessages.message_id })
+                  .from(controlPlaneMessages)
+                  .where(eq(controlPlaneMessages.message_id, messageId))
+                  .get() !== undefined,
+              admit: async (messageId, prompt) => {
+                const intent = this.messages.findLast(
+                  message => message.intent.turn.type === 'prompt'
+                )?.intent;
+                const agent = intent?.agent;
+                if (intent === undefined || agent?.model === undefined) return false;
+                return (
+                  (await this.admitMessage(
+                    await this.withSessionCallbackContext({
+                      messageId,
+                      turn: { type: 'prompt', prompt },
+                      agent: { ...agent, model: agent.model },
+                      ...(intent.finalization === undefined
+                        ? {}
+                        : { finalization: intent.finalization }),
+                    })
+                  )) === 'ok'
+                );
+              },
+            });
+            if (wakeup) this.publishWakeupEnd(wakeup.id);
           });
-          if (wakeup) this.publishWakeupEnd(wakeup.id);
-        });
+        }
       } finally {
         await this.armAlarm();
       }

@@ -14,6 +14,7 @@ import {
   type AttachmentSpec,
   type ControlPlaneCommandFailure,
   type ControlPlanePreparationStep,
+  type ControlPlaneReviewCheckoutDiagnostics,
   type ControlPlaneRouteSpec,
   type ControlPlaneSessionCredentialsPayload,
   type ControlPlaneSetupCommandKind,
@@ -288,6 +289,20 @@ function isTimeoutMessage(step: ControlPlanePreparationStep, error: unknown): bo
   return error instanceof Error && error.message === `${step} timed out`;
 }
 
+/** The branch a root checks out: its requested branch, or the session's generated one. */
+function checkoutBranch(spec: ControlPlaneRouteSpec): string {
+  return spec.branch ?? `session/${spec.kilo?.scopeId ?? spec.sessionId}`;
+}
+
+/**
+ * A fresh synthetic review checkout fetches the provider's review ref and
+ * materializes its whole working tree. Its checkout diagnostics are collected
+ * only for this path.
+ */
+function usesSyntheticReviewCheckout(spec: ControlPlaneRouteSpec): boolean {
+  return spec.branchMode !== 'working' && isSyntheticReviewRef(checkoutBranch(spec));
+}
+
 type InflightCleanup = {
   promise: Promise<void>;
   controller: AbortController;
@@ -300,6 +315,15 @@ type InflightCleanup = {
 export function createPreparationManager(deps: PrepareDeps): PreparationManager {
   const timers = deps.timers.wrapper;
   const log = deps.log ?? ((): void => undefined);
+  const reviewCheckoutDiagnostics = new Map<string, ControlPlaneReviewCheckoutDiagnostics>();
+
+  function takeReviewCheckoutDiagnostics(
+    sessionId: string
+  ): ControlPlaneReviewCheckoutDiagnostics | undefined {
+    const diagnostics = reviewCheckoutDiagnostics.get(sessionId);
+    reviewCheckoutDiagnostics.delete(sessionId);
+    return diagnostics;
+  }
   const workspaceHistory = createWorkspaceHistoryPreloader({
     readRecent: deps.readRecentHistory,
     readPage: deps.readHistoryPage,
@@ -429,6 +453,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         : error instanceof WrapperBootstrapError
           ? error.subtype
           : undefined;
+    const reviewCheckout = takeReviewCheckoutDiagnostics(sessionId);
     deps.emit({
       type: 'session.failed',
       sessionId,
@@ -439,6 +464,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
           : 'workspace_setup_failed',
       step,
       ...(subtype === undefined ? {} : { subtype }),
+      ...(reviewCheckout === undefined ? {} : { reviewCheckout }),
     });
     // Closed native record; the free-text error and git failure stay in the file log.
     deps.onNativeDiagnostic?.('wrapper.lifecycle', {
@@ -579,8 +605,8 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     // Spec §7 "Checkout, branch restore" (legacy apply-attach branch logic):
     // `-B <branch> origin/<branch>` breaks a working branch or a `session/*`
     // branch that has no upstream, so resolve the refs first.
-    const branch = spec.branch ?? `session/${spec.kilo?.scopeId ?? spec.sessionId}`;
-    if (isSyntheticReviewRef(branch) && spec.branchMode !== 'working') {
+    const branch = checkoutBranch(spec);
+    if (usesSyntheticReviewCheckout(spec)) {
       await checkoutSyntheticReviewRef({
         runGit: (args, options) => {
           const gitConfigArgs = managedGitHubPreparationGitArgs(spec, args[0]);
@@ -597,6 +623,14 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         signal,
         redact,
         route: gitRoute,
+        // A restored snapshot already has the working tree's blobs; the probe
+        // reads metadata only and is collected for a fresh review checkout.
+        ...(restoring
+          ? {}
+          : {
+              onReviewCheckout: diagnostics =>
+                reviewCheckoutDiagnostics.set(spec.sessionId, diagnostics),
+            }),
       });
     } else {
       let checkoutArgs = ['checkout', '-B', branch, `origin/${branch}`];
@@ -1359,6 +1393,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
   ): Promise<void> {
     const sessionId = spec.sessionId;
     const signal = owner.controller.signal;
+    reviewCheckoutDiagnostics.delete(sessionId);
     let currentStep: ControlPlanePreparationStep = 'kilo_runtime';
     const kiloConfig = spec.kilo;
     // Spec §6: behind the runtime credential proxy the wrapper talks to the
@@ -1723,10 +1758,12 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       if (signal.aborted) return;
       deps.onPreparedRoute?.(spec);
       emitSessionReadyNative(sessionId);
+      const reviewCheckout = takeReviewCheckoutDiagnostics(sessionId);
       deps.emit({
         type: 'session.ready',
         sessionId,
         ...(workspace ? { workspace } : {}),
+        ...(reviewCheckout === undefined ? {} : { reviewCheckout }),
         ...(workspaceCommandFailures.length > 0
           ? { commandFailures: workspaceCommandFailures }
           : {}),
@@ -1949,6 +1986,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       return running;
     },
     release(sessionId) {
+      reviewCheckoutDiagnostics.delete(sessionId);
       const preparation = preparing.get(sessionId);
       preparation?.controller.abort();
       const route = prepared.get(sessionId);

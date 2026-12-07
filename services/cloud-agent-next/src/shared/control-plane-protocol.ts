@@ -1399,11 +1399,44 @@ const controlPlaneSessionProgressFrameSchema = z
   })
   .strict();
 
+/**
+ * Fresh synthetic review checkout diagnostics: how much the review tree holds
+ * and where its checkout time went. Never paths, refs, URLs or object IDs.
+ */
+export const CONTROL_PLANE_CHECKOUT_PHASES = [
+  'receiving_objects',
+  'resolving_deltas',
+  'updating_files',
+  'checking_out_files',
+  'compressing_objects',
+] as const;
+export type ControlPlaneCheckoutPhase = (typeof CONTROL_PLANE_CHECKOUT_PHASES)[number];
+
+export const controlPlaneReviewCheckoutDiagnosticsSchema = z
+  .object({
+    /** Tree entries counted by `ls-tree`; absent when the probe timed out. */
+    treeEntryCount: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+    /** Root `.gitattributes` only; nested attribute files are not inspected. */
+    rootLfsRule: z.enum(['declared', 'not_declared', 'unknown']),
+    reviewRefFetchMs: z.number().int().nonnegative().max(86_400_000),
+    checkoutMs: z.number().int().nonnegative().max(86_400_000),
+    checkoutPhase: z.enum(CONTROL_PLANE_CHECKOUT_PHASES).optional(),
+  })
+  .strict();
+export type ControlPlaneReviewCheckoutDiagnostics = z.infer<
+  typeof controlPlaneReviewCheckoutDiagnosticsSchema
+>;
+
 const controlPlaneSessionReadyFrameSchema = z
   .object({
     type: z.literal('session.ready'),
     sessionId: z.string().min(1),
     workspace: z.enum(CONTROL_PLANE_WORKSPACE_OUTCOMES).optional().catch(undefined),
+    /**
+     * Fresh synthetic review checkout diagnostics. Present only when the route
+     * checked out a synthetic review ref after a blobless clone.
+     */
+    reviewCheckout: controlPlaneReviewCheckoutDiagnosticsSchema.optional(),
     /**
      * Non-fatal session setup/start failures. Present only on a start that ran
      * commands; a workspace snapshot restore runs none and reports none.
@@ -1461,6 +1494,8 @@ const controlPlaneSessionFailedFrameSchema = z
     reason: controlPlaneFailureReasonSchema,
     step: controlPlanePreparationStepSchema.optional(),
     subtype: controlPlaneWorkspaceFailureSubtypeSchema.optional().catch(undefined),
+    /** Present when a fresh synthetic review checkout failed with a checkout timeout. */
+    reviewCheckout: controlPlaneReviewCheckoutDiagnosticsSchema.optional(),
   })
   .strict();
 

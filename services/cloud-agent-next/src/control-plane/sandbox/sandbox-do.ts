@@ -8570,9 +8570,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
         );
         return;
       case 'session.ready':
-        if (frame.workspace !== undefined) {
+        if (frame.workspace !== undefined || frame.reviewCheckout !== undefined) {
           logger
-            .withFields({ sessionId: frame.sessionId, workspace: frame.workspace })
+            .withFields({
+              sessionId: frame.sessionId,
+              ...(frame.workspace === undefined ? {} : { workspace: frame.workspace }),
+              ...(frame.reviewCheckout ?? {}),
+            })
             .info('Control-plane workspace ready');
         }
         // Reconcile credentials for an adopted route that missed a fanout before
@@ -8587,7 +8591,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
             await readRoute(this.db, frame.sessionId)
           );
         }
-        await onRouteReady(ctx, frame.sessionId, current);
+        await onRouteReady(ctx, frame.sessionId, current, frame.reviewCheckout);
         return;
       case 'workspace.capture':
         // Legacy template capture cannot create private session checkpoints.
@@ -8606,6 +8610,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
             step: frame.step ?? 'unknown',
             reason: frame.reason,
             ...(frame.subtype === undefined ? {} : { subtype: frame.subtype }),
+            ...(frame.reviewCheckout ?? {}),
           })
           .warn('Control-plane prepare failed');
         if (frame.reason === 'workspace_setup_failed' && frame.step === 'restore') {
@@ -8654,12 +8659,20 @@ export class SandboxControlV2 extends DurableObject<Env> {
               frame.subtype === 'commit_read_timeout'
                 ? 'commit_read_timeout'
                 : 'workspace_snapshot_start_failed',
-              current
+              current,
+              frame.reviewCheckout
             );
             return;
           }
         }
-        await onRouteFailed(ctx, frame.sessionId, frame.reason, frame.subtype, current);
+        await onRouteFailed(
+          ctx,
+          frame.sessionId,
+          frame.reason,
+          frame.subtype,
+          current,
+          frame.reviewCheckout
+        );
         return;
       case 'session.events':
         this.forwardEvents(frame, current);

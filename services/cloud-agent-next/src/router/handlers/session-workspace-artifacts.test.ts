@@ -375,6 +375,65 @@ describe('Worker workspace artifact procedures', () => {
       );
     });
 
+    it('signs with the key pair read for the request, so a rotated pair takes effect', async () => {
+      const getBundle = vi.fn(async () => ({
+        status: 'ok' as const,
+        workload: 'cloud-agent-next',
+        environment: 'production' as const,
+        etag: '"0123456789abcdef"',
+        stale: false,
+        fetchedAt: '2026-12-07T00:00:00.000Z',
+        secrets: {
+          R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID: { value: 'bundle-access-key', version: 1 },
+          R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY: { value: 'bundle-secret-key', version: 1 },
+        },
+        missing: [],
+      }));
+      const harness = setup({
+        env: { ENVIRONMENT: 'production', STS: { getBundle, mintTokens: vi.fn() } },
+      });
+
+      await harness.caller.getWorkspaceArtifactDownloadUrl({
+        cloudAgentSessionId: sessionId,
+        relativePath: entry.relativePath,
+      });
+
+      expect(createR2Client).toHaveBeenCalledWith({
+        accessKeyId: 'bundle-access-key',
+        secretAccessKey: 'bundle-secret-key',
+        endpoint: 'https://account.r2.cloudflarestorage.com',
+      });
+    });
+
+    it('signs with the phase-one key id while the bundle has not projected the grant', async () => {
+      const getBundle = vi.fn(async () => ({
+        status: 'ok' as const,
+        workload: 'cloud-agent-next',
+        environment: 'production' as const,
+        etag: '"0123456789abcdef"',
+        stale: false,
+        fetchedAt: '2026-12-07T00:00:00.000Z',
+        secrets: {
+          R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY: { value: 'bundle-secret-key', version: 1 },
+        },
+        missing: ['R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID'],
+      }));
+      const harness = setup({
+        env: { ENVIRONMENT: 'production', STS: { getBundle, mintTokens: vi.fn() } },
+      });
+
+      await harness.caller.getWorkspaceArtifactDownloadUrl({
+        cloudAgentSessionId: sessionId,
+        relativePath: entry.relativePath,
+      });
+
+      expect(createR2Client).toHaveBeenCalledWith({
+        accessKeyId: '0ebd35a0ab4771f6d230dd09364e0cc0',
+        secretAccessKey: 'bundle-secret-key',
+        endpoint: 'https://account.r2.cloudflarestorage.com',
+      });
+    });
+
     it('rejects an unknown path without signing a URL', async () => {
       const harness = setup();
       harness.controlStub.getWorkspaceArtifact.mockResolvedValue(null);

@@ -24,6 +24,11 @@ export type SecretsValues = {
   stale: boolean;
   /** The requested names the bundle holds a value for; a missing or ungranted name is absent. */
   values: Readonly<Partial<Record<string, string>>>;
+  /**
+   * The requested names this bundle version marks missing: the policy grants them and the manager
+   * holds no value yet. A requested name in neither `values` nor `missing` is not granted.
+   */
+  missing: ReadonlySet<string>;
 };
 
 export type Secrets = {
@@ -31,7 +36,8 @@ export type Secrets = {
   get(name: string, ctx?: SecretsExecutionContext): Promise<string>;
   /**
    * Resolves several names from one bundle version, so metadata and values cannot come from two
-   * different bundles. A name the bundle holds no value for is left out of `values`.
+   * different bundles. A name the bundle holds no value for is left out of `values`; `missing`
+   * names the ones the bundle marks granted-but-unpublished.
    */
   getMany(names: Iterable<string>, ctx?: SecretsExecutionContext): Promise<SecretsValues>;
   /** Metadata for the bundle currently held in memory. */

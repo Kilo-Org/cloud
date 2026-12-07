@@ -20,17 +20,17 @@ import { getSandboxControlStub } from '../../sandbox-control/stub.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import type { Env } from '../../types.js';
-import { readCloudAgentNextSecret, type CloudAgentNextSecretsEnv } from '../../secrets.js';
+import {
+  readCloudAgentNextAttachmentsR2Credentials,
+  type CloudAgentNextSecretsEnv,
+} from '../../secrets.js';
 import { createDOReplayBudget, type DOReplayBudget } from '../../utils/do-replay-budget.js';
 import { readSessionDO } from '../../session/session-read-rpc.js';
 import { cloudAgentManagedProcedure, protectedProcedure } from '../auth.js';
 import { sessionIdSchema } from '../schemas.js';
 
 type SandboxControlStub = ReturnType<typeof getSandboxControlStub>;
-type SandboxTransferEnv = Pick<
-  Env,
-  'R2_ENDPOINT' | 'WORKSPACE_ARTIFACTS_BUCKET_NAME' | 'R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID'
-> &
+type SandboxTransferEnv = Pick<Env, 'R2_ENDPOINT' | 'WORKSPACE_ARTIFACTS_BUCKET_NAME'> &
   CloudAgentNextSecretsEnv;
 
 const ListWorkspaceArtifactsInput = workspaceArtifactSessionInputSchema.extend({
@@ -132,6 +132,7 @@ function workspaceArtifactsFor<T>(
 
 function requireDownloadConfig(
   env: SandboxTransferEnv,
+  accessKeyId: string | undefined,
   secretAccessKey: string | undefined
 ): {
   bucketName: string;
@@ -140,7 +141,6 @@ function requireDownloadConfig(
   endpoint: string;
 } {
   const bucketName = env.WORKSPACE_ARTIFACTS_BUCKET_NAME;
-  const accessKeyId = env.R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID;
   const endpoint = env.R2_ENDPOINT;
 
   if (!bucketName || !accessKeyId || !secretAccessKey || !endpoint) {
@@ -237,13 +237,17 @@ export function createSessionWorkspaceArtifactsHandlers() {
             sandboxId,
           });
 
+          // Both key halves come from one bundle snapshot, so a rotation takes effect without a
+          // redeploy and never pairs the old id with the new secret. A missing or unreadable
+          // secret keeps the explicit configuration error.
+          const credentials = await readCloudAgentNextAttachmentsR2Credentials(
+            ctx.env,
+            ctx.executionCtx
+          );
           const config = requireDownloadConfig(
             ctx.env,
-            await readCloudAgentNextSecret(
-              ctx.env,
-              'R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY',
-              ctx.executionCtx
-            ).catch(() => undefined)
+            credentials?.accessKeyId,
+            credentials?.secretAccessKey
           );
           const artifact = await workspaceArtifactsFor(ctx.env, sandboxId, stub =>
             stub.getWorkspaceArtifact(input.relativePath)

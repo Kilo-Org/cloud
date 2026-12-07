@@ -288,6 +288,29 @@ describe('cloud-agent-next websocket-manager', () => {
     expect(retried.searchParams.get('fromId')).toBe('2269');
   });
 
+  it('gives up after three retryable single-use ticket refreshes', async () => {
+    const onRefreshTicket = jest
+      .fn()
+      .mockRejectedValue(Object.assign(new Error('Transient'), { retryable: true }));
+    const manager = createWebSocketManager(
+      createConfig({ singleUseTicket: true, onRefreshTicket })
+    );
+
+    manager.connect();
+    socketAt(0).simulateMessage(eventMessage(2269));
+    socketAt(0).simulateClose(1000);
+    await jest.advanceTimersByTimeAsync(2_500);
+
+    expect(onRefreshTicket).toHaveBeenCalledTimes(3);
+    expect(MockWebSocket.instances).toHaveLength(1);
+    expect(manager.getState()).toEqual({
+      status: 'error',
+      error: 'Failed to refresh authentication ticket',
+      retryable: false,
+      code: 'ticket_refresh_failed',
+    });
+  });
+
   it('fails a permanent single-use ticket refresh at once without retrying', async () => {
     const onRefreshTicket = jest.fn().mockRejectedValue(new Error('Refused'));
     const manager = createWebSocketManager(

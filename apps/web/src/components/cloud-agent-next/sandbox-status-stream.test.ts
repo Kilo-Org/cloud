@@ -79,6 +79,29 @@ describe('sandbox status subscription', () => {
     dispose();
   });
 
+  it('uses the refresh ticket source for reconnects instead of another initial request', async () => {
+    const refreshTicket = jest.fn<() => Promise<{ ticket: string }>>();
+    refreshTicket.mockResolvedValue({ ticket: 'fresh-ticket' });
+    const dispose = subscribeSandboxStatus({
+      baseUrl: 'wss://worker.test',
+      sessionId: 'workspace_test',
+      getTicket,
+      refreshTicket,
+      onSnapshot,
+      onDisconnected,
+      onStreamFailure,
+    });
+    await Promise.resolve();
+    expect(getTicket).toHaveBeenCalledTimes(1);
+
+    const refreshed = await config.onRefreshTicket?.();
+
+    expect(refreshed).toBe('fresh-ticket');
+    expect(refreshTicket).toHaveBeenCalledTimes(1);
+    expect(getTicket).toHaveBeenCalledTimes(1);
+    dispose();
+  });
+
   it('invalidates current evidence on disconnect and requires a new snapshot after reconnect', async () => {
     const dispose = subscribe();
     await Promise.resolve();

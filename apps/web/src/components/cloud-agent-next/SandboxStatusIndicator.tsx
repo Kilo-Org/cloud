@@ -19,7 +19,7 @@ import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { CLOUD_AGENT_NEXT_WS_URL } from '@kilocode/web-shared/lib/constants';
 import { subscribeSandboxStatus } from './sandbox-status-stream';
-import { fetchSandboxStatusTicket, isRetryableSandboxTicketError } from './sandbox-status-ticket';
+import { createSandboxStatusTicketRequests } from './sandbox-status-ticket';
 import { useTRPC } from '@/lib/trpc/utils';
 import { cn } from '@/lib/utils';
 import {
@@ -253,24 +253,18 @@ export function SandboxStatusIndicator({
     const controller = new AbortController();
     const cloudAgentSessionId = cloudAgentSessionIdRef.current;
     const key = sandboxObservationKey(scopeId, organizationId);
-    const getTicket = () =>
-      queryClient.query({
-        queryKey: [...key, cloudAgentSessionId, 'stream-ticket', observation.freshAfter],
-        staleTime: 0,
-        gcTime: 0,
-        retry: (failureCount, error) => failureCount < 2 && isRetryableSandboxTicketError(error),
-        retryDelay: 500,
-        queryFn: () =>
-          fetchSandboxStatusTicket({
-            cloudAgentSessionId,
-            ...(organizationId === undefined ? {} : { organizationId }),
-            signal: controller.signal,
-          }),
-      });
+    const { getTicket, refreshTicket } = createSandboxStatusTicketRequests({
+      queryClient,
+      queryKey: [...key, cloudAgentSessionId, 'stream-ticket', observation.freshAfter],
+      cloudAgentSessionId,
+      ...(organizationId === undefined ? {} : { organizationId }),
+      signal: controller.signal,
+    });
     const unsubscribe = subscribeSandboxStatus({
       baseUrl: CLOUD_AGENT_NEXT_WS_URL,
       sessionId: cloudAgentSessionId,
       getTicket,
+      refreshTicket,
       onDisconnected: () => setStreamHealthy(false),
       onStreamFailure: code => reportStreamFailureRef.current({ code }),
       onSnapshot: snapshot => {

@@ -11,6 +11,7 @@ export function subscribeSandboxStatus({
   baseUrl,
   sessionId,
   getTicket,
+  refreshTicket,
   onSnapshot,
   onDisconnected,
   onStreamFailure,
@@ -18,6 +19,8 @@ export function subscribeSandboxStatus({
   baseUrl: string;
   sessionId: string;
   getTicket: () => Promise<{ ticket: string }>;
+  /** One request per reconnect attempt; the manager owns the retry bound. Defaults to getTicket. */
+  refreshTicket?: () => Promise<{ ticket: string }>;
   onSnapshot: (snapshot: SandboxStatusSnapshot) => void;
   onDisconnected: () => void;
   onStreamFailure?: (code: WebSocketFailureCode) => void;
@@ -38,7 +41,7 @@ export function subscribeSandboxStatus({
           url: url.toString(),
           ticket: ticket.ticket,
           singleUseTicket: true,
-          onRefreshTicket: async () => (await getTicket()).ticket,
+          onRefreshTicket: async () => (await (refreshTicket ?? getTicket)()).ticket,
           onStateChange: state => {
             if (disposed) return;
             if (state.status === 'error' && state.code !== undefined) {

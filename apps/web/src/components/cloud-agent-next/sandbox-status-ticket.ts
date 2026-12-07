@@ -1,9 +1,13 @@
+import type { QueryClient, QueryKey } from '@tanstack/react-query';
 import { z } from 'zod';
 
 const sandboxStatusTicketSchema = z.object({
   ticket: z.string().min(1),
   expiresAt: z.number(),
 });
+
+/** Initial acquisition keeps the previous bounded query retries; reconnects do not multiply them. */
+const INITIAL_TICKET_QUERY_RETRIES = 2;
 
 export type SandboxStatusTicket = z.infer<typeof sandboxStatusTicketSchema>;
 
@@ -78,4 +82,50 @@ export async function fetchSandboxStatusTicket({
     throw ticketError('Sandbox status ticket response was invalid', false);
   }
   return parsed.data;
+}
+
+/**
+ * Builds the two ticket sources the status subscription needs. Initial acquisition keeps its
+ * bounded query retries; a reconnect refresh makes exactly one request per WebSocket manager
+ * attempt, because the manager owns the reconnect retry bound.
+ */
+export function createSandboxStatusTicketRequests({
+  queryClient,
+  queryKey,
+  cloudAgentSessionId,
+  organizationId,
+  signal,
+}: {
+  queryClient: QueryClient;
+  queryKey: QueryKey;
+  cloudAgentSessionId: string;
+  organizationId?: string;
+  signal?: AbortSignal;
+}): {
+  getTicket: () => Promise<SandboxStatusTicket>;
+  refreshTicket: () => Promise<SandboxStatusTicket>;
+} {
+  const request = (retry: number | ((failureCount: number, error: unknown) => boolean)) =>
+    queryClient.query({
+      queryKey,
+      staleTime: 0,
+      gcTime: 0,
+      retry,
+      retryDelay: 500,
+      queryFn: () =>
+        fetchSandboxStatusTicket({
+          cloudAgentSessionId,
+          ...(organizationId === undefined ? {} : { organizationId }),
+          ...(signal === undefined ? {} : { signal }),
+        }),
+    });
+
+  return {
+    getTicket: () =>
+      request(
+        (failureCount, error) =>
+          failureCount < INITIAL_TICKET_QUERY_RETRIES && isRetryableSandboxTicketError(error)
+      ),
+    refreshTicket: () => request(0),
+  };
 }

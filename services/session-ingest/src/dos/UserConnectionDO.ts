@@ -38,6 +38,7 @@ import {
 } from '../types/user-connection-protocol';
 import { errorClass } from '../util/error-class';
 import { checkUtsSession } from '../uts-user-gate';
+import { closeWebSocketQuietly } from './websocket-close';
 
 type CliRelayFrame = Extract<CLIOutboundMessage, { type: 'event' }>;
 const MAX_RELAY_BATCH_FRAMES = 64;
@@ -813,21 +814,26 @@ export class UserConnectionDO extends DurableObject<Env> {
 
   webSocketClose(
     ws: WebSocket,
-    _code: number,
-    _reason: string,
+    code: number,
+    reason: string,
     _wasClean: boolean
   ): void | Promise<void> {
-    this.ensureState();
+    try {
+      this.ensureState();
 
-    const attachment = ws.deserializeAttachment() as WSAttachment | null;
-    if (!attachment) return;
+      const attachment = ws.deserializeAttachment() as WSAttachment | null;
+      if (!attachment) return;
 
-    if (attachment.role === 'cli') {
-      // Await attention resets so cli.disconnected is not broadcast until the
-      // stored status write has committed (mobile history refetch races otherwise).
-      return this.handleCliDisconnect(ws, attachment);
+      if (attachment.role === 'cli') {
+        // Await attention resets so cli.disconnected is not broadcast until the
+        // stored status write has committed (mobile history refetch races otherwise).
+        return this.handleCliDisconnect(ws, attachment);
+      }
+      this.handleWebDisconnect(ws);
+    } finally {
+      // The peer's frame ended the connection; complete the handshake with its code.
+      closeWebSocketQuietly(ws, code, reason);
     }
-    this.handleWebDisconnect(ws);
   }
 
   webSocketError(ws: WebSocket): void | Promise<void> {
@@ -836,21 +842,59 @@ export class UserConnectionDO extends DurableObject<Env> {
       role: attachment?.role ?? 'unknown',
       connectionId: attachment?.connectionId ?? 'unknown',
     });
-    return this.webSocketClose(ws, 0, '', false);
+    // 1011 tells the peer the transport failed, not that it asked to close.
+    return this.webSocketClose(ws, 1011, 'Connection error', false);
   }
 
   async alarm(): Promise<void> {
     this.ensureState();
 
     const now = Date.now();
+    try {
+      await this.runAlarmPhase('expire_pending_commands', () => this.expirePendingCommands(now));
+      await this.runAlarmPhase('close_expired_relay_grants', () => this.closeExpiredRelayGrants());
+      // One failing grant check must not skip the sockets after it.
+      await this.runAlarmPhase('recheck_web_grants', () => this.recheckWebGrants(now));
+      await this.runAlarmPhase('ready_pushes', () => this.fireReadyPushes(now));
+      await this.runAlarmPhase('attention_resets', () => this.firePendingAttentionResets(now));
+      await this.runAlarmPhase('stale_heartbeats', () => this.closeStaleHeartbeats(now));
+    } finally {
+      // The alarm is the only wake-up these queues have: re-arm it even when a
+      // phase failed, so the remaining work is retried on the next tick.
+      try {
+        this.scheduleNextAlarm(now);
+      } catch (error) {
+        console.error('Failed to schedule the next alarm', { errorClass: errorClass(error) });
+      }
+      try {
+        this.scheduleDurablePendingAlarm();
+      } catch (error) {
+        console.error('Failed to schedule the durable pending alarm', {
+          errorClass: errorClass(error),
+        });
+      }
+    }
+  }
+
+  private async runAlarmPhase(name: string, phase: () => void | Promise<void>): Promise<void> {
+    try {
+      await phase();
+    } catch (error) {
+      console.error('User connection alarm phase failed', {
+        phase: name,
+        errorClass: errorClass(error),
+      });
+    }
+  }
+
+  private closeExpiredRelayGrants(): void {
     for (const ws of this.ctx.getWebSockets('uts-cli')) {
       const attachment = ws.deserializeAttachment() as CliAttachment;
       if (attachment.grant) this.isLiveGrantSocket(ws, attachment.grant);
     }
-    this.expirePendingCommands(now);
-    await this.recheckWebGrants(now);
-    await this.fireReadyPushes(now);
-    await this.firePendingAttentionResets(now);
+  }
+
+  private closeStaleHeartbeats(now: number): void {
     const staleConnectionIds: string[] = [];
 
     for (const [connectionId, lastSeen] of this.lastHeartbeatAt) {
@@ -871,9 +915,6 @@ export class UserConnectionDO extends DurableObject<Env> {
         }
       }
     }
-
-    this.scheduleNextAlarm(now);
-    this.scheduleDurablePendingAlarm();
   }
 
   private async handleCliMessage(
@@ -3677,7 +3718,13 @@ export class UserConnectionDO extends DurableObject<Env> {
         due.push(this.recheckWebGrant(ws, attachment.grant));
       }
     }
-    await Promise.all(due);
+    // One failed UTS or feed check must leave the other viewers' checks running.
+    const results = await Promise.allSettled(due);
+    for (const result of results) {
+      if (result.status === 'rejected') {
+        console.error('Web grant recheck failed', { errorClass: errorClass(result.reason) });
+      }
+    }
   }
 
   private async recheckWebGrant(ws: WebSocket, grant: LiveGrant): Promise<void> {
@@ -4431,6 +4478,5 @@ export class UserConnectionDO extends DurableObject<Env> {
 }
 
 export function getUserConnectionDO(env: Env, params: { kiloUserId: string }) {
-  const id = env.USER_CONNECTION_DO.idFromName(params.kiloUserId);
-  return env.USER_CONNECTION_DO.get(id);
+  return env.USER_CONNECTION_DO.getByName(params.kiloUserId);
 }

@@ -2586,6 +2586,79 @@ describe('UserConnectionDO', () => {
     });
   });
 
+  describe('alarm failure boundaries', () => {
+    it('keeps checking the remaining viewers when one grant check throws', async () => {
+      const { doInstance, mockCtx } = setup();
+      const now = Math.floor(Date.now() / 1000);
+      const viewer = (connectionId: string) =>
+        createMockWs(['web'], {
+          role: 'web',
+          connectionId,
+          subscribedSessions: [],
+          kiloUserId: 'usr_1',
+          grant: {
+            sub: 'usr_1',
+            sid: crypto.randomUUID(),
+            issuedAt: now - 10,
+            expiresAt: now + 600,
+          },
+          grantCheckBy: Date.now() + 10_000,
+        });
+      const failing = viewer('failing');
+      const checked = viewer('checked');
+      mockCtx.addSocket(failing);
+      mockCtx.addSocket(checked);
+      const check = vi
+        .spyOn(utsGate, 'checkUtsSession')
+        .mockRejectedValueOnce(new Error('feed down'))
+        .mockResolvedValueOnce({ ok: true, feedHeadAt: Date.now() + 60_000 });
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      try {
+        await doInstance.alarm();
+      } finally {
+        error.mockRestore();
+      }
+
+      expect(check).toHaveBeenCalledTimes(2);
+      expect(checked.deserializeAttachment()).toMatchObject({
+        grantCheckBy: expect.any(Number),
+      });
+      expect(error).toHaveBeenCalledWith('Web grant recheck failed', { errorClass: 'Error' });
+      expect(failing.close).not.toHaveBeenCalled();
+    });
+
+    it('re-arms the alarm and keeps running later phases when one phase throws', async () => {
+      const { doInstance, mockCtx, ctx } = setup();
+      const cliWs = addCliSocket(mockCtx, 'cli-1');
+      sendHeartbeat(doInstance, cliWs, [makeSession('s1')]);
+      await flushAsync();
+      ctx.storage.setAlarm.mockClear();
+
+      const proto = UserConnectionDO.prototype as unknown as {
+        recheckWebGrants(now: number): Promise<void>;
+        fireReadyPushes(now: number): Promise<void>;
+        firePendingAttentionResets(now: number): Promise<void>;
+      };
+      vi.spyOn(proto, 'recheckWebGrants').mockRejectedValue(new Error('phase down'));
+      const ready = vi.spyOn(proto, 'fireReadyPushes').mockResolvedValue(undefined);
+      const resets = vi.spyOn(proto, 'firePendingAttentionResets').mockResolvedValue(undefined);
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      try {
+        await doInstance.alarm();
+      } finally {
+        error.mockRestore();
+      }
+
+      expect(ready).toHaveBeenCalledTimes(1);
+      expect(resets).toHaveBeenCalledTimes(1);
+      expect(ctx.storage.setAlarm).toHaveBeenCalled();
+      expect(error).toHaveBeenCalledWith('User connection alarm phase failed', {
+        phase: 'recheck_web_grants',
+        errorClass: 'Error',
+      });
+    });
+  });
+
   describe('subscribe/unsubscribe', () => {
     it('sends subscribe to owning CLI when web subscribes', async () => {
       const { doInstance, mockCtx } = setup();
@@ -7228,6 +7301,25 @@ describe('UserConnectionDO', () => {
 
       const msgs = allSent(webWs);
       expect(msgs.some((m: Record<string, unknown>) => m.event === 'cli.disconnected')).toBe(true);
+      expect(cliWs.close).toHaveBeenCalledWith(1011, 'Connection error');
+    });
+
+    it('answers a peer close with its own code', async () => {
+      const { doInstance, mockCtx } = setup();
+      const webWs = addWebSocket(mockCtx);
+
+      await doInstance.webSocketClose(webWs as never, 4401, 'signed out', true);
+
+      expect(webWs.close).toHaveBeenCalledWith(4401, 'signed out');
+    });
+
+    it('replaces a close code a frame cannot carry with 1000', async () => {
+      const { doInstance, mockCtx } = setup();
+      const webWs = addWebSocket(mockCtx);
+
+      await doInstance.webSocketClose(webWs as never, 1005, '', false);
+
+      expect(webWs.close).toHaveBeenCalledWith(1000, '');
     });
 
     it('CLI response for unknown correlation ID is a no-op', async () => {

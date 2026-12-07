@@ -1208,6 +1208,43 @@ describe('hours the rollups have not built yet', () => {
     ).resolves.toBe(1);
   });
 
+  test('fall back to the built hours when the live read runs out of time', async () => {
+    await insertUsageHourly({
+      hour: '2026-12-15T10:00:00.000Z',
+      userNumericId: user.user_numeric_id,
+      requestCount: 4,
+    });
+    await insertRawUsage({
+      createdAt: '2026-12-15T12:10:00.000Z',
+      userId: user.id,
+      organizationId: null,
+    });
+    const today = { startDate: '2026-12-15T00:00:00.000Z', endDate: '2026-12-16T00:00:00.000Z' };
+    await expect(requestCount(today)).resolves.toBe(5);
+    process.env.USAGE_QUERY_TIMEOUT_USER_MS = '1000';
+    const log = jest.mocked(console.log);
+
+    try {
+      // A lock held elsewhere stalls only the live read, until its share of the timeout ends.
+      await db.transaction(async tx => {
+        await tx.execute(sql`LOCK TABLE microdollar_usage IN ACCESS EXCLUSIVE MODE`);
+        await expect(requestCount(today)).resolves.toBe(4);
+        await expect(
+          requestCount({ ...today, startDate: BUILT_UNTIL, granularity: 'hour' })
+        ).resolves.toBe(0);
+      });
+    } finally {
+      delete process.env.USAGE_QUERY_TIMEOUT_USER_MS;
+    }
+    const fallbacks = log.mock.calls
+      .map(([line]) => String(line))
+      .filter(line => line.includes('usage_query_live_fallback'));
+    expect(fallbacks.map(line => JSON.parse(line) as unknown)).toEqual([
+      expect.objectContaining({ route: 'usageAnalytics.getSummary', scope: 'user' }),
+      expect.objectContaining({ route: 'usageAnalytics.getSummary', scope: 'user' }),
+    ]);
+  });
+
   describe('in production', () => {
     beforeEach(() => {
       process.env.VERCEL_ENV = 'production';

@@ -29,7 +29,7 @@ import {
   parentOrganizationJoinCondition,
   parentOrganizationsTable,
 } from '@kilocode/worker-utils/organization-membership';
-import { timedUsageQuery } from '@/lib/usage-query';
+import { isStatementTimeout, timedUsageQuery } from '@/lib/usage-query';
 import { getUsageCoverage, type UsageCoverage } from '@/lib/usage-analytics/coverage';
 import {
   dimensionConditions,
@@ -49,6 +49,7 @@ import {
   usageSourceSql,
   type HourWindow,
   type RollupSegment,
+  type UsageReadMode,
   type UsageRows,
   type UsageSource,
 } from '@/lib/usage-analytics/query';
@@ -222,6 +223,11 @@ function startsBeforeCoverage(filters: UsageAnalyticsFilters, coverage: UsageCov
 // few hours of production usage.
 const MAX_LIVE_MS_IN_PRODUCTION = 8 * 60 * 60 * 1000;
 
+// The share of a read's statement timeout the live read of unbuilt hours may
+// use. A read that runs out of it gets the whole timeout to read the built
+// hours only.
+const LIVE_TIMEOUT_SHARE = 0.5;
+
 /**
  * How many hours after the built ones a read may read live. Unbounded outside
  * production, such as on staging, where the rollup may not run but there is
@@ -381,15 +387,47 @@ async function queryUsage(
       omitErrorMessage: true,
       snapshot: true,
     },
-    async tx => {
+    async (tx, { timeoutMs }) => {
       const ids = await resolveNumericIds(tx, scopeIdsToResolve(filters, ctx.user.id));
       const scope = scopeConditions(filters, ctx.user.id, ids);
       if (!scope) return [];
-      const source = usageSourceSql(await planRows(tx, filters, plan, ctx.user.id), mode => [
-        ...scope,
-        ...dimensionConditions(filters, mode),
-      ]);
-      const result = await tx.execute<Record<string, unknown>>(statement(source));
+      const conditions = (mode: UsageReadMode) => [...scope, ...dimensionConditions(filters, mode)];
+      const rows = await planRows(tx, filters, plan, ctx.user.id);
+      if (rows.live?.kind !== 'unbuilt') {
+        const result = await tx.execute<Record<string, unknown>>(
+          statement(usageSourceSql(rows, conditions))
+        );
+        return result.rows;
+      }
+
+      // Reading the unbuilt hours live scans one row per request, which can be
+      // slow while those rows are not cached. Rather than fail the read, give
+      // the live read part of the time and, when it runs out, read the built
+      // hours only, as before the unbuilt hours were read live.
+      try {
+        return await tx.transaction(async savepoint => {
+          const liveTimeoutMs = Math.trunc(timeoutMs * LIVE_TIMEOUT_SHARE);
+          await savepoint.execute(sql.raw(`SET LOCAL statement_timeout = '${liveTimeoutMs}'`));
+          const result = await savepoint.execute<Record<string, unknown>>(
+            statement(usageSourceSql(rows, conditions))
+          );
+          return result.rows;
+        });
+      } catch (error) {
+        if (!isStatementTimeout(error)) throw error;
+      }
+      console.log(
+        JSON.stringify({
+          type: 'usage_query_live_fallback',
+          route,
+          queryLabel,
+          scope: isOrgScope(filters) ? 'org' : 'user',
+        })
+      );
+      if (rows.rollup.length === 0) return [];
+      const result = await tx.execute<Record<string, unknown>>(
+        statement(usageSourceSql({ rollup: rows.rollup, live: null }, conditions))
+      );
       return result.rows;
     }
   );

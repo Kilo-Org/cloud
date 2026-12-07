@@ -35,7 +35,7 @@ function defaultTimeoutForScope(scope: 'user' | 'org' | 'admin'): number {
 const QUERY_CANCELED = '57014';
 
 /** Whether `error`, or an error it wraps, is PostgreSQL cancelling a statement, as `statement_timeout` does. */
-function isStatementTimeout(error: unknown): boolean {
+export function isStatementTimeout(error: unknown): boolean {
   let current = error;
   for (let depth = 0; depth < 3 && typeof current === 'object' && current !== null; depth++) {
     if ('code' in current && current.code === QUERY_CANCELED) return true;
@@ -46,7 +46,7 @@ function isStatementTimeout(error: unknown): boolean {
 
 export async function timedUsageQuery<T>(
   params: UsageQueryParams,
-  queryFn: (tx: DbInstance) => Promise<T>
+  queryFn: (tx: DbInstance, options: { timeoutMs: number }) => Promise<T>
 ): Promise<T> {
   const rawTimeout = params.timeoutMs ?? defaultTimeoutForScope(params.scope);
   const timeoutMs = Math.max(0, Math.trunc(rawTimeout));
@@ -64,7 +64,7 @@ export async function timedUsageQuery<T>(
       // SET doesn't accept parameterized values in PostgreSQL; timeoutMs is
       // validated as a finite integer above, so raw interpolation is safe here.
       await tx.execute(sql.raw(`SET LOCAL statement_timeout = '${timeoutMs}'`));
-      return queryFn(tx as unknown as DbInstance);
+      return queryFn(tx as unknown as DbInstance, { timeoutMs });
     }, config);
 
     rowCount = Array.isArray(result) ? result.length : 1;

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
+  BITBUCKET_CODE_REVIEW_SCOPES,
   GATEWAY_CI_BOTS,
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
   UTS_MINT_DEPLOYMENTS,
@@ -35,7 +36,7 @@ import {
 } from './worker-configs';
 import { webClientKeys } from '../../src/bff/client-auth';
 import { botTokenPolicies } from '../../src/bot-token/policy';
-import { workflowTokenPolicies } from '../../src/workflow-grants/policy';
+import { workflowTokenPolicies, workflowTokenPoliciesFor } from '../../src/workflow-grants/policy';
 import { HYPERDRIVE_CONFIG_IDS, IMPORT_HYPERDRIVE_CONFIG_IDS } from '../../src/rotation/config';
 import { TICKET_REDEEMERS } from '../../src/tickets/routes';
 
@@ -978,23 +979,43 @@ describe('the UTS configs themselves', () => {
     }
   });
 
-  it('accepts only the production GitLab git-forge workflow-token policy', () => {
+  it('accepts only the production GitLab and Bitbucket git-forge workflow-token policy', () => {
     const VarsSchema = z
       .object({
         vars: z.object({ WORKFLOW_TOKEN_POLICIES: z.string().optional() }).optional(),
       })
       .loose();
     const mint = experimental_readRawConfig({ config: join(repoRoot, MINT_CONFIG) }).rawConfig;
-    expect(workflowTokenPolicies(VarsSchema.parse(mint).vars ?? {}, utsScopeEntry)).toEqual({
+    const loaded = workflowTokenPolicies(VarsSchema.parse(mint).vars ?? {}, utsScopeEntry);
+    expect(loaded).toEqual({
       status: 'on',
       policies: [
         {
           workload: 'web',
           purpose: 'git-forge',
-          scopes: ['git-token-service:gitlab.credentials.read'],
+          scopes: [
+            'git-token-service:gitlab.credentials.read',
+            'git-token-service:bitbucket.code-review.pull-request',
+            'git-token-service:bitbucket.code-review.webhooks.ensure',
+            'git-token-service:bitbucket.code-review.webhooks.delete',
+          ],
         },
       ],
     });
+    if (loaded.status !== 'on') throw new Error('expected the production policy to load');
+    for (const scope of [
+      'git-token-service:gitlab.credentials.read',
+      ...Object.values(BITBUCKET_CODE_REVIEW_SCOPES),
+    ]) {
+      expect(workflowTokenPoliciesFor(loaded.policies, 'web', scope)).toEqual(['git-forge']);
+    }
+    expect(
+      workflowTokenPoliciesFor(
+        loaded.policies,
+        'web',
+        'git-token-service:github-user-authorizations.read'
+      )
+    ).toEqual([]);
     const staging = z.object({ env: z.object({ staging: z.unknown() }) }).parse(mint).env.staging;
     expect(workflowTokenPolicies(VarsSchema.parse(staging).vars ?? {}, utsScopeEntry)).toEqual({
       status: 'off',

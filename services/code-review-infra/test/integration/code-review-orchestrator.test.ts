@@ -95,10 +95,7 @@ function codeReview(overrides: Partial<CodeReview> = {}): CodeReview {
 
 let signer: TestSigner;
 
-async function signedReviewHeaders(
-  route: ReviewRouteName,
-  init?: RequestInit
-): Promise<Headers> {
+async function signedReviewHeaders(route: ReviewRouteName, init?: RequestInit): Promise<Headers> {
   const token = await signToken(
     signer,
     serviceClaims({

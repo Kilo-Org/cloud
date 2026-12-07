@@ -106,6 +106,35 @@ async function rotatedFamily(tx: UtsDb, tokenHash: Uint8Array, lock: boolean) {
   return row;
 }
 
+/**
+ * Whether a device-approved family still holds its selected organization's SSO authority. The
+ * family carries no activation of its own, so it binds to the browser session that approved it:
+ * rotating the organization's current activation then invalidates the family.
+ */
+export async function deviceFamilyOrgAuthorityIsCurrent(
+  tx: UtsDb,
+  family: {
+    accountId: string;
+    orgId: string | null;
+    amr: string[];
+    browserSessionId: string | null;
+  }
+): Promise<boolean> {
+  if (family.orgId === null || !family.amr.includes('device_grant')) return true;
+  const requirement = await selectedOrgSsoRequirement(tx, family.accountId, family.orgId);
+  if (requirement === 'not_member') return false;
+  if (requirement !== 'required') return true;
+  return (
+    family.browserSessionId !== null &&
+    (await browserSessionSatisfiesOrgSso(
+      tx,
+      family.browserSessionId,
+      family.accountId,
+      family.orgId
+    ))
+  );
+}
+
 export async function refreshThirdParty(
   tx: UtsDb,
   input: ThirdPartyRefreshInput
@@ -169,24 +198,8 @@ export async function refreshThirdParty(
   }
   if (!grant.live || grant.clientId !== input.clientId)
     return { outcome: 'invalid_grant', feedEntries: [] };
-  if (grant.orgId !== null && grant.amr.includes('device_grant')) {
-    // A device family carries no activation of its own, so bind it to the approving browser
-    // session: rotating the organization's current activation then invalidates the refresh.
-    const requirement = await selectedOrgSsoRequirement(tx, grant.accountId, grant.orgId);
-    if (
-      requirement === 'not_member' ||
-      (requirement === 'required' &&
-        (grant.browserSessionId === null ||
-          !(await browserSessionSatisfiesOrgSso(
-            tx,
-            grant.browserSessionId,
-            grant.accountId,
-            grant.orgId
-          ))))
-    ) {
-      return { outcome: 'invalid_grant', feedEntries: [] };
-    }
-  }
+  if (!(await deviceFamilyOrgAuthorityIsCurrent(tx, grant)))
+    return { outcome: 'invalid_grant', feedEntries: [] };
   const chosen = selectTokenScopes(grant.scopes, input, null);
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };
 

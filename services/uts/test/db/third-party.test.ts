@@ -352,6 +352,9 @@ describe('third-party device approval and redemption', () => {
         resources: null,
       })
     ).toMatchObject({ outcome: 'issued', familyId: pending.deviceCodeId });
+    expect(
+      await grants.introspect({ tokenHash: refreshedTokenHash, clientId, proof: null })
+    ).toMatchObject({ outcome: 'active' });
     // Re-enabling the connection rotates its activation while keeping its ids, so the device
     // refresh must stop minting without a new SSO approval.
     for (const status of ['inactive', 'active']) {
@@ -370,6 +373,9 @@ describe('third-party device approval and redemption', () => {
         resources: null,
       })
     ).toEqual({ outcome: 'invalid_grant', feedEntries: [] });
+    expect(
+      await grants.introspect({ tokenHash: refreshedTokenHash, clientId, proof: null })
+    ).toEqual({ outcome: 'inactive' });
   });
 });
 

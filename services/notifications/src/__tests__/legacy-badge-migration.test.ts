@@ -1,10 +1,7 @@
 import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
 
-import {
-  NotificationChannelDO,
-  type NotificationChannelSqlDO,
-} from '../dos/NotificationChannelDO';
+import { NotificationChannelDO, type NotificationChannelSqlDO } from '../dos/NotificationChannelDO';
 
 const MIGRATION_KEY = 'meta:migrated_v1';
 const FROZEN_KEY = 'meta:frozen_for_v2';

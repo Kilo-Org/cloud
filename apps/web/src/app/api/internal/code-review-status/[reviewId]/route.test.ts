@@ -2,6 +2,8 @@ import { describe, expect, it, jest, afterEach, beforeEach } from '@jest/globals
 import type { NextRequest } from 'next/server';
 import type * as nextServerModule from 'next/server';
 import type * as codeReviewsDbModule from '@/lib/code-reviews/db/code-reviews';
+import type * as recordPublicationOutcomeModule from '@/lib/code-reviews/summary/record-publication-outcome';
+import type * as publicationStatusModule from '@/lib/code-reviews/summary/publication-status';
 import { gitLabPublicationMarker } from '@/lib/code-reviews/summary/gitlab-publication-marker';
 import type * as analyticsDbModule from '@/lib/code-reviews/analytics/db';
 import type * as platformIntegrationsModule from '@/lib/integrations/db/platform-integrations';
@@ -124,6 +126,10 @@ const mockClassifyCodeReviewPublication = jest.fn<any>();
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mockRecordCodeReviewPublicationOutcome = jest.fn<any>();
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
+const mockGetCodeReviewAttemptPublicationStatus = jest.fn<any>();
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const mockClaimCodeReviewAttemptPublicationOutcome = jest.fn<any>();
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mockResolveConfirmedReviewThreads = jest.fn<any>();
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mockVerifyBitbucketReviewSummaryForCompletion = jest.fn<any>();
@@ -176,6 +182,10 @@ jest.mock('@/lib/code-reviews/db/code-reviews', () => ({
   createInfraRetryAttemptIfMissing: mockCreateInfraRetryAttemptIfMissing,
   setCodeReviewCouncilResult: mockSetCodeReviewCouncilResult,
   recordCodeReviewAttemptPublicationStatus: mockRecordCodeReviewAttemptPublicationStatus,
+  getCodeReviewAttemptPublicationStatus: (...args: unknown[]) =>
+    mockGetCodeReviewAttemptPublicationStatus(...args),
+  claimCodeReviewAttemptPublicationOutcome: (...args: unknown[]) =>
+    mockClaimCodeReviewAttemptPublicationOutcome(...args),
   failCodeReviewAttemptAndParentForMissingPublication:
     mockFailCodeReviewAttemptAndParentForMissingPublication,
 }));
@@ -564,6 +574,8 @@ beforeEach(async () => {
   mockSetCodeReviewCouncilResult.mockResolvedValue(undefined);
   mockRecordCodeReviewAttemptPublicationStatus.mockResolvedValue('recorded');
   mockRecordCodeReviewPublicationOutcome.mockResolvedValue('recorded');
+  mockGetCodeReviewAttemptPublicationStatus.mockResolvedValue(null);
+  mockClaimCodeReviewAttemptPublicationOutcome.mockResolvedValue('recorded');
   mockClassifyCodeReviewPublication.mockImplementation((observation: { kind: string }) => {
     if (observation.kind === 'not_applicable') return 'not_applicable';
     if (observation.kind === 'unknown') return 'unknown';
@@ -5533,6 +5545,115 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       expect(mockRecordCodeReviewPublicationOutcome).toHaveBeenCalled();
       expect(mockClassifyCodeReviewPublication).not.toHaveBeenCalled();
       expect(mockUpdateKiloReviewComment).not.toHaveBeenCalled();
+    });
+
+    describe('GitHub summary re-read', () => {
+      const actualPublicationOutcome = jest.requireActual<typeof recordPublicationOutcomeModule>(
+        '@/lib/code-reviews/summary/record-publication-outcome'
+      );
+      const actualPublicationStatus = jest.requireActual<typeof publicationStatusModule>(
+        '@/lib/code-reviews/summary/publication-status'
+      );
+      const markedSummary =
+        '<!-- kilo-review -->\n## Code Review Summary\n\n**Status:** No Issues Found';
+
+      function useRealPublicationOutcome() {
+        mockRecordCodeReviewPublicationOutcome.mockImplementation(
+          actualPublicationOutcome.recordCodeReviewPublicationOutcome
+        );
+        mockClassifyCodeReviewPublication.mockImplementation(
+          actualPublicationStatus.classifyCodeReviewPublication
+        );
+      }
+
+      async function postWithRecheck(options: {
+        first: () => Promise<{ commentId: number; body: string } | null>;
+        second: () => Promise<{ commentId: number; body: string } | null>;
+      }) {
+        const firstLookup = Promise.withResolvers<void>();
+        mockFindKiloReviewComment
+          .mockImplementationOnce(async () => {
+            firstLookup.resolve();
+            return options.first();
+          })
+          .mockImplementation(() => options.second());
+
+        const responsePromise = POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+        // Wait for the first lookup, then await the response. The helper's real
+        // two-second re-read delay is part of that response time.
+        await firstLookup.promise;
+
+        return {
+          response: await responsePromise,
+          publicationEvents: (
+            jest.requireMock('@kilocode/web-shared/lib/utils.server') as {
+              logExceptInTest: jest.Mock;
+            }
+          ).logExceptInTest.mock.calls.filter(([message]) =>
+            String(message).includes('code_review_github_')
+          ),
+        };
+      }
+
+      it('records published when the summary appears on the bounded re-read', async () => {
+        mockGetCodeReviewById.mockResolvedValue(
+          makeReview({ previous_summary_body: null, previous_summary_observed: true })
+        );
+        useRealPublicationOutcome();
+
+        const { response, publicationEvents } = await postWithRecheck({
+          first: async () => null,
+          second: async () => ({ commentId: 99, body: markedSummary }),
+        });
+
+        expect(response.status).toBe(200);
+        expect(mockClaimCodeReviewAttemptPublicationOutcome).toHaveBeenCalledTimes(1);
+        expect(mockClaimCodeReviewAttemptPublicationOutcome).toHaveBeenCalledWith({
+          attemptId,
+          reviewId: REVIEW_ID,
+          status: 'published',
+          sentence: null,
+        });
+        expect(publicationEvents).toHaveLength(1);
+        expect(publicationEvents[0]?.[0]).toBe(
+          '[code-review-status] code_review_github_publication_published'
+        );
+        expect(publicationEvents[0]?.[1]).toEqual(
+          expect.objectContaining({ recheck: true, publicationStatus: 'published' })
+        );
+        expect(mockFindKiloReviewComment.mock.invocationCallOrder[1]).toBeLessThan(
+          mockClaimCodeReviewAttemptPublicationOutcome.mock.invocationCallOrder[0]
+        );
+      }, 20_000);
+
+      it('records missing with the existing sentence when both lookups find nothing', async () => {
+        mockGetCodeReviewById.mockResolvedValue(
+          makeReview({ previous_summary_body: null, previous_summary_observed: true })
+        );
+        useRealPublicationOutcome();
+
+        const { response, publicationEvents } = await postWithRecheck({
+          first: async () => null,
+          second: async () => null,
+        });
+
+        expect(response.status).toBe(200);
+        expect(mockClaimCodeReviewAttemptPublicationOutcome).toHaveBeenCalledWith({
+          attemptId,
+          reviewId: REVIEW_ID,
+          status: 'missing',
+          sentence: actualPublicationOutcome.CODE_REVIEW_PUBLICATION_MISSING_SENTENCE,
+        });
+        // A confirmed miss stays a record-only outcome on GitHub.
+        expect(mockFailCodeReviewAttemptAndParentForMissingPublication).not.toHaveBeenCalled();
+        expect(publicationEvents).toHaveLength(1);
+        expect(publicationEvents[0]?.[1]).toEqual(
+          expect.objectContaining({
+            event: 'code_review_github_summary_missing',
+            recheck: true,
+          })
+        );
+      }, 20_000);
     });
 
     it('returns a retryable 500 when the GitLab summary observation fails', async () => {

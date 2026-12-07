@@ -74,6 +74,8 @@ export type CodeReviewPublicationOutcomeLog = {
   outcome: CodeReviewPublicationOutcome;
   publicationStatus: CodeReviewPublicationStatus;
   reason?: string;
+  /** Set when a bounded re-read after a summary miss decided the outcome. */
+  recheck?: boolean;
   reviewId: string;
   attemptId: string;
 };
@@ -85,6 +87,7 @@ export function codeReviewPublicationOutcomeLog(input: {
   attemptId: string;
   /** Overrides the status default, for a provider-specific unverified reason. */
   reason?: string;
+  recheck?: boolean;
 }): CodeReviewPublicationOutcomeLog {
   const mapping = publicationOutcomeForStatus(input.status);
   const reason = input.reason ?? mapping.reason;
@@ -94,6 +97,7 @@ export function codeReviewPublicationOutcomeLog(input: {
     outcome: mapping.outcome,
     publicationStatus: input.status,
     ...(reason === null ? {} : { reason }),
+    ...(input.recheck === undefined ? {} : { recheck: input.recheck }),
     reviewId: input.reviewId,
     attemptId: input.attemptId,
   };
@@ -105,6 +109,7 @@ export function logCodeReviewPublicationOutcome(input: {
   reviewId: string;
   attemptId: string;
   reason?: string;
+  recheck?: boolean;
 }): void {
   const event = codeReviewPublicationOutcomeLog(input);
   logExceptInTest(`[code-review-status] ${event.event}`, {
@@ -113,6 +118,7 @@ export function logCodeReviewPublicationOutcome(input: {
     outcome: event.outcome,
     publicationStatus: event.publicationStatus,
     ...(event.reason === undefined ? {} : { reason: event.reason }),
+    ...(event.recheck === undefined ? {} : { recheck: event.recheck }),
     reviewId: event.reviewId,
     attemptId: event.attemptId,
   });

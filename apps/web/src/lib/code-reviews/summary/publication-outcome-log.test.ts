@@ -133,4 +133,24 @@ describe('logCodeReviewPublicationOutcome', () => {
       }
     );
   });
+
+  it('marks the one event of an attempt that a bounded re-read decided', () => {
+    const { logExceptInTest } = jest.requireMock('@kilocode/web-shared/lib/utils.server') as {
+      logExceptInTest: jest.Mock;
+    };
+    logExceptInTest.mockClear();
+
+    logCodeReviewPublicationOutcome({
+      ...BASE,
+      provider: 'github',
+      status: CodeReviewPublicationStatus.Published,
+      recheck: true,
+    });
+
+    expect(logExceptInTest).toHaveBeenCalledTimes(1);
+    expect(logExceptInTest).toHaveBeenCalledWith(
+      '[code-review-status] code_review_github_publication_published',
+      expect.objectContaining({ recheck: true, publicationStatus: 'published' })
+    );
+  });
 });

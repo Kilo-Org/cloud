@@ -19,8 +19,9 @@ import { createThirdPartyRefresh } from '../../grants/third-party-family';
 import { recordDeviceSignIn } from '../../notices/sign-in';
 import { feedEntriesOfTransaction } from '../../revocation/store';
 import {
-  selectedOrgAuthorityIsCurrent,
+  browserSessionSatisfiesOrgSso,
   selectedOrgSsoFromBrowser,
+  selectedOrgSsoRequirement,
 } from '../../subjects/selected-sso';
 import { declaresDeviceGrant } from '../../third-party/store';
 import { base64url } from '../../token/credentials';
@@ -300,15 +301,19 @@ async function exchangeThirdPartyDeviceCode(
       return { outcome: 'invalid_grant', feedEntries: [] };
     }
   }
-  if (
-    orgId !== null &&
-    !(await selectedOrgAuthorityIsCurrent(tx, accountId, orgId, {
-      connection: family.connection,
-      organization: family.organization,
-      activation: family.activation,
-    }))
-  ) {
-    return { outcome: 'invalid_grant', feedEntries: [] };
+  if (orgId !== null) {
+    // The authorization-code contract stores the activation on the code; a device family carries
+    // the browser session that approved it instead, so re-check that same session's SSO proof
+    // against the organization's current connection (the join is activation-bound).
+    const requirement = await selectedOrgSsoRequirement(tx, accountId, orgId);
+    if (
+      requirement === 'not_member' ||
+      (requirement === 'required' &&
+        (family.browserSessionId === null ||
+          !(await browserSessionSatisfiesOrgSso(tx, family.browserSessionId, accountId, orgId))))
+    ) {
+      return { outcome: 'invalid_grant', feedEntries: [] };
+    }
   }
   const { active, role } = await grantAuthority(tx, accountId, orgId);
   if (!active) return { outcome: 'invalid_grant', feedEntries: [] };

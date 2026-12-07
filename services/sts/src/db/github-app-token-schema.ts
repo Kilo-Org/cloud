@@ -18,7 +18,8 @@ export const githubAppToken = sqliteTable(
   {
     slot: integer('slot').primaryKey({ autoIncrement: true }),
     workload: text('workload').notNull(),
-    runId: text('run_id').notNull(),
+    /** The GitHub run the mint belongs to; null for a Vercel deployment, which names no run. */
+    runId: text('run_id'),
     runAttempt: text('run_attempt'),
     /** The policy's installation name, then the repositories and permissions as JSON. */
     installation: text('installation').notNull(),

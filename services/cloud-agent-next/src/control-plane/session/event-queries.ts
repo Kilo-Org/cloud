@@ -21,7 +21,7 @@ import {
   type InsertEventParams,
   type UpsertEventParams,
 } from '../../session/queries/events.js';
-import type { StoredEvent } from '../../websocket/types.js';
+import { MAX_STREAM_FILTER_VALUES, type StoredEvent } from '../../websocket/types.js';
 import { createSessionCostTotals } from './cost-total.js';
 import { eventMutationCursor, events } from './sqlite-schema.js';
 
@@ -39,6 +39,12 @@ const columns = {
   mutation_cursor: events.mutation_cursor,
 };
 
+/** The /stream parser bounds these lists; SQLite has a bound-parameter limit too. */
+function assertFilterBounds(label: string, values: readonly string[]): void {
+  if (values.length > MAX_STREAM_FILTER_VALUES)
+    throw new RangeError(`${label} filter exceeds ${MAX_STREAM_FILTER_VALUES} values`);
+}
+
 function conditions(filters: EventQueryFilters): SQL[] {
   const result: SQL[] = [];
   if (filters.fromId !== undefined) result.push(gt(events.id, filters.fromId));
@@ -47,9 +53,14 @@ function conditions(filters: EventQueryFilters): SQL[] {
     result.push(gt(events.mutation_cursor, filters.afterCursor));
   if (filters.throughCursor !== undefined)
     result.push(lte(events.mutation_cursor, filters.throughCursor));
-  if (filters.executionIds?.length) result.push(inArray(events.execution_id, filters.executionIds));
-  if (filters.eventTypes?.length)
+  if (filters.executionIds?.length) {
+    assertFilterBounds('executionIds', filters.executionIds);
+    result.push(inArray(events.execution_id, filters.executionIds));
+  }
+  if (filters.eventTypes?.length) {
+    assertFilterBounds('eventTypes', filters.eventTypes);
     result.push(inArray(events.stream_event_type, filters.eventTypes));
+  }
   if (filters.startTime !== undefined) result.push(gte(events.timestamp, filters.startTime));
   if (filters.endTime !== undefined) result.push(lte(events.timestamp, filters.endTime));
   if (filters.materialized) {

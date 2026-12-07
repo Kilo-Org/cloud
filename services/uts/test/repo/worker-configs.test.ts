@@ -35,6 +35,7 @@ import {
 } from './worker-configs';
 import { webClientKeys } from '../../src/bff/client-auth';
 import { botTokenPolicies } from '../../src/bot-token/policy';
+import { workflowTokenPolicies } from '../../src/workflow-grants/policy';
 import { HYPERDRIVE_CONFIG_IDS, IMPORT_HYPERDRIVE_CONFIG_IDS } from '../../src/rotation/config';
 import { TICKET_REDEEMERS } from '../../src/tickets/routes';
 
@@ -975,6 +976,29 @@ describe('the UTS configs themselves', () => {
       const loaded = botTokenPolicies(VarsSchema.parse(block).vars ?? {}, utsScopeEntry);
       expect(loaded.status).not.toBe('misconfigured');
     }
+  });
+
+  it('accepts only the production GitLab git-forge workflow-token policy', () => {
+    const VarsSchema = z
+      .object({
+        vars: z.object({ WORKFLOW_TOKEN_POLICIES: z.string().optional() }).optional(),
+      })
+      .loose();
+    const mint = experimental_readRawConfig({ config: join(repoRoot, MINT_CONFIG) }).rawConfig;
+    expect(workflowTokenPolicies(VarsSchema.parse(mint).vars ?? {}, utsScopeEntry)).toEqual({
+      status: 'on',
+      policies: [
+        {
+          workload: 'web',
+          purpose: 'git-forge',
+          scopes: ['git-token-service:gitlab.credentials.read'],
+        },
+      ],
+    });
+    const staging = z.object({ env: z.object({ staging: z.unknown() }) }).parse(mint).env.staging;
+    expect(workflowTokenPolicies(VarsSchema.parse(staging).vars ?? {}, utsScopeEntry)).toEqual({
+      status: 'off',
+    });
   });
 
   it('leave login rotation off and bind the rotation pools and separate import config', () => {

@@ -3588,7 +3588,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       };
       await this.writeAllocation(state);
       await this.writeProviderPin(pin);
-      await this.armAlarm(state);
+      await this.armAlarmOnColdStart(state);
       return;
     }
     await migrate(this.db, migrations);
@@ -3652,6 +3652,20 @@ export class SandboxControlV2 extends DurableObject<Env> {
         });
       }
     }
+    await this.armAlarmOnColdStart(state);
+  }
+
+  /**
+   * A cold start runs in the constructor, before the alarm handler of a wake.
+   * `armAlarm` would replace that pending alarm with a freshly computed instant
+   * (for example the 10 s create retry of a stopped allocation), and the
+   * platform cancels a delivery whose alarm was replaced. Every wake for that
+   * alarm then cancels again, so the handler never runs. Arm only a missing
+   * alarm, which is the documented constructor rule and still recovers an
+   * object whose alarm was lost.
+   */
+  private async armAlarmOnColdStart(state: AllocationState): Promise<void> {
+    if ((await this.ctx.storage.getAlarm()) !== null) return;
     await this.armAlarm(state);
   }
 
@@ -9405,11 +9419,16 @@ export class SandboxControlV2 extends DurableObject<Env> {
       this.earliestPendingWorkspaceStopAt(),
       this.nextWorkspaceArtifactOrphanSweepAt(),
     ].filter((at): at is number => at !== null);
+    // Each write replaces the pending alarm, and a replacement that lands while
+    // that alarm is due cancels its delivery. Write only when the instant
+    // changes; `getAlarm` is null inside the handler, so its re-arm still runs.
+    const existing = await this.ctx.storage.getAlarm();
     if (candidates.length === 0) {
-      await this.ctx.storage.deleteAlarm();
+      if (existing !== null) await this.ctx.storage.deleteAlarm();
       return;
     }
-    await this.ctx.storage.setAlarm(Math.min(...candidates));
+    const at = Math.min(...candidates);
+    if (existing !== at) await this.ctx.storage.setAlarm(at);
   }
 
   private sandboxTimers(): SandboxTimers {

@@ -4109,11 +4109,17 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       await sandboxGrantRetryAt(this.ctx.storage),
       this.wakeups.nextAt(),
     ].filter((value): value is number => value !== null);
+    // A write replaces the pending alarm, and the runtime cancels a delivery
+    // whose alarm was replaced ("alarm handler canceled with
+    // requestScheduledAlarm"). Write only when the instant changes; `getAlarm`
+    // is null inside the handler, so its re-arm still runs.
+    const existing = await this.ctx.storage.getAlarm();
     if (candidates.length === 0) {
-      await this.ctx.storage.deleteAlarm();
+      if (existing !== null) await this.ctx.storage.deleteAlarm();
       return;
     }
-    await this.ctx.storage.setAlarm(Math.min(...candidates));
+    const at = Math.min(...candidates);
+    if (existing !== at) await this.ctx.storage.setAlarm(at);
     if (
       (statusDueAt !== null && statusDueAt <= Date.now()) ||
       (harnessDueAt !== null && harnessDueAt <= Date.now())

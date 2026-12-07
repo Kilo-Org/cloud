@@ -1110,6 +1110,9 @@ describe('SandboxControlV2 allocation lifecycle', () => {
     await runInDurableObject(stub, async (_instance, state) => {
       if (!deadline.allocation) throw new Error('Missing allocation snapshot');
       drizzle(state.storage).update(allocationTable).set(deadline.allocation).run();
+      // A cold start keeps an alarm that is already set, so the reconstruction
+      // path this test covers starts with the alarm lost.
+      await state.storage.deleteAlarm();
     });
     await evictDurableObject(stub);
     await runInDurableObject(stub, async (instance, state) => {
@@ -2688,6 +2691,37 @@ describe('SandboxControlV2 allocation lifecycle', () => {
     const view = (await stub.status({ sessionId: 'workspace_cold_retry' })).view;
     expect(view.state).not.toBe('failed');
   }, 20_000);
+});
+
+describe('SandboxControlV2 cold-start alarm', () => {
+  it('keeps the alarm that woke the object instead of re-arming it', async () => {
+    const provider = createFakeProvider();
+    const stub = await startAllocation(provider, { preparingRoute: 'waiting' });
+    await awaitStarting(provider, stub);
+    // The allocation owns its own deadlines, so an unconditional constructor
+    // re-arm would replace this pending alarm and cancel its delivery.
+    const pending = Date.now() + 5 * MINUTE;
+    await runInDurableObject(stub, (_instance, state) => state.storage.setAlarm(pending));
+
+    await evictDurableObject(stub);
+    await readState(stub);
+
+    expect(await readAlarm(stub)).toBe(pending);
+  });
+
+  it('arms a missing alarm on a cold start', async () => {
+    const provider = createFakeProvider();
+    const stub = await startAllocation(provider, { preparingRoute: 'waiting' });
+    await awaitStarting(provider, stub);
+    const armed = await readAlarm(stub);
+    expect(armed).not.toBeNull();
+    await runInDurableObject(stub, (_instance, state) => state.storage.deleteAlarm());
+
+    await evictDurableObject(stub);
+    await readState(stub);
+
+    expect(await readAlarm(stub)).toBe(armed);
+  });
 });
 
 describe('SandboxControlV2 allocation egress policy', () => {

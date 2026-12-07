@@ -1,7 +1,6 @@
 import { and, eq, gte, lt, sql, type SQL } from 'drizzle-orm';
 
 import {
-  microdollar_usage,
   routing_usage_hourly,
   routing_usage_hourly_hours,
   usage_hourly,

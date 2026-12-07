@@ -632,6 +632,24 @@ describe('upstream failures', () => {
     expect(lines[1]).toMatchObject({ reason, code: logCode });
   });
 
+  it('releases the caller slot when upstream setup times out', async () => {
+    let calls = 0;
+    const { egress, lines } = setup({
+      limits: { orgPerMinute: 100, callerPerMinute: 100, maxInFlightPerCaller: 1 },
+      forward: async () => {
+        calls += 1;
+        if (calls === 1) throw new UpstreamError('timeout');
+        return new Response('ok', { status: 200 });
+      },
+    });
+    const first = await egress(request());
+
+    expect(first.status).toBe(504);
+    expect(first.headers.get(GITHUB_EGRESS_REFUSAL_HEADER)).toBe('egress_timeout');
+    expect(lines[1]).toMatchObject({ code: 'upstream_timeout' });
+    expect((await egress(request())).status).toBe(200);
+  });
+
   it('returns the refusal without destroying the caller body when the upstream closes mid-upload', async () => {
     const received = Promise.withResolvers<void>();
     const server = createServer(request => {

@@ -58,16 +58,18 @@ limit key; it grants and denies nothing. A missing or malformed value is `400`.
 | Per caller, all its organizations | 6000 requests/minute | The design's original 10:1 caller-to-organization ratio |
 | In-flight per caller | 32 | The approved design's bound, the same as the GitHub relay's |
 | Streamed response | 64 MiB | The approved design's bound; configurable |
-| Connect / upload idle | 10 s | The approved design's connect bound |
+| Setup / upload idle | 10 s | Agent queueing, TCP connect, TLS and an idle upload; the approved design's connect bound |
 | Response headers after upload | 25 s | The approved design's upstream deadline, below the client's 30 s timeout |
+| Request head | 10 s threshold | Node checks connections every 30 s, so an incomplete head can close after about 40 s |
 
-DNS resolution, connect and an idle upload have their own bounds. The 25 s deadline starts when the
-upload finishes and covers the wait for response headers, so a healthy long upload is not cut off.
-The caller limit must be greater than the organization limit, and the process refuses to start
-otherwise. Every value is configuration. A limit refusal is `503` with `Retry-After` and
-`Kilo-Egress-Refusal: egress_unavailable`, because the client's closed reason set has no separate
-rate-limit member. The counters are per process, so two instances enforce at most twice the
-configured value in aggregate.
+The setup deadline starts when the request is created and clears after TLS is ready, so a full
+connection pool or a stalled connect ends with the typed 504. DNS has its own deadline. The 25 s
+deadline starts when the upload finishes and covers the wait for response headers, so a healthy
+long upload is not cut off. The caller limit must be greater than the organization limit, and the
+process refuses to start otherwise. Every value is configuration. A limit refusal is `503` with
+`Retry-After` and `Kilo-Egress-Refusal: egress_unavailable`, because the client's closed reason set
+has no separate rate-limit member. The counters are per process, so two instances enforce at most
+twice the configured value in aggregate.
 
 ## Logs
 
@@ -80,7 +82,9 @@ such as `org_malformed`, `rate_limited_org`, `tls_failed`, `response_reset`, `cl
 failure writes `github_egress_listen_failed`; a later server error writes
 `github_egress_server_error`; a handler throw writes `github_egress_internal_error`. The denial
 event drives the CloudWatch metric filter and alarm in the CloudFormation stack; the request id
-correlates the line with the caller's Axiom line.
+correlates the line with the caller's Axiom line. A transfer that fails the response-size cap and
+then sees the caller close before the reader observes the error can write `response_too_large` and
+a second `client_closed` line. No other transfer writes two denial lines.
 
 ## Configuration
 
@@ -95,7 +99,7 @@ Non-secret environment variables. The process refuses to start when a value is i
 | `GITHUB_EGRESS_ORG_REQUESTS_PER_MINUTE` | `600` | Per-organization limit |
 | `GITHUB_EGRESS_CALLER_REQUESTS_PER_MINUTE` | `6000` | Per-caller limit; must be greater than the organization limit |
 | `GITHUB_EGRESS_MAX_IN_FLIGHT_PER_CALLER` | `32` | Concurrent upstream exchanges per caller |
-| `GITHUB_EGRESS_CONNECT_TIMEOUT_MS` | `10000` | Stalled connect, handshake or upload bound |
+| `GITHUB_EGRESS_CONNECT_TIMEOUT_MS` | `10000` | Setup (queueing, connect, TLS) and upload idle bound |
 | `GITHUB_EGRESS_UPSTREAM_TIMEOUT_MS` | `25000` | Time to upstream response headers, after the upload |
 | `GITHUB_EGRESS_MAX_RESPONSE_BYTES` | `67108864` | Streamed response bound |
 

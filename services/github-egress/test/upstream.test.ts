@@ -1,5 +1,6 @@
 import { once } from 'node:events';
 import {
+  Agent as HttpAgent,
   createServer,
   request as httpRequest,
   type IncomingMessage,
@@ -7,7 +8,8 @@ import {
   type Server,
   type ServerResponse,
 } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { request as httpsRequest } from 'node:https';
+import { createServer as createNetServer, type AddressInfo, type Socket } from 'node:net';
 import { PassThrough } from 'node:stream';
 import { describe, expect, it } from 'vitest';
 import {
@@ -35,6 +37,12 @@ async function close(server: Server): Promise<void> {
 /** Connects the transport's pinned-address request to a local plain-HTTP fixture. */
 function localFactory(port: number): HttpsRequestFactory {
   return options => httpRequest({ ...options, hostname: '127.0.0.1', port, agent: false });
+}
+
+/** Keeps a per-host HTTP agent, so a finished request returns its socket to the pool. */
+function pooledFactory(port: number): HttpsRequestFactory {
+  const agent = new HttpAgent({ keepAlive: true, maxSockets: 64 });
+  return options => httpRequest({ ...options, hostname: '127.0.0.1', port, agent });
 }
 
 function upstreamRequest(overrides: Partial<UpstreamRequest> = {}): UpstreamRequest {
@@ -199,6 +207,141 @@ describe('createUpstream', () => {
 
       await expect(pending).rejects.toMatchObject({ code: 'timeout' });
       expect(Date.now() - started).toBeLessThan(1_000);
+    } finally {
+      body.destroy();
+      await close(server);
+    }
+  });
+
+  it('times out a request queued behind a full socket pool', async () => {
+    const paths: string[] = [];
+    const { server, port } = await listen(request => {
+      paths.push(request.url ?? '');
+    });
+    const forward = createUpstream({
+      resolve: async () => '140.82.112.3',
+      request: pooledFactory(port),
+      connectTimeoutMs: 100,
+      upstreamTimeoutMs: 10_000,
+    });
+    try {
+      const held = Array.from({ length: 64 }, () => forward(upstreamRequest(), NO_HOOKS));
+      await expect(
+        forward(upstreamRequest({ path: '/late-start' }), NO_HOOKS)
+      ).rejects.toMatchObject({ code: 'timeout' });
+      server.closeAllConnections();
+      await Promise.allSettled(held);
+      await new Promise(resolve => setTimeout(resolve, 20));
+      // A request that timed out while queued must never reach the origin later.
+      expect(paths).not.toContain('/late-start');
+    } finally {
+      server.closeAllConnections();
+      await close(server);
+    }
+  }, 10_000);
+
+  it('times out a request whose socket never connects', async () => {
+    const forward = createUpstream({
+      resolve: async () => '140.82.112.3',
+      request: options =>
+        httpRequest({
+          ...options,
+          hostname: 'stalled.example.test',
+          lookup: () => undefined,
+          agent: false,
+        }),
+      connectTimeoutMs: 100,
+      upstreamTimeoutMs: 10_000,
+    });
+    const started = Date.now();
+    await expect(forward(upstreamRequest(), NO_HOOKS)).rejects.toMatchObject({ code: 'timeout' });
+    expect(Date.now() - started).toBeLessThan(1_000);
+  });
+
+  it('times out TLS setup that never completes', async () => {
+    const sockets = new Set<Socket>();
+    const server = createNetServer(socket => {
+      sockets.add(socket);
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const port = (server.address() as AddressInfo).port;
+    try {
+      const forward = createUpstream({
+        resolve: async () => '140.82.112.3',
+        request: options => httpsRequest({ ...options, hostname: '127.0.0.1', port }),
+        connectTimeoutMs: 100,
+        upstreamTimeoutMs: 10_000,
+      });
+      const started = Date.now();
+      await expect(forward(upstreamRequest(), NO_HOOKS)).rejects.toMatchObject({ code: 'timeout' });
+      expect(Date.now() - started).toBeLessThan(1_000);
+    } finally {
+      for (const socket of sockets) socket.destroy();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+
+  it('clears the setup bound when a pooled socket is reused', async () => {
+    const ports: Array<number | undefined> = [];
+    const { server, port } = await listen((request, response) => {
+      ports.push(request.socket.remotePort);
+      response.writeHead(200, { 'content-type': 'text/plain' });
+      response.end('ok');
+    });
+    try {
+      const forward = createUpstream({
+        resolve: async () => '140.82.112.3',
+        request: pooledFactory(port),
+        connectTimeoutMs: 50,
+        upstreamTimeoutMs: 5_000,
+      });
+      await expect((await forward(upstreamRequest(), NO_HOOKS)).text()).resolves.toBe('ok');
+      await new Promise(resolve => setTimeout(resolve, 100));
+      await expect((await forward(upstreamRequest(), NO_HOOKS)).text()).resolves.toBe('ok');
+      expect(ports[0]).toBe(ports[1]);
+    } finally {
+      await close(server);
+    }
+  });
+
+  it('does not let the setup bound interrupt a long upload on a reused socket', async () => {
+    const ports: Array<number | undefined> = [];
+    const bodies: string[] = [];
+    const { server, port } = await listen((request, response) => {
+      const chunks: Buffer[] = [];
+      request.on('data', chunk => chunks.push(Buffer.from(chunk)));
+      request.on('end', () => {
+        bodies.push(Buffer.concat(chunks).toString());
+        ports.push(request.socket.remotePort);
+        response.writeHead(200, { 'content-type': 'text/plain' });
+        response.end('accepted');
+      });
+    });
+    const body = new PassThrough();
+    try {
+      const forward = createUpstream({
+        resolve: async () => '140.82.112.3',
+        request: pooledFactory(port),
+        connectTimeoutMs: 50,
+        upstreamTimeoutMs: 50,
+      });
+      await expect((await forward(upstreamRequest(), NO_HOOKS)).text()).resolves.toBe('accepted');
+      const forwarding = forward(
+        upstreamRequest({ method: 'POST', path: '/graphql', body }),
+        NO_HOOKS
+      );
+      // The upload outlives both the setup bound and the response deadline.
+      for (let index = 0; index < 10; index += 1) {
+        body.write('.');
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      body.end();
+      const response = await forwarding;
+      expect(response.status).toBe(200);
+      await expect(response.text()).resolves.toBe('accepted');
+      expect(ports[0]).toBe(ports[1]);
+      expect(bodies[1]).toBe('.'.repeat(10));
     } finally {
       body.destroy();
       await close(server);

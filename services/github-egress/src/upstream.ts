@@ -1,7 +1,9 @@
 import type { ClientRequest, IncomingMessage } from 'node:http';
 import { Agent, request as httpsRequest, type RequestOptions } from 'node:https';
+import type { Socket } from 'node:net';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import type { TLSSocket } from 'node:tls';
 import { DestinationError, isPublicAddress } from './destination';
 
 /** The one request function the transport uses; a test injects a local one. */
@@ -45,7 +47,7 @@ export type UpstreamDeps = {
   /** Resolves a host to one checked address; the process wires `resolveDestination`. */
   resolve: (hostname: string) => Promise<string>;
   request?: HttpsRequestFactory;
-  /** Bounds a stalled connect, handshake or upload. */
+  /** Bounds setup (agent queueing, connect, TLS) and an idle upload. */
   connectTimeoutMs?: number;
   /** Bounds the wait for response headers, counted from the end of the upload. */
   upstreamTimeoutMs?: number;
@@ -167,9 +169,54 @@ export function createUpstream(deps: UpstreamDeps): Upstream {
       let settled = false;
       let upstream: ClientRequest | null = null;
       let deadline: NodeJS.Timeout | null = null;
+      let setup: NodeJS.Timeout | null = null;
+      let watchedSocket: Socket | null = null;
 
+      function clearSetup(): void {
+        if (setup !== null) {
+          clearTimeout(setup);
+          setup = null;
+        }
+      }
+      function setupReady(): void {
+        clearSetup();
+        stopWatching();
+      }
+      function onSocketConnect(): void {
+        if (settled || watchedSocket === null) return;
+        // A TLS socket is ready after the handshake, not at TCP connect. `authorized` flips at
+        // `secureConnect`; a pooled socket has already flipped it.
+        const tls = watchedSocket as Partial<TLSSocket>;
+        if (tls.encrypted === true && tls.authorized !== true) {
+          watchedSocket.once('secureConnect', setupReady);
+          return;
+        }
+        setupReady();
+      }
+      function stopWatching(): void {
+        if (watchedSocket !== null) {
+          watchedSocket.removeListener('connect', onSocketConnect);
+          watchedSocket.removeListener('secureConnect', setupReady);
+          watchedSocket = null;
+        }
+      }
+      function watchSocket(socket: Socket): void {
+        if (settled || watchedSocket === socket) return;
+        stopWatching();
+        watchedSocket = socket;
+        if (socket.connecting) socket.once('connect', onSocketConnect);
+        else onSocketConnect();
+      }
+      function watchRequestSockets(request: ClientRequest): void {
+        request.once('socket', watchSocket);
+        // A pooled socket can be assigned inside the request call, before the listener above.
+        if (request.socket) watchSocket(request.socket);
+      }
       function clean(): void {
+        clearSetup();
+        stopWatching();
         if (deadline !== null) clearTimeout(deadline);
+        upstream?.removeListener('socket', watchSocket);
         input.signal.removeEventListener('abort', onAbort);
       }
       function fail(code: UpstreamErrorCode): void {
@@ -196,6 +243,11 @@ export function createUpstream(deps: UpstreamDeps): Upstream {
         return;
       }
 
+      // Node arms `ClientRequest.setTimeout` only after a socket connects, so a request waiting for
+      // a pooled socket, a TCP connect or the TLS handshake had no bound. This timer covers those
+      // setup steps and clears as soon as the socket is ready.
+      setup = setTimeout(() => fail('timeout'), connectTimeoutMs);
+
       const headers: Record<string, string> = Object.fromEntries(input.headers);
       headers.host = input.host;
 
@@ -221,10 +273,10 @@ export function createUpstream(deps: UpstreamDeps): Upstream {
         return;
       }
       upstream = created;
+      watchRequestSockets(created);
 
-      // The socket timeout bounds connect, the TLS handshake and an idle upload. The response
-      // deadline starts only after the request has been sent, so a long but healthy upload is not
-      // cut off, while a stalled upload still times out here.
+      // The setup timer covers agent queueing, connect and TLS. Once the socket is ready, this
+      // bounds an idle upload; the response deadline starts only after the request has been sent.
       created.setTimeout(connectTimeoutMs, () => fail('timeout'));
       created.once('finish', () => {
         if (settled) return;

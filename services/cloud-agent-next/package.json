@@ -78,7 +78,7 @@
   },
   "devDependencies": {
     "@cloudflare/containers": "0.3.7",
-    "@cloudflare/vitest-plugin": "1.6.0",
+    "@cloudflare/vitest-plugin": "catalog:",
     "@kilocode/sdk": "7.8.17",
     "@types/jsonwebtoken": "catalog:",
     "@types/node": "catalog:",
@@ -89,7 +89,7 @@
     "tsx": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:",
-    "wrangler": "4.158.0",
+    "wrangler": "catalog:",
     "ws": "^8.18.0",
     "aws4fetch": "catalog:",
     "@sentry/cli": "catalog:"

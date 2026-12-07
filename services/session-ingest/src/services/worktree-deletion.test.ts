@@ -29,6 +29,7 @@ import {
   retireWorktreeIfSoleMember,
 } from './worktree-deletion';
 import type { Env } from '../env';
+import type { SessionEventExecutionContext } from '../session-events';
 import type { SessionEventPayload } from '../types/user-connection-protocol';
 
 const mocks = vi.hoisted(() => ({
@@ -526,12 +527,10 @@ function database(rootCount = 1, descendantCount = 0) {
   });
   const notifications: { kiloUserId: string; event: SessionEventPayload }[] = [];
   const pendingNotifications: Promise<unknown>[] = [];
-  const executionContext: ExecutionContext = {
+  const executionContext: SessionEventExecutionContext = {
     waitUntil: promise => {
       pendingNotifications.push(promise);
     },
-    passThroughOnException: () => undefined,
-    props: {},
   };
   mocks.connection.mockImplementation((_env: Env, { kiloUserId }: { kiloUserId: string }) => ({
     clearSession: async () => undefined,

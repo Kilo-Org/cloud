@@ -3,6 +3,7 @@ import type { ByokPrivateProviderConnection } from '@kilocode/db/schema-types';
 import {
   ByokPrivateProviderRequestError,
   describeByokPrivateProviderError,
+  fetchByokPrivateProvider,
   fetchByokPrivateProviderModels,
   type ByokPrivateProviderResponse,
 } from './private-provider-upstream';
@@ -33,6 +34,21 @@ describe('describeByokPrivateProviderError', () => {
       `HTTP 401: ${'x'.repeat(300)}`
     );
   });
+});
+
+describe('fetchByokPrivateProvider', () => {
+  test.each([null, 'x-api-key'] as const)(
+    'refuses a credential that cannot be a header value without repeating it (%s)',
+    async apiKeyHeader => {
+      const error = await fetchByokPrivateProvider({
+        url: 'https://llm.example.com/v1/models',
+        method: 'GET',
+        auth: { apiKey: 'header-secret\nX-Injected: 1', apiKeyHeader },
+      }).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(Error);
+      expect(String(error)).not.toContain('header-secret');
+    }
+  );
 });
 
 describe('fetchByokPrivateProviderModels', () => {

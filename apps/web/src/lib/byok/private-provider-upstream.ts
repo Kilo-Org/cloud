@@ -17,6 +17,7 @@ import {
   parseByokPrivateProviderModelsResponse,
 } from '@/lib/byok/private-provider-models';
 import { privateProviderOriginChanged } from '@/lib/byok/private-provider-origin';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import { signBedrockRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/aws-bedrock-signing';
 import {
   findUpstreamUrlViolation,
@@ -77,11 +78,12 @@ async function authorizedHeaders({
 }): Promise<Headers> {
   const headers = new Headers({ accept: 'application/json' });
   if (body) headers.set('content-type', 'application/json');
+  // Checked first: `Headers` repeats an invalid value in its error, which callers log.
   if (auth.apiKeyHeader === 'x-api-key') {
-    headers.set('x-api-key', auth.apiKey);
+    headers.set('x-api-key', providerApiKeyHeaderValue(auth.apiKey, 'raw'));
     headers.set('anthropic-version', ANTHROPIC_VERSION);
   } else if (!auth.awsBedrock) {
-    headers.set('authorization', `Bearer ${auth.apiKey}`);
+    headers.set('authorization', providerApiKeyHeaderValue(auth.apiKey, 'bearer'));
   }
   for (const [name, value] of Object.entries(extraHeaders)) headers.set(name, value);
   if (!auth.awsBedrock) return headers;

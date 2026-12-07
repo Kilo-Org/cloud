@@ -3,6 +3,7 @@ import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
 import { AWS_EC2_TAGS } from '@kilocode/worker-utils/aws-ec2';
 import type { AwsEc2Image, AwsEc2Instance } from '@kilocode/worker-utils/aws-ec2-client';
 import type { BundleBinding, SecretsExecutionContext } from '@kilocode/secrets-client';
+import { SecretUnavailableError } from '@kilocode/secrets-client';
 import { awsEc2FilesystemBase } from '../byoc/aws-ec2-provider.js';
 import type { AwsEc2Workspace } from '../sandbox-control/aws-ec2-lifecycle.js';
 import type { Env } from '../types.js';
@@ -300,4 +301,45 @@ describe('EC2 environment builder launch signing secret', () => {
       expect(verifyLaunch).not.toHaveBeenCalled();
     }
   );
+
+  it('retries a launch while the bootstrap bundle cannot be read', async () => {
+    const f = fixture(true, { bundleSecret: BUNDLE_SECRET });
+    runtime.mockReset();
+    runtime.mockRejectedValueOnce(new SecretUnavailableError('unavailable'));
+
+    await expect(
+      f
+        .restart()
+        .launch(
+          f.allocation,
+          launch(launchCredential(BUNDLE_SECRET, f.allocation)),
+          f.state,
+          () => {},
+          { audit: false }
+        )
+    ).rejects.toBeInstanceOf(BuilderRetryableError);
+  });
+
+  it('retries a launch while the secret broker cannot serve a bundle', async () => {
+    const f = fixture(true, { bundleSecret: BUNDLE_SECRET });
+    // Earlier cases queue a verifyLaunch they never reach; start from this test's own answer.
+    runtime.mockReset();
+    runtime.mockResolvedValueOnce({
+      verifyLaunch: vi.fn(async () => {
+        throw new SecretUnavailableError('unavailable');
+      }),
+    });
+
+    await expect(
+      f
+        .restart()
+        .launch(
+          f.allocation,
+          launch(launchCredential(BUNDLE_SECRET, f.allocation)),
+          f.state,
+          () => {},
+          { audit: false }
+        )
+    ).rejects.toBeInstanceOf(BuilderRetryableError);
+  });
 });

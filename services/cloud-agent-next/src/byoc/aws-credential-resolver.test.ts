@@ -1,6 +1,7 @@
 import { generateKeyPairSync } from 'node:crypto';
 import type { MintRequest } from '@kilocode/sts-contracts';
 import { encryptKeyedEnvelope, parseKeyedEnvelope } from '@kilocode/encryption';
+import { SecretUnavailableError } from '@kilocode/secrets-client';
 import { AWS_BYOC_ENVELOPE_KEY_ID } from '@kilocode/worker-utils/aws-byoc';
 import { AWS_EC2_BYOC_ENVELOPE_SCHEME } from '@kilocode/worker-utils/aws-ec2';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -142,6 +143,81 @@ describe('AWS BYOC connection authority', () => {
     await expect(fetchAwsByocConnection(env, source)).rejects.toThrow('byoc_aws_not_ready');
     expect(transport).toHaveBeenCalledTimes(1);
     expect(transport.mock.calls[0]?.[1]).toEqual(expect.objectContaining({ redirect: 'manual' }));
+  });
+  it('keeps a transient private-key read retryable and a missing key terminal', async () => {
+    const keyEnv = (reason: 'unavailable' | 'not_granted') =>
+      ({
+        ...env,
+        AGENT_ENV_VARS_PRIVATE_KEY: {
+          get: async () => {
+            throw new SecretUnavailableError(reason);
+          },
+        },
+      }) as unknown as Env;
+    connection();
+    await expect(
+      resolveAwsEc2ByocConfiguration(keyEnv('unavailable'), source)
+    ).rejects.toMatchObject({ name: 'SecretUnavailableError', retryable: true });
+    connection();
+    await expect(
+      resolveAwsEc2ByocConfiguration(keyEnv('not_granted'), source)
+    ).rejects.toMatchObject({ reason: 'byoc_aws_not_ready', retryable: false });
+  });
+  it('keeps a body read failure retryable and a malformed body final', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.error(new TypeError('terminated'));
+              },
+            }),
+            { status: 200 }
+          )
+      )
+    );
+    await expect(fetchAwsByocConnection(env, source)).rejects.toMatchObject({
+      reason: 'byoc_aws_not_ready',
+      retryable: true,
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('not json', { status: 200 }))
+    );
+    await expect(fetchAwsByocConnection(env, source)).rejects.toMatchObject({
+      reason: 'byoc_aws_not_ready',
+      retryable: false,
+    });
+  });
+  it('marks a transient backend lookup retryable and a rejected one final', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new TypeError('network down');
+      })
+    );
+    await expect(fetchAwsByocConnection(env, source)).rejects.toMatchObject({
+      reason: 'byoc_aws_not_ready',
+      retryable: true,
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(null, { status: 503 }))
+    );
+    await expect(fetchAwsByocConnection(env, source)).rejects.toMatchObject({
+      reason: 'byoc_aws_not_ready',
+      retryable: true,
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(null, { status: 401 }))
+    );
+    await expect(fetchAwsByocConnection(env, source)).rejects.toMatchObject({
+      reason: 'byoc_aws_not_ready',
+      retryable: false,
+    });
   });
   describe('under BYOC_LOOKUP_SENDER_AUTH=sts', () => {
     const MINTED = 'minted.byoc.token';

@@ -42,6 +42,11 @@
     "AXIOM_URL": "https://api.axiom.co",
     "AUDIT_ENVIRONMENT": "production",
     "CREDENTIAL_ISSUANCE_RECEIPTS": "false",
+    // Pre-cutover bundle sequences were never archived by the legacy ordered consumer. The hole
+    // check's last missing sequence is 50,913 for event-service and 56,447 for notifications
+    // (observed 2026-11-30); direct coverage resumes immediately above each. A floor only ever
+    // rises and is persisted in Durable Object storage, so removing the var later re-opens nothing.
+    "AUDIT_LEGACY_FLOOR_OVERRIDES": "{\"sts:production:bundle:event-service\":50913,\"sts:production:bundle:notifications\":56447}",
   },
   // Production prerequisites: README.md (queues, DLQ, EU R2 bucket with 400-day lock rules).
   "queues": {

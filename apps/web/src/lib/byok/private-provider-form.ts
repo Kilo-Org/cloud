@@ -771,7 +771,7 @@ export type ImportMergeOptions = {
 };
 
 /**
- * The import's values for an existing row; the id, catalog mode and prompt cache key stay, and so
+ * The import's values for an existing row; the id, catalog mode and request options stay, and so
  * does every value the import guessed rather than read from its source.
  */
 function updateImportedRow(

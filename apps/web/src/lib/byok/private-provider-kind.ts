@@ -255,10 +255,6 @@ export type ProviderFieldVisibility = {
   promptCacheKey: boolean;
   fullRequestUrl: boolean;
   importModels: boolean;
-  /** Each model's Bedrock endpoint. */
-  modelEndpoint: boolean;
-  /** Each model's Vertex AI family. */
-  modelFamily: boolean;
   reasoningEffortMap: boolean;
   extraHeaderNames: string[];
 };
@@ -281,8 +277,6 @@ export function getProviderFieldVisibility(form: PrivateProviderForm): ProviderF
     promptCacheKey: standard && sendsPromptCacheKeyOver(form.api_kinds),
     fullRequestUrl: form.type === 'custom',
     importModels: canImportPrivateProviderModels(form),
-    modelEndpoint: form.type === 'bedrock',
-    modelFamily: form.type === 'vertex',
     reasoningEffortMap:
       form.reasoning_effort_map.length > 0 ||
       form.models.some(row => row.flags.includes('reasoning')),

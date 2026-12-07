@@ -135,8 +135,6 @@ describe('getProviderFieldVisibility', () => {
         reasoningFormat: visible.reasoningFormat,
         promptCacheKey: visible.promptCacheKey,
         fullRequestUrl: visible.fullRequestUrl,
-        modelEndpoint: visible.modelEndpoint,
-        modelFamily: visible.modelFamily,
       })
         .filter(([, value]) => value)
         .map(([key]) => key);
@@ -158,8 +156,8 @@ describe('getProviderFieldVisibility', () => {
     ]);
     expect(shown('anthropic-compatible')).toEqual(['baseUrl']);
     expect(shown('mistral')).toEqual(['baseUrl']);
-    expect(shown('bedrock')).toEqual(['region', 'modelEndpoint']);
-    expect(shown('vertex')).toEqual(['vertexLocation', 'modelFamily']);
+    expect(shown('bedrock')).toEqual(['region']);
+    expect(shown('vertex')).toEqual(['vertexLocation']);
   });
 
   test('offers the API choices of the type', () => {

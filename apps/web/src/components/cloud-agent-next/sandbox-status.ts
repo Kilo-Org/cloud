@@ -23,6 +23,30 @@ export function sandboxObservationKey(scopeId: string, organizationId?: string) 
   return ['cloud-agent-sandbox-observation', organizationId ?? null, scopeId];
 }
 
+export type SandboxStreamState = 'idle' | 'live' | 'transient' | 'refused';
+
+/**
+ * How the indicator describes the observation. A refused ticket is unknown, not
+ * "not available yet": no retry is pending, so the page must not suggest one.
+ */
+export function sandboxObservationState({
+  initialized,
+  enabled,
+  stream,
+  hasData,
+}: {
+  initialized: boolean;
+  enabled: boolean;
+  stream: SandboxStreamState;
+  hasData: boolean;
+}): 'checking' | 'paused' | 'unavailable' | 'observing' {
+  if (!initialized) return 'checking';
+  if (!enabled) return 'paused';
+  if (stream === 'refused') return 'unavailable';
+  if (stream !== 'live') return hasData ? 'unavailable' : 'checking';
+  return 'observing';
+}
+
 /** Use the observed allocation, which can differ from the requested sandbox after a fallback. */
 export function sandboxComputeInstance(data: unknown): 'standard-3' | 'standard-4' | null {
   const parsed = baseGetSandboxStatusNextOutputSchema.safeParse(data);

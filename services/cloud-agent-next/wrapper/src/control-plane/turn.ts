@@ -7,8 +7,10 @@ import {
   type AssistantFailureClassification,
 } from '../../../src/shared/assistant-failure.js';
 import {
+  CONTROL_PLANE_REVIEW_PUBLICATION_RESULT_EVENT,
   CONTROL_PLANE_WRAPPER_FINALIZING_EVENT,
   controlPlaneFailureReasonSchema,
+  type CodeReviewPublicationResult,
   type ControlPlaneAnswerReply,
   type ControlPlaneOutcome,
   type ControlPlanePromptPayload,
@@ -397,6 +399,22 @@ export function createTurnManager(deps: TurnManagerDeps) {
     ]);
   }
 
+  /**
+   * Sends one countable GitHub publication result. The Sandbox DO logs it and
+   * drops it from the forwarded batch, so it never becomes session content.
+   */
+  function emitReviewPublicationResult(
+    sessionId: string,
+    result: CodeReviewPublicationResult
+  ): void {
+    emitEvents(sessionId, [
+      {
+        type: CONTROL_PLANE_REVIEW_PUBLICATION_RESULT_EVENT,
+        properties: { ...result },
+      },
+    ]);
+  }
+
   /** The runtime's current execution for this route's root, or undefined when none is live. */
   function liveNativeState(turn: Turn): ReturnType<TurnKiloRuntime['sessionState']> {
     return deps.runtimes.get(turn.route.runtimeKey)?.sessionState(turn.route.kiloSessionId);
@@ -662,6 +680,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
           });
         },
         warn: (message, reason) => emitWarning(route.sessionId, message, reason),
+        report: result => emitReviewPublicationResult(route.sessionId, result),
       });
     }
     ensureTick();

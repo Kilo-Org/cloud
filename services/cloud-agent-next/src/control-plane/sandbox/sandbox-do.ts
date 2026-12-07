@@ -111,6 +111,8 @@ import {
 import { commandFailureNote, promptWithCommandFailureNote } from './command-failure-note.js';
 import type { CustomerBillingFailure } from '@kilocode/session-ingest-contracts';
 import {
+  CONTROL_PLANE_REVIEW_PUBLICATION_RESULT_EVENT,
+  codeReviewPublicationResultSchema,
   gitLabReviewRecoveryWarningSchema,
   nativeBillingStopRequestSchema,
   type NativeBillingStopRequest,
@@ -5467,10 +5469,38 @@ export class SandboxControlV2 extends DurableObject<Env> {
           .warn('GitLab review publication recovery warning');
       }
     }
+    const events = frame.events.filter(event => {
+      if (event.type !== CONTROL_PLANE_REVIEW_PUBLICATION_RESULT_EVENT) return true;
+      this.logReviewPublicationResult(frame.sessionId, event.properties);
+      return false;
+    });
+    if (events.length === 0) return;
     this.notifications.enqueue(frame.sessionId, {
       kind: 'events',
-      payload: { events: frame.events },
+      payload: { events },
     });
+  }
+
+  /**
+   * Logs one GitHub code-review publication decision. The wrapper's event is
+   * telemetry only: it is dropped before forwarding, so a review session never
+   * shows it, and its strict schema keeps free text and identifiers out.
+   */
+  private logReviewPublicationResult(sessionId: string, properties: Record<string, unknown>): void {
+    const result = codeReviewPublicationResultSchema.safeParse(properties);
+    if (!result.success) return;
+    const fields = {
+      event: 'code_review_github_publication_result',
+      sessionId,
+      signal: result.data.signal,
+      recovery: result.data.recovery,
+      ...(result.data.errorCode === undefined ? {} : { errorCode: result.data.errorCode }),
+    };
+    if (result.data.signal === 'verified') {
+      logger.withFields(fields).info('GitHub review publication verified');
+    } else {
+      logger.withFields(fields).warn('GitHub review publication not verified');
+    }
   }
 
   private fenceWorkspaceSnapshot(reason = 'mutation', sessionId?: string): void {

@@ -1409,6 +1409,13 @@ the legacy profile restrictions.
   GitHub, with GitLab wording and no GitHub tool name. A rejected or timed-out submission and an
   unverified summary warn with stable, countable text and continue ordinary finalization; the command
   text is never logged or persisted. GitHub behavior and its MCP-based verification are unchanged.
+- Every GitHub code review reports each publication recovery decision once from the wrapper as
+  `review_publication_result` inside `session.events`. It carries only the signal (`verified`, an
+  `error` with one of the publish tool's terminal codes, or `absent`) and the decision (`prompted`
+  or `sealed`). The Sandbox DO logs it as `code_review_github_publication_result` with the cloud
+  session id and drops it from the forwarded batch, so it is countable in Axiom and never becomes
+  session content. A review without a trusted GitHub target has no publish tool and reports
+  nothing here; the completion callback's publication event already classifies that review.
 - Native deadline and quiet-drain failures are reported immediately. The wrapper parks later prompts
   while interruption is pending, even without auto-commit, and suppresses cancellation errors from
   that runtime until a new root turn opens. With auto-commit enabled, the wrapper commits and pushes

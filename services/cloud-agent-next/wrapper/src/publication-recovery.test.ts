@@ -3,6 +3,7 @@ import {
   classifyGitLabPublicationToolPart,
   classifyPublicationToolPart,
   decidePublicationRecovery,
+  publicationSignalClass,
 } from './publication-recovery.js';
 import type { ActivityTool } from './control-plane/harness-activity.js';
 
@@ -191,5 +192,28 @@ describe('provider-neutral recovery decision', () => {
         budgetUsed: false,
       })
     ).toBe('prompt');
+  });
+});
+
+describe('publication signal telemetry class', () => {
+  it('reports a verified result without its comment id', () => {
+    expect(publicationSignalClass({ kind: 'verified', commentId: 99 })).toEqual({
+      signal: 'verified',
+    });
+    expect(publicationSignalClass({ kind: 'verified-gitlab' })).toEqual({ signal: 'verified' });
+  });
+
+  it('keeps a terminal publish code and never raw error text', () => {
+    expect(publicationSignalClass({ kind: 'error', code: 'rate_limited' })).toEqual({
+      signal: 'error',
+      code: 'rate_limited',
+    });
+    expect(
+      publicationSignalClass({ kind: 'error', code: 'MCP process exited before responding' })
+    ).toEqual({ signal: 'error', code: 'unverified' });
+  });
+
+  it('reports an absent signal when the tool showed no result', () => {
+    expect(publicationSignalClass(null)).toEqual({ signal: 'absent' });
   });
 });

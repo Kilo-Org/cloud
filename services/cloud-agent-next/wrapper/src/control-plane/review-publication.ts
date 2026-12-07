@@ -5,10 +5,13 @@ import {
   decidePublicationRecovery,
   isVerifiedPublicationSignal,
   messageInfoReportsAssistantError,
+  publicationSignalClass,
+  type PublicationRecoveryDecision,
   type PublicationRecoverySignal,
 } from '../publication-recovery.js';
 import type { GitHubReviewTarget } from '../../../src/shared/github-review-target.js';
 import type {
+  CodeReviewPublicationResult,
   ControlPlaneReviewPublicationTarget,
   GitLabReviewRecoveryWarning,
 } from '../../../src/shared/control-plane-protocol.js';
@@ -23,6 +26,8 @@ export function createReviewPublication(input: {
   submit: (signal: AbortSignal) => Promise<void>;
   abortAndResume: () => void;
   warn: (message: string, gitLabReason?: GitLabReviewRecoveryWarning) => void;
+  /** Emits the countable GitHub publication decision; unused without a GitHub target. */
+  report: (result: CodeReviewPublicationResult) => void;
   /** V2 completion must also confirm the recovery submission's response and drain. */
   awaitSubmissionResponse?: boolean;
   scheduler: {
@@ -35,6 +40,7 @@ export function createReviewPublication(input: {
   let signal: PublicationRecoverySignal | null = null;
   let failure: unknown;
   let unverifiedWarned = false;
+  let reported: CodeReviewPublicationResult | undefined;
   let assistantMessage: { id: string; created?: number } | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const abort = new AbortController();
@@ -44,6 +50,37 @@ export function createReviewPublication(input: {
   function clearTimer() {
     if (timer !== undefined) input.scheduler.clearTimeout(timer);
     timer = undefined;
+  }
+
+  /**
+   * Reports one GitHub publication decision. Only a route with a trusted GitHub
+   * target reports: a review without one has no publish tool, and its outcome is
+   * already classified by the completion callback's publication event. A repeated
+   * decision for the same signal is reported once.
+   */
+  function reportDecision(decision: PublicationRecoveryDecision) {
+    if (input.target === undefined) return;
+    const classified = publicationSignalClass(signal);
+    const result: CodeReviewPublicationResult =
+      classified.signal === 'error'
+        ? {
+            signal: 'error',
+            errorCode: classified.code,
+            recovery: decision === 'prompt' ? 'prompted' : 'sealed',
+          }
+        : {
+            signal: classified.signal,
+            recovery: decision === 'prompt' ? 'prompted' : 'sealed',
+          };
+    if (
+      reported !== undefined &&
+      reported.signal === result.signal &&
+      reported.errorCode === result.errorCode &&
+      reported.recovery === result.recovery
+    )
+      return;
+    reported = result;
+    input.report(result);
   }
 
   return {
@@ -121,6 +158,7 @@ export function createReviewPublication(input: {
         signal,
         budgetUsed: state === 'spent' || state === 'abandoned',
       });
+      reportDecision(decision);
       if (decision === 'seal') {
         if (
           gitlabTarget !== undefined &&

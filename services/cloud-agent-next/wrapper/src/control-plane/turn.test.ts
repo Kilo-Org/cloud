@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'bun:test';
-import type {
-  ControlPlanePromptPayload,
-  ControlPlaneRouteSpec,
-  ControlPlaneWrapperFrame,
+import {
+  CONTROL_PLANE_REVIEW_PUBLICATION_RESULT_EVENT,
+  type ControlPlanePromptPayload,
+  type ControlPlaneRouteSpec,
+  type ControlPlaneWrapperFrame,
 } from '../../../src/shared/control-plane-protocol.js';
 import { CONTROL_PLANE_TIMERS } from '../../../src/shared/control-plane-timers.js';
 import { DrainSessionError, type WrapperKiloClient } from '../kilo-api.js';
@@ -3835,6 +3836,10 @@ describe('GitHub review publication recovery', () => {
     manager.observeKiloEvent(assistantMessage(sessionID));
     manager.observeKiloEvent(publicationPart({ status: 'completed', output }, sessionID));
   };
+  const publicationResults = (frames: ControlPlaneWrapperFrame[]) =>
+    eventFrames(frames)
+      .filter(event => event.type === CONTROL_PLANE_REVIEW_PUBLICATION_RESULT_EVENT)
+      .map(event => event.properties);
 
   it.each(['success', 'reject', 'timeout'] as const)(
     'keeps the recovery HTTP boundary through its native close: %s',
@@ -4031,6 +4036,74 @@ describe('GitHub review publication recovery', () => {
     await settle();
     expect(h.client(spec).prompts).toHaveLength(1);
     expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed' }]);
+  });
+
+  it('reports a verified publication once without its comment id', async () => {
+    const h = createHarness();
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    publish(h.manager, '{"verified":true,"commentId":99}');
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(publicationResults(h.frames)).toEqual([{ signal: 'verified', recovery: 'sealed' }]);
+    expect(JSON.stringify(publicationResults(h.frames))).not.toContain('99');
+  });
+
+  it('reports prompted then sealed when the recovery turn still publishes nothing', async () => {
+    const h = createHarness();
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(h.client(spec).prompts).toHaveLength(2);
+    expect(publicationResults(h.frames)).toEqual([
+      { signal: 'absent', recovery: 'prompted' },
+      { signal: 'absent', recovery: 'sealed' },
+    ]);
+  });
+
+  it('reports a terminal publish tool error by its code only', async () => {
+    const h = createHarness();
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(assistantMessage());
+    h.manager.observeKiloEvent(
+      publicationPart({ status: 'error', error: 'rate_limited: provider detail' })
+    );
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(publicationResults(h.frames)).toEqual([
+      { signal: 'error', errorCode: 'rate_limited', recovery: 'sealed' },
+    ]);
+    expect(JSON.stringify(publicationResults(h.frames))).not.toContain('provider detail');
+  });
+
+  it('reports an unknown tool error as unverified and prompts once', async () => {
+    const h = createHarness();
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(assistantMessage());
+    h.manager.observeKiloEvent(
+      publicationPart({ status: 'error', error: 'transport closed unexpectedly' })
+    );
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(publicationResults(h.frames)).toEqual([
+      { signal: 'error', errorCode: 'unverified', recovery: 'prompted' },
+    ]);
+    expect(JSON.stringify(publicationResults(h.frames))).not.toContain(
+      'transport closed unexpectedly'
+    );
   });
 
   it.each([
@@ -4597,6 +4670,11 @@ describe('GitLab review publication recovery', () => {
         },
       },
     ]);
+    expect(
+      eventFrames(h.frames).filter(
+        event => event.type === CONTROL_PLANE_REVIEW_PUBLICATION_RESULT_EVENT
+      )
+    ).toEqual([]);
   });
 
   it('suppresses the nudge on the canonical prompt here-doc post after a text-only turn', async () => {

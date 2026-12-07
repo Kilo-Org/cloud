@@ -169,7 +169,7 @@ export const organizationBillingDetailsRouter = createTRPCRouter({
     .mutation(async ({ input, ctx }) => {
       const customerId = await getOrCreateStripeCustomerIdForOrganization(input.organizationId);
       const client = await getStripeClient();
-      const taxId = await retrieveCustomerTaxId(client, customerId, input.taxId);
+      const taxId = await runStripe(() => retrieveCustomerTaxId(client, customerId, input.taxId));
 
       await runStripe(() => client.customers.deleteTaxId(customerId, taxId.id));
 

@@ -247,6 +247,25 @@ describe('organization billing details router', () => {
     expect(client.customers.deleteTaxId).not.toHaveBeenCalled();
   });
 
+  it('maps a failed tax ID lookup to BAD_REQUEST', async () => {
+    jest.mocked(client.customers.retrieveTaxId).mockRejectedValue(
+      new Stripe.errors.StripeInvalidRequestError({
+        type: 'invalid_request_error',
+        message: 'Tax ID lookups are not allowed',
+      })
+    );
+
+    const caller = await createCallerForUser(owner.id);
+
+    await expect(
+      caller.organizations.billingDetails.deleteTaxId({
+        organizationId: organization.id,
+        taxId: 'txi_org',
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: 'Tax ID lookups are not allowed' });
+    expect(client.customers.deleteTaxId).not.toHaveBeenCalled();
+  });
+
   it('maps Stripe invalid-request failures to BAD_REQUEST', async () => {
     jest.mocked(client.customers.listTaxIds).mockResolvedValue({
       object: 'list',

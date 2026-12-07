@@ -644,14 +644,6 @@ jobs:
             --args "$args" \
             --manual true
 
-      # The job checks out `source_sha` (the CI-green commit the production caller passed), which
-      # can differ from this workflow event's `github.sha`. Attribution reads the checkout itself.
-      - name: Resolve the checked-out commit
-        id: source
-        if: steps.bundle.outputs.deploy != 'false'
-        working-directory: services/sts
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
       # The deploy token holds no Secrets Store permission: each Secrets Store binding deploys as
       # an inherited binding, after a check that the Worker's latest version carries it unchanged.
       - name: Inherit Secrets Store bindings
@@ -933,14 +925,6 @@ jobs:
             --environment "$DEPLOY_ENVIRONMENT" \
             --args "$args"
 
-      # The job checks out `source_sha` (the CI-green commit the production caller passed), which
-      # can differ from this workflow event's `github.sha`. Attribution reads the checkout itself.
-      - name: Resolve the checked-out commit
-        id: source
-        if: steps.bundle.outputs.deploy != 'false'
-        working-directory: services/sts
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
       # The deploy token holds no Secrets Store permission: each Secrets Store binding deploys as
       # an inherited binding, after a check that the Worker's latest version carries it unchanged.
       - name: Inherit Secrets Store bindings
@@ -1144,14 +1128,6 @@ jobs:
             --environment "$DEPLOY_ENVIRONMENT" \
             --args "$args"
 
-      # The job checks out `source_sha` (the CI-green commit the production caller passed), which
-      # can differ from this workflow event's `github.sha`. Attribution reads the checkout itself.
-      - name: Resolve the checked-out commit
-        id: source
-        if: steps.bundle.outputs.deploy != 'false'
-        working-directory: services/sts
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
       # The deploy token holds no Secrets Store permission: each Secrets Store binding deploys as
       # an inherited binding, after a check that the Worker's latest version carries it unchanged.
       - name: Inherit Secrets Store bindings
@@ -1282,14 +1258,6 @@ jobs:
             --worker "$DEPLOY_WORKER" \
             --environment "$DEPLOY_ENVIRONMENT" \
             --args "$args"
-
-      # The job checks out `source_sha` (the CI-green commit the production caller passed), which
-      # can differ from this workflow event's `github.sha`. Attribution reads the checkout itself.
-      - name: Resolve the checked-out commit
-        id: source
-        if: steps.bundle.outputs.deploy != 'false'
-        working-directory: services/sts
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       # The deploy token holds no Secrets Store permission: each Secrets Store binding deploys as
       # an inherited binding, after a check that the Worker's latest version carries it unchanged.
@@ -1492,14 +1460,6 @@ jobs:
             --environment "$DEPLOY_ENVIRONMENT" \
             --args "$args"
 
-      # The job checks out `source_sha` (the CI-green commit the production caller passed), which
-      # can differ from this workflow event's `github.sha`. Attribution reads the checkout itself.
-      - name: Resolve the checked-out commit
-        id: source
-        if: steps.bundle.outputs.deploy != 'false'
-        working-directory: services/sts
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
       # The deploy token holds no Secrets Store permission: each Secrets Store binding deploys as
       # an inherited binding, after a check that the Worker's latest version carries it unchanged.
       - name: Inherit Secrets Store bindings
@@ -1659,14 +1619,6 @@ jobs:
             --environment "$DEPLOY_ENVIRONMENT" \
             --args "$args"
 
-      # The job checks out `source_sha` (the CI-green commit the production caller passed), which
-      # can differ from this workflow event's `github.sha`. Attribution reads the checkout itself.
-      - name: Resolve the checked-out commit
-        id: source
-        if: steps.bundle.outputs.deploy != 'false'
-        working-directory: services/sts
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
       # The deploy token holds no Secrets Store permission: each Secrets Store binding deploys as
       # an inherited binding, after a check that the Worker's latest version carries it unchanged.
       - name: Inherit Secrets Store bindings
@@ -1679,6 +1631,14 @@ jobs:
           config=wrangler.jsonc
           if [ -f wrangler.runtime-generated.json ]; then config=wrangler.runtime-generated.json; fi
           node "$GITHUB_WORKSPACE/scripts/ci/inherit-secret-bindings.mjs" "$config" "$TARGET_ENVIRONMENT"
+
+      # The job checks out `source_sha` (the CI-green commit the production caller passed), which
+      # can differ from this workflow event's `github.sha`. Attribution reads the checkout itself.
+      - name: Resolve the checked-out commit
+        id: source
+        if: steps.bundle.outputs.deploy != 'false'
+        working-directory: services/sts
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Deploy sts
         id: deploy
@@ -1801,14 +1761,6 @@ jobs:
             --worker "$DEPLOY_WORKER" \
             --environment "$DEPLOY_ENVIRONMENT" \
             --args "$args"
-
-      # The job checks out `source_sha` (the CI-green commit the production caller passed), which
-      # can differ from this workflow event's `github.sha`. Attribution reads the checkout itself.
-      - name: Resolve the checked-out commit
-        id: source
-        if: steps.bundle.outputs.deploy != 'false'
-        working-directory: services/sts
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       # The deploy token holds no Secrets Store permission: each Secrets Store binding deploys as
       # an inherited binding, after a check that the Worker's latest version carries it unchanged.
@@ -1937,14 +1889,6 @@ jobs:
             --worker "$DEPLOY_WORKER" \
             --environment "$DEPLOY_ENVIRONMENT" \
             --args "$args"
-
-      # The job checks out `source_sha` (the CI-green commit the production caller passed), which
-      # can differ from this workflow event's `github.sha`. Attribution reads the checkout itself.
-      - name: Resolve the checked-out commit
-        id: source
-        if: steps.bundle.outputs.deploy != 'false'
-        working-directory: services/sts
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       # The deploy token holds no Secrets Store permission: each Secrets Store binding deploys as
       # an inherited binding, after a check that the Worker's latest version carries it unchanged.

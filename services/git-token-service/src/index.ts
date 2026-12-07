@@ -1,5 +1,6 @@
 import { parseGitHubCapabilityRequest, decodePathnameIteratively } from './github-legacy-policy.js';
 import { redeemLegacyGitHubCapability } from './github-legacy-authorization.js';
+import { createGitHubEgressRoutes, type GitHubEgressRoutes } from './github-egress.js';
 import {
   GitHubIdentityPreconditionSchema,
   GitHubIdentityConflictError,
@@ -205,6 +206,11 @@ export type GetCloudAgentAuthForRepoSuccess = {
   accountLogin: string;
   appType: GitHubAppType;
   source: 'user' | 'installation';
+  /**
+   * The Kilo organization that owns the authorized installation; null when the installation is
+   * personal. A shared egress needs this value to equal the organization the call acts for.
+   */
+  ownedByOrganizationId: string | null;
   gitAuthor: GitAuthorConfig;
   commitCoAuthor?: GitAuthorConfig;
   fallbackReason?: ManagedGitHubFallbackReason;
@@ -637,17 +643,21 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
   private gitlabLookupService: GitLabLookupService;
   private gitlabCredentialResolver: GitLabCredentialBroker;
   private githubUserAuthorizationService: GitHubUserAuthorizationService;
+  /** One route resolver for every GitHub call this entrypoint makes. */
+  private readonly egress: GitHubEgressRoutes;
   /** The invocation context every secret read from this entrypoint runs under. */
   private readonly secretsCtx: ExecutionContext;
 
   constructor(ctx: ExecutionContext, env: CloudflareEnv) {
     super(ctx, env);
     this.secretsCtx = ctx;
-    this.githubService = new GitHubTokenService(env, ctx);
+    this.egress = createGitHubEgressRoutes(env, ctx);
+    this.githubService = new GitHubTokenService(env, ctx, this.egress);
     this.installationLookupService = new InstallationLookupService(env);
     this.hostedWorkspaceGitHubRepositories = new HostedWorkspaceGitHubRepositories(
       params => this.findHostedWorkspaceInstallationWithLoginRepair(params),
-      this.githubService
+      this.githubService,
+      this.egress
     );
     this.gitlabLookupService = new GitLabLookupService(env);
     this.gitlabCredentialResolver = createGitLabCredentialBroker(env, ctx);
@@ -930,6 +940,8 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
         accountLogin: installation.accountLogin,
         appType: installation.githubAppType,
         source: 'installation',
+        // The repository-ID lookup proves the integration belongs to this owner.
+        ownedByOrganizationId: params.orgId ?? null,
         gitAuthor: this.getInstallationAuthor(installation.githubAppType),
       };
     } catch (error) {
@@ -987,6 +999,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
           accountLogin: installation.accountLogin,
           appType: installation.githubAppType,
           source: 'installation',
+          ownedByOrganizationId: installation.ownedByOrganizationId,
           gitAuthor: installationAuthor,
           ...(fallbackReason !== undefined ? { fallbackReason } : {}),
         };
@@ -1029,6 +1042,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
       accountLogin: installation.accountLogin,
       appType: installation.githubAppType,
       source: 'user',
+      ownedByOrganizationId: installation.ownedByOrganizationId,
       gitAuthor: selection.gitAuthor,
       commitCoAuthor: installationAuthor,
     };
@@ -1095,10 +1109,15 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
       let taskGrant: GitHubTaskGrant | undefined;
       if (params.taskScope) {
         try {
+          const githubFetch =
+            auth.source === 'installation'
+              ? await this.egress.forInstallation(auth.installationId)
+              : null;
           taskGrant = await new GitHubTaskResources(
             auth.githubToken,
             this.env,
-            this.secretsCtx
+            this.secretsCtx,
+            githubFetch
           ).issue(repository.owner, repository.repo, params.taskScope);
         } catch (error) {
           return {
@@ -1141,6 +1160,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
         accountLogin: auth.accountLogin,
         appType: auth.appType,
         source: auth.source,
+        ownedByOrganizationId: auth.ownedByOrganizationId,
         gitAuthor: auth.gitAuthor,
         ...(auth.commitCoAuthor !== undefined ? { commitCoAuthor: auth.commitCoAuthor } : {}),
         ...(auth.fallbackReason !== undefined ? { fallbackReason: auth.fallbackReason } : {}),
@@ -1321,6 +1341,10 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
 
       let authorization: string | null;
       try {
+        const githubFetch =
+          auth.source === 'installation'
+            ? await this.egress.forInstallation(auth.installationId)
+            : null;
         authorization = await authorizeGitHubTaskCredential(
           this.env,
           this.githubService,
@@ -1328,7 +1352,8 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
           claims.taskGrant,
           taskDecision,
           params.requestUrl,
-          this.secretsCtx
+          this.secretsCtx,
+          githubFetch
         );
         if (authorization !== null) {
           authorization = this.formatUpstreamAuthorization(params.requestUrl, authorization);
@@ -1395,6 +1420,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
       accountLogin: installation.accountLogin,
       appType: installation.githubAppType,
       source: 'user',
+      ownedByOrganizationId: installation.ownedByOrganizationId,
       credentialSource: selection.credentialSource,
       installationPermissions: installation.permissions,
       gitAuthor: selection.gitAuthor,
@@ -1443,7 +1469,12 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
         expectedIntegrationId,
         allowAuthenticationRecovery
       );
-      return this.githubService.getToken(installationId, appType);
+      return this.githubService.getToken(
+        installationId,
+        appType,
+        undefined,
+        allowAuthenticationRecovery
+      );
     });
   }
 

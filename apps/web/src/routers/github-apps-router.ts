@@ -40,6 +40,7 @@ import {
   ensureOrganizationAccess,
   requireOrganizationStaffAuthority,
   resolveOrganizationAccess,
+  type OrganizationAccessContext,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import {
@@ -88,6 +89,17 @@ import {
   disconnectGitHubInstallation,
   observeGitHubInstallationLifecycle,
 } from '@/lib/integrations/db/github-installations';
+import {
+  assignGitHubReviewRepository,
+  getGitHubReviewOrganizationFamily,
+  getHealthyOrganizationLinkForInstallation,
+  getWorkflowGitHubIntegrationById,
+  listGitHubReviewRepositoryAssignments,
+  unassignGitHubReviewRepository,
+} from '@/lib/integrations/github/review-repository-assignments';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { organizations } from '@kilocode/db/schema';
+import { eq, inArray } from 'drizzle-orm';
 
 const PROVIDED_TOKEN_ERROR_CODES = {
   connection_conflict: 'CONFLICT',
@@ -127,6 +139,61 @@ async function fetchRepositoriesWithinBudget(
     }
     throw error;
   }
+}
+
+type ReviewAssignmentInput = {
+  organizationId: string;
+  integrationId: string;
+};
+
+/**
+ * The caller must manage the workflow-holding organization or its parent. The
+ * page organization is one of those two; the installation row names the
+ * holder, and the family it may delegate within is resolved from the holder.
+ */
+async function requireReviewAssignmentAuthority(
+  ctx: OrganizationAccessContext,
+  input: ReviewAssignmentInput
+) {
+  // Establish the caller's access to the page organization before any lookup
+  // can reveal whether an integration exists.
+  await ensureOrganizationAccess(ctx, input.organizationId, ORGANIZATION_MANAGE_ROLES);
+  const integration = await getWorkflowGitHubIntegrationById(input.integrationId);
+  if (
+    !integration ||
+    integration.github_connection_role !== 'workflow' ||
+    !integration.owned_by_organization_id ||
+    !integration.github_installation_id
+  ) {
+    throw new TRPCError({
+      code: 'NOT_FOUND',
+      message: 'Workflow GitHub installation not found',
+    });
+  }
+
+  const holderOrganizationId = integration.owned_by_organization_id;
+  if (input.organizationId !== holderOrganizationId) {
+    const [holder] = await db
+      .select({ parent_organization_id: organizations.parent_organization_id })
+      .from(organizations)
+      .where(eq(organizations.id, holderOrganizationId))
+      .limit(1);
+    if (holder?.parent_organization_id !== input.organizationId) {
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'Only the installation organization or its parent can assign repositories',
+      });
+    }
+  }
+
+  const family = await getGitHubReviewOrganizationFamily(holderOrganizationId);
+  if (!family) {
+    throw new TRPCError({
+      code: 'NOT_FOUND',
+      message: 'GitHub installation organization not found',
+    });
+  }
+  return { integration, holderOrganizationId, family };
 }
 
 export const githubAppsRouter = createTRPCRouter({
@@ -340,6 +407,7 @@ export const githubAppsRouter = createTRPCRouter({
               id: integration.id,
               accountLogin: integration.platform_account_login,
               installationId: integration.platform_installation_id,
+              githubInstallationId: integration.github_installation_id,
               status,
               connectionRole: integration.github_connection_role,
               repositorySelection: integration.repository_access,
@@ -357,6 +425,7 @@ export const githubAppsRouter = createTRPCRouter({
               canCancel,
               modelSlug: (metadata?.model_slug as string) || null,
               canManageModel,
+              canManageReviewAssignments: canManageOrganization(role),
             };
           })
         ),
@@ -833,6 +902,143 @@ export const githubAppsRouter = createTRPCRouter({
         });
       }
 
+      return { success: true };
+    }),
+
+  /**
+   * The installation's Code Review repository assignments. The installation
+   * holder, its parent (when the holder is a sub-organization), and the
+   * parent's live direct children are the assignable organizations.
+   */
+  listReviewRepositoryAssignments: baseProcedure
+    .input(z.object({ organizationId: z.string().uuid(), integrationId: z.string().uuid() }))
+    .query(async ({ ctx, input }) => {
+      const { integration, holderOrganizationId, family } = await requireReviewAssignmentAuthority(
+        ctx,
+        input
+      );
+      const familyOrganizations = await db
+        .select({ id: organizations.id, name: organizations.name })
+        .from(organizations)
+        .where(inArray(organizations.id, [...family.organizationIds]));
+      const byId = new Map(
+        familyOrganizations.map(organization => [organization.id, organization])
+      );
+      const assignments = await listGitHubReviewRepositoryAssignments(
+        integration.github_installation_id as string
+      );
+      return {
+        installationId: integration.github_installation_id as string,
+        holderOrganizationId,
+        organizations: family.organizationIds.flatMap(organizationId => {
+          const organization = byId.get(organizationId);
+          return organization
+            ? [{ ...organization, isInstallationOwner: organizationId === holderOrganizationId }]
+            : [];
+        }),
+        repositories: (requireNumericPlatformRepositories(integration.repositories) ?? []).map(
+          repository => ({
+            id: repository.id,
+            name: repository.name,
+            fullName: repository.full_name,
+            private: repository.private,
+          })
+        ),
+        assignments: assignments.map(assignment => ({
+          repositoryId: assignment.repository_id,
+          organizationId: assignment.organization_id,
+        })),
+      };
+    }),
+
+  assignReviewRepository: baseProcedure
+    .input(
+      z.object({
+        organizationId: z.string().uuid(),
+        integrationId: z.string().uuid(),
+        repositoryId: z.number().int().positive(),
+        targetOrganizationId: z.string().uuid(),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      const { integration, holderOrganizationId, family } = await requireReviewAssignmentAuthority(
+        ctx,
+        input
+      );
+      if (!family.organizationIds.includes(input.targetOrganizationId)) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'Repositories can only be assigned within the installation organization family',
+        });
+      }
+      const repositories = requireNumericPlatformRepositories(integration.repositories) ?? [];
+      if (
+        repositories.length === 0 ||
+        !repositories.some(repository => repository.id === input.repositoryId)
+      ) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'Repository is not part of this GitHub installation',
+        });
+      }
+      if (
+        input.targetOrganizationId !== holderOrganizationId &&
+        !(await getHealthyOrganizationLinkForInstallation(
+          input.targetOrganizationId,
+          integration.github_installation_id as string
+        ))
+      ) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message:
+            'The target organization must connect this GitHub installation before repositories can be assigned to it',
+        });
+      }
+
+      await assignGitHubReviewRepository({
+        githubInstallationId: integration.github_installation_id as string,
+        repositoryId: input.repositoryId,
+        organizationId: input.targetOrganizationId,
+        createdBy: ctx.user.id,
+      });
+      await createAuditLog({
+        organization_id: holderOrganizationId,
+        action: 'organization.settings.change',
+        actor_id: ctx.user.id,
+        actor_email: ctx.user.google_user_email,
+        actor_name: ctx.user.google_user_name,
+        message: `Assigned GitHub repository ${input.repositoryId} to organization ${input.targetOrganizationId} for Code Review`,
+      });
+      return { success: true };
+    }),
+
+  unassignReviewRepository: baseProcedure
+    .input(
+      z.object({
+        organizationId: z.string().uuid(),
+        integrationId: z.string().uuid(),
+        repositoryId: z.number().int().positive(),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      const { integration, holderOrganizationId } = await requireReviewAssignmentAuthority(
+        ctx,
+        input
+      );
+      const removed = await unassignGitHubReviewRepository(
+        integration.github_installation_id as string,
+        input.repositoryId
+      );
+      if (removed) {
+        await createAuditLog({
+          organization_id: holderOrganizationId,
+          action: 'organization.settings.change',
+          actor_id: ctx.user.id,
+          actor_email: ctx.user.google_user_email,
+          actor_name: ctx.user.google_user_name,
+          message: `Removed the Code Review organization assignment for GitHub repository ${input.repositoryId}`,
+        });
+      }
       return { success: true };
     }),
 

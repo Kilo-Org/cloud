@@ -43,6 +43,7 @@ import {
   collectDeniedAutoRoutingModelIds,
   dataCollectionRequiredAutoRoutingCandidates,
   deniedAutoRoutingCandidates,
+  policyNeedsCandidateEvaluation,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models';
 import { getCachedRoutingTable } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache';
 import {
@@ -340,14 +341,23 @@ async function resolveAutoModelId(
       userId: routingPrincipalKiloUserId(routingCaller),
       organizationId: caller.organizationId ?? null,
     };
+    // The candidates the denials evaluated, set only when one of them reads the routing table.
+    let tableCandidateIds: Promise<string[]> | undefined;
+    const getTableCandidateIds = () =>
+      (tableCandidateIds ??= getCachedRoutingTable(router)
+        .then(candidateModelIdsFromTable)
+        .catch(() => []));
     const deniedModelIds = await autoRoutingDenials(
       ctx,
-      policy => collectDeniedAutoRoutingModelIds(policy, router),
-      options => collectDataCollectionRequiredAutoRoutingModelIds(router, options),
-      {
-        routing: getGatewaySettingsRouting,
-        candidateIds: async () => candidateModelIdsFromTable(await getCachedRoutingTable(router)),
-      }
+      policy => {
+        if (policyNeedsCandidateEvaluation(policy)) void getTableCandidateIds();
+        return collectDeniedAutoRoutingModelIds(policy, router);
+      },
+      options => {
+        void getTableCandidateIds();
+        return collectDataCollectionRequiredAutoRoutingModelIds(router, options);
+      },
+      { routing: getGatewaySettingsRouting, candidateIds: getTableCandidateIds }
     );
     const result = await fetchEfficientAutoDecision({
       ...decisionRequest(ctx, owner),
@@ -359,13 +369,19 @@ async function resolveAutoModelId(
     builtInDecision = { tier, routingUsage: result?.routingUsage ?? null };
     const decision = result?.decision ?? null;
     if (!decision || isVirtualAutoModelId(decision.model)) return decision;
+    if (deniedModelIds.includes(decision.model)) return null;
     // The worker can pick from a newer routing table than the gateway's cached copy, or from
     // any table when the gateway's is unavailable, so the denials above may not cover its pick.
-    const routing = await getGatewaySettingsRouting();
-    if (routing && (await gatewaySettingsIneligibleCandidates(routing, [decision.model])).length) {
-      return null;
-    }
-    return decision;
+    if (tableCandidateIds && (await tableCandidateIds).includes(decision.model)) return decision;
+    const pick = [decision.model];
+    const pickDenied = await autoRoutingDenials(
+      ctx,
+      policy => deniedAutoRoutingCandidates(policy, pick),
+      options => dataCollectionRequiredAutoRoutingCandidates(pick, options),
+      { routing: getGatewaySettingsRouting, candidateIds: async () => pick }
+    );
+    // The policy denials also list the organization's whole deny list, so only the pick itself counts.
+    return pickDenied.includes(decision.model) ? null : decision;
   };
   const customRouterDecision = async (reference: CustomRouterReference) => {
     const auth = await authenticatedRoutingCaller(ctx.callerPromise);

@@ -6,6 +6,7 @@ import {
   kilocode_users,
   organization_membership_removals,
   organization_memberships,
+  organization_sso_domains,
   organizations,
   uts_account_import_outbox,
   uts_web_authority_outbox,
@@ -26,6 +27,7 @@ import {
   UnfencedWebAuthorityWriterError,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import { ssoAuthorityIntentSchema } from '@kilocode/web-shared/lib/uts-bff/web-authority-events';
 import {
   createWebAuthoritySender,
   drainWebAuthority,
@@ -57,6 +59,27 @@ async function insertTestUser() {
   fixtureIds.push(user.id);
   return user;
 }
+
+describe('sso authority intent shape', () => {
+  const base = { actor, released: false };
+
+  it('normalizes the legacy single-domain intent', () => {
+    expect(ssoAuthorityIntentSchema.parse({ ...base, domain: 'legacy.example' })).toEqual({
+      ...base,
+      domains: ['legacy.example'],
+    });
+    expect(ssoAuthorityIntentSchema.parse({ ...base, domain: null })).toEqual({
+      ...base,
+      domains: [],
+    });
+  });
+
+  it('keeps the domain-set intent', () => {
+    expect(
+      ssoAuthorityIntentSchema.parse({ ...base, domains: ['a.example', 'b.example'] })
+    ).toEqual({ ...base, domains: ['a.example', 'b.example'] });
+  });
+});
 
 beforeEach(() => {
   process.env.UTS_WEB_AUTHORITY_SCRUB = 'on';
@@ -674,19 +697,16 @@ describe('Web lifecycle authority outbox', () => {
     fixtureIds.push(parent.id, child.id);
     const domain = 'parent.example.invalid';
     await withWebAuthorityWriter(async tx => {
-      await tx
-        .update(organizations)
-        .set({ sso_domain: domain })
-        .where(eq(organizations.id, parent.id));
+      await tx.insert(organization_sso_domains).values({ organization_id: parent.id, domain });
       await tx
         .update(organizations)
         .set({ parent_organization_id: parent.id })
         .where(eq(organizations.id, child.id));
-      await enqueueSsoAuthority(tx, parent.id, { actor, domain, released: false });
+      await enqueueSsoAuthority(tx, parent.id, { actor, domains: [domain], released: false });
     });
     await markOrganizationAsDeleted(parent.id);
     await withWebAuthorityWriter(tx =>
-      enqueueSsoAuthority(tx, parent.id, { actor, domain, released: false })
+      enqueueSsoAuthority(tx, parent.id, { actor, domains: [domain], released: false })
     );
     const rows = await db
       .select()
@@ -695,7 +715,7 @@ describe('Web lifecycle authority outbox', () => {
     expect(rows.filter(row => row.stream === 'organization')).toEqual([
       expect.objectContaining({
         subject: parent.id,
-        body: expect.objectContaining({ domain, released: true, organizationDeleted: true }),
+        body: expect.objectContaining({ domains: [], released: true, organizationDeleted: true }),
       }),
     ]);
     expect(rows.filter(row => row.kind === 'membership').map(row => row.body)).toMatchObject([
@@ -712,13 +732,21 @@ describe('Web lifecycle authority outbox', () => {
       const org = await createTestOrganization('Synthetic org', user.id, 0);
       fixtureIds.push(org.id);
       const initial = 'verified-a.example.invalid';
-      const updateSso = (domain: string | null) =>
+      const updateSso = (ssoDomain: string | null) =>
         withWebAuthorityWriter(async tx => {
           await tx
-            .update(organizations)
-            .set({ sso_domain: domain })
-            .where(eq(organizations.id, org.id));
-          await enqueueSsoAuthority(tx, org.id, { actor, domain, released: false });
+            .delete(organization_sso_domains)
+            .where(eq(organization_sso_domains.organization_id, org.id));
+          if (ssoDomain) {
+            await tx
+              .insert(organization_sso_domains)
+              .values({ organization_id: org.id, domain: ssoDomain });
+          }
+          await enqueueSsoAuthority(tx, org.id, {
+            actor,
+            domains: ssoDomain ? [ssoDomain] : [],
+            released: false,
+          });
         });
       const applied: unknown[] = [];
       const dispatch = () =>
@@ -841,7 +869,7 @@ describe('Web lifecycle authority outbox', () => {
     fixtureIds.push(org.id);
     const domain = 'scope.example.invalid';
     await withWebAuthorityWriter(tx =>
-      enqueueSsoAuthority(tx, org.id, { actor, domain, released: false })
+      enqueueSsoAuthority(tx, org.id, { actor, domains: [domain], released: false })
     );
     const observedLookup = Promise.withResolvers<void>();
     const returnLookup = Promise.withResolvers<void>();

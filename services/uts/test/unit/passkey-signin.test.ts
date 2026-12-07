@@ -111,4 +111,51 @@ describe('passkey sign-in', () => {
     expect(cookies.some(cookie => cookie.startsWith('__Host-uts_session='))).toBe(true);
     expect(store.calls.map(call => call.method)).toEqual(['readAssertion', 'completeSignIn']);
   });
+
+  it('names the verified address when the account requires SSO, and sets no session', async () => {
+    const assertion = await assertionOf();
+    const email = 'member@corp.example';
+    const store = fakeSignIn({
+      readAssertion: async () => ({
+        outcome: 'ok',
+        passkeyId: crypto.randomUUID(),
+        accountId: 'account-1',
+        publicKey: assertion.publicKey,
+        signCount: 0n,
+        userHandle: assertion.userHandle,
+        transports: [],
+      }),
+      completeSignIn: async () => ({ outcome: 'sso_required', email }),
+    });
+    const response = await handlePasskeyVerify(
+      pageJson('/signin/passkey/verify', assertion.body),
+      store.deps
+    );
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'sso_required', email });
+    expect(response.headers.get('Set-Cookie')).toBeNull();
+    expect(store.calls.map(call => call.method)).toEqual(['readAssertion', 'completeSignIn']);
+  });
+
+  it('answers a refusal after verification with its reason alone, never the address', async () => {
+    const assertion = await assertionOf();
+    const store = fakeSignIn({
+      readAssertion: async () => ({
+        outcome: 'ok',
+        passkeyId: crypto.randomUUID(),
+        accountId: 'account-1',
+        publicKey: assertion.publicKey,
+        signCount: 0n,
+        userHandle: assertion.userHandle,
+        transports: [],
+      }),
+      completeSignIn: async () => ({ outcome: 'account_inactive' }),
+    });
+    const response = await handlePasskeyVerify(
+      pageJson('/signin/passkey/verify', assertion.body),
+      store.deps
+    );
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'account_inactive' });
+  });
 });

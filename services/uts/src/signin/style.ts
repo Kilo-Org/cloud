@@ -205,6 +205,9 @@ a:hover { color: var(--link-hover); }
 }
 .notice-warning { border-color: var(--warning-border); background: var(--warning-surface); color: var(--warning); }
 .notice-error { border-color: var(--error-border); background: var(--error-surface); color: var(--error); }
+/* A notice's own paragraphs keep the notice's color on the dark card; its <strong> keeps the
+   foreground emphasis. The card's spacing rule skips [hidden], so a hidden notice adds none. */
+.notice > p { color: inherit; }
 .account { padding-block-end: 0; }
 
 .details {

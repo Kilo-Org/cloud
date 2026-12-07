@@ -954,6 +954,8 @@ export const AdminActionAuditAction = z.enum([
   'organization.sso.config.delete',
   'organization.sso.admin_portal_link.generate',
   'organization.sso.sign_in_methods_policy.set',
+  'organization.directory.bind',
+  'organization.directory.unbind',
   'internal_bot_user.create',
   'internal_bot_user.ensure_ci_bot',
   'internal_bot_user.provision_ci_bots',
@@ -1129,6 +1131,8 @@ export const AdminActionAuditAction = z.enum([
   'organization.member.admin_add',
   'organization.sso.domain.set',
   'organization.sso.domain.clear',
+  'organization.sso.domain.add',
+  'organization.sso.domain.remove',
   'maintenance.create',
   'maintenance.cancel',
   'coding_plan.inventory.upload_keys',
@@ -1167,6 +1171,7 @@ export const AdminActionAuditAction = z.enum([
   'gateway_config.enkrypt_limits.set',
   'gateway_model_lists.set',
   'preferred_provider_order.set',
+  'byok_only_providers.set',
   'model_eval.promotions.sync',
   'model_eval.promotion.repull',
   'security_advisor.check.upsert',
@@ -2194,6 +2199,8 @@ export const AuditLogAction = z.enum([
   'organization.sso.auto_provision', // ✅
   'organization.sso.set_domain', // ✅
   'organization.sso.remove_domain', // ✅
+  'organization.directory.bind',
+  'organization.directory.unbind',
   'organization.domain_claim.create',
   'organization.domain_claim.verify',
   'organization.domain_claim.lose_verification',
@@ -4430,6 +4437,48 @@ export const PreferredProviderOrderConfigSchema = z.object({
 });
 
 export type PreferredProviderOrderConfig = z.infer<typeof PreferredProviderOrderConfigSchema>;
+
+export const BYOK_ONLY_PROVIDERS_MAX_RULES = 100;
+
+/**
+ * Providers Kilo never routes a model to on its own accounts, although they serve it: only a
+ * caller's own key for the provider serves it there. Matches a model ID that contains at least one
+ * `includes` substring and no `excludes` substring. `includePaidEnterprise` makes the rule apply
+ * to non-trial enterprise organizations as well as to every other caller.
+ */
+export const ByokOnlyProviderRuleSchema = z
+  .object({
+    includes: uniqueStringArray(PreferredProviderOrderSubstringSchema, 'substring').min(1),
+    excludes: uniqueStringArray(PreferredProviderOrderSubstringSchema, 'substring').optional(),
+    providers: uniqueStringArray(
+      z
+        .string()
+        .trim()
+        .regex(/^[a-z0-9.-]+$/, 'Provider ids may only contain lowercase letters, digits, . and -'),
+      'provider'
+    ).min(1),
+    includePaidEnterprise: z.boolean(),
+  })
+  .superRefine(({ includes, excludes }, ctx) => {
+    for (const [index, exclude] of (excludes ?? []).entries()) {
+      if (includes.includes(exclude)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `"${exclude}" is both included and excluded`,
+          path: ['excludes', index],
+        });
+      }
+    }
+  });
+
+export type ByokOnlyProviderRule = z.infer<typeof ByokOnlyProviderRuleSchema>;
+
+/** Every matching rule applies; their providers are combined. */
+export const ByokOnlyProvidersConfigSchema = z.object({
+  rules: z.array(ByokOnlyProviderRuleSchema).max(BYOK_ONLY_PROVIDERS_MAX_RULES),
+});
+
+export type ByokOnlyProvidersConfig = z.infer<typeof ByokOnlyProvidersConfigSchema>;
 
 export const CUSTOM_PRICING_MAX_FREE_MODELS = 500;
 export const CUSTOM_PRICING_MAX_EXPENSIVE_MODELS = 500;

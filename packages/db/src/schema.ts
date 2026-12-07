@@ -148,6 +148,7 @@ import type {
   VercelModelIdOverridesConfig,
   LatestAliasTargetsConfig,
   PreferredProviderOrderConfig,
+  ByokOnlyProvidersConfig,
   CustomPricingConfig,
   KiloClawAdminAuditAction,
   AdminActionAuditAction,
@@ -3808,6 +3809,14 @@ export const organizations = pgTable(
     directory_id: text(),
     directory_group_id: text(),
     directory_idp_id: text(),
+    /**
+     * When directory sync adopted this pre-existing organization, or an
+     * administrator bound it, rather than directory sync creating it. A
+     * disconnect or group deletion releases the bindings of a marked
+     * organization instead of soft-deleting it, because the organization and
+     * its records predate the directory.
+     */
+    directory_adopted_at: timestamp({ withTimezone: true, mode: 'string' }),
     // Identifier for this organization in the customer's own system.
     external_org_id: text(),
     /**
@@ -3877,6 +3886,34 @@ export const organizations = pgTable(
 );
 
 export type Organization = typeof organizations.$inferSelect;
+
+/**
+ * The mail domains whose users must authenticate through the owning
+ * organization's SSO. `organizations.sso_domain` is deprecated: it holds the
+ * single pre-migration value and is no longer read or written.
+ */
+export const organization_sso_domains = pgTable(
+  'organization_sso_domains',
+  {
+    id: idPrimaryKeyColumn,
+    organization_id: uuid()
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    domain: text().notNull(),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+    created_by_kilo_user_id: text(),
+  },
+  table => [
+    unique('UQ_organization_sso_domains_domain').on(table.domain),
+    index('IDX_organization_sso_domains_organization_id').on(table.organization_id),
+    check(
+      'organization_sso_domains_normalized_check',
+      sql`${table.domain} = lower(btrim(${table.domain})) AND length(${table.domain}) > 0`
+    ),
+  ]
+);
+
+export type OrganizationSsoDomain = typeof organization_sso_domains.$inferSelect;
 
 export const kilo_pass_org_term_versions = pgTable(
   'kilo_pass_org_term_versions',
@@ -5296,6 +5333,41 @@ export const github_installation_webhook_receipts = pgTable(
     ),
   ]
 );
+
+/**
+ * Which organization in the GitHub installation's family reviews a repository.
+ *
+ * A GitHub App installation has one workflow holder. A repository may instead
+ * be reviewed on behalf of a sibling or child organization that shares the
+ * installation, so the assignment names the organization the review belongs
+ * to. One row per repository keeps a pull request from fanning out to several
+ * tenants; unassigned repositories keep the workflow holder's behavior.
+ */
+export const github_review_repository_assignments = pgTable(
+  'github_review_repository_assignments',
+  {
+    id: idPrimaryKeyColumn,
+    github_installation_id: uuid()
+      .notNull()
+      .references(() => github_app_installations.id, { onDelete: 'cascade' }),
+    repository_id: bigint({ mode: 'number' }).notNull(),
+    organization_id: uuid()
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    created_by: text().notNull(),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+  },
+  table => [
+    uniqueIndex('UQ_github_review_repository_assignments_installation_repository').on(
+      table.github_installation_id,
+      table.repository_id
+    ),
+    index('IDX_github_review_repository_assignments_organization_id').on(table.organization_id),
+  ]
+);
+
+export type GitHubReviewRepositoryAssignment =
+  typeof github_review_repository_assignments.$inferSelect;
 
 export const provider_oauth_attempts = pgTable(
   'provider_oauth_attempts',
@@ -6792,6 +6864,8 @@ export const ai_gateway_config = pgTable(
     vercel_model_id_overrides: jsonb().$type<VercelModelIdOverridesConfig>(),
     latest_alias_targets: jsonb().$type<LatestAliasTargetsConfig>(),
     preferred_provider_order: jsonb().$type<PreferredProviderOrderConfig>(),
+    /** Null means the built-in default, `DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG`. */
+    byok_only_providers: jsonb().$type<ByokOnlyProvidersConfig>(),
     /** Per-model custom pricing configured in the admin UI was removed in
      * https://github.com/Kilo-Org/cloud/pull/13568; revert that PR to restore it. */
     custom_pricing: jsonb().$type<CustomPricingConfig>(),

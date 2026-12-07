@@ -61,10 +61,11 @@ describe('messageFailureText', () => {
     expect(messageFailureText('A specific failure')).toBe('A specific failure');
   });
 
-  it('shows the specific cause only for the reviewed opt-in subtype', () => {
+  it('shows the specific cause only for the reviewed opt-in subtypes', () => {
     expect(specificWorkspaceSubtypeMessage('commit_read_timeout')).toBe(
       'Reading the repository commit timed out'
     );
+    expect(specificWorkspaceSubtypeMessage('git_ip_allow_list_blocked')).toContain('IP allow list');
     expect(specificWorkspaceSubtypeMessage('workspace_setup_unknown')).toBeUndefined();
     expect(specificWorkspaceSubtypeMessage('git_clone_timeout')).toBeUndefined();
     expect(specificWorkspaceSubtypeMessage(undefined)).toBeUndefined();

@@ -1,6 +1,6 @@
 import { TRPCError } from '@trpc/server';
 import { eq } from 'drizzle-orm';
-import { organizations } from '@kilocode/db/schema';
+import { organization_sso_domains, organizations } from '@kilocode/db/schema';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { lockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
 import { runHeldWebAuthorityMutation } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
@@ -15,10 +15,11 @@ import { lookupSso, type WorkosAuthority } from './workos-authority';
 type SsoMutation<Result> = {
   organizationId: string;
   actor: string;
-  targetDomain: string | null;
   mode: 'policy' | 'bootstrap' | 'delete';
   externalId?: string;
   changeProvider?: () => Promise<WorkosAuthority | void>;
+  /** The complete SSO domain set the mutation should leave behind. */
+  resolveTargetDomains: (sourceDomains: readonly string[]) => string[];
   apply: (tx: DrizzleTransaction) => Promise<Result>;
 };
 
@@ -36,12 +37,12 @@ type SsoProviderPlan = {
 export function planSsoAuthorityEffect(input: {
   mode: 'policy' | 'bootstrap' | 'delete';
   actor: string;
-  targetDomain: string | null;
+  targetDomains: readonly string[];
   durableProvider: string | null;
   observed: WorkosAuthority | null;
   externalId?: string;
 }): SsoProviderPlan {
-  const { mode, actor, targetDomain, durableProvider, observed } = input;
+  const { mode, actor, targetDomains, durableProvider, observed } = input;
   // A domain-only delete releases the recorded Web domain after its WorkOS
   // organization is already gone; the durable predecessor mapping is the exact
   // provider that was settled, so the local release is still tied to it.
@@ -57,7 +58,10 @@ export function planSsoAuthorityEffect(input: {
   if (input.externalId !== undefined && observed?.id !== input.externalId) {
     throw new WebOrganizationAuthorityHoldUnavailable();
   }
-  if (targetDomain && !observed?.verifiedDomains.includes(targetDomain)) {
+  if (
+    targetDomains.length > 0 &&
+    !targetDomains.every(domain => observed?.verifiedDomains.includes(domain))
+  ) {
     throw new TRPCError({
       code: 'PRECONDITION_FAILED',
       message: 'Verify the SSO domain before changing sign-in.',
@@ -88,8 +92,8 @@ export function planSsoAuthorityEffect(input: {
       actor,
       workos_organization_id: observed.id,
       workos_connection_ids: mode === 'delete' ? [] : observed.connectionIds,
-      verified_domains: targetDomain ? [targetDomain] : [],
-      enforcement: mode === 'delete' ? 'off' : targetDomain ? 'required' : 'optional',
+      verified_domains: [...targetDomains],
+      enforcement: mode === 'delete' ? 'off' : targetDomains.length > 0 ? 'required' : 'optional',
     },
     providerPredecessor: observed.id,
     localRelease,
@@ -107,35 +111,45 @@ export async function runHeldSsoMutation<Result>(input: SsoMutation<Result>) {
     const durableProvider = binding.workosOrganizationId;
 
     let observed = input.mode === 'bootstrap' ? null : await lookupSso(input.organizationId);
-    const planned = planSsoAuthorityEffect({
-      mode: input.mode,
-      actor: input.actor,
-      targetDomain: input.targetDomain,
-      durableProvider,
-      observed,
-      externalId: input.externalId,
-    });
-    const { effect, providerPredecessor, localRelease } = planned;
+    let effect: OrganizationAuthorityEffect | undefined;
+    let localRelease = false;
     return await runHeldWebAuthorityMutation({
       organizationId: input.organizationId,
       async plan(tx) {
         const [source] = await tx
           .select({
-            domain: organizations.sso_domain,
             parentId: organizations.parent_organization_id,
             deletedAt: organizations.deleted_at,
           })
           .from(organizations)
           .where(eq(organizations.id, input.organizationId))
           .for('update');
+        const sourceDomains = (
+          await tx
+            .select({ domain: organization_sso_domains.domain })
+            .from(organization_sso_domains)
+            .where(eq(organization_sso_domains.organization_id, input.organizationId))
+            .orderBy(organization_sso_domains.domain)
+        ).map(row => row.domain);
         if (
           !source ||
           source.parentId ||
           source.deletedAt ||
-          (input.mode === 'bootstrap' && source.domain)
+          (input.mode === 'bootstrap' && sourceDomains.length > 0)
         ) {
           throw new WebOrganizationAuthorityHoldUnavailable();
         }
+        const targetDomains = [...new Set(input.resolveTargetDomains(sourceDomains))].sort();
+        const planned = planSsoAuthorityEffect({
+          mode: input.mode,
+          actor: input.actor,
+          targetDomains,
+          durableProvider,
+          observed,
+          externalId: input.externalId,
+        });
+        effect = planned.effect;
+        localRelease = planned.localRelease;
         // The observation is bound to the version it was read for. This runs in
         // the reservation and again in the final transaction before apply.
         const version = await lockOrganizationAuthorityBinding(tx, input.organizationId);
@@ -146,18 +160,16 @@ export async function runHeldSsoMutation<Result>(input: SsoMutation<Result>) {
         ) {
           throw new WebOrganizationAuthorityHoldUnavailable();
         }
-        const domains = [
-          ...new Set([source.domain, input.targetDomain].filter(domain => domain !== null)),
-        ].sort();
+        const domains = [...new Set([...sourceDomains, ...targetDomains])].sort();
         await lockSsoDomainAuthorities(tx, domains);
         return {
           domains,
           effect,
           mutation: [
             input.mode,
-            source.domain,
-            input.targetDomain,
-            providerPredecessor,
+            [...sourceDomains].sort().join(','),
+            targetDomains.join(','),
+            planned.providerPredecessor,
             input.actor,
           ],
         };
@@ -173,13 +185,18 @@ export async function runHeldSsoMutation<Result>(input: SsoMutation<Result>) {
         : {}),
       async apply(tx) {
         const workosOrganizationId = localRelease ? durableProvider : observed?.id;
-        if (!workosOrganizationId) throw new WebOrganizationAuthorityHoldUnavailable();
+        if (!workosOrganizationId || !effect) throw new WebOrganizationAuthorityHoldUnavailable();
+        const observedAuthority = observed;
         if (
           !localRelease &&
-          (!observed ||
+          (!observedAuthority ||
             (effect.kind === 'bootstrap' &&
-              (observed.connectionIds.length > 0 || observed.verifiedDomains.length > 0)) ||
-            (input.targetDomain && !observed.verifiedDomains.includes(input.targetDomain)))
+              (observedAuthority.connectionIds.length > 0 ||
+                observedAuthority.verifiedDomains.length > 0)) ||
+            (effect.kind === 'sync' &&
+              !effect.verified_domains.every(domain =>
+                observedAuthority.verifiedDomains.includes(domain)
+              )))
         ) {
           throw new WebOrganizationAuthorityHoldUnavailable();
         }

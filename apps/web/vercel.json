@@ -237,6 +237,11 @@
       "path": "/api/cron/usage-partition-maintenance",
       "requestMethod": "GET"
     },
+    "analyze-partitioned-tables": {
+      "schedule": "17 3 * * 0",
+      "path": "/api/cron/analyze-partitioned-tables",
+      "requestMethod": "GET"
+    },
     "cleanup-review-memory": {
       "schedule": "0 */12 * * *",
       "path": "/api/cron/cleanup-review-memory",

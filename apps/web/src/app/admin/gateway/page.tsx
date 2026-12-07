@@ -14,6 +14,7 @@ import { AutoFreeContent } from '@/app/admin/gateway/AutoFreeContent';
 import { GatewayModelListContent } from '@/app/admin/gateway/GatewayModelListContent';
 import { VercelModelIdOverridesContent } from '@/app/admin/gateway/VercelModelIdOverridesContent';
 import { PreferredProviderOrderContent } from '@/app/admin/gateway/PreferredProviderOrderContent';
+import { ByokOnlyProvidersContent } from '@/app/admin/gateway/ByokOnlyProvidersContent';
 import { CustomPricingContent } from '@/app/admin/gateway/CustomPricingContent';
 import { OrganizationFeaturesContent } from '@/app/admin/gateway/OrganizationFeaturesContent';
 import { AnthropicUserProfilesContent } from '@/app/admin/gateway/AnthropicUserProfilesContent';
@@ -47,6 +48,11 @@ const GROUPS: readonly GatewayGroup[] = [
         value: 'provider-order',
         label: 'Provider Order',
         content: () => <PreferredProviderOrderContent />,
+      },
+      {
+        value: 'byok-only-providers',
+        label: 'BYOK-only providers',
+        content: () => <ByokOnlyProvidersContent />,
       },
       {
         value: 'routing',

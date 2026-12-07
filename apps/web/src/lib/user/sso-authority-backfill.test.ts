@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, expect, it, jest } from '@jest/globals';
 import { randomUUID } from 'node:crypto';
-import { and, eq, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, or, sql } from 'drizzle-orm';
 import {
+  organization_sso_domains,
   organizations,
   uts_web_authority_outbox as outbox,
   uts_web_authority_versions as versions,
@@ -38,10 +39,7 @@ beforeEach(async () => {
   });
   // Other suites in this worker's database can leave unsynced SSO organizations behind; they
   // would take this suite's per-run lookup slots.
-  await db
-    .update(organizations)
-    .set({ sso_domain: null })
-    .where(and(isNull(organizations.deleted_at), isNotNull(organizations.sso_domain)));
+  await db.delete(organization_sso_domains).where(sql`TRUE`);
 });
 
 afterEach(async () => {
@@ -49,7 +47,9 @@ afterEach(async () => {
   workos.clear();
   const ids = organizationIds.splice(0);
   if (ids.length > 0)
-    await db.update(organizations).set({ sso_domain: null }).where(inArray(organizations.id, ids));
+    await db
+      .delete(organization_sso_domains)
+      .where(inArray(organization_sso_domains.organization_id, ids));
   const queued = await db
     .delete(outbox)
     .where(
@@ -75,11 +75,15 @@ async function organization(
   await db
     .update(organizations)
     .set({
-      sso_domain: shape.domain ?? null,
       parent_organization_id: shape.parent ?? null,
       ...(shape.deleted ? { deleted_at: sql`now()` } : {}),
     })
     .where(eq(organizations.id, id));
+  if (shape.domain) {
+    await db
+      .insert(organization_sso_domains)
+      .values({ organization_id: id, domain: shape.domain.trim().toLowerCase() });
+  }
   return id;
 }
 
@@ -139,7 +143,11 @@ it('enqueues the SSO intent for each live root organization whose WorkOS domain 
       subject,
       stream: 'organization',
       kind: 'sso-organization',
-      body: { actor: SSO_AUTHORITY_BACKFILL_ACTOR, domain: domains.get(subject), released: false },
+      body: {
+        actor: SSO_AUTHORITY_BACKFILL_ACTOR,
+        domains: [domains.get(subject)],
+        released: false,
+      },
     }))
   );
   expect(await syncedVersions([parent, deleted, child])).toEqual([]);

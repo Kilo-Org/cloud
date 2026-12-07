@@ -5,6 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { eq, inArray, sql } from 'drizzle-orm';
 import {
   kilocode_users,
+  organization_sso_domains,
   organizations,
   passkey_credentials,
   user_auth_provider,
@@ -363,8 +364,12 @@ proof('Web primary to local UTS receiver', () => {
     fixtureIds.push(organization.id);
     await db
       .update(organizations)
-      .set({ directory_id: directoryId, sso_domain: domain })
+      .set({ directory_id: directoryId })
       .where(eq(organizations.id, organization.id));
+    await db.insert(organization_sso_domains).values({
+      organization_id: organization.id,
+      domain,
+    });
     await db
       .update(kilocode_users)
       .set({ external_id: externalId })
@@ -574,15 +579,19 @@ proof('Web primary to local UTS receiver', () => {
     const organization = await createTestOrganization('Synthetic company', user.id, 0);
     fixtureIds.push(user.id, organization.id);
     const old = await snapshot(user.id);
-    const updateSso = (sso_domain: string | null) =>
+    const updateSso = (ssoDomain: string | null) =>
       withWebAuthorityWriter(async tx => {
         await tx
-          .update(organizations)
-          .set({ sso_domain })
-          .where(eq(organizations.id, organization.id));
+          .delete(organization_sso_domains)
+          .where(eq(organization_sso_domains.organization_id, organization.id));
+        if (ssoDomain) {
+          await tx
+            .insert(organization_sso_domains)
+            .values({ organization_id: organization.id, domain: ssoDomain });
+        }
         await enqueueSsoAuthority(tx, organization.id, {
           actor,
-          domain: sso_domain,
+          domains: ssoDomain ? [ssoDomain] : [],
           released: false,
         });
       });
@@ -623,10 +632,21 @@ proof('Web primary to local UTS receiver', () => {
       const other = await createTestOrganization('Synthetic competitor', user.id, 0);
       fixtureIds.push(user.id, owner.id, other.id);
       const old = await snapshot(user.id);
-      const setPolicy = (id: string, sso_domain: string | null) =>
+      const setPolicy = (id: string, ssoDomain: string | null) =>
         withWebAuthorityWriter(async tx => {
-          await tx.update(organizations).set({ sso_domain }).where(eq(organizations.id, id));
-          await enqueueSsoAuthority(tx, id, { actor, domain: sso_domain, released: false });
+          await tx
+            .delete(organization_sso_domains)
+            .where(eq(organization_sso_domains.organization_id, id));
+          if (ssoDomain) {
+            await tx
+              .insert(organization_sso_domains)
+              .values({ organization_id: id, domain: ssoDomain });
+          }
+          await enqueueSsoAuthority(tx, id, {
+            actor,
+            domains: ssoDomain ? [ssoDomain] : [],
+            released: false,
+          });
         });
       const lookupSso = async (id: string) => ({
         id: `org_${id}`,
@@ -642,7 +662,7 @@ proof('Web primary to local UTS receiver', () => {
       await setPolicy(owner.id, domain);
       // The other org owns B in UTS even though WorkOS now reports B verified for the first org.
       await withWebAuthorityWriter(tx =>
-        enqueueSsoAuthority(tx, other.id, { actor, domain: conflict, released: false })
+        enqueueSsoAuthority(tx, other.id, { actor, domains: [conflict], released: false })
       );
       await expect(drain()).resolves.toMatchObject({ done: 2 });
       await expect(rawImport(old)).resolves.toMatchObject({
@@ -732,7 +752,7 @@ proof('Web primary to local UTS receiver', () => {
         }
       }
       await expect(pending()).resolves.toEqual([
-        expect.objectContaining({ body: expect.objectContaining({ domain: null }) }),
+        expect.objectContaining({ body: expect.objectContaining({ domains: [] }) }),
       ]);
       await expect(drain()).resolves.toMatchObject({ claimed: 1, done: 1 });
       await expect(rawImport(old)).resolves.toMatchObject({

@@ -85,6 +85,7 @@ export const GITHUB_EGRESS_CLIENT_FAILURE_CODES = [
   'egress_invalid_configuration',
   'egress_invalid_request',
   'egress_token_unavailable',
+  'egress_sts_binding_missing',
 ] as const;
 
 export type GitHubEgressClientFailureCode = (typeof GITHUB_EGRESS_CLIENT_FAILURE_CODES)[number];

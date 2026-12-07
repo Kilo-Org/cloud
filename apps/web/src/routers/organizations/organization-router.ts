@@ -4,6 +4,7 @@ import {
   microdollar_usage,
   organization_memberships,
   organization_seats_purchases,
+  organization_sso_domains,
   organizations,
 } from '@kilocode/db/schema';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
@@ -346,7 +347,7 @@ export const organizationsRouter = createTRPCRouter({
         organization = refreshedOrganization;
       }
 
-      const [members, ssoPolicy, childOrganizations] = await Promise.all([
+      const [members, ssoPolicy, childOrganizations, ssoDomainRows] = await Promise.all([
         getOrganizationMembers(organizationId),
         resolveEffectiveOrganizationSsoPolicy(organizationId),
         db
@@ -359,6 +360,11 @@ export const organizationsRouter = createTRPCRouter({
             )
           )
           .orderBy(organizations.name),
+        db
+          .select({ domain: organization_sso_domains.domain })
+          .from(organization_sso_domains)
+          .where(eq(organization_sso_domains.organization_id, organizationId))
+          .orderBy(organization_sso_domains.domain),
       ]);
 
       const activeMemberIds = members.flatMap(member =>
@@ -422,17 +428,20 @@ export const organizationsRouter = createTRPCRouter({
           ? {
               required: true,
               source: ssoPolicy.source,
-              domain: ssoPolicy.domain,
+              domains: ssoPolicy.domains,
               configurationError: false,
             }
           : {
               required: false,
               source: null,
-              domain: null,
+              domains: [],
               configurationError: ssoPolicy.status === 'misconfigured',
             };
 
-      const publicOrganization = toClientOrganization(organization);
+      const publicOrganization = toClientOrganization(
+        organization,
+        ssoDomainRows.map(row => row.domain)
+      );
 
       if (callerRole === 'member') {
         const { stripe_customer_id: _stripeCustomerId, ...memberOrganization } = publicOrganization;

@@ -7,6 +7,7 @@ import {
   device_sessions,
   device_refresh_tokens,
   kilocode_users,
+  organization_sso_domains,
   organizations,
   user_auth_provider,
   native_attested_keys,
@@ -952,8 +953,12 @@ describe('device-sessions', () => {
 
       const [organization] = await db
         .insert(organizations)
-        .values({ name: 'Rotation SSO Organization', sso_domain: ssoDomain })
+        .values({ name: 'Rotation SSO Organization' })
         .returning({ id: organizations.id });
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization!.id,
+        domain: ssoDomain,
+      });
 
       try {
         mockGetWorkOSOrganization.mockResolvedValueOnce({
@@ -1006,8 +1011,12 @@ describe('device-sessions', () => {
 
       const [organization] = await db
         .insert(organizations)
-        .values({ name: 'Rotation Linked SSO Organization', sso_domain: ssoDomain })
+        .values({ name: 'Rotation Linked SSO Organization' })
         .returning({ id: organizations.id });
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization!.id,
+        domain: ssoDomain,
+      });
 
       try {
         mockGetWorkOSOrganization.mockResolvedValueOnce({
@@ -1042,13 +1051,18 @@ describe('device-sessions', () => {
         sessionId
       );
 
-      const organizationIds = await db
+      const [parent] = await db
         .insert(organizations)
-        .values([
-          { name: 'Rotation Ambiguous One', sso_domain: ssoDomain },
-          { name: 'Rotation Ambiguous Two', sso_domain: ssoDomain },
-        ])
+        .values({ name: 'Rotation Parent Organization' })
         .returning({ id: organizations.id });
+      const [organization] = await db
+        .insert(organizations)
+        .values({ name: 'Rotation Child Claim', parent_organization_id: parent!.id })
+        .returning({ id: organizations.id });
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization!.id,
+        domain: ssoDomain,
+      });
 
       try {
         await expect(rotateRefreshToken(refreshToken)).rejects.toThrow();
@@ -1066,9 +1080,8 @@ describe('device-sessions', () => {
         expect(tokens).toHaveLength(1);
         expect(tokens[0]!.consumed_at).toBeNull();
       } finally {
-        for (const organizationId of organizationIds) {
-          await db.delete(organizations).where(eq(organizations.id, organizationId.id));
-        }
+        await db.delete(organizations).where(eq(organizations.id, organization!.id));
+        await db.delete(organizations).where(eq(organizations.id, parent!.id));
       }
     });
 

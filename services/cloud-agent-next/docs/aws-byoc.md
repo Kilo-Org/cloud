@@ -17,7 +17,9 @@ a `#kilo-proxy-env v1` file. Any other answer fails the boot, so a proxy never s
 The sandbox subnet has no route to the internet, no AWS DNS, and no instance identity.
 DHCP points DNS at the stack proxy (`10.84.0.10`). All sandbox egress, Git included, goes
 through that proxy and leaves from the stack's Elastic IP. Customers can allowlist that address.
-Setup shows it in Compute settings, and revalidation refreshes it.
+Setup shows it in Compute settings, and revalidation refreshes it. The customer steps for a
+GitHub organization IP allow list, including the separate Kilo egress pair, are in
+[GitHub IP allow lists with Kilo fixed egress](../../../docs/github-ip-allow-list.md).
 
 An idle stop keeps the VM and its disk. The next allocation starts the same VM. Kilo does not
 snapshot a disk on idle stop. A prepared environment is an image of a stopped builder's root disk.

@@ -213,6 +213,8 @@ const WEB_PRODUCTION_AUDIENCES = [
   'ai-attribution',
   'uts-feed',
   'git-token-service',
+  'github-egress-rest',
+  'github-egress-git',
 ];
 const WEB_PRODUCTION_SCOPES = [
   ...WEB_BASE_SCOPES,
@@ -280,6 +282,8 @@ const WEB_PRODUCTION_SCOPES = [
   'git-token-service:bitbucket.pull-request.read',
   'git-token-service:bitbucket.webhooks.ensure',
   'git-token-service:bitbucket.webhooks.delete',
+  'github-egress-rest:web',
+  'github-egress-git:web',
 ];
 
 /** The shipped ai-gateway policy's audiences and scopes in production. */
@@ -1925,6 +1929,15 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'ai-attribution:admin.write': ['web'],
     'git-token-service:github-user-authorizations.disconnect': ['web'],
     'git-token-service:github-user-authorizations.token': ['web'],
+    'github-egress-rest:git-token-service': ['git-token-service'],
+    'github-egress-git:git-token-service': ['git-token-service'],
+    'github-egress-rest:cloud-agent-next': ['cloud-agent-next'],
+    'github-egress-rest:web': ['web'],
+    'github-egress-git:web': ['web'],
+    'github-egress-rest:cloudflare-security-sync': ['cloudflare-security-sync'],
+    'github-egress-git:cloudflare-security-sync': ['cloudflare-security-sync'],
+    'github-egress-rest:security-auto-analysis': ['security-auto-analysis'],
+    'github-egress-git:security-auto-analysis': ['security-auto-analysis'],
     'git-token-service:gitlab-credentials.resolve': ['web'],
     'git-token-service:bitbucket.repositories.read': ['web'],
     'git-token-service:bitbucket.workspace-access-token': ['web'],
@@ -2007,24 +2020,14 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts:workflow-token.mint': 'workflow grant mint; grant requires rollout approval',
     'cloud-agent-next:org-pending-interactions.forward': 'dormant organization read receiver',
     'uts:selected-organization-grants.current': 'dormant organization grant lookup',
-    'github-egress-rest:git-token-service': 'egress caller scope; its grant lands with the caller',
-    'github-egress-rest:cloud-agent-next': 'egress caller scope; its grant lands with the caller',
-    'github-egress-rest:web': 'egress caller scope; its grant lands with the caller',
-    'github-egress-rest:cloudflare-security-sync':
-      'egress caller scope; its grant lands with the caller',
-    'github-egress-rest:security-auto-analysis':
-      'egress caller scope; its grant lands with the caller',
-    'github-egress-git:git-token-service': 'egress caller scope; its grant lands with the caller',
-    'github-egress-git:cloud-agent-next': 'egress caller scope; its grant lands with the caller',
-    'github-egress-git:web': 'egress caller scope; its grant lands with the caller',
-    'github-egress-git:cloudflare-security-sync':
-      'egress caller scope; its grant lands with the caller',
-    'github-egress-git:security-auto-analysis':
-      'egress caller scope; its grant lands with the caller',
+    'github-egress-git:cloud-agent-next':
+      'no cloud-agent-next caller; sandbox traffic keeps its provider route',
   };
 
-  it('addresses Security Sync notification dispatch only to Web', () => {
-    expect(policyIndex.get('production', 'cloudflare-security-sync')?.audiences).toEqual(['web']);
+  it('grants Security Sync the Web dispatch audience and the two egress audiences', () => {
+    const policy = policyIndex.get('production', 'cloudflare-security-sync');
+    expect(policy?.audiences).toEqual(['web', 'github-egress-rest', 'github-egress-git']);
+    expect(policy?.scopes).toContain('web:security-notifications.dispatch');
   });
 
   it('classifies every registered scope as a C1 grant, intentionally ungranted, or not C1', () => {

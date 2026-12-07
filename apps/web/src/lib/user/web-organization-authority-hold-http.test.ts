@@ -284,7 +284,7 @@ describe('organization authority keys', () => {
     await withWebAuthorityWriter(tx =>
       enqueueOrganizationAuthority(tx, unheld.toUpperCase(), {
         kind: 'sso-organization',
-        body: { actor: 'system:fixture', domain: null, released: true },
+        body: { actor: 'system:fixture', domains: [], released: true },
       })
     );
     await expect(

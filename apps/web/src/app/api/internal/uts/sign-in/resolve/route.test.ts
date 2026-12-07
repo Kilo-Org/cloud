@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, ne } from 'drizzle-orm';
 import {
   blacklisted_domains,
   kilocode_users,
@@ -403,13 +403,15 @@ const methodsOf = (id: string) =>
     .where(eq(user_auth_provider.kilo_user_id, id))
     .orderBy(user_auth_provider.provider);
 
-/** Runs the cron's drain until the account has no committed authority effect left. */
+/** Runs the cron's drain until the copy has no committed authority effect left to wait on. */
 async function drainCommittedEffects(subject: string) {
   for (let pass = 0; pass < 10; pass++) {
     const pending = await db.query.uts_web_authority_outbox.findFirst({
       where: and(
         eq(uts_web_authority_outbox.stream, 'user'),
-        eq(uts_web_authority_outbox.subject, subject)
+        eq(uts_web_authority_outbox.subject, subject),
+        // A membership effect waits for the import it describes; the copy ignores it the same way.
+        ne(uts_web_authority_outbox.kind, 'membership')
       ),
       columns: {
         operation_id: true,

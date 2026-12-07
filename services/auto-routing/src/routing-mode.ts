@@ -48,9 +48,9 @@ type ModeBinding = AutoRoutingModeEnv['AUTO_ROUTING_MODE_CONFIG'];
 type CachedModeRead = { mode: AutoRoutingMode | null; expiresAt: number };
 type ModeCache = {
   reads: Map<string, CachedModeRead>;
-  // Bumped by a save for that owner. A read that started before the save carries the old
-  // generation and must not populate the cache with the value it read.
-  generations: Map<string, number>;
+  // Monotonic per-binding epoch bumped on every save; never evicted, so an in-flight read
+  // started before a save can never re-match after intervening saves.
+  epoch: number;
 };
 
 /**
@@ -81,13 +81,9 @@ function cacheFor(env: AutoRoutingModeEnv): ModeCache {
   const binding = env.AUTO_ROUTING_MODE_CONFIG;
   const existing = modeCaches.get(binding);
   if (existing !== undefined) return existing;
-  const created: ModeCache = { reads: new Map(), generations: new Map() };
+  const created: ModeCache = { reads: new Map(), epoch: 0 };
   modeCaches.set(binding, created);
   return created;
-}
-
-function generationOf(cache: ModeCache, key: string): number {
-  return cache.generations.get(key) ?? 0;
 }
 
 /** Inserts with recency, evicting the oldest key once the map is at its bound. */
@@ -124,15 +120,13 @@ async function readHotAutoRoutingMode(
     if (cached.expiresAt > Date.now()) return cached.mode;
     cache.reads.delete(key);
   }
-  const generation = generationOf(cache, key);
+  const epoch = cache.epoch;
+  const expiresAt = Date.now() + AUTO_ROUTING_MODE_CACHE_TTL_MS;
   const mode = await modeStub(env, owner.ownerType, owner.ownerId).getMode();
-  // A save during the read bumped the generation and invalidated the cache; storing now would
-  // republish the value that save replaced.
-  if (generationOf(cache, key) === generation) {
-    boundedSet(cache.reads, key, {
-      mode,
-      expiresAt: Date.now() + AUTO_ROUTING_MODE_CACHE_TTL_MS,
-    });
+  // A save during the read bumped the epoch and invalidated the cache; storing now would
+  // republish the value that save replaced. Also skip storing if the TTL elapsed in flight.
+  if (cache.epoch === epoch && expiresAt > Date.now()) {
+    boundedSet(cache.reads, key, { mode, expiresAt });
   }
   return mode;
 }
@@ -187,5 +181,5 @@ export async function setAutoRoutingMode(
   const cache = cacheFor(env);
   const key = modeKey(owner.ownerType, owner.ownerId);
   cache.reads.delete(key);
-  boundedSet(cache.generations, key, generationOf(cache, key) + 1);
+  cache.epoch += 1;
 }

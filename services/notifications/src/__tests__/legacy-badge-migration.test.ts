@@ -255,10 +255,11 @@ describe('legacy state migration', () => {
     expect(await copiedChannel(stub)).toMatchObject({ bucket: 3, total: 3 });
   });
 
-  it('fences late writes before and after the clear, populated and empty', async () => {
-    const populated = 'legacy-fenced';
+  it('forwards late mutations to the destination before and after the clear', async () => {
+    const populated = 'legacy-forwarded';
     await seedLegacy(populated, { 'bucket:conv-1': 3, total: 3 });
     const legacy = legacyStub(populated);
+    const stub = sqlStub(populated);
 
     const page = await legacy.freezeAndExportLegacyState(populated);
     expect(page.nextCursor).toBeNull();
@@ -268,32 +269,71 @@ describe('legacy state migration', () => {
       ['total', 3],
     ]);
 
-    expect(await rejectMessage(legacy.markBucketRead('conv-1'))).toContain(MIGRATED_ERROR);
-    expect(await rejectMessage(legacy.dispatchPush(pushInput(populated, 'fenced')))).toContain(
-      MIGRATED_ERROR
-    );
-    expect(
-      await rejectMessage(
-        legacy.refreshGlanceableSnapshot({ userId: populated, organizationId: null })
-      )
-    ).toContain(MIGRATED_ERROR);
+    // Before the clear: the frozen source forwards the read to the destination,
+    // which copies the source first and then applies the read there.
+    expect(await legacy.markBucketRead('conv-1')).toBe(0);
+    expect(await copiedChannel(stub)).toMatchObject({
+      bucket: undefined,
+      remaining: undefined,
+      total: 0,
+      marker: { state: 'done' },
+    });
+    expect((await drainedLegacy(populated)).entries).toEqual([]);
 
-    // A full migration leaves the tombstone behind, so the fence outlives it.
-    await sqlStub(populated).listNonZeroBuckets();
-    expect(await rejectMessage(legacy.markBucketRead('conv-1'))).toContain(MIGRATED_ERROR);
-    expect(await rejectMessage(legacy.dispatchPush(pushInput(populated, 'after-clear')))).toContain(
-      MIGRATED_ERROR
-    );
+    // After the clear: a push forwards and lands on the destination too.
+    expect(await legacy.dispatchPush(pushInput(populated, 'after-clear', 'conv-1'))).toEqual({
+      kind: 'no_tokens',
+    });
+    expect(await copiedChannel(stub)).toMatchObject({ bucket: 1, total: 1 });
 
-    // An empty source is fenced just the same: the tombstone is written even
-    // when there is nothing to copy.
-    const empty = 'legacy-fenced-empty';
+    // A cold isolate knows only the durable tombstone, and forwards the same way.
+    const cold = await runInDurableObject(legacy, async (_instance, state) => {
+      const withoutWarmth = new NotificationChannelDO(state, env as never);
+      return withoutWarmth.dispatchPush(pushInput(populated, 'cold-after-clear', 'conv-2'));
+    });
+    expect(cold).toEqual({ kind: 'no_tokens' });
+    expect(await copiedChannel(stub)).toMatchObject({ bucket: 1, remaining: 1, total: 2 });
+
+    // A refresh forwards as well. The unit profile has no internal secret to
+    // spend on the snapshot route, so a refused route is enough here.
+    vi.stubGlobal('fetch', async () => new Response('', { status: 500 }));
+    try {
+      await legacy.refreshGlanceableSnapshot({ userId: populated, organizationId: null });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    // Nothing resurrected legacy storage: every late mutation went to the
+    // destination, and the source kept only the tombstone.
+    const drained = await drainedLegacy(populated);
+    expect(drained.entries).toEqual([]);
+    expect(drained.alarm).toBeNull();
+    expect(drained.fence).toMatchObject({ userId: populated });
+  });
+
+  it('forwards late mutations of an empty source instead of resurrecting it', async () => {
+    const empty = 'legacy-forwarded-empty';
     expect(await sqlStub(empty).listNonZeroBuckets()).toEqual([]);
-    const emptyLegacy = await drainedLegacy(empty);
-    expect(emptyLegacy.fence).toMatchObject({ userId: empty, hadStorage: false });
-    expect(await rejectMessage(legacyStub(empty).markBucketRead('conv-1'))).toContain(
-      MIGRATED_ERROR
-    );
+    const frozen = await drainedLegacy(empty);
+    expect(frozen.fence).toMatchObject({ userId: empty, hadStorage: false });
+
+    const legacy = legacyStub(empty);
+    expect(await legacy.markBucketRead('conv-1')).toBe(0);
+    expect(await legacy.dispatchPush(pushInput(empty, 'empty-forward', 'conv-1'))).toEqual({
+      kind: 'no_tokens',
+    });
+    vi.stubGlobal('fetch', async () => new Response('', { status: 500 }));
+    try {
+      await legacy.refreshGlanceableSnapshot({ userId: empty, organizationId: null });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    expect(await copiedChannel(sqlStub(empty))).toMatchObject({ bucket: 1, total: 1 });
+    const drained = await drainedLegacy(empty);
+    expect(drained.entries).toEqual([]);
+    expect(drained.alarm).toBeNull();
+    expect(drained.fence).toMatchObject({ userId: empty, hadStorage: false });
   });
 
   it('answers a late badge read from the destination, not its drained storage', async () => {
@@ -319,18 +359,32 @@ describe('legacy state migration', () => {
     ]);
   });
 
-  it('refuses a late badge read when no destination is bound', async () => {
-    const userId = 'legacy-late-read-unbound';
+  it('refuses every late mutation when no destination is bound', async () => {
+    const userId = 'legacy-unbound-refusal';
     await seedLegacy(userId, { 'bucket:conv-1': 3, total: 3 });
     const legacy = legacyStub(userId);
     await legacy.freezeAndExportLegacyState(userId);
 
     await runInDurableObject(legacy, async (_instance, state) => {
       const withoutDestination = new NotificationChannelDO(state, {} as never);
+      expect(await rejectMessage(withoutDestination.markBucketRead('conv-1'))).toContain(
+        MIGRATED_ERROR
+      );
+      expect(
+        await rejectMessage(withoutDestination.dispatchPush(pushInput(userId, 'unbound')))
+      ).toContain(MIGRATED_ERROR);
+      expect(
+        await rejectMessage(
+          withoutDestination.refreshGlanceableSnapshot({ userId, organizationId: null })
+        )
+      ).toContain(MIGRATED_ERROR);
       expect(await rejectMessage(withoutDestination.listNonZeroBuckets(userId))).toContain(
         MIGRATED_ERROR
       );
     });
+
+    // A refusal mutates nothing: the source still holds what it was frozen with.
+    expect((await storedState(legacy)).entries).toContainEqual(['bucket:conv-1', 3]);
   });
 
   it('treats a zero-valued legacy state as state to clear', async () => {
@@ -462,8 +516,8 @@ describe('legacy state migration', () => {
 });
 
 describe('legacy migration recovery', () => {
-  it('waits for an in-flight legacy operation before snapshotting its writes', async () => {
-    const userId = 'legacy-in-flight';
+  it('forwards a mid-drain write to the destination without holding the drain', async () => {
+    const userId = 'legacy-mid-drain-forward';
     const stub = legacyStub(userId);
 
     const result = await runInDurableObject(stub, async (instance, state) => {
@@ -488,10 +542,71 @@ describe('legacy migration recovery', () => {
       const push = instance.dispatchPush(pushInput(userId, 'in-flight', 'conv-1'));
       await entered.promise;
       const freeze = instance.freezeAndExportLegacyState(userId);
-      // The export is waiting on the admitted push: it has made no storage read,
-      // and it already refuses a new admitted operation synchronously.
+      // Frozen in memory with no tombstone yet. This forwards to the
+      // destination, whose copy waits for this export, which waits for the
+      // admitted push: holding a legacy admission slot across the forward would
+      // deadlock all three, so it is started here and settled last.
+      const read = instance.markBucketRead('conv-1');
       const readsWhileWaiting = reads;
-      const refused = await instance
+
+      gate.resolve();
+      const outcome = await push;
+      const page = await freeze;
+      const readResult = await read;
+      return { readsWhileWaiting, outcome, page, readResult };
+    });
+
+    // The export waited for the admitted push, so its writes were the state the
+    // destination copied.
+    expect(result.readsWhileWaiting).toBe(1);
+    expect(result.outcome).toEqual({ kind: 'no_tokens' });
+    expect(result.page.nextCursor).toBeNull();
+    expect(result.readResult).toBe(0);
+    const copied = await storedState(sqlStub(userId));
+    expect(copied.entries).toContainEqual(['idem:in-flight', expect.anything()]);
+    expect(copied.entries).toContainEqual([MIGRATION_KEY, { state: 'done' }]);
+    expect(await copiedChannel(sqlStub(userId))).toMatchObject({
+      bucket: undefined,
+      total: 0,
+    });
+    const drained = await drainedLegacy(userId);
+    expect(drained.entries).toEqual([]);
+    expect(drained.fence).toMatchObject({ userId });
+  });
+
+  it('refuses a mid-drain write when no destination is bound, without waiting', async () => {
+    const userId = 'legacy-mid-drain-unbound';
+    const stub = legacyStub(userId);
+    // The real bindings minus the destination: the push path is unchanged, so
+    // only the absence of the forward target is under test.
+    const legacyOnlyEnv: Partial<typeof env> = { ...env };
+    legacyOnlyEnv.NOTIFICATION_CHANNEL_SQL_DO = undefined;
+
+    const result = await runInDurableObject(stub, async (_instance, state) => {
+      const channel = new NotificationChannelDO(state, legacyOnlyEnv as never);
+      const storage = state.storage as unknown as {
+        get: (key: string) => Promise<unknown>;
+      };
+      const originalGet = storage.get.bind(state.storage);
+      const gate = Promise.withResolvers<void>();
+      const entered = Promise.withResolvers<void>();
+      let deferred = false;
+      storage.get = (async (key: string) => {
+        if (!deferred) {
+          deferred = true;
+          entered.resolve();
+          await gate.promise;
+        }
+        return originalGet(key);
+      }) as unknown as typeof state.storage.get;
+
+      const push = channel.dispatchPush(pushInput(userId, 'mid-drain-unbound', 'conv-1'));
+      await entered.promise;
+      const freeze = channel.freezeAndExportLegacyState(userId);
+      // The in-memory fence is set and the tombstone is not written yet: the
+      // write must refuse now instead of waiting for the drain, and it must not
+      // touch legacy storage on the way out.
+      const refused = await channel
         .markBucketRead('conv-1')
         .then(() => null)
         .catch((error: unknown) => (error instanceof Error ? error.message : null));
@@ -499,16 +614,14 @@ describe('legacy migration recovery', () => {
       gate.resolve();
       const outcome = await push;
       const page = await freeze;
-      return { readsWhileWaiting, refused, outcome, page };
+      return { refused, outcome, page };
     });
 
-    // The export waited for the admitted push, so its badge write is in the
-    // snapshot instead of landing after it.
-    expect(result.readsWhileWaiting).toBe(1);
-    expect(result.refused).toBe('Legacy notification channel migrated to v2');
+    expect(result.refused).toBe(MIGRATED_ERROR);
     expect(result.outcome).toEqual({ kind: 'no_tokens' });
+    // The refused read cleared nothing: the admitted push's badge is intact.
     expect(result.page.entries).toContainEqual(['bucket:conv-1', 1]);
-    expect(result.page.entries.map(([key]) => key)).not.toContain(FROZEN_KEY);
+    expect(result.page.entries).toContainEqual(['total', 1]);
   });
 
   it('pages the export through cursors without losing or repeating a key', async () => {

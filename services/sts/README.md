@@ -2683,7 +2683,9 @@ first; the production deploy policy (step 5) follows the staging proof.
    report a change to the STS Worker of its own environment.
    `.github/workflows/sts-deployment-watch.yml` runs every 15 minutes on `main`
    (`scripts/sts-deployment-watch.mjs watch`): it lists the Cloudflare deployments of `sts` and
-   `sts-staging` (`GET /accounts/<account>/workers/scripts/<script>/deployments`) and the jobs named
+   `sts-staging` (`GET /accounts/<account>/workers/scripts/<script>/deployments`). `sts-staging` is
+   retired, so a 404 response counts as zero deployments, while any deployment of a recreated
+   `sts-staging` Worker is still reported. It reads the jobs named
    `Deploy services/sts` of `deploy-production.yml` (production) and
    `deploy-workers.yml` (production), and posts to Slack (`DEPLOY_NOTIFY_SLACK_WEBHOOK_URL`) each
    deployment in the window (below) that is not a `wrangler deploy` (source

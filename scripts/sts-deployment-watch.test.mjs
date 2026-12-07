@@ -842,6 +842,95 @@ const deploymentsOf =
     result: { deployments: url.endsWith('/sts/deployments') ? production : staging },
   });
 
+/**
+ * Cloudflare script answers by script name: `{ deployments }` is a 200 list, `json` is an exact 200
+ * body, and an answer with a `status` is that failure. A script missing from the map answers 404.
+ */
+const scriptsOf = (stub, answers) => (url, init) => {
+  const script = /\/workers\/scripts\/([^/]+)\/deployments$/.exec(url)?.[1];
+  if (script === undefined) return stub.fetchImpl(url, init);
+  const answer = answers[script];
+  const status = answer === undefined ? 404 : (answer.status ?? 200);
+  return Promise.resolve({
+    ok: status === 200,
+    status,
+    json: async () => {
+      if (status !== 200) return { success: false };
+      if ('json' in answer) return answer.json;
+      return { success: true, result: { deployments: answer.deployments } };
+    },
+  });
+};
+
+test('a 200 with a null body rejects instead of skipping the deployment envelope', async () => {
+  for (const script of ['sts', 'sts-staging']) {
+    const answers = {
+      sts: { deployments: [] },
+      'sts-staging': { deployments: [] },
+      [script]: { json: null },
+    };
+    await assert.rejects(
+      watch({ env: ENV, fetch: scriptsOf(stubFetch(), answers), now: NOW }),
+      new RegExp(`Cloudflare deployments of ${script} could not be read`)
+    );
+  }
+});
+
+test('a 404 on the retired sts-staging script counts as zero deployments', async () => {
+  const result = await watch({
+    env: ENV,
+    fetch: scriptsOf(stubFetch(), { sts: { deployments: [] } }),
+    now: NOW,
+  });
+  assert.equal(result.found, '0');
+});
+
+test('a deployment on a recreated sts-staging Worker is reported and ledger-deduplicated', async () => {
+  const staging = deployment('staging', '2026-11-27T11:51:00Z', 'recreated-staging');
+  const answers = {
+    sts: { deployments: [] },
+    'sts-staging': { deployments: [staging.deployment] },
+  };
+  const result = await watch({
+    env: ENV,
+    fetch: scriptsOf(stubFetch(), answers),
+    now: NOW,
+  });
+  assert.equal(result.found, '1');
+  assert.match(result.payload, /sts-staging/);
+  assert.match(result.payload, /recreated-staging/);
+  // A staging ledger receipt from that check suppresses it on the next poll.
+  const next = stubFetch({
+    ledger: [{ key: 'staging:recreated-staging', outcome: 'reported' }],
+  });
+  assert.equal((await watch({ env: ENV, fetch: scriptsOf(next, answers), now: NOW })).found, '0');
+});
+
+test('a 404 on production sts still rejects the watch', async () => {
+  await assert.rejects(
+    watch({
+      env: ENV,
+      fetch: scriptsOf(stubFetch(), { 'sts-staging': { deployments: [] } }),
+      now: NOW,
+    }),
+    /workers\/scripts\/sts\/deployments answered 404/
+  );
+});
+
+test('a non-404 failure on sts-staging still rejects the watch', async () => {
+  await assert.rejects(
+    watch({
+      env: ENV,
+      fetch: scriptsOf(stubFetch(), {
+        sts: { deployments: [] },
+        'sts-staging': { status: 403 },
+      }),
+      now: NOW,
+    }),
+    /workers\/scripts\/sts-staging\/deployments answered 403/
+  );
+});
+
 test('watch finds a fresh pin attempt on an old run and still reports unrelated deployments', async () => {
   const expected = pinDeployment().deployment;
   const other = pinDeployment('production', 'different-id-same-run-url').deployment;

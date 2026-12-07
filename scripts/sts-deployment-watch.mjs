@@ -20,6 +20,13 @@ export const CLOUDFLARE_ACCOUNT_ID = 'e115e769bcdd4c3d66af59d3332cb394';
 /** The STS Worker script of each environment, as named in services/sts/wrangler.jsonc. */
 export const STS_SCRIPTS = { production: 'sts', staging: 'sts-staging' };
 
+/**
+ * `sts-staging` is retired, so Cloudflare answers 404 for its deployments: the script is absent and
+ * has zero deployments, not unreadable. A recreated `sts-staging` answers 200 and its deployments
+ * are reported like any other.
+ */
+const RETIRED_ENVIRONMENTS = new Set(['staging']);
+
 const PIN_WORKFLOW = '.github/workflows/worker-version-deploy.yml';
 const PIN_JOB = 'deploy / Deploy pinned sts';
 const PIN_DEPLOY_STEP = 'Deploy and verify the pinned version';
@@ -398,13 +405,16 @@ function requireEnv(env, names) {
   for (const name of names) if (!env[name]) throw new Error(`${name} is not set`);
 }
 
+/** A 404 the caller allowed, kept distinct from a JSON body of `null`. */
+const NOT_FOUND = Symbol('not-found');
+
 async function getJson(fetchImpl, url, headers, { allowNotFound = false } = {}) {
   const response = await fetchImpl(url, {
     headers,
     redirect: 'error',
     signal: AbortSignal.timeout(20_000),
   });
-  if (allowNotFound && response.status === 404) return null;
+  if (allowNotFound && response.status === 404) return NOT_FOUND;
   if (!response.ok) throw new Error(`GET ${new URL(url).pathname} answered ${response.status}`);
   return response.json();
 }
@@ -441,6 +451,7 @@ async function pinnedAttempts(fetchImpl, gh, env, deployments, since) {
     const [, id, attempt] = ref;
     const run = await attemptOf(fetchImpl, gh, id, attempt, { allowNotFound: true });
     if (
+      run === NOT_FOUND ||
       run?.path !== PIN_WORKFLOW ||
       run.event !== 'workflow_dispatch' ||
       String(run.id) !== id ||
@@ -827,9 +838,11 @@ export async function watch({ env, fetch: fetchImpl, now }) {
     const body = await getJson(
       fetchImpl,
       `https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/workers/scripts/${script}/deployments`,
-      { authorization: `Bearer ${env.CLOUDFLARE_TOKEN}` }
+      { authorization: `Bearer ${env.CLOUDFLARE_TOKEN}` },
+      { allowNotFound: RETIRED_ENVIRONMENTS.has(environment) }
     );
-    if (body.success !== true || !Array.isArray(body.result?.deployments)) {
+    if (body === NOT_FOUND) continue;
+    if (body?.success !== true || !Array.isArray(body.result?.deployments)) {
       throw new Error(`Cloudflare deployments of ${script} could not be read`);
     }
     for (const deployment of body.result.deployments)

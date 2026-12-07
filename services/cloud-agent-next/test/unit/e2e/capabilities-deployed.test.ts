@@ -104,6 +104,47 @@ describe('createDeployedScenarioEnvironment', () => {
     });
   });
 
+  it('bounds callback cleanup when the control-token refresh stalls', async () => {
+    const fetchMock = vi.fn(async (_url: string | URL, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        return Response.json({
+          token: 'token-9',
+          callbackUrl: 'https://worker.test/__e2e/callbacks/token-9',
+        });
+      }
+      return new Response(null, { status: 204 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const stalled = Promise.withResolvers<string>();
+    let tokenCalls = 0;
+    const stallAfterMint = (): Promise<string> => {
+      tokenCalls += 1;
+      return tokenCalls === 1 ? Promise.resolve('fixture-control-token') : stalled.promise;
+    };
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+
+    try {
+      const env = createLocalHttpScenarioEnvironment({
+        surfaceUrl: 'https://worker.test',
+        getBearerToken: stallAfterMint,
+        internalApiSecret: SECRET,
+      });
+      const sink = await env.callbacks!.open();
+      const closing = sink.close();
+      // The token refresh is still pending: the deadline bounds cleanup now,
+      // so the DELETE never starts.
+      deadline.abort(new Error('cleanup deadline exceeded'));
+
+      await expect(closing).rejects.toThrow(/cleanup deadline exceeded/);
+      expect(timeout).toHaveBeenCalledTimes(1);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
   it('reads physical provider refs from the surface allocation route with the internal key', async () => {
     const fetchMock = vi.fn(async (_url: string | URL, _init?: RequestInit) =>
       Response.json({

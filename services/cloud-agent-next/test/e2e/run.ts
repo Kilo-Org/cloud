@@ -512,8 +512,10 @@ export function buildDeployedConfig(
     workerUrl: env.workerUrl,
     internalApiSecret: env.e2eInternalApiSecret,
     fakeLlmUrl: env.fakeLlmUrl,
-    gitUrl: overrides.gitUrl ?? DEFAULT_CONFIG.gitUrl,
-    model: overrides.model ?? DEFAULT_CONFIG.model,
+    // An empty environment value means unset, exactly as the base callers
+    // filtered it out; only a non-empty override replaces the default.
+    gitUrl: overrides.gitUrl || DEFAULT_CONFIG.gitUrl,
+    model: overrides.model || DEFAULT_CONFIG.model,
   } satisfies DriverConfig;
 }
 

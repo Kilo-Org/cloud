@@ -3,7 +3,7 @@ import { createServer, type RequestListener } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createDeployedScenarioEnvironment } from '../../e2e/capabilities-deployed.js';
-import { resolveStreamTicket, trpcCall } from '../../e2e/client.js';
+import { DEFAULT_CONFIG, resolveStreamTicket, trpcCall } from '../../e2e/client.js';
 
 import {
   buildDeployedConfig,
@@ -291,6 +291,13 @@ describe('buildDeployedConfig', () => {
     expect('expectControlPlane' in config).toBe(false);
     expect(config.user).not.toHaveProperty('api_token_pepper');
     expect(config.user).toEqual({ id: 'usr_deployed', email: 'deployed@example.test' });
+  });
+
+  it('treats empty deployed overrides as unset so the defaults apply', () => {
+    const config = buildDeployedConfig(env, { gitUrl: '', model: '' });
+
+    expect(config.gitUrl).toBe(DEFAULT_CONFIG.gitUrl);
+    expect(config.model).toBe(DEFAULT_CONFIG.model);
   });
 
   async function startServer(listener: RequestListener) {

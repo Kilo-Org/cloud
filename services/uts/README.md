@@ -1057,6 +1057,12 @@ The page also:
   `POST /signin/passkey/options` once per page load, an anonymous write in the passkey window, so
   page views never use up an email or provider start. The passkey tile aborts it and stays for
   other browsers.
+- explains a passkey refusal of an account whose organization requires single sign-on. The
+  refusal answers `sso_required` with the verified address only after the assertion verified;
+  the page shows it in a notice at the top of the card, fills the address field, and offers
+  "Continue with SSO", which submits that field's own form; the server hands an SSO domain to
+  its organization before any Turnstile check. Nothing redirects, so every other method and
+  passkey stays available.
 - holds a submit of the address form until Turnstile's token exists ("Checking your browser…"),
   then posts it. Without JavaScript the form posts at once.
 - ends with the terms line of Web's sign-in, linking `https://kilo.ai/terms` and

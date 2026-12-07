@@ -402,7 +402,7 @@ describe('passkey sign-in', () => {
         sessionTokenHash,
         network,
       })
-    ).toEqual({ outcome: 'sso_required' });
+    ).toEqual({ outcome: 'sso_required', email: `member@${domain}` });
     const sessions = await owner.query('SELECT 1 FROM uts.browser_sessions WHERE token_hash = $1', [
       sessionTokenHash,
     ]);

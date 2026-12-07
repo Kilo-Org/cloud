@@ -115,7 +115,13 @@ const SCRIPT = `'use strict';
     const data = await response.json().catch(() => ({}));
     return { ok: response.ok, data };
   };
-  const failure = data => new Error(typeof data.error === 'string' ? data.error : 'failed');
+  const failure = data => {
+    const error = new Error(typeof data.error === 'string' ? data.error : 'failed');
+    // Only a verified \`sso_required\` names the address; every other refusal answers with its
+    // reason alone, so a payload without one changes nothing.
+    if (typeof data.email === 'string' && data.email !== '') error.email = data.email;
+    return error;
+  };
 
   const assertionJson = credential => ({
     id: credential.id,
@@ -277,12 +283,6 @@ const SCRIPT = `'use strict';
           showUnavailable();
           return;
         }
-        const previousSignIn = id === 'passkey-sign-in' && document.getElementById('previous-sign-in');
-        if (previousSignIn && error instanceof Error && error.message === 'unknown_passkey') {
-          status('Use your previous sign-in method once to move your account.');
-          element.disabled = false;
-          return;
-        }
         status('That did not work: ' + (error instanceof Error ? error.message : 'failed'));
         element.disabled = false;
         if (typeof element.focus === 'function') element.focus();
@@ -302,6 +302,48 @@ const SCRIPT = `'use strict';
   const AUTOFILL_REFRESH_MS = 4 * 60 * 1000;
   const AUTOFILL_CHECK_MS = 30 * 1000;
   const autofillField = document.getElementById('email-address') || document.getElementById('sso-email');
+  // The passkey refusal of an address whose organization requires SSO. The server verified the
+  // passkey first, so the notice may name the address and pre-fill the page's own field. The
+  // button submits the address form the page already has: an email form hands an SSO domain to
+  // its organization before Turnstile (src/signin/email/routes.ts), and an SSO-only page posts
+  // its SSO form. Nothing redirects by itself: every other method and passkey stays usable, so
+  // someone who picked a work passkey by mistake can pick another.
+  const ssoNotice = document.getElementById('passkey-sso-notice');
+  const ssoBody = document.getElementById('passkey-sso-body');
+  const ssoContinue = document.getElementById('passkey-sso-continue');
+  const addressForm = document.getElementById('email-form') || document.getElementById('sso-form');
+  let ssoEmail = null;
+  const SSO_REQUIRED =
+    'Your organization requires single sign-on. Continue through your organization instead.';
+  const hideSsoNotice = () => {
+    if (ssoNotice) ssoNotice.hidden = true;
+  };
+  const showSsoNotice = email => {
+    ssoEmail = typeof email === 'string' && email !== '' ? email : null;
+    if (addressForm && autofillField && ssoEmail !== null) autofillField.value = ssoEmail;
+    status('');
+    // A page from an older deployment may have no notice: it still says why, in plain words.
+    if (!ssoNotice) {
+      status(SSO_REQUIRED);
+      return;
+    }
+    if (ssoBody) {
+      ssoBody.textContent =
+        ssoEmail === null
+          ? 'Passkeys cannot sign in to this account. Continue through your organization instead.'
+          : 'Passkeys cannot sign in to ' + ssoEmail + '. Continue through your organization instead.';
+    }
+    ssoNotice.hidden = false;
+    const target = ssoContinue || autofillField;
+    if (target && typeof target.focus === 'function') target.focus();
+  };
+  if (ssoContinue) {
+    ssoContinue.addEventListener('click', () => {
+      if (!addressForm) return;
+      if (autofillField && ssoEmail !== null) autofillField.value = ssoEmail;
+      if (typeof addressForm.requestSubmit === 'function') addressForm.requestSubmit();
+    });
+  }
   let autofill = null;
   let armedAt = 0;
   let refresher = null;
@@ -321,6 +363,7 @@ const SCRIPT = `'use strict';
   };
   const startAutofill = async () => {
     if (PAGE !== 'sign-in' || !autofillField || autofill !== null || signInOwner !== null) return;
+    hideSsoNotice();
     const controller = new AbortController();
     autofill = controller;
     armedAt = Date.now();
@@ -341,7 +384,8 @@ const SCRIPT = `'use strict';
       // says nothing, and the passkey tile still works. Only a passkey the user picked and the
       // server refused says why.
       if (error && error.picked === true) {
-        status('That did not work: ' + error.message);
+        if (error.message === 'sso_required') showSsoNotice(error.email);
+        else status('That did not work: ' + error.message);
       }
     } finally {
       if (autofill === controller) autofill = null;
@@ -356,21 +400,41 @@ const SCRIPT = `'use strict';
   startAutofill();
 
   const TILE = 'passkey-tile';
-  on('passkey-sign-in', async () => {
-    // The tile waits while a ceremony owns the sign-in (it is disabled then); this guard blocks a
-    // press that still reaches the listener from starting a second verification.
-    if (!claimSignIn(TILE)) return;
-    try {
-      endAutofill();
-      status('Waiting for your passkey.');
-      await assertion('sign_in', {}, TILE);
-      status('Signed in.');
-      finishSignIn();
-    } catch (error) {
-      releaseSignIn(TILE);
-      throw error;
-    }
-  });
+  // The passkey tile is wired here rather than through \`on\`: an \`sso_required\` refusal is an
+  // explanation, not a failure. It keeps the tile enabled, clears the status line, and moves the
+  // user on to their organization instead of focusing the tile again.
+  if (passkeyTile) {
+    passkeyTile.addEventListener('click', async () => {
+      // The tile waits while a ceremony owns the sign-in (it is disabled then); this guard blocks
+      // a press that still reaches the listener from starting a second verification.
+      if (!claimSignIn(TILE)) return;
+      hideSsoNotice();
+      try {
+        endAutofill();
+        status('Waiting for your passkey.');
+        await assertion('sign_in', {}, TILE);
+        status('Signed in.');
+        finishSignIn();
+      } catch (error) {
+        releaseSignIn(TILE);
+        if (error instanceof Error && error.message === UNAVAILABLE) {
+          showUnavailable();
+          return;
+        }
+        if (error instanceof Error && error.message === 'sso_required') {
+          showSsoNotice(error.email);
+          return;
+        }
+        const previousSignIn = document.getElementById('previous-sign-in');
+        if (previousSignIn && error instanceof Error && error.message === 'unknown_passkey') {
+          status('Use your previous sign-in method once to move your account.');
+          return;
+        }
+        status('That did not work: ' + (error instanceof Error ? error.message : 'failed'));
+        if (typeof passkeyTile.focus === 'function') passkeyTile.focus();
+      }
+    });
+  }
   on('passkey-register', async () => {
     const name = document.getElementById('passkey-name').value;
     status('Waiting for your passkey.');

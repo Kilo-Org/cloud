@@ -116,7 +116,9 @@ export type PasskeySignInFailure =
 
 export type PasskeySignInResult =
   | { outcome: 'signed_in'; session: BrowserSession }
-  | { outcome: PasskeySignInFailure };
+  // The verified account's address, so the page can name it and pre-fill it.
+  | { outcome: 'sso_required'; email: string }
+  | { outcome: Exclude<PasskeySignInFailure, 'sso_required'> };
 
 /**
  * Signs in with a discoverable passkey assertion: the stored passkey (or the Web's copy, through
@@ -224,6 +226,9 @@ export async function signInWithPasskeyAssertion(
     sessionTokenHash,
     network,
   });
+  if (signedIn.outcome === 'sso_required') {
+    return { outcome: 'sso_required', email: signedIn.email };
+  }
   if (signedIn.outcome !== 'signed_in') {
     return {
       outcome: signedIn.outcome === 'counter_conflict' ? 'challenge_used' : signedIn.outcome,

@@ -3585,12 +3585,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
               retryAllowed: await this.retryAllowed(),
             });
           });
-          await this.runAlarmObligation(
-            SANDBOX_ALARM_OBLIGATIONS.readyRuntimeRefresh,
-            async () => {
-              this.launchReadyRuntimeRefresh(await this.readAllocation());
-            }
-          );
+          await this.runAlarmObligation(SANDBOX_ALARM_OBLIGATIONS.readyRuntimeRefresh, async () => {
+            this.launchReadyRuntimeRefresh(await this.readAllocation());
+          });
         } finally {
           await this.armAlarm(await this.readAllocation());
         }

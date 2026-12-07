@@ -268,6 +268,41 @@ describe('openai-chatgpt connection store', () => {
     it('reads a missing row as null', async () => {
       await expect(readOpenAiChatGptStoredConnection(USER_OWNER)).resolves.toBeNull();
     });
+
+    it('reads an enabled row without an envelope as invalid, not as no connection', async () => {
+      rows.push(storedRow(buildConnection(), { encrypted_connection_envelope: null }));
+
+      await expect(readOpenAiChatGptStoredConnection(USER_OWNER)).resolves.toEqual({
+        kind: 'invalid',
+      });
+    });
+
+    it.each([
+      ['is not JSON', 'not json'],
+      ['is not the expected shape', JSON.stringify({ unexpected: true })],
+    ])('reads an enabled row whose payload %s as invalid', async (_label, plaintext) => {
+      rows.push(storedRowWithPlaintext(plaintext));
+
+      await expect(readOpenAiChatGptStoredConnection(USER_OWNER)).resolves.toEqual({
+        kind: 'invalid',
+      });
+    });
+
+    it('still reads a disabled row without a payload as disabled', async () => {
+      rows.push(
+        storedRow(buildConnection(), { encrypted_connection_envelope: null, is_enabled: false })
+      );
+
+      await expect(readOpenAiChatGptStoredConnection(USER_OWNER)).resolves.toEqual({
+        kind: 'disabled',
+      });
+    });
+
+    it('leaves the display read of the same rows as null', async () => {
+      rows.push(storedRow(buildConnection(), { encrypted_connection_envelope: null }));
+
+      await expect(getOpenAiChatGptStoredConnection(USER_OWNER)).resolves.toBeNull();
+    });
   });
 
   it('replaces the existing row on save instead of inserting a second', async () => {

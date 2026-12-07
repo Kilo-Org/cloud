@@ -290,6 +290,8 @@ async function readServableStoredConnection(
   if (!stored) return null;
   // A disabled row has no payload, so neither the status nor the shared connector applies.
   if ('kind' in stored && stored.kind === 'disabled') return stored;
+  // A row without a usable payload is a connection that is not connected.
+  if ('kind' in stored && stored.kind === 'invalid') return { kind: 'not-connected' };
   if ('kind' in stored && stored.kind === 'unreadable') {
     // The payload's status is unknown, so the enabled row counts as a connection that serves.
     console.error(
@@ -697,7 +699,8 @@ export async function checkOpenAiChatGptByok(
       continue;
     }
     if (outcome.kind === 'failed') {
-      unservable ??= 'refresh-failed';
+      // A transient failure is the reason to report: a retry may succeed, unlike the others.
+      unservable = 'refresh-failed';
       continue;
     }
 

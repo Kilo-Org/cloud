@@ -288,6 +288,29 @@ describe('cloud-agent-next websocket-manager', () => {
     expect(retried.searchParams.get('fromId')).toBe('2269');
   });
 
+  it('gives up after three retryable single-use ticket refreshes', async () => {
+    const onRefreshTicket = jest
+      .fn()
+      .mockRejectedValue(Object.assign(new Error('Transient'), { retryable: true }));
+    const manager = createWebSocketManager(
+      createConfig({ singleUseTicket: true, onRefreshTicket })
+    );
+
+    manager.connect();
+    socketAt(0).simulateMessage(eventMessage(2269));
+    socketAt(0).simulateClose(1000);
+    await jest.advanceTimersByTimeAsync(2_500);
+
+    expect(onRefreshTicket).toHaveBeenCalledTimes(3);
+    expect(MockWebSocket.instances).toHaveLength(1);
+    expect(manager.getState()).toEqual({
+      status: 'error',
+      error: 'Failed to refresh authentication ticket',
+      retryable: false,
+      code: 'ticket_refresh_failed',
+    });
+  });
+
   it('fails a permanent single-use ticket refresh at once without retrying', async () => {
     const onRefreshTicket = jest.fn().mockRejectedValue(new Error('Refused'));
     const manager = createWebSocketManager(
@@ -303,6 +326,57 @@ describe('cloud-agent-next websocket-manager', () => {
 
     await jest.advanceTimersByTimeAsync(5000);
     expect(onRefreshTicket).toHaveBeenCalledTimes(1);
+    expect(manager.getState()).toMatchObject({ code: 'ticket_refresh_failed' });
+  });
+
+  it('mints a fresh single-use ticket after a 1006 close with no reason', async () => {
+    const onRefreshTicket = jest.fn().mockResolvedValue('replacement-1');
+    const manager = createWebSocketManager(
+      createConfig({ singleUseTicket: true, onRefreshTicket })
+    );
+
+    manager.connect();
+    expect(new URL(socketAt(0).url).searchParams.get('ticket')).toBe('old-ticket');
+
+    socketAt(0).simulateMessage(eventMessage(2269));
+    socketAt(0).simulateClose(1006, '');
+    await jest.advanceTimersByTimeAsync(1000);
+
+    expect(onRefreshTicket).toHaveBeenCalledTimes(1);
+    expect(MockWebSocket.instances).toHaveLength(2);
+    const reconnected = new URL(socketAt(1).url);
+    expect(reconnected.searchParams.get('ticket')).toBe('replacement-1');
+    expect(reconnected.searchParams.get('fromId')).toBe('2269');
+  });
+
+  it('stops at the attempt cap when every single-use handshake is refused', async () => {
+    let minted = 0;
+    const onRefreshTicket = jest.fn(async () => `replacement-${++minted}`);
+    const manager = createWebSocketManager(
+      createConfig({ singleUseTicket: true, onRefreshTicket })
+    );
+
+    manager.connect();
+    const delays = [1000, 2000, 4000, 8000, 16000, 30000, 30000, 30000];
+    for (const delay of delays) {
+      socketAt(MockWebSocket.instances.length - 1).simulateClose(1006, '');
+      await jest.advanceTimersByTimeAsync(delay);
+    }
+
+    expect(onRefreshTicket).toHaveBeenCalledTimes(8);
+    expect(MockWebSocket.instances).toHaveLength(9);
+    expect(new URL(socketAt(8).url).searchParams.get('ticket')).toBe('replacement-8');
+
+    socketAt(8).simulateClose(1006, '');
+    expect(manager.getState()).toEqual({
+      status: 'error',
+      error: 'Max reconnection attempts exceeded',
+      retryable: false,
+      code: 'handshake_exhausted',
+    });
+
+    await jest.advanceTimersByTimeAsync(60_000);
+    expect(MockWebSocket.instances).toHaveLength(9);
   });
 
   it('transitions to connected without executionId when event omits it', () => {
@@ -389,6 +463,7 @@ describe('cloud-agent-next websocket-manager', () => {
       status: 'error',
       error: 'Max reconnection attempts exceeded',
       retryable: false,
+      code: 'handshake_exhausted',
     });
 
     const socketCount = MockWebSocket.instances.length;

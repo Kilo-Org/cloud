@@ -2,25 +2,34 @@ import {
   baseGetSandboxStatusNextOutputSchema,
   type SandboxStatusSnapshot,
 } from '@/routers/cloud-agent-next-schemas';
-import { createWebSocketManager } from '@/lib/cloud-agent/websocket-manager';
+import {
+  createWebSocketManager,
+  type WebSocketFailureCode,
+} from '@/lib/cloud-agent-next/websocket-manager';
 
 export function subscribeSandboxStatus({
   baseUrl,
   sessionId,
   getTicket,
+  refreshTicket,
   onSnapshot,
   onDisconnected,
+  onStreamFailure,
 }: {
   baseUrl: string;
   sessionId: string;
-  getTicket: () => Promise<{ ticket: string; expiresAt: number }>;
+  getTicket: () => Promise<{ ticket: string }>;
+  /** One request per reconnect attempt; the manager owns the retry bound. Defaults to getTicket. */
+  refreshTicket?: () => Promise<{ ticket: string }>;
   onSnapshot: (snapshot: SandboxStatusSnapshot) => void;
   onDisconnected: () => void;
+  onStreamFailure?: (code: WebSocketFailureCode) => void;
 }) {
   let disposed = false;
   let manager: ReturnType<typeof createWebSocketManager> | undefined;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let retryDelayMs = 1_000;
+  const reportedFailures = new Set<WebSocketFailureCode>();
   const connect = () => {
     void getTicket()
       .then(ticket => {
@@ -31,10 +40,17 @@ export function subscribeSandboxStatus({
         manager = createWebSocketManager({
           url: url.toString(),
           ticket: ticket.ticket,
-          ticketExpiresAt: ticket.expiresAt,
-          onRefreshTicket: getTicket,
+          singleUseTicket: true,
+          onRefreshTicket: async () => (await (refreshTicket ?? getTicket)()).ticket,
           onStateChange: state => {
-            if (!disposed && state.status !== 'connected') onDisconnected();
+            if (disposed) return;
+            if (state.status === 'error' && state.code !== undefined) {
+              if (!reportedFailures.has(state.code)) {
+                reportedFailures.add(state.code);
+                onStreamFailure?.(state.code);
+              }
+            }
+            if (state.status !== 'connected') onDisconnected();
           },
           onError: () => {
             if (!disposed) onDisconnected();

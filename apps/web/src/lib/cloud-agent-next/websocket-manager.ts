@@ -5,13 +5,17 @@ import {
   type StreamError,
 } from './event-types';
 
+/** Terminal failure codes callers can report without any free-text or identifying data. */
+export const WEB_SOCKET_FAILURE_CODES = ['handshake_exhausted', 'ticket_refresh_failed'] as const;
+export type WebSocketFailureCode = (typeof WEB_SOCKET_FAILURE_CODES)[number];
+
 export type ConnectionState =
   | { status: 'disconnected' }
   | { status: 'connecting' }
   | { status: 'connected'; executionId?: string }
   | { status: 'reconnecting'; lastEventId: number; attempt: number }
   | { status: 'refreshing_ticket' }
-  | { status: 'error'; error: string; retryable: boolean };
+  | { status: 'error'; error: string; retryable: boolean; code?: WebSocketFailureCode };
 
 export type WebSocketManagerConfig = {
   url: string;
@@ -165,6 +169,7 @@ export function createWebSocketManager(config: WebSocketManagerConfig): {
           status: 'error',
           error: 'Failed to refresh authentication ticket',
           retryable: false,
+          code: 'ticket_refresh_failed',
         });
         return;
       }
@@ -177,6 +182,7 @@ export function createWebSocketManager(config: WebSocketManagerConfig): {
         status: 'error',
         error: 'Max reconnection attempts exceeded',
         retryable: false,
+        code: 'handshake_exhausted',
       });
       return;
     }

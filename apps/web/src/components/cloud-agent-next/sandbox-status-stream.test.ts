@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import type { WebSocketManagerConfig } from '@/lib/cloud-agent/websocket-manager';
-import type * as WebSocketManager from '@/lib/cloud-agent/websocket-manager';
+import type { WebSocketManagerConfig } from '@/lib/cloud-agent-next/websocket-manager';
+import type * as WebSocketManager from '@/lib/cloud-agent-next/websocket-manager';
 import type * as SandboxStatusStream from './sandbox-status-stream';
 
-jest.mock('@/lib/cloud-agent/websocket-manager', () => ({ createWebSocketManager: jest.fn() }));
+jest.mock('@/lib/cloud-agent-next/websocket-manager', () => ({
+  createWebSocketManager: jest.fn(),
+}));
 const { createWebSocketManager } = jest.requireMock<typeof WebSocketManager>(
-  '@/lib/cloud-agent/websocket-manager'
+  '@/lib/cloud-agent-next/websocket-manager'
 );
 const { subscribeSandboxStatus } =
   jest.requireActual<typeof SandboxStatusStream>('./sandbox-status-stream');
@@ -26,6 +28,7 @@ describe('sandbox status subscription', () => {
   const getTicket = jest.fn<() => Promise<{ ticket: string; expiresAt: number }>>();
   const onSnapshot = jest.fn();
   const onDisconnected = jest.fn();
+  const onStreamFailure = jest.fn();
   const subscribe = () =>
     subscribeSandboxStatus({
       baseUrl: 'wss://worker.test',
@@ -33,6 +36,7 @@ describe('sandbox status subscription', () => {
       getTicket,
       onSnapshot,
       onDisconnected,
+      onStreamFailure,
     });
   const frame = (data: unknown = snapshot) => ({
     eventId: 0,
@@ -63,6 +67,7 @@ describe('sandbox status subscription', () => {
     expect(config.url).toBe(
       'wss://worker.test/stream?cloudAgentSessionId=workspace_test&sandboxStatus=true'
     );
+    expect(config.singleUseTicket).toBe(true);
     expect(connect).toHaveBeenCalledTimes(1);
     config.onEvent({ ...frame(), sessionId: 'other' });
     config.onEvent({ ...frame(), streamEventType: 'kilocode' });
@@ -71,6 +76,29 @@ describe('sandbox status subscription', () => {
     expect(onSnapshot).toHaveBeenCalledWith(snapshot);
     config.onEvent(frame({ ...snapshot, status: 'not-a-status' }));
     expect(onDisconnected).toHaveBeenCalledTimes(1);
+    dispose();
+  });
+
+  it('uses the refresh ticket source for reconnects instead of another initial request', async () => {
+    const refreshTicket = jest.fn<() => Promise<{ ticket: string }>>();
+    refreshTicket.mockResolvedValue({ ticket: 'fresh-ticket' });
+    const dispose = subscribeSandboxStatus({
+      baseUrl: 'wss://worker.test',
+      sessionId: 'workspace_test',
+      getTicket,
+      refreshTicket,
+      onSnapshot,
+      onDisconnected,
+      onStreamFailure,
+    });
+    await Promise.resolve();
+    expect(getTicket).toHaveBeenCalledTimes(1);
+
+    const refreshed = await config.onRefreshTicket?.();
+
+    expect(refreshed).toBe('fresh-ticket');
+    expect(refreshTicket).toHaveBeenCalledTimes(1);
+    expect(getTicket).toHaveBeenCalledTimes(1);
     dispose();
   });
 
@@ -91,7 +119,8 @@ describe('sandbox status subscription', () => {
       })
     );
     expect(onSnapshot).toHaveBeenCalledTimes(2);
-    await config.onRefreshTicket?.();
+    const refreshedTicket = await config.onRefreshTicket?.();
+    expect(refreshedTicket).toBe('single-use-ticket');
     expect(getTicket).toHaveBeenCalledTimes(2);
     dispose();
   });
@@ -124,6 +153,38 @@ describe('sandbox status subscription', () => {
     ticket.resolve({ ticket: 'late-ticket', expiresAt: 100 });
     await Promise.resolve();
     expect(createManager).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a terminal stream failure once with a stable code', async () => {
+    const dispose = subscribe();
+    await Promise.resolve();
+    config.onStateChange({
+      status: 'error',
+      error: 'Max reconnection attempts exceeded',
+      retryable: false,
+      code: 'handshake_exhausted',
+    });
+    config.onStateChange({
+      status: 'error',
+      error: 'Max reconnection attempts exceeded',
+      retryable: false,
+      code: 'handshake_exhausted',
+    });
+    expect(onStreamFailure).toHaveBeenCalledTimes(1);
+    expect(onStreamFailure).toHaveBeenCalledWith('handshake_exhausted');
+    dispose();
+  });
+
+  it('does not report a failure without a stable code', async () => {
+    const dispose = subscribe();
+    await Promise.resolve();
+    config.onStateChange({
+      status: 'error',
+      error: 'Authentication failed after ticket refresh. Check server configuration.',
+      retryable: false,
+    });
+    expect(onStreamFailure).not.toHaveBeenCalled();
+    dispose();
   });
 
   it('does not present cached status when ticket acquisition fails', async () => {

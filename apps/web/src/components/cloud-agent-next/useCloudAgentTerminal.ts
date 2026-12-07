@@ -11,6 +11,7 @@ import {
   type SandboxLifecycleStatus,
 } from '@/routers/cloud-agent-next-schemas';
 import { subscribeSandboxStatus } from './sandbox-status-stream';
+import { fetchSandboxStatusTicket } from './sandbox-status-ticket';
 import { loadGhostty } from './ghostty-wasm';
 import type { TerminalClientFailureCode } from '@/lib/cloud-agent-next/terminal-client-failure';
 import {
@@ -113,6 +114,9 @@ export function useCloudAgentTerminal({
   const reportFailure = useMutation(
     trpc.cloudAgentNext.reportTerminalClientFailure.mutationOptions({ retry: false })
   );
+  const reportSandboxStreamFailure = useMutation(
+    trpc.cloudAgentNext.reportSandboxStatusStreamFailure.mutationOptions({ retry: false })
+  );
 
   const personalCreateRef = useRef(personalCreate.mutateAsync);
   const orgCreateRef = useRef(orgCreate.mutateAsync);
@@ -123,6 +127,7 @@ export function useCloudAgentTerminal({
   const personalCloseRef = useRef(personalClose.mutate);
   const orgCloseRef = useRef(orgClose.mutate);
   const reportFailureRef = useRef(reportFailure.mutate);
+  const reportSandboxStreamFailureRef = useRef(reportSandboxStreamFailure.mutate);
 
   personalCreateRef.current = personalCreate.mutateAsync;
   orgCreateRef.current = orgCreate.mutateAsync;
@@ -133,6 +138,7 @@ export function useCloudAgentTerminal({
   personalCloseRef.current = personalClose.mutate;
   orgCloseRef.current = orgClose.mutate;
   reportFailureRef.current = reportFailure.mutate;
+  reportSandboxStreamFailureRef.current = reportSandboxStreamFailure.mutate;
 
   const createTerminal = useCallback(
     (input: { cloudAgentSessionId: string; cols?: number; rows?: number }) => {
@@ -195,30 +201,12 @@ export function useCloudAgentTerminal({
     const unsubscribe = subscribeSandboxStatus({
       baseUrl: CLOUD_AGENT_NEXT_WS_URL,
       sessionId: cloudAgentSessionId,
-      getTicket: async () => {
-        const response = await fetch('/api/cloud-agent-next/sessions/stream-ticket', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            cloudAgentSessionId,
-            ...(organizationId ? { organizationId } : {}),
-          }),
-        });
-        if (!response.ok) throw new Error('Sandbox status authorization failed');
-        const data: unknown = await response.json();
-        if (
-          !data ||
-          typeof data !== 'object' ||
-          typeof (data as { ticket?: unknown }).ticket !== 'string' ||
-          typeof (data as { expiresAt?: unknown }).expiresAt !== 'number'
-        ) {
-          throw new Error('Invalid sandbox status ticket');
-        }
-        return {
-          ticket: (data as { ticket: string }).ticket,
-          expiresAt: (data as { expiresAt: number }).expiresAt,
-        };
-      },
+      getTicket: () =>
+        fetchSandboxStatusTicket({
+          cloudAgentSessionId,
+          ...(organizationId === undefined ? {} : { organizationId }),
+        }),
+      onStreamFailure: code => reportSandboxStreamFailureRef.current({ code }),
       onSnapshot: snapshot => {
         if (!disposed) applySandboxStatusRef.current(snapshot.status);
       },

@@ -3210,6 +3210,29 @@ test('the pinned Vercel CLI resolves Vercel CLI OIDC app tokens', () => {
     installStep.run,
     /Resolved vercel@\$installed but the pinned version is \$VERCEL_VERSION/
   );
+  // The handoff is the platform package's ELF executable. dist/vc.js downloads a
+  // native binary at runtime when that package is missing, so a credential-bearing
+  // job must never run the launcher.
+  assert.match(
+    installStep.run,
+    /native="\$VERCEL_CLI_PREFIX\/lib\/node_modules\/vercel\/node_modules\/@vercel\/vc-native-linux-x64\/bin\/vercel"/
+  );
+  assert.match(installStep.run, /\[ ! -x "\$native" \]/);
+  assert.match(installStep.run, /7f454c46/);
+  assert.match(installStep.run, /"\$native" --version/);
+  assert.match(installStep.run, /rm -rf "\$VERCEL_CLI_PREFIX"/);
+  assert.match(
+    installStep.run,
+    /cp "\$RUNNER_TEMP\/vercel-cli-native" "\$VERCEL_CLI_PREFIX\/bin\/vercel"/
+  );
+  assert.doesNotMatch(installStep.run, /dist\/vc\.js/);
+  // The packed tree is the executable alone, so the unpacked `bin/vercel` the
+  // stage and promote jobs run is the ELF binary rather than the launcher.
+  const packStep = install.steps.find(step => step.id === 'pack');
+  assert.match(
+    packStep.run,
+    /tar -czf "\$RUNNER_TEMP\/vercel-cli\.tgz" -C "\$RUNNER_TEMP\/vercel-cli" \./
+  );
   assert.equal(
     production.env.VERCEL_VERSION,
     undefined,

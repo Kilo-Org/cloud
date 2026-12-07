@@ -52,8 +52,7 @@ export function eventPruneDue(input: {
 }): boolean {
   if (input.continueAt !== undefined) return input.continueAt <= input.now;
   return (
-    input.lastPruneAt === undefined ||
-    input.now - input.lastPruneAt >= EVENT_PRUNE_INTERVAL_MS
+    input.lastPruneAt === undefined || input.now - input.lastPruneAt >= EVENT_PRUNE_INTERVAL_MS
   );
 }
 

@@ -195,9 +195,7 @@ export function createStreamHandler(
         // the client its snapshot may be incomplete.
         const prunedThrough = options?.getPrunedThroughCursor?.() ?? 0;
         const replayGap =
-          !skipReplay &&
-          filters.afterCursor !== undefined &&
-          filters.afterCursor < prunedThrough;
+          !skipReplay && filters.afterCursor !== undefined && filters.afterCursor < prunedThrough;
         if (replayGap) {
           logger
             .withFields({

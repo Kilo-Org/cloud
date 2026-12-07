@@ -318,10 +318,13 @@ function createCloudAgentTransport(config: CloudAgentTransportConfig): Transport
           return;
         }
         if (retry >= SNAPSHOT_READ_MAX_RETRIES) return;
-        replayGapRetryTimer = setTimeout(() => {
-          replayGapRetryTimer = null;
-          dispatchReplayGapRepair(expectedGeneration, retry + 1);
-        }, SNAPSHOT_READ_BASE_DELAY_MS * 2 ** retry);
+        replayGapRetryTimer = setTimeout(
+          () => {
+            replayGapRetryTimer = null;
+            dispatchReplayGapRepair(expectedGeneration, retry + 1);
+          },
+          SNAPSHOT_READ_BASE_DELAY_MS * 2 ** retry
+        );
       });
     }
     let lastUpdateCursor = 0;

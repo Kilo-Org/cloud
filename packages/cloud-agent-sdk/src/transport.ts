@@ -89,10 +89,7 @@ type TransportSink = {
    * session reconciles its cached rows against the same page. This is not a
    * connect: it emits no `session.created` and starts no replay.
    */
-  onSnapshotReconcile?: (
-    page: SessionSnapshotPage,
-    version?: ChatEventVersion
-  ) => void;
+  onSnapshotReconcile?: (page: SessionSnapshotPage, version?: ChatEventVersion) => void;
   onReplayStarted?: () => void;
   onReplayCanceled?: () => void;
   /**

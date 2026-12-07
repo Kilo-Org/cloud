@@ -3792,12 +3792,8 @@ describe('CloudAgentTransport replay gap', () => {
   }
 
   it('reconciles a gap page without replaying it as a connect', async () => {
-    const fetchPage = jest
-      .fn()
-      .mockResolvedValueOnce(gapPage(5))
-      .mockResolvedValueOnce(gapPage(9));
-    const { transport, reconciled, serviceEvents, replayStarted } =
-      createGapTransport(fetchPage);
+    const fetchPage = jest.fn().mockResolvedValueOnce(gapPage(5)).mockResolvedValueOnce(gapPage(9));
+    const { transport, reconciled, serviceEvents, replayStarted } = createGapTransport(fetchPage);
     try {
       transport.connect();
       await flushPromises();

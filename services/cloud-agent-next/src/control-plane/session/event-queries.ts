@@ -267,37 +267,40 @@ export function createSessionEventQueries(
         throw new RangeError('Event retention window must be positive');
       if (!Number.isSafeInteger(batch) || batch < 1)
         throw new RangeError('Event retention batch must be positive');
-      const cutoffId = db
-        .select({ id: events.id })
-        .from(events)
-        .orderBy(desc(events.id))
-        .limit(1)
-        .offset(keep - 1)
-        .get()?.id ?? null;
-      const cutoffCursor = db
-        .select({ cursor: events.mutation_cursor })
-        .from(events)
-        .orderBy(desc(events.mutation_cursor))
-        .limit(1)
-        .offset(keep - 1)
-        .get()?.cursor ?? null;
+      const cutoffId =
+        db
+          .select({ id: events.id })
+          .from(events)
+          .orderBy(desc(events.id))
+          .limit(1)
+          .offset(keep - 1)
+          .get()?.id ?? null;
+      const cutoffCursor =
+        db
+          .select({ cursor: events.mutation_cursor })
+          .from(events)
+          .orderBy(desc(events.mutation_cursor))
+          .limit(1)
+          .offset(keep - 1)
+          .get()?.cursor ?? null;
       if (cutoffId === null || cutoffCursor === null) return { removed: 0, maxDeletedCursor: 0 };
       const victims = db
         .select({ id: events.id, cursor: events.mutation_cursor })
         .from(events)
         .where(
-          and(
-            PRUNABLE_ROW_SQL,
-            lte(events.id, cutoffId),
-            lte(events.mutation_cursor, cutoffCursor)
-          )
+          and(PRUNABLE_ROW_SQL, lte(events.id, cutoffId), lte(events.mutation_cursor, cutoffCursor))
         )
         .orderBy(asc(events.id))
         .limit(batch)
         .all();
       if (victims.length === 0) return { removed: 0, maxDeletedCursor: 0 };
       db.delete(events)
-        .where(inArray(events.id, victims.map(victim => victim.id)))
+        .where(
+          inArray(
+            events.id,
+            victims.map(victim => victim.id)
+          )
+        )
         .run();
       const maxDeletedCursor = victims.reduce(
         (maxCursor, victim) => Math.max(maxCursor, victim.cursor),

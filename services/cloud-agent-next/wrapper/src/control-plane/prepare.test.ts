@@ -1746,8 +1746,10 @@ describe('createPreparationManager', () => {
 
     it('adds review checkout diagnostics when the checkout times out', async () => {
       const harness = createHarness();
-      harness.setGit(args => {
+      harness.setGit(async args => {
         if (args[0] === 'checkout') {
+          // Let the probe settle first so this test covers the settled fields.
+          await new Promise(resolve => setTimeout(resolve, 10));
           return { stdout: '', stderr: '', exitCode: 124, terminationReason: 'hard_timeout' };
         }
         return result(0);
@@ -1772,6 +1774,68 @@ describe('createPreparationManager', () => {
           checkoutMs: expect.any(Number),
         },
       });
+    });
+
+    it('emits session.ready without waiting for a probe that never settles', async () => {
+      const harness = createHarness();
+      harness.setGit(args =>
+        args[0] === '--no-lazy-fetch' ? new Promise<ExecResult>(() => undefined) : result(0)
+      );
+      const startedAt = Date.now();
+
+      await harness.manager.prepare(
+        routeSpec({
+          createdOnPlatform: 'code-review',
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+          branch: 'refs/pull/12/head',
+        })
+      );
+
+      expect(Date.now() - startedAt).toBeLessThan(2_000);
+      const frame = lastFrame(harness.frames);
+      expect(frame).toMatchObject({
+        type: 'session.ready',
+        reviewCheckout: {
+          rootLfsRule: 'unknown',
+          reviewRefFetchMs: expect.any(Number),
+          checkoutMs: expect.any(Number),
+        },
+      });
+      expect(frame).not.toHaveProperty('reviewCheckout.treeEntryCount');
+    });
+
+    it('emits a checkout timeout without waiting for a probe that never settles', async () => {
+      const harness = createHarness();
+      harness.setGit(args => {
+        if (args[0] === '--no-lazy-fetch') return new Promise<ExecResult>(() => undefined);
+        if (args[0] === 'checkout') {
+          return { stdout: '', stderr: '', exitCode: 124, terminationReason: 'hard_timeout' };
+        }
+        return result(0);
+      });
+      const startedAt = Date.now();
+
+      await harness.manager.prepare(
+        routeSpec({
+          createdOnPlatform: 'code-review',
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+          branch: 'refs/pull/12/head',
+        })
+      );
+
+      expect(Date.now() - startedAt).toBeLessThan(2_000);
+      const frame = lastFrame(harness.frames);
+      expect(frame).toMatchObject({
+        type: 'session.failed',
+        step: 'checkout',
+        subtype: 'git_checkout_timeout',
+        reviewCheckout: {
+          rootLfsRule: 'unknown',
+          reviewRefFetchMs: expect.any(Number),
+          checkoutMs: expect.any(Number),
+        },
+      });
+      expect(frame).not.toHaveProperty('reviewCheckout.treeEntryCount');
     });
 
     it('does not add review checkout diagnostics to an ordinary preparation', async () => {

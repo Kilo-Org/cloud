@@ -45,7 +45,12 @@ import {
   normalizeOriginCredential,
   writeGitCredentialRecords,
 } from '../control/git-credentials.js';
-import { checkoutSyntheticReviewRef, isSyntheticReviewRef } from '../git-review-ref.js';
+import {
+  checkoutSyntheticReviewRef,
+  isSyntheticReviewRef,
+  type ReviewCheckoutProbe,
+  type ReviewCheckoutTimings,
+} from '../git-review-ref.js';
 import {
   buildWorktreeKiloEnvironment,
   type WorktreeKiloAuth,
@@ -323,23 +328,28 @@ type InflightCleanup = {
 export function createPreparationManager(deps: PrepareDeps): PreparationManager {
   const timers = deps.timers.wrapper;
   const log = deps.log ?? ((): void => undefined);
-  const reviewCheckoutDiagnostics = new Map<string, ControlPlaneReviewCheckoutDiagnostics>();
-  const pendingReviewCheckout = new Map<string, Promise<ControlPlaneReviewCheckoutDiagnostics>>();
+  const reviewCheckoutTimings = new Map<string, ReviewCheckoutTimings>();
+  const reviewCheckoutProbe = new Map<string, ReviewCheckoutProbe>();
 
+  /**
+   * Combines the synchronous checkout timings with the probe only if it already
+   * settled. Nothing here waits for the probe.
+   */
   function takeReviewCheckoutDiagnostics(
     sessionId: string
   ): ControlPlaneReviewCheckoutDiagnostics | undefined {
-    const diagnostics = reviewCheckoutDiagnostics.get(sessionId);
-    reviewCheckoutDiagnostics.delete(sessionId);
-    return diagnostics;
-  }
-
-  function takePendingReviewCheckout(
-    sessionId: string
-  ): Promise<ControlPlaneReviewCheckoutDiagnostics> | undefined {
-    const pending = pendingReviewCheckout.get(sessionId);
-    pendingReviewCheckout.delete(sessionId);
-    return pending;
+    const timings = reviewCheckoutTimings.get(sessionId);
+    const probe = reviewCheckoutProbe.get(sessionId);
+    reviewCheckoutTimings.delete(sessionId);
+    reviewCheckoutProbe.delete(sessionId);
+    if (timings === undefined) return undefined;
+    return {
+      ...(probe?.treeEntryCount === undefined ? {} : { treeEntryCount: probe.treeEntryCount }),
+      rootLfsRule: probe?.rootLfsRule ?? 'unknown',
+      reviewRefFetchMs: timings.reviewRefFetchMs,
+      checkoutMs: timings.checkoutMs,
+      ...(timings.checkoutPhase === undefined ? {} : { checkoutPhase: timings.checkoutPhase }),
+    };
   }
   const workspaceHistory = createWorkspaceHistoryPreloader({
     readRecent: deps.readRecentHistory,
@@ -647,12 +657,16 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         redact,
         route: gitRoute,
         // A restored snapshot already has the working tree's blobs. Only a
-        // fresh code-review checkout collects the metadata probe, and it runs
-        // alongside the checkout rather than before it.
+        // fresh code-review checkout collects the timings and the probe; neither
+        // is awaited before a lifecycle frame.
         ...(!restoring && collectsReviewCheckoutDiagnostics(spec)
           ? {
-              onReviewCheckoutPending: pending =>
-                pendingReviewCheckout.set(spec.sessionId, pending),
+              onReviewCheckout: timings => reviewCheckoutTimings.set(spec.sessionId, timings),
+              onReviewCheckoutProbe: probe => {
+                if (preparing.has(spec.sessionId)) {
+                  reviewCheckoutProbe.set(spec.sessionId, probe);
+                }
+              },
             }
           : {}),
       });
@@ -1059,13 +1073,6 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       log,
     });
     signal.throwIfAborted();
-    // The probe ran beside the checkout. Await it here, after the clone step's
-    // budget has closed, so its time cannot change the checkout result.
-    const pendingReviewCheckout = takePendingReviewCheckout(spec.sessionId);
-    if (pendingReviewCheckout !== undefined) {
-      const diagnostics = await pendingReviewCheckout.catch(() => undefined);
-      if (diagnostics !== undefined) reviewCheckoutDiagnostics.set(spec.sessionId, diagnostics);
-    }
     log(
       `control-plane workspace inspect session=${spec.sessionId} inspection=${reconciled.inspections.join(',')} elapsedMs=${Date.now() - inspectStartedAt}`
     );
@@ -1424,8 +1431,8 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
   ): Promise<void> {
     const sessionId = spec.sessionId;
     const signal = owner.controller.signal;
-    reviewCheckoutDiagnostics.delete(sessionId);
-    pendingReviewCheckout.delete(sessionId);
+    reviewCheckoutTimings.delete(sessionId);
+    reviewCheckoutProbe.delete(sessionId);
     let currentStep: ControlPlanePreparationStep = 'kilo_runtime';
     const kiloConfig = spec.kilo;
     // Spec §6: behind the runtime credential proxy the wrapper talks to the
@@ -1811,14 +1818,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
           error instanceof WrapperBootstrapError && error.gitFailure ? ` ${error.gitFailure}` : ''
         }`
       );
-      const pendingReviewCheckout = takePendingReviewCheckout(sessionId);
-      const reviewCheckout =
-        error instanceof WrapperBootstrapError &&
-        error.subtype === 'git_checkout_timeout' &&
-        pendingReviewCheckout !== undefined
-          ? await pendingReviewCheckout.catch(() => undefined)
-          : undefined;
-      takeReviewCheckoutDiagnostics(sessionId);
+      const reviewCheckout = takeReviewCheckoutDiagnostics(sessionId);
       emitFailure(sessionId, currentStep, error, reviewCheckout);
     }
   }
@@ -2026,8 +2026,8 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       return running;
     },
     release(sessionId) {
-      reviewCheckoutDiagnostics.delete(sessionId);
-      pendingReviewCheckout.delete(sessionId);
+      reviewCheckoutTimings.delete(sessionId);
+      reviewCheckoutProbe.delete(sessionId);
       const preparation = preparing.get(sessionId);
       preparation?.controller.abort();
       const route = prepared.get(sessionId);

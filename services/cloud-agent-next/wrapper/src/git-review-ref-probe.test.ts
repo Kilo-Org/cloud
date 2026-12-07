@@ -3,8 +3,11 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { ControlPlaneReviewCheckoutDiagnostics } from '../../src/shared/control-plane-protocol.js';
-import { checkoutSyntheticReviewRef } from './git-review-ref';
+import {
+  checkoutSyntheticReviewRef,
+  type ReviewCheckoutProbe,
+  type ReviewCheckoutTimings,
+} from './git-review-ref';
 import { git } from './utils';
 
 const ENV = {
@@ -73,7 +76,8 @@ async function runProbe(options: {
   preloadAttributes: boolean;
   delayCheckoutMs?: number;
 }): Promise<{
-  diagnostics: ControlPlaneReviewCheckoutDiagnostics;
+  timings: ReviewCheckoutTimings;
+  probe: ReviewCheckoutProbe;
   calls: Array<{ args: string[]; stderr: string }>;
 }> {
   runGit(workspace, ['fetch', '-q', 'origin', 'refs/pull/1/head']);
@@ -85,7 +89,9 @@ async function runProbe(options: {
     });
   }
   const calls: Array<{ args: string[]; stderr: string }> = [];
-  let pending: Promise<ControlPlaneReviewCheckoutDiagnostics> | undefined;
+  let timings: ReviewCheckoutTimings | undefined;
+  let probe: ReviewCheckoutProbe | undefined;
+  const settled = Promise.withResolvers<ReviewCheckoutProbe>();
   await checkoutSyntheticReviewRef({
     runGit: async (args, processOptions) => {
       if (args[0] === 'checkout' && options.delayCheckoutMs !== undefined) {
@@ -102,27 +108,30 @@ async function runProbe(options: {
     },
     workspacePath: workspace,
     branchName: 'refs/pull/1/head',
-    onReviewCheckoutPending: value => {
-      pending = value;
+    onReviewCheckout: value => {
+      timings = value;
+    },
+    onReviewCheckoutProbe: value => {
+      probe = value;
+      settled.resolve(value);
     },
   });
-  if (pending === undefined) throw new Error('missing review checkout diagnostics');
-  return { diagnostics: await pending, calls };
+  if (timings === undefined) throw new Error('missing checkout timings');
+  return { timings, probe: probe ?? (await settled.promise), calls };
 }
 
 describe('review checkout metadata probe', () => {
   it('reports unknown on a cold blobless checkout and leaves the fetch to checkout', async () => {
-    const { diagnostics, calls } = await runProbe({
+    const { timings, probe, calls } = await runProbe({
       preloadAttributes: false,
       delayCheckoutMs: 250,
     });
 
-    expect(diagnostics).toMatchObject({
-      treeEntryCount: 2,
-      rootLfsRule: 'unknown',
+    expect(timings).toMatchObject({
       reviewRefFetchMs: expect.any(Number),
       checkoutMs: expect.any(Number),
     });
+    expect(probe).toEqual({ treeEntryCount: 2, rootLfsRule: 'unknown' });
     const probes = calls.filter(call => call.args[0] === '--no-lazy-fetch');
     expect(probes).toHaveLength(3);
     for (const probe of probes) expect(probe.stderr).not.toContain('fetch origin');
@@ -134,14 +143,13 @@ describe('review checkout metadata probe', () => {
   });
 
   it('reads a preloaded local attributes blob without fetching a blob', async () => {
-    const { diagnostics, calls } = await runProbe({ preloadAttributes: true });
+    const { timings, probe, calls } = await runProbe({ preloadAttributes: true });
 
-    expect(diagnostics).toMatchObject({
-      treeEntryCount: 2,
-      rootLfsRule: 'declared',
+    expect(timings).toMatchObject({
       reviewRefFetchMs: expect.any(Number),
       checkoutMs: expect.any(Number),
     });
+    expect(probe).toEqual({ treeEntryCount: 2, rootLfsRule: 'declared' });
     const probes = calls.filter(call => call.args[0] === '--no-lazy-fetch');
     expect(probes).toHaveLength(3);
     for (const probe of probes) expect(probe.stderr).not.toContain('fetch origin');

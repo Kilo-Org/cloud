@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'bun:test';
-import type { ControlPlaneReviewCheckoutDiagnostics } from '../../src/shared/control-plane-protocol.js';
-import { checkoutSyntheticReviewRef, isSyntheticReviewRef } from './git-review-ref';
+import {
+  checkoutSyntheticReviewRef,
+  isSyntheticReviewRef,
+  type ReviewCheckoutProbe,
+  type ReviewCheckoutTimings,
+} from './git-review-ref';
 import type { ExecResult, ProcessOptions } from './utils';
 
 const GITATTRIBUTES_ENTRY = `100644 blob ${'a'.repeat(40)}\t.gitattributes\0`;
@@ -43,16 +47,24 @@ function reviewGit(
 
 async function collectDiagnostics(
   runGit: (args: string[], processOptions?: ProcessOptions) => Promise<ExecResult>
-): Promise<ControlPlaneReviewCheckoutDiagnostics> {
-  const pending: Array<Promise<ControlPlaneReviewCheckoutDiagnostics>> = [];
+): Promise<{ timings: ReviewCheckoutTimings; probe: ReviewCheckoutProbe }> {
+  let timings: ReviewCheckoutTimings | undefined;
+  let probe: ReviewCheckoutProbe | undefined;
+  const settled = Promise.withResolvers<ReviewCheckoutProbe>();
   await checkoutSyntheticReviewRef({
     runGit,
     workspacePath: '/workspace',
     branchName: 'refs/pull/7/head',
-    onReviewCheckoutPending: value => pending.push(value),
+    onReviewCheckout: value => {
+      timings = value;
+    },
+    onReviewCheckoutProbe: value => {
+      probe = value;
+      settled.resolve(value);
+    },
   });
-  expect(pending).toHaveLength(1);
-  return await pending[0]!;
+  if (timings === undefined) throw new Error('missing checkout timings');
+  return { timings, probe: probe ?? (await settled.promise) };
 }
 
 describe('git review refs', () => {
@@ -148,26 +160,20 @@ describe('git review refs', () => {
     });
   });
 
-  it('checks out FETCH_HEAD within the base bounds and offers diagnostics', async () => {
+  it('checks out FETCH_HEAD within the base bounds and reports timings and probe', async () => {
     const calls: { args: string[]; options?: ProcessOptions }[] = [];
-    const pending: Array<Promise<ControlPlaneReviewCheckoutDiagnostics>> = [];
-    await checkoutSyntheticReviewRef({
-      runGit: reviewGit({
-        onCall: (args, processOptions) => calls.push({ args, options: processOptions }),
-      }),
-      workspacePath: '/workspace',
-      branchName: 'refs/merge-requests/99/head',
-      onReviewCheckoutPending: value => pending.push(value),
-    });
+    const { timings, probe } = await collectDiagnostics(
+      reviewGit({ onCall: (args, processOptions) => calls.push({ args, options: processOptions }) })
+    );
 
     const fetch = calls.find(call => call.args[0] === 'fetch');
     const checkout = calls.find(call => call.args[0] === 'checkout');
-    expect(fetch?.args).toEqual(['fetch', '--progress', 'origin', 'refs/merge-requests/99/head']);
+    expect(fetch?.args).toEqual(['fetch', '--progress', 'origin', 'refs/pull/7/head']);
     expect(checkout?.args).toEqual([
       'checkout',
       '--progress',
       '-B',
-      'refs/merge-requests/99/head',
+      'refs/pull/7/head',
       'FETCH_HEAD',
     ]);
     // The fetch prints progress, so a silent fetch is a stall.
@@ -180,12 +186,11 @@ describe('git review refs', () => {
     // wall-clock bound applies.
     expect(checkout?.options).toMatchObject({ hardTimeoutMs: 300_000 });
     expect(checkout?.options).not.toHaveProperty('inactivityTimeoutMs');
-    expect(await pending[0]).toEqual({
-      treeEntryCount: 3,
-      rootLfsRule: 'declared',
+    expect(timings).toMatchObject({
       reviewRefFetchMs: expect.any(Number),
       checkoutMs: expect.any(Number),
     });
+    expect(probe).toEqual({ treeEntryCount: 3, rootLfsRule: 'declared' });
   });
 
   it('probes only local metadata with lazy fetching disabled', async () => {
@@ -201,8 +206,10 @@ describe('git review refs', () => {
     expect(calls.some(args => args.includes('-l'))).toBe(false);
   });
 
-  it('offers diagnostics when the checkout hits its timeout', async () => {
-    const pending: Array<Promise<ControlPlaneReviewCheckoutDiagnostics>> = [];
+  it('reports timings and the settled probe when the checkout hits its timeout', async () => {
+    let timings: ReviewCheckoutTimings | undefined;
+    let probe: ReviewCheckoutProbe | undefined;
+    const settled = Promise.withResolvers<ReviewCheckoutProbe>();
     let failure: unknown;
     try {
       await checkoutSyntheticReviewRef({
@@ -211,38 +218,52 @@ describe('git review refs', () => {
         }),
         workspacePath: '/workspace',
         branchName: 'refs/pull/7/head',
-        onReviewCheckoutPending: value => pending.push(value),
+        onReviewCheckout: value => {
+          timings = value;
+        },
+        onReviewCheckoutProbe: value => {
+          probe = value;
+          settled.resolve(value);
+        },
       });
     } catch (error) {
       failure = error;
     }
 
     expect(failure).toMatchObject({ subtype: 'git_checkout_timeout' });
-    expect(await pending[0]).toEqual({
-      treeEntryCount: 3,
-      rootLfsRule: 'declared',
+    expect(timings).toMatchObject({
       reviewRefFetchMs: expect.any(Number),
       checkoutMs: expect.any(Number),
+    });
+    expect(probe ?? (await settled.promise)).toEqual({
+      treeEntryCount: 3,
+      rootLfsRule: 'declared',
     });
   });
 
   it('does not wait for a slow probe before returning the checkout result', async () => {
-    const pending: Array<Promise<ControlPlaneReviewCheckoutDiagnostics>> = [];
+    let timings: ReviewCheckoutTimings | undefined;
+    const settled = Promise.withResolvers<ReviewCheckoutProbe>();
     const startedAt = performance.now();
     await checkoutSyntheticReviewRef({
       runGit: reviewGit({ probeDelayMs: 150 }),
       workspacePath: '/workspace',
       branchName: 'refs/pull/7/head',
-      onReviewCheckoutPending: value => pending.push(value),
+      onReviewCheckout: value => {
+        timings = value;
+      },
+      onReviewCheckoutProbe: value => settled.resolve(value),
     });
     const elapsedMs = performance.now() - startedAt;
 
     expect(elapsedMs).toBeLessThan(100);
-    expect(await pending[0]).toMatchObject({ rootLfsRule: 'declared' });
+    expect(timings).toBeDefined();
+    expect((await settled.promise).rootLfsRule).toBe('declared');
   });
 
   it('keeps a slow probe from changing the checkout timeout classification', async () => {
-    const pending: Array<Promise<ControlPlaneReviewCheckoutDiagnostics>> = [];
+    let timings: ReviewCheckoutTimings | undefined;
+    const settled = Promise.withResolvers<ReviewCheckoutProbe>();
     let failure: unknown;
     const startedAt = performance.now();
     try {
@@ -253,7 +274,10 @@ describe('git review refs', () => {
         }),
         workspacePath: '/workspace',
         branchName: 'refs/pull/7/head',
-        onReviewCheckoutPending: value => pending.push(value),
+        onReviewCheckout: value => {
+          timings = value;
+        },
+        onReviewCheckoutProbe: value => settled.resolve(value),
       });
     } catch (error) {
       failure = error;
@@ -262,15 +286,16 @@ describe('git review refs', () => {
 
     expect(elapsedMs).toBeLessThan(100);
     expect(failure).toMatchObject({ subtype: 'git_checkout_timeout' });
-    expect(await pending[0]).toMatchObject({ rootLfsRule: 'declared' });
+    expect(timings).toBeDefined();
+    expect((await settled.promise).rootLfsRule).toBe('declared');
   });
 
   it('records the last phase before the UI report throttle', async () => {
-    const diagnostics = await collectDiagnostics(
+    const { timings } = await collectDiagnostics(
       reviewGit({ checkoutOutputs: ['Receiving objects: 10%', 'Updating files: 5%'] })
     );
 
-    expect(diagnostics.checkoutPhase).toBe('updating_files');
+    expect(timings.checkoutPhase).toBe('updating_files');
   });
 
   const lfsCases: Array<[string, 'declared' | 'not_declared' | 'unknown']> = [
@@ -282,7 +307,7 @@ describe('git review refs', () => {
     ['filter=lfs\n', 'not_declared'],
   ];
   it.each(lfsCases)('parses the root LFS rule %j as %s', async (attributes, expected) => {
-    const diagnostics = await collectDiagnostics(reviewGit({ attributes }));
-    expect(diagnostics.rootLfsRule).toBe(expected);
+    const { probe } = await collectDiagnostics(reviewGit({ attributes }));
+    expect(probe.rootLfsRule).toBe(expected);
   });
 });

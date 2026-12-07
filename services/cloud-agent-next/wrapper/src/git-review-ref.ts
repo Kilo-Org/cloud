@@ -28,6 +28,19 @@ const MISSING_REMOTE_REF_PATTERN =
 
 type GitRunner = (args: string[], opts?: ProcessOptions) => Promise<ExecResult>;
 
+/** Synchronous values known when the checkout returns. */
+export type ReviewCheckoutTimings = {
+  reviewRefFetchMs: number;
+  checkoutMs: number;
+  checkoutPhase?: ControlPlaneCheckoutPhase;
+};
+
+/** Probe fields, available only when the probe settled before the frame. */
+export type ReviewCheckoutProbe = Pick<
+  ControlPlaneReviewCheckoutDiagnostics,
+  'treeEntryCount' | 'rootLfsRule'
+>;
+
 export type GitReviewRefOptions = {
   runGit: GitRunner;
   workspacePath: string;
@@ -36,12 +49,15 @@ export type GitReviewRefOptions = {
   onProgress?: (message: string) => void;
   redact?: (text: string) => string;
   /**
-   * Fresh synthetic review checkout diagnostics. The promise is offered as soon
-   * as the checkout result and its timings exist; the probe may still run. The
-   * caller must await it outside the checkout's budget. Never paths, refs, URLs
+   * Checkout timings, called when the checkout returns. Never paths, refs, URLs
    * or object IDs.
    */
-  onReviewCheckoutPending?: (diagnostics: Promise<ControlPlaneReviewCheckoutDiagnostics>) => void;
+  onReviewCheckout?: (timings: ReviewCheckoutTimings) => void;
+  /**
+   * Probe fields, called whenever the probe settles. The caller stores what is
+   * available at frame time; it must never await the probe.
+   */
+  onReviewCheckoutProbe?: (probe: ReviewCheckoutProbe) => void;
   /** Diagnostic route class only; never the URL, host or token. */
   route?: GitRouteClass;
 };
@@ -264,13 +280,15 @@ export async function checkoutSyntheticReviewRef(options: GitReviewRefOptions): 
     throw gitOperationError(fetchResult, 'checkout', redact, options.route);
   }
 
-  // Start the probe before the checkout, but do not await it here. The checkout
-  // begins immediately and its result and timeout classification never depend
-  // on the probe.
-  const probe =
-    options.onReviewCheckoutPending === undefined
-      ? undefined
-      : probeReviewCheckout(options).catch(() => ({ rootLfsRule: 'unknown' as const }));
+  // Start the probe beside the checkout and never await it. The checkout begins
+  // immediately and its result and timeout classification do not depend on it.
+  if (options.onReviewCheckoutProbe !== undefined) {
+    void probeReviewCheckout(options)
+      .catch(() => ({ rootLfsRule: 'unknown' as const }))
+      .then(probeResult => {
+        options.onReviewCheckoutProbe?.(probeResult);
+      });
+  }
   let lastPhase: ControlPlaneCheckoutPhase | undefined;
   const checkoutStartedAt = monotonicMs();
   const checkoutResult = await options.runGit(
@@ -286,15 +304,11 @@ export async function checkoutSyntheticReviewRef(options: GitReviewRefOptions): 
     )
   );
   const checkoutMs = Math.max(0, Math.round(monotonicMs() - checkoutStartedAt));
-  if (probe !== undefined) {
-    const pending = probe.then(probeResult => ({
-      ...probeResult,
-      reviewRefFetchMs,
-      checkoutMs,
-      ...(lastPhase === undefined ? {} : { checkoutPhase: lastPhase }),
-    }));
-    options.onReviewCheckoutPending?.(pending);
-  }
+  options.onReviewCheckout?.({
+    reviewRefFetchMs,
+    checkoutMs,
+    ...(lastPhase === undefined ? {} : { checkoutPhase: lastPhase }),
+  });
   if (checkoutResult.exitCode !== 0) {
     throw gitOperationError(checkoutResult, 'checkout', redact, options.route);
   }

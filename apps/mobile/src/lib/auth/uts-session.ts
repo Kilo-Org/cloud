@@ -249,9 +249,11 @@ export async function restoreMobileGrant(
         await revokeRetiredCredential(record.refreshToken, record.key);
         // The delete joins the auth-transition queue, so a sign-in that lands meanwhile keeps its
         // own record and hint.
-        if (await chainSave('auth-transition', () => deleteRetiredRecord(record.refreshToken))) {
-          await clearIdentityHint();
-        }
+        await chainSave('auth-transition', async () => {
+          if (await deleteRetiredRecord(record.refreshToken)) {
+            await clearIdentityHint();
+          }
+        });
       } catch {
         /* The durable record stays for the next attempt. */
       }

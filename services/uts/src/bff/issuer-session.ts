@@ -1,7 +1,7 @@
 import { and, eq, gt, lt, sql } from 'drizzle-orm';
 import { IdentityStoreError, type UtsDb } from '../db/client';
 import { accounts, authorityHolds, browserSessions } from '../db/schema';
-import { selectedCliOrgAuthority, selectedOrgSsoFromBrowser } from '../subjects/selected-sso';
+import { selectedOrgSsoFromBrowser, selectedOrgSsoRequirement } from '../subjects/selected-sso';
 import { byteaParameter } from './session-queries';
 
 /**
@@ -81,9 +81,14 @@ export async function readIssuerBrowserSession(
   }
   const authTime = new Date(live.authTime);
   if (selected !== undefined) {
-    const authority = await selectedCliOrgAuthority(tx, live.accountId, selected.organizationId);
+    const requirement = await selectedOrgSsoRequirement(
+      tx,
+      live.accountId,
+      selected.organizationId
+    );
+    if (requirement === 'not_member') return null;
     if (
-      (selected.requireSso || authority.kind !== 'open') &&
+      (selected.requireSso || requirement === 'required') &&
       (await selectedOrgSsoFromBrowser(
         tx,
         live.sessionId,

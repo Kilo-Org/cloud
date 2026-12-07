@@ -389,16 +389,22 @@ export async function listOrgSessions(
         return undefined;
       }
       const stored = parsed.data;
-      const record =
+      const record: OrgSessionRecord =
         stored.kind === 'revoking'
           ? stored
           : (() => {
               const pair = keysSchema.safeParse(stored.keys);
-              return pair.success ? { ...stored, keys: pair.data } : undefined;
+              if (pair.success) return { ...stored, keys: pair.data };
+              // The keys are gone, but the credential still has to be revoked: present the record
+              // as revoking so sign-out revokes and deletes it instead of skipping it.
+              return {
+                accountId: stored.account.subject,
+                grantId: stored.account.grantId,
+                kind: 'revoking',
+                organizationId: stored.organizationId,
+                refreshToken: stored.refreshToken,
+              };
             })();
-      if (record === undefined) {
-        return undefined;
-      }
       const subject = record.kind === 'active' ? record.account.subject : record.accountId;
       return subject === accountId ? { key: recordKeySchema.parse(key), record } : undefined;
     };

@@ -1754,6 +1754,7 @@ describe('Cloud Agent runtime delegation', () => {
        VALUES ($1, 'required', 1)`,
       [orgId]
     );
+    expect((await act(id)).status).toBe(200);
     for (const status of ['inactive', 'active']) {
       await owner.query('UPDATE uts.sso_connections SET status = $2 WHERE org_id = $1', [
         orgId,

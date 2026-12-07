@@ -97,9 +97,9 @@ type Settled = Exclude<Phase, { status: 'loading' }>;
 export class UtsFeedDO extends DurableObject<Env> {
   /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
   static {
-    // Pure reads: they answer from memory and write no storage. A replayed read returns the same
-    // keys, the same memoized head, or the same list; `head` signs deterministically and keeps a
-    // copy that a replay reuses.
+    // Pure reads: they answer from memory and write no storage. `head` claims the list for its
+    // date and memoizes its signed head in memory. A repeat keeps the same claim and reuses the
+    // held head, so it answers exactly as a second caller would.
     retryable(this.prototype.publicKeys);
     retryable(this.prototype.head);
     retryable(this.prototype.list);

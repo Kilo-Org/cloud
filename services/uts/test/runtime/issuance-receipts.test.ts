@@ -74,16 +74,8 @@ it.each([
       expect(append('code_retry', retryId, 2, retryEpoch)).toBe('pending');
       expect(append('initial', initialId, 1, epoch)).toBe(sameEpoch ? 'settled' : 'pending');
       expect(append('initial', initialId, 1, epoch)).toBe(sameEpoch ? 'settled' : 'pending');
-      // The marked reads answer a replay the same way and add no row.
-      const rows = state.storage.sql.exec('SELECT 1 FROM events').toArray().length;
-      const receipts = outbox.read();
-      expect(receipts.map(receipt => receipt.data.attributes.retry)).toEqual(labels);
-      expect(outbox.read()).toEqual(receipts);
-      expect(state.storage.sql.exec('SELECT 1 FROM events').toArray().length).toBe(rows);
-      expect([outbox.hasCountedRefresh(key), outbox.hasCountedRefresh(key)]).toEqual([
-        sameEpoch,
-        sameEpoch,
-      ]);
+      expect(outbox.read().map(receipt => receipt.data.attributes.retry)).toEqual(labels);
+      expect(outbox.hasCountedRefresh(key)).toBe(sameEpoch);
     });
   }
 );

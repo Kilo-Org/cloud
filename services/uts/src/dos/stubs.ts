@@ -208,7 +208,7 @@ export function getSignerStub(
 ): DurableObjectStub<UtsSignerDO> {
   return signerNamespace(env, config).getByName(signerObjectName(config.environment, signer), {
     locationHint: UTS_OBJECT_LOCATION_HINT,
-    ...(options ?? {}),
+    ...options,
   });
 }
 
@@ -222,7 +222,7 @@ export function getKeySetShardStub(
     config.jurisdiction === 'eu' ? env.UTS_KEY_SET_DO.jurisdiction('eu') : env.UTS_KEY_SET_DO;
   return namespace.getByName(keySetShardObjectName(config.environment, shard), {
     locationHint: UTS_OBJECT_LOCATION_HINT,
-    ...(options ?? {}),
+    ...options,
   });
 }
 
@@ -294,7 +294,7 @@ export function getFeedStub(
   const index = UtsFeedIndexSchema.parse(feed);
   return namespace.getByName(feedObjectName(config.environment, index), {
     locationHint: FEED_OBJECT_LOCATION_HINTS[index],
-    ...(options ?? {}),
+    ...options,
   });
 }
 

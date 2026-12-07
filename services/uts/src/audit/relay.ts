@@ -33,8 +33,12 @@ export type ShardWatermark = { txid: bigint; id: bigint; seq: bigint };
 
 export type OutboxRow = { txid: bigint; id: bigint; event: AuditEvent };
 
+/**
+ * `empty`: nothing eligible past the watermark. `waitingBehindHorizon` names whether a committed
+ * row past the watermark waits behind the oldest open transaction, so the shard is not empty.
+ */
 export type OutboxRead =
-  | { status: 'empty' }
+  | { status: 'empty'; waitingBehindHorizon: boolean }
   | { status: 'rows'; watermarkSeq: bigint; rows: readonly OutboxRow[] };
 
 export type AuditOutbox = {
@@ -70,10 +74,15 @@ export class AuditRowTooLargeError extends Error {
 }
 
 /**
- * `idle`: nothing past the watermark. `drained`: sent everything the reads found. `more`: the run
- * stopped at its read budget with a full last read, so more rows may wait.
+ * `idle`: nothing past the watermark at all. `waiting_horizon`: nothing is eligible, but a
+ * committed row past the watermark waits behind the oldest open transaction, so the shard keeps
+ * the base interval and never backs off. `drained`: sent everything the reads found. `more`: the
+ * run stopped at its read budget with a full last read, so more rows may wait.
  */
-export type RelayRunResult = { status: 'idle' | 'drained' | 'more'; sent: number };
+export type RelayRunResult = {
+  status: 'idle' | 'waiting_horizon' | 'drained' | 'more';
+  sent: number;
+};
 
 export function auditStreamName(environment: UtsEnvironment, shard: number): string {
   return `uts:${environment}:${shard}`;
@@ -133,7 +142,10 @@ export async function relayShard(run: ShardRun): Promise<RelayRunResult> {
   let sent = 0;
   for (let reads = 0; reads < RELAY_MAX_READS_PER_RUN; reads += 1) {
     const read = await run.outbox.read(run.shard, RELAY_READ_LIMIT);
-    if (read.status === 'empty') return { status: sent === 0 ? 'idle' : 'drained', sent };
+    if (read.status === 'empty') {
+      if (sent > 0) return { status: 'drained', sent };
+      return { status: read.waitingBehindHorizon ? 'waiting_horizon' : 'idle', sent };
+    }
     await sendRows(run, read.rows, read.watermarkSeq + 1n);
     sent += read.rows.length;
     if (read.rows.length < RELAY_READ_LIMIT) return { status: 'drained', sent };

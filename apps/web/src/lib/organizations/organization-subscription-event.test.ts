@@ -7,6 +7,7 @@ import {
   organization_membership_removals,
   organization_invitations,
   external_side_effect_outbox,
+  organization_sso_domains,
   organizations,
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -239,9 +240,8 @@ describe('handleSubscriptionEvent', () => {
     const newUser = await insertTestUser({ google_user_email: 'buyer@example.com' });
     const newOrganization = await createOrganization('SSO Organization');
     await db
-      .update(organizations)
-      .set({ sso_domain: 'example.com' })
-      .where(eq(organizations.id, newOrganization.id));
+      .insert(organization_sso_domains)
+      .values({ organization_id: newOrganization.id, domain: 'example.com' });
     const subscription = createMockSubscription({
       metadata: {
         type: 'organization_seats',

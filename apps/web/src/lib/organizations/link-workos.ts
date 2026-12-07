@@ -1,5 +1,6 @@
 import { getWorkOsClient } from '@/lib/workos';
 import {
+  organization_sso_domains,
   organizations,
   uts_web_authority_outbox,
   uts_web_authority_versions,
@@ -35,12 +36,14 @@ export class LinkWorkosRefused extends Error {
   }
 }
 
-type OrganizationRow = { id: string; sso_domain: string | null; deleted_at: string | null };
+type OrganizationRow = { id: string; domains: string[]; deleted_at: string | null };
 
 function organizationColumns() {
   return {
     id: organizations.id,
-    sso_domain: organizations.sso_domain,
+    domains: sql<
+      string[]
+    >`COALESCE((SELECT array_agg(${organization_sso_domains.domain}) FROM ${organization_sso_domains} WHERE ${organization_sso_domains.organization_id} = ${organizations.id}), '{}'::text[])`,
     deleted_at: organizations.deleted_at,
   };
 }
@@ -56,7 +59,15 @@ async function lockOrganizationRow(
     .from(organizations)
     .where(eq(organizations.id, id))
     .for('update');
-  return row;
+  if (!row) return undefined;
+  const domains = (
+    await tx
+      .select({ domain: organization_sso_domains.domain })
+      .from(organization_sso_domains)
+      .where(eq(organization_sso_domains.organization_id, id))
+      .orderBy(organization_sso_domains.domain)
+  ).map(domainRow => domainRow.domain);
+  return { ...row, domains };
 }
 
 /**
@@ -167,14 +178,12 @@ function refusePendingSync(pending: { subject: string } | undefined) {
  * would let UTS admit non-SSO methods for a domain Web still requires SSO on.
  */
 function refuseSsoRequired(livePredecessors: readonly OrganizationRow[]) {
-  const requiring = livePredecessors.find(
-    row => row.deleted_at === null && row.sso_domain !== null
-  );
+  const requiring = livePredecessors.find(row => row.deleted_at === null && row.domains.length > 0);
   if (!requiring) return;
   throw new LinkWorkosRefused(
     'previous_org_requires_sso',
-    `Organization ${requiring.id} still requires SSO on ${requiring.sso_domain}. Clear its ` +
-      'sso_domain before moving the WorkOS organization away from it.'
+    `Organization ${requiring.id} still requires SSO on ${requiring.domains.join(', ')}. Clear ` +
+      'its SSO domains before moving the WorkOS organization away from it.'
   );
 }
 
@@ -205,7 +214,7 @@ function refuseOutboxDisabled(tracked: { subject: string } | undefined) {
  * The WorkOS organization's externalId names its app organization, so moving it changes the SSO
  * meaning of the organization that loses it and of the one that gains it. Each affected
  * organization gets the same `sso-organization` event every SSO writer enqueues: every
- * predecessor is released, and the target syncs its own `sso_domain` (optional SSO when it has
+ * predecessor is released, and the target syncs its own SSO domains (optional SSO when it has
  * none).
  *
  * Predecessors come from the provider itself and from the bindings UTS already recorded, so a run
@@ -215,7 +224,7 @@ function refuseOutboxDisabled(tracked: { subject: string } | undefined) {
  * The provider read, the policy checks, the provider write and the enqueue all run under one
  * advisory lock for this WorkOS organization and under row locks on the affected organizations, so
  * concurrent runs cannot interleave out of provider order and no Web writer can set a predecessor's
- * `sso_domain` mid-move.
+ * SSO domains mid-move.
  */
 export async function linkWorkos(organizationId: string, workosOrgId: string) {
   const target = await getOrganizationById(organizationId);
@@ -266,13 +275,13 @@ export async function linkWorkos(organizationId: string, workosOrgId: string) {
     for (const id of [...predecessorIds].sort())
       await enqueueSsoAuthority(tx, id, {
         actor: ACTOR,
-        domain: null,
+        domains: [],
         released: true,
         workosOrganizationId: workosOrgId,
       });
     await enqueueSsoAuthority(tx, targetId, {
       actor: ACTOR,
-      domain: lockedTarget.sso_domain ?? null,
+      domains: lockedTarget.domains,
       released: false,
       workosOrganizationId: workosOrgId,
     });

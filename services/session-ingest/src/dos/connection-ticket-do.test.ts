@@ -13,9 +13,11 @@ vi.mock('cloudflare:workers', () => ({
 }));
 
 import { ConnectionTicketDO } from './connection-ticket-do';
+import type { InterruptTicket } from '../types/tenant-roster';
 
 function makeStorage() {
   const store = new Map<string, unknown>();
+  const operations: string[] = [];
   let alarm: number | null = null;
 
   const storage = {
@@ -31,7 +33,12 @@ function makeStorage() {
     },
     sync: async () => undefined,
     deleteAlarm: async () => {
+      operations.push('deleteAlarm');
       alarm = null;
+    },
+    deleteAll: async () => {
+      operations.push('deleteAll');
+      store.clear();
     },
     transaction: async <T>(
       fn: (txn: {
@@ -49,17 +56,40 @@ function makeStorage() {
     },
   };
 
-  return { store, storage, getAlarm: () => alarm };
+  return { store, storage, getAlarm: () => alarm, operations };
 }
 
 function makeDO() {
-  const { store, storage, getAlarm } = makeStorage();
+  const { store, storage, getAlarm, operations } = makeStorage();
   const waitUntil = vi.fn<(work: Promise<void>) => void>();
   const instance = new ConnectionTicketDO({ storage, waitUntil } as never, {} as never);
-  return { instance, store, storage, getAlarm, waitUntil };
+  return { instance, store, storage, getAlarm, operations, waitUntil };
 }
 
 const SECRET = 'ticket-secret';
+
+function makeInterrupt(expiresAt: number): InterruptTicket {
+  return {
+    secret: crypto.randomUUID(),
+    expiresAt,
+    grant: {
+      sub: 'usr_1',
+      sid: crypto.randomUUID(),
+      issuedAt: 1,
+      expiresAt: Math.floor(expiresAt / 1000),
+      organizationId: null,
+    },
+    target: {
+      organizationId: null,
+      sessionId: 'ses_12345678901234567890123456',
+      worktreeId: null,
+      connectionId: crypto.randomUUID(),
+      fence: crypto.randomUUID(),
+      command: 'interrupt',
+      instanceId: crypto.randomUUID(),
+    },
+  };
+}
 
 describe('ConnectionTicketDO', () => {
   it('mints a ticket by storing state and arming an alarm', async () => {
@@ -284,5 +314,70 @@ describe('ConnectionTicketDO', () => {
     await instance.alarm();
 
     expect(store.get('ticket')).toBeUndefined();
+  });
+
+  it('drops storage and the alarm after a burned attempt leaves no ticket', async () => {
+    const { instance, store, getAlarm, operations } = makeDO();
+    await instance.mint({
+      tenant: 'account',
+      userId: 'usr_1',
+      expiresAt: Date.now() + 60_000,
+      secret: SECRET,
+    });
+
+    await expect(instance.consume('wrong-secret')).resolves.toBeNull();
+
+    expect(store.size).toBe(0);
+    expect(getAlarm()).toBeNull();
+    // The alarm goes before the keys: deleting it afterwards would recreate an empty alarm row.
+    expect(operations).toEqual(['deleteAlarm', 'deleteAll']);
+  });
+
+  it('drops storage and the alarm after the last interrupt is consumed', async () => {
+    const { instance, store, getAlarm } = makeDO();
+    const interrupt = makeInterrupt(Date.now() + 60_000);
+    await instance.mintInterrupt(interrupt);
+
+    await expect(instance.consumeInterrupt(interrupt.secret)).resolves.toEqual(interrupt);
+
+    expect(store.size).toBe(0);
+    expect(getAlarm()).toBeNull();
+  });
+
+  it('arms the alarm for the earliest remaining ticket', async () => {
+    const { instance, store, getAlarm } = makeDO();
+    const interruptExpiresAt = Date.now() + 30_000;
+    const interrupt = makeInterrupt(interruptExpiresAt);
+    await instance.mintInterrupt(interrupt);
+    expect(getAlarm()).toBe(interruptExpiresAt);
+
+    const ticketExpiresAt = Date.now() + 60_000;
+    await instance.mint({
+      tenant: 'account',
+      userId: 'usr_1',
+      expiresAt: ticketExpiresAt,
+      secret: SECRET,
+    });
+    expect(getAlarm()).toBe(interruptExpiresAt);
+
+    await expect(instance.consume(SECRET)).resolves.toEqual({ userId: 'usr_1', tenant: 'account' });
+
+    // The redeemed ticket is gone but the interrupt still owns the alarm.
+    expect(store.get('ticket')).toBeUndefined();
+    expect(store.get('interrupt')).toEqual(interrupt);
+    expect(getAlarm()).toBe(interruptExpiresAt);
+  });
+
+  it('sweeps an expired interrupt and stops the alarm', async () => {
+    const { instance, store, getAlarm, operations } = makeDO();
+    const interrupt = makeInterrupt(Date.now() + 60_000);
+    await instance.mintInterrupt(interrupt);
+    store.set('interrupt', { ...interrupt, expiresAt: Date.now() - 1 });
+
+    await instance.alarm();
+
+    expect(store.size).toBe(0);
+    expect(getAlarm()).toBeNull();
+    expect(operations).toEqual(['deleteAlarm', 'deleteAll']);
   });
 });

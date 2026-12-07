@@ -2,6 +2,7 @@ import {
   kilocode_users,
   organization_membership_removals,
   organization_memberships,
+  organization_sso_domains,
   organizations,
   user_auth_provider,
 } from '@kilocode/db/schema';
@@ -202,7 +203,7 @@ const unboundRootFilters = and(
 
 type UnboundRootCandidate = {
   id: string;
-  /** Domains the row's `sso_domain` must still match under the row lock. */
+  /** Verified domains the organization must still claim under the row lock. */
   domains?: readonly string[];
 };
 
@@ -231,7 +232,6 @@ async function adoptUnboundRoot(
         externalOrgId: organizations.external_org_id,
         directoryId: organizations.directory_id,
         directoryGroupId: organizations.directory_group_id,
-        ssoDomain: organizations.sso_domain,
       })
       .from(organizations)
       .where(eq(organizations.id, candidate.id))
@@ -247,8 +247,14 @@ async function adoptUnboundRoot(
       return null;
     }
     if (candidate.domains) {
-      const ssoDomain = organization.ssoDomain?.trim().toLowerCase();
-      if (!ssoDomain || !candidate.domains.includes(ssoDomain)) return null;
+      const domains = (
+        await tx
+          .select({ domain: organization_sso_domains.domain })
+          .from(organization_sso_domains)
+          .where(eq(organization_sso_domains.organization_id, organization.id))
+          .orderBy(organization_sso_domains.domain)
+      ).map(row => row.domain);
+      if (!domains.some(domain => candidate.domains?.includes(domain))) return null;
     }
 
     const [bound] = await tx
@@ -276,7 +282,7 @@ async function adoptUnboundRoot(
  * Two exact matches are tried, in order. First the WorkOS organization's
  * `externalId`, which is how an organization configured for SSO before this
  * binding existed names itself. Then a unique DNS-verified domain equal to an
- * unbound root's `sso_domain`, which covers a WorkOS organization created
+ * unbound root's SSO domains, which covers a WorkOS organization created
  * without an external identifier. Domain matching deliberately uses the
  * Organizations API's verification state, never the `dsync.activated`
  * payload's bare domains, because only the API reports how a domain was
@@ -312,7 +318,20 @@ async function adoptDirectoryOrganization(
   const candidates = await db
     .select({ id: organizations.id })
     .from(organizations)
-    .where(and(unboundRootFilters, inArray(sql`lower(${organizations.sso_domain})`, domains)))
+    .innerJoin(
+      organization_sso_domains,
+      eq(organization_sso_domains.organization_id, organizations.id)
+    )
+    .where(
+      and(
+        unboundRootFilters,
+        inArray(
+          organization_sso_domains.domain,
+          domains.map(domain => domain.trim().toLowerCase())
+        )
+      )
+    )
+    .groupBy(organizations.id)
     .limit(2);
 
   if (candidates.length === 0) return null;
@@ -412,30 +431,31 @@ export async function upsertDirectoryOrganization(
 }
 
 /**
- * Confirms or adopts the directory binding and fills an empty `sso_domain`.
+ * Confirms or adopts the directory binding and fills an organization's empty
+ * SSO domain set.
  *
  * The domain is trusted: our administrators gate directory intake, so a domain
  * on the event has already passed a human. What is not trusted is that it is
  * free — Policy Resolution rule 6 forbids two authorities claiming one domain,
  * and `resolveSsoAuthorityForDomain` fails closed on an ambiguous one, which
  * would break authentication for both organizations. So this takes the first
- * candidate no other live organization holds, under the same advisory lock
- * `updateSsoDomain` uses, and leaves `sso_domain` unset when every candidate is
- * taken.
+ * candidate no other live organization holds, under the same advisory lock the
+ * domain writers use, and leaves the set empty when every candidate is taken.
  *
- * It only ever fills an empty `sso_domain`. Moving an existing one would change
- * who must authenticate through SSO and which addresses a takeover may claim,
- * and `data.domains[]` promises no order, so a reordered or extended list would
+ * It only ever fills an empty set. Adding to an existing one would change who
+ * must authenticate through SSO and which addresses a takeover may claim, and
+ * `data.domains[]` promises no order, so a reordered or extended list would
  * otherwise shift authority between activations.
  *
  * An absent or empty list says nothing about domains rather than clearing one:
  * `dsync.deleted` omits `domains` entirely, and releasing an SSO domain is a
- * deliberate administrative action (`clearSsoDomain`), not a sync side effect.
+ * deliberate administrative action (`removeSsoDomain`), not a sync side effect.
  *
  * Replaying an unchanged binding does not rewrite or re-audit an existing domain.
  */
 type DirectoryAuthorityChoice = {
-  domain: string | null;
+  capturedDomain: string | null;
+  domains: string[];
   captured: boolean;
   directoryId: string | null;
   providerId: string | null;
@@ -455,10 +475,7 @@ async function captureDirectoryDomain(
   const select = async (tx: DrizzleTransaction): Promise<DirectoryAuthorityChoice | null> => {
     await lockOrganizationHierarchyMutations(tx, [expected.id]);
     const [organization] = await tx
-      .select({
-        ...directoryBindingColumns,
-        ssoDomain: organizations.sso_domain,
-      })
+      .select(directoryBindingColumns)
       .from(organizations)
       .where(
         and(
@@ -476,23 +493,32 @@ async function captureDirectoryDomain(
       throw directoryNotFound(directoryId);
     }
 
+    const existingDomains = (
+      await tx
+        .select({ domain: organization_sso_domains.domain })
+        .from(organization_sso_domains)
+        .where(eq(organization_sso_domains.organization_id, organization.id))
+        .orderBy(organization_sso_domains.domain)
+    ).map(row => row.domain);
+
     // An unchanged binding that already records a domain writes nothing. It
     // must return before taking any domain key: a default-off activation
     // replay would otherwise contend with unrelated domain writers.
-    if (!bindDirectoryId && organization.ssoDomain !== null) return null;
+    if (!bindDirectoryId && existingDomains.length > 0) return null;
 
-    await lockSsoDomainAuthorities(tx, [organization.ssoDomain, ...candidates]);
+    await lockSsoDomainAuthorities(tx, [...existingDomains, ...candidates]);
 
     // An organization that already has a domain keeps it, whether or not the
-    // event still lists it. `sso_domain` decides who must sign in through SSO
-    // and which addresses a takeover may claim, and the event's order carries
-    // no promise — a reordered or extended `data.domains[]` would otherwise
-    // move authority between activations. Replacing a domain stays a
+    // event still lists it. Its recorded domains decide who must sign in
+    // through SSO and which addresses a takeover may claim, and the event's
+    // order carries no promise — a reordered or extended `data.domains[]` would
+    // otherwise move authority between activations. Replacing a domain stays a
     // deliberate administrative action.
-    if (organization.ssoDomain !== null) {
+    if (existingDomains.length > 0) {
       return bindDirectoryId
         ? {
-            domain: organization.ssoDomain,
+            capturedDomain: null,
+            domains: existingDomains,
             captured: false,
             directoryId: organization.directoryId,
             providerId: organization.externalId,
@@ -507,7 +533,8 @@ async function captureDirectoryDomain(
       }
       if (authority.status === 'misconfigured') continue;
       return {
-        domain,
+        capturedDomain: domain,
+        domains: [domain],
         captured: true,
         directoryId: organization.directoryId,
         providerId: organization.externalId,
@@ -515,7 +542,8 @@ async function captureDirectoryDomain(
     }
     return bindDirectoryId
       ? {
-          domain: null,
+          capturedDomain: null,
+          domains: [],
           captured: false,
           directoryId: organization.directoryId,
           providerId: organization.externalId,
@@ -528,18 +556,18 @@ async function captureDirectoryDomain(
     choice: DirectoryAuthorityChoice,
     capture: boolean
   ) => {
-    const { domain } = choice;
     if (bindDirectoryId) {
       await tx
         .update(organizations)
         .set({ directory_id: bindDirectoryId })
         .where(eq(organizations.id, organizationId));
     }
-    if (!choice.captured || domain === null) return;
-    await tx
-      .update(organizations)
-      .set({ sso_domain: domain })
-      .where(eq(organizations.id, organizationId));
+    const { capturedDomain } = choice;
+    if (!choice.captured || capturedDomain === null) return;
+    await tx.insert(organization_sso_domains).values({
+      organization_id: organizationId,
+      domain: capturedDomain,
+    });
 
     // The same action a human capture writes, with a null actor, which is how
     // this repo records a system-initiated organization change.
@@ -548,15 +576,15 @@ async function captureDirectoryDomain(
       actor_email: null,
       actor_id: null,
       actor_name: null,
-      details: { id: 'sso.domainSet', domain },
-      message: `Set SSO domain to ${domain} from WorkOS directory sync`,
+      details: { id: 'sso.domainSet', domain: capturedDomain },
+      message: `Added SSO domain ${capturedDomain} from WorkOS directory sync`,
       organization_id: organizationId,
       tx,
     });
     if (capture)
       await enqueueSsoAuthority(tx, organizationId, {
         actor: 'system:scim-domain-capture',
-        domain,
+        domains: choice.domains,
         released: false,
       });
   };
@@ -576,8 +604,11 @@ async function captureDirectoryDomain(
     async plan(tx) {
       const choice = await select(tx);
       if (!choice) return null;
-      const { domain, directoryId, providerId } = choice;
-      if (providerId !== authority.id || (domain && !authority.verifiedDomains.includes(domain))) {
+      const { domains, providerId } = choice;
+      if (
+        providerId !== authority.id ||
+        !domains.every(domain => authority.verifiedDomains.includes(domain))
+      ) {
         throw new WebAuthorityHoldUnavailable();
       }
       planned = {
@@ -587,14 +618,20 @@ async function captureDirectoryDomain(
           actor: 'system:scim-domain-capture',
           workos_organization_id: authority.id,
           workos_connection_ids: authority.connectionIds,
-          verified_domains: domain ? [domain] : [],
-          enforcement: domain ? 'required' : 'optional',
+          verified_domains: domains,
+          enforcement: domains.length > 0 ? 'required' : 'optional',
         },
       };
       return {
-        domains: domain ? [domain] : [],
+        domains,
         effect: planned.effect,
-        mutation: ['scim-domain', directoryId, bindDirectoryId ?? null, domain, authority.id],
+        mutation: [
+          'scim-domain',
+          choice.directoryId,
+          bindDirectoryId ?? null,
+          choice.capturedDomain,
+          authority.id,
+        ],
       };
     },
     async apply(tx) {
@@ -633,7 +670,7 @@ export type BindDirectorySubOrganizationInput = {
  * procedure so both take the same locks and validate the same state.
  *
  * Rebinding changes the child's inherited policy. A child normally records no
- * domain of its own, so fencing only its `sso_domain` fences nothing: this
+ * domain of its own, so fencing only its domains fences nothing: this
  * locks the child with its actual old and new roots in ascending id order,
  * re-reads the live directory root and the child's current parent after those
  * waits, and only then fences the sorted own/old-root/new-root domains before
@@ -670,7 +707,6 @@ export async function bindDirectorySubOrganization(
     const lockedRows = await tx
       .select({
         id: organizations.id,
-        sso_domain: organizations.sso_domain,
         parent_organization_id: organizations.parent_organization_id,
         directory_id: organizations.directory_id,
         directory_idp_id: organizations.directory_idp_id,
@@ -710,15 +746,14 @@ export async function bindDirectorySubOrganization(
     ) {
       return { updated: false, leftFamily: null };
     }
-    const oldParent = child.parent_organization_id
-      ? lockedById.get(child.parent_organization_id)
-      : undefined;
-
-    await lockSsoDomainAuthorities(tx, [
-      child.sso_domain,
-      oldParent?.sso_domain,
-      newParent.sso_domain,
-    ]);
+    const lockedDomainRows = await tx
+      .select({ domain: organization_sso_domains.domain })
+      .from(organization_sso_domains)
+      .where(inArray(organization_sso_domains.organization_id, candidateOrganizationIds));
+    await lockSsoDomainAuthorities(
+      tx,
+      lockedDomainRows.map(row => row.domain)
+    );
 
     const [conflict] = await tx
       .select({ id: organizations.id })
@@ -808,7 +843,6 @@ export async function unbindDirectorySubOrganization(
     const lockedRows = await tx
       .select({
         id: organizations.id,
-        sso_domain: organizations.sso_domain,
         parent_organization_id: organizations.parent_organization_id,
         deleted_at: organizations.deleted_at,
         directory_group_id: organizations.directory_group_id,
@@ -822,10 +856,14 @@ export async function unbindDirectorySubOrganization(
     const child = lockedById.get(organizationId);
     if (!child || child.deleted_at) return null;
 
-    const parent = child.parent_organization_id
-      ? lockedById.get(child.parent_organization_id)
-      : undefined;
-    await lockSsoDomainAuthorities(tx, [child.sso_domain, parent?.sso_domain]);
+    const lockedDomainRows = await tx
+      .select({ domain: organization_sso_domains.domain })
+      .from(organization_sso_domains)
+      .where(inArray(organization_sso_domains.organization_id, candidateOrganizationIds));
+    await lockSsoDomainAuthorities(
+      tx,
+      lockedDomainRows.map(row => row.domain)
+    );
 
     await tx
       .update(organizations)
@@ -1156,18 +1194,25 @@ async function applyDirectoryUserChanges(
   const result = await runHeldWebAuthorityMutation({
     subject: bound.id,
     async plan(tx) {
-      const [owner] = await tx
+      const [ownerRow] = await tx
         .select({
           id: organizations.id,
-          domain: organizations.sso_domain,
           externalOrgId: organizations.external_org_id,
         })
         .from(organizations)
         .where(directoryOwner(input.directoryId))
         .for('update');
-      if (!owner || !proof) throw new WebAuthorityHoldUnavailable();
+      if (!ownerRow || !proof) throw new WebAuthorityHoldUnavailable();
+      const ownerDomains = (
+        await tx
+          .select({ domain: organization_sso_domains.domain })
+          .from(organization_sso_domains)
+          .where(eq(organization_sso_domains.organization_id, ownerRow.id))
+          .orderBy(organization_sso_domains.domain)
+      ).map(row => row.domain);
+      const owner = { ...ownerRow, domain: ownerDomains[0] ?? null };
       await lockSsoDomainAuthorities(tx, [
-        owner.domain,
+        ...ownerDomains,
         getLowerDomainFromEmail(bound.email),
         getLowerDomainFromEmail(input.email),
       ]);
@@ -1212,12 +1257,13 @@ async function applyDirectoryUserChanges(
  * at a domain it does not own. The refusal names that domain, never the
  * address.
  *
- * Two domains satisfy it. The organization's own `sso_domain`, which is the
- * Effective SSO policy domain and is checked first because it needs no
+ * Two domains satisfy it. One of the organization's own SSO domains, which
+ * decides the Effective SSO policy and is checked first because it needs no
  * network call. Failing that, any domain the WorkOS organization has verified
  * — an enterprise commonly runs several mail domains through one directory,
- * and only one of them can be the SSO authority under Policy Resolution rules
- * 4 and 6, so the single column cannot express the set.
+ * and an organization may claim several of them as SSO domains under Policy
+ * Resolution rules 4 and 6, so neither a single policy domain nor the
+ * identity provider's verified set alone is enough.
  *
  * A verified domain is the bar: WorkOS marks a domain `verified` whether it
  * was proven by a DNS record or by a dashboard tick. See
@@ -1301,10 +1347,10 @@ async function assertDirectoryOwnsEmailDomain(
   }
 
   // The SSO domain, when there is one, needs no network call.
-  if (policy.status === 'required' && emailDomain === policy.domain) {
+  if (policy.status === 'required' && policy.domains.includes(emailDomain)) {
     return {
       ownerId: owner.id,
-      ownerDomain: policy.domain,
+      ownerDomain: policy.domains[0] ?? null,
       sourceVersion,
       externalOrgId: owner.externalOrgId,
       verifiedDomains: [],
@@ -1361,7 +1407,7 @@ async function assertDirectoryOwnsEmailDomain(
   if (verified.includes(emailDomain)) {
     return {
       ownerId: owner.id,
-      ownerDomain: policy.status === 'required' ? policy.domain : null,
+      ownerDomain: policy.status === 'required' ? (policy.domains[0] ?? null) : null,
       externalOrgId: owner.externalOrgId,
       verifiedDomains: verified,
       emailDomain,
@@ -1885,7 +1931,7 @@ export async function revokeAllDirectoryMemberships(
  * Such a child stays parented to the soft-deleted organization, which resolves
  * `misconfigured` with reason `deleted_parent` and therefore fails closed for
  * authentication and membership admission (Policy Resolution rule 7). Detaching
- * it would be worse: the parent's `sso_domain` is the only thing forcing its
+ * it would be worse: the parent's SSO domains are the only thing forcing its
  * members through SSO, so a standalone child would silently accept magic-link
  * sign-ins. It is logged instead, because nothing else would tell an operator
  * the disconnect stranded it.
@@ -1945,7 +1991,6 @@ async function retireDirectoryOrganization(
         directoryId: organizations.directory_id,
         parentId: organizations.parent_organization_id,
         groupId: organizations.directory_group_id,
-        domain: organizations.sso_domain,
         adoptedAt: organizations.directory_adopted_at,
       })
       .from(organizations)
@@ -1980,9 +2025,18 @@ async function retireDirectoryOrganization(
     const stranded = children.filter(child => child.directoryGroupId === null);
     retiringOrganizationIds.push(...retiring.map(organization => organization.id));
 
+    const retiringDomainRows = await tx
+      .select({ domain: organization_sso_domains.domain })
+      .from(organization_sso_domains)
+      .where(
+        inArray(
+          organization_sso_domains.organization_id,
+          retiring.map(row => row.id)
+        )
+      );
     await lockSsoDomainAuthorities(
       tx,
-      retiring.map(organization => organization.domain)
+      retiringDomainRows.map(row => row.domain)
     );
     const releaseBindings = async (organizationId: string, isRoot: boolean) => {
       await tx

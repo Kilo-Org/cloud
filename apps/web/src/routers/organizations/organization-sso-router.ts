@@ -14,8 +14,8 @@ import {
 import { TRPCError } from '@trpc/server';
 import { GenerateLinkIntent, OrganizationDomainState } from '@workos-inc/node';
 import * as z from 'zod';
-import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { organizations } from '@kilocode/db/schema';
+import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { organization_sso_domains, organizations } from '@kilocode/db/schema';
 import { and, eq } from 'drizzle-orm';
 import { OrganizationSSODomainSchema } from '@kilocode/web-shared/lib/organizations/company-domain';
 import {
@@ -55,9 +55,19 @@ const AdminPortalSchema = OrgIdSchema.extend({
   linkType: z.enum(['sso', 'dsync', 'domain-verification']),
 });
 
-const UpdateSSODomainSchema = OrgIdSchema.extend({
-  ssoDomain: OrganizationSSODomainSchema,
+const DomainSchema = OrgIdSchema.extend({
+  domain: OrganizationSSODomainSchema,
 });
+
+// Removal matches the stored value, which the table's CHECK only requires to
+// be lowercase, trimmed and non-empty. A backfilled legacy value that fails
+// domain validation must still be removable.
+const RemovableDomainSchema = OrgIdSchema.extend({
+  domain: z.string().trim().toLowerCase().min(1),
+});
+
+/** `SsoOrganizationSyncRequestSchema.verified_domains` caps the set at 100. */
+const MAX_SSO_DOMAINS_PER_ORGANIZATION = 100;
 
 async function getWorkOsOrganizationByExternalId(externalId: string) {
   const workos = await getWorkOsClient();
@@ -79,47 +89,63 @@ async function hasWorkOsConnections(organizationId: string) {
   return connections.data.length > 0;
 }
 
+async function readSsoDomains(tx: DrizzleTransaction, organizationId: string): Promise<string[]> {
+  const rows = await tx
+    .select({ domain: organization_sso_domains.domain })
+    .from(organization_sso_domains)
+    .where(eq(organization_sso_domains.organization_id, organizationId))
+    .orderBy(organization_sso_domains.domain);
+  return rows.map(row => row.domain);
+}
+
 /**
- * Releases the SSO domain an organization records, under the same locks a claim takes: the
- * organization row first, then the advisory lock for the recorded domain. `updateSsoDomain`
- * and the directory capture take them in that order, so a release cannot interleave with a
- * claim of the same domain and make it fail on a stale authority read.
+ * Releases every SSO domain an organization claims, under the same locks a
+ * claim takes: the organization row first, then the advisory locks for the
+ * recorded domains. The domain writers take them in that order, so a release
+ * cannot interleave with a claim of the same domain and make it fail on a stale
+ * authority read.
  *
- * Returns the released domain, or null when the organization records none. A null release
- * writes nothing, so the audit log records one entry per changed field.
+ * Returns the released domains, in ascending order; an empty release writes
+ * nothing, so the audit log records one entry per changed field.
  */
-async function releaseSsoDomain(
+async function releaseSsoDomains(
   tx: DrizzleTransaction,
   organizationId: string,
   actor: { id: string; google_user_email: string; google_user_name: string }
-): Promise<string | null> {
+): Promise<string[]> {
   const [locked] = await tx
-    .select({ ssoDomain: organizations.sso_domain })
+    .select({ id: organizations.id })
     .from(organizations)
     .where(eq(organizations.id, organizationId))
     .for('update');
-  if (!locked?.ssoDomain) {
-    return null;
+  if (!locked) {
+    return [];
   }
 
-  await lockSsoDomainAuthorities(tx, [locked.ssoDomain]);
+  const domains = await readSsoDomains(tx, organizationId);
+  if (domains.length === 0) {
+    return [];
+  }
+
+  await lockSsoDomainAuthorities(tx, domains);
   await tx
-    .update(organizations)
-    .set({ sso_domain: null })
-    .where(eq(organizations.id, organizationId));
+    .delete(organization_sso_domains)
+    .where(eq(organization_sso_domains.organization_id, organizationId));
 
-  await createAuditLog({
-    action: 'organization.sso.remove_domain',
-    actor_email: actor.google_user_email,
-    actor_id: actor.id,
-    actor_name: actor.google_user_name,
-    details: { id: 'sso.domainRemoved', domain: locked.ssoDomain },
-    message: `Cleared SSO domain ${locked.ssoDomain}`,
-    organization_id: organizationId,
-    tx,
-  });
+  for (const domain of domains) {
+    await createAuditLog({
+      action: 'organization.sso.remove_domain',
+      actor_email: actor.google_user_email,
+      actor_id: actor.id,
+      actor_name: actor.google_user_name,
+      details: { id: 'sso.domainRemoved', domain },
+      message: `Removed SSO domain ${domain}`,
+      organization_id: organizationId,
+      tx,
+    });
+  }
 
-  return locked.ssoDomain;
+  return domains;
 }
 
 export const organizationSsoRouter = createTRPCRouter({
@@ -188,7 +214,7 @@ export const organizationSsoRouter = createTRPCRouter({
         const result = await runHeldSsoMutation({
           organizationId,
           actor: `user:${opts.ctx.user.id}`,
-          targetDomain: null,
+          resolveTargetDomains: () => [],
           mode: 'bootstrap',
           async changeProvider() {
             await ensureOrganizationAccess(opts.ctx, organizationId, ORGANIZATION_MANAGE_ROLES);
@@ -216,13 +242,13 @@ export const organizationSsoRouter = createTRPCRouter({
       if (webAuthorityEnabled()) {
         await withWebAuthorityWriter(async tx => {
           const [current] = await tx
-            .select({ domain: organizations.sso_domain, deletedAt: organizations.deleted_at })
+            .select({ deletedAt: organizations.deleted_at })
             .from(organizations)
             .where(eq(organizations.id, organizationId))
             .for('update');
           await enqueueSsoAuthority(tx, organizationId, {
             actor: `user:${opts.ctx.user.id}`,
-            domain: current?.domain ?? null,
+            domains: await readSsoDomains(tx, organizationId),
             released: !current || current.deletedAt !== null,
             workosOrganizationId: createdOrg.id,
           });
@@ -295,15 +321,18 @@ export const organizationSsoRouter = createTRPCRouter({
       if (!organization) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
       }
-      // A configuration is the WorkOS organization, the recorded domain, or both; the procedure
-      // removes whatever the organization holds.
-      const releasedDomain = organization.sso_domain;
-      if (!workOSOrg && !releasedDomain) {
+      // A configuration is the WorkOS organization, the recorded domains, or both; the
+      // procedure removes whatever the organization holds.
+      const recordedDomains = await db
+        .select({ domain: organization_sso_domains.domain })
+        .from(organization_sso_domains)
+        .where(eq(organization_sso_domains.organization_id, organizationId));
+      if (!workOSOrg && recordedDomains.length === 0) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'SSO configuration not found' });
       }
 
-      // Remove the WorkOS organization before the recorded domain. The released domain is
-      // recorded by the organization.sso.remove_domain entry below, which reads the value under
+      // Remove the WorkOS organization before the recorded domains. The released domains are
+      // recorded by the organization.sso.remove_domain entries below, which read the values under
       // the row lock.
       const deleteProvider = async () => {
         if (!workOSOrg) return;
@@ -329,7 +358,7 @@ export const organizationSsoRouter = createTRPCRouter({
         await runHeldSsoMutation({
           organizationId,
           actor: `user:${opts.ctx.user.id}`,
-          targetDomain: null,
+          resolveTargetDomains: () => [],
           mode: 'delete',
           externalId: workOSOrg?.id,
           ...(workOSOrg
@@ -346,16 +375,16 @@ export const organizationSsoRouter = createTRPCRouter({
                 },
               }
             : {}),
-          apply: tx => releaseSsoDomain(tx, organizationId, opts.ctx.user),
+          apply: tx => releaseSsoDomains(tx, organizationId, opts.ctx.user),
         });
         if (!workOSOrg) await recordLocalDeletion();
         return successResult({ message: 'SSO configuration deleted successfully' });
       }
       await deleteProvider();
 
-      // Release whatever domain the organization records, and audit it.
+      // Release whatever domains the organization records, and audit them.
       await withWebAuthorityWriter(async tx => {
-        const domain = await releaseSsoDomain(tx, organizationId, opts.ctx.user);
+        await releaseSsoDomains(tx, organizationId, opts.ctx.user);
         if (workOSOrg) {
           await tx
             .update(organizations)
@@ -369,7 +398,7 @@ export const organizationSsoRouter = createTRPCRouter({
         }
         await enqueueSsoAuthority(tx, organizationId, {
           actor: `user:${opts.ctx.user.id}`,
-          domain,
+          domains: [],
           released: true,
           workosOrganizationId: workOSOrg?.id,
         });
@@ -424,22 +453,26 @@ export const organizationSsoRouter = createTRPCRouter({
       });
       return { link: link.link };
     }),
-  updateSsoDomain: adminProcedure
+  addSsoDomain: adminProcedure
     .meta({
       adminAudit: {
         kind: 'declarative',
-        action: 'organization.sso.domain.set',
+        action: 'organization.sso.domain.add',
         target: inputFieldTarget('organization', 'organizationId'),
       },
     })
-    .input(UpdateSSODomainSchema)
+    .input(DomainSchema)
     .mutation(async opts => {
-      const { organizationId, ssoDomain } = opts.input;
+      const { organizationId, domain } = opts.input;
       await ensureOrganizationAccess(opts.ctx, organizationId, ORGANIZATION_MANAGE_ROLES);
 
       const apply = async (tx: DrizzleTransaction, capture = true) => {
         const [organization] = await tx
-          .select()
+          .select({
+            id: organizations.id,
+            parent_organization_id: organizations.parent_organization_id,
+            deleted_at: organizations.deleted_at,
+          })
           .from(organizations)
           .where(eq(organizations.id, organizationId))
           .for('update');
@@ -453,12 +486,8 @@ export const organizationSsoRouter = createTRPCRouter({
           });
         }
 
-        // A reassignment stops claiming the organization's recorded domain and
-        // starts claiming the requested one, so it fences both. Locking only the
-        // destination would let a reader of the released domain's authority run
-        // between the decision and the write.
-        await lockSsoDomainAuthorities(tx, [organization.sso_domain, ssoDomain]);
-        const existingAuthority = await resolveSsoAuthorityForDomain(ssoDomain, tx);
+        await lockSsoDomainAuthorities(tx, [domain]);
+        const existingAuthority = await resolveSsoAuthorityForDomain(domain, tx);
         if (
           existingAuthority.status === 'misconfigured' ||
           (existingAuthority.status === 'required' &&
@@ -470,75 +499,146 @@ export const organizationSsoRouter = createTRPCRouter({
           });
         }
 
-        await tx
-          .update(organizations)
-          .set({ sso_domain: ssoDomain })
-          .where(eq(organizations.id, organizationId));
+        const claimedDomains = await readSsoDomains(tx, organizationId);
+        if (
+          claimedDomains.length >= MAX_SSO_DOMAINS_PER_ORGANIZATION &&
+          !claimedDomains.includes(domain)
+        ) {
+          throw new TRPCError({
+            code: 'BAD_REQUEST',
+            message: `An organization can claim at most ${MAX_SSO_DOMAINS_PER_ORGANIZATION} SSO domains`,
+          });
+        }
+
+        // The authority read answered `unmatched` when the only row belongs to a
+        // soft-deleted organization, so the insert's unique conflict is the
+        // remaining evidence of another owner. Re-read it rather than trusting a
+        // no-op insert.
+        const inserted = await tx
+          .insert(organization_sso_domains)
+          .values({
+            organization_id: organizationId,
+            domain,
+            created_by_kilo_user_id: opts.ctx.user.id,
+          })
+          .onConflictDoNothing({ target: organization_sso_domains.domain })
+          .returning({ id: organization_sso_domains.id });
+        if (inserted.length === 0) {
+          const [owner] = await tx
+            .select({ organizationId: organization_sso_domains.organization_id })
+            .from(organization_sso_domains)
+            .where(eq(organization_sso_domains.domain, domain))
+            .limit(1);
+          if (owner?.organizationId !== organizationId) {
+            throw new TRPCError({
+              code: 'CONFLICT',
+              message: 'This SSO domain is already assigned to another organization',
+            });
+          }
+          return;
+        }
 
         await createAuditLog({
           action: 'organization.sso.set_domain',
           actor_email: opts.ctx.user.google_user_email,
           actor_id: opts.ctx.user.id,
           actor_name: opts.ctx.user.google_user_name,
-          details: { id: 'sso.domainSet', domain: ssoDomain },
-          message: `Set SSO domain to ${ssoDomain}`,
+          details: { id: 'sso.domainSet', domain },
+          message: `Added SSO domain ${domain}`,
           organization_id: organizationId,
           tx,
         });
-        if (capture)
+        if (capture) {
           await enqueueSsoAuthority(tx, organizationId, {
             actor: `user:${opts.ctx.user.id}`,
-            domain: ssoDomain,
+            domains: await readSsoDomains(tx, organizationId),
             released: false,
           });
+        }
       };
+
       if (await requiresWebOrganizationAuthorityHold(organizationId)) {
         await runHeldSsoMutation({
           organizationId,
           actor: `user:${opts.ctx.user.id}`,
-          targetDomain: ssoDomain,
           mode: 'policy',
+          resolveTargetDomains: sourceDomains => [...sourceDomains, domain],
           apply: tx => apply(tx, false),
         });
       } else {
         await withWebAuthorityWriter(apply);
       }
 
-      return successResult({ message: 'SSO domain updated successfully' });
+      return successResult({ message: 'SSO domain added successfully' });
     }),
-  clearSsoDomain: adminProcedure
+  removeSsoDomain: adminProcedure
     .meta({
       adminAudit: {
         kind: 'declarative',
-        action: 'organization.sso.domain.clear',
+        action: 'organization.sso.domain.remove',
         target: inputFieldTarget('organization', 'organizationId'),
       },
     })
-    .input(OrgIdSchema)
+    .input(RemovableDomainSchema)
     .mutation(async opts => {
-      const { organizationId } = opts.input;
+      const { organizationId, domain } = opts.input;
       await ensureOrganizationAccess(opts.ctx, organizationId, ORGANIZATION_MANAGE_ROLES);
+
+      const apply = async (tx: DrizzleTransaction, capture = true) => {
+        const [organization] = await tx
+          .select({ id: organizations.id, deleted_at: organizations.deleted_at })
+          .from(organizations)
+          .where(eq(organizations.id, organizationId))
+          .for('update');
+        if (!organization) {
+          throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+        }
+        if (organization.deleted_at) return;
+
+        await lockSsoDomainAuthorities(tx, [domain]);
+        const removed = await tx
+          .delete(organization_sso_domains)
+          .where(
+            and(
+              eq(organization_sso_domains.organization_id, organizationId),
+              eq(organization_sso_domains.domain, domain)
+            )
+          )
+          .returning({ domain: organization_sso_domains.domain });
+        if (removed.length === 0) return;
+
+        await createAuditLog({
+          action: 'organization.sso.remove_domain',
+          actor_email: opts.ctx.user.google_user_email,
+          actor_id: opts.ctx.user.id,
+          actor_name: opts.ctx.user.google_user_name,
+          details: { id: 'sso.domainRemoved', domain },
+          message: `Removed SSO domain ${domain}`,
+          organization_id: organizationId,
+          tx,
+        });
+        if (capture) {
+          await enqueueSsoAuthority(tx, organizationId, {
+            actor: `user:${opts.ctx.user.id}`,
+            domains: await readSsoDomains(tx, organizationId),
+            released: false,
+          });
+        }
+      };
+
       if (await requiresWebOrganizationAuthorityHold(organizationId)) {
         await runHeldSsoMutation({
           organizationId,
           actor: `user:${opts.ctx.user.id}`,
-          targetDomain: null,
           mode: 'policy',
-          apply: tx => releaseSsoDomain(tx, organizationId, opts.ctx.user),
+          resolveTargetDomains: sourceDomains =>
+            sourceDomains.filter(sourceDomain => sourceDomain !== domain),
+          apply: tx => apply(tx, false),
         });
-        return successResult({ message: 'SSO domain cleared successfully' });
+      } else {
+        await withWebAuthorityWriter(apply);
       }
 
-      await withWebAuthorityWriter(async tx => {
-        const released = await releaseSsoDomain(tx, organizationId, opts.ctx.user);
-        if (released)
-          await enqueueSsoAuthority(tx, organizationId, {
-            actor: `user:${opts.ctx.user.id}`,
-            domain: null,
-            released: false,
-          });
-      });
-
-      return successResult({ message: 'SSO domain cleared successfully' });
+      return successResult({ message: 'SSO domain removed successfully' });
     }),
 });

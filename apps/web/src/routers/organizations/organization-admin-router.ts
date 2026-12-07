@@ -10,6 +10,7 @@ import { recordRefundDebtRepayment } from '@kilocode/db/credit-refund-repayments
 import {
   organizations,
   organization_memberships,
+  organization_sso_domains,
   kilocode_users,
   organization_seats_purchases,
   credit_transactions,
@@ -425,7 +426,6 @@ export const organizationAdminRouter = createTRPCRouter({
           const lockedRows = await tx
             .select({
               id: organizations.id,
-              sso_domain: organizations.sso_domain,
               parent_organization_id: organizations.parent_organization_id,
               require_seats: organizations.require_seats,
               free_trial_end_at: organizations.free_trial_end_at,
@@ -448,11 +448,14 @@ export const organizationAdminRouter = createTRPCRouter({
             });
           }
 
-          await lockSsoDomainAuthorities(tx, [
-            before?.sso_domain,
-            lockedById.get(currentParentId ?? '')?.sso_domain,
-            lockedById.get(input.parentOrganizationId ?? '')?.sso_domain,
-          ]);
+          const lockedDomainRows = await tx
+            .select({ domain: organization_sso_domains.domain })
+            .from(organization_sso_domains)
+            .where(inArray(organization_sso_domains.organization_id, candidateOrganizationIds));
+          await lockSsoDomainAuthorities(
+            tx,
+            lockedDomainRows.map(row => row.domain)
+          );
 
           // Moving an enrolled organization, or a domain inherited from an
           // enrolled old/new root, changes the authority UTS advertises while it
@@ -1599,13 +1602,14 @@ export const organizationAdminRouter = createTRPCRouter({
       if (
         !existingUser.is_bot &&
         ssoPolicy.status === 'required' &&
-        userDomain === ssoPolicy.domain
+        userDomain !== null &&
+        ssoPolicy.domains.includes(userDomain)
       ) {
         const workosProvider = await db.query.user_auth_provider.findFirst({
           where: and(
             eq(user_auth_provider.kilo_user_id, userId),
             eq(user_auth_provider.provider, 'workos'),
-            eq(user_auth_provider.hosted_domain, ssoPolicy.domain)
+            inArray(user_auth_provider.hosted_domain, ssoPolicy.domains)
           ),
         });
         if (!workosProvider) {
@@ -1865,7 +1869,9 @@ export const organizationAdminRouter = createTRPCRouter({
         require_seats: organizations.require_seats,
         created_by_kilo_user_id: organizations.created_by_kilo_user_id,
         deleted_at: organizations.deleted_at,
-        sso_domain: organizations.sso_domain,
+        sso_domains: sql<
+          string[]
+        >`COALESCE((SELECT array_agg(d.domain ORDER BY d.domain) FROM organization_sso_domains d WHERE d.organization_id = ${organizations.id}), '{}'::text[])`,
         parent_organization_id: organizations.parent_organization_id,
         plan: organizations.plan,
         free_trial_end_at: organizations.free_trial_end_at,
@@ -1902,9 +1908,10 @@ export const organizationAdminRouter = createTRPCRouter({
         has_slack_integration: hasPlatformIntegrationSql('slack', organizations.id).as(
           'has_slack_integration'
         ),
-        has_sso_configured: sql<boolean>`${organizations.sso_domain} IS NOT NULL`.as(
-          'has_sso_configured'
-        ),
+        has_sso_configured:
+          sql<boolean>`EXISTS (SELECT 1 FROM organization_sso_domains d WHERE d.organization_id = ${organizations.id})`.as(
+            'has_sso_configured'
+          ),
         has_provider_controls:
           sql<boolean>`(${organizations.settings} -> 'provider_allow_list' IS NOT NULL OR ${organizations.settings} -> 'model_deny_list' IS NOT NULL)`.as(
             'has_provider_controls'

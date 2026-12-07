@@ -1,5 +1,5 @@
 {
-  "id": "761de2d6-d7cf-49fb-8f58-0555932d7f56",
+  "id": "a839fdcc-fb60-4b7b-84b1-93adfd132cce",
   "prevId": "62e3146a-6c11-40d5-9d49-3b0de827ee2b",
   "version": "7",
   "dialect": "postgresql",
@@ -30023,6 +30023,94 @@
         "organization_service_fee_exemptions_reason_check": {
           "name": "organization_service_fee_exemptions_reason_check",
           "value": "length(trim(\"organization_service_fee_exemptions\".\"reason\")) > 0"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.organization_sso_domains": {
+      "name": "organization_sso_domains",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "pg_catalog.gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "domain": {
+          "name": "domain",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "created_by_kilo_user_id": {
+          "name": "created_by_kilo_user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "IDX_organization_sso_domains_organization_id": {
+          "name": "IDX_organization_sso_domains_organization_id",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "organization_sso_domains_organization_id_organizations_id_fk": {
+          "name": "organization_sso_domains_organization_id_organizations_id_fk",
+          "tableFrom": "organization_sso_domains",
+          "tableTo": "organizations",
+          "columnsFrom": [
+            "organization_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "UQ_organization_sso_domains_domain": {
+          "name": "UQ_organization_sso_domains_domain",
+          "nullsNotDistinct": false,
+          "columns": [
+            "domain"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "organization_sso_domains_normalized_check": {
+          "name": "organization_sso_domains_normalized_check",
+          "value": "\"organization_sso_domains\".\"domain\" = lower(btrim(\"organization_sso_domains\".\"domain\")) AND length(\"organization_sso_domains\".\"domain\") > 0"
         }
       },
       "isRLSEnabled": false

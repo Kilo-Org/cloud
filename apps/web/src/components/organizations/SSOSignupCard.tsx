@@ -92,7 +92,7 @@ export function SSOSignupCard({ organization, role, shell = false }: SSOSignupCa
           <p className="type-body text-muted-foreground">
             Members using{' '}
             <code className="bg-surface-inset rounded-sm px-1.5 py-0.5 font-mono">
-              @{organization.effectiveSsoPolicy.domain}
+              @{organization.effectiveSsoPolicy.domains.join(', @')}
             </code>{' '}
             must authenticate through the parent organization's SSO provider. SSO settings are
             managed by the parent organization.
@@ -126,7 +126,7 @@ export function SSOSignupCard({ organization, role, shell = false }: SSOSignupCa
   if (ssoConfig && typeof ssoConfig === 'object') {
     const isDomainVerified = ssoConfig.isDomainVerified;
     const hasConnection = ssoConfig.hasConnection;
-    const domain = ssoConfig.domain || organization.sso_domain || 'your domain';
+    const domain = ssoConfig.domain || organization.sso_domains[0] || 'your domain';
 
     return (
       <Card>

@@ -89,24 +89,27 @@ export class UtsManagerAuthDO extends DurableObject<Env> {
       this.#phase = { status: 'refused', reason };
       return;
     }
-    // A load that throws (a storage failure or a stored key that does not parse) resets the
-    // object, and the next call loads again; it never replaces a stored key.
-    ctx
-      .blockConcurrencyWhile(async () => {
+    // A load that throws (a storage failure or a stored key that does not parse) leaves the
+    // object refusing every call with `misconfigured`; it never replaces a stored key. The catch
+    // stays inside the block because workerd resets an object whose block callback rejects, and a
+    // reset object would only load into the same failure.
+    void ctx.blockConcurrencyWhile(async () => {
+      try {
         const stored: unknown = await ctx.storage.get(LOGIN_KEY_NAME);
         this.#phase =
           stored === undefined
             ? { status: 'no_key' }
             : { status: 'ready', signing: await adopt(StoredLoginKeySchema.parse(stored)) };
-      })
-      .catch((error: unknown) => {
+      } catch (error) {
         console.error(
           JSON.stringify({
             event: 'uts.manager_auth.load_failed',
             error: error instanceof Error ? error.name : 'unknown',
           })
         );
-      });
+        this.#phase = { status: 'refused', reason: 'load failed' };
+      }
+    });
   }
 
   async jwks(): Promise<ManagerJwksResult> {

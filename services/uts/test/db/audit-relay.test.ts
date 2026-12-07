@@ -68,7 +68,7 @@ function archive(stream: string) {
   };
 }
 
-/** Relays one shard until a run finds nothing; other test files' writes can hold the horizon. */
+/** Relays one shard until a run finds nothing eligible; other test files' writes can hold the horizon. */
 async function relayUntilIdle(
   outbox: AuditOutbox,
   shard: number,
@@ -77,7 +77,7 @@ async function relayUntilIdle(
   const stream = auditStreamName('development', shard);
   for (;;) {
     const result = await relayShard({ outbox, shard, stream, send });
-    if (result.status === 'idle') return;
+    if (result.status === 'idle' || result.status === 'waiting_horizon') return;
   }
 }
 
@@ -100,7 +100,7 @@ describe('audit outbox relay against the identity store', () => {
         stream,
         send: batch => sink.send(batch),
       });
-      expect(result).toEqual({ status: 'idle', sent: 0 });
+      expect(result).toEqual({ status: 'waiting_horizon', sent: 0 });
     });
 
     await early.query('COMMIT');

@@ -2,7 +2,7 @@ import { createCallerForUser, createUtsBearerCallerForUser } from '@/routers/tes
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { cli_sessions_v2, organizations } from '@kilocode/db/schema';
+import { cli_sessions_v2, organization_sso_domains } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import { KILO_EXTENSION_CLIENT_ID, KILO_MOBILE_CLIENT_ID } from '@kilocode/uts-contracts';
 import type { Organization, User } from '@kilocode/db/schema';
@@ -183,10 +183,10 @@ describe('UTS personal-only Agent history guards', () => {
 
   it('refuses an SSO-required organization roster to a personal mobile token', async () => {
     const ssoOrganization = await createTestOrganization('UTS Personal Guards SSO Org', user.id, 0);
-    await db
-      .update(organizations)
-      .set({ sso_domain: 'uts-personal-guards-sso.example' })
-      .where(eq(organizations.id, ssoOrganization.id));
+    await db.insert(organization_sso_domains).values({
+      organization_id: ssoOrganization.id,
+      domain: 'uts-personal-guards-sso.example',
+    });
 
     const uts = await createUtsBearerCallerForUser(user.id, {
       userBearerClientId: KILO_MOBILE_CLIENT_ID,

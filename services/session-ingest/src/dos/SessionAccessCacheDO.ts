@@ -9,6 +9,15 @@ import migrations from '../../drizzle/migrations';
 
 export const SESSION_ACCESS_CACHE_TTL_MS = 60_000;
 
+/**
+ * How long a deleted session's tombstone blocks re-caching. Worktree deletion clears this cache
+ * before it commits the PostgreSQL deletes, so a stalled transaction must not outlive the fence;
+ * a day is far longer than any such transaction and still bounds per-user storage.
+ */
+export const SESSION_ACCESS_TOMBSTONE_TTL_MS = 24 * 60 * 60 * 1000;
+
+const DELETED_SESSION_KEY_PREFIX = 'deletedSession/';
+
 export type CachedSessionAccess = {
   sessionId: string;
   organizationId: string | null;
@@ -33,7 +42,7 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
   }
 
   async getAccess(sessionId: string): Promise<CachedSessionAccess | null> {
-    if (this.ctx.storage.kv.get(`deletedSession/${sessionId}`) === true) return null;
+    if (this.tombstoneExpiresAt(sessionId) !== null) return null;
     const row = this.db
       .select({
         sessionId: sessions.session_id,
@@ -60,7 +69,7 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
   }
 
   async putValidated(access: CachedSessionAccess): Promise<void> {
-    if (this.ctx.storage.kv.get(`deletedSession/${access.sessionId}`) === true) return;
+    if (this.tombstoneExpiresAt(access.sessionId) !== null) return;
     const scopeKey = `cloudAgentScope/${access.sessionId}`;
     const scopeIdentity = JSON.stringify([
       access.cloudAgentSessionScopeId ?? null,
@@ -74,6 +83,7 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
     // Expired rows are unreadable but would otherwise accumulate forever;
     // purging on write keeps per-user storage bounded without a schedule.
     this.db.delete(sessions).where(lte(sessions.authorization_expires_at, now)).run();
+    this.pruneExpiredTombstones(now);
     this.db
       .insert(sessions)
       .values({
@@ -94,7 +104,10 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
   }
 
   async deleteSession(sessionId: string): Promise<void> {
-    this.ctx.storage.kv.put(`deletedSession/${sessionId}`, true);
+    this.ctx.storage.kv.put(
+      `${DELETED_SESSION_KEY_PREFIX}${sessionId}`,
+      Date.now() + SESSION_ACCESS_TOMBSTONE_TTL_MS
+    );
     this.ctx.storage.kv.delete(`cloudAgentScope/${sessionId}`);
     this.db.delete(sessions).where(eq(sessions.session_id, sessionId)).run();
   }
@@ -106,9 +119,41 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
   async invalidateOrganization(organizationId: string): Promise<void> {
     this.db.delete(sessions).where(eq(sessions.organization_id, organizationId)).run();
   }
+
+  /**
+   * The tombstone's expiry, or null when the session is not deleted or its tombstone lapsed.
+   * A tombstone written before tombstones carried an expiry (the boolean `true`) is upgraded in
+   * place, so it lapses like every other one instead of blocking the session forever.
+   */
+  private tombstoneExpiresAt(sessionId: string): number | null {
+    const key = `${DELETED_SESSION_KEY_PREFIX}${sessionId}`;
+    const stored = this.ctx.storage.kv.get<number | boolean>(key);
+    if (stored === undefined) return null;
+    const now = Date.now();
+    if (typeof stored !== 'number') {
+      const upgraded = now + SESSION_ACCESS_TOMBSTONE_TTL_MS;
+      this.ctx.storage.kv.put(key, upgraded);
+      return upgraded;
+    }
+    if (stored > now) return stored;
+    this.ctx.storage.kv.delete(key);
+    return null;
+  }
+
+  /** Drops lapsed tombstones and upgrades legacy boolean ones, so per-user storage stays bounded. */
+  private pruneExpiredTombstones(now: number): void {
+    for (const [key, value] of this.ctx.storage.kv.list<unknown>({
+      prefix: DELETED_SESSION_KEY_PREFIX,
+    })) {
+      if (typeof value !== 'number') {
+        this.ctx.storage.kv.put(key, now + SESSION_ACCESS_TOMBSTONE_TTL_MS);
+      } else if (value <= now) {
+        this.ctx.storage.kv.delete(key);
+      }
+    }
+  }
 }
 
 export function getSessionAccessCacheDO(env: Env, params: { kiloUserId: string }) {
-  const id = env.SESSION_ACCESS_CACHE_DO.idFromName(params.kiloUserId);
-  return env.SESSION_ACCESS_CACHE_DO.get(id);
+  return env.SESSION_ACCESS_CACHE_DO.getByName(params.kiloUserId);
 }

@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from '@jest/glo
 import { and, eq } from 'drizzle-orm';
 import type { PoolClient } from 'pg';
 import {
-  organizations,
+  organization_sso_domains,
   uts_web_authority_outbox,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
@@ -47,9 +47,8 @@ async function seedOrganization(name: string, ssoDomain: string | null = null) {
   const organization = await createTestOrganization(name, owner.id, 0);
   if (ssoDomain !== null)
     await db
-      .update(organizations)
-      .set({ sso_domain: ssoDomain })
-      .where(eq(organizations.id, organization.id));
+      .insert(organization_sso_domains)
+      .values({ organization_id: organization.id, domain: ssoDomain });
   return { id: organization.id, ownerId: owner.id };
 }
 
@@ -127,7 +126,7 @@ describe('linkWorkos', () => {
     expect((await ssoEvents(previous.id)).map(row => row.body)).toEqual([
       {
         actor: 'system:link-workos',
-        domain: null,
+        domains: [],
         released: true,
         workosOrganizationId: 'org_workos',
       },
@@ -135,7 +134,7 @@ describe('linkWorkos', () => {
     expect((await ssoEvents(target.id)).map(row => row.body)).toEqual([
       {
         actor: 'system:link-workos',
-        domain: 'target.test',
+        domains: ['target.test'],
         released: false,
         workosOrganizationId: 'org_workos',
       },
@@ -226,7 +225,7 @@ describe('linkWorkos', () => {
     expect((await ssoEvents(previous.id)).map(row => row.body)).toEqual([
       {
         actor: 'system:link-workos',
-        domain: null,
+        domains: [],
         released: true,
         workosOrganizationId: 'org_workos',
       },
@@ -255,7 +254,7 @@ describe('linkWorkos', () => {
     expect((await ssoEvents(previous.id)).map(row => row.body)).toEqual([
       {
         actor: 'system:link-workos',
-        domain: null,
+        domains: [],
         released: true,
         workosOrganizationId: 'org_workos',
       },
@@ -263,7 +262,7 @@ describe('linkWorkos', () => {
     expect((await ssoEvents(target.id)).map(row => row.body)).toEqual([
       {
         actor: 'system:link-workos',
-        domain: 'target.test',
+        domains: ['target.test'],
         released: false,
         workosOrganizationId: 'org_workos',
       },
@@ -329,7 +328,7 @@ describe('linkWorkos', () => {
     expect((await ssoEvents(target.id)).map(row => row.body)).toEqual([
       {
         actor: 'system:link-workos',
-        domain: null,
+        domains: [],
         released: false,
         workosOrganizationId: 'org_workos_new',
       },
@@ -355,7 +354,7 @@ describe('linkWorkos', () => {
     expect((await ssoEvents(target.id)).map(row => row.body)).toEqual([
       {
         actor: 'system:link-workos',
-        domain: 'target.test',
+        domains: ['target.test'],
         released: false,
         workosOrganizationId: 'org_workos',
       },
@@ -367,7 +366,11 @@ describe('linkWorkos', () => {
     // it retries until this move records the binding.
     const target = await seedOrganization(`Link pending ${crypto.randomUUID()}`, 'target.test');
     await withWebAuthorityWriter(tx =>
-      enqueueSsoAuthority(tx, target.id, { actor: ACTOR, domain: 'target.test', released: false })
+      enqueueSsoAuthority(tx, target.id, {
+        actor: ACTOR,
+        domains: ['target.test'],
+        released: false,
+      })
     );
     mockGetOrganization.mockResolvedValue({ id: 'org_workos_pending', externalId: null });
 
@@ -381,7 +384,7 @@ describe('linkWorkos', () => {
     });
     expect((await ssoEvents(target.id)).map(row => row.body)).toContainEqual({
       actor: ACTOR,
-      domain: 'target.test',
+      domains: ['target.test'],
       released: false,
       workosOrganizationId: 'org_workos_pending',
     });
@@ -393,7 +396,7 @@ describe('linkWorkos', () => {
     await withWebAuthorityWriter(tx =>
       enqueueSsoAuthority(tx, previous.id, {
         actor: ACTOR,
-        domain: null,
+        domains: [],
         released: true,
         workosOrganizationId: 'org_workos_pending',
       })
@@ -420,7 +423,7 @@ describe('linkWorkos', () => {
     await withWebAuthorityWriter(tx =>
       enqueueSsoAuthority(tx, released.id, {
         actor: ACTOR,
-        domain: null,
+        domains: [],
         released: true,
         workosOrganizationId: 'org_workos',
       })
@@ -444,7 +447,7 @@ describe('linkWorkos', () => {
     await withWebAuthorityWriter(tx =>
       enqueueSsoAuthority(tx, released.id, {
         actor: ACTOR,
-        domain: 'released.test',
+        domains: ['released.test'],
         released: false,
         workosOrganizationId: 'org_other',
       })
@@ -458,7 +461,7 @@ describe('linkWorkos', () => {
     expect((await ssoEvents(released.id)).map(row => row.body)).toEqual([
       {
         actor: 'system:link-workos',
-        domain: 'released.test',
+        domains: ['released.test'],
         released: false,
         workosOrganizationId: 'org_other',
       },

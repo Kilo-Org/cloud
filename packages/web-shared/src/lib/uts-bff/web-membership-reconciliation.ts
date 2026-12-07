@@ -4,6 +4,7 @@ import {
   kilocode_users,
   organization_membership_removals,
   organization_memberships,
+  organization_sso_domains,
   organizations,
   uts_web_authority_intents,
   uts_web_authority_outbox as outbox,
@@ -79,7 +80,10 @@ async function currentDirectMemberships(
       AND (${legacyWebAuthorityEnabled()} OR ${webCopySubject(sql`u.id`, sql`u.is_bot`)})
       AND (o.parent_organization_id IS NULL OR (
         parent.id IS NOT NULL AND parent.deleted_at IS NULL
-        AND parent.parent_organization_id IS NULL AND o.sso_domain IS NULL
+        AND parent.parent_organization_id IS NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM ${organization_sso_domains} d WHERE d.organization_id = o.id
+        )
       ))
       AND NOT EXISTS (
         SELECT 1 FROM ${organization_membership_removals} r

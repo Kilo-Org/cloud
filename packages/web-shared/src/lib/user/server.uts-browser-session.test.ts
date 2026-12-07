@@ -40,6 +40,7 @@ import { and, eq } from 'drizzle-orm';
 import type { Session } from 'next-auth';
 import {
   kilocode_users,
+  organization_sso_domains,
   organizations,
   passkey_credentials,
   session_step_up_proofs,
@@ -668,8 +669,9 @@ describe('account and SSO policy', () => {
     // `external_org_id`, and a stale one must not decide the session.
     await db
       .update(organizations)
-      .set({ sso_domain: domain, external_org_id: 'org_directory_mapping' })
+      .set({ external_org_id: 'org_directory_mapping' })
       .where(eq(organizations.id, organization.id));
+    await db.insert(organization_sso_domains).values({ organization_id: organization.id, domain });
     const binding = { stream: 'organization', subject: organization.id.toLowerCase() };
     const member = await insertTestUser({ google_user_email: `person@${domain}` });
     const sso = { amr: ['sso'], sso_connection: 'conn_1', sso_organization: workOsOrganization };

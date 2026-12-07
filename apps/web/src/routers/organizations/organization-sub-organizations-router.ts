@@ -10,6 +10,7 @@ import {
   organization_groups,
   organization_invitations,
   organization_memberships,
+  organization_sso_domains,
   organization_user_limits,
   organizations,
 } from '@kilocode/db/schema';
@@ -185,7 +186,7 @@ const EffectiveSsoPolicySchema = z.discriminatedUnion('status', [
     organizationId: z.uuid(),
     source: z.enum(['self', 'direct_parent']),
     sourceOrganizationId: z.uuid(),
-    domain: z.string(),
+    domains: z.array(z.string()),
   }),
   z.object({
     status: z.literal('misconfigured'),
@@ -209,7 +210,7 @@ const SubOrganizationPermissionsOutputSchema = z.object({
       name: z.string(),
       roleBreakdown: RoleBreakdownSchema,
       hasIndependentOwner: z.boolean(),
-      ssoDomain: z.string().nullable(),
+      ssoDomains: z.array(z.string()),
       companyDomain: z.string().nullable(),
       effectiveSsoPolicy: EffectiveSsoPolicySchema,
       featureSettings: z.object({
@@ -1010,7 +1011,6 @@ export const organizationSubOrganizationsRouter = createTRPCRouter({
           name: organizations.name,
           requireSeats: organizations.require_seats,
           settings: organizations.settings,
-          ssoDomain: organizations.sso_domain,
           companyDomain: organizations.company_domain,
         })
         .from(organizations)
@@ -1023,7 +1023,7 @@ export const organizationSubOrganizationsRouter = createTRPCRouter({
         .orderBy(asc(organizations.name), asc(organizations.id));
       const childIds = children.map(child => child.id);
       const membershipOrganizationIds = [input.organizationId, ...childIds];
-      const [membershipRows, ssoPolicies] = await Promise.all([
+      const [membershipRows, ssoPolicies, childDomainRows] = await Promise.all([
         db
           .select({
             organizationId: organization_memberships.organization_id,
@@ -1049,8 +1049,19 @@ export const organizationSubOrganizationsRouter = createTRPCRouter({
           )
           .where(inArray(organization_memberships.organization_id, membershipOrganizationIds)),
         resolveEffectiveOrganizationSsoPolicies(childIds),
+        childIds.length > 0
+          ? db
+              .select({
+                organizationId: organization_sso_domains.organization_id,
+                domain: organization_sso_domains.domain,
+              })
+              .from(organization_sso_domains)
+              .where(inArray(organization_sso_domains.organization_id, childIds))
+              .orderBy(organization_sso_domains.domain)
+          : Promise.resolve([] as { organizationId: string; domain: string }[]),
       ]);
       const rowsByOrganization = Map.groupBy(membershipRows, row => row.organizationId);
+      const domainsByOrganization = Map.groupBy(childDomainRows, row => row.organizationId);
       const inheritedUsers = (rowsByOrganization.get(input.organizationId) ?? [])
         .flatMap(row => {
           const parentRole = SubOrganizationManagingRoleSchema.safeParse(row.role);
@@ -1083,7 +1094,7 @@ export const organizationSubOrganizationsRouter = createTRPCRouter({
             name: child.name,
             roleBreakdown,
             hasIndependentOwner: roleBreakdown.owner > 0,
-            ssoDomain: child.ssoDomain,
+            ssoDomains: (domainsByOrganization.get(child.id) ?? []).map(row => row.domain),
             companyDomain: child.companyDomain,
             effectiveSsoPolicy,
             featureSettings: {

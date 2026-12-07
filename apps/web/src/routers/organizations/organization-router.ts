@@ -90,6 +90,7 @@ import { organizationKiloclawRouter } from '@/routers/organizations/organization
 import { organizationBitbucketRouter } from '@/routers/organizations/organization-bitbucket-router';
 import { organizationFundsRouter } from '@/routers/organizations/organization-funds-router';
 import { organizationKiloPassRouter } from '@/routers/organizations/organization-kilo-pass-router';
+import { organizationBillingDetailsRouter } from '@/routers/organizations/organization-billing-details-router';
 import { organizationGroupsRouter } from '@/routers/organizations/organization-groups-router';
 import { organizationSubOrganizationsRouter } from '@/routers/organizations/organization-sub-organizations-router';
 import { organizationSalesDemoRouter } from '@/routers/organizations/organization-sales-demo-router';
@@ -171,6 +172,7 @@ export const organizationsRouter = createTRPCRouter({
   bitbucket: organizationBitbucketRouter,
   funds: organizationFundsRouter,
   kiloPass: organizationKiloPassRouter,
+  billingDetails: organizationBillingDetailsRouter,
   groups: organizationGroupsRouter,
   subOrganizations: organizationSubOrganizationsRouter,
   salesDemo: organizationSalesDemoRouter,

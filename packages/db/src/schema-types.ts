@@ -2182,6 +2182,9 @@ export const AuditLogAction = z.enum([
   'organization.user.revoke_invite', // ✅
   'organization.settings.change', // ✅
   'organization.settings.auto_change', // ✅ (system-initiated; null actor)
+  'organization.billing.update_customer',
+  'organization.billing.add_tax_id',
+  'organization.billing.remove_tax_id',
   'organization.purchase_credits', // ✅
   'organization.promo_credit_granted', // ✅
   'organization.member.remove', // ✅

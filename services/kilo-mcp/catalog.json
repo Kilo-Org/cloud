@@ -20261,6 +20261,9 @@
               "organization.user.revoke_invite",
               "organization.settings.change",
               "organization.settings.auto_change",
+              "organization.billing.update_customer",
+              "organization.billing.add_tax_id",
+              "organization.billing.remove_tax_id",
               "organization.purchase_credits",
               "organization.promo_credit_granted",
               "organization.member.remove",
@@ -20668,6 +20671,294 @@
       "organizationid"
     ],
     "searchBlob": "organizations.awsCompute.getStatus Get the current AWS compute connection status: whether no setup exists, a setup draft is pending, or the AWS account role is ready, including account and verification details. organizations awscompute getstatus organizationid organizationId"
+  },
+  "organizations.billingDetails.addTaxId": {
+    "path": "organizations.billingDetails.addTaxId",
+    "kind": "mutation",
+    "summary": "Add a tax ID of a given Stripe type to an organization's billing customer (at most five).",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "ad_nrt",
+            "ae_trn",
+            "al_tin",
+            "am_tin",
+            "ao_tin",
+            "ar_cuit",
+            "au_abn",
+            "au_arn",
+            "aw_tin",
+            "az_tin",
+            "ba_tin",
+            "bb_tin",
+            "bd_bin",
+            "bf_ifu",
+            "bg_uic",
+            "bh_vat",
+            "bj_ifu",
+            "bo_tin",
+            "br_cnpj",
+            "br_cpf",
+            "bs_tin",
+            "by_tin",
+            "ca_bn",
+            "ca_gst_hst",
+            "ca_pst_bc",
+            "ca_pst_mb",
+            "ca_pst_sk",
+            "ca_qst",
+            "cd_nif",
+            "ch_uid",
+            "ch_vat",
+            "cl_tin",
+            "cm_niu",
+            "cn_tin",
+            "co_nit",
+            "cr_tin",
+            "cv_nif",
+            "de_stn",
+            "do_rcn",
+            "ec_ruc",
+            "eg_tin",
+            "es_cif",
+            "et_tin",
+            "eu_oss_vat",
+            "eu_vat",
+            "fo_vat",
+            "gb_vat",
+            "ge_vat",
+            "gi_tin",
+            "gn_nif",
+            "hk_br",
+            "hr_oib",
+            "hu_tin",
+            "ic_nif",
+            "id_npwp",
+            "il_vat",
+            "in_gst",
+            "is_vat",
+            "it_cf",
+            "jp_cn",
+            "jp_rn",
+            "jp_trn",
+            "ke_pin",
+            "kg_tin",
+            "kh_tin",
+            "kr_brn",
+            "kz_bin",
+            "la_tin",
+            "li_uid",
+            "li_vat",
+            "lk_vat",
+            "ma_vat",
+            "md_vat",
+            "me_pib",
+            "mk_vat",
+            "mr_nif",
+            "mx_rfc",
+            "my_frp",
+            "my_itn",
+            "my_sst",
+            "ng_tin",
+            "no_vat",
+            "no_voec",
+            "np_pan",
+            "nz_gst",
+            "om_vat",
+            "pe_ruc",
+            "ph_tin",
+            "pl_nip",
+            "py_ruc",
+            "ro_tin",
+            "rs_pib",
+            "ru_inn",
+            "ru_kpp",
+            "sa_vat",
+            "sg_gst",
+            "sg_uen",
+            "si_tin",
+            "sn_ninea",
+            "sr_fin",
+            "sv_nit",
+            "th_vat",
+            "tj_tin",
+            "tr_tin",
+            "tw_vat",
+            "tz_vat",
+            "ua_vat",
+            "ug_tin",
+            "us_ein",
+            "uy_ruc",
+            "uz_tin",
+            "uz_vat",
+            "ve_rif",
+            "vn_tin",
+            "za_vat",
+            "zm_tin",
+            "zw_tin"
+          ]
+        },
+        "value": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        }
+      },
+      "required": [
+        "organizationId",
+        "type",
+        "value"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "billingdetails",
+      "addtaxid",
+      "organizationid",
+      "type",
+      "value"
+    ],
+    "searchBlob": "organizations.billingDetails.addTaxId Add a tax ID of a given Stripe type to an organization's billing customer (at most five). organizations billingdetails addtaxid organizationid type value organizationId type value"
+  },
+  "organizations.billingDetails.deleteTaxId": {
+    "path": "organizations.billingDetails.deleteTaxId",
+    "kind": "mutation",
+    "summary": "Remove a tax ID from an organization's billing customer.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "taxId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        }
+      },
+      "required": [
+        "organizationId",
+        "taxId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "billingdetails",
+      "deletetaxid",
+      "organizationid",
+      "taxid"
+    ],
+    "searchBlob": "organizations.billingDetails.deleteTaxId Remove a tax ID from an organization's billing customer. organizations billingdetails deletetaxid organizationid taxid organizationId taxId"
+  },
+  "organizations.billingDetails.get": {
+    "path": "organizations.billingDetails.get",
+    "kind": "query",
+    "summary": "Get an organization's Stripe billing details: legal name, billing address, and tax IDs.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "billingdetails",
+      "get",
+      "organizationid"
+    ],
+    "searchBlob": "organizations.billingDetails.get Get an organization's Stripe billing details: legal name, billing address, and tax IDs. organizations billingdetails get organizationid organizationId"
+  },
+  "organizations.billingDetails.updateCustomer": {
+    "path": "organizations.billingDetails.updateCustomer",
+    "kind": "mutation",
+    "summary": "Update the legal name and billing address on an organization's Stripe customer.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "address": {
+          "type": "object",
+          "properties": {
+            "line1": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "line2": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "city": {
+              "type": "string",
+              "maxLength": 100
+            },
+            "state": {
+              "type": "string",
+              "maxLength": 100
+            },
+            "postal_code": {
+              "type": "string",
+              "maxLength": 32
+            },
+            "country": {
+              "type": "string",
+              "maxLength": 2
+            }
+          },
+          "required": [
+            "line1",
+            "line2",
+            "city",
+            "state",
+            "postal_code",
+            "country"
+          ]
+        }
+      },
+      "required": [
+        "organizationId",
+        "name",
+        "address"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "billingdetails",
+      "updatecustomer",
+      "organizationid",
+      "name",
+      "address"
+    ],
+    "searchBlob": "organizations.billingDetails.updateCustomer Update the legal name and billing address on an organization's Stripe customer. organizations billingdetails updatecustomer organizationid name address organizationId name address"
   },
   "organizations.bitbucket.connect": {
     "path": "organizations.bitbucket.connect",

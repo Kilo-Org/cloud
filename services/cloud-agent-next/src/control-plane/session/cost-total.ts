@@ -231,6 +231,10 @@ export function createSessionCostTotals(
         db.select(costColumns).from(events).where(eq(events.entity_id, entityId)).get() ?? null
       );
     },
+    /** Whether every row that existed at cutover has been counted. */
+    backfillComplete(): boolean {
+      return readState().complete;
+    },
     /** Runs inside the row-write transaction; `before` is the replaced row, if any. */
     recordWrite(rowId: number, before: StoredCostRow | null): void {
       const state = readState();

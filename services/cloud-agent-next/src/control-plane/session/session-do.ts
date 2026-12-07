@@ -173,7 +173,11 @@ import { handleCommandsAvailable } from '../../session/ingest-handlers/commands-
 import { createMessageId } from '../../session/message-id.js';
 import { generateSessionTitle } from '../../session/generate-session-title.js';
 import type { MessageResultRPCResponse } from '../../session/message-result.js';
-import { createSessionEventQueries, type SessionEventQueries } from './event-queries.js';
+import {
+  createSessionEventQueries,
+  SESSION_EVENT_PRUNE_BATCH,
+  type SessionEventQueries,
+} from './event-queries.js';
 import { createPreparationProgressRecorder } from '../../session/preparation-progress.js';
 import { isControlSession, sessionIdFromDoName } from '../../session-identity.js';
 import {
@@ -254,7 +258,12 @@ import {
 
 /** Bounded wake for a branch operation: idle sandboxes prepare async. */
 const WORKTREE_GIT_PREPARE_TIMEOUT_MS = 90_000;
-const WORKTREE_GIT_PREPARE_POLL_MS = 500;
+/**
+ * Longest a `sync`/`restack` waits before it re-reads the route. A route
+ * notification wakes it immediately, so this tick only recovers a lost
+ * notification: one status read per tick instead of the former 500 ms poll.
+ */
+const WORKTREE_GIT_PREPARE_POLL_MS = 5_000;
 import { resolveControlPlaneTimers } from '../../shared/control-plane-timers.js';
 import type { SandboxStatusSnapshot } from '../../shared/sandbox-status.js';
 import type {
@@ -466,6 +475,13 @@ const EVENT_RECEIPT_PREFIX = 'native_event_receipt/';
  * Receipts outlive the deadline so a late attempt still applies once and its retry cannot repeat it.
  */
 const EVENT_RECEIPT_RETENTION_MS = 5 * 60_000;
+/**
+ * The event log is pruned by the alarm that already runs for other obligations,
+ * at most once a day. No dedicated wake-up is armed for it: an idle session is
+ * not growing, so it must not pay a daily alarm.
+ */
+const EVENT_PRUNE_KEY = 'control_plane_event_prune_at';
+const EVENT_PRUNE_INTERVAL_MS = 24 * 60 * 60_000;
 
 /**
  * Kilo's last root `session.status` type; `settled` once an accepted message settled after it,
@@ -942,6 +958,8 @@ function unavailableStatusSnapshot(): SandboxStatusSnapshot {
 export class SandboxSessionV2 extends DurableObject<Env> {
   /** Retry instants for obligations that failed and have not succeeded since. */
   private readonly alarmBackoffUntil = new Map<SessionAlarmObligation, number>();
+  /** `sync`/`restack` callers waiting for their route to settle. */
+  private readonly branchOperationWaiters = new Set<() => void>();
   readonly sessionId: SessionId;
   private readonly db: DrizzleSqliteDODatabase;
   private readonly wakeups: ReturnType<typeof createCloudWakeups>;
@@ -1398,7 +1416,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         const afterPoll = this.branchOperationRouteFailure();
         if (afterPoll !== undefined) return { ok: false, message: afterPoll };
       }
-      await new Promise(resolve => setTimeout(resolve, WORKTREE_GIT_PREPARE_POLL_MS));
+      await this.waitForBranchOperationRoute(deadline);
     }
     return {
       ok: false,
@@ -1406,9 +1424,34 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     };
   }
 
+  /**
+   * Waits for the next route notification or the bounded poll tick, whichever
+   * comes first. `applyView` wakes every waiter when the route leaves
+   * `preparing`, so a healthy preparation returns without polling at all.
+   */
+  private waitForBranchOperationRoute(deadline: number): Promise<void> {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return Promise.resolve();
+    const { promise, resolve } = Promise.withResolvers<void>();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = () => {
+      this.branchOperationWaiters.delete(finish);
+      clearTimeout(timer);
+      resolve();
+    };
+    timer = setTimeout(finish, Math.min(WORKTREE_GIT_PREPARE_POLL_MS, remaining));
+    this.branchOperationWaiters.add(finish);
+    return promise;
+  }
+
   private branchOperationRouteFailure(): string | undefined {
     const route = this.route;
     return route.state === 'failed' ? route.reason : undefined;
+  }
+
+  /** Resolves every `sync`/`restack` wait; each one re-reads the route. */
+  private wakeBranchOperationWaiters(): void {
+    for (const wake of this.branchOperationWaiters) wake();
   }
 
   private routeIsReady(): boolean {
@@ -3956,6 +3999,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.loadMessages, async () => {
           this.messages = await this.loadMessages();
         });
+        await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.pruneEvents, () =>
+          this.pruneEvents()
+        );
         if (this.registration === null) return;
         // Retry any report/callback obligation a previous attempt could not send.
         await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.repairOutboxes, () =>
@@ -4063,6 +4109,30 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         await this.armAlarm();
       }
     });
+  }
+
+  /**
+   * Bounds the append-only event log. It runs only on an alarm the session
+   * already needed, at most once a day, and only after the cost backfill has
+   * settled. An idle session is not growing, so it never earns a wake-up here.
+   */
+  private async pruneEvents(): Promise<void> {
+    const now = Date.now();
+    const last = this.ctx.storage.kv.get<number>(EVENT_PRUNE_KEY);
+    if (last !== undefined && now - last < EVENT_PRUNE_INTERVAL_MS) return;
+    if (!this.eventQueries.costBackfillComplete()) return;
+    let removed = 0;
+    // One daily pass may catch up on several batches; a full batch means more
+    // rows are still past the bound.
+    for (let pass = 0; pass < 10; pass += 1) {
+      const batch = this.eventQueries.pruneBeyondRetention();
+      removed += batch;
+      if (batch < SESSION_EVENT_PRUNE_BATCH) break;
+    }
+    await this.ctx.storage.put(EVENT_PRUNE_KEY, now);
+    if (removed > 0) {
+      logControlDiagnostic('session_events_pruned', { sessionId: this.sessionId, removed });
+    }
   }
 
   /** One obligation failing must not leave the remaining work unscheduled. */
@@ -5469,6 +5539,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
     const route = persistedRouteView(view, previous);
     await this.persistRoute(route);
+    // A `sync`/`restack` waits on the route instead of polling the sandbox.
+    if (route.state !== 'preparing') this.wakeBranchOperationWaiters();
     if (
       (route.state === 'ready' || route.state === 'failed') &&
       previousAttemptId !== route.attemptId &&

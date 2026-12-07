@@ -530,3 +530,70 @@ describe('native event delivery', () => {
     });
   });
 });
+
+describe('event retention', () => {
+  it('keeps the newest rows and the durable-state rows, dropping the rest', async () => {
+    const { stub, sessionId } = await fixture();
+    const observed = await runInDurableObject(stub, async (_instance, state) => {
+      const queries = createSessionEventQueries(drizzle(state.storage), state.storage);
+      // The fixture may have written events; start the log at id 1.
+      state.storage.sql.exec('DELETE FROM events');
+      state.storage.sql.exec("DELETE FROM sqlite_sequence WHERE name = 'events'");
+      const anonymous = (timestamp: number) =>
+        queries.insert({
+          executionId: '',
+          sessionId,
+          streamEventType: 'kilocode',
+          payload: '{}',
+          timestamp,
+        });
+      const entity = (entityId: string, timestamp: number) =>
+        queries.upsert({
+          executionId: '',
+          sessionId,
+          streamEventType: 'kilocode',
+          payload: '{}',
+          timestamp,
+          entityId,
+        });
+      anonymous(1);
+      anonymous(2);
+      entity('part/msg_1/prt_1', 3);
+      entity('part/msg_1/prt_2', 4);
+      entity('message/msg_1', 5);
+      entity('status/ses_1', 6);
+      entity('part/msg_1/prt_3', 7);
+
+      const removed = queries.pruneBeyondRetention(2, 100);
+      return {
+        removed,
+        remaining: state.storage.sql
+          .exec<{ id: number }>('SELECT id FROM events ORDER BY id')
+          .toArray()
+          .map(row => row.id),
+      };
+    });
+
+    // ids 1-4 are past the 2 newest ids and carry no durable state; the
+    // message and status rows are kept even though they are that old.
+    expect(observed).toEqual({ removed: 4, remaining: [5, 6, 7] });
+  });
+
+  it('does nothing while the log is within its bound', async () => {
+    const { stub, sessionId } = await fixture();
+    const removed = await runInDurableObject(stub, async (_instance, state) => {
+      const queries = createSessionEventQueries(drizzle(state.storage), state.storage);
+      state.storage.sql.exec('DELETE FROM events');
+      state.storage.sql.exec("DELETE FROM sqlite_sequence WHERE name = 'events'");
+      queries.insert({
+        executionId: '',
+        sessionId,
+        streamEventType: 'kilocode',
+        payload: '{}',
+        timestamp: 1,
+      });
+      return queries.pruneBeyondRetention(2, 100);
+    });
+    expect(removed).toBe(0);
+  });
+});

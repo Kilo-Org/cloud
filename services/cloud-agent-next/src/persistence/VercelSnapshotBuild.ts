@@ -1599,7 +1599,14 @@ export class VercelSnapshotBuild extends DurableObject<Env> {
       .returning({ organization_id: vercelSnapshotBuilds.organization_id })
       .get();
     if (!erased) return false;
+    // A terminal build keeps nothing: reclaim the whole database instead of
+    // leaving an empty table behind, then recreate the schema so the same
+    // object can host the next build generation. `deleteAll()` also clears the
+    // alarm at this compatibility date; the explicit call keeps it true if
+    // that behaviour is ever gated.
+    await this.ctx.storage.deleteAll();
     await this.ctx.storage.deleteAlarm();
+    await migrate(this.db, migrations);
     return true;
   }
 }

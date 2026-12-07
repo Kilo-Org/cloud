@@ -29,6 +29,23 @@ import { eventMutationCursor, events } from './sqlite-schema.js';
 // keeps SQLite on the `entity_id` range for entity-prefixed reads.
 export const isKilocodeRow = sql`+${events.stream_event_type} = 'kilocode'`;
 
+/**
+ * Rows kept in one session's event log. A Durable Object holds exactly one
+ * session, so this column is the whole append-only log; without a bound it
+ * grows toward the 10 GB per-object SQLite ceiling, and once reached every
+ * INSERT fails until the session is wiped.
+ *
+ * The newest rows are what live replay, history paging and the tail read. Older
+ * rows past this bound are dropped, except the rows that also carry durable
+ * state: `message/*` (cost settlement and the history skeleton), `status/*` and
+ * `session/*` (state an evicted instance restores from) and `commit/*`
+ * (autocommit settlement evidence).
+ */
+export const SESSION_EVENT_RETENTION_ROWS = 100_000;
+
+/** Rows one prune pass deletes, so a large backlog does not hold one transaction. */
+export const SESSION_EVENT_PRUNE_BATCH = 5_000;
+
 const columns = {
   id: events.id,
   execution_id: events.execution_id,
@@ -259,6 +276,49 @@ export function createSessionEventQueries(
         result.push(row);
       }
       return { events: result.reverse(), omittedItemCount: total - result.length };
+    },
+    /**
+     * Drops up to `batch` of the oldest event rows past the `keep` newest ids.
+     * Only runs once the cost backfill has settled, because that backfill reads
+     * `message/*` rows by id; `message/*`, `status/*`, `session/*` and
+     * `commit/*` rows are never dropped at all.
+     *
+     * A client replaying from an id older than the bound loses that gap. The
+     * bound is far past any live transcript, so only a runaway long-lived
+     * session reaches it.
+     */
+    pruneBeyondRetention(
+      keep = SESSION_EVENT_RETENTION_ROWS,
+      batch = SESSION_EVENT_PRUNE_BATCH
+    ): number {
+      const boundary = storage.sql
+        .exec<{ id: number }>('SELECT id FROM events ORDER BY id DESC LIMIT 1 OFFSET ?', keep)
+        .toArray()[0];
+      if (boundary === undefined) return 0;
+      return storage.sql.exec(
+        `DELETE FROM events
+           WHERE id IN (
+             SELECT id FROM events
+              WHERE id <= ?
+                AND (
+                  entity_id IS NULL
+                  OR (
+                    entity_id NOT LIKE 'message/%'
+                    AND entity_id NOT LIKE 'status/%'
+                    AND entity_id NOT LIKE 'session/%'
+                    AND entity_id NOT LIKE 'commit/%'
+                  )
+                )
+              ORDER BY id
+              LIMIT ?
+           )`,
+        boundary.id,
+        batch
+      ).rowsWritten;
+    },
+    /** Whether the cost backfill has consumed every existing message row. */
+    costBackfillComplete(): boolean {
+      return costTotals.backfillComplete();
     },
   };
 }

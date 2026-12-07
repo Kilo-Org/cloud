@@ -6,7 +6,7 @@ declare namespace Cloudflare {
 		durableNamespaces: 'GrafanaContainer';
 	}
 	interface Env {
-		GF_SECRET_KEY: SecretsStoreSecret;
+		GF_SECRET_KEY?: SecretsStoreSecret;
 		SECRETS_SOURCE?: 'secrets-store' | 'sts';
 		ENVIRONMENT: 'production' | 'development';
 		CF_ACCESS_TEAM: 'engineering-e11';

@@ -575,7 +575,7 @@ export type Env = {
   SECURITY_AUTO_ANALYSIS?: Fetcher;
   CONTAINER_USAGE_METER: ContainerUsageRpcMethods & ContainerBillingStatusRpcMethods;
   /** Outbound internal-auth secret; read through readCloudAgentNextStoreSecret (secrets.ts). */
-  INTERNAL_API_SECRET_PROD: SecretsStoreSecret;
+  INTERNAL_API_SECRET_PROD?: SecretsStoreSecret;
   /** R2 bucket for storing session logs */
   R2_BUCKET: R2Bucket;
   /** Private R2 bucket for workspace artifacts synchronized from `/artifacts`. */

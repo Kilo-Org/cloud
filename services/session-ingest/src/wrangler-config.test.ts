@@ -116,7 +116,6 @@ describe('session-ingest wrangler.jsonc', () => {
       'kv_namespaces',
       'queues',
       'r2_buckets',
-      'secrets_store_secrets',
       'services',
     ]);
     expect(production.kv_namespaces).toEqual([

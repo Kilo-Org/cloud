@@ -1,9 +1,12 @@
 import {
   KILO_EXTENSION_CLIENT_ID,
+  KILO_MOBILE_CLIENT_ID,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_EXTENSION_ORG_AGENT_SCOPES,
+  UtsOAuthProviderSchema,
   type OAuthErrorCode,
+  type UtsOAuthProvider,
   UTS_AUTHORIZE_PATH,
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
   UTS_BROWSER_SESSION_READ_SCOPE,
@@ -96,11 +99,16 @@ export type AuthorizingClient =
    */
   | { kind: 'confidential_web'; clientId: string; name: string };
 
-/** The SSO routing hint a Web sign-in may carry: context only, never authority. */
-export type AuthorizationSignInHint = {
-  /** A lower-case company domain, or null when the hint named none (or an invalid one). */
-  domain: string | null;
-};
+/** A sign-in routing hint: context only, never authority. */
+export type AuthorizationSignInHint =
+  /** The SSO hint a Web or mobile sign-in may carry: show the company form first. */
+  | {
+      kind: 'sso';
+      /** A lower-case company domain, or null when the hint named none (or an invalid one). */
+      domain: string | null;
+    }
+  /** A mobile sign-in that names the provider to start at once, skipping the chooser. */
+  | { kind: 'provider'; provider: UtsOAuthProvider };
 
 /** What the hand-off shows and decides on. */
 export type PendingAuthorization = {
@@ -429,19 +437,38 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     }
   }
 
-  // Routing context only (design §4.3): the Web sign-in may ask the page to show the company form
-  // first. A malformed or repeated hint is dropped; it never changes the issuer, audience,
-  // organization, callback or return host.
+  // Routing context only (design §4.3): the sign-in page may ask to show the company form
+  // first, and a mobile app may name the provider it starts at once. A malformed or repeated
+  // hint is dropped; it never changes the issuer, audience, organization, callback or return
+  // host.
   let signInHint: AuthorizationSignInHint | undefined;
   let ssoConnectionId: string | undefined;
-  if (client.kind === 'confidential_web') {
-    const sso = params.one('sso');
-    const domain = params.one('domain');
-    if ((sso.status === 'present' && sso.value === 'true') || domain.status === 'present') {
-      signInHint = {
-        domain: domain.status === 'present' && isMailDomain(domain.value) ? domain.value : null,
-      };
+  const sso = params.one('sso');
+  const domain = params.one('domain');
+  const ssoHint: AuthorizationSignInHint | undefined =
+    (sso.status === 'present' && sso.value === 'true') || domain.status === 'present'
+      ? {
+          kind: 'sso',
+          domain: domain.status === 'present' && isMailDomain(domain.value) ? domain.value : null,
+        }
+      : undefined;
+  const mobileClient = client.kind === 'first_party' && client.clientId === KILO_MOBILE_CLIENT_ID;
+  if (client.kind === 'confidential_web' || mobileClient) {
+    // Both clients share the SSO hint; the mobile app also names a provider to start at once.
+    // The SSO hint wins when both arrive, so one request never starts two different sign-ins.
+    signInHint = ssoHint;
+    if (signInHint === undefined && mobileClient) {
+      const provider = params.one('provider');
+      const parsed =
+        provider.status === 'present'
+          ? UtsOAuthProviderSchema.safeParse(provider.value)
+          : undefined;
+      if (parsed?.success) {
+        signInHint = { kind: 'provider', provider: parsed.data };
+      }
     }
+  }
+  if (client.kind === 'confidential_web') {
     // The IdP-initiated sign-in (`connection_id`): the shape is checked here, and the store checks
     // whether the connection is one its synced SSO authority serves. Only this client may name a
     // connection: a public client cannot prove it, and a repeated or malformed value is dropped.

@@ -464,6 +464,12 @@ export const NetworkEmailCodeFailureRowSchema = z.strictObject({
   window_started_at: timestamp,
 });
 
+export const NetworkEmailSignInStartRowSchema = z.strictObject({
+  client_network: z.string(),
+  starts: z.number().int(),
+  window_started_at: timestamp,
+});
+
 export const PersonalAccessTokenRowSchema = z.strictObject({
   id: uuid,
   account_id: z.string(),
@@ -827,6 +833,7 @@ export const IDENTITY_STORE_TABLES = {
   account_user_code_failures: AccountUserCodeFailureRowSchema,
   network_user_code_failures: NetworkUserCodeFailureRowSchema,
   network_email_code_failures: NetworkEmailCodeFailureRowSchema,
+  network_email_sign_in_starts: NetworkEmailSignInStartRowSchema,
   personal_access_tokens: PersonalAccessTokenRowSchema,
   org_bot_keys: OrgBotKeyRowSchema,
   ci_trust_policies: CiTrustPolicyRowSchema,

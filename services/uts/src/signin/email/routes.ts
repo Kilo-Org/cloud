@@ -294,10 +294,15 @@ export async function handleEmailRequest(
           codeHash,
           binderHash: await sha256(binder),
           returnTo: storedReturnTo,
+          clientIp: network.clientIp,
         })
       );
     } catch (error) {
       return unavailablePage(classifyFailure(error, 'email_start') === 'retryable', returnTo);
+    }
+    if (stored.outcome === 'rate_limited') {
+      logSignInOutcome('email', null, stored.outcome);
+      return rateLimitedPage(3600, returnTo);
     }
     if (stored.outcome !== 'stored') {
       logSignInOutcome('email', null, stored.outcome);

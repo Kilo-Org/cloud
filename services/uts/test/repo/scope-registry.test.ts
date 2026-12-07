@@ -439,7 +439,7 @@ describe('the UTS scope registry', () => {
     ['kilo-api:notifications.read', false, false],
     ['kilo-api:organizations.read', false, false],
     ['kilo-api:auto-routing.read', false, false],
-    ['kilo-api:organizations.write', true, true],
+    ['kilo-api:organizations.write', true, false],
     ['kilo-api:permission-policy.read', true, true],
     ['kilo-api:auto-routing.write', true, false],
     ['kilo-api:sessions.write', true, false],

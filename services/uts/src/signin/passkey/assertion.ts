@@ -134,9 +134,17 @@ export async function signInWithPasskeyAssertion(
   sessionTokenHash: Uint8Array,
   options: { native?: boolean } = {}
 ): Promise<PasskeySignInResult> {
+  // iOS reports the platform origin of its passkey assertion as `https://<rpId>`, the app's
+  // associated domain; a browser page never does, so only the native flow admits it.
   const expectedOrigins =
     options.native === true
-      ? [...deps.config.relyingParty.origins, ...(deps.config.relyingParty.androidOrigins ?? [])]
+      ? [
+          ...new Set([
+            ...deps.config.relyingParty.origins,
+            ...(deps.config.relyingParty.androidOrigins ?? []),
+            `https://${deps.config.relyingParty.rpId}`,
+          ]),
+        ]
       : deps.config.relyingParty.origins;
   const challenge = await challengeHashOf(response.response.clientDataJSON);
   if (challenge === null) return { outcome: 'unknown_challenge' };

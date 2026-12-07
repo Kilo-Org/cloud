@@ -21,6 +21,7 @@ import { ICON_TARGET_BOX_CLASS } from '@/lib/a11y/tap-target';
 import { cn } from '@/lib/utils';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useAuth } from '@/lib/auth/auth-context';
+import { type MobileBrowserSignInHint } from '@/lib/auth/uts-login';
 import { type PendingLinkOffer } from '@/lib/auth/native-auth-contract';
 import { announcePendingLinkOutcome } from '@/lib/auth/pending-link';
 import {
@@ -41,6 +42,17 @@ import { setLanguagePickerBridge } from '@/lib/picker-bridge';
 import { useScreenInsets, useSideInsetStyle } from '@/lib/screen-insets';
 
 type SignInPhase = 'idle' | 'starting' | 'failed';
+
+/**
+ * The SSO hint for a recovery address: its lower-cased domain, when the address has one. The
+ * issuer only pre-fills the company form; it still verifies the domain's connection.
+ */
+function ssoSignInHint(email: string | undefined): MobileBrowserSignInHint {
+  const address = email?.trim().toLowerCase() ?? '';
+  const at = address.lastIndexOf('@');
+  const domain = at > 0 ? address.slice(at + 1) : '';
+  return domain === '' ? { kind: 'sso' } : { kind: 'sso', domain };
+}
 
 export function LoginScreen() {
   const { isLoading, sessionEnded, signInWithUts, utsUserId } = useAuth();
@@ -87,30 +99,34 @@ export function LoginScreen() {
 
   // One browser sign-in serves the SSO handoff and every provider the native
   // endpoints do not own.
-  const start = useCallback(async () => {
-    if (signingIn.current) {
-      return;
-    }
-    signingIn.current = true;
-    setPhase('starting');
-    // The browser handoff supersedes any native sheet still open.
-    const { abortPendingNativeSignIn } = await import('@/lib/auth/use-native-auth');
-    abortPendingNativeSignIn();
-    const controller = new AbortController();
-    try {
-      await signInWithUts(controller.signal);
-      if (!controller.signal.aborted) {
-        signedInRef.current = true;
-        setPhase('idle');
+  const start = useCallback(
+    async (mode?: 'signin' | 'sso', ssoEmail?: string) => {
+      if (signingIn.current) {
+        return;
       }
-    } catch {
-      if (!controller.signal.aborted) {
-        setPhase('failed');
+      signingIn.current = true;
+      setPhase('starting');
+      // The browser handoff supersedes any native sheet still open.
+      const { abortPendingNativeSignIn } = await import('@/lib/auth/use-native-auth');
+      abortPendingNativeSignIn();
+      const controller = new AbortController();
+      const hint = mode === 'sso' ? ssoSignInHint(ssoEmail) : undefined;
+      try {
+        await signInWithUts(controller.signal, hint);
+        if (!controller.signal.aborted) {
+          signedInRef.current = true;
+          setPhase('idle');
+        }
+      } catch {
+        if (!controller.signal.aborted) {
+          setPhase('failed');
+        }
+      } finally {
+        signingIn.current = false;
       }
-    } finally {
-      signingIn.current = false;
-    }
-  }, [signInWithUts]);
+    },
+    [signInWithUts]
+  );
 
   useEffect(() => {
     const offer = readPendingLinkOffer();

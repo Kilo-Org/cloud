@@ -21,6 +21,7 @@ import {
   emailCodeLimits,
   emailCodes,
   networkEmailCodeFailures,
+  networkEmailSignInStarts,
   networkUserCodeFailures,
   refreshGrants,
   thirdPartyGrantFamilies,
@@ -33,6 +34,7 @@ const hourAgo = sql<string>`now() - interval '1 hour'`;
 const dayAgo = sql<string>`now() - interval '1 day'`;
 const accountCodeLimit = 10;
 const networkCodeLimit = 30;
+const networkStartLimit = 30;
 
 export function clientNetwork(clientIp: string | null, v4Mask = 24) {
   const ip = sql`${clientIp}::inet`;
@@ -162,6 +164,29 @@ export async function userCodeEntriesLeft(tx: UtsDb, accountId: string, clientIp
     sql`select ${not(accountAtLimit)} and ${not(networkAtLimit)} as allowed`
   );
   return rows[0].allowed;
+}
+
+/**
+ * Counts one email start of the address's network; false when the network has started 30 this
+ * hour already. A request without a connecting address names no network and counts nothing.
+ */
+export async function countEmailNetworkStart(tx: UtsDb, clientIp: string | null) {
+  if (clientIp === null) return true;
+  const network = networkEmailSignInStarts;
+  const expired = lte(network.windowStartedAt, hourAgo);
+  const rows = await tx
+    .insert(network)
+    .values({ clientNetwork: clientNetwork(clientIp), starts: 1, windowStartedAt: now })
+    .onConflictDoUpdate({
+      target: network.clientNetwork,
+      set: {
+        starts: sql`case when ${expired} then 1 else ${network.starts} + 1 end`,
+        windowStartedAt: nextWindow(expired, network.windowStartedAt),
+      },
+      setWhere: sql`${expired} or ${network.starts} < ${networkStartLimit}`,
+    })
+    .returning({ starts: network.starts });
+  return rows.length !== 0;
 }
 
 export async function emailNetworkAtLimit(tx: UtsDb, clientIp: string) {

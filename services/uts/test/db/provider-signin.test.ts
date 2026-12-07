@@ -55,6 +55,11 @@ const network: NetworkContext = {
 };
 const address = () => `${randomBytes(5).toString('hex')}@example.com`;
 
+beforeEach(async () => {
+  // Every case starts with its own per-network start window; the cap has a test of its own.
+  await owner.query('DELETE FROM uts.network_email_sign_in_starts');
+});
+
 const AuditRowSchema = z.object({ event_type: z.string(), event: z.unknown() });
 
 async function auditRows(accountId: string) {
@@ -1041,6 +1046,7 @@ describe('WorkOS SSO', () => {
         codeHash: keyed('kilo-uts-email-code', `${email}:123456`),
         binderHash: sha256(token()),
         returnTo: '/signin/done',
+        clientIp: network.clientIp,
       })
     ).toEqual({ outcome: 'sso_required' });
   });
@@ -1056,6 +1062,10 @@ describe('email sign-in', () => {
   });
 
   async function sendEmail(email: string, code = '123456') {
+    return await sendEmailFrom(network.clientIp, email, code);
+  }
+
+  async function sendEmailFrom(clientIp: string | null, email: string, code = '123456') {
     const link = token();
     const binder = token();
     binders.set(link, binder);
@@ -1067,6 +1077,7 @@ describe('email sign-in', () => {
       codeHash: keyed('kilo-uts-email-code', `${email}:${code}`),
       binderHash: sha256(binder),
       returnTo: '/signin/done',
+      clientIp,
     });
     return { link, result };
   }
@@ -1346,6 +1357,45 @@ describe('email sign-in', () => {
     expect((await sendEmail(email)).result).toMatchObject({ outcome: 'stored', withCode: true });
   });
 
+  it('starts at most 30 emails an hour from one network, whatever addresses it names', async () => {
+    const outcomes: string[] = [];
+    for (let round = 0; round < 30; round += 1) {
+      outcomes.push((await sendEmailFrom('192.0.2.10', address())).result.outcome);
+    }
+    expect(outcomes.every(outcome => outcome === 'stored')).toBe(true);
+    expect((await owner.query('SELECT starts FROM uts.network_email_sign_in_starts')).rows).toEqual(
+      [{ starts: 30 }]
+    );
+    // The 31st start of the /24, from another address of it, stores and sends nothing.
+    const refusedAddress = address();
+    const refused = await sendEmailFrom('192.0.2.200', refusedAddress);
+    expect(refused.result).toEqual({ outcome: 'rate_limited' });
+    expect(
+      (await owner.query('SELECT 1 FROM uts.email_codes WHERE email = $1', [refusedAddress]))
+        .rowCount
+    ).toBe(0);
+    // The app login cannot reset the window; only the hour ending does.
+    await expect(
+      app.query('UPDATE uts.network_email_sign_in_starts SET starts = 1')
+    ).rejects.toMatchObject({ code: '23514', constraint: 'sign_in_start_window' });
+    const elsewhere = await sendEmailFrom('198.51.100.10', address());
+    expect(elsewhere.result).toMatchObject({ outcome: 'stored' });
+    await owner.query(
+      `UPDATE uts.network_email_sign_in_starts SET window_started_at = now() - interval '61 minutes'
+       WHERE client_network = '192.0.2.0/24'`
+    );
+    expect((await sendEmailFrom('192.0.2.10', address())).result).toMatchObject({
+      outcome: 'stored',
+    });
+    expect(
+      (
+        await owner.query(
+          `SELECT starts FROM uts.network_email_sign_in_starts WHERE client_network = '192.0.2.0/24'`
+        )
+      ).rows
+    ).toEqual([{ starts: 1 }]);
+  });
+
   it('stops codes after 20 wrong entries in a day', async () => {
     const email = address();
     for (let round = 0; round < 4; round += 1) {
@@ -1492,6 +1542,7 @@ describe('privileges and maintenance', () => {
       linkHash: sha256(token()),
       binderHash: sha256(token()),
       returnTo: '/',
+      clientIp: network.clientIp,
     });
     expect(
       await sqlStateOf(() => app.query('DELETE FROM uts.email_codes WHERE email_hash = $1', [hash]))
@@ -1543,12 +1594,18 @@ describe('privileges and maintenance', () => {
        VALUES ('198.51.100.0/24', 3, now() - interval '2 hours'),
               ('203.0.113.0/24', 3, now() - interval '10 minutes')`
     );
+    await owner.query(
+      `INSERT INTO uts.network_email_sign_in_starts (client_network, starts, window_started_at)
+       VALUES ('198.51.100.0/24', 3, now() - interval '2 hours'),
+              ('203.0.113.0/24', 3, now() - interval '10 minutes')`
+    );
     const rows = await new IdentityStore(app).drizzle(tx => maintainProviderSignInRows(tx));
     expect(rows.map(row => row.kind)).toEqual([
       'sign_in_flows',
       'sign_in_emails',
       'email_code_limits',
       'network_email_code_failures',
+      'network_email_sign_in_starts',
       'sign_in_pending_signups',
     ]);
     const left = await owner.query(
@@ -1556,6 +1613,11 @@ describe('privileges and maintenance', () => {
        WHERE client_network IN ('198.51.100.0/24', '203.0.113.0/24')`
     );
     expect(left.rows).toEqual([{ network: '203.0.113.0/24' }]);
+    const starts = await owner.query(
+      `SELECT client_network::text AS network FROM uts.network_email_sign_in_starts
+       WHERE client_network IN ('198.51.100.0/24', '203.0.113.0/24')`
+    );
+    expect(starts.rows).toEqual([{ network: '203.0.113.0/24' }]);
   });
 });
 

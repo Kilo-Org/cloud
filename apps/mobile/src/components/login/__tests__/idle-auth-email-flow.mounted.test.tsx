@@ -326,7 +326,7 @@ describe('IdleAuth email sign-in', () => {
     });
   });
 
-  it('keeps a generic verify refusal inline until the person edits the code', async () => {
+  it('keeps a rejected-code refusal inline until the person edits the code', async () => {
     const renderer = await mountCodeStep();
     adapters.complete.mockRejectedValueOnce(new MobileUtsError('invalid_code'));
 
@@ -337,7 +337,7 @@ describe('IdleAuth email sign-in', () => {
       await Promise.resolve();
     });
 
-    expect(codeStep(renderer.root).props.error).toBe(i18n.t('login.couldNotCompleteSignIn'));
+    expect(codeStep(renderer.root).props.error).toBe(i18n.t('authErrors.invalidCode'));
     expect(codeStep(renderer.root).props.recovery).toBeUndefined();
 
     act(() => {

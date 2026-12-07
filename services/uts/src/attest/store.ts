@@ -2,7 +2,13 @@ import type { UtsAttestationType, UtsEnvironment } from '@kilocode/uts-contracts
 import { z } from 'zod';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
 
-import { claimCodeAttestation, settleCodeAttestation } from './statements';
+import {
+  advanceAppAttestKey,
+  claimCodeAttestation,
+  readAppAttestKey,
+  registerAppAttestKey,
+  settleCodeAttestation,
+} from './statements';
 
 export type ClaimInput = {
   codeHash: Uint8Array;
@@ -40,6 +46,9 @@ export type SettleInput = {
 
 export type SettleOutcome = 'attested' | 'refused' | 'key_known' | 'released' | 'stale';
 
+/** An App Attest key UTS holds: its uncompressed public key and the highest sign counter seen. */
+export type AppAttestKey = { publicKey: Uint8Array; signCount: number };
+
 export type AttestationStore = {
   claim(input: ClaimInput): Promise<ClaimResult>;
   settle(input: SettleInput): Promise<SettleOutcome>;
@@ -48,6 +57,15 @@ export type AttestationStore = {
    * statement's backstop lets it through. The statement refuses every other environment.
    */
   exempt(input: { environment: UtsEnvironment; codeHash: Uint8Array }): Promise<void>;
+  /** The App Attest key an assertion names, or null when UTS holds none. */
+  appAttestKey(keyId: Uint8Array): Promise<AppAttestKey | null>;
+  /** Stores a verified App Attest key; `key_known` when UTS holds that key id already. */
+  registerAppAttestKey(input: {
+    keyId: Uint8Array;
+    publicKey: Uint8Array;
+  }): Promise<'registered' | 'key_known'>;
+  /** Advances a registered key's sign counter; false when it did not increase. */
+  advanceAppAttestKey(input: { keyId: Uint8Array; signCount: number }): Promise<boolean>;
 };
 
 /** Runs `work` with the attestation store of one identity-store connection. */
@@ -61,6 +79,9 @@ export function identityStoreAttestations(store: IdentityStore): AttestationStor
   return {
     claim: input => store.transaction(tx => claimCodeAttestation(tx, input)),
     settle: input => store.transaction(tx => settleCodeAttestation(tx, input)),
+    appAttestKey: keyId => store.drizzle(db => readAppAttestKey(db, keyId)),
+    registerAppAttestKey: input => store.transaction(tx => registerAppAttestKey(tx, input)),
+    advanceAppAttestKey: input => store.transaction(tx => advanceAppAttestKey(tx, input)),
 
     async exempt(input) {
       const row = await store.maybeOne(

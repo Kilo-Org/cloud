@@ -8,6 +8,7 @@ import {
   UTS_SIGNIN_CHOICE_PARAM,
   UTS_SIGNIN_MODE_PARAM,
   UTS_SIGNIN_MODE_SIGNUP,
+  utsProviderStartPath,
 } from '@kilocode/uts-contracts';
 import type { AuthorizationHandoff, HandoffResult, PendingAuthorization } from '../oauth/authorize';
 import { classifyFailure } from '../oauth/errors';
@@ -412,6 +413,35 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
         : namedConnection === undefined
           ? true
           : session !== null && choice !== null && sessionMatchesConnection(session, choice.card);
+    // A mobile app that named a provider starts it at once, skipping the chooser: the app's own
+    // sheet already says which provider the person tapped. The provider's start page returns to
+    // this authorization request with the hint dropped, so a completed or cancelled sign-in lands
+    // on an approvable request instead of starting the provider again. A browser that already
+    // holds a session, a provider this issuer does not serve now, and an explicit choice all keep
+    // the ordinary page.
+    const hint = pending.signInHint;
+    if (
+      session === null &&
+      request.method === 'GET' &&
+      !explicitChoice &&
+      pending.client.kind === 'first_party' &&
+      hint?.kind === 'provider' &&
+      deps.methods.settings.providers[hint.provider].status === 'on'
+    ) {
+      const target = new URL(request.url);
+      target.searchParams.delete('provider');
+      const requested = `${target.pathname}${target.search}`;
+      const returnTo = returnPathOf(requested);
+      if (returnTo !== requested) return tooLongSignInRequest();
+      const start = `${utsProviderStartPath(hint.provider)}?return_to=${encodeURIComponent(returnTo)}`;
+      return {
+        status: 'interaction',
+        response: new Response(null, {
+          status: 302,
+          headers: { Location: start, 'Cache-Control': 'no-store' },
+        }),
+      };
+    }
     if (session === null || !sessionIsFresh || !reuse) {
       if (!ordinaryOnly && choice !== null && ssoOn !== null) {
         // A provider, SSO or email sign-in returns to this authorization request.
@@ -432,7 +462,7 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
         deps.methods,
         request,
         returnTo,
-        pending.signInHint,
+        pending.signInHint?.kind === 'sso' ? pending.signInHint : undefined,
         signUpMode ? 'signup' : undefined
       );
       return { status: 'interaction', response: signInPage(choices) };

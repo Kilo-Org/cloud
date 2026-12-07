@@ -69,6 +69,15 @@ function recordingStore(
     async exempt() {
       throw new Error('unexpected exempt');
     },
+    async appAttestKey() {
+      throw new Error('unexpected appAttestKey');
+    },
+    async registerAppAttestKey() {
+      throw new Error('unexpected registerAppAttestKey');
+    },
+    async advanceAppAttestKey() {
+      throw new Error('unexpected advanceAppAttestKey');
+    },
   };
   const access: AttestationAccess = work => work(store);
   return { access, claims, settles };
@@ -549,6 +558,15 @@ describe('token endpoint: kilo-mobile code exchange', () => {
         async exempt() {
           throw new Error('unexpected exempt');
         },
+        async appAttestKey() {
+          throw new Error('unexpected appAttestKey');
+        },
+        async registerAppAttestKey() {
+          throw new Error('unexpected registerAppAttestKey');
+        },
+        async advanceAppAttestKey() {
+          throw new Error('unexpected advanceAppAttestKey');
+        },
       });
     const { attestation } = await service(failing, async () => {
       throw new TypeError('decode crashed');
@@ -585,6 +603,15 @@ describe('token endpoint: kilo-mobile code exchange', () => {
         },
         exempt: async input => {
           exempted.push(input.codeHash);
+        },
+        async appAttestKey() {
+          throw new Error('unexpected appAttestKey');
+        },
+        async registerAppAttestKey() {
+          throw new Error('unexpected registerAppAttestKey');
+        },
+        async advanceAppAttestKey() {
+          throw new Error('unexpected advanceAppAttestKey');
         },
       });
     const code = randomCredential();

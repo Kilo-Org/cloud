@@ -16,6 +16,7 @@ import {
   accountOfEmail,
   countEmailCodeFailure,
   countEmailNetworkFailure,
+  countEmailNetworkStart,
   emailNetworkAtLimit,
   exhaustSignInCodes,
 } from '../rate-store';
@@ -86,6 +87,10 @@ export async function startEmail(tx: UtsDb, input: StartEmailInput): Promise<Sta
     if (holder) await writeCodeStopNotice(tx, input.environment, holder.id, 'code_cap');
   }
   if (capped) return { outcome: 'send_limited' };
+  // The native start sends mail with no Turnstile, so its network's durable 30 starts an hour are
+  // counted before the email row and never reset by a retry (migration
+  // `network_email_sign_in_starts`).
+  if (!(await countEmailNetworkStart(tx, input.clientIp))) return { outcome: 'rate_limited' };
 
   await exhaustSignInCodes(tx, hash);
   const c = emailCodes;

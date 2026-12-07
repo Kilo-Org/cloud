@@ -1788,7 +1788,10 @@ export const signInFlows = uts.table(
       foreignColumns: [ssoConnections.id],
       name: 'sign_in_flows_sso_connection_id_fkey',
     }).onDelete('cascade'),
-    check('sign_in_flows_provider_check', sql`(provider <> 'email'::uts.sign_in_provider)`),
+    check(
+      'sign_in_flows_provider_check',
+      sql`((provider <> 'email'::uts.sign_in_provider) OR (intent = 'sign_in'::uts.sign_in_intent))`
+    ),
     check(
       'sign_in_flows_return_to_check',
       sql`((length(return_to) <= 4096) AND (return_to ~ '^/([^/\\\\]|$)'::text))`
@@ -2258,6 +2261,31 @@ export const networkEmailCodeFailures = uts.table(
       'network_email_code_failures_failures_check',
       sql`((failures >= 1) AND (failures <= 30))`
     ),
+  ]
+);
+
+/**
+ * The emails one client network starts an hour (migration `network_email_sign_in_starts`): the
+ * native email sign-in sends mail before anyone is signed in and without Turnstile, so each /24
+ * (IPv4) or /48 (IPv6) network may start at most 30 an hour, whatever addresses it names.
+ */
+export const networkEmailSignInStarts = uts.table(
+  'network_email_sign_in_starts',
+  {
+    clientNetwork: inet('client_network').primaryKey().notNull(),
+    starts: smallint().notNull(),
+    windowStartedAt: timestamp('window_started_at', {
+      withTimezone: true,
+      mode: 'string',
+    }).notNull(),
+  },
+  table => [
+    index('network_email_sign_in_starts_window_idx').using('btree', table.windowStartedAt),
+    check(
+      'network_email_sign_in_starts_client_network_check',
+      sql`(client_network = (network(client_network))::inet)`
+    ),
+    check('network_email_sign_in_starts_starts_check', sql`((starts >= 1) AND (starts <= 30))`),
   ]
 );
 

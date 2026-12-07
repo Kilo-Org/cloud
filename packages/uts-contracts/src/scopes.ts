@@ -634,12 +634,13 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     requiresSession: true,
     accountOnly: true,
   }),
-  // Mutual organization writes: the mobile app and the BFF, plus the CLI's stored grants. The
-  // CLI is kept out of the Web tRPC admission (kilo-api-uts-procedures) and reports MCP
-  // guardrails through its dedicated REST scope.
+  // Organization writes: the mobile app and the BFF, plus the CLI's stored grants. The grant is
+  // personal, so a sign-in needs no organization claim; the receiving route re-reads the target
+  // organization and the caller's live membership and role before it writes. The CLI is kept out
+  // of the Web tRPC admission (kilo-api-uts-procedures) and reports MCP guardrails through its
+  // dedicated REST scope.
   'kilo-api:organizations.write': firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF, MOBILE], {
     requiresSession: true,
-    orgRoles: 'any',
   }),
   [KILO_API_AUTO_ROUTING_WRITE_SCOPE]: firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], {
     requiresSession: true,

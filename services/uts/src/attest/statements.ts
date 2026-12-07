@@ -4,7 +4,7 @@ import type { UtsDb } from '../db/client';
 import { appAttestKeys, authorizationCodes, codeAttestations } from '../db/schema';
 import { bytes, col, dbInputError, requireInputs } from '../signin/identity-settlement';
 import { writeSignInAudit } from '../signin/store-effects';
-import type { ClaimInput, ClaimResult, SettleInput, SettleOutcome } from './store';
+import type { AppAttestKey, ClaimInput, ClaimResult, SettleInput, SettleOutcome } from './store';
 
 const now = sql<string>`now()`;
 const expiredLease = sql<string>`now() - interval '15 seconds'`;
@@ -159,6 +159,49 @@ async function releaseClaim(tx: UtsDb, hash: Buffer, claimId: string) {
     .update(claim)
     .set({ claimedAt: expiredLease, claimId: sql`gen_random_uuid()` })
     .where(and(eq(claim.codeHash, hash), eq(claim.claimId, claimId)));
+}
+
+/**
+ * The App Attest key an assertion names, as the native email start reads it. Null when UTS holds
+ * no key with that id, which the start answers as `attestation_required`.
+ */
+export async function readAppAttestKey(tx: UtsDb, keyId: Uint8Array): Promise<AppAttestKey | null> {
+  requireInputs(keyId);
+  const [stored] = await tx
+    .select({ publicKey: key.publicKey, signCount: key.signCount })
+    .from(key)
+    .where(eq(key.keyId, bytes(keyId)));
+  return stored ? { publicKey: stored.publicKey, signCount: Number(stored.signCount) } : null;
+}
+
+/** Stores one verified App Attest key; `key_known` when UTS holds its id already. */
+export async function registerAppAttestKey(
+  tx: UtsDb,
+  input: { keyId: Uint8Array; publicKey: Uint8Array }
+): Promise<'registered' | 'key_known'> {
+  requireInputs(input.keyId, input.publicKey);
+  const inserted = await tx.execute(sql`
+    insert into ${key} (${col(key.keyId)}, ${col(key.publicKey)}, ${col(key.signCount)})
+    values (${bytes(input.keyId)}, ${bytes(input.publicKey)}, 0)
+    on conflict on constraint app_attest_keys_pkey do nothing
+    returning ${key.keyId}
+  `);
+  return inserted.rowCount === 0 ? 'key_known' : 'registered';
+}
+
+/** Advances one key's sign counter; false when the presented counter did not increase. */
+export async function advanceAppAttestKey(
+  tx: UtsDb,
+  input: { keyId: Uint8Array; signCount: number }
+): Promise<boolean> {
+  requireInputs(input.keyId);
+  const count = String(input.signCount);
+  const advanced = await tx
+    .update(key)
+    .set({ signCount: count, lastUsedAt: now })
+    .where(and(eq(key.keyId, bytes(input.keyId)), lt(key.signCount, count)))
+    .returning({ keyId: key.keyId });
+  return advanced.length !== 0;
 }
 
 export async function maintainAttestationRows(tx: UtsDb) {

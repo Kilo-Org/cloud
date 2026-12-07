@@ -10,6 +10,7 @@ import { useAuth } from '@/lib/auth/auth-context';
 import {
   type AuthErrorMessageKey,
   mapErrorKey,
+  nativeRefusalKey,
   signupStepUpMessage,
 } from '@/lib/auth/auth-error-messages';
 import { type PendingLinkOffer } from '@/lib/auth/native-auth-contract';
@@ -51,7 +52,7 @@ export type EmailCodeRefusal = {
 };
 
 /** Outcome of an email-code verification attempt: a token, or an inline refusal. */
-type EmailCodeVerifyResult = { ok: true } | EmailCodeRefusal;
+export type EmailCodeVerifyResult = { ok: true } | EmailCodeRefusal;
 
 type EmailErrorKey = 'login.pleaseEnterEmail' | AuthErrorMessageKey;
 
@@ -89,8 +90,9 @@ function platformErrorCode(error: unknown): string | undefined {
 }
 
 /** The message for a UTS native refusal, in the active language. */
-function refusalMessage(): string {
-  return i18n.t('login.couldNotCompleteSignIn');
+function refusalMessage(error?: unknown): string {
+  const key = error instanceof MobileUtsError ? nativeRefusalKey(error.code) : undefined;
+  return i18n.t(key ?? 'login.couldNotCompleteSignIn');
 }
 
 /** No UTS account holds this identity: the browser sign-in page is where sign-up/link lives. */
@@ -213,7 +215,7 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
         reportFailure(signupStepUpMessage(undefined, { apple: false, google: false }));
         return;
       }
-      reportFailure(refusalMessage());
+      reportFailure(refusalMessage(error));
     } finally {
       if (activeNativeController === controller) {
         activeNativeController = undefined;
@@ -239,7 +241,7 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
       /* The issuer requires the OpenID Connect nonce on Google's ID token, and the pinned native
          Google SDK cannot inject one. The browser sign-in page runs the authorization-code flow
          (PKCE, nonce, related-origin passkeys) for this provider instead. */
-      await signInWithUts(controller.signal);
+      await signInWithUts(controller.signal, { kind: 'provider', provider: 'google' });
     } catch {
       // A sheet the person closed aborts the attempt; only a real failure is reported.
       if (!controller.signal.aborted) {
@@ -287,7 +289,7 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
         reportFailure(signupStepUpMessage(undefined, { apple: false, google: false }));
         return;
       }
-      reportFailure(refusalMessage());
+      reportFailure(refusalMessage(error));
     } finally {
       if (activeNativeController === controller) {
         activeNativeController = undefined;
@@ -331,7 +333,7 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
         if (error instanceof MobileUtsError && error.code === 'sso_required') {
           handleSsoError(email, undefined);
         } else {
-          reportFailure(refusalMessage());
+          reportFailure(refusalMessage(error));
         }
         return false;
       } finally {
@@ -372,7 +374,7 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
             recovery: 'options',
           };
         }
-        return { ok: false, message: refusalMessage() };
+        return { ok: false, message: refusalMessage(error) };
       } finally {
         if (activeNativeController === controller) {
           activeNativeController = undefined;

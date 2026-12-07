@@ -4,6 +4,7 @@ import {
   KILO_API_UTS_SCOPES,
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_INFERENCE_SCOPE,
+  KILO_MOBILE_CLIENT_ID,
   AuthorizationServerMetadataSchema,
   KILO_EXTENSION_ORG_AGENT_SCOPES,
   KILO_EXTENSION_RELEASE_REDIRECT_URIS,
@@ -1267,6 +1268,110 @@ describe('authorization endpoint', () => {
     );
     expect(redirectOf(response).searchParams.get('error')).toBe('invalid_scope');
     expect(grants.calls).toEqual([]);
+  });
+
+  it('issues a personal mobile grant for the organization scopes without an organization', async () => {
+    // A mobile sign-in names no organization: the organization write is a personal grant, and
+    // creation acts before any organization exists. The Web receiver re-reads the target
+    // organization and the caller's live membership before it writes.
+    const scopes = ['kilo-api:organizations.create', 'kilo-api:organizations.write'];
+    const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
+    const response = await call(
+      authorizeUrl({
+        ...base,
+        client_id: KILO_MOBILE_CLIENT_ID,
+        redirect_uri: 'com.kilocode.kiloapp:/oauth/callback',
+        scope: scopes.join(' '),
+      }),
+      oauthDeps(grants.access, { handoff: approve })
+    );
+    const { searchParams } = redirectOf(response);
+    expect(searchParams.get('error')).toBeNull();
+    expect(searchParams.get('code')).not.toBeNull();
+    expect(grants.calls).toEqual([
+      { method: 'issueCode', input: expect.objectContaining({ scopes, orgId: null }) },
+    ]);
+  });
+
+  const mobileAuthorize = (params: Record<string, string | string[]>) =>
+    authorizeUrl({
+      ...base,
+      client_id: KILO_MOBILE_CLIENT_ID,
+      redirect_uri: 'com.kilocode.kiloapp:/oauth/callback',
+      scope: 'kilo-api:profile.read',
+      ...params,
+    });
+  /** Runs the request only to read what the hand-off was given. */
+  const pendingOf = async (
+    request: Request,
+    overrides: Parameters<typeof oauthDeps>[1] = {}
+  ): Promise<PendingAuthorization | undefined> => {
+    let pending: PendingAuthorization | undefined;
+    await call(
+      request,
+      oauthDeps(fakeGrants().access, {
+        ...overrides,
+        handoff: async (_request, next) => {
+          pending = next;
+          return { status: 'denied' };
+        },
+      })
+    );
+    return pending;
+  };
+
+  it('carries a mobile provider hint to the hand-off so the sign-in starts that provider', async () => {
+    const pending = await pendingOf(mobileAuthorize({ provider: 'google' }));
+    expect(pending?.signInHint).toEqual({ kind: 'provider', provider: 'google' });
+  });
+
+  it('drops a malformed, repeated or unknown mobile provider hint', async () => {
+    const providers: (string | string[])[] = ['evil', ['google', 'google']];
+    for (const provider of providers) {
+      const pending = await pendingOf(mobileAuthorize({ provider }));
+      expect(pending).toBeDefined();
+      expect(pending?.signInHint).toBeUndefined();
+    }
+  });
+
+  it('carries the mobile SSO hint like the web BFF, and never a connection', async () => {
+    const CONNECTION = 'conn_01E4ZCR3C56J083X43JQXF3JK5';
+    const pending = await pendingOf(
+      mobileAuthorize({ sso: 'true', domain: 'example.com', connection_id: CONNECTION })
+    );
+    expect(pending?.signInHint).toEqual({ kind: 'sso', domain: 'example.com' });
+    expect(pending?.ssoConnectionId).toBeUndefined();
+  });
+
+  it('prefers the mobile SSO hint over a provider hint in the same request', async () => {
+    const pending = await pendingOf(
+      mobileAuthorize({ sso: 'true', domain: 'example.com', provider: 'google' })
+    );
+    expect(pending?.signInHint).toEqual({ kind: 'sso', domain: 'example.com' });
+  });
+
+  it('does not start a provider for a third-party client that names one', async () => {
+    const pending = await pendingOf(
+      authorizeUrl({
+        ...base,
+        client_id: THIRD_PARTY,
+        redirect_uri: 'https://client.example.com/callback',
+        dpop_jkt: '',
+        provider: 'google',
+      }),
+      {
+        clients: async clientId => ({
+          kind: 'client',
+          client: {
+            clientId,
+            name: 'Example',
+            redirectUris: ['https://client.example.com/callback'],
+          },
+        }),
+      }
+    );
+    expect(pending).toBeDefined();
+    expect(pending?.signInHint).toBeUndefined();
   });
 
   it('carries the WorkOS connection hint to the hand-off only for the web BFF', async () => {

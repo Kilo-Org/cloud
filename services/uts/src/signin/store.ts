@@ -8,6 +8,7 @@ import type { FeedEntry } from '../revocation/entries';
 import { selectedCliOrgAuthority, selectedOrgSsoFromBrowser } from '../subjects/selected-sso';
 import { exchangeDeviceCode } from './device/exchange-store';
 import { createDeviceCode, decideDeviceCode, readDeviceCode } from './device/store';
+import { consumeEmailChallenge, createEmailChallenge } from './native/email-challenge';
 import {
   completeSignIn,
   completeStepUp,
@@ -251,6 +252,14 @@ export type SignInStore = {
   cliOrgPreflight(sessionTokenHash: Uint8Array, orgId: string): Promise<CliOrgPreflight>;
   endSession(environment: UtsEnvironment, sessionTokenHash: Uint8Array): Promise<FeedEntry[]>;
   createChallenge(input: ChallengeInput): Promise<ChallengeResult>;
+  /** Stores the single-use challenge of one native email start (design 5.5). */
+  createEmailChallenge(input: {
+    stateHash: Uint8Array;
+    binderHash: Uint8Array;
+    returnTo: string;
+  }): Promise<void>;
+  /** Consumes that challenge once; false when it is unknown, used or expired. */
+  consumeEmailChallenge(input: { stateHash: Uint8Array; binderHash: Uint8Array }): Promise<boolean>;
   readAssertion(input: AssertionInput): Promise<AssertionRead>;
   completeSignIn(input: SignInInput): Promise<SignInResult>;
   completeStepUp(input: StepUpInput): Promise<StepUpResult>;
@@ -309,6 +318,8 @@ export function identityStoreSignIn(store: IdentityStore): SignInStore {
       store.transaction(tx => endIssuerBrowserSession(tx, environment, sessionTokenHash)),
 
     createChallenge: input => store.transaction(tx => createChallenge(tx, input)),
+    createEmailChallenge: input => store.transaction(tx => createEmailChallenge(tx, input)),
+    consumeEmailChallenge: input => store.transaction(tx => consumeEmailChallenge(tx, input)),
     readAssertion: input => store.drizzle(db => readAssertion(db, input)),
     completeSignIn: input => store.transaction(tx => completeSignIn(tx, input)),
     completeStepUp: input => store.transaction(tx => completeStepUp(tx, input)),

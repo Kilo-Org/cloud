@@ -81,6 +81,25 @@ export function mapError(errorCode: string | undefined): string {
   return i18n.t(mapErrorKey(errorCode));
 }
 
+/**
+ * The native sign-in endpoints' refusal codes to catalog keys. They are lowercase OAuth-style
+ * codes, unlike the page routes' uppercase ones; the code step reads them so a wrong or exhausted
+ * code, a rate limit and a blocked account name their next step instead of the generic refusal.
+ */
+const NATIVE_REFUSAL_KEYS = {
+  invalid_code: 'authErrors.invalidCode',
+  codes_stopped: 'authErrors.tooManyAttempts',
+  rate_limited: 'authErrors.tooManySignInAttempts',
+  account_blocked: 'authErrors.blocked',
+} satisfies Record<string, AuthErrorMessageKey>;
+
+/** The catalog key for a native sign-in refusal code, or undefined when no copy names it. */
+export function nativeRefusalKey(errorCode: string): AuthErrorMessageKey | undefined {
+  return hasOwn(NATIVE_REFUSAL_KEYS, errorCode)
+    ? NATIVE_REFUSAL_KEYS[errorCode as keyof typeof NATIVE_REFUSAL_KEYS]
+    : undefined;
+}
+
 /** Where the refusal reads: the sign-in screen, or the code step below it. */
 export type SignupStepUpSurface = 'sign-in' | 'code';
 

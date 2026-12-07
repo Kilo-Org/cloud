@@ -173,9 +173,7 @@ describe('legacy state migration', () => {
       'idem:k-cutover': { stage: 'delivered', ts: now },
     });
     expect(
-      await sqlStub(deliveredUser).dispatchPush(
-        pushInput(deliveredUser, 'k-cutover', 'conv-1')
-      )
+      await sqlStub(deliveredUser).dispatchPush(pushInput(deliveredUser, 'k-cutover', 'conv-1'))
     ).toEqual({ kind: 'duplicate' });
     expect(await copiedChannel(sqlStub(deliveredUser))).toEqual({
       bucket: 3,
@@ -345,9 +343,7 @@ describe('legacy state migration', () => {
     // keeps failing.
     expect(await stub.markBucketRead('conv-1')).toBe(0);
     expect(await stub.listNonZeroBuckets()).toEqual([]);
-    const armed = await runInDurableObject(stub, (_instance, state) =>
-      state.storage.getAlarm()
-    );
+    const armed = await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm());
     expect(armed).not.toBeNull();
 
     // Nothing but the marker is left. The alarm's clear now succeeds, and the

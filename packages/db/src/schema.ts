@@ -3809,6 +3809,14 @@ export const organizations = pgTable(
     directory_id: text(),
     directory_group_id: text(),
     directory_idp_id: text(),
+    /**
+     * When directory sync adopted this pre-existing organization, or an
+     * administrator bound it, rather than directory sync creating it. A
+     * disconnect or group deletion releases the bindings of a marked
+     * organization instead of soft-deleting it, because the organization and
+     * its records predate the directory.
+     */
+    directory_adopted_at: timestamp({ withTimezone: true, mode: 'string' }),
     // Identifier for this organization in the customer's own system.
     external_org_id: text(),
     /**

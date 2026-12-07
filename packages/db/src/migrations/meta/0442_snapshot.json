@@ -1,5 +1,5 @@
 {
-  "id": "19d6a372-5b8f-4b1b-8069-f28d34b35f30",
+  "id": "62e3146a-6c11-40d5-9d49-3b0de827ee2b",
   "prevId": "c6b37020-a879-4155-81d5-045fb99acd5d",
   "version": "7",
   "dialect": "postgresql",
@@ -30382,6 +30382,12 @@
         "directory_idp_id": {
           "name": "directory_idp_id",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "directory_adopted_at": {
+          "name": "directory_adopted_at",
+          "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
         },

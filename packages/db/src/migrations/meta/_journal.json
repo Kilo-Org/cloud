@@ -3099,8 +3099,15 @@
     {
       "idx": 442,
       "version": "7",
+      "when": 1796662129765,
+      "tag": "0442_organizations_directory_adopted_at",
+      "breakpoints": true
+    },
+    {
+      "idx": 443,
+      "version": "7",
       "when": 1796700000000,
-      "tag": "0442_cli_sessions_v2_live_roster_fence_search_path",
+      "tag": "0443_cli_sessions_v2_live_roster_fence_search_path",
       "breakpoints": true
     }
   ]

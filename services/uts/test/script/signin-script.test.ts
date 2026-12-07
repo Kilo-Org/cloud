@@ -1767,3 +1767,238 @@ describe('passkey autofill', () => {
     expect(page.element('status').textContent).toBe('');
   });
 });
+
+describe('passkey SSO required', () => {
+  const SSO_EMAIL = 'member@corp.example';
+  const REFUSED: Reply = { status: 403, data: { error: 'sso_required', email: SSO_EMAIL } };
+  const noticePage = (email: { turnstileSiteKey: string | null } | null, sso: boolean) =>
+    signInPage({
+      returnTo: '/signin/done',
+      clientOrigin: null,
+      rpId: RP_ID,
+      providers: [],
+      otherProviders: [],
+      email,
+      sso,
+      device: null,
+      lastUsed: null,
+    });
+  const BODY = `Passkeys cannot sign in to ${SSO_EMAIL}. Continue through your organization instead.`;
+
+  it('explains the refusal on the passkey tile, fills the email form, and submits it', async () => {
+    const page = await load(noticePage({ turnstileSiteKey: null }, true), {
+      capabilities: { relatedOrigins: true },
+      replies: {
+        '/signin/passkey/options': [OPTIONS_REPLY, OPTIONS_REPLY],
+        '/signin/passkey/verify': [REFUSED, { status: 200, data: { outcome: 'signed_in' } }],
+      },
+    });
+    const notice = page.element('passkey-sso-notice');
+    expect(notice.hidden).toBe(true);
+    await page.click('passkey-sign-in');
+    expect(notice.hidden).toBe(false);
+    expect(page.element('passkey-sso-body').textContent).toBe(BODY);
+    expect(page.element('email-address').value).toBe(SSO_EMAIL);
+    expect(page.focused()).toBe('passkey-sso-continue');
+    expect(page.element('status').textContent).toBe('');
+    expect(page.element('passkey-sign-in').disabled).toBe(false);
+    expect(page.assigned).toEqual([]);
+
+    await page.click('passkey-sso-continue');
+    expect(page.element('email-form').requestedSubmits).toBe(1);
+    expect(page.element('email-address').value).toBe(SSO_EMAIL);
+
+    // Another passkey attempt hides the explanation and starts a fresh ceremony.
+    await page.click('passkey-sign-in');
+    expect(notice.hidden).toBe(true);
+    expect(page.element('status').textContent).toBe('Signed in.');
+    expect(page.assigned).toEqual(['/signin/done']);
+  });
+
+  it('fills and submits the SSO form on a page without the email sign-in', async () => {
+    const page = await load(noticePage(null, true), {
+      capabilities: { relatedOrigins: true },
+      replies: {
+        '/signin/passkey/options': [OPTIONS_REPLY],
+        '/signin/passkey/verify': [REFUSED],
+      },
+    });
+    await page.click('passkey-sign-in');
+    expect(page.element('sso-email').value).toBe(SSO_EMAIL);
+    expect(page.element('passkey-sso-body').textContent).toBe(BODY);
+    expect(page.focused()).toBe('passkey-sso-continue');
+    await page.click('passkey-sso-continue');
+    expect(page.element('sso-form').requestedSubmits).toBe(1);
+    expect(page.element('sso-email').value).toBe(SSO_EMAIL);
+  });
+
+  it('explains a refused autofilled passkey the same way, without a status failure', async () => {
+    const page = await load(noticePage({ turnstileSiteKey: null }, true), {
+      capabilities: { relatedOrigins: true },
+      conditional: true,
+      replies: {
+        '/signin/passkey/options': [OPTIONS_REPLY],
+        '/signin/passkey/verify': [REFUSED],
+      },
+    });
+    expect(page.element('passkey-sso-notice').hidden).toBe(false);
+    expect(page.element('passkey-sso-body').textContent).toBe(BODY);
+    expect(page.element('email-address').value).toBe(SSO_EMAIL);
+    expect(page.focused()).toBe('passkey-sso-continue');
+    expect(page.element('status').textContent).toBe('');
+    expect(page.element('passkey-sign-in').disabled).toBe(false);
+    expect(page.assigned).toEqual([]);
+  });
+
+  it('shows the message without a button where the page has no address form', async () => {
+    const page = await load(noticePage(null, false), {
+      capabilities: { relatedOrigins: true },
+      replies: {
+        '/signin/passkey/options': [OPTIONS_REPLY],
+        '/signin/passkey/verify': [REFUSED],
+      },
+    });
+    expect(() => page.element('passkey-sso-continue')).toThrow();
+    await page.click('passkey-sign-in');
+    expect(page.element('passkey-sso-notice').hidden).toBe(false);
+    expect(page.element('passkey-sso-body').textContent).toBe(BODY);
+    expect(page.element('status').textContent).toBe('');
+    expect(page.focused()).toBeNull();
+  });
+
+  it('names no action when the refusal has no address, and keeps the typed one', async () => {
+    const page = await load(noticePage({ turnstileSiteKey: null }, true), {
+      capabilities: { relatedOrigins: true },
+      replies: {
+        '/signin/passkey/options': [OPTIONS_REPLY],
+        '/signin/passkey/verify': [{ status: 403, data: { error: 'sso_required' } }],
+      },
+    });
+    const field = page.element('email-address');
+    field.value = 'personal@example.test';
+    await page.click('passkey-sign-in');
+    expect(page.element('passkey-sso-notice').hidden).toBe(false);
+    expect(page.element('passkey-sso-body').textContent).toBe(
+      'Passkeys cannot sign in to this account. Continue through your organization instead.'
+    );
+    expect(field.value).toBe('personal@example.test');
+    const button = page.element('passkey-sso-continue');
+    expect(button.hidden).toBe(true);
+    // A hidden action cannot submit an address the visitor typed for another account.
+    await page.click('passkey-sso-continue');
+    expect(page.element('email-form').requestedSubmits).toBe(0);
+    expect(page.element('status').textContent).toBe('');
+    // No verified address to submit: the user types it, so the field takes the focus.
+    expect(page.focused()).toBe('email-address');
+  });
+
+  it('leaves a posting address form alone when the refusal arrives during it', async () => {
+    const verifying = Promise.withResolvers<Reply>();
+    const page = await load(noticePage({ turnstileSiteKey: null }, true), {
+      capabilities: { relatedOrigins: true },
+      replies: {
+        '/signin/passkey/options': [OPTIONS_REPLY],
+        '/signin/passkey/verify': [verifying.promise],
+      },
+    });
+    const field = page.element('email-address');
+    field.value = 'personal@example.test';
+    const attempt = page.click('passkey-sign-in');
+    await settle();
+    expect(page.requests.map(request => request.path)).toContain('/signin/passkey/verify');
+    // The visitor submits their personal address while the passkey still verifies.
+    await page.submitForm('email-form');
+    expect(page.element('email-form').getAttribute('aria-busy')).toBe('true');
+    verifying.resolve(REFUSED);
+    await attempt;
+    // The form's own submit keeps the typed address; only the explanation appears.
+    expect(page.element('passkey-sso-notice').hidden).toBe(false);
+    expect(field.value).toBe('personal@example.test');
+    expect(page.element('passkey-sso-continue').disabled).toBe(true);
+    expect(page.focused()).toBeNull();
+    expect(page.element('email-form').requestedSubmits).toBe(0);
+  });
+
+  it('falls back to submit() and locks the form where the browser has no requestSubmit', async () => {
+    const page = await load(noticePage({ turnstileSiteKey: null }, true), {
+      capabilities: { relatedOrigins: true },
+      replies: {
+        '/signin/passkey/options': [OPTIONS_REPLY],
+        '/signin/passkey/verify': [REFUSED],
+      },
+    });
+    await page.click('passkey-sign-in');
+    const form = page.element('email-form');
+    delete (form as Partial<FakeElement>).requestSubmit;
+    await page.click('passkey-sso-continue');
+    expect(form.submits).toBe(1);
+    expect(form.requestedSubmits).toBe(0);
+    expect(page.element('email-address').value).toBe(SSO_EMAIL);
+    // submit() runs no submit event, so the same busy state is applied by hand: the form's own
+    // button and a second submit are both held out.
+    expect(form.getAttribute('aria-busy')).toBe('true');
+    expect(form.buttons.every(button => button.disabled)).toBe(true);
+    const again = await page.submitForm('email-form');
+    expect(again.defaultPrevented).toBe(true);
+    // A restored page releases the form lock and the SSO action.
+    await page.pageShow();
+    expect(form.getAttribute('aria-busy')).toBeNull();
+    expect(form.buttons.every(button => !button.disabled)).toBe(true);
+    expect(page.element('passkey-sso-continue').disabled).toBe(false);
+  });
+
+  it('posts the address form once while it is busy, and re-enables the button after a restore', async () => {
+    const page = await load(noticePage({ turnstileSiteKey: null }, true), {
+      capabilities: { relatedOrigins: true },
+      replies: {
+        '/signin/passkey/options': [OPTIONS_REPLY],
+        '/signin/passkey/verify': [REFUSED],
+      },
+    });
+    await page.click('passkey-sign-in');
+    const form = page.element('email-form');
+    const button = page.element('passkey-sso-continue');
+    await page.click('passkey-sso-continue');
+    expect(form.requestedSubmits).toBe(1);
+    expect(button.disabled).toBe(true);
+    // The form holds its own submit (aria-busy), and the button starts nothing new.
+    await page.click('passkey-sso-continue');
+    expect(form.requestedSubmits).toBe(1);
+    await page.fire('email-form', 'input');
+    expect(button.disabled).toBe(false);
+    await page.pageShow();
+    expect(button.disabled).toBe(false);
+    // A restored page keeps the explanation, so the user can still continue with SSO.
+    expect(page.element('passkey-sso-notice').hidden).toBe(false);
+    await page.click('passkey-sso-continue');
+    expect(form.requestedSubmits).toBe(2);
+  });
+
+  it('says it in plain words on a page rendered without the notice', async () => {
+    const html = `<!doctype html>
+<html lang="en">
+<body data-page="sign-in" data-rp-id="${RP_ID}">
+<main class="auth-shell"><section class="card" aria-labelledby="page-title">
+<h1 id="page-title">Sign in or create an account</h1>
+<div class="stack" data-passkey>
+<button type="button" id="passkey-sign-in" data-return-to="/signin/done">Sign in with a passkey</button>
+</div>
+<p id="status" role="status" aria-live="polite"></p>
+</section></main>
+</body>
+</html>
+`;
+    const page = await load(new Response(html), {
+      capabilities: { relatedOrigins: true },
+      replies: {
+        '/signin/passkey/options': [OPTIONS_REPLY],
+        '/signin/passkey/verify': [REFUSED],
+      },
+    });
+    await page.click('passkey-sign-in');
+    expect(page.element('status').textContent).toBe(
+      'Your organization requires single sign-on. Continue through your organization instead.'
+    );
+    expect(page.element('passkey-sign-in').disabled).toBe(false);
+  });
+});

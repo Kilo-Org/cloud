@@ -3,6 +3,7 @@ import {
   classifyGitLabPublicationToolPart,
   classifyPublicationToolPart,
   decidePublicationRecovery,
+  observesPublicationToolCall,
   publicationSignalClass,
 } from './publication-recovery.js';
 import type { ActivityTool } from './control-plane/harness-activity.js';
@@ -197,23 +198,47 @@ describe('provider-neutral recovery decision', () => {
 
 describe('publication signal telemetry class', () => {
   it('reports a verified result without its comment id', () => {
-    expect(publicationSignalClass({ kind: 'verified', commentId: 99 })).toEqual({
+    expect(publicationSignalClass({ kind: 'verified', commentId: 99 }, true)).toEqual({
       signal: 'verified',
     });
-    expect(publicationSignalClass({ kind: 'verified-gitlab' })).toEqual({ signal: 'verified' });
+    expect(publicationSignalClass({ kind: 'verified-gitlab' }, false)).toEqual({
+      signal: 'verified',
+    });
   });
 
   it('keeps a terminal publish code and never raw error text', () => {
-    expect(publicationSignalClass({ kind: 'error', code: 'rate_limited' })).toEqual({
+    expect(publicationSignalClass({ kind: 'error', code: 'rate_limited' }, true)).toEqual({
       signal: 'error',
       code: 'rate_limited',
     });
     expect(
-      publicationSignalClass({ kind: 'error', code: 'MCP process exited before responding' })
+      publicationSignalClass({ kind: 'error', code: 'MCP process exited before responding' }, true)
     ).toEqual({ signal: 'error', code: 'unverified' });
   });
 
-  it('reports an absent signal when the tool showed no result', () => {
-    expect(publicationSignalClass(null)).toEqual({ signal: 'absent' });
+  it('distinguishes a review with no call from an observed call without a usable result', () => {
+    expect(publicationSignalClass(null, false)).toEqual({ signal: 'absent' });
+    expect(publicationSignalClass(null, true)).toEqual({ signal: 'error', code: 'unverified' });
+  });
+
+  it('observes the publish call in a non-terminal status', () => {
+    expect(
+      observesPublicationToolCall({
+        callId: 'call_1',
+        name: 'code_review_publish_review_summary',
+        status: 'running',
+        interactive: false,
+      })
+    ).toBe(true);
+    expect(
+      observesPublicationToolCall({
+        callId: 'call_2',
+        name: 'bash',
+        status: 'completed',
+        interactive: false,
+        command: 'gh pr comment 1 --body x',
+        exit: 0,
+      })
+    ).toBe(false);
   });
 });

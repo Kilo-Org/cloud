@@ -42,17 +42,30 @@ export function isVerifiedPublicationSignal(signal: PublicationRecoverySignal | 
 }
 
 /**
+ * Whether the tool part is the GitHub summary publish call, in any status. The
+ * recovery classifier ignores a call with no usable result, but telemetry must
+ * still distinguish an observed call from a review that never called the tool.
+ */
+export function observesPublicationToolCall(tool: ActivityTool): boolean {
+  return tool.name === GITHUB_REVIEW_TOOL_PERMISSION_KEY;
+}
+
+/**
  * The telemetry form of a publication signal. A tool error keeps its terminal
  * code only when the publish tool defines it; any other error text collapses to
- * `unverified`, so a reported result never carries raw provider text.
+ * `unverified`, so a reported result never carries raw provider text. A call the
+ * classifier ignored is `unverified`, and only a review with no observed call is
+ * `absent`.
  */
 export function publicationSignalClass(
-  signal: PublicationRecoverySignal | null
+  signal: PublicationRecoverySignal | null,
+  observedCall: boolean
 ):
   | { signal: 'verified' }
   | { signal: 'error'; code: CodeReviewPublicationErrorCode }
   | { signal: 'absent' } {
-  if (signal === null) return { signal: 'absent' };
+  if (signal === null)
+    return observedCall ? { signal: 'error', code: 'unverified' } : { signal: 'absent' };
   if (signal.kind !== 'error') return { signal: 'verified' };
   const code = CODE_REVIEW_PUBLICATION_ERROR_CODES.includes(
     signal.code as CodeReviewPublicationErrorCode

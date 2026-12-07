@@ -3424,6 +3424,10 @@ describe('SandboxControlV2 routes and forwarding', () => {
       withFields.mock.calls
         .map(call => call[0] as Record<string, unknown>)
         .filter(fields => fields.event === 'code_review_github_publication_result');
+    const rejected = () =>
+      withFields.mock.calls
+        .map(call => call[0] as Record<string, unknown>)
+        .filter(fields => fields.event === 'code_review_github_publication_result_invalid');
     const forwarded = () => peer.events.flatMap(entry => entry.notification.events);
     try {
       wrapper.send({
@@ -3450,6 +3454,7 @@ describe('SandboxControlV2 routes and forwarding', () => {
         },
       ]);
       expect(warn).toHaveBeenCalledWith('GitHub review publication not verified');
+      expect(rejected()).toHaveLength(0);
 
       // A payload outside the strict schema is neither logged nor forwarded.
       wrapper.send({
@@ -3466,6 +3471,10 @@ describe('SandboxControlV2 routes and forwarding', () => {
       await waitFor(() => expect(forwarded()).toHaveLength(2));
       expect(forwarded().at(-1)).toEqual({ type: 'text', properties: { text: 'kept-again' } });
       expect(logged()).toHaveLength(1);
+      expect(rejected()).toEqual([
+        { event: 'code_review_github_publication_result_invalid', sessionId: SESSION },
+      ]);
+      expect(JSON.stringify(withFields.mock.calls)).not.toContain('secret');
     } finally {
       withFields.mockRestore();
       info.mockRestore();

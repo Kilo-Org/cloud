@@ -5484,11 +5484,20 @@ export class SandboxControlV2 extends DurableObject<Env> {
   /**
    * Logs one GitHub code-review publication decision. The wrapper's event is
    * telemetry only: it is dropped before forwarding, so a review session never
-   * shows it, and its strict schema keeps free text and identifiers out.
+   * shows it, and its strict schema keeps free text and identifiers out. A
+   * rejected payload logs its own stable event, never the payload or reason.
    */
   private logReviewPublicationResult(sessionId: string, properties: Record<string, unknown>): void {
     const result = codeReviewPublicationResultSchema.safeParse(properties);
-    if (!result.success) return;
+    if (!result.success) {
+      logger
+        .withFields({
+          event: 'code_review_github_publication_result_invalid',
+          sessionId,
+        })
+        .warn('GitHub review publication result rejected');
+      return;
+    }
     const fields = {
       event: 'code_review_github_publication_result',
       sessionId,

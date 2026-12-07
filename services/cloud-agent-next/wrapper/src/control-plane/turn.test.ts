@@ -4051,7 +4051,7 @@ describe('GitHub review publication recovery', () => {
     expect(JSON.stringify(publicationResults(h.frames))).not.toContain('99');
   });
 
-  it('reports prompted then sealed when the recovery turn still publishes nothing', async () => {
+  it('reports prompted then sealed when the publish tool was never called', async () => {
     const h = createHarness();
     const spec = reviewSpec();
     h.registerRoute(spec);
@@ -4104,6 +4104,132 @@ describe('GitHub review publication recovery', () => {
     expect(JSON.stringify(publicationResults(h.frames))).not.toContain(
       'transport closed unexpectedly'
     );
+  });
+
+  it('reports a completed call without a usable result as unverified, not absent', async () => {
+    const h = createHarness();
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(assistantMessage());
+    h.manager.observeKiloEvent(
+      publicationPart({ status: 'completed', output: '{"verified":false}' })
+    );
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(publicationResults(h.frames)).toEqual([
+      { signal: 'error', errorCode: 'unverified', recovery: 'prompted' },
+    ]);
+  });
+
+  it('reports an observed call without a terminal result as unverified, not absent', async () => {
+    const h = createHarness();
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(assistantMessage());
+    h.manager.observeKiloEvent(publicationPart({ status: 'running' }));
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(publicationResults(h.frames)).toEqual([
+      { signal: 'error', errorCode: 'unverified', recovery: 'prompted' },
+    ]);
+  });
+
+  it('reports a final sealed result when the recovery turn fails', async () => {
+    const h = createHarness();
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(publicationResults(h.frames)).toEqual([{ signal: 'absent', recovery: 'prompted' }]);
+
+    const errored = kilo2MessageActivity(
+      KILO_SESSION,
+      kilo2MessageSchema.parse({
+        id: 'msg_failed',
+        type: 'assistant',
+        time: { created: 1, completed: 2 },
+        error: { type: 'provider.unknown', message: 'Request failed' },
+      })
+    );
+    if (!errored) throw new Error('Expected assistant activity');
+    h.manager.observeActivity({
+      activity: { type: 'message', message: errored },
+      nativeRuntimeId: 'rt',
+      runtimeKey: runtimeKey(spec),
+    });
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'failed' }]);
+    expect(publicationResults(h.frames)).toEqual([
+      { signal: 'absent', recovery: 'prompted' },
+      { signal: 'absent', recovery: 'sealed' },
+    ]);
+  });
+
+  it('reports a final sealed result when a v1 recovery turn fails', async () => {
+    const h = createHarness({ nativeDrain: false });
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(publicationResults(h.frames)).toEqual([{ signal: 'absent', recovery: 'prompted' }]);
+
+    h.manager.observeKiloEvent(
+      kiloEvent('message.updated', {
+        info: {
+          sessionID: KILO_SESSION,
+          id: 'msg_failed',
+          role: 'assistant',
+          error: {
+            name: 'APIError',
+            data: { statusCode: 503, message: 'Assistant service is unavailable' },
+          },
+        },
+      })
+    );
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'failed' }]);
+    expect(publicationResults(h.frames)).toEqual([
+      { signal: 'absent', recovery: 'prompted' },
+      { signal: 'absent', recovery: 'sealed' },
+    ]);
+  });
+
+  it('keeps a verified signal when the turn settles as failed before recovery', async () => {
+    const h = createHarness();
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    publish(h.manager, '{"verified":true,"commentId":99}');
+    const errored = kilo2MessageActivity(
+      KILO_SESSION,
+      kilo2MessageSchema.parse({
+        id: 'msg_failed',
+        type: 'assistant',
+        time: { created: 3, completed: 4 },
+        error: { type: 'provider.unknown', message: 'Request failed' },
+      })
+    );
+    if (!errored) throw new Error('Expected assistant activity');
+    h.manager.observeActivity({
+      activity: { type: 'message', message: errored },
+      nativeRuntimeId: 'rt',
+      runtimeKey: runtimeKey(spec),
+    });
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'failed' }]);
+    expect(publicationResults(h.frames)).toEqual([{ signal: 'verified', recovery: 'sealed' }]);
   });
 
   it.each([

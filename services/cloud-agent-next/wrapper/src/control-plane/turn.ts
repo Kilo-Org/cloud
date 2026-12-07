@@ -497,6 +497,9 @@ export function createTurnManager(deps: TurnManagerDeps) {
     reason?: string,
     facts?: Pick<ControlPlaneOutcome, 'assistantReason' | 'providerOwnership'>
   ): void {
+    // A turn can settle without another recovery decision; report the final
+    // result before the outcome so a failed recovery never leaves only a prompt.
+    turn.publication?.finalizeResult();
     // Name the last prompt the wrapper RECEIVED. For a failure that settles a
     // queued-but-unsent prompt too, so it cannot sit accepted until the
     // backstop; for `completed` this is safe because completion requires every

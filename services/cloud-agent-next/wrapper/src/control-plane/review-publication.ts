@@ -5,6 +5,7 @@ import {
   decidePublicationRecovery,
   isVerifiedPublicationSignal,
   messageInfoReportsAssistantError,
+  observesPublicationToolCall,
   publicationSignalClass,
   type PublicationRecoveryDecision,
   type PublicationRecoverySignal,
@@ -41,6 +42,8 @@ export function createReviewPublication(input: {
   let failure: unknown;
   let unverifiedWarned = false;
   let reported: CodeReviewPublicationResult | undefined;
+  /** The publish tool was seen in any status; only then can a null signal mean a failed call. */
+  let observedCall = false;
   let assistantMessage: { id: string; created?: number } | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const abort = new AbortController();
@@ -60,7 +63,7 @@ export function createReviewPublication(input: {
    */
   function reportDecision(decision: PublicationRecoveryDecision) {
     if (input.target === undefined) return;
-    const classified = publicationSignalClass(signal);
+    const classified = publicationSignalClass(signal, observedCall);
     const result: CodeReviewPublicationResult =
       classified.signal === 'error'
         ? {
@@ -83,7 +86,20 @@ export function createReviewPublication(input: {
     input.report(result);
   }
 
+  /**
+   * Reports the final sealed result before the turn settles. A failed or
+   * cancelled turn can settle without another recovery decision, so this keeps
+   * one unambiguous final row after any earlier `prompted` row. It changes no
+   * recovery state, prompt or submission.
+   */
+  function finalizeResult() {
+    if (reported?.recovery === 'sealed') return;
+    reportDecision('seal');
+  }
+
   return {
+    /** Reports the final sealed result; recovery behavior is unchanged. */
+    finalizeResult,
     /** Turn lifecycle events: `session.turn.open` and `session.turn.close`. */
     observe(type: string) {
       if (state === 'abandoned') return;
@@ -124,12 +140,16 @@ export function createReviewPublication(input: {
       }
       const messageId = activity.type === 'part' ? activity.part.messageId : activity.messageId;
       if (messages.get(messageId)?.role !== 'assistant') return;
-      if (!isVerifiedPublicationSignal(signal) && activity.type === 'part' && activity.part.tool) {
-        const result =
-          gitlabTarget === undefined
-            ? classifyPublicationToolPart(activity.part.tool)
-            : classifyGitLabPublicationToolPart(activity.part.tool, gitlabTarget);
-        if (result) signal = result;
+      if (activity.type === 'part' && activity.part.tool) {
+        if (gitlabTarget === undefined && observesPublicationToolCall(activity.part.tool))
+          observedCall = true;
+        if (!isVerifiedPublicationSignal(signal)) {
+          const result =
+            gitlabTarget === undefined
+              ? classifyPublicationToolPart(activity.part.tool)
+              : classifyGitLabPublicationToolPart(activity.part.tool, gitlabTarget);
+          if (result) signal = result;
+        }
       }
       if (messageId !== assistantMessage?.id) return;
       if (activity.type === 'delta') {

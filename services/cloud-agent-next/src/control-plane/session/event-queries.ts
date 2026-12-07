@@ -164,9 +164,7 @@ export function createSessionEventQueries(
     );
   }
 
-  function isPrunableCountState(
-    value: unknown
-  ): value is { count: number; latestEventId: number } {
+  function isPrunableCountState(value: unknown): value is { count: number; latestEventId: number } {
     return (
       typeof value === 'object' &&
       value !== null &&

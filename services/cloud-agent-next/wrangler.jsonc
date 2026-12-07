@@ -66,6 +66,7 @@
     "GITHUB_LITE_APP_SLUG": "kiloconnect-lite",
     "GITHUB_LITE_APP_BOT_USER_ID": "257753004",
     "WORKER_URL": "https://cloud-agent-next.kilosessions.ai",
+    "R2_ENDPOINT": "https://e115e769bcdd4c3d66af59d3332cb394.r2.cloudflarestorage.com",
     "CLI_TIMEOUT_SECONDS": "900",
     "REAPER_INTERVAL_MS": "300000",
     "R2_ATTACHMENTS_BUCKET": "cloud-agent-attachments",
@@ -195,16 +196,6 @@
       "service": "uts",
       "entrypoint": "TicketRedeemer",
       "props": { "caller": "cloud-agent-next" },
-    },
-  ],
-  // Retained for the non-production legacy arms; production reads the STS bundle and the policy
-  // no longer grants INTERNAL_API_SECRET. A shared-key rollback must restore that grant in
-  // services/sts/policy/cloud-agent-next.yaml and deploy it first (src/secrets.ts).
-  "secrets_store_secrets": [
-    {
-      "binding": "INTERNAL_API_SECRET_PROD",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "INTERNAL_API_SECRET_PROD",
     },
   ],
   /**

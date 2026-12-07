@@ -23,6 +23,11 @@ describe('git-token-service wrangler.jsonc', () => {
     expect(production.vars?.INTERNAL_CREDENTIAL_ACCEPT).toBe('sts-only');
     expect(production.vars?.GIT_TOKEN_DEV_SECRET_BINDINGS).toBeUndefined();
     expect(production.vars?.SECRETS_COMPARE_ENABLED).toBeUndefined();
+    expect(production.vars).toMatchObject({
+      GITHUB_APP_ID: '2193792',
+      GITHUB_APP_CLIENT_ID: 'Iv23liqBUYl6hSadD9Us',
+      GITHUB_LITE_APP_ID: '2745442',
+    });
     expect(production.routes).toEqual([
       { pattern: PRODUCTION_HOST, zone_name: 'kilosessions.ai', custom_domain: true },
     ]);
@@ -51,6 +56,9 @@ describe('git-token-service wrangler.jsonc', () => {
     expect(dev.vars?.GIT_TOKEN_DEV_SECRET_BINDINGS).toBe('true');
     expect(dev.vars?.WORKER_ENV).toBe('development');
     expect(dev.vars?.SECRETS_COMPARE_ENABLED).toBeUndefined();
+    expect(dev.vars?.GITHUB_APP_ID).toBeUndefined();
+    expect(dev.vars?.GITHUB_APP_CLIENT_ID).toBeUndefined();
+    expect(dev.vars?.GITHUB_LITE_APP_ID).toBeUndefined();
 
     const rendered = JSON.stringify(dev);
     for (const absentValue of [

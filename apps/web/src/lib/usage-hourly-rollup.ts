@@ -1,4 +1,4 @@
-import { and, eq, gte, lte, sql } from 'drizzle-orm';
+import { and, gte, lte, sql } from 'drizzle-orm';
 
 import { usage_hourly, usage_hourly_hours } from '@kilocode/db/schema';
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
@@ -287,6 +287,21 @@ function postgresErrorCode(error: unknown): string | null {
   return null;
 }
 
+/** Orders by organization, personal usage first, then by user, usage without one last. */
+function compareByScope(a: UsageHourlyKey, b: UsageHourlyKey): number {
+  return (
+    compareNullable(a.organization_numeric_id, b.organization_numeric_id, 'first') ||
+    compareNullable(a.user_numeric_id, b.user_numeric_id, 'last')
+  );
+}
+
+function compareNullable(a: number | null, b: number | null, nulls: 'first' | 'last'): number {
+  if (a === b) return 0;
+  if (a === null) return nulls === 'first' ? -1 : 1;
+  if (b === null) return nulls === 'first' ? 1 : -1;
+  return a - b;
+}
+
 /**
  * Aggregates one UTC hour of usage 5 minutes at a time, then replaces that
  * hour's rollup rows and records the hour in one transaction. `hourStart` is
@@ -365,7 +380,10 @@ export async function rebuildUsageHourlyHour(
       const idOf = (ids: Map<string, number>, value: string | null) =>
         value === null ? null : (ids.get(value) ?? null);
 
-      const values = merged.map(row => ({
+      // Reads are scoped by organization or user. Inserting in that order keeps
+      // a scope's rows from one hour on few heap pages, instead of scattered
+      // among every other scope's.
+      const values = merged.toSorted(compareByScope).map(row => ({
         hour: hourStart,
         input_tokens: row.input_tokens,
         output_tokens: row.output_tokens,
@@ -394,15 +412,11 @@ export async function rebuildUsageHourlyHour(
         is_free: row.is_free,
       }));
 
-      // An hour's rows commit together with its `usage_hourly_hours` row, so an
-      // unrecorded hour has no rows and its first build skips the delete.
-      const [recorded] = await tx
-        .select({ hour: usage_hourly_hours.hour })
-        .from(usage_hourly_hours)
-        .where(eq(usage_hourly_hours.hour, hourStart));
-      if (recorded) {
-        await tx.execute(sql`DELETE FROM usage_hourly WHERE hour = ${hourStart}`);
-      }
+      // The delete always runs, even for an hour without a `usage_hourly_hours`
+      // row, so a missing row cannot make a rebuild duplicate the hour. On a
+      // first build it matches nothing and, through the BRIN index on `hour`,
+      // only scans the partition's not yet summarized tail.
+      await tx.execute(sql`DELETE FROM usage_hourly WHERE hour = ${hourStart}`);
       for (let index = 0; index < values.length; index += INSERT_BATCH_SIZE) {
         await tx.insert(usage_hourly).values(values.slice(index, index + INSERT_BATCH_SIZE));
       }

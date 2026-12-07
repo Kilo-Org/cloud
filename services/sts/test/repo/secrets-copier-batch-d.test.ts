@@ -4,13 +4,9 @@ import { describe, expect, it } from 'vitest';
 import { experimental_readRawConfig } from 'wrangler';
 import { readGitTokenServiceSecret } from '../../../git-token-service/src/secrets';
 import { readKiloChatSecret } from '../../../kilo-chat/src/secrets';
-import {
-  BINDINGS as sessionIngestBindings,
-  readSessionIngestSecret,
-} from '../../../session-ingest/src/secrets';
-import { testSts as sessionIngestSts } from '../../../session-ingest/src/sts-test-fixture';
+import { readSessionIngestSecret } from '../../../session-ingest/src/secrets';
 import { PolicySchema, type Policy } from '../../src/policy/schema';
-import { repoRoot, SHARED_SECRET_NAMES, shippedPolicyDocuments } from './repo';
+import { repoRoot, shippedPolicyDocuments } from './repo';
 import { parseWorkerConfig } from './worker-configs';
 import { testBundle } from '../worker-bundle-fixture';
 
@@ -22,10 +18,6 @@ type CopierRow = {
   workload: string;
   /** The binding the Worker reads today, and the name the copier keeps or retires. */
   oldBinding: string;
-  /** The Secrets Store `secret_name` behind that binding, or `—` for a plain Worker secret. */
-  storeSecretName: string;
-  /** The STS bundle name, which is also the Infisical key in the target path below. */
-  stsLookup: string;
   /** The entry services/sts/policy/<workload>.yaml grants. */
   policyEntry: string;
 };
@@ -47,11 +39,6 @@ type WorkerUnderTest<N extends string> = {
    * them and the table does not carry them.
    */
   identifierStoreBindings?: readonly string[];
-  /**
-   * Bindings the manifest keeps for a retired grant: the policy no longer grants the name and the
-   * reader no longer serves it, but the Secrets Store item stays until its deletion pass.
-   */
-  retired?: readonly string[];
 };
 
 /**
@@ -98,12 +85,7 @@ async function proveWorker<N extends string>(worker: WorkerUnderTest<N>): Promis
   for (const name of worker.names) {
     let binding: string;
     if (worker.reader.source === 'sts') {
-      // The retired binding remains in the manifest under the same name as the bundle key.
       binding = name;
-      expect(
-        storeEntries.map(entry => entry.binding),
-        `${worker.workload}: ${name}`
-      ).toContain(binding);
       const bundle = testBundle(worker.workload, { [name]: `sentinel:${name}` });
       await expect(
         worker.reader.read({ STS: { getBundle: async () => bundle } }, name)
@@ -127,14 +109,9 @@ async function proveWorker<N extends string>(worker: WorkerUnderTest<N>): Promis
 
     // A credential is never a var: a var is plaintext in the manifest and no reader maps it.
     expect(vars, `${worker.workload}: ${name}`).not.toContain(binding);
-    const entry = storeEntries.find(candidate => candidate.binding === binding);
     rows.push({
       workload: worker.workload,
       oldBinding: binding,
-      storeSecretName: entry?.secret_name ?? '—',
-      stsLookup: SHARED_SECRET_NAMES.includes(name)
-        ? `/shared/${name}`
-        : `/workloads/${worker.workload}/${name}`,
       policyEntry: name,
     });
   }
@@ -144,7 +121,6 @@ async function proveWorker<N extends string>(worker: WorkerUnderTest<N>): Promis
   expect(new Set(rows.map(row => row.oldBinding)).size, worker.workload).toBe(rows.length);
   const identifierBindings = worker.identifierStoreBindings ?? [];
   for (const entry of storeEntries) {
-    if (worker.retired?.includes(entry.binding)) continue;
     expect(
       [...rows.map(row => row.oldBinding), ...identifierBindings],
       `${worker.workload}: ${entry.binding}`
@@ -169,17 +145,7 @@ describe('the secrets copier table for batch D', () => {
       workload: 'session-ingest',
       configPath: 'services/session-ingest/wrangler.jsonc',
       names: ['NEXTAUTH_SECRET', 'SESSION_SHARE_JWT_SECRET'],
-      // Production admits only the CLOUD_AGENT_NEXT binding, so it reads no shared internal
-      // secret; the store entry stays until the deletion pass and serves no read.
-      retired: ['INTERNAL_API_SECRET_PROD'],
-      reader: {
-        source: 'legacy',
-        read: async (env, name) => {
-          const value = env[sessionIngestBindings[name]];
-          if (value === undefined) throw new Error('No matching manifest binding');
-          return readSessionIngestSecret({ STS: sessionIngestSts({ [name]: value }) }, name);
-        },
-      },
+      reader: { source: 'sts', read: readSessionIngestSecret },
     });
     const kiloChat = await proveWorker({
       workload: 'kilo-chat',
@@ -190,9 +156,6 @@ describe('the secrets copier table for batch D', () => {
         'R2_ACCESS_KEY_ID',
         'R2_SECRET_ACCESS_KEY',
       ],
-      // Production pins the internal route to STS; the retained store entry serves the local
-      // profile only.
-      retired: ['INTERNAL_API_SECRET'],
       reader: { source: 'sts', read: readKiloChatSecret },
     });
     const gitTokenService = await proveWorker({

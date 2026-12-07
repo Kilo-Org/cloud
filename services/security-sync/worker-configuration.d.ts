@@ -63,7 +63,7 @@ declare module 'cloudflare:workers' {
 }
 
 declare type CloudflareEnv = {
-  INTERNAL_API_SECRET: SecretBinding;
+  INTERNAL_API_SECRET?: SecretBinding;
   /**
    * Production and the isolated local renderer bind STS; raw `env.dev` does not. The binding
    * serves runtime bundle reads and the optional Web service-token mints.

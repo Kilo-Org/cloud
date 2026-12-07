@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type RetryOutcome =
-  | { outcome: 'retried' | 'already_in_flight' }
+  | { outcome: 'retried' | 'already_in_flight' | 'active_review' }
   | { outcome: 'still_failed'; errorMessage: string | null }
   | {
       outcome: 'refused';
@@ -757,6 +757,24 @@ describe('recoverMissedReviews', () => {
       reviewsRetried: 0,
       reviewsStarted: 0,
       skippedExisting: 1,
+      providerFailures: 0,
+    });
+  });
+
+  it('reports a retry blocked by an active review as a skip, not a failure', async () => {
+    mockFindExistingReview.mockResolvedValue({
+      id: 'review-1',
+      status: 'failed',
+      terminal_reason: 'assistant_timeout',
+    });
+    mockRetryFailedCodeReview.mockResolvedValue({ outcome: 'active_review' });
+
+    const summary = await recoverMissedReviews({ now: FROZEN_NOW });
+
+    expect(summary).toMatchObject({
+      reviewsRetried: 0,
+      reviewsStarted: 0,
+      skippedActiveReview: 1,
       providerFailures: 0,
     });
   });

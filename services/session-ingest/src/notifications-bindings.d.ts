@@ -5,10 +5,17 @@
 // workerd runtime that collides with `@cloudflare/workers-types`. So declare the
 // global `Env` those modules expect: this package's bindings plus the
 // notifications-only ones they touch.
+//
+// `CloudflareBindings` types a service binding as a plain `Service`; notifications
+// reads the STS and UTS-feed RPC methods, so those two keep the source-owned types.
 import type { NotificationChannelDO } from '../../notifications/src/index';
+import type { BundleBinding } from '@kilocode/secrets-client';
+import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
+import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
 
 declare global {
-  interface Env extends CloudflareBindings {
+  type Env = Omit<CloudflareBindings, 'STS' | 'UTS_FEED' | 'HYPERDRIVE'> & {
+    HYPERDRIVE: Hyperdrive;
     WORKER_ENV: string;
     KILO_WEB_API_BASE_URL: string;
     NEXTAUTH_SECRET: SecretsStoreSecret;
@@ -19,10 +26,14 @@ declare global {
     EVENT_SERVICE: Fetcher & {
       isUserInContext(userId: string, context: string): Promise<boolean>;
     };
+    STS?: BundleBinding & {
+      mintTokens(request: MintRequest): Promise<MintResult>;
+    };
+    UTS_FEED?: UtsFeedBinding;
     PUSH_SINK_MODE?: string;
     APNS_TEAM_ID?: string;
     APNS_KEY_ID?: string;
     APNS_TOPIC?: string;
     APNS_PRIVATE_KEY?: SecretsStoreSecret;
-  }
+  };
 }

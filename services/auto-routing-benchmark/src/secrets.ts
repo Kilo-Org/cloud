@@ -7,7 +7,7 @@ import { honoExecutionCtx, type StsBinding } from '@kilocode/worker-utils/sts-se
 
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
- * environment suffix) mapped to the Secrets Store binding the production manifest still holds.
+ * environment suffix).
  * `OPENROUTER_API_KEY` resolves from `/shared`; `BENCHMARK_CASE_CAPABILITY_SECRET` is this
  * workload's own credential from `/workloads/auto-routing-benchmark` and has no Secrets Store
  * binding, so STS holds its only copy. services/sts/policy/auto-routing-benchmark.yaml grants
@@ -18,9 +18,6 @@ import { honoExecutionCtx, type StsBinding } from '@kilocode/worker-utils/sts-se
  * signs the gateway assignment with it. It never verifies a case capability; only
  * `BENCHMARK_CASE_CAPABILITY_SECRET` does. Production pins the gateway arm to STS, so the policy
  * no longer grants the name.
- *
- * Nothing reads the bindings below in production: the policy/reader name check and the copier
- * table's retained entries still track them.
  */
 export const BINDINGS = {
   BENCHMARK_CASE_CAPABILITY_SECRET: 'BENCHMARK_CASE_CAPABILITY_SECRET',

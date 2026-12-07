@@ -691,6 +691,22 @@ export const codeReviewRouter = createTRPCRouter({
           });
         }
 
+        if (retry.outcome === 'active_review') {
+          // A manual refusal resolves as a conflict, which production tRPC does
+          // not log. Emit a stable event so the refusal is countable in Axiom;
+          // it carries no review, user or organization identifiers.
+          logExceptInTest(
+            JSON.stringify({
+              event: 'code_review.retrigger_active_review',
+              platform: review.platform,
+            })
+          );
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message: 'A code review is already in progress for this pull request.',
+          });
+        }
+
         if (retry.outcome === 'still_failed') {
           return failureResult(retry.errorMessage ?? 'The code review retry did not start');
         }

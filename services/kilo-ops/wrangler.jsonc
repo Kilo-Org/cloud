@@ -72,19 +72,6 @@
     },
   ],
 
-  "secrets_store_secrets": [
-    {
-      "binding": "CF_ANALYTICS_API_KEY",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "O11Y_CF_AE_API_TOKEN",
-    },
-    {
-      "binding": "GF_SECRET_KEY",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "GF_SECRET_KEY",
-    },
-  ],
-
   "dev": {
     "port": 8780,
   },

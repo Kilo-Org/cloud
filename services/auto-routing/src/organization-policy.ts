@@ -18,7 +18,7 @@ const DENIED_MODELS_TOKEN_WAIT_MS = 750;
 const DENIED_MODELS_ATTEMPTS = 2;
 const DENIED_MODELS_STS_ORIGIN = 'https://ai-gateway.kilo.ai';
 
-type GatewayPolicyEnv = Pick<Env, 'INTERNAL_API_SECRET_PROD' | 'KILO_AI_GATEWAY_BASE_URL'> & {
+type GatewayPolicyEnv = Pick<Env, 'KILO_AI_GATEWAY_BASE_URL'> & {
   AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH?: string;
   STS_ENVIRONMENT?: string;
   STS?: MintBinding & BundleBinding;

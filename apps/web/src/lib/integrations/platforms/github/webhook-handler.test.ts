@@ -71,6 +71,7 @@ jest.mock('@/lib/integrations/db/platform-integrations', () => ({
 
 jest.mock('@/lib/integrations/db/webhook-events', () => ({
   logWebhookEvent: (data: unknown) => mockLogWebhookEvent(data),
+  releaseWebhookEvent: jest.fn(),
   updateWebhookEvent: (eventId: string, updates: unknown) =>
     mockUpdateWebhookEvent(eventId, updates),
 }));

@@ -36,7 +36,11 @@ import {
 import { PLATFORM, GITHUB_EVENT, GITHUB_ACTION } from '@/lib/integrations/core/constants';
 import { handleGitHubReviewCommentReply } from '@/lib/code-reviews/review-memory/github-feedback';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import { logWebhookEvent, updateWebhookEvent } from '@/lib/integrations/db/webhook-events';
+import {
+  logWebhookEvent,
+  releaseWebhookEvent,
+  updateWebhookEvent,
+} from '@/lib/integrations/db/webhook-events';
 import type { Owner } from '@/lib/integrations/core/types';
 import type { GitHubAppType } from './app-selector';
 import { revokeStoredGitHubUserAuthorization } from './user-authorization';
@@ -751,6 +755,21 @@ export async function handleGitHubWebhook(
       }
 
       const result = await handlePullRequest(parseResult.data, integration);
+
+      // The review path answers 503 only when GitHub could not confirm the
+      // pull request head, and it has made no change by then. Release the
+      // delivery claim so GitHub's retry is processed instead of being
+      // answered as a duplicate.
+      if (result.status === 503) {
+        if (logResult.webhookEvent) {
+          try {
+            await releaseWebhookEvent(logResult.webhookEvent, eventSignature);
+          } catch (error) {
+            logExceptInTest(`Error releasing webhook event${logSuffix}:`, error);
+          }
+        }
+        return result;
+      }
 
       // Mark webhook event as processed. `cli_session_pr_upsert` is logged
       // optimistically — the upsert runs in after() so it may not have

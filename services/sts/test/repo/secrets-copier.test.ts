@@ -33,8 +33,6 @@ type CopierRow = {
   workload: string;
   /** The binding the Worker reads today, and the name the copier keeps or retires. */
   oldBinding: string;
-  /** The Secrets Store `secret_name` behind that binding, or `—` for a plain Worker secret. */
-  storeSecretName: string;
   /** The STS bundle name, which is also the Infisical key, and the path the copier copies into. */
   stsLookup: string;
   /** The entry services/sts/policy/<workload>.yaml grants. */
@@ -91,34 +89,12 @@ async function proveWorker<N extends string>(worker: {
   configPath: string;
   /** The reader's own name union; a name outside it is a type error here, not a runtime failure. */
   names: readonly N[];
-  /**
-   * A name a deployment this one replaces still reads through the Secrets Store binding the
-   * manifest keeps: the policy and the copier table keep both until that artifact leaves the
-   * approved rollback set, but the current reader does not serve the name.
-   */
-  rollback?: readonly { name: string; binding: string }[];
   plainBindings?: Partial<Record<N, string>>;
-  /**
-   * Bindings the manifest keeps for a grant the policy no longer carries: no row serves the name,
-   * but the Secrets Store item stays until its deletion pass.
-   */
-  retired?: readonly string[];
-  /**
-   * Retired store entries pinned in full (binding, store_id, secret_name), so a repointed binding
-   * or store item fails here instead of passing by binding name alone.
-   */
-  retainedStoreEntries?: readonly {
-    binding: string;
-    store_id: string;
-    secret_name: string;
-  }[];
   read: (env: Record<string, string>, name: N) => Promise<string>;
 }): Promise<CopierRow[]> {
   const policy = shippedPolicies().get(worker.workload);
   if (policy === undefined) throw new Error(`no shipped policy for ${worker.workload}`);
-  expect([...policy.secrets].sort(), worker.workload).toEqual(
-    [...worker.names, ...(worker.rollback ?? []).map(row => row.name)].sort()
-  );
+  expect([...policy.secrets].sort(), worker.workload).toEqual([...worker.names].sort());
   for (const name of worker.names) {
     expect(name, `${worker.workload}: ${name}`).toMatch(/^[A-Z][A-Z0-9_]*$/);
     expect(name, `${worker.workload}: ${name}`).not.toMatch(ENVIRONMENT_SUFFIX);
@@ -167,27 +143,7 @@ async function proveWorker<N extends string>(worker: {
     rows.push({
       workload: worker.workload,
       oldBinding: binding,
-      storeSecretName: entry?.secret_name ?? '—',
       stsLookup: shared ? `/shared/${name}` : `/workloads/${worker.workload}/${name}`,
-      policyEntry: name,
-    });
-  }
-
-  for (const { name, binding } of worker.rollback ?? []) {
-    const entry = storeEntries.find(candidate => candidate.binding === binding);
-    if (entry === undefined) {
-      throw new Error(`no store entry for ${worker.workload}: ${binding}`);
-    }
-    expect([binding, `${binding}_PROD`], `${worker.workload}: ${name}`).toContain(
-      entry.secret_name
-    );
-    rows.push({
-      workload: worker.workload,
-      oldBinding: binding,
-      storeSecretName: entry.secret_name,
-      stsLookup: SHARED_SECRET_NAMES.includes(name)
-        ? `/shared/${name}`
-        : `/workloads/${worker.workload}/${name}`,
       policyEntry: name,
     });
   }
@@ -195,16 +151,7 @@ async function proveWorker<N extends string>(worker: {
   // One-to-one: no two policy entries share a binding, and the manifest holds no Secrets Store
   // binding the reader does not serve.
   expect(new Set(rows.map(row => row.oldBinding)).size, worker.workload).toBe(rows.length);
-  const retained = worker.retainedStoreEntries ?? [];
-  for (const expected of retained) {
-    expect(
-      storeEntries.find(candidate => candidate.binding === expected.binding),
-      `${worker.workload}: ${expected.binding}`
-    ).toEqual(expected);
-  }
   for (const entry of storeEntries) {
-    if (worker.retired?.includes(entry.binding)) continue;
-    if (retained.some(expected => expected.binding === entry.binding)) continue;
     expect(
       rows.map(row => row.oldBinding),
       `${worker.workload}: ${entry.binding}`
@@ -220,9 +167,6 @@ describe('the secrets copier table for the Workers that read STS', () => {
         workload: 'session-sync',
         configPath: 'services/session-sync/wrangler.jsonc',
         names: ['NEXTAUTH_SECRET', 'SESSION_SYNC_SECRET'],
-        // The erasure route stopped reading the shared internal secret (#13653); its Secrets
-        // Store binding stays until the separate deletion pass.
-        retired: ['INTERNAL_API_SECRET_PROD'],
         read: (env, name) => readSessionSyncSecret({ ...env, ENVIRONMENT: 'staging' }, name),
       })),
       ...(await proveWorker({
@@ -250,9 +194,6 @@ describe('the secrets copier table for the Workers that read STS', () => {
         workload: 'kilo-ai-attribution',
         configPath: 'services/ai-attribution/wrangler.jsonc',
         names: ['NEXTAUTH_SECRET'],
-        // Production pins /admin/* to STS, so no path reads the shared admin secret; the Store
-        // item stays for the non-production arm until its deletion pass.
-        retired: ['ADMIN_SECRET'],
         read: (env, name) => readAiAttributionSecret({ ...env, ENVIRONMENT: 'development' }, name),
       })),
       ...(await proveWorker({
@@ -264,9 +205,6 @@ describe('the secrets copier table for the Workers that read STS', () => {
           'NEXTAUTH_SECRET',
           'AUTO_ROUTING_DECISION_SECRET',
         ],
-        // Production pins every sender edge to STS, so it reads no shared internal secret; the
-        // store entry stays until the deletion pass and serves no read.
-        retired: ['INTERNAL_API_SECRET_PROD'],
         // The production reader serves only the STS bundle. The manifest binding each name maps
         // to is the declared `BINDINGS` row, so the probe answers exactly one candidate.
         read: async (env, name) => {
@@ -279,22 +217,6 @@ describe('the secrets copier table for the Workers that read STS', () => {
         workload: 'auto-routing-benchmark',
         configPath: 'services/auto-routing-benchmark/wrangler.jsonc',
         names: ['OPENROUTER_API_KEY', 'BENCHMARK_CASE_CAPABILITY_SECRET'],
-        // Production mints every bot token at UTS and pins BENCHMARK_BOT_MINT_SENDER_AUTH=sts,
-        // so only the non-production legacy Web-mint arm reads the shared mint secret.
-        // Production pins BENCHMARK_CASE_GATEWAY_AUTH=sts, so no production path reads the
-        // shared internal secret either; only the non-production legacy gateway arm does.
-        retainedStoreEntries: [
-          {
-            binding: 'INTERNAL_API_SECRET_PROD',
-            store_id: '342a86d9e3a94da698e82d0c6e2a36f0',
-            secret_name: 'INTERNAL_API_SECRET_PROD',
-          },
-          {
-            binding: 'BOT_TOKEN_MINT_SECRET',
-            store_id: '342a86d9e3a94da698e82d0c6e2a36f0',
-            secret_name: 'BOT_TOKEN_MINT_SECRET',
-          },
-        ],
         // The production reader serves only the STS bundle. The manifest binding each name maps
         // to is the declared `BINDINGS` row, so the probe answers exactly one candidate.
         read: async (env, name) => {
@@ -307,14 +229,17 @@ describe('the secrets copier table for the Workers that read STS', () => {
         workload: 'cloudflare-scim-sync',
         configPath: 'services/scim-sync/wrangler.jsonc',
         names: ['WORKOS_API_KEY', 'WORKOS_CLIENT_ID'],
-        retired: ['INTERNAL_API_SECRET'],
         read: (env, name) => readScimSyncSecret({ ...env, ENVIRONMENT: 'staging' }, name),
       })),
       ...(await proveWorker({
         workload: 'kiloclaw-billing',
         configPath: 'services/kiloclaw-billing/wrangler.jsonc',
         names: ['INTERNAL_API_SECRET'],
-        read: readKiloclawBillingSecret,
+        read: async (env, name) => {
+          const value = env[name];
+          if (value === undefined) throw new Error('no matching manifest binding');
+          return readKiloclawBillingSecret({ STS: routingSts({ [name]: value }) }, name);
+        },
       })),
     ];
 
@@ -334,15 +259,5 @@ describe('the secrets copier table for the Workers that read STS', () => {
     expect(
       Object.fromEntries(rows.map(row => [`${row.workload}|${row.policyEntry}`, row.stsLookup]))
     ).toEqual(PUBLISHED_PATHS);
-    // The plain-Worker-secret rows and the store rows both appear: the table's second column must
-    // not claim a store item for a name the manifest does not bind one to.
-    expect(rows.filter(row => row.storeSecretName === '—').map(row => row.policyEntry)).toEqual([
-      'NEXTAUTH_SECRET',
-      'R2_ACCESS_KEY_ID',
-      'R2_SECRET_ACCESS_KEY',
-      'CODE_REVIEW_CALLBACK_TOKEN_SECRET',
-      'BENCHMARK_CASE_CAPABILITY_SECRET',
-      'INTERNAL_API_SECRET',
-    ]);
   });
 });

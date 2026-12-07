@@ -3078,8 +3078,7 @@ const hourlyUsageColumns = () => ({
 // No primary key or unique index over the dimensions. The rollup replaces each hour (delete, then
 // insert) under an advisory lock instead.
 //
-// Only add backfillable numeric measures here, mirrored in `usage_daily`; put new dimensions or
-// per-request data in a separate rollup. See "Usage rollups" in `packages/db/AGENTS.md`.
+// Read "Usage rollups" in `packages/db/AGENTS.md` before changing this table.
 export const usage_hourly = pgTable(
   'usage_hourly',
   {
@@ -12436,58 +12435,6 @@ export const enkrypt_usage_detector = pgTable(
   table => [uniqueIndex('UQ_enkrypt_usage_detector').on(table.detector)]
 );
 
-// LEGACY: replaced by `enkrypt_usage_v2`. Only the `enkrypt-usage-v2-migration` cron reads it, and it
-// moves every row into `enkrypt_usage_v2`. Drop it once that job reports nothing remaining.
-// Monthly created_at partitioning is defined in the migration; Drizzle cannot express it.
-export const enkrypt_usage = pgTable(
-  'enkrypt_usage',
-  {
-    id: uuid()
-      .notNull()
-      .default(sql`pg_catalog.gen_random_uuid()`),
-    organization_id: uuid().notNull(),
-    kilo_user_id: text().notNull(),
-    session_id: text(),
-    // Scans can commit before inference accounting, or reject a request without inference usage.
-    microdollar_usage_id: uuid(),
-    api_kind_id: integer()
-      .notNull()
-      .references(() => api_kind.api_kind_id),
-    decision_id: integer()
-      .notNull()
-      .references(() => enkrypt_usage_decision.decision_id),
-    enkrypt_credits_cost: real(),
-    charged_microdollars: bigint({ mode: 'number' }).notNull(),
-    // How long this Enkrypt call took, from sending the request until the response was read or the
-    // call failed.
-    added_latency_ms: integer(),
-    // Null on rows recorded before the output guardrail existed, which are all input guardrail calls.
-    guardrail_id: integer().references(() => enkrypt_usage_guardrail.guardrail_id),
-    // `enkrypt_usage_detector` ids of the detectors that fired on this call, blocking or log-only;
-    // null when none fired, the call failed, or the row predates the column. A log-only detection
-    // is an `allowed` row with detectors here. PostgreSQL cannot enforce foreign keys on array
-    // elements, so the writer resolves every id through the lookup table.
-    fired_detector_ids: integer().array(),
-    // Sizes in UTF-16 code units. `total_characters` is the text the scan covers: one of the
-    // request's tool definitions, its system prompt, or its conversation, each scanned by its own
-    // call, or the response. `scanned_characters` is what this call sent to Enkrypt: segments no
-    // cached verdict covers, packed into one call, with their separators and the headers of split
-    // segments. Parts that the verdict cache covers entirely make no call and have no row. Null on
-    // rows that predate them.
-    scanned_characters: integer(),
-    total_characters: integer(),
-    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
-  },
-  table => [
-    primaryKey({ columns: [table.id, table.created_at] }),
-    index('IDX_enkrypt_usage_organization_created_at').on(table.organization_id, table.created_at),
-    index('IDX_enkrypt_usage_user_created_at').on(table.kilo_user_id, table.created_at),
-    index('IDX_enkrypt_usage_microdollar_usage_id').on(table.microdollar_usage_id),
-  ]
-);
-
-export type EnkryptUsage = typeof enkrypt_usage.$inferSelect;
-
 // One row per Enkrypt guardrail call. Monthly range partitions on `created_at`, named
 // `enkrypt_usage_v2_YYYY_MM`, are created by the migration and kept ahead by the
 // `usage-partition-maintenance` cron; Drizzle cannot express partitioning.
@@ -12498,6 +12445,8 @@ export type EnkryptUsage = typeof enkrypt_usage.$inferSelect;
 // `user_numeric_id` to `kilocode_users`, `requested_model_id` to `usage_model`, `project_id` to
 // `usage_project`, `session_numeric_id` to `usage_session`, `decision_id` to
 // `enkrypt_usage_decision` and `guardrail_id` to `enkrypt_usage_guardrail`.
+//
+// Read "Enkrypt usage ledger" in `packages/db/AGENTS.md` before adding a column.
 export const enkrypt_usage_v2 = pgTable(
   'enkrypt_usage_v2',
   {

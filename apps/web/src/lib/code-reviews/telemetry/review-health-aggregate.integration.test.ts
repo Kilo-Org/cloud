@@ -198,7 +198,7 @@ describe('review health aggregate against the database', () => {
     );
     expect(firstReason).toMatchObject({ reason: 'sandbox_error', count: 1 });
 
-    expect(await resetCodeReviewForRetry(pendingId)).toBe(1);
+    expect(await resetCodeReviewForRetry(pendingId)).toEqual({ outcome: 'reset', count: 1 });
     await collectCodeReviewOutcome(new Date('2096-04-03T00:08:00.000Z'));
     const secondOutcome = outcomeRecords().find(
       record => record.observedAt === '2096-04-03T00:08:00.000Z'

@@ -61,10 +61,7 @@ function mintingSts(secrets: Record<string, string | undefined>) {
   };
 }
 
-type KvStub = Pick<
-  Env,
-  'AUTO_ROUTING_CONFIG' | 'BENCHMARK_SERVICE' | 'INTERNAL_API_SECRET_PROD' | 'STS'
->;
+type KvStub = Pick<Env, 'AUTO_ROUTING_CONFIG' | 'BENCHMARK_SERVICE' | 'STS'>;
 
 function makeEnv(
   kvValue: string | null,
@@ -99,9 +96,6 @@ function makeEnv(
               : { table: null, publishedAt: null },
         };
       },
-    },
-    INTERNAL_API_SECRET_PROD: {
-      get: async () => 'test-secret',
     },
     STS: mintingSts({ INTERNAL_API_SECRET: 'test-secret' }),
   } as unknown as KvStub;
@@ -138,7 +132,6 @@ describe('getRoutingTable', () => {
         put: async () => {},
       },
       BENCHMARK_SERVICE: { fetch: fetchSpy },
-      INTERNAL_API_SECRET_PROD: { get: async () => 'secret' },
       STS: mintingSts({ INTERNAL_API_SECRET: 'secret' }),
     } as unknown as KvStub;
 

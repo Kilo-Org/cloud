@@ -1,9 +1,15 @@
 import { type ByokPrivateProviderCredentials } from '@kilocode/db/schema-types';
 import { appendByokPrivateProviderApiPath } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider';
 import type { ImportedByokPrivateModel } from '@/lib/byok/types';
-import { resolveByokPrivateProviderUpstreamAuth } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/direct-provider';
+import {
+  ANTHROPIC_VERSION,
+  resolveByokPrivateProviderUpstreamAuth,
+  type ByokPrivateProviderUpstreamAuth,
+} from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/direct-provider';
 import {
   MAX_LISTED_MODELS,
+  field,
+  isJsonObject,
   modelEntries,
   parseByokPrivateProviderModelsResponse,
 } from '@/lib/byok/private-provider-models';
@@ -28,7 +34,6 @@ const MIN_PAGE_TIMEOUT_MS = 1_000;
 /** The page size asked for once an Anthropic-style list says there are more pages. */
 const MODEL_PAGE_SIZE = 1_000;
 const MAX_RESPONSE_BYTES = 5 * 1024 * 1024;
-const ANTHROPIC_VERSION = '2023-06-01';
 
 /** A failure whose message is safe to show to the organization member who configured the private provider. */
 export class ByokPrivateProviderRequestError extends Error {}
@@ -58,18 +63,17 @@ async function authorizedHeaders({
   url,
   method,
   body,
-  credentials,
+  auth,
   extraHeaders,
 }: {
   url: string;
   method: string;
   body: string;
-  credentials: ByokPrivateProviderCredentials;
+  auth: ByokPrivateProviderUpstreamAuth;
   extraHeaders: Record<string, string>;
 }): Promise<Headers> {
   const headers = new Headers({ accept: 'application/json' });
   if (body) headers.set('content-type', 'application/json');
-  const auth = await resolveByokPrivateProviderUpstreamAuth(credentials);
   if (auth.apiKeyHeader === 'x-api-key') {
     headers.set('x-api-key', auth.apiKey);
     headers.set('anthropic-version', ANTHROPIC_VERSION);
@@ -106,25 +110,26 @@ export type ByokPrivateProviderResponse = {
 };
 
 /**
- * Sends one request to an organization's private provider with its credentials, under the upstream URL
- * policy (`fetchWithUpstreamUrlPolicy`). The response is capped.
+ * Sends one request to an organization's private provider with its authentication
+ * (`resolveByokPrivateProviderUpstreamAuth`), under the upstream URL policy
+ * (`fetchWithUpstreamUrlPolicy`). The response is capped.
  */
 export async function fetchByokPrivateProvider({
   url,
   method,
   body = '',
-  credentials,
+  auth,
   headers: extraHeaders = {},
   timeoutMs = REQUEST_TIMEOUT_MS,
 }: {
   url: string;
   method: 'GET' | 'POST';
   body?: string;
-  credentials: ByokPrivateProviderCredentials;
+  auth: ByokPrivateProviderUpstreamAuth;
   headers?: Record<string, string>;
   timeoutMs?: number;
 }): Promise<ByokPrivateProviderResponse> {
-  const headers = await authorizedHeaders({ url, method, body, credentials, extraHeaders });
+  const headers = await authorizedHeaders({ url, method, body, auth, extraHeaders });
 
   let response: Response;
   try {
@@ -161,16 +166,8 @@ function parseJson(text: string): unknown {
   }
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 function stringField(value: unknown, ...path: string[]): string | undefined {
-  let current = value;
-  for (const key of path) {
-    if (!isRecord(current)) return undefined;
-    current = current[key];
-  }
+  const current = field(value, ...path);
   return typeof current === 'string' && current.trim() !== '' ? current.trim() : undefined;
 }
 
@@ -201,7 +198,7 @@ function nextModelsPageUrl({
       return undefined;
     }
   }
-  if (!isRecord(page) || page.has_more !== true) return null;
+  if (!isJsonObject(page) || page.has_more !== true) return null;
   const lastId = stringField(page, 'last_id');
   if (!lastId) return undefined;
   // Appended as text, so the base URL's own query is sent as it was entered.
@@ -222,6 +219,7 @@ export async function fetchByokPrivateProviderModels({
   baseUrl: string;
   credentials: ByokPrivateProviderCredentials;
 }): Promise<{ models: ImportedByokPrivateModel[]; truncated: boolean }> {
+  const auth = await resolveByokPrivateProviderUpstreamAuth(credentials);
   const deadline = Date.now() + MODEL_LIST_BUDGET_MS;
   const entries: unknown[] = [];
   const visited = new Set<string>();
@@ -236,7 +234,7 @@ export async function fetchByokPrivateProviderModels({
       const response = await fetchByokPrivateProvider({
         url,
         method: 'GET',
-        credentials,
+        auth,
         timeoutMs: Math.min(REQUEST_TIMEOUT_MS, deadline - Date.now()),
       });
       if (!response.ok) {

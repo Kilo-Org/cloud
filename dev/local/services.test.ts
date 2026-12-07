@@ -641,15 +641,6 @@ test('keeps the e2e internal secret out of the HTTP worker command string', () =
   assert.doesNotMatch(command, /E2E_INTERNAL_API_SECRET/);
 });
 
-test('preserves auto routing backend auth secret name', () => {
-  const service = getService('auto-routing');
-  const wranglerConfig = fs.readFileSync(`${service.dir}/wrangler.jsonc`, 'utf-8');
-
-  assert.match(wranglerConfig, /"binding": "INTERNAL_API_SECRET_PROD"/);
-  assert.match(wranglerConfig, /"secret_name": "INTERNAL_API_SECRET_PROD"/);
-  assert.doesNotMatch(wranglerConfig, /BACKEND_AUTH_TOKEN/);
-});
-
 test('runs the HTTP e2e Worker from the rendered local config', () => {
   const service = getService('cloud-agent-next-http');
   assert.equal(service.group, 'cloud-agent-next-http');

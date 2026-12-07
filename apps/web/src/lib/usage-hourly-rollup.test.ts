@@ -13,7 +13,6 @@ import {
   routing_model,
   routing_table_version,
   routing_variant,
-  usage_hourly,
   usage_hourly_hours,
 } from '@kilocode/db/schema';
 import {
@@ -595,6 +594,48 @@ describe('usage hourly rollup', () => {
     expect(rows.map(row => [row.model, row.request_count])).toEqual([['x'.repeat(256), 2]]);
   });
 
+  test("stores an hour's rows clustered by organization, then user", async () => {
+    const orgA = await createOrganization('Cluster Org A');
+    const orgB = await createOrganization('Cluster Org B');
+    const [second, third] = [await insertTestUser(), await insertTestUser()];
+    const numericIds = new Map(
+      (await db.select().from(organizations)).map(row => [row.id, row.organization_numeric_id])
+    );
+    // Seen in this order across the hour's slices, which is not the key order.
+    const usage: [string, { kilo_user_id?: string; organization_id?: string }][] = [
+      ['08:00', { kilo_user_id: second.id, organization_id: orgB.id }],
+      ['08:05', { kilo_user_id: 'anon:192.0.2.1' }],
+      ['08:10', { kilo_user_id: third.id, organization_id: orgA.id }],
+      ['08:15', { kilo_user_id: second.id }],
+      ['08:20', { organization_id: orgA.id }],
+      ['08:25', {}],
+      ['08:30', { kilo_user_id: third.id }],
+    ];
+    for (const [time, scope] of usage) {
+      await insertUsage({ created_at: `2026-11-10T${time}:00.000Z`, ...scope });
+    }
+
+    await rebuildUsageHourlyHour('2026-11-10T08:00:00.000Z', { db });
+
+    const result = await db.execute<{
+      organization_numeric_id: number | null;
+      user_numeric_id: number | null;
+    }>(sql`
+      SELECT organization_numeric_id, user_numeric_id FROM usage_hourly ORDER BY ctid
+    `);
+    const a = numericIds.get(orgA.id) as number;
+    const b = numericIds.get(orgB.id) as number;
+    expect(result.rows.map(row => [row.organization_numeric_id, row.user_numeric_id])).toEqual([
+      [null, userNumericId],
+      [null, second.user_numeric_id],
+      [null, third.user_numeric_id],
+      [null, null],
+      [a, userNumericId],
+      [a, third.user_numeric_id],
+      [b, second.user_numeric_id],
+    ]);
+  });
+
   test('keeps anonymous usage and usage of unknown users under a NULL user', async () => {
     await insertUsage({ created_at: '2026-11-10T08:00:00.000Z' });
     await insertUsage({
@@ -702,40 +743,19 @@ describe('usage hourly rollup', () => {
     });
   });
 
-  test('deletes an hour only when rebuilding a recorded one', async () => {
+  test('rebuilding an hour whose usage_hourly_hours row was deleted does not duplicate its rows', async () => {
     const hour = '2026-11-10T08:00:00.000Z';
-    // A row no build wrote: the first build must not run the delete, which
-    // without a recorded hour could only scan the partition for nothing.
-    await db.insert(usage_hourly).values({
-      hour,
-      input_tokens: 0,
-      output_tokens: 0,
-      cache_write_tokens: 0,
-      cache_hit_tokens: 0,
-      cost_microdollars: 0,
-      market_cost_microdollars: 0,
-      latency_ms_sum: 0,
-      generation_time_ms_sum: 0,
-      user_numeric_id: null,
-      request_count: 99,
-      error_count: 0,
-      cancelled_count: 0,
-      latency_count: 0,
-      generation_time_count: 0,
-      is_user_byok: false,
-      is_free: false,
-    });
     await insertUsage({ created_at: '2026-11-10T08:30:00.000Z' });
-    const requestCounts = async () =>
-      (await db.select({ requests: usage_hourly.request_count }).from(usage_hourly))
-        .map(row => row.requests)
-        .sort((a, b) => a - b);
-
+    await insertUsage({ created_at: '2026-11-10T08:40:00.000Z', requested_model: 'acme/other' });
     await rebuildUsageHourlyHour(hour, { db });
-    expect(await requestCounts()).toEqual([1, 99]);
+    const built = await rollupRows();
+    expect(built).toHaveLength(2);
 
+    await db.delete(usage_hourly_hours).where(eq(usage_hourly_hours.hour, hour));
     await rebuildUsageHourlyHour(hour, { db });
-    expect(await requestCounts()).toEqual([1]);
+
+    expect(await rollupRows()).toEqual(built);
+    expect(await recordedHours()).toEqual([{ hour, rows: 2 }]);
   });
 
   test('replaces the rows of a rebuilt hour without touching other hours', async () => {

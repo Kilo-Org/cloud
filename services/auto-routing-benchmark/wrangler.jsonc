@@ -51,16 +51,14 @@
     // example during a version rollout). Local dev overrides it via .dev.vars.
     "BENCH_RESULT_URL": "https://auto-routing-benchmark.kiloapps.io/container/case-result",
     // Every runtime secret read goes through the `STS` binding, in production and under
-    // `pnpm dev` (whose local renderer binds a local STS). The Secrets Store bindings below stay
-    // bound but no longer serve a read.
+    // `pnpm dev` (whose local renderer binds a local STS).
   },
   // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
   // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
   // auto-routing-benchmark.yaml grants BENCHMARK_CASE_CAPABILITY_SECRET and OPENROUTER_API_KEY,
   // the latter resolved from /shared. INTERNAL_API_SECRET serves only the non-production legacy
   // gateway arm and BOT_TOKEN_MINT_SECRET only the non-production legacy Web mint, so the policy
-  // no longer grants either. The Secrets Store bindings remain for rollback: a shared-key rollback
-  // must restore that grant and deploy it first (src/secrets.ts).
+  // no longer grants either. A shared-key rollback must restore the grant first.
   "services": [
     {
       "binding": "STS",
@@ -121,28 +119,5 @@
     // cache over this worker's D1. On publish we only DELETE the cached keys
     // (routing table + classifier winner) so the next read repopulates.
     { "binding": "AUTO_ROUTING_CONFIG", "id": "4316b8db31e347e19cfadad1b6386ad5" },
-  ],
-  // INTERNAL_API_SECRET_PROD stays bound as the post-cutover rollback copy the deletion pass
-  // owns; no read serves it. Production reads the STS bundle, whose policy no longer grants the
-  // name. A shared-key rollback must restore that grant in
-  // services/sts/policy/auto-routing-benchmark.yaml and deploy it first (src/secrets.ts).
-  "secrets_store_secrets": [
-    {
-      "binding": "INTERNAL_API_SECRET_PROD",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "INTERNAL_API_SECRET_PROD",
-    },
-    {
-      // Retained rollback copy for the legacy Web mint; production reads the STS bundle, whose
-      // policy no longer grants the name.
-      "binding": "BOT_TOKEN_MINT_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "BOT_TOKEN_MINT_SECRET",
-    },
-    {
-      "binding": "OPENROUTER_API_KEY",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "OPENROUTER_API_KEY",
-    },
   ],
 }

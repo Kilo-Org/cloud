@@ -661,15 +661,18 @@ export async function scheduleUtsAuthObservation(
 }
 
 /** Records the proof UTS observed in its own authenticated callback for this exact method. */
-export async function recordUtsSignInObservation(
+export async function persistUtsSignInProof(
+  tx: DrizzleTransaction,
   userId: string,
   method: Method,
   proof: UtsAuthMethodObservation
 ): Promise<void> {
-  const settlement = { userId, method, acceptedAt: new Date().toISOString(), enqueue: false };
-  await withWebAuthorityWriter(async tx => {
-    if (await lockProofOwner(tx, userId)) await persistAcceptedProof(tx, settlement, proof);
-  });
+  if (await lockProofOwner(tx, userId))
+    await persistAcceptedProof(
+      tx,
+      { userId, method, acceptedAt: new Date().toISOString(), enqueue: false },
+      proof
+    );
 }
 
 /** Registers post-response work only once legacy auth has accepted the operation. */

@@ -1,6 +1,6 @@
 import 'server-only';
 import { createHash } from 'node:crypto';
-import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import {
   kilocode_users,
   organization_memberships,
@@ -8,6 +8,7 @@ import {
   user_auth_provider,
   uts_auth_import_handoffs as proofHolds,
   uts_mailbox_proof_corrections,
+  uts_web_authority_outbox,
 } from '@kilocode/db/schema';
 import {
   isSoftDeletedBlockedReason,
@@ -96,6 +97,7 @@ export type AccountSnapshotRefusal =
         | 'sso_policy_misconfigured'
         | 'mailbox_proof_pending'
         | 'mailbox_proof_correction_pending'
+        | 'authority_effect_pending'
         | 'too_many_identities'
         | 'invalid_snapshot_contract'
         | 'too_many_passkeys'
@@ -126,6 +128,17 @@ type MirrorAccountRead = MirrorRead | { outcome: 'read_failed'; error: unknown }
 const METHOD_ROWS = 33;
 /** The passkey cap of the pre-mirror import, whose passkeys are not capped by the mirror limit. */
 const LEGACY_PASSKEY_CAP = 16;
+/**
+ * Effects that revoke credentials without changing the method set. One must settle before a mirror
+ * snapshot publishes, or its delayed delivery ends the sessions the replacement issues. A method
+ * removal is the opposite: the snapshot must publish first, because a removal that lands ahead of
+ * its replacement can quarantine an account whose last mirrored method it removes.
+ */
+const SESSION_ENDING_AUTHORITY_EFFECTS = [
+  'end-browser-sessions',
+  'end-device-sessions',
+  'revoke-api-credentials',
+] as const;
 
 type MethodChecks = { needsRegistration: boolean; refreshesPrimary: boolean; primaryEmail: string };
 
@@ -489,6 +502,11 @@ type SnapshotRows = {
   authority?: UserAuthorityRecord;
   user?: UserRow;
   correctionPending: boolean;
+  /**
+   * An undelivered session-ending authority effect. A mirror snapshot published before it settles
+   * could be followed by the delayed effect, which would end the sessions the snapshot issues.
+   */
+  pendingSessionEnd: boolean;
   sso?: SsoDomainAuthority;
   membershipRole?: string;
   methods: MethodRow[];
@@ -511,7 +529,7 @@ async function readSnapshotRows(
   const rows = new Map<string, SnapshotRows>(
     userIds.map(userId => [
       userId,
-      { correctionPending: false, methods: [], holds: [], passkeys: [] },
+      { correctionPending: false, pendingSessionEnd: false, methods: [], holds: [], passkeys: [] },
     ])
   );
   const ids = [...userIds];
@@ -542,6 +560,20 @@ async function readSnapshotRows(
   for (const correction of corrections) {
     rowsFor(rows, correction.userId).correctionPending = true;
   }
+  // Read in the snapshot's own repeatable-read transaction, so a snapshot that sees a bumped
+  // version also sees the effect enqueued with it. A dead effect can never be delivered.
+  const sessionEnds = await tx
+    .selectDistinct({ subject: uts_web_authority_outbox.subject })
+    .from(uts_web_authority_outbox)
+    .where(
+      and(
+        eq(uts_web_authority_outbox.stream, 'user'),
+        inArray(uts_web_authority_outbox.kind, SESSION_ENDING_AUTHORITY_EFFECTS),
+        isNull(uts_web_authority_outbox.dead_reason),
+        inArray(uts_web_authority_outbox.subject, ids)
+      )
+    );
+  for (const effect of sessionEnds) rowsFor(rows, effect.subject).pendingSessionEnd = true;
   const sso = await resolveSsoAuthoritiesForDomains([...new Set(domainByUser.values())], tx);
   const required: { userId: string; organizationId: string }[] = [];
   for (const [userId, domain] of domainByUser) {
@@ -729,6 +761,10 @@ function buildSnapshot(
       reason: 'mailbox_proof_correction_pending',
     } as const;
   }
+  // A pending session end must land before this snapshot publishes, or its delayed delivery would
+  // end the sessions the replacement issues.
+  if (mirror && rows.pendingSessionEnd)
+    return { outcome: 'unsupported_snapshot', reason: 'authority_effect_pending' } as const;
   const primaryEmail = getDeliveredEmailAddress(user.google_user_email);
   const domain = getLowerDomainFromEmail(primaryEmail);
   if (domain === null) return { outcome: 'unsupported_snapshot', reason: 'invalid_primary_email' };

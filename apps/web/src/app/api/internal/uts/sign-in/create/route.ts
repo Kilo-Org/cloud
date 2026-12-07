@@ -117,6 +117,9 @@ async function settleExisting(
   const source = await loadWebAccountMirror(subject);
   if (source.outcome === 'temporarily_unavailable' || source.outcome === 'budget_exhausted')
     return { outcome: 'retry' };
+  // An undelivered session end defers the copy; retry so a resumed signup keeps its admission.
+  if (source.outcome === 'unsupported_snapshot' && source.reason === 'authority_effect_pending')
+    return { outcome: 'retry' };
   if (source.outcome !== 'snapshot') return refused(provider, source.reason);
   if (source.snapshot.status !== 'active')
     return refused(provider, `account_${source.snapshot.status}`);

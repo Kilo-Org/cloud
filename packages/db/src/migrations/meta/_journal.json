@@ -3071,8 +3071,15 @@
     {
       "idx": 438,
       "version": "7",
-      "when": 1796643841280,
-      "tag": "0438_routing_usage_hourly",
+      "when": 1796646416304,
+      "tag": "0438_drop_legacy_enkrypt_usage",
+      "breakpoints": true
+    },
+    {
+      "idx": 439,
+      "version": "7",
+      "when": 1796650257704,
+      "tag": "0439_routing_usage_hourly",
       "breakpoints": true
     }
   ]

@@ -104,14 +104,14 @@ export async function rebuildUsageDailyDay(
       await tx.execute(
         sql`SELECT pg_advisory_xact_lock(hashtext('usage_daily'), (${day}::date - '1970-01-01'::date))`
       );
-      // A day's rows commit together with its `usage_daily_days` row, so an
-      // unrecorded day has no rows and its first build skips the delete.
-      const recorded = await tx.execute(
-        sql`SELECT 1 FROM usage_daily_days WHERE day = ${day}::date`
-      );
-      if (recorded.rows.length > 0) {
-        await tx.execute(sql`DELETE FROM usage_daily WHERE day = ${day}::date`);
-      }
+      // The delete always runs, even for a day without a `usage_daily_days`
+      // row, so a missing row cannot make a rebuild duplicate the day. On a
+      // first build it matches nothing and, through the BRIN index on `day`,
+      // only scans the partition's not yet summarized tail.
+      await tx.execute(sql`DELETE FROM usage_daily WHERE day = ${day}::date`);
+      // Reads are scoped by organization or user. Inserting in that order keeps
+      // a scope's rows from one day on few heap pages, instead of scattered
+      // among every other scope's.
       const result = await tx.execute<{ rows: number }>(sql`
         WITH inserted AS (
           INSERT INTO usage_daily (day, ${DIMENSION_COLUMNS}, ${MEASURE_COLUMNS})
@@ -119,6 +119,7 @@ export async function rebuildUsageDailyDay(
           FROM usage_hourly
           WHERE hour >= ${start}::timestamptz AND hour < ${dayEnd}::timestamptz
           GROUP BY ${DIMENSION_COLUMNS}
+          ORDER BY organization_numeric_id NULLS FIRST, user_numeric_id
           RETURNING 1
         ),
         hours AS (

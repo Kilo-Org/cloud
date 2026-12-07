@@ -62,8 +62,14 @@ import {
 import {
   getCatalogModeModelIds,
   isPrivateModelInCatalogMode,
+  toPrivateProviderForm,
 } from '@/lib/byok/private-provider-form';
+import {
+  PRIVATE_PROVIDER_KIND_SPECS,
+  inferPrivateProviderKind,
+} from '@/lib/byok/private-provider-kind';
 import type { BYOKApiKeyResponse } from '@/lib/byok/types';
+import { isByokPrivateProviderId } from '@kilocode/db/schema-types';
 import { cn } from '@/lib/utils';
 import type { BYOKKeyTestResult } from '@/lib/byok/types';
 import * as z from 'zod';
@@ -89,15 +95,17 @@ function apiKeyObjectLabel(providerName: string): string {
   return providerName.endsWith('API key') ? providerName : `${providerName} API key`;
 }
 
-type NamedKey = Pick<BYOKApiKeyResponse, 'provider_id' | 'provider_name' | 'is_private_provider'>;
+type NamedKey = Pick<BYOKApiKeyResponse, 'provider_id' | 'provider_name'>;
 
 /** A private provider is named by the organization; every other key by its provider. */
 function keyDisplayName(key: NamedKey): string {
-  return key.is_private_provider ? key.provider_name : getByokProviderDisplayName(key.provider_id);
+  return isByokPrivateProviderId(key.provider_id)
+    ? key.provider_name
+    : getByokProviderDisplayName(key.provider_id);
 }
 
 function keyObjectLabel(key: NamedKey): string {
-  return key.is_private_provider
+  return isByokPrivateProviderId(key.provider_id)
     ? `${key.provider_name} private provider`
     : apiKeyObjectLabel(keyDisplayName(key));
 }
@@ -109,6 +117,19 @@ function privateModelLabels(key: BYOKApiKeyResponse): string[] {
       : `${key.provider_id}/${model.id}`;
     return model.name ? `${model.name} (${id})` : id;
   });
+}
+
+/** "Private provider · Amazon Bedrock · 3 models", for the key list. */
+function privateProviderSummary(key: BYOKApiKeyResponse): string {
+  const definition = key.private_provider;
+  if (!definition) return 'Private provider';
+  const kind = inferPrivateProviderKind(toPrivateProviderForm(definition));
+  const count = definition.models.length;
+  return [
+    'Private provider',
+    ...(kind === 'custom' ? [] : [PRIVATE_PROVIDER_KIND_SPECS[kind].label]),
+    `${count} model${count === 1 ? '' : 's'}`,
+  ].join(' · ');
 }
 
 /** Warns about the catalog-mode models of a private provider that no catalog id names, which it does not serve. */
@@ -607,7 +628,7 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
 
   const handleEdit = (keyId: string) => {
     const key = keys?.find(k => k.id === keyId);
-    if (key?.is_private_provider) {
+    if (key && isByokPrivateProviderId(key.provider_id)) {
       setPrivateProviderDialog({ open: true, editingKeyId: keyId });
       return;
     }
@@ -723,7 +744,7 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
   const listedKeyIds = listedKeys?.map(key => key.id) ?? [];
   const catalogModePrivateModelIds =
     listedKeys
-      ?.filter(key => key.is_private_provider)
+      ?.filter(key => isByokPrivateProviderId(key.provider_id))
       .flatMap(key =>
         getCatalogModeModelIds(key.private_provider?.models ?? [], key.serve_catalog_models)
       ) ?? [];
@@ -866,12 +887,9 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
                           )}
                         >
                           <div className="break-words">{displayName}</div>
-                          {key.is_private_provider ? (
+                          {isByokPrivateProviderId(key.provider_id) ? (
                             <p className="text-muted-foreground mt-1 text-xs">
-                              Private provider
-                              {key.private_provider
-                                ? ` · ${key.private_provider.models.length} model${key.private_provider.models.length === 1 ? '' : 's'}`
-                                : ''}
+                              {privateProviderSummary(key)}
                             </p>
                           ) : null}
                           {isManaged ? (
@@ -881,12 +899,12 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
                           ) : null}
                           <SupportedModelsList
                             models={
-                              key.is_private_provider
+                              isByokPrivateProviderId(key.provider_id)
                                 ? privateModelLabels(key)
                                 : getProviderModels(key.provider_id, key.serve_catalog_models)
                             }
                           />
-                          {key.is_private_provider && key.private_provider ? (
+                          {isByokPrivateProviderId(key.provider_id) && key.private_provider ? (
                             <PrivateProviderCatalogModelWarning
                               models={getCatalogModeModelIds(
                                 key.private_provider.models,
@@ -1370,7 +1388,9 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
             canChangeCatalogMode={canManageOrganization(userRole)}
             editingKey={
               listedKeys?.find(
-                key => key.id === privateProviderDialog.editingKeyId && key.is_private_provider
+                key =>
+                  key.id === privateProviderDialog.editingKeyId &&
+                  isByokPrivateProviderId(key.provider_id)
               ) ?? null
             }
             onOpenChange={open => setPrivateProviderDialog(current => ({ ...current, open }))}

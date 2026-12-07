@@ -146,56 +146,6 @@ export async function generateGitHubRepositoryInstallationToken(
   ]);
 }
 
-const githubAppBotUserIds = new Map<GitHubAppType, Promise<string>>();
-
-/**
- * The immutable user id of a GitHub App's bot account (`<slug>[bot]`).
- *
- * App-authored review comments carry that user as their author; the published
- * review-comment schema does not expose `performed_via_github_app`. The bot
- * user is created with the app and its numeric id cannot be re-registered by
- * another account, so it is the supported identity for exact app provenance.
- * The first lookup per app type mints an app JWT to read the slug, then an
- * installation token to read the public bot user; later calls reuse it.
- */
-export function getGitHubAppBotUserId(
-  installationId: string,
-  appType: GitHubAppType = 'standard'
-): Promise<string> {
-  const cached = githubAppBotUserIds.get(appType);
-  if (cached) return cached;
-
-  const pending = resolveGitHubAppBotUserId(installationId, appType).catch(error => {
-    githubAppBotUserIds.delete(appType);
-    throw error;
-  });
-  githubAppBotUserIds.set(appType, pending);
-  return pending;
-}
-
-async function resolveGitHubAppBotUserId(
-  installationId: string,
-  appType: GitHubAppType
-): Promise<string> {
-  const credentials = await getGitHubAppCredentials(appType);
-  if (!credentials.appId || !credentials.privateKey) {
-    throw new Error(`GitHub ${appType} App credentials not configured`);
-  }
-
-  const auth = createAppAuth({ appId: credentials.appId, privateKey: credentials.privateKey });
-  const { token: appToken } = await auth({ type: 'app' });
-  const { data: app } = await new Octokit({ auth: appToken }).apps.getAuthenticated();
-  if (!app?.slug) throw new Error('GitHub App identity did not include a slug');
-  const installationToken = await generateGitHubInstallationTokenForMaintenance(
-    installationId,
-    appType
-  );
-  const { data: bot } = await new Octokit({ auth: installationToken.token }).users.getByUsername({
-    username: `${app.slug}[bot]`,
-  });
-  return String(bot.id);
-}
-
 export async function generateGitHubInstallationTokenForMaintenance(
   installationId: string,
   appType: GitHubAppType = 'standard',

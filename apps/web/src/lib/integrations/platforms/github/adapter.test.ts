@@ -9,8 +9,6 @@ const mockListInstallationRequests = jest.fn();
 const mockPaginate = jest.fn();
 const mockInstallationAuth = jest.fn();
 const mockOctokitRequest = jest.fn();
-const mockAppsGetAuthenticated = jest.fn();
-const mockUsersGetByUsername = jest.fn();
 
 jest.mock('@octokit/rest', () => ({
   Octokit: jest.fn().mockImplementation(() => ({
@@ -18,9 +16,7 @@ jest.mock('@octokit/rest', () => ({
     apps: {
       listReposAccessibleToInstallation: mockListReposAccessibleToInstallation,
       listInstallationRequestsForAuthenticatedApp: mockListInstallationRequests,
-      getAuthenticated: mockAppsGetAuthenticated,
     },
-    users: { getByUsername: mockUsersGetByUsername },
     repos: {
       get: mockReposGet,
       getCollaboratorPermissionLevel: mockReposGetCollaboratorPermissionLevel,
@@ -57,7 +53,6 @@ import {
   fetchGitHubRepositories,
   fetchPullRequestByNumber,
   getCollaboratorPermissionLevel,
-  getGitHubAppBotUserId,
   GitHubCredentialRejectionError,
   GitHubRateLimitError,
   isGitHubCredentialRejection,
@@ -1247,22 +1242,5 @@ describe('fetchGitHubInstallationRequests', () => {
     } finally {
       jest.useRealTimers();
     }
-  });
-});
-
-describe('getGitHubAppBotUserId', () => {
-  beforeEach(() => {
-    jest.clearAllMocks();
-    mockInstallationAuth.mockReset().mockResolvedValue({
-      token: 'app-token',
-      expiresAt: '2099-01-01T00:00:00.000Z',
-    });
-    mockAppsGetAuthenticated.mockResolvedValue({ data: { slug: 'kilo-review' } });
-    mockUsersGetByUsername.mockResolvedValue({ data: { id: 4242 } });
-  });
-
-  it('resolves the immutable bot user id for the app slug', async () => {
-    await expect(getGitHubAppBotUserId('inst-1', 'standard')).resolves.toBe('4242');
-    expect(mockUsersGetByUsername).toHaveBeenCalledWith({ username: 'kilo-review[bot]' });
   });
 });

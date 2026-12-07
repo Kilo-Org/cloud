@@ -25,6 +25,7 @@ import {
   selectGitLabCandidates,
 } from '@/lib/provider-review/gitlab-thread-resolution';
 import type { GitHubAppType } from '@/lib/integrations/platforms/github/app-selector';
+import { GitHubAppIdentityError } from '@/lib/integrations/platforms/github/app-identity';
 import { THREAD_RESOLUTION_EVENTS } from './events';
 
 export const MAX_THREAD_RESOLUTION_CANDIDATES = 10;
@@ -242,11 +243,14 @@ export async function buildThreadResolutionBinding(
 
     return logSkip(review, 'platform_unsupported');
   } catch (error) {
+    const identityUnverified = error instanceof GitHubAppIdentityError;
     logExceptInTest(THREAD_RESOLUTION_EVENTS.candidatesUnavailable, {
       reviewId: review.id,
       platform: review.platform,
-      reason: 'read_failed',
-      error: error instanceof Error ? error.message : String(error),
+      reason: identityUnverified ? 'app_identity_unverified' : 'read_failed',
+      ...(identityUnverified
+        ? { identityReason: error.reason }
+        : { error: error instanceof Error ? error.message : String(error) }),
     });
     return null;
   }

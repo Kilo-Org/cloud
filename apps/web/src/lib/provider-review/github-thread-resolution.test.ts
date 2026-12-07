@@ -4,6 +4,7 @@ const mockListReviews = jest.fn();
 const mockPullsGet = jest.fn();
 const mockGetReviewComment = jest.fn();
 const mockCompareCommits = jest.fn();
+const mockGetGitHubAppBotUserId = jest.fn(() => '4242');
 
 jest.mock('@octokit/rest', () => ({
   Octokit: jest.fn().mockImplementation(() => ({
@@ -25,22 +26,27 @@ jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
     token: 'installation-token',
     expires_at: '2099-01-01T00:00:00Z',
   }),
-  getGitHubAppBotUserId: jest.fn().mockResolvedValue('4242'),
   fetchGitHubInstallationDetails: jest.fn().mockResolvedValue({
     permissions: { pull_requests: 'write' },
   }),
 }));
 
-jest.mock('@/lib/integrations/platforms/github/app-selector', () => ({
-  getGitHubAppCredentials: jest.fn().mockResolvedValue({
-    appId: '42',
-    privateKey: 'private-key',
-    clientId: 'client-id',
-    clientSecret: 'client-secret',
-    appName: 'Kilo',
-    webhookSecret: 'secret',
-  }),
-}));
+jest.mock('@/lib/integrations/platforms/github/app-identity', () => {
+  class GitHubAppIdentityError extends Error {
+    readonly reason: string;
+
+    constructor(reason: string) {
+      super(reason);
+      this.name = 'GitHubAppIdentityError';
+      this.reason = reason;
+    }
+  }
+
+  return {
+    getGitHubAppBotUserId: () => mockGetGitHubAppBotUserId(),
+    GitHubAppIdentityError,
+  };
+});
 
 import {
   readGitHubChangedPaths,
@@ -49,7 +55,11 @@ import {
   resolveGitHubThread,
   selectGitHubCandidates,
 } from './github-thread-resolution';
-import { fetchGitHubInstallationDetails } from '@/lib/integrations/platforms/github/adapter';
+import {
+  fetchGitHubInstallationDetails,
+  generateGitHubRepositoryInstallationToken,
+} from '@/lib/integrations/platforms/github/adapter';
+import { GitHubAppIdentityError } from '@/lib/integrations/platforms/github/app-identity';
 
 const PREVIOUS = 'a'.repeat(40);
 const INTERMEDIATE = 'c'.repeat(40);
@@ -143,6 +153,19 @@ beforeEach(() => {
   mockThreads([thread()]);
 });
 
+describe('readGitHubThreadResolutionState', () => {
+  it('fails closed before any provider call when the app identity is not verified', async () => {
+    mockGetGitHubAppBotUserId.mockImplementationOnce(() => {
+      throw new GitHubAppIdentityError('app_id_unknown');
+    });
+
+    await expect(readState()).rejects.toBeInstanceOf(GitHubAppIdentityError);
+    expect(generateGitHubRepositoryInstallationToken).not.toHaveBeenCalled();
+    expect(fetchGitHubInstallationDetails).not.toHaveBeenCalled();
+    expect(mockRequest).not.toHaveBeenCalled();
+  });
+});
+
 describe('selectGitHubCandidates', () => {
   it('selects an app-owned unresolved thread from a prior reviewed head', async () => {
     const state = await readState();
@@ -214,6 +237,20 @@ describe('selectGitHubCandidates', () => {
   it('rejects a comment authored by another user', async () => {
     mockListReviewComments.mockResolvedValue({
       data: [comment({ user: { id: 99, login: 'human', type: 'User' } })],
+    });
+    const state = await readState();
+    expect(selectGitHubCandidates({ state, currentHeadSha: PINNED, maxCandidates: 10 })).toEqual(
+      []
+    );
+  });
+
+  it('rejects a root from another app bot even when the login matches', async () => {
+    mockListReviewComments.mockResolvedValue({
+      data: [
+        comment({
+          user: { id: 242397087, login: 'kiloconnect-development[bot]', type: 'Bot' },
+        }),
+      ],
     });
     const state = await readState();
     expect(selectGitHubCandidates({ state, currentHeadSha: PINNED, maxCandidates: 10 })).toEqual(
@@ -336,6 +373,15 @@ describe('recheckGitHubCandidate', () => {
   it('rejects a root with no app ownership', async () => {
     mockGetReviewComment.mockResolvedValue({
       data: comment({ user: { id: 99, login: 'human', type: 'User' } }),
+    });
+    await expect(recheck()).resolves.toEqual({ ok: false, reason: 'not_app_owned' });
+  });
+
+  it('rejects a root written by another app bot with a matching-looking login', async () => {
+    mockGetReviewComment.mockResolvedValue({
+      data: comment({
+        user: { id: 242397087, login: 'kiloconnect-development[bot]', type: 'Bot' },
+      }),
     });
     await expect(recheck()).resolves.toEqual({ ok: false, reason: 'not_app_owned' });
   });

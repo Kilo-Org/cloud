@@ -13,10 +13,11 @@ import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
 import { getOrCreateProjectAccessToken } from '@/lib/integrations/gitlab-service';
 import { fetchGitLabUser } from '@/lib/integrations/platforms/gitlab/adapter';
+import { fetchGitHubInstallationDetails } from '@/lib/integrations/platforms/github/adapter';
 import {
-  fetchGitHubInstallationDetails,
   getGitHubAppBotUserId,
-} from '@/lib/integrations/platforms/github/adapter';
+  GitHubAppIdentityError,
+} from '@/lib/integrations/platforms/github/app-identity';
 import type { GitHubAppType } from '@/lib/integrations/platforms/github/app-selector';
 import {
   resolveReviewProviderIntegration,
@@ -140,10 +141,19 @@ async function resolveGitHubBatch(params: {
     return;
   }
 
-  const [botUserId, installation] = await Promise.all([
-    getGitHubAppBotUserId(installationId, appType),
-    fetchGitHubInstallationDetails(installationId, appType),
-  ]);
+  let botUserId: string;
+  try {
+    botUserId = getGitHubAppBotUserId(appType);
+  } catch (error) {
+    logExceptInTest(THREAD_RESOLUTION_EVENTS.integrationUnavailable, {
+      ...logBase(review, attemptId),
+      reason: 'app_identity_unverified',
+      identityReason: error instanceof GitHubAppIdentityError ? error.reason : 'unknown',
+    });
+    return;
+  }
+
+  const installation = await fetchGitHubInstallationDetails(installationId, appType);
   if (installation.permissions['pull_requests'] !== 'write') {
     logExceptInTest(THREAD_RESOLUTION_EVENTS.integrationUnavailable, {
       ...logBase(review, attemptId),

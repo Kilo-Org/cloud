@@ -18,8 +18,23 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   logExceptInTest: (...args: unknown[]) => mockLog(...args),
 }));
 
+jest.mock('@/lib/integrations/platforms/github/app-identity', () => {
+  class GitHubAppIdentityError extends Error {
+    readonly reason: string;
+
+    constructor(reason: string) {
+      super(reason);
+      this.name = 'GitHubAppIdentityError';
+      this.reason = reason;
+    }
+  }
+
+  return { GitHubAppIdentityError, getGitHubAppBotUserId: jest.fn() };
+});
+
 import type { CloudAgentCodeReview, PlatformIntegration } from '@kilocode/db/schema';
 import type { CodeReviewAgentConfig } from '@kilocode/db/schema-types';
+import { GitHubAppIdentityError } from '@/lib/integrations/platforms/github/app-identity';
 import { buildThreadResolutionBinding } from './binding';
 
 const PINNED = 'b'.repeat(40);
@@ -130,6 +145,18 @@ describe('buildThreadResolutionBinding', () => {
 
   it('skips a manual review', async () => {
     await expect(buildThreadResolutionBinding(input({ isManualReview: true }))).resolves.toBeNull();
+  });
+
+  it('skips with a stable reason when the app identity is not verified', async () => {
+    mockReadGitHubState.mockRejectedValueOnce(new GitHubAppIdentityError('app_id_unknown'));
+    await expect(buildThreadResolutionBinding(input())).resolves.toBeNull();
+    expect(mockLog).toHaveBeenCalledWith(
+      'code_review_thread_resolution_candidates_unavailable',
+      expect.objectContaining({
+        reason: 'app_identity_unverified',
+        identityReason: 'app_id_unknown',
+      })
+    );
   });
 
   it('skips without a prior completed review at another head', async () => {

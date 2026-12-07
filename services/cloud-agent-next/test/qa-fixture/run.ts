@@ -76,6 +76,7 @@ type RunCase = {
   sessionId: string;
   kiloSessionId: string;
   events: ControlPlaneWrapperFrame[];
+  forwarded: Array<{ type?: string }>;
 };
 
 const b64url = (value: string): string =>
@@ -94,6 +95,7 @@ function makeCase(name: CaseName): RunCase {
     sessionId: `workspace_${crypto.randomUUID()}`,
     kiloSessionId: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa',
     events: [],
+    forwarded: [],
   };
 }
 
@@ -394,7 +396,9 @@ async function runCase(run: RunCase, mock: MockGitHub): Promise<string | undefin
     manager.observeKiloEvent(assistantMessage(run));
     manager.observeKiloEvent(publicationPart(run, verifiedOutput));
     manager.observeKiloEvent(completedTurn(run));
-    await wait(500);
+    run.forwarded = await waitForForwarded(run.sandboxId, run.sessionId, events =>
+      events.some(event => event.type === 'message.part.updated')
+    );
     wrapper.socket.close();
     return verifiedOutput;
   }
@@ -407,7 +411,9 @@ async function runCase(run: RunCase, mock: MockGitHub): Promise<string | undefin
   manager.observeKiloEvent(assistantMessage(run));
   manager.observeKiloEvent(textPart(run, 'No findings.'));
   manager.observeKiloEvent(completedTurn(run));
-  await wait(500);
+  run.forwarded = await waitForForwarded(run.sandboxId, run.sessionId, events =>
+    events.some(event => event.type === 'message.part.updated')
+  );
   wrapper.socket.close();
   return undefined;
 }
@@ -442,6 +448,22 @@ function parseResults(logText: string): Array<{
     });
   }
   return results;
+}
+
+async function waitForForwarded(
+  sandboxId: string,
+  sessionId: string,
+  predicate: (events: Array<{ type?: string }>) => boolean,
+  timeoutMs = 5_000
+): Promise<Array<{ type?: string }>> {
+  const deadline = Date.now() + timeoutMs;
+  let events: Array<{ type?: string }> = [];
+  while (Date.now() < deadline) {
+    events = (await forwardedEvents(sandboxId, sessionId)) as Array<{ type?: string }>;
+    if (predicate(events)) return events;
+    await wait(50);
+  }
+  return events;
 }
 
 async function forwardedEvents(sandboxId: string, sessionId: string): Promise<unknown[]> {
@@ -486,14 +508,13 @@ async function main(): Promise<void> {
     ) {
       failures.push(`nocall: got ${JSON.stringify(noCallResults)}`);
     }
-    const forwarded = (await forwardedEvents(noCallRun.sandboxId, noCallRun.sessionId)) as Array<{
-      type?: string;
-    }>;
-    if (forwarded.some(event => event.type === 'review_publication_result')) {
-      failures.push('nocall: telemetry stayed in the forwarded batch');
-    }
-    if (!forwarded.some(event => event.type === 'message.part.updated')) {
-      failures.push('nocall: normal output was not forwarded');
+    for (const run of [verifiedRun, noCallRun]) {
+      if (run.forwarded.some(event => event.type === 'review_publication_result')) {
+        failures.push(`${run.name}: telemetry stayed in the forwarded batch`);
+      }
+      if (!run.forwarded.some(event => event.type === 'message.part.updated')) {
+        failures.push(`${run.name}: normal output was not forwarded`);
+      }
     }
     let commentId: number | undefined;
     if (verifiedOutput === undefined) failures.push('verified: publisher output missing');

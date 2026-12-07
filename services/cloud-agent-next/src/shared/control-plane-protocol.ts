@@ -90,6 +90,57 @@ export const gitLabReviewRecoveryWarningSchema = z.enum([
 export type GitLabReviewRecoveryWarning = z.infer<typeof gitLabReviewRecoveryWarningSchema>;
 
 /**
+ * Event name the wrapper uses inside `session.events` to report one GitHub
+ * code-review publication decision. The Sandbox DO logs it as a countable event
+ * and does not forward it, so telemetry never becomes session content.
+ */
+export const CONTROL_PLANE_REVIEW_PUBLICATION_RESULT_EVENT = 'review_publication_result';
+
+/**
+ * Countable publish signal of a GitHub code review. `verified` means the publish
+ * tool confirmed the summary, `error` means it returned one of its terminal
+ * codes, and `absent` means neither was observed.
+ */
+export const CODE_REVIEW_PUBLICATION_SIGNALS = ['verified', 'error', 'absent'] as const;
+
+/**
+ * The publish tool's terminal codes. A tool error with any other text is
+ * reported as `unverified`, so the event never carries raw provider text.
+ */
+export const CODE_REVIEW_PUBLICATION_ERROR_CODES = [
+  'locked',
+  'rate_limited',
+  'scan_limit',
+  'forbidden',
+  'misconfigured',
+  'rejected_body',
+  'unverified',
+] as const;
+export type CodeReviewPublicationErrorCode = (typeof CODE_REVIEW_PUBLICATION_ERROR_CODES)[number];
+
+/**
+ * One publication decision for a GitHub code review: the signal the wrapper read
+ * from the publish tool and the recovery it chose. It carries no comment body,
+ * token, repository name or raw provider error text.
+ */
+export const codeReviewPublicationResultSchema = z
+  .object({
+    signal: z.enum(CODE_REVIEW_PUBLICATION_SIGNALS),
+    errorCode: z.enum(CODE_REVIEW_PUBLICATION_ERROR_CODES).optional(),
+    recovery: z.enum(['prompted', 'sealed']),
+  })
+  .strict()
+  .superRefine((result, context) => {
+    if ((result.signal === 'error') !== (result.errorCode !== undefined)) {
+      context.addIssue({
+        code: 'custom',
+        message: 'errorCode is required only for an error signal',
+      });
+    }
+  });
+export type CodeReviewPublicationResult = z.infer<typeof codeReviewPublicationResultSchema>;
+
+/**
  * Setup-command lifecycle events the wrapper sends inside `session.events`.
  * The Session DO renders them as per-command preparation steps. `command` is
  * the 1-based command number within that event's `kind` (not a global index),

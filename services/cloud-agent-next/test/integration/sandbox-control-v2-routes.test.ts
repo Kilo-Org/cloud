@@ -3504,4 +3504,79 @@ describe('SandboxControlV2 routes and forwarding', () => {
     expect(elapsed).toBeLessThan(4_000);
     expect(view).toEqual({ state: 'preparing', attemptId: expect.any(String) });
   });
+
+  it('logs a GitHub publication result and drops it from the session events', async () => {
+    const provider = createFakeProvider();
+    const { stub, peer } = await setup(provider);
+    await stub.prepare(prepareInput(SESSION));
+    const { wrapper } = await connectAndHello(provider);
+    await wrapper.next();
+    wrapper.send({ type: 'session.ready', sessionId: SESSION });
+    await waitFor(async () => expect((await readRouteRow(stub, SESSION))?.state).toBe('ready'));
+
+    const withFields = vi.spyOn(logger, 'withFields').mockReturnValue(logger);
+    const info = vi.spyOn(logger, 'info').mockImplementation(() => {});
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    const logged = () =>
+      withFields.mock.calls
+        .map(call => call[0] as Record<string, unknown>)
+        .filter(fields => fields.event === 'code_review_github_publication_result');
+    const rejected = () =>
+      withFields.mock.calls
+        .map(call => call[0] as Record<string, unknown>)
+        .filter(fields => fields.event === 'code_review_github_publication_result_invalid');
+    const forwarded = () => peer.events.flatMap(entry => entry.notification.events);
+    try {
+      wrapper.send({
+        type: 'session.events',
+        sessionId: SESSION,
+        events: [
+          {
+            type: 'review_publication_result',
+            properties: { signal: 'error', errorCode: 'rate_limited', recovery: 'sealed' },
+          },
+          { type: 'text', properties: { text: 'kept' } },
+        ],
+      });
+      await waitFor(() =>
+        expect(forwarded()).toEqual([{ type: 'text', properties: { text: 'kept' } }])
+      );
+      expect(logged()).toEqual([
+        {
+          event: 'code_review_github_publication_result',
+          sessionId: SESSION,
+          signal: 'error',
+          errorCode: 'rate_limited',
+          recovery: 'sealed',
+        },
+      ]);
+      expect(warn).toHaveBeenCalledWith('GitHub review publication not verified');
+      expect(rejected()).toHaveLength(0);
+
+      // A payload outside the strict schema is neither logged nor forwarded.
+      wrapper.send({
+        type: 'session.events',
+        sessionId: SESSION,
+        events: [
+          {
+            type: 'review_publication_result',
+            properties: { signal: 'verified', recovery: 'sealed', commentBody: 'secret' },
+          },
+          { type: 'text', properties: { text: 'kept-again' } },
+        ],
+      });
+      await waitFor(() => expect(forwarded()).toHaveLength(2));
+      expect(forwarded().at(-1)).toEqual({ type: 'text', properties: { text: 'kept-again' } });
+      expect(logged()).toHaveLength(1);
+      expect(rejected()).toEqual([
+        { event: 'code_review_github_publication_result_invalid', sessionId: SESSION },
+      ]);
+      expect(JSON.stringify(withFields.mock.calls)).not.toContain('secret');
+    } finally {
+      withFields.mockRestore();
+      info.mockRestore();
+      warn.mockRestore();
+    }
+    wrapper.close();
+  });
 });

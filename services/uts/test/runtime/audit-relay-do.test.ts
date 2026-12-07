@@ -109,9 +109,77 @@ describe('audit relay objects', () => {
     });
   });
 
+  it('keeps the immediate run when a wake lands while a run is in progress', async () => {
+    const stub = getAuditRelayStub(env, config, 2);
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await runInDurableObject(stub, async (instance: UtsAuditRelayDO, state) => {
+        await state.storage.deleteAlarm();
+        await state.storage.deleteAll();
+        await state.storage.put('idle-runs', 3);
+        const resume = Promise.withResolvers<void>();
+        const get = state.storage.get.bind(state.storage);
+        const pending = vi.spyOn(state.storage, 'get').mockImplementationOnce(async (...args) => {
+          await resume.promise;
+          return await get(...args);
+        });
+        const run = instance.alarm();
+        try {
+          // The run is blocked on its first counter read, so this wake lands mid-run.
+          await instance.wake();
+          expect(await state.storage.get('idle-runs')).toBeUndefined();
+        } finally {
+          resume.resolve();
+          pending.mockRestore();
+          await run;
+        }
+        expect(await state.storage.getAlarm()).not.toBeNull();
+      });
+      const failed = errors.mock.calls
+        .map(([line]) => String(line))
+        .filter(line => line.startsWith('{"event":"uts.audit_relay.failed"'))
+        .map(line => JSON.parse(line));
+      // The run fails (no database here). Without the wake guard it would schedule the 5 s failure
+      // backoff; with it, it schedules at once.
+      expect(failed.filter(line => line.retryInMs === 0)).toEqual([
+        expect.objectContaining({
+          stream: 'uts:development:2',
+          failedRuns: 1,
+          failure: 'retryable',
+        }),
+      ]);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it('wake drops the idle backoff and arms a run at once', async () => {
+    const stub = getAuditRelayStub(env, config, 4);
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await runInDurableObject(stub, async (instance: UtsAuditRelayDO, state) => {
+        await state.storage.deleteAlarm();
+        await state.storage.put('idle-runs', 3);
+        const before = Date.now();
+        await instance.wake();
+        expect(await state.storage.get('idle-runs')).toBeUndefined();
+        const alarm = await state.storage.getAlarm();
+        expect(alarm).not.toBeNull();
+        expect(alarm ?? 0).toBeGreaterThanOrEqual(before);
+        expect((alarm ?? 0) - before).toBeLessThan(1_000);
+      });
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
   it('refuse an object not created under an audit relay name', async () => {
     const stub = env.UTS_AUDIT_RELAY_DO.getByName('development:audit-relay:9');
     expect(await stub.ensureStarted()).toBe(false);
+    await runInDurableObject(stub, (_instance, state) => state.storage.deleteAlarm());
+    await expect(stub.wake()).resolves.toBeUndefined();
+    const alarm = await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm());
+    expect(alarm).toBeNull();
     const other = env.UTS_AUDIT_RELAY_DO.getByName('staging:audit-relay:1');
     expect(await other.ensureStarted()).toBe(false);
   });

@@ -24,7 +24,14 @@ import { FeedLedger } from './ledger';
  */
 const KEY_STATE = 'feed-key-state';
 
-/** The alarm period: backfill, expiry and key rotation run every 5 seconds (design 5.6). */
+/**
+ * The alarm period: backfill, expiry and key rotation run every 5 seconds (design 5.6). The feed
+ * Worker serves no head over 20 seconds old, and a backfill that hangs is given up only after 10
+ * seconds (5 for the connect), so the period covers a late tick, two runs and that timeout:
+ * `0.75 + 5 + 5 + 6 ≈ 16.75 < 20`. A 7-second period reaches 20.75 and the feed answers 503. A
+ * publish moves the alarm to the next second (`FeedLedger.backfillWantedAt`), and a restart runs
+ * the first backfill at once.
+ */
 export const FEED_ALARM_INTERVAL_MS = 5 * 1000;
 
 /**
@@ -95,13 +102,19 @@ export class UtsFeedDO extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.#config = readConfig(env);
-    // A load that throws (a storage failure) resets the object, and the next call loads again; the
-    // catch only keeps that rejection from surfacing as unhandled.
-    ctx
-      .blockConcurrencyWhile(() => this.#load())
-      .catch((error: unknown) => {
+    // A load that throws (a storage failure, or a stored state that does not parse) leaves the
+    // object refusing every call with `misconfigured`. The catch stays inside the block because
+    // workerd resets an object whose block callback rejects, and a reset object would only load
+    // into the same failure; this instance keeps answering until the runtime evicts or restarts it,
+    // which loads again.
+    void ctx.blockConcurrencyWhile(async () => {
+      try {
+        await this.#load();
+      } catch (error) {
         console.error(JSON.stringify({ event: 'uts.feed.load_failed', error: String(error) }));
-      });
+        this.#phase = { status: 'refused', reason: 'load failed' };
+      }
+    });
   }
 
   async publicKeys(): Promise<FeedPublicKeysResult> {

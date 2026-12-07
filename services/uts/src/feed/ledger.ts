@@ -172,7 +172,7 @@ export class FeedLedger {
    * When a backfill should start so that the current list gets a head: the start of the second
    * after the claimed head date, when the list changed since a head of that date went out; null
    * when the current list has its head or none is claimed. The object moves its alarm to this time,
-   * so a published entry reaches a head in about a second instead of at the next 5-second run.
+   * so a published entry reaches a head in about a second instead of at the next alarm run.
    */
   backfillWantedAt(now: number): number | null {
     const claim = this.#claim;

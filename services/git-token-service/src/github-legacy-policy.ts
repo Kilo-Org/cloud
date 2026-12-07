@@ -32,18 +32,20 @@ const GITHUB_REPOSITORY_WRITE_PATHS: Readonly<Partial<Record<string, readonly Re
     /^pulls$/,
     /^pulls\/[1-9]\d*\/(?:reviews|requested_reviewers|comments)$/,
     /^pulls\/[1-9]\d*\/comments\/[1-9]\d*\/replies$/,
+    /^pulls\/[1-9]\d*\/reviews\/[1-9]\d*\/events$/,
+    /^pulls\/comments\/[1-9]\d*\/reactions$/,
     /^issues$/,
-    /^issues\/[1-9]\d*\/comments$/,
-    /^issues\/[1-9]\d*\/labels$/,
+    /^issues\/[1-9]\d*\/(?:comments|labels|assignees|reactions)$/,
+    /^issues\/comments\/[1-9]\d*\/reactions$/,
     /^labels$/,
-    /^git\/refs$/,
+    /^git\/(?:refs|blobs|trees|commits)$/,
     /^merges$/,
     /^releases$/,
     /^releases\/[1-9]\d*\/assets$/,
   ],
   PATCH: [
     /^pulls\/[1-9]\d*$/,
-    /^pulls\/[1-9]\d*\/comments\/[1-9]\d*$/,
+    /^pulls\/comments\/[1-9]\d*$/,
     /^issues\/[1-9]\d*$/,
     /^issues\/comments\/[1-9]\d*$/,
     /^labels\/[^/]+$/,
@@ -53,8 +55,13 @@ const GITHUB_REPOSITORY_WRITE_PATHS: Readonly<Partial<Record<string, readonly Re
   PUT: [/^pulls\/[1-9]\d*\/merge$/, /^issues\/[1-9]\d*\/labels$/, /^contents\/.+$/],
   DELETE: [
     /^pulls\/[1-9]\d*\/requested_reviewers$/,
+    /^pulls\/[1-9]\d*\/reviews\/[1-9]\d*$/,
+    /^pulls\/comments\/[1-9]\d*$/,
+    /^pulls\/comments\/[1-9]\d*\/reactions\/[1-9]\d*$/,
     /^issues\/comments\/[1-9]\d*$/,
+    /^issues\/comments\/[1-9]\d*\/reactions\/[1-9]\d*$/,
     /^issues\/[1-9]\d*\/(?:labels(?:\/[^/]+)?|assignees)$/,
+    /^issues\/[1-9]\d*\/reactions\/[1-9]\d*$/,
     /^labels\/[^/]+$/,
     /^git\/refs\/.+$/,
     /^contents\/.+$/,
@@ -87,12 +94,21 @@ function isRepositoryApiPath(path: string, repository: { owner: string; repo: st
 function isAllowedRepositoryApiWrite(
   method: string,
   path: string,
+  encodedPath: string,
   repository: { owner: string; repo: string }
 ): boolean {
   const patterns = GITHUB_REPOSITORY_WRITE_PATHS[method];
   if (!patterns) return false;
-  const suffix = path.slice(repositoryApiPath(repository).length).replace(/^\/+/, '');
-  return patterns.some(pattern => pattern.test(suffix));
+  const prefix = repositoryApiPath(repository);
+  const suffix = path.slice(prefix.length).replace(/^\/+/, '');
+  // GitHub decodes a label name containing `%2F` into one segment (`kind%2Fbug` is
+  // the label `kind/bug`), so the still-encoded suffix keeps it in one piece.
+  const encodedSuffix = encodedPath.startsWith(prefix)
+    ? encodedPath.slice(prefix.length).replace(/^\/+/, '')
+    : '';
+  return patterns.some(
+    pattern => pattern.test(suffix) || (encodedSuffix !== '' && pattern.test(encodedSuffix))
+  );
 }
 
 function isRepositoryRootPath(path: string, repository: { owner: string; repo: string }): boolean {
@@ -186,7 +202,7 @@ export function parseGitHubCapabilityRequest(
   | { failure: RedeemGitHubSessionCapabilityFailureReason; request?: never }
   | {
       failure: null;
-      request: { url: URL; method: string; path: string };
+      request: { url: URL; method: string; path: string; encodedPath: string };
     } {
   let url: URL;
   try {
@@ -203,7 +219,12 @@ export function parseGitHubCapabilityRequest(
   }
   return {
     failure: null,
-    request: { url, method: requestMethod.toUpperCase(), path: path.toLowerCase() },
+    request: {
+      url,
+      method: requestMethod.toUpperCase(),
+      path: path.toLowerCase(),
+      encodedPath: url.pathname.toLowerCase(),
+    },
   };
 }
 
@@ -214,7 +235,7 @@ export function validateLegacyGitHubRequest(
 ): GitHubCapabilityUpstream {
   const parsed = parseGitHubCapabilityRequest(requestMethod, requestUrl);
   if (parsed.failure) return { failure: parsed.failure };
-  const { url, method, path } = parsed.request;
+  const { url, method, path, encodedPath } = parsed.request;
 
   if (url.hostname === 'api.github.com') {
     if (path === '/user') {
@@ -231,7 +252,7 @@ export function validateLegacyGitHubRequest(
     }
     if (!isRepositoryApiPath(path, repository)) return { failure: 'repository_mismatch' };
     return GITHUB_REPOSITORY_READ_METHODS.includes(method) ||
-      isAllowedRepositoryApiWrite(method, path, repository)
+      isAllowedRepositoryApiWrite(method, path, encodedPath, repository)
       ? { failure: null, credential: 'pinned' }
       : { failure: 'invalid_upstream_request' };
   }

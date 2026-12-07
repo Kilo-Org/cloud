@@ -80,7 +80,7 @@ it('shows unconfirmed closures per receiver and keeps them after a clean batch',
     });
     expect(container.textContent).toContain('Socket closures unconfirmed');
     expect(container.textContent).toContain(
-      'Unconfirmed account closure attempts this page visit, by service: session-ingest (2), event-service (1).'
+      'Account blocks with unconfirmed socket closures during this page visit, by service: session-ingest (2), event-service (1).'
     );
 
     await applyBatch({
@@ -90,7 +90,7 @@ it('shows unconfirmed closures per receiver and keeps them after a clean batch',
     });
     expect(container.textContent).toContain('blocked 5 users');
     expect(container.textContent).toContain(
-      'Unconfirmed account closure attempts this page visit, by service: session-ingest (2), event-service (1).'
+      'Account blocks with unconfirmed socket closures during this page visit, by service: session-ingest (2), event-service (1).'
     );
   });
 });

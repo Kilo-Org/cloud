@@ -12,7 +12,7 @@ import type { BlockBlacklistedDomainsBackfillResponse } from '@/lib/abuse/block-
 import type { UnconfirmedDeviceClosures } from '@/lib/auth/device-session-realtime';
 import {
   addUnconfirmedClosures,
-  unconfirmedClosureAttemptsWarning,
+  unconfirmedBackfillClosureWarning,
 } from '@/lib/abuse/unconfirmed-closures';
 import { UnconfirmedSocketClosuresWarning } from './UnconfirmedSocketClosuresWarning';
 
@@ -101,7 +101,7 @@ export function BlockBlacklistedDomainsBackfill() {
         </Button>
 
         <UnconfirmedSocketClosuresWarning
-          message={unconfirmedClosureAttemptsWarning(unconfirmed)}
+          message={unconfirmedBackfillClosureWarning(unconfirmed)}
         />
       </div>
 

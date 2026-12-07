@@ -1,7 +1,7 @@
 import {
   addUnconfirmedClosures,
   describeUnconfirmedClosures,
-  unconfirmedClosureAttemptsWarning,
+  unconfirmedBackfillClosureWarning,
   unconfirmedClosureWarning,
 } from './unconfirmed-closures';
 
@@ -28,10 +28,10 @@ it('states that the counts are accounts and that sockets may still be open', () 
   );
 });
 
-it('labels a running backfill total as closure attempts', () => {
-  expect(unconfirmedClosureAttemptsWarning({ 'session-ingest': 0, 'event-service': 0 })).toBeNull();
-  expect(unconfirmedClosureAttemptsWarning({ 'session-ingest': 2, 'event-service': 1 })).toBe(
-    'Unconfirmed account closure attempts this page visit, by service: session-ingest (2), event-service (1). A timeout can also mean a service closed the sockets without confirming it, so some sessions may still be open.'
+it('describes a running backfill total as account blocks with unconfirmed closures', () => {
+  expect(unconfirmedBackfillClosureWarning({ 'session-ingest': 0, 'event-service': 0 })).toBeNull();
+  expect(unconfirmedBackfillClosureWarning({ 'session-ingest': 2, 'event-service': 1 })).toBe(
+    'Account blocks with unconfirmed socket closures during this page visit, by service: session-ingest (2), event-service (1). A repeat block can count again. Some closures may not have started before a deadline. Others may have completed without confirmation. Some sessions may still be open.'
   );
 });
 

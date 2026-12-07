@@ -27,16 +27,17 @@ export function unconfirmedClosureWarning(totals: UnconfirmedDeviceClosures): st
 }
 
 /**
- * The manual backfill adds the totals of many runs in one page visit, and an
- * account can be blocked again after an unblock. The running total therefore
- * counts closure attempts, not distinct accounts.
+ * The manual backfill adds the totals of many runs in one page visit. An
+ * account can be blocked again after an unblock, and a closure can stay
+ * unstarted or complete without confirmation, so the total counts account
+ * blocks with unconfirmed closures, not distinct accounts or attempts.
  */
-export function unconfirmedClosureAttemptsWarning(
+export function unconfirmedBackfillClosureWarning(
   totals: UnconfirmedDeviceClosures
 ): string | null {
   const summary = describeUnconfirmedClosures(totals);
   if (summary === null) return null;
-  return `Unconfirmed account closure attempts this page visit, by service: ${summary}. A timeout can also mean a service closed the sockets without confirming it, so some sessions may still be open.`;
+  return `Account blocks with unconfirmed socket closures during this page visit, by service: ${summary}. A repeat block can count again. Some closures may not have started before a deadline. Others may have completed without confirmation. Some sessions may still be open.`;
 }
 
 /** Adds the unconfirmed closures of one request to a running total per receiver. */

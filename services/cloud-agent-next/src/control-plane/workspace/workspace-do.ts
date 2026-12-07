@@ -45,10 +45,7 @@ import {
 } from '../../cloud-agent-authority.js';
 import { logger } from '../../logger.js';
 import { getSandboxSessionStub, type SessionStub } from '../../sandbox-session/session-stub.js';
-import {
-  logRuntimeAuthorizationDiagnostic,
-  type RuntimeAuthorizationDiagnosticPolicy,
-} from '../../session/runtime-authorization-diagnostics.js';
+import { logRuntimeAuthorizationDiagnostic } from '../../session/runtime-authorization-diagnostics.js';
 import {
   issuedRuntimeTokens,
   runtimeTokenAudienceMode,
@@ -365,8 +362,6 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
   async reauthorize(input: {
     expectedAuthorizationId: string;
     runtimeAuthorizationSeal: string;
-    /** A hosted CLI send names no workspace in its logs. */
-    diagnosticPolicy?: RuntimeAuthorizationDiagnosticPolicy;
   }): Promise<{ status: 'renewed' | 'not-needed' | 'denied' | 'retry' }> {
     const record = await this.readRecord();
     if (record === undefined || (await this.isDeleted())) return { status: 'denied' };
@@ -402,11 +397,7 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     });
     await this.ctx.storage.put(RECORD_KEY, next);
     logger
-      .withFields(
-        input.diagnosticPolicy === 'identifier-free'
-          ? { event: 'cloud_agent_next_hosted_cli_workspace_authority_renewed' }
-          : { workspaceSessionId: current.workspaceSessionId }
-      )
+      .withFields({ workspaceSessionId: current.workspaceSessionId })
       .info('Workspace Cloud Agent authority renewed');
     return { status: 'renewed' };
   }

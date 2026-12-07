@@ -40,10 +40,7 @@ import { readCloudAgentNextSecret } from '../secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { fetchSessionMetadata } from './metadata.js';
 import jwt from 'jsonwebtoken';
-import {
-  logRuntimeAuthorizationDiagnostic,
-  type RuntimeAuthorizationDiagnosticPolicy,
-} from './runtime-authorization-diagnostics.js';
+import { logRuntimeAuthorizationDiagnostic } from './runtime-authorization-diagnostics.js';
 import { runtimeAuthorizationLifetime } from './runtime-authorization-lifetime.js';
 import { runtimeTokenAudienceMode } from './runtime-authorization-persistence.js';
 import { renewWorkspaceAuthorityForUserSend } from './workspace-authority-renewal.js';
@@ -141,8 +138,6 @@ export type QueueMessageContext = {
   authToken?: string;
   botModelAuthorized?: boolean;
   utsWrite?: true | 'personal-runtime-control';
-  /** A hosted CLI send logs runtime-authorization diagnostics without identifiers. */
-  runtimeAuthorizationDiagnostics?: RuntimeAuthorizationDiagnosticPolicy;
 };
 
 /**
@@ -161,7 +156,6 @@ export async function preflightRuntimeAuthorizationRecovery(
     userId: ctx.userId,
     authToken: ctx.authToken,
     workspaceSessionId,
-    diagnosticPolicy: ctx.runtimeAuthorizationDiagnostics,
   });
 }
 
@@ -194,18 +188,12 @@ async function preflightChatRuntimeAuthorization(
     logRuntimeAuthorizationDiagnostic(
       cloudAgentSessionId,
       'preflight',
-      'stored_authorization_revoked',
-      ctx.runtimeAuthorizationDiagnostics
+      'stored_authorization_revoked'
     );
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Runtime authorization denied' });
   }
   if (cloudAgentScoped || !authToken) {
-    logRuntimeAuthorizationDiagnostic(
-      cloudAgentSessionId,
-      'preflight',
-      'delegation_expired',
-      ctx.runtimeAuthorizationDiagnostics
-    );
+    logRuntimeAuthorizationDiagnostic(cloudAgentSessionId, 'preflight', 'delegation_expired');
     if (ctx.utsWrite === 'personal-runtime-control') {
       throw new TRPCError({
         code: 'UNAUTHORIZED',
@@ -233,20 +221,10 @@ async function preflightChatRuntimeAuthorization(
     ...runtimeAuthorizationLifetime(ctx.env),
     audienceMode: runtimeTokenAudienceMode(ctx.env),
     onAdmissionRejected: reason =>
-      logRuntimeAuthorizationDiagnostic(
-        cloudAgentSessionId,
-        'admission',
-        reason,
-        ctx.runtimeAuthorizationDiagnostics
-      ),
+      logRuntimeAuthorizationDiagnostic(cloudAgentSessionId, 'admission', reason),
     ...(metadata.identity.orgId ? { organizationId: metadata.identity.orgId } : {}),
     onBindingRejected: reason =>
-      logRuntimeAuthorizationDiagnostic(
-        cloudAgentSessionId,
-        'preflight',
-        reason,
-        ctx.runtimeAuthorizationDiagnostics
-      ),
+      logRuntimeAuthorizationDiagnostic(cloudAgentSessionId, 'preflight', reason),
   }).catch((error: unknown) => {
     if (error instanceof RuntimeAuthorizationRevokedError) {
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Runtime authorization denied' });
@@ -267,12 +245,7 @@ async function preflightChatRuntimeAuthorization(
     'recoverExpiredRuntimeAuthorization'
   );
   if (result.status === 'denied') {
-    logRuntimeAuthorizationDiagnostic(
-      cloudAgentSessionId,
-      'preflight',
-      'recovery_denied',
-      ctx.runtimeAuthorizationDiagnostics
-    );
+    logRuntimeAuthorizationDiagnostic(cloudAgentSessionId, 'preflight', 'recovery_denied');
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Runtime authorization denied' });
   }
   if (result.status === 'busy' || result.status === 'retry') {

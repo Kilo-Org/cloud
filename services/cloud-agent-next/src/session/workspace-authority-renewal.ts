@@ -10,10 +10,7 @@ import { getWorkspaceStub } from '../control-plane/workspace/workspace-stub.js';
 import { logger } from '../logger.js';
 import type { Env } from '../types.js';
 import { withDORetry } from '../utils/do-retry.js';
-import {
-  logRuntimeAuthorizationDiagnostic,
-  type RuntimeAuthorizationDiagnosticPolicy,
-} from './runtime-authorization-diagnostics.js';
+import { logRuntimeAuthorizationDiagnostic } from './runtime-authorization-diagnostics.js';
 import { runtimeAuthorizationLifetime } from './runtime-authorization-lifetime.js';
 import { runtimeTokenAudienceMode } from './runtime-authorization-persistence.js';
 
@@ -51,11 +48,8 @@ export async function renewWorkspaceAuthorityForUserSend(input: {
   userId: string;
   authToken: string | undefined;
   workspaceSessionId: string | undefined;
-  /** A hosted CLI send logs without the workspace ID. */
-  diagnosticPolicy?: RuntimeAuthorizationDiagnosticPolicy;
 }): Promise<void> {
   const { env, ctx, userId, authToken, workspaceSessionId } = input;
-  const policy = input.diagnosticPolicy ?? 'session';
   if (authToken === undefined || workspaceSessionId === undefined) return;
   if (!isUserAdmission(authToken)) return;
   const stub = () => getWorkspaceStub(env, userId, workspaceSessionId);
@@ -76,14 +70,9 @@ export async function renewWorkspaceAuthorityForUserSend(input: {
       audienceMode: runtimeTokenAudienceMode(env),
       ...(status.organizationId === null ? {} : { organizationId: status.organizationId }),
       onAdmissionRejected: reason =>
-        logRuntimeAuthorizationDiagnostic(workspaceSessionId, 'admission', reason, policy),
+        logRuntimeAuthorizationDiagnostic(workspaceSessionId, 'admission', reason),
       onBindingRejected: reason =>
-        logRuntimeAuthorizationDiagnostic(
-          workspaceSessionId,
-          'workspace_authority',
-          reason,
-          policy
-        ),
+        logRuntimeAuthorizationDiagnostic(workspaceSessionId, 'workspace_authority', reason),
     });
     const result = await withDORetry(
       stub,
@@ -91,41 +80,20 @@ export async function renewWorkspaceAuthorityForUserSend(input: {
         workspace.reauthorize({
           expectedAuthorizationId,
           runtimeAuthorizationSeal: await sealRuntimeAuthorization(created.authorization, secret),
-          ...(policy === 'identifier-free' ? { diagnosticPolicy: policy } : {}),
         }),
       'reauthorize'
     );
     if (result.status !== 'renewed' && result.status !== 'not-needed') {
-      if (policy === 'identifier-free') {
-        logger
-          .withFields({
-            event: 'cloud_agent_next_hosted_cli_send_refused',
-            stage: 'workspace_authority',
-            reason: 'renewal_refused',
-          })
-          .warn('Workspace Cloud Agent authority renewal refused');
-      } else {
-        logger
-          .withFields({ workspaceSessionId, status: result.status })
-          .warn('Workspace Cloud Agent authority renewal refused');
-      }
+      logger
+        .withFields({ workspaceSessionId, status: result.status })
+        .warn('Workspace Cloud Agent authority renewal refused');
     }
   } catch (error) {
-    if (policy === 'identifier-free') {
-      logger
-        .withFields({
-          event: 'cloud_agent_next_hosted_cli_send_failed',
-          stage: 'workspace_authority',
-          reason: 'renewal_unavailable',
-        })
-        .warn('Workspace Cloud Agent authority renewal unavailable');
-    } else {
-      logger
-        .withFields({
-          workspaceSessionId,
-          error: error instanceof Error ? error.name : 'unknown',
-        })
-        .warn('Workspace Cloud Agent authority renewal unavailable');
-    }
+    logger
+      .withFields({
+        workspaceSessionId,
+        error: error instanceof Error ? error.name : 'unknown',
+      })
+      .warn('Workspace Cloud Agent authority renewal unavailable');
   }
 }

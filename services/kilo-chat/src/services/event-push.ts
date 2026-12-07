@@ -163,9 +163,7 @@ async function persistBotStatus(
   body: BotStatusRequest
 ): Promise<void> {
   try {
-    await env.SANDBOX_STATUS_DO.get(env.SANDBOX_STATUS_DO.idFromName(sandboxId)).putBotStatus(
-      body
-    );
+    await env.SANDBOX_STATUS_DO.get(env.SANDBOX_STATUS_DO.idFromName(sandboxId)).putBotStatus(body);
   } catch (err) {
     logger.error('persistBotStatus failed', { sandboxId, ...formatError(err) });
   }

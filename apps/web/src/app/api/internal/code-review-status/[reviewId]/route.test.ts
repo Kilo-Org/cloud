@@ -5619,7 +5619,11 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
           '[code-review-status] code_review_github_publication_published'
         );
         expect(publicationEvents[0]?.[1]).toEqual(
-          expect.objectContaining({ recheck: true, publicationStatus: 'published' })
+          expect.objectContaining({
+            recheck: true,
+            recheckResult: 'found',
+            publicationStatus: 'published',
+          })
         );
         expect(mockFindKiloReviewComment.mock.invocationCallOrder[1]).toBeLessThan(
           mockClaimCodeReviewAttemptPublicationOutcome.mock.invocationCallOrder[0]
@@ -5651,6 +5655,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
           expect.objectContaining({
             event: 'code_review_github_summary_missing',
             recheck: true,
+            recheckResult: 'empty',
           })
         );
       }, 20_000);

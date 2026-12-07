@@ -2,6 +2,7 @@ import { CodeReviewPublicationStatus } from '@kilocode/db/schema-types';
 import {
   CODE_REVIEW_PUBLICATION_MISSING_SENTENCE,
   CODE_REVIEW_PUBLICATION_UNKNOWN_SENTENCE,
+  PUBLICATION_RECHECK_ADDED_WAIT_MS,
   PUBLICATION_RECHECK_DELAY_MS,
   recordCodeReviewPublicationOutcome,
 } from './record-publication-outcome';
@@ -75,6 +76,7 @@ describe('recordCodeReviewPublicationOutcome', () => {
       })
     );
     expect(mockLogExceptInTest.mock.calls[0]?.[1]).not.toHaveProperty('recheck');
+    expect(mockLogExceptInTest.mock.calls[0]?.[1]).not.toHaveProperty('recheckResult');
   });
 
   it('records published when the summary appears on the bounded re-read', async () => {
@@ -104,6 +106,7 @@ describe('recordCodeReviewPublicationOutcome', () => {
           outcome: 'published',
           publicationStatus: 'published',
           recheck: true,
+          recheckResult: 'found',
         })
       );
     } finally {
@@ -133,7 +136,40 @@ describe('recordCodeReviewPublicationOutcome', () => {
           outcome: 'failed',
           reason: 'summary_missing',
           recheck: true,
+          recheckResult: 'empty',
         })
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('keeps the confirmed miss when the re-read matches the previous summary', async () => {
+    const previousSummaryBody = '<!-- kilo-review -->\n## Code Review Summary\n\nOld findings';
+    jest.useFakeTimers();
+    try {
+      mockFindKiloReviewComment
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ commentId: 5, body: previousSummaryBody });
+
+      const pending = recordCodeReviewPublicationOutcome({
+        ...BASE,
+        previousSummaryBody,
+        previousSummaryObserved: true,
+      });
+      await jest.advanceTimersByTimeAsync(PUBLICATION_RECHECK_DELAY_MS);
+      await expect(pending).resolves.toBe('recorded');
+
+      // An unchanged summary gives no evidence that this attempt published it.
+      expect(mockClaim).toHaveBeenCalledWith({
+        attemptId: 'attempt-1',
+        reviewId: 'review-1',
+        status: CodeReviewPublicationStatus.Missing,
+        sentence: CODE_REVIEW_PUBLICATION_MISSING_SENTENCE,
+      });
+      expect(mockLogExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] code_review_github_summary_missing',
+        expect.objectContaining({ recheck: true, recheckResult: 'found' })
       );
     } finally {
       jest.useRealTimers();
@@ -159,7 +195,7 @@ describe('recordCodeReviewPublicationOutcome', () => {
       });
       expect(mockLogExceptInTest).toHaveBeenCalledWith(
         '[code-review-status] code_review_github_summary_missing',
-        expect.objectContaining({ recheck: true })
+        expect.objectContaining({ recheck: true, recheckResult: 'error' })
       );
     } finally {
       jest.useRealTimers();
@@ -190,24 +226,35 @@ describe('recordCodeReviewPublicationOutcome', () => {
         sentence: CODE_REVIEW_PUBLICATION_MISSING_SENTENCE,
       });
       expect(mockLogExceptInTest).toHaveBeenCalledTimes(1);
+      expect(mockLogExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] code_review_github_summary_missing',
+        expect.objectContaining({ recheck: true, recheckResult: 'empty' })
+      );
     } finally {
       jest.useRealTimers();
     }
   });
 
-  it('keeps the re-read inside the shared lookup budget', async () => {
+  it('ends a hanging re-read three seconds after the first read', async () => {
     jest.useFakeTimers();
     try {
       mockFindKiloReviewComment
         .mockResolvedValueOnce(null)
         .mockReturnValueOnce(new Promise(() => {}));
 
-      const pending = recordCodeReviewPublicationOutcome(BASE);
-      // The re-read is charged to the first read's deadline, so the attempt
-      // settles at 10 s in total rather than 2 s plus another 10 s.
-      await jest.advanceTimersByTimeAsync(PUBLICATION_RECHECK_DELAY_MS + 10_000);
+      const startedAt = Date.now();
+      let settledAt: number | null = null;
+      const pending = recordCodeReviewPublicationOutcome(BASE).then(result => {
+        settledAt = Date.now();
+        return result;
+      });
+
+      await jest.advanceTimersByTimeAsync(PUBLICATION_RECHECK_ADDED_WAIT_MS - 1);
+      expect(settledAt).toBeNull();
+      await jest.advanceTimersByTimeAsync(1);
       await expect(pending).resolves.toBe('recorded');
 
+      expect(settledAt).toBe(startedAt + PUBLICATION_RECHECK_ADDED_WAIT_MS);
       expect(mockFindKiloReviewComment).toHaveBeenCalledTimes(2);
       expect(mockClaim).toHaveBeenCalledWith({
         attemptId: 'attempt-1',
@@ -215,6 +262,44 @@ describe('recordCodeReviewPublicationOutcome', () => {
         status: CodeReviewPublicationStatus.Missing,
         sentence: CODE_REVIEW_PUBLICATION_MISSING_SENTENCE,
       });
+      expect(mockLogExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] code_review_github_summary_missing',
+        expect.objectContaining({ recheck: true, recheckResult: 'timeout' })
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('ends a slow first read at the shared ten-second deadline', async () => {
+    jest.useFakeTimers();
+    try {
+      mockFindKiloReviewComment.mockImplementationOnce(
+        () => new Promise(resolve => setTimeout(() => resolve(null), 9_900))
+      );
+
+      const startedAt = Date.now();
+      let settledAt: number | null = null;
+      const pending = recordCodeReviewPublicationOutcome(BASE).then(result => {
+        settledAt = Date.now();
+        return result;
+      });
+
+      await jest.advanceTimersByTimeAsync(9_999);
+      expect(settledAt).toBeNull();
+      await jest.advanceTimersByTimeAsync(1);
+      await expect(pending).resolves.toBe('recorded');
+
+      expect(settledAt).toBe(startedAt + 10_000);
+      // The wait used the remaining budget, so no second read started.
+      expect(mockFindKiloReviewComment).toHaveBeenCalledTimes(1);
+      expect(mockClaim).toHaveBeenCalledWith({
+        attemptId: 'attempt-1',
+        reviewId: 'review-1',
+        status: CodeReviewPublicationStatus.Missing,
+        sentence: CODE_REVIEW_PUBLICATION_MISSING_SENTENCE,
+      });
+      expect(mockLogExceptInTest.mock.calls[0]?.[1]).not.toHaveProperty('recheck');
     } finally {
       jest.useRealTimers();
     }

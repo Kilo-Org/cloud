@@ -145,12 +145,17 @@ describe('logCodeReviewPublicationOutcome', () => {
       provider: 'github',
       status: CodeReviewPublicationStatus.Published,
       recheck: true,
+      recheckResult: 'found',
     });
 
     expect(logExceptInTest).toHaveBeenCalledTimes(1);
     expect(logExceptInTest).toHaveBeenCalledWith(
       '[code-review-status] code_review_github_publication_published',
-      expect.objectContaining({ recheck: true, publicationStatus: 'published' })
+      expect.objectContaining({
+        recheck: true,
+        recheckResult: 'found',
+        publicationStatus: 'published',
+      })
     );
   });
 });

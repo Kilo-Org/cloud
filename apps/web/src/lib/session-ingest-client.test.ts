@@ -1064,6 +1064,88 @@ describe('fetchSessionMessagesPage', () => {
     expect(sessionIngestTrpcError('Failed', error).code).toBe('SERVICE_UNAVAILABLE');
   });
 
+  it('records completion for a valid page after a replay', async () => {
+    const connectFailure = Object.assign(new TypeError('fetch failed'), {
+      cause: Object.assign(new Error('Connect Timeout Error'), {
+        code: 'UND_ERR_CONNECT_TIMEOUT',
+      }),
+    });
+    mockFetch.mockRejectedValueOnce(connectFailure).mockResolvedValueOnce(
+      Response.json({
+        success: true,
+        kiloSessionId: validSessionId,
+        history: { messages: [], nextCursor: null, omittedItemCount: 0 },
+      })
+    );
+    const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    try {
+      const result = await fetchSessionMessagesPage(validSessionId, 'user_123', { limit: 50 });
+      expect(result?.history).toEqual({ messages: [], nextCursor: null, omittedItemCount: 0 });
+      const procedure = log.mock.calls
+        .map(call => {
+          try {
+            return JSON.parse(String(call[0])) as Record<string, unknown>;
+          } catch {
+            return undefined;
+          }
+        })
+        .filter(
+          (line): line is Record<string, unknown> =>
+            line?.type === 'worker_connect_retry' && line.event === 'procedure'
+        );
+      expect(procedure).toEqual([expect.objectContaining({ outcome: 'completed' })]);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it.each([
+    { kind: 'retryable_failure', phase: 'page_parts' },
+    { kind: 'too_large', maximumBytes: 8 * 1024 * 1024, phase: 'message_scan' },
+    { kind: 'invalid_data' },
+  ])('records one procedure error for a $kind history after a replay', async history => {
+    const connectFailure = Object.assign(new TypeError('fetch failed'), {
+      cause: Object.assign(new Error('Connect Timeout Error'), {
+        code: 'UND_ERR_CONNECT_TIMEOUT',
+      }),
+    });
+    mockFetch
+      .mockRejectedValueOnce(connectFailure)
+      .mockResolvedValueOnce(
+        Response.json({ success: true, kiloSessionId: validSessionId, history })
+      );
+    const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    try {
+      const result = await fetchSessionMessagesPage(validSessionId, 'user_123', { limit: 50 });
+      expect(result?.history).toEqual(history);
+      const procedure = log.mock.calls
+        .map(call => {
+          try {
+            return JSON.parse(String(call[0])) as Record<string, unknown>;
+          } catch {
+            return undefined;
+          }
+        })
+        .filter(
+          (line): line is Record<string, unknown> =>
+            line?.type === 'worker_connect_retry' && line.event === 'procedure'
+        );
+      expect(procedure).toEqual([
+        expect.objectContaining({
+          destination: 'session-ingest',
+          procedure: 'session_messages_page',
+          outcome: 'error',
+          errorKind: 'history',
+          failureKind: history.kind,
+        }),
+      ]);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it('counts a transcript refusal on the replay as an error, not a completion', async () => {
     const connectFailure = Object.assign(new TypeError('fetch failed'), {
       cause: Object.assign(new Error('Connect Timeout Error'), {

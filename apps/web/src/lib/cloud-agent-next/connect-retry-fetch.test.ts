@@ -177,6 +177,19 @@ describe('createConnectRetryFetch', () => {
     expect(retryLines()).toEqual([]);
   });
 
+  it('accepts a fractional whole-call deadline without an out-of-range timeout', async () => {
+    const scope = scopeWith({ budget: { deadlineAt: Date.now() + 100.5 } });
+    const response = new Response('{}', { status: 200 });
+    const fetchMock = jest.fn<typeof fetch>().mockResolvedValueOnce(response);
+    const wrapped = createConnectRetryFetch(fetchMock);
+
+    await expect(
+      withWorkerCallScope(scope, () => wrapped(READ_URL, { method: 'GET' }))
+    ).resolves.toBe(response);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it('rejects before fetch when the whole-call deadline is already spent', async () => {
     const scope = scopeWith({ budget: { deadlineAt: Date.now() - 1 } });
     const fetchMock = jest.fn<typeof fetch>();
@@ -217,8 +230,12 @@ describe('createConnectRetryFetch', () => {
     expect(outcome).toBeInstanceOf(DOMException);
     expect(caller.signal.aborted).toBe(false);
     const lines = retryLines();
-    expect(lines).toContainEqual(expect.objectContaining({ event: 'transport', outcome: 'expiry' }));
-    expect(lines).toContainEqual(expect.objectContaining({ event: 'procedure', outcome: 'expiry' }));
+    expect(lines).toContainEqual(
+      expect.objectContaining({ event: 'transport', outcome: 'expiry' })
+    );
+    expect(lines).toContainEqual(
+      expect.objectContaining({ event: 'procedure', outcome: 'expiry' })
+    );
     expect(JSON.stringify(lines)).not.toContain('cancellation');
   }, 5_000);
 

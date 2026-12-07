@@ -545,10 +545,21 @@ export async function fetchSessionMessagesPage(
       throw error;
     }
 
-    logRetryOutcome({ outcome: 'completed' });
+    const history = parsed.data.history;
+    if (history !== null && 'kind' in history) {
+      // The worker answered 200 with a typed history failure; the caller still
+      // receives that outcome verbatim, but the replay did not complete.
+      logRetryOutcome({
+        outcome: 'error',
+        errorKind: 'history',
+        failureKind: history.kind,
+      });
+    } else {
+      logRetryOutcome({ outcome: 'completed' });
+    }
     return {
       kiloSessionId: parsed.data.kiloSessionId,
-      history: parsed.data.history,
+      history,
       ...(parsed.data.sessionMetadata === undefined
         ? {}
         : { sessionMetadata: parsed.data.sessionMetadata }),

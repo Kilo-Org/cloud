@@ -155,6 +155,19 @@ export function statusClassOf(status: number): string {
   return 'other';
 }
 
+/**
+ * A whole-millisecond delay for a timer or `AbortSignal.timeout`.
+ *
+ * Deadlines derived from `performance.now()` can be fractional, and Node
+ * rejects a fractional `AbortSignal.timeout` delay with `ERR_OUT_OF_RANGE`.
+ * Every timer the connect-retry transport arms from a caller deadline goes
+ * through this conversion.
+ */
+export function wholeMilliseconds(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.floor(value));
+}
+
 export type WorkerConnectTransportOutcome =
   | { outcome: 'response'; statusClass: string }
   | { outcome: 'error'; failureCode?: string }
@@ -165,9 +178,11 @@ export type WorkerConnectProcedureOutcome =
   | { outcome: 'completed' }
   | {
       outcome: 'error';
-      errorKind: 'trpc' | 'transport';
+      errorKind: 'trpc' | 'transport' | 'history';
       trpcCode?: string;
       statusClass?: string;
+      /** A typed worker history failure, e.g. `too_large` or `invalid_data`. */
+      failureKind?: string;
     }
   | { outcome: 'expiry' }
   | { outcome: 'cancellation' };

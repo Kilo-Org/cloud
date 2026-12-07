@@ -7,6 +7,7 @@ import {
   logWorkerConnectDispatch,
   logWorkerConnectTransport,
   statusClassOf,
+  wholeMilliseconds,
   workerConnectRequestInit,
 } from '@kilocode/web-shared/lib/worker-connect-retry';
 import {
@@ -41,7 +42,7 @@ function attemptSignal(
   if (operationSignal !== undefined) signals.push(operationSignal);
   if (budget.signal !== undefined) signals.push(budget.signal);
   if (deadlineAt !== undefined) {
-    signals.push(AbortSignal.timeout(Math.max(0, deadlineAt - Date.now())));
+    signals.push(AbortSignal.timeout(wholeMilliseconds(deadlineAt - Date.now())));
   }
   if (signals.length === 0) return undefined;
   if (signals.length === 1) return signals[0];
@@ -50,10 +51,7 @@ function attemptSignal(
 
 function logTransportFailure(scope: WorkerCallScope, error: unknown): void {
   const deadlineAt = deadlineForAttempt(scope.budget, 2);
-  if (
-    deadlineAt !== undefined &&
-    Date.now() + WORKER_CALL_EXPIRY_TOLERANCE_MS >= deadlineAt
-  ) {
+  if (deadlineAt !== undefined && Date.now() + WORKER_CALL_EXPIRY_TOLERANCE_MS >= deadlineAt) {
     logWorkerConnectTransport({
       destination: scope.destination,
       procedure: scope.procedure,

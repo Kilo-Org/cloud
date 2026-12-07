@@ -133,6 +133,27 @@ describe('fetchWithinBudget', () => {
     expect(jest.getTimerCount()).toBe(0);
   });
 
+  test('arms a whole-millisecond timer from a fractional budget', async () => {
+    const fetchMock = neverSettlingFetch();
+
+    const outcome = fetchWithinBudget(
+      ENDPOINT_WITH_QUERY,
+      {},
+      {
+        fetch: fetchMock,
+        budgetMs: 100.5,
+      }
+    ).catch((error: unknown) => error);
+
+    await jest.advanceTimersByTimeAsync(100);
+
+    const error = await outcome;
+    expect(error).toBeInstanceOf(ServiceFetchTimeoutError);
+    expect(error).toMatchObject({ budgetMs: 100.5, stage: 'fetch_headers' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
   test('the timeout error carries no query string and no token', async () => {
     // Emulates a fetch implementation that rejects with a URL-bearing error
     // once aborted — the abort-derived error must never surface.

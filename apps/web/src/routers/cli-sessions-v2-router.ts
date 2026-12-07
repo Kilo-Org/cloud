@@ -148,7 +148,10 @@ import {
   watchPrMutationSchema,
   watchPrQuerySchema,
 } from '@/lib/cloud-agent/watch-pr';
-import { withControlPlaneReadBudget, controlPlaneReadBudgetMs } from '@/lib/control-plane-read-budget';
+import {
+  withControlPlaneReadBudget,
+  controlPlaneReadBudgetMs,
+} from '@/lib/control-plane-read-budget';
 import {
   isSessionNotFoundError,
   isTransientRuntimeError,
@@ -2218,9 +2221,7 @@ export const cliSessionsV2Router = createTRPCRouter({
       const mobileReadBudgetMs = controlPlaneReadBudgetMs(ctx);
       const fetchDeadlineAt = Math.min(
         fetchStartedAt + CONTROL_PLANE_UPSTREAM_BUDGET_MS,
-        mobileReadBudgetMs === null
-          ? Number.POSITIVE_INFINITY
-          : Date.now() + mobileReadBudgetMs
+        mobileReadBudgetMs === null ? Number.POSITIVE_INFINITY : Date.now() + mobileReadBudgetMs
       );
 
       const pagePromise = (async () => {

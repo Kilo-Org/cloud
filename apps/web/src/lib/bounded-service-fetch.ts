@@ -7,6 +7,7 @@ import {
   logWorkerConnectDispatch,
   logWorkerConnectTransport,
   statusClassOf,
+  wholeMilliseconds,
   workerConnectRequestInit,
   type WorkerConnectRetryCall,
 } from '@kilocode/web-shared/lib/worker-connect-retry';
@@ -38,7 +39,7 @@ export async function withinBudget<T>(
   const expired = Promise.withResolvers<never>();
   const timer = setTimeout(
     () => expired.reject(new ServiceFetchTimeoutError(budgetMs, budgetMs, stage)),
-    budgetMs
+    wholeMilliseconds(budgetMs)
   );
   // A work that rejects after the deadline won must not surface as an unhandled rejection.
   void work.catch(() => undefined);
@@ -215,7 +216,7 @@ export async function fetchWithinBudget(
         reject(new ServiceFetchTimeoutError(budgetMs, budgetMs, 'fetch_headers'));
       }
       controller.abort();
-    }, budgetMs);
+    }, wholeMilliseconds(budgetMs));
 
     onCallerAbort = () => {
       if (!settled) {
@@ -398,15 +399,12 @@ async function readBodyWithinBudget<T>(
   // still bounded, only the cancellation is out of reach.
   const body = response.body;
   const reader = body && !body.locked && !response.bodyUsed ? body.getReader() : undefined;
-  const timer = setTimeout(
-    () => {
-      if (reader) {
-        void reader.cancel().catch(() => undefined);
-      }
-      expired.reject(budgetError);
-    },
-    Math.max(0, remainingBudgetMs)
-  );
+  const timer = setTimeout(() => {
+    if (reader) {
+      void reader.cancel().catch(() => undefined);
+    }
+    expired.reject(budgetError);
+  }, wholeMilliseconds(remainingBudgetMs));
 
   if (signal?.aborted) {
     clearTimeout(timer);

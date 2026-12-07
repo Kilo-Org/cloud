@@ -24,7 +24,13 @@ import { AlertTriangle, CheckCircle2, Shield, Users } from 'lucide-react';
 import type { UnconfirmedDeviceClosures } from '@/lib/auth/device-session-realtime';
 import { UnconfirmedSocketClosuresWarning } from './UnconfirmedSocketClosuresWarning';
 
-function EditTab() {
+function EditTab({
+  unconfirmed,
+  onUnconfirmedChange,
+}: {
+  unconfirmed: UnconfirmedDeviceClosures;
+  onUnconfirmedChange: (totals: UnconfirmedDeviceClosures) => void;
+}) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
 
@@ -35,12 +41,6 @@ function EditTab() {
   const [loadedVersion, setLoadedVersion] = useState<string | null>(null);
   const [hasChanges, setHasChanges] = useState(false);
   const [tldHasChanges, setTldHasChanges] = useState(false);
-  // The save toast reports the committed accounts. The unconfirmed closures of
-  // the same save stay on the card, so a second toast cannot cover that count.
-  const [unconfirmed, setUnconfirmed] = useState<UnconfirmedDeviceClosures>({
-    'session-ingest': 0,
-    'event-service': 0,
-  });
 
   useEffect(() => {
     if (data) {
@@ -84,7 +84,7 @@ function EditTab() {
           toast.success('Blacklisted domains updated');
         }
 
-        setUnconfirmed(result.backfill.unconfirmedClosures);
+        onUnconfirmedChange(result.backfill.unconfirmedClosures);
       },
       onError: error => {
         toast.error(error.message || 'Failed to update');
@@ -448,6 +448,12 @@ export function BlacklistedDomains() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const activeTab = getTabFromSearchParam(searchParams.get('tab'));
+  // A save started on the edit tab can finish after a tab switch unmounts it.
+  // The result lives here so the warning survives the unmount.
+  const [unconfirmed, setUnconfirmed] = useState<UnconfirmedDeviceClosures>({
+    'session-ingest': 0,
+    'event-service': 0,
+  });
 
   function handleTabChange(tab: string) {
     const nextTab = getTabFromSearchParam(tab);
@@ -470,7 +476,7 @@ export function BlacklistedDomains() {
         </TabsTrigger>
       </TabsList>
       <TabsContent value="edit" className="mt-4">
-        <EditTab />
+        <EditTab unconfirmed={unconfirmed} onUnconfirmedChange={setUnconfirmed} />
       </TabsContent>
       <TabsContent value="stats" className="mt-4">
         {activeTab === 'stats' && <StatsTab />}

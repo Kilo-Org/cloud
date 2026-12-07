@@ -3,10 +3,21 @@ import React, { act, createElement, type ReactNode } from 'react';
 import { toast } from 'sonner';
 
 jest.mock('@/lib/admin/admin-fetch', () => ({ adminFetch: jest.fn() }));
-// Radix tabs schedule a timer on mount; the test only needs the edit tab content.
+
+type Tab = 'edit' | 'stats';
+let mockActiveTab: Tab = 'edit';
+const mockTabsContext = React.createContext<string | null>(null);
+
+// Matches Radix: an inactive tab panel unmounts its content.
 jest.mock('@/components/ui/tabs', () => ({
-  Tabs: ({ children }: { children: ReactNode }) => children,
-  TabsContent: ({ children }: { children: ReactNode }) => children,
+  Tabs: ({ value, children }: { value: string; children: ReactNode }) =>
+    React.createElement(mockTabsContext.Provider, { value }, children),
+  TabsContent: ({ value, children }: { value: string; children: ReactNode }) =>
+    React.createElement(
+      React.Fragment,
+      null,
+      React.useContext(mockTabsContext) === value ? children : null
+    ),
   TabsList: () => null,
   TabsTrigger: () => null,
 }));
@@ -28,14 +39,16 @@ const mockData = {
   updated_by_email: null,
 };
 
+const mockStats = { totalDomains: 1, totalBlockedUsers: 0, domains: [] };
+
 let mockSaveOnSuccess: ((result: SaveResult) => void) | undefined;
 
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
     admin: {
       blacklistDomains: {
-        get: { queryOptions: () => ({}), queryKey: () => ['blacklist-domains'] },
-        stats: { queryKey: () => ['blacklist-stats'] },
+        get: { queryOptions: () => ({ kind: 'get' }), queryKey: () => ['blacklist-domains'] },
+        stats: { queryOptions: () => ({ kind: 'stats' }), queryKey: () => ['blacklist-stats'] },
         set: {
           mutationOptions: (options: { onSuccess?: (result: SaveResult) => void }) => options,
         },
@@ -51,11 +64,15 @@ jest.mock('sonner', () => ({
 jest.mock('next/navigation', () => ({
   usePathname: () => '/admin/blacklisted-domains',
   useRouter: () => ({ replace: jest.fn() }),
-  useSearchParams: () => new URLSearchParams(),
+  useSearchParams: () =>
+    new URLSearchParams(mockActiveTab === 'edit' ? '' : `tab=${mockActiveTab}`),
 }));
 
 jest.mock('@tanstack/react-query', () => ({
-  useQuery: () => ({ data: mockData, isLoading: false }),
+  useQuery: (options: { kind?: string }) => ({
+    data: options.kind === 'stats' ? mockStats : mockData,
+    isLoading: false,
+  }),
   useMutation: (options: { onSuccess?: (result: SaveResult) => void }) => {
     mockSaveOnSuccess = options.onSuccess;
     return { isPending: false, mutate: jest.fn() };
@@ -64,11 +81,16 @@ jest.mock('@tanstack/react-query', () => ({
 }));
 
 beforeEach(() => {
+  mockActiveTab = 'edit';
   jest.clearAllMocks();
 });
 
 async function withSave(
-  run: (container: HTMLElement, applySave: (result: SaveResult) => Promise<void>) => Promise<void>
+  run: (
+    container: HTMLElement,
+    applySave: (result: SaveResult) => Promise<void>,
+    setTab: (tab: Tab) => Promise<void>
+  ) => Promise<void>
 ) {
   const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
   const globals = {
@@ -92,15 +114,25 @@ async function withSave(
     const container = document.getElementById('root');
     if (!container) throw new Error('Missing root');
     const root = createRoot(container);
+    const renderPage = () => root.render(createElement(BlacklistedDomains));
     try {
       await act(async () => {
-        root.render(createElement(BlacklistedDomains));
+        renderPage();
       });
-      await run(container, async result => {
-        await act(async () => {
-          mockSaveOnSuccess?.(result);
-        });
-      });
+      await run(
+        container,
+        async result => {
+          await act(async () => {
+            mockSaveOnSuccess?.(result);
+          });
+        },
+        async tab => {
+          mockActiveTab = tab;
+          await act(async () => {
+            renderPage();
+          });
+        }
+      );
     } finally {
       await act(async () => root.unmount());
     }
@@ -147,5 +179,26 @@ it('shows only the existing save toast when every closure is confirmed', async (
     expect(toast.success).toHaveBeenCalledWith('Saved. Blocked 1 existing account.');
     expect(toast.warning).not.toHaveBeenCalled();
     expect(container.textContent).not.toContain('Socket closures unconfirmed');
+  });
+});
+
+it('keeps the warning when a save finishes after switching to Stats', async () => {
+  await withSave(async (container, applySave, setTab) => {
+    // The save is pending, so the edit tab unmounts before its result arrives.
+    await setTab('stats');
+    await applySave({
+      backfill: {
+        blocked: 3,
+        remaining: false,
+        failed: false,
+        unconfirmedClosures: { 'session-ingest': 0, 'event-service': 3 },
+      },
+    });
+    await setTab('edit');
+
+    expect(toast.success).toHaveBeenCalledWith('Saved. Blocked 3 existing accounts.');
+    expect(toast.warning).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('Socket closures unconfirmed');
+    expect(container.textContent).toContain('event-service (3)');
   });
 });

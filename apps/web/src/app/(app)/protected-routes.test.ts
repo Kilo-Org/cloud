@@ -14,6 +14,10 @@ jest.mock('@/components/usage-analytics/UsageAnalyticsDashboard', () => ({
   UsageAnalyticsDashboard: () => null,
 }));
 
+jest.mock('@/components/organizations/request-logs/RequestLogsPage', () => ({
+  RequestLogsPage: () => null,
+}));
+
 jest.mock('@/components/security-agent/SecurityAgentContext', () => ({
   SecurityAgentProvider: ({ children }: { children: ReactNode }) => children,
 }));
@@ -38,6 +42,13 @@ const protectedRouteEntries: ProtectedRouteEntry[] = [
     render: async () => {
       const { default: UsagePage } = await import('@/app/(app)/usage/page');
       return UsagePage();
+    },
+  },
+  {
+    route: '/request-logs',
+    render: async () => {
+      const { default: RequestLogsPage } = await import('@/app/(app)/request-logs/page');
+      return RequestLogsPage();
     },
   },
   {

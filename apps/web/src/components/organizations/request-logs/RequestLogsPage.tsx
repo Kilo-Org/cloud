@@ -14,6 +14,7 @@ import {
 import { AlertTriangle, RefreshCw } from 'lucide-react';
 import { useDebouncedValue } from '@/components/organizations/guardrails/mcp-and-skills/use-debounced-value';
 import { OrganizationPageHeader } from '@/components/organizations/OrganizationPageHeader';
+import { SetPageTitle } from '@/components/SetPageTitle';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -46,9 +47,14 @@ import { EnkryptUsageTab, parseEnkryptFilters } from './EnkryptUsageTab';
 import { RequestLogDetailsSheet, userLabel, type RequestLogRow } from './RequestLogDetailsSheet';
 import { OptionFilter, StartTimeFilter, UserFilter, parseStartParam } from './RequestLogFilters';
 
-const COLUMNS = [
+/** An organization's request logs, or the signed-in user's personal ones. */
+export type RequestLogsScope =
+  | { kind: 'organization'; organizationId: string; enkryptEnabled: boolean }
+  | { kind: 'personal' };
+
+const ALL_COLUMNS = [
   { label: 'Time' },
-  { label: 'User' },
+  { label: 'User', organizationOnly: true },
   { label: 'Project ID' },
   { label: 'Model' },
   { label: 'Provider' },
@@ -57,6 +63,13 @@ const COLUMNS = [
   { label: 'Output tokens', numeric: true },
   { label: 'BYOK' },
 ] as const;
+
+/** Every personal request is the user's own, so the personal table has no User column. */
+function columnsFor(scope: RequestLogsScope) {
+  return ALL_COLUMNS.filter(
+    column => scope.kind === 'organization' || !('organizationOnly' in column)
+  );
+}
 
 const FILTER_DEBOUNCE_MS = 300;
 
@@ -74,10 +87,12 @@ const SUBTASK_OPTIONS = CLASSIFIER_SUBTASK_TYPES.map(taxonomyOption);
 
 function RequestLogTableRow({
   row,
+  showUser,
   selected,
   onSelect,
 }: {
   row: RequestLogRow;
+  showUser: boolean;
   selected: boolean;
   onSelect: (row: RequestLogRow) => void;
 }) {
@@ -100,11 +115,13 @@ function RequestLogTableRow({
       <TableCell className="whitespace-nowrap tabular-nums" title={row.created_at}>
         {formatRequestTime(row.created_at)}
       </TableCell>
-      <TableCell className="max-w-48">
-        <div className="truncate" title={row.user.email ?? row.user.id}>
-          {userLabel(row.user)}
-        </div>
-      </TableCell>
+      {showUser && (
+        <TableCell className="max-w-48">
+          <div className="truncate" title={row.user.email ?? row.user.id}>
+            {userLabel(row.user)}
+          </div>
+        </TableCell>
+      )}
       <TableCell className="max-w-48">
         <div
           className="ph-no-capture truncate font-mono text-xs"
@@ -131,11 +148,11 @@ function RequestLogTableRow({
   );
 }
 
-function LoadingRows() {
+function LoadingRows({ columnCount }: { columnCount: number }) {
   return Array.from({ length: 8 }, (_, rowIndex) => (
     <TableRow key={rowIndex}>
-      {COLUMNS.map(column => (
-        <TableCell key={column.label}>
+      {Array.from({ length: columnCount }, (_, columnIndex) => (
+        <TableCell key={columnIndex}>
           <Skeleton className="h-4 w-16" />
         </TableCell>
       ))}
@@ -188,13 +205,13 @@ function ModelPrefixFilter({
 }
 
 function RequestsTab({
-  organizationId,
+  scope,
   filters,
   projectId,
   onProjectIdChange,
   onFiltersChange,
 }: {
-  organizationId: string;
+  scope: RequestLogsScope;
   filters: RequestFilters;
   projectId: string;
   onProjectIdChange: (value: string) => void;
@@ -208,22 +225,32 @@ function RequestsTab({
     filters.startTime && !isRequestLogStartTimeInBounds(Date.parse(filters.startTime), mountedAt)
       ? `Choose a start time within the past ${REQUEST_LOGS_START_TIME_MAX_AGE_DAYS} days.`
       : null;
-  const logsQuery = useQuery({
+  const listFilters = {
+    startTime: filters.startTime ?? undefined,
+    modelPrefix: filters.modelPrefix || undefined,
+    projectId: debouncedProjectId || undefined,
+    autoModel: filters.autoModel ?? undefined,
+    taskType: filters.taskType ?? undefined,
+    subtask: filters.subtask ?? undefined,
+  };
+  const enabled = startTimeError === null;
+  const organizationLogsQuery = useQuery({
     ...trpc.organizations.requestLogs.list.queryOptions({
-      organizationId,
-      startTime: filters.startTime ?? undefined,
+      organizationId: scope.kind === 'organization' ? scope.organizationId : '',
       userId: filters.userId ?? undefined,
-      modelPrefix: filters.modelPrefix || undefined,
-      projectId: debouncedProjectId || undefined,
-      autoModel: filters.autoModel ?? undefined,
-      taskType: filters.taskType ?? undefined,
-      subtask: filters.subtask ?? undefined,
+      ...listFilters,
     }),
-    enabled: startTimeError === null,
+    enabled: enabled && scope.kind === 'organization',
   });
+  const personalLogsQuery = useQuery({
+    ...trpc.requestLogs.list.queryOptions(listFilters),
+    enabled: enabled && scope.kind === 'personal',
+  });
+  const logsQuery = scope.kind === 'organization' ? organizationLogsQuery : personalLogsQuery;
+  const columns = columnsFor(scope);
   const rows = logsQuery.data ?? [];
   const isFiltered = Boolean(
-    filters.userId ||
+    (scope.kind === 'organization' && filters.userId) ||
     filters.modelPrefix ||
     debouncedProjectId ||
     filters.autoModel ||
@@ -246,12 +273,14 @@ function RequestsTab({
             error={startTimeError}
             onChange={startTime => onFiltersChange({ start: startTime })}
           />
-          <UserFilter
-            id="request-logs-user"
-            organizationId={organizationId}
-            userId={filters.userId}
-            onChange={userId => onFiltersChange({ user: userId })}
-          />
+          {scope.kind === 'organization' && (
+            <UserFilter
+              id="request-logs-user"
+              organizationId={scope.organizationId}
+              userId={filters.userId}
+              onChange={userId => onFiltersChange({ user: userId })}
+            />
+          )}
           <ModelPrefixFilter modelPrefix={filters.modelPrefix} onChange={onModelPrefixChange} />
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="request-logs-project">Project ID</Label>
@@ -301,8 +330,12 @@ function RequestsTab({
           </Button>
         </div>
         <p className="text-muted-foreground text-sm">
-          Up to {REQUEST_LOGS_LIMIT} of the organization&apos;s gateway requests from the hour
-          before the start time, newest first. Select a request to see how it was routed.
+          Up to {REQUEST_LOGS_LIMIT} of{' '}
+          {scope.kind === 'organization'
+            ? "the organization's gateway requests"
+            : 'your personal gateway requests, made outside any organization,'}{' '}
+          from the hour before the start time, newest first. Select a request to see how it was
+          routed.
         </p>
       </div>
 
@@ -318,7 +351,7 @@ function RequestsTab({
           <Table>
             <TableHeader>
               <TableRow>
-                {COLUMNS.map(column => (
+                {columns.map(column => (
                   <TableHead
                     key={column.label}
                     className={cn('whitespace-nowrap', 'numeric' in column && 'text-right')}
@@ -332,18 +365,18 @@ function RequestsTab({
               {startTimeError ? (
                 <TableRow>
                   <TableCell
-                    colSpan={COLUMNS.length}
+                    colSpan={columns.length}
                     className="text-muted-foreground py-10 text-center"
                   >
                     Choose a valid start time to see requests.
                   </TableCell>
                 </TableRow>
               ) : logsQuery.isPending ? (
-                <LoadingRows />
+                <LoadingRows columnCount={columns.length} />
               ) : rows.length === 0 ? (
                 <TableRow>
                   <TableCell
-                    colSpan={COLUMNS.length}
+                    colSpan={columns.length}
                     className="text-muted-foreground py-10 text-center"
                   >
                     {isFiltered
@@ -356,6 +389,7 @@ function RequestsTab({
                   <RequestLogTableRow
                     key={row.id}
                     row={row}
+                    showUser={scope.kind === 'organization'}
                     selected={selectedRow?.id === row.id}
                     onSelect={setSelectedRow}
                   />
@@ -367,7 +401,7 @@ function RequestsTab({
       )}
 
       <RequestLogDetailsSheet
-        organizationId={organizationId}
+        organizationId={scope.kind === 'organization' ? scope.organizationId : null}
         row={selectedRow}
         onOpenChange={open => {
           if (!open) setSelectedRow(null);
@@ -377,17 +411,13 @@ function RequestsTab({
   );
 }
 
-export function RequestLogsPage({
-  organizationId,
-  enkryptEnabled,
-}: {
-  organizationId: string;
-  enkryptEnabled: boolean;
-}) {
+export function RequestLogsPage({ scope }: { scope: RequestLogsScope }) {
   const searchParams = useSearchParams();
+  const scopeKey = scope.kind === 'organization' ? scope.organizationId : 'personal';
   // Project IDs can contain private repository names. Keep them out of page URLs and analytics.
-  const [projectFilter, setProjectFilter] = useState({ organizationId, value: '' });
-  const projectId = projectFilter.organizationId === organizationId ? projectFilter.value : '';
+  const [projectFilter, setProjectFilter] = useState({ scopeKey, value: '' });
+  const projectId = projectFilter.scopeKey === scopeKey ? projectFilter.value : '';
+  const enkryptEnabled = scope.kind === 'organization' && scope.enkryptEnabled;
   const tabParam = searchParams.get('tab');
   const activeTab = tabParam === 'enkrypt' && enkryptEnabled ? 'enkrypt' : 'requests';
   const filters: RequestFilters = {
@@ -409,38 +439,48 @@ export function RequestLogsPage({
     window.history.replaceState(null, '', url);
   }, []);
 
+  const requestsTab = (
+    <RequestsTab
+      key={scopeKey}
+      scope={scope}
+      filters={filters}
+      projectId={projectId}
+      onProjectIdChange={value => setProjectFilter({ scopeKey, value })}
+      onFiltersChange={replaceParams}
+    />
+  );
+
   return (
     <div className="flex w-full flex-col gap-y-6 p-4 md:p-6">
-      <OrganizationPageHeader organizationId={organizationId} title="Request Logs" />
-      <Tabs
-        value={activeTab}
-        onValueChange={value => replaceParams({ tab: value === 'requests' ? null : value })}
-        className="flex flex-col gap-4"
-      >
-        <TabsList className="self-start">
-          <TabsTrigger value="requests">Requests</TabsTrigger>
-          {enkryptEnabled && <TabsTrigger value="enkrypt">Enkrypt</TabsTrigger>}
-        </TabsList>
-        <TabsContent value="requests">
-          <RequestsTab
-            key={organizationId}
-            organizationId={organizationId}
-            filters={filters}
-            projectId={projectId}
-            onProjectIdChange={value => setProjectFilter({ organizationId, value })}
-            onFiltersChange={replaceParams}
-          />
-        </TabsContent>
-        {enkryptEnabled && (
-          <TabsContent value="enkrypt">
-            <EnkryptUsageTab
-              organizationId={organizationId}
-              filters={parseEnkryptFilters(searchParams)}
-              onFiltersChange={replaceParams}
-            />
-          </TabsContent>
-        )}
-      </Tabs>
+      {scope.kind === 'organization' ? (
+        <OrganizationPageHeader organizationId={scope.organizationId} title="Request Logs" />
+      ) : (
+        <SetPageTitle title="Request Logs" />
+      )}
+      {scope.kind === 'organization' ? (
+        <Tabs
+          value={activeTab}
+          onValueChange={value => replaceParams({ tab: value === 'requests' ? null : value })}
+          className="flex flex-col gap-4"
+        >
+          <TabsList className="self-start">
+            <TabsTrigger value="requests">Requests</TabsTrigger>
+            {enkryptEnabled && <TabsTrigger value="enkrypt">Enkrypt</TabsTrigger>}
+          </TabsList>
+          <TabsContent value="requests">{requestsTab}</TabsContent>
+          {enkryptEnabled && (
+            <TabsContent value="enkrypt">
+              <EnkryptUsageTab
+                organizationId={scope.organizationId}
+                filters={parseEnkryptFilters(searchParams)}
+                onFiltersChange={replaceParams}
+              />
+            </TabsContent>
+          )}
+        </Tabs>
+      ) : (
+        requestsTab
+      )}
     </div>
   );
 }

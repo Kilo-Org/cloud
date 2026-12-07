@@ -15,8 +15,11 @@ export default function OrganizationRequestLogsPage({
       roles={ORGANIZATION_BILLING_ROLES}
       render={({ organization }) => (
         <RequestLogsPage
-          organizationId={organization.id}
-          enkryptEnabled={isKiloEncryptEnabled(organization.settings)}
+          scope={{
+            kind: 'organization',
+            organizationId: organization.id,
+            enkryptEnabled: isKiloEncryptEnabled(organization.settings),
+          }}
         />
       )}
     />

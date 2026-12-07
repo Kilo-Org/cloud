@@ -320,8 +320,17 @@ const SCRIPT = `'use strict';
   };
   const showSsoNotice = email => {
     ssoEmail = typeof email === 'string' && email !== '' ? email : null;
-    if (ssoContinue) ssoContinue.disabled = false;
-    if (addressForm && autofillField && ssoEmail !== null) autofillField.value = ssoEmail;
+    // The address form is posting, or waiting on Turnstile: its own submit owns the field and the
+    // next page, so nothing here rewrites the value, moves the focus or starts a submit.
+    const busy = addressForm !== null && addressForm.getAttribute('aria-busy') === 'true';
+    if (ssoContinue) {
+      // Without a verified address the button would submit whatever the field already holds.
+      ssoContinue.hidden = ssoEmail === null;
+      ssoContinue.disabled = busy;
+    }
+    if (!busy && addressForm && autofillField && ssoEmail !== null) {
+      autofillField.value = ssoEmail;
+    }
     status('');
     // A page from an older deployment may have no notice: it still says why, in plain words.
     if (!ssoNotice) {
@@ -335,8 +344,8 @@ const SCRIPT = `'use strict';
           : 'Passkeys cannot sign in to ' + ssoEmail + '. Continue through your organization instead.';
     }
     ssoNotice.hidden = false;
-    // Without a verified address the button would submit an empty required field, so the user
-    // types it instead.
+    if (busy) return;
+    // Without a verified address the button is hidden, so the user types it instead.
     const target =
       ssoEmail === null && autofillField ? autofillField : ssoContinue || autofillField;
     if (target && typeof target.focus === 'function') target.focus();
@@ -348,17 +357,17 @@ const SCRIPT = `'use strict';
     onRestore(reenable);
     if (addressForm) addressForm.addEventListener('input', reenable);
     ssoContinue.addEventListener('click', () => {
-      if (!addressForm) return;
+      if (!addressForm || ssoEmail === null) return;
       // A click while the form checks its Turnstile token, or posts, starts nothing new: the
       // form's own lock answers the first submit.
       if (addressForm.getAttribute('aria-busy') === 'true') return;
-      if (autofillField && ssoEmail !== null) autofillField.value = ssoEmail;
+      if (autofillField) autofillField.value = ssoEmail;
       // A form that fails its required-field check must leave the button usable for the next
       // click; only a form that can submit posts and keeps the button out until the answer.
-      if (typeof addressForm.checkValidity !== 'function' || addressForm.checkValidity()) {
-        ssoContinue.disabled = true;
-      }
+      if (typeof addressForm.checkValidity === 'function' && !addressForm.checkValidity()) return;
+      ssoContinue.disabled = true;
       if (typeof addressForm.requestSubmit === 'function') addressForm.requestSubmit();
+      else addressForm.submit();
     });
   }
   let autofill = null;
@@ -380,7 +389,6 @@ const SCRIPT = `'use strict';
   };
   const startAutofill = async () => {
     if (PAGE !== 'sign-in' || !autofillField || autofill !== null || signInOwner !== null) return;
-    hideSsoNotice();
     const controller = new AbortController();
     autofill = controller;
     armedAt = Date.now();
@@ -391,6 +399,7 @@ const SCRIPT = `'use strict';
       if (!offered || controller.signal.aborted) return;
       if (refresher === null) refresher = setInterval(refreshAutofill, AUTOFILL_CHECK_MS);
       await assertion('sign_in', { mediation: 'conditional', signal: controller.signal }, controller);
+      hideSsoNotice();
       status('Signed in.');
       finishSignIn();
     } catch (error) {
@@ -402,7 +411,10 @@ const SCRIPT = `'use strict';
       // server refused says why.
       if (error && error.picked === true) {
         if (error.message === 'sso_required') showSsoNotice(error.email);
-        else status('That did not work: ' + error.message);
+        else {
+          hideSsoNotice();
+          status('That did not work: ' + error.message);
+        }
       }
     } finally {
       if (autofill === controller) autofill = null;

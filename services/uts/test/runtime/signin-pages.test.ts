@@ -196,35 +196,42 @@ describe('passkey fallback markup', () => {
 });
 
 describe('passkey SSO notice markup', () => {
-  it('keeps the notice hidden at the top of the card, with the button an address form submits', async () => {
-    for (const response of [
-      signInPage(choices({ email: RECORDING_EMAIL })),
-      signInPage({ ...choices({ email: null }), sso: true }),
-    ]) {
-      const html = await response.text();
-      expect(html).toContain(
-        '<div class="notice notice-error stack" id="passkey-sso-notice" role="alert" hidden>'
-      );
-      expect(html).toContain('<p><strong>Your organization requires single sign-on.</strong></p>');
-      expect(html).toContain('<p id="passkey-sso-body">');
-      expect(html).toContain(
-        '<button type="button" id="passkey-sso-continue">Continue with SSO</button>'
-      );
-      // Below the title and the passkey fallback notice, above the card's sign-in methods.
-      expect(html.indexOf('id="passkey-sso-notice"')).toBeGreaterThan(
-        html.indexOf('id="passkey-unavailable"')
-      );
-      expect(html.indexOf('id="passkey-sso-notice"')).toBeLessThan(
-        html.indexOf('id="passkey-sign-in"')
-      );
-    }
+  it('keeps the notice hidden at the top of the card', async () => {
+    const html = await signInPage({ ...choices({ email: RECORDING_EMAIL }), sso: true }).text();
+    expect(html).toContain(
+      '<div class="notice notice-error stack" id="passkey-sso-notice" role="alert" hidden>'
+    );
+    expect(html).toContain('<p><strong>Your organization requires single sign-on.</strong></p>');
+    expect(html).toContain('<p id="passkey-sso-body">');
+    // Below the title and the passkey fallback notice, above the card's sign-in methods.
+    expect(html.indexOf('id="passkey-sso-notice"')).toBeGreaterThan(
+      html.indexOf('id="passkey-unavailable"')
+    );
+    expect(html.indexOf('id="passkey-sso-notice"')).toBeLessThan(
+      html.indexOf('id="passkey-sign-in"')
+    );
   });
 
-  it('shows the message alone where the page offers no address form', async () => {
-    const html = await signInPage(choices({ email: null })).text();
-    expect(html).toContain('id="passkey-sso-notice"');
-    expect(html).toContain('Your organization requires single sign-on.');
-    expect(html).not.toContain('passkey-sso-continue');
+  it('offers the SSO action only on a page that can start SSO', async () => {
+    // A page with an address form and SSO, and an SSO-only page, both start SSO from the field.
+    for (const response of [
+      signInPage({ ...choices({ email: RECORDING_EMAIL }), sso: true }),
+      signInPage({ ...choices({ email: null }), sso: true }),
+    ]) {
+      expect(await response.text()).toContain(
+        '<button type="button" id="passkey-sso-continue">Continue with SSO</button>'
+      );
+    }
+    // An email-only page and a page without an address form cannot start SSO: no action.
+    for (const response of [
+      signInPage(choices({ email: RECORDING_EMAIL })),
+      signInPage(choices({ email: null })),
+    ]) {
+      const html = await response.text();
+      expect(html).toContain('id="passkey-sso-notice"');
+      expect(html).toContain('Your organization requires single sign-on.');
+      expect(html).not.toContain('passkey-sso-continue');
+    }
   });
 });
 

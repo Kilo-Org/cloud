@@ -1866,7 +1866,7 @@ describe('passkey SSO required', () => {
     expect(page.focused()).toBeNull();
   });
 
-  it('keeps a clean message when the refusal names no address', async () => {
+  it('names no action when the refusal has no address, and keeps the typed one', async () => {
     const page = await load(noticePage({ turnstileSiteKey: null }, true), {
       capabilities: { relatedOrigins: true },
       replies: {
@@ -1874,15 +1874,66 @@ describe('passkey SSO required', () => {
         '/signin/passkey/verify': [{ status: 403, data: { error: 'sso_required' } }],
       },
     });
+    const field = page.element('email-address');
+    field.value = 'personal@example.test';
     await page.click('passkey-sign-in');
     expect(page.element('passkey-sso-notice').hidden).toBe(false);
     expect(page.element('passkey-sso-body').textContent).toBe(
       'Passkeys cannot sign in to this account. Continue through your organization instead.'
     );
-    expect(page.element('email-address').value).toBe('');
+    expect(field.value).toBe('personal@example.test');
+    const button = page.element('passkey-sso-continue');
+    expect(button.hidden).toBe(true);
+    // A hidden action cannot submit an address the visitor typed for another account.
+    await page.click('passkey-sso-continue');
+    expect(page.element('email-form').requestedSubmits).toBe(0);
     expect(page.element('status').textContent).toBe('');
     // No verified address to submit: the user types it, so the field takes the focus.
     expect(page.focused()).toBe('email-address');
+  });
+
+  it('leaves a posting address form alone when the refusal arrives during it', async () => {
+    const verifying = Promise.withResolvers<Reply>();
+    const page = await load(noticePage({ turnstileSiteKey: null }, true), {
+      capabilities: { relatedOrigins: true },
+      replies: {
+        '/signin/passkey/options': [OPTIONS_REPLY],
+        '/signin/passkey/verify': [verifying.promise],
+      },
+    });
+    const field = page.element('email-address');
+    field.value = 'personal@example.test';
+    const attempt = page.click('passkey-sign-in');
+    await settle();
+    expect(page.requests.map(request => request.path)).toContain('/signin/passkey/verify');
+    // The visitor submits their personal address while the passkey still verifies.
+    await page.submitForm('email-form');
+    expect(page.element('email-form').getAttribute('aria-busy')).toBe('true');
+    verifying.resolve(REFUSED);
+    await attempt;
+    // The form's own submit keeps the typed address; only the explanation appears.
+    expect(page.element('passkey-sso-notice').hidden).toBe(false);
+    expect(field.value).toBe('personal@example.test');
+    expect(page.element('passkey-sso-continue').disabled).toBe(true);
+    expect(page.focused()).toBeNull();
+    expect(page.element('email-form').requestedSubmits).toBe(0);
+  });
+
+  it('falls back to submit() where the browser has no requestSubmit', async () => {
+    const page = await load(noticePage({ turnstileSiteKey: null }, true), {
+      capabilities: { relatedOrigins: true },
+      replies: {
+        '/signin/passkey/options': [OPTIONS_REPLY],
+        '/signin/passkey/verify': [REFUSED],
+      },
+    });
+    await page.click('passkey-sign-in');
+    const form = page.element('email-form');
+    delete (form as Partial<FakeElement>).requestSubmit;
+    await page.click('passkey-sso-continue');
+    expect(form.submits).toBe(1);
+    expect(form.requestedSubmits).toBe(0);
+    expect(page.element('email-address').value).toBe(SSO_EMAIL);
   });
 
   it('posts the address form once while it is busy, and re-enables the button after a restore', async () => {
@@ -1906,6 +1957,8 @@ describe('passkey SSO required', () => {
     expect(button.disabled).toBe(false);
     await page.pageShow();
     expect(button.disabled).toBe(false);
+    // A restored page keeps the explanation, so the user can still continue with SSO.
+    expect(page.element('passkey-sso-notice').hidden).toBe(false);
     await page.click('passkey-sso-continue');
     expect(form.requestedSubmits).toBe(2);
   });

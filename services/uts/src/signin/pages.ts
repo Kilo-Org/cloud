@@ -470,13 +470,13 @@ export function signInPage(choices: SignInChoices): Response {
   const lead =
     choices.mode === 'signup' ? '<p>Choose a method to create your Kilo account.</p>\n' : '';
   // The passkey refusal of an address whose organization requires SSO. The script fills the
-  // notice with the verified address the server answered and, where the page has an address
-  // form, offers that form's own submit; a page without one shows the message alone. Hidden
+  // notice with the verified address the server answered and, where the page has an address form
+  // and offers SSO, offers that form's own submit; otherwise it shows the message alone. Hidden
   // until the refusal, so it adds nothing to the card an ordinary sign-in shows.
   const ssoNotice = `<div class="notice notice-error stack" id="passkey-sso-notice" role="alert" hidden>
 <p><strong>Your organization requires single sign-on.</strong></p>
 <p id="passkey-sso-body">Passkeys cannot sign in to this account. Continue through your organization instead.</p>
-${form === null ? '' : '<button type="button" id="passkey-sso-continue">Continue with SSO</button>\n'}</div>
+${form === null || !choices.sso ? '' : '<button type="button" id="passkey-sso-continue">Continue with SSO</button>\n'}</div>
 `;
   return render(
     title,

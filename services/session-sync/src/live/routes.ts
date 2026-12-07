@@ -6,6 +6,7 @@ import {
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { z } from 'zod';
+import { clientGeoContext } from '@kilocode/worker-utils/client-geo';
 
 import { authorizeSyncCredential, authorizeUtsAccount, type Principal } from '../auth';
 import { authorizeCloudAgentPresenceRunner } from '../cloud-agent-upload';
@@ -207,6 +208,7 @@ live.post('/presence/ticket', async c => {
         event: 'cloud_agent_presence_runner_denied',
         code: 'rate_limited',
         status: 429,
+        ...(await clientGeoContext(c.req.raw)),
       });
       return denied;
     }

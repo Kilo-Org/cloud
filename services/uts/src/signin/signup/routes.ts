@@ -4,6 +4,7 @@ import {
   UtsOAuthProviderSchema,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
+import { clientGeoContext } from '@kilocode/worker-utils/client-geo';
 import { classifyFailure } from '../../oauth/errors';
 import { randomCredential, sha256 } from '../../token/credentials';
 import { continuedReturnPath, openReturnPath, plainReturnPath } from '../device/continuation';
@@ -244,7 +245,8 @@ async function createAccount(request: Request, methods: SignInMethods): Promise<
       const checked = await check(
         form.get(TURNSTILE_RESPONSE_FIELD),
         network.clientIp,
-        TURNSTILE_CREATE_ACTION
+        TURNSTILE_CREATE_ACTION,
+        await clientGeoContext(request)
       );
       if (checked === 'refused') {
         return cardPage(pending, methods, {

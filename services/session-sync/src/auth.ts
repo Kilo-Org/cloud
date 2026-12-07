@@ -3,6 +3,7 @@ import { device_sessions, kilocode_users } from '@kilocode/db/schema';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { developmentScopeEntry } from '@kilocode/uts-contracts';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
+import { clientGeoContext } from '@kilocode/worker-utils/client-geo';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import {
   RUNTIME_PROXY_ORIGIN_HEADER,
@@ -386,11 +387,49 @@ export async function authorizeUtsAccount(
   }
 }
 
+const DenialCodeSchema = z
+  .object({ error: z.union([z.string(), z.object({ code: z.string() })]) })
+  .transform(({ error }) => (typeof error === 'string' ? error : error.code))
+  .pipe(z.string().regex(/^[a-z][a-z0-9_]{0,63}$/));
+
 /**
  * Handles `POST /v1/auth/exchange`. `gate` is the UTS gate; tests pass one built on their own
  * fixture keys and scope registry.
+ *
+ * A 403 is a refused credential, which is the interesting case for a log reader: every refusal
+ * path (the gate's, the account check's, the body's organization check) answers through here, so
+ * one place records the refusal code with the privacy-safe client context.
  */
 export async function exchange(
+  request: Request,
+  env: AuthEnv,
+  ctx?: SecretsExecutionContext,
+  gate: UtsUserGate<SessionSyncUserRoute> = env.ENVIRONMENT === 'development'
+    ? developmentUserGate
+    : sessionSyncUserGate
+): Promise<Response> {
+  const response = await exchangeRequest(request, env, ctx, gate);
+  if (response.status === 403) {
+    const code =
+      DenialCodeSchema.safeParse(
+        await response
+          .clone()
+          .json()
+          .catch(() => null)
+      ).data ?? 'unknown';
+    console.warn(
+      JSON.stringify({
+        event: 'session_sync.auth_exchange_denied',
+        status: 403,
+        code,
+        ...(await clientGeoContext(request)),
+      })
+    );
+  }
+  return response;
+}
+
+async function exchangeRequest(
   request: Request,
   env: AuthEnv,
   ctx?: SecretsExecutionContext,

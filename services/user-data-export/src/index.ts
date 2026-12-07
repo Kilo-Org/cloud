@@ -1,4 +1,5 @@
 import { AdmitExportSchema, DownloadRequestSchema } from './contracts';
+import { clientGeoContext } from '@kilocode/worker-utils/client-geo';
 import type { ExportEnv } from './worker';
 import type { ExportQueueMessage } from './contracts';
 import { dispatchExport } from './dispatch';
@@ -303,6 +304,7 @@ export default {
       logExportEvent('warn', 'export_http_unauthorized', {
         method: request.method,
         path: url.pathname,
+        ...(await clientGeoContext(request)),
       });
       return authentication.status === 'refused'
         ? authentication.response

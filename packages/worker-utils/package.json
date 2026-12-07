@@ -44,6 +44,8 @@
     "./github-egress-route": "./src/github-egress-route.ts",
     "./scm-capability-contract": "./src/scm-capability-contract.ts",
     "./sha256": "./src/sha256.ts",
+    "./client-geo": "./src/client-geo.ts",
+    "./authority-receipt": "./src/authority-receipt.ts",
     "./session-delete-attempt": "./src/session-delete-attempt.ts",
     "./hostname-label": "./src/hostname-label.ts",
     "./deployment-slug": "./src/deployment-slug.ts",

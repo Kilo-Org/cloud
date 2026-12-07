@@ -576,6 +576,42 @@ describe('exchange with a UTS access token', () => {
     expect(limit).not.toHaveBeenCalled();
   });
 
+  it('logs a refused exchange with its code and the privacy-safe client context', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const { feed, mint } = await fixture;
+      const token = await mint({ aud: 'session-sync', scope: SCOPE, sub: USER });
+      const request = new Request('https://session-sync.test/v1/auth/exchange', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+          'cf-connecting-ip': '203.0.113.77',
+        },
+        body: JSON.stringify({ version: 1, organizationID: ORGANIZATION }),
+      });
+      Object.defineProperty(request, 'cf', { value: { asn: 64512, country: 'US' } });
+      const response = await exchange(request, env({ UTS_FEED: feed }), undefined, gate);
+      expect(response.status).toBe(403);
+      const line = warn.mock.calls
+        .map(([value]) => String(value))
+        .find(value => value.includes('session_sync.auth_exchange_denied'));
+      expect(line).toBeDefined();
+      const record = JSON.parse(line ?? '{}');
+      expect(record).toMatchObject({
+        event: 'session_sync.auth_exchange_denied',
+        status: 403,
+        code: 'org_mismatch',
+        cfAsn: 64512,
+        cfCountry: 'US',
+      });
+      expect(record.clientIpHash).toMatch(/^[0-9a-f]{16}$/);
+      expect(line).not.toContain('203.0.113.77');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it('refuses a PAT, which never names a session', async () => {
     const { feed } = await fixture;
     const response = await exchange(

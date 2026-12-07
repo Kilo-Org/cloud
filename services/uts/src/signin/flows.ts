@@ -19,6 +19,7 @@ import {
 } from './cli-org-continuation';
 import type { EmailSignIn } from './email/delivery';
 import type { TurnstileCheck } from './email/turnstile';
+import { clientGeoContext, type ClientGeoContext } from '@kilocode/worker-utils/client-geo';
 import { mailAddress, maskedAddress } from './email/address';
 import { continuedReturnPath, isDeviceFlow, plainReturnPath } from './device/continuation';
 import { clientReturnOrigin } from './form-action';
@@ -530,7 +531,7 @@ export async function beginFlow(
     case 'failed':
       return unavailablePage(start.retryable, params.returnTo);
     case 'refused':
-      logSignInOutcome('flow_start', provider, start.outcome);
+      await logSignInOutcome(request, 'flow_start', provider, start.outcome);
       return refusalPage(start.outcome, params.returnTo);
     case 'changed':
       // Only a confirmed IdP card start carries the authority snapshot this reports on.
@@ -605,7 +606,8 @@ export async function beginConnectionFlow(
   }
   if (start.kind === 'changed') return { kind: 'changed' };
   if (start.kind !== 'started') {
-    logSignInOutcome(
+    await logSignInOutcome(
+      request,
       'flow_start',
       'workos',
       start.kind === 'rate_limited'
@@ -712,9 +714,28 @@ export async function cancelledFlowPage(state: string | null, message: string): 
   return response;
 }
 
-/** A log line for a sign-in that ended without a session; ids and outcomes only. */
-export function logSignInOutcome(method: string, provider: string | null, outcome: string): void {
-  console.log(JSON.stringify({ event: 'uts.signin.outcome', method, provider, outcome }));
+/**
+ * A log line for a sign-in that ended without a session; ids and outcomes only, plus the
+ * privacy-safe network context the request came from.
+ */
+export function signInOutcomeLine(
+  method: string,
+  provider: string | null,
+  outcome: string,
+  geo?: ClientGeoContext
+): Record<string, unknown> {
+  return { event: 'uts.signin.outcome', method, provider, outcome, ...(geo ?? {}) };
+}
+
+export async function logSignInOutcome(
+  request: Request,
+  method: string,
+  provider: string | null,
+  outcome: string
+): Promise<void> {
+  console.log(
+    JSON.stringify(signInOutcomeLine(method, provider, outcome, await clientGeoContext(request)))
+  );
 }
 
 /**
@@ -743,7 +764,7 @@ export async function finishFlow(
   const binder = flowBinder(request, cookieName, provider === 'workos');
   if (binder === null) {
     if (identityOf === null) return cancelled();
-    logSignInOutcome('flow', provider, 'no_binder');
+    await logSignInOutcome(request, 'flow', provider, 'no_binder');
     return withCleared(refusalPage('invalid_state', null));
   }
   const cliOrgSso = readCliOrgSsoBinder(binder);
@@ -914,7 +935,7 @@ export async function finishFlow(
     return withCleared(unavailablePage(failure === 'retryable', plainReturnPath(flow.returnTo)));
   }
   if (sessionBeforeSso !== null && result.outcome !== 'signed_in') {
-    logSignInOutcome('flow', provider, result.outcome);
+    await logSignInOutcome(request, 'flow', provider, result.outcome);
     return redirectWithCookies(cliOrgSsoReturnTo(flow.returnTo, sessionBeforeSso, 'refused'), [
       cleared,
     ]);
@@ -940,10 +961,10 @@ export async function finishFlow(
     case 'account_missing':
       return withCleared(refusalPage('link_required', plainReturnPath(result.returnTo)));
     case 'invalid_state':
-      logSignInOutcome('flow', provider, result.outcome);
+      await logSignInOutcome(request, 'flow', provider, result.outcome);
       return withCleared(refusalPage('invalid_state', null));
     default:
-      logSignInOutcome('flow', provider, result.outcome);
+      await logSignInOutcome(request, 'flow', provider, result.outcome);
       return withCleared(refusalPage(result.outcome, plainReturnPath(result.returnTo)));
   }
 }

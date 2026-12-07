@@ -8,6 +8,7 @@ import {
   type CloudAgentRunnerAuthorization,
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
+import { clientGeoContext } from '@kilocode/worker-utils/client-geo';
 import { withTimeout } from '@kilocode/worker-utils';
 import type { Principal } from './protocol';
 import { jsonResponse } from './metrics';
@@ -128,8 +129,9 @@ export async function authorizeCloudAgentPresenceRunner(
     }
   | Response
 > {
+  const geo = await clientGeoContext(request);
   const reject = (status: number, code: string, reason: string, message: string) => {
-    console.warn({ event: 'cloud_agent_presence_runner_denied', reason, code });
+    console.warn({ event: 'cloud_agent_presence_runner_denied', reason, code, ...geo });
     return failure(status, code, message);
   };
   const invalid = (reason: string) =>

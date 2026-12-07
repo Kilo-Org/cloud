@@ -512,6 +512,44 @@ scopes: ['o11y:alerts.read']
     });
   });
 
+  it('says so when no Worker version can be attributed', () => {
+    const event = policyChangedEvent({
+      environment: 'production',
+      policyHash: 'after',
+      previousPolicyHash: 'before',
+      previous: [],
+      current: [],
+      previousAliases: [],
+      currentAliases: [],
+    });
+    expect(event.data.attributes).toMatchObject({ attributionSource: 'unspecified' });
+    expect(event.data.attributes).not.toHaveProperty('scriptVersionId');
+    expect(event.data.attributes).not.toHaveProperty('gitSha');
+  });
+
+  it('names the Worker version and the deploy git SHA that recomputed the policy', () => {
+    const event = policyChangedEvent({
+      environment: 'production',
+      policyHash: 'after',
+      previousPolicyHash: 'before',
+      previous: [],
+      current: [],
+      previousAliases: [],
+      currentAliases: [],
+      attribution: {
+        attributionSource: 'worker-version-metadata',
+        scriptVersionId: '5c1b0b5e-0d5e-4f3a-9a0e-6b0d7f4e2a11',
+        gitSha: '0123456789abcdef0123456789abcdef01234567',
+      },
+    });
+    expect(event.data.attributes).toMatchObject({
+      attributionSource: 'worker-version-metadata',
+      scriptVersionId: '5c1b0b5e-0d5e-4f3a-9a0e-6b0d7f4e2a11',
+      gitSha: '0123456789abcdef0123456789abcdef01234567',
+    });
+    expect(event.data.attributes).not.toHaveProperty('buildTag');
+  });
+
   it('moves the policy hash when a deploy grant changes its intended scripts or routes', async () => {
     const deploy = (lists: string) => `workload: ci-deploy-x
 environments: [production]

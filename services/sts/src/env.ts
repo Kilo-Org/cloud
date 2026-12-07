@@ -23,6 +23,23 @@ function withoutTrailingSlash(value: string): string {
 /** An Ed25519 key's RFC 7638 thumbprint: SHA-256, base64url without padding. */
 export const KidSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 
+/**
+ * The `version_metadata` binding Cloudflare fills for the deployed Worker version: its id, and the
+ * deploy tag (the git SHA when the deploy named one). Absent under a plain `wrangler dev`.
+ */
+const VersionMetadataSchema = z.looseObject({
+  id: z.string().min(1).max(128).optional(),
+  tag: z.string().min(1).max(128).optional(),
+});
+
+/** The deploy/build attribution an audit row carries, from the Worker's own version metadata. */
+export type BuildAttribution = {
+  attributionSource: 'worker-version-metadata' | 'unspecified';
+  scriptVersionId?: string;
+  gitSha?: string;
+  buildTag?: string;
+};
+
 /** A comma list of token-signing key ids pulled out of service; empty by default (README). */
 const RevokedKidsSchema = z
   .string()
@@ -213,6 +230,8 @@ export type StsConfig = {
   jwksSnapshotKeyVersion: string | null;
   /** The public half of the snapshot signing key; the object pins a bootstrap import to it. */
   jwksSnapshotPublicKey: string | undefined;
+  /** Which Worker version, and which git commit when its deploy tag carried one, wrote a row. */
+  buildAttribution: BuildAttribution;
 };
 
 export type Env = {
@@ -230,6 +249,8 @@ export type Env = {
   DB_MIGRATION_LEASE_TARGETS?: string;
   JWKS_SNAPSHOT_KEY_VERSION?: string;
   JWKS_SNAPSHOT_PUBLIC_KEY?: string;
+  /** Filled by the `version_metadata` binding when the platform provides it. */
+  CF_VERSION_METADATA?: unknown;
   /** Bootstrap the pinned Ed25519 signing key into private key-set DO storage. */
   JWKS_SNAPSHOT_SIGNING_KEY_PKCS8?: string;
   STS_BUNDLE_DO: DurableObjectNamespace<BundleDO>;
@@ -287,5 +308,23 @@ export function readConfig(env: Env): StsConfig {
         ? null
         : vars.JWKS_SNAPSHOT_KEY_VERSION,
     jwksSnapshotPublicKey: vars.JWKS_SNAPSHOT_PUBLIC_KEY,
+    buildAttribution: buildAttribution(env.CF_VERSION_METADATA),
+  };
+}
+
+/**
+ * The Worker version that runs this code. `tag` is the deploy tag, which a CI deploy sets to the
+ * git SHA, so a value shaped like a SHA is reported as one; any other tag keeps its own name.
+ * Without the binding (a plain `wrangler dev`) the row says so rather than guessing.
+ */
+function buildAttribution(metadata: unknown): BuildAttribution {
+  const version = VersionMetadataSchema.safeParse(metadata).data;
+  if (version?.id === undefined) return { attributionSource: 'unspecified' };
+  const tag = version.tag;
+  const isSha = tag !== undefined && /^[0-9a-f]{7,64}$/i.test(tag);
+  return {
+    attributionSource: 'worker-version-metadata',
+    scriptVersionId: version.id,
+    ...(tag === undefined ? {} : isSha ? { gitSha: tag } : { buildTag: tag }),
   };
 }

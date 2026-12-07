@@ -4,6 +4,7 @@ import {
   UTS_EMAIL_START_PATH,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
+import { clientGeoContext } from '@kilocode/worker-utils/client-geo';
 import { classifyFailure } from '../../oauth/errors';
 import { jsonResponse } from '../../responses';
 import { isRandomCredential, randomCredential, sha256 } from '../../token/credentials';
@@ -264,7 +265,12 @@ export async function handleEmailRequest(
     const retryAfter = anonymousWriteRetryAfter(network.clientIp, 'email_sign_in_start');
     if (retryAfter !== null) return rateLimitedPage(retryAfter, returnTo);
     if (delivery.kind === 'mailgun') {
-      const checked = await delivery.turnstile(token, network.clientIp);
+      const checked = await delivery.turnstile(
+        token,
+        network.clientIp,
+        undefined,
+        await clientGeoContext(request)
+      );
       if (checked === 'refused') return checkPage(delivery.siteKey, true);
       if (checked === 'retryable') return upstreamFailurePage(true, returnTo);
       if (checked === 'misconfigured') {
@@ -300,7 +306,7 @@ export async function handleEmailRequest(
       return unavailablePage(classifyFailure(error, 'email_start') === 'retryable', returnTo);
     }
     if (stored.outcome !== 'stored') {
-      logSignInOutcome('email', null, stored.outcome);
+      await logSignInOutcome(request, 'email', null, stored.outcome);
       return refusalPage(stored.outcome, returnTo);
     }
     const sent = await delivery.mailer({
@@ -366,7 +372,7 @@ export async function handleEmailRequest(
     }
     if (result.outcome === 'account_missing')
       return refusalPage('link_required', plainReturnPath(result.returnTo));
-    logSignInOutcome('email_code', null, result.outcome);
+    await logSignInOutcome(request, 'email_code', null, result.outcome);
     if (result.outcome === 'invalid_code') {
       const message =
         result.entriesLeft > 0
@@ -459,7 +465,7 @@ export async function handleEmailRequest(
     );
     return response;
   }
-  logSignInOutcome('email_link', null, result.outcome);
+  await logSignInOutcome(request, 'email_link', null, result.outcome);
   if (result.outcome === 'confirm_other_browser') {
     return messagePage(
       'Sign in to Kilo',

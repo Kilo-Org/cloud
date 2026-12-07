@@ -39,6 +39,7 @@ import {
 } from '../alarm-failure-backoff.js';
 import { isCloudWakeupEnabledForOrg } from '../../cloud-wakeup-rollout.js';
 import { stubRetryForDeadline, withCallScope, withTimeout } from '@kilocode/worker-utils';
+import { logRuntimeProxyReceipt } from '../../runtime-credential-proxy-receipt.js';
 import { normalizeGitUrl } from '@kilocode/worker-utils';
 import {
   renewRuntimeAuthorization,
@@ -2334,7 +2335,36 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     destination?: RuntimeTokenDestination | 'ingest-binding',
     allowUtsInference = false
   ): Promise<RuntimeProxyGrantResolution> {
-    return this.resolveRuntimeProxyGrant(handle, originProof, destination, allowUtsInference);
+    // A receipt records the decision, never the handle, the origin proof or the credential.
+    const startedAt = Date.now();
+    const receipt = async (
+      outcome: 'allowed' | 'denied' | 'error',
+      decision: 'grant_returned' | 'grant_denied' | 'resolution_error'
+    ): Promise<void> => {
+      await logRuntimeProxyReceipt({
+        operation: 'resolveRuntimeCredentialProxyGrant',
+        outcome,
+        caller: destination === 'ingest-binding' ? 'session-ingest' : 'runtime-credential-proxy',
+        decision,
+        sessionId: this.metadata?.identity.sessionId,
+        sandboxId: this.metadata?.workspace?.sandboxId,
+        startedAt,
+      });
+    };
+    try {
+      const resolution = await this.resolveRuntimeProxyGrant(
+        handle,
+        originProof,
+        destination,
+        allowUtsInference
+      );
+      const denied = resolution === null || ('type' in resolution && resolution.type === 'denied');
+      await receipt(denied ? 'denied' : 'allowed', denied ? 'grant_denied' : 'grant_returned');
+      return resolution;
+    } catch (error) {
+      await receipt('error', 'resolution_error');
+      throw error;
+    }
   }
 
   async resolvePresenceRunnerGrant(handle: string, originProof: string) {

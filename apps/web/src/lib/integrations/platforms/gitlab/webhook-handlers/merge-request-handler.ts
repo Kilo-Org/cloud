@@ -34,6 +34,7 @@ import {
   buildGitLabMergeRequestUrl,
   normalizeGitLabInstanceUrl,
 } from '../instance-url';
+import { resolveGitLabCommitStatusRef } from '../commit-status-ref';
 import { z } from 'zod';
 import { resolveMergeRequestCheckoutRef } from './merge-request-checkout-ref';
 import { automatedReviewBranchExclusion } from '@/lib/code-reviews/core/branch-exclusions';
@@ -411,7 +412,7 @@ export async function handleMergeRequestCodeReview(
         integrationId: integration.id,
         projectId: project.id,
         newHeadSha: headSha,
-        ref: checkoutRef,
+        checkoutRef,
         reviewScope,
         gitLabLegacyReview,
         credentialActor,
@@ -566,6 +567,13 @@ export async function handleMergeRequestCodeReview(
 
         try {
           const detailsUrl = `${APP_URL}/code-reviews/${reviewId}`;
+          const ref = await resolveGitLabCommitStatusRef({
+            accessToken: pratToken,
+            projectId: project.id,
+            mergeRequestIid: mr.iid,
+            instanceUrl,
+            fallbackRef: checkoutRef,
+          });
           await setCommitStatus(
             pratToken,
             project.id,
@@ -574,7 +582,7 @@ export async function handleMergeRequestCodeReview(
             {
               targetUrl: detailsUrl,
               description: 'Kilo Code Review queued',
-              ref: checkoutRef,
+              ref,
             },
             instanceUrl
           );
@@ -738,6 +746,7 @@ async function setCancelledGitLabStatuses(args: {
         {
           headSha: review.headSha,
           platformProjectId: review.platformProjectId,
+          mergeRequestIid: review.prNumber,
           ref: review.headRef,
         },
       ];
@@ -758,17 +767,42 @@ async function setCancelledGitLabStatuses(args: {
     }
     return token;
   };
+  // One merge request read per target, not one per superseded commit.
+  const statusRefs = new Map<string, Promise<string>>();
+  const getStatusRef = (review: {
+    platformProjectId: number;
+    mergeRequestIid: number;
+    ref: string;
+  }) => {
+    const key = `${review.platformProjectId}:${review.mergeRequestIid}`;
+    let ref = statusRefs.get(key);
+    if (!ref) {
+      ref = (async () => {
+        const accessToken = await getProjectAccessToken(review.platformProjectId);
+        return resolveGitLabCommitStatusRef({
+          accessToken,
+          projectId: review.platformProjectId,
+          mergeRequestIid: review.mergeRequestIid,
+          instanceUrl: args.instanceUrl,
+          fallbackRef: review.ref,
+        });
+      })();
+      statusRefs.set(key, ref);
+    }
+    return ref;
+  };
 
   await Promise.allSettled(
     gitlabCancelledReviews.map(async review => {
       try {
         const pratToken = await getProjectAccessToken(review.platformProjectId);
+        const ref = await getStatusRef(review);
         await setCommitStatus(
           pratToken,
           review.platformProjectId,
           review.headSha,
           'canceled',
-          { description: args.description, ref: review.ref },
+          { description: args.description, ref },
           args.instanceUrl
         );
       } catch (error) {
@@ -793,7 +827,7 @@ async function migrateInFlightReviewsToMergeCommitHead(args: {
   integrationId: string;
   projectId: number;
   newHeadSha: string;
-  ref: string;
+  checkoutRef: string;
   reviewScope: ReviewScope;
   gitLabLegacyReview: GitLabLegacyReviewIdentity;
   credentialActor: GitLabCredentialActor;
@@ -875,6 +909,13 @@ async function migrateInFlightReviewsToMergeCommitHead(args: {
         args.credentialActor
       );
       const detailsUrl = `${APP_URL}/code-reviews/${reviewIdToContinue}`;
+      const ref = await resolveGitLabCommitStatusRef({
+        accessToken: pratToken,
+        projectId: args.projectId,
+        mergeRequestIid: args.reviewScope.prNumber,
+        instanceUrl,
+        fallbackRef: args.checkoutRef,
+      });
       await setCommitStatus(
         pratToken,
         args.projectId,
@@ -883,7 +924,7 @@ async function migrateInFlightReviewsToMergeCommitHead(args: {
         {
           targetUrl: detailsUrl,
           description: 'Kilo Code Review continuing from previous commit',
-          ref: args.ref,
+          ref,
         },
         instanceUrl
       );

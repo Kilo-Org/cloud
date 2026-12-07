@@ -60,6 +60,7 @@ import {
   GitLabCommitStatusPermissionError,
 } from '@/lib/integrations/platforms/gitlab/adapter';
 import type { GitLabCommitStatusState } from '@/lib/integrations/platforms/gitlab/adapter';
+import { resolveGitLabCommitStatusRef } from '@/lib/integrations/platforms/gitlab/commit-status-ref';
 import {
   resolveReviewProviderIntegration,
   reviewOwnerScope,
@@ -1262,6 +1263,13 @@ async function updatePRGateCheck(
       (await resolveGitLabAccessToken(integration, projectId, review.gitlab_instance_url));
 
     const state = mapStatusToGitLabState(reviewStatus, gateResult);
+    const ref = await resolveGitLabCommitStatusRef({
+      accessToken,
+      projectId: projectId ?? review.repo_full_name,
+      mergeRequestIid: review.pr_number,
+      instanceUrl,
+      fallbackRef: review.head_ref,
+    });
 
     await setCommitStatus(
       accessToken,
@@ -1276,7 +1284,7 @@ async function updatePRGateCheck(
           terminalReason,
           gateResult
         ),
-        ref: review.head_ref,
+        ref,
       },
       instanceUrl
     );

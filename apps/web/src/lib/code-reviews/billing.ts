@@ -30,6 +30,7 @@ import {
   getGitLabInstanceUrl,
   resolveGitLabAccessToken,
 } from './platform/gitlab-access';
+import { resolveGitLabCommitStatusRef } from '@/lib/integrations/platforms/gitlab/commit-status-ref';
 
 /** Identifies the billing notice comment Kilo posts on a pull request. */
 export const CODE_REVIEW_BILLING_NOTICE_MARKER = '<!-- kilo-billing-notice -->';
@@ -189,13 +190,21 @@ async function closeProviderGate(
       review.platform_project_id,
       review.gitlab_instance_url
     );
+    const instanceUrl = getGitLabInstanceUrl(integration);
+    const ref = await resolveGitLabCommitStatusRef({
+      accessToken,
+      projectId: review.platform_project_id ?? review.repo_full_name,
+      mergeRequestIid: review.pr_number,
+      instanceUrl,
+      fallbackRef: review.head_ref,
+    });
     await setCommitStatus(
       accessToken,
       review.platform_project_id ?? review.repo_full_name,
       review.head_sha,
       'failed',
-      { targetUrl: detailsUrl, description: gate.title, ref: review.head_ref },
-      getGitLabInstanceUrl(integration)
+      { targetUrl: detailsUrl, description: gate.title, ref },
+      instanceUrl
     );
   }
 }

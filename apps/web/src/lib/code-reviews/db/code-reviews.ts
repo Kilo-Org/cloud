@@ -267,6 +267,7 @@ export type CancelledReviewRow = {
   checkRunId: number | null;
   headSha: string;
   headRef: string;
+  prNumber: number;
   platform: CodeReviewPlatform;
   platformProjectId: number | null;
   platformIntegrationId: string | null;
@@ -2630,6 +2631,7 @@ type CancelledReviewDatabaseRow = {
   check_run_id: string | null;
   head_sha: string;
   head_ref: string;
+  pr_number: number;
   platform: CodeReviewPlatform;
   platform_project_id: number | null;
   platform_integration_id: string | null;
@@ -2645,6 +2647,7 @@ function mapCancelledReviewRow(row: CancelledReviewDatabaseRow): CancelledReview
     checkRunId: row.check_run_id === null ? null : Number(row.check_run_id),
     headSha: row.head_sha,
     headRef: row.head_ref,
+    prNumber: row.pr_number,
     platform: row.platform,
     platformProjectId: row.platform_project_id,
     platformIntegrationId: row.platform_integration_id,
@@ -2690,6 +2693,7 @@ async function cancelCodeReviewsWithDatabase(
         check_run_id,
         head_sha,
         head_ref,
+        pr_number,
         platform,
         platform_project_id,
         platform_integration_id,
@@ -2727,6 +2731,7 @@ async function cancelCodeReviewsWithDatabase(
       targets.check_run_id,
       targets.head_sha,
       targets.head_ref,
+      targets.pr_number,
       targets.platform,
       targets.platform_project_id,
       targets.platform_integration_id,

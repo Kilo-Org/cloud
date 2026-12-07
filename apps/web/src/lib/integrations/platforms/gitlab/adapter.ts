@@ -3244,8 +3244,9 @@ function gitLabCommitStatusFailureReason(status: number): GitLabCommitStatusFail
  * resolves the ref from an existing pipeline for the commit or from the first
  * branch that contains it, so a commit that is also reachable from a protected
  * default branch can route the status to that protected pipeline, where the
- * Developer-role project token is refused (403). Naming the merge request's
- * own branch keeps the status on the review's pipeline.
+ * Developer-role project token is refused (403). Callers use
+ * `resolveGitLabCommitStatusRef` so the status names the merge request's head
+ * pipeline and stays on the pipeline the merge request displays.
  */
 export async function setCommitStatus(
   accessToken: string,

@@ -20,6 +20,7 @@ import { getIntegrationById } from '@/lib/integrations/db/platform-integrations'
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { updateCheckRun } from '@/lib/integrations/platforms/github/adapter';
 import { setCommitStatus } from '@/lib/integrations/platforms/gitlab/adapter';
+import { resolveGitLabCommitStatusRef } from '@/lib/integrations/platforms/gitlab/commit-status-ref';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
 /**
@@ -225,12 +226,19 @@ async function closeProviderGate(review: CloudAgentCodeReview): Promise<boolean>
     review.platform_project_id,
     instanceUrl
   );
+  const ref = await resolveGitLabCommitStatusRef({
+    accessToken,
+    projectId: review.platform_project_id ?? review.repo_full_name,
+    mergeRequestIid: review.pr_number,
+    instanceUrl,
+    fallbackRef: review.head_ref,
+  });
   await setCommitStatus(
     accessToken,
     review.platform_project_id ?? review.repo_full_name,
     review.head_sha,
     'canceled',
-    { targetUrl: detailsUrl, description: REAP_CHECK_SUMMARY, ref: review.head_ref },
+    { targetUrl: detailsUrl, description: REAP_CHECK_SUMMARY, ref },
     instanceUrl
   );
   return true;

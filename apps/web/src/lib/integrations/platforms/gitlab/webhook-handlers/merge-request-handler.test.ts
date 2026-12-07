@@ -19,6 +19,7 @@ const mockGetValidGitLabProjectAccessToken = jest.fn();
 const mockGetValidGitLabToken = jest.fn();
 const mockFetchGitLabMergeRequest = jest.fn();
 const mockLogBranchExclusionSkip = jest.fn();
+const mockResolveGitLabCommitStatusRef = jest.fn();
 
 jest.mock('@/lib/code-reviews/core/branch-exclusion-log', () => ({
   logBranchExclusionSkip: (...args: unknown[]) => mockLogBranchExclusionSkip(...args),
@@ -61,6 +62,10 @@ jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
   fetchGitLabMergeRequest: (...args: unknown[]) => mockFetchGitLabMergeRequest(...args),
   isMergeCommit: (...args: unknown[]) => mockIsMergeCommit(...args),
   setCommitStatus: (...args: unknown[]) => mockSetCommitStatus(...args),
+}));
+
+jest.mock('@/lib/integrations/platforms/gitlab/commit-status-ref', () => ({
+  resolveGitLabCommitStatusRef: (...args: unknown[]) => mockResolveGitLabCommitStatusRef(...args),
 }));
 
 jest.mock('@/lib/integrations/db/platform-integrations', () => ({
@@ -158,6 +163,9 @@ beforeEach(() => {
   mockFindActiveProviderPublishingReview.mockResolvedValue(null);
   mockFindActiveReviewsForPR.mockResolvedValue([]);
   mockUpdateReviewHeadShaAndCheckRun.mockResolvedValue(true);
+  mockResolveGitLabCommitStatusRef.mockImplementation(
+    async ({ fallbackRef }: { fallbackRef: string }) => fallbackRef
+  );
   mockTryDispatchPendingReviews.mockResolvedValue({
     dispatched: 0,
     notDispatched: 1,
@@ -600,6 +608,7 @@ describe('handleMergeRequestCodeReview', () => {
         checkRunId: null,
         headSha: 'old-pending-sha',
         headRef: 'feature/widgets',
+        prNumber: 42,
         platform: 'gitlab',
         platformProjectId: 123,
         platformIntegrationId: 'integration-1',
@@ -612,6 +621,7 @@ describe('handleMergeRequestCodeReview', () => {
         checkRunId: null,
         headSha: 'old-queued-sha',
         headRef: 'feature/widgets',
+        prNumber: 42,
         platform: 'gitlab',
         platformProjectId: 123,
         platformIntegrationId: 'integration-1',
@@ -624,6 +634,7 @@ describe('handleMergeRequestCodeReview', () => {
         checkRunId: null,
         headSha: 'old-running-sha',
         headRef: 'feature/widgets',
+        prNumber: 42,
         platform: 'gitlab',
         platformProjectId: 123,
         platformIntegrationId: 'integration-1',
@@ -694,6 +705,14 @@ describe('handleMergeRequestCodeReview', () => {
       { description: 'Superseded by new push', ref: 'feature/widgets' },
       'https://gitlab.example.com'
     );
+    expect(mockSetCommitStatus).toHaveBeenCalledWith(
+      'prat-token',
+      123,
+      'abc123',
+      'pending',
+      expect.objectContaining({ ref: 'feature/widgets' }),
+      'https://gitlab.example.com'
+    );
     expect(mockCreateCodeReview).toHaveBeenCalledWith(
       expect.objectContaining({
         platform: 'gitlab',
@@ -737,6 +756,7 @@ describe('handleMergeRequestCodeReview', () => {
         checkRunId: null,
         headSha: 'old-duplicate-sha',
         headRef: 'feature/widgets',
+        prNumber: 42,
         platform: 'gitlab',
         platformProjectId: 123,
         platformIntegrationId: '8b2ff443-8396-4b07-99ae-7015789da7dd',
@@ -856,6 +876,7 @@ describe('handleMergeRequestCodeReview', () => {
         checkRunId: null,
         headSha: 'old-sha',
         headRef: 'feature/widgets',
+        prNumber: 42,
         platform: 'gitlab',
         platformProjectId: 123,
         platformIntegrationId: integrationId,
@@ -946,6 +967,34 @@ describe('handleMergeRequestCodeReview', () => {
     expect(response.status).toBe(202);
     expect(mockCreateCodeReview).toHaveBeenCalledWith(
       expect.objectContaining({ repoFullName: 'acme/widgets', platformProjectId: 123 })
+    );
+  });
+
+  it('targets the merge request pipeline ref that already exists for the head commit', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, projectSelected: true });
+    mockResolveGitLabCommitStatusRef.mockResolvedValueOnce('refs/merge-requests/42/head');
+
+    const response = await handleMergeRequestCodeReview(
+      mergeRequestPayload(),
+      platformIntegration()
+    );
+
+    expect(response.status).toBe(202);
+    expect(mockResolveGitLabCommitStatusRef).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: 123,
+        mergeRequestIid: 42,
+        fallbackRef: 'feature/widgets',
+      })
+    );
+    expect(mockSetCommitStatus).toHaveBeenCalledWith(
+      'prat-token',
+      123,
+      'abc123',
+      'pending',
+      expect.objectContaining({ ref: 'refs/merge-requests/42/head' }),
+      'https://gitlab.example.com'
     );
   });
 });

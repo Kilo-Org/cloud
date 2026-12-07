@@ -75,6 +75,12 @@ jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
   setCommitStatus: (...args: unknown[]) => mockSetCommitStatus(...args),
 }));
 
+jest.mock('@/lib/integrations/platforms/gitlab/commit-status-ref', () => ({
+  resolveGitLabCommitStatusRef: jest.fn(
+    async ({ fallbackRef }: { fallbackRef: string }) => fallbackRef
+  ),
+}));
+
 jest.mock('@/lib/code-reviews/platform/gitlab-access', () => ({
   resolveGitLabAccessToken: (...args: unknown[]) => mockResolveGitLabAccessToken(...args),
   ensureGitLabReviewInstance: async (_integration: unknown, review: CloudAgentCodeReview) =>

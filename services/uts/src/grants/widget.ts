@@ -1,12 +1,15 @@
-import { KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE } from '@kilocode/uts-contracts';
+import {
+  KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  UTS_HOME_WIDGET_GRANTS_PER_HOUR,
+} from '@kilocode/uts-contracts';
 import { and, eq, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { auditClientId, writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
-import { orgMemberships as orgMembershipTable, orgSsoPolicies, refreshGrants } from '../db/schema';
+import { orgMemberships as orgMembershipTable, refreshGrants } from '../db/schema';
 import { feedEntriesOfTransaction } from '../revocation/store';
 import { lockAccount, lockMembership } from '../subjects/authority-locks';
-import { orgRequirementMet } from '../subjects/selected-sso';
+import { selectedOrgAuthorityIsCurrent } from '../subjects/selected-sso';
 import { base64url } from '../token/credentials';
 import { claimDeniedAudit } from '../token/denied-audit';
 import { accessTokenLifetimeSeconds } from '../token/mint';
@@ -25,6 +28,9 @@ export async function exchangeWidget(
       accountId: refreshGrants.accountId,
       orgId: refreshGrants.orgId,
       scopes: refreshGrants.allowedScopes,
+      connection: refreshGrants.selectedSsoConnection,
+      organization: refreshGrants.selectedSsoOrganization,
+      activation: refreshGrants.selectedSsoActivation,
     })
     .from(refreshGrants)
     .where(sql`${refreshGrants.tokenHash} = ${input.parentTokenHash}`);
@@ -34,8 +40,14 @@ export async function exchangeWidget(
       located.scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE))
   )
     return { outcome: 'invalid_grant' };
-  await lockAccount(tx, located.accountId, 'key share');
   const requestedOrg = input.orgId;
+  const targetOrg = located.orgId ?? requestedOrg;
+  if (
+    targetOrg !== null &&
+    !(await selectedOrgAuthorityIsCurrent(tx, located.accountId, targetOrg, located))
+  )
+    return { outcome: located.orgId === null ? 'org_denied' : 'invalid_grant' };
+  await lockAccount(tx, located.accountId, 'key share');
   const requestedMembership =
     requestedOrg === null
       ? undefined
@@ -94,26 +106,19 @@ export async function exchangeWidget(
         sql`${refreshGrants.createdAt} > now() - interval '1 hour'`
       )
     );
-  if (quota.count >= 10)
+  if (quota.count >= UTS_HOME_WIDGET_GRANTS_PER_HOUR)
     return { outcome: 'rate_limited', retryAfterSeconds: quota.retryAfterSeconds };
 
   const orgId = parent.orgId ?? requestedOrg;
   let role = parent.role;
   if (parent.orgId !== null) {
     if (requestedOrg !== null && requestedOrg !== parent.orgId) return { outcome: 'org_denied' };
-  } else if (requestedMembership) {
+  } else if (requestedMembership !== undefined && requestedOrg !== null) {
     const [member] = await tx
-      .select({
-        status: orgMemberships.status,
-        role: orgMemberships.role,
-        enforcement: orgSsoPolicies.enforcement,
-      })
+      .select({ role: orgMemberships.role })
       .from(orgMemberships)
-      .leftJoin(orgSsoPolicies, eq(orgSsoPolicies.orgId, orgMemberships.orgId))
       .where(requestedMembership)
       .for('share', { of: orgMemberships });
-    if (!orgRequirementMet(orgId, member?.status ?? null, member?.enforcement ?? null, parent.amr))
-      return { outcome: 'org_denied' };
     role = member?.role ?? null;
   }
   const scopes = [scope];
@@ -143,10 +148,13 @@ export async function exchangeWidget(
   }
   const { rows } = await tx.execute(sql`INSERT INTO ${refreshGrants} (
     id, account_id, device_session_id, client_id, client_class, token_hash, dpop_jkt,
-    allowed_scopes, org_id, idle_expires_at, expires_at, parent_grant_id, audit_environment
+    allowed_scopes, org_id, idle_expires_at, expires_at, parent_grant_id, audit_environment,
+    selected_sso_connection, selected_sso_organization, selected_sso_activation
   ) VALUES (${input.widgetGrantId}, ${parent.accountId}, ${parent.deviceSessionId}, ${parent.clientId}, 'mobile',
     ${input.widgetTokenHash}, ${parent.jkt}, ${sql.param(scopes)}::text[], ${orgId}, ${parent.idleExpiresAt},
-    ${parent.idleExpiresAt}, ${parent.id}, ${input.environment}) RETURNING widget_revision::text AS revision`);
+    ${parent.idleExpiresAt}, ${parent.id}, ${input.environment},
+    ${parent.selectedSsoConnection}, ${parent.selectedSsoOrganization},
+    ${parent.selectedSsoActivation}) RETURNING widget_revision::text AS revision`);
   const revision: unknown = rows[0]?.revision;
   if (typeof revision !== 'string') throw new Error('widget insert returned no revision');
   const tokenIds = [crypto.randomUUID()];

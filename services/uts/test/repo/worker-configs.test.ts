@@ -6,7 +6,6 @@ import { join } from 'node:path';
 import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
   GATEWAY_CI_BOTS,
-  GATEWAY_CI_BOT_WORKLOADS,
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
   UTS_MINT_DEPLOYMENTS,
   type UtsEnvironment,
@@ -934,7 +933,8 @@ describe('the UTS configs themselves', () => {
     const mint = experimental_readRawConfig({ config: join(repoRoot, MINT_CONFIG) }).rawConfig;
     const production = botTokenPolicies(VarsSchema.parse(mint).vars ?? {}, utsScopeEntry);
     if (production.status !== 'on') throw new Error(`production: ${production.status}`);
-    expect(production.policies).toHaveLength(2 + GATEWAY_CI_BOT_WORKLOADS.length);
+    const ciBotWorkloads = Object.keys(GATEWAY_CI_BOTS) as Array<keyof typeof GATEWAY_CI_BOTS>;
+    expect(production.policies).toHaveLength(2 + ciBotWorkloads.length);
     expect(production.policies).toEqual(
       expect.arrayContaining([
         {
@@ -956,7 +956,7 @@ describe('the UTS configs themselves', () => {
           scopes: ['kilo-gateway:inference', 'kilo-api:bouncer-watch-catalog.read'],
           lifetimeSeconds: 600,
         },
-        ...GATEWAY_CI_BOT_WORKLOADS.map(workload => ({
+        ...ciBotWorkloads.map(workload => ({
           workload,
           account: GATEWAY_CI_BOTS[workload].accountId,
           org: KILO_CI_BOT_PAYER_ORGANIZATION_ID,

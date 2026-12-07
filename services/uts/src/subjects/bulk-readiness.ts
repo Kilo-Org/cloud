@@ -40,7 +40,7 @@ export function bulkReadinessDeps(
   const binding = identityStoreBinding(env);
   if (binding.kind === 'unprovisioned') return null;
   const subjects = accountImportDeps(env, context, config, importContinuity, providers.data);
-  if (env.UTS_ACCOUNT_IMPORT_BULK_RECEIVER === 'on' && subjects === null) return null;
+  if (config.accountImportBulkReceiver === true && subjects === null) return null;
   return {
     subjects,
     async ready() {

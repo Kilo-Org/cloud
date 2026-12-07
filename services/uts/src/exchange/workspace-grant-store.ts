@@ -14,25 +14,19 @@ import {
   accounts,
   browserSessions,
   orgMemberships,
-  orgSsoPolicies,
   revocations,
   runtimeDelegationRevokedKeys,
-  ssoConnections,
   workspaceSidebarGrants as sidebar,
   worktreeRuntimeGrants as worktrees,
   worktreeRuntimeGrantRevocations as retired,
 } from '../db/schema';
+import { lockSubject } from '../subjects/authority-locks';
+import { browserSessionSatisfiesOrgSso } from '../subjects/selected-sso';
 
 type WorktreeRequest = z.output<typeof WorktreeGrantRequestSchema>;
 type Destination = z.output<typeof WorktreeGrantDestinationSchema>;
 type SidebarRequest = z.output<typeof SidebarGrantRequestSchema>;
 type Admission = { id: string; issuedAt: Date; kid: string };
-
-async function lockSubject(tx: UtsDb, accountId: string) {
-  await tx.execute(
-    sql`select pg_advisory_xact_lock(hashtextextended('uts.subject:' || ${accountId}, 0))`
-  );
-}
 
 async function browserDeadline(
   tx: UtsDb,
@@ -44,16 +38,17 @@ async function browserDeadline(
 ) {
   const issued = sql`${issuedAt instanceof Date ? issuedAt.toISOString() : issuedAt}::timestamptz`;
   const session = browserSessions;
-  const org = sql`${orgId}::uuid`;
   const [source] = await tx
     .select({ deadline: session.expiresAt })
     .from(session)
     .innerJoin(accounts, eq(accounts.id, session.accountId))
     .leftJoin(
       orgMemberships,
-      and(eq(orgMemberships.accountId, session.accountId), eq(orgMemberships.orgId, org))
+      and(
+        eq(orgMemberships.accountId, session.accountId),
+        sql`${orgMemberships.orgId} = ${orgId}::uuid`
+      )
     )
-    .leftJoin(orgSsoPolicies, eq(orgSsoPolicies.orgId, orgMemberships.orgId))
     .where(
       and(
         eq(session.id, id),
@@ -81,21 +76,13 @@ async function browserDeadline(
             .from(runtimeDelegationRevokedKeys)
             .where(eq(runtimeDelegationRevokedKeys.kid, kid))
         ),
-        orgId === null
-          ? undefined
-          : and(
-              eq(orgMemberships.status, 'active'),
-              sql`(${orgSsoPolicies.enforcement} is distinct from 'required' or 'sso' = any(${session.handleAmr}))`
-            ),
-        sql`(${orgSsoPolicies.enforcement} is distinct from 'required' or exists (
-        select 1 from ${ssoConnections} where ${ssoConnections.orgId} = ${org}
-          and ${ssoConnections.status} = 'active'
-          and ${ssoConnections.workosConnectionId} = ${session.ssoConnectionId}
-          and ${ssoConnections.workosOrganizationId} = ${session.ssoOrganizationId}
-      ))`
+        orgId === null ? undefined : eq(orgMemberships.status, 'active')
       )
     );
-  return source?.deadline;
+  if (source === undefined) return undefined;
+  if (orgId !== null && !(await browserSessionSatisfiesOrgSso(tx, id, ownerId, orgId)))
+    return undefined;
+  return source.deadline;
 }
 
 export function worktreeGrant(

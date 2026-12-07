@@ -412,8 +412,8 @@ export async function handleRequest(
   // grants Web both the STS liveness lookup and the forward token, and both receivers are deployed.
   // The mobile scope is part of every mobile sign-in grant, so its issuance is unconditional: only
   // the organization-bound grant's liveness route below stays gated.
-  const mobileOrgPendingEnabled = env.UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE === 'on';
-  const mcpOrgPendingEnabled = env.UTS_MCP_ORG_PENDING_INTERACTIONS_MODE === 'on';
+  const mobileOrgPendingEnabled = config.mobileOrgPendingInteractions === true;
+  const mcpOrgPendingEnabled = config.mcpOrgPendingInteractions === true;
   const oauth = oauthService(
     env,
     ctx,
@@ -546,11 +546,11 @@ export async function handleRequest(
   }
   const canary = {
     environment: config.environment,
-    appUserId: env.UTS_ACCOUNT_IMPORT_CANARY_ID ?? null,
+    appUserId: config.accountImportCanaryId ?? null,
   };
   const importContinuity = importContinuityFor(env, config, secrets);
   const internal = await handleInternalRequest(request, pathname, {
-    bulkRequested: env.UTS_ACCOUNT_IMPORT_BULK_RECEIVER === 'on',
+    bulkRequested: config.accountImportBulkReceiver === true,
     organizationHold:
       pathname === UTS_ORGANIZATION_AUTHORITY_HOLD_PATH
         ? organizationAuthorityHold(env, ctx, config)
@@ -569,7 +569,7 @@ export async function handleRequest(
       pathname === BULK_HEARTBEAT_PATH
         ? bulkReadinessDeps(env, config, ctx, importContinuity)
         : null,
-    importSsoPolicyEnabled: env.UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE === 'on',
+    importSsoPolicyEnabled: config.accountImportSsoPolicy === true,
     serviceTokens: mint.serviceTokens,
     canary,
     subjects: subjectDeps(env, ctx, config),

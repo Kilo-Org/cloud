@@ -368,7 +368,7 @@ describe('PAT create', () => {
     );
     const ssoHolder = await session({ accountId: holder.accountId, amr: ['sso'] });
     expect((await account.createPat(patInput(ssoHolder, { orgId: ssoOrg }).input)).outcome).toBe(
-      'created'
+      'org_denied'
     );
   });
 

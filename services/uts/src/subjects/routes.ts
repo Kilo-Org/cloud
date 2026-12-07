@@ -26,10 +26,6 @@ import {
   UTS_MEMBERSHIP_PROJECTION_PATH,
   UTS_AUTHORITY_CONFLICT_RETRY_SECONDS,
   UTS_ORGANIZATION_AUTHORITY_HOLD_PATH,
-  UTS_EXACT_PORTABLE_REPLAY,
-  canAttestPortableImport,
-  type ImportReplayMode,
-  UTS_IMPORT_REPLAY_HEADER,
   UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE,
   UTS_SELECTED_ORGANIZATION_MCP_CURRENT_PATH,
   UTS_SUBJECT_OPERATIONS,
@@ -430,10 +426,8 @@ export async function handleInternalRequest(
   if (route.kind === 'import') {
     const importSubjects = deps.importSubjects;
     if (importSubjects == null) return unavailable(NO_VERIFIER_RETRY_SECONDS);
-    const requestedMode = request.headers.get(UTS_IMPORT_REPLAY_HEADER);
     if (typeof body === 'object' && body !== null && 'mode' in body) {
       if (check.workload !== 'web') return workloadRefused(scope, check.workload);
-      if (requestedMode !== null) return invalidRequest();
       const writer = deps.bulkRequested ? deps.bulk?.subjects : importSubjects;
       if (!writer) return bulkNotReady();
       const mirror = WebMirrorImportRequestSchema.safeParse(body);
@@ -442,19 +436,11 @@ export async function handleInternalRequest(
     }
     const snapshot = AccountImportRequestSchema.safeParse(body).data;
     if (snapshot === undefined) return invalidRequest();
-    let replayMode: ImportReplayMode | undefined;
-    if (requestedMode !== null) {
-      if (requestedMode !== UTS_EXACT_PORTABLE_REPLAY || !canAttestPortableImport(snapshot))
-        return invalidRequest();
-      if (check.workload !== 'web') return workloadRefused(scope, check.workload);
-      replayMode = requestedMode;
-    }
     const cohort = importCohort(deps, importSubjects, snapshot.app_user_id);
     if (cohort instanceof Response) return cohort;
     return importResponse(
       await runAccountImport(cohort.subjects, snapshot, check.workload, {
         enforceSsoPolicy: cohort.enforceSsoPolicy,
-        replayMode,
       })
     );
   }

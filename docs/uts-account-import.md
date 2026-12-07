@@ -6,9 +6,7 @@ the mirror now follows live user activity only. The `uts-account-import` cron st
 scheduled drain for the live account-copy outbox rows that activity queues: with
 `UTS_ACCOUNT_IMPORT_DRAIN=all` (or `canary` for the one pinned account) it dispatches queued
 snapshots, and with the drain off it returns without reading secrets or doing work. It never
-scans accounts and never takes a user selector or mode from a request. A legacy
-`UTS_ACCOUNT_IMPORT_BACKFILL` flag still set in deployment keeps its send fences: `dry-run`
-dispatches nothing, and `canary` never widens an `all` drain past the pinned account.
+scans accounts and never takes a user selector or mode from a request.
 
 ## When a snapshot is sent
 

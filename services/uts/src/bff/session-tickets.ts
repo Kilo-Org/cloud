@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { UtsDb } from '../db/client';
 import { tickets } from '../db/schema';
 import { roleAllowsScopes } from '../grants/refresh-queries';
-import { browserSessionSatisfiesOrgSso } from '../subjects/selected-sso';
+import { browserSessionSatisfiesOrgSso, lockSelectedOrgAuthority } from '../subjects/selected-sso';
 import { writeSessionAudit } from './session-audit';
 import {
   acceptClientAssertion,
@@ -24,6 +24,7 @@ export async function issueWebSessionTicket(
     return { outcome: 'assertion_replay' };
   const live = await liveWebSession(tx, input.handleHash);
   if (!live) return { outcome: 'invalid_session' };
+  if (input.orgId !== null) await lockSelectedOrgAuthority(tx, live.accountId, input.orgId);
   const authority =
     input.orgId === null ? undefined : await readSessionAuthority(tx, live.accountId, input.orgId);
   if (

@@ -1123,7 +1123,12 @@ describe('device grant at the token endpoint', () => {
     return {
       store,
       grant: deviceCodeGrant(
-        { config, sign: signerAccess(env, config), scopes: testScopes },
+        {
+          config,
+          sign: signerAccess(env, config),
+          scopes: testScopes,
+          publish: async () => 'published',
+        },
         store.deps.signIn
       ),
     };
@@ -1148,21 +1153,28 @@ describe('device grant at the token endpoint', () => {
       'access_denied',
       'expired_token',
     ] as const) {
-      const response = await call(await tokenRequest(), { outcome });
+      const response = await call(await tokenRequest(), { outcome, feedEntries: [] });
       expect(response.status).toBe(400);
       expect(await errorOf(response)).toBe(outcome);
     }
-    expect(await errorOf(await call(await tokenRequest(), { outcome: 'dpop_replay' }))).toBe(
-      'invalid_dpop_proof'
-    );
+    expect(
+      await errorOf(await call(await tokenRequest(), { outcome: 'dpop_replay', feedEntries: [] }))
+    ).toBe('invalid_dpop_proof');
   });
 
   it('needs a DPoP proof and a client that uses the device grant', async () => {
     expect(
-      await errorOf(await call(await tokenRequest('kilo-cli', false), { outcome: 'invalid_grant' }))
+      await errorOf(
+        await call(await tokenRequest('kilo-cli', false), {
+          outcome: 'invalid_grant',
+          feedEntries: [],
+        })
+      )
     ).toBe('invalid_dpop_proof');
     expect(
-      await errorOf(await call(await tokenRequest('kilo-mobile'), { outcome: 'invalid_grant' }))
+      await errorOf(
+        await call(await tokenRequest('kilo-mobile'), { outcome: 'invalid_grant', feedEntries: [] })
+      )
     ).toBe('unauthorized_client');
   });
 

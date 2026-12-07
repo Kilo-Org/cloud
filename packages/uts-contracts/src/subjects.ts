@@ -25,9 +25,6 @@ export const UTS_INTERNAL_WORKLOADS = ['web'] as const;
 
 export const UTS_SUBJECT_OPERATIONS_PATH_PREFIX = '/internal/subjects/';
 export const UTS_ACCOUNT_IMPORT_PATH = '/internal/accounts/import';
-export const UTS_IMPORT_REPLAY_HEADER = 'UTS-Import-Replay';
-export const UTS_EXACT_PORTABLE_REPLAY = 'exact_active_portable';
-export type ImportReplayMode = typeof UTS_EXACT_PORTABLE_REPLAY;
 export const UTS_AUTHORITY_PATH_PREFIX = '/internal/authority/';
 export const UTS_UNCONFIRMED_MAILBOX_PATH = `${UTS_AUTHORITY_PATH_PREFIX}email-unconfirmed`;
 
@@ -279,18 +276,6 @@ export const WebMirrorImportRequestSchema = z.union([
 ]);
 export type WebMirrorImportRequest = z.infer<typeof WebMirrorImportRequestSchema>;
 
-export function canAttestPortableImport(snapshot: AccountImportRequest): boolean {
-  return (
-    snapshot.status === 'active' &&
-    snapshot.verified_identities.every(
-      identity => identity.legacy_provider_subject === undefined
-    ) &&
-    snapshot.verified_identities.some(
-      identity => identity.verified_email === snapshot.primary_email
-    )
-  );
-}
-
 /**
  * `imported` and `already_imported` are 200. `retry_later` (409 with `Retry-After`) means the SSO
  * connection is not synced yet. `refused` (409) is final for this snapshot: `deleted` (the subject
@@ -299,7 +284,6 @@ export function canAttestPortableImport(snapshot: AccountImportRequest): boolean
  * account (`identity_taken`, `email_taken`, `passkey_taken`) or with the synced SSO setup
  * (`sso_authority_mismatch`).
  * `credential_recovery_required` needs a recovery path, not a retry of the same snapshot.
- * A portable replay attests exact credential inclusion, not full reconciliation.
  */
 export const AccountImportAnswerSchema = z.discriminatedUnion('outcome', [
   z.strictObject({
@@ -311,7 +295,6 @@ export const AccountImportAnswerSchema = z.discriminatedUnion('outcome', [
     outcome: z.literal('already_imported'),
     account_id: SubjectSchema,
     source_version: SourceVersionSchema.optional(),
-    replay_attestation: z.literal(UTS_EXACT_PORTABLE_REPLAY).optional(),
   }),
   z.strictObject({ outcome: z.literal('retry_later'), error: z.literal('sso_connection_unknown') }),
   z.strictObject({

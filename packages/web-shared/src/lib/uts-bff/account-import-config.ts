@@ -31,16 +31,10 @@ export function utsAccountImportDrain(
     env.VERCEL_TARGET_ENV === 'production';
   if (!production && !(env.NODE_ENV === 'development' && webAccountCopyEnabled(env))) return null;
 
-  // A legacy backfill flag still set in deployment keeps its send fences: dry-run dispatches
-  // nothing, and a canary staging run never widens an `all` sender past the pinned account.
-  const backfill = env.UTS_ACCOUNT_IMPORT_BACKFILL ?? 'off';
-  if (backfill !== 'off' && backfill !== 'dry-run' && backfill !== 'canary' && backfill !== 'all')
-    return null;
-  if (backfill === 'dry-run') return null;
   const sender = env.UTS_ACCOUNT_IMPORT_DRAIN ?? 'off';
   if (sender !== 'canary' && sender !== 'all') return null;
   if (!isUtsAccountImportScrubEnabled(env)) return null;
-  if (sender === 'all') return backfill === 'canary' ? null : { mode: 'all' };
+  if (sender === 'all') return { mode: 'all' };
 
   const cohort = AccountCheckRequestSchema.safeParse({
     app_user_id: env.UTS_ACCOUNT_IMPORT_CANARY_ID,

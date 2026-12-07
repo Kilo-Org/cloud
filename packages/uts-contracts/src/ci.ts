@@ -52,8 +52,6 @@ export const GATEWAY_CI_BOTS = {
 export type GatewayCiBotWorkload = keyof typeof GATEWAY_CI_BOTS;
 export type GatewayCiBot = (typeof GATEWAY_CI_BOTS)[GatewayCiBotWorkload];
 
-export const GATEWAY_CI_BOT_WORKLOADS = Object.keys(GATEWAY_CI_BOTS) as GatewayCiBotWorkload[];
-
 /** The provisioning selectors of the per-job CI bots: their internal-bot slugs. */
 export const GATEWAY_CI_BOT_SLUGS = Object.values(GATEWAY_CI_BOTS).map(bot => bot.slug);
 

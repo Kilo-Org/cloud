@@ -5,7 +5,6 @@ import {
   type AuthorityHoldPrepare,
   type AuthorityHoldReference,
   type CredentialRemovalRequest,
-  type ImportReplayMode,
   type MembershipProjectionAnswer,
   type MembershipProjectionRequest,
   type MembershipRepair,
@@ -50,11 +49,10 @@ export type ImportInput = Caller & {
   request: AccountImportRequest;
   rpId: string;
   enforceSsoPolicy?: boolean;
-  replayMode?: ImportReplayMode;
 };
 
 export type ImportRow =
-  | { outcome: 'imported' | 'already_imported' | 'replayed_exact' }
+  | { outcome: 'imported' | 'already_imported' }
   | { outcome: 'retry_later'; error: 'sso_connection_unknown' }
   | { outcome: 'unavailable' }
   | { outcome: 'not_ready' }
@@ -198,7 +196,7 @@ export function identityStoreSubjects(
       }
     },
 
-    async importAccount({ environment, workload, request, rpId, enforceSsoPolicy, replayMode }) {
+    async importAccount({ environment, workload, request, rpId, enforceSsoPolicy }) {
       // The bulk import statement admits only its baseline providers plus the configured
       // additions (`0032_bulk_import_readiness.sql`). Decide that before continuity probing, so a
       // tagged provider outside the allowlist never reads sign-in secrets; the mutating importer
@@ -228,7 +226,6 @@ export function identityStoreSubjects(
         request,
         rpId,
         ...(enforceSsoPolicy === undefined ? {} : { enforceSsoPolicy }),
-        ...(replayMode === undefined ? {} : { replayMode }),
       };
       const bulk = additionalBulkProviders !== undefined;
       try {

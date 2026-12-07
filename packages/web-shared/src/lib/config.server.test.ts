@@ -227,7 +227,7 @@ describe('Gateway credentials at configuration import', () => {
 
   it('does not read any enrolled env secret in Gateway production STS mode', () => {
     const secretNames = new Set<string>(GATEWAY_PRODUCTION_SECRET_NAMES);
-    expect(secretNames.size).toBe(23);
+    expect(secretNames.size).toBe(22);
     const secretReads: string[] = [];
     const env = new Proxy(configEnv({ ...production, ...gatewaySts }), {
       get(target, key, receiver) {

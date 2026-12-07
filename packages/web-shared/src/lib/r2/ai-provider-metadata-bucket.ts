@@ -8,6 +8,7 @@ import {
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { createR2Client } from '@kilocode/web-shared/lib/r2/create-client';
 import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
+import { stsSecretReadFailureReason } from '@kilocode/web-shared/lib/sts-secret-read-failure';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { after } from 'next/server';
 
@@ -64,6 +65,21 @@ export function aiProviderMetadataBucketName(logSource: string): string | undefi
 }
 
 /**
+ * The access key id, from STS when the deployment enrolls it. The Web policy grants it before the
+ * manager holds its value, so an enrolled read answers `missing` until the paired rotation lands;
+ * the deployment's environment value serves that window, and the STS value wins from the first
+ * bundle that holds it. Any other failure stays fatal.
+ */
+async function readAccessKeyId(): Promise<string> {
+  try {
+    return await readServerSecret('R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID');
+  } catch (error) {
+    if (stsSecretReadFailureReason(error) !== 'missing') throw error;
+    return getEnvVariable('R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID');
+  }
+}
+
+/**
  * The credentials, or undefined when the access key id or the secret access key is unset. A
  * missing key has always switched capture off without an error. Both halves are read per request,
  * so a rotated pair takes effect without a redeploy.
@@ -71,7 +87,7 @@ export function aiProviderMetadataBucketName(logSource: string): string | undefi
 async function readBucketCredentials(
   logSource: string
 ): Promise<Pick<AiProviderMetadataBucket, 'accessKeyId' | 'secretAccessKey'> | undefined> {
-  const accessKeyId = await readServerSecret('R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID');
+  const accessKeyId = await readAccessKeyId();
   const secretAccessKey = await readServerSecret('R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY');
   if (!accessKeyId || !secretAccessKey) {
     console.debug(`[${logSource}] capture disabled: missing configuration`, {

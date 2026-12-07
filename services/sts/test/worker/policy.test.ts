@@ -358,16 +358,12 @@ const GATEWAY_PRODUCTION_SECRETS = [
 ];
 
 /**
- * R2 key ids the Web and Gateway policies grant ahead of the reader enrollment that follows in
- * its own change: the grant is live in production before either Vercel app reads it, because
- * `promote-app`, `promote-ai-gateway` and `deploy-workers` run beside each other
- * (`.github/workflows/deploy-production.yml`). The enrollment change deletes this list.
+ * The one R2 key id the Gateway policy grants ahead of the rotation that fills its manager: the
+ * app enrolls a name only once the bundle holds it, because `requireCompleteBundle` fails every
+ * read while one granted name is missing. The Web enrollment needs no allowance: its three key
+ * ids are live in the manager and enrolled.
  */
-const STAGED_R2_KEY_ID_GRANTS: readonly string[] = [
-  'R2_ACCESS_KEY_ID',
-  'R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID',
-  'R2_API_REQUEST_LOG_ACCESS_KEY_ID',
-];
+const STAGED_GATEWAY_R2_KEY_ID_GRANT = 'R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID';
 
 function withGrants(grants: string): string {
   return `${valid}${grants}`;
@@ -1787,14 +1783,12 @@ describe('dual-accept grants of the shipped policies', () => {
 
   it('grants exactly the production Web secrets the reader enrolls', () => {
     const granted = policyIndex.get('production', 'web')?.secrets ?? [];
-    expect(granted.filter(name => !STAGED_R2_KEY_ID_GRANTS.includes(name)).sort()).toEqual(
-      [...WEB_PRODUCTION_SECRET_NAMES].sort()
-    );
+    expect([...granted].sort()).toEqual([...WEB_PRODUCTION_SECRET_NAMES].sort());
   });
 
-  it('grants exactly the production Gateway secrets the reader enrolls', () => {
+  it('grants exactly the production Gateway secrets the reader enrolls, less the staged key id', () => {
     const granted = policyIndex.get('production', 'ai-gateway')?.secrets ?? [];
-    expect(granted.filter(name => !STAGED_R2_KEY_ID_GRANTS.includes(name)).sort()).toEqual(
+    expect(granted.filter(name => name !== STAGED_GATEWAY_R2_KEY_ID_GRANT).sort()).toEqual(
       [...GATEWAY_PRODUCTION_SECRET_NAMES].sort()
     );
   });

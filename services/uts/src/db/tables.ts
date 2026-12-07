@@ -1624,7 +1624,7 @@ END`
     ),
     check(
       'device_codes_grant_shape',
-      sql`(((status = 'consumed'::uts.device_code_status) = (grant_id IS NOT NULL)) AND ((dpop_jkt IS NOT NULL) = ((grant_id IS NOT NULL) AND (client_id !~~ 'https://%'::text))))`
+      sql`(((status = 'consumed'::uts.device_code_status) = (grant_id IS NOT NULL)) AND ((dpop_jkt IS NOT NULL) = ((grant_id IS NOT NULL) AND ((client_id)::text !~~ 'https://%'::text))))`
     ),
   ]
 );

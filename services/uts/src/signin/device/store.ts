@@ -15,7 +15,11 @@ import { identifyClient } from '../../oauth/clients';
 import { accountOnlyRefusal, clientScopeRefusal, orgScopeRefusal } from '../../scopes/policy';
 import { grantConsent } from '../../third-party/consent-store';
 import { type GrantConsentResult, declaresDeviceGrant } from '../../third-party/store';
-import { browserSessionSatisfiesOrgSso } from '../../subjects/selected-sso';
+import {
+  browserSessionSatisfiesOrgSso,
+  selectedOrgSsoFromBrowser,
+  selectedOrgSsoRequirement,
+} from '../../subjects/selected-sso';
 import { bytes, col, lockAccount, requireInputs } from '../identity-settlement';
 import { auditSessionGateRefusal, liveBrowserSession } from '../passkey/store';
 import { checkUserCode, clientNetwork } from '../rate-store';
@@ -205,6 +209,7 @@ export async function decideDeviceCode(
     return 'gate_required';
   }
   let consent: GrantConsentResult | undefined;
+  let selectedSso: { connection: string; organization: string; activation: string } | null = null;
   if (thirdParty && input.thirdParty !== undefined) {
     const { orgId, consent: ticked, scopes } = input.thirdParty;
     const [client] = await tx
@@ -240,6 +245,22 @@ export async function decideDeviceCode(
       accountOnlyRefusal(code.scopes, orgId, scopes) !== null
     ) {
       return 'org_denied';
+    }
+    if (orgId !== null) {
+      selectedSso = await selectedOrgSsoFromBrowser(
+        tx,
+        live.id,
+        accountId,
+        orgId,
+        new Date(live.authTime).toISOString()
+      );
+      // A required organization must leave a proof the redemption and refresh can re-check.
+      if (
+        selectedSso === null &&
+        (await selectedOrgSsoRequirement(tx, accountId, orgId)) === 'required'
+      ) {
+        return 'org_denied';
+      }
     }
     consent = await grantConsent(tx, {
       environment,
@@ -277,6 +298,9 @@ export async function decideDeviceCode(
     .where(eq(c.id, code.id))
     .returning({ authTime: sql<string>`${c.authTime}` });
   if (consent?.outcome === 'granted' && input.thirdParty !== undefined) {
+    // The family carries the verified selected-organization proof so redemption and refresh can
+    // re-check the same organization, whichever scope the device requested.
+    const ssoProof = consent.selectedSso ?? selectedSso;
     await createThirdPartyFamily(tx, {
       id: code.id,
       accountId,
@@ -284,11 +308,11 @@ export async function decideDeviceCode(
       consentId: consent.consentId,
       scopes: code.scopes,
       orgId: input.thirdParty.orgId,
-      authTime: consent.selectedSso === undefined ? approved.authTime : live.authTime,
+      authTime: ssoProof === null ? approved.authTime : live.authTime,
       amr,
-      selectedSsoBrowserSessionId: consent.selectedSso === undefined ? null : live.id,
-      selectedSsoConnection: consent.selectedSso?.connection ?? null,
-      selectedSsoOrganization: consent.selectedSso?.organization ?? null,
+      selectedSsoBrowserSessionId: ssoProof === null ? null : live.id,
+      selectedSsoConnection: ssoProof?.connection ?? null,
+      selectedSsoOrganization: ssoProof?.organization ?? null,
     });
   }
   const auditId = await writeSignInAudit(

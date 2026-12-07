@@ -290,9 +290,10 @@ describe('third-party device approval and redemption', () => {
       [sessionTokenHash, signedInWith.connection, signedInWith.organization, orgA]
     );
     const userCodeHash = randomBytes(32);
+    const deviceCodeHash = randomBytes(32);
     expect(
       await signIn.createDeviceCode({
-        deviceCodeHash: randomBytes(32),
+        deviceCodeHash,
         userCodeHash,
         clientId,
         scopes: [SCOPE],
@@ -328,6 +329,28 @@ describe('third-party device approval and redemption', () => {
         thirdParty: { ...approve.thirdParty, orgId: orgA },
       })
     ).toBe('approved');
+    // The approval persisted organization A's proof, so a non-MCP scope redeems and refreshes.
+    const refreshTokenHash = sha256(token());
+    expect(
+      await signIn.exchangeDeviceCode({
+        environment,
+        clientId,
+        deviceCodeHash,
+        refreshTokenHash,
+        scopes: null,
+        resources: null,
+      })
+    ).toMatchObject({ outcome: 'issued', orgId: orgA, orgRole: 'member', scopes: [SCOPE] });
+    expect(
+      await grants.refreshThirdParty({
+        environment,
+        clientId,
+        tokenHash: refreshTokenHash,
+        newTokenHash: sha256(token()),
+        scopes: null,
+        resources: null,
+      })
+    ).toMatchObject({ outcome: 'issued', familyId: pending.deviceCodeId });
   });
 });
 

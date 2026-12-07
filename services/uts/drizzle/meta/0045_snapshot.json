@@ -2170,7 +2170,7 @@
         },
         "device_codes_grant_shape": {
           "name": "device_codes_grant_shape",
-          "value": "(((status = 'consumed'::uts.device_code_status) = (grant_id IS NOT NULL)) AND ((dpop_jkt IS NOT NULL) = ((grant_id IS NOT NULL) AND (client_id !~~ 'https://%'::text))))"
+          "value": "(((status = 'consumed'::uts.device_code_status) = (grant_id IS NOT NULL)) AND ((dpop_jkt IS NOT NULL) = ((grant_id IS NOT NULL) AND ((client_id)::text !~~ 'https://%'::text))))"
         }
       },
       "isRLSEnabled": false

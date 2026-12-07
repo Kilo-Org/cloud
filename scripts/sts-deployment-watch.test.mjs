@@ -843,8 +843,8 @@ const deploymentsOf =
   });
 
 /**
- * Cloudflare script answers by script name: `{ deployments }` is a 200 list, and an answer with a
- * `status` is that failure. A script missing from the map answers 404.
+ * Cloudflare script answers by script name: `{ deployments }` is a 200 list, `json` is an exact 200
+ * body, and an answer with a `status` is that failure. A script missing from the map answers 404.
  */
 const scriptsOf = (stub, answers) => (url, init) => {
   const script = /\/workers\/scripts\/([^/]+)\/deployments$/.exec(url)?.[1];
@@ -854,12 +854,27 @@ const scriptsOf = (stub, answers) => (url, init) => {
   return Promise.resolve({
     ok: status === 200,
     status,
-    json: async () =>
-      status === 200
-        ? { success: true, result: { deployments: answer.deployments } }
-        : { success: false },
+    json: async () => {
+      if (status !== 200) return { success: false };
+      if ('json' in answer) return answer.json;
+      return { success: true, result: { deployments: answer.deployments } };
+    },
   });
 };
+
+test('a 200 with a null body rejects instead of skipping the deployment envelope', async () => {
+  for (const script of ['sts', 'sts-staging']) {
+    const answers = {
+      sts: { deployments: [] },
+      'sts-staging': { deployments: [] },
+      [script]: { json: null },
+    };
+    await assert.rejects(
+      watch({ env: ENV, fetch: scriptsOf(stubFetch(), answers), now: NOW }),
+      new RegExp(`Cloudflare deployments of ${script} could not be read`)
+    );
+  }
+});
 
 test('a 404 on the retired sts-staging script counts as zero deployments', async () => {
   const result = await watch({

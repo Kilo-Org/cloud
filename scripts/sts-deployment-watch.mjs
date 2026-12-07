@@ -405,13 +405,16 @@ function requireEnv(env, names) {
   for (const name of names) if (!env[name]) throw new Error(`${name} is not set`);
 }
 
+/** A 404 the caller allowed, kept distinct from a JSON body of `null`. */
+const NOT_FOUND = Symbol('not-found');
+
 async function getJson(fetchImpl, url, headers, { allowNotFound = false } = {}) {
   const response = await fetchImpl(url, {
     headers,
     redirect: 'error',
     signal: AbortSignal.timeout(20_000),
   });
-  if (allowNotFound && response.status === 404) return null;
+  if (allowNotFound && response.status === 404) return NOT_FOUND;
   if (!response.ok) throw new Error(`GET ${new URL(url).pathname} answered ${response.status}`);
   return response.json();
 }
@@ -448,6 +451,7 @@ async function pinnedAttempts(fetchImpl, gh, env, deployments, since) {
     const [, id, attempt] = ref;
     const run = await attemptOf(fetchImpl, gh, id, attempt, { allowNotFound: true });
     if (
+      run === NOT_FOUND ||
       run?.path !== PIN_WORKFLOW ||
       run.event !== 'workflow_dispatch' ||
       String(run.id) !== id ||
@@ -837,8 +841,8 @@ export async function watch({ env, fetch: fetchImpl, now }) {
       { authorization: `Bearer ${env.CLOUDFLARE_TOKEN}` },
       { allowNotFound: RETIRED_ENVIRONMENTS.has(environment) }
     );
-    if (body === null) continue;
-    if (body.success !== true || !Array.isArray(body.result?.deployments)) {
+    if (body === NOT_FOUND) continue;
+    if (body?.success !== true || !Array.isArray(body.result?.deployments)) {
       throw new Error(`Cloudflare deployments of ${script} could not be read`);
     }
     for (const deployment of body.result.deployments)

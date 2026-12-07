@@ -1212,6 +1212,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
         read = () => client.getSession(input.cloudAgentSessionId);
       }
 
+      const readStartedAt = performance.now();
       try {
         return await withControlPlaneReadBudget({
           clock: ctx,
@@ -1220,10 +1221,14 @@ export const cloudAgentNextRouter = createTRPCRouter({
         });
       } catch (error) {
         throw (
-          sessionReadTrpcError(error, {
-            notFound: SESSION_NOT_FOUND_MESSAGE,
-            unavailable: SESSION_STATE_UNAVAILABLE_MESSAGE,
-          }) ?? error
+          sessionReadTrpcError(
+            error,
+            {
+              notFound: SESSION_NOT_FOUND_MESSAGE,
+              unavailable: SESSION_STATE_UNAVAILABLE_MESSAGE,
+            },
+            { path: ctx.trpcPath, startedAt: readStartedAt }
+          ) ?? error
         );
       }
     }),
@@ -1273,6 +1278,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
             );
       }
 
+      const readStartedAt = performance.now();
       try {
         return await withControlPlaneReadBudget({
           clock: ctx,
@@ -1289,10 +1295,14 @@ export const cloudAgentNextRouter = createTRPCRouter({
         });
       } catch (error) {
         throw (
-          sessionReadTrpcError(error, {
-            notFound: SESSION_NOT_FOUND_MESSAGE,
-            unavailable: SESSION_MESSAGES_UNAVAILABLE_MESSAGE,
-          }) ?? error
+          sessionReadTrpcError(
+            error,
+            {
+              notFound: SESSION_NOT_FOUND_MESSAGE,
+              unavailable: SESSION_MESSAGES_UNAVAILABLE_MESSAGE,
+            },
+            { path: ctx.trpcPath, startedAt: readStartedAt }
+          ) ?? error
         );
       }
     }),

@@ -6,6 +6,7 @@ import { ANSWER_BUDGET_ERROR_NAME } from '@kilocode/web-shared/lib/observability
 import { ServiceSenderCredentialError } from '@kilocode/web-shared/lib/service-sender-auth';
 import { ControlPlaneReadBudgetExceededError } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
 import { SessionIngestCredentialUnavailableError } from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
+import { SessionReadUnavailableError } from '@kilocode/web-shared/lib/trpc/session-read-unavailable';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import {
   expectScrubbedServerEvent,
@@ -283,6 +284,42 @@ describe('server Sentry beforeSend', () => {
       code: 'SERVICE_UNAVAILABLE',
     });
     expect(beforeSend(leakyServerEvent(), { originalException: misconfigured })).not.toBeNull();
+  });
+
+  test('drops only the typed retryable session read and keeps the same procedures reporting', () => {
+    const event = errorEvent({
+      contexts: {
+        trpc: { procedure_path: 'cloudAgentNext.getSession', procedure_type: 'query' },
+      },
+    });
+
+    const retryable = new SessionReadUnavailableError(
+      'Session state is temporarily unavailable. Try again.',
+      new Error('The operation was aborted due to timeout')
+    );
+    expect(beforeSend(event, { originalException: retryable })).toBeNull();
+
+    // The same code and copy behind another error type is a defect, not the
+    // retryable read answer, so the filter must not match on either.
+    const sameCopy = Object.assign(
+      new Error('Session state is temporarily unavailable. Try again.'),
+      { code: 'SERVICE_UNAVAILABLE' }
+    );
+    expect(beforeSend(event, { originalException: sameCopy })).not.toBeNull();
+
+    // A genuinely unexpected failure on the same procedure still reports.
+    const unexpected = Object.assign(new Error('session state is corrupt'), {
+      code: 'INTERNAL_SERVER_ERROR',
+    });
+    expect(beforeSend(event, { originalException: unexpected })).not.toBeNull();
+
+    // Matching is by class name, so a typed read from another server bundle is
+    // still dropped.
+    const otherBundle = Object.assign(
+      new Error('Session messages are temporarily unavailable. Try again.'),
+      { name: 'SessionReadUnavailableError', code: 'SERVICE_UNAVAILABLE' }
+    );
+    expect(beforeSend(event, { originalException: otherBundle })).toBeNull();
   });
 
   test('still rewrites Drizzle query errors and keeps only the parameterized query', () => {

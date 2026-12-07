@@ -1,4 +1,5 @@
 import { describe, expect, it, jest, beforeAll, beforeEach, afterEach } from '@jest/globals';
+import { TRPCClientError } from '@trpc/client';
 import { TRPCError } from '@trpc/server';
 import type { User } from '@kilocode/db/schema';
 import type * as CloudAgentClientModule from '@/lib/cloud-agent-next/cloud-agent-client';
@@ -15,6 +16,8 @@ const mockGetSessionMessagesPage =
   jest.fn<CloudAgentClientModule.CloudAgentNextClient['getSessionMessagesPage']>();
 const mockQueryScopedSessionMessagesPage =
   jest.fn<typeof ScopedBrowserReadModule.queryScopedSessionMessagesPage>();
+const mockCreateScopedSessionQueries =
+  jest.fn<typeof ScopedBrowserReadModule.createScopedSessionQueries>();
 const mockVerifyUserOwnsSessionV2ByCloudAgentId =
   jest.fn<(...args: unknown[]) => Promise<{ kiloSessionId: string } | null>>();
 
@@ -40,6 +43,8 @@ jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
 }));
 
 jest.mock('@/lib/cloud-agent-next/scoped-browser-read', () => ({
+  createScopedSessionQueries: (...args: Parameters<typeof mockCreateScopedSessionQueries>) =>
+    mockCreateScopedSessionQueries(...args),
   queryScopedMessageResult: (...args: Parameters<typeof mockQueryScopedMessageResult>) =>
     mockQueryScopedMessageResult(...args),
   queryScopedSessionMessagesPage: (
@@ -101,24 +106,32 @@ type CallerContext = {
   cloudAgentAuthority?: typeof worktreeAuthority;
 };
 
-let createCaller: (ctx: CallerContext) => {
-  getMessageResult: (input: {
-    cloudAgentSessionId: string;
-    expectedWorktreeId?: string;
-    messageId: string;
-  }) => Promise<unknown>;
+type SessionReads = {
+  getSession: (input: { cloudAgentSessionId: string }) => Promise<unknown>;
   getSessionMessagesPage: (input: {
     sessionId: string;
     kiloSessionId?: string;
   }) => Promise<unknown>;
 };
 
+let createCaller: (ctx: CallerContext) => SessionReads & {
+  getMessageResult: (input: {
+    cloudAgentSessionId: string;
+    expectedWorktreeId?: string;
+    messageId: string;
+  }) => Promise<unknown>;
+};
+let createMountedCaller: (ctx: CallerContext) => { cloudAgentNext: SessionReads };
+
 // Loaded after the mock factories register; a static import cannot run the jest.mock
 // replacements for this harness in the required order.
 beforeAll(async () => {
-  const { createCallerFactory } = await import('@kilocode/web-shared/lib/trpc/init');
+  const { createCallerFactory, createTRPCRouter } =
+    await import('@kilocode/web-shared/lib/trpc/init');
   const mod = await import('./cloud-agent-next-router');
   createCaller = createCallerFactory(mod.cloudAgentNextRouter) as unknown as typeof createCaller;
+  const root = createTRPCRouter({ cloudAgentNext: mod.cloudAgentNextRouter });
+  createMountedCaller = createCallerFactory(root) as unknown as typeof createMountedCaller;
 });
 
 function scopedContext(): CallerContext {
@@ -275,5 +288,77 @@ describe('cloudAgentNextRouter.getSessionMessagesPage hydration controls', () =>
     );
     expect(mockCreateCloudAgentControlToken).not.toHaveBeenCalled();
     expect(mockGetSessionMessagesPage).not.toHaveBeenCalled();
+  });
+});
+
+describe('cloudAgentNext session reads answer and count a retryable failure', () => {
+  const TIMEOUT_MESSAGE = 'The operation was aborted due to timeout';
+
+  function timeoutClientError() {
+    const cause = new Error(TIMEOUT_MESSAGE);
+    cause.name = 'TimeoutError';
+    return TRPCClientError.from(cause);
+  }
+
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  it('counts getSession once with the full procedure path and the transport deadline', async () => {
+    jest.useFakeTimers();
+    mockCreateScopedSessionQueries.mockResolvedValueOnce({
+      getSession: async () => {
+        jest.advanceTimersByTime(2_500);
+        throw timeoutClientError();
+      },
+      getPreparationAttempts: async () => [],
+    });
+    const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    await expect(
+      createMountedCaller(scopedContext()).cloudAgentNext.getSession({
+        cloudAgentSessionId: sessionId,
+      })
+    ).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Session state is temporarily unavailable. Try again.',
+    });
+
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toEqual({
+      type: 'session_read_unavailable',
+      path: 'cloudAgentNext.getSession',
+      causeClass: 'transport_timeout',
+      elapsedMs: 2_500,
+    });
+    log.mockRestore();
+  });
+
+  it('counts getSessionMessagesPage once with the full procedure path', async () => {
+    jest.useFakeTimers();
+    mockQueryScopedSessionMessagesPage.mockImplementationOnce(async () => {
+      jest.advanceTimersByTime(3_400);
+      throw timeoutClientError();
+    });
+    const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    await expect(
+      createMountedCaller(scopedContext()).cloudAgentNext.getSessionMessagesPage({
+        sessionId,
+      })
+    ).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Session messages are temporarily unavailable. Try again.',
+    });
+
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toEqual({
+      type: 'session_read_unavailable',
+      path: 'cloudAgentNext.getSessionMessagesPage',
+      causeClass: 'transport_timeout',
+      elapsedMs: 3_400,
+    });
+    log.mockRestore();
   });
 });

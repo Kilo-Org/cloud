@@ -825,6 +825,31 @@ describe('an organization-bound token from the browser session', () => {
     return orgId;
   }
 
+  /** A required-SSO organization and its active connection, with the proof a sign-in records. */
+  async function joinSsoOrg(accountId: string, role: string) {
+    const orgId = await joinOrg(accountId, role, 'required');
+    const connection = `conn_${randomUUID()}`;
+    const organization = `org_${randomUUID()}`;
+    const result = await owner.query<{ activation: string }>(
+      `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
+       VALUES ($1, $2, $3) RETURNING selected_sso_activation::text AS activation`,
+      [orgId, connection, organization]
+    );
+    return { orgId, proof: { connection, organization, activation: result.rows[0].activation } };
+  }
+
+  async function proveSso(
+    sessionId: string,
+    proof: { connection: string; organization: string; activation: string }
+  ) {
+    await owner.query(
+      `UPDATE uts.browser_sessions SET amr = '{sso}', handle_amr = '{sso}',
+         sso_connection_id = $2, sso_organization_id = $3, selected_sso_activation = $4
+       WHERE id = $1`,
+      [sessionId, proof.connection, proof.organization, proof.activation]
+    );
+  }
+
   const mint = (handle: string, scope: string, orgId: string | null) =>
     sessions.mint({ ...handleInput(handle), scope, stepUp: false, orgId });
 
@@ -918,15 +943,21 @@ describe('an organization-bound token from the browser session', () => {
     expect((await auditRows(accountId)).length).toBe(before);
   });
 
-  it('keeps an organization’s SSO rule: only a handle whose sign-in includes SSO passes', async () => {
+  it('keeps an organization’s SSO rule: only a handle whose sign-in proves its connection passes', async () => {
     const { accountId, sessionId, handle } = await webSession();
-    const orgId = await joinOrg(accountId, 'member', 'required');
+    const { orgId, proof } = await joinSsoOrg(accountId, 'member');
     expect((await mint(handle, ORG_SCOPE, orgId)).outcome).toBe('org_denied');
-    await owner.query(
-      `UPDATE uts.browser_sessions SET amr = '{sso}', handle_amr = '{sso}' WHERE id = $1`,
-      [sessionId]
-    );
+    await proveSso(sessionId, proof);
     expect((await mint(handle, ORG_SCOPE, orgId)).outcome).toBe('issued');
+  });
+
+  it('refuses a session that proved SSO for another organization', async () => {
+    const { accountId, sessionId, handle } = await webSession();
+    const first = await joinSsoOrg(accountId, 'member');
+    const second = await joinSsoOrg(accountId, 'member');
+    await proveSso(sessionId, first.proof);
+    expect((await mint(handle, ORG_SCOPE, first.orgId)).outcome).toBe('issued');
+    expect((await mint(handle, ORG_SCOPE, second.orgId)).outcome).toBe('org_denied');
   });
 
   it('holds a role-limited scope to its roles, with or without an organization', async () => {

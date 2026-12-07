@@ -159,7 +159,6 @@ export async function runMaintenance(
   await step('oauth_rows', () => rowMaintenance(store, 'oauth_rows'));
   await step('sign_in_rows', () => rowMaintenance(store, 'sign_in_rows'));
   await step('provider_sign_in_rows', () => rowMaintenance(store, 'provider_sign_in_rows'));
-  await step('guided_attempts', () => rowMaintenance(store, 'guided_attempts'));
   await step('subject_operation_rows', () => rowMaintenance(store, 'subject_operation_rows'));
   await step('attestation_rows', () => rowMaintenance(store, 'attestation_rows'));
   await step('third_party_client_rows', () => rowMaintenance(store, 'third_party_client_rows'));

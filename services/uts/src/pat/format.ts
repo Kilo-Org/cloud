@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer';
-import { createBotKeyString, createPatString, parseBotKey, parsePat } from '@kilocode/verify';
+import { createBotKeyString, createPatString } from '@kilocode/verify';
 
 /**
  * The format of PATs and org bot keys (design 5.3):
@@ -28,19 +28,9 @@ export function createSecret(kind: SecretKind): string {
   return kind === 'pat' ? createPatString() : createBotKeyString();
 }
 
-/** The offline check: prefix, length, alphabet, canonical body, checksum. No I/O. */
-export function isWellFormedSecret(kind: SecretKind, value: string): boolean {
-  return kind === 'pat' ? parsePat(value).ok : parseBotKey(value).ok;
-}
-
 /** The SHA-256 of the whole value: what the identity store keeps and looks up. */
 export async function secretHash(value: string): Promise<Uint8Array> {
   return new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)));
-}
-
-/** The lookup key verifiers send: the SHA-256 of the whole value as lowercase hex. */
-export function hexOfHash(hash: Uint8Array): string {
-  return Buffer.from(hash).toString('hex');
 }
 
 /** The raw hash a lowercase-hex lookup key names. */

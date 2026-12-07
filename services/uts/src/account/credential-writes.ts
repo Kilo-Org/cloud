@@ -20,7 +20,7 @@ import {
   lockMembership,
   lockOrganizationAuthorityShared,
 } from '../subjects/authority-locks';
-import { orgRequirementMet } from '../subjects/selected-sso';
+import { orgRequirementMet, browserSessionSatisfiesOrgSso } from '../subjects/selected-sso';
 import { claimDeniedAudit } from '../token/denied-audit';
 import { accountSession, lockAccountSession, type CredentialHolder } from './credential-reads';
 import type {
@@ -60,6 +60,24 @@ function validateLifetime(days: number) {
 
 const adminRoles = ['owner', 'admin'] as const;
 
+/**
+ * Whether the caller's session admits the account to the organization, under the organization's
+ * authority lock. A browser session needs the target organization's own SSO proof when its policy
+ * requires SSO; a CLI device session keeps its sign-in methods. The caller has checked membership.
+ */
+async function sessionSatisfiesOrgSso(
+  tx: UtsDb,
+  accountId: string,
+  orgId: string,
+  enforcement: string | null,
+  holder: Holder
+): Promise<boolean> {
+  if (holder.browserSessionId !== null) {
+    return await browserSessionSatisfiesOrgSso(tx, holder.browserSessionId, accountId, orgId);
+  }
+  return orgRequirementMet(orgId, 'active', enforcement, holder.amr);
+}
+
 async function hasOrgRole(
   tx: UtsDb,
   accountId: string,
@@ -76,11 +94,9 @@ async function hasOrgRole(
     .from(member)
     .leftJoin(rule, eq(rule.orgId, member.orgId))
     .where(and(eq(member.orgId, orgId), eq(member.accountId, accountId)));
-  return (
-    membership !== undefined &&
-    (!requireAdmin || adminRoles.some(role => role === membership.role)) &&
-    orgRequirementMet(orgId, membership.status, membership.enforcement, holder.amr)
-  );
+  if (membership === undefined || membership.status !== 'active') return false;
+  if (requireAdmin && !adminRoles.some(role => role === membership.role)) return false;
+  return await sessionSatisfiesOrgSso(tx, accountId, orgId, membership.enforcement, holder);
 }
 
 async function lockMember(
@@ -103,7 +119,10 @@ async function lockMember(
     (admin && !adminRoles.some(role => role === membership.role))
   )
     return false;
-  if (holder === undefined || holder.amr?.includes('sso')) return true;
+  if (holder === undefined) return true;
+  if (holder.browserSessionId !== null) {
+    return await browserSessionSatisfiesOrgSso(tx, holder.browserSessionId, accountId, orgId);
+  }
   const [policy] = await tx
     .select({ enforcement: rule.enforcement })
     .from(rule)
@@ -329,7 +348,11 @@ async function recordRevocation(
 export async function revokePat(tx: UtsDb, input: RevokePatInput): Promise<RevokeResult> {
   const [holder] = await accountSession(tx, input).limit(1);
   if (!holder) return { outcome: 'invalid_session', feedEntries: [] };
-  const owns = and(eq(pats.id, input.patId), eq(pats.accountId, input.accountId));
+  const owns = and(
+    eq(pats.id, input.patId),
+    eq(pats.accountId, input.accountId),
+    input.orgId === null ? undefined : eq(pats.orgId, input.orgId)
+  );
   const [revoked] = await tx
     .update(pats)
     .set({ status: 'revoked', revokedAt: now, revokeReason: 'user_revoke' })
@@ -351,6 +374,13 @@ export async function revokeBotKey(
   if (!holder) return { outcome: 'invalid_session', feedEntries: [] };
   if (!(await hasOrgRole(tx, input.accountId, input.orgId, holder, true)))
     return { outcome: 'not_org_admin', feedEntries: [] };
+  await lockOrganizationAuthorityShared(tx, input.orgId);
+  await lockAccount(tx, input.accountId, 'key share');
+  if (!(await lockMember(tx, input.accountId, input.orgId, true, holder)))
+    return { outcome: 'not_org_admin', feedEntries: [] };
+  await lockAccountSession(tx, input);
+  if (!(await accountSession(tx, input).limit(1))[0])
+    return { outcome: 'invalid_session', feedEntries: [] };
   const owns = and(eq(keys.id, input.keyId), eq(keys.orgId, input.orgId));
   const [revoked] = await tx
     .update(keys)

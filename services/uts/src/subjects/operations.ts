@@ -1,7 +1,6 @@
 import {
   type AccountImportAnswer,
   type AccountImportRequest,
-  type AppUserCreatedEvent,
   type AuthorityAnswer,
   type AuthorityHoldAction,
   type AuthorityHoldAnswer,
@@ -389,36 +388,5 @@ export async function runAuthorityHold(
     return failure.kind === 'invalid_request'
       ? { outcome: 'invalid_request' }
       : { outcome: 'unavailable', retryAfterSeconds: failure.retryAfterSeconds };
-  }
-}
-
-export type AppEventsResult =
-  | { outcome: 'read'; events: AppUserCreatedEvent[] }
-  | { outcome: 'acknowledged'; acknowledged: number }
-  | { outcome: 'unavailable'; retryAfterSeconds: number };
-
-export async function readAppEvents(deps: SubjectDeps, limit: number): Promise<AppEventsResult> {
-  try {
-    return { outcome: 'read', events: await deps.subjects(store => store.readAppEvents(limit)) };
-  } catch (error) {
-    const failure = storeFailure(error, 'app_events.read');
-    if (failure.kind === 'invalid_request') throw error;
-    return { outcome: 'unavailable', retryAfterSeconds: failure.retryAfterSeconds };
-  }
-}
-
-export async function ackAppEvents(
-  deps: SubjectDeps,
-  eventIds: readonly string[]
-): Promise<AppEventsResult> {
-  try {
-    return {
-      outcome: 'acknowledged',
-      acknowledged: await deps.subjects(store => store.ackAppEvents(eventIds)),
-    };
-  } catch (error) {
-    const failure = storeFailure(error, 'app_events.ack');
-    if (failure.kind === 'invalid_request') throw error;
-    return { outcome: 'unavailable', retryAfterSeconds: failure.retryAfterSeconds };
   }
 }

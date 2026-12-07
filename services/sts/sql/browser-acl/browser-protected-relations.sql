@@ -6,7 +6,6 @@ CREATE TEMP TABLE browser_protected_relations (
 ) ON COMMIT DROP;
 
 INSERT INTO pg_temp.browser_protected_relations VALUES
-  ('public', 'uts_guided_subject_reservations'),
   ('public', 'web_browser_authorities'),
   ('public', 'web_browser_continuations');
 

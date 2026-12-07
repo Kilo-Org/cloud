@@ -302,12 +302,18 @@ export function createKiloWebClient(config: {
   async function readSigningKey(signal: AbortSignal): Promise<KiloWebOutcome<KiloWebSigningKey>> {
     if (signal.aborted) return { kind: 'retryable', reason: 'timeout', retryAfterSeconds: null };
     const expired = Promise.withResolvers<'timeout'>();
-    signal.addEventListener('abort', () => expired.resolve('timeout'), { once: true });
+    const onAbort = () => expired.resolve('timeout');
+    signal.addEventListener('abort', onAbort, { once: true });
     let key: KiloWebSigningKeyAnswer | 'timeout';
     try {
-      key = await Promise.race([config.signingKey(), expired.promise]);
+      const reading = config.signingKey();
+      // A timeout leaves the read unfinished, so its rejection must stay handled.
+      void reading.catch(() => undefined);
+      key = await Promise.race([reading, expired.promise]);
     } catch {
       key = { status: 'unavailable' };
+    } finally {
+      signal.removeEventListener('abort', onAbort);
     }
     if (key === 'timeout') {
       return { kind: 'retryable', reason: 'timeout', retryAfterSeconds: null };
@@ -435,8 +441,11 @@ export function createKiloWebClient(config: {
     const onAbort = () =>
       expired.resolve({ kind: 'retryable', reason: 'timeout', retryAfterSeconds: null });
     signal.addEventListener('abort', onAbort, { once: true });
+    const minting = mint();
+    // A timeout leaves the mint unfinished, so its rejection must stay handled.
+    void minting.catch(() => undefined);
     try {
-      return await Promise.race([mint(), expired.promise]);
+      return await Promise.race([minting, expired.promise]);
     } finally {
       signal.removeEventListener('abort', onAbort);
     }

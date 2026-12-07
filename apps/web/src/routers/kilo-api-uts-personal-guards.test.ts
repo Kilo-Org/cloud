@@ -5,7 +5,6 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { cli_sessions_v2, organizations } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import { KILO_EXTENSION_CLIENT_ID, KILO_MOBILE_CLIENT_ID } from '@kilocode/uts-contracts';
-import { SignJWT } from 'jose';
 import type { Organization, User } from '@kilocode/db/schema';
 import { baseGetSessionNextOutputSchema } from '@/routers/cloud-agent-next-schemas';
 
@@ -32,27 +31,6 @@ jest.mock('@/lib/session-ingest-client', () => ({
 const PERSONAL_ID = 'ses_uts_personal_guard_01';
 const ORG_ID = 'ses_uts_org_guard_01';
 const TITLE = 'UTS guard fixture';
-
-/**
- * A UTS-shaped personal bearer for one client. The test caller bypasses the HTTP gate, so the
- * claim only has to parse the way the verified token's claims do.
- */
-async function personalBearer(userId: string, clientId: string): Promise<Record<string, string>> {
-  const token = await new SignJWT({
-    aud: 'kilo-api',
-    sub: userId,
-    client_id: clientId,
-    scope: 'kilo-api:cloud-agent.sessions.read',
-    env: 'development',
-  })
-    .setProtectedHeader({ alg: 'HS256', typ: 'at+jwt' })
-    .setIssuer('http://localhost:8800')
-    .setJti(crypto.randomUUID())
-    .setIssuedAt()
-    .setExpirationTime('10m')
-    .sign(new Uint8Array(32));
-  return { Authorization: `Bearer ${token}` };
-}
 
 let user: User;
 let organization: Organization;
@@ -170,7 +148,6 @@ describe('UTS personal-only Agent history guards', () => {
     );
 
     const uts = await createUtsBearerCallerForUser(user.id, {
-      headers: await personalBearer(user.id, KILO_MOBILE_CLIENT_ID),
       userBearerClientId: KILO_MOBILE_CLIENT_ID,
     });
     const memberList = await uts.activeSessions.list({ organizationId: organization.id });
@@ -193,9 +170,7 @@ describe('UTS personal-only Agent history guards', () => {
   });
 
   it('refuses an organization roster to an extension personal token', async () => {
-    const extensionToken = await personalBearer(user.id, KILO_EXTENSION_CLIENT_ID);
     const uts = await createUtsBearerCallerForUser(user.id, {
-      headers: extensionToken,
       userBearerClientId: KILO_EXTENSION_CLIENT_ID,
     });
     fetchSpy = jest.spyOn(global, 'fetch');
@@ -214,7 +189,6 @@ describe('UTS personal-only Agent history guards', () => {
       .where(eq(organizations.id, ssoOrganization.id));
 
     const uts = await createUtsBearerCallerForUser(user.id, {
-      headers: await personalBearer(user.id, KILO_MOBILE_CLIENT_ID),
       userBearerClientId: KILO_MOBILE_CLIENT_ID,
     });
     fetchSpy = jest.spyOn(global, 'fetch');

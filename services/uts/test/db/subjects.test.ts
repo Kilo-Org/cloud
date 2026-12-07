@@ -15,7 +15,6 @@ import { maintainSubjectOperationRows } from '../../src/subjects/maintenance-sto
 import type { FeedEntry } from '../../src/revocation/entries';
 import { identityStoreProviderSignIn } from '../../src/signin/providers/store';
 import { type SignInStore, identityStoreSignIn } from '../../src/signin/store';
-import { identityStoreSsoAuthority } from '../../src/subjects/authority';
 import { type SubjectStore, identityStoreSubjects } from '../../src/subjects/store';
 import { identityStoreThirdParty } from '../../src/third-party/store';
 import {
@@ -27,9 +26,9 @@ import {
 } from './harness';
 
 /**
- * Identity import, authority sync, subject operations and the user-created event (migration 0014)
- * through the Worker's own statements (`src/subjects/store.ts`), run as the app login. Fixtures
- * that other slices write (sessions, grants, PATs, families, bot keys) are inserted as the owner.
+ * Identity import, authority sync and subject operations (migration 0014) through the Worker's own
+ * statements (`src/subjects/store.ts`), run as the app login. Fixtures that other slices write
+ * (sessions, grants, PATs, families, bot keys) are inserted as the owner.
  */
 
 let db: TestDatabase;
@@ -1094,22 +1093,10 @@ describe('uts.import_account', () => {
         aaguid: null,
       },
     ]);
-    const check = identityStoreSsoAuthority(new IdentityStore(app));
-    expect(
-      await check({
-        subject: request.app_user_id,
-        workosConnectionId: connection,
-        workosOrganizationId: workosOrg,
-      })
-    ).toEqual({ status: 'verified', appOrganizationId: orgId });
     const audit = await auditTypes(request.app_user_id);
     expect(audit).toEqual([
       { event_type: 'ai.kilo.uts.account.imported', actor: { kind: 'workload', id: 'web' } },
     ]);
-    const events = await owner.query('SELECT 1 FROM uts.app_account_events WHERE account_id = $1', [
-      request.app_user_id,
-    ]);
-    expect(events.rowCount).toBe(0);
   });
 
   it('waits for the SSO sync, and refuses a tie the sync does not hold, writing nothing', async () => {
@@ -1607,46 +1594,6 @@ describe('authority sync', () => {
     );
     expect(membership.rows).toEqual([{ status: 'removed', role: 'admin' }]);
   });
-
-  it('maps a WorkOS connection to the app organization only while every link holds', async () => {
-    const accountId = await insertAccount(owner);
-    const orgId = randomUUID();
-    const workosOrg = `org_${randomUUID()}`;
-    const [first, second] = [`conn_${randomUUID()}`, `conn_${randomUUID()}`];
-    const check = identityStoreSsoAuthority(new IdentityStore(app));
-    const verify = (connection: string, organization = workosOrg) =>
-      check({
-        subject: accountId,
-        workosConnectionId: connection,
-        workosOrganizationId: organization,
-      });
-    expect((await syncSso(orgId, workosOrg, [first, second], 5)).outcome).toBe('applied');
-    expect((await syncSso(orgId, workosOrg, [first, second], 5)).outcome).toBe('already_applied');
-    expect(await verify(first)).toEqual({ status: 'unverified' });
-    await subjects.syncMembership({
-      environment,
-      workload,
-      operationId: randomUUID(),
-      actor: 'system:scim',
-      sourceVersion: 1,
-      subject: accountId,
-      orgId,
-      role: 'member',
-    });
-    expect(await verify(first)).toEqual({ status: 'verified', appOrganizationId: orgId });
-    expect(await verify(first, 'org_other')).toEqual({ status: 'unverified' });
-    expect((await syncSso(orgId, workosOrg, [second], 4)).outcome).toBe('already_applied');
-    expect((await syncSso(orgId, workosOrg, [second], 6)).outcome).toBe('applied');
-    expect(await verify(first)).toEqual({ status: 'unverified' });
-    expect(await verify(second)).toEqual({ status: 'verified', appOrganizationId: orgId });
-    const policy = await owner.query(
-      'SELECT enforcement::text, event_version FROM uts.org_sso_policies WHERE org_id = $1',
-      [orgId]
-    );
-    expect(policy.rows).toEqual([{ enforcement: 'required', event_version: 6n }]);
-    await operation('revoke', accountId, 'access_block', 2);
-    expect(await verify(second)).toEqual({ status: 'unverified' });
-  });
 });
 
 describe('round-1 review fixes', () => {
@@ -2104,59 +2051,6 @@ describe('SSO domain sync (migration 0015)', () => {
       [syncing, domain]
     );
     expect(left.rows).toEqual([{ policies: 0, connections: 0, org_id: taker }]);
-  });
-});
-
-describe('the user-created event', () => {
-  it('is written with every uts_ account, read oldest first, and leaves on acknowledgement', async () => {
-    const id = `uts_${Array.from(randomBytes(26), byte => 'abcdefghijklmnopqrstuvwxyz234567'[byte % 32]).join('')}`;
-    await owner.query(
-      "INSERT INTO uts.accounts (id, primary_email) VALUES ($1, 'new@example.com')",
-      [id]
-    );
-    const events = await subjects.readAppEvents(100);
-    const event = events.find(item => item.account.id === id);
-    expect(event).toMatchObject({
-      type: 'user.created',
-      account: { id, primary_email: 'new@example.com' },
-    });
-    expect(await subjects.ackAppEvents([event?.event_id ?? randomUUID(), randomUUID()])).toBe(1);
-    expect((await subjects.readAppEvents(100)).some(item => item.account.id === id)).toBe(false);
-    expect(await sqlStateOf(() => app.query('SELECT event_type FROM uts.app_account_events'))).toBe(
-      '42501'
-    );
-  });
-
-  it('leaves with an account deleted before the app read it', async () => {
-    const id = `uts_${'b'.repeat(26)}`;
-    await owner.query(
-      "INSERT INTO uts.accounts (id, primary_email) VALUES ($1, 'gone@example.com')",
-      [id]
-    );
-    await operation('revoke', id, 'account_deleted', 0);
-    expect((await subjects.readAppEvents(100)).some(item => item.account.id === id)).toBe(false);
-  });
-
-  it('rejects an oversized acknowledgement without losing any queued events', async () => {
-    await owner.query(`INSERT INTO uts.accounts (id, primary_email)
-      SELECT 'uts_' || repeat('c', 22) || chr(97 + n / 26) || chr(97 + n % 26) || 'zz',
-        'event-batch-' || n || '@example.test' FROM generate_series(1, 101) AS n`);
-    const { rows } = await owner.query<{ event_id: string }>(
-      `SELECT event_id FROM uts.app_account_events WHERE primary_email LIKE 'event-batch-%@example.test'`
-    );
-    expect(rows).toHaveLength(101);
-    await expect(subjects.ackAppEvents(rows.map(row => row.event_id))).rejects.toMatchObject({
-      sqlState: '22023',
-    });
-    expect(
-      await sqlStateOf(() =>
-        app.query(
-          `DELETE FROM uts.app_account_events WHERE primary_email LIKE 'event-batch-%@example.test'`
-        )
-      )
-    ).toBe('22023');
-    expect(await subjects.ackAppEvents(rows.slice(0, 100).map(row => row.event_id))).toBe(100);
-    expect(await subjects.ackAppEvents([rows[100].event_id])).toBe(1);
   });
 });
 

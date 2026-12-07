@@ -104,9 +104,10 @@ export function accountSession(db: UtsDb, { accountId, grantId }: AccountSession
     );
 }
 
-export async function readPats(db: UtsDb, input: AccountSession) {
+export async function readPats(db: UtsDb, input: AccountSession & { orgId: string | null }) {
   const session = db.$with('holder').as(accountSession(db, input));
   const pats = personalAccessTokens;
+  const scope = input.orgId === null ? sql`` : sql`and ${pats.orgId} = ${input.orgId}::uuid`;
   const [row] = await db
     .with(session)
     .select({
@@ -115,7 +116,8 @@ export async function readPats(db: UtsDb, input: AccountSession) {
       'scope', ${pats.scope}, 'org', ${pats.orgId}, 'last_four', ${pats.lastFour},
       'created_at', ${pats.createdAt}, 'expires_at', ${pats.expiresAt}, 'last_used_at', ${pats.lastUsedAt}
     ) order by ${pats.createdAt} desc) from ${pats}
-    where ${pats.accountId} = ${input.accountId} and ${pats.status} = 'active' and ${pats.expiresAt} > now()), '[]'::jsonb)`,
+    where ${pats.accountId} = ${input.accountId} and ${pats.status} = 'active'
+      and ${pats.expiresAt} > now() ${scope}), '[]'::jsonb)`,
     })
     .from(session)
     .limit(1);

@@ -70,6 +70,7 @@ function withinDeadline<T>(
   const aborted = Promise.withResolvers<typeof CANCELLED>();
   const abort = () => aborted.resolve(CANCELLED);
   deadline.addEventListener('abort', abort, { once: true });
+  void pending.catch(() => undefined);
   return Promise.race([pending, aborted.promise]).finally(() =>
     deadline.removeEventListener('abort', abort)
   );

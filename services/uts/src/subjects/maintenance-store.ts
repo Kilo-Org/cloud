@@ -1,50 +1,6 @@
-import { inArray, lt, lte, sql } from 'drizzle-orm';
+import { inArray, lt, sql } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
-import {
-  guidedProviderAttempts,
-  guidedSigninContinuations,
-  subjectOperations,
-  unconfirmedMailboxReceipts,
-} from '../db/schema';
-
-export async function maintainGuidedAttempts(tx: UtsDb) {
-  const stale = tx.$with('stale').as(
-    tx
-      .select({
-        environment: guidedProviderAttempts.environment,
-        intentId: guidedProviderAttempts.intentId,
-      })
-      .from(guidedProviderAttempts)
-      .where(lte(guidedProviderAttempts.expiresAt, sql`now()`))
-      .orderBy(
-        guidedProviderAttempts.expiresAt,
-        guidedProviderAttempts.environment,
-        guidedProviderAttempts.intentId
-      )
-      .limit(5000)
-      .for('update', { skipLocked: true })
-  );
-  const attempts = await tx.with(stale).delete(guidedProviderAttempts).where(sql`
-    (${guidedProviderAttempts.environment}, ${guidedProviderAttempts.intentId}) IN (
-      SELECT ${stale.environment}, ${stale.intentId} FROM ${stale}
-    )
-  `);
-  const continuations = await tx.delete(guidedSigninContinuations).where(
-    inArray(
-      guidedSigninContinuations.flowId,
-      tx
-        .select({ flowId: guidedSigninContinuations.flowId })
-        .from(guidedSigninContinuations)
-        .where(lte(guidedSigninContinuations.expiresAt, sql`now()`))
-        .orderBy(guidedSigninContinuations.expiresAt)
-        .limit(5000)
-    )
-  );
-  return [
-    { kind: 'guided_provider_attempts', deleted: attempts.rowCount ?? 0 },
-    { kind: 'guided_signin_continuations', deleted: continuations.rowCount ?? 0 },
-  ];
-}
+import { subjectOperations, unconfirmedMailboxReceipts } from '../db/schema';
 
 export async function maintainSubjectOperationRows(tx: UtsDb) {
   const operations = await tx.delete(subjectOperations).where(

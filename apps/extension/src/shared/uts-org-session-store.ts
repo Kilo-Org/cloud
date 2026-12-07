@@ -112,14 +112,11 @@ function openStore(environment: UtsEnvironment): Promise<IDBDatabase> {
   return promise;
 }
 
-function parsedRecord(stored: unknown): OrgSessionRecord | undefined {
-  if (stored === undefined) {
-    return undefined;
-  }
-  const parsed = recordSchema.parse(stored);
-  return parsed.kind === 'revoking' ? parsed : { ...parsed, keys: keysSchema.parse(parsed.keys) };
-}
-
+/**
+ * The record at the live key. An active record whose signing key cannot be read is presented as
+ * `revoking`: it can never mint a token, but its refresh credential still has to be revoked and
+ * its live slot cleared before a replacement authorization can land.
+ */
 export async function readOrgSession(
   environment: UtsEnvironment,
   accountId: string,
@@ -146,15 +143,31 @@ export async function readOrgSession(
       },
       { once: true }
     );
-    const record = parsedRecord(await promise);
-    if (
-      record === undefined ||
-      record.organizationId !== organizationId ||
-      (record.kind === 'active' && record.account.subject !== accountId)
-    ) {
+    const stored: unknown = await promise;
+    if (stored === undefined) {
       return undefined;
     }
-    return record;
+    const parsed = recordSchema.parse(stored);
+    if (parsed.organizationId !== organizationId) {
+      return undefined;
+    }
+    if (parsed.kind === 'revoking') {
+      return parsed;
+    }
+    if (parsed.account.subject !== accountId) {
+      return undefined;
+    }
+    const keys = keysSchema.safeParse(parsed.keys);
+    if (!keys.success) {
+      return {
+        accountId,
+        grantId: parsed.account.grantId,
+        kind: 'revoking',
+        organizationId,
+        refreshToken: parsed.refreshToken,
+      };
+    }
+    return { ...parsed, keys: keys.data };
   } finally {
     database.close();
   }

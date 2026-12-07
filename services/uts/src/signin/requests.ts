@@ -1,4 +1,5 @@
 import type { z } from 'zod';
+import { readBoundedText } from '../request-body';
 import { jsonResponse } from '../responses';
 import { base64url, sha256 } from '../token/credentials';
 
@@ -78,8 +79,8 @@ export async function readSameOriginJson<Schema extends z.ZodType>(
   if (Number(request.headers.get('Content-Length') ?? '0') > maxBytes) {
     return jsonResponse({ error: 'invalid_request' }, 413);
   }
-  const text = await request.text();
-  if (text.length > maxBytes) return jsonResponse({ error: 'invalid_request' }, 413);
+  const text = await readBoundedText(request.body, maxBytes, request.signal);
+  if (text === null) return jsonResponse({ error: 'invalid_request' }, 413);
   let value: unknown;
   try {
     value = JSON.parse(text);

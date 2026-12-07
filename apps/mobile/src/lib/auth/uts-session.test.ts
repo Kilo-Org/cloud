@@ -184,6 +184,32 @@ describe('mobile UTS grant ownership', () => {
     remove();
   });
 
+  it('durably retires a refused grant from a headless renewal with no refusal handler mounted', async () => {
+    await persistMobileGrant(newSession(), new AbortController().signal);
+    deps.store.set('active-user-id', subject.userId);
+    const epoch = currentAuthEpoch();
+    publishMobileGrant(newSession(), epoch);
+    deps.requestUtsTokens.mockRejectedValueOnce(new MobileUtsError('invalid_grant'));
+
+    await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).rejects.toMatchObject({
+      code: 'invalid_grant',
+    });
+
+    // No provider reported the refusal: the stored record and identity hint are retired anyway.
+    expect(JSON.parse(deps.store.get(grantKey) ?? '')).toStrictEqual({
+      kind: 'revoking',
+      refreshToken,
+    });
+    expect(deps.store.has('active-user-id')).toBe(false);
+    // A later offline launch reads the retired record, never the removed hint, and stays signed out.
+    await expect(restoreMobileGrant(currentAuthEpoch(), () => true)).resolves.toBeNull();
+    expect(deps.requestUtsTokens).toHaveBeenCalledTimes(1);
+    expect(deps.revokeMobileGrant).toHaveBeenCalledWith(refreshToken);
+    await vi.waitFor(() => {
+      expect(deps.store.has(grantKey)).toBe(false);
+    });
+  });
+
   it('does not let a refused restore clear a replacement owner at the same epoch', async () => {
     const epoch = currentAuthEpoch();
     const original = newSession();

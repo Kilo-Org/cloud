@@ -47,7 +47,12 @@ export type ListPatsResult =
   | { outcome: 'listed'; pats: PatSummary[] }
   | { outcome: 'invalid_session' };
 
-export type RevokePatInput = AccountSession & { environment: UtsEnvironment; patId: string };
+export type RevokePatInput = AccountSession & {
+  environment: UtsEnvironment;
+  patId: string;
+  /** The caller token's organization: an org-bound caller only revokes its own org's PATs. */
+  orgId: string | null;
+};
 export type RevokeOutcome = 'revoked' | 'already_revoked' | 'not_found' | 'invalid_session';
 /**
  * The outcome and the feed entries the statement wrote (one for `revoked`, none otherwise), which
@@ -95,9 +100,14 @@ export type KeepBotKeyResult =
   /** Keeping a key passes the tier B gate, as a create does. */
   | 'gate_required';
 
+export type ListPatsInput = AccountSession & {
+  /** The caller token's organization: an org-bound caller only lists its own org's PATs. */
+  orgId: string | null;
+};
+
 export type AccountStore = {
   createPat(input: CreatePatInput): Promise<CreatePatResult>;
-  listPats(session: AccountSession): Promise<ListPatsResult>;
+  listPats(session: ListPatsInput): Promise<ListPatsResult>;
   revokePat(input: RevokePatInput): Promise<RevokeResult>;
   createBotKey(input: CreateBotKeyInput): Promise<CreateBotKeyResult>;
   listBotKeys(session: OrgSession): Promise<ListBotKeysResult>;

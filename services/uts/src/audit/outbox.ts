@@ -8,10 +8,7 @@ import { AuditEventRowSchema } from '../db/rows';
 import { auditEvents, auditRelayWatermarks } from '../db/schema';
 import { maintainOAuthRows, maintainThirdPartyClients } from '../grants/maintenance';
 import { maintainProviderSignInRows } from '../signin/providers/maintenance';
-import {
-  maintainGuidedAttempts,
-  maintainSubjectOperationRows,
-} from '../subjects/maintenance-store';
+import { maintainSubjectOperationRows } from '../subjects/maintenance-store';
 import type { AuditOutbox, OutboxRead, ShardWatermark } from './relay';
 
 /**
@@ -104,7 +101,6 @@ const PARTITION_RUNWAY = `SELECT count(*)::integer AS days
 const ROW_MAINTENANCE = {
   sign_in_rows: maintainSignInRows,
   provider_sign_in_rows: maintainProviderSignInRows,
-  guided_attempts: maintainGuidedAttempts,
   subject_operation_rows: maintainSubjectOperationRows,
   attestation_rows: maintainAttestationRows,
   oauth_rows: maintainOAuthRows,

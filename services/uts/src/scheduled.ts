@@ -94,9 +94,7 @@ export async function scheduled(
   await startRelays(env, config);
   await step('connect', () =>
     withIdentityStore(binding.connectionString, context, store =>
-      runMaintenance(store, {
-        botRuntimeDelegations: config.environment !== 'staging',
-      })
+      runMaintenance(store, { botRuntimeDelegations: true })
     )
   );
   await step('notices', async () =>

@@ -230,6 +230,21 @@ async function retireRefusedGrant(record: {
   await clearIdentityHint();
 }
 
+/**
+ * Retires the grant a renewal proved the issuer no longer honours, even in a process with no React
+ * provider to report the refusal to. The auth-transition queue serializes it with sign-in and
+ * sign-out; the grant identity guard keeps a replacement record intact.
+ */
+async function retireRefusedRenewal(refreshToken: string, key: string): Promise<void> {
+  await chainSave('auth-transition', async () => {
+    const record = await readRecord().catch(() => null);
+    if (record?.kind !== 'grant' || record.refreshToken !== refreshToken) {
+      return;
+    }
+    await retireRefusedGrant({ key, refreshToken });
+  });
+}
+
 /** Restores the stored grant. Every caller holds the auth-transition queue. */
 export async function restoreMobileGrant(
   epoch: number,
@@ -539,6 +554,9 @@ async function renewAccess(input: {
       !isSignOutTeardownActive()
     ) {
       active = undefined;
+      /* No provider may be mounted (a widget, a push, an approval action): retire the refused
+         grant durably before the refusal is reported, so a later launch reads signed out. */
+      await retireRefusedRenewal(session.refreshToken, session.key).catch(() => undefined);
       await onGrantRefused?.(epoch);
     }
     throw error;

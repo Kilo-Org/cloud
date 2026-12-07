@@ -41,14 +41,12 @@ import {
   AccountCheckRequestSchema,
   AccountImportRequestSchema,
   aaguidOrNull,
-  AppUserCreatedEventSchema,
   reasonAllowed,
   SsoDomainSchema,
   SsoOrganizationSyncRequestSchema,
   SubjectOperationRequestSchema,
   UTS_ACCOUNT_CHECK_PATH,
   UTS_ACCOUNT_CHECK_SCOPE,
-  UTS_CREATED_ACCOUNT_ID,
   UTS_SUBJECT_OPERATIONS,
 } from './subjects';
 import {
@@ -964,25 +962,6 @@ describe('subject operation contracts', () => {
     ]) {
       expect(SsoDomainSchema.safeParse(domain).success, domain).toBe(false);
     }
-  });
-
-  it('describe the user-created event the app consumes', () => {
-    expect(
-      AppUserCreatedEventSchema.parse({
-        event_id: '00000000-0000-4000-8000-000000000002',
-        type: 'user.created',
-        occurred_at: '2026-11-26T12:00:00.000Z',
-        account: { id: `uts_${'a'.repeat(26)}`, primary_email: 'new@example.com' },
-      }).account.id
-    ).toMatch(UTS_CREATED_ACCOUNT_ID);
-    expect(
-      AppUserCreatedEventSchema.safeParse({
-        event_id: '00000000-0000-4000-8000-000000000002',
-        type: 'user.created',
-        occurred_at: '2026-11-26T12:00:00.000Z',
-        account: { id: 'oauth/google:1', primary_email: 'new@example.com' },
-      }).success
-    ).toBe(false);
   });
 });
 

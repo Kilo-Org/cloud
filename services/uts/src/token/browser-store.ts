@@ -6,14 +6,13 @@ import { writeAuditEvent } from '../audit/write';
 import { acceptClientAssertion, byteaParameter, liveWebSession } from '../bff/session-queries';
 import type { MintInput, MintResult } from '../bff/store';
 import type { UtsDb } from '../db/client';
-import { browserSessions, orgMemberships, orgSsoPolicies } from '../db/schema';
+import { browserSessions, orgMemberships } from '../db/schema';
 import { roleAllowsScopes } from '../grants/refresh-queries';
-import { orgRequirementMet } from '../subjects/selected-sso';
+import { browserSessionSatisfiesOrgSso } from '../subjects/selected-sso';
 import { accessTokenLifetimeSeconds } from './mint';
 
 const session = browserSessions;
 const membership = orgMemberships;
-const policy = orgSsoPolicies;
 const now = sql`now()`;
 const touchBefore = sql`now() - interval '5 minutes'`;
 const trustedAmr = ['oauth', 'sso', 'email_link', 'email_code', 'passkey', 'access_code'];
@@ -46,19 +45,14 @@ export async function mintBrowserToken(tx: UtsDb, input: MintInput): Promise<Min
   if (inheritedMembership !== undefined) {
     const { role } = inheritedMembership;
     if (orgId === null || (role !== 'admin' && role !== 'owner')) return { outcome: 'org_denied' };
-    const [rule] = await tx
-      .select({ enforcement: policy.enforcement })
-      .from(policy)
-      .where(eq(policy.orgId, orgId));
-    if (!orgRequirementMet(orgId, 'active', rule?.enforcement ?? null, live.handleAmr)) {
+    if (!(await browserSessionSatisfiesOrgSso(tx, live.id, live.accountId, orgId))) {
       return { outcome: 'org_denied' };
     }
     orgRole = role;
   } else if (orgId !== null) {
     const [member] = await tx
-      .select({ role: membership.role, enforcement: policy.enforcement })
+      .select({ role: membership.role })
       .from(membership)
-      .leftJoin(policy, eq(policy.orgId, membership.orgId))
       .where(
         and(
           eq(membership.orgId, orgId),
@@ -66,7 +60,7 @@ export async function mintBrowserToken(tx: UtsDb, input: MintInput): Promise<Min
           eq(membership.status, 'active')
         )
       );
-    if (!member || !orgRequirementMet(orgId, 'active', member.enforcement, live.handleAmr)) {
+    if (!member || !(await browserSessionSatisfiesOrgSso(tx, live.id, live.accountId, orgId))) {
       return { outcome: 'org_denied' };
     }
     orgRole = member.role;

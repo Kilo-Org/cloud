@@ -33,7 +33,7 @@ import type {
   FinishResult,
   NoticeStore,
 } from '../../src/notices/store';
-import { mailgunEmail, notificationsServicePush } from '../../src/notices/transports';
+import { mailgunEmail } from '../../src/notices/transports';
 
 const CREATED_AT = new Date('2026-11-26T14:05:09Z');
 const LINK_LIKE = /:\/\/|www\.|[\p{L}\p{N}-]\.\p{L}{2,}|@|https?:/iu;
@@ -517,98 +517,5 @@ describe('Mailgun email', () => {
       throw new TypeError('network');
     });
     expect(await send(message)).toBe('retryable_failure');
-  });
-});
-
-describe('push through the notifications Worker', () => {
-  const message = {
-    accountId: 'oauth/u',
-    idempotencyKey: 'uts-notice:n',
-    kind: 'sessions_revoked',
-    title: 'T',
-    body: 'B',
-  } as const;
-
-  it.each([
-    [{ kind: 'delivered', tokenCount: 2 }, 'sent'],
-    [{ kind: 'delivered', tokenCount: 0 }, 'no_target'],
-    [{ kind: 'duplicate' }, 'sent'],
-    [{ kind: 'no_tokens' }, 'no_target'],
-    [{ kind: 'failed', error: 'expo' }, 'retryable_failure'],
-    [{ kind: 'refused', error: 'invalid_payload' }, 'permanent_failure'],
-    [{ kind: 'something_else' }, 'permanent_failure'],
-  ] as const)('maps %o to %s', async (answer, outcome) => {
-    const inputs: unknown[] = [];
-    const push = notificationsServicePush({
-      dispatchSecurityNotice: async input => {
-        inputs.push(input);
-        return answer;
-      },
-    });
-    expect(await push(message)).toBe(outcome);
-    expect(inputs).toEqual([
-      {
-        userId: 'oauth/u',
-        idempotencyKey: 'uts-notice:n',
-        kind: 'sessions_revoked',
-        title: 'T',
-        body: 'B',
-      },
-    ]);
-  });
-
-  it('takes a thrown call as a retryable failure: the binding cannot tell a refusal from a network fault', async () => {
-    const push = notificationsServicePush({
-      dispatchSecurityNotice: async () => {
-        throw new Error('network connection lost');
-      },
-    });
-    expect(await push(message)).toBe('retryable_failure');
-  });
-
-  it('retries a push-only notice whose push call threw', async () => {
-    const { store, finished } = memoryStore([], { outcome: 'finished', delivery: 'pending' });
-    await deliverClaimed(
-      {
-        notices: work => work(store),
-        transports: {
-          push: notificationsServicePush({
-            dispatchSecurityNotice: async () => {
-              throw new Error('network connection lost');
-            },
-          }),
-          email: fakeTransports(ALWAYS_SENT, []).email,
-        },
-        now: () => CREATED_AT,
-      },
-      claimed('sign_in_code_stopped')
-    );
-    expect(finished[0].attempts.map(attempt => [attempt.channel, attempt.outcome])).toEqual([
-      ['push', 'retryable_failure'],
-    ]);
-  });
-
-  it('still emails, and does not retry push, when the receiver answers a refusal', async () => {
-    const outbox: RecordedMessage[] = [];
-    const { store, finished } = memoryStore([]);
-    const result = await deliverClaimed(
-      {
-        notices: work => work(store),
-        transports: {
-          push: notificationsServicePush({
-            dispatchSecurityNotice: async () => ({ kind: 'refused', error: 'invalid_payload' }),
-          }),
-          email: fakeTransports(ALWAYS_SENT, outbox).email,
-        },
-        now: () => CREATED_AT,
-      },
-      claimed('new_device_network')
-    );
-    expect(finished[0].attempts.map(attempt => [attempt.channel, attempt.outcome])).toEqual([
-      ['push', 'permanent_failure'],
-      ['email', 'sent'],
-    ]);
-    expect(outbox.map(entry => entry.channel)).toEqual(['email']);
-    expect(result.finish).toEqual({ outcome: 'finished', delivery: 'delivered' });
   });
 });

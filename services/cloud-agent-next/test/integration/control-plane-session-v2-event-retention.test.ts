@@ -138,6 +138,7 @@ describe('event retention', () => {
         ...base,
         entityId: 'part/msg_keep/part_text',
         payload: JSON.stringify({
+          type: 'message.part.updated',
           event: 'message.part.updated',
           properties: { part: textPart },
         }),

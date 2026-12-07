@@ -106,12 +106,6 @@ export type StreamHandlerOptions = {
   getPreparationSnapshots?: () => Promise<StoredEvent[]>;
   reconcileMaterializedEvents?: boolean;
   getUpdateCursor?: () => number;
-  /**
-   * Highest mutation cursor any prune deleted, for the replay-gap diagnostic.
-   * Replay still starts at the client's own cursor: surviving protected rows
-   * below the watermark must be delivered, never skipped.
-   */
-  getPrunedThroughCursor?: () => number;
   getAncillaryBootstrap?: () => Promise<{ events: StoredEvent[]; omittedItemCount: number }>;
 };
 
@@ -190,12 +184,6 @@ export function createStreamHandler(
         const updateCursor = options?.getUpdateCursor?.();
         const skipReplay = url.searchParams.get('replay') === 'false';
         const bootstrap = url.searchParams.get('bootstrap') === 'true';
-        const prunedThrough = options?.getPrunedThroughCursor?.() ?? 0;
-        // Replay still starts at the requested cursor so every surviving
-        // protected row is delivered; the gap is reported on `connected` so a
-        // client can refresh a snapshot page for the state it lost.
-        const replayGap =
-          !skipReplay && filters.afterCursor !== undefined && filters.afterCursor < prunedThrough;
 
         // Store filters in attachment for hibernation-safe access
         const attachment: StreamAttachment = {
@@ -212,15 +200,6 @@ export function createStreamHandler(
           .info('Client stream WebSocket registered');
 
         if (!skipReplay) {
-          if (replayGap) {
-            logger
-              .withFields({
-                sessionId,
-                afterCursor: filters.afterCursor,
-                prunedThrough,
-              })
-              .warn('Client replay resumes below the pruned event cursor');
-          }
           const replayed = await this.replayEvents(server, filters, undefined, updateCursor);
           if (!replayed && updateCursor !== undefined) {
             server.close(1011, 'Historical replay failed');
@@ -317,7 +296,6 @@ export function createStreamHandler(
         const connectedData: ConnectedEventData = {};
         if (ancillary) connectedData.ancillaryOmittedItemCount = ancillary.omittedItemCount;
         if (bootstrap) connectedData.bootstrapPending = true;
-        if (replayGap) connectedData.replayGap = true;
         if (cloudStatus) connectedData.cloudStatus = cloudStatus;
         if (sessionStatus) connectedData.sessionStatus = sessionStatus;
         if (pendingInteractions) connectedData.pendingInteractions = pendingInteractions;

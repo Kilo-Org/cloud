@@ -2537,33 +2537,6 @@ describe('CloudAgentTransport page-seam', () => {
       transport.destroy();
     });
   });
-
-  it('refreshes one snapshot page when connected reports a replay gap', async () => {
-    const page = {
-      kind: 'success' as const,
-      info: { id: 'ses-1' },
-      messages: [],
-      nextCursor: null,
-      omittedItemCount: 0,
-    };
-    const { transport, fetchSnapshotPage } = createTransportWithPageFetch(page);
-
-    transport.connect();
-    await flushPromises();
-    expect(fetchSnapshotPage).toHaveBeenCalledTimes(1);
-
-    // The DO could not replay everything the client missed.
-    sendRaw(createEvent('connected', { replayGap: true }));
-    await flushPromises();
-    expect(fetchSnapshotPage).toHaveBeenCalledTimes(2);
-
-    // A caught-up connect adds no read.
-    sendRaw(createEvent('connected', {}));
-    await flushPromises();
-    expect(fetchSnapshotPage).toHaveBeenCalledTimes(2);
-
-    transport.destroy();
-  });
 });
 
 describe('CloudAgentTransport snapshot read recovery', () => {

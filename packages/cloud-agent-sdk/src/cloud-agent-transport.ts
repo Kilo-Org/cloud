@@ -665,21 +665,6 @@ function createCloudAgentTransport(config: CloudAgentTransportConfig): Transport
     }
 
     /**
-     * The server reported that the client's replay cursor was older than its
-     * retained event log, so some missed events are gone. Read one bounded
-     * snapshot page and replay it through the normal catch-up path: the page's
-     * message rows carry the current state of every part, so a stale cached
-     * part is replaced. Unlike the initial page, its rows replay even after
-     * live events, because the gap is exactly the state those events missed.
-     */
-    function refreshAfterReplayGap(expectedGeneration: number): void {
-      const epoch = snapshotCatchUpEpoch;
-      void readSnapshot().then(read => {
-        settleCatchUpRead(read, epoch, expectedGeneration, replayInitialPage, 0);
-      });
-    }
-
-    /**
      * One best-effort page read for a reconnect whose cancel removed a still
      * scheduled catch-up. The reconnect reached only this helper or the
      * no-cursor fallback, so such a read always replays on a cursorless
@@ -826,12 +811,7 @@ function createCloudAgentTransport(config: CloudAgentTransportConfig): Transport
           const batch = sources.read(raw);
           if (batch.source.version === 'v2') enableBackgroundActivity();
           liveEventsDelivered = true;
-          for (const event of batch.events) {
-            deliverEvent(raw, event, batch.source.version);
-            if (event.type === 'connected' && event.replayGap === true) {
-              refreshAfterReplayGap(expectedGeneration);
-            }
-          }
+          for (const event of batch.events) deliverEvent(raw, event, batch.source.version);
         },
         onConnected: () => {
           if (expectedGeneration !== lifecycleGeneration) return;

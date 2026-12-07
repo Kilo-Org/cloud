@@ -1151,7 +1151,6 @@ export type CloudStatusData = z.infer<typeof cloudStatusDataSchema>;
 
 export const connectedDataSchema = z.object({
   bootstrapPending: z.boolean().optional(),
-  replayGap: z.boolean().optional().catch(undefined),
   ancillaryOmittedItemCount: mutationCursorSchema.optional().catch(undefined),
   sessionStatus: sessionStatusSchema.optional().catch(undefined),
   cloudStatus: cloudStatusSchema.optional().catch(undefined),

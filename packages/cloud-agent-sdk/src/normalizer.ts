@@ -233,7 +233,6 @@ export type ServiceEvent =
   | {
       type: 'connected';
       bootstrapPending?: boolean | undefined;
-      replayGap?: boolean | undefined;
       ancillaryOmittedItemCount?: number | undefined;
       cloudSessionId?: string;
       sessionStatus?: SessionStatus | undefined;
@@ -656,7 +655,6 @@ function normalizeInnerEvent(eventType: string, data: unknown): NormalizedEvent 
       return {
         type: 'connected',
         ...(r.data.bootstrapPending !== undefined && { bootstrapPending: r.data.bootstrapPending }),
-        ...(r.data.replayGap !== undefined && { replayGap: r.data.replayGap }),
         ...(r.data.ancillaryOmittedItemCount !== undefined && {
           ancillaryOmittedItemCount: r.data.ancillaryOmittedItemCount,
         }),

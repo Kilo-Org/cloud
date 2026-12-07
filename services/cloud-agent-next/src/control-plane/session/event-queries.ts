@@ -29,52 +29,6 @@ import { eventMutationCursor, events } from './sqlite-schema.js';
 // keeps SQLite on the `entity_id` range for entity-prefixed reads.
 export const isKilocodeRow = sql`+${events.stream_event_type} = 'kilocode'`;
 
-/**
- * Rows kept in one session's event log. A Durable Object holds exactly one
- * session, so this column is the whole append-only log; without a bound it
- * grows toward the 10 GB per-object SQLite ceiling, and once reached every
- * INSERT fails until the session is wiped.
- *
- * The newest rows are what live replay, history paging and the tail read. Older
- * rows past this bound are dropped, unless they also carry durable state:
- * `message/*` (cost settlement and the history skeleton), `status/*`,
- * `session/*`, `conversation-source/*` and `cloud-status` (state an evicted
- * instance restores from), `commit/*` (autocommit settlement evidence) and
- * `message.part.removed` tombstones (they stop a buffer from resurrecting a
- * removed part).
- */
-export const SESSION_EVENT_RETENTION_ROWS = 100_000;
-
-/** Rows one prune pass deletes, so a large backlog does not hold one transaction. */
-export const SESSION_EVENT_PRUNE_BATCH = 5_000;
-
-/**
- * Highest mutation cursor any prune has deleted. Recorded for the replay-gap
- * diagnostic: a reconnect below it keeps replaying from its own cursor, so no
- * surviving row is skipped.
- */
-export const PRUNED_THROUGH_CURSOR_KEY = 'control_plane_pruned_through_cursor';
-
-/**
- * The rows a prune may delete. Every durable-state shape is excluded here, so
- * the select and the delete cannot drift apart.
- */
-const PRUNABLE_ROW_SQL = `(
-  entity_id IS NULL
-  OR (
-    entity_id NOT LIKE 'message/%'
-    AND entity_id NOT LIKE 'status/%'
-    AND entity_id NOT LIKE 'session/%'
-    AND entity_id NOT LIKE 'commit/%'
-    AND entity_id NOT LIKE 'conversation-source/%'
-    AND entity_id <> 'cloud-status'
-    AND CASE
-      WHEN json_valid(payload) = 0 THEN 1
-      ELSE json_extract(payload, '$.event') IS NOT 'message.part.removed'
-    END
-  )
-)`;
-
 const columns = {
   id: events.id,
   execution_id: events.execution_id,
@@ -305,78 +259,6 @@ export function createSessionEventQueries(
         result.push(row);
       }
       return { events: result.reverse(), omittedItemCount: total - result.length };
-    },
-    /**
-     * Drops up to `batch` of the oldest event rows past the `keep` newest ids
-     * and the `keep` newest mutation cursors.
-     *
-     * Both bounds are needed. Insertion id bounds ordinary appends; the
-     * mutation cursor keeps a row that was upserted long after it was inserted
-     * (a v1 tool part receiving its terminal update) alive while its revision
-     * is inside the newest window.
-     *
-     * The rows that carry durable state are never dropped: `message/*`,
-     * `status/*`, `session/*`, `conversation-source/*`, `commit/*`,
-     * `cloud-status`, and `message.part.removed` tombstones.
-     *
-     * A client replaying from a cursor older than the deleted range keeps
-     * replaying from its own cursor, so every surviving row is delivered; the
-     * dropped range is recorded in `PRUNED_THROUGH_CURSOR_KEY` for the gap
-     * diagnostic.
-     */
-    pruneBeyondRetention(
-      keep = SESSION_EVENT_RETENTION_ROWS,
-      batch = SESSION_EVENT_PRUNE_BATCH
-    ): number {
-      const cutoffId = storage.sql
-        .exec<{ id: number }>('SELECT id FROM events ORDER BY id DESC LIMIT 1 OFFSET ?', keep)
-        .toArray()[0]?.id;
-      const cutoffCursor = storage.sql
-        .exec<{ mutation_cursor: number }>(
-          'SELECT mutation_cursor FROM events ORDER BY mutation_cursor DESC LIMIT 1 OFFSET ?',
-          keep
-        )
-        .toArray()[0]?.mutation_cursor;
-      if (cutoffId === undefined || cutoffCursor === undefined) return 0;
-      const candidates = storage.sql
-        .exec<{ id: number; mutation_cursor: number }>(
-          `SELECT id, mutation_cursor FROM events
-            WHERE id <= ?
-              AND mutation_cursor <= ?
-              AND ${PRUNABLE_ROW_SQL}
-            ORDER BY id
-            LIMIT ?`,
-          cutoffId,
-          cutoffCursor,
-          batch
-        )
-        .toArray();
-      if (candidates.length === 0) return 0;
-      const lastId = candidates[candidates.length - 1].id;
-      // A statement can carry few bound parameters. The candidates are the
-      // smallest ids that satisfy the predicate, so the same predicate bounded
-      // by the last candidate id deletes exactly that set.
-      storage.sql.exec(
-        `DELETE FROM events
-           WHERE id <= ?
-             AND mutation_cursor <= ?
-             AND ${PRUNABLE_ROW_SQL}`,
-        lastId,
-        cutoffCursor
-      );
-      const highestCursor = candidates.reduce(
-        (highest, row) => (row.mutation_cursor > highest ? row.mutation_cursor : highest),
-        0
-      );
-      const prunedThrough = Number(storage.kv.get(PRUNED_THROUGH_CURSOR_KEY) ?? 0);
-      if (highestCursor > prunedThrough) {
-        storage.kv.put(PRUNED_THROUGH_CURSOR_KEY, highestCursor);
-      }
-      return candidates.length;
-    },
-    /** Highest mutation cursor a prune deleted; 0 until the log is pruned. */
-    prunedThroughCursor(): number {
-      return Number(storage.kv.get(PRUNED_THROUGH_CURSOR_KEY) ?? 0);
     },
   };
 }

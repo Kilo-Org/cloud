@@ -525,46 +525,6 @@ describe('stream handler handleStreamRequest', () => {
     expect(parsed.data).toEqual({ cloudStatus: { type: 'preparing' } });
   });
 
-  it('flags a replay gap on connected when the client cursor predates the pruned log', async () => {
-    const serverWs = makeFakeWebSocket();
-    mockWebSocketPair(serverWs);
-    const handler = createStreamHandler(makeFakeState(), makeFakeEventQueries([]), SESSION_ID, {
-      getUpdateCursor: () => 20,
-      getPrunedThroughCursor: () => 10,
-    });
-
-    await handler.handleStreamRequest(
-      new Request('https://example.com/stream?afterCursor=4', {
-        headers: { Upgrade: 'websocket' },
-      })
-    );
-
-    const connected = serverWs.sentMessages
-      .map(message => JSON.parse(message) as Record<string, unknown>)
-      .find(parsed => parsed.streamEventType === 'connected');
-    expect(connected?.data).toMatchObject({ replayGap: true });
-  });
-
-  it('omits the replay gap when the client cursor is inside the retained log', async () => {
-    const serverWs = makeFakeWebSocket();
-    mockWebSocketPair(serverWs);
-    const handler = createStreamHandler(makeFakeState(), makeFakeEventQueries([]), SESSION_ID, {
-      getUpdateCursor: () => 20,
-      getPrunedThroughCursor: () => 10,
-    });
-
-    await handler.handleStreamRequest(
-      new Request('https://example.com/stream?afterCursor=10', {
-        headers: { Upgrade: 'websocket' },
-      })
-    );
-
-    const connected = serverWs.sentMessages
-      .map(message => JSON.parse(message) as Record<string, unknown>)
-      .find(parsed => parsed.streamEventType === 'connected');
-    expect(connected?.data).not.toHaveProperty('replayGap');
-  });
-
   it.each(['', '&fromId=0', '&replay=false'])(
     'finishes negotiated bootstrap after all state snapshots: %s',
     async suffix => {

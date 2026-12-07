@@ -1587,7 +1587,7 @@ describe('SandboxSessionV2 queued status check', () => {
     await expect(bounded(stub.send(prompt('m1')))).resolves.toEqual({ type: 'ok' });
 
     const copy =
-      'GitHub refused the repository credential because this organization uses an IP allow list that blocks Kilo. Contact support for help.';
+      'The GitHub organization IP allow list blocks Kilo from getting a repository credential. Ask a GitHub organization administrator to review the allow list, then try again.';
     expect(await latestCloudStatus(stub)).toEqual({ type: 'error', message: copy });
     await expect(freshConnectedSnapshot(stub)).resolves.toMatchObject({
       cloudStatus: { type: 'error', message: copy },

@@ -21,7 +21,7 @@ describe('immediateFailureText', () => {
 
   it('shows the IP allow-list copy before a message settles', () => {
     expect(immediateFailureText('github_ip_allow_list')).toBe(
-      'GitHub refused the repository credential because this organization uses an IP allow list that blocks Kilo. Contact support for help.'
+      'The GitHub organization IP allow list blocks Kilo from getting a repository credential. Ask a GitHub organization administrator to review the allow list, then try again.'
     );
   });
 
@@ -83,7 +83,7 @@ describe('messageFailureText', () => {
 
   it('names the IP allow-list denial without listing addresses', () => {
     expect(messageFailureText('github_ip_allow_list')).toBe(
-      'GitHub refused the repository credential because this organization uses an IP allow list that blocks Kilo. Contact support for help.'
+      'The GitHub organization IP allow list blocks Kilo from getting a repository credential. Ask a GitHub organization administrator to review the allow list, then try again.'
     );
   });
 });

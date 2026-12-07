@@ -27,7 +27,7 @@ const CONTROL_REASON_MESSAGES: Record<ControlPlaneFailureReason, string> = {
   github_installation_token_rejected:
     'GitHub did not issue a repository credential. Try again shortly.',
   github_ip_allow_list:
-    'GitHub refused the repository credential because this organization uses an IP allow list that blocks Kilo. Contact support for help.',
+    'The GitHub organization IP allow list blocks Kilo from getting a repository credential. Ask a GitHub organization administrator to review the allow list, then try again.',
   agent_unavailable: 'The agent became unavailable',
   billing_blocked: 'Sandbox billing requires additional credits',
   billing_unavailable:

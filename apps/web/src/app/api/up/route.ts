@@ -1,11 +1,17 @@
 import { timingSafeEqual } from '@kilocode/encryption';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
+import {
+  INTERNAL_CALLER_HEADER,
+  callerLabel,
+  observeInternalAuth,
+} from '@kilocode/worker-utils/internal-auth-observation';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { db, sql } from '@kilocode/web-shared/lib/drizzle';
 import { microdollar_usage } from '@kilocode/db/schema';
 import { NextResponse } from 'next/server';
 import { and, gte, gt } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
+import { authorizeInternalServiceRequest } from '@/lib/internal-api-auth';
 
 const CACHE_TTL_MS = 60_000;
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store' };
@@ -40,7 +46,8 @@ async function evaluateUptime(): Promise<ProbeResult> {
   return { body: statusDetails, status };
 }
 
-export async function GET(request: Request): Promise<NextResponse<StatusDetails>> {
+/** The external monitor's bearer secret; the `web-health-check` STS token retires it. */
+async function authorizeLegacy(request: Request): Promise<NextResponse | null> {
   const token = extractBearerToken(request.headers.get('authorization'));
   const secret = token ? await readServerSecret('UPTIME_PROBE_SECRET').catch(() => '') : '';
   if (!token || !secret || !timingSafeEqual(token, secret)) {
@@ -49,6 +56,20 @@ export async function GET(request: Request): Promise<NextResponse<StatusDetails>
       { status: 401, headers: NO_STORE_HEADERS }
     );
   }
+  observeInternalAuth(
+    'web',
+    'uptime_probe',
+    'legacy_shared_secret',
+    callerLabel(request.headers.get(INTERNAL_CALLER_HEADER))
+  );
+  return null;
+}
+
+export async function GET(request: Request): Promise<Response> {
+  const auth = await authorizeInternalServiceRequest(request, 'uptime_probe', 'uptime_probe', () =>
+    authorizeLegacy(request)
+  );
+  if (auth instanceof Response) return auth;
 
   let result: ProbeResult;
   if (cached && Date.now() < cached.expiresAt) {

@@ -1,9 +1,15 @@
 import { timingSafeEqual } from '@kilocode/encryption';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
+import {
+  INTERNAL_CALLER_HEADER,
+  callerLabel,
+  observeInternalAuth,
+} from '@kilocode/worker-utils/internal-auth-observation';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { captureException } from '@sentry/nextjs';
 import { NextResponse } from 'next/server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
+import { authorizeInternalServiceRequest } from '@/lib/internal-api-auth';
 import { db, sql } from '@kilocode/web-shared/lib/drizzle';
 import {
   evaluateErrorSpike,
@@ -18,6 +24,7 @@ import {
 
 const DETECTOR_STATEMENT_TIMEOUT_MS = 10_000;
 const CACHE_TTL_MS = 60_000;
+const NO_STORE_HEADERS = { 'Cache-Control': 'no-store' } as const;
 
 type HealthResult = {
   body: CodeReviewHealthResponse;
@@ -38,8 +45,6 @@ const DETECTORS: Detector[] = [
   { name: 'slow_reviews', evaluate: evaluateSlowReviews },
   { name: 'error_spike', evaluate: evaluateErrorSpike },
 ];
-
-type UnauthorizedResponse = { healthy: false };
 
 async function evaluateHealth(): Promise<HealthResult> {
   // Run detectors independently so a single broken detector does not mask the
@@ -87,15 +92,30 @@ async function evaluateHealth(): Promise<HealthResult> {
   return { body: response, status: 200 };
 }
 
-export async function GET(
-  request: Request
-): Promise<NextResponse<CodeReviewHealthResponse | UnauthorizedResponse>> {
+/** The external monitor's bearer secret; the `web-health-check` STS token retires it. */
+async function authorizeLegacy(request: Request): Promise<NextResponse | null> {
   const token = extractBearerToken(request.headers.get('authorization'));
-  const headers = { 'Cache-Control': 'no-store' };
   const secret = token ? await readServerSecret('CODE_REVIEW_HEALTH_SECRET').catch(() => '') : '';
   if (!token || !secret || !timingSafeEqual(token, secret)) {
-    return NextResponse.json({ healthy: false }, { status: 401, headers });
+    return NextResponse.json({ healthy: false }, { status: 401, headers: NO_STORE_HEADERS });
   }
+  observeInternalAuth(
+    'web',
+    'code_review_health',
+    'legacy_shared_secret',
+    callerLabel(request.headers.get(INTERNAL_CALLER_HEADER))
+  );
+  return null;
+}
+
+export async function GET(request: Request): Promise<Response> {
+  const auth = await authorizeInternalServiceRequest(
+    request,
+    'code_review_health',
+    'code_review_health',
+    () => authorizeLegacy(request)
+  );
+  if (auth instanceof Response) return auth;
 
   let result: HealthResult;
   if (cached && Date.now() < cached.expiresAt) {
@@ -111,5 +131,5 @@ export async function GET(
       });
     result = await inFlight;
   }
-  return NextResponse.json(result.body, { status: result.status, headers });
+  return NextResponse.json(result.body, { status: result.status, headers: NO_STORE_HEADERS });
 }

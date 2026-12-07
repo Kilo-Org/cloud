@@ -95,6 +95,30 @@ describe('GET /api/code-reviews/up', () => {
     await expect(response.json()).resolves.toEqual({ healthy: false });
   });
 
+  it('keeps the legacy monitor credential in production and refuses both families', async () => {
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
+    try {
+      const accepted = await GET(makeRequest());
+      expect(accepted.status).toBe(200);
+
+      const mixed = await GET(
+        new NextRequest('http://localhost:3000/api/code-reviews/up', {
+          method: 'GET',
+          headers: {
+            Authorization: 'Bearer test-monitor-secret',
+            'x-internal-api-key': 'fixture',
+          },
+        })
+      );
+      expect(mixed.status).toBe(400);
+      await expect(mixed.json()).resolves.toEqual({ error: 'invalid_request' });
+    } finally {
+      delete process.env.VERCEL_ENV;
+      delete process.env.VERCEL_TARGET_ENV;
+    }
+  });
+
   it('accepts the selected review probe key instead of the environment key', async () => {
     installServerSecretRead(
       Object.assign(async () => 'selected-review-key', {

@@ -10,6 +10,9 @@ import {
   STS_WEB_CODE_REVIEW_STATUS_CALLBACK,
   STS_WEB_MCP_CATALOG_TOKEN_MINT,
   STS_WEB_MODELS_HEALTH_READ,
+  STS_WEB_CODE_REVIEWS_HEALTH_READ,
+  STS_WEB_DISPATCH_HEALTH_READ,
+  STS_WEB_UPTIME_READ,
   STS_WEB_PAGES_AUTH_EXCHANGE,
   STS_WEB_PAGES_AUTH_ORGANIZATION_MEMBERS_READ,
   STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH,
@@ -277,11 +280,16 @@ type ReceiverMode = 'legacy' | 'dual' | 'sts';
  * - `bearerSecret`: the legacy secret travels as `Authorization: Bearer <secret>`, the header an
  *   STS token uses too. Under `dual` the route's legacy check runs first on every bearer and an
  *   exact match is legacy; under `sts` every bearer is an STS token and the secret is never read.
+ * - `dualPhase`: the edge keeps accepting its legacy credential beside the STS token in
+ *   production, on the same grants, until its external sender retires. Production reads no switch
+ *   for it; the follow-up that removes the legacy arm deletes this field, and production pins the
+ *   edge to STS like every other one.
  */
 type ReceiverEdge = {
   nonProductionSwitch?: string;
   legacyHeaders: readonly string[];
   bearerSecret?: true;
+  dualPhase?: true;
   grants: readonly [ServiceGrant, ...ServiceGrant[]];
 };
 
@@ -299,6 +307,7 @@ const LEGACY_CREDENTIAL_HEADERS = [
 
 const BENCHMARK = { workload: 'auto-routing-benchmark', caller: 'auto-routing-benchmark' } as const;
 const CLOUD_AGENT_NEXT = { workload: 'cloud-agent-next', caller: 'cloud-agent-next' } as const;
+const WEB_HEALTH_CHECK = { workload: 'web-health-check', caller: 'web-health-check' } as const;
 
 const RECEIVER_EDGES = {
   bot_session_callback: {
@@ -438,6 +447,27 @@ const RECEIVER_EDGES = {
       },
     ],
   },
+  uptime_probe: {
+    nonProductionSwitch: 'UPTIME_PROBE_RECEIVER_AUTH',
+    legacyHeaders: ['authorization'],
+    bearerSecret: true,
+    dualPhase: true,
+    grants: [{ scope: STS_WEB_UPTIME_READ.scope, ...WEB_HEALTH_CHECK }],
+  },
+  code_review_health: {
+    nonProductionSwitch: 'CODE_REVIEW_HEALTH_RECEIVER_AUTH',
+    legacyHeaders: ['authorization'],
+    bearerSecret: true,
+    dualPhase: true,
+    grants: [{ scope: STS_WEB_CODE_REVIEWS_HEALTH_READ.scope, ...WEB_HEALTH_CHECK }],
+  },
+  dispatch_health: {
+    nonProductionSwitch: 'DISPATCH_HEALTH_RECEIVER_AUTH',
+    legacyHeaders: ['authorization'],
+    bearerSecret: true,
+    dualPhase: true,
+    grants: [{ scope: STS_WEB_DISPATCH_HEALTH_READ.scope, ...WEB_HEALTH_CHECK }],
+  },
   security_notifications: {
     nonProductionSwitch: 'SECURITY_NOTIFICATIONS_RECEIVER_AUTH',
     legacyHeaders: SECRET_HEADERS,
@@ -470,7 +500,10 @@ export type InternalServiceCaller = { credential: 'legacy' } | { credential: 'st
 function receiverMode(edge: ReceiverEdge): ReceiverMode | null {
   const production =
     process.env.VERCEL_ENV === 'production' || process.env.VERCEL_TARGET_ENV === 'production';
-  const selector = production ? undefined : edge.nonProductionSwitch;
+  // A dual-phase edge accepts both credential families in production; its follow-up removes the
+  // legacy arm and this branch, restoring the pin below.
+  if (production) return edge.dualPhase === true ? 'dual' : 'sts';
+  const selector = edge.nonProductionSwitch;
   if (selector === undefined) return 'sts';
   const value = process.env[selector];
   if (value === undefined || value === '' || value === 'legacy') return 'legacy';

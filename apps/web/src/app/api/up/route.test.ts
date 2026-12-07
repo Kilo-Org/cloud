@@ -61,6 +61,27 @@ describe('GET /api/up', () => {
     expect(mockFindFirst).not.toHaveBeenCalled();
   });
 
+  it('keeps the legacy monitor credential in production and refuses both families', async () => {
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
+    try {
+      mockFindFirst.mockResolvedValue({ id: 'usage-1' });
+      expect((await GET(makeRequest())).status).toBe(200);
+
+      const mixed = await GET(
+        new NextRequest('http://localhost:3000/api/up', {
+          method: 'GET',
+          headers: { Authorization: 'Bearer test-probe-secret', 'x-internal-api-key': 'fixture' },
+        })
+      );
+      expect(mixed.status).toBe(400);
+      await expect(mixed.json()).resolves.toEqual({ error: 'invalid_request' });
+    } finally {
+      delete process.env.VERCEL_ENV;
+      delete process.env.VERCEL_TARGET_ENV;
+    }
+  });
+
   it('uses only the installed uptime key when the reader is selected', async () => {
     const read = jest
       .fn<Promise<string>, [string, string]>()

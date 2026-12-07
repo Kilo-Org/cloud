@@ -810,6 +810,21 @@ export const STS_WEB_MODELS_HEALTH_READ = {
 
 export const MODELS_HEALTH_OUTCOME_HEADER = 'x-kilo-models-health-outcome';
 
+/** The `web-health-check` Worker probes the web app's uptime endpoint (`GET /api/up`). */
+export const STS_WEB_UPTIME_READ = { audience: 'web', scope: 'web:uptime.read' } as const;
+
+/** The `web-health-check` Worker probes the code review health endpoint (`GET /api/code-reviews/up`). */
+export const STS_WEB_CODE_REVIEWS_HEALTH_READ = {
+  audience: 'web',
+  scope: 'web:code-reviews-health.read',
+} as const;
+
+/** The `web-health-check` Worker probes the Cloud Agent dispatch health endpoint. */
+export const STS_WEB_DISPATCH_HEALTH_READ = {
+  audience: 'web',
+  scope: 'web:dispatch-health.read',
+} as const;
+
 /** Lets Bouncer Watch request its own short-lived CLI credential from the web app. */
 export const STS_WEB_WATCH_BOT_TOKEN_MINT = {
   audience: 'web',
@@ -982,6 +997,9 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_WEB_CODE_REVIEW_STATUS_CALLBACK.scope,
       STS_WEB_MCP_CATALOG_TOKEN_MINT.scope,
       STS_WEB_MODELS_HEALTH_READ.scope,
+      STS_WEB_UPTIME_READ.scope,
+      STS_WEB_CODE_REVIEWS_HEALTH_READ.scope,
+      STS_WEB_DISPATCH_HEALTH_READ.scope,
       STS_WEB_WATCH_BOT_TOKEN_MINT.scope,
       STS_WEB_BENCHMARK_BOT_TOKEN_MINT.scope,
       STS_WEB_PAGES_AUTH_EXCHANGE.scope,

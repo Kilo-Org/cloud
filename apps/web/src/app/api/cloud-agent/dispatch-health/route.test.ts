@@ -87,6 +87,33 @@ describe('GET /api/cloud-agent/dispatch-health', () => {
     }
   });
 
+  it('keeps the legacy monitor credential in production and refuses both families', async () => {
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
+    mockEvaluateDispatchHealth.mockResolvedValue({ tripped: false });
+    const transactionSpy = jest.spyOn(db, 'transaction').mockImplementation(async callback => {
+      const execute = jest.fn().mockResolvedValue({ rows: [] });
+      return callback({ execute } as never);
+    });
+
+    try {
+      expect((await GET(makeRequest())).status).toBe(200);
+
+      const mixed = await GET(
+        new NextRequest(ENDPOINT_URL, {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${MONITOR_TOKEN}`, 'x-internal-api-key': 'fixture' },
+        })
+      );
+      expect(mixed.status).toBe(400);
+      await expect(mixed.json()).resolves.toEqual({ error: 'invalid_request' });
+    } finally {
+      transactionSpy.mockRestore();
+      delete process.env.VERCEL_ENV;
+      delete process.env.VERCEL_TARGET_ENV;
+    }
+  });
+
   it('refuses a token supplied only through the query string', async () => {
     const transactionSpy = jest.spyOn(db, 'transaction');
 

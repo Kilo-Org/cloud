@@ -1,4 +1,5 @@
-import { Octokit } from '@octokit/rest';
+import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
+import { createGitHubOctokit } from './octokit';
 
 const REQUEST_TIMEOUT_MS = 10_000;
 const MAX_FILE_BYTES = 1_000_000;
@@ -17,9 +18,11 @@ export async function fetchGitHubRegularFileAtCommit(params: {
   repo: string;
   commitSha: string;
   path: string;
+  /** Sends the reads through the shared egress; absent keeps the direct path. */
+  egress?: GitHubEgressFetch | null;
 }): Promise<string | null> {
   const { token, owner, repo, commitSha, path } = params;
-  const octokit = new Octokit({ auth: token });
+  const octokit = createGitHubOctokit({ auth: token, egress: params.egress });
   const findEntry = async (treeSha: string, name: string): Promise<TreeEntry | undefined> => {
     const { data } = await octokit.git.getTree({
       owner,

@@ -60,6 +60,7 @@
     "@kilocode/db": "workspace:*",
     "@kilocode/encryption": "workspace:*",
     "@kilocode/event-service": "workspace:*",
+    "@kilocode/github-egress-client": "workspace:*",
     "@kilocode/kilo-chat": "workspace:*",
     "@kilocode/kilo-chat-hooks": "workspace:*",
     "@kilocode/kiloclaw-instance-tiers": "workspace:*",

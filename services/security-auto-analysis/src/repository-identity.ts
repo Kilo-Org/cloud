@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { gitHubEgressFetchForOrganization } from './github-egress';
 
 const githubRepositorySchema = z.object({ id: z.number(), full_name: z.string().min(1) });
 
@@ -55,14 +56,18 @@ export async function resolveFindingRepository(params: {
     return { status: 'token_unavailable' };
   }
 
-  const response = await fetch(`https://api.github.com/repositories/${repositoryId}`, {
-    headers: {
-      Authorization: `Bearer ${lookup.token}`,
-      Accept: 'application/vnd.github+json',
-      'X-GitHub-Api-Version': '2022-11-28',
-      'User-Agent': 'cloudflare-security-auto-analysis',
-    },
-  });
+  const githubFetch = gitHubEgressFetchForOrganization(params.env, params.orgId);
+  const response = await (githubFetch ?? fetch)(
+    `https://api.github.com/repositories/${repositoryId}`,
+    {
+      headers: {
+        Authorization: `Bearer ${lookup.token}`,
+        Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+        'User-Agent': 'cloudflare-security-auto-analysis',
+      },
+    }
+  );
   if (await isRateLimited(response)) throw new RetryableGitHubRepositoryError(response.status);
   if (response.status === 404 || response.status === 403) return { status: 'missing' };
   if (!response.ok) throw new RetryableGitHubRepositoryError(response.status);

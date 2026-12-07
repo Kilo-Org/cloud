@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { gitHubEgressFetchForOrganization } from './github-egress.js';
 import {
   fetchAllDependabotAlerts,
   isFindingEligibleForAutoAnalysis,
@@ -283,6 +284,25 @@ describe('Worker GitHub auth-invalid sync', () => {
     await expect(fetchAllDependabotAlerts('github-token', 23)).resolves.toEqual({
       status: 'auth_invalid',
     });
+  });
+
+  it('reads the alerts through the egress fetch when the caller passes one', async () => {
+    const alert = createDependabotAlert();
+    const globalFetch = stubFetch(new Response('unexpected direct call', { status: 500 }));
+    const egressFetch = vi.fn(async () => new Response(JSON.stringify([alert]), { status: 200 }));
+
+    await expect(fetchAllDependabotAlerts('github-token', 23, egressFetch)).resolves.toEqual({
+      status: 'success',
+      alerts: [alert],
+    });
+
+    expect(egressFetch).toHaveBeenCalledWith(
+      'https://api.github.com/repositories/23/dependabot/alerts?per_page=100',
+      expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: 'Bearer github-token' }),
+      })
+    );
+    expect(globalFetch).not.toHaveBeenCalled();
   });
 
   it('persists the first GitHub 401 and stops syncing remaining repos', async () => {
@@ -977,17 +997,42 @@ describe('owner sync lease', () => {
     });
     const gitTokenService = createGitTokenService();
 
+    const githubEgress = vi.fn(() => {
+      throw new Error('egress must not resolve for a disabled config');
+    });
     const result = await syncOwner({
       db: db as never,
       gitTokenService,
       owner: { userId: 'user-1' },
       runId: 'run-1',
+      githubEgress,
     });
 
     expect(result).toMatchObject({ commandResultCode: 'CONFIG_DISABLED' });
+    expect(githubEgress).not.toHaveBeenCalled();
     expect(result).not.toHaveProperty('claimDenied');
     expect(sets.some(entry => runtimeStateSqlText(entry).includes("- 'sync_lease'"))).toBe(false);
     expect(sets.some(entry => runtimeStateSqlText(entry).includes("- 'sync_run'"))).toBe(false);
+  });
+
+  it('fails closed at the GitHub read when an enrolled organization has no egress configuration', async () => {
+    const { db } = createFakeDb();
+    const gitTokenService = createGitTokenService();
+    const fetchStub = stubFetch(new Response('unexpected'));
+
+    await expect(
+      syncOwner({
+        db: db as never,
+        gitTokenService,
+        owner: { organizationId: 'org-egress' },
+        runId: 'run-egress-missing',
+        githubEgress: () =>
+          gitHubEgressFetchForOrganization({ GITHUB_EGRESS_ORG_IDS: 'org-egress' }, 'org-egress'),
+      })
+    ).rejects.toThrow('STS');
+
+    expect(gitTokenService.getToken).toHaveBeenCalled();
+    expect(fetchStub).not.toHaveBeenCalled();
   });
 
   it('clears then releases when a successful claim finds no enabled config', async () => {
@@ -1070,14 +1115,19 @@ describe('owner sync lease', () => {
     });
     const gitTokenService = createGitTokenService();
 
+    const githubEgress = vi.fn(() => {
+      throw new Error('egress must not resolve for a stale chunk');
+    });
     const result = await syncOwner({
       db: db as never,
       gitTokenService,
       owner: { userId: 'user-1' },
       runId: 'run-auth-invalid',
+      githubEgress,
     });
 
     expect(result).toMatchObject({ staleChunk: true, exhaustedBudget: false });
+    expect(githubEgress).not.toHaveBeenCalled();
     expect(result).not.toHaveProperty('checkpointRejected');
     expect(sets.some(entry => runtimeStateSqlText(entry).includes("- 'sync_lease'"))).toBe(false);
   });

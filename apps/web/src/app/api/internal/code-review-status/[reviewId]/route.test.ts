@@ -121,6 +121,8 @@ const mockDisableCodeReviewForRepeatedCloneTimeoutsToday = jest.fn<any>();
 const mockClassifyCodeReviewPublication = jest.fn<any>();
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mockRecordCodeReviewPublicationOutcome = jest.fn<any>();
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const mockResolveConfirmedReviewThreads = jest.fn<any>();
 const mockWarnExceptInTest = jest.fn();
 
 // --- Module mocks ---
@@ -151,6 +153,10 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   errorExceptInTest: jest.fn(),
   warnExceptInTest: (...args: unknown[]) => mockWarnExceptInTest(...args),
   sentryLogger: () => (): void => {},
+}));
+
+jest.mock('@/lib/code-reviews/thread-resolution/completion', () => ({
+  resolveConfirmedReviewThreads: (...args: unknown[]) => mockResolveConfirmedReviewThreads(...args),
 }));
 
 jest.mock('@/lib/code-reviews/db/code-reviews', () => ({
@@ -387,6 +393,7 @@ function makeAttempt(
     started_at: '2025-01-01T00:00:00Z',
     completed_at: null,
     publication_status: null,
+    thread_resolution: null,
     created_at: '2025-01-01T00:00:00Z',
     updated_at: '2025-01-01T00:00:00Z',
     ...overrides,
@@ -5664,6 +5671,41 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       );
       expect(mockUpdateCheckRun).not.toHaveBeenCalled();
       expect(mockAddReactionToPR).not.toHaveBeenCalled();
+    });
+
+    it('hands only a winning completion to fixed-thread resolution', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeReview());
+      await POST(
+        makeRequest({ status: 'completed', lastAssistantMessageText: 'Review complete.' }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(mockResolveConfirmedReviewThreads).toHaveBeenCalledTimes(1);
+      expect(mockResolveConfirmedReviewThreads).toHaveBeenCalledWith(
+        expect.objectContaining({ review: expect.objectContaining({ id: REVIEW_ID }) })
+      );
+    });
+
+    it('does not replay fixed-thread resolution for a terminal duplicate', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeReview({ status: 'completed' }));
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(makeAttempt({ status: 'completed' }));
+
+      await POST(
+        makeRequest({ status: 'completed', lastAssistantMessageText: 'Review complete.' }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(mockResolveConfirmedReviewThreads).not.toHaveBeenCalled();
+    });
+
+    it('does not resolve fixed threads for a failed completion', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeReview());
+      await POST(
+        makeRequest({ status: 'failed', errorMessage: 'Review failed' }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(mockResolveConfirmedReviewThreads).not.toHaveBeenCalled();
     });
   });
 

@@ -23,6 +23,7 @@ import type { Owner } from '../core';
 import { prepareReviewPayload } from '../triggers/prepare-review-payload';
 import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
 import {
+  bindThreadResolutionToAttempt,
   ensureCurrentCodeReviewAttemptFromReview,
   failReservedQueuedReview,
   releaseQueuedReviewClaim,
@@ -844,6 +845,25 @@ async function dispatchReservedReview(reservation: ReservedReview, owner: Owner)
   }
 
   const attempt = await ensureCurrentCodeReviewAttemptFromReview(review, shouldEnrollAnalytics);
+  if (payload.threadResolution) {
+    try {
+      await bindThreadResolutionToAttempt({
+        codeReviewId: review.id,
+        attemptId: attempt.id,
+        binding: payload.threadResolution,
+      });
+    } catch (bindError) {
+      // Resolution is optional. A binding write failure must not fail the review;
+      // without the binding the completion callback simply resolves nothing.
+      logExceptInTest('code_review_thread_resolution_binding_skipped', {
+        reviewId: review.id,
+        attemptId: attempt.id,
+        platform,
+        reason: 'persist_failed',
+        error: bindError instanceof Error ? bindError.message : String(bindError),
+      });
+    }
+  }
   const analyticsEnabledAtDispatch =
     owner.type === 'org' &&
     platform !== PLATFORM.BITBUCKET &&
@@ -901,8 +921,12 @@ async function dispatchReservedReview(reservation: ReservedReview, owner: Owner)
   }
 
   try {
+    // The worker never needs the resolution binding: only this service's
+    // authenticated completion callback reads it and performs the write.
+    const workerPayload = { ...dispatchPayload };
+    delete workerPayload.threadResolution;
     await codeReviewWorkerClient.dispatchReview({
-      ...dispatchPayload,
+      ...workerPayload,
       attemptId: attempt.id,
       skipBalanceCheck: billing.skipBalanceCheck,
     });

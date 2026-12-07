@@ -122,6 +122,8 @@ const SaveReviewConfigInputSchema = z
     disableReviewMd: z.boolean().optional(),
     reviewGuidelineSourceRepositories: ReviewGuidelineSourceRepositoriesSchema.optional(),
     skipBotPullRequests: z.boolean().optional(),
+    // Default off. Offered only on a platform whose adapter can prove ownership.
+    autoResolveFixedThreads: z.boolean().optional(),
     gateThreshold: z.enum(['off', 'all', 'warning', 'critical']).optional(),
     // GitLab-specific: auto-configure webhooks
     autoConfigureWebhooks: z.boolean().optional().default(true),
@@ -170,6 +172,8 @@ const PatchReviewConfigInputSchema = z
     // GitHub only: skip automated reviews of bot-authored PRs. Omission preserves
     // the stored value (field-merge); mobile exposes this toggle.
     skipBotPullRequests: z.boolean().optional(),
+    // Default off. Omission preserves the stored value (field-merge).
+    autoResolveFixedThreads: z.boolean().optional(),
     gateThreshold: z.enum(['off', 'all', 'warning', 'critical']).optional(),
     // GitLab-specific: auto-configure webhooks. Only consulted when
     // `selectedRepositoryIds` or `selectedRepositoryDelta` is also present in
@@ -325,6 +329,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
           disableReviewMd: true,
           reviewGuidelineSourceRepositories: [],
           skipBotPullRequests: true,
+          autoResolveFixedThreads: false,
           reviewMemoryEnabled: false,
           actionRequired: null,
         };
@@ -364,6 +369,10 @@ export const personalReviewAgentRouter = createTRPCRouter({
         disableReviewMd: cfg.disable_review_md ?? true,
         reviewGuidelineSourceRepositories: cfg.review_guideline_source_repositories ?? [],
         skipBotPullRequests: cfg.skip_bot_pull_requests ?? true,
+        autoResolveFixedThreads:
+          typeof cfg.auto_resolve_fixed_threads === 'boolean'
+            ? cfg.auto_resolve_fixed_threads
+            : false,
         // Council is org-only; personal configs never set it, but expose it so the query shape
         // matches the org query (the form's `configData` is a union of the two).
         council: cfg.council ?? null,
@@ -439,6 +448,11 @@ export const personalReviewAgentRouter = createTRPCRouter({
             disable_review_md: input.disableReviewMd ?? true,
             review_guideline_source_repositories: input.reviewGuidelineSourceRepositories ?? [],
             skip_bot_pull_requests: input.skipBotPullRequests ?? true,
+            // A client that does not know this setting must not reset it. The
+            // upsert preserves the stored value when the key is absent.
+            ...(input.autoResolveFixedThreads !== undefined
+              ? { auto_resolve_fixed_threads: input.autoResolveFixedThreads }
+              : {}),
             review_memory_enabled: false,
             review_analytics_enabled: false,
           },
@@ -678,6 +692,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
           disableReviewMd: prevCfg.disable_review_md ?? true,
           reviewGuidelineSourceRepositories: prevCfg.review_guideline_source_repositories ?? [],
           skipBotPullRequests: prevCfg.skip_bot_pull_requests ?? true,
+          autoResolveFixedThreads: prevCfg.auto_resolve_fixed_threads ?? false,
           manuallyAddedRepositories: prevCfg.manually_added_repositories || [],
         };
 
@@ -750,6 +765,11 @@ export const personalReviewAgentRouter = createTRPCRouter({
             // patch schema accepts it; a patch that omits it keeps the stored
             // value (field-merge), never the bare default.
             skip_bot_pull_requests: merged.skipBotPullRequests ?? true,
+            // Omission preserves the stored value atomically in the upsert, so a
+            // PATCH built from an earlier read cannot turn the setting back on.
+            ...(input.autoResolveFixedThreads !== undefined
+              ? { auto_resolve_fixed_threads: merged.autoResolveFixedThreads ?? false }
+              : {}),
             review_memory_enabled: false,
             review_analytics_enabled: false,
           },

@@ -2438,6 +2438,100 @@ describe('review agent config REVIEW.md setting', () => {
     }
   );
 
+  it.each(['personal', 'organization'] as const)(
+    'persists, preserves, and clears the %s auto-resolve setting',
+    async scope => {
+      const caller = await createCallerForUser(testUser.id);
+      const base = {
+        platform: 'github' as const,
+        reviewStyle: 'balanced' as const,
+        focusAreas: [],
+        modelSlug: 'test-model',
+      };
+      const save = (value: { autoResolveFixedThreads?: boolean }) =>
+        scope === 'personal'
+          ? caller.personalReviewAgent.saveReviewConfig({ ...base, ...value })
+          : caller.organizations.reviewAgent.saveReviewConfig({
+              ...base,
+              organizationId: organization.id,
+              ...value,
+            });
+      const get = () =>
+        scope === 'personal'
+          ? caller.personalReviewAgent.getReviewConfig({ platform: 'github' })
+          : caller.organizations.reviewAgent.getReviewConfig({
+              platform: 'github',
+              organizationId: organization.id,
+            });
+      const patch = (value: { reviewStyle?: 'strict'; autoResolveFixedThreads?: boolean }) =>
+        scope === 'personal'
+          ? caller.personalReviewAgent.patchReviewConfig({ platform: 'github', ...value })
+          : caller.organizations.reviewAgent.patchReviewConfig({
+              platform: 'github',
+              organizationId: organization.id,
+              ...value,
+            });
+
+      expect((await get()).autoResolveFixedThreads).toBe(false);
+      await save({ autoResolveFixedThreads: true });
+      expect((await get()).autoResolveFixedThreads).toBe(true);
+
+      // An unrelated patch keeps the value (field-merge).
+      await patch({ reviewStyle: 'strict' });
+      expect((await get()).autoResolveFixedThreads).toBe(true);
+
+      // A save from a client that does not know the key keeps the value.
+      await save({});
+      expect((await get()).autoResolveFixedThreads).toBe(true);
+
+      const saved = await db.query.agent_configs.findFirst({
+        where: and(
+          eq(agent_configs.agent_type, 'code_review'),
+          eq(agent_configs.platform, 'github'),
+          scope === 'personal'
+            ? eq(agent_configs.owned_by_user_id, testUser.id)
+            : eq(agent_configs.owned_by_organization_id, organization.id)
+        ),
+      });
+      expect(saved?.config).toEqual(expect.objectContaining({ auto_resolve_fixed_threads: true }));
+
+      await patch({ autoResolveFixedThreads: false });
+      expect((await get()).autoResolveFixedThreads).toBe(false);
+    }
+  );
+
+  it.each(['personal', 'organization'] as const)(
+    'reads a non-boolean %s auto-resolve value as off',
+    async scope => {
+      const caller = await createCallerForUser(testUser.id);
+      await db.insert(agent_configs).values({
+        agent_type: 'code_review',
+        platform: 'github',
+        is_enabled: true,
+        created_by: testUser.id,
+        ...(scope === 'personal'
+          ? { owned_by_user_id: testUser.id }
+          : { owned_by_organization_id: organization.id }),
+        config: {
+          review_style: 'balanced',
+          focus_areas: [],
+          model_slug: 'test-model',
+          auto_resolve_fixed_threads: 'yes',
+        },
+      });
+
+      const config =
+        scope === 'personal'
+          ? await caller.personalReviewAgent.getReviewConfig({ platform: 'github' })
+          : await caller.organizations.reviewAgent.getReviewConfig({
+              platform: 'github',
+              organizationId: organization.id,
+            });
+
+      expect(config.autoResolveFixedThreads).toBe(false);
+    }
+  );
+
   it('persists organization disableReviewMd true as disable_review_md true', async () => {
     const caller = await createCallerForUser(testUser.id);
 

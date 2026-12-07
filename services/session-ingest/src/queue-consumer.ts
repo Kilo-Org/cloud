@@ -11,7 +11,6 @@ import {
   MAX_INGEST_ITEM_BYTES,
 } from './util/ingest-limits';
 import { getSessionIngestDO, type IngestResult } from './dos/SessionIngestDO';
-import { withDORetry } from '@kilocode/worker-utils';
 import { applyMetadataChanges, flushPartialMetadataChanges } from './ingest/metadata';
 export { createItemExtractor } from './ingest/item-extractor';
 import { createItemExtractor } from './ingest/item-extractor';
@@ -338,25 +337,27 @@ function createIngestChunker(
     chunkR2References = {};
     chunkBytes = 0;
 
-    const ingestResult = await withDORetry<ReturnType<typeof getSessionIngestDO>, IngestResult>(
-      () => getSessionIngestDO(env, { kiloUserId, sessionId }),
-      async stub =>
-        msg.expectedOrganizationId === undefined
-          ? stub.ingest(items, kiloUserId, sessionId, ingestVersion, ingestedAt, r2References)
-          : stub.ingestScoped(
-              items,
-              kiloUserId,
-              sessionId,
-              ingestVersion,
-              ingestedAt,
-              msg.expectedOrganizationId,
-              r2References
-            ),
-      'SessionIngestDO.ingest',
+    const ingestStub = getSessionIngestDO(env, { kiloUserId, sessionId });
+    // Ingest writes, so no native retry can redeliver it: one attempt.
+    const ingestResult: IngestResult =
       msg.expectedOrganizationId === undefined
-        ? undefined
-        : { maxAttempts: 1, baseBackoffMs: 0, maxBackoffMs: 0 }
-    );
+        ? await ingestStub.ingest(
+            items,
+            kiloUserId,
+            sessionId,
+            ingestVersion,
+            ingestedAt,
+            r2References
+          )
+        : await ingestStub.ingestScoped(
+            items,
+            kiloUserId,
+            sessionId,
+            ingestVersion,
+            ingestedAt,
+            msg.expectedOrganizationId,
+            r2References
+          );
     if (ingestResult.accepted === false) {
       accepted = false;
       return;
@@ -435,19 +436,10 @@ function createIngestChunker(
     if (offloadToR2) {
       const retrySuffix = msg.expectedOrganizationId === undefined ? '' : `/${crypto.randomUUID()}`;
       const itemR2Key = `items/${kiloUserId}/${sessionId}/${item_id}/${ingestedAt}${retrySuffix}`;
-      const staged = await withDORetry(
-        () => getSessionIngestDO(env, { kiloUserId, sessionId }),
-        async stub => {
-          const itemBytes = encoder.encode(itemDataJson);
-          return stub.stageR2Object(
-            { kiloUserId, sessionId, key: itemR2Key },
-            await toRpcBody(itemBytes, itemBytes.byteLength)
-          );
-        },
-        'SessionIngestDO.stageR2Object',
-        msg.expectedOrganizationId === undefined
-          ? undefined
-          : { maxAttempts: 1, baseBackoffMs: 0, maxBackoffMs: 0 }
+      const itemBytes = encoder.encode(itemDataJson);
+      const staged = await getSessionIngestDO(env, { kiloUserId, sessionId }).stageR2Object(
+        { kiloUserId, sessionId, key: itemR2Key },
+        await toRpcBody(itemBytes, itemBytes.byteLength)
       );
       if (!staged) {
         accepted = false;

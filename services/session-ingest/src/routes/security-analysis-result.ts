@@ -11,7 +11,7 @@ import {
   SESSION_INGEST_PRODUCTION_ORIGIN,
   STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
 } from '@kilocode/sts-contracts';
-import { activeOrganizationAccessSql, withDORetry } from '@kilocode/worker-utils';
+import { activeOrganizationAccessSql } from '@kilocode/worker-utils';
 import { createInternalServiceReceiver } from '@kilocode/worker-utils/internal-service-receiver';
 import { and, eq, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
@@ -109,11 +109,7 @@ securityAnalysisResultApi.post('/internal/security-analysis/result', async c => 
     return c.json({ error: 'Result not found' }, 404);
   }
   const identity = { kiloUserId: attempt.userId, sessionId: kiloSessionId };
-  const result = await withDORetry(
-    () => getSessionIngestDO(c.env, identity),
-    async stub => stub.readLatestAssistantResult(),
-    'SessionIngestDO.readLatestAssistantResult'
-  );
+  const result = await getSessionIngestDO(c.env, identity).readLatestAssistantResult();
   if (result.kind === 'too_large')
     return c.json({ error: 'Analysis result exceeds read limit' }, 413);
   if (result.kind === 'unavailable') return c.json({ error: 'Result unavailable' }, 503);

@@ -124,7 +124,6 @@ jobs:
           AXIOM_ORG_ID: kilo-code-nvjh
           DEPLOYMENT_URL: ${{ inputs.deployment_url }}
           EXPECTED_PROJECT: ${{ inputs.axiom_expected_project }}
-          VERCEL_BIN: ${{ runner.temp }}/vercel-cli/bin/vercel
           VERCEL_TOKEN: ${{ steps.vercel_oidc.outputs.token }}
         run: |
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
@@ -132,33 +131,55 @@ jobs:
             echo "::warning::Skipping deployment annotation because AXIOM_ANNOTATION_TOKEN is unavailable"
             exit 0
           fi
+          if [ -z "$VERCEL_TOKEN" ]; then
+            echo "::warning::Skipping deployment annotation because VERCEL_TOKEN is unavailable"
+            exit 0
+          fi
+
+          # The stage step prints one bare https origin. Validation keeps the
+          # hostname the only part of the input that reaches the request: a
+          # path, query, userinfo or trailing text is rejected, not interpreted.
+          if [[ ! "$DEPLOYMENT_URL" =~ ^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?/?$ ]]; then
+            echo "::warning::Skipping annotation because DEPLOYMENT_URL is not a bare https origin"
+            exit 0
+          fi
+          deployment_host=${DEPLOYMENT_URL#https://}
+          deployment_host=${deployment_host%/}
 
           # Vercel's API can briefly lag behind a promotion, so retry until the
-          # deployment reports READY instead of failing on the first check.
+          # deployment reports READY instead of failing on the first check. The
+          # token reaches curl through its stdin config, never through argv, and
+          # a warning never carries the response body.
           deployment=""
           for attempt in 1 2 3 4 5; do
-            inspection_error=$(mktemp)
-            if ! inspection=$("$VERCEL_BIN" inspect "$DEPLOYMENT_URL" --json --scope=kilocode --token="$VERCEL_TOKEN" 2>"$inspection_error"); then
-              echo "::warning::vercel inspect failed (attempt $attempt): $(<"$inspection_error")"
-              rm "$inspection_error"
+            if ! deployment=$(printf 'header = "Authorization: Bearer %s"\n' "$VERCEL_TOKEN" |
+              curl --silent --show-error --fail-with-body \
+                --config - \
+                --connect-timeout 10 \
+                --max-time 15 \
+                --proto '=https' \
+                --tlsv1.2 \
+                --no-location \
+                --max-filesize 1048576 \
+                --url "https://api.vercel.com/v13/deployments/${deployment_host}?teamId=team_ItxRShuUkJaEd9GmXMEEgunb" 2>/dev/null); then
+              echo "::warning::Vercel deployment lookup failed (attempt $attempt)"
+              deployment=""
               if [ "$attempt" != "5" ]; then
                 sleep 5
               fi
               continue
             fi
-            rm "$inspection_error"
 
-            deployment_id=$(jq -r '.id // empty' <<<"$inspection" 2>/dev/null || true)
+            deployment_id=$(jq -r '.id // empty' <<<"$deployment" 2>/dev/null || true)
             if [ -z "$deployment_id" ]; then
-              echo "::warning::vercel inspect did not return a deployment id (attempt $attempt): $inspection"
+              echo "::warning::Vercel deployment lookup returned no deployment id (attempt $attempt)"
               if [ "$attempt" != "5" ]; then
                 sleep 5
               fi
               continue
             fi
 
-            deployment=$("$VERCEL_BIN" api "/v13/deployments/$deployment_id" --raw --scope=kilocode --token="$VERCEL_TOKEN" 2>&1)
-            ready_state=$(jq -r '.readyState // empty' <<<"$deployment" 2>/dev/null)
+            ready_state=$(jq -r '.readyState // empty' <<<"$deployment" 2>/dev/null || true)
             if [ "$ready_state" = "READY" ]; then
               break
             fi
@@ -169,11 +190,15 @@ jobs:
             fi
           done
 
-          project=$(jq -r '.name // empty' <<<"$deployment" 2>/dev/null)
-          target=$(jq -r '.target // empty' <<<"$deployment" 2>/dev/null)
-          ready_state=$(jq -r '.readyState // empty' <<<"$deployment" 2>/dev/null)
+          project=$(jq -r '.name // empty' <<<"$deployment" 2>/dev/null || true)
+          target=$(jq -r '.target // empty' <<<"$deployment" 2>/dev/null || true)
+          ready_state=$(jq -r '.readyState // empty' <<<"$deployment" 2>/dev/null || true)
+          deployment_id=$(jq -r '.id // empty' <<<"$deployment" 2>/dev/null || true)
 
-          if [ "$project" != "$EXPECTED_PROJECT" ] || [ "$target" != "production" ] || [ "$ready_state" != "READY" ]; then
+          if [ "$project" != "$EXPECTED_PROJECT" ] ||
+            [ "$target" != "production" ] ||
+            [ "$ready_state" != "READY" ] ||
+            [[ ! "$deployment_id" =~ ^dpl_[A-Za-z0-9]+$ ]]; then
             echo "::warning::Skipping annotation for unexpected deployment: project=$project target=$target state=$ready_state"
             exit 0
           fi

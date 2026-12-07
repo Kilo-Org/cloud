@@ -2775,10 +2775,23 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
       String(evaluate(expression, context) ?? '')
     );
 
+  const CURL_STUB = [
+    '#!/usr/bin/env bash',
+    'printf \'CURL %s\\n\' "$*" >> "$ARGV_LOG"',
+    'config=$(cat)',
+    'printf \'CONFIG %s\\n\' "$config" >> "$ARGV_LOG"',
+    'case "$*" in',
+    '  *api.vercel.com/v13/deployments*) printf \'%s\' "$CURL_DEPLOYMENT" ;;',
+    "  *) printf '{}' ;;",
+    'esac',
+    '',
+  ].join('\n');
+
   // Runs a step the way the runner does: bash -e, a stub vercel first on PATH
   // and at the handed-over location, the evaluated env, and a temporary
-  // GITHUB_OUTPUT.
-  const runStep = ({ document, name, context, deployOutput, githubSha }) => {
+  // GITHUB_OUTPUT. A step that calls curl gets that stub too, which records
+  // each argv and stdin config so a test can prove what curl received.
+  const runStep = ({ document, name, context, deployOutput, githubSha, curlDeployment }) => {
     const { jobEnv, stepEnv, run } = findStep(document, name);
     const directory = mkdtempSync(join(tmpdir(), 'vercel-step-'));
     try {
@@ -2792,6 +2805,9 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
       writeFileSync(githubOutput, '');
       writeFileSync(join(bin, 'vercel'), VERCEL_STUB, { mode: 0o755 });
       writeFileSync(join(runnerTemp, 'vercel-cli', 'bin', 'vercel'), VERCEL_STUB, { mode: 0o755 });
+      if (curlDeployment !== undefined) {
+        writeFileSync(join(bin, 'curl'), CURL_STUB, { mode: 0o755 });
+      }
       const stepContext = { ...context, runner: { temp: runnerTemp } };
       const evaluatedJobEnv = {};
       for (const [key, value] of Object.entries(jobEnv)) {
@@ -2803,6 +2819,7 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
         ...evaluatedJobEnv,
         PATH: `${bin}:${process.env.PATH}`,
         ARGV_LOG: argvLog,
+        CURL_DEPLOYMENT: curlDeployment ?? '',
         DEPLOY_OUTPUT: deployOutput ?? '',
         GITHUB_OUTPUT: githubOutput,
         RUNNER_TEMP: runnerTemp,
@@ -2822,6 +2839,7 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
       });
       return {
         status: result.status,
+        stdout: result.stdout,
         stderr: result.stderr,
         argv: readFileSync(argvLog, 'utf8').split('\n').filter(Boolean),
         output: readFileSync(githubOutput, 'utf8'),
@@ -2888,6 +2906,7 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
         source_sha: sourceSha,
         deployment_url: deploymentUrl,
         axiom_annotation_dataset: annotationDataset,
+        axiom_expected_project: 'kilocode-app',
       },
       github: { ref: 'refs/heads/main', sha: sourceSha },
     });
@@ -2965,6 +2984,104 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
       'sts-axiom'
     );
     assert.equal(envValue(annotate.stepEnv.AXIOM_ANNOTATION_TOKEN, contextFor()), '');
+
+    // The annotation reads the deployment with one direct API call. The token
+    // rides a curl stdin config, the host is the only part of the URL that
+    // reaches the request, and a warning never carries the response body.
+    const deploymentJson = JSON.stringify({
+      id: 'dpl_probe123',
+      name: 'kilocode-app',
+      target: 'production',
+      readyState: 'READY',
+      ready: Date.UTC(2026, 0, 2, 3, 4, 5),
+      url: 'probe.vercel.app',
+      meta: {
+        githubCommitSha: 'a'.repeat(40),
+        githubCommitMessage: 'Probe commit',
+        githubCommitRef: 'main',
+        githubCommitAuthorName: 'Probe',
+      },
+    });
+    const annotatedStep = runStep({
+      document: promote,
+      name: 'Annotate production deployment in Axiom',
+      context: contextFor({
+        vercelToken: 'sts-token',
+        stsAxiom: 'sts-axiom',
+        // The stage step may print a trailing slash; the lookup must not keep it.
+        deploymentUrl: 'https://probe.vercel.app/',
+      }),
+      curlDeployment: deploymentJson,
+    });
+    assert.equal(annotatedStep.status, 0, annotatedStep.stderr);
+    assert.equal(annotate.stepEnv.VERCEL_BIN, undefined, 'the annotation runs no Vercel CLI');
+    assert.equal(
+      annotatedStep.argv.some(entry => entry.startsWith('BIN ')),
+      false,
+      'the annotation never runs vercel inspect'
+    );
+    const curlCalls = annotatedStep.argv.filter(entry => entry.startsWith('CURL '));
+    assert.equal(curlCalls.length, 2, 'one deployment lookup and one annotation post');
+    assert.match(
+      curlCalls[0],
+      /^CURL .*https:\/\/api\.vercel\.com\/v13\/deployments\/probe\.vercel\.app\?teamId=team_ItxRShuUkJaEd9GmXMEEgunb$/
+    );
+    for (const flag of [
+      '--config -',
+      '--connect-timeout 10',
+      '--max-time 15',
+      '--proto =https',
+      '--tlsv1.2',
+      '--no-location',
+      '--max-filesize 1048576',
+    ]) {
+      assert.ok(curlCalls[0].includes(flag), `the deployment lookup passes ${flag}`);
+    }
+    assert.doesNotMatch(curlCalls.join('\n'), /sts-token/, 'the Vercel token stays off argv');
+    assert.match(
+      annotatedStep.argv.filter(entry => entry.startsWith('CONFIG ')).join('\n'),
+      /Authorization: Bearer sts-token/,
+      'the Vercel token reaches curl through the stdin config'
+    );
+    assert.match(curlCalls[1], /--request POST/);
+    assert.match(
+      annotatedStep.argv.join('\n'),
+      /https:\/\/api\.axiom\.co\/v2\/annotations/,
+      'the annotation posts to Axiom'
+    );
+    assert.match(
+      annotatedStep.argv.join('\n'),
+      /https:\/\/vercel\.com\/kilocode\/kilocode-app\/probe123/,
+      'the annotation links the deployment it read'
+    );
+    assert.doesNotMatch(annotatedStep.stdout, /unexpected deployment|not a bare https origin/);
+    assert.match(
+      annotatedStep.stdout,
+      /Created Axiom annotation for Vercel deployment dpl_probe123/
+    );
+
+    // A URL that is not a bare https origin never reaches curl.
+    for (const deploymentUrl of [
+      probeUrl,
+      'https://probe.vercel.app/../admin',
+      'https://probe.vercel.app?team=other',
+      'https://user@probe.vercel.app',
+    ]) {
+      const malformed = runStep({
+        document: promote,
+        name: 'Annotate production deployment in Axiom',
+        context: contextFor({ vercelToken: 'sts-token', stsAxiom: 'sts-axiom', deploymentUrl }),
+        curlDeployment: deploymentJson,
+      });
+      assert.equal(malformed.status, 0, malformed.stderr);
+      assert.equal(
+        malformed.argv.some(entry => entry.startsWith('CURL ')),
+        false,
+        `the annotation rejects ${deploymentUrl}`
+      );
+      assert.match(malformed.stdout, /DEPLOYMENT_URL is not a bare https origin/);
+      assert.equal(markerExists(marker), false);
+    }
 
     // The secure proxy promotes without annotation: no dataset, no Axiom secret.
     const securePromote = secureProxy.jobs['promote-secure-proxy'];
@@ -3190,8 +3307,8 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
 
 // 59.x resolves `--scope` through GET /v2/user unless APP_PRINCIPAL_ENABLED is set, and an app
 // token has no user. 68.7.0 reads the principal from token introspection and matches `--scope`
-// against the token's team, so the policy's token authenticates deploy, promote, inspect and api
-// without a user lookup.
+// against the token's team, so the policy's token authenticates deploy and promote without a
+// user lookup.
 test('the pinned Vercel CLI resolves Vercel CLI OIDC app tokens', () => {
   const install = workflow('install-vercel-cli').jobs.install;
   const version = install.env.VERCEL_VERSION;

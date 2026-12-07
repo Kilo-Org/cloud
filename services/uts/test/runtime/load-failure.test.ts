@@ -1,61 +1,68 @@
-import { describe, expect, it } from 'vitest';
-import { UtsManagerAuthDO } from '../../src/dos/UtsManagerAuthDO';
-import { UtsSignerDO } from '../../src/dos/UtsSignerDO';
-import { UtsFeedDO } from '../../src/feed/UtsFeedDO';
-import { env } from './test-env';
-
-/**
- * A durable object state whose first storage read throws, as a failed load does. The pool cannot
- * make real storage fail, so each object is built directly from this state; the runtime resets
- * such an object on its next call, and the point here is that the instance it leaves behind
- * answers `misconfigured` instead of throwing.
- */
-function failedLoad(name: string): {
-  ctx: DurableObjectState;
-  settled: () => Promise<void>;
-} {
-  let block: Promise<void> = Promise.resolve();
-  const ctx = {
-    id: { name, equals: () => true, toString: () => name },
-    storage: {
-      get: async () => {
-        throw new Error('storage unavailable');
-      },
-    },
-    blockConcurrencyWhile: (callback: () => Promise<void>) => {
-      block = callback();
-      return block;
-    },
-  } as unknown as DurableObjectState;
-  return { ctx, settled: async () => await block.catch(() => undefined) };
-}
+import { runInDurableObject } from 'cloudflare:test';
+import { describe, expect, it, vi } from 'vitest';
+import { getFeedStub, getManagerAuthStub, getSignerStub } from '../../src/dos/stubs';
+import { config, env } from './test-env';
 
 const REFUSED = { status: 'misconfigured', reason: 'load failed' } as const;
 
+/**
+ * Replaces an object's stored state with something its load cannot parse, then restarts it. The
+ * constructor's load fails inside its `blockConcurrencyWhile`, which catches the failure, so the
+ * object it leaves answers `misconfigured` instead of throwing from its not-loaded phase. A call
+ * that still reaches the instance from before the restart is retried until the new one answers.
+ */
 describe('a durable object whose load fails', () => {
-  it('answers signer calls misconfigured instead of throwing while it is not loaded', async () => {
-    const { ctx, settled } = failedLoad('development:signer:00');
-    const signer = new UtsSignerDO(ctx, env);
-    await settled();
-    expect(await signer.publicKeys()).toEqual(REFUSED);
-    expect(await signer.removeKid('uts-token-0-abc')).toEqual(REFUSED);
+  it('answers signer calls misconfigured when its stored state cannot load', async () => {
+    const stub = getSignerStub(env, config, 15);
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.deleteAlarm();
+      await state.storage.put('signer-state', { not: 'a signer state' });
+    });
+    await runInDurableObject(stub, (_instance, state) => state.abort('test restart')).catch(
+      () => undefined
+    );
+    await vi.waitFor(
+      async () => {
+        expect(await stub.publicKeys()).toEqual(REFUSED);
+      },
+      { timeout: 5000 }
+    );
+    expect(await stub.removeKid('uts-token-15-abc')).toEqual(REFUSED);
   });
 
-  it('answers feed calls misconfigured', async () => {
-    const { ctx, settled } = failedLoad('development:feed:0');
-    const feed = new UtsFeedDO(ctx, env);
-    await settled();
-    expect(await feed.publicKeys()).toEqual(REFUSED);
-    expect(await feed.head()).toEqual({ status: 'misconfigured' });
-    expect(await feed.publish([])).toEqual(REFUSED);
-    await expect(feed.alarm()).resolves.toBeUndefined();
+  it('answers feed calls misconfigured when its stored state cannot load', async () => {
+    const stub = getFeedStub(env, config, 1);
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.deleteAlarm();
+      await state.storage.put('feed-key-state', { not: 'a feed state' });
+    });
+    await runInDurableObject(stub, (_instance, state) => state.abort('test restart')).catch(
+      () => undefined
+    );
+    await vi.waitFor(
+      async () => {
+        expect(await stub.publicKeys()).toEqual(REFUSED);
+      },
+      { timeout: 5000 }
+    );
+    expect(await stub.head()).toEqual({ status: 'misconfigured' });
+    expect(await stub.publish([])).toEqual(REFUSED);
   });
 
-  it('answers manager key and login calls misconfigured', async () => {
-    const { ctx, settled } = failedLoad('development:manager-auth');
-    const manager = new UtsManagerAuthDO(ctx, env);
-    await settled();
-    expect(await manager.jwks()).toEqual(REFUSED);
-    expect(await manager.signLoginJwt()).toEqual(REFUSED);
+  it('answers manager key and login calls misconfigured when its stored key cannot load', async () => {
+    const stub = getManagerAuthStub(env, config);
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.put('manager-login-key', { not: 'a login key' });
+    });
+    await runInDurableObject(stub, (_instance, state) => state.abort('test restart')).catch(
+      () => undefined
+    );
+    await vi.waitFor(
+      async () => {
+        expect(await stub.jwks()).toEqual(REFUSED);
+      },
+      { timeout: 5000 }
+    );
+    expect(await stub.signLoginJwt()).toEqual(REFUSED);
   });
 });

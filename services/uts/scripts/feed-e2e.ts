@@ -53,7 +53,7 @@ const ACCOUNT = 'dev:uts-local';
 const CALLBACK = 'http://127.0.0.1:4100/callback';
 /**
  * The feed Worker serves no head over 20 s old: its `iat` is the object's last good backfill (every
- * 10 s, given up after 10 s) and the data center's cache adds 5 s.
+ * 7 s, given up after 10 s) and the data center's cache adds 5 s.
  */
 const HEAD_AGE_BOUND_S = 20;
 // The HTTPS feed answers only an admitted STS workload; the run reads it as the web app.
@@ -233,12 +233,12 @@ async function main() {
     [subject]
   );
   // Publish wakes an immediate backfill; a row written behind it waits for the next alarm run, and
-  // the data center serves its cached head for 5 s: one alarm period (10 s) plus that cache.
+  // the data center serves its cached head for 5 s: one alarm period (7 s) plus that cache.
   const backfilled = await until(opened => subject in opened.list.revoked_before, 40);
   log(
-    'backfill adds an entry no publish carried within 18 s',
+    'backfill adds an entry no publish carried within 16 s',
     { subject, seconds: backfilled },
-    backfilled !== null && backfilled <= 18
+    backfilled !== null && backfilled <= 16
   );
 
   const stopUntil = await stopFeed(0, 90);

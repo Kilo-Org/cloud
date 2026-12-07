@@ -39,17 +39,20 @@ describe('relay schedule', () => {
 
   it('waits longer after each idle run in a row, and stops at the longest delay', () => {
     expect(idle(0)).toEqual({ delayMs: 5_000, failedRuns: 0, idleRuns: 1 });
-    expect(idle(1)).toEqual({ delayMs: 15_000, failedRuns: 0, idleRuns: 2 });
-    expect(idle(2)).toEqual({ delayMs: 30_000, failedRuns: 0, idleRuns: 3 });
+    expect(idle(1)).toEqual({ delayMs: 10_000, failedRuns: 0, idleRuns: 2 });
+    expect(idle(2)).toEqual({ delayMs: 20_000, failedRuns: 0, idleRuns: 3 });
     // The count stops changing at the longest delay, so an idle shard stops writing it.
-    expect(idle(3)).toEqual({ delayMs: 30_000, failedRuns: 0, idleRuns: 3 });
-    expect(idle(40)).toEqual({ delayMs: 30_000, failedRuns: 0, idleRuns: 3 });
+    expect(idle(3)).toEqual({ delayMs: 20_000, failedRuns: 0, idleRuns: 3 });
+    expect(idle(40)).toEqual({ delayMs: 20_000, failedRuns: 0, idleRuns: 3 });
   });
 
-  it('keeps every idle delay well inside the relay-lag alert', () => {
+  it('keeps every idle delay inside the relay-lag alert, with room for the horizon', () => {
     // A row committed just after an idle run is read at the next one, so the longest delay must
-    // stay under the age the alert page starts at.
-    expect(Math.max(...RELAY_IDLE_DELAYS_MS)).toBeLessThan(UNRELAYED_ALERT_SECONDS * 1000);
+    // stay under the age the alert page starts at, and a row that becomes readable just after the
+    // read still has the remaining 40 seconds for the run that sends it.
+    const longest = Math.max(...RELAY_IDLE_DELAYS_MS);
+    expect(longest).toBeLessThanOrEqual(20_000);
+    expect(UNRELAYED_ALERT_SECONDS * 1000 - longest).toBeGreaterThanOrEqual(40_000);
   });
 
   it('waits the longest backoff after a permanent failure and counts it', () => {
@@ -67,21 +70,11 @@ describe('relay schedule', () => {
   });
 
   it('doubles the delay per retryable failure up to the cap, keeping the idle count', () => {
-    const delays = [0, 1, 2, 3, 4, 40].map(
-      failedBefore =>
-        nextRelayRun(
-          { kind: 'failed', failure: { kind: 'retryable', reason: 'x' } },
-          failedBefore,
-          2
-        )
+    const delays = [0, 1, 2, 3, 4, 40].map(failedBefore =>
+      nextRelayRun({ kind: 'failed', failure: { kind: 'retryable', reason: 'x' } }, failedBefore, 2)
     );
     expect(delays.map(next => next.delayMs)).toEqual([
-      5_000,
-      10_000,
-      20_000,
-      40_000,
-      60_000,
-      60_000,
+      5_000, 10_000, 20_000, 40_000, 60_000, 60_000,
     ]);
     expect(delays.every(next => next.idleRuns === 2)).toBe(true);
   });

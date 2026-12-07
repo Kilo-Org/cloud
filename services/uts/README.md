@@ -167,13 +167,13 @@ jurisdiction, feed 0 with the `weur` hint and feed 1 with `eeur`; only this Work
 only it writes entries. Each one:
 
 - keeps its entries in memory only (`src/feed/ledger.ts`); the identity store is the record;
-- every 10 seconds (alarm) reads, as the app login, the entries revoked in the last 20 minutes,
+- every 7 seconds (alarm) reads, as the app login, the entries revoked in the last 20 minutes,
   or every live entry after a restart or a gap over 15 minutes (`src/revocation/store.ts`), drops
   expired entries, and rotates its feed key. The period is set by head freshness: the feed Worker
-  serves a head under 20 seconds old and caches it for 5, so a run every 10 seconds keeps a cached
-  head under 15; a publish moves the alarm to the next second. While the environment binds no
-  identity store the alarm runs hourly and only rotates the key; loading moves such an alarm back
-  to now once the store is bound;
+  serves a head under 20 seconds old, its 5-second cache included, so two periods (14 seconds),
+  the backfill that follows and the whole-second rounding still land in time; a publish moves the
+  alarm to the next second. While the environment binds no identity store the alarm runs hourly and
+  only rotates the key; loading moves such an alarm back to now once the store is bound;
 - signs a head (`typ: kilo-feed-head+jwt`, `{iat, list_hash}`) with its own Ed25519 key, kept in
   its KV storage with the signer's 30-day rotation and published next key (`uts-feed-<n>-<thumbprint>`).
   `iat` is the start of its last good backfill, so every revocation committed before it is in the
@@ -2456,10 +2456,10 @@ message stays under 60 KB), and moves the watermark after each message the queue
 from the `last_seq` it read. Only UTS sends to that queue, so the audit relay service accepts only
 the 8 `uts:<environment>:<shard>` streams from it (design decision Q66). A run reads at most 10
 times; one that reached that budget runs again at once. A failed run leaves the watermark in place.
-An idle run's only work is that one read, so a shard that finds nothing waits 15 and then 30
+An idle run's only work is that one read, so a shard that finds nothing waits 10 and then 20
 seconds after idle runs in a row, and a run that sends rows starts the 5-second period again: the
-longest wait is half the 60-second lag alert, and a row committed just after an idle run is relayed
-before the alert's check. What comes next depends on the failure (`src/audit/relay-schedule.ts`):
+longest wait is a third of the 60-second lag alert, which leaves 40 seconds for a row that becomes
+readable just after an idle read. What comes next depends on the failure (`src/audit/relay-schedule.ts`):
 
 - **Retryable** (a connection, lock or statement timeout, or a queue send that threw): the next run
   waits 5 seconds, doubling per failed run in a row up to 60.

@@ -137,17 +137,19 @@ export class UtsSignerDO extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.#config = readConfig(env);
-    // A load that throws (a storage failure) resets the object, and the next call loads again; the
-    // catch keeps that rejection from surfacing as unhandled and refuses this instance, so a call
-    // that still reaches it answers `misconfigured` instead of throwing from `#settled`.
-    ctx
-      .blockConcurrencyWhile(() => this.#load())
-      .catch((error: unknown) => {
+    // A load that throws (a storage failure, or a stored state that does not parse) leaves the
+    // object refusing every call with `misconfigured`. The catch stays inside the block because
+    // workerd resets an object whose block callback rejects, and a reset object would only load
+    // into the same failure; this instance keeps answering until the runtime evicts or restarts it,
+    // which loads again.
+    void ctx.blockConcurrencyWhile(async () => {
+      try {
+        await this.#load();
+      } catch (error) {
         console.error(JSON.stringify({ event: 'uts.signer.load_failed', error: String(error) }));
-        if (this.#phase.status === 'loading') {
-          this.#phase = { status: 'refused', reason: 'load failed' };
-        }
-      });
+        this.#phase = { status: 'refused', reason: 'load failed' };
+      }
+    });
   }
 
   async publicKeys(): Promise<PublicKeysResult> {

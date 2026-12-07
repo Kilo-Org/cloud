@@ -90,21 +90,21 @@ const AppendSchema = z.strictObject({
 export class CredentialIssuanceFixtureOutbox extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    void ctx.blockConcurrencyWhile(async () => {
-      ctx.storage.sql.exec(
-        'CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, event TEXT NOT NULL)'
-      );
-      ctx.storage.sql.exec(
-        'CREATE TABLE IF NOT EXISTS completed_code_refreshes (grant_key TEXT PRIMARY KEY)'
-      );
-      ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS code_observations (
-        grant_key TEXT NOT NULL,
-        attempt_id TEXT NOT NULL,
-        history TEXT NOT NULL,
-        refresh TEXT,
-        PRIMARY KEY (grant_key, attempt_id)
-      )`);
-    });
+    // SQLite storage is synchronous: the tables stand before the constructor returns, so a caller
+    // that builds this object beside another object's state and appends at once still finds them.
+    ctx.storage.sql.exec(
+      'CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, event TEXT NOT NULL)'
+    );
+    ctx.storage.sql.exec(
+      'CREATE TABLE IF NOT EXISTS completed_code_refreshes (grant_key TEXT PRIMARY KEY)'
+    );
+    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS code_observations (
+      grant_key TEXT NOT NULL,
+      attempt_id TEXT NOT NULL,
+      history TEXT NOT NULL,
+      refresh TEXT,
+      PRIMARY KEY (grant_key, attempt_id)
+    )`);
   }
 
   append(input: z.input<typeof AppendSchema>): 'settled' | 'pending' {

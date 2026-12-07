@@ -31,8 +31,8 @@ export const FEED_BACKFILL_MAX_AGE_MS = 30 * 1000;
 /**
  * A backfill that has not finished after this long no longer blocks the next one. It matches the
  * backfill deadline (`FEED_BACKFILL_DEADLINE_MS`): the run that gave up waiting for a hung read
- * has ended, so the next alarm starts another read and the last good backfill is at most 20
- * seconds old even then, inside the vouching window. A read that lands late still merges.
+ * has ended, so a later alarm starts another read, and the object vouches again inside its
+ * 30-second window. A read that lands late still merges.
  */
 export const FEED_BACKFILL_STALL_MS = 10 * 1000;
 

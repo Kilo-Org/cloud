@@ -61,14 +61,17 @@ describe('feed objects', () => {
   });
 
   it('run often enough that a served head stays inside the feed Worker limits', () => {
-    // The feed Worker serves a head under 20 seconds old and caches it for 5 seconds, and a
-    // verifier accepts one under 30. One alarm period on top of the cache must leave margin, and
-    // two periods must stay inside the vouching window, so a late run never makes the list stale.
+    // The feed Worker serves a head under 20 seconds old, its 5-second cache included, and a
+    // verifier accepts one under 30. Steady state, one period plus the cache stays under 20; when
+    // one run fails, the next one still lands in time with the backfill and rounding it adds.
     expect(FEED_ALARM_INTERVAL_MS + 5_000).toBeLessThan(20_000);
+    expect(FEED_ALARM_INTERVAL_MS * 2 + 3_000 + 1_000).toBeLessThan(20_000);
     expect(FEED_ALARM_INTERVAL_MS * 2).toBeLessThan(FEED_BACKFILL_MAX_AGE_MS);
-    // A read that hit its deadline must not block the run after it, so one hung read costs one
-    // period and the object vouches again inside the window.
-    expect(FEED_BACKFILL_STALL_MS).toBeLessThanOrEqual(FEED_ALARM_INTERVAL_MS);
+    // A read that hit its deadline must not block the run after it, so one hung read still leaves
+    // the object vouching inside its 30-second window.
+    expect(
+      FEED_ALARM_INTERVAL_MS * 2 + FEED_BACKFILL_STALL_MS + 3_000
+    ).toBeLessThan(FEED_BACKFILL_MAX_AGE_MS);
   });
 
   it('tick hourly while the identity store is unbound, and on the bound interval once it is', async () => {

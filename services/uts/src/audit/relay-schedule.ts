@@ -10,12 +10,13 @@ export const RELAY_MAX_BACKOFF_MS = 60_000;
  * The delay after the first, second, third and later idle runs in a row. An idle run's only work
  * is one identity-store read, so a shard with nothing to send opens a connection every 5 seconds
  * for nothing; each idle run in a row waits longer, and a run that sends rows resets the count.
- * The longest delay is half the relay-lag alert's 60 seconds (`UNRELAYED_ALERT_SECONDS`), so a row
- * committed just after an idle run is read and sent well before the alert's check, and a run that
- * starts late still leaves the next one a full interval. The count stops at the longest delay, so
- * an idle shard writes it only until it reaches the cap and then sends nothing.
+ * The longest delay is a third of the relay-lag alert's 60 seconds (`UNRELAYED_ALERT_SECONDS`): a
+ * row committed just after an idle run is read and sent well before the alert's check, and a row
+ * that becomes readable just after one leaves 40 seconds for the run that sends it. The count stops
+ * at the longest delay, so an idle shard writes it only until it reaches the cap and then sends
+ * nothing.
  */
-export const RELAY_IDLE_DELAYS_MS = [5_000, 15_000, 30_000] as const;
+export const RELAY_IDLE_DELAYS_MS = [5_000, 10_000, 20_000] as const;
 
 /**
  * What a run's failure means for the next run.

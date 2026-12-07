@@ -185,10 +185,10 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
       if (nextAttemptAt !== null) nextAlarm = Math.min(nextAlarm, nextAttemptAt);
     }
     if (!Number.isFinite(nextAlarm)) return;
-    // attemptUsage() awaits external I/O, so a concurrent write may have armed an earlier run;
-    // never push that deadline out to a later classification expiry.
+    // attemptUsage() awaits external I/O, so a concurrent write may have armed a future run;
+    // ignore any already-due timestamp (<= now) from the alarm currently firing in unit mocks.
     const currentAlarm = await this.ctx.storage.getAlarm();
-    if (currentAlarm === null || nextAlarm < currentAlarm)
+    if (currentAlarm === null || currentAlarm <= now || nextAlarm < currentAlarm)
       await this.ctx.storage.setAlarm(nextAlarm);
   }
 }

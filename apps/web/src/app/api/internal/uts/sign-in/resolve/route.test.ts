@@ -706,6 +706,8 @@ it('retries while a session-end effect still defers the copy', async () => {
     reason: 'authority_effect_pending',
   });
   expect(await (await call(input)).json()).toEqual({ outcome: 'retry' });
+  // The settlement committed; only the copy publication is deferred.
+  expect(await workosProofOf(id)).toMatchObject({ provider: 'workos', subject: input.subject });
   expect(mockSend).not.toHaveBeenCalled();
 });
 

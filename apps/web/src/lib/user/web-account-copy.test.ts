@@ -329,41 +329,51 @@ it('captures a real membership role change and an org-wide SSO update atomically
   ).toBeUndefined();
 });
 
-it('holds a copy publication until a pending session end settles', async () => {
+it('holds a claimed copy until its pending session end settles', async () => {
   const user = await insertTestUserAndGoogleAuth({ hosted_domain: 'example.test' });
   fixtures.add(user.id);
   const id = user.id;
   await withWebAuthorityWriter(tx => advanceUserAuthorityVersion(tx, id));
-  await withWebAuthorityWriter(tx =>
-    enqueueUserAuthority(tx, id, {
-      kind: 'end-browser-sessions',
-      body: { actor: `user:${id}`, reason: 'sign_out' },
-    })
-  );
-  const effect = await db.query.uts_web_authority_outbox.findFirst({
-    where: and(eq(authorityOutbox.subject, id), eq(authorityOutbox.kind, 'end-browser-sessions')),
-  });
-  if (!effect) throw new Error('Expected the queued session end');
+  const lease = await acquireUtsImportDrain();
+  if (!lease) throw new Error('Expected to own the import lease');
+  try {
+    const [claim] = await claimUtsImportBatch(lease, { mode: 'canary', userId: id }, 1);
+    if (!claim) throw new Error('Expected to claim the copy');
+    // The relink queues its session end after the claim was taken.
+    await withWebAuthorityWriter(tx =>
+      enqueueUserAuthority(tx, id, {
+        kind: 'end-browser-sessions',
+        body: { actor: `user:${id}`, reason: 'sign_out' },
+      })
+    );
+    // The already-held claim cannot publish a snapshot the delayed effect would invalidate.
+    await expect(loadWebAccountMirrors([id])).resolves.toEqual([
+      { outcome: 'unsupported_snapshot', reason: 'authority_effect_pending' },
+    ]);
+    await expect(
+      settleUtsImport(
+        lease,
+        claim,
+        { status: 'pending', reason: 'authority_effect_pending', retryMs: 30_000 },
+        0
+      )
+    ).resolves.toBe('pending');
+  } finally {
+    await releaseUtsImportDrain(lease);
+    await db.delete(drainState).where(eq(drainState.singleton, true));
+  }
   const send = jest.fn(async (snapshot: { source_version: number }) => ({
     status: 200,
     retryAfterMs: 0,
     result: { outcome: 'imported' as const, source_version: snapshot.source_version },
   }));
-  // A claim taken before the relink cannot publish while its session end is still queued.
-  await expect(loadWebAccountMirrors([id])).resolves.toEqual([
-    { outcome: 'unsupported_snapshot', reason: 'authority_effect_pending' },
-  ]);
-  await expect(
-    drainUtsAccounts({ mode: 'canary', userId: id }, send, AbortSignal.timeout(5000))
-  ).resolves.toMatchObject({ refusals: { authority_effect_pending: 1 } });
-  expect(send).not.toHaveBeenCalled();
-  await db.delete(authorityOutbox).where(eq(authorityOutbox.operation_id, effect.operation_id));
+  // Once the session end settles, the drain publishes the replacement.
   await db
-    .update(copyOutbox)
-    .set({ due_at: sql`now()` })
-    .where(eq(copyOutbox.user_id, id));
+    .delete(authorityOutbox)
+    .where(and(eq(authorityOutbox.subject, id), eq(authorityOutbox.kind, 'end-browser-sessions')));
   await expect(
     drainUtsAccounts({ mode: 'canary', userId: id }, send, AbortSignal.timeout(5000))
   ).resolves.toMatchObject({ completed_count: 1 });
   expect(send).toHaveBeenCalledTimes(1);
+  await db.delete(drainState).where(eq(drainState.singleton, true));
 });

@@ -94,15 +94,23 @@ const SERVICE_ACCOUNT_CREDENTIALS = JSON.stringify({
   client_x509_cert_url: 'https://www.googleapis.com/robot/v1/metadata/x509/gateway',
 });
 
+type DefinitionOf<T extends ByokPrivateProviderDefinition['type']> = Extract<
+  ByokPrivateProviderDefinition,
+  { type: T }
+>;
+
 function privateProvider(
-  overrides: Partial<ByokPrivateProviderDefinition> = {}
-): ByokPrivateProviderDefinition {
+  overrides: Partial<DefinitionOf<'openai-compatible'>> = {}
+): DefinitionOf<'openai-compatible'> {
   return {
+    type: 'openai-compatible',
+    credentials_type: 'api_key',
     name: 'Acme',
     base_url: 'https://llm.acme.example/v1',
     api_kinds: ['chat_completions'],
-    client_provider: 'openrouter',
+    client_api: 'chat_completions',
     reasoning_format: 'reasoning-details',
+    send_prompt_cache_key: false,
     models: [
       {
         id: 'acme/coder',
@@ -112,6 +120,20 @@ function privateProvider(
       },
       { id: CATALOG_MODEL, internal_id: 'kimi', context_length: 1000, max_completion_tokens: 10 },
     ],
+    ...overrides,
+  };
+}
+
+/** A custom provider, the only one besides Vertex AI that authenticates with a service account. */
+function serviceAccountProvider(
+  overrides: Partial<DefinitionOf<'custom'>> = {}
+): DefinitionOf<'custom'> {
+  const { type: _type, ...base } = privateProvider();
+  return {
+    ...base,
+    type: 'custom',
+    credentials_type: 'service_account',
+    disable_url_suffix: false,
     ...overrides,
   };
 }
@@ -297,6 +319,36 @@ describe('getProvider for a private provider model id', () => {
       reason: 'invalid-credentials',
     },
     {
+      name: 'credentials of another type than the definition says',
+      keys: [
+        {
+          providerId: PRIVATE_PROVIDER_ID,
+          privateProvider: privateProvider(),
+          secret: SERVICE_ACCOUNT_CREDENTIALS,
+        },
+      ],
+      model: `${PRIVATE_PROVIDER_ID}/acme/coder`,
+      reason: 'invalid-credentials',
+    },
+    {
+      name: 'a stored definition of the old shape',
+      keys: [
+        {
+          providerId: PRIVATE_PROVIDER_ID,
+          privateProvider: {
+            name: 'Acme',
+            base_url: 'https://llm.acme.example/v1',
+            api_kinds: ['chat_completions'],
+            client_provider: 'openrouter',
+            reasoning_format: 'reasoning-details',
+            models: privateProvider().models,
+          } as unknown as ByokPrivateProviderDefinition,
+        },
+      ],
+      model: `${PRIVATE_PROVIDER_ID}/acme/coder`,
+      reason: 'no-key',
+    },
+    {
       name: 'a stored definition that no longer parses',
       keys: [
         {
@@ -369,58 +421,122 @@ describe('getProvider for a private provider model id', () => {
   });
 
   test.each([false, true])(
-    'serves a Vertex AI Claude model on its rawPredict URL (stream: %s)',
+    'serves Vertex AI Claude on its rawPredict URL and Gemini on the OpenAI-compatible endpoint (stream: %s)',
     async stream => {
-      jest.mocked(getGoogleServiceAccountAccessToken).mockResolvedValueOnce('vertex-access-token');
-      const baseUrl = 'https://aiplatform.googleapis.com/v1/projects/acme/locations/global';
+      jest.mocked(getGoogleServiceAccountAccessToken).mockResolvedValue('vertex-access-token');
+      const locationUrl =
+        'https://aiplatform.googleapis.com/v1/projects/acme-project/locations/global';
       const user = await insertTestUser();
       const organizationId = await organizationWithKeys(user, [
         {
           providerId: PRIVATE_PROVIDER_ID,
           secret: SERVICE_ACCOUNT_CREDENTIALS,
-          privateProvider: privateProvider({
-            base_url: baseUrl,
-            request_format: 'vertex-anthropic',
-            api_kinds: ['messages'],
-            client_provider: 'anthropic',
+          privateProvider: {
+            type: 'vertex',
+            credentials_type: 'service_account',
+            name: 'Acme',
+            project: 'acme-project',
+            location: 'global',
             models: [
               {
                 id: 'claude',
                 internal_id: 'claude-sonnet-4-5@20250929',
+                family: 'claude',
+                context_length: 1000,
+                max_completion_tokens: 10,
+              },
+              {
+                id: 'gemini',
+                internal_id: 'gemini-3.5-flash',
+                family: 'gemini',
                 context_length: 1000,
                 max_completion_tokens: 10,
               },
             ],
-          }),
+          },
         },
       ]);
-      const model = `${PRIVATE_PROVIDER_ID}/claude`;
 
-      const result = await getProvider(
-        getProviderInput({
-          requestedModel: model,
-          request: {
-            kind: 'messages',
-            body: { model, messages: [], max_tokens: 16, stream },
-          },
-          user,
-          organizationId,
-          isDirectByokProviderAllowed: async () => true,
-        })
-      );
+      const serve = async (id: string, apiKind: GatewayChatApiKind) => {
+        const model = `${PRIVATE_PROVIDER_ID}/${id}`;
+        const requested = request(model, apiKind);
+        requested.body.stream = stream;
+        return onlyRoute(
+          await getProvider(
+            getProviderInput({
+              requestedModel: model,
+              request: requested,
+              user,
+              organizationId,
+              isDirectByokProviderAllowed: async () => true,
+            })
+          )
+        );
+      };
 
-      expect(await onlyRoute(result)).toMatchObject({
+      expect(await serve('claude', 'messages')).toMatchObject({
         provider: {
           type: 'direct-byok',
-          apiUrl: `${baseUrl}/publishers/anthropic/models/claude-sonnet-4-5@20250929:${stream ? 'streamRawPredict' : 'rawPredict'}`,
+          apiUrl: `${locationUrl}/publishers/anthropic/models/claude-sonnet-4-5@20250929:${stream ? 'streamRawPredict' : 'rawPredict'}`,
           disableUrlSuffix: true,
           apiKey: 'vertex-access-token',
           supportedChatApis: ['messages'],
         },
       });
-      jest.mocked(getGoogleServiceAccountAccessToken).mockClear();
+      expect(await serve('gemini', 'chat_completions')).toMatchObject({
+        provider: {
+          type: 'direct-byok',
+          apiUrl: `${locationUrl}/endpoints/openapi`,
+          disableUrlSuffix: false,
+          apiKey: 'vertex-access-token',
+          supportedChatApis: ['chat_completions'],
+        },
+      });
+      jest.mocked(getGoogleServiceAccountAccessToken).mockReset();
     }
   );
+
+  test('serves a Bedrock model from its endpoint in the region of the provider', async () => {
+    const user = await insertTestUser();
+    const organizationId = await organizationWithKeys(user, [
+      {
+        providerId: PRIVATE_PROVIDER_ID,
+        secret: JSON.stringify({
+          type: 'aws_bedrock',
+          access_key_id: 'AKIA',
+          secret_access_key: 'secret',
+        }),
+        privateProvider: {
+          type: 'bedrock',
+          credentials_type: 'aws_bedrock',
+          name: 'Acme',
+          region: 'eu-west-1',
+          models: [
+            {
+              id: 'claude',
+              internal_id: 'global.anthropic.claude-sonnet-4-6',
+              endpoint: 'runtime-anthropic',
+              context_length: 1000,
+              max_completion_tokens: 10,
+            },
+          ],
+        },
+      },
+    ]);
+
+    const { result } = await route(user, organizationId, `${PRIVATE_PROVIDER_ID}/claude`, {
+      apiKind: 'messages',
+    });
+
+    expect(await onlyRoute(result)).toMatchObject({
+      provider: {
+        type: 'direct-byok',
+        apiUrl: 'https://bedrock-runtime.eu-west-1.amazonaws.com/anthropic/v1',
+        awsBedrock: { access_key_id: 'AKIA', region: 'eu-west-1' },
+        supportedChatApis: ['messages'],
+      },
+    });
+  });
 
   test('refuses a bespoke id of a catalog-mode private provider, naming the catalog id', async () => {
     const user = await insertTestUser();
@@ -454,25 +570,22 @@ describe('getProvider for a private provider model id', () => {
 
   test('applies the stored request URL, headers and body options', async () => {
     const user = await insertTestUser();
-    const base = privateProvider();
+    const url =
+      'https://acme.openai.azure.com/openai/deployments/coder/chat/completions?api-version=2025-04-01';
     const organizationId = await organizationWithKeys(user, [
       {
         providerId: PRIVATE_PROVIDER_ID,
-        privateProvider: privateProvider({
-          base_url: 'https://acme.openai.azure.com/openai/v1?api-version=preview',
-          extra_headers: { 'OpenAI-Project': 'proj-1' },
-          extra_body: { temperature: 0.2 },
-          remove_from_body: ['stream_options'],
-          reasoning_effort_map: { xhigh: 'high' },
-          models: [
-            {
-              ...base.models[0],
-              base_url:
-                'https://acme.openai.azure.com/openai/deployments/coder/chat/completions?api-version=2025-04-01',
-              disable_url_suffix: true,
-            },
-          ],
-        }),
+        privateProvider: {
+          ...privateProvider({
+            extra_headers: { 'OpenAI-Project': 'proj-1' },
+            extra_body: { temperature: 0.2 },
+            remove_from_body: ['stream_options'],
+            reasoning_effort_map: { xhigh: 'high' },
+          }),
+          type: 'custom',
+          base_url: url,
+          disable_url_suffix: true,
+        },
       },
     ]);
 
@@ -480,8 +593,7 @@ describe('getProvider for a private provider model id', () => {
 
     const served = await onlyRoute(result);
     expect(served.provider).toMatchObject({
-      apiUrl:
-        'https://acme.openai.azure.com/openai/deployments/coder/chat/completions?api-version=2025-04-01',
+      apiUrl: url,
       apiUrlOverrides: {},
       disableUrlSuffix: true,
     });
@@ -512,16 +624,42 @@ describe('getProvider for a private provider model id', () => {
     });
     expect(extraHeaders).toEqual({ 'openai-project': 'proj-1' });
   });
+
+  test('renames max_tokens for an OpenAI-compatible provider only', async () => {
+    const user = await insertTestUser();
+    const served = async (privateProviders: ByokPrivateProviderDefinition) => {
+      const organizationId = await organizationWithKeys(user, [
+        { providerId: PRIVATE_PROVIDER_ID, privateProvider: privateProviders },
+      ]);
+      const { result } = await route(user, organizationId, `${PRIVATE_PROVIDER_ID}/acme/coder`);
+      const provider = (await onlyRoute(result)).provider;
+      const body: Record<string, unknown> = { model: 'x', messages: [], max_tokens: 16 };
+      await provider.transformRequest({
+        provider,
+        model: `${PRIVATE_PROVIDER_ID}/acme/coder`,
+        request: { kind: 'chat_completions', body } as unknown as GatewayRequest,
+        originalHeaders: EmptyFraudDetectionHeaders,
+        extraHeaders: {},
+        userByok: null,
+        kilo_user_id: user.id,
+        organization_id: organizationId,
+        session_id: null,
+      });
+      return body;
+    };
+
+    expect(await served(privateProvider())).toMatchObject({ max_completion_tokens: 16 });
+    expect(
+      await served({ ...privateProvider(), type: 'custom', disable_url_suffix: false })
+    ).toMatchObject({ max_tokens: 16 });
+  });
 });
 
 describe('getProvider for private provider models that set their own catalog mode', () => {
   function mixedProvider() {
     const base = privateProvider();
     return privateProvider({
-      models: [
-        { ...base.models[0], base_url: 'https://other.acme.example/v2' },
-        { ...base.models[1], serve_catalog_models: true },
-      ],
+      models: [base.models[0], { ...base.models[1], serve_catalog_models: true }],
     });
   }
 
@@ -549,7 +687,7 @@ describe('getProvider for private provider models that set their own catalog mod
       catalogModelId: CATALOG_MODEL,
     });
     expect(await onlyRoute(bespoke.result)).toMatchObject({
-      provider: { type: 'direct-byok', apiUrl: 'https://other.acme.example/v2' },
+      provider: { type: 'direct-byok', apiUrl: 'https://llm.acme.example/v1' },
       bypassAccessCheck: true,
     });
   });
@@ -683,7 +821,7 @@ describe('getProvider for a catalog id a private provider serves in catalog mode
     const organizationId = await organizationWithKeys(user, [
       {
         providerId: PRIVATE_PROVIDER_ID,
-        privateProvider: privateProvider(),
+        privateProvider: serviceAccountProvider(),
         catalogMode: true,
         priority: 0,
         secret: SERVICE_ACCOUNT_CREDENTIALS,
@@ -716,7 +854,7 @@ describe('getProvider for a catalog id a private provider serves in catalog mode
     const organizationId = await organizationWithKeys(user, [
       {
         providerId: PRIVATE_PROVIDER_ID,
-        privateProvider: privateProvider(),
+        privateProvider: serviceAccountProvider(),
         catalogMode: true,
         secret: SERVICE_ACCOUNT_CREDENTIALS,
       },

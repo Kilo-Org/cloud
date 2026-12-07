@@ -19,53 +19,197 @@ import {
   supportsCatalogMode,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import { isByokPrivateModelId } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider';
+import { getGoogleServiceAccountAccessToken } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/google-service-account';
 import {
   createByokPrivateProviderDirectProvider,
   InvalidByokPrivateProviderCredentialsError,
+  resolveByokPrivateProviderUpstreamAuth,
 } from './direct-provider';
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-llm/google-service-account', () => ({
+  getGoogleServiceAccountAccessToken: jest.fn(async () => 'vertex-access-token'),
+}));
 
 const PROVIDER_ID = 'private-a1b2c3d4e5';
 const API_KEY: ByokPrivateProviderCredentials = { type: 'api_key', api_key: 'key' };
+const AWS_KEYS: ByokPrivateProviderCredentials = {
+  type: 'aws_bedrock',
+  access_key_id: 'AKIA',
+  secret_access_key: 'secret',
+};
+const SERVICE_ACCOUNT: ByokPrivateProviderCredentials = {
+  type: 'service_account',
+  project_id: 'acme-project',
+  private_key_id: 'key-id',
+  private_key: 'private-key',
+  client_email: 'gateway@acme-project.iam.gserviceaccount.com',
+  client_id: 'client-id',
+  auth_uri: 'https://accounts.google.com/o/oauth2/auth',
+  token_uri: 'https://oauth2.googleapis.com/token',
+  auth_provider_x509_cert_url: 'https://www.googleapis.com/oauth2/v1/certs',
+  client_x509_cert_url: 'https://www.googleapis.com/robot/v1/metadata/x509/gateway',
+};
 
-function definition(
-  overrides: Partial<ByokPrivateProviderDefinition> = {}
-): ByokPrivateProviderDefinition {
+type DefinitionOf<T extends ByokPrivateProviderDefinition['type']> = Extract<
+  ByokPrivateProviderDefinition,
+  { type: T }
+>;
+
+const MODEL_SIZE = { context_length: 1000, max_completion_tokens: 100 };
+
+/** A custom provider, which has every standard setting and none of the type-specific behavior. */
+function definition(overrides: Partial<DefinitionOf<'custom'>> = {}): DefinitionOf<'custom'> {
   return {
+    type: 'custom',
+    credentials_type: 'api_key',
     name: 'Acme',
     base_url: 'https://llm.acme.example/v1',
     api_kinds: ['chat_completions', 'messages'],
-    client_provider: 'openrouter',
+    client_api: 'chat_completions',
     reasoning_format: 'reasoning-content',
+    send_prompt_cache_key: false,
+    disable_url_suffix: false,
+    models: [{ id: 'acme/coder', internal_id: 'Acme Coder/v2', ...MODEL_SIZE }],
+    ...overrides,
+  };
+}
+
+function openAiDefinition(
+  overrides: Partial<DefinitionOf<'openai-compatible'>> = {}
+): DefinitionOf<'openai-compatible'> {
+  return {
+    type: 'openai-compatible',
+    credentials_type: 'api_key',
+    name: 'Acme',
+    base_url: 'https://llm.acme.example/v1',
+    api_kinds: ['chat_completions'],
+    client_api: 'chat_completions',
+    reasoning_format: 'reasoning-content',
+    send_prompt_cache_key: false,
+    models: [{ id: 'acme/coder', internal_id: 'Acme Coder/v2', ...MODEL_SIZE }],
+    ...overrides,
+  };
+}
+
+function azureDefinition(overrides: Partial<DefinitionOf<'azure'>> = {}): DefinitionOf<'azure'> {
+  return {
+    ...openAiDefinition(),
+    type: 'azure',
+    credentials_type: 'api_key',
+    base_url: 'https://acme.openai.azure.com/openai/v1',
+    ...overrides,
+  };
+}
+
+function anthropicDefinition(
+  overrides: Partial<DefinitionOf<'anthropic-compatible'>> = {}
+): DefinitionOf<'anthropic-compatible'> {
+  return {
+    type: 'anthropic-compatible',
+    credentials_type: 'x-api-key',
+    name: 'Acme',
+    base_url: 'https://llm.acme.example/anthropic',
+    models: [{ id: 'acme/coder', internal_id: 'Acme Coder/v2', ...MODEL_SIZE }],
+    ...overrides,
+  };
+}
+
+function mistralDefinition(
+  overrides: Partial<DefinitionOf<'mistral'>> = {}
+): DefinitionOf<'mistral'> {
+  return {
+    type: 'mistral',
+    credentials_type: 'api_key',
+    name: 'Acme',
+    base_url: 'https://api.mistral.ai/v1',
+    models: [{ id: 'acme/coder', internal_id: 'mistral-small-latest', ...MODEL_SIZE }],
+    ...overrides,
+  };
+}
+
+function bedrockDefinition(
+  overrides: Partial<DefinitionOf<'bedrock'>> = {}
+): DefinitionOf<'bedrock'> {
+  return {
+    type: 'bedrock',
+    credentials_type: 'aws_bedrock',
+    name: 'Acme',
+    region: 'eu-west-1',
     models: [
       {
-        id: 'acme/coder',
-        internal_id: 'Acme Coder/v2',
-        context_length: 1000,
-        max_completion_tokens: 100,
+        id: 'claude',
+        internal_id: 'global.anthropic.claude-sonnet-4-6',
+        endpoint: 'runtime-anthropic',
+        ...MODEL_SIZE,
       },
+      { id: 'glm', internal_id: 'zai.glm-5', endpoint: 'mantle-chat', ...MODEL_SIZE },
+      { id: 'gpt', internal_id: 'openai.gpt-5.5', endpoint: 'mantle-openai', ...MODEL_SIZE },
     ],
     ...overrides,
   };
 }
 
-async function firstModel(privateProvider: ByokPrivateProviderDefinition) {
-  const [model] = await createByokPrivateProviderDirectProvider(
+const VERTEX_BASE_URL =
+  'https://us-central1-aiplatform.googleapis.com/v1/projects/acme-project/locations/us-central1';
+
+function vertexDefinition(overrides: Partial<DefinitionOf<'vertex'>> = {}): DefinitionOf<'vertex'> {
+  return {
+    type: 'vertex',
+    credentials_type: 'service_account',
+    name: 'Acme',
+    project: 'acme-project',
+    location: 'us-central1',
+    models: [
+      {
+        id: 'claude-sonnet',
+        internal_id: 'claude-sonnet-5-5@default',
+        family: 'claude',
+        ...MODEL_SIZE,
+      },
+      { id: 'mistral-medium', internal_id: 'mistral-medium-3', family: 'mistral', ...MODEL_SIZE },
+      { id: 'gemini', internal_id: 'gemini-2.5-flash', family: 'gemini', ...MODEL_SIZE },
+      { id: 'glm', internal_id: 'zai-org/glm-5.2-maas', family: 'other', ...MODEL_SIZE },
+      { id: 'grok', internal_id: 'xai/grok-4', family: 'other-responses', ...MODEL_SIZE },
+    ],
+    ...overrides,
+  };
+}
+
+async function modelOf(privateProvider: ByokPrivateProviderDefinition, id?: string) {
+  const models = await createByokPrivateProviderDirectProvider(
     PROVIDER_ID,
     privateProvider
   ).models();
-  if (!model) throw new Error('expected a model');
+  const model = id ? models.find(candidate => candidate.id === id) : models[0];
+  if (!model) throw new Error(`expected model ${id ?? 'at all'}`);
   return model;
 }
 
-async function transform(privateProvider: ByokPrivateProviderDefinition, request: GatewayRequest) {
+async function resolve(
+  privateProvider: ByokPrivateProviderDefinition,
+  credentials: ByokPrivateProviderCredentials,
+  options: { id?: string; stream?: boolean } = {}
+) {
+  const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
+  return provider.resolveUpstream({
+    credential: JSON.stringify(credentials),
+    model: await modelOf(privateProvider, options.id),
+    stream: options.stream ?? false,
+  });
+}
+
+async function transform(
+  privateProvider: ByokPrivateProviderDefinition,
+  request: GatewayRequest,
+  id = 'acme/coder'
+) {
   const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
   const gatewayProvider = { type: 'direct-byok' } as Provider;
   applyTrackingIds(request, gatewayProvider, 'user-1', 'task-1');
   const extraHeaders: Record<string, string> = {};
-  const directByokModel = await firstModel(privateProvider);
   provider.transformRequest({
     provider: { ...gatewayProvider, apiKey: 'synthetic-private-provider-key' },
-    model: `${PROVIDER_ID}/acme/coder`,
+    model: `${PROVIDER_ID}/${id}`,
     request,
     originalHeaders: EmptyFraudDetectionHeaders,
     extraHeaders,
@@ -73,7 +217,7 @@ async function transform(privateProvider: ByokPrivateProviderDefinition, request
     kilo_user_id: 'user-1',
     organization_id: 'org-1',
     session_id: null,
-    directByokModel,
+    directByokModel: await modelOf(privateProvider, id),
   });
   return { body: request.body as Record<string, unknown>, extraHeaders };
 }
@@ -119,14 +263,12 @@ describe('createByokPrivateProviderDirectProvider', () => {
   it('serves a model under its upstream id over the APIs it lists', async () => {
     const privateProvider = definition();
     const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
-    const model = await firstModel(privateProvider);
+    const model = await modelOf(privateProvider);
 
     expect(getDirectByokUpstreamModelId(provider, model)).toBe('Acme Coder/v2');
     expect(getDirectByokModelChatApis(provider, model)).toEqual(['chat_completions', 'messages']);
     expect(provider.getModelChatApi?.(model)).toBe('chat_completions');
-    await expect(
-      provider.resolveUpstream({ credential: JSON.stringify(API_KEY), model, stream: false })
-    ).resolves.toEqual({
+    await expect(resolve(privateProvider, API_KEY)).resolves.toEqual({
       apiUrl: 'https://llm.acme.example/v1',
       apiUrlOverrides: {},
       disableUrlSuffix: false,
@@ -137,32 +279,54 @@ describe('createByokPrivateProviderDirectProvider', () => {
     });
   });
 
-  it('uses the model overrides of the private provider defaults', async () => {
-    const base = definition();
-    const privateProvider = definition({
-      models: [
-        {
-          ...base.models[0],
-          base_url: 'https://other.acme.example/openai/v1',
-          api_kinds: ['responses'],
-          client_provider: 'openai',
-          reasoning_format: 'reasoning-details',
-        },
-      ],
+  it('uses the client API of the private provider', async () => {
+    const privateProvider = openAiDefinition({
+      api_kinds: ['chat_completions', 'responses'],
+      client_api: 'responses',
+      reasoning_format: 'reasoning-details',
     });
     const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
-    const model = await firstModel(privateProvider);
 
-    expect(provider.getModelChatApi?.(model)).toBe('responses');
-    const upstream = await provider.resolveUpstream({
-      credential: JSON.stringify(API_KEY),
-      model,
-      stream: false,
-    });
-    expect(upstream).toMatchObject({
-      apiUrl: 'https://other.acme.example/openai/v1',
-      supportedChatApis: ['responses'],
+    expect(provider.getModelChatApi?.(await modelOf(privateProvider))).toBe('responses');
+    await expect(resolve(privateProvider, API_KEY)).resolves.toMatchObject({
+      supportedChatApis: ['chat_completions', 'responses'],
       responseTransforms: null,
+    });
+  });
+
+  it('serves every model of an Anthropic-compatible provider over Messages', async () => {
+    const privateProvider = anthropicDefinition();
+    const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
+    const model = await modelOf(privateProvider);
+
+    expect(provider.getModelChatApi?.(model)).toBe('messages');
+    expect(getDirectByokModelChatApis(provider, model)).toEqual(['messages']);
+    await expect(resolve(privateProvider, { type: 'x-api-key', api_key: 'key' })).resolves.toEqual({
+      apiUrl: 'https://llm.acme.example/anthropic',
+      apiUrlOverrides: {},
+      disableUrlSuffix: false,
+      apiKey: 'key',
+      apiKeyHeader: 'x-api-key',
+      supportedChatApis: ['messages'],
+      responseTransforms: null,
+    });
+  });
+
+  it('serves Mistral models over Chat Completions, with thinking only for reasoning models', async () => {
+    const privateProvider = mistralDefinition({
+      models: [
+        { id: 'small', internal_id: 'mistral-small-latest', ...MODEL_SIZE },
+        { id: 'magistral', internal_id: 'magistral-medium', flags: ['reasoning'], ...MODEL_SIZE },
+      ],
+    });
+
+    await expect(resolve(privateProvider, API_KEY, { id: 'small' })).resolves.toMatchObject({
+      apiUrl: 'https://api.mistral.ai/v1',
+      supportedChatApis: ['chat_completions'],
+      responseTransforms: 'reasoning-content',
+    });
+    await expect(resolve(privateProvider, API_KEY, { id: 'magistral' })).resolves.toMatchObject({
+      responseTransforms: 'mistral-thinking',
     });
   });
 
@@ -184,34 +348,83 @@ describe('createByokPrivateProviderDirectProvider', () => {
     expect(provider.catalogModeOverride?.({ id: 'c' })).toBeUndefined();
   });
 
-  it('authenticates with an x-api-key header or AWS SigV4', async () => {
-    const privateProvider = definition();
-    const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
-    const model = await firstModel(privateProvider);
-    const resolve = (credentials: ByokPrivateProviderCredentials) =>
-      provider.resolveUpstream({ credential: JSON.stringify(credentials), model, stream: false });
-
-    await expect(resolve({ type: 'x-api-key', api_key: 'key' })).resolves.toMatchObject({
-      apiKey: 'key',
-      apiKeyHeader: 'x-api-key',
+  describe('credentials', () => {
+    it.each([
+      ['x-api-key', anthropicDefinition(), { type: 'x-api-key', api_key: 'key' }, 'x-api-key'],
+      ['api_key', anthropicDefinition({ credentials_type: 'api_key' }), API_KEY, null],
+    ] as const)('authenticates with %s', async (_type, privateProvider, credentials, header) => {
+      await expect(resolve(privateProvider, credentials)).resolves.toMatchObject({
+        apiKey: 'key',
+        apiKeyHeader: header,
+      });
     });
-    const bedrock = {
-      type: 'aws_bedrock' as const,
-      region: 'us-east-1',
-      access_key_id: 'AKIA',
-      secret_access_key: 'secret',
-    };
-    await expect(resolve(bedrock)).resolves.toMatchObject({ apiKey: '', awsBedrock: bedrock });
-  });
 
-  it('refuses credentials that do not parse', async () => {
-    const privateProvider = definition();
-    const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
-    const model = await firstModel(privateProvider);
+    it('signs AWS access keys for the region of the Bedrock provider', async () => {
+      const upstream = await resolve(bedrockDefinition(), AWS_KEYS);
 
-    await expect(
-      provider.resolveUpstream({ credential: 'not json', model, stream: false })
-    ).rejects.toBeInstanceOf(InvalidByokPrivateProviderCredentialsError);
+      expect(upstream).toMatchObject({
+        apiKey: '',
+        awsBedrock: { access_key_id: 'AKIA', secret_access_key: 'secret', region: 'eu-west-1' },
+      });
+    });
+
+    it('ignores a region stored with AWS access keys', async () => {
+      const upstream = await resolve(bedrockDefinition(), {
+        ...AWS_KEYS,
+        region: 'us-east-1',
+      } as ByokPrivateProviderCredentials);
+
+      expect(upstream).toMatchObject({ awsBedrock: { region: 'eu-west-1' } });
+    });
+
+    it('sends a Bedrock API key as a bearer token', async () => {
+      await expect(
+        resolve(bedrockDefinition({ credentials_type: 'api_key' }), API_KEY)
+      ).resolves.toMatchObject({ apiKey: 'key', apiKeyHeader: null });
+    });
+
+    it('authenticates a Vertex AI provider with an access token of the service account', async () => {
+      await expect(resolve(vertexDefinition(), SERVICE_ACCOUNT)).resolves.toMatchObject({
+        apiKey: 'vertex-access-token',
+        apiKeyHeader: null,
+      });
+      expect(getGoogleServiceAccountAccessToken).toHaveBeenCalledWith(SERVICE_ACCOUNT);
+    });
+
+    it('refuses AWS access keys for a connection that is not Amazon Bedrock', async () => {
+      await expect(
+        resolveByokPrivateProviderUpstreamAuth(AWS_KEYS, { type: 'custom' })
+      ).rejects.toThrow('AWS access keys need an Amazon Bedrock region');
+      await expect(
+        resolveByokPrivateProviderUpstreamAuth(AWS_KEYS, { type: 'bedrock' })
+      ).rejects.toThrow('AWS access keys need an Amazon Bedrock region');
+    });
+
+    it('refuses credentials that do not parse', async () => {
+      const privateProvider = definition();
+      const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
+      const model = await modelOf(privateProvider);
+
+      await expect(
+        provider.resolveUpstream({ credential: 'not json', model, stream: false })
+      ).rejects.toBeInstanceOf(InvalidByokPrivateProviderCredentialsError);
+    });
+
+    it.each([
+      ['an x-api-key for an api_key definition', definition(), { type: 'x-api-key', api_key: 'k' }],
+      ['an api_key for an x-api-key definition', anthropicDefinition(), API_KEY],
+      ['AWS access keys for a custom definition', definition(), AWS_KEYS],
+      ['an API key for a Bedrock definition of AWS keys', bedrockDefinition(), API_KEY],
+      ['an API key for a Vertex AI definition', vertexDefinition(), API_KEY],
+      ['a service account for an api_key definition', definition(), SERVICE_ACCOUNT],
+    ] as const)(
+      'refuses %s as invalid credentials',
+      async (_name, privateProvider, credentials) => {
+        await expect(resolve(privateProvider, credentials)).rejects.toBeInstanceOf(
+          InvalidByokPrivateProviderCredentialsError
+        );
+      }
+    );
   });
 
   it('removes the tracking ids Kilo adds', async () => {
@@ -221,21 +434,20 @@ describe('createByokPrivateProviderDirectProvider', () => {
     expect(body).not.toHaveProperty('safety_identifier');
   });
 
-  it('sends the prompt cache key only where the private provider or model turns it on', async () => {
-    const base = definition();
-    const withModel = (send_prompt_cache_key: boolean | undefined) =>
-      definition({
-        send_prompt_cache_key: true,
-        models: [{ ...base.models[0], send_prompt_cache_key }],
-      });
+  it('sends the prompt cache key only where the private provider turns it on', async () => {
+    const send = (privateProvider: ByokPrivateProviderDefinition) =>
+      transform(privateProvider, chatRequest());
 
-    expect((await transform(base, chatRequest())).body).not.toHaveProperty('prompt_cache_key');
-    expect((await transform(withModel(undefined), chatRequest())).body.prompt_cache_key).toEqual(
+    expect((await send(definition())).body).not.toHaveProperty('prompt_cache_key');
+    expect((await send(definition({ send_prompt_cache_key: true }))).body.prompt_cache_key).toEqual(
       expect.any(String)
     );
-    expect((await transform(withModel(false), chatRequest())).body).not.toHaveProperty(
-      'prompt_cache_key'
-    );
+    expect(
+      (await send(openAiDefinition({ send_prompt_cache_key: true }))).body.prompt_cache_key
+    ).toEqual(expect.any(String));
+    for (const privateProvider of [mistralDefinition(), anthropicDefinition()]) {
+      expect((await send(privateProvider)).body).not.toHaveProperty('prompt_cache_key');
+    }
   });
 
   it('drops metadata.user_id and the metadata it leaves empty', async () => {
@@ -257,53 +469,42 @@ describe('createByokPrivateProviderDirectProvider', () => {
     expect(chatHeaders).not.toHaveProperty('anthropic-version');
   });
 
-  describe('Vertex AI request formats', () => {
-    const VERTEX_BASE_URL =
-      'https://aiplatform.googleapis.com/v1/projects/acme-project/locations/global';
-    const MISTRAL_BASE_URL =
-      'https://us-central1-aiplatform.googleapis.com/v1/projects/acme-project/locations/us-central1';
+  describe('Amazon Bedrock', () => {
+    it.each([
+      ['claude', 'https://bedrock-runtime.eu-west-1.amazonaws.com/anthropic/v1', 'messages', null],
+      ['glm', 'https://bedrock-mantle.eu-west-1.api.aws/v1', 'chat_completions', 'reasoning'],
+      ['gpt', 'https://bedrock-mantle.eu-west-1.api.aws/openai/v1', 'responses', null],
+    ] as const)(
+      'serves %s from its endpoint of the provider region',
+      async (id, apiUrl, api, transforms) => {
+        const privateProvider = bedrockDefinition();
+        const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
+        const model = await modelOf(privateProvider, id);
 
-    function vertexDefinition(): ByokPrivateProviderDefinition {
-      return definition({
-        base_url: `${VERTEX_BASE_URL}/endpoints/openapi`,
-        api_kinds: ['chat_completions'],
-        models: [
-          {
-            id: 'claude-sonnet',
-            internal_id: 'claude-sonnet-5-5@default',
-            context_length: 1000,
-            max_completion_tokens: 100,
-            base_url: VERTEX_BASE_URL,
-            request_format: 'vertex-anthropic',
-            api_kinds: ['messages'],
-            client_provider: 'anthropic',
-          },
-          {
-            id: 'mistral-medium',
-            internal_id: 'mistral-medium-3',
-            context_length: 1000,
-            max_completion_tokens: 100,
-            base_url: MISTRAL_BASE_URL,
-            request_format: 'vertex-mistral',
-          },
-          {
-            id: 'gemini',
-            internal_id: 'google/gemini-2.5-flash',
-            context_length: 1000,
-            max_completion_tokens: 100,
-          },
-        ],
-      });
-    }
+        expect(provider.getModelChatApi?.(model)).toBe(api);
+        await expect(resolve(privateProvider, AWS_KEYS, { id })).resolves.toMatchObject({
+          apiUrl,
+          apiUrlOverrides: {},
+          disableUrlSuffix: false,
+          supportedChatApis: [api],
+          responseTransforms: transforms,
+        });
+      }
+    );
 
-    async function vertexModel(id: string) {
-      const privateProvider = vertexDefinition();
+    it('sends the Bedrock upstream id, and applies request options to every endpoint', async () => {
+      const privateProvider = bedrockDefinition({ extra_body: { temperature: 0.3 } });
       const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
-      const model = (await provider.models()).find(candidate => candidate.id === id);
-      if (!model) throw new Error(`expected model ${id}`);
-      return { provider, model };
-    }
 
+      expect(getDirectByokUpstreamModelId(provider, await modelOf(privateProvider, 'claude'))).toBe(
+        'global.anthropic.claude-sonnet-4-6'
+      );
+      const { body } = await transform(privateProvider, chatRequest(), 'glm');
+      expect(body.temperature).toBe(0.3);
+    });
+  });
+
+  describe('Vertex AI', () => {
     it.each([
       [
         'claude-sonnet',
@@ -318,167 +519,121 @@ describe('createByokPrivateProviderDirectProvider', () => {
       [
         'mistral-medium',
         false,
-        `${MISTRAL_BASE_URL}/publishers/mistralai/models/mistral-medium-3:rawPredict`,
+        `${VERTEX_BASE_URL}/publishers/mistralai/models/mistral-medium-3:rawPredict`,
       ],
       [
         'mistral-medium',
         true,
-        `${MISTRAL_BASE_URL}/publishers/mistralai/models/mistral-medium-3:streamRawPredict`,
+        `${VERTEX_BASE_URL}/publishers/mistralai/models/mistral-medium-3:streamRawPredict`,
       ],
     ])('sends %s (stream: %s) to its rawPredict URL', async (id, stream, apiUrl) => {
-      const { provider, model } = await vertexModel(id);
-
       await expect(
-        provider.resolveUpstream({ credential: JSON.stringify(API_KEY), model, stream })
-      ).resolves.toMatchObject({ apiUrl, disableUrlSuffix: true });
+        resolve(vertexDefinition(), SERVICE_ACCOUNT, { id, stream })
+      ).resolves.toMatchObject({
+        apiUrl,
+        apiUrlOverrides: {},
+        disableUrlSuffix: true,
+      });
     });
 
-    it('ignores the reasoning format and prompt cache key a Vertex AI model inherits', async () => {
-      const privateProvider = {
-        ...vertexDefinition(),
-        reasoning_format: 'gemini-thought' as const,
-        send_prompt_cache_key: true,
-      };
+    it('serves Claude on rawPredict and Gemini on the OpenAI-compatible endpoint of one provider', async () => {
+      const privateProvider = vertexDefinition();
       const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
-      const models = await provider.models();
-      const resolve = (id: string) => {
-        const model = models.find(candidate => candidate.id === id);
-        if (!model) throw new Error(`expected model ${id}`);
-        return provider.resolveUpstream({
-          credential: JSON.stringify(API_KEY),
-          model,
-          stream: false,
-        });
-      };
+      const claude = await modelOf(privateProvider, 'claude-sonnet');
+      const gemini = await modelOf(privateProvider, 'gemini');
 
-      await expect(resolve('claude-sonnet')).resolves.toMatchObject({ responseTransforms: null });
-      await expect(resolve('mistral-medium')).resolves.toMatchObject({ responseTransforms: null });
-      await expect(resolve('gemini')).resolves.toMatchObject({
+      expect(provider.getModelChatApi?.(claude)).toBe('messages');
+      expect(provider.getModelChatApi?.(gemini)).toBe('chat_completions');
+      expect(getDirectByokUpstreamModelId(provider, claude)).toBe('claude-sonnet-5-5@default');
+      expect(getDirectByokUpstreamModelId(provider, gemini)).toBe('google/gemini-2.5-flash');
+      await expect(
+        resolve(privateProvider, SERVICE_ACCOUNT, { id: 'gemini', stream: true })
+      ).resolves.toMatchObject({
+        apiUrl: `${VERTEX_BASE_URL}/endpoints/openapi`,
+        disableUrlSuffix: false,
+        apiKey: 'vertex-access-token',
+        supportedChatApis: ['chat_completions'],
         responseTransforms: 'gemini-thought',
       });
-
-      const request = chatRequest();
-      applyTrackingIds(request, { type: 'direct-byok' } as Provider, 'user-1', 'task-1');
-      const mistral = models.find(model => model.id === 'mistral-medium');
-      if (!mistral) throw new Error('expected model mistral-medium');
-      provider.transformRequest({
-        provider: { type: 'direct-byok', apiKey: 'synthetic-private-provider-key' } as Provider & {
-          apiKey: string;
-        },
-        model: `${PROVIDER_ID}/mistral-medium`,
-        request,
-        originalHeaders: EmptyFraudDetectionHeaders,
-        extraHeaders: {},
-        userByok: null,
-        kilo_user_id: 'user-1',
-        organization_id: 'org-1',
-        session_id: null,
-        directByokModel: mistral,
-      });
-      expect(request.body).not.toHaveProperty('prompt_cache_key');
+      await expect(
+        resolve(privateProvider, SERVICE_ACCOUNT, { id: 'claude-sonnet' })
+      ).resolves.toMatchObject({ supportedChatApis: ['messages'], responseTransforms: null });
     });
 
-    it('applies request options to Vertex AI models and keeps a base URL query', async () => {
+    it.each([
+      ['glm', 'chat_completions', 'reasoning-content', 'zai-org/glm-5.2-maas'],
+      ['grok', 'responses', null, 'xai/grok-4'],
+    ] as const)(
+      'serves %s from the OpenAI-compatible endpoint over %s',
+      async (id, api, transforms, upstreamId) => {
+        const privateProvider = vertexDefinition();
+        const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
+
+        expect(getDirectByokUpstreamModelId(provider, await modelOf(privateProvider, id))).toBe(
+          upstreamId
+        );
+        await expect(resolve(privateProvider, SERVICE_ACCOUNT, { id })).resolves.toMatchObject({
+          apiUrl: `${VERTEX_BASE_URL}/endpoints/openapi`,
+          supportedChatApis: [api],
+          responseTransforms: transforms,
+        });
+      }
+    );
+
+    it('uses the host of the global location', async () => {
+      const privateProvider = vertexDefinition({ location: 'global' });
+
+      await expect(
+        resolve(privateProvider, SERVICE_ACCOUNT, { id: 'claude-sonnet' })
+      ).resolves.toMatchObject({
+        apiUrl:
+          'https://aiplatform.googleapis.com/v1/projects/acme-project/locations/global/publishers/anthropic/models/claude-sonnet-5-5@default:rawPredict',
+      });
+    });
+
+    it('applies request options to Vertex AI models', async () => {
       const base = vertexDefinition();
-      const privateProvider: ByokPrivateProviderDefinition = {
-        ...base,
+      const privateProvider = vertexDefinition({
         models: [
           {
             ...base.models[0],
-            base_url: `${VERTEX_BASE_URL}?alt=sse`,
             extra_headers: { 'x-goog-user-project': 'billing-project' },
             extra_body: { temperature: 0.3 },
           },
         ],
-      };
-      const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
-      const model = await firstModel(privateProvider);
-
-      await expect(
-        provider.resolveUpstream({ credential: JSON.stringify(API_KEY), model, stream: true })
-      ).resolves.toMatchObject({
-        apiUrl: `${VERTEX_BASE_URL}/publishers/anthropic/models/claude-sonnet-5-5@default:streamRawPredict?alt=sse`,
-        disableUrlSuffix: true,
       });
       const request = messagesRequest();
-      const extraHeaders: Record<string, string> = {};
-      provider.transformRequest({
-        provider: { type: 'direct-byok', apiKey: 'synthetic-private-provider-key' } as Provider & {
-          apiKey: string;
-        },
-        model: 'claude-sonnet-5-5@default',
-        request,
-        originalHeaders: EmptyFraudDetectionHeaders,
-        extraHeaders,
-        userByok: null,
-        kilo_user_id: 'user-1',
-        organization_id: 'org-1',
-        session_id: null,
-        directByokModel: model,
-      });
+      const { body, extraHeaders } = await transform(privateProvider, request, 'claude-sonnet');
 
-      expect(request.body).toMatchObject({
-        temperature: 0.3,
-        anthropic_version: 'vertex-2023-10-16',
-      });
-      expect(request.body).not.toHaveProperty('model');
+      expect(body).toMatchObject({ temperature: 0.3, anthropic_version: 'vertex-2023-10-16' });
+      expect(body).not.toHaveProperty('model');
       expect(extraHeaders['x-goog-user-project']).toBe('billing-project');
     });
 
-    it('keeps the standard URL for models without a Vertex AI request format', async () => {
-      const { provider, model } = await vertexModel('gemini');
+    it('never sends the prompt cache key', async () => {
+      const { body } = await transform(vertexDefinition(), chatRequest(), 'mistral-medium');
 
-      await expect(
-        provider.resolveUpstream({ credential: JSON.stringify(API_KEY), model, stream: true })
-      ).resolves.toMatchObject({
-        apiUrl: `${VERTEX_BASE_URL}/endpoints/openapi`,
-        disableUrlSuffix: false,
-      });
-    });
-
-    it('applies a provider-level request format to models without their own', async () => {
-      const privateProvider = definition({
-        base_url: MISTRAL_BASE_URL,
-        request_format: 'vertex-mistral',
-        api_kinds: ['chat_completions'],
-        models: [
-          {
-            id: 'codestral',
-            internal_id: 'codestral-2',
-            context_length: 1000,
-            max_completion_tokens: 100,
-          },
-        ],
-      });
-      const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
-      const model = await firstModel(privateProvider);
-
-      await expect(
-        provider.resolveUpstream({ credential: JSON.stringify(API_KEY), model, stream: false })
-      ).resolves.toMatchObject({
-        apiUrl: `${MISTRAL_BASE_URL}/publishers/mistralai/models/codestral-2:rawPredict`,
-        disableUrlSuffix: true,
-      });
+      expect(body).not.toHaveProperty('prompt_cache_key');
     });
 
     it.each(['../../other', '..', '.hidden', 'claude?x', 'claude#x'])(
       'refuses the upstream id %j, which could change the path',
       async internal_id => {
-        const privateProvider = {
-          ...vertexDefinition(),
-          models: [{ ...vertexDefinition().models[0], internal_id }],
-        };
-        const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
-        const model = await firstModel(privateProvider);
+        const base = vertexDefinition();
+        const privateProvider = vertexDefinition({
+          models: [{ ...base.models[0], internal_id }],
+        });
 
-        await expect(
-          provider.resolveUpstream({ credential: JSON.stringify(API_KEY), model, stream: false })
-        ).rejects.toThrow('Invalid Vertex AI model id');
+        await expect(resolve(privateProvider, SERVICE_ACCOUNT)).rejects.toThrow(
+          'Invalid Vertex AI model id'
+        );
       }
     );
 
     async function transformVertex(id: string, request: GatewayRequest) {
-      const { provider, model } = await vertexModel(id);
+      const privateProvider = vertexDefinition();
+      const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
+      const model = await modelOf(privateProvider, id);
       const gatewayProvider = { type: 'direct-byok' } as Provider;
       applyTrackingIds(request, gatewayProvider, 'user-1', 'task-1');
       const extraHeaders: Record<string, string> = {};
@@ -524,11 +679,17 @@ describe('createByokPrivateProviderDirectProvider', () => {
         random_seed: 7,
       });
     });
+
+    it('keeps the Gemini model id with its publisher in the request body', async () => {
+      const { body } = await transformVertex('gemini', chatRequest());
+
+      expect(body.model).toBe('google/gemini-2.5-flash');
+    });
   });
 
   it('offers reasoning options for reasoning models, falling back to the upstream id', async () => {
     const base = definition();
-    const model = await firstModel(
+    const model = await modelOf(
       definition({
         models: [{ ...base.models[0], internal_id: 'claude-sonnet-4-6', flags: ['reasoning'] }],
       })
@@ -542,7 +703,7 @@ describe('createByokPrivateProviderDirectProvider', () => {
     const reasoning_options = [
       { type: 'effort' as const, values: ['low' as const, 'high' as const] },
     ];
-    const declared = await firstModel(
+    const declared = await modelOf(
       definition({
         models: [
           {
@@ -559,18 +720,10 @@ describe('createByokPrivateProviderDirectProvider', () => {
 });
 
 describe('private provider request URLs', () => {
-  async function upstreamOf(privateProvider: ByokPrivateProviderDefinition) {
-    const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
-    return provider.resolveUpstream({
-      credential: JSON.stringify(API_KEY),
-      model: await firstModel(privateProvider),
-      stream: false,
-    });
-  }
-
   it('inserts the API path before the query of a base URL', async () => {
-    const upstream = await upstreamOf(
-      definition({ base_url: 'https://acme.openai.azure.com/openai/v1?api-version=preview' })
+    const upstream = await resolve(
+      azureDefinition({ base_url: 'https://acme.openai.azure.com/openai/v1?api-version=preview' }),
+      API_KEY
     );
 
     expect(upstream).toMatchObject({
@@ -586,11 +739,12 @@ describe('private provider request URLs', () => {
     });
   });
 
-  it('uses the base URL as the full request URL when the API path is turned off', async () => {
+  it('uses the base URL as the full request URL of a custom provider that turns the API path off', async () => {
     const base_url =
       'https://acme.openai.azure.com/openai/deployments/gpt/chat/completions?api-version=2025-04-01';
-    const upstream = await upstreamOf(
-      definition({ base_url, api_kinds: ['chat_completions'], disable_url_suffix: true })
+    const upstream = await resolve(
+      definition({ base_url, api_kinds: ['chat_completions'], disable_url_suffix: true }),
+      API_KEY
     );
 
     expect(upstream).toMatchObject({
@@ -600,14 +754,10 @@ describe('private provider request URLs', () => {
     });
   });
 
-  it('lets a model turn the full request URL off', async () => {
-    const base = definition();
-    const upstream = await upstreamOf(
-      definition({
-        disable_url_suffix: true,
-        api_kinds: ['chat_completions'],
-        models: [{ ...base.models[0], disable_url_suffix: false }],
-      })
+  it('does not use the base URL of another type as a full request URL', async () => {
+    const upstream = await resolve(
+      openAiDefinition({ base_url: 'https://llm.acme.example/v1' }),
+      API_KEY
     );
 
     expect(upstream).toMatchObject({ apiUrlOverrides: {}, disableUrlSuffix: false });
@@ -650,7 +800,7 @@ describe('private provider request options', () => {
       kilo_user_id: 'user-1',
       organization_id: 'org-1',
       session_id: null,
-      directByokModel: await firstModel(privateProvider),
+      directByokModel: await modelOf(privateProvider),
     });
 
     expect(extraHeaders['anthropic-beta']).toBe('gateway-flag,context-1m');
@@ -772,29 +922,16 @@ describe('private provider request options', () => {
 
 describe('Claude models of a private provider', () => {
   // The organization names the model freely; only the upstream id says it is Claude Sonnet 5.5.
-  const claudeDefinition = (): ByokPrivateProviderDefinition =>
-    definition({
-      api_kinds: ['messages'],
-      client_provider: 'anthropic',
-      models: [
-        {
-          id: 'prod-sonnet',
-          internal_id: 'claude-sonnet-5-5',
-          context_length: 1000,
-          max_completion_tokens: 100,
-        },
-      ],
+  const claudeDefinition = () =>
+    anthropicDefinition({
+      models: [{ id: 'prod-sonnet', internal_id: 'claude-sonnet-5-5', ...MODEL_SIZE }],
     });
 
   async function gatewayProvider(servesCatalogId: boolean) {
     const privateProvider = claudeDefinition();
     const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
-    const model = await firstModel(privateProvider);
-    const upstream = await provider.resolveUpstream({
-      credential: JSON.stringify(API_KEY),
-      model,
-      stream: false,
-    });
+    const model = await modelOf(privateProvider);
+    const upstream = await resolve(privateProvider, { type: 'x-api-key', api_key: 'key' });
     return createDirectByokGatewayProvider(provider, model, upstream, { servesCatalogId });
   }
 
@@ -832,28 +969,49 @@ describe('Claude models of a private provider', () => {
   });
 });
 
-describe('OpenAI models of a private provider', () => {
-  async function chatBody(internalId: string, body: Record<string, unknown>) {
-    const privateProvider = definition({
-      models: [
-        { id: 'prod-chat', internal_id: internalId, context_length: 1, max_completion_tokens: 1 },
-      ],
-    });
+describe('max_tokens of Chat Completions requests to a private provider', () => {
+  const MODEL_ID = 'prod-chat';
+
+  type Case = {
+    privateProvider: ByokPrivateProviderDefinition;
+    credentials: ByokPrivateProviderCredentials;
+  };
+
+  function withInternalId(
+    internalId: string
+  ): Record<'openai-compatible' | 'azure' | 'custom' | 'mistral' | 'bedrock' | 'vertex', Case> {
+    const model = { id: MODEL_ID, internal_id: internalId, ...MODEL_SIZE };
+    return {
+      'openai-compatible': {
+        privateProvider: openAiDefinition({ models: [model] }),
+        credentials: API_KEY,
+      },
+      azure: { privateProvider: azureDefinition({ models: [model] }), credentials: API_KEY },
+      custom: { privateProvider: definition({ models: [model] }), credentials: API_KEY },
+      mistral: { privateProvider: mistralDefinition({ models: [model] }), credentials: API_KEY },
+      bedrock: {
+        privateProvider: bedrockDefinition({ models: [{ ...model, endpoint: 'mantle-chat' }] }),
+        credentials: AWS_KEYS,
+      },
+      vertex: {
+        privateProvider: vertexDefinition({ models: [{ ...model, family: 'other' }] }),
+        credentials: SERVICE_ACCOUNT,
+      },
+    };
+  }
+
+  async function chatBody({ privateProvider, credentials }: Case, body: Record<string, unknown>) {
     const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
-    const model = await firstModel(privateProvider);
-    const upstream = await provider.resolveUpstream({
-      credential: JSON.stringify(API_KEY),
-      model,
-      stream: false,
-    });
+    const model = await modelOf(privateProvider);
+    const upstream = await resolve(privateProvider, credentials);
     const gatewayProvider = createDirectByokGatewayProvider(provider, model, upstream);
     const request: GatewayRequest = {
       kind: 'chat_completions',
-      body: { model: `${PROVIDER_ID}/prod-chat`, messages: [], ...body },
+      body: { model: `${PROVIDER_ID}/${MODEL_ID}`, messages: [], ...body },
     };
     await gatewayProvider.transformRequest({
       provider: gatewayProvider,
-      model: `${PROVIDER_ID}/prod-chat`,
+      model: `${PROVIDER_ID}/${MODEL_ID}`,
       request,
       originalHeaders: EmptyFraudDetectionHeaders,
       extraHeaders: {},
@@ -866,40 +1024,54 @@ describe('OpenAI models of a private provider', () => {
   }
 
   // OpenAI and Azure reject `max_tokens` for reasoning models: "Use 'max_completion_tokens' instead".
-  it.each(['gpt-5.4-nano', 'openai/gpt-6.2-sol'])(
-    'sends max_tokens to %s as max_completion_tokens',
-    async internalId => {
-      const body = await chatBody(internalId, { max_tokens: 256 });
+  // Their provider types decide this, whatever the model is called.
+  it.each(['openai-compatible', 'azure'] as const)(
+    'sends max_tokens of a %s provider as max_completion_tokens, whatever the model id',
+    async type => {
+      for (const internalId of ['gpt-5.4-nano', 'openai/gpt-oss-120b', 'Acme Coder/v2']) {
+        const body = await chatBody(withInternalId(internalId)[type], { max_tokens: 256 });
 
-      expect(body).toMatchObject({ max_completion_tokens: 256 });
-      expect(body).not.toHaveProperty('max_tokens');
+        expect(body).toMatchObject({ max_completion_tokens: 256 });
+        expect(body).not.toHaveProperty('max_tokens');
+      }
     }
   );
 
   it('keeps a max_completion_tokens the client set', async () => {
-    const body = await chatBody('gpt-5.4-nano', { max_tokens: 256, max_completion_tokens: 64 });
+    const body = await chatBody(withInternalId('gpt-5.4-nano')['openai-compatible'], {
+      max_tokens: 256,
+      max_completion_tokens: 64,
+    });
 
     expect(body).toMatchObject({ max_completion_tokens: 64 });
     expect(body).not.toHaveProperty('max_tokens');
   });
 
-  // Open-weight servers such as vLLM and Mistral's API serve these and take max_tokens.
-  it.each(['openai/gpt-oss-120b', 'mistral-small-latest', 'Acme Coder/v2'])(
-    'keeps max_tokens for %s',
-    async internalId => {
-      const body = await chatBody(internalId, { max_tokens: 256 });
+  // Open-weight servers and Mistral's API take max_tokens, even for models named like OpenAI's.
+  it.each(['custom', 'mistral', 'bedrock', 'vertex'] as const)(
+    'keeps max_tokens of a %s provider, even for an OpenAI model id',
+    async type => {
+      for (const internalId of ['gpt-5.4-nano', 'openai/gpt-6.2-sol', 'Acme Coder/v2']) {
+        const body = await chatBody(withInternalId(internalId)[type], { max_tokens: 256 });
 
-      expect(body).toMatchObject({ max_tokens: 256 });
-      expect(body).not.toHaveProperty('max_completion_tokens');
+        expect(body).toMatchObject({ max_tokens: 256 });
+        expect(body).not.toHaveProperty('max_completion_tokens');
+      }
     }
   );
+
+  it('leaves the max_tokens of Messages requests alone', async () => {
+    const { body } = await transform(openAiDefinition(), messagesRequest());
+
+    expect(body).toMatchObject({ max_tokens: 16 });
+    expect(body).not.toHaveProperty('max_completion_tokens');
+  });
 });
 
 describe('private provider model lists', () => {
   it('lists the models of private providers outside catalog mode like direct BYOK models', async () => {
-    const base = definition();
-    const bespoke = definition({
-      client_provider: 'anthropic',
+    const base = anthropicDefinition();
+    const bespoke = anthropicDefinition({
       models: [
         { ...base.models[0], id: 'anthropic/claude-sonnet-4.6', name: 'Sonnet', flags: ['vision'] },
       ],

@@ -7,11 +7,7 @@ import {
 import { formatError } from '@kilocode/worker-utils';
 import { DurableObject } from 'cloudflare:workers';
 
-// `AUTO_ROUTING_CONFIG` is optional so a test can build the smallest env these functions need;
-// production always binds it.
-export type AutoRoutingModeEnv = Pick<Env, 'AUTO_ROUTING_MODE_CONFIG'> & {
-  AUTO_ROUTING_CONFIG?: KVNamespace;
-};
+export type AutoRoutingModeEnv = Pick<Env, 'AUTO_ROUTING_MODE_CONFIG'>;
 
 function modeKey(ownerType: OwnerType, ownerId: string): string {
   return `${ownerType}:${ownerId}`;
@@ -23,13 +19,6 @@ function parseStoredMode(raw: unknown): AutoRoutingMode | null {
 }
 
 const MODE_STORAGE_KEY = 'mode';
-
-// Owners change a mode from the admin page, so the cache only has to survive the next /decide.
-const MODE_CACHE_PREFIX = 'routing-mode:';
-const MODE_CACHE_TTL_SECONDS = 300;
-// A missing override is cached too; otherwise every /decide wakes the owner's object to learn
-// that it has nothing saved.
-const MODE_CACHE_UNSET = '__unset__';
 
 export class AutoRoutingModeConfigDO extends DurableObject<Env> {
   async getMode(): Promise<AutoRoutingMode | null> {
@@ -55,84 +44,66 @@ function modeStub(env: AutoRoutingModeEnv, ownerType: OwnerType, ownerId: string
   return namespace.get(namespace.idFromName(modeKey(ownerType, ownerId)));
 }
 
-function cacheKey(ownerType: OwnerType, ownerId: string): string {
-  return `${MODE_CACHE_PREFIX}${modeKey(ownerType, ownerId)}`;
-}
+type ModeBinding = AutoRoutingModeEnv['AUTO_ROUTING_MODE_CONFIG'];
+type CachedModeRead = { mode: AutoRoutingMode | null; expiresAt: number };
+type ModeCache = {
+  reads: Map<string, CachedModeRead>;
+  // Bumped by a save for that owner. A read that started before the save carries the old
+  // generation and must not populate the cache with the value it read.
+  generations: Map<string, number>;
+};
 
-function warnCacheFailure(event: string, key: string, error: unknown): void {
-  console.warn(JSON.stringify({ event, key, ...formatError(error) }));
-}
+/**
+ * `/decide` caches one owner's mode in this isolate for this long. Settings screens always read
+ * the owner object, so only routing decisions tolerate this bounded propagation delay when a
+ * save lands in another isolate.
+ */
+export const AUTO_ROUTING_MODE_CACHE_TTL_MS = 15_000;
+/** Bound on each isolate map so a flood of distinct owners cannot grow it without limit. */
+export const AUTO_ROUTING_MODE_CACHE_MAX_ENTRIES = 1_000;
 
-// KV is written ONLY by a save, never by a read, so a read-through fill can never republish a
-// stale mode after a newer save and cold reads never spend KV's 1-write/sec/key budget.
-// A KV miss is instead cached briefly in the isolate, per env, so a hot /decide wakes the owner
-// object at most once per window instead of on every request.
-const MODE_MISS_CACHE_TTL_MS = 30_000;
-type ModeMiss = { mode: AutoRoutingMode | null; expiresAt: number };
 // Keyed by the binding object, which is stable for the isolate's lifetime.
-const modeMissCache = new Map<
-  AutoRoutingModeEnv['AUTO_ROUTING_MODE_CONFIG'],
-  Map<string, ModeMiss>
->();
+const modeCaches = new Map<ModeBinding, ModeCache>();
 
 /** Isolate caches are module state; tests that reuse one env reset them between cases. */
 export function clearAutoRoutingModeCacheForTest(): void {
-  modeMissCache.clear();
+  modeCaches.clear();
 }
 
-function missCache(env: AutoRoutingModeEnv): Map<string, ModeMiss> {
-  const namespace = env.AUTO_ROUTING_MODE_CONFIG;
-  const existing = modeMissCache.get(namespace);
+/** Ages every cached read, so a test can prove the TTL re-reads the owner object. */
+export function ageAutoRoutingModeCacheForTest(byMs: number): void {
+  for (const cache of modeCaches.values()) {
+    for (const entry of cache.reads.values()) entry.expiresAt -= byMs;
+  }
+}
+
+function cacheFor(env: AutoRoutingModeEnv): ModeCache {
+  const binding = env.AUTO_ROUTING_MODE_CONFIG;
+  const existing = modeCaches.get(binding);
   if (existing !== undefined) return existing;
-  const created = new Map<string, ModeMiss>();
-  modeMissCache.set(namespace, created);
+  const created: ModeCache = { reads: new Map(), generations: new Map() };
+  modeCaches.set(binding, created);
   return created;
 }
 
-type CachedMode = { hit: true; mode: AutoRoutingMode | null } | { hit: false };
-
-async function readCachedMode(env: AutoRoutingModeEnv, key: string): Promise<CachedMode> {
-  const kv = env.AUTO_ROUTING_CONFIG;
-  if (kv === undefined) return { hit: false };
-  let raw: string | null;
-  try {
-    raw = await kv.get(key);
-  } catch (error: unknown) {
-    warnCacheFailure('auto_routing_mode_cache_read_failed', key, error);
-    return { hit: false };
-  }
-  if (raw === null) return { hit: false };
-  if (raw === MODE_CACHE_UNSET) return { hit: true, mode: null };
-  const mode = parseStoredMode(raw);
-  if (mode !== null) return { hit: true, mode };
-  warnCacheFailure('auto_routing_mode_cache_corrupt', key, new Error('invalid cached mode'));
-  return { hit: false };
+function generationOf(cache: ModeCache, key: string): number {
+  return cache.generations.get(key) ?? 0;
 }
 
-/** Publishes a saved mode. A failed put removes the key; if that also fails, the save fails. */
-async function publishModeCache(
-  env: AutoRoutingModeEnv,
-  key: string,
-  mode: AutoRoutingMode | null
-): Promise<void> {
-  const kv = env.AUTO_ROUTING_CONFIG;
-  if (kv === undefined) return;
-  try {
-    await kv.put(key, mode ?? MODE_CACHE_UNSET, { expirationTtl: MODE_CACHE_TTL_SECONDS });
-  } catch (error: unknown) {
-    warnCacheFailure('auto_routing_mode_cache_put_failed', key, error);
-    try {
-      await kv.delete(key);
-    } catch {
-      // The old cached value would outlive this save, so the save must not report success.
-      throw error;
-    }
+/** Inserts with recency, evicting the oldest key once the map is at its bound. */
+function boundedSet<V>(map: Map<string, V>, key: string, value: V): void {
+  map.delete(key);
+  map.set(key, value);
+  while (map.size > AUTO_ROUTING_MODE_CACHE_MAX_ENTRIES) {
+    const oldest = map.keys().next();
+    if (oldest.done) break;
+    map.delete(oldest.value);
   }
 }
 
 /**
  * Authoritative read for settings screens: the owner object is the only source, so a settings
- * GET never shows a cached value and never writes the cache.
+ * GET never shows a cached value.
  */
 export async function readConfiguredAutoRoutingMode(
   env: AutoRoutingModeEnv,
@@ -141,19 +112,28 @@ export async function readConfiguredAutoRoutingMode(
   return modeStub(env, owner.ownerType, owner.ownerId).getMode();
 }
 
-/** Hot-path read for /decide: KV first, then a brief per-isolate cache of the object's answer. */
+/** Hot-path read for /decide: a short isolate cache around the authoritative owner object. */
 async function readHotAutoRoutingMode(
   env: AutoRoutingModeEnv,
   owner: { ownerType: OwnerType; ownerId: string }
 ): Promise<AutoRoutingMode | null> {
-  const cached = await readCachedMode(env, cacheKey(owner.ownerType, owner.ownerId));
-  if (cached.hit) return cached.mode;
   const key = modeKey(owner.ownerType, owner.ownerId);
-  const cache = missCache(env);
-  const miss = cache.get(key);
-  if (miss !== undefined && miss.expiresAt > Date.now()) return miss.mode;
+  const cache = cacheFor(env);
+  const cached = cache.reads.get(key);
+  if (cached !== undefined) {
+    if (cached.expiresAt > Date.now()) return cached.mode;
+    cache.reads.delete(key);
+  }
+  const generation = generationOf(cache, key);
   const mode = await modeStub(env, owner.ownerType, owner.ownerId).getMode();
-  cache.set(key, { mode, expiresAt: Date.now() + MODE_MISS_CACHE_TTL_MS });
+  // A save during the read bumped the generation and invalidated the cache; storing now would
+  // republish the value that save replaced.
+  if (generationOf(cache, key) === generation) {
+    boundedSet(cache.reads, key, {
+      mode,
+      expiresAt: Date.now() + AUTO_ROUTING_MODE_CACHE_TTL_MS,
+    });
+  }
   return mode;
 }
 
@@ -202,8 +182,10 @@ export async function setAutoRoutingMode(
   owner: { ownerType: OwnerType; ownerId: string },
   mode: AutoRoutingMode | null
 ): Promise<void> {
-  // The object is authoritative: write it first, then publish the cache.
+  // The object is authoritative and single-threaded per owner; no second store can drift.
   await modeStub(env, owner.ownerType, owner.ownerId).setMode(mode);
-  missCache(env).delete(modeKey(owner.ownerType, owner.ownerId));
-  await publishModeCache(env, cacheKey(owner.ownerType, owner.ownerId), mode);
+  const cache = cacheFor(env);
+  const key = modeKey(owner.ownerType, owner.ownerId);
+  cache.reads.delete(key);
+  boundedSet(cache.generations, key, generationOf(cache, key) + 1);
 }

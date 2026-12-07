@@ -65,21 +65,16 @@ export default {
       url.pathname === '/.well-known/audit-checkpoint-keys.json'
     ) {
       const cache = await checkpointPublicKeys(env);
-      // A near-stale copy must not grant downstream caches a fresh 60s window.
+      // A near-stale copy must not grant downstream caches a fresh 60s window. Only the
+      // remaining lifetime is sent, so a consumer never deducts an Age and the max-age twice.
       const now = Date.now();
-      const ageSeconds = Math.max(0, Math.floor((now - cache.cachedAt) / 1000));
       const remainingSeconds = Math.max(
         0,
         Math.ceil((cache.cachedAt + CHECKPOINT_KEYS_CACHE_TTL_MS - now) / 1000)
       );
       return Response.json(
         { keys: cache.keys },
-        {
-          headers: {
-            'cache-control': `public, max-age=${remainingSeconds}`,
-            age: String(ageSeconds),
-          },
-        }
+        { headers: { 'cache-control': `public, max-age=${remainingSeconds}` } }
       );
     }
     return new Response('Not Found', { status: 404 });

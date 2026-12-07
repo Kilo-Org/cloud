@@ -35,12 +35,12 @@ afterEach(() => {
   resetCheckpointKeysCacheForTest();
 });
 
-it('serves a cached key set and re-reads only after the TTL', async () => {
+it('serves a cached key set, shrinks max-age, and re-reads after the TTL', async () => {
   await storeKey(KEY);
   const first = await signerRequest();
   expect(await keysOf(first)).toEqual({ keys: [KEY] });
   expect(first.headers.get('cache-control')).toBe('public, max-age=60');
-  expect(first.headers.get('age')).toBe('0');
+  expect(first.headers.get('age')).toBeNull();
 
   // A changed stored key is invisible while the isolate copy is fresh: no second object read.
   await storeKey(ROTATED_KEY);
@@ -53,10 +53,13 @@ it('serves a cached key set and re-reads only after the TTL', async () => {
   const maxAge = Number((aged.headers.get('cache-control') ?? '').replace('public, max-age=', ''));
   expect(maxAge).toBeLessThan(60);
   expect(maxAge).toBeLessThanOrEqual(30);
-  expect(Number(aged.headers.get('age'))).toBeGreaterThanOrEqual(30);
+  expect(aged.headers.get('age')).toBeNull();
 
-  resetCheckpointKeysCacheForTest();
-  expect(await keysOf(await signerRequest())).toEqual({ keys: [ROTATED_KEY] });
+  // Past the TTL the object is read again.
+  ageCheckpointKeysCacheForTest(31_000);
+  const refreshed = await signerRequest();
+  expect(await keysOf(refreshed)).toEqual({ keys: [ROTATED_KEY] });
+  expect(refreshed.headers.get('cache-control')).toBe('public, max-age=60');
 });
 
 it('does not cache a failed read', async () => {

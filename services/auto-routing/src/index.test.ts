@@ -761,9 +761,7 @@ describe('auto routing worker', () => {
         expect(cacheRecordClassifierUsage).toHaveBeenCalledTimes(baselineCalls.billing);
         expect(benchmarkFetch).toHaveBeenCalledTimes(baselineCalls.origin);
         expect(writeDataPoint).toHaveBeenCalledTimes(baselineCalls.metrics);
-        expect(
-          configPut.mock.calls.filter(([key]) => !String(key).startsWith('routing-mode:'))
-        ).toEqual([]);
+        expect(configPut).not.toHaveBeenCalled();
         expect(decisionLogs(log)).toHaveLength(1);
         expect(decisionLogs(log)[0]).toMatchObject({
           event: 'auto_routing_decision',
@@ -806,9 +804,7 @@ describe('auto routing worker', () => {
       expect(cacheReadConversationState).toHaveBeenCalledTimes(1);
       expect(cachePutEntry).toHaveBeenCalledTimes(cacheHit ? 1 : 2);
       expect(cacheRecordClassifierUsage).toHaveBeenCalledTimes(cacheHit ? 0 : 1);
-      expect(
-        configPut.mock.calls.filter(([key]) => !String(key).startsWith('routing-mode:'))
-      ).toEqual([]);
+      expect(configPut).not.toHaveBeenCalled();
       expect(decisionLogs(log)).toHaveLength(1);
       expect(decisionLogs(log)[0]).not.toHaveProperty('shadowDiffers');
     });
@@ -840,9 +836,7 @@ describe('auto routing worker', () => {
         expect(cacheReadConversationState).toHaveBeenCalledTimes(1);
         expect(cachePutEntry).toHaveBeenCalledTimes(cacheHit ? 1 : 2);
         expect(cacheRecordClassifierUsage).toHaveBeenCalledTimes(cacheHit ? 0 : 1);
-        expect(
-          configPut.mock.calls.filter(([key]) => !String(key).startsWith('routing-mode:'))
-        ).toEqual([]);
+        expect(configPut).not.toHaveBeenCalled();
         expect(log).toHaveBeenCalledTimes(1);
         expect(JSON.parse(String(log.mock.calls[0]?.[0]))).not.toHaveProperty('shadowDiffers');
       }

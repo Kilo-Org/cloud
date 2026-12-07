@@ -141,7 +141,7 @@ substring. Null means `DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG`. Read it only through
 the cached `getByokOnlyProviders` / `getByokOnlyProvidersConfig`.
 
 Consumers: `getProvider` and `applyPreferredProvider` (`provider.ignore`),
-`routeRejection`, `gateway-settings-candidates.ts`, `vercel-only-models.ts`,
+`routeRejection`, `gateway-settings-candidates.ts`,
 `kiloRoutesExhaustedFor` (auto routing and organization model lists), and the
 Providers & Models page via `organizations.settings.getKiloByokOnlyProviderRules`.
 

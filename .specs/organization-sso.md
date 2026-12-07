@@ -14,6 +14,7 @@ Active.
 - Amended 2026-11-12 to bound directory sync's conflict retries per directory.
 - Amended 2026-12-02 for directory activation adopting existing organizations and for administrative directory group binding.
 - Amended 2026-12-02 for multiple SSO domains per organization.
+- Amended 2026-12-02 to describe inherited parent-organization roles in Isolation.
 
 ## Definitions
 
@@ -102,9 +103,10 @@ Active.
 
 ### Isolation
 
-1. Parent and child organizations MUST retain independent owners, roles, and data.
-2. A child owner MUST NOT gain access to the parent's WorkOS configuration or administrative controls.
-3. The API MAY expose a read-only Effective SSO policy to child members for user-interface behavior.
+1. Parent and child organizations MUST retain independent membership rows, balances, and data. Access inheritance MUST be limited to a live direct child of a live parent and to organization role checks: a tRPC guard treats a caller holding `owner`, `admin`, or `billing_manager` (`ORGANIZATION_PARENT_ACCESS_ROLES`) in the parent as holding that role in the child — the effective role is the higher of the direct child role and the inherited parent role — while session access admits a direct child membership or a permitted parent role, and a parent `member` inherits nothing. A parent owner, admin, or billing manager MAY read the child's usage through that inherited role. Surfaces that act as a member of the organization — integration linking, bot access, and credential-broker consults — MUST require a direct membership row.
+2. Managing a parent organization's child memberships MUST require a direct `owner`, `admin`, or `billing_manager` membership row in that parent organization. The action MUST NOT be authorized by any other source of access, including a role inherited from another organization, a support or staff grant, and a role admitted by a billing guard without a direct row, except the audited legacy staff path.
+3. A child owner MUST NOT gain access to the parent's WorkOS configuration or administrative controls.
+4. The API MAY expose a read-only Effective SSO policy to child members for user-interface behavior.
 
 ### Policy Transitions
 

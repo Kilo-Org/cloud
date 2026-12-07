@@ -12,6 +12,7 @@ import { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js'
 import { startAttempt, type RouteContext } from '../../src/control-plane/sandbox/routes.js';
 import * as scopeHandleAdoption from '../../src/control-plane/sandbox/scope-handle-adoption.js';
 import { logger } from '../../src/logger.js';
+import { createReviewPublication } from '../../wrapper/src/control-plane/review-publication.js';
 import {
   CONTROL_DIAGNOSTIC_STRING_CHARSET,
   CONTROL_DIAGNOSTIC_STRING_MAX_LENGTH,
@@ -48,6 +49,7 @@ import { CONTROL_PLANE_TIMERS } from '../../src/shared/control-plane-timers.js';
 import {
   controlPlanePrepareInputSchema,
   CONTROL_PLANE_PROTOCOL_VERSION,
+  type CodeReviewPublicationResult,
   type ControlPlaneCredentialSource,
   type ControlPlanePrepareInput,
   type ControlPlaneRouteSpec,
@@ -62,7 +64,7 @@ import {
   installFakeSandboxEnv,
   type FakeCredentialBroker,
 } from './helpers/fake-credentials.js';
-import { createRuntimeProxyMintingPeer } from './helpers/fake-session-peer.js';
+import { createRuntimeProxyMintingPeer, FakeSessionPeer } from './helpers/fake-session-peer.js';
 import { FakeWrapper } from './helpers/fake-wrapper.js';
 import { waitFor } from './wait-for.js';
 
@@ -4937,5 +4939,249 @@ describe('SandboxControlV2 environment repository credentials', () => {
         project?.scm.alias
       )
     ).toBe(project?.scm.capability.credential);
+  });
+});
+
+/**
+ * QA fixture: one code-review route whose trusted GitHub publication target comes
+ * from the test-only credential broker, driven through the real wrapper
+ * publication module into the live Sandbox DO. The full local replay steps are in
+ * the task artifacts (`qa-fixture/README.md`); this test is the part that needs no
+ * machine-wide local-auth ports.
+ */
+describe('review publication telemetry fixture', () => {
+  const REVIEW_REPOSITORY = {
+    type: 'github' as const,
+    repo: 'acme/widgets',
+    pullRequestNumber: 42,
+  };
+
+  async function setupReviewFixture(
+    provider: FakeProvider
+  ): Promise<{ stub: DurableObjectStub<SandboxControlV2>; peer: FakeSessionPeer }> {
+    const stub = await setup(provider, createFakeCredentialBroker('standard'), {
+      GITHUB_APP_SLUG: 'review',
+      GITHUB_APP_BOT_USER_ID: '123',
+    });
+    const peer = new FakeSessionPeer();
+    peer.runtimeProxyForSession = createRuntimeProxyMintingPeer(env, sessionId => ({
+      userId: 'user_123',
+      kiloSessionId: kiloSessionIdFor(sessionId),
+    }));
+    await runInDurableObject(stub, instance => {
+      Object.assign(instance, {
+        sessionPeerFor: (_ownerId: string, sessionId: string) => peer.forSession(sessionId),
+      });
+    });
+    return { stub, peer };
+  }
+
+  function reviewInput(sessionId: string): ControlPlanePrepareInput {
+    return prepareInput(
+      sessionId,
+      {
+        ...credentialsSource(sessionId, { repository: REVIEW_REPOSITORY }),
+        createdOnPlatform: 'code-review',
+      },
+      routeSpec(sessionId)
+    );
+  }
+
+  function capturePublicationLogs() {
+    const fields: Record<string, unknown>[] = [];
+    const withFields = vi.spyOn(logger, 'withFields').mockImplementation(value => {
+      fields.push(value as Record<string, unknown>);
+      return logger;
+    });
+    const info = vi.spyOn(logger, 'info').mockImplementation(() => {});
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    return {
+      info,
+      warn,
+      results: () =>
+        fields.filter(field => field.event === 'code_review_github_publication_result'),
+      restore: () => {
+        withFields.mockRestore();
+        info.mockRestore();
+        warn.mockRestore();
+      },
+    };
+  }
+
+  function publicationTracker(input: {
+    target: NonNullable<ControlPlaneRouteSpec['githubReviewTarget']>;
+    report: (result: CodeReviewPublicationResult) => void;
+  }) {
+    return createReviewPublication({
+      target: input.target,
+      scheduler: {
+        setTimeout: (handler, ms) => setTimeout(handler, ms),
+        clearTimeout: handle => clearTimeout(handle),
+      },
+      submit: async () => {},
+      abortAndResume: () => {},
+      warn: () => {},
+      report: input.report,
+    });
+  }
+
+  function reviewReport(
+    wrapper: FakeWrapper,
+    sessionId: string,
+    report: (result: CodeReviewPublicationResult) => void
+  ): (result: CodeReviewPublicationResult) => void {
+    return result => {
+      report(result);
+      wrapper.send({
+        type: 'session.events',
+        sessionId,
+        events: [
+          { type: 'review_publication_result', properties: { ...result } },
+          { type: 'text', properties: { text: 'review turn output' } },
+        ],
+      });
+    };
+  }
+
+  it('logs one verified result derived from the synthetic grant through the live DO', async () => {
+    const provider = createFakeProvider();
+    const { stub, peer } = await setupReviewFixture(provider);
+    const { wrapper, prepareFrame } = await prepareWarmRoute(
+      stub,
+      provider,
+      reviewInput(SESSION),
+      'worktree',
+      { reviewPublication: true }
+    );
+    if (prepareFrame?.type !== 'session.prepare') throw new Error('expected session.prepare');
+    const target = prepareFrame.spec.githubReviewTarget;
+    expect(target).toEqual({
+      repo: 'acme/widgets',
+      pullRequestNumber: 42,
+      appType: 'standard',
+      botUserId: '123',
+    });
+    const capture = capturePublicationLogs();
+    try {
+      const reports: CodeReviewPublicationResult[] = [];
+      const tracker = publicationTracker({
+        target: target!,
+        report: reviewReport(wrapper, SESSION, result => reports.push(result)),
+      });
+      tracker.observeActivity({
+        type: 'message',
+        message: {
+          sessionId: kiloSessionIdFor(SESSION),
+          id: 'msg_review',
+          role: 'assistant',
+        },
+      });
+      tracker.observeActivity({
+        type: 'part',
+        part: {
+          sessionId: kiloSessionIdFor(SESSION),
+          messageId: 'msg_review',
+          id: 'prt_publication',
+          kind: 'tool',
+          tool: {
+            callId: 'call_publication',
+            name: 'code_review_publish_review_summary',
+            status: 'completed',
+            interactive: false,
+            output: '{"verified":true,"commentId":77}',
+          },
+        },
+      });
+      expect(tracker.recover()).toBe(false);
+      tracker.finalizeResult();
+      expect(reports).toEqual([{ signal: 'verified', recovery: 'sealed' }]);
+      await waitFor(() => expect(capture.results()).toHaveLength(1));
+      expect(capture.results()).toEqual([
+        {
+          event: 'code_review_github_publication_result',
+          sessionId: SESSION,
+          signal: 'verified',
+          recovery: 'sealed',
+        },
+      ]);
+      expect(capture.info).toHaveBeenCalledWith('GitHub review publication verified');
+      const forwarded = peer.events.flatMap(entry => entry.notification.events);
+      expect(forwarded).toEqual([{ type: 'text', properties: { text: 'review turn output' } }]);
+    } finally {
+      capture.restore();
+    }
+    wrapper.close();
+  });
+
+  it('logs prompted then sealed for a no-call review and forwards only normal output', async () => {
+    const provider = createFakeProvider();
+    const { stub, peer } = await setupReviewFixture(provider);
+    const { wrapper, prepareFrame } = await prepareWarmRoute(
+      stub,
+      provider,
+      reviewInput(SESSION),
+      'worktree',
+      { reviewPublication: true }
+    );
+    if (prepareFrame?.type !== 'session.prepare') throw new Error('expected session.prepare');
+    const capture = capturePublicationLogs();
+    try {
+      const reports: CodeReviewPublicationResult[] = [];
+      const tracker = publicationTracker({
+        target: prepareFrame.spec.githubReviewTarget!,
+        report: reviewReport(wrapper, SESSION, result => reports.push(result)),
+      });
+      tracker.observeActivity({
+        type: 'message',
+        message: {
+          sessionId: kiloSessionIdFor(SESSION),
+          id: 'msg_review',
+          role: 'assistant',
+        },
+      });
+      tracker.observeActivity({
+        type: 'part',
+        part: {
+          sessionId: kiloSessionIdFor(SESSION),
+          messageId: 'msg_review',
+          id: 'prt_text',
+          kind: 'text',
+          text: 'No findings.',
+        },
+      });
+      expect(tracker.recover()).toBe(true);
+      tracker.observe('session.turn.open');
+      tracker.observe('session.turn.close');
+      expect(tracker.recover()).toBe(false);
+      tracker.finalizeResult();
+      expect(reports).toEqual([
+        { signal: 'absent', recovery: 'prompted' },
+        { signal: 'absent', recovery: 'sealed' },
+      ]);
+      await waitFor(() => expect(capture.results()).toHaveLength(2));
+      expect(capture.results()).toEqual([
+        {
+          event: 'code_review_github_publication_result',
+          sessionId: SESSION,
+          signal: 'absent',
+          recovery: 'prompted',
+        },
+        {
+          event: 'code_review_github_publication_result',
+          sessionId: SESSION,
+          signal: 'absent',
+          recovery: 'sealed',
+        },
+      ]);
+      expect(capture.warn).toHaveBeenCalledWith('GitHub review publication not verified');
+      const forwarded = peer.events.flatMap(entry => entry.notification.events);
+      expect(forwarded).toEqual([
+        { type: 'text', properties: { text: 'review turn output' } },
+        { type: 'text', properties: { text: 'review turn output' } },
+      ]);
+    } finally {
+      capture.restore();
+    }
+    wrapper.close();
   });
 });

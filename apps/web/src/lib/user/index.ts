@@ -54,6 +54,8 @@ import {
 import {
   payment_methods,
   kilocode_users,
+  microdollar_usage,
+  routing_usage_hourly,
   user_affiliate_attributions,
   user_affiliate_events,
   user_admin_notes,
@@ -178,6 +180,7 @@ import {
   cli_sessions_v2,
   cli_session_retirements,
 } from '@kilocode/db/schema';
+import { ROUTING_USAGE_ERASURE_LOCK } from '@/lib/usage-analytics/routing-usage-lock';
 import { eq, and, inArray, isNotNull, isNull, sql, or, ne, notExists } from 'drizzle-orm';
 import { allow_fake_login, IS_DEVELOPMENT } from '@kilocode/web-shared/lib/constants';
 import {
@@ -1589,6 +1592,16 @@ export async function anonymizeCloudUserData(
       'Session storage cleanup must finish before account anonymization.'
     );
   }
+
+  // Serialize with routing rebuilds before enumerating hours: a rebuild may
+  // discover a source hour that did not have a rollup row when erasure began.
+  // Rebuilds acquire this lock before reading source usage, avoiding lock-order
+  // inversion between per-hour locks and the user row held above.
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${ROUTING_USAGE_ERASURE_LOCK}))`);
+  await tx.execute(sql`
+    UPDATE ${routing_usage_hourly} SET user_numeric_id = NULL
+    WHERE user_numeric_id = ${user.user_numeric_id}
+  `);
 
   await tx
     .delete(provider_oauth_attempts)

@@ -1,15 +1,18 @@
 import { and, eq, gte, lt, sql, type SQL } from 'drizzle-orm';
 
 import {
+  microdollar_usage,
   routing_usage_hourly,
   routing_usage_hourly_hours,
   usage_hourly,
   usage_hourly_hours,
 } from '@kilocode/db/schema';
+import { SOFT_DELETED_BLOCK_REASON_PREFIX } from '@kilocode/db/user-soft-delete-reasons';
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
 import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
 import { isEligibleAnswer } from '@/lib/usage-analytics/answer-eligibility';
+import { ROUTING_USAGE_ERASURE_LOCK } from '@/lib/usage-analytics/routing-usage-lock';
 import { resolveLookupIds } from '@/lib/usage-analytics/lookup-ids';
 import { usageHourlyRequestSource } from '@/lib/usage-analytics/request-source';
 import {
@@ -110,7 +113,8 @@ function aggregateRoutingSlice(
       WHERE ${isRoutingUsageCohort(sql`source.auto_model_id`, sql`source.is_classifier`)}
     )
     SELECT
-      u.user_numeric_id,
+      CASE WHEN u.blocked_reason LIKE ${`${SOFT_DELETED_BLOCK_REASON_PREFIX}%`}
+        THEN NULL ELSE u.user_numeric_id END AS user_numeric_id,
       o.organization_numeric_id,
       r.model,
       r.requested_model,
@@ -283,9 +287,7 @@ async function writeRoutingUsageHour(
   return db.transaction(async tx => {
     const checkBudget = () => setRoutingStatementBudget(tx, deadline);
     await checkBudget();
-    await tx.execute(sql`
-      SELECT pg_advisory_xact_lock(hashtext('routing_usage_hourly'), ${hourMs / HOUR_MS}::integer)
-    `);
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${ROUTING_USAGE_ERASURE_LOCK}))`);
     await checkBudget();
     await tx.execute(sql`SELECT set_config('work_mem', ${SLICE_WORK_MEM}, true)`);
     const grouped = new Map<string, Aggregate>();

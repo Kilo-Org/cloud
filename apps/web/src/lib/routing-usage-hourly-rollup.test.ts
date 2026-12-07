@@ -32,7 +32,9 @@ import {
   usageDailyAnswerRows,
 } from '@/lib/usage-analytics/hourly-answer-report';
 import { isRoutingUsageRollupRow } from '@/lib/usage-analytics/routing-usage-cohort';
+import { ROUTING_USAGE_ERASURE_LOCK } from '@/lib/usage-analytics/routing-usage-lock';
 import { rebuildUsageHourlyHour } from '@/lib/usage-hourly-rollup';
+import { anonymizeCloudUserData } from '@/lib/user';
 
 type UsageInput = {
   created_at: string;
@@ -614,6 +616,105 @@ const SECOND = '2026-11-10T09:00:00.000Z';
 const THIRD = '2026-11-10T10:00:00.000Z';
 const END = '2026-11-10T11:00:00.000Z';
 const NOW = new Date('2026-11-10T14:00:00.000Z');
+
+test('erasure unlinks routing user attribution while preserving exact organization totals and rebuilds', async () => {
+  const org = await createOrganization('Routing erasure org');
+  const deletedUser = await insertTestUser();
+  const survivingUser = await insertTestUser();
+  const auto = await db
+    .insert(auto_model)
+    .values({ auto_model: 'kilo-auto/efficient' })
+    .returning();
+  const routingMetadata = { auto_model_id: auto[0].auto_model_id };
+  await insertUsage({
+    created_at: FIRST,
+    organization_id: org.id,
+    kilo_user_id: deletedUser.id,
+    cost: 101,
+    routingMetadata,
+  });
+  await insertUsage({
+    created_at: FIRST,
+    organization_id: org.id,
+    kilo_user_id: survivingUser.id,
+    cost: 203,
+    routingMetadata,
+  });
+  await rebuildUsageHourlyHour(FIRST, { db });
+  await rebuildRoutingUsageHour(FIRST, { db });
+
+  const before = await db.execute(sql`SELECT sum(cost_microdollars)::text AS cost,
+    sum(request_count)::text AS requests FROM routing_usage_hourly
+    WHERE organization_numeric_id = ${org.organization_numeric_id}`);
+  await db.transaction(tx => anonymizeCloudUserData(tx, deletedUser.id));
+  const afterErase = await db.execute(sql`SELECT sum(cost_microdollars)::text AS cost,
+    sum(request_count)::text AS requests,
+    count(*) FILTER (WHERE user_numeric_id IS NULL)::int AS anonymous_rows
+    FROM routing_usage_hourly WHERE organization_numeric_id = ${org.organization_numeric_id}`);
+  expect(afterErase.rows[0]).toMatchObject({ ...before.rows[0], anonymous_rows: 1 });
+
+  await db.delete(routing_usage_hourly_hours).where(eq(routing_usage_hourly_hours.hour, FIRST));
+  expect(
+    await buildRoutingUsageHours({
+      db,
+      now: NOW,
+      deadline: Date.now() + 60_000,
+      window: { start: FIRST, end: SECOND },
+    })
+  ).toMatchObject({ built: [FIRST], failed: [], overBudget: [] });
+  const afterRebuild = await db.execute(sql`SELECT sum(cost_microdollars)::text AS cost,
+    sum(request_count)::text AS requests,
+    count(*) FILTER (WHERE user_numeric_id IS NULL)::int AS anonymous_rows
+    FROM routing_usage_hourly WHERE organization_numeric_id = ${org.organization_numeric_id}`);
+  expect(afterRebuild.rows[0]).toEqual(afterErase.rows[0]);
+});
+
+test('erasure lock covers concurrent rebuilds of newly encountered source hours', async () => {
+  const org = await createOrganization('Routing concurrent erasure org');
+  const deletedUser = await insertTestUser();
+  const [auto] = await db
+    .insert(auto_model)
+    .values({ auto_model: 'kilo-auto/efficient' })
+    .returning();
+  await insertUsage({
+    created_at: FIRST,
+    organization_id: org.id,
+    kilo_user_id: deletedUser.id,
+    cost: 101,
+    routingMetadata: { auto_model_id: auto.auto_model_id },
+  });
+
+  let release: () => void = () => {};
+  let locked: () => void = () => {};
+  const hold = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  const acquired = new Promise<void>(resolve => {
+    locked = resolve;
+  });
+  const erasure = db.transaction(async tx => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${ROUTING_USAGE_ERASURE_LOCK}))`);
+    locked();
+    await hold;
+    await anonymizeCloudUserData(tx, deletedUser.id);
+  });
+  await acquired;
+  const rebuild = rebuildRoutingUsageHour(FIRST, { db });
+  try {
+    release();
+    await erasure;
+    await rebuild;
+  } catch (error) {
+    release();
+    throw error;
+  }
+
+  const { rows } = await db.execute(sql`SELECT sum(cost_microdollars)::text AS cost,
+    sum(request_count)::text AS requests,
+    count(*) FILTER (WHERE user_numeric_id IS NOT NULL)::int AS attributed_rows
+    FROM routing_usage_hourly WHERE organization_numeric_id = ${org.organization_numeric_id}`);
+  expect(rows[0]).toEqual({ cost: '101', requests: '1', attributed_rows: 0 });
+});
 
 test('derives eligible routing selection from the saved alias and answer measures', async () => {
   const [efficient, custom] = await db

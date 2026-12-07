@@ -47,11 +47,14 @@ export function mapSessionEventRow(row: SessionEventDbRow): SessionEventV2Row {
   };
 }
 
+/** The part of a Worker invocation context a session-event notification needs. */
+export type SessionEventExecutionContext = { waitUntil(promise: Promise<unknown>): void };
+
 export function notifyUserSessionEvent(
   env: Env,
   kiloUserId: string,
   event: SessionEventPayload,
-  ctx?: { waitUntil(promise: Promise<unknown>): void },
+  ctx?: SessionEventExecutionContext,
   retireSession?: true
 ): void {
   const notify = async () => {

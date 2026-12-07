@@ -34,7 +34,7 @@ import type { Env } from '../env';
 import { getSessionIngestDO } from '../dos/SessionIngestDO';
 import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
 import { getUserConnectionDO } from '../dos/UserConnectionDO';
-import { notifyUserSessionEvent } from '../session-events';
+import { notifyUserSessionEvent, type SessionEventExecutionContext } from '../session-events';
 import {
   allocationLocation,
   firstWorktreeSessionId,
@@ -965,7 +965,7 @@ function notifyDeletedSessions(
   env: Env,
   params: CloudAgentWorktreeDeletionParams,
   deletedSessions: readonly DeletedSessionRecord[],
-  executionContext: ExecutionContext | undefined
+  executionContext: SessionEventExecutionContext | undefined
 ): void {
   const deletedAt = new Date().toISOString();
   for (const session of deletedSessions) {
@@ -1025,7 +1025,7 @@ async function finalizeWorktreeDeletion(
 export async function deleteWorktreeContent(
   env: Env,
   params: CloudAgentWorktreeDeletionParams,
-  executionContext?: ExecutionContext
+  executionContext?: SessionEventExecutionContext
 ): Promise<CloudAgentWorktreeDeletionResult> {
   return deletionDiagnostic('delete_content', params, async timing => {
     const { result, deletedSessions } = await deleteWorktreeContentCore(env, params, timing);
@@ -1038,7 +1038,7 @@ export async function deleteWorktreeContent(
 export async function completeWorktreeDeletion(
   env: Env,
   params: CloudAgentWorktreeDeletionParams,
-  executionContext?: ExecutionContext
+  executionContext?: SessionEventExecutionContext
 ): Promise<CloudAgentWorktreeDeletionResult> {
   return deletionDiagnostic('complete', params, async timing => {
     const { result, deletedSessions } = await deleteWorktreeContentCore(env, params, timing);

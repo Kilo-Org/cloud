@@ -338,14 +338,16 @@ describe('createStsSecretReader', () => {
     expect(secrets.get).not.toHaveBeenCalled();
   });
 
-  it('drops the cause of an invalid STS response before rethrowing', async () => {
+  it('drops the cause of an invalid STS response but keeps its failure code', async () => {
     const marker = 'synthetic-credential-marker';
     const secrets = fakeSecrets();
-    jest
-      .mocked(secrets.get)
-      .mockRejectedValue(
-        new SecretUnavailableError('unavailable', { cause: new SyntaxError(marker) })
-      );
+    jest.mocked(secrets.get).mockRejectedValue(
+      new SecretUnavailableError('unavailable', {
+        cause: new SyntaxError(marker),
+        code: 'malformed_response',
+        retryAfterSeconds: 30,
+      })
+    );
     const read = createStsSecretReader({
       runtime: { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' },
       stsUrl: STS_ISSUERS.production,
@@ -353,7 +355,12 @@ describe('createStsSecretReader', () => {
       waitUntil: () => undefined,
     });
     const result = read('INTERNAL_API_SECRET');
-    await expect(result).rejects.toMatchObject({ reason: 'unavailable', retryable: true });
+    await expect(result).rejects.toMatchObject({
+      reason: 'unavailable',
+      retryable: true,
+      code: 'malformed_response',
+      retryAfterSeconds: 30,
+    });
     await expect(result).rejects.not.toHaveProperty('cause');
     await expect(result).rejects.not.toHaveProperty('message', expect.stringContaining(marker));
   });

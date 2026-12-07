@@ -6,6 +6,7 @@ import {
   type MintResult,
 } from '@kilocode/sts-contracts';
 import { createServiceTokens } from './client';
+import { ServiceTokenTransportError } from './errors';
 import type { ServiceTokens } from './types';
 
 /** One mint request: STS's 5 s signer deadline plus transit. */
@@ -53,7 +54,13 @@ export type HttpServiceTokensOptions = {
 async function identityBefore(identity: IdentityTokenSource, deadline: number): Promise<string> {
   const late = Promise.withResolvers<never>();
   const handle = setTimeout(
-    () => late.reject(new Error('the STS identity token was not ready in time for a mint')),
+    () =>
+      late.reject(
+        new ServiceTokenTransportError(
+          'timeout',
+          'the STS identity token was not ready in time for a mint'
+        )
+      ),
     Math.max(0, deadline - Date.now())
   );
   try {
@@ -93,6 +100,33 @@ async function invalidatedBefore(
 }
 
 /**
+ * The request's own deadline ends the fetch rather than the upstream answering. Anything else a
+ * fetch rejects with, such as a refused connection, is an upstream failure a retry may clear.
+ */
+function isDeadlineAbort(cause: unknown): boolean {
+  if (typeof cause !== 'object' || cause === null || !('name' in cause)) return false;
+  return cause.name === 'TimeoutError' || cause.name === 'AbortError';
+}
+
+/** A 5xx or 429 answer is an upstream failure; every other unusable answer breaks the contract. */
+function mintResponseError(response: Response, message: string): ServiceTokenTransportError {
+  if (response.status >= 500 || response.status === 429) {
+    return new ServiceTokenTransportError('upstream_unavailable', message, {
+      status: response.status,
+      retryAfterSeconds: retryAfterSeconds(response.headers.get('Retry-After')),
+    });
+  }
+  return new ServiceTokenTransportError('malformed_response', message, { status: response.status });
+}
+
+/** `Retry-After` in seconds, when it is a positive integer; an HTTP date is left to the backoff. */
+function retryAfterSeconds(header: string | null): number | undefined {
+  if (header === null) return undefined;
+  const seconds = Number(header);
+  return Number.isInteger(seconds) && seconds > 0 ? seconds : undefined;
+}
+
+/**
  * Mints over `POST /v1/token`. An identity provider that fails or returns an empty token is a
  * retryable failure, so the client keeps serving the tokens it holds. When STS answers
  * `identity_rejected`, the identity source hears of it through `invalidate`; when it drops a
@@ -113,24 +147,58 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Serv
     deadline: number
   ): Promise<{ token: string; result: MintResult }> {
     const token = await identityBefore(identity, deadline - MINT_RESERVE_MS);
-    if (!token) throw new Error('STS identity token is empty');
-    const response = await fetchFn(url, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(request),
-      // The request carries the identity token: a redirect is never followed, it fails the attempt.
-      redirect: 'manual',
-      signal: AbortSignal.timeout(Math.max(0, Math.min(REQUEST_TIMEOUT_MS, deadline - Date.now()))),
-    });
+    if (!token)
+      throw new ServiceTokenTransportError('configuration', 'STS identity token is empty');
+    let response: Response;
+    try {
+      response = await fetchFn(url, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(request),
+        // The request carries the identity token: a redirect is never followed, it fails the attempt.
+        redirect: 'manual',
+        signal: AbortSignal.timeout(
+          Math.max(0, Math.min(REQUEST_TIMEOUT_MS, deadline - Date.now()))
+        ),
+      });
+    } catch (cause) {
+      throw new ServiceTokenTransportError(
+        isDeadlineAbort(cause) ? 'timeout' : 'upstream_unavailable',
+        'the STS mint request failed',
+        { cause }
+      );
+    }
     if (response.status >= 300 && response.status < 400) {
       await response.body?.cancel();
-      throw new Error(`STS answered a redirect (${response.status})`);
+      throw new ServiceTokenTransportError(
+        'malformed_response',
+        `STS answered a redirect (${response.status})`,
+        { status: response.status }
+      );
     }
-    const result: MintResult = MintResultSchema.parse(await response.json());
+    // A contract answer explains itself; any other body is classified by the status it came with,
+    // so a 503 with a broken body stays an upstream failure instead of a contract breach.
+    let body: unknown;
+    try {
+      body = await response.json();
+    } catch {
+      throw mintResponseError(response, 'STS answered a mint without a JSON body');
+    }
+    const parsed = MintResultSchema.safeParse(body);
+    if (!parsed.success) {
+      throw mintResponseError(
+        response,
+        'STS answered a mint body that does not match the contract'
+      );
+    }
+    const result = parsed.data;
     // STS answers 413 with the invalid_request body for a body past its budget.
     const expected = mintResultHttpStatus(result);
     if (response.status !== expected && !(response.status === 413 && expected === 400)) {
-      throw new Error(`STS answered ${response.status} for a ${result.status} result`);
+      throw mintResponseError(
+        response,
+        `STS answered ${response.status} for a ${result.status} result`
+      );
     }
     return { token, result };
   }

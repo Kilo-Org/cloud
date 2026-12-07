@@ -1,5 +1,9 @@
-export { SecretUnavailableError } from './errors';
-export type { SecretUnavailableReason } from './errors';
+export { SecretUnavailableError, SecretTransportError } from './errors';
+export type {
+  SecretUnavailableCode,
+  SecretUnavailableOptions,
+  SecretUnavailableReason,
+} from './errors';
 export { createWorkerSecrets, workerSecretsFor } from './worker';
 export type { BundleBinding } from './worker';
 export { createHttpSecrets } from './http';

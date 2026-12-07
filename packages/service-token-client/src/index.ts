@@ -1,5 +1,9 @@
-export { ServiceTokenError } from './errors';
-export type { ServiceTokenDeniedReason, ServiceTokenErrorDetail } from './errors';
+export { ServiceTokenError, ServiceTokenTransportError } from './errors';
+export type {
+  ServiceTokenDeniedReason,
+  ServiceTokenErrorDetail,
+  ServiceTokenFailureCode,
+} from './errors';
 export {
   createWorkerServiceTokens,
   workerServiceTokensFor,

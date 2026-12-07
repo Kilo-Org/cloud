@@ -1,7 +1,7 @@
 import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MINT_BATCH_WINDOW_MS } from '../src/client';
-import { ServiceTokenError } from '../src/errors';
+import { ServiceTokenError, ServiceTokenTransportError } from '../src/errors';
 import { createHttpServiceTokens, HTTP_ATTEMPT_TIMEOUT_MS } from '../src/http';
 import { createWorkerServiceTokens, workerServiceTokensFor } from '../src/worker';
 
@@ -233,5 +233,136 @@ describe('createHttpServiceTokens', () => {
       'header.payload.signature'
     );
     expect(fetchFn).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('failure codes', () => {
+  function http(fetchFn: typeof fetch, getIdentityToken: () => string | Promise<string>) {
+    return createHttpServiceTokens({
+      stsUrl: 'https://sts.test',
+      getIdentityToken,
+      fetch: fetchFn,
+    });
+  }
+
+  it('classifies an attempt that never answers as a timeout', async () => {
+    const tokens = http(
+      (() => new Promise<Response>(() => {})) as typeof fetch,
+      () => 'identity-token'
+    );
+
+    const error = await settle(
+      tokens.get(WEB).catch((caught: unknown) => caught),
+      HTTP_ATTEMPT_TIMEOUT_MS + MINT_BATCH_WINDOW_MS + 100
+    );
+    expect(error).toBeInstanceOf(ServiceTokenError);
+    expect(error).toMatchObject({ reason: 'unavailable', code: 'timeout' });
+    expect((error as ServiceTokenError).cause).toMatchObject({
+      name: 'ServiceTokenTransportError',
+      code: 'timeout',
+    });
+  });
+
+  it('classifies an unavailable answer as the upstream and keeps its retry delay', async () => {
+    const tokens = http(
+      (async () =>
+        Response.json(
+          { status: 'unavailable', retryAfterSeconds: 5 },
+          { status: 503, headers: { 'Retry-After': '5' } }
+        )) as typeof fetch,
+      () => 'identity-token'
+    );
+
+    const error = await settle(tokens.get(WEB).catch((caught: unknown) => caught));
+    expect(error).toBeInstanceOf(ServiceTokenError);
+    expect(error).toMatchObject({
+      reason: 'unavailable',
+      retryAfterSeconds: 5,
+      code: 'upstream_unavailable',
+    });
+    expect((error as ServiceTokenError).cause).toBeInstanceOf(ServiceTokenTransportError);
+    expect((error as ServiceTokenError).cause).toMatchObject({
+      code: 'upstream_unavailable',
+      retryAfterSeconds: 5,
+    });
+  });
+
+  it('classifies a 5xx whose body breaks the contract as the upstream, not as malformed', async () => {
+    const tokens = http(
+      (async () =>
+        new Response('upstream proxy error', {
+          status: 503,
+          headers: { 'Retry-After': '30' },
+        })) as typeof fetch,
+      () => 'identity-token'
+    );
+
+    const error = await settle(tokens.get(WEB).catch((caught: unknown) => caught));
+    expect(error).toMatchObject({ reason: 'unavailable', code: 'upstream_unavailable' });
+    expect((error as ServiceTokenError).cause).toMatchObject({
+      name: 'ServiceTokenTransportError',
+      code: 'upstream_unavailable',
+      status: 503,
+      retryAfterSeconds: 30,
+    });
+  });
+
+  it('classifies a contract-less answer as malformed', async () => {
+    const tokens = http(
+      (async () => Response.json({ status: 'ok' })) as typeof fetch,
+      () => 'identity-token'
+    );
+
+    const error = await settle(tokens.get(WEB).catch((caught: unknown) => caught));
+    expect(error).toMatchObject({ reason: 'unavailable', code: 'malformed_response' });
+    expect((error as ServiceTokenError).cause).toMatchObject({
+      name: 'ServiceTokenTransportError',
+      code: 'malformed_response',
+      status: 200,
+    });
+  });
+
+  it('classifies a denial as denied', async () => {
+    const tokens = http(
+      (async () => Response.json({ status: 'identity_rejected' }, { status: 401 })) as typeof fetch,
+      () => 'identity-token'
+    );
+
+    const error = await settle(tokens.get(WEB).catch((caught: unknown) => caught));
+    expect(error).toMatchObject({
+      reason: 'denied',
+      deniedReason: 'identity_rejected',
+      code: 'denied',
+    });
+  });
+
+  it('classifies an empty identity token as a configuration failure', async () => {
+    const tokens = http(
+      (async () => {
+        throw new Error('not called');
+      }) as typeof fetch,
+      () => ''
+    );
+
+    const error = await settle(tokens.get(WEB).catch((caught: unknown) => caught));
+    expect(error).toMatchObject({ reason: 'unavailable', code: 'configuration' });
+  });
+
+  it('classifies a request the client cannot build as a configuration failure', async () => {
+    const tokens = http(
+      (async () => {
+        throw new Error('not called');
+      }) as typeof fetch,
+      () => 'identity-token'
+    );
+
+    const error = await tokens
+      .get({ audience: 'web', scope: 'not a scope' })
+      .catch((caught: unknown) => caught);
+    expect(error).toMatchObject({
+      reason: 'denied',
+      deniedReason: 'invalid_request',
+      code: 'configuration',
+    });
   });
 });

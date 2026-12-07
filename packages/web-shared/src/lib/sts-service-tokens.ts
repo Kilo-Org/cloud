@@ -150,16 +150,28 @@ export async function stsServiceTokenWithin(
 /** Why there was no token: the error's name and the token client's closed reasons, never a message. */
 export type StsTokenFailure = {
   errorName: string;
+  /** The producer's classification, when it has one; never an error message. */
+  code?: ServiceTokenError['code'];
   reason?: ServiceTokenError['reason'];
   deniedReason?: ServiceTokenError['deniedReason'];
 };
 
 /** The loggable part of a token read's error; the message, which names the scope, is left out. */
 export function stsTokenFailure(error: unknown): StsTokenFailure {
+  // The wrapper's own deadline and configuration refusals are failures of this read too.
+  if (error instanceof StsTokenTimeoutError) return { errorName: error.name, code: 'timeout' };
+  if (error instanceof StsCallerConfigError) {
+    return { errorName: error.name, code: 'configuration' };
+  }
   if (error instanceof ServiceTokenError) {
     return error.deniedReason === undefined
-      ? { errorName: error.name, reason: error.reason }
-      : { errorName: error.name, reason: error.reason, deniedReason: error.deniedReason };
+      ? { errorName: error.name, code: error.code, reason: error.reason }
+      : {
+          errorName: error.name,
+          code: error.code,
+          reason: error.reason,
+          deniedReason: error.deniedReason,
+        };
   }
   return { errorName: error instanceof Error ? error.name : typeof error };
 }

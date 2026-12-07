@@ -809,4 +809,24 @@ describe('createSecrets', () => {
     });
     expect(transport).toHaveBeenCalledTimes(1);
   });
+
+  it('classifies a name the bundle does not hold as a configuration failure', async () => {
+    const transport = vi.fn<Transport>(async () => ({ ...ok(), secrets: {} }));
+    const secrets = createSecrets(transport);
+
+    const error = await secrets.get(SECRET).catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ reason: 'not_granted', code: 'configuration' });
+  });
+
+  it('classifies a binding result that breaks the contract as a malformed answer', async () => {
+    const transport = vi.fn<Transport>(async () => ({ status: 'ok' }) as unknown as BundleResult);
+    const secrets = createSecrets(transport);
+
+    const error = await failureWithin(secrets.get(SECRET), 25);
+    expect(error).toMatchObject({
+      reason: 'unavailable',
+      retryable: true,
+      code: 'malformed_response',
+    });
+  });
 });

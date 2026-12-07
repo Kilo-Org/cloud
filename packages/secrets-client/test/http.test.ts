@@ -1,7 +1,7 @@
 import { STS_FETCHED_AT_HEADER, STS_STALE_HEADER } from '@kilocode/sts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FIRST_LOAD_DEADLINE_MS, PENDING_DENIAL_RETRY_MS } from '../src/client';
-import { SecretUnavailableError } from '../src/errors';
+import { SecretTransportError, SecretUnavailableError } from '../src/errors';
 import { createHttpSecrets, type IdentityTokenSource } from '../src/http';
 
 const ETAG_1 = '"0123456789abcdef"';
@@ -458,5 +458,95 @@ describe('createHttpSecrets', () => {
     expect(await secrets.get(SECRET)).toBe('rotated-token');
 
     expect(headersOf(fetchFn.mock.calls[2][1]).get('If-None-Match')).toBe(ETAG_2);
+  });
+});
+
+describe('failure codes', () => {
+  it('classifies an attempt that never answers as a timeout', async () => {
+    const fetchFn = vi.fn<typeof fetch>(() => new Promise<Response>(() => {}));
+    const secrets = createHttpSecrets({
+      stsUrl: STS_URL,
+      getIdentityToken: () => 'identity-token',
+      fetch: fetchFn,
+    });
+
+    const error = await failureOf(secrets.get(SECRET));
+    expect(error).toBeInstanceOf(SecretUnavailableError);
+    expect(error).toMatchObject({ reason: 'unavailable', retryable: true, code: 'timeout' });
+    expect((error as SecretUnavailableError).cause).toMatchObject({
+      name: 'SecretTransportError',
+      code: 'timeout',
+    });
+  });
+
+  it('classifies an unavailable answer as the upstream and keeps its retry delay', async () => {
+    const { secrets } = withToken([
+      json({ status: 'unavailable', reason: 'internal', retryAfterSeconds: 30 }, 503),
+    ]);
+
+    const error = await secrets.get(SECRET).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(SecretUnavailableError);
+    expect(error).toMatchObject({
+      reason: 'unavailable',
+      retryable: true,
+      code: 'upstream_unavailable',
+      retryAfterSeconds: 30,
+    });
+    expect((error as SecretUnavailableError).cause).toBeInstanceOf(SecretTransportError);
+    expect((error as SecretUnavailableError).cause).toMatchObject({
+      code: 'upstream_unavailable',
+      retryAfterSeconds: 30,
+    });
+  });
+
+  it('classifies a 5xx whose body breaks the contract as the upstream, not as malformed', async () => {
+    const { secrets } = always(
+      () =>
+        new Response('upstream proxy error', {
+          status: 503,
+          headers: { 'Retry-After': '30' },
+        })
+    );
+
+    const error = await failureOf(secrets.get(SECRET));
+    expect(error).toMatchObject({
+      code: 'upstream_unavailable',
+      retryAfterSeconds: 30,
+    });
+    expect((error as SecretUnavailableError).cause).toMatchObject({
+      name: 'SecretTransportError',
+      status: 503,
+      retryAfterSeconds: 30,
+    });
+  });
+
+  it('classifies a contract-less answer as malformed', async () => {
+    const { secrets } = always(() => json({ status: 'ok', workload: 'o11y' }));
+
+    const error = await failureOf(secrets.get(SECRET));
+    expect(error).toMatchObject({ code: 'malformed_response' });
+    expect((error as SecretUnavailableError).cause).toMatchObject({
+      name: 'SecretTransportError',
+      code: 'malformed_response',
+      status: 200,
+    });
+  });
+
+  it('classifies a denial as denied', async () => {
+    const { secrets } = withToken([json({ status: 'denied', reason: 'unknown_workload' }, 403)]);
+
+    const error = await secrets.get(SECRET).catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ reason: 'denied', retryable: false, code: 'denied' });
+  });
+
+  it('classifies an empty identity token as a configuration failure', async () => {
+    const { secrets } = setup([], () => '');
+
+    const error = await failureOf(secrets.get(SECRET));
+    expect(error).toMatchObject({
+      reason: 'unavailable',
+      retryable: true,
+      code: 'configuration',
+    });
   });
 });

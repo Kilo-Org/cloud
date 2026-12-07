@@ -37,8 +37,7 @@ it('returns no answer when a scoped object call misses its deadline', async () =
     getStub: options => {
       passed = options;
       return {
-        revoke: (): Promise<{ status: string }> =>
-          new Promise<{ status: string }>(() => undefined),
+        revoke: (): Promise<{ status: string }> => new Promise<{ status: string }>(() => undefined),
       };
     },
     revoke: async stub => await stub.revoke(),

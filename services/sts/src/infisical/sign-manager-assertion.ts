@@ -19,9 +19,11 @@ export function signManagerAssertion(
   // its principal (README "Cloudflare deploy tokens").
   const identity = principal === 'refresher' ? { jti, issuedAt } : { jti, issuedAt, principal };
   const deadlineAt = now + MANAGER_ASSERTION_DEADLINE_MS;
-  return withCallScope({ deadlineAt }, async () =>
-    await getSignerStub(env, config, {
-      retry: stubRetryForDeadline(deadlineAt),
-    }).signManagerAssertion(identity)
+  return withCallScope(
+    { deadlineAt },
+    async () =>
+      await getSignerStub(env, config, {
+        retry: stubRetryForDeadline(deadlineAt),
+      }).signManagerAssertion(identity)
   );
 }

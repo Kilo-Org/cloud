@@ -28,7 +28,6 @@ const PIN_RECEIPT = /^Record STS deployment ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9
 /** The workflows that deploy Workers, and the environment each deploys to (null: either). */
 export const DEPLOY_WORKFLOWS = {
   '.github/workflows/deploy-production.yml': 'production',
-  '.github/workflows/deploy-staging.yml': 'staging',
   '.github/workflows/deploy-workers.yml': null,
   [PIN_WORKFLOW]: 'production',
 };
@@ -40,8 +39,8 @@ const STS_DEPLOY_JOB = /(^|\/ )Deploy services\/sts$/;
  * The normal STS deploy and the authorized production pin path.
  */
 export const DEPLOY_OWNER =
-  'the `Deploy services/sts` job of `deploy-production.yml` (policy `ci-deploy-cloud`) or ' +
-  '`deploy-staging.yml` (policy `ci-deploy-cloud-staging`), a `deploy-workers.yml` dispatch, ' +
+  'the `Deploy services/sts` job of `deploy-production.yml` (policy `ci-deploy-cloud`), ' +
+  'a `deploy-workers.yml` dispatch, ' +
   'or a production pin from `worker-version-deploy.yml` (policy `ci-deploy-cloud`)';
 
 /** The public runbook for each page, and the first action it opens with. */

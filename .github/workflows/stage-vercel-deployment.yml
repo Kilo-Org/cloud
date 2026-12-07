@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       target_environment:
-        description: 'Vercel environment to deploy to: production or staging'
+        description: 'Vercel environment to deploy to: production'
         required: true
         type: string
       vercel_project:
@@ -83,8 +83,8 @@ jobs:
           VERCEL_PROJECT: ${{ inputs.vercel_project }}
         run: |
           case "$TARGET_ENVIRONMENT/$VERCEL_PROJECT" in
-            production/app | staging/app) suffix=APP ;;
-            production/ai-gateway | staging/ai-gateway) suffix=AI_GATEWAY ;;
+            production/app) suffix=APP ;;
+            production/ai-gateway) suffix=AI_GATEWAY ;;
             production/ai-gateway-secure-proxy) suffix=AI_GATEWAY_SECURE_PROXY ;;
             *)
               echo "::error::No Vercel stage policy for $VERCEL_PROJECT in $TARGET_ENVIRONMENT"
@@ -187,11 +187,7 @@ jobs:
             meta+=(--meta "kiloWorkflowSha=$WORKFLOW_FINGERPRINT")
           fi
 
-          if [ "$TARGET_ENVIRONMENT" = "production" ]; then
-            deployment_output=$("$VERCEL_BIN" deploy --prod --skip-domain --archive=tgz "${meta[@]}" --token="$VERCEL_PROJECT_TOKEN")
-          else
-            deployment_output=$("$VERCEL_BIN" deploy --target="$TARGET_ENVIRONMENT" --archive=tgz "${meta[@]}" --token="$VERCEL_PROJECT_TOKEN")
-          fi
+          deployment_output=$("$VERCEL_BIN" deploy --prod --skip-domain --archive=tgz "${meta[@]}" --token="$VERCEL_PROJECT_TOKEN")
 
           deployment_url=$(printf '%s\n' "$deployment_output" | tail -n 1)
           if [[ ! "$deployment_url" =~ ^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?/?$ ]]; then

@@ -180,7 +180,7 @@ test('the runbook links name headings that services/sts/README.md has', () => {
   }
   assert.match(
     DEPLOY_OWNER,
-    /ci-deploy-cloud`\) or `deploy-staging\.yml` \(policy `ci-deploy-cloud-staging/
+    /`deploy-production\.yml` \(policy `ci-deploy-cloud`\), a `deploy-workers\.yml` dispatch/
   );
   assert.match(DEPLOY_OWNER, /production pin from `worker-version-deploy\.yml`/);
 });
@@ -259,18 +259,12 @@ test('a wrangler deployment inside an STS deploy job of its environment is expec
       run('.github/workflows/deploy-production.yml', [
         job('deploy-workers / Deploy services/sts', '2026-11-27T11:50:00Z', '2026-11-27T11:52:00Z'),
       ]),
-      run('.github/workflows/deploy-staging.yml', [
-        job('deploy-workers / Deploy services/sts', '2026-11-27T11:40:00Z', null),
-      ]),
     ],
     NOW
   );
   assert.deepEqual(
     unexpectedDeployments(
-      [
-        deployment('production', '2026-11-27T11:51:00Z'),
-        deployment('staging', '2026-11-27T11:59:00Z'),
-      ],
+      [deployment('production', '2026-11-27T11:51:00Z')],
       spans,
       SINCE
     ),

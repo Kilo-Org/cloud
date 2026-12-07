@@ -376,9 +376,9 @@ const KILO_MCP_RELEASE_APP_GRANT = {
  *
  * The decision workflow is reusable, so its token carries its own `job_workflow_ref` whatever
  * caller invoked it; the GitHub environment's `main`-only branch policy bounds the caller's
- * branch, and `callerWorkflowRefs` pins the two top-level workflows allowed to hand it a
- * `workflow_run`. That is why both are part of this entry and why the calling jobs pass only
- * their own guarded inputs.
+ * branch, and `callerWorkflowRefs` pins the top-level workflow allowed to hand it a
+ * `workflow_run`. That is why both are part of this entry and why the calling job passes only
+ * its own guarded inputs.
  *
  * A later exception, with its own workload, environment and secrets, is one more entry here; it
  * must not widen an existing entry.
@@ -393,11 +393,10 @@ export const CI_VERCEL_DECISION_BUNDLE_EXCEPTION = [
     environment: 'production-vercel-decision',
     refs: ['refs/heads/main'],
     jobWorkflowRefs: ['Kilo-Org/cloud/.github/workflows/decide-vercel-apps.yml@refs/heads/main'],
-    // The two deploy jobs call the reusable decision workflow; these refs pin the callers with
-    // the environment that bounds their branch.
+    // The deploy job calls the reusable decision workflow; this ref pins the caller with the
+    // environment that bounds its branch.
     callerWorkflowRefs: [
       'Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main',
-      'Kilo-Org/cloud/.github/workflows/deploy-staging.yml@refs/heads/main',
     ],
     events: ['workflow_run', 'schedule', 'workflow_dispatch'],
     environments: ['production'],
@@ -668,15 +667,12 @@ export const DB_MIGRATION_LEASE_MAX_PER_HOUR_CEILING = 120;
 
 /**
  * Q71 carve-out for CI database migration leases (decided by Igor 2026-12-05):
- * `deploy-production.yml` and `deploy-staging.yml` run `db-gate` on `workflow_run`, `schedule`,
- * and `workflow_dispatch` on `refs/heads/main` inside their protected GitHub environments, where
- * they previously read long-lived `POSTGRES_URL`. Replacing that password with a 15-minute
- * migration-only login is strictly narrower than the stored secret it replaces. The staging
- * deployment's `uts-migrations` job (services/uts/README.md, "Staging migrations from CI")
- * calls `uts-staging-migrations.yml` on the same triggers for the candidate it selected, so the
- * identity store's migrations precede the Worker deploy. A policy uses this carve-out only when
- * it matches the exact Kilo-Org/cloud ids, environment, main ref, workflow file, and holds ONLY
- * the `db-migration-lease` grant for that entry's target.
+ * `deploy-production.yml` runs `db-gate` on `workflow_run`, `schedule`, and
+ * `workflow_dispatch` on `refs/heads/main` inside its protected GitHub environment, where it
+ * previously read a long-lived `POSTGRES_URL`. Replacing that password with a 15-minute
+ * migration-only login is strictly narrower than the stored secret it replaces. A policy uses
+ * this carve-out only when it matches the exact Kilo-Org/cloud ids, environment, main ref,
+ * workflow file, and holds ONLY the `db-migration-lease` grant for that entry's target.
  */
 export const Q71_DB_MIGRATION_LEASE_CARVE_OUT = {
   ...KILO_ORG_CLOUD_REPOSITORY,
@@ -686,18 +682,6 @@ export const Q71_DB_MIGRATION_LEASE_CARVE_OUT = {
       stsEnvironment: 'production',
       jobWorkflowRef: 'Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main',
       target: 'app',
-    },
-    {
-      environment: 'staging',
-      stsEnvironment: 'staging',
-      jobWorkflowRef: 'Kilo-Org/cloud/.github/workflows/deploy-staging.yml@refs/heads/main',
-      target: 'app',
-    },
-    {
-      environment: 'staging',
-      stsEnvironment: 'staging',
-      jobWorkflowRef: 'Kilo-Org/cloud/.github/workflows/uts-staging-migrations.yml@refs/heads/main',
-      target: 'uts',
     },
   ],
 } as const;
@@ -926,9 +910,9 @@ function dynamicProblems(policy: Policy, pins: CloudflareDeployPins): string[] {
 
 /**
  * True for a policy inside `Q71_DB_MIGRATION_LEASE_CARVE_OUT`: a Kilo-Org/cloud app migration
- * policy bound to `deploy-production.yml` (`production`) or `deploy-staging.yml` (`staging`) on
- * `refs/heads/main`, accepting nothing beyond `workflow_run`, `schedule`, and `workflow_dispatch`,
- * and holding ONLY its `db-migration-lease` grant.
+ * policy bound to `deploy-production.yml` (`production`) on `refs/heads/main`, accepting nothing
+ * beyond `workflow_run`, `schedule`, and `workflow_dispatch`, and holding ONLY its
+ * `db-migration-lease` grant.
  */
 function usesDbMigrationLeaseCarveOut(policy: Policy, identity: GithubIdentity): boolean {
   const carveOut = Q71_DB_MIGRATION_LEASE_CARVE_OUT;

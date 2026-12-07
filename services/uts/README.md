@@ -2765,43 +2765,6 @@ Keep import disabled if any check fails. A failed migration rolls back its own t
 earlier migrations can have committed. Read the live ledger again and get approval for the new
 pending list before retrying; do not remove ledger rows or run unreviewed down SQL.
 
-#### Staging migrations from CI
-
-The workflow `UTS staging migrations` (`.github/workflows/uts-staging-migrations.yml`) applies the
-pending staging migrations of the commit it is given; a dispatch uses `main`'s tip. The rollout
-has two steps:
-
-1. **This change** ships the workflow, the staging STS lease target
-   (`services/sts/policy/ci-uts-migrate-staging.yaml`, `DB_MIGRATION_LEASE_UTS` in the `staging`
-   block of `services/sts/wrangler.jsonc`) and the `uts_db_changed` output of
-   `check-deployment-changes.yml`. After the release that deploys `sts-staging`, dispatch
-   `UTS staging migrations` on `main` with `mode: apply` (or confirm `mode: status` reports zero
-   pending migrations after any pending files are applied) and confirm the lease is revoked so the
-   recorded staging baseline has no unapplied migrations.
-2. **Only after the staging ledger has zero pending migrations at that baseline**,
-   `deploy-staging.yml` gains a `uts-migrations` job that calls this workflow with the candidate's
-   SHA when `check-deployment-changes.yml` reports `uts_db_changed`, and `deploy-workers` waits for
-   it. From then on a release never deploys a
-   `uts-staging` Worker ahead of that commit's migrations, and a failed apply stops the Worker
-   deploy and the release record. The window starts at the last completed release, so a commit
-   whose migration run failed is included in the next run's diff, and the launcher applies
-   everything pending either way. Step 2 needs no STS redeploy: the policy already accepts
-   `workflow_run`, `schedule` and `workflow_dispatch`.
-
-The workflow runs the same launcher and modes as the production run below, in the GitHub
-environment `staging`, which admits deployments from `main` only. The staging identity store's
-project reference and the Supabase Root 2021 CA digest are pinned in the workflow revision, so a
-scheduled or manual staging deploy that selects an older CI-green commit still migrates. The run
-issues its short-lived migration login from staging STS through `.github/actions/sts-db-lease`
-(workload `ci-uts-migrate-staging`, `services/sts/policy/ci-uts-migrate-staging.yaml`) and
-revokes it at job end, so CI holds no stored database password. A read-only `status` dispatch uses
-its own concurrency group, so it never evicts a queued `apply`. Dispatch `UTS staging migrations`
-on `main` with `mode: status` to read the ledger, or `mode: apply` to apply everything pending.
-
-STS creates the staging lease login through `kilo_lease_issuer` and the `kilo_mig_lease` functions
-installed on the staging identity store, so staging needs the same
-`services/sts/sql/setup-lease-issuer-uts.sql` run its production database has.
-
 #### Production migrations from CI
 
 The workflow `UTS production migrations` (`.github/workflows/uts-production-migrations.yml`)

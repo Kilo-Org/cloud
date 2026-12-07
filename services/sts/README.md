@@ -801,28 +801,22 @@ no token, lease or deploy token; their bundles are `/ci/<workload>`, read with
 | `ci-vercel-stage-production-app` | production | `production-vercel-app` | `stage-vercel-deployment.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `VERCEL_TOKEN_APP` |
 | `ci-vercel-stage-production-ai-gateway` | production | `production-vercel-ai-gateway` | `stage-vercel-deployment.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `VERCEL_TOKEN_AI_GATEWAY` |
 | `ci-vercel-stage-production-ai-gateway-secure-proxy` | production | `production-vercel-ai-gateway-secure-proxy` | `stage-vercel-deployment.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY` |
-| `ci-vercel-stage-staging-app` | production | `staging-vercel-app` | `stage-vercel-deployment.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `VERCEL_TOKEN_APP` |
-| `ci-vercel-stage-staging-ai-gateway` | production | `staging-vercel-ai-gateway` | `stage-vercel-deployment.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `VERCEL_TOKEN_AI_GATEWAY` |
 | `ci-vercel-promote` | production | `production` | `promote-vercel-deployment.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `VERCEL_TOKEN`, `AXIOM_ANNOTATION_TOKEN` |
 | `ci-vercel-decision` | production | `production-vercel-decision` | `decide-vercel-apps.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `VERCEL_TOKEN_APP`, `VERCEL_TOKEN_AI_GATEWAY` |
 | `ci-cloud-agent-sentry` | production | `production` | `cloud-agent-sentry-sourcemaps.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `SENTRY_AUTH_TOKEN` |
-| `ci-cloud-agent-sentry-staging` | production | `staging` | `cloud-agent-sentry-sourcemaps.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `SENTRY_AUTH_TOKEN` |
-| `ci-cloud-agent-e2e` | production | `cloud-agent-e2e` | `cloud-agent-e2e.yml` | `workflow_dispatch` | `E2E_ACCESS_CLIENT_ID`, `E2E_ACCESS_CLIENT_SECRET` |
 | `ci-kilo-app-release` | production | `release` | `kilo-app-release.yml` | `push`, `schedule`, `workflow_dispatch` | `EXPO_TOKEN` |
 | `ci-kilo-app-release-preflight` | production | `release-expo-preflight` | `kilo-app-release.yml` | `push`, `schedule`, `workflow_dispatch` | `EXPO_TOKEN` |
 | `ci-kilo-mcp-release` | production | `release-kilo-mcp` | `kilo-mcp-release.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | none (`github-app-token` grant only) |
 | `ci-meta-janitor-approve` | production | `meta-janitor-approve` | `meta-janitor-approve.yml` | `issue_comment` | none (`github-app-token` grant only) |
 | `ci-kilo-app-changelog-pr` | production | `kilo-app-changelog-pr` | `kilo-app-changelog-history.yml` | `workflow_dispatch` | none (`github-app-token` grant only) |
 | `ci-uts-migrate` | production | `uts-production-migrations` | `uts-production-migrations.yml` | `push`, `workflow_dispatch` | none (lease only) |
-| `ci-uts-migrate-staging` | staging | `staging` | `uts-staging-migrations.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | none (lease only) |
 
 The stage job runs in one GitHub environment per Vercel environment and project, and each of those
 environments has its own policy holding that project's token alone: every caller of the file
 presents the same `job_workflow_ref`, so the `environment` claim is what keeps one project's stage
 job from opening another project's token. The promote policy holds the one team token
 (`VERCEL_TOKEN`), which a project token cannot replace: promotion with the project tokens failed
-and was reverted (#5513). The Vercel project tokens can deploy production, so the staging stage
-policies read them from the production manager too. The first nine are reusable workflows: the
+and was reverted (#5513). Those policies back reusable workflows: the
 reader jobs live in files of their own, and `scripts/deployment-workflows.test.mjs` pins
 every caller of `decide-vercel-apps.yml` and the OIDC scope its jobs request. Their callers run on
 `workflow_run`, `schedule` and `workflow_dispatch`, which those policies accept under the D53/M112
@@ -833,8 +827,8 @@ carve-out (manager ruling M112, extending D53):
 on `refs/heads/main`, binds a GitHub environment, names exactly one of those files, accepts no
 event beyond those three, holds at least one secret, and grants no token, dynamic grant or
 environment grant. These jobs already received the same values as GitHub secrets on the same
-triggers; the environments `production`, `staging` and `release` admit deployments from `main`
-only (read back 2026-11-27), and the six `*-vercel-*` environments must be created with the same
+triggers; the environments `production` and `release` admit deployments from `main`
+only (read back 2026-11-27), and the `*-vercel-*` environments must be created with the same
 `main`-only branch policy before the first run.
 
 `ci-vercel-decision` is the M64 exception (Igor, 2026-11-28), separate from D53/M112 so that other
@@ -856,14 +850,6 @@ Out-of-band alerting stays outside STS, like its bootstrap credentials:
 | `sts-deployment-watch-health.yml` | `DEPLOY_NOTIFY_SLACK_WEBHOOK_URL` | Pages if the watch cannot run, including failure before checkout. |
 | `notify-main-failure.yml`, `notify-production-deploy-failure.yml` | `DEPLOY_NOTIFY_SLACK_WEBHOOK_CI_URL` | Workflow and deployment failures must reach Slack even if STS is unavailable. |
 
-The Cloud Agent e2e policy (`ci-cloud-agent-e2e`, GitHub environment `cloud-agent-e2e`,
-`workflow_dispatch`) delivers the Cloudflare Access service token of the e2e Worker's ingress
-(D35/D39); only the tests job reads the bundle. `cloud-agent-e2e.yml` may not gain an
-`on: workflow_call` trigger, and the environment admits deployments from `main` only. It holds no
-`cloudflare-deploy` grant: the deploy job may be dispatched from another branch (its own guard
-keeps it to `main`), and a deploy grant is `main`-only while production and staging share one
-Cloudflare account. Restoring the nightly schedule adds `schedule` to the policy's events.
-
 A Worker whose config lives in another repository is listed in `EXTERNAL_WORKLOADS` in
 `test/repo/worker-configs.ts` while a `worker-binding` policy here still backs it, and in
 `EXTERNAL_DEPLOYMENT_NAMES` when only its deployment name stays reserved. The config check below
@@ -872,7 +858,8 @@ refuses any config that deploys under either name.
 
 `test/repo/worker-configs.test.ts` reads every `wrangler*.json`, `wrangler*.jsonc` and
 `wrangler*.toml` the checkout tracks, or holds untracked and not ignored, test fixtures included
-(`cloud-agent-e2e.yml` deploys `services/cloud-agent-next/test/e2e/wrangler.fake-llm.jsonc`).
+(`test/e2e/deploy/deploy-e2e-worker.sh` deploys
+`services/cloud-agent-next/test/e2e/wrangler.fake-llm.jsonc`).
 Ignored configs stay out: `wrangler.runtime-generated.json` and
 `.wrangler/wrangler.e2e-test.jsonc` are rendered at deploy time from a tracked `wrangler.jsonc` this
 check already reads. Each file is parsed with Wrangler's own parser, every env block and every
@@ -1136,11 +1123,10 @@ Rules the loader enforces:
   missing or other caller is refused `identity_rejected` with `caller_workflow` `missing` or
   `mismatch` in its denial claims. It cannot be combined with `repoContextRef` or
   `directWorkflow`. The Kilo-Org/cloud deploy and Vercel policies set it: `ci-deploy-cloud`
-  (deploy-production.yml, worker-version-deploy.yml, a manual deploy-workers.yml),
-  `ci-deploy-cloud-staging` (deploy-staging.yml, a manual deploy-workers.yml), every
+  (deploy-production.yml, worker-version-deploy.yml, a manual deploy-workers.yml), every
   `ci-vercel-stage-*` (the workflow that stages that project), every `ci-vercel-promote*`
   (deploy-production.yml, redeploy-web.yml, the secure-proxy deploy) and `ci-vercel-decision`
-  (deploy-production.yml, deploy-staging.yml). A policy without it accepts any caller on a listed
+  (deploy-production.yml). A policy without it accepts any caller on a listed
   ref that calls a listed reusable workflow there, with a listed event and in the policy's
   environment. Neither format compares `workflow_sha` or `job_workflow_sha`.
 - `events` is an allowlist of `push`, `schedule`, `workflow_dispatch`, `workflow_run` and
@@ -1864,18 +1850,12 @@ Rules the loader enforces (`src/policy/schema.ts`):
 - At most one `db-migration-lease` grant per policy (`maxPerRun <= maxPerHour`).
 - `workflow_run` is refused except for the pinned `Q71_DB_MIGRATION_LEASE_CARVE_OUT` workflows:
   `Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main` (environment
-  `production`, target `app`), `deploy-staging.yml@refs/heads/main` (environment `staging`, target
-  `app`) and `uts-staging-migrations.yml@refs/heads/main` (environment `staging`, target `uts`,
-  called by `deploy-staging.yml` once the staging lease proof passes; services/uts/README.md,
-  "Staging migrations from CI"), each holding only the `db-migration-lease` grant.
+  `production`, target `app`), each holding only the `db-migration-lease` grant.
 - Shipped policies:
   - `ci-db-migrate-app` (production STS -> `deploy-production.yml`, env `production`, target `app`)
-  - `ci-db-migrate-app-staging` (staging STS -> `deploy-staging.yml`, env `staging`, target `app`)
   - `ci-uts-migrate` (production STS -> `uts-production-migrations.yml`, env
     `uts-production-migrations`, events `[push, workflow_dispatch]`, target `uts`; reads no
     secret)
-  - `ci-uts-migrate-staging` (staging STS -> `uts-staging-migrations.yml`, env `staging`, events
-    `[workflow_run, schedule, workflow_dispatch]`, target `uts`; reads no secret)
 
 ### Database roles and UTS `CREATE ROLE` coverage
 
@@ -2091,25 +2071,17 @@ on argv.
       }
     }
     ```
-4. **Deploy STS** (`sts-staging`, then `sts` via the normal merge/deploy pipeline). The deploy
-   workflows and the `uts-production-migrations.yml` and `uts-staging-migrations.yml` runs read
-   only the lease, so they need no variable.
-5. **Staging proof:** dispatch `deploy-staging.yml` on `main` and confirm `db-gate` issues
-   `kilo_mig_<runid>_<rand>`, passes `check-production-db-startup.ts` and `drizzle migrate`,
-   revokes the lease at job end, emits `ai.kilo.sts.db_migration_lease.issued` and `.dropped` to
-   Axiom, and leaves zero `kilo_mig_*` roles in `pg_roles`. Then dispatch
-   `uts-staging-migrations.yml` on `main` with `mode=status` and confirm the staging identity
-   store's ledger reads and the lease is revoked the same way. With that proof green, wire the
-   workflow into `deploy-staging.yml` as `services/uts/README.md` ("Staging migrations from CI")
-   describes; the policy already accepts the deploy triggers, so the wiring needs no STS deploy.
-6. **Production proof (after staging is proven):** dispatch `uts-production-migrations.yml` on
+4. **Deploy STS** (`sts` via the normal merge/deploy pipeline). The deploy
+   workflows and the `uts-production-migrations.yml` run read only the lease, so they need no
+   variable.
+5. **Production proof:** dispatch `uts-production-migrations.yml` on
    `main` with `mode=status` first -> confirm a green ledger read, revoke and audit events; then
    dispatch `deploy-production.yml` on `main` -> confirm `db-gate` passes and revokes cleanly.
-7. **Post-cutover secret removal:** the four workflows read only the lease, so nothing reads
+6. **Post-cutover secret removal:** the workflows read only the lease, so nothing reads
    `POSTGRES_URL`, a UTS database password or `DB_MIGRATION_CREDENTIAL_SOURCE` any more:
-   - Delete `POSTGRES_URL` from the GitHub `staging` and `production` environments.
+   - Delete `POSTGRES_URL` from the GitHub `production` environment.
    - Delete the `/ci/ci-uts-migrate` secret in production Infisical.
-   - Delete the `DB_MIGRATION_CREDENTIAL_SOURCE` variables on the `staging`, `production` and
+   - Delete the `DB_MIGRATION_CREDENTIAL_SOURCE` variables on the `production` and
      `uts-production-migrations` environments.
    - Rollback is a revert of each lease-only workflow change, which restores the legacy arms and
      needs those secrets again.
@@ -2268,7 +2240,6 @@ workflow; changing a credential selector does not affect them.
 | Workload | STS environment | GitHub environment | Workflow file | Events | Permission groups | Limits |
 |---|---|---|---|---|---|---|
 | `ci-deploy-cloud` | production | `production` | `deploy-workers.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Workers Scripts, Containers, Queues, D1, R2 Storage Write; Workers Routes Write and Zone Read on `kiloapps.io`, `kiloapps.ai`, `kilosessions.ai`, `kilousercontent.com` | 1 h, 2 runs, 12 runs/h, 40 per run |
-| `ci-deploy-cloud-staging` | staging | `staging` | `deploy-workers.yml` | same | Workers Scripts and Queues Write; Workers Routes Read and Zone Read on `kiloapps.io` | 1 h, 2 runs, 12 runs/h, 16 per run |
 | `ci-deploy-cloud-runtime` | production | `cloud-agent-runtime-publication` | `cloud-agent-runtime-publish.yml` | `workflow_run`, `workflow_dispatch` | Containers, R2 Storage Write | 1 h, 1 active, 12/h |
 | `ci-deploy-cloud-mcp-catalog` | production | `production` | `kilo-mcp-catalog.yml` | `push` | Vectorize Read and Write, Workers AI Read and Write | 15 min, 1 active, 12/h |
 
@@ -2670,7 +2641,7 @@ first; the production deploy policy (step 5) follows the staging proof.
    `.github/workflows/sts-deployment-watch.yml` runs every 15 minutes on `main`
    (`scripts/sts-deployment-watch.mjs watch`): it lists the Cloudflare deployments of `sts` and
    `sts-staging` (`GET /accounts/<account>/workers/scripts/<script>/deployments`) and the jobs named
-   `Deploy services/sts` of `deploy-production.yml` (production), `deploy-staging.yml` (staging) and
+   `Deploy services/sts` of `deploy-production.yml` (production) and
    `deploy-workers.yml` (either), and posts to Slack (`DEPLOY_NOTIFY_SLACK_WEBHOOK_URL`) each
    deployment in the window (below) that is not a `wrangler deploy` (source
    `wrangler`, `workers/triggered_by` `deployment`) inside a span of a deploy job run on `main` of
@@ -2815,7 +2786,7 @@ the Cloudflare minting token, so treat this page as a possible leak.
    ID in the `Record STS deployment` step of the Actions attempt linked in Cloudflare. If they do
    not match, contact the STS incident owner immediately; this page is not authority for containment.
 2. **Confirm it was unexpected.** STS deploys through `deploy-production.yml`,
-   `deploy-staging.yml`, a `deploy-workers.yml` dispatch, or `worker-version-deploy.yml` for a
+   a `deploy-workers.yml` dispatch, or `worker-version-deploy.yml` for a
    production pin. A dashboard edit, a rollback outside the pinned workflow, and a secret change
    are not CI deployments. A later successful deploy does not prove the earlier deployment was
    harmless: a replaced Worker can read bundles before it is replaced.

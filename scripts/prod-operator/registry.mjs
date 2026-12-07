@@ -1,29 +1,70 @@
 /**
  * The production operator-script allowlist. Only scripts whose output the runner can reduce to
  * allowlisted counts belong here: the runner never replays child output.
+ *
+ * Every rejection carries a fixed code. The runner prints only that code, never a flag, value, or
+ * child string, so operator input cannot reach GitHub's legacy workflow-command parser.
  */
 import { resolve, sep } from 'node:path';
 
 export class OperatorArgumentError extends Error {
-  name = 'OperatorArgumentError';
+  constructor(code) {
+    super(code);
+    this.name = 'OperatorArgumentError';
+    this.code = code;
+  }
 }
 
-const fail = message => {
-  throw new OperatorArgumentError(message);
+const fail = code => {
+  throw new OperatorArgumentError(code);
 };
 
+/**
+ * Strict ISO-8601 date-time with `Z` or an `HH:MM` offset. `Date.parse` accepts calendar
+ * overflows such as `2026-02-30`, so the fields are checked against the real calendar first.
+ */
 const ISO =
-  /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]{1,6})?)?(?:Z|[+-][0-9]{2}:[0-9]{2})$/;
+  /^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2})(?::([0-9]{2})(?:\.([0-9]{1,6}))?)?(Z|[+-][0-9]{2}:[0-9]{2})$/;
 
-function assertIso(value, name) {
-  if (!ISO.test(value) || Number.isNaN(Date.parse(value))) fail(`invalid ${name}`);
+function daysInMonth(year, month) {
+  if (month === 2) return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0 ? 29 : 28;
+  return month === 4 || month === 6 || month === 9 || month === 11 ? 30 : 31;
+}
+
+function assertIso(value) {
+  const match = typeof value === 'string' ? ISO.exec(value) : null;
+  if (match === null) fail('invalid_timestamp');
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = match[6] === undefined ? 0 : Number(match[6]);
+  if (
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > daysInMonth(year, month) ||
+    hour > 23 ||
+    minute > 59 ||
+    second > 59
+  ) {
+    fail('invalid_timestamp');
+  }
+  const offset = match[8];
+  if (offset !== 'Z') {
+    const offsetHour = Number(offset.slice(1, 3));
+    const offsetMinute = Number(offset.slice(4, 6));
+    if (offsetHour > 23 || offsetMinute > 59) fail('invalid_timestamp');
+  }
+  if (Number.isNaN(Date.parse(value))) fail('invalid_timestamp');
   return value;
 }
 
-function assertInteger(value, name, min, max) {
-  if (!/^[0-9]{1,10}$/.test(value)) fail(`invalid ${name}`);
+function assertInteger(value, min, max) {
+  if (!/^[0-9]{1,10}$/.test(value)) fail('invalid_integer');
   const parsed = Number(value);
-  if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) fail(`invalid ${name}`);
+  if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) fail('invalid_integer');
   return parsed;
 }
 
@@ -40,23 +81,23 @@ function scanArgs(args, { positionals = 0, booleans = [], values = [] } = {}) {
     const name = equals === -1 ? arg : arg.slice(0, equals);
     const inline = equals === -1 ? undefined : arg.slice(equals + 1);
     if (booleans.includes(name)) {
-      if (inline !== undefined) fail(`${name} takes no value`);
-      if (flags.has(name)) fail(`${name} given twice`);
+      if (inline !== undefined) fail('flag_takes_no_value');
+      if (flags.has(name)) fail('duplicate_flag');
       flags.set(name, true);
       continue;
     }
-    if (!values.includes(name)) fail(`unknown flag ${name}`);
-    if (flags.has(name)) fail(`${name} given twice`);
+    if (!values.includes(name)) fail('invalid_flag');
+    if (flags.has(name)) fail('duplicate_flag');
     let value = inline;
     if (value === undefined) {
       value = args[index + 1];
       index += 1;
-      if (value === undefined || value.startsWith('--')) fail(`${name} requires a value`);
+      if (value === undefined || value.startsWith('--')) fail('missing_flag_value');
     }
-    if (value === '') fail(`${name} requires a value`);
+    if (value === '') fail('missing_flag_value');
     flags.set(name, value);
   }
-  if (positional.length > positionals) fail(`unexpected argument ${positional[positionals]}`);
+  if (positional.length > positionals) fail('unexpected_argument');
   return { positional, flags };
 }
 
@@ -67,7 +108,7 @@ function noArgs(args) {
 
 function required(flags, name) {
   const value = flags.get(name);
-  if (value === undefined) fail(`${name} is required`);
+  if (value === undefined) fail('missing_required_flag');
   return value;
 }
 
@@ -82,9 +123,7 @@ export const SCRIPT_IDS = [
   'backfill-free-trial-end-at',
 ];
 
-const NOTIFY_KEYS = [
-  'mode',
-  'cutoverAt',
+const NOTIFY_COUNT_KEYS = [
   'recipients',
   'unreachable',
   'routers',
@@ -97,7 +136,15 @@ const NOTIFY_KEYS = [
   'followupRequired',
 ];
 
-function parseNotify(stdout) {
+/**
+ * Reduce the notify summary to allowlisted counts. The cutover timestamp must be the exact value
+ * the runner requested, and every count must be a non-negative safe integer: a string where a
+ * count belongs could carry recipient material into the artifact.
+ */
+function parseNotify(stdout, context) {
+  const { flags } = scanArgs(context.args, { values: ['--cutover-at'] });
+  const expectedCutoverAt = new Date(assertIso(required(flags, '--cutover-at'))).toISOString();
+
   for (const line of stdout.split('\n')) {
     const trimmed = line.trim();
     if (!trimmed.startsWith('{')) continue;
@@ -108,17 +155,18 @@ function parseNotify(stdout) {
       continue;
     }
     if (typeof parsed !== 'object' || parsed === null || parsed.mode !== 'dry-run') continue;
-    const safe = {};
-    for (const key of NOTIFY_KEYS) {
-      if (key === 'mode') safe.mode = 'dry-run';
-      else if (typeof parsed[key] === 'string') safe[key] = parsed[key];
-      else if (Number.isInteger(parsed[key])) safe[key] = parsed[key];
-      else safe[key] = null;
+    if (parsed.cutoverAt !== expectedCutoverAt) fail('notify_cutover_mismatch');
+    const safe = { mode: 'dry-run', cutoverAt: expectedCutoverAt };
+    for (const key of NOTIFY_COUNT_KEYS) {
+      const value = parsed[key];
+      if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+        fail('invalid_notify_counts');
+      }
+      safe[key] = value;
     }
-    if (safe.cutoverAt === null) throw new Error('missing cutoverAt');
     return safe;
   }
-  throw new Error('no notification summary');
+  fail('missing_notify_summary');
 }
 
 export const SCRIPTS = {
@@ -129,7 +177,7 @@ export const SCRIPTS = {
     build: args => ['exec', 'tsx', 'scripts/check-production-db-startup.ts', ...noArgs(args)],
     parse: stdout => {
       if (!/^Production database startup smoke check passed\.$/m.test(stdout)) {
-        throw new Error('startup check did not pass');
+        fail('startup_check_not_passed');
       }
       return { checkPassed: true };
     },
@@ -140,12 +188,10 @@ export const SCRIPTS = {
     description: 'Read-only dry run of the auto-routing pool notification plan.',
     build: (args, _mode, context) => {
       const { flags } = scanArgs(args, { values: ['--cutover-at'] });
-      const cutoverAt = assertIso(required(flags, '--cutover-at'), '--cutover-at');
-      if (Date.parse(cutoverAt) <= Date.now()) fail('--cutover-at must be in the future');
+      const cutoverAt = new Date(assertIso(required(flags, '--cutover-at'))).toISOString();
+      if (Date.parse(cutoverAt) <= Date.now()) fail('cutover_not_future');
       const stateDir = context.stateDir;
-      if (typeof stateDir !== 'string' || !stateDir.startsWith('/')) {
-        fail('state directory was not allocated');
-      }
+      if (typeof stateDir !== 'string' || !stateDir.startsWith('/')) fail('state_dir_missing');
       return [
         ...webScript('src/scripts/notify-auto-routing-pool-users.ts'),
         '--cutover-at',
@@ -165,28 +211,24 @@ export const SCRIPTS = {
         booleans: ['--execute', '--yes'],
         values: ['--created-before', '--batch-size'],
       });
-      const createdBefore = assertIso(required(flags, '--created-before'), '--created-before');
+      const createdBefore = assertIso(required(flags, '--created-before'));
       const batchSize = flags.get('--batch-size');
-      if (flags.has('--execute') || flags.has('--yes')) {
-        fail('the runner adds --execute --yes for apply; do not pass them');
-      }
+      if (flags.has('--execute') || flags.has('--yes')) fail('runner_adds_execute');
       return [
         ...webScript('src/scripts/d2026-11-25_revoke-device-sessions-for-secret-rotation.ts'),
         `--created-before=${createdBefore}`,
-        ...(batchSize === undefined
-          ? []
-          : [`--batch-size=${assertInteger(batchSize, '--batch-size', 1, 10_000)}`]),
+        ...(batchSize === undefined ? [] : [`--batch-size=${assertInteger(batchSize, 1, 10_000)}`]),
         ...(mode === 'apply' ? ['--execute', '--yes'] : []),
       ];
     },
     parse: stdout => {
       const createdBefore = /^Created before: (\S+)$/m.exec(stdout)?.[1];
-      if (createdBefore === undefined) throw new Error('missing createdBefore');
+      if (createdBefore === undefined) fail('missing_created_before');
       const mode = /^Mode: (execute|dry run)$/m.exec(stdout)?.[1];
-      if (mode === undefined) throw new Error('missing mode');
+      if (mode === undefined) fail('missing_mode');
       const live =
         /^Live device sessions to revoke: (\d+) \(app: (\d+), device-auth: (\d+)\)$/m.exec(stdout);
-      if (live === null) throw new Error('missing live session counts');
+      if (live === null) fail('missing_live_session_counts');
       const revoked = /^Revoked: (\d+) in (\d+) batches$/m.exec(stdout);
       const remaining = /^Live device sessions remaining before cutoff: (\d+)$/m.exec(stdout);
       const total = /^Sessions with reason secret_rotation: (\d+)$/m.exec(stdout);
@@ -213,7 +255,7 @@ export const SCRIPTS = {
         return { alreadyComplete: true, backfilledOrganizations: 0 };
       }
       const match = /^✓ Backfilled free_trial_end_at for (\d+) organizations$/m.exec(stdout);
-      if (match === null) throw new Error('missing backfill summary');
+      if (match === null) fail('missing_backfill_summary');
       return { alreadyComplete: false, backfilledOrganizations: Number(match[1]) };
     },
   },
@@ -222,7 +264,7 @@ export const SCRIPTS = {
 /** Scope of a script's install: only the selected workspace closure. */
 export function installFilters(scriptId) {
   const script = SCRIPTS[scriptId];
-  if (script === undefined) fail(`unknown script_id ${scriptId}`);
+  if (script === undefined) fail('unknown_script');
   return script.install === 'db'
     ? ['--filter', '@kilocode/db...', '--filter', 'kilocode-monorepo']
     : ['--filter', 'web...', '--filter', 'kilocode-monorepo'];
@@ -230,21 +272,21 @@ export function installFilters(scriptId) {
 
 export function buildCommand(scriptId, mode, args, context = {}) {
   const script = SCRIPTS[scriptId];
-  if (script === undefined) fail(`unknown script_id ${scriptId}`);
-  if (!Object.hasOwn(script.lane, mode)) fail(`${scriptId} does not allow mode ${mode}`);
+  if (script === undefined) fail('unknown_script');
+  if (!Object.hasOwn(script.lane, mode)) fail('mode_not_allowed');
   return script.build(args, mode, context);
 }
 
-export function parseOutput(scriptId, stdout) {
+export function parseOutput(scriptId, stdout, context = { args: [] }) {
   const script = SCRIPTS[scriptId];
-  if (script === undefined) fail(`unknown script_id ${scriptId}`);
-  return script.parse(stdout);
+  if (script === undefined) fail('unknown_script');
+  return script.parse(stdout, context);
 }
 
 export function laneForMode(mode) {
   if (mode === 'dry-run') return 'read';
   if (mode === 'apply') return 'write';
-  fail(`unknown mode ${mode}`);
+  fail('unknown_mode');
 }
 
 /** Validate the allocated state directory is a private directory under RUNNER_TEMP. */

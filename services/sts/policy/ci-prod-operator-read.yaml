@@ -1,8 +1,8 @@
 # Read-only one-time production operator script: the run-read-only job of
 # prod-operator-script.yml in GitHub environment production-operator-scripts-read (main-only,
-# workflow_dispatch-only). Issues a short-lived `kilo_ro_*` login granted
-# `kilo_operator_readonly` (SELECT only, no DDL) through the DB migration lease target
-# `app-readonly`. See docs/prod-operator-scripts.md.
+# workflow_dispatch-only). Issues an ephemeral `kilo_ro_*` login with direct SELECT grants and
+# zero role memberships (no DDL) through the DB migration lease target `app-readonly`.
+# See docs/prod-operator-scripts.md.
 workload: ci-prod-operator-read
 environments: [production]
 identity:

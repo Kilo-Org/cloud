@@ -1907,27 +1907,32 @@ Rules the loader enforces (`src/policy/schema.ts`):
   and configured with `ALTER ROLE <login> SET role = '<migration_role>'` and `SET search_path =
   public` — matching `kilocode_migrator` so Drizzle migrations and the `kilocode_web`/
   `kilocode_worker` runtime share the same owner role (`kilocode_app`).
-- **Operator targets (`app-readonly`, `app-dml`):** `sql/setup-lease-issuer-app.sql` idempotently
-  verifies `kilo_operator_readonly` (`SELECT` on ordinary and partitioned base tables in `public`
-  minus `web_browser_authorities` / `web_browser_continuations` /
-  `uts_guided_subject_reservations`, no `drizzle` or `kilo_mig_lease`, no `CREATE`) and
-  `kilo_operator_dml` (the same tables with `SELECT, INSERT, UPDATE, DELETE`, plus `USAGE, SELECT`
-  on `public` sequences; no DDL, no `TRUNCATE`, no ownership). Both are `NOLOGIN NOINHERIT
-  NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB`, must hold no role membership at all, and
-  `kilo_lease_issuer` holds no membership in either. A rerun revokes every prior operator grant
-  (including views/matviews, functions, default privileges, and stale restricted-table grants)
-  before granting again; there are no blanket operator `ALTER DEFAULT PRIVILEGES`, so a new table
-  becomes operator-visible only when setup is rerun. A fail-closed block verifies no membership,
-  no `CREATE`, no reserved-schema access, no restricted-table or view privilege, no
-  `TRUNCATE`/`REFERENCES`/`TRIGGER`, no read-only writes, and no executable `SECURITY DEFINER`
-  function in `public`. `provision_operator_lease_role` creates the ephemeral `kilo_ro_*` /
-  `kilo_op_*` login (`NOLOGIN INHERIT`, `CONNECTION LIMIT 4`) with the same three-phase isolation;
-  `create_operator_lease` sets `search_path` and `statement_timeout`, and for `readonly` sets
-  `default_transaction_read_only = on`. The login remains `CURRENT_USER` and inherits the operator
-  role, so a temporary table or large object it creates belongs to the login; `drop_lease` runs
-  `DROP OWNED BY <login>` directly for an operator lease (no `REASSIGN OWNED`) and only reassigns
-  a migration lease's objects to the configured owner. On PG 16+ a migration `REASSIGN OWNED`
-  temporarily grants `postgres` `SET` on the owner role when it lacks it.
+- **Operator targets (`app-readonly`, `app-dml`):** there is no shared operator role.
+  `sql/setup-lease-issuer-app.sql` grants the ephemeral `kilo_ro_*` / `kilo_op_*` login its own
+  `USAGE` on schema `public`, `SELECT` on ordinary and partitioned base tables in `public` minus
+  `web_browser_authorities` / `web_browser_continuations` / `uts_guided_subject_reservations`
+  (`SELECT, INSERT, UPDATE, DELETE` for `kilo_op_*`), and for `kilo_op_*` `USAGE, SELECT` on
+  `public` sequences. Every operator login is `NOLOGIN NOINHERIT NOCREATEDB NOCREATEROLE CONNECTION
+  LIMIT 4` with **zero role memberships**, so `CURRENT_USER` is the login itself and its own direct
+  grants are the whole of its access. Setup fails closed unless `PUBLIC` holds no privilege on any
+  `public` table, view, matview, or column (checked with both `has_table_privilege` and
+  column-level ACLs), no `CREATE` on `public`, no `USAGE`/`CREATE` on `drizzle` or
+  `kilo_mig_lease`, no `EXECUTE` on a `SECURITY DEFINER` function in `public`, and every other
+  connectable database grants no `CONNECT` to `PUBLIC`. `provision_operator_lease_role` creates the
+  empty login with the same three-phase isolation; `create_operator_lease` sets `search_path` and
+  `statement_timeout`, and for `readonly` sets `default_transaction_read_only = on`. `drop_lease`
+  runs `DROP OWNED BY <login>` directly for an operator lease (no `REASSIGN OWNED`), which removes
+  its direct grants and destroys its temporary objects and large objects; only a migration lease
+  reassigns objects to the configured owner. On PG 16+ a migration `REASSIGN OWNED` temporarily
+  grants `postgres` `SET` on the owner role when it lacks it.
+- **Platform boundary:** production has only `postgres` plus the two templates. `template0` and
+  `template1` belong to `supabase_admin`, so non-superuser `postgres` cannot alter their ACLs or
+  `pg_hba.conf`, and `template1` accepts logins. `block_lease` therefore sets `NOLOGIN VALID UNTIL
+  '-infinity'` and `end_sessions` terminates the login's backends in every database through
+  cluster-wide `pg_stat_activity`. An object a hostile script created in `template1` (or any other
+  database) survives this database's `DROP OWNED BY`, so `drop_lease` returns `kept` instead of
+  `dropped`; STS records the lease `unconfirmed` rather than claiming a cleanup that did not
+  happen. Setup fails closed the moment any other database grants `CONNECT` to `PUBLIC`.
 - **`uts` target (`sql/setup-lease-issuer-uts.sql`):** grants `uts_owner WITH SET TRUE, INHERIT
   FALSE` (matching PG 17's prohibition on `GRANT postgres`), plus direct `USAGE` on schema
   `uts_migrations` and `SELECT, INSERT` on `uts_migrations.applied` so `services/uts/scripts/migrator.ts`
@@ -1960,9 +1965,12 @@ Rules the loader enforces (`src/policy/schema.ts`):
      UNTIL '-infinity'` and `kilo_mig_lease.end_sessions(<role>)` (`pg_terminate_backend` only on
      tracked `kilo_mig_lease.lease_role` OIDs).
   2. Transaction 2 runs `kilo_mig_lease.drop_lease(<role>)`: verifies `NOLOGIN`, ends any race
-     sessions, calls `cleanup_owned` (`REASSIGN OWNED BY <role> TO <migration_role>` so migrated
-     objects are never dropped, then `DROP OWNED BY <role>` to revoke direct grants), ends sessions
-     again, and runs `DROP ROLE <role>`.
+     sessions, and then branches by target. A migration lease runs `REASSIGN OWNED BY <role> TO
+     <migration_role>` so migrated objects are never dropped, then `DROP OWNED BY <role>` to revoke
+     direct grants. An operator lease skips `REASSIGN OWNED` and runs `DROP OWNED BY <role>` alone,
+     which removes every direct table/sequence/schema grant and destroys the login's temporary
+     objects and large objects. Both end sessions again and run `DROP ROLE <role>`; a role that
+     still owns an object (for example in `template1`) leaves the lease `kept`.
 - Failed drops retry with exponential backoff (30 s up to 1 h) for 24 hours past expiry before
   marking the lease `unconfirmed` and logging an error.
 - Audit stream `sts:<environment>:db-migration-leases` records `ai.kilo.sts.db_migration_lease.issued`,

@@ -176,12 +176,8 @@ test('issues an app-readonly lease with a statement timeout and masks its operat
   });
 });
 
-test('requires and sends a statement timeout for an app-dml lease', () => {
+test('sends an explicit operator statement timeout and exports the returned value', () => {
   const connUrl = `postgresql://${OP_ROLE_NAME}:${LEASE_PW}@db.nfgbhsncmleckmvzblyn.supabase.co:5432/postgres?sslmode=verify-full`;
-  const missing = runAction({ sts: [], inputs: { INPUT_TARGET: 'app-dml' } });
-  assert.equal(missing.status, 1);
-  assert.match(missing.stdout, /statement-timeout-ms is required/);
-
   const res = runAction({
     sts: [
       {
@@ -206,6 +202,112 @@ test('requires and sends a statement timeout for an app-dml lease', () => {
     statementTimeoutMs: 90000,
   });
   assert.ok(res.output.includes('STATEMENT_TIMEOUT_MS=90000\n'));
+});
+
+test('accepts a policy-clamped operator timeout and exports the clamped value', () => {
+  const res = runAction({
+    sts: [
+      {
+        status: 200,
+        body: {
+          status: 'ok',
+          leaseId: LEASE_ID,
+          target: 'app-readonly',
+          roleName: RO_ROLE_NAME,
+          connectionUrl: RO_URL,
+          expiresAt: '2026-12-05T12:15:00.000Z',
+          ttlSeconds: 1800,
+          statementTimeoutMs: 300000,
+        },
+      },
+    ],
+    inputs: {
+      INPUT_TARGET: 'app-readonly',
+      INPUT_STATEMENT_TIMEOUT_MS: '1800000',
+      INPUT_TTL_SECONDS: '1800',
+    },
+  });
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  assert.deepEqual(JSON.parse(res.bodies.trim()), {
+    target: 'app-readonly',
+    ttlSeconds: 1800,
+    statementTimeoutMs: 1800000,
+  });
+  assert.ok(res.output.includes('STATEMENT_TIMEOUT_MS=300000\n'));
+});
+
+test('accepts the STS policy default when the operator timeout input is omitted', () => {
+  const res = runAction({
+    sts: [
+      {
+        status: 200,
+        body: {
+          status: 'ok',
+          leaseId: LEASE_ID,
+          target: 'app-readonly',
+          roleName: RO_ROLE_NAME,
+          connectionUrl: RO_URL,
+          expiresAt: '2026-12-05T12:15:00.000Z',
+          ttlSeconds: 1800,
+          statementTimeoutMs: 120000,
+        },
+      },
+    ],
+    inputs: { INPUT_TARGET: 'app-readonly', INPUT_TTL_SECONDS: '1800' },
+  });
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  assert.deepEqual(JSON.parse(res.bodies.trim()), {
+    target: 'app-readonly',
+    ttlSeconds: 1800,
+  });
+  assert.ok(res.output.includes('STATEMENT_TIMEOUT_MS=120000\n'));
+});
+
+test('rejects an operator timeout above the request and an out-of-range returned timeout', () => {
+  const aboveRequest = runAction({
+    sts: [
+      {
+        status: 200,
+        body: {
+          status: 'ok',
+          leaseId: LEASE_ID,
+          target: 'app-readonly',
+          roleName: RO_ROLE_NAME,
+          connectionUrl: RO_URL,
+          expiresAt: '2026-12-05T12:15:00.000Z',
+          ttlSeconds: 1800,
+          statementTimeoutMs: 120001,
+        },
+      },
+    ],
+    inputs: { INPUT_TARGET: 'app-readonly', INPUT_STATEMENT_TIMEOUT_MS: '120000' },
+  });
+  assert.equal(aboveRequest.status, 1);
+  assert.match(aboveRequest.stdout, /unexpected DB migration lease payload/);
+  assert.equal(aboveRequest.output, '');
+
+  for (const returned of [4999, 1800001, 120000.5]) {
+    const res = runAction({
+      sts: [
+        {
+          status: 200,
+          body: {
+            status: 'ok',
+            leaseId: LEASE_ID,
+            target: 'app-dml',
+            roleName: OP_ROLE_NAME,
+            connectionUrl: `postgresql://${OP_ROLE_NAME}:${LEASE_PW}@db.nfgbhsncmleckmvzblyn.supabase.co:5432/postgres`,
+            expiresAt: '2026-12-05T12:15:00.000Z',
+            ttlSeconds: 900,
+            statementTimeoutMs: returned,
+          },
+        },
+      ],
+      inputs: { INPUT_TARGET: 'app-dml' },
+    });
+    assert.equal(res.status, 1, String(returned));
+    assert.match(res.stdout, /unexpected DB migration lease payload/);
+  }
 });
 
 test('refuses an operator lease whose role prefix does not match the target', () => {
@@ -323,13 +425,6 @@ test('rejects a multiline roleName, a mismatched URL user, and a timeout/target 
     ],
   });
   assert.equal(unexpectedTimeout.status, 1);
-
-  const missingInput = runAction({
-    sts: [],
-    inputs: { INPUT_TARGET: 'app-readonly' },
-  });
-  assert.equal(missingInput.status, 1);
-  assert.match(missingInput.stdout, /statement-timeout-ms is required/);
 });
 
 test('retries transient 503 using retryAfterSeconds and succeeds on the second attempt', () => {

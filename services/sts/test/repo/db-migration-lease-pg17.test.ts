@@ -70,6 +70,33 @@ async function withClient<T>(dbUrl: string, fn: (client: pg.Client) => Promise<T
   }
 }
 
+async function waitFor(predicate: () => Promise<boolean>, timeoutMs = 10_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await predicate()) return;
+    await sleep(50);
+  }
+  throw new Error('timed out waiting for the expected state');
+}
+
+/**
+ * Production's cluster has no connectable database besides the current one, so setup fails closed
+ * when another database grants CONNECT to PUBLIC. Tests run in a shared cluster, so normalize it
+ * first; the disposable-database case below proves the guard still fires.
+ */
+async function normalizeDatabaseConnects(superHref: string, keepDb: string): Promise<void> {
+  await withClient(superHref, async superAdmin => {
+    const { rows } = await superAdmin.query<{ datname: string }>(
+      `SELECT datname FROM pg_catalog.pg_database
+       WHERE NOT datistemplate AND datallowconn AND datname <> $1`,
+      [keepDb]
+    );
+    for (const row of rows) {
+      await superAdmin.query(`REVOKE CONNECT ON DATABASE "${row.datname}" FROM PUBLIC`);
+    }
+  });
+}
+
 async function ensureNonSuperPostgres(superHref: string): Promise<void> {
   await withClient(superHref, async superAdmin => {
     const { rows } = await superAdmin.query<{ superuser: boolean; exists: boolean }>(`
@@ -164,10 +191,21 @@ async function runProductionShapedAppFixture(
     expect(Math.floor((ver.rows[0]?.v ?? 0) / 10000)).toBe(expectedMajor);
 
     await superAdmin.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    for (const leftover of [
+      'prod_operator_entrypoints_test',
+      'mig_lease_app_pg15_test',
+      'mig_lease_app_pg17_test',
+      'mig_lease_uts_supa_test',
+    ]) {
+      await superAdmin.query(`DROP DATABASE IF EXISTS ${leftover} WITH (FORCE)`);
+    }
     await superAdmin.query(`DROP ROLE IF EXISTS ${freshRole}`);
     await superAdmin.query(`DROP ROLE IF EXISTS ${otherNologin}`);
     await superAdmin.query('DROP ROLE IF EXISTS kilocode_web');
     await superAdmin.query('DROP ROLE IF EXISTS kilocode_app');
+    // A cluster that ran an earlier setup iteration still holds the retired shared roles.
+    await superAdmin.query('DROP ROLE IF EXISTS kilo_operator_readonly');
+    await superAdmin.query('DROP ROLE IF EXISTS kilo_operator_dml');
 
     const freshReaderPassword = randomBytes(16).toString('base64url');
     await superAdmin.query(`CREATE ROLE ${freshRole} LOGIN PASSWORD '${freshReaderPassword}'`);
@@ -187,6 +225,8 @@ async function runProductionShapedAppFixture(
     await superAdmin.query('ALTER ROLE kilocode_web SET search_path = public');
     await superAdmin.query(`CREATE DATABASE ${dbName} OWNER postgres`);
   });
+
+  await normalizeDatabaseConnects(superHref, dbName);
 
   const appPgUrl = dbUrlFor('postgres', NONSUPER_POSTGRES_PASSWORD, dbName);
 
@@ -533,97 +573,88 @@ async function runProductionShapedAppFixture(
     expect(rows.rows).toEqual([{ note: 'from_web' }, { note: 'after_drop' }]);
   });
 
-  // Operator roles are NOLOGIN, inherit nothing themselves, and the issuer cannot become either.
+  // The retired shared operator roles must not exist and nothing may recreate them.
   await withClient(appPgUrl, async admin => {
-    const roles = await admin.query<{
-      rolname: string;
-      rolcanlogin: boolean;
-      rolinherit: boolean;
-      rolcreaterole: boolean;
-      rolsuper: boolean;
-      rolbypassrls: boolean;
-    }>(`
-      SELECT rolname, rolcanlogin, rolinherit, rolcreaterole, rolsuper, rolbypassrls
-      FROM pg_roles
-      WHERE rolname IN ('kilo_operator_readonly', 'kilo_operator_dml')
-      ORDER BY rolname
-    `);
-    expect(roles.rows).toEqual([
-      {
-        rolname: 'kilo_operator_dml',
-        rolcanlogin: false,
-        rolinherit: false,
-        rolcreaterole: false,
-        rolsuper: false,
-        rolbypassrls: false,
-      },
-      {
-        rolname: 'kilo_operator_readonly',
-        rolcanlogin: false,
-        rolinherit: false,
-        rolcreaterole: false,
-        rolsuper: false,
-        rolbypassrls: false,
-      },
-    ]);
-    const memberships = await admin.query(`
-      SELECT 1
-      FROM pg_auth_members
-      WHERE member IN ('kilo_operator_readonly'::regrole, 'kilo_operator_dml'::regrole)
-        OR (member = 'kilo_lease_issuer'::regrole
-          AND roleid IN ('kilo_operator_readonly'::regrole, 'kilo_operator_dml'::regrole))
-    `);
-    expect(memberships.rowCount).toBe(0);
+    const roles = await admin.query<{ rolname: string }>(
+      `SELECT rolname FROM pg_roles
+       WHERE rolname IN ('kilo_operator_readonly', 'kilo_operator_dml')`
+    );
+    expect(roles.rowCount).toBe(0);
   });
 
-  // A stale grant, a stale restricted-table grant, a view over a restricted table, and a role
-  // membership must all be wiped or refused by a rerun.
+  // Fence objects that exist before any lease, so the restricted-table and view checks below
+  // exercise real relations.
   await withClient(appPgUrl, async admin => {
-    await admin.query('CREATE ROLE stale_operator_member');
-    await admin.query('GRANT stale_operator_member TO kilo_operator_dml');
-    await admin.query('GRANT TRUNCATE ON public.existing_serial TO kilo_operator_dml');
-    await admin.query('GRANT INSERT ON public.existing_serial TO kilo_operator_readonly');
-    await admin.query(
-      'CREATE VIEW public.restricted_view AS SELECT secret FROM public.web_browser_authorities'
-    );
     await admin.query(
       'CREATE TABLE public.web_browser_continuations (id int PRIMARY KEY, secret text)'
     );
-    await admin.query('CREATE TABLE public.post_setup_table (id int PRIMARY KEY, note text)');
-    await admin.query('GRANT SELECT ON public.web_browser_continuations TO kilo_operator_readonly');
-    await admin.query('GRANT SELECT ON public.restricted_view TO kilo_operator_dml');
+    await admin.query(
+      'CREATE VIEW public.restricted_view AS SELECT secret FROM public.web_browser_authorities'
+    );
   });
-  expect(() =>
-    runPsqlFile(psqlConnFor(dbName), setupSql, { migration_role: 'kilocode_app' })
-  ).toThrow(/member of/);
-  await withClient(appPgUrl, async admin => {
-    await admin.query('REVOKE stale_operator_member FROM kilo_operator_dml');
-    await admin.query('DROP ROLE stale_operator_member');
-  });
-  runPsqlFile(psqlConnFor(dbName), setupSql, { migration_role: 'kilocode_app' });
 
-  await withClient(appPgUrl, async admin => {
-    for (const [role, table, privilege] of [
-      ['kilo_operator_dml', 'public.existing_serial', 'TRUNCATE'],
-      ['kilo_operator_readonly', 'public.existing_serial', 'INSERT'],
-      ['kilo_operator_readonly', 'public.web_browser_continuations', 'SELECT'],
-      ['kilo_operator_dml', 'public.restricted_view', 'SELECT'],
-    ] as const) {
-      const { rows } = await admin.query<{ ok: boolean }>(
-        'SELECT has_table_privilege($1, $2, $3) AS ok',
-        [role, table, privilege]
-      );
-      expect(rows[0]?.ok, `${role} ${table} ${privilege}`).toBe(false);
+  // A PUBLIC privilege reaches every login, including a direct-grant operator login. Setup must
+  // fail closed on column grants, table grants on a view, and CREATE on `public`.
+  const publicGrants: Array<[string, string, string, string]> = [
+    [
+      'GRANT SELECT (secret) ON public.web_browser_authorities TO PUBLIC',
+      'REVOKE SELECT (secret) ON public.web_browser_authorities FROM PUBLIC',
+      'PUBLIC holds column',
+      'restricted column',
+    ],
+    [
+      'GRANT UPDATE (note) ON public.existing_serial TO PUBLIC',
+      'REVOKE UPDATE (note) ON public.existing_serial FROM PUBLIC',
+      'PUBLIC holds column',
+      'table column',
+    ],
+    [
+      'GRANT SELECT ON public.restricted_view TO PUBLIC',
+      'REVOKE SELECT ON public.restricted_view FROM PUBLIC',
+      'PUBLIC holds',
+      'view',
+    ],
+    [
+      'GRANT CREATE ON SCHEMA public TO PUBLIC',
+      'REVOKE CREATE ON SCHEMA public FROM PUBLIC',
+      'PUBLIC holds CREATE',
+      'schema',
+    ],
+  ];
+  for (const [grant, revoke, message, label] of publicGrants) {
+    await withClient(appPgUrl, async admin => {
+      await admin.query(grant);
+    });
+    try {
+      expect(
+        () => runPsqlFile(psqlConnFor(dbName), setupSql, { migration_role: 'kilocode_app' }),
+        label
+      ).toThrow(new RegExp(message));
+    } finally {
+      await withClient(appPgUrl, async admin => {
+        await admin.query(revoke);
+      });
     }
-    const newTable = await admin.query<{ ok: boolean }>(
-      `SELECT has_table_privilege('kilo_operator_readonly', 'public.post_setup_table', 'SELECT') AS ok`
-    );
-    expect(newTable.rows[0]?.ok).toBe(true);
-    const noTruncate = await admin.query<{ ok: boolean }>(
-      `SELECT has_table_privilege('kilo_operator_dml', 'public.post_setup_table', 'TRUNCATE') AS ok`
-    );
-    expect(noTruncate.rows[0]?.ok).toBe(false);
+  }
+
+  // A second connectable database that grants CONNECT to PUBLIC would let a login leave objects
+  // outside this database's DROP OWNED, so setup must refuse.
+  const probeDb = `public_connect_probe_pg${expectedMajor}`;
+  await withClient(superHref, async superAdmin => {
+    await superAdmin.query(`DROP DATABASE IF EXISTS ${probeDb} WITH (FORCE)`);
+    await superAdmin.query(`CREATE DATABASE ${probeDb}`);
   });
+  try {
+    expect(() =>
+      runPsqlFile(psqlConnFor(dbName), setupSql, { migration_role: 'kilocode_app' })
+    ).toThrow(/grants CONNECT to PUBLIC/);
+  } finally {
+    await withClient(superHref, async superAdmin => {
+      await superAdmin.query(`DROP DATABASE IF EXISTS ${probeDb} WITH (FORCE)`);
+    });
+  }
+
+  runPsqlFile(psqlConnFor(dbName), setupSql, { migration_role: 'kilocode_app' });
 
   // Read-only operator lease: CURRENT_USER is the ephemeral login, temporary objects belong to it,
   // and no DDL or write succeeds even with read-only turned off.
@@ -637,6 +668,52 @@ async function runProductionShapedAppFixture(
     statementTimeoutMs: 60_000,
   });
   expect(roCreated).toEqual({ status: 'ok' });
+  await withClient(appPgUrl, async admin => {
+    const membership = await admin.query<{ count: string }>(
+      'SELECT count(*)::text AS count FROM pg_auth_members WHERE member = $1::regrole',
+      [roRole]
+    );
+    expect(membership.rows[0]?.count).toBe('0');
+    const attributes = await admin.query<{
+      rolcanlogin: boolean;
+      rolinherit: boolean;
+      rolsuper: boolean;
+    }>('SELECT rolcanlogin, rolinherit, rolsuper FROM pg_roles WHERE rolname = $1', [roRole]);
+    expect(attributes.rows[0]).toEqual({
+      rolcanlogin: true,
+      rolinherit: false,
+      rolsuper: false,
+    });
+
+    const columns = await admin.query<{ any_insert: boolean; any_update: boolean }>(
+      `SELECT
+         bool_or(pg_catalog.has_any_column_privilege($1::name, c.oid, 'INSERT')) AS any_insert,
+         bool_or(pg_catalog.has_any_column_privilege($1::name, c.oid, 'UPDATE')) AS any_update
+       FROM pg_catalog.pg_class c
+       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+       WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')`,
+      [roRole]
+    );
+    expect(columns.rows[0]).toEqual({ any_insert: false, any_update: false });
+
+    for (const relation of [
+      'public.web_browser_authorities',
+      'public.web_browser_continuations',
+      'public.restricted_view',
+      'public.existing_view',
+    ]) {
+      const { rows } = await admin.query<{ ok: boolean }>(
+        `SELECT pg_catalog.has_any_column_privilege($1::name, $2::regclass, 'SELECT') AS ok`,
+        [roRole, relation]
+      );
+      expect(rows[0]?.ok, relation).toBe(false);
+      const table = await admin.query<{ ok: boolean }>(
+        `SELECT pg_catalog.has_table_privilege($1::name, $2::regclass, 'SELECT') AS ok`,
+        [roRole, relation]
+      );
+      expect(table.rows[0]?.ok, relation).toBe(false);
+    }
+  });
   const roUrl = buildMigrationConnectionUrl(directTarget(dbName), roRole, roPassword);
   const ro = new pg.Client({ connectionString: roUrl });
   await ro.connect();
@@ -713,6 +790,32 @@ async function runProductionShapedAppFixture(
     statementTimeoutMs: 120_000,
   });
   expect(opCreated).toEqual({ status: 'ok' });
+  await withClient(appPgUrl, async admin => {
+    const membership = await admin.query<{ count: string }>(
+      'SELECT count(*)::text AS count FROM pg_auth_members WHERE member = $1::regrole',
+      [opRole]
+    );
+    expect(membership.rows[0]?.count).toBe('0');
+    const attributes = await admin.query<{ rolinherit: boolean; rolsuper: boolean }>(
+      'SELECT rolinherit, rolsuper FROM pg_roles WHERE rolname = $1',
+      [opRole]
+    );
+    expect(attributes.rows[0]).toEqual({ rolinherit: false, rolsuper: false });
+    for (const [relation, privilege] of [
+      ['public.web_browser_authorities', 'SELECT'],
+      ['public.web_browser_authorities', 'INSERT'],
+      ['public.web_browser_authorities', 'UPDATE'],
+      ['public.web_browser_authorities', 'REFERENCES'],
+      ['public.web_browser_continuations', 'SELECT'],
+      ['public.restricted_view', 'SELECT'],
+    ] as const) {
+      const { rows } = await admin.query<{ ok: boolean }>(
+        `SELECT pg_catalog.has_any_column_privilege($1::name, $2::regclass, $3) AS ok`,
+        [opRole, relation, privilege]
+      );
+      expect(rows[0]?.ok, `${relation} ${privilege}`).toBe(false);
+    }
+  });
   const opUrl = buildMigrationConnectionUrl(directTarget(dbName), opRole, opPassword);
   const op = new pg.Client({ connectionString: opUrl });
   await op.connect();
@@ -788,48 +891,65 @@ async function runProductionShapedAppFixture(
     expect(owner.rows[0]?.owner).toBe(roRole);
   });
 
-  // A new object gets no implicit operator grant; rerunning setup is the explicit opt-in.
+  // A table created after finalize is invisible to an existing direct-grant lease, and rerunning
+  // setup grants nothing new to it: each operator login's privileges are fixed at finalize.
   await withClient(dbUrlFor('kilocode_web', WEB_RUNTIME_PASSWORD, dbName), async web => {
     await web.query(
       'CREATE TABLE public.default_priv_table (id SERIAL PRIMARY KEY, note text NOT NULL)'
     );
   });
-  const roNoGrant = new pg.Client({ connectionString: roUrl });
-  await roNoGrant.connect();
-  try {
-    await expect(roNoGrant.query('SELECT * FROM public.default_priv_table')).rejects.toMatchObject({
-      code: '42501',
-    });
-  } finally {
-    await roNoGrant.end().catch(() => undefined);
-  }
-  runPsqlFile(psqlConnFor(dbName), setupSql, { migration_role: 'kilocode_app' });
-  const roDefault = new pg.Client({ connectionString: roUrl });
-  await roDefault.connect();
-  try {
-    expect((await roDefault.query('SELECT count(*) FROM public.default_priv_table')).rows).toEqual([
-      { count: '0' },
-    ]);
-  } finally {
-    await roDefault.end().catch(() => undefined);
-  }
-  const opDefault = new pg.Client({ connectionString: opUrl });
-  await opDefault.connect();
-  try {
-    await opDefault.query("INSERT INTO public.default_priv_table (note) VALUES ('default')");
-    expect((await opDefault.query('SELECT note FROM public.default_priv_table')).rows).toEqual([
-      { note: 'default' },
-    ]);
-  } finally {
-    await opDefault.end().catch(() => undefined);
+  for (const [label, url] of [
+    ['kilo_ro_*', roUrl],
+    ['kilo_op_*', opUrl],
+  ] as const) {
+    for (const phase of ['before', 'after'] as const) {
+      if (phase === 'after') {
+        runPsqlFile(psqlConnFor(dbName), setupSql, { migration_role: 'kilocode_app' });
+      }
+      const client = new pg.Client({ connectionString: url });
+      await client.connect();
+      try {
+        await expect(
+          client.query('SELECT * FROM public.default_priv_table'),
+          `${label} ${phase}`
+        ).rejects.toMatchObject({ code: '42501' });
+      } finally {
+        await client.end().catch(() => undefined);
+      }
+    }
   }
 
-  // An active operator session is terminated, and the login is dropped after DROP OWNED.
+  // An active operator session is terminated on block (before the drop) and its login is removed.
   const roActive = new pg.Client({ connectionString: roUrl });
   await roActive.connect();
   await roActive.query('BEGIN');
-  await roActive.query('SELECT 1');
-  roActive.on('error', () => undefined);
+  const roActivePid = (await roActive.query<{ pid: number }>('SELECT pg_backend_pid() AS pid'))
+    .rows[0]?.pid;
+  expect(roActivePid).toBeDefined();
+  let roActiveError: Error | null = null;
+  const roActiveWait = Promise.withResolvers<void>();
+  roActive.on('error', error => {
+    roActiveError = error;
+    roActiveWait.resolve();
+  });
+  roActive.once('end', () => {
+    roActiveWait.resolve();
+  });
+  await withClient(dbUrlFor('kilo_lease_issuer', ISSUER_PASSWORD, dbName), async issuer => {
+    await issuer.query('SELECT kilo_mig_lease.block_lease($1)', [roRole]);
+  });
+  await waitFor(async () => {
+    const gone = await withClient(appPgUrl, admin =>
+      admin.query<{ count: string }>(
+        'SELECT count(*)::text AS count FROM pg_catalog.pg_stat_activity WHERE pid = $1',
+        [roActivePid]
+      )
+    );
+    return gone.rows[0]?.count === '0';
+  });
+  await Promise.race([roActiveWait.promise, sleep(5_000)]);
+  expect(roActiveError).not.toBeNull();
+  await expect(roActive.query('SELECT 1')).rejects.toBeDefined();
   expect(await pgClient.dropLease(issuerConn(dbName), roRole)).toEqual({ status: 'dropped' });
   await roActive.end().catch(() => undefined);
   expect(await pgClient.dropLease(issuerConn(dbName), opRole)).toEqual({ status: 'dropped' });
@@ -850,6 +970,71 @@ async function runProductionShapedAppFixture(
     expect(owner.rows[0]?.tableowner).toBe('kilocode_app');
   });
 
+  // A hostile login can still reach `template1`; an object left there outlives this database's
+  // DROP OWNED, so the lease reports `kept` until the object is removed.
+  const tmplRole = newMigrationRoleName(`7800${expectedMajor}`, 'app-dml');
+  const tmplPassword = newMigrationPassword();
+  const tmplCreated = await pgClient.createLease(issuerConn(dbName), {
+    roleName: tmplRole,
+    passwordVerifier: await scramVerifier(tmplPassword),
+    validUntil: new Date(Date.now() + 10 * 60 * 1000),
+    target: 'app-dml',
+    statementTimeoutMs: 60_000,
+  });
+  expect(tmplCreated).toEqual({ status: 'ok' });
+  const tmplUrl = new URL(
+    buildMigrationConnectionUrl(directTarget(dbName), tmplRole, tmplPassword)
+  );
+  tmplUrl.pathname = '/template1';
+  const template1Client = new pg.Client({ connectionString: tmplUrl.toString() });
+  await template1Client.connect();
+  const tmplPid = (await template1Client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid'))
+    .rows[0]?.pid;
+  expect(tmplPid).toBeDefined();
+  const tmplLargeObject = Number(
+    (await template1Client.query<{ oid: number }>('SELECT lo_create(0) AS oid')).rows[0]?.oid
+  );
+  expect(tmplLargeObject).toBeGreaterThan(0);
+  let tmplTerminated = false;
+  template1Client.on('error', () => {
+    tmplTerminated = true;
+  });
+  template1Client.once('end', () => {
+    tmplTerminated = true;
+  });
+
+  expect(await pgClient.dropLease(issuerConn(dbName), tmplRole)).toMatchObject({ status: 'kept' });
+  await waitFor(async () => {
+    const session = await withClient(appPgUrl, admin =>
+      admin.query<{ count: string }>(
+        'SELECT count(*)::text AS count FROM pg_catalog.pg_stat_activity WHERE pid = $1',
+        [tmplPid]
+      )
+    );
+    return session.rows[0]?.count === '0';
+  });
+  expect(tmplTerminated).toBe(true);
+  const reconnect = new pg.Client({ connectionString: tmplUrl.toString() });
+  const reconnectError = await reconnect.connect().then(
+    () => null,
+    error => error
+  );
+  expect(String(reconnectError?.code)).toMatch(/^(28000|28P01)$/);
+  await reconnect.end().catch(() => undefined);
+  await template1Client.end().catch(() => undefined);
+
+  const template1SuperUrl = new URL(superHref);
+  template1SuperUrl.pathname = '/template1';
+  await withClient(template1SuperUrl.toString(), async superAdmin => {
+    await superAdmin.query('SELECT lo_unlink($1)', [tmplLargeObject]);
+    const remaining = await superAdmin.query<{ count: string }>(
+      'SELECT count(*)::text AS count FROM pg_largeobject_metadata WHERE oid = $1',
+      [tmplLargeObject]
+    );
+    expect(remaining.rows[0]?.count).toBe('0');
+  });
+  expect(await pgClient.dropLease(issuerConn(dbName), tmplRole)).toEqual({ status: 'dropped' });
+
   await withClient(superHref, async superAdmin => {
     await superAdmin.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
     await superAdmin.query(`DROP ROLE IF EXISTS ${freshRole}`);
@@ -862,7 +1047,7 @@ describe.skipIf(!PG15_SUPER_URL)(
   () => {
     it('app target on PG 15: existing kilocode_app owner, NOCREATEROLE issuer isolation, Drizzle migration, kilocode_web runtime access, clean drop', async () => {
       await runProductionShapedAppFixture(PG15_SUPER_URL!, 15);
-    });
+    }, 180_000);
   }
 );
 
@@ -919,7 +1104,7 @@ describe.skipIf(!PG17_SUPER_URL)(
 
     it('app target on PG 17: existing kilocode_app owner, NOCREATEROLE issuer isolation, Drizzle migration, kilocode_web runtime access, clean drop', async () => {
       await runProductionShapedAppFixture(PG17_SUPER_URL!, 17);
-    });
+    }, 180_000);
 
     it('uts target (non-superuser postgres + 0000_roles.sql INHERIT FALSE): idempotent setup, SET LOCAL ROLE uts_owner + RESET ROLE ledger write, refuses CREATE ROLE, expiry & drop preserve INHERIT FALSE on postgres', async () => {
       await ensureNonSuperPostgres(PG17_SUPER_URL!);

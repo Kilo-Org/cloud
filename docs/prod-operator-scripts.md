@@ -10,23 +10,29 @@ gets a short-lived Postgres login from STS and every run is audited.
   environment. The workflow declares `permissions: {}` at the top; each job takes `contents: read`
   and `id-token: write` only.
 - `dry-run` runs in the `production-operator-scripts-read` environment and gets an `app-readonly`
-  lease: `kilo_ro_<runid>_<rand>` granted `kilo_operator_readonly` (`SELECT` on `public` minus the
-  auth-fence tables, no `drizzle`, no `kilo_mig_lease`, no DDL). Its session defaults to
-  `default_transaction_read_only = on`.
+  lease: an ephemeral `kilo_ro_<runid>_<rand>` login that holds direct `SELECT` grants on `public`
+  base tables minus the auth-fence tables (no `drizzle`, no `kilo_mig_lease`, no DDL) and **zero
+  role memberships**. Its session defaults to `default_transaction_read_only = on`.
 - `apply` runs in the `production-operator-scripts-write` environment and gets an `app-dml` lease:
-  `kilo_op_<runid>_<rand>` granted `kilo_operator_dml` (`SELECT, INSERT, UPDATE, DELETE`, sequence
-  `USAGE, SELECT`, no DDL, no `TRUNCATE`, no ownership).
+  an ephemeral `kilo_op_<runid>_<rand>` login with direct `SELECT, INSERT, UPDATE, DELETE` table
+  grants, sequence `USAGE, SELECT`, no DDL, no `TRUNCATE`, no ownership, and zero role memberships.
 - The workflow has no `secrets.*` reference at all. It reads `vars.DATABASE_CA`, installs
   dependencies with `--ignore-scripts` and the OIDC/GitHub token variables removed from the
   environment, and the connection URL comes from the STS lease action. The runner strips the
   remaining CI tokens from the child environment.
 - `statement_timeout` on the lease is a session default, not a non-overridable server cap. The
-  operator login inherits its least-privilege role (`CURRENT_USER` stays the ephemeral login), so a
+  operator login holds no role memberships, so its own grants are the whole of its access and a
   temporary table or large object it creates is owned by that login and is destroyed by
   `DROP OWNED BY` at revoke time.
-- Supabase's `postgres` is a non-superuser with `CREATEROLE`/`CREATEDB`. `DROP OWNED BY` removes
-  the login's own temporary objects and large objects; the separate `kilo_mig_lease` cleanup does
-  not touch them.
+- Supabase's `postgres` is a non-superuser with `CREATEROLE`/`CREATEDB`. `template0` and
+  `template1` are owned by `supabase_admin` and marked as templates, so non-superuser `postgres`
+  can neither alter their ACLs nor change `pg_hba.conf`, and setup fails closed unless every other
+  connectable database grants no `CONNECT` to `PUBLIC`. A hostile script can still connect to
+  `template1` (it accepts logins), but `block_lease` sets `NOLOGIN VALID UNTIL '-infinity'` and
+  `end_sessions` terminates its backends across every database through cluster-wide
+  `pg_stat_activity`. An object it created there survives the `DROP OWNED BY` of the application
+  database, so `drop_lease` returns `kept` and STS records `unconfirmed` instead of falsely
+  claiming the role was dropped.
 - STS policies `ci-prod-operator-read` / `ci-prod-operator-write` allow only `workflow_dispatch`,
   `refs/heads/main`, the workflow ref, and their exact target. Both leases default to 1800
   seconds and clamp `statementTimeoutMs` to 120000..1800000 ms.
@@ -60,11 +66,21 @@ Each entry declares:
 
 The runner rejects unknown flags, positionals, duplicate flags, control characters, out-of-range
 numbers, mode/lane mismatches, a lease whose target or role-name prefix does not match the lane, a
-`DATABASE_URL` username that does not match `DB_LEASE_ROLE_NAME`, and an effective TTL or
-statement timeout above the request.
+`DATABASE_URL` username that does not match `DB_LEASE_ROLE_NAME`, an effective TTL or statement
+timeout above the request, and a timestamp whose calendar fields do not exist. Every refusal prints
+one fixed code (`prod-operator: refused (invalid_reason)`) and never an operator-supplied flag, value,
+or reason.
+
+`--preflight` validates every input, including each script's full argument grammar and ISO
+calendar, before the workflow asks STS for a production lease, and emits the script's install
+filters to `GITHUB_OUTPUT`. The run step also passes `--job-deadline-ms`, recorded at the first
+step of the job; the runner reserves three minutes of both the lease and the job limit, refuses
+before spawning when fewer than 30 seconds remain, and caps the child's timeout at the stricter of
+the two deadlines.
 
 The notify dry run receives a fresh mode-`0700` state directory created under the runner's
-`RUNNER_TEMP`; callers cannot supply `--state-dir`. The runner deletes it in a `finally` block.
+`RUNNER_TEMP` after every validation passes; callers cannot supply `--state-dir`. The runner deletes
+it in a `finally` block.
 
 ## Authoring a script
 
@@ -112,10 +128,13 @@ A registry change is a security change. Reviewers check:
 
 ## Evidence
 
-Every run writes `operator-run-summary.json` (script id, mode, lane, reason, statement timeout,
-lease TTL, command, exit code, and redacted stdout/stderr tails) and appends the same information
-to the job summary. Connection URLs, lease passwords, and bearer tokens are redacted before
-either write.
+Every run that reaches lease issuance writes `operator-run-summary.json` (script id, mode, lane,
+reason for a run that started, requested and effective lease identity, command, exit code, parse
+status, and the allowlisted counts) and appends the same information to the job summary. A refusal
+after the lease exists records `status: 'refused'` with a fixed `refusalCode`; a failed summary
+write fails the step even when the child exited 0, and the artifact upload uses
+`if-no-files-found: error` behind a lease-id check. Connection URLs, lease passwords, bearer
+tokens, child output, and operator-supplied strings are never written to either file.
 
 The STS audit stream records issuance and drop in Axiom (`kilo-audit`):
 

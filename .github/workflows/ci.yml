@@ -398,6 +398,10 @@ jobs:
             sts_db_lease:
               - 'services/sts/**'
               - 'packages/sts-contracts/**'
+              - 'scripts/prod-operator/**'
+              - 'apps/web/src/scripts/**'
+              - '.github/actions/sts-db-lease/**'
+              - '.github/workflows/prod-operator-script.yml'
               - '.github/workflows/ci.yml'
               - 'pnpm-lock.yaml'
       - name: Detect STS database-lease changes (retry)
@@ -409,6 +413,10 @@ jobs:
             sts_db_lease:
               - 'services/sts/**'
               - 'packages/sts-contracts/**'
+              - 'scripts/prod-operator/**'
+              - 'apps/web/src/scripts/**'
+              - '.github/actions/sts-db-lease/**'
+              - '.github/workflows/prod-operator-script.yml'
               - '.github/workflows/ci.yml'
               - 'pnpm-lock.yaml'
       # The ci-wiring job reads more than one workflow: two of its suites scan
@@ -2015,7 +2023,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.sts_db_lease == 'true'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
-    timeout-minutes: 15
+    timeout-minutes: 30
 
     services:
       pg15:
@@ -2067,13 +2075,22 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y postgresql-client
 
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile --filter 'cloudflare-sts...'
+        run: >-
+          pnpm install --frozen-lockfile --ignore-scripts
+          --filter 'cloudflare-sts...'
+          --filter '@kilocode/sts-contracts...'
+          --filter 'web...'
+          --filter 'kilocode-monorepo'
 
       - name: Run STS database-lease PostgreSQL tests
+        # The operator-entrypoints suite spawns real `pnpm` per entrypoint, so the two files run
+        # serially against the shared PostgreSQL services.
         run: >-
           pnpm --filter cloudflare-sts exec vitest run
           --config vitest.node.config.ts
+          --no-file-parallelism
           test/repo/db-migration-lease-pg17.test.ts
+          test/repo/prod-operator-entrypoints.test.ts
 
   webhook-execution-callbacks:
     needs: changes

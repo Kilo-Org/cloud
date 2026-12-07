@@ -1,8 +1,8 @@
 # DML one-time production operator script: the run-write job of prod-operator-script.yml in GitHub
 # environment production-operator-scripts-write (main-only, workflow_dispatch-only, peer-reviewed).
-# Issues a short-lived `kilo_op_*` login granted `kilo_operator_dml` (SELECT/INSERT/UPDATE/DELETE
-# and sequence use, no DDL, no TRUNCATE) through the DB migration lease target `app-dml`.
-# See docs/prod-operator-scripts.md.
+# Issues an ephemeral `kilo_op_*` login with direct SELECT/INSERT/UPDATE/DELETE table grants and
+# sequence use, zero role memberships, no DDL, and no TRUNCATE through the DB migration lease target
+# `app-dml`. See docs/prod-operator-scripts.md.
 workload: ci-prod-operator-write
 environments: [production]
 identity:

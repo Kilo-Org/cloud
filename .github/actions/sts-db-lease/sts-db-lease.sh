@@ -73,13 +73,9 @@ if [[ $mode == issue ]]; then
       ;;
     app-readonly)
       role_prefix=kilo_ro_
-      [[ -n $statement_timeout_ms ]] ||
-        fail "input statement-timeout-ms is required for an operator target"
       ;;
     app-dml)
       role_prefix=kilo_op_
-      [[ -n $statement_timeout_ms ]] ||
-        fail "input statement-timeout-ms is required for an operator target"
       ;;
     *) fail "input target must be app, uts, app-readonly or app-dml" ;;
   esac
@@ -333,7 +329,9 @@ jq -s -e --arg expected_target "$target" --arg expected_prefix "$role_prefix" \
       (.roleName | type == "string" and startswith($expected_prefix) and test("\\Akilo_(mig|ro|op)_[0-9]{1,20}_[a-z0-9]{12}\\z")) and
       (.connectionUrl | type == "string" and test("\\Apostgresql://[^:@/\\s]+:[^@/\\s]+@[^\\s]+\\z")) and
       (.connectionUrl | capture("\\Apostgresql://(?<user>[^:@/]+):") | .user == $lease.roleName) and
-      (($operator == "true" and (.statementTimeoutMs | type == "number" and . == ($expected_timeout | tonumber)))
+      (($operator == "true" and
+          (.statementTimeoutMs | type == "number" and . == floor and . >= 5000 and . <= 1800000) and
+          (($expected_timeout | length) == 0 or .statementTimeoutMs <= ($expected_timeout | tonumber)))
         or ($operator == "false" and (has("statementTimeoutMs") | not))) and
       (.ttlSeconds | type == "number" and . == floor) and
       (.expiresAt | type == "string" and test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z\\z"))))

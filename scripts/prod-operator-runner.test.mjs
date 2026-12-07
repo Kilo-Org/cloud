@@ -1,5 +1,6 @@
-// Tests the four-script allowlist, strict argument grammar, lease correlation, structured
-// counts-only parsing, and the absence of any raw child output in logs or artifacts.
+// Tests the four-script allowlist, strict argument grammar, preflight validation, lease and job
+// deadline reservation, refusal codes, structured counts-only parsing, and the absence of any raw
+// child or operator input in logs, summaries, or artifacts.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
@@ -10,6 +11,7 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -47,6 +49,8 @@ exit "\${STUB_EXIT:-0}"
 `;
 
 function runCli(args, overrides = {}) {
+  const { summaryIsDirectory = false, env: explicitEnv, ...flatEnv } = overrides;
+  const envOverrides = explicitEnv ?? flatEnv;
   const dir = mkdtempSync(join(tmpdir(), 'prod-operator-test-'));
   try {
     const bin = join(dir, 'bin');
@@ -57,13 +61,16 @@ function runCli(args, overrides = {}) {
     const argvFile = join(dir, 'argv.log');
     writeFileSync(stepSummary, '');
     writeFileSync(argvFile, '');
+    if (summaryIsDirectory === true) {
+      mkdirSync(join(dir, 'operator-run-summary.json'));
+    }
     const env = {
       PATH: `${bin}:${process.env.PATH}`,
       HOME: process.env.HOME,
       RUNNER_TEMP: dir,
       GITHUB_STEP_SUMMARY: stepSummary,
       STUB_ARGV_FILE: argvFile,
-      ...overrides,
+      ...envOverrides,
     };
     const result = spawnSync(process.execPath, [runner, ...args], {
       cwd: dir,
@@ -71,11 +78,16 @@ function runCli(args, overrides = {}) {
       env,
     });
     const summaryPath = join(dir, 'operator-run-summary.json');
+    const summaryFile =
+      existsSync(summaryPath) && statSync(summaryPath).isFile()
+        ? JSON.parse(readFileSync(summaryPath, 'utf8'))
+        : null;
     return {
       status: result.status,
       stdout: result.stdout,
       stderr: result.stderr,
-      summary: existsSync(summaryPath) ? JSON.parse(readFileSync(summaryPath, 'utf8')) : null,
+      summary: summaryFile,
+      summaryIsDirectory: existsSync(summaryPath) && statSync(summaryPath).isDirectory(),
       stepSummary: readFileSync(stepSummary, 'utf8'),
       argv: readFileSync(argvFile, 'utf8'),
       leftoverState: readdirSync(dir).filter(name => name.startsWith('prod-operator-state-')),
@@ -98,6 +110,10 @@ function leaseEnv(lane, extra = {}) {
   };
 }
 
+function deadline(ms = 20 * 60 * 1000) {
+  return String(Date.now() + ms);
+}
+
 function args(scriptId, mode, lane, argsJson = '[]', extra = []) {
   return [
     '--script-id',
@@ -114,6 +130,8 @@ function args(scriptId, mode, lane, argsJson = '[]', extra = []) {
     '300',
     '--reason',
     'test run',
+    '--job-deadline-ms',
+    deadline(),
     ...extra,
   ];
 }
@@ -129,7 +147,7 @@ test('the workflow choices are the four registry ids, in order', () => {
   assert.deepEqual(Object.keys(SCRIPTS), SCRIPT_IDS);
 });
 
-test('the workflow installs without OIDC and revokes before uploading the summary', () => {
+test('the workflow records the deadline first, preflights before the lease, and uploads strictly', () => {
   assert.deepEqual(workflow.permissions, {});
   assert.doesNotMatch(JSON.stringify(workflow), /\$\{\{\s*secrets\./);
   for (const [jobName, target] of [
@@ -137,7 +155,27 @@ test('the workflow installs without OIDC and revokes before uploading the summar
     ['run-write', 'app-dml'],
   ]) {
     const job = workflow.jobs[jobName];
-    const install = job.steps.find(step => step.name === 'Install dependencies');
+    const steps = job.steps;
+    assert.equal(steps[0].name, 'Record job deadline');
+    assert.match(steps[0].run, /OPERATOR_JOB_DEADLINE_MS/);
+    assert.match(steps[0].run, /date \+%s/);
+
+    const byName = name => steps.find(step => step.name === name);
+    for (const name of [
+      'Checkout code',
+      'Preflight operator script inputs',
+      'Install dependencies',
+      'Issue DB operator lease from STS',
+    ]) {
+      assert.equal(byName(name)['timeout-minutes'], 5, name);
+    }
+
+    const preflightIndex = steps.findIndex(step => step.id === 'preflight');
+    const leaseIndex = steps.findIndex(step => step.id === 'db-lease');
+    assert.ok(preflightIndex !== -1 && leaseIndex !== -1 && preflightIndex < leaseIndex);
+    assert.match(byName('Preflight operator script inputs').run, /--preflight/);
+
+    const install = byName('Install dependencies');
     assert.match(install.run, /--ignore-scripts/);
     assert.match(
       install.run,
@@ -145,9 +183,12 @@ test('the workflow installs without OIDC and revokes before uploading the summar
     );
     assert.match(install.run, /read -ra install_args/);
     assert.doesNotMatch(install.run, /\$\{\{/);
-    const lease = job.steps.find(step => step.id === 'db-lease');
+    assert.equal(install.env.INSTALL_ARGS, '${{ steps.preflight.outputs.args }}');
+
+    const lease = byName('Issue DB operator lease from STS');
     assert.equal(lease.with.target, target);
-    const run = job.steps.find(step => step.name === 'Run operator script');
+    const run = byName('Run operator script');
+    assert.match(run.run, /--job-deadline-ms "\$OPERATOR_JOB_DEADLINE_MS"/);
     for (const key of [
       'DB_LEASE_ID',
       'DB_LEASE_TARGET',
@@ -158,21 +199,45 @@ test('the workflow installs without OIDC and revokes before uploading the summar
     ]) {
       assert.ok(run.env[key] !== undefined, key);
     }
-    const revokeIndex = job.steps.findIndex(step => step.name === 'Revoke DB operator lease');
-    const uploadIndex = job.steps.findIndex(step => step.name === 'Upload operator run summary');
+    const revokeIndex = steps.findIndex(step => step.name === 'Revoke DB operator lease');
+    const uploadIndex = steps.findIndex(step => step.name === 'Upload operator run summary');
     assert.ok(revokeIndex !== -1 && uploadIndex !== -1 && revokeIndex < uploadIndex);
-    assert.equal(job.steps[revokeIndex].with['fail-on-unconfirmed-revoke'], 'true');
-    assert.equal(job.steps[uploadIndex].with['if-no-files-found'], 'warn');
+    assert.equal(steps[revokeIndex].with['fail-on-unconfirmed-revoke'], 'true');
+    assert.equal(steps[uploadIndex].if, "always() && steps.db-lease.outputs.LEASE_ID != ''");
+    assert.equal(steps[uploadIndex].with['if-no-files-found'], 'error');
   }
 });
 
-test('prints only the selected script workspace install filters', () => {
-  const db = runCli(['--print-install-args', '--script-id', 'check-production-db-startup']);
+test('preflight prints the selected script workspace install filters without a lease', () => {
+  const db = runCli(['--preflight', ...args('check-production-db-startup', 'dry-run', 'read')]);
   assert.equal(db.status, 0, db.stderr);
   assert.equal(db.stdout.trim(), 'args=--filter @kilocode/db... --filter kilocode-monorepo');
-  const web = runCli(['--print-install-args', '--script-id', 'backfill-free-trial-end-at']);
+  assert.equal(db.argv, '');
+  assert.equal(db.summary, null);
+
+  const web = runCli(['--preflight', ...args('backfill-free-trial-end-at', 'apply', 'write')]);
   assert.equal(web.status, 0, web.stderr);
   assert.equal(web.stdout.trim(), 'args=--filter web... --filter kilocode-monorepo');
+
+  const outputFile = join(mkdtempSync(join(tmpdir(), 'prod-operator-output-')), 'out');
+  try {
+    writeFileSync(outputFile, '');
+    const written = runCli(
+      ['--preflight', ...args('backfill-free-trial-end-at', 'apply', 'write')],
+      {
+        env: { GITHUB_OUTPUT: outputFile },
+      }
+    );
+    assert.equal(written.status, 0, written.stderr);
+    assert.equal(written.stdout, '');
+    assert.equal(
+      readFileSync(outputFile, 'utf8'),
+      'args=--filter web... --filter kilocode-monorepo\n'
+    );
+  } finally {
+    rmSync(outputFile, { force: true });
+  }
+
   assert.deepEqual(installFilters('check-production-db-startup'), [
     '--filter',
     '@kilocode/db...',
@@ -181,7 +246,48 @@ test('prints only the selected script workspace install filters', () => {
   ]);
 });
 
-test('enforces each script argument grammar', () => {
+test('preflight rejects every invalid input before a lease can be minted', () => {
+  const cases = [
+    ['--script-id', 'not-a-script'],
+    ['--mode', 'apply'],
+    ['--lane', 'write'],
+    ['--statement-timeout-ms', '4999'],
+    ['--lease-ttl-seconds', '299'],
+    ['--reason', 'bad\nreason'],
+    ['--job-deadline-ms', 'not-a-number'],
+  ];
+  for (const [flag, value] of cases) {
+    const list = args('check-production-db-startup', 'dry-run', 'read');
+    list[list.indexOf(flag) + 1] = value;
+    const result = runCli(['--preflight', ...list]);
+    assert.equal(result.status, 1, `${flag} ${value}`);
+    assert.match(result.stderr, /^prod-operator: refused \([a-z_]+\)$/m);
+    assert.equal(result.argv, '');
+  }
+
+  const mismatched = runCli([
+    '--preflight',
+    ...args('revoke-device-sessions-for-secret-rotation', 'apply', 'read', '[]'),
+  ]);
+  assert.equal(mismatched.status, 1);
+  assert.match(mismatched.stderr, /refused \(mode_lane_mismatch\)/);
+
+  const badArgs = runCli([
+    '--preflight',
+    ...args('check-production-db-startup', 'dry-run', 'read', '{}'),
+  ]);
+  assert.equal(badArgs.status, 1);
+  assert.match(badArgs.stderr, /refused \(args_not_array\)/);
+
+  const undispatched = runCli([
+    '--preflight',
+    ...args('notify-auto-routing-pool-users-dry-run', 'dry-run', 'read', '[]'),
+  ]);
+  assert.equal(undispatched.status, 1);
+  assert.match(undispatched.stderr, /refused \(missing_required_flag\)/);
+});
+
+test('enforces each script argument grammar with real calendar dates', () => {
   const cases = [
     () => buildCommand('check-production-db-startup', 'dry-run', ['--send']),
     () => buildCommand('check-production-db-startup', 'dry-run', ['positional']),
@@ -189,7 +295,7 @@ test('enforces each script argument grammar', () => {
     () =>
       buildCommand('notify-auto-routing-pool-users-dry-run', 'dry-run', [
         '--cutover-at',
-        '2099-01-01T00:00:00Z',
+        '2099-01-01T00:00:00.000Z',
         '--state-dir',
         '/tmp/x',
       ]),
@@ -198,6 +304,15 @@ test('enforces each script argument grammar', () => {
         'notify-auto-routing-pool-users-dry-run',
         'dry-run',
         ['--cutover-at', 'not-a-date'],
+        {
+          stateDir: '/tmp/state',
+        }
+      ),
+    () =>
+      buildCommand(
+        'notify-auto-routing-pool-users-dry-run',
+        'dry-run',
+        ['--cutover-at', '2026-02-30T00:00:00Z'],
         { stateDir: '/tmp/state' }
       ),
     () => buildCommand('backfill-free-trial-end-at', 'apply', ['[extra]']),
@@ -211,6 +326,37 @@ test('enforces each script argument grammar', () => {
   for (const [index, run] of cases.entries()) {
     assert.throws(run, OperatorArgumentError, `case ${index}`);
   }
+
+  for (const impossible of [
+    '2026-02-29T00:00:00Z',
+    '2026-02-30T00:00:00Z',
+    '2026-04-31T00:00:00Z',
+    '2026-13-01T00:00:00Z',
+    '2026-01-01T24:00:00Z',
+    '2026-01-01T00:00:60Z',
+    '2026-01-01T00:00:00+24:00',
+  ]) {
+    assert.throws(
+      () =>
+        buildCommand('revoke-device-sessions-for-secret-rotation', 'dry-run', [
+          `--created-before=${impossible}`,
+        ]),
+      OperatorArgumentError,
+      impossible
+    );
+  }
+  assert.deepEqual(
+    buildCommand('revoke-device-sessions-for-secret-rotation', 'dry-run', [
+      '--created-before=2024-02-29T12:00:00Z',
+    ]),
+    [
+      '--filter',
+      'web',
+      'script',
+      'src/scripts/d2026-11-25_revoke-device-sessions-for-secret-rotation.ts',
+      '--created-before=2024-02-29T12:00:00Z',
+    ]
+  );
 });
 
 test('accepts the documented grammar and emits single-token flags', () => {
@@ -218,7 +364,7 @@ test('accepts the documented grammar and emits single-token flags', () => {
     buildCommand(
       'notify-auto-routing-pool-users-dry-run',
       'dry-run',
-      ['--cutover-at', '2099-01-01T00:00:00Z'],
+      ['--cutover-at', '2099-01-01T00:00:00.000Z'],
       { stateDir: '/tmp/state' }
     ),
     [
@@ -227,7 +373,7 @@ test('accepts the documented grammar and emits single-token flags', () => {
       'script',
       'src/scripts/notify-auto-routing-pool-users.ts',
       '--cutover-at',
-      '2099-01-01T00:00:00Z',
+      '2099-01-01T00:00:00.000Z',
       '--state-dir',
       '/tmp/state',
     ]
@@ -264,7 +410,7 @@ test('refuses mode/lane mismatches and lease values that do not match the lane',
     leaseEnv('read')
   );
   assert.equal(applyOnRead.status, 1);
-  assert.match(applyOnRead.stderr, /cannot run in lane/);
+  assert.match(applyOnRead.stderr, /refused \(mode_lane_mismatch\)/);
   const dryOnWrite = runCli(
     args(
       'revoke-device-sessions-for-secret-rotation',
@@ -275,52 +421,104 @@ test('refuses mode/lane mismatches and lease values that do not match the lane',
     leaseEnv('write')
   );
   assert.equal(dryOnWrite.status, 1);
-  assert.match(dryOnWrite.stderr, /cannot run in lane/);
+  assert.match(dryOnWrite.stderr, /refused \(mode_lane_mismatch\)/);
 
   const target = runCli(args('check-production-db-startup', 'dry-run', 'read'), {
-    ...leaseEnv('read'),
-    DB_LEASE_TARGET: 'app-dml',
+    env: { ...leaseEnv('read'), DB_LEASE_TARGET: 'app-dml' },
   });
   assert.equal(target.status, 1);
   assert.equal(target.summary?.status, 'refused');
+  assert.equal(target.summary?.refusalCode, 'lease_target_invalid');
+  assert.equal(target.argv, '');
 
   const prefix = runCli(args('check-production-db-startup', 'dry-run', 'read'), {
-    ...leaseEnv('read'),
-    DB_LEASE_ROLE_NAME: 'kilo_mig_123456789_ab12cd34ef56',
+    env: { ...leaseEnv('read'), DB_LEASE_ROLE_NAME: 'kilo_mig_123456789_ab12cd34ef56' },
   });
   assert.equal(prefix.status, 1);
+  assert.equal(prefix.summary?.refusalCode, 'lease_role_invalid');
 
   const username = runCli(args('check-production-db-startup', 'dry-run', 'read'), {
-    ...leaseEnv('read'),
-    DATABASE_URL: RO_URL.replace(RO_ROLE, 'kilo_ro_999999999_ab12cd34ef56'),
+    env: {
+      ...leaseEnv('read'),
+      DATABASE_URL: RO_URL.replace(RO_ROLE, 'kilo_ro_999999999_ab12cd34ef56'),
+    },
   });
   assert.equal(username.status, 1);
+  assert.equal(username.summary?.refusalCode, 'database_url_role_mismatch');
 
   const expired = runCli(args('check-production-db-startup', 'dry-run', 'read'), {
-    ...leaseEnv('read'),
-    DB_LEASE_EXPIRES_AT: new Date(Date.now() + 20_000).toISOString(),
+    env: { ...leaseEnv('read'), DB_LEASE_EXPIRES_AT: new Date(Date.now() + 20_000).toISOString() },
   });
   assert.equal(expired.status, 1);
-  assert.match(expired.stderr, /less than 30s/);
+  assert.match(expired.stderr, /refused \(lease_too_close_to_expiry\)/);
+  assert.equal(expired.summary?.status, 'refused');
+  assert.deepEqual(expired.leftoverState, []);
 
   const bigTtl = runCli(args('check-production-db-startup', 'dry-run', 'read'), {
-    ...leaseEnv('read'),
-    DB_LEASE_TTL_SECONDS: '600',
+    env: { ...leaseEnv('read'), DB_LEASE_TTL_SECONDS: '600' },
   });
   assert.equal(bigTtl.status, 1);
+  assert.match(bigTtl.stderr, /refused \(lease_ttl_above_request\)/);
+  assert.equal(bigTtl.summary?.status, 'refused');
+
+  const bigTimeout = runCli(args('check-production-db-startup', 'dry-run', 'read'), {
+    env: { ...leaseEnv('read'), DB_LEASE_STATEMENT_TIMEOUT_MS: '600000' },
+  });
+  assert.equal(bigTimeout.status, 1);
+  assert.match(bigTimeout.stderr, /refused \(lease_timeout_above_request\)/);
+});
+
+test('refuses when either the lease or the job deadline is too close', () => {
+  const jobSoon = runCli(
+    [
+      '--script-id',
+      'check-production-db-startup',
+      '--mode',
+      'dry-run',
+      '--lane',
+      'read',
+      '--args-json',
+      '[]',
+      '--statement-timeout-ms',
+      '120000',
+      '--lease-ttl-seconds',
+      '300',
+      '--reason',
+      'test run',
+      '--job-deadline-ms',
+      deadline(60_000),
+    ],
+    leaseEnv('read')
+  );
+  assert.equal(jobSoon.status, 1);
+  assert.match(jobSoon.stderr, /refused \(job_deadline_too_close\)/);
+  assert.equal(jobSoon.summary?.refusalCode, 'job_deadline_too_close');
+  assert.equal(jobSoon.summary?.lease?.leaseId, LEASE_ID);
+  assert.equal(jobSoon.argv, '');
+
+  const leaseSoon = runCli(args('check-production-db-startup', 'dry-run', 'read'), {
+    env: { ...leaseEnv('read'), DB_LEASE_EXPIRES_AT: new Date(Date.now() + 200_000).toISOString() },
+  });
+  assert.equal(leaseSoon.status, 1);
+  assert.match(leaseSoon.stderr, /refused \(lease_too_close_to_expiry\)/);
+  assert.equal(leaseSoon.summary?.lease?.leaseId, LEASE_ID);
 });
 
 test('check-production-db-startup reports a parsed pass and never replays child output', () => {
-  const result = runCli(args('check-production-db-startup', 'dry-run', 'read'), {
+  const env = {
     ...leaseEnv('read'),
     STUB_STDOUT: `Production database startup smoke check passed.\n${SECRET}\n`,
-  });
+  };
+  const result = runCli(args('check-production-db-startup', 'dry-run', 'read'), env);
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(result.summary.result, { checkPassed: true });
   assert.equal(result.summary.parseStatus, 'parsed');
   assert.equal(result.summary.lease.leaseId, LEASE_ID);
+  assert.equal(result.summary.lease.target, 'app-readonly');
+  assert.equal(result.summary.lease.roleName, RO_ROLE);
   assert.equal(result.summary.lease.effectiveTtlSeconds, 300);
   assert.equal(result.summary.lease.effectiveStatementTimeoutMs, 120000);
+  assert.equal(result.summary.lease.expiresAt, new Date(env.DB_LEASE_EXPIRES_AT).toISOString());
   assert.equal(result.stdout, '');
   assert.equal(result.stderr, '');
   const combined = JSON.stringify(result.summary) + result.stepSummary;
@@ -331,7 +529,7 @@ test('check-production-db-startup reports a parsed pass and never replays child 
 test('notify allocates a private state dir, parses allowlisted counts, and deletes the dir', () => {
   const payload = {
     mode: 'dry-run',
-    cutoverAt: '2099-01-01T00:00:00Z',
+    cutoverAt: '2099-01-01T00:00:00.000Z',
     recipients: 4,
     unreachable: 1,
     routers: 2,
@@ -350,14 +548,14 @@ test('notify allocates a private state dir, parses allowlisted counts, and delet
       'notify-auto-routing-pool-users-dry-run',
       'dry-run',
       'read',
-      JSON.stringify(['--cutover-at', '2099-01-01T00:00:00Z'])
+      JSON.stringify(['--cutover-at', '2099-01-01T00:00:00.000Z'])
     ),
-    { ...leaseEnv('read'), STUB_STDOUT: `${JSON.stringify(payload)}\n` }
+    { env: { ...leaseEnv('read'), STUB_STDOUT: `${JSON.stringify(payload)}\n` } }
   );
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(result.summary.result, {
     mode: 'dry-run',
-    cutoverAt: '2099-01-01T00:00:00Z',
+    cutoverAt: '2099-01-01T00:00:00.000Z',
     recipients: 4,
     unreachable: 1,
     routers: 2,
@@ -375,6 +573,78 @@ test('notify allocates a private state dir, parses allowlisted counts, and delet
   assert.deepEqual(result.leftoverState, []);
 });
 
+test('notify refuses a summary whose counts or cutover are not validated values', () => {
+  const basePayload = {
+    mode: 'dry-run',
+    cutoverAt: '2099-01-01T00:00:00.000Z',
+    recipients: 4,
+    unreachable: 1,
+    routers: 2,
+    sent: 0,
+    skipped: 0,
+    notSent: 0,
+    ambiguous: 0,
+    remaining: 4,
+    failed: 0,
+    followupRequired: 0,
+  };
+  const notifyArgs = args(
+    'notify-auto-routing-pool-users-dry-run',
+    'dry-run',
+    'read',
+    JSON.stringify(['--cutover-at', '2099-01-01T00:00:00.000Z'])
+  );
+  for (const payload of [
+    { ...basePayload, sent: SECRET },
+    { ...basePayload, remaining: -1 },
+    { ...basePayload, failed: 1.5 },
+    { ...basePayload, cutoverAt: '2099-01-01T00:00:01Z' },
+  ]) {
+    const result = runCli(notifyArgs, {
+      env: { ...leaseEnv('read'), STUB_STDOUT: `${JSON.stringify(payload)}\n` },
+    });
+    assert.equal(result.status, 1);
+    assert.equal(result.summary.parseStatus, 'unparsed');
+    assert.equal(result.summary.result, null);
+    assert.ok(!JSON.stringify(result.summary).includes(SECRET));
+    assert.deepEqual(result.leftoverState, []);
+  }
+});
+
+test('refusals after the lease write only a fixed code and no operator string', () => {
+  const injected = '::error::injected';
+  const bracket = '##[error]injected';
+  const reasonArgs = args('check-production-db-startup', 'dry-run', 'read');
+  reasonArgs[reasonArgs.indexOf('--reason') + 1] = `why ${injected} ${bracket}`;
+  const result = runCli(reasonArgs, {
+    env: {
+      ...leaseEnv('read'),
+      DB_LEASE_EXPIRES_AT: new Date(Date.now() + 30_000).toISOString(),
+    },
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /refused \(lease_too_close_to_expiry\)/);
+  const combined = result.stderr + JSON.stringify(result.summary) + result.stepSummary;
+  assert.ok(!combined.includes(injected), combined);
+  assert.ok(!combined.includes(bracket), combined);
+  assert.equal(result.summary.reason, undefined);
+
+  const badArgs = runCli(
+    args(
+      'check-production-db-startup',
+      'dry-run',
+      'read',
+      JSON.stringify([`--x=${injected}${bracket}`])
+    ),
+    leaseEnv('read')
+  );
+  assert.equal(badArgs.status, 1);
+  assert.match(badArgs.stderr, /refused \(invalid_flag\)/);
+  assert.ok(!badArgs.stderr.includes(injected));
+  assert.ok(!badArgs.stderr.includes(bracket));
+  assert.equal(badArgs.argv, '');
+});
+
 test('revoke reports only the parsed counts for dry-run and apply', () => {
   const dry = runCli(
     args(
@@ -384,14 +654,16 @@ test('revoke reports only the parsed counts for dry-run and apply', () => {
       JSON.stringify(['--created-before=2026-01-01T00:00:00Z'])
     ),
     {
-      ...leaseEnv('read'),
-      STUB_STDOUT: [
-        'Mode: dry run',
-        'Created before: 2026-01-01T00:00:00.000Z',
-        'Live device sessions to revoke: 7 (app: 5, device-auth: 2)',
-        'Dry run: nothing revoked. Rerun with --execute to revoke.',
-        SECRET,
-      ].join('\n'),
+      env: {
+        ...leaseEnv('read'),
+        STUB_STDOUT: [
+          'Mode: dry run',
+          'Created before: 2026-01-01T00:00:00.000Z',
+          'Live device sessions to revoke: 7 (app: 5, device-auth: 2)',
+          'Dry run: nothing revoked. Rerun with --execute to revoke.',
+          SECRET,
+        ].join('\n'),
+      },
     }
   );
   assert.equal(dry.status, 0, dry.stderr);
@@ -416,16 +688,18 @@ test('revoke reports only the parsed counts for dry-run and apply', () => {
       JSON.stringify(['--created-before=2026-01-01T00:00:00Z'])
     ),
     {
-      ...leaseEnv('write'),
-      STUB_STDOUT: [
-        'Mode: execute',
-        'Created before: 2026-01-01T00:00:00.000Z',
-        'Live device sessions to revoke: 7 (app: 5, device-auth: 2)',
-        'Batch 1: revoked 7 (total 7)',
-        'Revoked: 7 in 1 batches',
-        'Live device sessions remaining before cutoff: 0',
-        'Sessions with reason secret_rotation: 7',
-      ].join('\n'),
+      env: {
+        ...leaseEnv('write'),
+        STUB_STDOUT: [
+          'Mode: execute',
+          'Created before: 2026-01-01T00:00:00.000Z',
+          'Live device sessions to revoke: 7 (app: 5, device-auth: 2)',
+          'Batch 1: revoked 7 (total 7)',
+          'Revoked: 7 in 1 batches',
+          'Live device sessions remaining before cutoff: 0',
+          'Sessions with reason secret_rotation: 7',
+        ].join('\n'),
+      },
     }
   );
   assert.equal(apply.status, 0, apply.stderr);
@@ -437,8 +711,10 @@ test('revoke reports only the parsed counts for dry-run and apply', () => {
 
 test('backfill reports a parsed count', () => {
   const result = runCli(args('backfill-free-trial-end-at', 'apply', 'write'), {
-    ...leaseEnv('write'),
-    STUB_STDOUT: '✓ Backfilled free_trial_end_at for 12 organizations\n',
+    env: {
+      ...leaseEnv('write'),
+      STUB_STDOUT: '✓ Backfilled free_trial_end_at for 12 organizations\n',
+    },
   });
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(result.summary.result, {
@@ -449,10 +725,12 @@ test('backfill reports a parsed count', () => {
 
 test('a failing child or an unparsed success records only a fixed classification', () => {
   const failing = runCli(args('check-production-db-startup', 'dry-run', 'read'), {
-    ...leaseEnv('read'),
-    STUB_STDOUT: 'Production database startup smoke check passed.\n',
-    STUB_STDERR: `Fatal: ${SECRET}\n::error::injected\n`,
-    STUB_EXIT: '1',
+    env: {
+      ...leaseEnv('read'),
+      STUB_STDOUT: 'Production database startup smoke check passed.\n',
+      STUB_STDERR: `Fatal: ${SECRET}\n::error::injected\n##[error]injected\n`,
+      STUB_EXIT: '1',
+    },
   });
   assert.equal(failing.status, 1);
   assert.equal(failing.summary.parseStatus, 'unparsed');
@@ -461,17 +739,30 @@ test('a failing child or an unparsed success records only a fixed classification
   assert.ok(!JSON.stringify(failing.summary).includes(SECRET));
   assert.ok(!failing.stepSummary.includes(SECRET));
   assert.ok(!failing.stderr.includes(SECRET));
+  assert.ok(!failing.stderr.includes('::error::'));
 
   const unparsed = runCli(args('check-production-db-startup', 'dry-run', 'read'), {
-    ...leaseEnv('read'),
-    STUB_STDOUT: 'something else\n',
+    env: { ...leaseEnv('read'), STUB_STDOUT: 'something else\n' },
   });
   assert.equal(unparsed.status, 1);
   assert.equal(unparsed.summary.parseStatus, 'unparsed');
   assert.equal(unparsed.summary.result, null);
 });
 
-test('rejects out-of-range timeouts, TTLs, and control characters', () => {
+test('a failed summary write fails the run even when the child exits 0', () => {
+  const result = runCli(args('check-production-db-startup', 'dry-run', 'read'), {
+    summaryIsDirectory: true,
+    env: {
+      ...leaseEnv('read'),
+      STUB_STDOUT: 'Production database startup smoke check passed.\n',
+    },
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /refused \(summary_write_failed\)/);
+  assert.equal(result.summaryIsDirectory, true);
+});
+
+test('rejects out-of-range timeouts, TTLs, deadlines, and control characters', () => {
   const withValue = (flag, value) => {
     const list = args('check-production-db-startup', 'dry-run', 'read');
     list[list.indexOf(flag) + 1] = value;
@@ -482,6 +773,8 @@ test('rejects out-of-range timeouts, TTLs, and control characters', () => {
     ['--statement-timeout-ms', '1800001'],
     ['--lease-ttl-seconds', '299'],
     ['--lease-ttl-seconds', '1801'],
+    ['--job-deadline-ms', '12'],
+    ['--job-deadline-ms', '11111111111111111'],
     ['--reason', 'bad\nreason'],
   ]) {
     assert.equal(runCli(withValue(flag, value), leaseEnv('read')).status, 1, `${flag} ${value}`);
@@ -496,5 +789,33 @@ test('rejects out-of-range timeouts, TTLs, and control characters', () => {
 test('unknown CLI flags fail before any child runs', () => {
   const result = runCli([...args('check-production-db-startup', 'dry-run', 'read'), '--send']);
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /unknown flag --send/);
+  assert.match(result.stderr, /refused \(invalid_flag\)/);
+  assert.equal(result.argv, '');
+});
+
+test('invalid inputs and near-expiry leases leave no notification state directory', () => {
+  const notifyArgs = args(
+    'notify-auto-routing-pool-users-dry-run',
+    'dry-run',
+    'read',
+    JSON.stringify(['--cutover-at', '2099-01-01T00:00:00.000Z'])
+  );
+  const invalidArgs = [...notifyArgs];
+  invalidArgs[invalidArgs.indexOf('--args-json') + 1] = JSON.stringify(['--cutover-at', 'nope']);
+  const invalid = runCli(invalidArgs, leaseEnv('read'));
+  assert.equal(invalid.status, 1);
+  assert.deepEqual(invalid.leftoverState, []);
+
+  const nearExpiry = runCli(notifyArgs, {
+    env: { ...leaseEnv('read'), DB_LEASE_EXPIRES_AT: new Date(Date.now() + 200_000).toISOString() },
+  });
+  assert.equal(nearExpiry.status, 1);
+  assert.deepEqual(nearExpiry.leftoverState, []);
+
+  const nearJobDeadline = runCli(
+    [...notifyArgs.slice(0, notifyArgs.indexOf('--job-deadline-ms') + 1), deadline(60_000)],
+    leaseEnv('read')
+  );
+  assert.equal(nearJobDeadline.status, 1);
+  assert.deepEqual(nearJobDeadline.leftoverState, []);
 });

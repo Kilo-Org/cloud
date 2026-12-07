@@ -34,6 +34,7 @@ import { getUsageCoverage, type UsageCoverage } from '@/lib/usage-analytics/cove
 import {
   dimensionConditions,
   groupedUsageSql,
+  liveScopeOf,
   liveUsageCoverage,
   loadDailyDays,
   measureSumsSql,
@@ -41,11 +42,14 @@ import {
   planRollupSegments,
   resolveHourWindow,
   resolveNumericIds,
+  rollupReadCoverage,
   scopeConditions,
   scopeIdsToResolve,
+  splitAtBuiltEnd,
   usageSourceSql,
   type HourWindow,
   type RollupSegment,
+  type UsageRows,
   type UsageSource,
 } from '@/lib/usage-analytics/query';
 import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
@@ -171,15 +175,13 @@ function scopeOrganizationIds(scope: {
 
 /**
  * Whether the account or the earliest of the organizations was created before
- * `coverageStart`, so part of its usage is likely not built yet. With no
- * coverage at all, any existing scope is missing all of its history.
+ * `coverageStart`, so part of its usage is likely not built yet.
  */
 async function scopeExistedBefore(
   scope: { userId: string } | { organizationIds: string[] },
-  coverageStart: string | null
+  coverageStart: string
 ): Promise<boolean> {
-  const createdBefore =
-    coverageStart === null ? sql`true` : sql`min(created_at) < ${coverageStart}::timestamptz`;
+  const createdBefore = sql`min(created_at) < ${coverageStart}::timestamptz`;
   const result =
     'userId' in scope
       ? await readDb.execute<{ existed: boolean | null }>(
@@ -211,14 +213,34 @@ async function isSalesDemoScope(organizationIds: string[]): Promise<boolean> {
 // one instance advertised is not refused by another's older cached window.
 const COVERAGE_MAX_AGE_FOR_REFUSAL_MS = 30_000;
 
-function startsBeforeCoverage(filters: UsageAnalyticsFilters, coverage: UsageCoverage | null) {
-  return coverage === null || Date.parse(filters.startDate) < Date.parse(coverage.startDate);
+function startsBeforeCoverage(filters: UsageAnalyticsFilters, coverage: UsageCoverage) {
+  return Date.parse(filters.startDate) < Date.parse(coverage.startDate);
 }
 
-function partialHistoryMessage(filters: UsageAnalyticsFilters, coverage: UsageCoverage | null) {
-  if (!coverage) {
-    return 'No usage history is available yet. Retry later, or set allowPartialHistory to accept empty totals.';
-  }
+// The rollup builds an hour about 3h15m after it ends, so this covers the
+// normal lag with room for a few missed runs, and keeps a live read within a
+// few hours of production usage.
+const MAX_LIVE_MS_IN_PRODUCTION = 8 * 60 * 60 * 1000;
+
+/**
+ * How many hours after the built ones a read may read live. Unbounded outside
+ * production, such as on staging, where the rollup may not run but there is
+ * little usage to scan.
+ */
+function maxLiveMs(): number | null {
+  const production =
+    process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production';
+  return production ? MAX_LIVE_MS_IN_PRODUCTION : null;
+}
+
+/** The readable coverage of a scope that is not a sales demo, from the built coverage. */
+async function readableCoverage(options?: { maxAgeMs: number }) {
+  return rollupReadCoverage(await getUsageCoverage(options), Date.now(), {
+    maxLiveMs: maxLiveMs(),
+  });
+}
+
+function partialHistoryMessage(filters: UsageAnalyticsFilters, coverage: UsageCoverage) {
   if (Date.parse(filters.endDate) <= Date.parse(coverage.startDate)) {
     return `Usage history is only available from ${coverage.startDate}, and this range ends before it. Request a range that ends after it, or set allowPartialHistory to accept empty totals.`;
   }
@@ -226,22 +248,24 @@ function partialHistoryMessage(filters: UsageAnalyticsFilters, coverage: UsageCo
 }
 
 /**
- * What a request reads: the rollups over a window clamped to built coverage,
- * or the live usage of sales demo organizations.
+ * What a request reads: the rollups over the part of a window before
+ * `builtEnd` and live usage after it, or the live usage of sales demo
+ * organizations.
  */
 type UsagePlan =
-  | { mode: 'rollup'; window: HourWindow }
+  | { mode: 'rollup'; window: HourWindow; builtEnd: string }
   | { mode: 'live'; window: HourWindow; organizationIds: string[] };
 
 /**
  * Authorizes the request, then returns what it reads, over a window widened to
- * the granularity's buckets and clamped to the built coverage. Null means the
- * window holds no built history, so there is nothing to query.
+ * the granularity's buckets and clamped to the readable coverage. Null means
+ * the window holds no readable history, so there is nothing to query.
  *
  * Unless the caller accepts partial totals, a request whose `startDate` is
  * before built history is refused when the scope existed before then: such
  * totals would look complete while missing usage that is not backfilled yet.
- * Hours not built yet at the recent end only lag, so they never refuse one.
+ * Hours not built yet at the recent end are read live (`rollupReadCoverage`),
+ * so they never refuse one.
  *
  * A sales demo scope reads live usage, which has no build lag or backfill, so
  * it is clamped to `liveUsageCoverage` and never refused.
@@ -257,13 +281,15 @@ async function authorizeAndPlan(
     const window = resolveHourWindow(filters, liveUsageCoverage(Date.now()));
     return window && { mode: 'live', window, organizationIds };
   }
-  let coverage = await getUsageCoverage();
+  let { coverage, builtEnd } = await readableCoverage();
   if (!filters.allowPartialHistory && startsBeforeCoverage(filters, coverage)) {
-    coverage = await getUsageCoverage({ maxAgeMs: COVERAGE_MAX_AGE_FOR_REFUSAL_MS });
+    ({ coverage, builtEnd } = await readableCoverage({
+      maxAgeMs: COVERAGE_MAX_AGE_FOR_REFUSAL_MS,
+    }));
     if (startsBeforeCoverage(filters, coverage)) {
       const existedBefore = await scopeExistedBefore(
         organizationIds ? { organizationIds } : { userId: ctx.user.id },
-        coverage?.startDate ?? null
+        coverage.startDate
       );
       if (existedBefore) {
         console.log(
@@ -272,7 +298,7 @@ async function authorizeAndPlan(
             route,
             scope: isOrgScope(filters) ? 'org' : 'user',
             reason: 'partial_history',
-            coverageStart: coverage?.startDate ?? null,
+            coverageStart: coverage.startDate,
           })
         );
         throw new TRPCError({
@@ -283,7 +309,7 @@ async function authorizeAndPlan(
     }
   }
   const window = resolveHourWindow(filters, coverage);
-  return window && { mode: 'rollup', window };
+  return window && { mode: 'rollup', window, builtEnd };
 }
 
 /**
@@ -301,6 +327,26 @@ async function rollupSegments(
     return [{ table: 'usage_hourly', start: window.start, end: window.end }];
   }
   return planRollupSegments(window, await loadDailyDays(tx, window));
+}
+
+/** The rows a plan reads. */
+async function planRows(
+  tx: typeof readDb,
+  filters: UsageAnalyticsFilters,
+  plan: UsagePlan,
+  ctxUserId: string
+): Promise<UsageRows> {
+  if (plan.mode === 'live') {
+    return {
+      rollup: [],
+      live: { kind: 'sales-demo', window: plan.window, organizationIds: plan.organizationIds },
+    };
+  }
+  const { built, unbuilt } = splitAtBuiltEnd(plan.window, plan.builtEnd);
+  return {
+    rollup: built ? await rollupSegments(tx, filters, built) : [],
+    live: unbuilt && { kind: 'unbuilt', window: unbuilt, scope: liveScopeOf(filters, ctxUserId) },
+  };
 }
 
 /**
@@ -339,13 +385,10 @@ async function queryUsage(
       const ids = await resolveNumericIds(tx, scopeIdsToResolve(filters, ctx.user.id));
       const scope = scopeConditions(filters, ctx.user.id, ids);
       if (!scope) return [];
-      const conditions = [...scope, ...dimensionConditions(filters, plan.mode)];
-      const source = usageSourceSql(
-        plan.mode === 'live'
-          ? plan
-          : { mode: 'rollup', segments: await rollupSegments(tx, filters, plan.window) },
-        conditions
-      );
+      const source = usageSourceSql(await planRows(tx, filters, plan, ctx.user.id), mode => [
+        ...scope,
+        ...dimensionConditions(filters, mode),
+      ]);
       const result = await tx.execute<Record<string, unknown>>(statement(source));
       return result.rows;
     }
@@ -538,9 +581,10 @@ function legacyOAuthProviderKey(provider: AuthProviderId, providerAccountId: str
 
 export const usageAnalyticsRouter = createTRPCRouter({
   /**
-   * The window of built usage history. Every other analytics query is clamped
-   * to it, so clients can bound their date pickers instead of showing empty
-   * history as zero usage.
+   * The window of readable usage history: built history, then the hours not
+   * built yet, which are read live, through the current hour. Every other
+   * analytics query is clamped to it, so clients can bound their date pickers
+   * instead of showing empty history as zero usage.
    */
   getCoverage: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
@@ -557,13 +601,12 @@ export const usageAnalyticsRouter = createTRPCRouter({
       if (organizationIds && (await isSalesDemoScope(organizationIds))) {
         return { ...liveUsageCoverage(Date.now()), historyIncomplete: false };
       }
-      const coverage = await getUsageCoverage();
+      const { coverage } = await readableCoverage();
       return {
-        startDate: coverage?.startDate ?? null,
-        endDate: coverage?.endDate ?? null,
+        ...coverage,
         historyIncomplete: await scopeExistedBefore(
           organizationIds ? { organizationIds } : { userId: ctx.user.id },
-          coverage?.startDate ?? null
+          coverage.startDate
         ),
       };
     }),

@@ -410,12 +410,7 @@ function CoverageNote({ coverage }: { coverage: UsageCoverage | null }) {
     return <p className="text-muted-foreground text-xs">No usage history is available yet.</p>;
   }
   const start = formatUtcDateTime(coverage.startDate);
-  const end = formatUtcDateTime(coverage.endDate);
-  return (
-    <p className="text-muted-foreground text-xs">
-      Usage history covers {start} to {end} UTC and updates hourly, about 3 hours behind.
-    </p>
-  );
+  return <p className="text-muted-foreground text-xs">Usage history covers {start} UTC to now.</p>;
 }
 
 function Section({

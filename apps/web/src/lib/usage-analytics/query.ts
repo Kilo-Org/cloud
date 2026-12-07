@@ -59,14 +59,14 @@ export type HourWindow = { start: string; end: string };
  *
  * Hourly requests read their exact window. Day and week requests widen it to
  * whole UTC days, and month requests to whole UTC months, as the Snowflake
- * daily rollup did. The result is then clamped to the built coverage, so a
- * request never reads history that is not built or only partly built.
+ * daily rollup did. The result is then clamped to the readable coverage, so a
+ * request never reads history that is not built, or only partly built, and
+ * cannot be read live either.
  */
 export function resolveHourWindow(
   filters: Pick<UsageAnalyticsFilters, 'startDate' | 'endDate' | 'granularity'>,
-  coverage: UsageCoverage | null
+  coverage: UsageCoverage
 ): HourWindow | null {
-  if (!coverage) return null;
   let startMs = Date.parse(filters.startDate);
   let endMs = Date.parse(filters.endDate);
   if (filters.granularity === 'day' || filters.granularity === 'week') {
@@ -102,6 +102,61 @@ export function liveUsageCoverage(nowMs: number): UsageCoverage {
   };
 }
 
+/**
+ * What a read of a scope that is not a sales demo covers: the `built` rollup
+ * coverage, then the hours after `builtEnd`, which are not built yet and are
+ * read live, through the end of the current UTC hour. So the newest usage
+ * shows without the rollup's build lag. With nothing built, as where the
+ * rollup does not run, every hour from `USAGE_HOURLY_START` is read live.
+ *
+ * `maxLiveMs` caps the hours read live. A live read scans all usage in its
+ * hours, so a rollup that stalls for long would otherwise make every read
+ * time out instead of showing slightly stale usage.
+ */
+export function rollupReadCoverage(
+  built: UsageCoverage | null,
+  nowMs: number,
+  { maxLiveMs = null }: { maxLiveMs?: number | null } = {}
+): { coverage: UsageCoverage; builtEnd: string } {
+  const builtEnd = built?.endDate ?? USAGE_HOURLY_START;
+  const builtEndMs = Date.parse(builtEnd);
+  const liveEndMs = Math.floor(nowMs / HOUR_MS) * HOUR_MS + HOUR_MS;
+  const cappedEndMs = maxLiveMs === null ? liveEndMs : Math.min(liveEndMs, builtEndMs + maxLiveMs);
+  const endMs = Math.max(cappedEndMs, builtEndMs);
+  return {
+    coverage: {
+      startDate: built?.startDate ?? USAGE_HOURLY_START,
+      endDate: new Date(endMs).toISOString(),
+    },
+    builtEnd,
+  };
+}
+
+/**
+ * Splits a window at `builtEnd`, an hour, into the part the rollups hold and
+ * the part after it, which is read live. Either is null when it is empty.
+ */
+export function splitAtBuiltEnd(
+  window: HourWindow,
+  builtEnd: string
+): { built: HourWindow | null; unbuilt: HourWindow | null } {
+  const startMs = Date.parse(window.start);
+  const endMs = Date.parse(window.end);
+  const builtEndMs = Date.parse(builtEnd);
+  const builtUntilMs = Math.min(endMs, builtEndMs);
+  const unbuiltFromMs = Math.max(startMs, builtEndMs);
+  return {
+    built:
+      startMs < builtUntilMs
+        ? { start: window.start, end: new Date(builtUntilMs).toISOString() }
+        : null,
+    unbuilt:
+      unbuiltFromMs < endMs
+        ? { start: new Date(unbuiltFromMs).toISOString(), end: window.end }
+        : null,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Row sources
 // ---------------------------------------------------------------------------
@@ -113,18 +168,36 @@ export function liveUsageCoverage(nowMs: number): UsageCoverage {
 export type RollupSegment = { table: 'usage_hourly' | 'usage_daily'; start: string; end: string };
 
 /**
- * The rows a read groups. `rollup` reads `usage_hourly` and `usage_daily`,
- * which leave out sales demo usage. `live` reads the raw usage of sales demo
- * organizations, which only those organizations' reads may use.
+ * The text ids that narrow a live read of unbuilt hours to the raw usage a
+ * scope can match, so it scans by indexed columns: the scope's organizations,
+ * its user, or both. The scope conditions still decide which rows match.
  */
-export type UsageRows =
-  | { mode: 'rollup'; segments: RollupSegment[] }
-  | { mode: 'live'; window: HourWindow; organizationIds: readonly string[] };
+export type LiveScope =
+  | { organizationIds: readonly string[]; userId: string | null }
+  | { organizationIds: null; userId: string };
 
-export type UsageReadMode = UsageRows['mode'];
+/**
+ * Raw usage read live. `sales-demo` reads the usage of the given sales demo
+ * organizations, which the rollups leave out and only those organizations'
+ * reads may use. `unbuilt` reads the hours the rollups have not built yet,
+ * and leaves out what the rollups do: sales demo usage, and usage of an
+ * organization missing from `organizations`.
+ */
+export type LiveRows =
+  | { kind: 'sales-demo'; window: HourWindow; organizationIds: readonly string[] }
+  | { kind: 'unbuilt'; window: HourWindow; scope: LiveScope };
 
-/** A read's row source as a `FROM` item aliased `u`, and how its dimensions are stored. */
-export type UsageSource = { from: SQL; mode: UsageReadMode };
+/** The rows a read groups: runs of `usage_hourly` and `usage_daily`, then raw usage. */
+export type UsageRows = { rollup: readonly RollupSegment[]; live: LiveRows | null };
+
+/** How a row source stores dimensions: the rollups as lookup ids, raw usage partly as text. */
+export type UsageReadMode = 'rollup' | 'live';
+
+/**
+ * A read's row source as a `FROM` item aliased `u`, and which row sources it
+ * unions: `mixed` holds both rollup rows and live rows.
+ */
+export type UsageSource = { from: SQL; mode: UsageReadMode | 'mixed' };
 
 /**
  * Splits a rollup window into the whole UTC days in `dailyDays`, read from
@@ -227,6 +300,17 @@ const ROLLUP_COLUMNS = sql.raw(
     .join(', ')
 );
 
+/**
+ * The text dimensions of a live row, which a rollup row stores as lookup ids.
+ * Every row source carries them after `ROLLUP_COLUMNS`, as NULL on rollup
+ * rows, so rollup and live rows can be read as one union.
+ */
+const LIVE_TEXT_COLUMNS = ['model', 'requested_model', 'provider', 'inference_provider', 'project'];
+const NULL_LIVE_TEXT_COLUMNS = sql.raw(
+  LIVE_TEXT_COLUMNS.map(column => `NULL::text AS ${column}`).join(', ')
+);
+const LIVE_TEXT_COLUMNS_SQL = sql.raw(LIVE_TEXT_COLUMNS.map(column => `u.${column}`).join(', '));
+
 function andSql(conditions: SQL[]): SQL {
   return conditions.length === 0 ? sql`true` : sql.join(conditions, sql` AND `);
 }
@@ -235,7 +319,7 @@ function andSql(conditions: SQL[]): SQL {
 function rollupSegmentSql(segment: RollupSegment, conditions: SQL[]): SQL {
   if (segment.table === 'usage_hourly') {
     return sql`
-      SELECT u.hour, ${ROLLUP_COLUMNS}
+      SELECT u.hour, ${ROLLUP_COLUMNS}, ${NULL_LIVE_TEXT_COLUMNS}
       FROM usage_hourly u
       WHERE ${andSql([
         sql`u.hour >= ${segment.start}::timestamptz`,
@@ -244,7 +328,7 @@ function rollupSegmentSql(segment: RollupSegment, conditions: SQL[]): SQL {
       ])}`;
   }
   return sql`
-    SELECT (u.day::timestamp AT TIME ZONE 'UTC') AS hour, ${ROLLUP_COLUMNS}
+    SELECT (u.day::timestamp AT TIME ZONE 'UTC') AS hour, ${ROLLUP_COLUMNS}, ${NULL_LIVE_TEXT_COLUMNS}
     FROM usage_daily u
     WHERE ${andSql([
       sql`u.day >= ${segment.start.slice(0, 10)}::date`,
@@ -254,31 +338,58 @@ function rollupSegmentSql(segment: RollupSegment, conditions: SQL[]): SQL {
 }
 
 /**
- * Raw usage of the given sales demo organizations, one row per usage call,
- * with the columns of `usage_hourly`. Dimensions and measures are mapped the
- * way the hourly rollup maps them (`usageHourlyRequestSource`), except that
- * model, provider and project stay text, since a live read cannot add values
- * to their lookup tables. The organizations join only matches a sales demo
- * organization, so no other organization's usage is ever read raw.
+ * Raw usage, one row per usage call, with the columns of `usage_hourly` and
+ * `LIVE_TEXT_COLUMNS`. Dimensions and measures are mapped the way the hourly
+ * rollup maps them (`usageHourlyRequestSource`), except that model, provider
+ * and project stay text, with NULL ids, since a live read cannot add values to
+ * their lookup tables.
+ *
+ * A `sales-demo` read joins only sales demo organizations, so no other
+ * organization's usage is ever read for it. Seeded demo metadata has no
+ * `created_at`, so it is matched on its id alone. An `unbuilt` read leaves out
+ * the usage the hourly rollup leaves out, so it matches a later build.
  */
-function liveRowsSql(window: HourWindow, organizationIds: readonly string[]): SQL {
+function liveRowsSql(rows: LiveRows): SQL {
   // A rollup read counts the hours that start in its window, so an hour read
   // with a bound inside an hour counts the usage of `[ceil(start), ceil(end))`.
-  const start = new Date(ceilUtcHourMs(Date.parse(window.start))).toISOString();
-  const end = new Date(ceilUtcHourMs(Date.parse(window.end))).toISOString();
-  const requests = usageHourlyRequestSource(start, end, { metadataById: true });
+  const start = new Date(ceilUtcHourMs(Date.parse(rows.window.start))).toISOString();
+  const end = new Date(ceilUtcHourMs(Date.parse(rows.window.end))).toISOString();
+  const requests = usageHourlyRequestSource(start, end, {
+    metadataById: rows.kind === 'sales-demo',
+  });
+  const salesDemo = isSalesDemoSettings(sql.raw('o.settings'));
+  const organizationIn = (ids: readonly string[]) =>
+    sql`r.organization_id = ANY(${sql.param([...ids])}::uuid[])`;
+  let organizationsJoin: SQL;
+  const conditions: SQL[] = [];
+  if (rows.kind === 'sales-demo') {
+    organizationsJoin = sql`JOIN organizations o ON o.id = r.organization_id AND ${salesDemo}`;
+    conditions.push(organizationIn(rows.organizationIds));
+  } else {
+    organizationsJoin = sql`LEFT JOIN organizations o ON o.id = r.organization_id`;
+    conditions.push(
+      sql`(r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT ${salesDemo}))`
+    );
+    if (rows.scope.organizationIds) conditions.push(organizationIn(rows.scope.organizationIds));
+    if (rows.scope.userId !== null) conditions.push(sql`r.kilo_user_id = ${rows.scope.userId}`);
+  }
   return sql`
     SELECT
       r.created_at AS hour,
       usage_user.user_numeric_id,
       o.organization_numeric_id,
-      r.model,
-      r.requested_model,
+      NULL::integer AS model_id,
+      NULL::integer AS requested_model_id,
       r.auto_model_id,
-      r.provider,
-      r.inference_provider,
+      NULL::integer AS provider_id,
+      NULL::integer AS inference_provider_id,
       r.feature_id,
       r.mode_id,
+      NULL::integer AS project_id,
+      r.model,
+      r.requested_model,
+      r.provider,
+      r.inference_provider,
       r.project,
       r.is_user_byok,
       r.is_free,
@@ -296,26 +407,30 @@ function liveRowsSql(window: HourWindow, organizationIds: readonly string[]): SQ
       CASE WHEN r.latency IS NULL THEN 0 ELSE 1 END AS latency_count,
       CASE WHEN r.generation_time IS NULL THEN 0 ELSE 1 END AS generation_time_count
     FROM (${requests}) r
-    JOIN organizations o
-      ON o.id = r.organization_id
-      AND ${isSalesDemoSettings(sql.raw('o.settings'))}
+    ${organizationsJoin}
     LEFT JOIN kilocode_users usage_user ON usage_user.id = r.kilo_user_id
-    WHERE r.organization_id = ANY(${sql.param([...organizationIds])}::uuid[])`;
+    WHERE ${andSql(conditions)}`;
 }
 
 /**
  * The rows a read groups, as a `FROM` item aliased `u` with the columns of
- * `usage_hourly`, narrowed by `conditions`, which may only name `u` columns.
+ * `usage_hourly` and `LIVE_TEXT_COLUMNS`, narrowed by `conditions`, which are
+ * built for each row source's mode and may only name `u` columns.
  */
-export function usageSourceSql(rows: UsageRows, conditions: SQL[]): UsageSource {
-  if (rows.mode === 'live') {
-    return {
-      mode: 'live',
-      from: sql`(SELECT * FROM (${liveRowsSql(rows.window, rows.organizationIds)}) u WHERE ${andSql(conditions)}) u`,
-    };
+export function usageSourceSql(
+  rows: UsageRows,
+  conditions: (mode: UsageReadMode) => SQL[]
+): UsageSource {
+  const branches = rows.rollup.map(segment => rollupSegmentSql(segment, conditions('rollup')));
+  if (rows.live) {
+    branches.push(sql`
+      SELECT u.hour, ${ROLLUP_COLUMNS}, ${LIVE_TEXT_COLUMNS_SQL}
+      FROM (${liveRowsSql(rows.live)}) u
+      WHERE ${andSql(conditions('live'))}`);
   }
-  const branches = rows.segments.map(segment => rollupSegmentSql(segment, conditions));
-  return { mode: 'rollup', from: sql`(${sql.join(branches, sql` UNION ALL `)}) u` };
+  if (branches.length === 0) throw new Error('A usage read needs at least one row source');
+  const mode = !rows.live ? 'rollup' : rows.rollup.length === 0 ? 'live' : 'mixed';
+  return { mode, from: sql`(${sql.join(branches, sql` UNION ALL `)}) u` };
 }
 
 // ---------------------------------------------------------------------------
@@ -341,6 +456,20 @@ export function scopeIdsToResolve(
       ? [filters.organizationId]
       : [];
   return { userIds: [...userIds], organizationIds: [...new Set(organizationIds)] };
+}
+
+/** The text ids that narrow a live read of a request's scope, as `scopeConditions` scopes it. */
+export function liveScopeOf(filters: UsageAnalyticsFilters, ctxUserId: string): LiveScope {
+  if (filters.organizationIds && filters.organizationIds.length > 0) {
+    return { organizationIds: filters.organizationIds, userId: null };
+  }
+  if (filters.organizationId) {
+    return {
+      organizationIds: [filters.organizationId],
+      userId: filters.viewAs === 'self' ? ctxUserId : null,
+    };
+  }
+  return { organizationIds: null, userId: ctxUserId };
 }
 
 /** Maps text user and organization ids to their numeric ids in one query. Unknown ids are left out. */
@@ -599,9 +728,31 @@ function idSql(dimension: BreakdownDimension, mode: UsageReadMode): SQL {
   return sql.raw(`u.${column}`);
 }
 
+/** Whether live rows store a dimension as text rather than as a lookup id. */
+function hasLiveText(dimension: BreakdownDimension): boolean {
+  return liveTextColumn(dimension, 'live') !== undefined;
+}
+
 /** The alias of a dimension's id column in the grouped `agg` CTE. */
 function aggIdColumn(dimension: BreakdownDimension): SQL {
   return sql.raw(`d_${DIMENSIONS[dimension].idColumn}`);
+}
+
+/** The alias of a dimension's live text column in the grouped `agg` CTE of a mixed source. */
+function aggTextColumn(dimension: BreakdownDimension): SQL {
+  return sql.raw(`t_${DIMENSIONS[dimension].idColumn}`);
+}
+
+/**
+ * The `agg` columns a source groups a dimension by: its id, or its text for a
+ * live source. A mixed source groups a text dimension by both, since only one
+ * is set on a row: the id on rollup rows, the text on live rows.
+ */
+function aggColumns(dimension: BreakdownDimension, mode: UsageSource['mode']): SQL[] {
+  if (mode !== 'mixed') return [sql`${idSql(dimension, mode)} AS ${aggIdColumn(dimension)}`];
+  const id = sql`${idSql(dimension, 'rollup')} AS ${aggIdColumn(dimension)}`;
+  if (!hasLiveText(dimension)) return [id];
+  return [id, sql`${idSql(dimension, 'live')} AS ${aggTextColumn(dimension)}`];
 }
 
 function lookupAlias(dimension: BreakdownDimension): string {
@@ -609,8 +760,8 @@ function lookupAlias(dimension: BreakdownDimension): string {
 }
 
 /** `LEFT JOIN` that labels a dimension's grouped id in the outer query; none for grouped text. */
-function lookupJoin(dimension: BreakdownDimension, mode: UsageReadMode): SQL {
-  if (liveTextColumn(dimension, mode)) return sql``;
+function lookupJoin(dimension: BreakdownDimension, mode: UsageSource['mode']): SQL {
+  if (mode === 'live' && hasLiveText(dimension)) return sql``;
   const def = DIMENSIONS[dimension];
   const alias = lookupAlias(dimension);
   return sql.raw(
@@ -618,12 +769,20 @@ function lookupJoin(dimension: BreakdownDimension, mode: UsageReadMode): SQL {
   );
 }
 
-/** The API value of a dimension in the outer query, with the placeholder for missing values. */
-function labelSql(dimension: BreakdownDimension, mode: UsageReadMode): SQL {
+/**
+ * The API value of a dimension in the outer query, with the placeholder for
+ * missing values. In a mixed source, a group from rollup rows is labelled by
+ * its id and a group from live rows by its text.
+ */
+function labelSql(dimension: BreakdownDimension, mode: UsageSource['mode']): SQL {
   const def = DIMENSIONS[dimension];
-  const value = liveTextColumn(dimension, mode)
-    ? sql.raw(`agg.d_${def.idColumn}`)
-    : sql.raw(`${lookupAlias(dimension)}.${def.tableValue}`);
+  const lookupValue = sql.raw(`${lookupAlias(dimension)}.${def.tableValue}`);
+  let value = lookupValue;
+  if (hasLiveText(dimension) && mode === 'live') {
+    value = sql`agg.${aggIdColumn(dimension)}`;
+  } else if (hasLiveText(dimension) && mode === 'mixed') {
+    value = sql`COALESCE(${lookupValue}, agg.${aggTextColumn(dimension)})`;
+  }
   return sql`COALESCE(${canonicalValueSql(dimension, value)}, ${def.placeholder})`;
 }
 
@@ -803,7 +962,7 @@ export function groupedUsageSql({
     outerColumns.push(sql.raw(`to_char(agg.bucket AT TIME ZONE 'UTC', '${format}') AS bucket`));
   }
   for (const dimension of dimensions) {
-    innerColumns.push(sql`${idSql(dimension, source.mode)} AS ${aggIdColumn(dimension)}`);
+    innerColumns.push(...aggColumns(dimension, source.mode));
     outerColumns.push(
       sql`${labelSql(dimension, source.mode)} AS ${sql.identifier(`dim_${dimension}`)}`
     );

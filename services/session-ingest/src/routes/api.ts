@@ -64,7 +64,11 @@ import { CLI_RELAY_GRANT_HEADER } from '../dos/cli-relay-grant';
 import { createConnectionTicket } from '../dos/connection-ticket';
 import { getSessionExport } from '../services/session-export';
 import { liveRosterEnabled, readLiveRoster } from '../services/live-roster';
-import { mapSessionEventRow, notifyUserSessionEvent } from '../session-events';
+import {
+  mapSessionEventRow,
+  notifyUserSessionEvent,
+  type SessionEventExecutionContext,
+} from '../session-events';
 import { handleDirectIngestRequest } from '../ingest/direct-ingest';
 import { resolveAccessibleKiloSession } from '../services/session-access';
 import {
@@ -129,7 +133,6 @@ const erasureTarget = z.strictObject({
 export const api = new Hono<ApiContext>();
 
 type SessionEvent = Parameters<typeof notifyUserSessionEvent>[2];
-type SessionEventExecutionContext = NonNullable<Parameters<typeof notifyUserSessionEvent>[3]>;
 
 function getOptionalExecutionContext(
   c: Context<ApiContext>

@@ -920,6 +920,26 @@ describe('notifications-worker-client account security credential failures', () 
     });
   });
 
+  it('keeps an unexpected mint failure reportable', async () => {
+    mint.mockRejectedValue(new Error('local STS issuer is not configured'));
+    const client = await load('sts');
+    const sentry = await import('@sentry/nextjs');
+
+    await expect(client.dispatchAccountSecurityPush(accountSecurityInput)).resolves.toBe(false);
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(console.warn).not.toHaveBeenCalled();
+    expect(sentry.captureException).toHaveBeenCalledTimes(1);
+    const [error, context] = (sentry.captureException as jest.Mock).mock.calls[0]!;
+    expect((error as Error).name).toBe('ServiceSenderCredentialError');
+    expect((error as Error).message).toBe('Service credential unavailable: mint_failed');
+    expect(context.tags).toEqual({ source: 'notifications-worker-client', endpoint: 'dispatch' });
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('no STS token'), {
+      variable: 'NOTIFICATIONS_SENDER_AUTH',
+      errorName: 'Error',
+    });
+  });
+
   it('keeps a refused sender configuration reportable', async () => {
     process.env.VERCEL_ENV = 'preview';
     process.env.VERCEL_TARGET_ENV = 'preview';

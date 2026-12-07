@@ -148,9 +148,10 @@ type InternalPostResult =
  * order the worker's logs and tests expect: a configured base URL, a base URL
  * that parses as https or loopback http, then its credential. Returns `null`
  * after logging which gate skipped the call, or after a credential read that
- * failed: a mint failure a retry may clear is logged and counted as this
- * client's own event, anything else (a rejected secret read, a refused switch)
- * is captured. The caller then only has to return its never-rejects value.
+ * failed: a mint the signing service answered `unavailable` is logged and
+ * counted as this client's own event, anything else (a rejected secret read, a
+ * refused switch, an unexpected mint failure) is captured. The caller then only
+ * has to return its never-rejects value.
  */
 async function resolveInternalWorkerEndpoint(
   spec: InternalWorkerEndpointSpec,
@@ -191,11 +192,11 @@ async function resolveInternalWorkerEndpoint(
     credential = await Promise.race([read, expired.promise]);
   } catch (error) {
     const credentialFailure = retryableServiceCredentialFailure(error);
-    if (credentialFailure !== undefined) {
-      // The mint answered a failure a later attempt may clear, before anything was sent. Every
-      // dispatch of this client is best-effort, and the sender logged the closed reason, so this
-      // line keeps the failure countable without opening an issue; the dispatch answers as not
-      // accepted, which is the retryable result for its caller.
+    if (credentialFailure?.reason === 'unavailable') {
+      // The signing service answered `unavailable`: a known transient outage, before anything was
+      // sent. Every dispatch of this client is best-effort, so this line keeps the failure
+      // countable without opening an issue, and the dispatch answers as not accepted, which is the
+      // retryable result for its caller. Any other mint failure stays a reportable defect.
       console.warn(
         `[notifications-worker-client] credential unavailable; skipping ${spec.skipSubject}`,
         {

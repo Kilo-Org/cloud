@@ -31,8 +31,6 @@ const DIAGNOSTIC_STAGES = [
   'session_ownership_lookup',
   'session_lookup',
   'organization_access_lookup',
-  'legacy_state_drain',
-  'legacy_state_clear',
 ] as const;
 export type DiagnosticStage = (typeof DIAGNOSTIC_STAGES)[number];
 

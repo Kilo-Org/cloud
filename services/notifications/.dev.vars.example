@@ -14,7 +14,7 @@ INTERNAL_CREDENTIAL_ACCEPT=sts-only
 GLANCEABLE_SNAPSHOT_SENDER_AUTH=sts
 
 # Opt-in local dev / E2E push sink mode. When set to "log", the
-# NotificationChannelDO records outgoing agent-push payloads (token
+# notification channel Durable Object records outgoing agent-push payloads (token
 # redacted) instead of calling Expo, so simulator E2E can drive the full
 # chain to a `dispatched` outcome without a real APNs token. Absent from
 # `wrangler.jsonc` (which is single-config production) and default-off.

@@ -9,7 +9,7 @@ function getDO(name: string) {
   return env.NOTIFICATION_CHANNEL_DO.get(id);
 }
 
-describe('NotificationChannelDO alarm storage reclamation', () => {
+describe('NotificationChannelSqlDO alarm storage reclamation', () => {
   it('deletes more than 128 expired records in bounded batches and reclaims the instance', async () => {
     const stub = getDO('user-alarm-batches');
 
@@ -55,6 +55,27 @@ describe('NotificationChannelDO alarm storage reclamation', () => {
     expect(result.remaining).toEqual([]);
     expect(result.alarm).toBeNull();
     expect(result.deleteAllCalls).toBe(1);
+  });
+
+  it('reclaims an object whose storage holds only the migration marker a Stage 2/3a copy left', async () => {
+    const stub = getDO('user-alarm-migrated-marker');
+
+    const result = await runInDurableObject(stub, async (instance, state) => {
+      // The Stage 2/3a copy wrote this key and nothing else ever reads it.
+      await state.storage.put('meta:migrated_v1', { state: 'done' });
+      await state.storage.setAlarm(EXPIRED_AT);
+
+      const deleteAll = vi.spyOn(state.storage, 'deleteAll');
+      await instance.alarm();
+
+      return {
+        remaining: [...(await state.storage.list()).keys()],
+        alarm: await state.storage.getAlarm(),
+        deleteAllCalls: deleteAll.mock.calls.length,
+      };
+    });
+
+    expect(result).toEqual({ remaining: [], alarm: null, deleteAllCalls: 1 });
   });
 
   it('keeps badge counters and their storage when the sweep has nothing to reclaim', async () => {

@@ -4,8 +4,8 @@ import { describe, expect, it } from 'vitest';
 import type { NotificationChannelSqlDO } from '../dos/NotificationChannelDO';
 
 function getDO(name: string): DurableObjectStub<NotificationChannelSqlDO> {
-  // The SQLite channel is the migration target and the eventual routed backend.
-  return env.NOTIFICATION_CHANNEL_SQL_DO.get(env.NOTIFICATION_CHANNEL_SQL_DO.idFromName(name));
+  // The one routed channel.
+  return env.NOTIFICATION_CHANNEL_DO.get(env.NOTIFICATION_CHANNEL_DO.idFromName(name));
 }
 
 // Every stored key plus the pending alarm: a pure read must leave both as they
@@ -18,11 +18,10 @@ async function snapshot(stub: DurableObjectStub<NotificationChannelSqlDO>) {
 }
 
 describe('native Durable Object retries', () => {
-  it('answers repeated empty reads identically and writes nothing after the first', async () => {
+  it('answers repeated empty reads identically and writes nothing', async () => {
     const stub = getDO('retry-empty');
     expect(await stub.listNonZeroBuckets()).toEqual([]);
-    // The first read records the one-time legacy drain. A native retry of that
-    // read replays the drain, which the marker turns back into a read.
+    // A read writes nothing, so a native retry of it cannot change anything.
     const before = await snapshot(stub);
 
     expect(await stub.listNonZeroBuckets()).toEqual([]);

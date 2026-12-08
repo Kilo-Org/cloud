@@ -10,20 +10,15 @@ const PRODUCTION_STORE = '342a86d9e3a94da698e82d0c6e2a36f0';
 const PRODUCTION_HYPERDRIVE = '624ec80650dd414199349f4e217ddb10';
 const STAGING_HYPERDRIVE = 'c9c9b6b68684471ba0fcc69fff3673cf';
 
-// Both channels are bound in both rollout stages: the routed name stays on the
-// KV class until the backend var flips, so a gradual deploy never sends a
-// request to a class an old isolate does not implement.
+// One channel class under one binding; v3 deletes the KV class it replaced.
 const CHANNEL_DO = {
-  bindings: [
-    { name: 'NOTIFICATION_CHANNEL_DO', class_name: 'NotificationChannelDO' },
-    { name: 'NOTIFICATION_CHANNEL_SQL_DO', class_name: 'NotificationChannelSqlDO' },
-    { name: 'LEGACY_NOTIFICATION_CHANNEL_DO', class_name: 'NotificationChannelDO' },
-  ],
+  bindings: [{ name: 'NOTIFICATION_CHANNEL_DO', class_name: 'NotificationChannelSqlDO' }],
 };
-// v1 must stay: the KV class still holds the storage every deployed badge lives in.
+// Full history in order: Cloudflare applies each tag once, so v1 and v2 stay.
 const MIGRATIONS = [
   { tag: 'v1', new_classes: ['NotificationChannelDO'] },
   { tag: 'v2', new_sqlite_classes: ['NotificationChannelSqlDO'] },
+  { tag: 'v3', deleted_classes: ['NotificationChannelDO'] },
 ];
 const COMPATIBILITY = {
   date: '2026-06-03',
@@ -104,7 +99,6 @@ describe('notifications wrangler.jsonc', () => {
     expect(production.vars).not.toHaveProperty('GLANCEABLE_SNAPSHOT_SENDER_AUTH');
     expect(production.vars).toMatchObject({
       WORKER_ENV: 'production',
-      NOTIFICATION_CHANNEL_BACKEND: 'sqlite',
       KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
       INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
       LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT: 'sts-only',
@@ -173,7 +167,6 @@ describe('notifications wrangler.jsonc', () => {
     expect(staging.vars).toEqual({
       WORKER_ENV: 'staging',
       NOTIFICATIONS_PUSH_ENABLED: 'false',
-      NOTIFICATION_CHANNEL_BACKEND: 'sqlite',
     });
     // The current `workers.dev` and preview URL settings, pinned so a deploy
     // neither re-enables nor adds ingress; no route and no custom domain.

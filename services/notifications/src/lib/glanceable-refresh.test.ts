@@ -1411,7 +1411,7 @@ describe('dropFencedStarts fence release', () => {
   });
 });
 
-describe('NotificationChannelDO alarm glanceable flush', () => {
+describe('NotificationChannelSqlDO alarm glanceable flush', () => {
   it('re-arms a due record whose build returns no snapshot and keeps the later deadline', async () => {
     const id = env.NOTIFICATION_CHANNEL_DO.idFromName('user-glanceable-alarm');
     const stub = env.NOTIFICATION_CHANNEL_DO.get(id);

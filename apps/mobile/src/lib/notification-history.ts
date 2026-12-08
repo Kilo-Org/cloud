@@ -19,7 +19,7 @@ import { notificationPathForData } from './notification-path';
  * The row is rendered on the device from the catalog key and params the push
  * carried, in the app's current language, so a row reads like the notification
  * did. The worker's own renderer does the same with its per-token locale
- * (`NotificationChannelDO.dispatchPush`); the stored fallback copy is what a
+ * (`NotificationChannelSqlDO.dispatchPush`); the stored fallback copy is what a
  * removed key falls back to.
  */
 

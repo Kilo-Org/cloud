@@ -6,7 +6,11 @@ import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users, user_github_app_tokens } from '@kilocode/db/schema';
-import { retireGitHubForgeGrants, type GitHubForgeGrantConsent } from './forge-grant';
+import {
+  resolveGitHubForgeGrant,
+  retireGitHubForgeGrants,
+  type GitHubForgeGrantConsent,
+} from './forge-grant';
 import { getGitHubAppCredentials, type GitHubAppType } from './app-selector';
 import {
   disconnectStoredGitHubUserAuthorization,
@@ -220,12 +224,27 @@ export async function getGitHubUserAuthorizationStatus(kiloUserId: string) {
     .limit(1);
   if (!row) throw new Error('github_identity_unavailable');
   const expired = isExpiredProvidedToken(row.credentialSource, row.expiresAt);
+  const connected = row.authorizationId !== null && row.revokedAt === null && !expired;
   return {
     ...row,
     expiresAt: row.expiresAt ? new Date(row.expiresAt).toISOString() : null,
-    connected: row.authorizationId !== null && row.revokedAt === null && !expired,
+    connected,
     revoked: row.revokedAt !== null || expired,
+    grantBound: connected && (await githubForgeGrantBound(kiloUserId)),
   };
+}
+
+/**
+ * Whether the caller's live connection holds a `git-forge` grant binding. A deployment with no
+ * configured issuer, or a read that raced the connection away, answers `false`: a status read
+ * never fails on the grant state, and the reconnect it offers re-mints the grant.
+ */
+async function githubForgeGrantBound(kiloUserId: string): Promise<boolean> {
+  try {
+    return (await resolveGitHubForgeGrant(kiloUserId)).kind === 'bound';
+  } catch {
+    return false;
+  }
 }
 
 export async function disconnectGitHubUserAuthorization(

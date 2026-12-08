@@ -440,7 +440,11 @@ export const githubAppsRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.organizationsIntegrationsWrite })
     .mutation(async ({ ctx }) => {
       const authorization = await getGitHubUserAuthorizationStatus(ctx.user.id);
-      if (authorization.connected) {
+      // A live connection that never bound a `git-forge` grant (a connection that predates the
+      // cutover) cannot mint a token, so re-authorizing it is the repair: the consent flow runs
+      // again and the callback binds the new grant to the same identity. Replacing it with
+      // another account still requires a disconnect first.
+      if (authorization.connected && authorization.grantBound) {
         throw new TRPCError({
           code: 'BAD_REQUEST',
           message: 'Disconnect your current GitHub identity before connecting another account',

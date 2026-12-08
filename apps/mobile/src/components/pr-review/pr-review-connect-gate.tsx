@@ -158,6 +158,12 @@ function GitHubConnectGate({
     }
   };
 
+  // A live connection with no `git-forge` grant binding cannot mint a token, so the gate
+  // offers the reconnect CTA (whose consent flow binds the new grant) instead of opening a
+  // review that every read refuses. Only an explicit `false` means unbound: a status read
+  // that predates the field keeps the connected surface.
+  const connected = authorization.data?.connected === true;
+  const grantBound = authorization.data?.grantBound !== false;
   const view = selectPrReviewGateView({
     platform: 'github',
     isError: authorization.isError,
@@ -167,8 +173,8 @@ function GitHubConnectGate({
     // otherwise fall through to Connect on a cold launch before NetInfo
     // settles.
     isLoading: authorization.isPending,
-    connected: authorization.data?.connected === true,
-    reconnectRequired: authorization.data?.revoked === true,
+    connected: connected && grantBound,
+    reconnectRequired: authorization.data?.revoked === true || (connected && !grantBound),
     // GitHub has one host and no per-instance connection to mismatch.
     instanceMismatch: false,
     organizationId: null,

@@ -90,6 +90,7 @@ async function resetCursor(): Promise<void> {
     dailyAnchor: null,
     axiomDigests: {},
     dailyProgress: null,
+    hourlyDeferredAttempts: 0,
   });
 }
 

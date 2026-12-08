@@ -64,18 +64,19 @@ live, the route removes the key from its signer object at once, writes the revoc
 must hold the staff scope `uts:keys.revoke-kid` (audience `uts`), which is minted after a passkey
 step-up and held only by a browser session of the admin console. No static secret can call it.
 
-1. Use the guarded Web admin path added in PR #14255. The operator signs into `/admin` and
-   completes the passkey step-up; the Web route performs the dual-credential UTS call for you.
-   The two credentials it presents are:
+1. Use the guarded Web `@admin` mutation shipped in PR #14255: `admin.revokeUtsSigningKey` on the
+   signing-keys router. The operator signs into `/admin` and completes the passkey step-up; the
+   mutation performs the dual-credential UTS call for you. The two credentials it presents are:
 
    - `Authorization: Bearer <STS web token>` — the short-lived service token Web mints for the
      `uts:keys.revoke-kid` scope after the admin step-up;
    - `X-Uts-Staff-Authorization: Bearer <stepped-up UTS staff token>` — the UTS staff token the
      guard mints for the same browser session.
 
-   Never put either token in the incident record or a shell history. If you must call the UTS
-   route directly (the Web path is unavailable), mint both from the admin console and send the
-   two headers exactly as above; the UTS route refuses a call with only one.
+   Never put either token in the incident record or a shell history. The direct `curl` below is
+   **break-glass only** (the Web mutation is unavailable): mint both tokens on an authorized host
+   through the admin console, and send the two headers exactly as shown. The UTS route refuses a
+   call with only one.
 2. Read the exposed `kid` from the token header, or from the feed Worker's key set on
    `uts-feed.kiloapps.io` (the same public set UTS verifiers read):
 
@@ -172,13 +173,18 @@ cuts organization resources. Then:
 
 - revoke the account's personal access tokens, SSH keys and active sessions from the account's own
   `Settings > Sessions` (the account owner or a support-assisted sign-in must do it);
-- revoke every GitHub App installation token the account could mint and, where an installation
-  itself is suspect, **suspend the installation** (App settings → Installations → Suspend), which
-  refuses new tokens immediately; rotate the Kilo Maintainer App key as well (runbook 3c) and
-  check the App's `Installations` page for tokens minted during the exposure window. GitHub does
-  not expose per-token revocation for installation tokens: a token minted before the suspension
-  stays valid until its one-hour expiry, so record that residual expiry in the incident and treat
-  the installation as untrusted until it passes;
+- revoke a known installation token directly, authenticated with that token:
+
+  ```sh
+  curl -fsS -X DELETE -H "Authorization: Bearer $INSTALLATION_TOKEN" \
+    https://api.github.com/installation/token
+  ```
+
+  When the token value is unavailable, **suspend the installation** (App settings → Installations
+  → Suspend). Suspension stops new mints, but an already-issued token can stay valid until its
+  one-hour expiry, and that expiry is the only bound on it; verify whether the token still works
+  (an API call with it) rather than assuming suspension revoked it, record the residual expiry,
+  and rotate the Kilo Maintainer App key as well (runbook 3c);
 - confirm the account is not a member of any team holding `actions: write`, `contents: write` or
   environment approval rights.
 
@@ -213,11 +219,11 @@ cuts organization resources. Then:
 ### 2e. Vercel
 
 1. Remove the member from the team: `Team Settings > Members > $USER > Remove`.
-2. Revoke the member's tokens. Personal access tokens live under the **individual owner's**
-   account (`Account Settings > Tokens`), not the team: team removal does not touch them. Team and
-   project-scoped tokens live under `Team Settings > Tokens`; revoke those separately. If the
-   owner is unreachable, ask Vercel support to revoke the personal tokens; until then, record the
-   residual access and rotate every project secret the tokens could read.
+2. Revoke the member's tokens. Personal, team-scoped and project-scoped Vercel access tokens are
+   all managed under the **individual owner's** `Account Settings > Tokens` page (there is no Team
+   Settings token inventory): team removal does not touch them. If the owner is unreachable, ask
+   Vercel support to revoke them; until then, record the residual access and rotate every project
+   secret the tokens could read.
 3. Review `Deployments` and `Project Settings > Environment Variables` for changes in the exposure
    window. Rotate any secret value the member could read, then redeploy.
 
@@ -259,11 +265,15 @@ That is expected and acceptable during a compromise.
    openssl rand -base64 48 \
      | jq -Rs '{workspaceId: env.INFISICAL_PROJECT_ID, environment: "prod", secretPath: "/shared",
                 secretValue: ., type: "shared"}' \
-     | curl -fsS -X POST \
+     | curl -fsS -X PATCH \
          "https://eu.infisical.com/api/v3/secrets/raw/NEXTAUTH_SECRET" \
          -H "Authorization: Bearer $INFISICAL_TOKEN" \
-         -H 'content-type: application/json' --data-binary @-
+         -H 'content-type: application/json' --data-binary @- \
+     | jq '{id: .secret.id, version: .secret.version}'
    ```
+
+   Use PATCH (update), not create-only POST. The final `jq` prints only the secret id and version:
+   `secretValue` never appears on stdout or in the incident record.
 
    `INFISICAL_PROJECT_ID` is the EU production project and `INFISICAL_TOKEN` a short-lived
    operator token. The value never appears in argv, stdout or the incident record. The CLI

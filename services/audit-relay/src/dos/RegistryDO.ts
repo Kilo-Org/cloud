@@ -14,8 +14,13 @@ export type InfisicalAuditCursor = {
   dailyAnchor: string | null;
   /** The last Axiom-delivered digest per archive key, so reconciliation never re-posts. */
   axiomDigests: Record<string, string>;
-  /** A day being assembled from resumable hour parts. */
-  dailyProgress: { day: string; nextHour: string } | null;
+  /** A day being assembled from exact, resumable hour part keys. */
+  dailyProgress: {
+    day: string;
+    hours: Record<string, { key: string; digest: string; events: number; posted: boolean }>;
+  } | null;
+  /** Consecutive budget deferrals of the oldest hourly window. */
+  hourlyDeferredAttempts: number;
 };
 
 const INFISICAL_AUDIT_CURSOR = 'infisical-audit:cursor';
@@ -48,8 +53,37 @@ export class RegistryDO extends DurableObject<Env> {
         dailyAnchor: null,
         axiomDigests: {},
         dailyProgress: null,
+        hourlyDeferredAttempts: 0,
       };
     }
+    const readHours = (
+      hours: unknown
+    ): Record<string, { key: string; digest: string; events: number; posted: boolean }> => {
+      const result: Record<
+        string,
+        { key: string; digest: string; events: number; posted: boolean }
+      > = {};
+      if (hours === null || typeof hours !== 'object') return result;
+      for (const [hh, entry] of Object.entries(hours)) {
+        if (entry === null || typeof entry !== 'object') continue;
+        const { key, digest, events, posted } = entry as {
+          key?: unknown;
+          digest?: unknown;
+          events?: unknown;
+          posted?: unknown;
+        };
+        if (
+          typeof key === 'string' &&
+          typeof digest === 'string' &&
+          typeof events === 'number' &&
+          Number.isInteger(events) &&
+          typeof posted === 'boolean'
+        ) {
+          result[hh] = { key, digest, events, posted };
+        }
+      }
+      return result;
+    };
     const value = stored as {
       hourlyThrough?: unknown;
       hourlyAnchor?: unknown;
@@ -57,6 +91,7 @@ export class RegistryDO extends DurableObject<Env> {
       dailyAnchor?: unknown;
       axiomDigests?: unknown;
       dailyProgress?: unknown;
+      hourlyDeferredAttempts?: unknown;
     };
     const iso = (candidate: unknown): string | null =>
       typeof candidate === 'string' ? candidate : null;
@@ -70,11 +105,10 @@ export class RegistryDO extends DurableObject<Env> {
     const dailyProgress =
       progress !== null &&
       typeof progress === 'object' &&
-      typeof (progress as { day?: unknown }).day === 'string' &&
-      typeof (progress as { nextHour?: unknown }).nextHour === 'string'
+      typeof (progress as { day?: unknown }).day === 'string'
         ? {
             day: (progress as { day: string }).day,
-            nextHour: (progress as { nextHour: string }).nextHour,
+            hours: readHours((progress as { hours?: unknown }).hours),
           }
         : null;
     return {
@@ -84,6 +118,12 @@ export class RegistryDO extends DurableObject<Env> {
       dailyAnchor: iso(value.dailyAnchor),
       axiomDigests: digests,
       dailyProgress,
+      hourlyDeferredAttempts:
+        typeof value.hourlyDeferredAttempts === 'number' &&
+        Number.isInteger(value.hourlyDeferredAttempts) &&
+        value.hourlyDeferredAttempts >= 0
+          ? value.hourlyDeferredAttempts
+          : 0,
     };
   }
 

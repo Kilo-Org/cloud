@@ -123,9 +123,11 @@ Steps:
    Exercise the Vercel Web caller (`sts-admin-stats-token.ts`) against `sts-mint`'s own OIDC
    audience. The old `sts` routes stay live and keep serving.
 3. **Switch callers.** Change the base URL for all five routes in the CI workflows/actions, in
-   `scripts/ci/sts-deploy-token.sh`, and for the Vercel Web caller. A caller that still points at
-   `sts` is refused with `410 Gone` (a policy flag) only after both the mint and its revoke are
-   proven on `sts-mint`; not silently redirected, so an un-migrated caller fails closed and pages.
+   `scripts/ci/sts-deploy-token.sh`, and for the Vercel Web caller. Refuse new issuance on the old
+   `sts` **mint** routes with `410 Gone` (a policy flag) only after both mint and revoke are proven
+   on `sts-mint`. Keep the legacy **revoke** routes open against the old Durable Objects until
+   every in-flight old-generation credential and database lease has expired or been revoked: a
+   token minted by the old object must still be revocable through its own object.
 4. **Drain.** After the last request to the old routes, wait one token TTL plus the audit relay
    window (at least 1 h) before removing the classes. The old objects' streams relay their final
    rows; the audit queue is the record after that.

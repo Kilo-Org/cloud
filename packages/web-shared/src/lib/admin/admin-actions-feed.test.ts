@@ -41,9 +41,14 @@ function input(overrides: Partial<AdminActionsFeedInput> = {}): AdminActionsFeed
   };
 }
 
+type FetchMock = { mock: { calls: [string, RequestInit | undefined][] } };
+
+function fetchCalls(): [string, RequestInit | undefined][] {
+  return (globalThis.fetch as unknown as FetchMock).mock.calls;
+}
+
 function slackPost(): { text: string; blocks: unknown[] } {
-  const mock = globalThis.fetch as unknown as jest.Mock;
-  return JSON.parse(String(mock.mock.calls[0]?.[1]?.body)) as {
+  return JSON.parse(String(fetchCalls()[0]?.[1]?.body)) as {
     text: string;
     blocks: unknown[];
   };
@@ -132,9 +137,9 @@ describe('sendAdminActionsFeed', () => {
     await sendAdminActionsFeed(payload);
 
     expect(globalThis.fetch).toHaveBeenCalledTimes(1);
-    const [url, init] = (globalThis.fetch as jest.Mock).mock.calls[0] as [string, RequestInit];
+    const [url, init] = fetchCalls()[0] as [string, RequestInit | undefined];
     expect(url).toBe(WEBHOOK_URL);
-    expect(init.method).toBe('POST');
+    expect(init?.method).toBe('POST');
     const posted = slackPost();
     expect(posted.text).toContain('Admin action allowed: user.api_key.reset');
     expect(posted.text).toContain('actor-user');

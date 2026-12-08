@@ -112,12 +112,16 @@ the `kilo-audit` dataset. It is off until the read-only token exists:
 4. No deploy is needed after the value lands: the `*/5` refresher publishes it within 10 minutes
    and the next `10 * * * *` run starts exporting.
 
-Each run writes the previous complete UTC hour and the previous UTC day (plus bounded catch-up
-for runs it missed) as `infisical-audit/hourly/<YYYY-MM-DDTHH>-<sha256>.jsonl.gz` and
-`infisical-audit/daily/<YYYY-MM-DD>-<sha256>.jsonl.gz`. The key carries the SHA-256 of the JSONL
-body and the write is create-only, so a retry writes nothing and can never rewrite an object. The
-checkpoint lives in the `AUDIT_REGISTRY` Durable Object and advances only after both the R2 write
-and the Axiom receipt; a failed Axiom post retries the same window on the next run.
+Each run writes the previous complete UTC hour as
+`infisical-audit/hourly/<YYYY-MM-DDTHH>-<sha256>.jsonl.gz`, and reconciles the two most recent
+closed UTC days as 24 exact parts under `infisical-audit/daily/<YYYY-MM-DD>/hour-HH-<sha256>.jsonl.gz`
+plus one `manifest-<sha256>.json` listing each part key, event count and digest. The run holds one
+hour in memory at a time; a day is never merged into a large object. Keys carry the SHA-256 of
+their body (the manifest's own digest) and the write is create-only, so a retry writes nothing and
+can never rewrite an object. The checkpoint lives in the `AUDIT_REGISTRY` Durable Object, records
+each part's exact key/digest and the last Axiom-delivered digest, and advances only after both the
+R2 write and the Axiom receipt; a failed post retries the same part on the next run and an
+unchanged part is never re-ingested.
 
 The archives strip the raw user agent, actor email, username and permission blocks, expiry
 fields, and every event-metadata field except `environment`, `secretPath`, `secretKey` and

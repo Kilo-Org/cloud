@@ -171,9 +171,10 @@ export function setAdminActionSinkForTest(sink: AdminActionSink | null): void {
  */
 export async function recordAdminAction(
   ctx: AdminActionContext,
-  entry: AdminActionEntry
+  entry: AdminActionEntry,
+  targetIdsResolved = false
 ): Promise<boolean> {
-  return recordAdminActions(ctx, [entry]);
+  return recordAdminActions(ctx, [entry], targetIdsResolved);
 }
 
 /**
@@ -183,11 +184,12 @@ export async function recordAdminAction(
  */
 export async function recordAdminActions(
   ctx: AdminActionContext,
-  entries: readonly AdminActionEntry[]
+  entries: readonly AdminActionEntry[],
+  targetIdsResolved = false
 ): Promise<boolean> {
   if (entries.length === 0) return true;
   noteAdminAuditRecordCall();
-  return writeAdminActions(ctx, entries);
+  return writeAdminActions(ctx, entries, undefined, targetIdsResolved);
 }
 
 function storedMetadata(entry: AdminActionEntry): Record<string, unknown> | null {
@@ -214,7 +216,7 @@ async function writeAdminActions(
   ctx: AdminActionContext,
   entries: readonly AdminActionEntry[],
   stepUpOverride?: AdminActionsFeedStepUp | null,
-  targetIdsResolved = true
+  targetIdsResolved = false
 ): Promise<boolean> {
   if (entries.length === 0) return true;
 
@@ -345,7 +347,7 @@ function emitAdminActionsFeed(
   entries: readonly AdminActionEntry[],
   persisted: boolean,
   stepUpOverride?: AdminActionsFeedStepUp | null,
-  targetIdsResolved = true
+  targetIdsResolved = false
 ): void {
   const [first] = entries;
   const firstType = first.target?.type ?? null;
@@ -544,19 +546,24 @@ export async function runElevatedOrganizationWrite<TResult>(
     const effectiveHeldRoles = heldRoles !== undefined ? heldRoles : lateRoles;
     if (effectiveHeldRoles !== undefined && outcome) {
       if (heldRoles === undefined) noteAdminAuditRecordCall();
-      await writeAdminActions(ctx, [
-        {
-          ...outcome,
-          action: write.action,
-          target: organizationActionTarget(write.organizationId),
-          message: write.message,
-          metadata: {
-            ...write.metadata,
-            ...state.metadata,
-            heldRoles: effectiveHeldRoles,
+      await writeAdminActions(
+        ctx,
+        [
+          {
+            ...outcome,
+            action: write.action,
+            target: organizationActionTarget(write.organizationId),
+            message: write.message,
+            metadata: {
+              ...write.metadata,
+              ...state.metadata,
+              heldRoles: effectiveHeldRoles,
+            },
           },
-        },
-      ]);
+        ],
+        undefined,
+        true
+      );
     }
   }
 }
@@ -635,19 +642,24 @@ export async function runOrganizationMutationAudit<TResult extends OrganizationM
     throw error;
   } finally {
     if (state.recordCalls === 0 && outcome) {
-      await writeAdminActions(ctx, [
-        {
-          ...outcome,
-          action: 'organization.elevated_write',
-          target: organizationActionTarget(audit.organizationId),
-          message: `${audit.path} (staff-elevated organization write)`,
-          metadata: {
-            path: audit.path,
-            accessKind: audit.access.kind,
-            ...(audit.access.kind === 'support' ? { grantId: audit.access.grantId } : {}),
+      await writeAdminActions(
+        ctx,
+        [
+          {
+            ...outcome,
+            action: 'organization.elevated_write',
+            target: organizationActionTarget(audit.organizationId),
+            message: `${audit.path} (staff-elevated organization write)`,
+            metadata: {
+              path: audit.path,
+              accessKind: audit.access.kind,
+              ...(audit.access.kind === 'support' ? { grantId: audit.access.grantId } : {}),
+            },
           },
-        },
-      ]);
+        ],
+        undefined,
+        true
+      );
     }
   }
 }
@@ -772,7 +784,7 @@ export type AdminAuditActor = AdminActionContext['user'] & { is_admin: boolean }
 type AdminAuditScopeState = {
   /** The actions the scope's spec declares; the first is the default failure action. */
   actions: readonly [AdminActionAuditAction, ...AdminActionAuditAction[]];
-  target: { kind: 'unset' } | { kind: 'set'; target: AdminActionTarget | null };
+  target: { kind: 'unset' } | { kind: 'set'; target: AdminActionTarget | null; resolved: boolean };
   metadata: Record<string, unknown>;
   recordCalls: number;
   actor: AdminAuditActor | null;
@@ -786,9 +798,12 @@ type AdminAuditScopeState = {
 const adminAuditScope = new AsyncLocalStorage<AdminAuditScopeState>();
 
 /** Overrides the spec target for the rows the enclosing audit scope records. */
-export function setAdminAuditTarget(target: AdminActionTarget | null): void {
+export function setAdminAuditTarget(
+  target: AdminActionTarget | null,
+  targetIdsResolved = false
+): void {
   const state = adminAuditScope.getStore();
-  if (state) state.target = { kind: 'set', target };
+  if (state) state.target = { kind: 'set', target, resolved: targetIdsResolved };
 }
 
 /**
@@ -943,7 +958,7 @@ export async function runAdminAuditScope<TResult>(
     if (ctx === null) {
       reportAdminAuditGap(`${params.route} succeeded without naming its admin actor`);
     } else {
-      const targetFromHandler = state.target.kind === 'set';
+      const targetFromHandler = state.target.kind === 'set' && state.target.resolved;
       await writeAdminActions(
         ctx,
         [
@@ -991,7 +1006,7 @@ async function recordScopeFailure<TResult>(
       },
     ],
     stepUp,
-    state.target.kind === 'set'
+    state.target.kind === 'set' && state.target.resolved
   );
 }
 

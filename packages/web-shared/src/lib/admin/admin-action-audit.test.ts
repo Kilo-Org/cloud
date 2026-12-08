@@ -907,12 +907,16 @@ describe('admin actions feed', () => {
       },
     });
 
-    await recordAdminAction(ctx, {
-      action: 'user.api_key.reset',
-      target: userActionTarget(targetId),
-      message: 'Reset the API key after a support ticket from customer@example.com',
-      metadata: { internal: 'not for the channel' },
-    });
+    await recordAdminAction(
+      ctx,
+      {
+        action: 'user.api_key.reset',
+        target: userActionTarget(targetId),
+        message: 'Reset the API key after a support ticket from customer@example.com',
+        metadata: { internal: 'not for the channel' },
+      },
+      true
+    );
 
     expect(feed).toHaveLength(1);
     expect(feed[0]).toMatchObject({
@@ -931,13 +935,17 @@ describe('admin actions feed', () => {
   });
 
   test('posts a denied payload for a failed mutation', async () => {
-    await recordAdminAction(ctxFor(), {
-      action: 'organization.delete',
-      outcome: 'failure',
-      errorCode: 'FORBIDDEN',
-      target: organizationActionTarget(organizationId),
-      message: 'Deleted organization',
-    });
+    await recordAdminAction(
+      ctxFor(),
+      {
+        action: 'organization.delete',
+        outcome: 'failure',
+        errorCode: 'FORBIDDEN',
+        target: organizationActionTarget(organizationId),
+        message: 'Deleted organization',
+      },
+      true
+    );
 
     expect(feed[0]).toMatchObject({
       outcome: 'denied',

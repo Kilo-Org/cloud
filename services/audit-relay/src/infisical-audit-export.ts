@@ -12,7 +12,6 @@ import {
   createFetchBudget,
   fetchInfisicalAuditWindow,
   infisicalAuditEvent,
-  infisicalDailyKey,
   infisicalExportErrorDetail,
   infisicalHourlyKey,
   infisicalJsonl,
@@ -20,51 +19,49 @@ import {
   sha256Hex,
   utcDayStart,
   utcHourStart,
+  InfisicalAuditFetchError,
   type FetchBudget,
   type SanitizedInfisicalAuditLog,
 } from './relay/infisical-audit';
 import { secretsFor } from './secrets';
 
 /**
- * The scheduled half of IMP-04: hourly and daily immutable R2 archives of the
- * Infisical EU organization audit log, forwarded to the `kilo-audit` dataset.
+ * The scheduled half of IMP-04: immutable hourly archives of the Infisical EU
+ * organization audit log, a per-day manifest over resumable hourly parts, and a
+ * forward to the `kilo-audit` dataset.
  *
  * The cron runs at `10 * * * *`. The first run persists an anchor before any
- * delivery, so a failed first export is retried instead of being skipped when
- * the wall clock advances. Each run exports the previous complete UTC hour and
- * every hour the checkpoint missed, then reconciles the two most recent closed
- * UTC days. A daily window is assembled from resumable per-hour parts, so a run
- * that exhausts its subrequest or wall-time budget resumes on the next cron
- * instead of timing out.
+ * delivery, so a failed first export is retried instead of skipped when the
+ * clock advances. A daily window is one manifest plus 24 exact hourly part
+ * objects; a run never holds more than one hour of events in memory, and the
+ * checkpoint stores each part's exact R2 key and digest so a resume never
+ * guesses from a listing.
  *
- * The R2 key is `infisical-audit/{hourly,daily}/<window>-<sha256>.jsonl.gz` and
- * the write is create-only. The checkpoint lives in the `AUDIT_REGISTRY`
- * Durable Object and records the last Axiom-delivered digest per archive key, so
- * re-reconciling an unchanged day never re-ingests it.
+ * The checkpoint lives in the `AUDIT_REGISTRY` Durable Object and records the
+ * Axiom digest per part, so re-reconciling an unchanged part never re-ingests
+ * it. A shared subrequest/wall-time budget stops the run cleanly (a defers is
+ * retried on the next cron), and every R2, Axiom and checkpoint operation is
+ * inside that deadline.
  *
  * Before the read-only token is provisioned the exporter logs one
- * `infisical_audit.export_skipped` line and does nothing: deploying the cron
- * ahead of the secret is safe.
+ * `infisical_audit.export_skipped` line and does nothing.
  */
 
-/** One missed hourly run catches up in a single later run; the bound keeps a cold start cheap. */
 const MAX_HOURS_PER_RUN = 24;
-/** The daily object is a backstop for late-visible events; a week of catch-up is enough. */
 const MAX_DAYS_PER_RUN = 7;
-const HOUR_MS = 60 * 60 * 1000;
-const DAY_MS = 24 * HOUR_MS;
 /** R2 archive read bounds: compressed before inflating, inflated before decoding. */
 const MAX_ARCHIVE_COMPRESSED_BYTES = 8 * 1024 * 1024;
 const MAX_ARCHIVE_EXPANDED_BYTES = 32 * 1024 * 1024;
-/** How many delivered window digests the checkpoint keeps. */
 const MAX_DIGEST_HISTORY = 200;
+/** The oldest hourly window may defer twice; the third attempt fails visibly. */
+const MAX_HOURLY_DEFERRALS = 2;
 
 export type InfisicalAuditExportResult =
   | { status: 'skipped'; reason: string }
   | { status: 'ok'; hours: number; days: number; deferred: boolean }
   | { status: 'failed'; detail: string };
 
-type WindowKind = 'hourly' | 'daily';
+type PartEntry = { key: string; digest: string; events: number; posted: boolean };
 
 type WindowExport = {
   events: number;
@@ -75,7 +72,6 @@ type WindowExport = {
 };
 
 const AXIOM_TOKEN_SECRET = 'AUDIT_RELAY_AXIOM_TOKEN';
-/** The audit relay's own per-message bound, so one window posts bounded requests. */
 const AXIOM_EVENTS_PER_POST = 500;
 
 function environmentFor(
@@ -86,29 +82,37 @@ function environmentFor(
   return 'development';
 }
 
-/** A checkpoint is a window start; a malformed stored value restarts the bounded catch-up. */
 function cursorDate(value: string | null): Date | null {
   if (value === null) return null;
   const parsed = new Date(value);
   return Number.isNaN(parsed.getTime()) ? null : parsed;
 }
 
-function windowKey(kind: WindowKind, from: Date, digest: string): string {
-  return kind === 'hourly' ? infisicalHourlyKey(from, digest) : infisicalDailyKey(from, digest);
+function dayKey(day: Date): string {
+  return day.toISOString().slice(0, 10);
 }
 
-/** The resumable per-hour parts of one daily window. */
-function dailyPartPrefix(day: Date, hour: Date): string {
-  return `${INFISICAL_AUDIT_ARCHIVE_PREFIX}daily-parts/${day.toISOString().slice(0, 10)}/${hour
-    .toISOString()
-    .slice(0, 13)}-`;
+function dailyDir(day: Date): string {
+  return `${INFISICAL_AUDIT_ARCHIVE_PREFIX}daily/${dayKey(day)}/`;
 }
 
-/**
- * Reads and inflates a gzip body with BOTH bounds applied while streaming: the
- * compressed bytes are capped before inflating, and the inflated bytes are
- * capped by the splice. Never an unbounded `.text()`.
- */
+function dailyPartKey(day: Date, hour: string, digest: string): string {
+  return `${dailyDir(day)}hour-${hour}-${digest}.jsonl.gz`;
+}
+
+function manifestKey(day: Date, digest: string): string {
+  return `${dailyDir(day)}manifest-${digest}.json`;
+}
+
+function hourLabel(hour: Date): string {
+  return hour.toISOString().slice(11, 13);
+}
+
+function assertDeadline(budget: FetchBudget): void {
+  if (Date.now() >= budget.deadline) throw new InfisicalAuditFetchError('budget');
+}
+
+/** Reads and inflates a gzip body with both bounds applied while streaming. */
 async function readInflatedText(
   body: ReadableStream<unknown>,
   compressedLimit: number,
@@ -134,85 +138,110 @@ async function readInflatedText(
   }
 }
 
-/** Fails visibly when an existing key holds something other than this JSONL. */
-async function verifyExisting(env: Env, key: string, jsonl: string): Promise<void> {
+/** Fails visibly when an existing key holds something other than this body. */
+async function verifyExisting(
+  env: Env,
+  key: string,
+  expected: string,
+  kind: 'gzip' | 'json'
+): Promise<void> {
   const stored = await env.AUDIT_ARCHIVE.get(key);
   if (stored === null) throw new Error('archive_conflict:missing');
+  if (kind === 'json') {
+    const text = await readAtMost(stored.body, MAX_ARCHIVE_EXPANDED_BYTES);
+    if (text === null) throw new Error('archive_conflict:size');
+    if (new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(text) !== expected) {
+      throw new Error('archive_conflict:content');
+    }
+    return;
+  }
   const text = await readInflatedText(
     stored.body,
     MAX_ARCHIVE_COMPRESSED_BYTES,
     MAX_ARCHIVE_EXPANDED_BYTES
   );
-  if (text !== jsonl) throw new Error('archive_conflict:content');
+  if (text !== expected) throw new Error('archive_conflict:content');
 }
 
-/** Archives one window and forwards its events, skipping an unchanged Axiom copy. */
-async function archiveWindow(
+/** Saves one immutable gzip JSONL object and verifies an existing copy. */
+async function putJsonl(
   env: Env,
-  kind: WindowKind,
+  key: string,
+  jsonl: string,
+  budget: FetchBudget
+): Promise<'written' | 'existing'> {
+  assertDeadline(budget);
+  const body = await gzipText(jsonl);
+  const stored = await putImmutable(env.AUDIT_ARCHIVE, key, body, 'application/gzip');
+  if (stored === 'existing') await verifyExisting(env, key, jsonl, 'gzip');
+  return stored;
+}
+
+/** Posts one part's events, skipping a part whose digest was already delivered. */
+async function postAxiom(
+  env: Env,
+  key: string,
+  digest: string,
+  logs: readonly SanitizedInfisicalAuditLog[],
+  cursor: InfisicalAuditCursor,
+  http: typeof fetch,
+  budget: FetchBudget
+): Promise<'ok' | 'skipped'> {
+  if (logs.length === 0) return 'skipped';
+  if (cursor.axiomDigests[key] === digest) return 'skipped';
+  const axiomToken = await secretsFor(env).get(AXIOM_TOKEN_SECRET);
+  const events = logs.map(log => infisicalAuditEvent(log, environmentFor(env)));
+  for (let start = 0; start < events.length; start += AXIOM_EVENTS_PER_POST) {
+    assertDeadline(budget);
+    const batch = events.slice(start, start + AXIOM_EVENTS_PER_POST);
+    const ingest = await ingestAuditEvents(
+      { url: env.AXIOM_URL, dataset: env.AXIOM_DATASET, token: axiomToken },
+      batch,
+      http
+    );
+    if (ingest.kind !== 'ok') {
+      const detail =
+        ingest.kind === 'refused' || ingest.kind === 'payload_rejected'
+          ? `http_${ingest.status}`
+          : ingest.detail;
+      throw new Error(`axiom_${ingest.kind}:${detail}`);
+    }
+  }
+  cursor.axiomDigests[key] = digest;
+  const keys = Object.keys(cursor.axiomDigests);
+  for (const stale of keys.slice(0, Math.max(0, keys.length - MAX_DIGEST_HISTORY))) {
+    delete cursor.axiomDigests[stale];
+  }
+  return 'ok';
+}
+
+/** Archives one hourly window as a single immutable object. */
+async function archiveHour(
+  env: Env,
   from: Date,
   logs: readonly SanitizedInfisicalAuditLog[],
   bytes: number,
   cursor: InfisicalAuditCursor,
-  http: typeof fetch
+  http: typeof fetch,
+  budget: FetchBudget
 ): Promise<WindowExport> {
   const jsonl = infisicalJsonl(logs);
-  const body = await gzipText(jsonl);
   const digest = await sha256Hex(new TextEncoder().encode(jsonl));
-  const key = windowKey(kind, from, digest);
-  const digestKey = `${kind}:${from.toISOString()}`;
-  const archive = await putImmutable(env.AUDIT_ARCHIVE, key, body, 'application/gzip');
-  if (archive === 'existing') await verifyExisting(env, key, jsonl);
-
-  let axiom: 'ok' | 'skipped' = 'skipped';
-  if (logs.length > 0) {
-    if (cursor.axiomDigests[digestKey] === digest) {
-      axiom = 'skipped';
-    } else {
-      const axiomToken = await secretsFor(env).get(AXIOM_TOKEN_SECRET);
-      const events = logs.map(log => infisicalAuditEvent(log, environmentFor(env)));
-      for (let start = 0; start < events.length; start += AXIOM_EVENTS_PER_POST) {
-        const batch = events.slice(start, start + AXIOM_EVENTS_PER_POST);
-        const ingest = await ingestAuditEvents(
-          { url: env.AXIOM_URL, dataset: env.AXIOM_DATASET, token: axiomToken },
-          batch,
-          http
-        );
-        if (ingest.kind !== 'ok') {
-          const detail =
-            ingest.kind === 'refused' || ingest.kind === 'payload_rejected'
-              ? `http_${ingest.status}`
-              : ingest.detail;
-          throw new Error(`axiom_${ingest.kind}:${detail}`);
-        }
-      }
-      axiom = 'ok';
-      cursor.axiomDigests[digestKey] = digest;
-      const keys = Object.keys(cursor.axiomDigests);
-      for (const stale of keys.slice(0, Math.max(0, keys.length - MAX_DIGEST_HISTORY))) {
-        delete cursor.axiomDigests[stale];
-      }
-    }
-  }
+  const key = infisicalHourlyKey(from, digest);
+  const archive = await putJsonl(env, key, jsonl, budget);
+  const axiom = await postAxiom(env, key, digest, logs, cursor, http, budget);
   return { events: logs.length, bytes, archive, axiom, key };
 }
 
-/** The newest resumable part for one hour of a day, or null. */
-async function readDailyPart(
+/** The newest manifest and parts of one day are content-addressed; this reads one part. */
+async function readPart(
   env: Env,
-  day: Date,
-  hour: Date
-): Promise<SanitizedInfisicalAuditLog[] | null> {
-  const listed = await env.AUDIT_ARCHIVE.list({
-    prefix: dailyPartPrefix(day, hour),
-    limit: 8,
-  });
-  const newest = listed.objects.sort(
-    (left, right) => right.uploaded.getTime() - left.uploaded.getTime()
-  )[0];
-  if (newest === undefined) return null;
-  const stored = await env.AUDIT_ARCHIVE.get(newest.key);
-  if (stored === null) return null;
+  key: string,
+  budget: FetchBudget
+): Promise<SanitizedInfisicalAuditLog[]> {
+  assertDeadline(budget);
+  const stored = await env.AUDIT_ARCHIVE.get(key);
+  if (stored === null) throw new Error('daily_part_missing');
   const text = await readInflatedText(
     stored.body,
     MAX_ARCHIVE_COMPRESSED_BYTES,
@@ -222,27 +251,101 @@ async function readDailyPart(
   return parseInfisicalJsonl(text);
 }
 
-/** Writes one resumable part create-only; an identical existing part is verified. */
-async function writeDailyPart(
+/**
+ * One exact hourly part of a day. A recorded part is reused from its exact key;
+ * otherwise the hour is fetched, archived, forwarded, and its key/digest is
+ * checkpointed before the next hour. Peak memory is one hour, never one day.
+ */
+async function ensureDailyPart(
   env: Env,
+  token: string,
+  baseUrl: string,
   day: Date,
   hour: Date,
-  logs: readonly SanitizedInfisicalAuditLog[]
+  cursor: InfisicalAuditCursor,
+  http: typeof fetch,
+  budget: FetchBudget
 ): Promise<void> {
-  const jsonl = infisicalJsonl(logs);
-  const body = await gzipText(jsonl);
+  const label = hourLabel(hour);
+  const recorded = cursor.dailyProgress?.hours[label];
+  assertDeadline(budget);
+  if (recorded !== undefined) {
+    if (!recorded.posted) {
+      const logs = await readPart(env, recorded.key, budget);
+      await postAxiom(env, recorded.key, recorded.digest, logs, cursor, http, budget);
+      recorded.posted = true;
+      await getRegistryDOStub(env).writeInfisicalAuditCursor(cursor);
+    }
+    return;
+  }
+
+  const fetched = await fetchInfisicalAuditWindow(
+    baseUrl,
+    token,
+    hour,
+    addUtcHours(hour, 1),
+    http,
+    budget
+  );
+  const jsonl = infisicalJsonl(fetched.logs);
   const digest = await sha256Hex(new TextEncoder().encode(jsonl));
-  const key = `${dailyPartPrefix(day, hour)}${digest}.jsonl.gz`;
-  const stored = await putImmutable(env.AUDIT_ARCHIVE, key, body, 'application/gzip');
-  if (stored === 'existing') await verifyExisting(env, key, jsonl);
+  const key = dailyPartKey(day, label, digest);
+  await putJsonl(env, key, jsonl, budget);
+  const axiom = await postAxiom(env, key, digest, fetched.logs, cursor, http, budget);
+  const entry: PartEntry = {
+    key,
+    digest,
+    events: fetched.logs.length,
+    posted: axiom !== 'skipped' || fetched.logs.length === 0,
+  };
+  if (cursor.dailyProgress === null) {
+    cursor.dailyProgress = { day: day.toISOString(), hours: {} };
+  }
+  cursor.dailyProgress.hours[label] = entry;
+  await getRegistryDOStub(env).writeInfisicalAuditCursor(cursor);
 }
 
-/** Log a window outcome without its URLs or token. */
-function logWindow(kind: WindowKind, from: Date, result: WindowExport): void {
+/** Finishes one day: writes its manifest from the exact part checkpoint and clears progress. */
+async function finishDay(
+  env: Env,
+  day: Date,
+  cursor: InfisicalAuditCursor,
+  budget: FetchBudget
+): Promise<void> {
+  const progress = cursor.dailyProgress;
+  if (progress === null || progress.day !== day.toISOString()) {
+    throw new Error('daily_progress_missing');
+  }
+  const hours = Object.entries(progress.hours)
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([hour, entry]) => ({
+      hour,
+      key: entry.key,
+      digest: entry.digest,
+      events: entry.events,
+    }));
+  if (hours.length !== 24) throw new Error('daily_progress_incomplete');
+  const manifest = JSON.stringify({ day: dayKey(day), hours }, null, 0);
+  const digest = await sha256Hex(new TextEncoder().encode(manifest));
+  const key = manifestKey(day, digest);
+  assertDeadline(budget);
+  const stored = await putImmutable(
+    env.AUDIT_ARCHIVE,
+    key,
+    new TextEncoder().encode(manifest),
+    'application/json'
+  );
+  if (stored === 'existing') await verifyExisting(env, key, manifest, 'json');
+  cursor.dailyThrough = day.toISOString();
+  cursor.dailyProgress = null;
+  await getRegistryDOStub(env).writeInfisicalAuditCursor(cursor);
+}
+
+function logHour(from: Date, result: WindowExport): void {
   console.log(
     JSON.stringify({
       event: 'infisical_audit.window_exported',
-      window: kind,
+      window: 'hourly',
       from: from.toISOString(),
       events: result.events,
       bytes: result.bytes,
@@ -252,24 +355,19 @@ function logWindow(kind: WindowKind, from: Date, result: WindowExport): void {
   );
 }
 
-function logFailure(kind: WindowKind, from: Date, error: unknown): void {
+function logFailure(window: string, from: Date, error: unknown): void {
   console.error(
     JSON.stringify({
       event: 'infisical_audit.export_failed',
-      window: kind,
+      window,
       from: from.toISOString(),
       error: infisicalExportErrorDetail(error),
     })
   );
 }
 
-function isDeferred(error: unknown): boolean {
-  return infisicalExportErrorDetail(error) === 'InfisicalAuditFetchError:budget';
-}
-
-/** Persists the checkpoint after every window, so a crash resumes at the next one. */
-async function saveCursor(env: Env, cursor: InfisicalAuditCursor): Promise<void> {
-  await getRegistryDOStub(env).writeInfisicalAuditCursor(cursor);
+function isBudget(error: unknown): boolean {
+  return error instanceof InfisicalAuditFetchError && error.stage === 'budget';
 }
 
 /**
@@ -290,9 +388,6 @@ export async function runInfisicalAuditExport(
   try {
     token = await secretsFor(env).get(INFISICAL_AUDIT_TOKEN_SECRET);
   } catch (error) {
-    // Only an unprovisioned name is a normal pre-provisioning state. A policy
-    // mismatch, an STS outage or a denied bundle fails the scheduled run so it
-    // is visible and retried instead of silently exporting nothing forever.
     if (error instanceof SecretUnavailableError && error.reason === 'missing') {
       console.log(JSON.stringify({ event: 'infisical_audit.export_skipped', reason: 'missing' }));
       return { status: 'skipped', reason: 'missing' };
@@ -316,11 +411,9 @@ export async function runInfisicalAuditExport(
   let deferred = false;
   let failure: string | null = null;
 
-  // Persist the first anchor before any delivery, so a failed first export is
-  // retried at the same window instead of being skipped as the clock advances.
   if (cursor.hourlyAnchor === null) {
     cursor.hourlyAnchor = previousHour.toISOString();
-    await saveCursor(env, cursor);
+    await registry.writeInfisicalAuditCursor(cursor);
   }
   const storedHour = cursorDate(cursor.hourlyThrough);
   const hourlyAnchor = cursorDate(cursor.hourlyAnchor) ?? previousHour;
@@ -336,28 +429,33 @@ export async function runInfisicalAuditExport(
         http,
         budget
       );
-      const result = await archiveWindow(
+      const result = await archiveHour(
         env,
-        'hourly',
         nextHour,
         fetched.logs,
         fetched.bytes,
         cursor,
-        http
+        http,
+        budget
       );
-      logWindow('hourly', nextHour, result);
+      logHour(nextHour, result);
       hours += 1;
       cursor.hourlyThrough = nextHour.toISOString();
-      await saveCursor(env, cursor);
+      cursor.hourlyDeferredAttempts = 0;
+      await registry.writeInfisicalAuditCursor(cursor);
       nextHour = windowEnd;
     } catch (error) {
       logFailure('hourly', nextHour, error);
-      if (isDeferred(error)) {
-        deferred = true;
+      if (isBudget(error)) {
+        cursor.hourlyDeferredAttempts += 1;
+        await registry.writeInfisicalAuditCursor(cursor);
+        if (cursor.hourlyDeferredAttempts > MAX_HOURLY_DEFERRALS) {
+          failure = 'hourly_budget_exhausted';
+        } else {
+          deferred = true;
+        }
         break;
       }
-      // Keep going: the daily reconciliation is independent and must not be
-      // blocked by one bad hourly window.
       failure = infisicalExportErrorDetail(error);
       break;
     }
@@ -366,91 +464,38 @@ export async function runInfisicalAuditExport(
   const reconcileFrom = addUtcDays(yesterday, -1);
   if (cursor.dailyAnchor === null) {
     cursor.dailyAnchor = reconcileFrom.toISOString();
-    await saveCursor(env, cursor);
+    await registry.writeInfisicalAuditCursor(cursor);
   }
   const storedDay = cursorDate(cursor.dailyThrough);
   const dailyAnchor = cursorDate(cursor.dailyAnchor) ?? reconcileFrom;
-  // Catch up every missed day, then always re-reconcile the two most recent
-  // closed days, so a late-visible event is archived even after the day moved on.
+  // Resume an in-progress day first; otherwise catch up missed days, then
+  // re-reconcile the two most recent closed days.
   let nextDay =
-    storedDay === null
-      ? dailyAnchor
-      : storedDay.getTime() < reconcileFrom.getTime()
-        ? addUtcDays(storedDay, 1)
-        : reconcileFrom;
-  while (!deferred && nextDay.getTime() <= yesterday.getTime() && days < MAX_DAYS_PER_RUN) {
+    cursor.dailyProgress !== null
+      ? new Date(cursor.dailyProgress.day)
+      : storedDay === null
+        ? dailyAnchor
+        : storedDay.getTime() < reconcileFrom.getTime()
+          ? addUtcDays(storedDay, 1)
+          : reconcileFrom;
+  // The daily reconciliation is independent: an hourly failure must not block it.
+  while (!deferred && days < MAX_DAYS_PER_RUN) {
+    if (nextDay.getTime() > yesterday.getTime()) break;
     const dayEnd = addUtcDays(nextDay, 1);
     try {
-      const collected: SanitizedInfisicalAuditLog[] = [];
-      let wholeDayFetched = false;
-      let bytes = 0;
-      const resumeAt =
-        cursor.dailyProgress?.day === nextDay.toISOString()
-          ? new Date(cursor.dailyProgress.nextHour)
-          : nextDay;
-
-      // A normal day is one whole-day query; only a page-cap or budget hit falls
-      // back to the resumable per-hour parts.
-      if (cursor.dailyProgress?.day !== nextDay.toISOString()) {
-        try {
-          const whole = await fetchInfisicalAuditWindow(
-            baseUrl,
-            token,
-            nextDay,
-            dayEnd,
-            http,
-            budget
-          );
-          collected.push(...whole.logs);
-          bytes = whole.bytes;
-          wholeDayFetched = true;
-        } catch (error) {
-          if (!isDeferred(error)) throw error;
-          // The whole-day query exhausted the run budget. Mark the day so the
-          // next cron resumes in per-hour parts instead of repeating the attempt.
-          cursor.dailyProgress = {
-            day: nextDay.toISOString(),
-            nextHour: nextDay.toISOString(),
-          };
-          await saveCursor(env, cursor);
-        }
+      if (cursor.dailyProgress === null || cursor.dailyProgress.day !== nextDay.toISOString()) {
+        cursor.dailyProgress = { day: nextDay.toISOString(), hours: {} };
+        await registry.writeInfisicalAuditCursor(cursor);
       }
-
-      for (let at = nextDay.getTime(); !wholeDayFetched && at < dayEnd.getTime(); at += HOUR_MS) {
-        const hour = new Date(at);
-        const reused =
-          hour.getTime() < resumeAt.getTime() ? await readDailyPart(env, nextDay, hour) : null;
-        let hourLogs = reused;
-        if (hourLogs === null) {
-          const fetched = await fetchInfisicalAuditWindow(
-            baseUrl,
-            token,
-            hour,
-            addUtcHours(hour, 1),
-            http,
-            budget
-          );
-          hourLogs = fetched.logs;
-          bytes += fetched.bytes;
-          await writeDailyPart(env, nextDay, hour, hourLogs);
-        }
-        collected.push(...hourLogs);
-        cursor.dailyProgress = {
-          day: nextDay.toISOString(),
-          nextHour: addUtcHours(hour, 1).toISOString(),
-        };
-        await saveCursor(env, cursor);
+      for (let at = nextDay.getTime(); at < dayEnd.getTime(); at += 60 * 60 * 1000) {
+        await ensureDailyPart(env, token, baseUrl, nextDay, new Date(at), cursor, http, budget);
       }
-      const result = await archiveWindow(env, 'daily', nextDay, collected, bytes, cursor, http);
-      logWindow('daily', nextDay, result);
+      await finishDay(env, nextDay, cursor, budget);
       days += 1;
-      cursor.dailyThrough = nextDay.toISOString();
-      cursor.dailyProgress = null;
-      await saveCursor(env, cursor);
       nextDay = dayEnd;
     } catch (error) {
       logFailure('daily', nextDay, error);
-      if (isDeferred(error)) {
+      if (isBudget(error)) {
         deferred = true;
         break;
       }
@@ -467,5 +512,4 @@ export async function runInfisicalAuditExport(
 export const INFISICAL_AUDIT_EXPORT_PREFIXES = {
   hourly: `${INFISICAL_AUDIT_ARCHIVE_PREFIX}hourly/`,
   daily: `${INFISICAL_AUDIT_ARCHIVE_PREFIX}daily/`,
-  dailyParts: `${INFISICAL_AUDIT_ARCHIVE_PREFIX}daily-parts/`,
 } as const;

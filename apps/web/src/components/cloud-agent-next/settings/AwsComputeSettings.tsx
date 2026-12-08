@@ -27,7 +27,7 @@ import { AwsLaunchStep } from './AwsLaunchStep';
 import { AwsSignInStep } from './AwsSignInStep';
 import {
   canContinueToLaunch,
-  pendingSetupStep,
+  draftStep,
   portalLaunchUrlFor,
   stepAfterNavigation,
   type AwsSetupStep,
@@ -127,10 +127,9 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
     if (pending && enrolled && needsLaunchLink && !instructionsBlocked) instructionsMutate();
   }, [pending, enrolled, needsLaunchLink, instructionsBlocked, instructionsMutate]);
   const waitingReason = data.validate.data?.state === 'waiting' ? data.validate.data.reason : null;
-  const stackDetected = waitingReason === 'stack_in_progress';
   const checkFailed = data.validate.isError;
   // A new poll clears the previous validate data. Remember the last waiting reason for this draft,
-  // so the Connect timeline and its live region keep the last observed phase while a poll is pending.
+  // so an automatic step choice keeps Connect open while a poll is pending.
   const draftGeneration = draft?.generation ?? null;
   const [observed, setObserved] = useState<{ generation: string; reason: string } | null>(null);
   useEffect(() => {
@@ -149,13 +148,13 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
   // and otherwise at the sign-in choice so the user can adjust it before launching.
   const currentStep: AwsSetupStep = !pending
     ? 1
-    : (step ??
-      pendingSetupStep({
+    : draftStep({
+        selected: step,
         enrolled,
-        stackInProgress: stackDetected,
+        lastWaitingReason,
         checkFailed,
         pollExpired: pollUntil === null,
-      }));
+      });
 
   function selectStep(next: AwsSetupStep) {
     if (!pending) return;
@@ -340,7 +339,6 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
                     accountId={draft.accountId}
                     enrolled={enrolled}
                     checking={data.validate.isPending}
-                    waitingReason={lastWaitingReason}
                     checkFailed={checkFailed}
                     pollExpired={pollUntil === null}
                     errorMessage={validateError?.message}

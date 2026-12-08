@@ -9,6 +9,7 @@ import type { AwsLaunchStep as AwsLaunchStepComponent } from './AwsLaunchStep';
 import type { AwsSignInStep as AwsSignInStepComponent } from './AwsSignInStep';
 import {
   canContinueToLaunch,
+  draftStep,
   pendingSetupStep,
   portalLaunchUrlFor,
   stepAfterNavigation,
@@ -156,7 +157,6 @@ function renderConnect(overrides: Partial<ConnectProps> = {}): string {
       accountId,
       enrolled: true,
       checking: false,
-      waitingReason: null,
       checkFailed: false,
       pollExpired: false,
       busy: false,
@@ -234,11 +234,12 @@ describe('AWS compute settings', () => {
     );
     const markup = render();
 
-    expect(markup).toContain('AWS is creating your stack');
-    expect(markup).toContain('Creating the CloudFormation stack');
+    expect(markup).toContain('Waiting for the AWS stack');
+    expect(markup).toContain('Waiting for CloudFormation stack');
     expect(markup).toContain('Provisioning VPC, IAM roles &amp; stack proxy');
     expect(markup).toContain('Verifying AWS setup');
-    expect(markup).toContain('In progress');
+    expect(markup).toContain('~4 min');
+    expect(markup).not.toContain('In progress');
     expect(markup).toContain('Re-open AWS link');
     expect(markup).not.toContain('How do you sign in to AWS?');
     expect(markup.match(/aria-current="step"/g)).toHaveLength(1);
@@ -522,21 +523,28 @@ describe('AWS launch step', () => {
 });
 
 describe('AWS connect step', () => {
-  it('shows the waiting timeline with the prepared account', () => {
+  it('shows one neutral waiting timeline for any waiting reason', () => {
     const markup = renderConnect();
 
-    expect(markup).toContain('Waiting for stack launch in AWS…');
-    expect(markup).toContain('Kilo checks every 15 seconds.');
+    expect(markup).toContain('Waiting for the AWS stack');
+    expect(markup).toContain(
+      'Kilo checks every 15 seconds for up to 20 minutes. You can close settings and come back later.'
+    );
     expect(markup).toContain('Setup prepared in Kilo');
     expect(markup).toContain('Waiting for CloudFormation stack');
+    expect(markup).toContain('Checking every 15s');
     expect(markup).toContain('Provisioning VPC, IAM roles &amp; stack proxy');
+    expect(markup).toContain('~4 min');
     expect(markup).toContain('Verifying AWS setup');
-    expect(markup).toContain(accountId);
-    expect(markup).toContain('Re-open AWS link');
-    expect(markup).toContain('Discard setup');
+    expect(markup).toContain(
+      '<p class="sr-only" role="status" aria-atomic="true">Waiting for the AWS stack</p>'
+    );
+    expect(markup).not.toContain('Creating');
+    expect(markup).not.toContain('In progress');
+    expect(markup).not.toContain('Detected');
   });
 
-  it('reports a failure before any in-progress result without claiming progress', () => {
+  it('reports a check error without claiming progress', () => {
     const markup = renderConnect({ checkFailed: true });
 
     expect(markup).toContain('Connection check did not pass');
@@ -545,57 +553,29 @@ describe('AWS connect step', () => {
     expect(markup).toContain('Not verified');
     expect(markup).not.toContain('Did not pass');
     expect(markup).not.toContain('In progress');
+    expect(markup).not.toContain('Creating');
   });
 
-  it('shows the stack as being created, not detected, from an in-progress result', () => {
-    const markup = renderConnect({ waitingReason: 'stack_in_progress' });
-
-    expect(markup).toContain('AWS is creating your stack');
-    expect(markup).toContain('Creating the CloudFormation stack');
-    expect(markup).toContain('In progress');
-    expect(markup).not.toContain('CloudFormation stack detected');
-    expect(markup).not.toContain('Did not pass');
-  });
-
-  it('does not assign a provisioning failure to a check error after an in-progress result', () => {
-    const markup = renderConnect({ waitingReason: 'stack_in_progress', checkFailed: true });
-
-    expect(markup).toContain('Connection check did not pass');
-    expect(markup).toContain('CloudFormation stack not confirmed');
-    expect(markup).toContain('Not verified');
-    expect(markup).not.toContain('Did not pass');
-    expect(markup).not.toContain('CloudFormation stack detected');
-  });
-
-  it('does not assign a provisioning failure to the timeout after an in-progress result', () => {
-    const markup = renderConnect({ waitingReason: 'stack_in_progress', pollExpired: true });
+  it('reports the timeout without claiming progress', () => {
+    const markup = renderConnect({ pollExpired: true });
 
     expect(markup).toContain('Kilo stopped checking');
     expect(markup).toContain('CloudFormation stack not confirmed');
+    expect(markup).toContain('Not confirmed');
     expect(markup).toContain('Not verified');
     expect(markup).not.toContain('Did not pass');
+    expect(markup).not.toContain('In progress');
   });
 
-  it('keeps the last phase in the live region while a poll is pending', () => {
-    const confirmed = renderConnect({ waitingReason: 'stack_in_progress' });
-    const pending = renderConnect({ waitingReason: 'stack_in_progress', checking: true });
-    const again = renderConnect({ waitingReason: 'stack_in_progress' });
+  it('keeps the neutral live message while a poll is pending', () => {
+    const waiting = renderConnect();
+    const pending = renderConnect({ checking: true });
     const status =
-      '<p class="sr-only" role="status" aria-atomic="true">AWS is creating your stack</p>';
+      '<p class="sr-only" role="status" aria-atomic="true">Waiting for the AWS stack</p>';
 
-    expect(confirmed).toContain(status);
+    expect(waiting).toContain(status);
     expect(pending).toContain(status);
-    expect(again).toContain(status);
-    expect(pending).not.toContain('aria-atomic="true">Waiting for stack launch in AWS');
-  });
-
-  it('announces the wait without the transient checking message on the first poll', () => {
-    const checking = renderConnect({ checking: true });
-
-    expect(checking).toContain(
-      '<p class="sr-only" role="status" aria-atomic="true">Waiting for stack launch in AWS</p>'
-    );
-    expect(checking).not.toContain('aria-atomic="true">Checking the stack in Kilo');
+    expect(pending).not.toContain('aria-atomic="true">Checking the stack in Kilo');
   });
 
   it('shows the checking state', () => {
@@ -606,23 +586,15 @@ describe('AWS connect step', () => {
     expect(markup).toContain('Checking now');
   });
 
-  it('shows the expired 20-minute window with a manual retry', () => {
-    const markup = renderConnect({ pollExpired: true });
+  it('keeps the not-enrolled and expired messages', () => {
+    const expired = renderConnect({ pollExpired: true });
+    const saved = renderConnect({ enrolled: false });
 
-    expect(markup).toContain('Kilo stopped checking');
-    expect(markup).toContain('Kilo did not find a finished stack in 20 minutes.');
-    expect(markup).toContain('Check connection again');
-    expect(markup).toContain('CloudFormation stack not confirmed');
-    expect(markup).toContain('Not confirmed');
-    expect(markup).toContain('Not verified');
-  });
-
-  it('stops the timeline for an owner that is not enrolled', () => {
-    const markup = renderConnect({ enrolled: false });
-
-    expect(markup).toContain('Setup saved in Kilo');
-    expect(markup).toContain('Kilo cannot check this saved setup until AWS compute is enabled.');
-    expect(markup).not.toContain('Check connection again');
+    expect(expired).toContain('Kilo stopped checking');
+    expect(expired).toContain('Check connection again');
+    expect(saved).toContain('Setup saved in Kilo');
+    expect(saved).toContain('Kilo cannot check this saved setup until AWS compute is enabled.');
+    expect(saved).not.toContain('Check connection again');
   });
 });
 
@@ -634,6 +606,22 @@ describe('AWS setup transitions', () => {
     expect(pendingSetupStep({ ...base, checkFailed: true })).toBe(4);
     expect(pendingSetupStep({ ...base, pollExpired: true })).toBe(4);
     expect(pendingSetupStep({ ...base, enrolled: false })).toBe(4);
+  });
+
+  it('keeps a reopened draft on Connect while a poll is pending', () => {
+    const base = {
+      selected: null,
+      enrolled: true,
+      lastWaitingReason: null as string | null,
+      checkFailed: false,
+      pollExpired: false,
+    };
+
+    expect(draftStep({ ...base, lastWaitingReason: 'stack_in_progress' })).toBe(4);
+    expect(draftStep({ ...base, lastWaitingReason: 'stack_missing' })).toBe(2);
+    expect(draftStep(base)).toBe(2);
+    expect(draftStep({ ...base, selected: 2, lastWaitingReason: 'stack_in_progress' })).toBe(2);
+    expect(draftStep({ ...base, checkFailed: true })).toBe(4);
   });
 
   it('continues to launch for console sign-in and only for a complete portal', () => {

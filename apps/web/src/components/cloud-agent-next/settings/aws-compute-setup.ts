@@ -26,6 +26,26 @@ export function pendingSetupStep(input: {
   return input.stackInProgress || input.checkFailed || input.pollExpired ? 4 : 2;
 }
 
+/**
+ * The step a pending draft shows when the user has not picked one. The remembered waiting reason
+ * keeps Connect open while a poll is pending, because the live validate data has no reason then.
+ */
+export function draftStep(input: {
+  selected: AwsSetupStep | null;
+  enrolled: boolean;
+  lastWaitingReason: string | null;
+  checkFailed: boolean;
+  pollExpired: boolean;
+}): AwsSetupStep {
+  if (input.selected !== null) return input.selected;
+  return pendingSetupStep({
+    enrolled: input.enrolled,
+    stackInProgress: input.lastWaitingReason === 'stack_in_progress',
+    checkFailed: input.checkFailed,
+    pollExpired: input.pollExpired,
+  });
+}
+
 /** Portal sign-in needs the portal URL and role name that build the console shortcut. */
 export function canContinueToLaunch(input: {
   mode: AwsSignInMode | null;

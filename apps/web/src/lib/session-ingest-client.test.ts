@@ -1373,6 +1373,62 @@ describe('UTS worker answers', () => {
     expect(sessionIngestResponseHeaders([sessionIngestTrpcError('Failed', error)])).toEqual({});
   });
 
+  it('keeps the messages page 503 out of the error tracker', async () => {
+    mockFetch.mockResolvedValueOnce(
+      new Response('worker detail', { status: 503, headers: { 'Retry-After': '7' } })
+    );
+
+    const error = await fetchSessionMessagesPage('ses_abc123', { token: 'uts-token' }, {}).catch(
+      (cause: unknown) => cause
+    );
+
+    expect(error).toBeInstanceOf(SessionIngestUnavailableError);
+    expect((error as SessionIngestUnavailableError).retryAfterSeconds).toBe(7);
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
+  it('keeps reporting a 503 from an endpoint that does not expect it', async () => {
+    mockFetch.mockResolvedValueOnce(new Response(null, { status: 503 }));
+
+    await expect(fetchSessionSnapshot('ses_abc123', { token: 'uts-token' })).rejects.toBeInstanceOf(
+      SessionIngestUnavailableError
+    );
+    expect(mockCaptureException).toHaveBeenCalledWith(
+      expect.any(SessionIngestUnavailableError),
+      expect.objectContaining({
+        tags: { source: 'session-ingest-client', endpoint: 'export' },
+      })
+    );
+  });
+
+  it('still reports a refused authorization on the messages page', async () => {
+    mockFetch.mockResolvedValueOnce(new Response(null, { status: 401 }));
+
+    await expect(
+      fetchSessionMessagesPage('ses_abc123', { token: 'uts-token' }, {})
+    ).rejects.toBeInstanceOf(SessionIngestAuthDeniedError);
+    expect(mockCaptureException).toHaveBeenCalledWith(
+      expect.any(SessionIngestAuthDeniedError),
+      expect.objectContaining({
+        tags: { source: 'session-ingest-client', endpoint: 'messagesPage' },
+      })
+    );
+  });
+
+  it('still reports an unexpected worker answer on the messages page', async () => {
+    mockFetch.mockResolvedValueOnce(new Response(null, { status: 500 }));
+
+    await expect(
+      fetchSessionMessagesPage('ses_abc123', { token: 'uts-token' }, {})
+    ).rejects.toThrow(/Session ingest messages page failed/);
+    expect(mockCaptureException).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({
+        tags: { source: 'session-ingest-client', endpoint: 'messagesPage' },
+      })
+    );
+  });
+
   it('forwards the Retry-After of a typed interactive-credential answer', () => {
     const rateLimited = new SessionIngestCredentialUnavailableError('mint', 'rate_limited', 34);
     expect(sessionIngestResponseHeaders([rateLimited])).toEqual({ 'Retry-After': '34' });

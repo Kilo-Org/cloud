@@ -38,8 +38,7 @@ import type * as ForgeGrantModule from '@/lib/integrations/platforms/gitlab/forg
 import type * as GitForgeGrantsModule from '@/lib/integrations/platforms/git-forge-grants';
 import type * as AgentConfigsModule from '@/lib/agent-config/db/agent-configs';
 import { GITLAB_RECONNECT_REQUIRED_MESSAGE } from '@/lib/integrations/platforms/gitlab/credential-errors';
-import { markStoredProjectCredentialUnusable } from '@/lib/integrations/platforms/gitlab/project-credential-lifecycle';
-import { getStoredProjectCredential } from '@/lib/integrations/platforms/gitlab/project-token-handles';
+import type * as GitLabProjectCredentialLifecycle from './platforms/gitlab/project-credential-lifecycle';
 import type { fetchGitLabCredential as FetchGitLabCredential } from '@/lib/integrations/platforms/gitlab/credential-broker-client';
 import { isPlatformIntegrationSuspended } from './core/health';
 
@@ -121,6 +120,8 @@ let removeStoredProjectAccessToken: typeof GitLabProjectTokenHandles.removeStore
 let listProjectIdsWithStoredTokens: typeof GitLabProjectTokenHandles.listProjectIdsWithStoredTokens;
 let describeSettlementFailure: typeof GitLabProjectTokenHandles.describeSettlementFailure;
 let classifyCredentialResolutionFailure: typeof GitLabProjectTokenHandles.classifyCredentialResolutionFailure;
+let getStoredProjectCredential: typeof GitLabProjectTokenHandles.getStoredProjectCredential;
+let markStoredProjectCredentialUnusable: typeof GitLabProjectCredentialLifecycle.markStoredProjectCredentialUnusable;
 let disconnectGitLabIntegration: typeof GitLabService.disconnectGitLabIntegration;
 let settleStoredProjectTokens: typeof GitLabService.settleStoredProjectTokens;
 
@@ -160,7 +161,10 @@ describe('GitLab encrypted credential persistence', () => {
       listProjectIdsWithStoredTokens,
       describeSettlementFailure,
       classifyCredentialResolutionFailure,
+      getStoredProjectCredential,
     } = await import('./platforms/gitlab/project-token-handles'));
+    ({ markStoredProjectCredentialUnusable } =
+      await import('./platforms/gitlab/project-credential-lifecycle'));
   });
 
   beforeEach(() => {
@@ -4635,7 +4639,7 @@ describe('GitLab encrypted credential persistence', () => {
         )
       );
     // The live replacement token becomes the stale generation's revocable handle.
-    expect(stored?.credential_version).toBe(initialCredential?.credential_version);
+    expect(stored?.credential_version).toBe((initialCredential?.credential_version ?? 0) + 1);
     expect(stored?.provider_metadata).toMatchObject({
       providerCredentialId: '910',
       unusableReason: 'rotated_unpersisted',
@@ -4757,9 +4761,9 @@ describe('GitLab encrypted credential persistence', () => {
       .from(platform_integrations)
       .where(eq(platform_integrations.id, connected.integration.id));
 
-    await expect(
-      getOrCreateProjectAccessToken(retained, 42, { userId: user.id })
-    ).resolves.toBe('glpat-fixture00');
+    await expect(getOrCreateProjectAccessToken(retained, 42, { userId: user.id })).resolves.toBe(
+      'glpat-fixture00'
+    );
     expect(mockRevokeProjectAccessToken).toHaveBeenCalledWith(
       'glpat-primary-token',
       42,

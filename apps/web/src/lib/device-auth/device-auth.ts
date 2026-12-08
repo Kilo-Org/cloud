@@ -213,10 +213,10 @@ export function hashDeviceSecret(secret: string): string {
 /**
  * Create a new device authorization request.
  *
- * `code` is a high-entropy poll secret kept by the requesting client, while
- * `user_code` is the short code shown to the user and typed into the approval
- * page. `device_code_hash` covers the device secret used by the newer
- * device-code flow.
+ * `code` is the legacy high-entropy poll secret kept by the requesting client
+ * and stored raw in Phase 1; `device_code_hash` is the digest of the separate
+ * secret the current poll presents. `user_code` is the short code shown to the
+ * user and typed into the approval page.
  *
  * A request that already has `MAX_PENDING_REQUESTS_PER_IP` live pending rows from
  * the same address is refused before any row is written, with a
@@ -250,6 +250,10 @@ export async function createDeviceAuthRequest(params: {
     throw new Error('IP address is required in production');
   }
 
+  // Phase 1 keeps the two poll credentials distinct: the legacy GET poll
+  // presents the raw `code`, while the current POST poll presents `deviceCode`
+  // and matches its digest. Writing one secret to both columns would expose the
+  // modern device credential to any reader of the plaintext `code` column.
   const pollSecret = generateDeviceSecret();
   const deviceSecret = generateDeviceSecret();
   const deviceCodeHash = hashDeviceSecret(deviceSecret);
@@ -302,6 +306,8 @@ export async function createDeviceAuthRequest(params: {
         const [inserted] = await tx
           .insert(device_auth_requests)
           .values({
+            // Dual-write for the rolling release: old instances match the raw
+            // poll secret, new instances match the digest. Phase 2 stops writing it.
             code: pollSecret,
             user_code: userCode,
             device_code_hash: deviceCodeHash,
@@ -594,10 +600,13 @@ export async function denyDeviceAuthRequest(userCode: string): Promise<{ request
 export async function cancelDeviceAuthRequest(
   code: string
 ): Promise<{ requestId: string; changed: boolean }> {
+  // Phase 1 matches only the legacy plaintext column: a modern device code must
+  // never be redeemable through this handler.
+  const identity = eq(device_auth_requests.code, code);
   const [cancelled] = await db
     .update(device_auth_requests)
     .set({ status: 'denied' })
-    .where(and(eq(device_auth_requests.code, code), eq(device_auth_requests.status, 'pending')))
+    .where(and(identity, eq(device_auth_requests.status, 'pending')))
     .returning({ id: device_auth_requests.id });
 
   if (cancelled) {
@@ -607,7 +616,7 @@ export async function cancelDeviceAuthRequest(
   const [request] = await db
     .select({ id: device_auth_requests.id, status: device_auth_requests.status })
     .from(device_auth_requests)
-    .where(eq(device_auth_requests.code, code))
+    .where(identity)
     .limit(1);
 
   if (!request) {
@@ -787,7 +796,7 @@ export async function consumeDeviceAuthByDeviceCode(
         return {
           token: await generateApiToken(
             user,
-            { deviceAuthRequestCode: request.code },
+            { deviceAuthRequestCode: request.code ?? deviceCode },
             { expiresIn: TOKEN_EXPIRY.thirtyDays }
           ),
           userId: user.id,
@@ -833,7 +842,8 @@ export async function consumeDeviceAuthByDeviceCode(
 
 /**
  * Poll for device authorization status and return token if approved.
- * Legacy path — keyed on the high-entropy poll secret stored in `code`.
+ * Legacy path — presents the high-entropy poll secret, matched by its stored
+ * digest (or the raw `code` of a row written before the digest cutover).
  * Redeems through the shared pipeline, which consumes atomically to prevent
  * double-spend and restores the row to `approved` when minting fails.
  */
@@ -856,12 +866,14 @@ export async function pollDeviceAuthRequest(code: string): Promise<{
     userId: string;
     userEmail: string;
   }>({
+    // Phase 1 matches only the legacy plaintext column, so a modern device code
+    // is never redeemable through this handler (or its provenance path).
     identity: eq(device_auth_requests.code, code),
     consumeGuard: isNotNull(device_auth_requests.kilo_user_id),
-    mint: async ({ user, request }) => {
+    mint: async ({ user }) => {
       const token = await generateApiToken(
         user,
-        { deviceAuthRequestCode: request.code },
+        { deviceAuthRequestCode: code },
         { expiresIn: TOKEN_EXPIRY.thirtyDays }
       );
       recordProvenance =

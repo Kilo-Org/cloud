@@ -3156,6 +3156,16 @@ describe('organizations members trpc router', () => {
       expect(outboxRows).toHaveLength(1);
       expect(outboxRows[0].status).toBe('pending');
       expect(outboxRows[0].payload.to).toBe(email);
+      expect(outboxRows[0].payload.acceptInviteUrl).toMatch(/\/users\/accept-invite\/.+/);
+
+      // Phase 1 keeps the raw token beside the digest so a rolling-release
+      // instance can still accept the invitation.
+      const [invitation] = await db
+        .select()
+        .from(organization_invitations)
+        .where(eq(organization_invitations.id, result.invitationId));
+      expect(invitation.token).not.toBeNull();
+      expect(invitation.token_hash).toMatch(/^[0-9a-f]{64}$/);
     });
 
     it('drain sends the invite email once and marks the row delivered', async () => {
@@ -3247,6 +3257,16 @@ describe('organizations members trpc router', () => {
       expect(outboxRows[0].status).toBe('pending');
       expect(outboxRows[0].attempts).toBe(0);
       expect(outboxRows[0].last_error).toBeNull();
+      expect(outboxRows[0].payload.acceptInviteUrl).toMatch(/\/users\/accept-invite\/.+/);
+
+      // A resend starts a fresh link: the invitation carries the new raw token
+      // and its digest during the rolling release.
+      const [invitation] = await db
+        .select()
+        .from(organization_invitations)
+        .where(eq(organization_invitations.id, result.invitationId));
+      expect(invitation.token).not.toBeNull();
+      expect(invitation.token_hash).toMatch(/^[0-9a-f]{64}$/);
     });
 
     it('resendInvite refuses a revoked invitation and leaves the outbox row terminal', async () => {
@@ -3299,7 +3319,11 @@ describe('organizations members trpc router', () => {
 
       // Call the DB reset directly, bypassing the router-level guard, to prove
       // the fence itself refuses a revoked invitation.
-      const reset = await resetInviteEmailForResend(db, result.invitationId);
+      const reset = await resetInviteEmailForResend(
+        db,
+        result.invitationId,
+        'https://app.kilo.ai/users/accept-invite/test-token'
+      );
 
       expect(reset).toBeNull();
 
@@ -3327,7 +3351,11 @@ describe('organizations members trpc router', () => {
         .set({ status: 'sending', claimed_at: sql`NOW()` })
         .where(eq(external_side_effect_outbox.invitation_id, result.invitationId));
 
-      const reset = await resetInviteEmailForResend(db, result.invitationId);
+      const reset = await resetInviteEmailForResend(
+        db,
+        result.invitationId,
+        'https://app.kilo.ai/users/accept-invite/test-token'
+      );
 
       expect(reset).toBeNull();
 

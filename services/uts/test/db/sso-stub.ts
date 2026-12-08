@@ -117,8 +117,9 @@ export function mirrorOrgsDirectory(owner: pg.Client): OrgsDirectory {
        FROM uts.org_memberships AS m
        LEFT JOIN uts.org_sso_policies AS p ON p.org_id = m.org_id
        WHERE m.account_id = $1 AND m.status = 'active'
+         AND ($2::uuid IS NULL OR m.org_id = $2::uuid)
        ORDER BY m.org_id`,
-      [input.appUserId]
+      [input.appUserId, input.appOrganizationId ?? null]
     );
     return {
       outcome: 'ok',

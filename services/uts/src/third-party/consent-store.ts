@@ -16,7 +16,7 @@ import { endGrant } from '../grants/end';
 import { feedEntriesOfTransaction } from '../revocation/store';
 import { lockAccount } from '../subjects/authority-locks';
 import type { OrgsDirectory, SsoAuthority } from '../sso-authority/ports';
-import { orgsListOf, proofMatches, ssoAuthorityForOrganization } from '../sso-authority/ports';
+import { orgMembershipOf, proofMatches, ssoAuthorityForOrganization } from '../sso-authority/ports';
 import { selectedOrgSsoFromBrowser } from '../subjects/selected-sso';
 import { claimDeniedAudit } from '../token/denied-audit';
 import type {
@@ -81,11 +81,10 @@ export async function consentOrgAllowed(
 ): Promise<boolean> {
   if (input.orgId === null) return true;
   if (input.accountId === null || orgs === null || sso === null) return false;
-  const listed = orgsListOf(await orgs({ appUserId: input.accountId }));
-  if (listed.kind !== 'ok') throw consentAuthorityUnavailable();
-  const organization = listed.organizations.find(item => item.id === input.orgId);
-  if (organization === undefined) return false;
-  if (organization.ssoEnforcement !== 'required') return true;
+  const membership = await orgMembershipOf(orgs, input.accountId, input.orgId);
+  if (membership.kind === 'unavailable') throw consentAuthorityUnavailable();
+  if (membership.kind !== 'ok') return false;
+  if (membership.organization.ssoEnforcement !== 'required') return true;
   const authority = await ssoAuthorityForOrganization(sso, input.orgId);
   if (authority.kind === 'unavailable') throw consentAuthorityUnavailable();
   return proofMatches(authority, {

@@ -159,6 +159,7 @@ export function devOrgsDirectory(connectionString: string, context: WaitUntil): 
           FROM ${orgMemberships} m
           LEFT JOIN ${orgSsoPolicies} p ON p.org_id = m.org_id
           WHERE m.account_id = ${input.appUserId} AND m.status = 'active'
+            ${input.appOrganizationId === undefined ? sql`` : sql`AND m.org_id = ${input.appOrganizationId}::uuid`}
           ORDER BY m.org_id
         `);
         return rows;

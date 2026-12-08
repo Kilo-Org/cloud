@@ -45,6 +45,12 @@ export type OrgsList =
   | { kind: 'absent' }
   | { kind: 'unavailable' };
 
+/** The one membership a single-organization check needs, asked for by its id. */
+export type OrgMembership =
+  | { kind: 'ok'; organization: UtsOrgsListItem }
+  | { kind: 'absent' }
+  | { kind: 'unavailable' };
+
 /**
  * The normalized SSO authority of a Web answer. `retry` is a failure, never an absence: a caller
  * that cannot tell refuses. A refusal by policy logs only its fixed reason, so no address, domain
@@ -82,6 +88,25 @@ export function orgsListOf(response: UtsOrgsListResponse): OrgsList {
     case 'retry':
       return { kind: 'unavailable' };
   }
+}
+
+/**
+ * The membership `accountId` holds in `orgId`, read live from Web's list for that one
+ * organization. A check that names its organization asks Web to answer only that one, so the
+ * answer's cap on a picker's list never truncates away the organization being checked.
+ */
+export async function orgMembershipOf(
+  orgs: OrgsDirectory,
+  accountId: string,
+  orgId: string
+): Promise<OrgMembership> {
+  const listed = orgsListOf(await orgs({ appUserId: accountId, appOrganizationId: orgId }));
+  if (listed.kind === 'unavailable') return { kind: 'unavailable' };
+  if (listed.kind !== 'ok') return { kind: 'absent' };
+  const organization = listed.organizations.find(
+    item => item.id.toLowerCase() === orgId.toLowerCase()
+  );
+  return organization === undefined ? { kind: 'absent' } : { kind: 'ok', organization };
 }
 
 /** The authority of the organization policy that holds `domain`, as Web answers it. */

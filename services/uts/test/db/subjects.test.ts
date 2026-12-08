@@ -670,6 +670,55 @@ describe('credential removal authority', () => {
     }
   });
 
+  it('counts a WorkOS method that stores only its WorkOS connection id', async () => {
+    const org = randomUUID();
+    const workosOrg = `org_${randomUUID()}`;
+    const connection = `conn_${randomUUID()}`;
+    const domain = `textonly-${randomUUID()}.example.com`;
+    await syncSso(org, workosOrg, [connection], 1, [domain]);
+    const google = identity('google');
+    const email = `person-${randomUUID()}@${domain}`;
+    const request = importRequest({
+      primary_email: email,
+      source_version: 9,
+      verified_identities: [
+        imported(google),
+        {
+          ...imported(identity('workos')),
+          workos_connection_id: connection,
+          verified_email: email,
+        },
+      ],
+      sso_authority: {
+        app_organization_id: org,
+        workos_organization_id: workosOrg,
+        workos_connection_id: connection,
+        role: 'member',
+      },
+    });
+    expect(await importAccount(request)).toEqual({ outcome: 'imported' });
+    // The worker writes the WorkOS id, so a re-linked method may keep no mirror uuid.
+    await owner.query(
+      `UPDATE uts.sign_in_methods SET sso_connection_id = NULL
+       WHERE account_id = $1 AND provider = 'workos'`,
+      [request.app_user_id]
+    );
+    expect(await removal(request.app_user_id, google, 10)).toMatchObject({ outcome: 'applied' });
+    expect(await accountRow(request.app_user_id)).toMatchObject({ status: 'active' });
+
+    // An unmirrored connection names no organization, but its method still signs a person in.
+    const plain = identity('google');
+    const unmirrored = importRequest({ verified_identities: [imported(plain)] });
+    expect(await importAccount(unmirrored)).toEqual({ outcome: 'imported' });
+    await owner.query(
+      `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, workos_connection_id)
+       VALUES ($1, 'workos', $2, $3)`,
+      [unmirrored.app_user_id, randomUUID(), `conn_${randomUUID()}`]
+    );
+    expect(await removal(unmirrored.app_user_id, plain, 2)).toMatchObject({ outcome: 'applied' });
+    expect(await accountRow(unmirrored.app_user_id)).toMatchObject({ status: 'active' });
+  });
+
   it.each([false, true])(
     'uses the current required-domain policy for a late passkey removal (qualified WorkOS: %s)',
     async qualifies => {

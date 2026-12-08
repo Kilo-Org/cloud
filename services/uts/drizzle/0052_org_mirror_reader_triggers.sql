@@ -57,29 +57,6 @@ CREATE TRIGGER fill_flow_workos_ids BEFORE INSERT ON uts.sign_in_flows
 REVOKE ALL ON FUNCTION uts.fill_method_workos_id(), uts.fill_flow_workos_ids() FROM PUBLIC;
 --> statement-breakpoint
 
--- Catch-up: copy the text ids of every row written before the triggers above existed. The reads
--- now use the text ids, so a row missed here would lose its authority.
-UPDATE uts.sign_in_methods AS method SET workos_connection_id = connection.workos_connection_id
-  FROM uts.sso_connections AS connection
-  WHERE method.sso_connection_id = connection.id AND method.workos_connection_id IS NULL;
---> statement-breakpoint
-UPDATE uts.sign_in_flows AS flow SET workos_connection_id = connection.workos_connection_id,
-  workos_organization_id = connection.workos_organization_id, app_organization_id = connection.org_id
-  FROM uts.sso_connections AS connection
-  WHERE flow.sso_connection_id = connection.id AND flow.workos_connection_id IS NULL;
---> statement-breakpoint
-
--- The checks 0051 added as NOT VALID: this scan takes only SHARE UPDATE EXCLUSIVE, so reads and
--- writes keep running while it proves every existing row.
-ALTER TABLE uts.sign_in_flows VALIDATE CONSTRAINT sign_in_flows_workos_shape;
---> statement-breakpoint
-ALTER TABLE uts.sign_in_flows VALIDATE CONSTRAINT sign_in_flows_sso_shape;
---> statement-breakpoint
-ALTER TABLE uts.sign_in_methods VALIDATE CONSTRAINT sign_in_methods_workos_id_check;
---> statement-breakpoint
-ALTER TABLE uts.sign_in_methods VALIDATE CONSTRAINT sign_in_methods_sso_shape;
---> statement-breakpoint
-
 -- The pin trigger used to overwrite a flow's activation from its `sso_connection_id`. A flow now
 -- names its connection by the WorkOS id, so the pin reads that one and leaves the value the worker
 -- wrote: the worker resolves the same marker before it inserts. An old worker still writes only the
@@ -100,16 +77,31 @@ $$;
 --> statement-breakpoint
 
 -- The hold fence locates the flow's organization through its own app organization, keeping the
--- mirror join only for a row an old worker wrote before the fill trigger ran. A WorkOS flow that
--- names no organization at all is malformed: it is refused instead of pinning an unknown lock.
+-- mirror join only for a row an old worker wrote before the fill trigger ran. When the flow names a
+-- mirrored connection, its rows must agree with that connection: a flow cannot claim one
+-- organization while its connection serves another. A WorkOS flow that names no organization at
+-- all is malformed: it is refused instead of pinning an unknown lock.
 CREATE OR REPLACE FUNCTION uts.fence_workos_callback_during_organization_hold() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   organization_id uuid := NEW.app_organization_id;
+  connection_org_id uuid;
+  connection_workos_connection_id text;
 BEGIN
-  IF organization_id IS NULL AND NEW.sso_connection_id IS NOT NULL THEN
-    SELECT connection.org_id INTO organization_id FROM uts.sso_connections AS connection
+  IF NEW.sso_connection_id IS NOT NULL THEN
+    SELECT connection.org_id, connection.workos_connection_id
+      INTO connection_org_id, connection_workos_connection_id
+      FROM uts.sso_connections AS connection
       WHERE connection.id = NEW.sso_connection_id FOR SHARE;
+    IF FOUND THEN
+      IF (NEW.app_organization_id IS NOT NULL AND NEW.app_organization_id <> connection_org_id)
+        OR (NEW.workos_connection_id IS NOT NULL
+          AND NEW.workos_connection_id <> connection_workos_connection_id) THEN
+        RAISE EXCEPTION 'a WorkOS flow disagrees with its connection'
+          USING ERRCODE = '23514', CONSTRAINT = 'sign_in_flows_workos_shape';
+      END IF;
+      organization_id := COALESCE(connection_org_id, organization_id);
+    END IF;
   END IF;
   IF organization_id IS NULL THEN
     RAISE EXCEPTION 'a WorkOS flow names no organization'

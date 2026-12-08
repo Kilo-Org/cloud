@@ -1365,6 +1365,26 @@ describe('WorkOS SSO', () => {
       })
     ).toEqual({ outcome: 'sso_changed' });
   });
+
+  it('refuses a flow whose connection belongs to another organization than the one it names', async () => {
+    const state = sha256(token());
+    await owner.query(
+      `INSERT INTO uts.sign_in_flows
+         (state_hash, provider, binder_hash, intent, sso_connection_id, app_organization_id,
+          return_to, expires_at)
+       VALUES ($1, 'workos', $2, 'sign_in',
+         (SELECT id FROM uts.sso_connections WHERE workos_connection_id = $3), $4,
+         '/signin/done', now() + interval '5 minutes')`,
+      [state, sha256(token()), connection, optionalOrg]
+    );
+    await expect(
+      owner.query(
+        `UPDATE uts.sign_in_flows SET status = 'consumed', consumed_at = now()
+         WHERE state_hash = $1`,
+        [state]
+      )
+    ).rejects.toMatchObject({ code: '23514', constraint: 'sign_in_flows_workos_shape' });
+  });
 });
 
 describe('email sign-in', () => {
@@ -1479,6 +1499,59 @@ describe('email sign-in', () => {
     expect(
       (await owner.query('SELECT failures FROM uts.network_email_code_failures')).rows
     ).toEqual([{ failures: 1 }]);
+  });
+
+  it('refuses an email settlement from the live authority when the domain becomes required inside the absence window', async () => {
+    resetSsoAuthorityCache();
+    const organization = randomUUID();
+    const domain = `${randomBytes(4).toString('hex')}.example.org`;
+    await owner.query(
+      `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
+       VALUES ($1, $2, $3)`,
+      [
+        organization,
+        `conn_${randomBytes(6).toString('hex')}`,
+        `org_${randomBytes(6).toString('hex')}`,
+      ]
+    );
+    const cached = memoizeSsoAuthority(mirrorSsoAuthority(owner));
+    const live = identityStoreProviderSignIn(new IdentityStore(app), cached, {
+      freshSso: mirrorSsoAuthority(owner),
+      orgs: mirrorOrgsDirectory(owner),
+    });
+    const email = `member-${randomBytes(3).toString('hex')}@${domain}`;
+    await accountWithEmailMethod(email);
+    // The start reads the absence from the memoized authority and memoizes it for 15 seconds.
+    expect(
+      await live.startEmail({
+        environment,
+        email,
+        emailHash: keyed('kilo-uts-email', email),
+        linkHash: sha256(token()),
+        codeHash: keyed('kilo-uts-email-code', `${email}:123456`),
+        binderHash: sha256(token()),
+        returnTo: '/signin/done',
+        clientIp: network.clientIp,
+      })
+    ).toMatchObject({ outcome: 'stored', withCode: true });
+    await owner.query(
+      `INSERT INTO uts.sso_domains (org_id, domain, status, dns_challenge_hash, verified_at)
+       VALUES ($1, $2, 'verified', $3, now())`,
+      [organization, domain, randomBytes(32)]
+    );
+    await owner.query(
+      `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'required', 1)`,
+      [organization]
+    );
+    expect(
+      await live.verifyEmailCode({
+        environment,
+        emailHash: keyed('kilo-uts-email', email),
+        codeHash: keyed('kilo-uts-email-code', `${email}:123456`),
+        sessionTokenHash: sha256(token()),
+        network,
+      })
+    ).toMatchObject({ outcome: 'sso_required' });
   });
 
   it('consumes valid codes and links without attaching an email method or creating a session', async () => {

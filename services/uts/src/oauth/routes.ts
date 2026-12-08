@@ -205,7 +205,7 @@ export function oauthService(
   const sso = memoizeSsoAuthority(liveSso);
   const orgs = options.orgsDirectory ?? stsOrgsDirectory(env.STS, config, ctx);
   const thirdParty = thirdPartyAccess(binding.connectionString, ctx, orgs, sso);
-  const signInStore = signInAccess(binding.connectionString, ctx, sso);
+  const signInStore = signInAccess(binding.connectionString, ctx, sso, { freshSso: liveSso });
   const methodStore = providerSignInAccess(binding.connectionString, ctx, sso, {
     freshSso: liveSso,
     orgs,

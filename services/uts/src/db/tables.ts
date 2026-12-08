@@ -423,9 +423,6 @@ export const signInMethods = uts.table(
   },
   table => [
     index('sign_in_methods_account_idx').using('btree', table.accountId),
-    index('sign_in_methods_workos_connection_idx')
-      .using('btree', table.workosConnectionId)
-      .where(sql`(workos_connection_id IS NOT NULL)`),
     foreignKey({
       columns: [table.accountId],
       foreignColumns: [accounts.id],

@@ -13,7 +13,7 @@ import {
   type OrgsDirectory,
   type SsoAuthority,
   orgAuthorityOf,
-  orgsListOf,
+  orgMembershipOf,
 } from '../sso-authority/ports';
 import { readBotKeys, readPats } from './credential-reads';
 import { createBotKey, createPat, keepBotKey, revokeBotKey, revokePat } from './credential-writes';
@@ -190,13 +190,10 @@ async function botKeyAdmission(
   accountId: string,
   orgId: string
 ): Promise<Admission> {
-  const list = orgsListOf(await ports.orgs({ appUserId: accountId }));
-  if (list.kind === 'unavailable') return { kind: 'unavailable' };
-  if (list.kind !== 'ok') return { kind: 'not_org_admin' };
-  const organization = list.organizations.find(
-    item => item.id.toLowerCase() === orgId.toLowerCase()
-  );
-  if (organization === undefined) return { kind: 'not_org_admin' };
+  const membership = await orgMembershipOf(ports.orgs, accountId, orgId);
+  if (membership.kind === 'unavailable') return { kind: 'unavailable' };
+  if (membership.kind !== 'ok') return { kind: 'not_org_admin' };
+  const { organization } = membership;
   if (organization.role !== 'owner' && organization.role !== 'admin')
     return { kind: 'not_org_admin' };
   if (organization.ssoEnforcement !== 'required') return { kind: 'allowed', sso: null };

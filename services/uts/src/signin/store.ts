@@ -336,18 +336,34 @@ export type SignInAccess = <Result>(
   work: (store: SignInStore) => Promise<Result>
 ) => Promise<Result>;
 
+/**
+ * The live authorities beside the store's own statements. `freshSso` is the authority every
+ * settlement reads without a memoized answer, so a policy that changed on Web's side since a page
+ * was served is observed at once; the default is the same port, which is correct for a caller
+ * that passes an uncached one.
+ */
+export type SignInPorts = { freshSso?: SsoAuthority | null };
+
 /** Each call opens one identity-store connection for its work and closes it in the background. */
 export function signInAccess(
   connectionString: string,
   context: WaitUntil,
-  sso: SsoAuthority | null
+  sso: SsoAuthority | null,
+  ports: SignInPorts = {}
 ): SignInAccess {
   return work =>
-    withIdentityStore(connectionString, context, store => work(identityStoreSignIn(store, sso)));
+    withIdentityStore(connectionString, context, store =>
+      work(identityStoreSignIn(store, sso, ports))
+    );
 }
 
 /** Every sign-in statement over one identity-store connection. */
-export function identityStoreSignIn(store: IdentityStore, sso: SsoAuthority | null): SignInStore {
+export function identityStoreSignIn(
+  store: IdentityStore,
+  sso: SsoAuthority | null,
+  ports: SignInPorts = {}
+): SignInStore {
+  const freshSso = ports.freshSso ?? sso;
   return {
     readSession: (sessionTokenHash, selectedOrganization) =>
       store.transaction(tx => readIssuerBrowserSession(tx, sessionTokenHash, selectedOrganization)),
@@ -385,7 +401,7 @@ export function identityStoreSignIn(store: IdentityStore, sso: SsoAuthority | nu
     readAssertion: input => store.drizzle(db => readAssertion(db, input)),
     completeSignIn: async input => {
       const decision = await store.drizzle(db =>
-        ssoRequiredForSignIn(db, sso, { kind: 'passkey', passkeyId: input.passkeyId })
+        ssoRequiredForSignIn(db, freshSso, { kind: 'passkey', passkeyId: input.passkeyId })
       );
       return await store.transaction(tx => completeSignIn(tx, input, decision));
     },

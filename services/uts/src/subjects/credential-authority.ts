@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { and, eq, exists, sql } from 'drizzle-orm';
+import { and, eq, exists, isNotNull, or, sql } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import {
   accounts,
@@ -88,20 +88,42 @@ export async function remainingMethods(tx: UtsDb, subject: string, email: string
     .select({ id: signInMethods.id })
     .from(signInMethods)
     .where(and(eq(signInMethods.accountId, subject), sql`${signInMethods.provider} <> 'workos'`));
+  // A WorkOS method names its connection by the mirror uuid or the WorkOS id the worker writes,
+  // and a newly linked method may carry only the latter: match either, so a re-bound method keeps
+  // the authority of its organization.
   const sso = tx
     .select({ id: signInMethods.id })
     .from(signInMethods)
-    .innerJoin(ssoConnections, eq(ssoConnections.id, signInMethods.ssoConnectionId))
+    .innerJoin(
+      ssoConnections,
+      or(
+        eq(ssoConnections.id, signInMethods.ssoConnectionId),
+        eq(ssoConnections.workosConnectionId, signInMethods.workosConnectionId)
+      )
+    )
     .where(and(eq(signInMethods.accountId, subject), qualifyingSsoMethod(tx, email)));
+  // An unmirrored connection names no organization to qualify, but its method is still a
+  // credential a person can sign in with, so it keeps the account out of credential recovery.
+  const workos = tx
+    .select({ id: signInMethods.id })
+    .from(signInMethods)
+    .where(
+      and(
+        eq(signInMethods.accountId, subject),
+        eq(signInMethods.provider, 'workos'),
+        isNotNull(signInMethods.workosConnectionId)
+      )
+    );
   const {
     rows: [found],
-  } = await tx.execute<{ passkey: boolean; method: boolean; sso: boolean }>(sql`
-    SELECT ${exists(passkey)} AS passkey, ${exists(method)} AS method, ${exists(sso)} AS sso
+  } = await tx.execute<{ passkey: boolean; method: boolean; sso: boolean; workos: boolean }>(sql`
+    SELECT ${exists(passkey)} AS passkey, ${exists(method)} AS method, ${exists(sso)} AS sso,
+      ${exists(workos)} AS workos
   `);
   return {
     ...found,
     ssoRequired,
-    usable: found.sso || (!ssoRequired && (found.passkey || found.method)),
+    usable: found.sso || (!ssoRequired && (found.passkey || found.method || found.workos)),
   };
 }
 

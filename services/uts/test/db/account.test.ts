@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
+import type { UtsOrgsListRequest } from '@kilocode/uts-contracts';
 import { AuditEventSchema } from '@kilocode/sts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -684,6 +685,21 @@ describe('org bot keys', () => {
       org: orgId,
     });
     expect(await eventsText()).not.toContain(token);
+  });
+
+  it('checks its organization by id, so a list longer than the answer cap never truncates it', async () => {
+    const { orgId, admin } = await organization();
+    const asks: UtsOrgsListRequest[] = [];
+    const directory = mirrorOrgsDirectory(owner);
+    const recording = identityStoreAccount(new IdentityStore(app), {
+      orgs: async input => {
+        asks.push(input);
+        return await directory(input);
+      },
+      sso: mirrorSsoAuthority(owner),
+    });
+    expect((await recording.createBotKey(botKeyInput(admin, orgId).input)).outcome).toBe('created');
+    expect(asks).toEqual([{ appUserId: admin.accountId, appOrganizationId: orgId }]);
   });
 
   it('keeps an organization at 100 live keys; a key flagged within 7 days counts, an older one not', async () => {

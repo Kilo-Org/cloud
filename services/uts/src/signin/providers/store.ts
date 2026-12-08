@@ -16,7 +16,7 @@ import {
   type OrgAuthority,
   type OrgsDirectory,
   type SsoAuthority,
-  orgsListOf,
+  orgMembershipOf,
   ssoAuthorityForConnection,
   ssoAuthorityForDomain,
 } from '../../sso-authority/ports';
@@ -369,10 +369,11 @@ export function providerSignInAccess(
 
 /**
  * The live ports the sign-in store reads besides its own statements. `freshSso` is the authority
- * the paths that show, confirm, start and complete a WorkOS flow must read without a memoized
- * answer, so a change on Web's side between a card and its POST is observed at once; the default
- * is the same port, which is correct for a caller that passes an uncached one. `orgs` is Web's
- * live organization list, which proves an imported account still belongs.
+ * every admission reads without a memoized answer: the paths that show, confirm, start and
+ * complete a WorkOS flow, and every non-WorkOS settlement, so a change on Web's side between a
+ * page and its POST is observed at once; the default is the same port, which is correct for a
+ * caller that passes an uncached one. `orgs` is Web's live organization list, which proves an
+ * imported account still belongs.
  */
 export type ProviderSignInPorts = {
   freshSso?: SsoAuthority | null;
@@ -424,13 +425,9 @@ async function importedMembership(
   if (method === undefined) return { kind: 'unavailable' };
   if (method.importedAt === null) return { kind: 'member' };
   if (orgs === null) return { kind: 'unavailable' };
-  const list = orgsListOf(await orgs({ appUserId: method.accountId }));
-  if (list.kind !== 'ok') return { kind: 'unavailable' };
-  return list.organizations.some(
-    organization => organization.id.toLowerCase() === authority.appOrganizationId.toLowerCase()
-  )
-    ? { kind: 'member' }
-    : { kind: 'not_member' };
+  const membership = await orgMembershipOf(orgs, method.accountId, authority.appOrganizationId);
+  if (membership.kind === 'unavailable') return { kind: 'unavailable' };
+  return membership.kind === 'ok' ? { kind: 'member' } : { kind: 'not_member' };
 }
 
 export function identityStoreProviderSignIn(
@@ -463,7 +460,7 @@ export function identityStoreProviderSignIn(
         input.provider === 'workos'
           ? undefined
           : await store.drizzle(db =>
-              ssoRequiredForSignIn(db, sso, {
+              ssoRequiredForSignIn(db, freshSso, {
                 kind: 'method',
                 provider: input.provider,
                 subject: input.identity.subject,
@@ -488,24 +485,24 @@ export function identityStoreProviderSignIn(
       }),
 
     startEmail: async input => {
-      if (await ssoRequiredForDomain(sso, input.email)) return { outcome: 'sso_required' };
+      if (await ssoRequiredForDomain(freshSso, input.email)) return { outcome: 'sso_required' };
       return await store.transaction(tx => startEmail(tx, input));
     },
     verifyEmailCode: async input => {
       const decision = await store.drizzle(db =>
-        ssoRequiredForSignIn(db, sso, { kind: 'email_code', emailHash: input.emailHash })
+        ssoRequiredForSignIn(db, freshSso, { kind: 'email_code', emailHash: input.emailHash })
       );
       return await store.transaction(tx => verifyEmailCode(tx, input, decision));
     },
     completeEmailLink: async input => {
       const decision = await store.drizzle(db =>
-        ssoRequiredForSignIn(db, sso, { kind: 'email_link', linkHash: input.linkHash })
+        ssoRequiredForSignIn(db, freshSso, { kind: 'email_link', linkHash: input.linkHash })
       );
       return await store.transaction(tx => completeEmailLink(tx, input, decision));
     },
     finishResolvedEmail: async input => {
       const decision = await store.drizzle(db =>
-        ssoRequiredForSignIn(db, sso, {
+        ssoRequiredForSignIn(db, freshSso, {
           kind: 'method',
           provider: 'email',
           subject: input.proof.email,
@@ -520,7 +517,7 @@ export function identityStoreProviderSignIn(
     readSignUp: (id, cookieHash) => store.drizzle(db => readSignUp(db, id, cookieHash)),
     completeSignUp: async input => {
       const decision = await store.drizzle(db =>
-        ssoRequiredForSignIn(db, sso, { kind: 'signup', id: input.id })
+        ssoRequiredForSignIn(db, freshSso, { kind: 'signup', id: input.id })
       );
       return await store.transaction(tx => completeSignUp(tx, input, decision));
     },

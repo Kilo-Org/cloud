@@ -1,5 +1,5 @@
 {
-  "id": "26d93d8d-56ac-4bb3-b532-30ad5495789e",
+  "id": "bab77528-186a-4a58-a34a-c2e2ab001440",
   "prevId": "f3b4e355-41ec-4050-bd41-3dadf3a0972c",
   "version": "7",
   "dialect": "postgresql",
@@ -6110,24 +6110,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "workos_connection_id": {
-          "name": "workos_connection_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "workos_organization_id": {
-          "name": "workos_organization_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "app_organization_id": {
-          "name": "app_organization_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
         "return_to": {
           "name": "return_to",
           "type": "text",
@@ -6170,6 +6152,24 @@
         "method_proof_hash": {
           "name": "method_proof_hash",
           "type": "uts.sha256",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "workos_connection_id": {
+          "name": "workos_connection_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "workos_organization_id": {
+          "name": "workos_organization_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "app_organization_id": {
+          "name": "app_organization_id",
+          "type": "uuid",
           "primaryKey": false,
           "notNull": false
         }
@@ -6346,12 +6346,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "workos_connection_id": {
-          "name": "workos_connection_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
         "added_at": {
           "name": "added_at",
           "type": "timestamp with time zone",
@@ -6399,6 +6393,12 @@
           "type": "uuid",
           "primaryKey": false,
           "notNull": false
+        },
+        "workos_connection_id": {
+          "name": "workos_connection_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {
@@ -6413,22 +6413,6 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "sign_in_methods_workos_connection_idx": {
-          "name": "sign_in_methods_workos_connection_idx",
-          "columns": [
-            {
-              "expression": "workos_connection_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "(workos_connection_id IS NOT NULL)",
           "concurrently": false,
           "method": "btree",
           "with": {}

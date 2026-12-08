@@ -36,10 +36,17 @@ describe('the organizations list contract', () => {
     });
   });
 
+  it('names one organization for a check that authorizes it', () => {
+    expect(
+      UtsOrgsListRequestSchema.parse({ appUserId: 'oauth/user-1', appOrganizationId: item.id })
+    ).toEqual({ appUserId: 'oauth/user-1', appOrganizationId: item.id });
+  });
+
   it.each([
     ['an empty account id', { appUserId: '' }],
     ['a missing account id', {}],
-    ['an unknown field', { appUserId: 'user-1', appOrganizationId: item.id }],
+    ['an unknown field', { appUserId: 'user-1', organizationId: item.id }],
+    ['a non-uuid organization id', { appUserId: 'user-1', appOrganizationId: 'acme' }],
   ])('refuses %s', (_label, body) => {
     expect(UtsOrgsListRequestSchema.safeParse(body).success).toBe(false);
   });

@@ -2332,7 +2332,7 @@ export const emailStartPlayDecodeBudget = uts.table(
     budgetDay: date('budget_day', { mode: 'string' }).primaryKey().notNull(),
     decodes: integer().notNull(),
   },
-  table => [
+  () => [
     check(
       'email_start_play_decode_budget_decodes_check',
       sql`((decodes >= 1) AND (decodes <= 5000))`

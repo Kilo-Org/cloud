@@ -139,11 +139,7 @@ function retryLater(retryAfterSeconds = 2): Response {
 /** The seconds until the email start's daily decode budget resets, at the next UTC midnight. */
 function secondsUntilUtcMidnight(now = Date.now()): number {
   const today = new Date(now);
-  const next = Date.UTC(
-    today.getUTCFullYear(),
-    today.getUTCMonth(),
-    today.getUTCDate() + 1
-  );
+  const next = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() + 1);
   return Math.max(1, Math.ceil((next - now) / 1000));
 }
 

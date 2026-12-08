@@ -779,7 +779,7 @@ export async function finishFlow(
   // the cancellation page exactly as before.
   if (flow === null) {
     return withCleared(
-      identityOf === null ? cancelled() : refusalPage('invalid_state', null)
+      identityOf === null ? await cancelled() : refusalPage('invalid_state', null)
     );
   }
   const sessionBeforeSso = cliOrgSso === null ? null : sessionCookieValue(request);
@@ -964,10 +964,7 @@ export async function finishFlow(
     }
     case 'linked': {
       const back = continuedReturnPath(result.returnTo);
-      return redirectWithCookies(completedReturnPath(back.returnTo), [
-        cleared,
-        ...back.cookies,
-      ]);
+      return redirectWithCookies(completedReturnPath(back.returnTo), [cleared, ...back.cookies]);
     }
     case 'account_missing':
       return withCleared(refusalPage('link_required', plainReturnPath(result.returnTo)));

@@ -987,7 +987,7 @@ describe('SSO routes', () => {
     });
     const response = await handleSsoRequest(
       new Request(
-        `${ISSUER}/signin/sso/callback?${new URLSearchParams({ error: 'access_denied', state })}`,
+        `${ISSUER}/signin/sso/callback?${new URLSearchParams({ error: 'access_denied', state }).toString()}`,
         { headers: { Cookie: `${flowCookie}=${'B'.repeat(43)}` } }
       ),
       '/signin/sso/callback',

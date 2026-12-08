@@ -1406,13 +1406,11 @@ describe('email sign-in', () => {
   it('caps device-proof attempts apart from sends, so failed proofs never spend a browser email', async () => {
     const signIn = identityStoreSignIn(new IdentityStore(app));
     for (let round = 0; round < 30; round += 1) {
-      expect(await signIn(store => store.countEmailStartAttestationAttempt('203.0.113.9'))).toEqual({
+      expect(await signIn.countEmailStartAttestationAttempt('203.0.113.9')).toEqual({
         allowed: true,
       });
     }
-    const capped = await signIn(store =>
-      store.countEmailStartAttestationAttempt('203.0.113.200')
-    );
+    const capped = await signIn.countEmailStartAttestationAttempt('203.0.113.200');
     expect(capped.allowed).toBe(false);
     if (!capped.allowed) {
       expect(capped.retryAfterSeconds).toBeGreaterThan(0);
@@ -1431,8 +1429,7 @@ describe('email sign-in', () => {
   });
 
   it('caps the project-wide daily Play Integrity budget and keeps its count one-way', async () => {
-    const countDecode = () =>
-      new IdentityStore(app).drizzle(tx => countEmailStartPlayDecode(tx));
+    const countDecode = () => new IdentityStore(app).drizzle(tx => countEmailStartPlayDecode(tx));
     await owner.query(
       `INSERT INTO uts.email_start_play_decode_budget (budget_day, decodes)
        VALUES ((now() at time zone 'utc')::date, 4999)`
@@ -1506,8 +1503,30 @@ describe('email sign-in', () => {
         outcomes.push((await enter(email, '000000')).result.outcome);
       }
     }
-    expect(outcomes.slice(0, 19).every(outcome => outcome === 'invalid_code')).toBe(true);
-    expect(outcomes[19]).toBe('codes_stopped');
+    // Each code takes five wrong entries, so its fifth locks it; the 20th failure of the day
+    // activates the mailbox stop, and that entry answers the stop itself.
+    expect(outcomes).toEqual([
+      'invalid_code',
+      'invalid_code',
+      'invalid_code',
+      'invalid_code',
+      'code_locked',
+      'invalid_code',
+      'invalid_code',
+      'invalid_code',
+      'invalid_code',
+      'code_locked',
+      'invalid_code',
+      'invalid_code',
+      'invalid_code',
+      'invalid_code',
+      'code_locked',
+      'invalid_code',
+      'invalid_code',
+      'invalid_code',
+      'invalid_code',
+      'codes_stopped',
+    ]);
     const limits = await owner.query(
       `SELECT failures_in_day, status FROM uts.email_code_limits WHERE email_hash = $1`,
       [keyed('kilo-uts-email', email)]
@@ -1743,9 +1762,7 @@ describe('privileges and maintenance', () => {
     const budget = await owner.query(
       `SELECT budget_day::text AS day FROM uts.email_start_play_decode_budget`
     );
-    const today = await owner.query(
-      `SELECT ((now() at time zone 'utc')::date)::text AS day`
-    );
+    const today = await owner.query(`SELECT ((now() at time zone 'utc')::date)::text AS day`);
     expect(budget.rows).toEqual(today.rows);
   });
 });

@@ -91,19 +91,21 @@ export async function maintainProviderSignInRows(tx: UtsDb) {
       inArray(s.id, tx.select({ id: s.id }).from(s).where(lt(s.expiresAt, hourAgo)).limit(batch))
     );
   const a = networkEmailStartAttestations;
-  const attestations = await tx.delete(a).where(
-    and(
-      lte(a.windowStartedAt, hourAgo),
-      inArray(
-        a.clientNetwork,
-        tx
-          .select({ key: a.clientNetwork })
-          .from(a)
-          .where(lte(a.windowStartedAt, hourAgo))
-          .limit(batch)
+  const attestations = await tx
+    .delete(a)
+    .where(
+      and(
+        lte(a.windowStartedAt, hourAgo),
+        inArray(
+          a.clientNetwork,
+          tx
+            .select({ key: a.clientNetwork })
+            .from(a)
+            .where(lte(a.windowStartedAt, hourAgo))
+            .limit(batch)
+        )
       )
-    )
-  );
+    );
   const b = emailStartPlayDecodeBudget;
   const budget = await tx
     .delete(b)

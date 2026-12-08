@@ -323,6 +323,20 @@
       "when": 1796515203000,
       "tag": "0045_third_party_device_grants",
       "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "7",
+      "when": 1796689360938,
+      "tag": "0046_network_email_sign_in_starts",
+      "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1796689374168,
+      "tag": "0047_network_email_sign_in_starts_access",
+      "breakpoints": true
     }
   ]
 }

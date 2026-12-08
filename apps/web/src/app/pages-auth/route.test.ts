@@ -12,12 +12,13 @@ const mockedGetUser = jest.mocked(getUserFromSessionForCredentialIssuanceOrRedir
 
 const PAGES_DEV = 'pages-dev';
 const STATE = 'S'.repeat(43);
+const CHALLENGE = 'C'.repeat(43);
 
 function enter(query: string) {
   return GET(new NextRequest(`http://localhost:3000/pages-auth${query}`));
 }
 const queryOf = (audience: string, state: string) =>
-  `?${new URLSearchParams({ audience, state }).toString()}`;
+  `?${new URLSearchParams({ audience, state, challenge: CHALLENGE }).toString()}`;
 
 describe('GET /pages-auth', () => {
   beforeEach(() => {
@@ -47,6 +48,7 @@ describe('GET /pages-auth', () => {
       userId: 'user-1',
       audience: PAGES_DEV,
       state: STATE,
+      challenge: CHALLENGE,
     });
   });
 
@@ -138,6 +140,10 @@ describe('GET /pages-auth', () => {
     ['no parameters', ''],
     ['no state', `?audience=${PAGES_DEV}`],
     ['no audience', `?state=${STATE}`],
+    [
+      'no challenge',
+      `?${new URLSearchParams({ audience: PAGES_DEV, state: STATE }).toString()}`,
+    ],
     ['an audience that is not a deployment', queryOf('kilo-api', STATE)],
     ['an origin instead of an audience', queryOf('https://pages-dev.kiloapps.io', STATE)],
     ['a different case', queryOf('PAGES-DEV', STATE)],

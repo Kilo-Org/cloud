@@ -191,6 +191,19 @@ describe('GitCommitSigningRPCEntrypoint.signGitCommit', () => {
     });
   });
 
+  it('hides a storage error behind a fixed reason', async () => {
+    serviceMocks.signCommitForUser.mockRejectedValue(
+      new Error(
+        'Failed query: select * from "user_github_app_tokens" where "kilo_user_id" = $1 params: user-1'
+      )
+    );
+    const capability = codec.issue(subject({ signing }));
+    await expect(sign(capability)).resolves.toEqual({
+      success: false,
+      reason: 'signing_unavailable',
+    });
+  });
+
   it('never seals signing into a repository-scoped grant', () => {
     expect(() =>
       codec.issue(subject({ signing, permissionScope: 'repository', source: 'installation' }))

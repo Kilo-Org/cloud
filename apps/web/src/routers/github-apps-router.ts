@@ -130,7 +130,12 @@ function signingKeyTRPCError(error: unknown): never {
       message: error.reason,
     });
   }
-  throw error;
+  // A storage failure can carry the query and its identity parameters. The
+  // caller gets a fixed message; the log gets a fixed reason.
+  logExceptInTest(
+    JSON.stringify({ event: 'github_user_signing_key_failed', reason: 'signing_key_unavailable' })
+  );
+  throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'signing_key_unavailable' });
 }
 
 /**

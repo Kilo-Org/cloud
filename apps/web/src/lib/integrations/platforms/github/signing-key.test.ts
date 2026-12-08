@@ -5,7 +5,6 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { kilocode_users, user_github_app_tokens } from '@kilocode/db/schema';
 import { generateOpenSshEd25519KeyPair } from '@kilocode/encryption';
 import {
-  GitHubSigningKeyError,
   generateGitHubUserSigningKey,
   removeGitHubUserSigningKey,
   setGitHubUserSigningKey,
@@ -17,6 +16,7 @@ import { revokeStoredGitHubUserAuthorization } from './user-authorization';
 const mockEnabledUserIds = { value: '*' };
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
+  IS_IN_AUTOMATED_TEST: true,
   get USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID() {
     return 'github-token-key-v1';
   },
@@ -151,7 +151,7 @@ describe('GitHub user signing key storage', () => {
     expect(stored.signing_key_updated_at).toBeNull();
   });
 
-  it('refuses a stale revision, another authorization, and a revoked row', async () => {
+  it('refuses a stale revision and another authorization', async () => {
     const user = await insertTestUser();
     const row = await insertAuthorization(user.id);
     await generateGitHubUserSigningKey(user.id, {
@@ -169,21 +169,68 @@ describe('GitHub user signing key storage', () => {
         expected: { authorizationId: crypto.randomUUID(), signingKeyVersion: 1 },
       })
     ).rejects.toMatchObject({ reason: 'connection_conflict' });
+  });
 
+  it('still removes a stored key after revocation or provided-token expiry', async () => {
+    const revokedUser = await insertTestUser();
+    const revokedRow = await insertAuthorization(revokedUser.id);
+    await generateGitHubUserSigningKey(revokedUser.id, {
+      expected: { authorizationId: revokedRow.id, signingKeyVersion: 0 },
+    });
     await db
       .update(user_github_app_tokens)
       .set({ revoked_at: NOW() })
-      .where(eq(user_github_app_tokens.id, row.id));
+      .where(eq(user_github_app_tokens.id, revokedRow.id));
+
     await expect(
-      removeGitHubUserSigningKey(user.id, {
-        expected: { authorizationId: row.id, signingKeyVersion: 1 },
-      })
-    ).rejects.toBeInstanceOf(GitHubSigningKeyError);
-    await expect(
-      removeGitHubUserSigningKey(user.id, {
-        expected: { authorizationId: row.id, signingKeyVersion: 1 },
+      generateGitHubUserSigningKey(revokedUser.id, {
+        expected: { authorizationId: revokedRow.id, signingKeyVersion: 1 },
       })
     ).rejects.toMatchObject({ reason: 'not_connected' });
+    await expect(
+      removeGitHubUserSigningKey(revokedUser.id, {
+        expected: { authorizationId: revokedRow.id, signingKeyVersion: 1 },
+      })
+    ).resolves.toEqual({ authorizationId: revokedRow.id, signingKeyVersion: 2 });
+    expect((await readAuthorization(revokedRow.id)).signing_public_key).toBeNull();
+
+    const expiredUser = await insertTestUser();
+    const expiredRow = await insertAuthorization(expiredUser.id, {
+      github_user_id: '43',
+      github_login: 'other-user',
+    });
+    const key = await generateOpenSshEd25519KeyPair();
+    await setGitHubUserSigningKey(expiredUser.id, {
+      privateKey: key.privateKeyPem,
+      expected: { authorizationId: expiredRow.id, signingKeyVersion: 0 },
+    });
+    await db
+      .update(user_github_app_tokens)
+      .set({
+        credential_source: 'provided_token',
+        access_token_expires_at: new Date(Date.now() - 60_000).toISOString(),
+        refresh_token_encrypted: null,
+        refresh_token_expires_at: null,
+      })
+      .where(eq(user_github_app_tokens.id, expiredRow.id));
+
+    await expect(
+      generateGitHubUserSigningKey(expiredUser.id, {
+        expected: { authorizationId: expiredRow.id, signingKeyVersion: 1 },
+      })
+    ).rejects.toMatchObject({ reason: 'not_connected' });
+    await expect(
+      setGitHubUserSigningKey(expiredUser.id, {
+        privateKey: key.privateKeyPem,
+        expected: { authorizationId: expiredRow.id, signingKeyVersion: 1 },
+      })
+    ).rejects.toMatchObject({ reason: 'not_connected' });
+    await expect(
+      removeGitHubUserSigningKey(expiredUser.id, {
+        expected: { authorizationId: expiredRow.id, signingKeyVersion: 1 },
+      })
+    ).resolves.toEqual({ authorizationId: expiredRow.id, signingKeyVersion: 2 });
+    expect((await readAuthorization(expiredRow.id)).signing_public_key).toBeNull();
   });
 
   it('preserves the signing key when the same account replaces its token', async () => {

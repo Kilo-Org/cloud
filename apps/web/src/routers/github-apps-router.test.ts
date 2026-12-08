@@ -450,6 +450,32 @@ describe('personal commit signing key mutations', () => {
     });
   });
 
+  it('hides storage errors behind a fixed message for every signing mutation', async () => {
+    const caller = createCaller({ user: { id: 'personal-user', is_admin: false } as User });
+    const storageError = () =>
+      new Error(
+        'Failed query: select "user_github_app_tokens"."id" from "user_github_app_tokens" where "kilo_user_id" = $1 params: personal-user'
+      );
+    const expectFixed = async (call: () => Promise<unknown>) => {
+      const error = await call().catch((failure: unknown) => failure);
+      expect(error).toMatchObject({
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'signing_key_unavailable',
+      });
+      expect((error as Error).message).not.toContain('personal-user');
+      expect((error as { cause?: unknown }).cause).toBeUndefined();
+    };
+
+    mockGenerateUserSigningKey.mockRejectedValueOnce(storageError());
+    await expectFixed(() => caller.generateUserSigningKey({ expected }));
+
+    mockSetUserSigningKey.mockRejectedValueOnce(storageError());
+    await expectFixed(() => caller.setUserSigningKey({ privateKey: 'not-a-key', expected }));
+
+    mockRemoveUserSigningKey.mockRejectedValueOnce(storageError());
+    await expectFixed(() => caller.removeUserSigningKey({ expected }));
+  });
+
   it('rejects private key input outside the strict schema', async () => {
     const caller = createCaller({ user: { id: 'personal-user', is_admin: false } as User });
     await expect(

@@ -8,8 +8,8 @@ const mockMutationOptions: Record<
 > = {};
 const mockMutationCalls: Array<{ op: string; input: unknown }> = [];
 const mockInvalidateQueries = jest.fn(async () => undefined);
-const mockSetSigningKey = jest.fn<(input: unknown) => Promise<unknown>>();
-const mockConfirm = jest.fn(async (_options: unknown) => true);
+const mockSetSigningKey = jest.fn<(input: unknown, options?: unknown) => Promise<unknown>>();
+const mockConfirm = jest.fn<(options: unknown) => Promise<boolean>>(async () => true);
 const mockToastSuccess = jest.fn();
 
 jest.mock('@tanstack/react-query', () => ({
@@ -109,7 +109,7 @@ const IDENTITY = {
   credentialVersion: 4,
   githubLogin: 'octocat',
   revokedAt: null,
-  credentialSource: 'github_app' as const,
+  credentialSource: 'github_app' as 'github_app' | 'provided_token',
   expiresAt: null,
   connected: true,
   revoked: false,
@@ -323,6 +323,114 @@ describe('GitHubIdentityCard commit signing', () => {
         await Promise.resolve();
         await Promise.resolve();
       });
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test('keeps removal but hides generate and paste for an expired connection with a stored key', async () => {
+    setIdentity({
+      ...IDENTITY,
+      connected: false,
+      revoked: true,
+      credentialSource: 'provided_token',
+      signingKey: { publicKey: 'ssh-ed25519 AAAA', updatedAt: null },
+    });
+    const { container, cleanup } = await renderCard();
+    try {
+      expect(container.textContent).toContain('Commit signing key (optional)');
+      expect(container.textContent).toContain('Remove key');
+      expect(container.textContent).not.toContain('Generate new key');
+      expect(container.textContent).not.toContain('Paste replacement key');
+      expect(container.textContent).toContain(
+        'Connect your GitHub identity to generate or replace the signing key. You can still remove the stored key.'
+      );
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test('excludes the stored key and committer address from session replay', async () => {
+    setIdentity({
+      ...IDENTITY,
+      signingKey: { publicKey: 'ssh-ed25519 AAAAReplayTest', updatedAt: null },
+    });
+    const { container, cleanup } = await renderCard();
+    try {
+      const masked = container.querySelector('[data-ph-no-capture]');
+      expect(masked).not.toBeNull();
+      expect(masked?.className).toContain('ph-no-capture');
+      expect(masked?.textContent).toContain('ssh-ed25519 AAAAReplayTest');
+      expect(masked?.textContent).toContain('42+octocat@users.noreply.github.com');
+      expect(findButton(masked as Element, 'Copy')).toBeTruthy();
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test('confirms before replacing a pasted key and keeps the input on cancel', async () => {
+    setIdentity({
+      ...IDENTITY,
+      signingKey: { publicKey: 'ssh-ed25519 AAAA', updatedAt: null },
+    });
+    mockConfirm.mockResolvedValueOnce(false);
+    const { container, cleanup } = await renderCard();
+    try {
+      await act(async () => {
+        findButton(container, 'Paste replacement key').click();
+        await Promise.resolve();
+      });
+      const textarea = container.querySelector('textarea');
+      if (!textarea) throw new Error('Missing textarea');
+      textarea.value = 'replacement-private-key';
+      const form = container.querySelector('form');
+      if (!form) throw new Error('Missing form');
+      await act(async () => {
+        form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(mockConfirm).toHaveBeenCalledWith(
+        expect.objectContaining({ title: 'Replace your signing key?' })
+      );
+      expect(mockSetSigningKey).not.toHaveBeenCalled();
+      expect(textarea.value).toBe('replacement-private-key');
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test('submits a confirmed pasted replacement and clears the input', async () => {
+    setIdentity({
+      ...IDENTITY,
+      signingKey: { publicKey: 'ssh-ed25519 AAAA', updatedAt: null },
+    });
+    mockSetSigningKey.mockResolvedValue({ publicKey: 'ssh-ed25519 BBBB', signingKeyVersion: 3 });
+    const { container, cleanup } = await renderCard();
+    try {
+      await act(async () => {
+        findButton(container, 'Paste replacement key').click();
+        await Promise.resolve();
+      });
+      const textarea = container.querySelector('textarea');
+      if (!textarea) throw new Error('Missing textarea');
+      textarea.value = 'replacement-private-key';
+      const form = container.querySelector('form');
+      if (!form) throw new Error('Missing form');
+      await act(async () => {
+        form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(mockConfirm).toHaveBeenCalledTimes(1);
+      expect(mockSetSigningKey).toHaveBeenCalledWith(
+        {
+          privateKey: 'replacement-private-key',
+          expected: { authorizationId: IDENTITY.authorizationId, signingKeyVersion: 2 },
+        },
+        { context: { skipBatch: true } }
+      );
+      expect(textarea.value).toBe('');
     } finally {
       await cleanup();
     }

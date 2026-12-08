@@ -46,6 +46,7 @@ function CommitSigningKeyCard({
   signingKeyVersion,
   signingKey,
   commitEmail,
+  connected,
   featureEnabled,
   invalidate,
 }: {
@@ -53,6 +54,7 @@ function CommitSigningKeyCard({
   signingKeyVersion: number;
   signingKey: StoredSigningKey | null;
   commitEmail: string | null;
+  connected: boolean;
   featureEnabled: boolean;
   invalidate: () => Promise<void>;
 }) {
@@ -102,7 +104,7 @@ function CommitSigningKeyCard({
   const busy = submitting || generate.isPending || remove.isPending;
 
   async function generateKey() {
-    if (!featureEnabled) return;
+    if (!featureEnabled || !connected) return;
     if (
       signingKey &&
       !(await confirm({
@@ -132,6 +134,17 @@ function CommitSigningKeyCard({
   async function submitPrivateKey(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!privateKeyInput.current || busy) return;
+    if (
+      signingKey &&
+      !(await confirm({
+        title: 'Replace your signing key?',
+        description:
+          'Active sandboxes lose signing immediately. GitHub shows commits as Verified only after you add the new public key as a Signing Key on your account.',
+        confirmLabel: 'Save replacement key',
+        destructive: true,
+      }))
+    )
+      return;
     // Read and clear before awaiting: no later render, error, or devtool may retain the key.
     const privateKey = privateKeyInput.current.value;
     privateKeyInput.current.value = '';
@@ -183,7 +196,9 @@ function CommitSigningKeyCard({
         Key on your GitHub account.
       </p>
       {signingKey ? (
-        <div className="space-y-2 text-sm">
+        // Session replay must not record the account-derived committer address
+        // or the key, but the user still sees and copies both.
+        <div className="ph-no-capture space-y-2 text-sm" data-ph-no-capture>
           <div className="flex flex-wrap items-start gap-2">
             <code className="min-w-0 flex-1 break-all font-mono text-xs">
               {signingKey.publicKey}
@@ -232,13 +247,19 @@ function CommitSigningKeyCard({
             : 'Commit signing is not enabled for this account.'}
         </p>
       )}
+      {featureEnabled && !connected && (
+        <p className="text-muted-foreground text-sm">
+          Connect your GitHub identity to generate or replace the signing key. You can still remove
+          the stored key.
+        </p>
+      )}
       {!featureEnabled && signingKey && (
         <p className="text-muted-foreground text-sm">
           Commit signing is not enabled for this account. You can still remove the stored key.
         </p>
       )}
       <div className="flex flex-wrap gap-3">
-        {featureEnabled && (
+        {featureEnabled && connected && (
           <Button variant="default" disabled={busy} onClick={() => void generateKey()}>
             {generate.isPending
               ? 'Generating…'
@@ -247,7 +268,7 @@ function CommitSigningKeyCard({
                 : 'Generate signing key'}
           </Button>
         )}
-        {featureEnabled && !showPrivateKey && (
+        {featureEnabled && connected && !showPrivateKey && (
           <Button variant="outline" disabled={busy} onClick={() => setShowPrivateKey(true)}>
             {signingKey ? 'Paste replacement key' : 'Provide your own key'}
           </Button>
@@ -258,7 +279,7 @@ function CommitSigningKeyCard({
           </Button>
         )}
       </div>
-      {featureEnabled && showPrivateKey && (
+      {featureEnabled && connected && showPrivateKey && (
         <form
           onSubmit={event => void submitPrivateKey(event)}
           className="space-y-3"
@@ -551,14 +572,16 @@ export function GitHubIdentityCard({ isInstalled }: { isInstalled: boolean }) {
               : 'Cloud Agent also needs repository access through a personal or organization Kilo GitHub App installation.'}
           </p>
         )}
-        {identity?.connected &&
-          identity.authorizationId &&
-          (identity.signingKeyEnabled || identity.signingKey) && (
+        {identity?.authorizationId &&
+          (identity.connected
+            ? identity.signingKeyEnabled || identity.signingKey
+            : identity.signingKey !== null) && (
             <CommitSigningKeyCard
               authorizationId={identity.authorizationId}
               signingKeyVersion={identity.signingKeyVersion}
               signingKey={identity.signingKey}
               commitEmail={identity.commitEmail}
+              connected={identity.connected}
               featureEnabled={identity.signingKeyEnabled}
               invalidate={async () => {
                 await invalidate();

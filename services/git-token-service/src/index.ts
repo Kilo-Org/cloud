@@ -113,6 +113,7 @@ import {
   type GitAuthorConfig,
   type GitHubCommitSigningGrant,
   type GitHubCommitSigningFailureReason,
+  type GitHubCommitSigningResult as UserCommitSigningResult,
   type ManagedGitHubFallbackReason as UserAuthorizationFallbackReason,
 } from './github-user-authorization-service.js';
 import {
@@ -281,6 +282,7 @@ export type GitCommitSigningFailureReason =
   | 'task_capability_not_signable'
   | 'not_a_personal_capability'
   | 'signing_not_granted'
+  | 'signing_unavailable'
   | GitHubCommitSigningFailureReason;
 export type GitCommitSigningResult =
   | { success: true; signature: string }
@@ -2048,14 +2050,21 @@ export class GitCommitSigningRPCEntrypoint extends WorkerEntrypoint<CloudflareEn
     const signing = claims.signing;
     if (!signing) return deny('signing_not_granted');
 
-    const result = await this.githubUserAuthorizationService.signCommitForUser({
-      kiloUserId: claims.userId,
-      githubUserId: signing.githubUserId,
-      authorizationId: signing.authorizationId,
-      connectionGeneration: signing.connectionGeneration,
-      signingKeyVersion: signing.signingKeyVersion,
-      commitBytes: params.commitBytes,
-    });
+    let result: UserCommitSigningResult;
+    try {
+      result = await this.githubUserAuthorizationService.signCommitForUser({
+        kiloUserId: claims.userId,
+        githubUserId: signing.githubUserId,
+        authorizationId: signing.authorizationId,
+        connectionGeneration: signing.connectionGeneration,
+        signingKeyVersion: signing.signingKeyVersion,
+        commitBytes: params.commitBytes,
+      });
+    } catch {
+      // A storage or crypto failure can carry the query and its identity
+      // parameters. The caller gets a fixed reason; the log gets the same one.
+      return deny('signing_unavailable');
+    }
     return result.ok
       ? { success: true, signature: result.signature }
       : { success: false, reason: result.reason };

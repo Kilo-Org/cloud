@@ -64,7 +64,22 @@ type SigningKeyWrite = {
 };
 
 function signingKeyDenied(reason: GitHubSigningKeyFailureReason): GitHubSigningKeyError {
+  logExceptInTest(JSON.stringify({ event: 'github_user_signing_key_denied', reason }));
   return new GitHubSigningKeyError(reason);
+}
+
+/**
+ * Generate and replace need a live connection. Removal stays possible after a
+ * provided token expires or the connection is revoked, so the user can always
+ * delete a stored key.
+ */
+function requireConnectedAuthorization(row: typeof user_github_app_tokens.$inferSelect): void {
+  if (
+    row.revoked_at !== null ||
+    isExpiredProvidedToken(row.credential_source, row.access_token_expires_at)
+  ) {
+    throw signingKeyDenied('not_connected');
+  }
 }
 
 function logInvalidSigningKey(reason: string): void {
@@ -114,12 +129,6 @@ async function updateUserSigningKey(
       if (row.signing_key_version !== input.expected.signingKeyVersion) {
         throw signingKeyDenied('connection_conflict');
       }
-      if (
-        row.revoked_at !== null ||
-        isExpiredProvidedToken(row.credential_source, row.access_token_expires_at)
-      ) {
-        throw signingKeyDenied('not_connected');
-      }
 
       const update = buildUpdate(row);
       const [updated] = await tx
@@ -168,15 +177,18 @@ export async function generateGitHubUserSigningKey(
   requireSigningKeyFeature(kiloUserId);
   const generated = await generateOpenSshEd25519KeyPair();
   const updatedAt = new Date().toISOString();
-  const updated = await updateUserSigningKey({ kiloUserId, expected: input.expected }, row => ({
-    signing_key_encrypted: encryptUserGithubTokenEnvelope(generated.privateKeyPem, {
-      kiloUserId,
-      githubUserId: row.github_user_id,
-      tokenType: 'signing_key',
-    }),
-    signing_public_key: generated.publicKey,
-    signing_key_updated_at: updatedAt,
-  }));
+  const updated = await updateUserSigningKey({ kiloUserId, expected: input.expected }, row => {
+    requireConnectedAuthorization(row);
+    return {
+      signing_key_encrypted: encryptUserGithubTokenEnvelope(generated.privateKeyPem, {
+        kiloUserId,
+        githubUserId: row.github_user_id,
+        tokenType: 'signing_key',
+      }),
+      signing_public_key: generated.publicKey,
+      signing_key_updated_at: updatedAt,
+    };
+  });
   return {
     authorizationId: updated.authorizationId,
     signingKeyVersion: updated.signingKeyVersion,
@@ -205,15 +217,18 @@ export async function setGitHubUserSigningKey(
   }
 
   const updatedAt = new Date().toISOString();
-  const updated = await updateUserSigningKey({ kiloUserId, expected: input.expected }, row => ({
-    signing_key_encrypted: encryptUserGithubTokenEnvelope(input.privateKey.trim(), {
-      kiloUserId,
-      githubUserId: row.github_user_id,
-      tokenType: 'signing_key',
-    }),
-    signing_public_key: parsed.publicKey,
-    signing_key_updated_at: updatedAt,
-  }));
+  const updated = await updateUserSigningKey({ kiloUserId, expected: input.expected }, row => {
+    requireConnectedAuthorization(row);
+    return {
+      signing_key_encrypted: encryptUserGithubTokenEnvelope(input.privateKey.trim(), {
+        kiloUserId,
+        githubUserId: row.github_user_id,
+        tokenType: 'signing_key',
+      }),
+      signing_public_key: parsed.publicKey,
+      signing_key_updated_at: updatedAt,
+    };
+  });
   return {
     authorizationId: updated.authorizationId,
     signingKeyVersion: updated.signingKeyVersion,

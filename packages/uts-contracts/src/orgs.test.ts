@@ -111,4 +111,15 @@ describe('the organization display name', () => {
     expect(UtsOrganizationNameSchema.safeParse(bounded).success).toBe(true);
     expect(UtsOrganizationNameSchema.safeParse('a'.repeat(300)).success).toBe(false);
   });
+
+  it('cuts at a code-point boundary, never splitting a surrogate pair', () => {
+    const fits = utsOrganizationDisplayName(`${'a'.repeat(253)}🚀`, 'org-1');
+    expect(fits).toHaveLength(255);
+    expect(fits.endsWith('🚀')).toBe(true);
+    expect(fits.isWellFormed()).toBe(true);
+
+    const splits = utsOrganizationDisplayName(`${'a'.repeat(254)}🚀`, 'org-1');
+    expect(splits).toBe('a'.repeat(254));
+    expect(splits.isWellFormed()).toBe(true);
+  });
 });

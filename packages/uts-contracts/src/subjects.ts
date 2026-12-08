@@ -473,7 +473,14 @@ export const UtsOrganizationNameSchema = z.string().min(1).max(UTS_ORGANIZATION_
  */
 export function utsOrganizationDisplayName(name: string, organizationId: string): string {
   const trimmed = name.trim();
-  return (trimmed.length > 0 ? trimmed : organizationId).slice(0, UTS_ORGANIZATION_NAME_MAX);
+  const full = trimmed.length > 0 ? trimmed : organizationId;
+  if (full.length <= UTS_ORGANIZATION_NAME_MAX) return full;
+  const last = full.charCodeAt(UTS_ORGANIZATION_NAME_MAX - 1);
+  const next = full.charCodeAt(UTS_ORGANIZATION_NAME_MAX);
+  // A high surrogate followed by a low one is a single code point the cut would split, leaving a
+  // lone unit the wire cannot carry; backing off one code unit keeps the name well formed.
+  const splitsPair = last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff;
+  return full.slice(0, splitsPair ? UTS_ORGANIZATION_NAME_MAX - 1 : UTS_ORGANIZATION_NAME_MAX);
 }
 
 /**

@@ -78,6 +78,7 @@ import {
   thirdPartyClients,
 } from '../third-party/clients';
 import { consentStep, handleAppsPage } from '../third-party/consent';
+import { clientMetadataFetchBudget } from '../third-party/metadata';
 import { type ThirdPartyAccess, thirdPartyAccess } from '../third-party/store';
 import { type SignerAccess, signerAccess } from '../token/mint';
 import {
@@ -166,6 +167,7 @@ export type HandoffChoice = (signInPages: AuthorizationHandoff) => Authorization
  */
 const metadataFailures: ThirdPartyClientsDeps['failures'] = new Map();
 const metadataFetches: ThirdPartyClientsDeps['inFlight'] = new Map();
+const metadataBudget = clientMetadataFetchBudget();
 const exchangeKeys = newKeyCopyState();
 const exchangeWindows = newExchangeWindows();
 
@@ -307,6 +309,7 @@ export function oauthService(
         now: Date.now,
         failures: metadataFailures,
         inFlight: metadataFetches,
+        budget: metadataBudget,
         fetchRetryAfter: address => anonymousWriteRetryAfter(address, 'client_metadata_fetch'),
       }),
       thirdParty,

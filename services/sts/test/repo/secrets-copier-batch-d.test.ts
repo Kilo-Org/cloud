@@ -144,8 +144,10 @@ describe('the secrets copier table for batch D', () => {
     const gitTokenService = await proveWorker({
       workload: 'git-token-service',
       configPath: 'services/git-token-service/wrangler.jsonc',
+      // Production pins admission to STS (`INTERNAL_CREDENTIAL_ACCEPT=sts-only` plus the
+      // production override), so it reads no shared signer; the reader keeps the name for its
+      // non-production arm.
       names: [
-        'NEXTAUTH_SECRET',
         'SCM_SESSION_CAPABILITY_ENCRYPTION_KEY',
         'BITBUCKET_CLIENT_SECRET',
         'GITHUB_APP_PRIVATE_KEY',
@@ -172,7 +174,7 @@ describe('the secrets copier table for batch D', () => {
     expect(rows.map(row => `${row.workload}|${row.oldBinding}`)).toEqual([
       ...new Set(rows.map(row => `${row.workload}|${row.oldBinding}`)),
     ]);
-    expect(rows).toHaveLength(2 + 4 + 9);
+    expect(rows).toHaveLength(2 + 4 + 8);
     const policies = shippedPolicies();
     for (const row of rows) {
       expect(policies.get(row.workload)?.secrets, row.workload).toContain(row.policyEntry);

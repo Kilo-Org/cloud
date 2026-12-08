@@ -776,7 +776,7 @@ describe('worker config rules', () => {
     const relay = parseWorkerConfig('services/audit-relay/wrangler.jsonc', {
       name: 'audit-relay',
       ...NO_TRACES,
-      triggers: { crons: ['0 * * * *'] },
+      triggers: { crons: ['0 * * * *', '10 * * * *'] },
       durable_objects: ownObjects,
       queues: relayQueues('kilo-audit'),
       r2_buckets: archive('kilo-audit-archive', 'eu'),
@@ -784,7 +784,7 @@ describe('worker config rules', () => {
       env: {
         staging: {
           name: 'audit-relay-staging',
-          triggers: { crons: ['0 * * * *'] },
+          triggers: { crons: ['0 * * * *', '10 * * * *'] },
           durable_objects: ownObjects,
           queues: relayQueues('kilo-audit-staging'),
           r2_buckets: archive('kilo-audit-archive-staging', 'eu'),

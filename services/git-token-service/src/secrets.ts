@@ -6,9 +6,12 @@ import {
 
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
- * environment suffix). `NEXTAUTH_SECRET`, `GITHUB_APP_CLIENT_SECRET` and `GITLAB_CLIENT_SECRET`
- * resolve from `/shared`; every other name resolves from `/workloads/git-token-service`.
- * services/sts/policy/git-token-service.yaml grants them all.
+ * environment suffix). `GITHUB_APP_CLIENT_SECRET` and `GITLAB_CLIENT_SECRET` resolve from
+ * `/shared`; every other name resolves from `/workloads/git-token-service`.
+ * services/sts/policy/git-token-service.yaml grants the production reads. `NEXTAUTH_SECRET` serves
+ * the legacy shared-key arm only, and production pins admission to STS, so no production path
+ * reads it; a rollback that re-admits the shared key must restore that grant first, because every
+ * read goes over STS.
  *
  * Config-like identifiers stay on `env`: the GitHub client and app ids, `GITLAB_CLIENT_ID`, the
  * public `BITBUCKET_CLIENT_ID` and the active key ids and public keys name no credential.

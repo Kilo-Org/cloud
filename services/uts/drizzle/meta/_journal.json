@@ -341,15 +341,8 @@
     {
       "idx": 48,
       "version": "7",
-      "when": 1796704737579,
-      "tag": "0048_secret_crud_confirmations",
-      "breakpoints": true
-    },
-    {
-      "idx": 49,
-      "version": "7",
-      "when": 1796704739263,
-      "tag": "0049_secret_crud_confirmations_access",
+      "when": 1796689375168,
+      "tag": "0048_kid_revocation_operator_role",
       "breakpoints": true
     }
   ]

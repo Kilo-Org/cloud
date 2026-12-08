@@ -343,6 +343,7 @@ exports[`privileged inventory covers discovered tRPC procedures the guarded proc
   "admin.sessionTraces.getContainerMetrics query [admin,session_viewer] -> trpc.admin.sessionTraces",
   "admin.sessionTraces.getMessages query [admin,session_viewer] -> trpc.admin.sessionTraces",
   "admin.sessionTraces.resolveCloudAgentSession query [admin,session_viewer] -> trpc.admin.sessionTraces",
+  "admin.signingKeys.revoke mutation [admin] -> trpc.admin.signingKeys",
   "admin.supportAccess.approve mutation [admin] -> trpc.admin.supportAccess",
   "admin.supportAccess.cancel mutation [admin] -> trpc.admin.supportAccess",
   "admin.supportAccess.deny mutation [admin] -> trpc.admin.supportAccess",

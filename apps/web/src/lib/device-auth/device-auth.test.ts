@@ -26,6 +26,7 @@ import {
   approveDeviceAuthRequest,
   denyDeviceAuthRequest,
   pollDeviceAuthRequest,
+  cancelDeviceAuthRequest,
   consumeDeviceAuthByDeviceCode,
   isDeviceAuthRequestExpired,
   cleanupExpiredDeviceAuthRequests,
@@ -224,7 +225,9 @@ describe('Device Auth', () => {
         await approveDeviceAuthRequest(created.userCode, testUserId);
 
         expect(created.userCode).toBe('BBBB-BBBB');
-        expect((await getDeviceAuthRequest(created.userCode))?.code).toBe(created.code);
+        expect((await getDeviceAuthRequest(created.userCode))?.device_code_hash).toBe(
+          hashDeviceSecret(created.deviceCode)
+        );
         expect(randomIntSpy).toHaveBeenCalledTimes(16);
       } finally {
         randomIntSpy.mockRestore();
@@ -250,7 +253,7 @@ describe('Device Auth', () => {
       }
     });
 
-    test('stores a poll secret in code and the displayed user code separately', async () => {
+    test('keeps the legacy poll secret distinct from the device-code digest', async () => {
       const result = await createDeviceAuthRequest({
         userAgent: 'test-agent',
         ipAddress: '127.0.0.1',
@@ -259,8 +262,10 @@ describe('Device Auth', () => {
       expect(result.userCode).toMatch(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
       expect(result.code).not.toBe(result.userCode);
       expect(result.code).toMatch(/^[A-Za-z0-9_-]{43,}$/);
-      expect(result.deviceCode).toMatch(/^[A-Za-z0-9_-]+$/);
+      // Phase 1 writes the legacy poll secret raw; a DB reader must not learn
+      // the current device credential from it.
       expect(result.deviceCode).not.toBe(result.code);
+      expect(result.deviceCode).toMatch(/^[A-Za-z0-9_-]+$/);
       expect(result.expiresAt).toBeInstanceOf(Date);
       expect(result.expiresAt.getTime()).toBeGreaterThan(Date.now());
 
@@ -1197,6 +1202,42 @@ describe('Device Auth', () => {
 
       expect(result.status).toBe('pending');
       expect(result.token).toBeUndefined();
+    });
+
+    test('redeems a request written with a raw poll secret before the digest cutover', async () => {
+      const pollSecret = generateDeviceSecret();
+      await db.insert(device_auth_requests).values({
+        code: pollSecret,
+        user_code: 'LEGA-CY01',
+        device_code_hash: hashDeviceSecret(generateDeviceSecret()),
+        kilo_user_id: testUserId,
+        status: 'approved',
+        approved_at: new Date().toISOString(),
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+      });
+
+      const result = await pollDeviceAuthRequest(pollSecret);
+
+      expect(result.status).toBe('approved');
+      expect(result.token).toBeDefined();
+    });
+
+    test('never redeems or cancels a modern device code through the legacy handler', async () => {
+      const { code: pollSecret, deviceCode, userCode } = await createDeviceAuthRequest({});
+      await approveDeviceAuthRequest(userCode, testUserId);
+
+      const result = await pollDeviceAuthRequest(deviceCode);
+      expect(result.status).toBe('expired');
+      expect(result.token).toBeUndefined();
+
+      await expect(cancelDeviceAuthRequest(deviceCode)).rejects.toMatchObject({
+        code: DEVICE_AUTH_REFUSAL_CODES.requestNotFound,
+      });
+
+      // The legacy poll secret still redeems the same row.
+      const retry = await pollDeviceAuthRequest(pollSecret);
+      expect(retry.status).toBe('approved');
+      expect(retry.token).toBeDefined();
     });
 
     test('does not redeem an approved request with the displayed user code', async () => {

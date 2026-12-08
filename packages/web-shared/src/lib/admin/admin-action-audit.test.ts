@@ -18,6 +18,7 @@ import {
   recordAdminAction,
   recordAdminActions,
   redactEmailAddressesInAuditText,
+  runAdminAuditScope,
   runElevatedOrganizationWrite,
   runOrganizationMutationAudit,
   setAdminActionSinkForTest,
@@ -29,6 +30,11 @@ import {
   type AdminAuditOutcome,
   type OrganizationMutationResult,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
+import {
+  setAdminActionsFeedSinkForTest,
+  type AdminActionsFeedPayload,
+} from '@kilocode/web-shared/lib/admin/admin-actions-feed';
+import { StepUpRequiredError } from '@kilocode/web-shared/lib/admin/privileged-access';
 
 function ctxFor(overrides: Partial<AdminActionContext> = {}): AdminActionContext {
   return {
@@ -41,6 +47,17 @@ function ctxFor(overrides: Partial<AdminActionContext> = {}): AdminActionContext
     ...overrides,
   };
 }
+
+// Every test in this file records actions through the shared writer, which also
+// posts the admin-actions feed. Keep the suite off the network; a test that needs
+// the feed installs its own capture sink in an inner `beforeEach`.
+beforeEach(() => {
+  setAdminActionsFeedSinkForTest(() => {});
+});
+
+afterEach(() => {
+  setAdminActionsFeedSinkForTest(null);
+});
 
 describe('recordAdminAction', () => {
   let events: AdminActionEvent[];
@@ -859,5 +876,150 @@ describe('runOrganizationMutationAudit', () => {
     const rows = await db.select().from(admin_action_audit_logs);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.action).toBe('organization.gitlab_webhook_secret.rotate');
+  });
+});
+
+describe('admin actions feed', () => {
+  let feed: AdminActionsFeedPayload[];
+
+  beforeEach(() => {
+    feed = [];
+    setAdminActionsFeedSinkForTest(payload => {
+      feed.push(payload);
+    });
+  });
+
+  const targetId = '11111111-1111-4111-8111-111111111111';
+  const organizationId = '22222222-2222-4222-8222-222222222222';
+
+  test('posts one operational payload for a recorded mutation', async () => {
+    const ctx = ctxFor({
+      networkDecision: 'allowed',
+      adminStepUpState: {
+        status: 'fresh',
+        method: 'webauthn_uv',
+        verifiedAt: '2026-12-08T00:00:00.000Z',
+        expiresAt: '2026-12-08T00:30:00.000Z',
+      },
+      adminStepUpDecision: {
+        actionClass: 'sensitive_write',
+        target: { kind: 'user', id: targetId },
+      },
+    });
+
+    await recordAdminAction(
+      ctx,
+      {
+        action: 'user.api_key.reset',
+        target: userActionTarget(targetId),
+        message: 'Reset the API key after a support ticket from customer@example.com',
+        metadata: { internal: 'not for the channel' },
+      },
+      true
+    );
+
+    expect(feed).toHaveLength(1);
+    expect(feed[0]).toMatchObject({
+      event: 'admin_action_feed',
+      action: 'user.api_key.reset',
+      outcome: 'allowed',
+      networkDecision: 'allowed',
+      route: 'admin.users.resetAPIKey',
+      target: { type: 'user', id: targetId, count: 1 },
+      stepUp: { status: 'fresh', actionClass: 'sensitive_write' },
+      persisted: true,
+    });
+    const posted = JSON.stringify(feed[0]);
+    expect(posted).not.toContain('customer@example.com');
+    expect(posted).not.toContain('not for the channel');
+  });
+
+  test('posts a denied payload for a failed mutation', async () => {
+    await recordAdminAction(
+      ctxFor(),
+      {
+        action: 'organization.delete',
+        outcome: 'failure',
+        errorCode: 'FORBIDDEN',
+        target: organizationActionTarget(organizationId),
+        message: 'Deleted organization',
+      },
+      true
+    );
+
+    expect(feed[0]).toMatchObject({
+      outcome: 'denied',
+      errorCode: 'FORBIDDEN',
+      target: { type: 'organization', id: organizationId },
+    });
+  });
+
+  test('reports a refused step-up as a measured refusal, never "not applicable"', async () => {
+    const cause = new StepUpRequiredError({
+      code: 'MFA_REQUIRED',
+      actionClass: 'sensitive_write',
+      purpose: 'operation',
+      maxAgeSeconds: 300,
+    });
+    const refusal = new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'MFA is required for this action',
+      cause,
+    });
+
+    await expect(
+      runAdminAuditScope({
+        spec: {
+          kind: 'declarative',
+          action: 'user.api_key.reset',
+          target: () => userActionTarget(targetId),
+        },
+        route: 'admin.users.resetAPIKey',
+        context: () => ctxFor(),
+        input: async () => ({ id: targetId }),
+        reportsInputParsing: false,
+        run: async () => {
+          throw refusal;
+        },
+        outcomeOf: () => ({ outcome: 'success' }),
+      })
+    ).rejects.toBe(refusal);
+
+    expect(feed[0]).toMatchObject({
+      outcome: 'denied',
+      errorCode: 'FORBIDDEN',
+      stepUp: { status: 'required', verifiedAt: null, actionClass: 'sensitive_write' },
+    });
+  });
+
+  test('posts nothing for an exempt read-only scope', async () => {
+    await runAdminAuditScope({
+      spec: { kind: 'exempt', reason: 'mutation-typed read' },
+      route: 'admin.report.read',
+      context: () => ctxFor(),
+      input: async () => null,
+      reportsInputParsing: false,
+      run: async () => 'read',
+      outcomeOf: () => ({ outcome: 'success' }),
+    });
+
+    expect(feed).toHaveLength(0);
+  });
+
+  test('keeps the mutation successful when the feed fails', async () => {
+    setAdminActionsFeedSinkForTest(async () => {
+      throw new Error('Slack is down');
+    });
+
+    await expect(
+      recordAdminAction(ctxFor(), {
+        action: 'email_test.send',
+        target: null,
+        message: 'Sent test email',
+      })
+    ).resolves.toBe(true);
+    const { promise, resolve } = Promise.withResolvers<void>();
+    setImmediate(resolve);
+    await promise;
   });
 });

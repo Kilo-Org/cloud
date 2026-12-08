@@ -283,7 +283,7 @@ describe('heads from the future (design 5.6 clock skew)', () => {
 
 describe('head-age limits while the feed is down', () => {
   it.each(['workflow_grant', 'sandbox_grant'])(
-    'fails closed for %s after an unseen revocation without changing direct bearers',
+    'fails closed for %s after an unseen revocation, as every credential class does',
     async marker => {
       const token = await sign(h.uts, {
         ...utsClaims({ exp: nowSeconds() + 300, client_id: 'kilo-web', sid: 'durable-grant-1' }),
@@ -297,7 +297,8 @@ describe('head-age limits while the feed is down', () => {
       h.feed.mode = 'fail';
       advance(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS + 1);
       expect(await use()).toMatchObject(unavailable);
-      expect(await verify(300)).toMatchObject({ ok: true });
+      // One ceiling for every credential: a direct short bearer refuses the same head.
+      expect(await verify(300)).toMatchObject(unavailable);
       h.feed.mode = 'ok';
       advance(FEED_MAX_RETRY_MS + 1);
       expect(await use()).toMatchObject({ ok: false, status: 401, reason: 'revoked_session' });
@@ -306,25 +307,25 @@ describe('head-age limits while the feed is down', () => {
 
   it.each([
     [
-      'a 10-minute token accepts a head just under 10 minutes old',
+      'a 10-minute token accepts a head at its ceiling',
       600,
       FEED_SHORT_CREDENTIAL_MAX_HEAD_AGE_MS,
       { ok: true },
     ],
     [
-      'a 10-minute token refuses a head over 10 minutes old',
+      'a 10-minute token refuses a head past its ceiling',
       600,
       FEED_SHORT_CREDENTIAL_MAX_HEAD_AGE_MS + 1,
       unavailable,
     ],
     [
-      'a 1-hour CI token accepts a head 60 s old',
+      'a 1-hour CI token accepts a head at its ceiling',
       3600,
       FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS,
       { ok: true },
     ],
     [
-      'a 1-hour CI token refuses a head over 60 s old',
+      'a 1-hour CI token refuses a head past its ceiling',
       3600,
       FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS + 1,
       unavailable,
@@ -336,7 +337,7 @@ describe('head-age limits while the feed is down', () => {
     expect(await verify(lifetime)).toMatchObject(expected);
   });
 
-  it('refuses a long-lived credential past 60 s even when the copy was just checked', async () => {
+  it('refuses a long-lived credential past its ceiling even when the copy was just checked', async () => {
     await verify(3600);
     h.feed.mode = 'fail';
     advance(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS - 1);
@@ -373,23 +374,40 @@ describe('head-age limits while the feed is down', () => {
     expect(head).toHaveBeenCalledTimes(2);
   });
 
-  it('doubles the retry wait per failure while the copy serves short tokens, up to 30 s', async () => {
+  it('doubles the retry wait per failure, clamped so a probe runs before the ceiling', async () => {
     await verify();
     h.feed.mode = 'fail';
     advance(FEED_WAIT_AFTER_MS + 1);
     const waits: number[] = [];
-    for (let failures = 1; failures <= 5; failures++) {
+    // Two doublings fit inside the held copy's lifetime: 5 s, then 10 s.
+    for (const wait of [5_000, 10_000]) {
       const calls = h.feed.calls;
       expect(await verify()).toMatchObject({ ok: true });
       expect(h.feed.calls).toBe(calls + 1);
-      const wait = Math.min(FEED_MAX_RETRY_MS, FEED_RETRY_MS * 2 ** (failures - 1));
       advance(wait - 1);
-      await verify();
+      expect(await verify()).toMatchObject({ ok: true });
       expect(h.feed.calls).toBe(calls + 1);
       advance(1);
       waits.push(wait);
     }
-    expect(waits).toEqual([5_000, 10_000, 20_000, 30_000, 30_000]);
+    expect(waits).toEqual([5_000, 10_000]);
+    // At 46 s the next pause would double to 20 s and pass the ceiling, so it is clamped to the
+    // 9 s the held copy has left: the probe runs at the ceiling instead of being suppressed past
+    // it. A pause that is not clamped would answer the 53 s request from the copy with no fetch.
+    const calls = h.feed.calls;
+    expect(await verify()).toMatchObject({ ok: true });
+    expect(h.feed.calls).toBe(calls + 1);
+    advance(7_000);
+    expect(await verify()).toMatchObject({ ok: true });
+    expect(h.feed.calls).toBe(calls + 1);
+    // At 56 s a 20-second pause would still hold; the clamped 9-second one has expired, so the
+    // probe runs. Past the ceiling every credential refuses, on the cold 5-second retry floor.
+    advance(3_000);
+    const closed = await verify();
+    expect(h.feed.calls).toBe(calls + 2);
+    if (closed.ok) throw new Error('expected a failure');
+    expect(closed).toMatchObject(unavailable);
+    expect(closed.headers['retry-after']).toBe('5');
   });
 
   it('chooses the limit by token lifetime', () => {

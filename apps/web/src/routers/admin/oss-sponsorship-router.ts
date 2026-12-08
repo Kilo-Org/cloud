@@ -23,7 +23,10 @@ import {
   sendOssInviteExistingUserEmail,
   sendOssExistingOrgProvisionedEmail,
 } from '@kilocode/web-shared/lib/email';
-import { getAcceptInviteUrl } from '@kilocode/web-shared/lib/organizations/organizations';
+import {
+  getAcceptInviteUrl,
+  hashOrganizationInviteToken,
+} from '@kilocode/web-shared/lib/organizations/organizations';
 import { grantEntityCreditForCategory } from '@kilocode/web-shared/lib/promotionalCredits';
 import {
   organizationActionTarget,
@@ -208,6 +211,7 @@ async function processOssRow(
           role: 'owner',
           invited_by: adminUser.id,
           token: inviteToken,
+          token_hash: hashOrganizationInviteToken(inviteToken),
           expires_at: inviteExpiry.toISOString(),
         });
 

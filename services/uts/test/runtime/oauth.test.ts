@@ -1506,7 +1506,7 @@ describe('authorization endpoint', () => {
       }),
       oauthDeps(fakeGrants().access, {
         handoff: approve,
-        clients: async () => ({ kind: 'unavailable' }),
+        clients: async () => ({ kind: 'unavailable', retryAfterSeconds: 60 }),
       })
     );
     expect(lookupFailure.status).toBe(503);

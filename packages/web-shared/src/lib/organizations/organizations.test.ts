@@ -24,6 +24,7 @@ import {
   addSsoUserToOrganization,
   updateUserRoleInOrganization,
   inviteUserToOrganization,
+  hashOrganizationInviteToken,
   CHILD_ORGANIZATION_INVITE_REQUIRES_PARENT_MEMBER,
   CHILD_ORGANIZATION_ACCEPT_REQUIRES_PARENT_MEMBER,
   getOrganizationMembers,
@@ -1466,6 +1467,27 @@ describe('Organizations', () => {
       expect(uuidRegex.test(invitation.token)).toBe(true);
     });
 
+    test('persists the raw token with its digest for the rolling release', async () => {
+      const owner = await insertTestUser();
+      const organization = await createOrganization('Digest Only Org', owner.id);
+
+      const invitation = await inviteUserToOrganization(
+        organization.id,
+        owner.id,
+        'digest-only@example.com',
+        'member'
+      );
+
+      const stored = await db.query.organization_invitations.findFirst({
+        where: eq(organization_invitations.id, invitation.id),
+      });
+      // Phase 1 dual-writes the raw token so an instance that predates the
+      // digest lookup can still accept the invitation.
+      expect(stored?.token).toBe(invitation.token);
+      expect(stored?.token_hash).toBe(hashOrganizationInviteToken(invitation.token));
+      expect(stored?.token_hash).not.toBe(invitation.token);
+    });
+
     test('should create invitation with owner role', async () => {
       const owner = await insertTestUser();
       const organization = await createOrganization('Test Org', owner.id);
@@ -2701,6 +2723,56 @@ describe('Organizations', () => {
       });
     });
     describe('acceptOrganizationInvite', () => {
+      test('accepts an invitation written with a raw token before the digest cutover', async () => {
+        const owner = await insertTestUser();
+        const invitee = await insertTestUser();
+        const organization = await createOrganization('Legacy Invite Org', owner.id);
+        const legacyToken = randomUUID();
+
+        await db.insert(organization_invitations).values({
+          organization_id: organization.id,
+          email: invitee.google_user_email,
+          role: 'member',
+          invited_by: owner.id,
+          token: legacyToken,
+          expires_at: sql`NOW() + INTERVAL '7 days'`,
+        });
+
+        const result = await acceptOrganizationInvite(invitee.id, legacyToken);
+
+        expect(result.success).toBe(true);
+        if (result.success) {
+          expect(result.organizationId).toBe(organization.id);
+          expect(result.role).toBe('member');
+        }
+      });
+
+      test('accepts an invitation after its token rotates and drops the previous link', async () => {
+        const owner = await insertTestUser();
+        const invitee = await insertTestUser();
+        const other = await insertTestUser();
+        const organization = await createOrganization('Rotated Invite Org', owner.id);
+        const invitation = await inviteUserToOrganization(
+          organization.id,
+          owner.id,
+          invitee.google_user_email,
+          'member'
+        );
+
+        // What `resendInvite` does atomically: a new raw token and its digest.
+        const rotated = randomUUID();
+        await db
+          .update(organization_invitations)
+          .set({ token: rotated, token_hash: hashOrganizationInviteToken(rotated) })
+          .where(eq(organization_invitations.id, invitation.id));
+
+        const stale = await acceptOrganizationInvite(other.id, invitation.token);
+        expect(stale).toEqual({ success: false, error: 'Invitation not found' });
+
+        const accepted = await acceptOrganizationInvite(invitee.id, rotated);
+        expect(accepted.success).toBe(true);
+      });
+
       test('should accept valid invitation and add user to organization', async () => {
         const owner = await insertTestUser();
         const invitee = await insertTestUser();
@@ -2729,7 +2801,7 @@ describe('Organizations', () => {
         expect(userOrgs[0].role).toBe('member');
 
         const storedInvitation = await db.query.organization_invitations.findFirst({
-          where: eq(organization_invitations.token, invitation.token),
+          where: eq(organization_invitations.id, invitation.id),
         });
         expect(storedInvitation?.accepted_at).toBeDefined();
         expect(storedInvitation?.accepted_at).not.toBeNull();
@@ -3067,7 +3139,7 @@ describe('Organizations', () => {
         }
 
         const storedInvitation = await db.query.organization_invitations.findFirst({
-          where: eq(organization_invitations.token, invitation.token),
+          where: eq(organization_invitations.id, invitation.id),
         });
         expect(storedInvitation?.accepted_at).toBeNull();
 
@@ -3431,7 +3503,7 @@ describe('Organizations', () => {
         }
 
         const storedInvitation = await db.query.organization_invitations.findFirst({
-          where: eq(organization_invitations.token, invitation.token),
+          where: eq(organization_invitations.id, invitation.id),
         });
         expect(storedInvitation?.accepted_at).not.toBeNull();
 
@@ -3468,12 +3540,12 @@ describe('Organizations', () => {
         await acceptOrganizationInvite(invitee1.id, invitation1.token);
 
         const storedInvitation1 = await db.query.organization_invitations.findFirst({
-          where: eq(organization_invitations.token, invitation1.token),
+          where: eq(organization_invitations.id, invitation1.id),
         });
         expect(storedInvitation1?.accepted_at).not.toBeNull();
 
         const storedInvitation2 = await db.query.organization_invitations.findFirst({
-          where: eq(organization_invitations.token, invitation2.token),
+          where: eq(organization_invitations.id, invitation2.id),
         });
         expect(storedInvitation2?.accepted_at).toBeNull();
 

@@ -40,7 +40,7 @@ export async function resolveDeviceClient(
         ? resolved.client
         : oauthError('unauthorized_client', 400, 'this client does not use the device grant');
     case 'unavailable':
-      return temporarilyUnavailable();
+      return temporarilyUnavailable(resolved.retryAfterSeconds);
     case 'rate_limited':
       return oauthError('temporarily_unavailable', 429, 'too many new clients from this network', {
         'Retry-After': String(resolved.retryAfterSeconds),

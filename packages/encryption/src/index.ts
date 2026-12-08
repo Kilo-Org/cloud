@@ -33,3 +33,56 @@ export type {
   EnvelopePrivateKeySlot,
   EnvelopePrivateKeySlots,
 } from './keyed-envelope';
+
+export {
+  GCP_KMS_ENVELOPE_SCHEME,
+  GCP_KMS_ENVELOPE_VERSION,
+  GCP_KMS_IV_BYTES,
+  GCP_KMS_TAG_BYTES,
+  gcpKmsEnvelopeSchema,
+  parseGcpKmsEnvelope,
+  createGcpKmsEncrypter,
+  createGcpKmsDecrypter,
+  isLegacyRsaEnvelope,
+  isGcpKmsEnvelope,
+  classifyEnvelope,
+  decryptDualEnvelope,
+} from './gcp-kms';
+
+export type {
+  GcpKmsEnvelope,
+  GcpKmsEncrypter,
+  GcpKmsDecrypter,
+  GcpKmsCommonOptions,
+  GcpKmsDecrypterOptions,
+  GcpKmsDekCacheOptions,
+  EnvelopeClassification,
+  DualEnvelopeDecryptOptions,
+} from './gcp-kms';
+
+export {
+  GCP_CLOUD_PLATFORM_SCOPE,
+  createServiceAccountJwtTokenSource,
+  createVercelWifAccessTokenSource,
+} from './gcp-kms-auth';
+
+export type {
+  GcpAccessToken,
+  GcpAccessTokenSource,
+  GcpFetch,
+  ServiceAccountJwtTokenSourceOptions,
+  VercelWifTokenMinter,
+  VercelWifAccessTokenSourceOptions,
+} from './gcp-kms-auth';
+
+export {
+  GcpKmsError,
+  GcpKmsConfigurationError,
+  GcpKmsFormatError,
+  GcpKmsAuthError,
+  GcpKmsRejectedError,
+  GcpKmsIntegrityError,
+  GcpKmsTransientError,
+} from './gcp-kms-errors';
+
+export type { GcpKmsErrorKind } from './gcp-kms-errors';

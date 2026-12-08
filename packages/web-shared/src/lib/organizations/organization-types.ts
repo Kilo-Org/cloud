@@ -152,10 +152,15 @@ export const InvitedOrganizationMemberSchema = z.object({
   email: z.string(),
   role: OrganizationRoleSchema,
   inviteDate: z.string().nullable(),
-  inviteToken: z.string(),
+  /**
+   * The raw accept-invite token and its URL. Only rows written before the
+   * digest cutover still hold the token; a new invitation shows its URL once,
+   * when it is created.
+   */
+  inviteToken: z.string().optional(),
   inviteId: z.string(),
   status: z.literal('invited'),
-  inviteUrl: z.string(),
+  inviteUrl: z.string().optional(),
   emailStatus: z.enum(['pending', 'sending', 'delivered', 'failed']).nullable(),
   dailyUsageLimitUsd: z.number().nullable(),
   currentDailyUsageUsd: z.number().nullable(),

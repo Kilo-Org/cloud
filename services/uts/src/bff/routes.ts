@@ -118,11 +118,16 @@ const inheritedMembershipScopes = new Set<string>([
 
 /** The answer to a statement that refused the call. */
 function refusal(
-  outcome: 'assertion_replay' | 'invalid_session' | 'org_denied' | 'step_up_required'
+  outcome:
+    | 'assertion_replay'
+    | 'invalid_session'
+    | 'org_denied'
+    | 'step_up_required'
+    | 'staff_required'
 ): Response {
   if (outcome === 'assertion_replay') return invalidClient();
   if (outcome === 'invalid_session') return invalidSession();
-  if (outcome === 'org_denied') return orgDenied();
+  if (outcome === 'org_denied' || outcome === 'staff_required') return orgDenied();
   return stepUpRequired();
 }
 
@@ -230,6 +235,9 @@ async function mintSessionToken(
       orgId,
       ...(inheritedMembership === undefined ? {} : { inheritedMembership }),
       ...(confirmationCodeHash === undefined ? {} : { confirmationCodeHash }),
+      ...(entry.subjects.kind === 'staff'
+        ? { staff: { accountIds: deps.config.staffAccountIds ?? new Set<string>() } }
+        : {}),
     })
   );
   if (result.outcome !== 'issued') return refusal(result.outcome);

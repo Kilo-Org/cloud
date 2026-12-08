@@ -128,6 +128,21 @@ export function shardAccessTokenKeys(
   };
 }
 
+/** The `kid` of the UTS access token in `authorization`, or null when it names none. */
+export function bearerTokenKid(authorization: string | null): string | null {
+  const token = authorization === null ? undefined : BEARER.exec(authorization)?.[1];
+  if (token === undefined) return null;
+  try {
+    const header = decodeProtectedHeader(token);
+    const kid = UtsTokenKidSchema.safeParse(header.kid);
+    return header.alg === 'EdDSA' && header.typ === UTS_ACCESS_TOKEN_TYPE && kid.success
+      ? kid.data
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function checkAccountBearer(
   authorization: string | null,
   requiredScope: string,

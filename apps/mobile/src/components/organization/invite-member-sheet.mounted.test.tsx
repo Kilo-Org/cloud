@@ -559,7 +559,7 @@ describe('InviteMemberSheet seats', () => {
 });
 
 describe('InviteMemberSheet dismissal', () => {
-  it('dismisses the route once when the invite succeeds', async () => {
+  it('shows the one-time link and closes only through its saved-success Done', async () => {
     const rendered = await openSheet();
     act(() => {
       fieldProps(rendered).onChangeText('dev@example.com');
@@ -568,11 +568,29 @@ describe('InviteMemberSheet dismissal', () => {
       headerProps(rendered).onDone();
     });
 
-    const [, options] = invite.mutate.mock.calls[0] as [unknown, { onSuccess: () => void }];
+    const [, options] = invite.mutate.mock.calls[0] as [
+      unknown,
+      {
+        onSuccess: (result: {
+          acceptInviteUrl: string;
+          invitationId: string;
+          emailStatus: 'pending';
+        }) => void;
+      },
+    ];
     act(() => {
-      options.onSuccess();
+      options.onSuccess({
+        acceptInviteUrl: 'https://app.kilo.ai/users/accept-invite/fixture-token',
+        invitationId: 'fixture-invitation',
+        emailStatus: 'pending',
+      });
     });
 
+    // The sheet stays up so the inviter can share the link; its own Done pops.
+    expect(popOnce).not.toHaveBeenCalled();
+    act(() => {
+      headerProps(rendered).onDone();
+    });
     expect(popOnce).toHaveBeenCalledOnce();
     rendered.unmount();
   });

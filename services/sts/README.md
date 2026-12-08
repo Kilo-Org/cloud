@@ -1946,6 +1946,78 @@ Rules the loader enforces (`src/policy/schema.ts`):
   launcher (`services/uts/scripts/migrate.sh` as `postgres`) before or during that migration's
   rollout.
 
+### Runtime DDL de-privileging (`sql/harden-runtime-db-roles.sql`)
+
+- `kilocode_web` and `kilocode_worker` are `LOGIN` roles that are members of the `NOLOGIN` owner
+  `kilocode_app` and carry `SET role = 'kilocode_app'`, so every runtime connection is the owner of
+  every app object. `sql/harden-runtime-db-roles.sql` removes that path in two stages while leaving
+  `kilocode_app` — and therefore Drizzle migrations — untouched.
+- **Stage 1** (no flags) creates `kilocode_bouncer_readonly` when it is absent and verifies it on
+  every rerun: `LOGIN NOINHERIT`, no role membership, no owned object, no `CREATE`, no write grant,
+  `default_transaction_read_only = on`, 30 s `statement_timeout`, and column-level `SELECT` on
+  exactly the columns `bouncer/watch/container/accounts.mjs` reads (13 relations, 55 columns) —
+  never on a whole table and never on `public` as a whole. The credential and personal columns
+  (`api_token_pepper`, `web_session_pepper`, `email`, …), `web_browser_authorities`,
+  `web_browser_continuations`, `uts_guided_subject_reservations` and both usage views stay
+  unreadable. It then verifies the role's whole effective ACL — table-level privileges, every
+  column's SELECT, sequence privileges, USAGE on every non-system schema other than `public`
+  (which catches `net`/`pg_net` and the lease schemas), EXECUTE on every non-system
+  `SECURITY DEFINER` routine (PUBLIC's default EXECUTE on extension functions fails it), database
+  CREATE and default ACLs — including anything inherited from PUBLIC, and fails closed on a missing
+  or excess grant. A grant held directly by the login reports its own `REVOKE`; one inherited from
+  PUBLIC (a platform or managed extension such as `pg_net`, whose grants Supabase owns) reports the
+  ACL source and escalates to the platform owner instead of a global `REVOKE ... FROM PUBLIC` (a
+  PUBLIC grant applies to every role, so a dedicated role cannot avoid it).
+  Existing roles are
+  never altered on `SUPERUSER`/`CREATEDB`/`CREATEROLE`/`REPLICATION`/`BYPASSRLS` (PG 15 needs a
+  superuser for those options even when false); the script verifies them and prints the corrective
+  superuser `ALTER` (e.g. `ALTER ROLE x NOSUPERUSER NOINHERIT`) when they are wrong. This login
+  replaces bouncer-watch's `POSTGRES_REPLICA_EU_URL` alias, which hands the external watcher the Web
+  runtime credential. Stage 1 changes no runtime privilege.
+- **Stage 2** (`-v apply_runtime_strip=true -v runtime_ddl_relocated=true`) grants each runtime
+  login direct DML, sequence and function privileges in `public`, `web_uts_import`,
+  `web_uts_authority` and `web_desktop_auth`, plus `SELECT` on the owner-owned
+  `public.microdollar_usage_view` the admin heuristic-analysis routes read, `RESET role`, revokes
+  its `kilocode_app` membership, and removes any `CREATE` on schema `public` and the database.
+  Every rerun performs the resets and every assertion again, so a partially stripped role cannot
+  hide. It fails closed when a login can still reach the owner, still holds `CREATE`, lost DML or
+  sequence access in any of the four schemas, lost `EXECUTE` on a public function, lost the usage
+  view, or when a table is owned by another role (the postgres-owned
+  `microdollar_usage_with_metadata` is never in the grant loop).
+- **Stage 2 is blocked until every ownership-dependent job leaves `apps/web`.** Partition
+  maintenance issues `CREATE TABLE … PARTITION OF`, `CREATE INDEX`, `DETACH PARTITION` and
+  `DROP TABLE` as the runtime login from `app/api/cron/usage-partition-maintenance`,
+  `app/api/cron/cleanup-webhook-events`, and `withWebhookEventPartitions` on the webhook write path.
+  `app/api/cron/analyze-partitioned-tables` filters on `pg_has_role(c.relowner, 'USAGE')`, so after
+  the strip it silently skips every parent; PG 15 has no `MAINTAIN`, so it needs owner credentials
+  or a migration-time `ANALYZE`. Those paths must move first; until they do, the script refuses
+  Stage 2 and prints the list. `packages/db/src/migrations/**` stays on `kilocode_app` throughout.
+- **Pooled sessions** are drained after the strip commits: `-v terminate_runtime_sessions=true`
+  captures the runtime PIDs only after the commit (so a session that connected during the commit is
+  included), terminates them with the bounded `pg_terminate_backend(pid, 5000)` in a second
+  transaction, and verifies in a third — after `pg_stat_clear_snapshot()` — that zero captured
+  backends remain (a `REVOKE` does not change `current_user` of an open connection). This is a
+  **bounded best-effort** drain: a backend publishes its startup data only after
+  `process_settings` -> `pgstat_bestart`, so a login still in that window at the scan is invisible
+  and survives it (the same window the revocation bullet above describes). Complete elimination
+  requires recycling the connection pools (Supavisor, Vercel, or a Worker restart) or a brief
+  login-quiesce cutover with a follow-up check after startup sessions settle. The flag is refused on
+  a Stage 1-only run. Prove a fresh connection's role with `select current_user`.
+- **Guards and rollback.** The script refuses role-name collisions among `owner_role`, `web_role`,
+  `worker_role`, `readonly_role` and the reserved `postgres`/`supabase_admin`. `-v rollback=true`
+  restores `GRANT kilocode_app` and `SET role`/`search_path` in one transaction.
+  `-v drop_readonly_role=true` requires the rollback, runs in a **separate** transaction, refuses to
+  drop a login that owns any object recorded in `pg_shdepend` (`deptype = 'o'`, which includes large
+  objects), revokes only its column and table grants, and never runs `DROP OWNED BY`. The PG 16+
+  grantor preflight runs only for a certified Stage 2 and tells the operator to re-run the whole
+  script as the granting role or a superuser, so the DML grants and the membership revocation stay
+  in one transaction.
+- Proven against PostgreSQL 16: Stage 1 twice with the watcher denied every non-allowlisted column,
+  the sensitive trio and both usage views; Stage 2 refused without certification, then run twice;
+  runtime DML kept in all four schemas plus the usage view; `kilocode_app` still running DDL and
+  `ANALYZE`; a foreign-owned table and a dirty reporting role failing closed; the post-commit drain;
+  and the rollback plus separate drop.
+
 ### Lifecycle, revocation, and audit
 
 - `DbMigrationLeaseDO` (one SQLite Durable Object per environment in EU jurisdiction) enforces
@@ -2222,6 +2294,9 @@ dynamic:
       - { id: '28f4b596e7d643029c524985477ae49a', name: Workers Routes Write, scope: zone }
     zones: ['9f7103cbcadbe93a052c120f231e8507'] # kiloapps.io
     intendedScripts: [bouncer, bouncer-watch]
+    scriptTags: # optional: each Worker's script tag, for a mint that names that one Worker
+      bouncer: '<32-hex script tag from GET /accounts/<account>/workers/scripts>'
+      bouncer-watch: '<32-hex script tag>'
     intendedRoutes: [] # zone route patterns the job may add or change; bouncer uses a Custom Domain
     ttlSeconds: 900 # 300 to 3600; the default is 3600
     maxActive: 2 # unexpired tokens at once
@@ -2256,6 +2331,21 @@ https://developers.cloudflare.com/fundamentals/api/get-started/account-owned-tok
 for members). So the pins and the runtime check of the returned token are what keep token
 provisioning, and any group beyond the deploy groups, out of a minted token; setup check 6
 confirms the minting token's fixed policy bounds it too.
+
+**Per-Worker scope (`scriptTags`).** A grant may map a Worker of `intendedScripts` to its
+Cloudflare script tag: `scriptTags: { <worker>: '<32-hex tag>' }`, read once from
+`GET /accounts/<account>/workers/scripts` (non-secret resource ids, like the zone ids). A mint whose
+body names one of those Workers (`{"script":"<worker>"}`) replaces the account-wide `Workers
+Scripts Write` group with `Individual Workers Editor`
+(`CLOUDFLARE_DEPLOY_PINS.perWorkerScriptsGroup`) on
+`{"com.cloudflare.api.account.<account>": {"com.cloudflare.edge.worker.script.<tag>": "*"}}`, and
+keeps every other declared group. Cloudflare's returned policies must carry exactly that nested
+resource and that group's name, or STS deletes the token (`grant_mismatch`). A request that names a
+Worker its grant does not map, or a grant that no longer declares the account-wide group, answers
+`denied` `script_not_allowed` (403, not retryable) and calls nothing. A request without `script`
+mints the declared account-wide set exactly as before, so STS and the workflow can roll out in
+either order. If Cloudflare refuses a scoped create with 403, the mint answers `unavailable`; the
+minting token then needs a group that covers the per-Worker scope.
 
 **Per-run limits (`maxPerRun`).** A grant that sets `maxPerRun` counts `maxActive` and
 `maxPerHour` in GitHub run attempts (run id and attempt) instead of tokens, and allows each run
@@ -2374,9 +2464,9 @@ curl -sS -X POST https://sts.kiloapps.io/v1/ci/cloudflare-deploy-token/revoke \
 | Answer | HTTP | Meaning |
 |---|---|---|
 | `ok` | 200 | `token` (`cfat_...`), `tokenId`, `expiresAt`, `ttlSeconds`, `permissionSet` |
-| `denied` | 401 or 403 | `identity_rejected` (401: another workflow, event, ref or GitHub environment, a fork's event, or a token without a run id), `unknown_workload`, `environment_mismatch`, `grant_not_allowed`, `not_configured` (STS's setup step 3 has not pinned the forbidden and allowed groups; no retry helps) |
+| `denied` | 401 or 403 | `identity_rejected` (401: another workflow, event, ref or GitHub environment, a fork's event, or a token without a run id), `unknown_workload`, `environment_mismatch`, `grant_not_allowed`, `not_configured` (STS's setup step 3 has not pinned the forbidden and allowed groups; no retry helps), `script_not_allowed` (the body names a Worker the grant's `scriptTags` does not map, or the grant no longer declares the account-wide script group) |
 | `limited` | 429, `Retry-After` | `too_many_active` (the policy's `maxActive` unexpired tokens, one being made or one whose deletion failed included; run attempts holding one under `maxPerRun`), `rate_limited` (`maxPerHour` mint requests in the last hour; run attempts under `maxPerRun`), `run_limit` (this run attempt made `maxPerRun` mint requests in the last hour) or `account_limit` (this environment holds 100 tokens that may exist at Cloudflare: being made, unexpired, owed a deletion, possibly left by a creation whose outcome is unknown (not one Cloudflare refused or that was never sent), or found by the sweep and not yet deleted; two environments then hold at most 200 of the account's 500, 5 minutes) |
-| `invalid_request` | 400 (413 above 1 KB) | A body other than empty or `{}` |
+| `invalid_request` | 400 (413 above 1 KB) | A body other than empty, `{}`, or `{"script":"<worker>"}` |
 | `unavailable` | 503, `Retry-After` | No minting credential, Cloudflare refused or failed (a 429's `Retry-After` is passed on), the object did not answer in 35 seconds, or the environment has no `CF_DEPLOY_ACCOUNT_ID` |
 
 Revoke answers `revoked` (200) for the caller's own token, also when it is already deleted (no
@@ -2544,7 +2634,8 @@ deploy sets the mode to `on` ([cutover](#infisical-setup-per-environment)).
 **Audit.** On the `sts:<environment>:deploy-tokens` stream, with flat attributes and never a
 token value or the minting credential: `ai.kilo.sts.deploy_token.minted` (workload, identity,
 channel, `provider: cloudflare`, `permissionSet`, `tokenId`, `tokenName`, `ttlSeconds`,
-`expiresAt`, `permissionGroups` (ids), `zones`, `intendedScripts`, and the job's `jobWorkflowRef`,
+`expiresAt`, `permissionGroups` (ids the token carries), `zones`, `intendedScripts`, `script` when
+the mint pinned one Worker, and the job's `jobWorkflowRef`,
 `runId`, `runAttempt`); `ai.kilo.sts.deploy_token.mint_failed` (outcome `unknown` or `refused`,
 `slot`, `tokenName`, `httpStatus` for a refusal, the workload, permission set and run);
 `ai.kilo.sts.deploy_token.revoked` (`cause`: `caller`, `late`, `expiry_mismatch`,

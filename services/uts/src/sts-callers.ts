@@ -17,6 +17,7 @@ import {
   UTS_BOT_RUNTIME_ISSUE_SCOPE,
   UTS_GRANTS_LIVE_SCOPE,
   UTS_GRANTS_LIVE_WORKLOADS,
+  UTS_KEYS_REVOKE_KID_SCOPE,
   UTS_INTERNAL_WORKLOADS,
   UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE,
   UTS_EXCHANGE_POLICY,
@@ -146,6 +147,15 @@ function internalAdmission(
   if (routeScope === UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE) {
     return workload === PRODUCTION_WEB_WORKLOAD && tokenScope === routeScope;
   }
+  // The emergency signing-key removal is a staff action on production keys: only the admin
+  // console's workload, in production, with exactly this scope.
+  if (routeScope === UTS_KEYS_REVOKE_KID_SCOPE) {
+    return (
+      environment === 'production' &&
+      workload === PRODUCTION_WEB_WORKLOAD &&
+      tokenScope === routeScope
+    );
+  }
   if (STS_CALLER_WORKLOADS[environment].internal.includes(workload)) return true;
   return (
     environment === 'production' &&
@@ -185,6 +195,7 @@ const UTS_STS_SCOPES = [
     UTS_WORKFLOW_TOKEN_MINT_SCOPE,
     UTS_WORK_GRANT_DERIVE_SCOPE,
     UTS_WORK_GRANT_REVOKE_SCOPE,
+    UTS_KEYS_REVOKE_KID_SCOPE,
     STS_UTS_PAT_LOOKUP.scope,
     STS_UTS_BOT_KEY_LOOKUP.scope,
   ]),

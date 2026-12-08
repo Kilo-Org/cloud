@@ -36,6 +36,11 @@ export async function mintBrowserToken(tx: UtsDb, input: MintInput): Promise<Min
   const hash = byteaParameter(input.handleHash);
   const live = await liveWebSession(tx, hash);
   if (!live || !live.handleAmr || !live.handleAuthTime) return { outcome: 'invalid_session' };
+  // A staff-only scope is minted only for an account on the staff list; the passkey step-up below
+  // is a second gate, not a substitute.
+  if (input.staff !== undefined && !input.staff.accountIds.has(live.accountId)) {
+    return { outcome: 'staff_required' };
+  }
   if (isPersonalRuntimeControlScope(scope)) {
     if (orgId !== null) return { outcome: 'org_denied' };
     if (

@@ -18,6 +18,21 @@ export function identityStoreBinding(env: {
     : { kind: 'ready', connectionString: env.IDENTITY_STORE.connectionString };
 }
 
+/**
+ * The operator store as the mint Worker sees it: a dedicated Hyperdrive config for the
+ * `uts_kid_revoker` capability role (0048), whose logins may execute only
+ * `uts.revoke_signing_key`. The app login never holds this privilege, and no other binding
+ * stands in for it: until an environment provisions the config, the emergency signing-key
+ * revocation route fails closed.
+ */
+export function operatorStoreBinding(env: {
+  IDENTITY_STORE_OPERATOR?: Pick<Hyperdrive, 'connectionString'>;
+}): IdentityStoreBinding {
+  return env.IDENTITY_STORE_OPERATOR === undefined
+    ? { kind: 'unprovisioned' }
+    : { kind: 'ready', connectionString: env.IDENTITY_STORE_OPERATOR.connectionString };
+}
+
 /** Each call opens one identity-store connection for its work and closes it in the background. */
 export function grantsAccess(connectionString: string, context: WaitUntil): GrantsAccess {
   return work =>

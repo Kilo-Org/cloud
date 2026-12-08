@@ -288,6 +288,11 @@ export type CloudflareDeployGroupPin = { id: string; scope: 'account' | 'zone' }
  *   Workers AI Read and Write on the account).
  * - `allowedZones`: per STS environment, the only zones a grant of that environment may list.
  *   `kiloapps.io` is shared; the remaining zones are in production only.
+ * - `scriptsWriteGroupId`: the account-wide `Workers Scripts Write` group. A mint that names one
+ *   Worker replaces this group with `perWorkerScriptsGroup` on that Worker's script tag.
+ * - `perWorkerScriptsGroup`: Cloudflare's `Individual Workers Editor` group, whose resource is
+ *   `{"com.cloudflare.api.account.<account>": {"com.cloudflare.edge.worker.script.<tag>": "*"}}`.
+ *   It is never declared by a policy, so it is not in `allowedGroups`; only the mint adds it.
  * While `forbiddenGroupIds` or `allowedGroups` is empty the deploy-token object mints nothing
  * once `CF_DEPLOY_ACCOUNT_ID` is set, so setup step 5 cannot take effect before step 3.
  */
@@ -295,6 +300,8 @@ export type CloudflareDeployPins = {
   forbiddenGroupIds: readonly string[];
   allowedGroups: readonly CloudflareDeployGroupPin[];
   allowedZones: Readonly<Record<'staging' | 'production', readonly string[]>>;
+  scriptsWriteGroupId: string;
+  perWorkerScriptsGroup: { id: string; name: string };
 };
 
 // Copied on 2026-11-26 from `GET /accounts/e115e769bcdd4c3d66af59d3332cb394/tokens/permission_groups`,
@@ -339,6 +346,13 @@ export const CLOUDFLARE_DEPLOY_PINS: CloudflareDeployPins = {
       '947a49e543b03ac79e48ac4d37159165', // kilosessions.ai
       'c37507f74abf24160449831e998a03cc', // kilousercontent.com
     ],
+  },
+  // Proved live on 2026-12-08 (Step 08 IMP-05, `exec-github-cf-live-proof.md` section 5): the
+  // `/tokens/permission_groups` ids `POST /tokens` accepts, and the nested resource shape.
+  scriptsWriteGroupId: 'e086da7e2179491d91ee5f35b3ca210a', // Workers Scripts Write
+  perWorkerScriptsGroup: {
+    id: '7e79ec33834341f28dd431ab73884400', // Individual Workers Editor
+    name: 'Individual Workers Editor',
   },
 };
 

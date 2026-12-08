@@ -122,6 +122,7 @@ const WEB_PRODUCTION_SECRETS = [
   'CLOUD_AGENT_DISPATCH_HEALTH_SECRET',
   'CODE_REVIEW_HEALTH_SECRET',
   'UPTIME_PROBE_SECRET',
+  'ADMIN_ACTIONS_FEED_SLACK_WEBHOOK_URL',
   'AI_GATEWAY_PROVIDER_API_KEY',
   'ANACONDA_CLIENT_SECRET',
   'APPLE_IAP_PRIVATE_KEY',
@@ -287,6 +288,7 @@ const WEB_PRODUCTION_SCOPES = [
   'uts:work-grant.revoke',
   'uts:grants.live.read',
   'uts:workflow-token.mint',
+  'uts:keys.revoke-kid',
   'uts:browser-sessions.end',
   'uts:authority.sync',
   'uts:subjects.revoke',
@@ -1677,6 +1679,7 @@ secrets: [APP_TWO_SECRET]
     const auditRelay = policyIndex.get('production', 'audit-relay');
     expect([...(auditRelay?.secrets ?? [])].sort()).toEqual([
       'AUDIT_RELAY_AXIOM_TOKEN',
+      'INFISICAL_EU_AUDIT_READ_TOKEN',
       'O11Y_SLACK_WEBHOOK_PAGE',
     ]);
     expect(policyIndex.get('staging', 'o11y')?.secrets).toEqual([
@@ -1685,6 +1688,7 @@ secrets: [APP_TWO_SECRET]
     ]);
     expect(policyIndex.get('staging', 'audit-relay')?.secrets).toEqual([
       'AUDIT_RELAY_AXIOM_TOKEN',
+      'INFISICAL_EU_AUDIT_READ_TOKEN',
       'AUDIT_RELAY_SLACK_WEBHOOK_PAGE',
     ]);
     expect(policyIndex.has('audit-relay')).toBe(true);
@@ -2063,6 +2067,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts:accounts.read': 'UTS',
     'uts:grants.live.read': 'UTS',
     'uts:workflow-token.mint': 'UTS',
+    'uts:keys.revoke-kid': 'UTS',
     'uts:sandbox-grant.issue': 'UTS sandbox grant; no shipped grant',
     'uts:sandbox-token.mint': 'UTS sandbox broker mint; no shipped grant',
     'uts:runtime-handle.issue': 'UTS sandbox-local handle',
@@ -2339,6 +2344,7 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
       'uts:work-grant.revoke',
       STS_UTS_GRANTS_LIVE_READ.scope,
       'uts:workflow-token.mint',
+      'uts:keys.revoke-kid',
       'uts:browser-sessions.end',
       'uts:authority.sync',
       'uts:subjects.revoke',

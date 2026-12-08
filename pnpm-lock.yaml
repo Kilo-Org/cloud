@@ -2819,6 +2819,9 @@ importers:
       '@kilocode/notifications':
         specifier: workspace:*
         version: link:../../packages/notifications
+      '@kilocode/organization-entitlement':
+        specifier: workspace:*
+        version: link:../../packages/organization-entitlement
       '@kilocode/secrets-client':
         specifier: workspace:*
         version: link:../../packages/secrets-client

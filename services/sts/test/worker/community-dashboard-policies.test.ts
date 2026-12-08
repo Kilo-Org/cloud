@@ -37,25 +37,6 @@ const LOCAL_ONLY = ['TRIAGE_PASSWORD', 'AGENT_API_TOKEN', 'SYNC_SECRET'];
 const DASHBOARD_SECRETS = [...LOCAL_SECRETS, CRON_SECRET];
 const SUPABASE_CANONICAL = 'COMMUNITY_CONTRIBUTIONS_SUPABASE_SECRET_KEY';
 
-const DEPLOY_WORKLOAD = 'ci-deploy-community-dashboard';
-const DEPLOY_ENVIRONMENT = 'production-vercel-community-dashboard';
-const DEPLOY_WORKFLOW = `${REPOSITORY}/.github/workflows/deploy-production.yml@refs/heads/main`;
-const DEPLOY_TOKEN = 'VERCEL_TOKEN_COMMUNITY_DASHBOARD';
-
-const deployClaims = {
-  sub: `repo:Kilo-Org@${REPOSITORY_OWNER_ID}/community-contributions-dashboard@${REPOSITORY_ID}:environment:${DEPLOY_ENVIRONMENT}`,
-  repository: REPOSITORY,
-  repository_owner: 'Kilo-Org',
-  repository_id: REPOSITORY_ID,
-  repository_owner_id: REPOSITORY_OWNER_ID,
-  environment: DEPLOY_ENVIRONMENT,
-  ref: 'refs/heads/main',
-  event_name: 'push',
-  job_workflow_ref: DEPLOY_WORKFLOW,
-  workflow_ref: DEPLOY_WORKFLOW,
-  run_id: '4243',
-};
-
 const githubClaims = {
   sub: `repo:Kilo-Org@${REPOSITORY_OWNER_ID}/community-contributions-dashboard@${REPOSITORY_ID}:environment:${ENVIRONMENT}`,
   repository: REPOSITORY,
@@ -107,7 +88,6 @@ describe('shipped community dashboard policies', () => {
   it.each([
     [DASHBOARD_WORKLOAD, '/workloads', DASHBOARD_SECRETS],
     [CI_WORKLOAD, '/ci', CI_SECRETS],
-    [DEPLOY_WORKLOAD, '/ci', [DEPLOY_TOKEN]],
   ])('grants %s only the named production bundle', (workload, root, secrets) => {
     const policy = policyIndex.get('production', workload);
     expect(policy).not.toBeNull();
@@ -141,17 +121,6 @@ describe('shipped community dashboard policies', () => {
       refs: ['refs/heads/main'],
       jobWorkflowRefs: [WORKFLOW],
       events: ['schedule', 'workflow_dispatch'],
-      directWorkflow: true,
-    });
-    expect(policyIndex.get('production', DEPLOY_WORKLOAD)?.identity).toStrictEqual({
-      kind: 'github-oidc',
-      repository: REPOSITORY,
-      repositoryId: REPOSITORY_ID,
-      repositoryOwnerId: REPOSITORY_OWNER_ID,
-      environment: DEPLOY_ENVIRONMENT,
-      refs: ['refs/heads/main'],
-      jobWorkflowRefs: [DEPLOY_WORKFLOW],
-      events: ['push', 'workflow_dispatch'],
       directWorkflow: true,
     });
   });
@@ -341,44 +310,6 @@ describe('shipped community dashboard policies', () => {
     expect(sharedOnly.missing).toEqual(CI_LOCAL_ONLY);
   });
 
-  it('serves the deploy token only from its own /ci folder, never /shared', () => {
-    const policy = policyIndex.get('production', DEPLOY_WORKLOAD);
-    if (policy === null) throw new Error('Expected a production policy');
-    expect(policy.localOnlySecrets).toEqual([DEPLOY_TOKEN]);
-    const path = bundleFolder(policy).path;
-    const shared: FolderCopy = {
-      entries: [
-        { path: '/shared', name: DEPLOY_TOKEN, value: 'shared-fixture', id: 'shared', version: 1 },
-      ],
-      refused: [],
-    };
-    const own: FolderCopy = { entries: [], refused: [] };
-    expect(
-      resolveWorkloadSecrets(
-        path,
-        [DEPLOY_TOKEN],
-        own,
-        shared,
-        policy.aliases,
-        policy.localOnlySecrets
-      )
-    ).toEqual({ secrets: {}, missing: [DEPLOY_TOKEN] });
-    own.entries.push({ path, name: DEPLOY_TOKEN, value: 'own-fixture', id: 'own', version: 1 });
-    expect(
-      resolveWorkloadSecrets(
-        path,
-        [DEPLOY_TOKEN],
-        own,
-        shared,
-        policy.aliases,
-        policy.localOnlySecrets
-      )
-    ).toMatchObject({
-      secrets: { [DEPLOY_TOKEN]: { value: 'own-fixture', source: 'own' } },
-      missing: [],
-    });
-  });
-
   it('admits the exchanged production project token, not a staging STS read', async () => {
     const token = await signToken(vercel, vercelClaims());
     expect(await verifier().verify(token)).toMatchObject({
@@ -450,50 +381,6 @@ describe('shipped community dashboard policies', () => {
     { event_name: 'push' },
   ])('denies a different GitHub identity or invocation: %j', async overrides => {
     const token = await signToken(github, { ...githubClaims, ...overrides });
-    expect(await verifier().verify(token)).toMatchObject({ status: 'denied' });
-  });
-
-  it('admits the main deploy job on push and dispatch, not on staging STS', async () => {
-    const pushed = await signToken(github, deployClaims);
-    expect(await verifier().verify(pushed)).toMatchObject({
-      status: 'verified',
-      workload: DEPLOY_WORKLOAD,
-    });
-    const dispatched = await signToken(github, {
-      ...deployClaims,
-      event_name: 'workflow_dispatch',
-    });
-    expect(await verifier().verify(dispatched)).toMatchObject({
-      status: 'verified',
-      workload: DEPLOY_WORKLOAD,
-    });
-    expect(await verifier('staging').verify(pushed)).toMatchObject({ status: 'denied' });
-  });
-
-  it.each([
-    { sub: `repo:${REPOSITORY}:environment:${DEPLOY_ENVIRONMENT}` },
-    { repository_id: '1195622596' },
-    { repository_owner_id: '201822504' },
-    {
-      repository: 'Kilo-Org/other',
-      sub: `repo:Kilo-Org@${REPOSITORY_OWNER_ID}/other@${REPOSITORY_ID}:environment:${DEPLOY_ENVIRONMENT}`,
-    },
-    // The dashboard's own cron environment is a different policy.
-    { environment: 'community-dashboard-cron' },
-    {
-      ref: 'refs/heads/topic',
-      job_workflow_ref: DEPLOY_WORKFLOW.replace('/main', '/topic'),
-      workflow_ref: DEPLOY_WORKFLOW.replace('/main', '/topic'),
-    },
-    {
-      job_workflow_ref: DEPLOY_WORKFLOW.replace('deploy-production.yml', 'cron-sync.yml'),
-      workflow_ref: DEPLOY_WORKFLOW.replace('deploy-production.yml', 'cron-sync.yml'),
-    },
-    // directWorkflow: the listed file must be the run's own top-level workflow.
-    { workflow_ref: DEPLOY_WORKFLOW.replace('deploy-production.yml', 'cron-sync.yml') },
-    { event_name: 'schedule' },
-  ])('denies a different deploy identity or invocation: %j', async overrides => {
-    const token = await signToken(github, { ...deployClaims, ...overrides });
     expect(await verifier().verify(token)).toMatchObject({ status: 'denied' });
   });
 });

@@ -51,7 +51,7 @@ function bundle(overrides = {}) {
     fetchedAt: '2026-01-01T00:00:00Z',
     missing: [],
     secrets: {
-      VERCEL_TOKEN: { value: CLIENT_ID, version: 1 },
+      SENTRY_AUTH_TOKEN: { value: CLIENT_ID, version: 1 },
       AXIOM_ANNOTATION_TOKEN: { value: CLIENT_SECRET, version: 1 },
     },
     stale: false,
@@ -91,7 +91,7 @@ function run({ sts = [{ status: 200, body: bundle() }], inputs = {} } = {}) {
         ACTIONS_ID_TOKEN_REQUEST_URL: 'https://token.actions.example.test/token?api-version=2.0',
         ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'request-token-value',
         INPUT_WORKLOAD: 'ci-vercel-promote',
-        INPUT_SECRETS: 'VERCEL_TOKEN\nAXIOM_ANNOTATION_TOKEN\n',
+        INPUT_SECRETS: 'SENTRY_AUTH_TOKEN\nAXIOM_ANNOTATION_TOKEN\n',
         INPUT_STS_URL: 'https://sts.kiloapps.io',
         ...inputs,
       },
@@ -115,7 +115,7 @@ test('sets the requested keys as outputs and masks the token and every value', (
   assert.equal(result.status, 0, result.stdout);
   assert.match(
     result.output,
-    new RegExp(`VERCEL_TOKEN<<ghadelimiter_[0-9a-f]{32}\\n${CLIENT_ID}\\n`)
+    new RegExp(`SENTRY_AUTH_TOKEN<<ghadelimiter_[0-9a-f]{32}\\n${CLIENT_ID}\\n`)
   );
   assert.match(
     result.output,
@@ -134,8 +134,8 @@ test('refuses a bundle of another workload, a stale bundle and a missing key', (
     [bundle({ workload: 'ci-other' }), /bundle of workload ci-other, not ci-vercel-promote/],
     [bundle({ stale: true }), /stale copy/],
     [
-      bundle({ secrets: { VERCEL_TOKEN: { value: CLIENT_ID, version: 1 } } }),
-      /lacks requested keys: AXIOM_ANNOTATION_TOKEN/,
+      bundle({ secrets: { AXIOM_ANNOTATION_TOKEN: { value: CLIENT_SECRET, version: 1 } } }),
+      /lacks requested keys: SENTRY_AUTH_TOKEN/,
     ],
     [{ status: 'ok' }, /does not have the expected shape/],
   ]) {
@@ -182,7 +182,7 @@ test('retries a pre-operation 408 and succeeds on the next attempt', () => {
   });
   assert.equal(result.status, 0, result.stdout);
   assert.deepEqual(result.sleeps, ['5']);
-  assert.match(result.output, /VERCEL_TOKEN<<ghadelimiter_/);
+  assert.match(result.output, /SENTRY_AUTH_TOKEN<<ghadelimiter_/);
 });
 
 test('fails after three pre-operation 408s without writing outputs or masking a value', () => {
@@ -202,6 +202,7 @@ test('refuses an undeclared key, another STS origin and a missing OIDC permissio
   for (const [inputs, message] of [
     [{ INPUT_SECRETS: 'GITHUB_TOKEN' }, /not an output of action.yml/],
     [{ INPUT_SECRETS: 'KILOCODE_MAINTAINER_APP_KEY' }, /not an output of action.yml/],
+    [{ INPUT_SECRETS: 'VERCEL_TOKEN_COMMUNITY_DASHBOARD' }, /not an output of action.yml/],
     [{ INPUT_STS_URL: 'https://sts.example.test' }, /input sts-url must be/],
     [
       { INPUT_STS_URL: 'https://sts-staging.kiloapps.io' },
@@ -220,7 +221,6 @@ test('serves the external community dashboard keys declared in action.yml', () =
     ['ci-community-dashboard-cron', 'COMMUNITY_CONTRIBUTIONS_APP_KEY'],
     ['ci-community-dashboard-cron', 'COMMUNITY_CONTRIBUTIONS_SUPABASE_SECRET_KEY'],
     ['ci-community-dashboard-cron', 'COMMUNITY_CONTRIBUTIONS_CRON_SECRET'],
-    ['ci-deploy-community-dashboard', 'VERCEL_TOKEN_COMMUNITY_DASHBOARD'],
   ]) {
     const result = run({
       sts: [

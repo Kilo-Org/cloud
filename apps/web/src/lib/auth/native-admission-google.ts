@@ -7,7 +7,6 @@ import {
   isConfirmedProductionRuntime,
 } from '@kilocode/web-shared/lib/config.server';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
-import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 import { z } from 'zod';
 import { invalidateVercelWifAccessToken, mintVercelWifAccessToken } from '../gcp/vercel-wif-auth';
 import { countAdmissionCondition } from './native-admission-counters';
@@ -21,7 +20,6 @@ import { countAdmissionCondition } from './native-admission-counters';
  */
 
 const PLAY_INTEGRITY_API_BASE = 'https://playintegrity.googleapis.com/v1';
-const PLAY_INTEGRITY_SECRET_NAME = 'WEB_GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY';
 const PLAY_INTEGRITY_ENV_NAME = 'GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY';
 /** The service account production impersonates through Vercel OIDC. */
 const PLAY_INTEGRITY_SERVICE_ACCOUNT =
@@ -266,13 +264,12 @@ type PlayIntegrityConfig =
       serviceAccountKey: string;
     };
 
-async function getPlayIntegrityConfig(): Promise<PlayIntegrityConfig> {
+function getPlayIntegrityConfig(): PlayIntegrityConfig {
   const production = isConfirmedProductionRuntime();
-  const fromSts = serverSecretFromSts(PLAY_INTEGRITY_SECRET_NAME);
   // A production deployment authenticates through Vercel OIDC and reads no
-  // static key; every other target keeps the enrolled or environment key.
-  const legacyKey = production || fromSts ? '' : getEnvVariable(PLAY_INTEGRITY_ENV_NAME);
-  if ((!production && !fromSts && !legacyKey) || !GOOGLE_PLAY_INTEGRITY_PACKAGE_NAME) {
+  // static key; every other target keeps the environment key.
+  const legacyKey = production ? '' : getEnvVariable(PLAY_INTEGRITY_ENV_NAME);
+  if ((!production && !legacyKey) || !GOOGLE_PLAY_INTEGRITY_PACKAGE_NAME) {
     captureMessage('google_play_integrity_missing_credentials');
     throw new Error('Google Play Integrity credentials not configured');
   }
@@ -294,7 +291,7 @@ async function getPlayIntegrityConfig(): Promise<PlayIntegrityConfig> {
     auth: 'service-account',
     expectedPackageName: GOOGLE_PLAY_INTEGRITY_PACKAGE_NAME,
     expectedCertDigests,
-    serviceAccountKey: await readServerSecret(PLAY_INTEGRITY_SECRET_NAME, legacyKey),
+    serviceAccountKey: legacyKey,
   };
 }
 
@@ -335,7 +332,7 @@ export async function verifyPlayIntegrity(
   integrityToken: string,
   challenge: string
 ): Promise<PlayIntegrityResult> {
-  const config = await getPlayIntegrityConfig();
+  const config = getPlayIntegrityConfig();
 
   // Decode and verify the integrity token
   let accessToken: string;

@@ -743,20 +743,47 @@ export function deviceApprovalPage(
   clientName: string,
   device: PendingDevice,
   rpId: string,
-  approvalSession: string
+  approvalSession: string,
+  thirdParty?: {
+    deviceCodeId: string;
+    page: string;
+    deny: string;
+    personal: string | undefined;
+    organizations: ReadonlyMap<string, string>;
+    lines: ConsentView['lines'];
+    picker: OrganizationPicker;
+  }
 ): Response {
   const place = [device.city, device.country].filter(part => part !== null).join(', ');
-  const scopes = device.scopes.map(scope => `<li><code>${escapeHtml(scope)}</code></li>`).join('');
+  // An organization-only request with no eligible membership cannot be approved: render the
+  // refusal instead of an Approve button the decision would always refuse.
+  const noEligibleOrganization =
+    thirdParty !== undefined &&
+    !thirdParty.picker.allowPersonal &&
+    thirdParty.picker.organizations.length === 0;
+  const scopes =
+    thirdParty === undefined || noEligibleOrganization
+      ? device.scopes.map(scope => `<li><code>${escapeHtml(scope)}</code></li>`).join('')
+      : '';
   const linkNotice =
     source === 'link'
       ? `\n<p>This code came in a link, so approving asks for your passkey. No passkey? <a id="type-code" href="${UTS_DEVICE_VERIFICATION_PATH}">Type the code from your device</a> instead.</p>`
       : '';
-  const approve = `<button type="button" id="device-approve"${source === 'link' ? ' data-passkey' : ''}>Approve</button>`;
+  const approve = noEligibleOrganization
+    ? ''
+    : `<button type="button" id="device-approve"${source === 'link' ? ' data-passkey' : ''}>Approve</button>`;
+  const noOrganization = noEligibleOrganization
+    ? `<p class="notice notice-warning" id="device-no-organization">Your account has no organization this app can use. Deny this request, or sign in with another account.</p>`
+    : '';
   const escapedApprovalSession = escapeHtml(approvalSession);
   return render(
     'Approve a device sign-in',
     'device-approval',
-    `<p class="notice notice-warning">Only approve this if you started the sign-in yourself and the code matches your device.</p>${linkNotice}
+    `<p class="notice notice-warning">${
+      thirdParty === undefined
+        ? 'Only approve this if you started the sign-in yourself and the code matches your device.'
+        : 'Only approve if you started this sign-in yourself on another device'
+    }</p>${linkNotice}
 <div class="account">
 <p>Signed in as <strong>${escapeHtml(device.accountEmail)}</strong></p>
 <form method="post" action="${UTS_DEVICE_SIGN_OUT_PATH}" id="device-sign-out-form">
@@ -767,11 +794,23 @@ export function deviceApprovalPage(
 <dl class="details">
 <dt>Code</dt><dd id="device-user-code" data-user-code="${escapeHtml(userCode)}" data-code-source="${source}" data-approval-session="${escapedApprovalSession}">${escapeHtml(userCode)}</dd>
 <dt>Application</dt><dd>${escapeHtml(clientName)}</dd>
+${thirdParty === undefined ? '' : `<dt>Registered at</dt><dd><code>${escapeHtml(device.clientId)}</code></dd>`}
 <dt>Requested</dt><dd>${escapeHtml(device.createdAt.toISOString())}</dd>
 <dt>From</dt><dd>${escapeHtml(place === '' ? 'unknown location' : place)}</dd>
 <dt>Device</dt><dd>${escapeHtml(device.userAgent ?? 'unknown')}</dd>
-<dt>Access</dt><dd><ul>${scopes}</ul></dd>
+${thirdParty === undefined || noEligibleOrganization ? `<dt>Access</dt><dd><ul>${scopes}</ul></dd>` : ''}
 </dl>
+${noOrganization}
+${
+  thirdParty === undefined
+    ? ''
+    : noEligibleOrganization
+      ? `<div id="device-consent" data-device-code-id="${escapeHtml(thirdParty.deviceCodeId)}" data-page-binding="${escapeHtml(thirdParty.page)}" data-denial-binding="${escapeHtml(thirdParty.deny)}"></div>`
+      : `<div id="device-consent" data-device-code-id="${escapeHtml(thirdParty.deviceCodeId)}" data-page-binding="${escapeHtml(thirdParty.page)}" data-denial-binding="${escapeHtml(thirdParty.deny)}"${thirdParty.personal === undefined ? '' : ` data-personal-binding="${escapeHtml(thirdParty.personal)}"`}>
+${organizationPicker(thirdParty.picker, thirdParty.organizations)}
+${consentBoxes(thirdParty.lines)}
+</div>`
+}
 <div class="actions" id="device-actions">
 ${approve}
 <button type="button" class="button-outline" id="device-deny">Deny</button>
@@ -923,6 +962,29 @@ function formActionFor(redirectUri: string): string {
 }
 
 /** What the consent screen shows (design 5.9): the client, its metadata URL, the access, the org. */
+export type OrganizationPicker = {
+  organizations: readonly { id: string }[];
+  selected: string | null;
+  allowPersonal: boolean;
+};
+
+function organizationPicker(
+  picker: OrganizationPicker,
+  bindings?: ReadonlyMap<string, string>
+): string {
+  if (picker.organizations.length === 0) return '';
+  const options = picker.organizations
+    .map(({ id }) => {
+      const binding = bindings?.get(id);
+      return `<option value="${escapeHtml(id)}"${picker.selected === id ? ' selected' : ''}${binding === undefined ? '' : ` data-approval-binding="${escapeHtml(binding)}"`}>${escapeHtml(id)}</option>`;
+    })
+    .join('');
+  const empty = picker.allowPersonal
+    ? '<option value="">Personal account</option>'
+    : `<option value="" disabled${picker.selected === null ? ' selected' : ''}>Select an organization</option>`;
+  return `<label for="consent-organization">Organization</label><select name="organization" id="consent-organization"${picker.allowPersonal ? '' : ' required'}>${empty}${options}</select>`;
+}
+
 export type ConsentView = {
   clientName: string;
   /** The client id: the URL of its Client ID Metadata Document. */
@@ -930,6 +992,7 @@ export type ConsentView = {
   /** One line per requested scope, in the order of `scopes`: the registry's consent text. */
   lines: readonly { scope: string; text: string }[];
   orgId: string | null;
+  picker?: OrganizationPicker | undefined;
   redirectUri: string;
   rpId: string;
   confirmation?: string;
@@ -939,6 +1002,15 @@ export type ConsentView = {
    */
   state: 'ask' | 'untick' | 'gate';
 };
+
+function consentBoxes(lines: ConsentView['lines']): string {
+  return lines
+    .map(
+      (line, index) =>
+        `<label class="consent-option" for="consent-${index}"><input type="checkbox" id="consent-${index}" name="consent" value="${escapeHtml(line.scope)}" required><span>${escapeHtml(line.text)}</span></label>`
+    )
+    .join('\n');
+}
 
 /**
  * The consent screen of a third-party client. The form posts the same authorization URL back from
@@ -958,12 +1030,6 @@ export function consentPage(view: ConsentView): Response {
     view.orgId === null
       ? ''
       : `\n<dt>Organization</dt><dd><code>${escapeHtml(view.orgId)}</code></dd>`;
-  const boxes = view.lines
-    .map(
-      (line, index) =>
-        `<label class="consent-option" for="consent-${index}"><input type="checkbox" id="consent-${index}" name="consent" value="${escapeHtml(line.scope)}" required><span>${escapeHtml(line.text)}</span></label>`
-    )
-    .join('\n');
   const stepUp = view.state === 'gate' ? ' data-step-up data-passkey' : '';
   const response = render(
     `Allow ${view.clientName}?`,
@@ -975,7 +1041,7 @@ export function consentPage(view: ConsentView): Response {
 <dt>Returns to</dt><dd><code>${escapeHtml(view.redirectUri)}</code></dd>
 </dl>
 <form method="post" id="consent-form">
-${confirmationField(view.confirmation)}${boxes}
+${confirmationField(view.confirmation)}${view.picker === undefined ? '' : organizationPicker(view.picker)}${consentBoxes(view.lines)}
 <div class="actions">
 <button type="submit" name="decision" value="allow" id="consent-allow"${stepUp}>Allow</button>
 <button type="submit" class="button-outline" name="decision" value="deny" id="consent-deny" formnovalidate>Deny</button>

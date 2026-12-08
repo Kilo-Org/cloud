@@ -35,16 +35,16 @@ export const POST = auditedAdminRoute(
     setAdminAuditActor(user);
 
     const auditContext = adminActionContextFromHeaders(user, request.headers);
-    const result = await backfillBlockedAtBatch(userIds =>
-      recordAdminActions(
+    const result = await backfillBlockedAtBatch(async userIds => {
+      await recordAdminActions(
         auditContext,
         userIds.map(userId => ({
           action: 'user.blocked_at.backfill',
           target: userActionTarget(userId),
           message: 'Backfilled blocked_at',
         }))
-      )
-    );
+      );
+    });
     addAdminAuditMetadata(result);
     return NextResponse.json(result);
   }

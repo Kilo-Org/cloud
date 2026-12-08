@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { UTS_GRANT_TYPES } from '@kilocode/uts-contracts';
 
 /**
  * Client ID Metadata Documents (design 5.9; MCP 2026-07-28 client registration,
@@ -140,15 +141,33 @@ export const ClientMetadataSchema = z
     client_name: ClientNameSchema,
     redirect_uris: z
       .array(z.string().max(2048).refine(isAllowedThirdPartyRedirect, 'redirect URI not allowed'))
-      .min(1)
-      .max(32),
+      .max(32)
+      .default([]),
     token_endpoint_auth_method: z.literal('none').optional(),
     grant_types: z
-      .array(z.enum(['authorization_code', 'refresh_token']))
-      .refine(types => types.includes('authorization_code'), 'authorization_code is required')
+      .array(
+        z.enum([
+          UTS_GRANT_TYPES.authorizationCode,
+          UTS_GRANT_TYPES.refreshToken,
+          UTS_GRANT_TYPES.deviceCode,
+        ])
+      )
+      .refine(
+        types =>
+          types.includes(UTS_GRANT_TYPES.authorizationCode) ||
+          types.includes(UTS_GRANT_TYPES.deviceCode),
+        'an interactive grant is required'
+      )
       .optional(),
     response_types: z.array(z.literal('code')).min(1).optional(),
   })
+  .refine(
+    document =>
+      (document.grant_types !== undefined &&
+        !document.grant_types.includes(UTS_GRANT_TYPES.authorizationCode)) ||
+      document.redirect_uris.length > 0,
+    'authorization_code requires a redirect URI'
+  )
   .refine(
     document => !('client_secret' in document) && !('client_secret_expires_at' in document),
     'a metadata document carries no client secret'

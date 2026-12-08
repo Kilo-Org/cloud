@@ -157,24 +157,30 @@ export function setAdminActionSinkForTest(sink: AdminActionSink | null): void {
   currentSink = sink ?? defaultSink;
 }
 
+/**
+ * Records one entry and returns whether every row reached the table. A caller
+ * that suppresses a repeat of the same event (see the admin session view
+ * coalescing) uses `false` to release its suppression.
+ */
 export async function recordAdminAction(
   ctx: AdminActionContext,
   entry: AdminActionEntry
-): Promise<void> {
-  await recordAdminActions(ctx, [entry]);
+): Promise<boolean> {
+  return recordAdminActions(ctx, [entry]);
 }
 
 /**
- * Records several entries, e.g. one row per user in a bulk action. An empty
- * list records nothing and does not count as recording for a handler spec.
+ * Records several entries, e.g. one row per user in a bulk action, and returns
+ * whether every row reached the table. An empty list records nothing and does
+ * not count as recording for a handler spec.
  */
 export async function recordAdminActions(
   ctx: AdminActionContext,
   entries: readonly AdminActionEntry[]
-): Promise<void> {
-  if (entries.length === 0) return;
+): Promise<boolean> {
+  if (entries.length === 0) return true;
   noteAdminAuditRecordCall();
-  await writeAdminActions(ctx, entries);
+  return writeAdminActions(ctx, entries);
 }
 
 function storedMetadata(entry: AdminActionEntry): Record<string, unknown> | null {
@@ -200,8 +206,8 @@ function eventAttribution(ctx: AdminActionContext): AdminActionEventAttribution 
 async function writeAdminActions(
   ctx: AdminActionContext,
   entries: readonly AdminActionEntry[]
-): Promise<void> {
-  if (entries.length === 0) return;
+): Promise<boolean> {
+  if (entries.length === 0) return true;
 
   const insertedIds: string[] = [];
   try {
@@ -234,7 +240,7 @@ async function writeAdminActions(
   const attribution = eventAttribution(ctx);
   if (entries.length === 1) {
     emit(entryEvent(attribution, entries[0], insertedIds[0] ?? null));
-    return;
+    return insertedIds.length === 1;
   }
 
   for (let start = 0; start < entries.length; start += INSERT_CHUNK_SIZE) {
@@ -258,6 +264,7 @@ async function writeAdminActions(
       }
     }
   }
+  return insertedIds.length === entries.length;
 }
 
 function entryEvent(

@@ -106,6 +106,9 @@
     "UTS_MAILGUN_DOMAIN": "app.kilocode.ai",
     "UTS_MAIL_FROM": "Kilo Code <hi@app.kilocode.ai>",
     "UTS_TURNSTILE_SITE_KEY": "0x4AAAAAAGf6ms6rusQO-TwK",
+    // Third-party OAuth device-code sign-in and consent organization picker (migration 0045).
+    "UTS_THIRD_PARTY_DEVICE_GRANTS": "on",
+    "UTS_THIRD_PARTY_CONSENT_ORG_PICKER": "on",
   },
   "durable_objects": {
     "bindings": [
@@ -198,6 +201,8 @@
         "SIGNIN_LINKEDIN_CLIENT_ID": "78sc7295on6beo",
         // The staging `kilo-web` client key's public half; its own key pair, never production's.
         "KILO_WEB_CLIENT_JWKS": "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"alg\":\"EdDSA\",\"use\":\"sig\",\"kid\":\"kilo-web-UQlBjpcQfLHdVVP-tQ89Q-2zQX-U9UORc-fYdjr78_U\",\"x\":\"f9LColt9QcxWljhkRByVv9ZD9hQhcbPAlkiBPHVoGiE\"}]}",
+        "UTS_THIRD_PARTY_DEVICE_GRANTS": "on",
+        "UTS_THIRD_PARTY_CONSENT_ORG_PICKER": "on",
       },
       "durable_objects": {
         "bindings": [

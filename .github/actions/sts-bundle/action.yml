@@ -3,7 +3,7 @@ name: 'STS bundle'
 description: "Read the job's secret bundle from Kilo STS with the GitHub OIDC token and set each requested secret as a step output"
 inputs:
   workload:
-    description: 'STS policy name of the job, for example ci-vercel-decision; the action fails unless STS returns the bundle of this workload'
+    description: 'STS policy name of the job, for example ci-vercel-promote; the action fails unless STS returns the bundle of this workload'
     required: true
   secrets:
     description: 'Newline-separated bundle keys; each must be in the bundle and declared under outputs, and becomes the output of the same name'
@@ -13,27 +13,12 @@ inputs:
     required: false
     default: 'https://sts.kiloapps.io'
 # One output per bundle key that a policy read by this repository's workflows grants, plus the
-# community dashboard's external cron and deploy callers (services/sts/policy/ci-*.yaml).
+# community dashboard's external cron caller (services/sts/policy/ci-*.yaml).
 # A composite action passes on only declared outputs, and the
 # script refuses a requested key that is not declared here. A private key or certificate chain that
 # its consumer reads from a file would be declared as `<KEY>_FILE`; the script writes it to a mode
 # 0600 file under RUNNER_TEMP and sets the path.
 outputs:
-  VERCEL_TOKEN_APP:
-    description: 'Vercel token for the kilocode-app project used by stage and decision jobs'
-    value: ${{ steps.bundle.outputs.VERCEL_TOKEN_APP }}
-  VERCEL_TOKEN_AI_GATEWAY:
-    description: 'Vercel token for the AI gateway project used by stage and decision jobs'
-    value: ${{ steps.bundle.outputs.VERCEL_TOKEN_AI_GATEWAY }}
-  VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY:
-    description: 'Vercel token of the AI gateway secure proxy project (ci-vercel-stage-production-ai-gateway-secure-proxy)'
-    value: ${{ steps.bundle.outputs.VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY }}
-  VERCEL_TOKEN_COMMUNITY_DASHBOARD:
-    description: 'Vercel token of the community contributions dashboard project (ci-deploy-community-dashboard)'
-    value: ${{ steps.bundle.outputs.VERCEL_TOKEN_COMMUNITY_DASHBOARD }}
-  VERCEL_TOKEN:
-    description: 'Vercel token that promotes and inspects deployments (ci-vercel-promote)'
-    value: ${{ steps.bundle.outputs.VERCEL_TOKEN }}
   AXIOM_ANNOTATION_TOKEN:
     description: 'Axiom token that writes deployment annotations (ci-vercel-promote)'
     value: ${{ steps.bundle.outputs.AXIOM_ANNOTATION_TOKEN }}

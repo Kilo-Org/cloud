@@ -855,3 +855,244 @@ describe('consumeOwnerBatch claim release', () => {
     expect(message.retry).not.toHaveBeenCalled();
   });
 });
+
+describe('consumeOwnerBatch queue transition telemetry', () => {
+  it('logs a guard-rejected transition as not applied instead of as a transition', async () => {
+    vi.mocked(getSecurityFindingById).mockResolvedValue({
+      id: findingId,
+      created_at: '2026-05-19T08:01:00.000Z',
+      status: 'open',
+      severity: 'high',
+      repo_full_name: 'kilo/repo',
+      provider_repository_id: null,
+      platform_integration_id: 'integration-a',
+    } as never);
+    vi.mocked(updateQueueFromPending).mockResolvedValue({ updated: false, attemptCount: 1 });
+    const info = vi.spyOn(logger, 'info').mockImplementation(() => {});
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [scheduledMessage()] } as never,
+      scheduledEnv()
+    );
+
+    const applied = info.mock.calls.filter(
+      ([message]) => message === 'Auto-analysis queue transition'
+    );
+    expect(applied).toHaveLength(1);
+    expect(applied[0]?.[1]).toMatchObject({
+      from_state: 'queued',
+      to_state: 'pending',
+      transition_outcome: 'applied',
+      disposition: 'claimed',
+    });
+
+    const rejected = warn.mock.calls.filter(
+      ([message]) => message === 'Auto-analysis queue transition was not applied'
+    );
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0]?.[1]).toMatchObject({
+      queue_id: queueRowId,
+      to_state: 'completed',
+      failure_code: 'SKIPPED_NO_LONGER_ELIGIBLE',
+      transition_outcome: 'guard_rejected',
+      disposition: 'skipped',
+    });
+    expect(
+      info.mock.calls.some(
+        ([message, payload]) =>
+          message === 'Auto-analysis queue transition' &&
+          (payload as { to_state?: string } | undefined)?.to_state === 'completed'
+      )
+    ).toBe(false);
+
+    const summary = info.mock.calls.find(
+      ([message]) => message === 'Processed owner auto-analysis message'
+    );
+    expect(summary?.[1]).toMatchObject({
+      processed: 1,
+      completed: 0,
+      skipped: 0,
+      failed: 0,
+      requeued: 0,
+    });
+  });
+
+  it('logs a sandbox start as running rather than a requeue', async () => {
+    vi.mocked(startSecurityAnalysis).mockImplementation(async params => {
+      params.onAnalysisTransition?.({
+        transitioned: true,
+        fromState: 'running',
+        attemptCount: 4,
+        toState: 'running',
+      });
+      return {
+        started: true,
+        triageOnly: false,
+        transition: {
+          transitioned: true,
+          fromState: 'running',
+          attemptCount: 4,
+          toState: 'running',
+        },
+      };
+    });
+    const info = vi.spyOn(logger, 'info').mockImplementation(() => {});
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [scheduledMessage()] } as never,
+      scheduledEnv()
+    );
+
+    const transition = info.mock.calls.find(
+      ([message, payload]) =>
+        message === 'Auto-analysis queue transition' &&
+        (payload as { to_state?: string } | undefined)?.to_state === 'running'
+    );
+    expect(transition?.[1]).toMatchObject({
+      from_state: 'running',
+      attempt_count: 4,
+      transition_outcome: 'applied',
+      disposition: 'running',
+    });
+    const summary = info.mock.calls.find(
+      ([message]) => message === 'Processed owner auto-analysis message'
+    );
+    expect(summary?.[1]).toMatchObject({ launched: 1, requeued: 0 });
+  });
+
+  it('emits the applied running transition before a downstream initiation failure', async () => {
+    vi.mocked(startSecurityAnalysis).mockImplementation(async params => {
+      params.onAnalysisTransition?.({
+        transitioned: true,
+        fromState: 'pending',
+        attemptCount: 0,
+        toState: 'running',
+      });
+      return {
+        started: false,
+        error: 'Cloud Agent start returned HTTP 503',
+        failureNeedsLifecycleTransition: true,
+        failureCode: 'UPSTREAM_5XX',
+      };
+    });
+    const info = vi.spyOn(logger, 'info').mockImplementation(() => {});
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [scheduledMessage()] } as never,
+      scheduledEnv()
+    );
+
+    const running = info.mock.calls.find(
+      ([message, payload]) =>
+        message === 'Auto-analysis queue transition' &&
+        (payload as { to_state?: string } | undefined)?.to_state === 'running'
+    );
+    expect(running?.[1]).toMatchObject({
+      from_state: 'pending',
+      attempt_count: 0,
+      transition_outcome: 'applied',
+      disposition: 'running',
+    });
+  });
+
+  it('emits guard_rejected for a rejected launch transition', async () => {
+    vi.mocked(startSecurityAnalysis).mockImplementation(async params => {
+      params.onAnalysisTransition?.({
+        transitioned: false,
+        fromState: 'pending',
+        attemptCount: 1,
+        toState: 'completed',
+      });
+      return { started: false, error: 'Finding was superseded during analysis' };
+    });
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [scheduledMessage()] } as never,
+      scheduledEnv()
+    );
+
+    const rejected = warn.mock.calls.find(
+      ([message]) => message === 'Auto-analysis queue transition was not applied'
+    );
+    expect(rejected?.[1]).toMatchObject({
+      to_state: 'completed',
+      transition_outcome: 'guard_rejected',
+      disposition: 'analyzed',
+    });
+  });
+
+  it('settles a status-race skip through the completed transition, not a failure', async () => {
+    vi.mocked(startSecurityAnalysis).mockResolvedValue({
+      started: false,
+      error: "Analysis rejected: analysis requires 'open' status",
+      failureNeedsLifecycleTransition: true,
+    });
+    const info = vi.spyOn(logger, 'info').mockImplementation(() => {});
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [scheduledMessage()] } as never,
+      scheduledEnv()
+    );
+
+    expect(transitionAnalysisStartLifecycle).not.toHaveBeenCalled();
+    expect(updateQueueFromPending).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        rowId: queueRowId,
+        status: 'completed',
+        failureCode: 'SKIPPED_NO_LONGER_ELIGIBLE',
+      })
+    );
+    const transition = info.mock.calls.find(
+      ([message, payload]) =>
+        message === 'Auto-analysis queue transition' &&
+        (payload as { to_state?: string } | undefined)?.to_state === 'completed'
+    );
+    expect(transition?.[1]).toMatchObject({
+      failure_code: 'SKIPPED_NO_LONGER_ELIGIBLE',
+      transition_outcome: 'applied',
+      disposition: 'skipped',
+    });
+    const summary = info.mock.calls.find(
+      ([message]) => message === 'Processed owner auto-analysis message'
+    );
+    expect(summary?.[1]).toMatchObject({ skipped: 1, failed: 0, completed: 0 });
+  });
+
+  it('records an ineligible completion as a skipped disposition instead of a completed count', async () => {
+    vi.mocked(getSecurityFindingById).mockResolvedValue({
+      id: findingId,
+      created_at: '2026-05-19T08:01:00.000Z',
+      status: 'open',
+      severity: 'high',
+      repo_full_name: 'kilo/repo',
+      provider_repository_id: null,
+      platform_integration_id: 'integration-a',
+    } as never);
+    const info = vi.spyOn(logger, 'info').mockImplementation(() => {});
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [scheduledMessage()] } as never,
+      scheduledEnv()
+    );
+
+    const transition = info.mock.calls.find(
+      ([message, payload]) =>
+        message === 'Auto-analysis queue transition' &&
+        (payload as { to_state?: string } | undefined)?.to_state === 'completed'
+    );
+    expect(transition?.[1]).toMatchObject({
+      to_state: 'completed',
+      failure_code: 'SKIPPED_NO_LONGER_ELIGIBLE',
+      transition_outcome: 'applied',
+      disposition: 'skipped',
+    });
+
+    const counters = info.mock.calls.find(
+      ([message]) => message === 'Processed owner auto-analysis message'
+    );
+    expect(counters?.[1]).toMatchObject({ completed: 0, skipped: 1 });
+  });
+});

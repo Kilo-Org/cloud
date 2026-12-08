@@ -1366,6 +1366,8 @@ describe('authorization endpoint', () => {
             clientId,
             name: 'Example',
             redirectUris: ['https://client.example.com/callback'],
+            authorizationCode: true,
+            deviceGrant: false,
           },
         }),
       }
@@ -1418,7 +1420,13 @@ describe('authorization endpoint', () => {
   /** A third-party client whose metadata names one redirect URI. */
   const knownClient: ThirdPartyClients = async clientId => ({
     kind: 'client',
-    client: { clientId, name: 'Example', redirectUris: ['https://client.example.com/callback'] },
+    client: {
+      clientId,
+      name: 'Example',
+      redirectUris: ['https://client.example.com/callback'],
+      authorizationCode: true,
+      deviceGrant: false,
+    },
   });
 
   it('authorizes a third-party client from its metadata with the consent the hand-off names', async () => {
@@ -1537,7 +1545,13 @@ describe('authorization endpoint', () => {
         oauthDeps(fakeGrants().access, {
           clients: async clientId => ({
             kind: 'client',
-            client: { clientId, name: 'Example', redirectUris: [uri] },
+            client: {
+              clientId,
+              name: 'Example',
+              redirectUris: [uri],
+              authorizationCode: true,
+              deviceGrant: false,
+            },
           }),
         })
       );
@@ -1556,7 +1570,13 @@ describe('authorization endpoint', () => {
       oauthDeps(fakeGrants().access, {
         clients: async clientId => ({
           kind: 'client',
-          client: { clientId, name: 'Example', redirectUris: [uri] },
+          client: {
+            clientId,
+            name: 'Example',
+            redirectUris: [uri],
+            authorizationCode: true,
+            deviceGrant: false,
+          },
         }),
         handoff: async () => ({ status: 'denied' }),
       })

@@ -1370,6 +1370,11 @@ export async function POST(
       status,
       hasError: !!errorMessage,
       ...(loggableErrorMessage ? { errorMessage: loggableErrorMessage } : {}),
+      // Bounded enum, never free text. It already splits an assistant rate
+      // limit or provider rejection by whose key failed (BYOK or managed), so
+      // Axiom can separate expected account limits from platform failures
+      // without reading the database.
+      ...(terminalReason ? { terminalReason } : {}),
     });
 
     // Get current review to check if update is needed

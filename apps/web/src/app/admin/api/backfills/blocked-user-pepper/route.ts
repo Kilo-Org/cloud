@@ -40,16 +40,16 @@ export const POST = auditedAdminRoute(
     setAdminAuditActor(user);
 
     const auditContext = adminActionContextFromHeaders(user, request.headers);
-    const result = await backfillBlockedUserPepperBatch(userIds =>
-      recordAdminActions(
+    const result = await backfillBlockedUserPepperBatch(async userIds => {
+      await recordAdminActions(
         auditContext,
         userIds.map(userId => ({
           action: 'user.api_token_pepper.backfill',
           target: userActionTarget(userId),
           message: 'Assigned an API token pepper to a blocked user',
         }))
-      )
-    );
+      );
+    });
     addAdminAuditMetadata(result);
     return NextResponse.json(result);
   }

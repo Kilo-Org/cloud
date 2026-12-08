@@ -40,8 +40,8 @@ jobs:
     if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' && inputs.source_sha != ''
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 8
-    # The Vercel OIDC policy `ci-vercel-decision` names this environment; its
-    # claims admit `main` alone. The token of a called reusable workflow carries
+    # The Vercel OIDC policy names this environment; its claims admit `main`
+    # alone. The token of a called reusable workflow carries
     # its own `job_workflow_ref` whatever caller invoked it, so the environment
     # is what bounds who can exchange.
     environment:

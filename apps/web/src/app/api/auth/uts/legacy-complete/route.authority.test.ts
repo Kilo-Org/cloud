@@ -17,6 +17,10 @@ import {
   type BrowserSessionSetup,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { recordAuthEvent } from '@/lib/auth/auth-audit';
+import type * as AuthAuditModule from '@/lib/auth/auth-audit';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { auth_audit_logs } from '@kilocode/db/schema';
+import { eq } from 'drizzle-orm';
 import { scheduleNewSignInCheck } from '@/lib/auth/new-sign-in-check';
 import { getImpactTrackingContextFromAuthFlow } from '@/lib/user/next-auth-options';
 import {
@@ -59,10 +63,14 @@ jest.mock('@/lib/user/next-auth-options', () => ({
   getImpactTrackingContextFromAuthFlow: jest.fn(),
   getInvitationTokenFromCallbackPath: jest.fn(),
 }));
-jest.mock('@/lib/auth/auth-audit', () => ({
-  authAuditRequestFromHeaders: () => ({ ip: null, route: '/api/auth/uts/legacy-complete' }),
-  recordAuthEvent: jest.fn(),
-}));
+jest.mock('@/lib/auth/auth-audit', () => {
+  const actual = jest.requireActual('@/lib/auth/auth-audit');
+  return {
+    ...actual,
+    authAuditRequestFromHeaders: () => ({ ip: null, route: '/api/auth/uts/legacy-complete' }),
+    recordAuthEvent: jest.fn(actual.recordAuthEvent),
+  };
+});
 jest.mock('@/lib/auth/web-sign-in-device', () => ({ readWebSignInDeviceCookie: () => null }));
 jest.mock('@/lib/auth/new-sign-in-check', () => ({
   scheduleNewSignInCheck: jest.fn(async () => {}),
@@ -427,8 +435,37 @@ test('post-publication audit and posture errors cannot discard the committed coo
   expect(response.headers.getSetCookie()).toEqual(publishedCookies);
   expect(recordAuthEvent).toHaveBeenCalledWith(
     { route: '/api/auth/uts/legacy-complete', ip: null },
-    { action: 'auth.sign_in', method: 'apple', outcome: 'success' }
+    { action: 'auth.sign_in', method: 'apple', outcome: 'success', userId: account.id }
   );
+});
+
+test('the bridge publication writes a durable sign-in row attributed to the user', async () => {
+  const durableUser = { ...account, id: `legacy-durable-${crypto.randomUUID()}` };
+  jest.mocked(createOrUpdateUser).mockResolvedValue({
+    success: true,
+    user: durableUser,
+    isNew: false,
+  });
+  jest
+    .mocked(recordAuthEvent)
+    .mockImplementation(
+      jest.requireActual<typeof AuthAuditModule>('@/lib/auth/auth-audit').recordAuthEvent
+    );
+
+  const response = await complete();
+  expect(response.status).toBe(200);
+  const rows = await db
+    .select()
+    .from(auth_audit_logs)
+    .where(eq(auth_audit_logs.user_id, durableUser.id));
+  expect(rows).toEqual([
+    expect.objectContaining({
+      action: 'auth.sign_in',
+      outcome: 'success',
+      method: 'apple',
+      user_id: durableUser.id,
+    }),
+  ]);
 });
 
 test('an issuer outage or an unconfirmed prior retirement gives a cookie-free 503', async () => {

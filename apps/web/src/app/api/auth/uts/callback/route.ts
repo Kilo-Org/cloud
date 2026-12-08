@@ -146,6 +146,7 @@ export async function GET(request: NextRequest): Promise<Response> {
         action: 'auth.sign_in',
         outcome: 'success',
         method: 'uts',
+        userId: outcome.userId,
       }).catch(() => warnExceptInTest('Could not schedule the UTS sign-in audit'));
       return browserSessionResponse({
         status: 303,
@@ -195,6 +196,7 @@ export async function GET(request: NextRequest): Promise<Response> {
         outcome: 'failure',
         method: 'uts',
         failureReason: outcome.code ?? outcome.reason,
+        ...(outcome.userId === undefined ? {} : { userId: outcome.userId }),
       }).catch(() => warnExceptInTest('Could not schedule the UTS sign-in audit'));
       return browserSessionResponse({
         status: outcome.reason === 'account_refused' ? 403 : 400,

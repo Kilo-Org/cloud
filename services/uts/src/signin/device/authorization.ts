@@ -1,13 +1,17 @@
 import {
   type DeviceAuthorizationResponse,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  UTS_MAX_TOKENS_PER_CALL,
   UTS_DEVICE_VERIFICATION_PATH,
   UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES,
 } from '@kilocode/uts-contracts';
-import { requestFirstPartyClient } from '../../oauth/clients';
-import { failureResponse, oauthError } from '../../oauth/errors';
+import { requestClient } from '../../oauth/clients';
+import { failureResponse, oauthError, temporarilyUnavailable } from '../../oauth/errors';
 import { parseScopes, readForm } from '../../oauth/params';
 import { jsonResponse } from '../../responses';
 import { type ScopeRegistry, clientScopeRefusal, orgScopeRefusal } from '../../scopes/policy';
+import type { ThirdPartyClients } from '../../third-party/clients';
+import type { ThirdPartyAccess } from '../../third-party/store';
 import { randomCredential, sha256 } from '../../token/credentials';
 import type { SignInDeps } from '../deps';
 import { anonymousWriteRefusal } from '../limits';
@@ -15,16 +19,41 @@ import { requestNetwork } from '../network';
 import { formatUserCode, importUserCodeKey, newUserCode, userCodeHash } from './user-code';
 
 /** The device grant's dependencies: the sign-in store, scope registry and the user-code secret. */
-export type DeviceDeps = SignInDeps & { userCodeSecret: string; scopes: ScopeRegistry };
+export type DeviceDeps = SignInDeps & {
+  userCodeSecret: string;
+  scopes: ScopeRegistry;
+  thirdParty?: { clients: ThirdPartyClients; store: ThirdPartyAccess } | undefined;
+};
+
+export async function resolveDeviceClient(
+  clients: ThirdPartyClients | undefined,
+  clientId: string,
+  address: string | null
+) {
+  if (clients === undefined) {
+    return oauthError('unauthorized_client', 400, 'this endpoint serves first-party clients only');
+  }
+  const resolved = await clients(clientId, address);
+  switch (resolved.kind) {
+    case 'client':
+      return resolved.client.deviceGrant
+        ? resolved.client
+        : oauthError('unauthorized_client', 400, 'this client does not use the device grant');
+    case 'unavailable':
+      return temporarilyUnavailable();
+    case 'rate_limited':
+      return oauthError('temporarily_unavailable', 429, 'too many new clients from this network', {
+        'Retry-After': String(resolved.retryAfterSeconds),
+      });
+    default:
+      return oauthError('invalid_client', 401, 'unknown client');
+  }
+}
 
 /** A new user code collides with a live one about once in 2^34 draws; three draws suffice. */
 const USER_CODE_DRAWS = 3;
 
-/**
- * POST /device_authorization (RFC 8628 section 3.1) for a first-party client that may use the
- * device grant (the CLI's fallback, design 5.5). It stores a 10-minute device code, of which the
- * identity store keeps only hashes, and answers the codes and the verification page.
- */
+/** POST /device_authorization (RFC 8628): issue a short-lived device code to an eligible client. */
 export async function handleDeviceAuthorization(
   request: Request,
   deps: DeviceDeps
@@ -34,36 +63,47 @@ export async function handleDeviceAuthorization(
   }
   const form = await readForm(request);
   if (form.status === 'invalid') return oauthError('invalid_request', 400, form.description);
-  const client = requestFirstPartyClient(form.params);
+  const identity = requestClient(form.params);
+  if (identity instanceof Response) return identity;
+  const network = requestNetwork(request);
+  const client =
+    identity.kind === 'first_party'
+      ? identity.client
+      : await resolveDeviceClient(deps.thirdParty?.clients, identity.clientId, network.clientIp);
   if (client instanceof Response) return client;
   if (!client.deviceGrant) {
     return oauthError('unauthorized_client', 400, 'this client does not use the device grant');
   }
+  const maxScopes =
+    identity.kind === 'first_party' ? UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES : UTS_MAX_TOKENS_PER_CALL;
   const scopeParam = form.params.one('scope');
   const requested =
-    scopeParam.status === 'present'
-      ? parseScopes(scopeParam.value, UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES)
-      : null;
+    scopeParam.status === 'present' ? parseScopes(scopeParam.value, maxScopes) : null;
   if (requested === null) {
     return oauthError(
       'invalid_scope',
       400,
-      `scope must name at most ${UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES} UTS scopes once each`
+      `scope must name at most ${maxScopes} UTS scopes once each`
     );
   }
   const scopes = requested.sort();
   if (
-    clientScopeRefusal(scopes, { kind: 'first_party', clientId: client.clientId }, deps.scopes) !==
+    clientScopeRefusal(scopes, { kind: identity.kind, clientId: client.clientId }, deps.scopes) !==
     null
   ) {
     return oauthError('invalid_scope', 400, 'a requested scope is not registered for this client');
   }
-  if (orgScopeRefusal(scopes, null, null, deps.scopes) !== null) {
+  if (
+    identity.kind === 'first_party' &&
+    orgScopeRefusal(scopes, null, null, deps.scopes) !== null
+  ) {
     return oauthError('invalid_scope', 400, 'an organization scope requires browser authorization');
+  }
+  if (scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) && scopes.length !== 1) {
+    return oauthError('invalid_scope', 400, 'request organization pending interactions separately');
   }
 
   const deviceCode = randomCredential();
-  const network = requestNetwork(request);
   const limited = anonymousWriteRefusal(network.clientIp, 'device_authorization');
   if (limited !== null) return limited;
   try {

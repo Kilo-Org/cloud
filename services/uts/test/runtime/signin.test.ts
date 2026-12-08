@@ -1130,7 +1130,7 @@ describe('device grant at the token endpoint', () => {
           config,
           sign: signerAccess(env, config),
           scopes: testScopes,
-          publish: async () => 'published',
+          publish: recordingPublisher().publish,
         },
         store.deps.signIn
       ),
@@ -1165,6 +1165,36 @@ describe('device grant at the token endpoint', () => {
     ).toBe('invalid_dpop_proof');
   });
 
+  it('publishes the revocation of a reused device code exactly once', async () => {
+    const entries = [
+      {
+        kind: 'grant' as const,
+        id: crypto.randomUUID(),
+        revokedBefore: null,
+        revokedAt: Date.now(),
+        expiresAt: Date.now() + 60_000,
+      },
+    ];
+    const store = fakeSignIn({
+      exchangeDeviceCode: async () => ({ outcome: 'invalid_grant', feedEntries: entries }),
+    });
+    const { publish, batches } = recordingPublisher();
+    const hook = deviceCodeGrant(
+      { config, sign: signerAccess(env, config), scopes: testScopes, publish },
+      store.deps.signIn
+    );
+    const response = await handleOAuthRequest(
+      await tokenRequest(),
+      '/token',
+      oauthDeps(fakeGrants().access, {
+        device: { status: 'served', grant: hook, pages: deviceDeps(store.deps) },
+      })
+    );
+    if (response === null) throw new Error('not served');
+    expect(await errorOf(response)).toBe('invalid_grant');
+    expect(batches).toEqual([entries]);
+  });
+
   it('needs a DPoP proof and a client that uses the device grant', async () => {
     expect(
       await errorOf(
@@ -1185,6 +1215,8 @@ describe('device grant at the token endpoint', () => {
     const response = await call(await tokenRequest(), {
       outcome: 'issued',
       subjectId: 'oauth/runtime-user',
+      grantId: crypto.randomUUID(),
+      orgRole: null,
       orgId: null,
       authTime: new Date(Date.now() - 60_000),
       amr: ['passkey', 'device_grant'],

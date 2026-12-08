@@ -320,15 +320,8 @@
     {
       "idx": 45,
       "version": "7",
-      "when": 1796683575105,
-      "tag": "0045_network_email_sign_in_starts",
-      "breakpoints": true
-    },
-    {
-      "idx": 46,
-      "version": "7",
-      "when": 1796683599272,
-      "tag": "0046_network_email_sign_in_starts_access",
+      "when": 1796515203000,
+      "tag": "0045_third_party_device_grants",
       "breakpoints": true
     }
   ]

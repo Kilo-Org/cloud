@@ -292,7 +292,7 @@ function hasDuplicates(values: readonly string[]): boolean {
  * D53/M112 (manager ruling M112, 2026-11-27, extending Igor's D53): the Kilo-Org/cloud workflow
  * files whose secret-bundle policies may accept `workflow_run`, alone or with `schedule` and
  * workflow_dispatch`, and grant production. D53 admits those triggers for deploy-grant policies;
- * these three jobs already receive the same values as stored GitHub secrets
+ * these jobs already receive the same values as stored GitHub secrets
  * on the same triggers, run main's workflow code in a GitHub environment that admits main alone,
  * and read no input from the upstream run beyond what their own guards check. A policy uses the
  * carve-out only when it is a Kilo-Org/cloud policy (ids below) on `refs/heads/main`, binds a
@@ -303,7 +303,6 @@ function hasDuplicates(values: readonly string[]): boolean {
 export const D53_M112_CI_BUNDLE_CARVE_OUT = {
   ...KILO_ORG_CLOUD_REPOSITORY,
   jobWorkflowRefs: [
-    'Kilo-Org/cloud/.github/workflows/stage-vercel-deployment.yml@refs/heads/main',
     'Kilo-Org/cloud/.github/workflows/promote-vercel-deployment.yml@refs/heads/main',
     'Kilo-Org/cloud/.github/workflows/cloud-agent-sentry-sourcemaps.yml@refs/heads/main',
   ],
@@ -369,43 +368,6 @@ const KILO_MCP_RELEASE_APP_GRANT = {
 } as const;
 
 /**
- * M64 (Igor, 2026-11-28): the Vercel decision job reads both projects' tokens to compare each
- * serving deployment against the candidate, so it accepts `workflow_run` with `schedule` and
- * `workflow_dispatch` and grants production. It is not in `D53_M112_CI_BUNDLE_CARVE_OUT`: that list
- * is a broad allowance any later policy over the same file would inherit, while this job is the one
- * exact caller. The exception is policy-local and pinned to the whole policy: one workload, one
- * repository, one GitHub environment, one ref, one workflow file, its events, its manager
- * environments and its secret names, with no token, dynamic or environment grant.
- *
- * The decision workflow is reusable, so its token carries its own `job_workflow_ref` whatever
- * caller invoked it; the GitHub environment's `main`-only branch policy bounds the caller's
- * branch, and `callerWorkflowRefs` pins the top-level workflow allowed to hand it a
- * `workflow_run`. That is why both are part of this entry and why the calling job passes only
- * its own guarded inputs.
- *
- * A later exception, with its own workload, environment and secrets, is one more entry here; it
- * must not widen an existing entry.
- *
- * `callerWorkflowRefs` pins the callers alongside the environment bound: the decision workflow is
- * reusable, and those two are the only top-level workflows that hand it a `workflow_run`.
- */
-export const CI_VERCEL_DECISION_BUNDLE_EXCEPTION = [
-  {
-    workload: 'ci-vercel-decision',
-    ...KILO_ORG_CLOUD_REPOSITORY,
-    environment: 'production-vercel-decision',
-    refs: ['refs/heads/main'],
-    jobWorkflowRefs: ['Kilo-Org/cloud/.github/workflows/decide-vercel-apps.yml@refs/heads/main'],
-    // The deploy job calls the reusable decision workflow; this ref pins the caller with the
-    // environment that bounds its branch.
-    callerWorkflowRefs: ['Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main'],
-    events: ['workflow_run', 'schedule', 'workflow_dispatch'],
-    environments: ['production'],
-    secrets: ['VERCEL_TOKEN_APP', 'VERCEL_TOKEN_AI_GATEWAY'],
-  },
-] as const;
-
-/**
  * The one policy that accepts `issue_comment`: the meta-janitor approval, which a comment from
  * `kilo-code-bot[bot]` starts. Anyone can comment on a public pull request, so trusted parties do
  * not alone start the event; the workflow itself refuses every comment that is not the bot's exact
@@ -458,7 +420,6 @@ type PinnedPolicy = {
  */
 const PINNED_POLICIES: readonly PinnedPolicy[] = [
   ...GITHUB_PRODUCTION_REF_EXCEPTIONS,
-  ...CI_VERCEL_DECISION_BUNDLE_EXCEPTION,
   ...CI_META_JANITOR_BUNDLE_EXCEPTION,
   {
     ...KILO_ORG_CLOUD_REPOSITORY,
@@ -1362,7 +1323,6 @@ function githubProblems(policy: Policy, identity: GithubIdentity): string[] {
   // Q71b (Igor, 2026-11-27): the deploy-only policies of Q71_CLOUDFLARE_DEPLOY_CARVE_OUT may list
   // workflow_run with other events and grant production.
   // D53/M112: the secret-bundle policies of D53_M112_CI_BUNDLE_CARVE_OUT may too.
-  // M64: the one Vercel decision policy may too (CI_VERCEL_DECISION_BUNDLE_EXCEPTION).
   const carvedOut =
     usesCloudflareDeployCarveOut(policy, identity) ||
     usesDbMigrationLeaseCarveOut(policy, identity) ||

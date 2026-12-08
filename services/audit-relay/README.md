@@ -35,8 +35,10 @@ Once an hour, the relay lists R2 object **keys only**, by stream. It remembers i
 - A late arrival can close or shrink a hole. Recovery is not paged.
 - At 256 tracked ranges the forward scan pauses before the next new range and continues once space opens. Splits keep both fragments at their original age without evicting another range. At 4,096 tracked ranges a split leaves the original range intact until space opens; coverage that shrinks or closes a range is still recorded.
 - A missing tail has no later sequence to establish a hole, so this check cannot detect it.
+- `AUDIT_LEGACY_FLOOR_OVERRIDES` is a JSON map of stream to its last pre-cutover sequence. It only raises that stream's floor, and the raised floor persists in Durable Object storage. Set it once for a stream whose legacy writer never archived its final sequences; never use it to hide a hole after direct writes began.
 
 <a id="on-call-runbook-gap"></a>
+
 ### On-call: an archive sequence hole has persisted for 24 hours
 
 1. **Preserve the evidence.** Record the stream, missing range, and first observation time from the page. List the keys on either side of the range in the archive bucket. Do not fetch retained payloads.

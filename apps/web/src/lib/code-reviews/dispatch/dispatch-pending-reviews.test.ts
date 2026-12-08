@@ -154,6 +154,15 @@ function reconcileFailureEvents(): Array<Record<string, unknown>> {
     .map(line => JSON.parse(line) as Record<string, unknown>);
 }
 
+/** The countable dispatch outcome lines the shared dispatch path emits. */
+function dispatchOutcomeEvents(): Array<Record<string, unknown>> {
+  return jest
+    .mocked(logExceptInTest)
+    .mock.calls.map(([line]) => String(line))
+    .filter(line => line.includes('"event":"code_review.dispatch_outcome"'))
+    .map(line => JSON.parse(line) as Record<string, unknown>);
+}
+
 function createDeferred<T>() {
   let resolve: (value: T | PromiseLike<T>) => void = () => undefined;
   let reject: (reason?: unknown) => void = () => undefined;
@@ -432,6 +441,14 @@ describe('tryDispatchPendingReviews', () => {
     expect(mockDispatchReview).toHaveBeenCalledWith(
       expect.objectContaining({ reviewId: review.id, skipBalanceCheck: false })
     );
+    expect(dispatchOutcomeEvents()).toEqual([
+      {
+        event: 'code_review.dispatch_outcome',
+        outcome: 'dispatched',
+        platform: 'bitbucket',
+        reviewId: review.id,
+      },
+    ]);
   });
 
   it('persists the selected model when the review is dispatched', async () => {
@@ -718,6 +735,15 @@ describe('tryDispatchPendingReviews', () => {
     );
     expect(storedConfig?.is_enabled).toBe(false);
     expect(mockSendCodeReviewDisabledEmail).toHaveBeenCalledTimes(1);
+    expect(dispatchOutcomeEvents()).toEqual([
+      {
+        event: 'code_review.dispatch_outcome',
+        outcome: 'refused',
+        platform: 'github',
+        reviewId: review.id,
+        reason: 'github_installation_required',
+      },
+    ]);
   });
 
   it('fails a review without an unexpected error when GitLab rejects the connected credential', async () => {
@@ -762,6 +788,94 @@ describe('tryDispatchPendingReviews', () => {
     // A revoked or expired customer credential is an expected state, not a
     // production error, so dispatch does not report it to Sentry.
     expect(captureException).not.toHaveBeenCalled();
+    expect(dispatchOutcomeEvents()).toEqual([
+      {
+        event: 'code_review.dispatch_outcome',
+        outcome: 'refused',
+        platform: 'gitlab',
+        reviewId: review.id,
+        reason: 'gitlab_credential_rejected',
+      },
+    ]);
+    // The reason is the typed category; the error's repository name and action
+    // text never enter the countable line.
+    expect(JSON.stringify(dispatchOutcomeEvents())).not.toContain(REPO);
+  });
+
+  it('records disabled automated configuration as a refusal and still fails the review', async () => {
+    const timestamp = minutesAgo(1);
+    const owner = { type: 'user', id: testUser.id } satisfies ReviewOwner;
+    mockGetAgentConfigForOwner.mockResolvedValueOnce({
+      config: {},
+      is_enabled: false,
+      runtime_state: {},
+    });
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        reviewValues({ owner, status: 'pending', createdAt: timestamp, updatedAt: timestamp })
+      )
+      .returning({ id: cloud_agent_code_reviews.id });
+
+    await tryDispatchPendingReviews({ ...owner, userId: testUser.id });
+
+    expect(mockPrepareReviewPayload).not.toHaveBeenCalled();
+    expect(mockDispatchReview).not.toHaveBeenCalled();
+    expect(await getStoredReview(review.id)).toMatchObject({
+      status: 'failed',
+      dispatchReservationId: null,
+      errorMessage: expect.stringContaining('Dispatch failed: Code Reviewer is disabled'),
+    });
+    expect(captureException).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringContaining('Code Reviewer is disabled') }),
+      expect.objectContaining({ tags: { operation: 'dispatch-pending-review' } })
+    );
+    expect(dispatchOutcomeEvents()).toEqual([
+      {
+        event: 'code_review.dispatch_outcome',
+        outcome: 'refused',
+        platform: 'github',
+        reviewId: review.id,
+        reason: 'configuration_disabled',
+      },
+    ]);
+  });
+
+  it('records an unclassified pre-dispatch failure as unknown without its message', async () => {
+    const recentTimestamp = minutesAgo(1);
+    const owner = { type: 'user', id: testUser.id } satisfies ReviewOwner;
+    await setTestUserBalance(DEFAULT_TIER_BALANCE_MICRODOLLARS);
+    const errorMessage = 'prepare failed for an internal reason';
+    mockPrepareReviewPayload.mockRejectedValue(new Error(errorMessage));
+
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        reviewValues({
+          owner,
+          status: 'pending',
+          createdAt: recentTimestamp,
+          updatedAt: recentTimestamp,
+        })
+      )
+      .returning({ id: cloud_agent_code_reviews.id });
+
+    await tryDispatchPendingReviews({
+      type: 'user',
+      id: testUser.id,
+      userId: testUser.id,
+    });
+
+    expect(dispatchOutcomeEvents()).toEqual([
+      {
+        event: 'code_review.dispatch_outcome',
+        outcome: 'failed',
+        platform: 'github',
+        reviewId: review.id,
+        reason: 'unknown',
+      },
+    ]);
+    expect(JSON.stringify(dispatchOutcomeEvents())).not.toContain(errorMessage);
   });
 
   it('disables Code Reviewer for selected-model worker status failures', async () => {
@@ -1688,6 +1802,16 @@ describe('tryDispatchPendingReviews', () => {
         probeOutcome: 'queued',
       }),
     ]);
+    // The probe found the Worker holding the review, so the shared fulfilled
+    // branch records the success once, with no failure outcome.
+    expect(dispatchOutcomeEvents()).toEqual([
+      {
+        event: 'code_review.dispatch_outcome',
+        outcome: 'dispatched',
+        platform: 'github',
+        reviewId: review.id,
+      },
+    ]);
   });
 
   it('releases a dispatch timeout claim when the Worker status probe finds no DO state', async () => {
@@ -1749,6 +1873,9 @@ describe('tryDispatchPendingReviews', () => {
         probeOutcome: 'released',
       }),
     ]);
+    // No Worker state and a released claim are not proof of a dispatch
+    // success or failure, so no definitive outcome is recorded.
+    expect(dispatchOutcomeEvents()).toEqual([]);
   });
 
   it('records a changed claim when the no-state probe races a supersede', async () => {
@@ -1816,6 +1943,9 @@ describe('tryDispatchPendingReviews', () => {
         probeOutcome: 'claim_changed',
       }),
     ]);
+    // A claim that changed underneath the probe proves neither acceptance nor
+    // failure of this dispatch.
+    expect(dispatchOutcomeEvents()).toEqual([]);
   });
 
   it('keeps a dispatch timeout claim when the Worker status probe also fails', async () => {
@@ -1888,6 +2018,8 @@ describe('tryDispatchPendingReviews', () => {
         probeOutcome: 'unrecovered',
       }),
     ]);
+    // The probe could not answer, so the dispatch outcome stays undecided.
+    expect(dispatchOutcomeEvents()).toEqual([]);
   });
 
   it.each([
@@ -1983,6 +2115,9 @@ describe('tryDispatchPendingReviews', () => {
       expect(sentryExtras).not.toContain('reconcile write rejected by test trigger');
 
       expect(dispatchProbeEvents()).toEqual([]);
+      // The probe answer never landed in the database, so the dispatch outcome
+      // is not definitive.
+      expect(dispatchOutcomeEvents()).toEqual([]);
       const reconcileEvents = reconcileFailureEvents();
       expect(reconcileEvents).toHaveLength(1);
       expect(reconcileEvents[0]).toMatchObject({
@@ -2075,6 +2210,77 @@ describe('tryDispatchPendingReviews', () => {
         probeOutcome: 'unrecovered',
       }),
     ]);
+    expect(dispatchOutcomeEvents()).toEqual([
+      {
+        event: 'code_review.dispatch_outcome',
+        outcome: 'failed',
+        platform: 'github',
+        reviewId: review.id,
+        reason: 'connection_refused',
+      },
+    ]);
+  });
+
+  it('records the confirmed manual dispatch failure once when the attempt write fails', async () => {
+    const timestamp = minutesAgo(1);
+    const owner = { type: 'user', id: testUser.id } satisfies ReviewOwner;
+    await setTestUserBalance(DEFAULT_TIER_BALANCE_MICRODOLLARS);
+    mockDispatchReview.mockRejectedValue(workerConnectionRefused());
+    mockGetReviewStatus.mockRejectedValue(workerConnectionRefused());
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        reviewValues({
+          owner,
+          status: 'pending',
+          createdAt: timestamp,
+          updatedAt: timestamp,
+          manualConfig: manualReviewConfig(),
+        })
+      )
+      .returning({ id: cloud_agent_code_reviews.id });
+
+    try {
+      await db.execute(sql`
+        CREATE FUNCTION test_reject_attempt_failure() RETURNS trigger AS $$
+        BEGIN
+          RAISE EXCEPTION 'attempt write rejected by test trigger';
+        END;
+        $$ LANGUAGE plpgsql
+      `);
+      await db.execute(sql`
+        CREATE TRIGGER test_reject_attempt_failure
+        BEFORE UPDATE ON cloud_agent_code_review_attempts
+        FOR EACH ROW WHEN (NEW.status = 'failed')
+        EXECUTE FUNCTION test_reject_attempt_failure()
+      `);
+      await tryDispatchPendingReviews({ ...owner, userId: testUser.id });
+    } finally {
+      await db.execute(sql`
+        DROP TRIGGER IF EXISTS test_reject_attempt_failure ON cloud_agent_code_review_attempts
+      `);
+      await db.execute(sql`DROP FUNCTION IF EXISTS test_reject_attempt_failure()`);
+    }
+
+    expect(await getStoredReview(review.id)).toMatchObject({
+      status: 'failed',
+      dispatchReservationId: null,
+    });
+    expect(captureException).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cause: expect.objectContaining({ message: 'attempt write rejected by test trigger' }),
+      }),
+      expect.objectContaining({ tags: { operation: 'dispatch-pending-review' } })
+    );
+    expect(dispatchOutcomeEvents()).toEqual([
+      {
+        event: 'code_review.dispatch_outcome',
+        outcome: 'failed',
+        platform: 'github',
+        reviewId: review.id,
+        reason: 'connection_refused',
+      },
+    ]);
   });
 
   it('keeps a webhook review queued when the worker refuses both the dispatch and the status probe', async () => {
@@ -2121,6 +2327,7 @@ describe('tryDispatchPendingReviews', () => {
         dispatchReservationId: expect.any(String),
       })
     );
+    expect(dispatchOutcomeEvents()).toEqual([]);
   });
 
   it('sends the current attempt id to the worker dispatch payload', async () => {
@@ -2385,6 +2592,16 @@ describe('tryDispatchPendingReviews', () => {
     });
     expect(storedReview?.status).toBe('failed');
     expect(storedAttempt?.status).toBe('failed');
+    // The Worker answered the probe, so the dispatch itself is counted once even
+    // though the review immediately reached a terminal failure.
+    expect(dispatchOutcomeEvents()).toEqual([
+      {
+        event: 'code_review.dispatch_outcome',
+        outcome: 'dispatched',
+        platform: 'github',
+        reviewId: review.id,
+      },
+    ]);
   });
 
   it('dispatches a funded review on a paid model without the balance skip', async () => {
@@ -2414,6 +2631,14 @@ describe('tryDispatchPendingReviews', () => {
     expect(mockDispatchReview).toHaveBeenCalledWith(
       expect.objectContaining({ reviewId: review.id, skipBalanceCheck: false })
     );
+    expect(dispatchOutcomeEvents()).toEqual([
+      {
+        event: 'code_review.dispatch_outcome',
+        outcome: 'dispatched',
+        platform: 'github',
+        reviewId: review.id,
+      },
+    ]);
     expect(await getStoredReview(review.id)).toEqual(expect.objectContaining({ status: 'queued' }));
   });
 
@@ -2453,6 +2678,15 @@ describe('tryDispatchPendingReviews', () => {
     expect(result).toEqual({ dispatched: 0, notDispatched: 1, activeCount: 0 });
     expect(mockPrepareReviewPayload).not.toHaveBeenCalled();
     expect(mockDispatchReview).not.toHaveBeenCalled();
+    expect(dispatchOutcomeEvents()).toEqual([
+      {
+        event: 'code_review.dispatch_outcome',
+        outcome: 'refused',
+        platform: 'github',
+        reviewId: review.id,
+        reason: 'insufficient_credits',
+      },
+    ]);
     expect(await getStoredReview(review.id)).toEqual(
       expect.objectContaining({
         status: 'failed',
@@ -2545,6 +2779,15 @@ describe('tryDispatchPendingReviews', () => {
     expect(result).toEqual({ dispatched: 0, notDispatched: 1, activeCount: 0 });
     expect(mockPrepareReviewPayload).not.toHaveBeenCalled();
     expect(mockDispatchReview).not.toHaveBeenCalled();
+    expect(dispatchOutcomeEvents()).toEqual([
+      {
+        event: 'code_review.dispatch_outcome',
+        outcome: 'refused',
+        platform: 'github',
+        reviewId: review.id,
+        reason: 'reconnect_required',
+      },
+    ]);
     expect(await getStoredReview(review.id)).toEqual(
       expect.objectContaining({
         status: 'failed',

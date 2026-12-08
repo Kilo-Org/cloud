@@ -586,6 +586,15 @@ Design 5.9. A third-party client id is the HTTPS URL of its Client ID Metadata D
   under an existing consent: it shows the confirm page, whose same-origin POST approves (RFC 8252
   section 8.6). The sign-in hand-off applies the same rule to the first-party clients, the CLI's
   loopback redirect included.
+- **Device sign-in** is off unless `UTS_THIRD_PARTY_DEVICE_GRANTS=on` and the device endpoint is
+  enabled. A public client must explicitly declare `urn:ietf:params:oauth:grant-type:device_code`
+  in `grant_types`. The approval page shows the app name, metadata URL and requested access, and
+  warns the user to proceed only if they started the sign-in themselves on another device.
+  Approval requires tier B and creates a revocable consent family; the client redeems the code once.
+- With `UTS_THIRD_PARTY_CONSENT_ORG_PICKER=on`, authorization-code consent pages offer an organization
+  choice when the user has memberships and the request permits a choice. The most recent active
+  consent for this app preselects its organization if the user still belongs to it. Requests that
+  require proof for a specific organization stay bound to that organization.
 - **Apps page** (`GET`/`POST /signin/apps`): it lists the account's consents, and a same-origin
   form POST withdraws one. `uts.withdraw_third_party_consent` revokes the consent and ends each
   live family with a `third_party_family` feed entry. It never writes `revoked_before`. The page

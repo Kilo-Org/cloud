@@ -182,6 +182,14 @@ import { createMessageId } from '../../session/message-id.js';
 import { generateSessionTitle } from '../../session/generate-session-title.js';
 import type { MessageResultRPCResponse } from '../../session/message-result.js';
 import { createSessionEventQueries, type SessionEventQueries } from './event-queries.js';
+import {
+  EVENT_PRUNE_BATCH_DELAY_MS,
+  EVENT_PRUNE_NEXT_AT_KEY,
+  EVENT_PRUNE_RETRY_MS,
+  EVENT_PRUNABLE_COUNT_KEY,
+  EVENT_RETENTION_KEEP,
+  eventPruneDue,
+} from './event-pruning.js';
 import { createPreparationProgressRecorder } from '../../session/preparation-progress.js';
 import { isControlSession, sessionIdFromDoName } from '../../session-identity.js';
 import {
@@ -354,6 +362,12 @@ import {
   reportAnchorForQueue,
   type ControlPlaneReportFacts,
 } from './reports.js';
+import {
+  logOrganizationUnavailableCause,
+  readOrganizationVisibilityFacts,
+  type OrganizationVisibilityFacts,
+} from '../../telemetry/organization-visibility.js';
+import { getPgDb } from '../../db/pg.js';
 import { createMessageCallbacks, lastSeenBranch, type MessageCallbacks } from './callbacks.js';
 import {
   createReportOutbox,
@@ -1039,13 +1053,34 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   ) => ControlPlaneSandboxPeer | null = (sandboxId, options) =>
     this.resolveSandboxPeer(sandboxId, options);
 
+  /**
+   * Account-profile inputs for a failed `organization_unavailable` turn. The
+   * default reads PostgreSQL through Hyperdrive; tests inject a fake to drive
+   * slow and failed reads without a database.
+   */
+  organizationVisibilityFacts: (input: {
+    userId: string;
+    organizationId: string;
+  }) => Promise<OrganizationVisibilityFacts> = input =>
+    readOrganizationVisibilityFacts(getPgDb(this.env), input);
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.sessionId = sessionIdFromDoName(ctx.id.name ?? ctx.id.toString()) as SessionId;
     this.botRuntime = createBotSessionRuntime(ctx, env, this.sessionId);
     this.db = drizzle(ctx.storage, { logger: false });
     this.wakeups = createCloudWakeups(this.db);
-    this.eventQueries = createSessionEventQueries(this.db, ctx.storage);
+    this.eventQueries = createSessionEventQueries(this.db, ctx.storage, {
+      // A prunable write that overflows the window schedules its own sweep;
+      // nothing else ever arms an alarm for retention.
+      onPrunableOverflow: () => {
+        this.armAlarm().catch(error => {
+          logger
+            .withFields({ sessionId: this.sessionId, error: errorMessage(error) })
+            .warn('Failed to arm the event retention alarm');
+        });
+      },
+    });
     this.partText = createPartTextBuffer({
       queries: this.eventQueries,
       onFlushError: error =>
@@ -1501,6 +1536,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     } else {
       this.wipeLocator = parsedLocator.locator;
     }
+    await this.scheduleOversizedLogPrune();
   }
 
   async assertRegisteredSidebarParent(admission: string): Promise<void> {
@@ -3971,6 +4007,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.loadMessages, async () => {
           this.messages = await this.loadMessages();
         });
+        // Retention does not depend on a live registration: a deleted session
+        // still holds rows until a sweep deletes them.
+        await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.pruneEvents, () =>
+          this.pruneEventRetention()
+        );
         if (this.registration === null) return;
         // Retry any report/callback obligation a previous attempt could not send.
         await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.repairOutboxes, () =>
@@ -4080,6 +4121,65 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     });
   }
 
+  /**
+   * Bounded event-log retention. Runs only while `event_prune_next_at` is due;
+   * an over-window batch schedules the next one shortly, a caught-up batch
+   * clears the deadline, and a failure keeps the alarm armed on a retry delay.
+   */
+  private async pruneEventRetention(now = Date.now()): Promise<void> {
+    if (!eventPruneDue(this.ctx.storage.kv.get<number | null>(EVENT_PRUNE_NEXT_AT_KEY), now)) {
+      return;
+    }
+    try {
+      const { deleted, hasMore } = this.eventQueries.pruneBeyondRetention();
+      this.ctx.storage.kv.put(
+        EVENT_PRUNE_NEXT_AT_KEY,
+        hasMore ? now + EVENT_PRUNE_BATCH_DELAY_MS : null
+      );
+      if (deleted > 0) {
+        logControlDiagnostic('session_event_prune', {
+          sessionId: this.sessionId,
+          deleted,
+          hasMore,
+        });
+      }
+    } catch (error) {
+      this.ctx.storage.kv.put(EVENT_PRUNE_NEXT_AT_KEY, now + EVENT_PRUNE_RETRY_MS);
+      logger
+        .withFields({ sessionId: this.sessionId, error: errorMessage(error) })
+        .warn('Session event retention sweep failed');
+    }
+  }
+
+  /**
+   * Heal retention scheduling after a wake. A persisted deadline with no alarm
+   * (an arm that failed before) is re-armed; a log that grew without a deadline
+   * gets one. Below the window nothing is scheduled at all.
+   */
+  private async scheduleOversizedLogPrune(now = Date.now()): Promise<void> {
+    try {
+      // A Worker rollback/roll-forward can insert rows without updating the
+      // cached count; the high-water mark makes this wake recount once.
+      this.eventQueries.revalidatePrunableCount();
+      const storedDeadline = this.ctx.storage.kv.get<number | null>(EVENT_PRUNE_NEXT_AT_KEY);
+      if (typeof storedDeadline === 'number') {
+        const currentAlarm = await this.ctx.storage.getAlarm();
+        if (currentAlarm === null || currentAlarm > storedDeadline) await this.armAlarm();
+        return;
+      }
+      if ((this.eventQueries.getLatestEventId() ?? 0) <= EVENT_RETENTION_KEEP) return;
+      if (!this.eventQueries.hasPrunableOverflow(EVENT_RETENTION_KEEP)) return;
+      this.ctx.storage.kv.put(EVENT_PRUNE_NEXT_AT_KEY, now + EVENT_PRUNE_BATCH_DELAY_MS);
+      await this.armAlarm();
+    } catch (error) {
+      // Initialization must not fail over a retention alarm; the deadline is
+      // stored and the next alarm pass arms it.
+      logger
+        .withFields({ sessionId: this.sessionId, error: errorMessage(error) })
+        .warn('Failed to schedule the event retention alarm');
+    }
+  }
+
   /** One obligation failing must not leave the remaining work unscheduled. */
   private async runAlarmObligation(
     obligation: SessionAlarmObligation,
@@ -4170,6 +4270,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     const now = Date.now();
     pruneExpiredBackoff(this.alarmBackoffUntil, now);
     const harnessDueAt = this.runtimeHarnessRecorder.nextDueAt();
+    const storedPruneNextAt = this.ctx.storage.kv.get<number | null>(EVENT_PRUNE_NEXT_AT_KEY);
+    const eventPruneNextAt = typeof storedPruneNextAt === 'number' ? storedPruneNextAt : null;
     const candidates: AlarmCandidate<SessionAlarmObligation>[] = [
       {
         obligations: [SESSION_ALARM_OBLIGATIONS.transportRecovery],
@@ -4196,6 +4298,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       {
         obligations: [SESSION_ALARM_OBLIGATIONS.cloudWakeups],
         at: this.wakeups.nextAt(),
+      },
+      {
+        obligations: [SESSION_ALARM_OBLIGATIONS.pruneEvents],
+        at: eventPruneNextAt,
       },
     ];
     // A write replaces the pending alarm, and the runtime cancels a delivery
@@ -5206,6 +5312,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       deleteApplicationTables: () => {
         this.db.delete(controlPlaneMessages).run();
         this.db.delete(events).run();
+        this.ctx.storage.kv.delete(EVENT_PRUNABLE_COUNT_KEY);
+        this.ctx.storage.kv.delete(EVENT_PRUNE_NEXT_AT_KEY);
         this.db.delete(cloudAgentChildSessions).run();
         this.db.delete(historyImport).run();
         this.db.delete(sessionCostTotals).run();
@@ -6274,6 +6382,42 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     this.persistBatchCallback(changed, facts);
     await this.repairOutboxes();
     await this.armAlarm();
+    this.recordOrganizationUnavailableCause(changed, facts);
+  }
+
+  /**
+   * Attributes a settled `organization_unavailable` failure to the Cloud-side
+   * state that keeps the organization out of the account profile. Diagnostic
+   * only: it is scheduled with `waitUntil`, so settlement, readiness and the
+   * outcome acknowledgment never wait on PostgreSQL. One batch produces one
+   * observation and one profile read.
+   */
+  private recordOrganizationUnavailableCause(
+    changed: readonly SessionMessage[],
+    facts: ControlPlaneReportFacts | undefined
+  ): void {
+    if (facts?.assistantReason !== 'organization_unavailable') return;
+    const affectedTurns = changed.filter(message => message.state === 'failed').length;
+    if (affectedTurns === 0) return;
+    this.ctx.waitUntil(
+      (async () => {
+        try {
+          const metadata = await this.getMetadata();
+          const userId = metadata?.identity.userId;
+          const organizationId = metadata?.identity.orgId;
+          await logOrganizationUnavailableCause({
+            affectedTurns,
+            ...(userId === undefined || organizationId === undefined
+              ? {}
+              : {
+                  readFacts: () => this.organizationVisibilityFacts({ userId, organizationId }),
+                }),
+          });
+        } catch {
+          // Diagnostic only: a failed attribution never fails a settled turn.
+        }
+      })()
+    );
   }
 
   /**

@@ -57,6 +57,7 @@
     "@kilocode/encryption": "workspace:*",
     "@kilocode/github-egress-client": "workspace:*",
     "@kilocode/notifications": "workspace:*",
+    "@kilocode/organization-entitlement": "workspace:*",
     "@kilocode/secrets-client": "workspace:*",
     "@kilocode/service-token-client": "workspace:*",
     "@kilocode/session-ingest-contracts": "workspace:*",

@@ -88,16 +88,12 @@ async function proveWorker<N extends string>(worker: {
   configPath: string;
   /** The reader's own name union; a name outside it is a type error here, not a runtime failure. */
   names: readonly N[];
-  /** Grants that outlive the reader by one rollout window; Phase 2 removes them. */
-  retiring?: readonly string[];
   plainBindings?: Partial<Record<N, string>>;
   read: (env: Record<string, string>, name: N) => Promise<string>;
 }): Promise<CopierRow[]> {
   const policy = shippedPolicies().get(worker.workload);
   if (policy === undefined) throw new Error(`no shipped policy for ${worker.workload}`);
-  expect([...policy.secrets].sort(), worker.workload).toEqual(
-    [...worker.names, ...(worker.retiring ?? [])].sort()
-  );
+  expect([...policy.secrets].sort(), worker.workload).toEqual([...worker.names].sort());
   for (const name of worker.names) {
     expect(name, `${worker.workload}: ${name}`).toMatch(/^[A-Z][A-Z0-9_]*$/);
     expect(name, `${worker.workload}: ${name}`).not.toMatch(ENVIRONMENT_SUFFIX);
@@ -232,7 +228,6 @@ describe('the secrets copier table for the Workers that read STS', () => {
         workload: 'cloudflare-scim-sync',
         configPath: 'services/scim-sync/wrangler.jsonc',
         names: ['WORKOS_API_KEY'],
-        retiring: ['WORKOS_CLIENT_ID'],
         read: (env, name) => readScimSyncSecret({ ...env, ENVIRONMENT: 'staging' }, name),
       })),
       ...(await proveWorker({

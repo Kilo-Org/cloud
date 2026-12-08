@@ -11,7 +11,6 @@ import ciCommunityDashboardCronPolicy from '../../policy/ci-community-dashboard-
 import ciDbMigrateAppPolicy from '../../policy/ci-db-migrate-app.yaml';
 import ciDeployBouncerPolicy from '../../policy/ci-deploy-bouncer.yaml';
 import ciDeployCloudMcpCatalogPolicy from '../../policy/ci-deploy-cloud-mcp-catalog.yaml';
-import ciDeployCommunityDashboardPolicy from '../../policy/ci-deploy-community-dashboard.yaml';
 import ciDeployCloudRuntimePolicy from '../../policy/ci-deploy-cloud-runtime.yaml';
 import ciDeployCloudPolicy from '../../policy/ci-deploy-cloud.yaml';
 import ciDeployKiloBenchPolicy from '../../policy/ci-deploy-kilo-bench.yaml';
@@ -46,15 +45,11 @@ import ciKilocodeLandingReviewBotPolicy from '../../policy/ci-kilocode-landing-r
 import ciKilocodeNotifyPolicy from '../../policy/ci-kilocode-notify.yaml';
 import ciKilocodePublishVersionPolicy from '../../policy/ci-kilocode-publish-version.yaml';
 import ciKilocodeReleaseJetbrainsPolicy from '../../policy/ci-kilocode-release-jetbrains.yaml';
+import ciKilocodeReleaseMacosPolicy from '../../policy/ci-kilocode-release-macos.yaml';
 import ciKilocodeReleasePolicy from '../../policy/ci-kilocode-release.yaml';
 import ciKilocodeScanNotifyPolicy from '../../policy/ci-kilocode-scan-notify.yaml';
 import ciUtsMigratePolicy from '../../policy/ci-uts-migrate.yaml';
-import ciVercelDecisionPolicy from '../../policy/ci-vercel-decision.yaml';
-import ciVercelPromoteSecureProxyPolicy from '../../policy/ci-vercel-promote-secure-proxy.yaml';
 import ciVercelPromotePolicy from '../../policy/ci-vercel-promote.yaml';
-import ciVercelStageProductionAiGatewaySecureProxyPolicy from '../../policy/ci-vercel-stage-production-ai-gateway-secure-proxy.yaml';
-import ciVercelStageProductionAiGatewayPolicy from '../../policy/ci-vercel-stage-production-ai-gateway.yaml';
-import ciVercelStageProductionAppPolicy from '../../policy/ci-vercel-stage-production-app.yaml';
 import cloudAgentNextPolicy from '../../policy/cloud-agent-next.yaml';
 import cloudflareGmailPushPolicy from '../../policy/cloudflare-gmail-push.yaml';
 import cloudflareScimSyncPolicy from '../../policy/cloudflare-scim-sync.yaml';
@@ -96,13 +91,7 @@ const sources: Record<PolicyFile, string> = {
   'auto-routing.yaml': autoRoutingPolicy,
   'auto-routing-benchmark.yaml': autoRoutingBenchmarkPolicy,
   'bouncer-watch.yaml': bouncerWatchPolicy,
-  'ci-vercel-stage-production-app.yaml': ciVercelStageProductionAppPolicy,
-  'ci-vercel-stage-production-ai-gateway.yaml': ciVercelStageProductionAiGatewayPolicy,
-  'ci-vercel-stage-production-ai-gateway-secure-proxy.yaml':
-    ciVercelStageProductionAiGatewaySecureProxyPolicy,
   'ci-vercel-promote.yaml': ciVercelPromotePolicy,
-  'ci-vercel-decision.yaml': ciVercelDecisionPolicy,
-  'ci-vercel-promote-secure-proxy.yaml': ciVercelPromoteSecureProxyPolicy,
   'ci-cloud-agent-sentry.yaml': ciCloudAgentSentryPolicy,
   'ci-cloud-catalog-merge.yaml': ciCloudCatalogMergePolicy,
   'ci-cloud-extension-release.yaml': ciCloudExtensionReleasePolicy,
@@ -123,7 +112,6 @@ const sources: Record<PolicyFile, string> = {
   'ci-deploy-cloud.yaml': ciDeployCloudPolicy,
   'ci-deploy-cloud-runtime.yaml': ciDeployCloudRuntimePolicy,
   'ci-deploy-cloud-mcp-catalog.yaml': ciDeployCloudMcpCatalogPolicy,
-  'ci-deploy-community-dashboard.yaml': ciDeployCommunityDashboardPolicy,
   'ci-deploy-kilo-bench.yaml': ciDeployKiloBenchPolicy,
   'ci-deploy-kilocode-landing.yaml': ciDeployKilocodeLandingPolicy,
   'ci-handbook-kilo-review.yaml': ciHandbookKiloReviewPolicy,
@@ -142,6 +130,7 @@ const sources: Record<PolicyFile, string> = {
   'ci-kilocode-notify.yaml': ciKilocodeNotifyPolicy,
   'ci-kilocode-publish-version.yaml': ciKilocodePublishVersionPolicy,
   'ci-kilocode-release-jetbrains.yaml': ciKilocodeReleaseJetbrainsPolicy,
+  'ci-kilocode-release-macos.yaml': ciKilocodeReleaseMacosPolicy,
   'ci-kilocode-release.yaml': ciKilocodeReleasePolicy,
   'ci-kilocode-scan-notify.yaml': ciKilocodeScanNotifyPolicy,
   'ci-uts-migrate.yaml': ciUtsMigratePolicy,

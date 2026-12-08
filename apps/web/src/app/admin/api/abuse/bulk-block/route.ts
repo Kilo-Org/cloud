@@ -48,16 +48,21 @@ export const POST = auditedAdminRoute(
     const blockReason = redactEmailAddressesInAuditText(block_reason);
     const audit = adminActionContextFromHeaders(user, request.headers);
     // One row per user the update actually blocked.
-    const result = await bulkBlockUsers(kilo_user_emails_or_ids, block_reason, user.id, userIds =>
-      recordAdminActions(
-        audit,
-        userIds.map(userId => ({
-          action: 'user.bulk_block',
-          target: userActionTarget(userId),
-          message: 'Blocked in a bulk block',
-          metadata: { blockReason, batchSize: userIds.length },
-        }))
-      )
+    const result = await bulkBlockUsers(
+      kilo_user_emails_or_ids,
+      block_reason,
+      user.id,
+      async userIds => {
+        await recordAdminActions(
+          audit,
+          userIds.map(userId => ({
+            action: 'user.bulk_block',
+            target: userActionTarget(userId),
+            message: 'Blocked in a bulk block',
+            metadata: { blockReason, batchSize: userIds.length },
+          }))
+        );
+      }
     );
     if (result.success && result.updatedCount === 0) {
       await recordAdminAction(audit, {

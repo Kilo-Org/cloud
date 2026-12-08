@@ -30,6 +30,7 @@ export const SESSION_ALARM_OBLIGATIONS = {
   messageBackstops: 'message-backstops',
   transportRecovery: 'transport-recovery',
   cloudWakeups: 'cloud-wakeups',
+  pruneEvents: 'prune-events',
 } as const;
 
 export type SessionAlarmObligation =

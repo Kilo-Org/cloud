@@ -1,5 +1,5 @@
 {
-  "id": "8cfcb9da-0b1b-46a3-aee1-7f478840ca35",
+  "id": "db5bd6ab-6455-425c-9a5c-ae8a183b8c85",
   "prevId": "36a4a3c2-50df-47f8-bfc2-eebc08d0baa8",
   "version": "7",
   "dialect": "postgresql",
@@ -2170,7 +2170,7 @@
         },
         "device_codes_grant_shape": {
           "name": "device_codes_grant_shape",
-          "value": "((status = 'consumed'::uts.device_code_status) = ((grant_id IS NOT NULL) AND (dpop_jkt IS NOT NULL)))"
+          "value": "(((status = 'consumed'::uts.device_code_status) = (grant_id IS NOT NULL)) AND ((dpop_jkt IS NOT NULL) = ((grant_id IS NOT NULL) AND ((client_id)::text !~~ 'https://%'::text))))"
         }
       },
       "isRLSEnabled": false
@@ -3318,62 +3318,6 @@
         "network_email_code_failures_failures_check": {
           "name": "network_email_code_failures_failures_check",
           "value": "((failures >= 1) AND (failures <= 30))"
-        }
-      },
-      "isRLSEnabled": false
-    },
-    "uts.network_email_sign_in_starts": {
-      "name": "network_email_sign_in_starts",
-      "schema": "uts",
-      "columns": {
-        "client_network": {
-          "name": "client_network",
-          "type": "inet",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "starts": {
-          "name": "starts",
-          "type": "smallint",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "window_started_at": {
-          "name": "window_started_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {
-        "network_email_sign_in_starts_window_idx": {
-          "name": "network_email_sign_in_starts_window_idx",
-          "columns": [
-            {
-              "expression": "window_started_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {
-        "network_email_sign_in_starts_client_network_check": {
-          "name": "network_email_sign_in_starts_client_network_check",
-          "value": "(client_network = (network(client_network))::inet)"
-        },
-        "network_email_sign_in_starts_starts_check": {
-          "name": "network_email_sign_in_starts_starts_check",
-          "value": "((starts >= 1) AND (starts <= 30))"
         }
       },
       "isRLSEnabled": false
@@ -6018,7 +5962,7 @@
       "checkConstraints": {
         "sign_in_flows_provider_check": {
           "name": "sign_in_flows_provider_check",
-          "value": "((provider <> 'email'::uts.sign_in_provider) OR (intent = 'sign_in'::uts.sign_in_intent))"
+          "value": "(provider <> 'email'::uts.sign_in_provider)"
         },
         "sign_in_flows_return_to_check": {
           "name": "sign_in_flows_return_to_check",
@@ -7396,7 +7340,7 @@
         },
         "third_party_clients_redirect_uris_check": {
           "name": "third_party_clients_redirect_uris_check",
-          "value": "(((cardinality(redirect_uris) >= 1) AND (cardinality(redirect_uris) <= 32)) AND (array_position(redirect_uris, NULL::text) IS NULL))"
+          "value": "((cardinality(redirect_uris) <= 32) AND (array_position(redirect_uris, NULL::text) IS NULL) AND ((cardinality(redirect_uris) >= 1) OR ((document @> '{\"grant_types\": [\"urn:ietf:params:oauth:grant-type:device_code\"]}'::jsonb) AND (NOT (document @> '{\"grant_types\": [\"authorization_code\"]}'::jsonb)))))"
         },
         "third_party_clients_document_check": {
           "name": "third_party_clients_document_check",

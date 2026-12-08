@@ -38,10 +38,6 @@ import {
   withWebAuthorityWriter,
   type UserAuthorityEvent,
 } from './web-authority-outbox';
-import {
-  runHeldWebOrganizationAuthorityMutation,
-  type OrganizationAuthorityMutation,
-} from './web-organization-authority-hold';
 import { withWebAuthorityReadiness } from './web-authority-readiness';
 
 type Effect = AuthorityHoldPrepare['effects'][number];
@@ -96,6 +92,11 @@ type SourceMutation<Result> = {
 const foregroundLease = sql<string>`clock_timestamp() + interval '75 seconds'`;
 const nextAttempt = sql<string>`clock_timestamp() + interval '30 seconds'`;
 const leaseIsCurrent = gt(uts_web_authority_intents.due_at, sql<string>`clock_timestamp()`);
+/**
+ * A row the previous release wrote for a retired stream or kind is never a predecessor. The cron
+ * drain discards such stragglers, so one must not hold the foreground writer back either.
+ */
+const activeOutboxRow = sql`(${uts_web_authority_outbox.stream} <> 'organization' AND ${uts_web_authority_outbox.kind} NOT IN ('membership', 'sso-organization'))`;
 
 export function webAuthorityHoldEnabled() {
   return webAuthorityEnabled() && process.env.UTS_WEB_AUTHORITY_HOLD === 'on';
@@ -130,7 +131,7 @@ export function createWebAuthorityHoldTransport({
   issuer: string;
   mint: (scope: WebAuthorityScope) => Promise<string>;
 }): WebAuthorityHoldTransport {
-  const send = createWebAuthoritySender({ issuer, mint });
+  const send = createWebAuthoritySender({ issuer, mint }, { replayHeldEffects: true });
   const check = createUtsImportReadiness(issuer, ({ scope }) => mint(scope));
   async function post<Answer extends { outcome: string }>(
     action: AuthorityHoldAction | 'cancel' | 'prepare-chunk',
@@ -195,7 +196,6 @@ async function prepareHold(
   const send = async <T>(call: (deadline: AbortSignal) => Promise<T>) =>
     requireReadiness
       ? ((await withWebAuthorityReadiness(signal, call, {
-          stream: 'user',
           intentId: request.intent_id,
         })) ?? null)
       : call(signal);
@@ -271,10 +271,9 @@ function matchesReceipt(
 }
 
 export async function runHeldWebAuthorityMutation<Result>(
-  mutation: SourceMutation<Result> | OrganizationAuthorityMutation<Result>,
+  mutation: SourceMutation<Result>,
   suppliedTransport?: WebAuthorityHoldTransport
 ): Promise<Result | null> {
-  if ('organizationId' in mutation) return runHeldWebOrganizationAuthorityMutation(mutation);
   if (!webAuthorityHoldEnabled()) throw new WebAuthorityHoldUnavailable();
   const transport = suppliedTransport ?? configuredTransport();
   if (!transport) throw new WebAuthorityHoldUnavailable();
@@ -296,7 +295,8 @@ export async function runHeldWebAuthorityMutation<Result>(
       .where(
         and(
           eq(uts_web_authority_outbox.stream, 'user'),
-          eq(uts_web_authority_outbox.subject, mutation.subject)
+          eq(uts_web_authority_outbox.subject, mutation.subject),
+          activeOutboxRow
         )
       )
       .limit(1);
@@ -522,6 +522,19 @@ export async function runHeldWebAuthorityMutation<Result>(
 
 async function claimIntent() {
   return db.transaction(async tx => {
+    // A multipart reservation the previous release staged for SCIM memberships is retired: nothing
+    // here publishes those effects any more, and `claimIntent` never takes a reserved multipart
+    // row, so it would pin readiness and the subject's holds forever. Its local mutation never
+    // applied, so discarding the row discards the reservation.
+    await tx.execute(sql`
+      DELETE FROM ${uts_web_authority_intents} i
+      WHERE i.phase = 'reserved' AND i.request ? 'multipart'
+        AND i.due_at <= clock_timestamp()
+        AND NOT EXISTS (
+          SELECT 1 FROM jsonb_array_elements(i.request->'prepare'->'effects') AS effect
+          WHERE effect->>'kind' <> 'membership'
+        )
+    `);
     const [row] = await tx
       .select()
       .from(uts_web_authority_intents)

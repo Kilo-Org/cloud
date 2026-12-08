@@ -47,8 +47,6 @@ import type {
   revokeAllDirectoryMemberships as RevokeAllDirectoryMemberships,
   upsertDirectoryUser as UpsertDirectoryUser,
 } from '@/lib/scim/directory-sync';
-import type { addUserToOrganization as AddUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
-
 const { db } = sharedDrizzle;
 
 let blockUser: typeof BlockUser;
@@ -58,7 +56,6 @@ let softDeleteUser: typeof SoftDelete;
 let removeHeldPasskey: typeof RemoveHeldPasskey;
 let upsertDirectoryUser: typeof UpsertDirectoryUser;
 let revokeAllDirectoryMemberships: typeof RevokeAllDirectoryMemberships;
-let addUserToOrganization: typeof AddUserToOrganization;
 let afterPrepare: (() => Promise<void>) | undefined;
 let overrideChunk: WebAuthorityHoldModule.WebAuthorityHoldTransport['prepareChunk'] | undefined;
 
@@ -309,9 +306,6 @@ proof('Web hold source adapters with a real UTS receiver', () => {
       revokeAllDirectoryMemberships = jest.requireActual<{
         revokeAllDirectoryMemberships: typeof RevokeAllDirectoryMemberships;
       }>('@/lib/scim/directory-sync').revokeAllDirectoryMemberships;
-      addUserToOrganization = jest.requireActual<{
-        addUserToOrganization: typeof AddUserToOrganization;
-      }>('@kilocode/web-shared/lib/organizations/organizations').addUserToOrganization;
     });
   });
 
@@ -426,7 +420,7 @@ proof('Web hold source adapters with a real UTS receiver', () => {
               (await withWebAuthorityReadiness(
                 AbortSignal.timeout(6000),
                 deadline => transport.command(action, request, deadline),
-                { stream: 'user', intentId: request.intent_id },
+                { intentId: request.intent_id },
                 async () => undefined,
                 async (signal, pulse) => {
                   const { rows } = await db.execute<{ renewal_id: string }>(sql`
@@ -592,26 +586,6 @@ proof('Web hold source adapters with a real UTS receiver', () => {
       outcome: 'committed',
       applied_count: 1,
     });
-  }, 15_000);
-
-  it('holds membership grants and commits only the matching role', async () => {
-    const subject = await setup();
-    const organization = randomUUID();
-    await db.insert(organizations).values({ id: organization, name: 'held fixture' });
-    const mutate = () => addUserToOrganization(organization, subject, 'member');
-    await proveRefusals(subject, mutate, () =>
-      db
-        .select()
-        .from(organization_memberships)
-        .where(eq(organization_memberships.kilo_user_id, subject))
-    );
-    await expect(mutate()).resolves.toBe(true);
-    const { ref, request } = await committedIntent(subject);
-    expect(request.effects).toMatchObject([
-      { kind: 'membership', body: { app_organization_id: organization, role: 'member' } },
-    ]);
-    await converge(subject);
-    await expect(transport.command('status', ref)).resolves.toMatchObject({ outcome: 'committed' });
   }, 15_000);
 
   it('holds SCIM mailbox moves as exact unconfirmed authority', async () => {

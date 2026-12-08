@@ -10,6 +10,7 @@ import {
   STS_UTS_PAT_LOOKUP,
   STS_UTS_BOT_KEY_LOOKUP,
   STS_UTS_GRANTS_LIVE_READ,
+  STS_UTS_RECOVERY_CLEAR,
 } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -150,7 +151,6 @@ const WEB_PRODUCTION_SECRETS = [
   'ENKRYPT_API_KEY',
   'EXA_API_KEY',
   'FACTORY_DATABASE_URL',
-  'GITHUB_ADMIN_STATS_TOKEN',
   'GITHUB_APP_CLIENT_SECRET',
   'GITHUB_APP_PRIVATE_KEY',
   'GITHUB_APP_WEBHOOK_SECRET',
@@ -177,7 +177,6 @@ const WEB_PRODUCTION_SECRETS = [
   'OPENAI_CHATGPT_API_KEY',
   'OPENAI_CLIENT_SECRET',
   'OPENROUTER_API_KEY',
-  'PAGES_DEV_AUTH_SECRET',
   'POSTHOG_PERSONAL_API_KEY',
   'POSTHOG_QUERY_API_KEY',
   'PYLON_API_KEY',
@@ -290,6 +289,7 @@ const WEB_PRODUCTION_SCOPES = [
   'uts:workflow-token.mint',
   'uts:workflow-grant.migrate-git-forge',
   'uts:keys.revoke-kid',
+  'uts:recovery.clear',
   'uts:browser-sessions.end',
   'uts:authority.sync',
   'uts:subjects.revoke',
@@ -2072,6 +2072,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts:workflow-token.mint': 'UTS',
     'uts:workflow-grant.migrate-git-forge': 'UTS',
     'uts:keys.revoke-kid': 'UTS',
+    'uts:recovery.clear': 'UTS credential-recovery clear',
     'uts:sandbox-grant.issue': 'UTS sandbox grant; no shipped grant',
     'uts:sandbox-token.mint': 'UTS sandbox broker mint; no shipped grant',
     'uts:runtime-handle.issue': 'UTS sandbox-local handle',
@@ -2356,6 +2357,7 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
       'uts:workflow-token.mint',
       'uts:workflow-grant.migrate-git-forge',
       'uts:keys.revoke-kid',
+      STS_UTS_RECOVERY_CLEAR.scope,
       'uts:browser-sessions.end',
       'uts:authority.sync',
       'uts:subjects.revoke',

@@ -807,6 +807,7 @@ it('rolls back when the domain SSO policy becomes required inside the signup tra
       status: 'required',
       domain: 'gmail.com',
       sourceOrganizationId: randomUUID(),
+      workosOrganizationId: null,
     });
   const deletion = Promise.withResolvers<void>();
   const started = Promise.withResolvers<void>();

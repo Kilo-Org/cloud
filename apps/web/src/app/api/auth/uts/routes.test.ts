@@ -52,7 +52,6 @@ import {
   organization_memberships,
   organization_sso_domains,
   organizations,
-  uts_web_authority_versions,
   web_browser_authorities,
 } from '@kilocode/db/schema';
 import { UTS_BROWSER_SESSION_TOKEN_PATH } from '@kilocode/uts-contracts';
@@ -1720,12 +1719,6 @@ describe('organization resource mint with inherited membership', () => {
       })
       .returning();
     await db.insert(organization_sso_domains).values({ organization_id: parent.id, domain });
-    await db.insert(uts_web_authority_versions).values({
-      stream: 'organization',
-      subject: parent.id,
-      source_version: 1,
-      workos_organization_id: workosOrganizationId,
-    });
     const [child] = await db
       .insert(organizations)
       .values({

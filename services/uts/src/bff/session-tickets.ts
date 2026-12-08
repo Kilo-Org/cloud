@@ -3,21 +3,22 @@ import { z } from 'zod';
 import type { UtsDb } from '../db/client';
 import { tickets } from '../db/schema';
 import { roleAllowsScopes } from '../grants/refresh-queries';
-import { browserSessionSatisfiesOrgSso, lockSelectedOrgAuthority } from '../subjects/selected-sso';
-import { writeSessionAudit } from './session-audit';
+import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
-  acceptClientAssertion,
-  byteaParameter,
-  liveWebSession,
-  readSessionAuthority,
-} from './session-queries';
+  browserSessionSatisfiesOrgSso,
+  lockSelectedOrgAuthority,
+  orgAuthorityRole,
+} from '../subjects/selected-sso';
+import { writeSessionAudit } from './session-audit';
+import { acceptClientAssertion, byteaParameter, liveWebSession } from './session-queries';
 import type { IssueTicketInput, IssueTicketResult } from './store';
 
 const IssuedTicketSchema = z.object({ expires_at: z.string() });
 
 export async function issueWebSessionTicket(
   tx: UtsDb,
-  input: IssueTicketInput
+  input: IssueTicketInput,
+  authority: OrgAuthorityAnswer | null
 ): Promise<IssueTicketResult> {
   const { jkt, jti, expiresAt } = input.assertion;
   if (!(await acceptClientAssertion(tx, jkt, jti, expiresAt)))
@@ -25,13 +26,9 @@ export async function issueWebSessionTicket(
   const live = await liveWebSession(tx, input.handleHash);
   if (!live) return { outcome: 'invalid_session' };
   if (input.orgId !== null) await lockSelectedOrgAuthority(tx, live.accountId, input.orgId);
-  const authority =
-    input.orgId === null ? undefined : await readSessionAuthority(tx, live.accountId, input.orgId);
   if (
-    (input.orgId !== null &&
-      (authority?.membership !== 'active' ||
-        !(await browserSessionSatisfiesOrgSso(tx, live.id, live.accountId, input.orgId)))) ||
-    !roleAllowsScopes([input.scope], authority?.role ?? null)
+    !browserSessionSatisfiesOrgSso(authority, live) ||
+    !roleAllowsScopes([input.scope], orgAuthorityRole(authority))
   )
     return { outcome: 'org_denied' };
   const hash = byteaParameter(input.ticketHash);

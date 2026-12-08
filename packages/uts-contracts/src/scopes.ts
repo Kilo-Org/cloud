@@ -2,6 +2,7 @@ import type { UtsEnvironment } from './environment';
 import { UTS_ACCESS_TOKEN_LIFETIME_SECONDS, audienceOfScope } from './token';
 import { UTS_RUNTIME_DELEGATION_ACTOR, UTS_TOKEN_EXCHANGE_ACTOR } from './exchange';
 import { UTS_KEYS_REVOKE_KID_SCOPE, UTS_KEYS_STAFF_LIST } from './key-revocation';
+import { UTS_RECOVERY_CLEAR_SCOPE } from './credential-recovery';
 import {
   SESSION_INGEST_RUNTIME_TOKEN_MAX_LIFETIME_SECONDS,
   SESSION_INGEST_RUNTIME_WRITE_SCOPE,
@@ -537,6 +538,17 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   // minted only from a live web browser session, and never held by a grant, a PAT or a third
   // party. `POST /internal/keys/revoke-kid` admits it for the `web` workload alone.
   [UTS_KEYS_REVOKE_KID_SCOPE]: firstPartyScope(UTS_ACCOUNT_AUDIENCE, [BFF], {
+    requiresSession: true,
+    lifetimeSeconds: 300,
+    staffList: UTS_KEYS_STAFF_LIST,
+    stepUp: true,
+    privileged: true,
+  }),
+  // The credential-recovery clear (0051): the staff action that lifts one account's quarantine
+  // after an authority sync refused to prove its credentials. Same shape as the signing-key
+  // removal — a passkey step-up, a staff list, a per-browser-session mint — and
+  // `POST /internal/recovery/clear` admits it for the `web` workload alone.
+  [UTS_RECOVERY_CLEAR_SCOPE]: firstPartyScope(UTS_ACCOUNT_AUDIENCE, [BFF], {
     requiresSession: true,
     lifetimeSeconds: 300,
     staffList: UTS_KEYS_STAFF_LIST,

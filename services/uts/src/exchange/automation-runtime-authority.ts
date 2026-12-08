@@ -8,18 +8,25 @@ import {
 import { and, eq, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import type { UtsDb } from '../db/client';
-import {
-  accounts as accountRows,
-  orgMemberships,
-  orgSsoPolicies,
-  revocations,
-  ssoConnections,
-  workflowGrants,
-  workSources,
-} from '../db/schema';
+import { accounts as accountRows, revocations, workflowGrants, workSources } from '../db/schema';
+import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import { lockAccount } from '../subjects/authority-locks';
-import { organizationAuthorityUnheld } from '../subjects/selected-sso';
+import {
+  orgAuthorityIsMember,
+  orgAuthorityRole,
+  selectedOrgAuthorityIsCurrent,
+} from '../subjects/selected-sso';
 import { lockLiveWorkSourceRoot } from '../workflow-grants/work-source-store';
+
+/**
+ * The memberships an automation runtime source rests on, read live before its transaction: the
+ * grant owner's, the principal's, and, where the source names a root grant, the root owner's.
+ */
+export type AutomationAuthorities = {
+  org: OrgAuthorityAnswer | null;
+  principal: OrgAuthorityAnswer | null;
+  root: OrgAuthorityAnswer | null;
+};
 
 const actors = {
   'cloud-agent-next:security-analysis.control': 'security-auto-analysis',
@@ -35,12 +42,12 @@ const actors = {
 const accounts = alias(accountRows, 'runtime_authorizer');
 const grant = alias(workflowGrants, 'runtime_grant');
 const principal = alias(accountRows, 'runtime_principal');
-const principalMember = alias(orgMemberships, 'runtime_principal_member');
 
 export async function automationRuntimePurpose(
   tx: UtsDb,
   environment: UtsEnvironment,
-  source: AutomationRuntimeSource
+  source: AutomationRuntimeSource,
+  authorities: AutomationAuthorities
 ) {
   if (source.scope === 'cloud-agent-next:review-session.resume') return null;
   const actor = actors[source.scope];
@@ -53,12 +60,15 @@ export async function automationRuntimePurpose(
   if (org === null ? rule.organization === 'required' : rule.organization === 'personal') {
     return null;
   }
-  if (!(await organizationAuthorityUnheld(tx, org))) return null;
-
   const root = 'rootGrantId' in source ? source.rootGrantId : null;
   if (
     root !== null &&
-    !(await lockLiveWorkSourceRoot(tx, { environment, grantId: root, actor, rule }))
+    !(await lockLiveWorkSourceRoot(
+      tx,
+      { environment, grantId: root, actor, rule },
+      authorities.root,
+      undefined
+    ))
   ) {
     return null;
   }
@@ -79,23 +89,13 @@ export async function automationRuntimePurpose(
   const [authority] = await tx
     .select({
       owner: grant.accountId,
-      authorizerRole: orgMemberships.role,
-      principalRole: principalMember.role,
-      principalStatus: principalMember.status,
+      ssoConnectionId: workSources.ssoConnectionId,
+      ssoOrganizationId: workSources.ssoOrganizationId,
     })
     .from(grant)
     .innerJoin(workSources, eq(workSources.grantId, grant.id))
     .innerJoin(accounts, eq(accounts.id, grant.accountId))
     .innerJoin(principal, eq(principal.id, source.subject))
-    .leftJoin(
-      orgMemberships,
-      and(eq(orgMemberships.orgId, grant.orgId), eq(orgMemberships.accountId, grant.accountId))
-    )
-    .leftJoin(
-      principalMember,
-      and(eq(principalMember.orgId, grant.orgId), eq(principalMember.accountId, principal.id))
-    )
-    .leftJoin(orgSsoPolicies, eq(orgSsoPolicies.orgId, grant.orgId))
     .where(
       and(
         identity,
@@ -114,23 +114,21 @@ export async function automationRuntimePurpose(
         sql`(${principal.revokedBefore} is null or ${principal.revokedBefore} < ${grant.createdAt})`,
         sql`not exists (select 1 from ${revocations} where ${revocations.kind} = 'subject'
         and ${revocations.subjectId} in (${accounts.id}, ${principal.id})
-        and ${revocations.revokedBefore} >= ${grant.createdAt})`,
-        org === null
-          ? undefined
-          : and(
-              eq(orgMemberships.status, 'active'),
-              sql`(${orgSsoPolicies.enforcement} is distinct from 'required' or exists (
-          select 1 from ${ssoConnections} where ${ssoConnections.orgId} = ${grant.orgId}
-            and ${ssoConnections.status} = 'active'
-            and ${ssoConnections.workosConnectionId} = ${workSources.ssoConnectionId}
-            and ${ssoConnections.workosOrganizationId} = ${workSources.ssoOrganizationId}
-        ))`
-            )
+        and ${revocations.revokedBefore} >= ${grant.createdAt})`
       )
     );
   if (authority === undefined) return null;
-  const role = authority.authorizerRole;
+  const role = orgAuthorityRole(authorities.org);
   const requirement = utsScopeEntry(source.scope)?.subjects;
+  if (
+    org !== null &&
+    (!orgAuthorityIsMember(authorities.org) ||
+      !selectedOrgAuthorityIsCurrent(authorities.org, {
+        connection: authority.ssoConnectionId,
+        organization: authority.ssoOrganizationId,
+      }))
+  )
+    return null;
   if (
     org !== null &&
     requirement?.kind === 'org_member' &&
@@ -138,9 +136,10 @@ export async function automationRuntimePurpose(
     !requirement.roles.some(allowed => allowed === role)
   )
     return null;
+  const principalRole = orgAuthorityRole(authorities.principal);
   const activePrincipal =
-    authority.principalStatus === 'active' &&
-    (authority.principalRole === 'owner' || authority.principalRole === 'member');
+    orgAuthorityIsMember(authorities.principal) &&
+    (principalRole === 'owner' || principalRole === 'member');
   switch (source.scope) {
     case 'cloud-agent-next:webhook.org-bot.execute':
       if (

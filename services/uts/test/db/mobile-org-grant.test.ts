@@ -12,6 +12,7 @@ import type {
 } from '../../src/grants/store';
 import { identityStoreGrants } from '../../src/grants/store';
 import { TestDatabase, insertAccount } from './harness';
+import { mirrorAuthorityPorts } from './sso-stub';
 
 /**
  * The mobile app's organization-bound grant (UTR-5F-1): `kilo-mobile` names one organization and
@@ -40,7 +41,7 @@ beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
   app = await db.connect('uts_app_a');
-  grants = identityStoreGrants(new IdentityStore(app));
+  grants = identityStoreGrants(new IdentityStore(app), mirrorAuthorityPorts(owner));
   attestations = identityStoreAttestations(new IdentityStore(app));
 });
 afterAll(() => db.drop());

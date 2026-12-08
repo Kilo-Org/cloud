@@ -962,7 +962,7 @@ it('completes an exact retirement after its account deletion is acknowledged, th
         return Response.json({ outcome: 'applied', operation_id });
       },
       async () => {
-        const result = await drainWebAuthority({ lookupSso: async () => null, send });
+        const result = await drainWebAuthority({ send });
         expect(outbound).toBe(revokeSubjectUrl);
         expect(SubjectOperationRequestSchema.parse(sent)).toMatchObject({
           subject: user.id,

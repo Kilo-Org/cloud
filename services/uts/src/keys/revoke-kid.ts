@@ -6,6 +6,7 @@ import {
   signerOfTokenKid,
 } from '@kilocode/uts-contracts';
 import type { RemoveKidResult } from '../dos/UtsSignerDO';
+import { staffFailure, type StaffCheck } from '../operator/staff';
 import { jsonResponse } from '../responses';
 import type { FeedEntry } from '../revocation/entries';
 import type { FeedPublish } from '../revocation/publish';
@@ -29,10 +30,6 @@ import type { KidRemoval } from './lifecycle';
  * signer's `removeKid` is idempotent, so a retry answers the same removal; the store's write keeps
  * the later window, so a retry never extends it.
  */
-export type StaffCheck =
-  | { status: 'ok'; accountId: string; sessionId: string }
-  | { status: 'missing' | 'invalid' | 'not_staff' | 'step_up_required' | 'unavailable' };
-
 export type RevokeKidDeps = {
   /** The STS check of the route's one scope (src/subjects/service-tokens.ts). */
   callers: ServiceTokenVerifier;
@@ -64,21 +61,6 @@ function callerFailure(caller: Exclude<ServiceTokenCheck, { status: 'verified' }
     case 'insufficient_scope':
     case 'workload_refused':
       return jsonResponse({ error: 'insufficient_scope' }, 403);
-  }
-}
-
-function staffFailure(staff: Exclude<StaffCheck, { status: 'ok' }>): Response {
-  switch (staff.status) {
-    case 'missing':
-      return jsonResponse({ error: 'staff_token_required' }, 401);
-    case 'invalid':
-      return jsonResponse({ error: 'invalid_staff_token' }, 401);
-    case 'not_staff':
-      return jsonResponse({ error: 'staff_required' }, 403);
-    case 'step_up_required':
-      return jsonResponse({ error: 'step_up_required' }, 403);
-    case 'unavailable':
-      return retryLater(5);
   }
 }
 

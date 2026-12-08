@@ -64,6 +64,7 @@ describe('evaluatePasskeyManagementApproval', () => {
       status: 'required',
       domain,
       sourceOrganizationId: ORGANIZATION_ID,
+      workosOrganizationId: null,
     });
   });
 

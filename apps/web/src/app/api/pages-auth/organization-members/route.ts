@@ -58,8 +58,8 @@ function refuse(status: number, error: string) {
  * Searches one organization's members, or confirms one member, for a person
  * signed in to a Pages deployment.
  *
- * A Pages deployment calls this from its server with its shared secret or an
- * STS token for the `pages-dev` workload as a bearer credential, and one of:
+ * A Pages deployment calls this from its server with a scoped STS token for the `pages-dev`
+ * workload as a bearer credential, and one of:
  *
  *     { audience, searcher_id, organization_id, proof, query }
  *     { audience, searcher_id, organization_id, proof, member_id }

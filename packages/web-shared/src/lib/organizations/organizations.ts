@@ -4,18 +4,10 @@ import type {
   OrganizationInvitation,
   OrganizationSeatsPurchase,
 } from '@kilocode/db/schema';
-import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 import {
-  enqueueSsoAuthority,
-  enqueueUserAuthorities,
-  membershipAuthorityEvent,
   webAuthorityEnabled,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
-import {
-  requiresWebAuthorityHold,
-  runHeldWebAuthorityMutation,
-} from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import {
   type OrganizationRole,
   type UserOrganizationWithSeats,
@@ -397,34 +389,11 @@ export async function createOrganization(
       kilo_user_id: userId,
       role: 'owner',
     });
-    if (!reservedId) {
-      await enqueueUserAuthorities(tx, [
-        membershipAuthorityEvent(userId, org.id, 'owner', `user:${userId}`),
-      ]);
-    }
     return org;
   };
 
-  if (!userId || !addUserAsOwner || !(await requiresWebAuthorityHold(userId))) {
-    return userId && addUserAsOwner ? withWebAuthorityWriter(create) : db.transaction(create);
-  }
-  const id = randomUUID();
-  const effect = membershipAuthorityEvent(userId, id, 'owner', `user:${userId}`);
-  const organization = await runHeldWebAuthorityMutation({
-    subject: userId,
-    async plan() {
-      return {
-        mutation: ['organization-owner', id, name, company_domain ?? null, plan ?? null],
-        effects: [effect],
-      };
-    },
-    async apply(tx) {
-      const value = await create(tx, id);
-      return { value, effects: value.id === id ? [effect] : [] };
-    },
-  });
-  if (!organization) throw new Error('Could not confirm the organization owner change');
-  return organization;
+  if (!userId || !addUserAsOwner) return db.transaction(create);
+  return withWebAuthorityWriter(create);
 }
 
 /**
@@ -458,8 +427,7 @@ async function insertOrganizationMembership(
     userId: User['id'];
     role: OrganizationRole;
     invitedBy?: string | null;
-  },
-  capture = true
+  }
 ): Promise<boolean> {
   const result = await tx
     .insert(organization_memberships)
@@ -478,16 +446,6 @@ async function insertOrganizationMembership(
   // inserted.
   if (added)
     await bumpOrganizationGroupPolicyRevision(tx, membership.organizationId, membership.userId);
-  if (added && capture) {
-    await enqueueUserAuthorities(tx, [
-      membershipAuthorityEvent(
-        membership.userId,
-        membership.organizationId,
-        membership.role,
-        'system:membership-added'
-      ),
-    ]);
-  }
   return added;
 }
 
@@ -498,39 +456,8 @@ export async function addUserToOrganization(
   txn?: DrizzleTransaction
 ): Promise<boolean> {
   if (txn) return insertOrganizationMembership(txn, { organizationId, userId, role });
-  if (!(await requiresWebAuthorityHold(userId))) {
-    return withWebAuthorityWriter(tx =>
-      insertOrganizationMembership(tx, { organizationId, userId, role })
-    );
-  }
-  const effect = membershipAuthorityEvent(userId, organizationId, role, 'system:membership-added');
-  return (
-    (await runHeldWebAuthorityMutation({
-      subject: userId,
-      async plan(tx) {
-        await lockOrganizationMembershipMutation(tx, organizationId, userId);
-        const [existing] = await tx
-          .select({ role: organization_memberships.role })
-          .from(organization_memberships)
-          .where(
-            and(
-              eq(organization_memberships.organization_id, organizationId),
-              eq(organization_memberships.kilo_user_id, userId)
-            )
-          );
-        return existing
-          ? null
-          : { mutation: ['membership-add', organizationId, role], effects: [effect] };
-      },
-      async apply(tx) {
-        const value = await insertOrganizationMembership(
-          tx,
-          { organizationId, userId, role },
-          false
-        );
-        return { value, effects: value ? [effect] : [] };
-      },
-    })) ?? false
+  return withWebAuthorityWriter(tx =>
+    insertOrganizationMembership(tx, { organizationId, userId, role })
   );
 }
 
@@ -668,11 +595,6 @@ export async function updateUserRoleInOrganization(
   success: boolean;
   updated: 'membership' | 'invitation' | 'none';
 }> {
-  const effect = {
-    ...membershipAuthorityEvent(userId, organizationId, role, 'system:membership-role'),
-    // Roles have different billing and administration rights, not just a single rank.
-    ...(webAccountCopyEnabled() ? { invalidates: true } : {}),
-  };
   const memberWhere = and(
     eq(organization_memberships.organization_id, organizationId),
     eq(organization_memberships.kilo_user_id, userId)
@@ -733,13 +655,12 @@ export async function updateUserRoleInOrganization(
     return member;
   };
   const run = async (
-    tx: DrizzleTransaction,
-    capture = true
+    tx: DrizzleTransaction
   ): Promise<{
     success: boolean;
     updated: 'membership' | 'invitation' | 'none';
   }> => {
-    if (capture && options?.authorization && !(await readLockedMember(tx))) {
+    if (options?.authorization && !(await readLockedMember(tx))) {
       return { success: false, updated: 'none' };
     }
     const membershipUpdateResult = await tx
@@ -748,7 +669,6 @@ export async function updateUserRoleInOrganization(
       .where(memberWhere);
 
     if (membershipUpdateResult.rowCount && membershipUpdateResult.rowCount > 0) {
-      if (capture) await enqueueUserAuthorities(tx, [effect]);
       await options?.afterUpdate?.(tx);
       return successResult({ updated: 'membership' as const });
     }
@@ -800,21 +720,7 @@ export async function updateUserRoleInOrganization(
   };
 
   if (options?.tx) return run(options.tx);
-  if (!(await requiresWebAuthorityHold(userId))) return withWebAuthorityWriter(run);
-  const result = await runHeldWebAuthorityMutation({
-    subject: userId,
-    async plan(tx) {
-      const member = await readLockedMember(tx);
-      return member
-        ? { mutation: ['membership-role', organizationId, member.role, role], effects: [effect] }
-        : null;
-    },
-    async apply(tx) {
-      const value = await run(tx, false);
-      return { value, effects: value.updated === 'membership' ? [effect] : [] };
-    },
-  });
-  return result ?? withWebAuthorityWriter(run);
+  return withWebAuthorityWriter(run);
 }
 
 /**
@@ -1626,36 +1532,6 @@ export async function markOrganizationAsDeleted(
       .update(organizations)
       .set({ ...auto_deleted_at, anthropic_user_profile_id: null })
       .where(eq(organizations.id, organizationId));
-    if (webAuthorityEnabled() && !organization.deletedAt) {
-      const actor = 'system:organization-deleted';
-      const stranded = await tx
-        .select({
-          subject: organization_memberships.kilo_user_id,
-          organizationId: organization_memberships.organization_id,
-        })
-        .from(organization_memberships)
-        .innerJoin(organizations, eq(organizations.id, organization_memberships.organization_id))
-        .where(
-          and(
-            eq(organizations.parent_organization_id, organizationId),
-            isNull(organizations.deleted_at)
-          )
-        );
-      await enqueueUserAuthorities(tx, [
-        ...members.map(member => membershipAuthorityEvent(member.id, organizationId, null, actor)),
-        ...stranded.map(row =>
-          membershipAuthorityEvent(row.subject, row.organizationId, null, actor)
-        ),
-      ]);
-      if (!organization.parent) {
-        await enqueueSsoAuthority(tx, organizationId, {
-          actor,
-          domains: [],
-          organizationDeleted: true,
-          released: true,
-        });
-      }
-    }
 
     return members.map(member => member.id);
   };

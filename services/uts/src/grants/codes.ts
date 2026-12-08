@@ -1,8 +1,6 @@
 import {
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE as MOBILE_SCOPE,
-  KILO_CLI_CLIENT_ID,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE as MCP_SCOPE,
-  KILO_MOBILE_CLIENT_ID,
   isKiloExtensionRedirect,
   isKiloExtensionReleaseRedirect,
 } from '@kilocode/uts-contracts';
@@ -20,14 +18,14 @@ import {
 } from '../db/schema';
 import { recordDeviceSignIn } from '../notices/sign-in';
 import { feedEntriesOfTransaction } from '../revocation/store';
+import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
-  browserSessionSatisfiesOrgSso,
-  cliOrgGrantAuthorityIsCurrent,
+  browserSessionSatisfiesOrgSsoById,
+  cliOrgAuthorityIsCurrent,
   isCliOrgPermissionPolicy,
   selectedCliOrgAuthority,
   selectedOrgAuthorityIsCurrent,
   selectedOrgSsoFromBrowser,
-  selectedOrgSsoIsCurrent,
   selectedOrgSsoRequirement,
 } from '../subjects/selected-sso';
 import { base64url } from '../token/credentials';
@@ -42,14 +40,18 @@ import {
 import type { ExchangeCodeInput, ExchangeResult, IssueCodeInput, IssueCodeResult } from './store';
 import { createThirdPartyFamily, createThirdPartyRefresh } from './third-party-family';
 
-export async function issueCode(tx: UtsDb, input: IssueCodeInput): Promise<IssueCodeResult> {
+export async function issueCode(
+  tx: UtsDb,
+  input: IssueCodeInput,
+  authority: OrgAuthorityAnswer | null
+): Promise<IssueCodeResult> {
   const { accountId, orgId, client, scopes, audiences, browserSessionId, redirectUri } = input;
   const mcp = scopes.includes(MCP_SCOPE);
   const mobile = orgId !== null && scopes.includes(MOBILE_SCOPE);
   const extension = client.clientId === 'kilo-extension' && orgId !== null;
   const cliOrg =
     orgId !== null && isCliOrgPermissionPolicy(client.clientId, orgId, scopes)
-      ? await selectedCliOrgAuthority(tx, accountId, orgId)
+      ? selectedCliOrgAuthority(authority)
       : null;
   if (
     cliOrg !== null &&
@@ -119,36 +121,34 @@ export async function issueCode(tx: UtsDb, input: IssueCodeInput): Promise<Issue
   ) {
     return { outcome: 'invalid_scope' };
   }
-  const orgRequired =
-    orgId !== null && (await selectedOrgSsoRequirement(tx, accountId, orgId)) === 'required';
+  const orgRequired = selectedOrgSsoRequirement(authority) === 'required';
   const requiresProof = mcp || mobile || orgRequired || cliOrg?.kind === 'required';
   if (
     orgRequired &&
     (browserSessionId === null ||
-      !(await browserSessionSatisfiesOrgSso(tx, browserSessionId, accountId, orgId)))
+      !(await browserSessionSatisfiesOrgSsoById(tx, authority, browserSessionId, accountId)))
   )
     return { outcome: 'access_denied' };
   const proof =
     requiresProof && browserSessionId !== null && orgId !== null
       ? await selectedOrgSsoFromBrowser(
           tx,
+          authority,
           browserSessionId,
           accountId,
-          orgId,
-          input.authTime.toISOString()
+          input.authTime.toISOString(),
+          orgId
         )
       : null;
   if (requiresProof && proof === null) return { outcome: 'access_denied' };
   if (
     cliOrg?.kind === 'required' &&
-    (proof?.activation !== cliOrg.activation ||
-      proof?.connection !== cliOrg.connection ||
-      proof?.organization !== cliOrg.organization)
+    (proof?.connection !== cliOrg.connection || proof?.organization !== cliOrg.organization)
   )
     return { outcome: 'access_denied' };
   if (mcp && proof?.activation !== consentActivation) return { outcome: 'consent_required' };
 
-  const { active, role } = await grantAuthority(tx, accountId, orgId);
+  const { active, role } = await grantAuthority(tx, accountId, authority);
   if (!active) return { outcome: 'access_denied' };
   if (!roleAllowsScopes(scopes, role)) return { outcome: 'invalid_scope' };
   if (consentId !== null) {
@@ -195,7 +195,11 @@ export async function issueCode(tx: UtsDb, input: IssueCodeInput): Promise<Issue
   return { outcome: 'issued', orgRole: role };
 }
 
-export async function exchangeCode(tx: UtsDb, input: ExchangeCodeInput): Promise<ExchangeResult> {
+export async function exchangeCode(
+  tx: UtsDb,
+  input: ExchangeCodeInput,
+  authority: OrgAuthorityAnswer | null
+): Promise<ExchangeResult> {
   const { binding, codeHash, clientId, grantId, refreshTokenHash } = input;
   const key = sql`${authorizationCodes.codeHash} = ${codeHash}`;
   const selected =
@@ -216,10 +220,11 @@ export async function exchangeCode(tx: UtsDb, input: ExchangeCodeInput): Promise
         source.browserSessionId !== null && source.orgId !== null
           ? await selectedOrgSsoFromBrowser(
               tx,
+              authority,
               source.browserSessionId,
               source.accountId,
-              source.orgId,
-              new Date(source.authTime).toISOString()
+              new Date(source.authTime).toISOString(),
+              source.orgId
             )
           : null;
       if (
@@ -229,41 +234,20 @@ export async function exchangeCode(tx: UtsDb, input: ExchangeCodeInput): Promise
         proof.activation !== source.selectedSsoActivation
       )
         return { outcome: 'invalid_grant', feedEntries: [] };
-    } else if (clientId === KILO_CLI_CLIENT_ID) {
-      if (
-        source.orgId === null ||
-        !(await cliOrgGrantAuthorityIsCurrent(
-          tx,
-          source.accountId,
-          source.orgId,
-          source.selectedSsoConnection,
-          source.selectedSsoOrganization,
-          source.selectedSsoActivation
-        ))
-      ) {
-        return { outcome: 'invalid_grant', feedEntries: [] };
-      }
-    } else if (source.orgId === null) {
-      return { outcome: 'invalid_grant', feedEntries: [] };
-    } else if (clientId === KILO_MOBILE_CLIENT_ID && source.scopes.includes(MOBILE_SCOPE)) {
-      if (
-        !(await selectedOrgSsoIsCurrent(
-          tx,
-          source.accountId,
-          source.orgId,
-          source.selectedSsoConnection,
-          source.selectedSsoOrganization,
-          source.selectedSsoActivation
-        ))
-      )
-        return { outcome: 'invalid_grant', feedEntries: [] };
-    } else if (
-      !(await selectedOrgAuthorityIsCurrent(tx, source.accountId, source.orgId, {
-        connection: source.selectedSsoConnection,
-        organization: source.selectedSsoOrganization,
-        activation: source.selectedSsoActivation,
-      }))
-    ) {
+    } else if (source.orgId !== null) {
+      // A CLI permission-policy code keeps the strict predicate it was issued under: one live
+      // connection with a verified domain, not merely a proof that names a live one.
+      const current = isCliOrgPermissionPolicy(source.clientId, source.orgId, source.scopes)
+        ? cliOrgAuthorityIsCurrent(authority, {
+            connection: source.selectedSsoConnection,
+            organization: source.selectedSsoOrganization,
+          })
+        : selectedOrgAuthorityIsCurrent(authority, {
+            connection: source.selectedSsoConnection,
+            organization: source.selectedSsoOrganization,
+          });
+      if (!current) return { outcome: 'invalid_grant', feedEntries: [] };
+    } else {
       return { outcome: 'invalid_grant', feedEntries: [] };
     }
   }
@@ -320,11 +304,10 @@ export async function exchangeCode(tx: UtsDb, input: ExchangeCodeInput): Promise
   if (
     binding.kind === 'third_party' &&
     code.orgId !== null &&
-    !(await selectedOrgAuthorityIsCurrent(tx, code.accountId, code.orgId, {
+    !selectedOrgAuthorityIsCurrent(authority, {
       connection: code.selectedSsoConnection,
       organization: code.selectedSsoOrganization,
-      activation: code.selectedSsoActivation,
-    }))
+    })
   ) {
     return { outcome: 'invalid_grant', feedEntries: [] };
   }
@@ -336,7 +319,7 @@ export async function exchangeCode(tx: UtsDb, input: ExchangeCodeInput): Promise
   }
   const chosen = selectTokenScopes(code.scopes, input);
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };
-  const { active, role } = await grantAuthority(tx, code.accountId, code.orgId);
+  const { active, role } = await grantAuthority(tx, code.accountId, authority);
   if (!active) return { outcome: 'invalid_grant', feedEntries: [] };
 
   if (!roleAllowsScopes(chosen.scopes, role)) return { outcome: 'invalid_scope', feedEntries: [] };

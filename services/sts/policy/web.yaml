@@ -233,6 +233,9 @@ environmentGrants:
       # only after the admin console's passkey step-up, and admitted by UTS for this workload in
       # production alone.
       - uts:keys.revoke-kid
+      # The credential-recovery clear (`POST /internal/recovery/clear`, 0051): the same staff
+      # action shape, clearing one account's quarantine after a refused authority sync.
+      - uts:recovery.clear
       - uts:browser-sessions.end
       # The D206 Web authority lifecycle writer and its readiness check: one
       # authority sync token for the outbox and holds, plus the subject-operation
@@ -308,7 +311,6 @@ environmentGrants:
       - ENKRYPT_API_KEY
       - EXA_API_KEY
       - FACTORY_DATABASE_URL
-      - GITHUB_ADMIN_STATS_TOKEN
       - GITHUB_APP_CLIENT_SECRET
       - GITHUB_APP_PRIVATE_KEY
       - GITHUB_APP_WEBHOOK_SECRET
@@ -335,7 +337,6 @@ environmentGrants:
       - OPENAI_CHATGPT_API_KEY
       - OPENAI_CLIENT_SECRET
       - OPENROUTER_API_KEY
-      - PAGES_DEV_AUTH_SECRET
       - POSTHOG_PERSONAL_API_KEY
       - POSTHOG_QUERY_API_KEY
       - PYLON_API_KEY

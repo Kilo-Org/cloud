@@ -13,6 +13,7 @@ import { IdentityStore, createUtsDb } from '../../src/db/client';
 import { type DeviceContext, type GrantStore, identityStoreGrants } from '../../src/grants/store';
 import { signInWithMethod } from '../../src/signin/identity-settlement';
 import { importAccountRows } from '../../src/subjects/account-import';
+import { requiredSsoOrganization } from '../../src/subjects/credential-authority';
 import { maintainSubjectOperationRows } from '../../src/subjects/maintenance-store';
 import type { FeedEntry } from '../../src/revocation/entries';
 import { identityStoreProviderSignIn } from '../../src/signin/providers/store';
@@ -26,7 +27,7 @@ import {
   insertGatePass,
   sqlStateOf,
 } from './harness';
-import { mirrorOrgsDirectory, mirrorSsoAuthority } from './sso-stub';
+import { mirrorAuthorityPorts, mirrorOrgsDirectory, mirrorSsoAuthority } from './sso-stub';
 
 /**
  * Identity import, authority sync and subject operations (migration 0014) through the Worker's own
@@ -49,10 +50,18 @@ beforeAll(async () => {
   subjects = identityStoreSubjects(store, undefined, undefined, false, {
     sso: mirrorSsoAuthority(owner),
   });
-  const importer = identityStoreSubjects(new IdentityStore(await db.connect('uts_import')));
+  const importer = identityStoreSubjects(
+    new IdentityStore(await db.connect('uts_import')),
+    undefined,
+    undefined,
+    false,
+    {
+      sso: mirrorSsoAuthority(owner),
+    }
+  );
   subjects.importAccount = importer.importAccount;
   signIn = identityStoreSignIn(store, mirrorSsoAuthority(owner));
-  grants = identityStoreGrants(store);
+  grants = identityStoreGrants(store, mirrorAuthorityPorts(owner));
 });
 afterAll(() => db.drop());
 
@@ -711,7 +720,7 @@ describe('credential removal authority', () => {
     expect(await accountRow(request.app_user_id)).toMatchObject({ status: 'active' });
   });
 
-  it('never asks the live authority about an inactive mirrored WorkOS connection', async () => {
+  it('does not count an inactive mirrored WorkOS connection as live SSO', async () => {
     const org = randomUUID();
     const workosOrg = `org_${randomUUID()}`;
     const connection = `conn_${randomUUID()}`;
@@ -745,16 +754,10 @@ describe('credential removal authority', () => {
       `UPDATE uts.sso_connections SET status = 'inactive' WHERE workos_connection_id = $1`,
       [connection]
     );
-    const asked: UtsSsoResolveRequest[] = [];
-    const mirrorOnly = identityStoreSubjects(new IdentityStore(app), undefined, undefined, false, {
-      sso: async input => {
-        asked.push(input);
-        return { outcome: 'retry' };
-      },
-    });
-    // The mirror knows the connection and says it is not active, so the live list may not revive it.
+    // The live authority serves no active connection for the organization, so the method proves
+    // nothing and the removal leaves the account without a usable way back in.
     expect(
-      await mirrorOnly.syncCredentialRemoval({
+      await subjects.syncCredentialRemoval({
         environment,
         workload,
         request: {
@@ -767,7 +770,6 @@ describe('credential removal authority', () => {
         },
       })
     ).toMatchObject({ outcome: 'refused', error: 'credential_recovery_required' });
-    expect(asked).toEqual([]);
     expect(await accountRow(request.app_user_id)).toMatchObject({ status: 'blocked' });
   });
 
@@ -841,7 +843,10 @@ describe('credential removal authority', () => {
     expect(await removeWith(off.store, kept.subject, kept.google, 10)).toMatchObject({
       outcome: 'applied',
     });
-    expect(off.asked).toEqual([{ kind: 'connection', workosConnectionId: served }]);
+    expect(off.asked).toEqual([
+      { kind: 'connection', workosConnectionId: served },
+      { kind: 'domain', domain: 'example.com' },
+    ]);
     expect(await accountRow(kept.subject)).toMatchObject({ status: 'active' });
 
     // A connection whose verified set does not name the mailbox's domain proves nothing about it.
@@ -855,7 +860,9 @@ describe('credential removal authority', () => {
 
     // A failed read never decides when a local method already keeps the account usable.
     const local = await unmirroredAccount(served, true);
-    const retried = authorityStore(() => ({ outcome: 'retry' }));
+    const retried = authorityStore(input =>
+      input.kind === 'domain' ? { outcome: 'not_found' } : { outcome: 'retry' }
+    );
     expect(await removeWith(retried.store, local.subject, local.google, 10)).toMatchObject({
       outcome: 'applied',
     });
@@ -863,7 +870,9 @@ describe('credential removal authority', () => {
 
     // Without a local method the same failed read is a retry, never a guess in either direction.
     const alone = await unmirroredAccount(served);
-    const unavailable = authorityStore(() => ({ outcome: 'retry' }));
+    const unavailable = authorityStore(input =>
+      input.kind === 'domain' ? { outcome: 'not_found' } : { outcome: 'retry' }
+    );
     await expect(
       removeWith(unavailable.store, alone.subject, alone.google, 10)
     ).rejects.toMatchObject({ sqlState: '40001' });
@@ -916,7 +925,10 @@ describe('credential removal authority', () => {
         },
       })
     ).toMatchObject({ outcome: 'applied' });
-    expect(asked).toEqual([{ kind: 'connection', workosConnectionId: connection }]);
+    expect(asked).toEqual([
+      { kind: 'connection', workosConnectionId: connection },
+      { kind: 'domain', domain: 'personal.example' },
+    ]);
     expect(await accountRow(request.app_user_id)).toMatchObject({ status: 'active' });
   });
 
@@ -1254,7 +1266,11 @@ describe('credential removal authority', () => {
         },
         rpId: 'localhost',
       },
-      false
+      false,
+      {
+        required: await requiredSsoOrganization(mirrorSsoAuthority(owner), request.primary_email),
+        authority: null,
+      }
     );
     expect(await removal(id, method, 1)).toMatchObject({
       outcome: 'refused',
@@ -1329,7 +1345,7 @@ describe('uts.import_account', () => {
       revoked_before: null,
     });
     const methods = await owner.query<{ provider: string; added_at: Date; sso: boolean }>(
-      `SELECT provider::text, added_at, sso_connection_id IS NOT NULL AS sso FROM uts.sign_in_methods
+      `SELECT provider::text, added_at, workos_connection_id IS NOT NULL AS sso FROM uts.sign_in_methods
        WHERE account_id = $1 ORDER BY provider`,
       [request.app_user_id]
     );

@@ -6,15 +6,14 @@ import {
   accounts,
   deviceSessions,
   dpopProofs,
-  orgMemberships,
-  orgSsoPolicies,
   refreshGrants as refreshGrantsTable,
-  ssoConnections,
   thirdPartyClients,
   thirdPartyConsents,
   thirdPartyGrantFamilies as thirdPartyGrantFamiliesTable,
   thirdPartyRefreshTokens as thirdPartyRefreshTokensTable,
 } from '../db/schema';
+import type { OrgAuthorityAnswer } from '../sso-authority/ports';
+import { orgAuthorityIsMember, orgAuthorityRole } from '../subjects/selected-sso';
 
 const refreshGrants = alias(refreshGrantsTable, 'grant_row');
 const thirdPartyGrantFamilies = alias(thirdPartyGrantFamiliesTable, 'family');
@@ -24,23 +23,21 @@ const thirdPartyRefreshTokens = alias(thirdPartyRefreshTokensTable, 'token');
  * The account and its active membership of `orgId`, without any SSO judgement: an SSO sign-in for
  * another organization cannot stand in for this one, so callers verify the selected organization's
  * authority through `browserSessionSatisfiesOrgSso` (a browser session) or
- * `selectedOrgAuthorityIsCurrent` (a stored proof).
+ * `selectedOrgAuthorityIsCurrent` (a stored proof). Both come from the authority read the caller
+ * hoisted before its transaction.
  */
-export async function grantAuthority(tx: UtsDb, accountId: string, orgId: string | null) {
+export async function grantAuthority(
+  tx: UtsDb,
+  accountId: string,
+  authority: OrgAuthorityAnswer | null
+) {
   const [account] = await tx
     .select({ status: accounts.status })
     .from(accounts)
     .where(eq(accounts.id, accountId));
-  const [member] =
-    orgId === null
-      ? []
-      : await tx
-          .select({ status: orgMemberships.status, role: orgMemberships.role })
-          .from(orgMemberships)
-          .where(and(eq(orgMemberships.accountId, accountId), eq(orgMemberships.orgId, orgId)));
   return {
-    active: account?.status === 'active' && (orgId === null || member?.status === 'active'),
-    role: member?.role ?? null,
+    active: account?.status === 'active' && orgAuthorityIsMember(authority),
+    role: orgAuthorityRole(authority),
   };
 }
 
@@ -130,31 +127,11 @@ export async function readFirstPartyRefresh(tx: UtsDb, tokenHash: Uint8Array, lo
         gt(refreshGrants.expiresAt, sql`now()`),
         gt(refreshGrants.idleExpiresAt, sql`now()`)
       )})`,
-      orgAllowed: sql<boolean>`(${refreshGrants.orgId} IS NULL OR (
-      ${orgMemberships.status} IS NOT DISTINCT FROM 'active'
-      AND (${orgSsoPolicies.enforcement} IS DISTINCT FROM 'required' OR EXISTS (
-        SELECT 1 FROM ${ssoConnections}
-        WHERE ${ssoConnections.orgId} = ${refreshGrants.orgId}
-          AND ${ssoConnections.status} = 'active'
-          AND ${ssoConnections.workosConnectionId} = ${refreshGrants.selectedSsoConnection}
-          AND ${ssoConnections.workosOrganizationId} = ${refreshGrants.selectedSsoOrganization}
-          AND ${ssoConnections.selectedSsoActivation} = ${refreshGrants.selectedSsoActivation}
-      ))
-    ))`,
-      role: orgMemberships.role,
       due: sql<boolean>`${refreshGrants.lastUsedAt} < now() - interval '1 hour'`,
     })
     .from(refreshGrants)
     .innerJoin(deviceSessions, eq(deviceSessions.id, refreshGrants.deviceSessionId))
     .innerJoin(accounts, eq(accounts.id, refreshGrants.accountId))
-    .leftJoin(
-      orgMemberships,
-      and(
-        eq(orgMemberships.orgId, refreshGrants.orgId),
-        eq(orgMemberships.accountId, refreshGrants.accountId)
-      )
-    )
-    .leftJoin(orgSsoPolicies, eq(orgSsoPolicies.orgId, refreshGrants.orgId))
     .where(sql`${refreshGrants.tokenHash} = ${tokenHash}`);
   const [row] = await (lock ? query.for('no key update', { of: refreshGrants }) : query);
   return row;
@@ -179,19 +156,7 @@ export async function readThirdPartyRefresh(tx: UtsDb, tokenHash: Uint8Array, lo
       AND ${thirdPartyGrantFamilies.expiresAt} > now()
       AND ${thirdPartyConsents.status} = 'active'
       AND ${accounts.status} = 'active'
-      AND (SELECT client.status FROM ${thirdPartyClients} AS client WHERE client.client_id = ${thirdPartyGrantFamilies.clientId}) = 'active'
-      AND (${thirdPartyGrantFamilies.orgId} IS NULL OR (
-        (SELECT membership.status FROM ${orgMemberships} AS membership
-          WHERE membership.org_id = ${thirdPartyGrantFamilies.orgId} AND membership.account_id = ${thirdPartyGrantFamilies.accountId}) IS NOT DISTINCT FROM 'active'
-        AND ((SELECT policy.enforcement FROM ${orgSsoPolicies} AS policy
-          WHERE policy.org_id = ${thirdPartyGrantFamilies.orgId}) IS DISTINCT FROM 'required' OR EXISTS (
-          SELECT 1 FROM ${ssoConnections}
-          WHERE ${ssoConnections.orgId} = ${thirdPartyGrantFamilies.orgId}
-            AND ${ssoConnections.status} = 'active'
-            AND ${ssoConnections.workosConnectionId} = ${thirdPartyGrantFamilies.selectedSsoConnection}
-            AND ${ssoConnections.workosOrganizationId} = ${thirdPartyGrantFamilies.selectedSsoOrganization}
-        ))
-      )))`,
+      AND (SELECT client.status FROM ${thirdPartyClients} AS client WHERE client.client_id = ${thirdPartyGrantFamilies.clientId}) = 'active')`,
     })
     .from(thirdPartyRefreshTokens)
     .innerJoin(

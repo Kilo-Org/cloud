@@ -29,7 +29,13 @@ export type EffectiveOrganizationSsoPolicy =
 
 export type SsoDomainAuthority =
   | { status: 'not_required'; domain: string }
-  | { status: 'required'; domain: string; sourceOrganizationId: string }
+  | {
+      status: 'required';
+      domain: string;
+      sourceOrganizationId: string;
+      /** The WorkOS organization the claiming app organization is bound to, if any. */
+      workosOrganizationId: string | null;
+    }
   | {
       status: 'misconfigured';
       domain: string;
@@ -42,13 +48,18 @@ export type SsoAuthorityRow = {
   /** `lower(domain)` as PostgreSQL computed it; the key every authority decision buckets by. */
   matchedDomain: string;
   parentOrganizationId: string | null;
+  workosOrganizationId: string | null;
 };
 
 export type DomainAuthorityMatch =
   | { status: 'unmatched' }
   | { status: 'ambiguous' }
   | { status: 'conflicting_child_policy' }
-  | { status: 'authoritative'; sourceOrganizationId: string };
+  | {
+      status: 'authoritative';
+      sourceOrganizationId: string;
+      workosOrganizationId: string | null;
+    };
 
 /**
  * The domain-authority rule, decided from the live organizations that claim the
@@ -57,7 +68,7 @@ export type DomainAuthorityMatch =
  * only for the organization it was read from, when the caller names one.
  */
 export function decideDomainAuthority(
-  matches: readonly Pick<SsoAuthorityRow, 'id' | 'parentOrganizationId'>[],
+  matches: readonly Pick<SsoAuthorityRow, 'id' | 'parentOrganizationId' | 'workosOrganizationId'>[],
   expectedSourceOrganizationId?: string
 ): DomainAuthorityMatch {
   if (matches.length > 1) {
@@ -77,7 +88,11 @@ export function decideDomainAuthority(
     return { status: 'ambiguous' };
   }
 
-  return { status: 'authoritative', sourceOrganizationId: match.id };
+  return {
+    status: 'authoritative',
+    sourceOrganizationId: match.id,
+    workosOrganizationId: match.workosOrganizationId,
+  };
 }
 
 /** An organization row together with its parent, as the policy decision reads them. */

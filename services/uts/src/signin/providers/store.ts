@@ -17,9 +17,11 @@ import {
   type OrgsDirectory,
   type SsoAuthority,
   orgMembershipOf,
+  resolveOrgAuthorityOrNull,
   ssoAuthorityForConnection,
   ssoAuthorityForDomain,
 } from '../../sso-authority/ports';
+import { sessionAccountIdByToken } from '../../sso-authority/prefetch';
 import {
   type MembershipCheck,
   type SsoDecision,
@@ -435,14 +437,29 @@ export function identityStoreProviderSignIn(
   sso: SsoAuthority | null,
   ports: ProviderSignInPorts = {}
 ): ProviderSignInStore {
-  // The authority of a path that must observe Web's current answer: a card's POST, its start and
-  // the callback's verification never serve a memoized result.
   const freshSso = ports.freshSso ?? sso;
   const orgs = ports.orgs ?? null;
+  /** The CLI organization's live authority, read before the flow's transaction. */
+  const cliAuthorityOf = async (
+    binding: (CliOrgSsoBinding & { sessionTokenHash: Uint8Array | null }) | undefined
+  ) => {
+    if (binding === undefined) return null;
+    const { sessionTokenHash, orgId } = binding;
+    if (sessionTokenHash === null) return null;
+    const accountId = await store.drizzle(db => sessionAccountIdByToken(db, sessionTokenHash));
+    return accountId === null || orgs === null || freshSso === null
+      ? null
+      : await resolveOrgAuthorityOrNull({ orgs, sso: freshSso }, accountId, orgId);
+  };
+  // The authority of a path that must observe Web's current answer: a card's POST, its start and
+  // the callback's verification never serve a memoized result.
   return {
     startFlow: async input => {
       const authority = await startAuthority(freshSso, input);
-      return await store.transaction(tx => startFlow(tx, input, authority));
+      const cliAuthority = await cliAuthorityOf(
+        input.intent.kind === 'sign_in' ? input.intent.cliOrgSso : undefined
+      );
+      return await store.transaction(tx => startFlow(tx, input, authority, cliAuthority));
     },
     ssoDispatchOf: async domain => (sso === null ? 'none' : await ssoDispatchOf(sso, domain)),
     ssoConnectionCard: async connectionId =>
@@ -470,8 +487,9 @@ export function identityStoreProviderSignIn(
         input.provider === 'workos' && authority?.kind === 'ok'
           ? await importedMembership(store, orgs, input, authority)
           : null;
+      const cliAuthority = await cliAuthorityOf(input.cliOrgSso);
       return store.transaction(tx =>
-        completeFlow(tx, { ...input, authority, sso: ssoDecision, membership })
+        completeFlow(tx, { ...input, authority, sso: ssoDecision, membership }, cliAuthority)
       );
     },
     localSignInOwner: (provider, subject) =>

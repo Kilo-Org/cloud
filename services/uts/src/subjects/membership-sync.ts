@@ -3,6 +3,8 @@ import { writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import {
   absentMembershipReceipts,
+  authorityHoldEffects,
+  authorityHolds,
   notices,
   orgBotKeys,
   orgMemberships,
@@ -176,6 +178,27 @@ export async function syncOrgMembership(tx: UtsDb, input: MembershipSyncInput) {
   if (absent) {
     if (absent.subject !== subject || !absent.matches) rejectAuthorityEffect('22023');
     return { outcome: 'no_subject' as const, feedEntries: [] };
+  }
+  // A committed hold already carries the subject's authority. A mirror snapshot may keep its own
+  // row current only when it asks for the state that hold applied; any other change needs a new
+  // hold, so the fence in beginAuthorityEffect still refuses it.
+  const {
+    rows: [guard],
+  } = await tx.execute<{ planned: boolean; committed: boolean }>(sql`
+    SELECT EXISTS (SELECT 1 FROM ${authorityHoldEffects} WHERE operation_id = ${operationId}) AS planned,
+      EXISTS (SELECT 1 FROM ${authorityHolds} WHERE subject = ${subject} AND state = 'committed') AS committed
+  `);
+  if (guard?.committed && !guard.planned) {
+    const [current] = await tx
+      .select({ role: orgMemberships.role, status: orgMemberships.status })
+      .from(orgMemberships)
+      .where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.accountId, subject)));
+    const unchanged =
+      current !== undefined &&
+      (role === null
+        ? current.status === 'removed'
+        : current.status === 'active' && current.role === role);
+    if (unchanged) return { outcome: 'already_applied' as const, feedEntries: [] };
   }
   const kind = 'membership';
   const effect = await beginAuthorityEffect(tx, {

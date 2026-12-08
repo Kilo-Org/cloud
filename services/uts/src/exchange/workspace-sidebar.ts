@@ -10,6 +10,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { withIdentityStore } from '../db/client';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
+import { resolveOrgAuthorityOrNull } from '../sso-authority/ports';
 import { readBoundedText } from '../request-body';
 import { jsonResponse } from '../responses';
 import { verifySubject } from './endpoint';
@@ -84,8 +85,13 @@ export async function handleWorkspaceSidebarGrant(
       input.operation.childSessionId === parent.workspaceSessionId
     )
       return oauthError('invalid_grant', 403);
+    const authority = await resolveOrgAuthorityOrNull(
+      deps.ports,
+      parent.ownerId,
+      parent.organizationId
+    );
     const row = await withIdentityStore(deps.connectionString, deps.ctx, store =>
-      sidebarGrant(store, deps.config.environment, input, source)
+      sidebarGrant(store, deps.config.environment, input, source, authority)
     );
     if (input.action === 'revoke') return new Response(null, { status: 204 });
     const issuedAt = Math.floor(Date.now() / 1000);

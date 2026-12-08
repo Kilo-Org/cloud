@@ -13,8 +13,13 @@ import {
 } from '../db/client';
 import { accounts, browserSessions, thirdPartyClients, thirdPartyConsents } from '../db/schema';
 import type { FeedEntry } from '../revocation/entries';
+import { requiresSelectedOrgProof } from '../sso-authority/prefetch';
 import type { OrgsDirectory, SsoAuthority } from '../sso-authority/ports';
-import { orgsListOf } from '../sso-authority/ports';
+import {
+  type OrgAuthorityAnswer,
+  orgsListOf,
+  resolveOrgAuthorityOrNull,
+} from '../sso-authority/ports';
 import { selectedOrgSsoFromBrowser } from '../subjects/selected-sso';
 import { consentOrgAllowed, grantConsent, withdrawConsent } from './consent-store';
 import type { ClientMetadata } from './metadata';
@@ -134,6 +139,23 @@ const clientFields = {
 };
 
 const clientFresh = gt(thirdPartyClients.cacheExpiresAt, sql`now()`);
+
+/**
+ * One account's live authority in one organization, read before a consent statement's
+ * transaction. Without both ports there is no answer, and only a request that names no
+ * organization can proceed.
+ */
+function consentAuthority(
+  orgs: OrgsDirectory | null,
+  sso: SsoAuthority | null,
+  accountId: string | null,
+  orgId: string | null,
+  requireSsoAuthority = false
+): Promise<OrgAuthorityAnswer | null> {
+  return accountId === null || orgId === null || orgs === null || sso === null
+    ? Promise.resolve(null)
+    : resolveOrgAuthorityOrNull({ orgs, sso }, accountId, orgId, { requireSsoAuthority });
+}
 
 function cacheWindow(cacheSeconds: number) {
   if (!Number.isInteger(cacheSeconds) || cacheSeconds < 300 || cacheSeconds > 86400) {
@@ -266,13 +288,15 @@ export function identityStoreThirdParty(
         const browser = input.selectedOrganizationBrowser;
         const orgId = input.orgId;
         if (input.scopes.length !== 1 || orgId === null || browser === undefined) return null;
+        const authority = await consentAuthority(orgs, sso, input.accountId, orgId, true);
         return store.transaction(async tx => {
           const proof = await selectedOrgSsoFromBrowser(
             tx,
+            authority,
             browser.sessionId,
             input.accountId,
-            orgId,
-            browser.authTime.toISOString()
+            browser.authTime.toISOString(),
+            orgId
           );
           if (!proof) return null;
           const { rows } = await tx.execute(sql`SELECT id FROM ${thirdPartyConsents}
@@ -345,7 +369,14 @@ export function identityStoreThirdParty(
           ssoOrganizationId: session?.ssoOrganizationId ?? null,
         },
       });
-      return await store.transaction(tx => grantConsent(tx, input, orgAllowed));
+      const authority = await consentAuthority(
+        orgs,
+        sso,
+        session?.accountId ?? null,
+        input.orgId,
+        requiresSelectedOrgProof(input.scopes)
+      );
+      return await store.transaction(tx => grantConsent(tx, input, orgAllowed, authority));
     },
 
     async listConsents(sessionTokenHash) {

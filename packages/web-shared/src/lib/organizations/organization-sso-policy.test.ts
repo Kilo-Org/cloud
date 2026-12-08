@@ -52,6 +52,20 @@ describe('organization SSO policy', () => {
     });
   });
 
+  test("reads the claiming organization's WorkOS binding", async () => {
+    const organization = await createOrganization(
+      { name: 'Bound SSO Organization', external_org_id: 'org_sso_policy_fixture' },
+      ['bound.example.com']
+    );
+
+    await expect(resolveSsoAuthorityForDomain('bound.example.com')).resolves.toEqual({
+      status: 'required',
+      domain: 'bound.example.com',
+      sourceOrganizationId: organization.id,
+      workosOrganizationId: 'org_sso_policy_fixture',
+    });
+  });
+
   test('resolves every claimed domain of a direct organization', async () => {
     const organization = await createOrganization({ name: 'Multi Domain Organization' }, [
       'beta.example.com',
@@ -69,6 +83,7 @@ describe('organization SSO policy', () => {
       status: 'required',
       domain: 'beta.example.com',
       sourceOrganizationId: organization.id,
+      workosOrganizationId: null,
     });
   });
 
@@ -196,6 +211,7 @@ describe('organization SSO policy', () => {
       status: 'required',
       domain: 'released-domain.example.com',
       sourceOrganizationId: organization.id,
+      workosOrganizationId: null,
     });
 
     await db
@@ -421,6 +437,7 @@ describe('organization SSO policy', () => {
       status: 'required',
       domain: 'example.com',
       sourceOrganizationId: organization.id,
+      workosOrganizationId: null,
     };
     expect(authorities.get('EXAMPLE.com')).toEqual(required);
     expect(authorities.get('example.com')).toEqual(required);
@@ -452,6 +469,7 @@ describe('organization SSO policy', () => {
       status: 'required',
       domain: 'example.οσ',
       sourceOrganizationId: organization.id,
+      workosOrganizationId: null,
     });
   });
 });

@@ -5,10 +5,10 @@ import type { KiloApiUtsScope } from '@kilocode/web-shared/lib/user/kilo-api-bea
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { presentedUtsScope } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
 import { utsSignedOrganizationId } from '@/lib/trpc/uts-signed-organization';
-import type { Organization, User } from '@kilocode/db/schema';
+import { organizations, type Organization, type User } from '@kilocode/db/schema';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { eq } from 'drizzle-orm';
 import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import { readOrganizationAuthorityBinding } from '@kilocode/web-shared/lib/uts-bff/web-organization-authority-hold';
 import { NextResponse } from 'next/server';
 import type { AdminAccessSurface } from '@kilocode/web-shared/lib/admin/admin-access-log';
 import type { AdminNetworkDenialReason } from '@kilocode/web-shared/lib/admin/admin-network';
@@ -140,8 +140,11 @@ async function membershipSnapshot(tx: DrizzleTransaction, userId: string, organi
   const policy = await resolveEffectiveOrganizationSsoPolicy(member.organization.id, tx);
   if (policy.status !== 'required') return { memberRows, membershipSso: { status: policy.status } };
 
-  const binding = await readOrganizationAuthorityBinding(policy.sourceOrganizationId, tx);
-  const workosOrganizationId = binding?.workosOrganizationId;
+  const [source] = await tx
+    .select({ workosOrganizationId: organizations.external_org_id })
+    .from(organizations)
+    .where(eq(organizations.id, policy.sourceOrganizationId));
+  const workosOrganizationId = source?.workosOrganizationId;
   const membershipSso: MembershipSso = workosOrganizationId
     ? { status: 'required', workosOrganizationId }
     : { status: 'misconfigured' };

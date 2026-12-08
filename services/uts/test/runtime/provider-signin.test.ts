@@ -195,6 +195,85 @@ it('takes the same browser account through target WorkOS before binding CLI orga
   ).toEqual(refused);
 });
 
+it('re-renders a CLI SSO confirmation whose activation hash predates the deploy', async () => {
+  const orgId = crypto.randomUUID();
+  const mirrorActivation = crypto.randomUUID();
+  const localActivation = crypto.randomUUID();
+  const before: BrowserSession = {
+    sessionId: crypto.randomUUID(),
+    accountId: 'oauth/expected-account',
+    amr: ['passkey'],
+    authTime: new Date(),
+  };
+  const callback = 'http://127.0.0.1:4100/callback';
+  const requestPath = `/authorize?${new URLSearchParams({
+    client_id: 'kilo-cli',
+    org: orgId,
+    scope: KILO_API_UTS_SCOPES.permissionPolicyRead,
+    state: 'cli-state',
+  }).toString()}`;
+  const pending: PendingAuthorization = {
+    client: {
+      kind: 'first_party',
+      redirectKind: 'loopback',
+      clientClass: 'desktop',
+      clientId: 'kilo-cli',
+      name: 'Kilo CLI',
+    },
+    redirectUri: callback,
+    orgHint: orgId,
+    audiences: ['kilo-api'],
+    scopes: [KILO_API_UTS_SCOPES.permissionPolicyRead],
+  };
+  const oldCookie = `${SESSION_COOKIE}=${'B'.repeat(43)}`;
+  const request = (confirmation?: string) =>
+    new Request(new URL(requestPath, ISSUER), {
+      headers: { Cookie: oldCookie, Origin: ISSUER, 'CF-Connecting-IP': '203.0.113.221' },
+      ...(confirmation === undefined ? {} : { method: 'POST', body: confirmation }),
+    });
+  const confirmationOf = async (response: Response) =>
+    /name="confirmation" value="([^"]+)"/.exec(await response.text())?.[1] ?? '';
+  let preflight: CliOrgPreflight = {
+    kind: 'needs_sso',
+    activation: mirrorActivation,
+    session: before,
+  };
+  const signIn = fakeSignIn({ cliOrgPreflight: async () => preflight });
+  const { methods, calls } = methodsWith({
+    startFlow: async () => ({ outcome: 'started', workosConnectionId: 'conn_target' }),
+  });
+  const handoff = signInHandoff({ ...signIn.deps, methods }, null);
+
+  // A PR 2a worker rendered the form: its confirmation token hashes the mirror activation.
+  const rendered = await handoff(request(), pending);
+  if (rendered.status !== 'interaction') throw new Error('expected SSO card');
+  const stale = await confirmationOf(rendered.response);
+  // The POST runs on PR 2b, which derives its own marker: the token no longer matches, and the
+  // current form comes back instead of a terminal refusal, without approving anything.
+  preflight = { kind: 'needs_sso', activation: localActivation, session: before };
+  const recovered = await handoff(
+    request(new URLSearchParams({ confirmation: stale }).toString()),
+    pending
+  );
+  if (recovered.status !== 'interaction') throw new Error('expected the current SSO card');
+  const fresh = await confirmationOf(recovered.response);
+  expect(fresh).not.toBe(stale);
+  expect(fresh).not.toBe('');
+  expect(calls).toEqual([]);
+  // Submitting the re-rendered confirmation starts the organization's SSO flow.
+  const started = await handoff(
+    request(new URLSearchParams({ confirmation: fresh }).toString()),
+    pending
+  );
+  expect(started.status).toBe('interaction');
+  expect(calls[0]).toMatchObject({
+    method: 'startFlow',
+    input: {
+      intent: { cliOrgSso: { orgId, activation: localActivation, sessionId: before.sessionId } },
+    },
+  });
+});
+
 it('separates an unverified mailbox from unavailable sign-up and masks a collision', async () => {
   const destination = `/authorize?${new URLSearchParams({
     client_id: 'kilo-web',

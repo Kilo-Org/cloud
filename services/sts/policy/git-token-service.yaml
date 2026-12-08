@@ -36,6 +36,9 @@ secrets:
   - GITLAB_CLIENT_SECRET
   - BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY
   - USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY
+  # Optional decrypt-only ring from an earlier user-token wrapping key. Provision it beside a
+  # wrapping-key rotation; an absent value yields no slots and the active key still decrypts.
+  - USER_GITHUB_APP_TOKEN_DECRYPT_PRIVATE_KEYS
 audiences:
   - github-egress-rest
   - github-egress-git

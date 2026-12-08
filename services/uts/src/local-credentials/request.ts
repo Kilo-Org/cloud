@@ -2,6 +2,7 @@ import { UTS_SANDBOX_WORKLOAD } from '@kilocode/uts-contracts';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import type { UtsConfig } from '../env';
 import { jsonResponse } from '../responses';
+import type { AuthorityPorts } from '../sso-authority/ports';
 import type { ServiceTokenVerifier } from '../subjects/service-tokens';
 
 export type LocalCredentialDeps = {
@@ -9,6 +10,7 @@ export type LocalCredentialDeps = {
   context: ExecutionContext;
   callers: ServiceTokenVerifier;
   connectionString: string | null;
+  ports: AuthorityPorts;
 };
 
 export const localCredentialUnavailable = () =>

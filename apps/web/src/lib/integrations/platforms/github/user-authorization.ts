@@ -2,7 +2,7 @@ import 'server-only';
 
 import { Octokit } from '@octokit/rest';
 import { captureException } from '@sentry/nextjs';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users, user_github_app_tokens } from '@kilocode/db/schema';
@@ -18,6 +18,7 @@ import {
 } from './user-authorization-client';
 import { encryptUserGithubTokenEnvelope } from './user-token-envelope';
 import { storeGitHubIdentity } from './identity-store';
+import { isGitHubUserSigningKeyEnabled } from './personal-commit-signing';
 import {
   GitHubIdentityConflictError,
   isExpiredProvidedToken,
@@ -208,9 +209,14 @@ export async function getGitHubUserAuthorizationStatus(kiloUserId: string) {
       authorizationId: user_github_app_tokens.id,
       credentialVersion: user_github_app_tokens.credential_version,
       githubLogin: user_github_app_tokens.github_login,
+      githubUserId: user_github_app_tokens.github_user_id,
       revokedAt: user_github_app_tokens.revoked_at,
       credentialSource: user_github_app_tokens.credential_source,
       expiresAt: user_github_app_tokens.access_token_expires_at,
+      connectionGeneration: user_github_app_tokens.connection_generation,
+      signingKeyVersion: user_github_app_tokens.signing_key_version,
+      signingPublicKey: user_github_app_tokens.signing_public_key,
+      signingKeyUpdatedAt: user_github_app_tokens.signing_key_updated_at,
     })
     .from(kilocode_users)
     .leftJoin(
@@ -226,11 +232,32 @@ export async function getGitHubUserAuthorizationStatus(kiloUserId: string) {
   const expired = isExpiredProvidedToken(row.credentialSource, row.expiresAt);
   const connected = row.authorizationId !== null && row.revokedAt === null && !expired;
   return {
-    ...row,
+    authorizationId: row.authorizationId,
+    credentialVersion: row.credentialVersion,
+    githubLogin: row.githubLogin,
+    revokedAt: row.revokedAt,
+    credentialSource: row.credentialSource,
     expiresAt: row.expiresAt ? new Date(row.expiresAt).toISOString() : null,
     connected,
     revoked: row.revokedAt !== null || expired,
     grantBound: connected && (await githubForgeGrantBound(kiloUserId)),
+    // Connections made before the generation column existed cannot receive a
+    // signing grant until the user connects again.
+    reconnectRequired: row.authorizationId !== null && row.connectionGeneration === null,
+    signingKeyVersion: row.signingKeyVersion ?? 0,
+    signingKeyEnabled: isGitHubUserSigningKeyEnabled(kiloUserId),
+    signingKey: row.signingPublicKey
+      ? {
+          publicKey: row.signingPublicKey,
+          updatedAt: row.signingKeyUpdatedAt
+            ? new Date(row.signingKeyUpdatedAt).toISOString()
+            : null,
+        }
+      : null,
+    commitEmail:
+      row.githubUserId && row.githubLogin
+        ? `${row.githubUserId}+${row.githubLogin}@users.noreply.github.com`
+        : null,
   };
 }
 
@@ -274,7 +301,15 @@ export async function revokeStoredGitHubUserAuthorization(
   if (appType !== 'standard') return null;
   const [authorization] = await db
     .update(user_github_app_tokens)
-    .set({ revoked_at: new Date().toISOString(), revocation_reason: reason })
+    .set({
+      revoked_at: new Date().toISOString(),
+      revocation_reason: reason,
+      // A later same-account reconnect must not silently reactivate the old key.
+      signing_key_encrypted: null,
+      signing_public_key: null,
+      signing_key_updated_at: null,
+      signing_key_version: sql`${user_github_app_tokens.signing_key_version} + 1`,
+    })
     .where(
       and(
         eq(user_github_app_tokens.github_user_id, githubUserId),

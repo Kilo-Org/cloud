@@ -11,6 +11,7 @@ import { IdentityStore, IdentityStoreError } from '../../src/db/client';
 import { maintainAttestationRows } from '../../src/attest/statements';
 import { type GrantStore, identityStoreGrants } from '../../src/grants/store';
 import { TestDatabase, insertAccount, sqlStateOf } from './harness';
+import { mirrorAuthorityPorts } from './sso-stub';
 
 /** The SQLSTATE a statement through the Worker's store fails with. */
 async function storeStateOf(work: () => Promise<unknown>): Promise<string | undefined> {
@@ -41,7 +42,7 @@ beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
   app = await db.connect('uts_app_a');
-  grants = identityStoreGrants(new IdentityStore(app));
+  grants = identityStoreGrants(new IdentityStore(app), mirrorAuthorityPorts(owner));
   attestations = identityStoreAttestations(new IdentityStore(app));
 });
 afterAll(() => db.drop());

@@ -448,6 +448,7 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
       status: 'required',
       domain: 'example.com',
       sourceOrganizationId: 'sso-org',
+      workosOrganizationId: null,
     });
 
     const result = await signIn({
@@ -478,6 +479,7 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
       status: 'required',
       domain: 'example.com',
       sourceOrganizationId: 'sso-org',
+      workosOrganizationId: null,
     });
 
     const result = await signIn({
@@ -523,6 +525,7 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
       status: 'required',
       domain: 'example.com',
       sourceOrganizationId: organization.id,
+      workosOrganizationId: null,
     });
     mockGetAccountLinkingSession.mockResolvedValueOnce({
       existingUserId: owner.id,
@@ -549,6 +552,7 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
       status: 'required',
       domain: 'example.com',
       sourceOrganizationId: organization.id,
+      workosOrganizationId: null,
     });
     mockGetAccountLinkingSession.mockResolvedValueOnce({
       existingUserId: owner.id,
@@ -592,6 +596,7 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
       status: 'required',
       domain: 'example.com',
       sourceOrganizationId: organization.id,
+      workosOrganizationId: null,
     });
     mockGetAccountLinkingSession.mockResolvedValueOnce({
       existingUserId: owner.id,
@@ -965,6 +970,7 @@ describe('Claude explicit linking persistence', () => {
       status: 'required',
       domain: 'example.com',
       sourceOrganizationId: ssoOrganizationId,
+      workosOrganizationId: null,
     });
   });
 

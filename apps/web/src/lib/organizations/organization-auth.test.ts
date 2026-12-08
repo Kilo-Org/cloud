@@ -3,6 +3,7 @@ import { getAuthorizedOrgContext } from './organization-auth';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   organization_memberships,
+  organization_sso_domains,
   organizations,
   support_access_grant_events,
   support_access_grants,
@@ -418,6 +419,46 @@ describe('getAuthorizedOrgContext', () => {
         expect(result.data.user).toEqual({ ...regularUser, role: 'owner' });
         expect(result.data.organization.id).toBe(testOrganizationId);
       }
+    });
+
+    test("reports the claiming organization's WorkOS binding for its SSO policy", async () => {
+      const regularUser = await insertTestUser({ is_admin: false });
+      await db.insert(organization_memberships).values({
+        organization_id: testOrganizationId,
+        kilo_user_id: regularUser.id,
+        role: 'member',
+        invited_by: 'test-admin',
+      });
+      const mockGetUserFromAuth: typeof getUserFromAuth = async () => ({
+        user: regularUser,
+        authFailedResponse: null,
+      });
+      const membershipSso = async () => {
+        const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+          getUserFromAuthOverride: mockGetUserFromAuth,
+          includeMembershipSso: true,
+        });
+        if (!result.success) throw new Error('expected an authorized context');
+        return result.data.membershipSso;
+      };
+
+      await expect(membershipSso()).resolves.toEqual({ status: 'not_required' });
+
+      await db.insert(organization_sso_domains).values({
+        organization_id: testOrganizationId,
+        domain: 'bindings.example.test',
+      });
+      // The domain requires SSO, but the organization records no WorkOS binding.
+      await expect(membershipSso()).resolves.toEqual({ status: 'misconfigured' });
+
+      await db
+        .update(organizations)
+        .set({ external_org_id: 'org_binding_fixture' })
+        .where(eq(organizations.id, testOrganizationId));
+      await expect(membershipSso()).resolves.toEqual({
+        status: 'required',
+        workosOrganizationId: 'org_binding_fixture',
+      });
     });
 
     test('should deny non-admin users with wrong role when roles are specified', async () => {

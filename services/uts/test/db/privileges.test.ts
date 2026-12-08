@@ -1469,6 +1469,7 @@ describe('functions', () => {
     );
     expect(result.rows).toEqual([
       { routine: 'anonymous_writer', grantee: 'uts_app' },
+      { routine: 'clear_credential_recovery', grantee: 'uts_kid_revoker' },
       { routine: 'end_long_transactions', grantee: 'uts_app' },
       { routine: 'exempt_code_attestation', grantee: 'uts_app' },
       { routine: 'feed_entries_of_statement', grantee: 'uts_app' },
@@ -1512,6 +1513,7 @@ describe('functions', () => {
       'uts.check_workflow_source_binding()',
       'uts.check_worktree_issue_not_retired()',
       'uts.check_worktree_retirement_binding()',
+      'uts.clear_credential_recovery(text,text,uuid,bigint,text,text)',
       'uts.clear_deleted_absent_membership_receipts()',
       'uts.clear_deleted_pending_mailbox_move()',
       'uts.deny_bot_runtime_reopening()',

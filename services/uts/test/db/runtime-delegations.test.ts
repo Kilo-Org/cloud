@@ -91,6 +91,7 @@ import {
   insertDeviceSession,
   randomHash,
 } from './harness';
+import { mirrorAuthorityPorts } from './sso-stub';
 
 async function waitForAppLock(type: 'advisory' | 'transactionid') {
   await vi.waitFor(
@@ -134,7 +135,11 @@ type Enrollment = {
 };
 
 async function enroll(input: Enrollment) {
-  const created = await workSources(db.url('uts_app_a'), context).create({
+  const created = await workSources(
+    db.url('uts_app_a'),
+    context,
+    mirrorAuthorityPorts(owner)
+  ).create({
     environment,
     handleHash: input.hash,
     assertion: {
@@ -209,7 +214,7 @@ const pepper = (id: string, bundle: UtsSecrets = cachedBundle) =>
 beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
-  store = runtimeDelegations(db.url('uts_app_a'), context);
+  store = runtimeDelegations(db.url('uts_app_a'), context, mirrorAuthorityPorts(owner));
 });
 afterAll(async () => {
   await Promise.all(waits);
@@ -285,7 +290,7 @@ async function exchange(
   if (resource === undefined || resource === null)
     throw new Error('missing gateway fixture origin');
   let grantCalls = 0;
-  const grants = grantsAccess(db.url('uts_app_a'), context);
+  const grants = grantsAccess(db.url('uts_app_a'), context, mirrorAuthorityPorts(owner));
   const response = await handleTokenExchange(
     new Request(`${config.endpoints.issuer}/token`, {
       headers: { Authorization: 'Bearer exchange.fixture' },
@@ -456,6 +461,7 @@ it('binds a signed worktree launch to one renewable allocation and refuses revok
         sign,
         connectionString: db.url('uts_app_a'),
         ctx: context,
+        ports: mirrorAuthorityPorts(owner),
       }
     );
   const issue = { action: 'issue', admission, binding } as const;
@@ -564,6 +570,7 @@ it('mints the organization catalog read only for a live organization worktree gr
         sign,
         connectionString: db.url('uts_app_a'),
         ctx: context,
+        ports: mirrorAuthorityPorts(owner),
       }
     );
   expect((await call({ action: 'issue', admission, binding })).status).toBe(200);
@@ -664,6 +671,7 @@ it('derives and verifies only the exact sidebar operation from a signed live wor
         sign,
         connectionString: db.url('uts_app_a'),
         ctx: context,
+        ports: mirrorAuthorityPorts(owner),
       }
     );
   expect((await call({ action: 'register', parent, admission })).status).toBe(204);
@@ -798,7 +806,7 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
     config,
     sign,
     publish,
-    store: botRuntimeDelegations(db.url('uts_app_a'), context),
+    store: botRuntimeDelegations(db.url('uts_app_a'), context, false, mirrorAuthorityPorts(owner)),
     validateLink,
   };
   async function register({
@@ -889,7 +897,7 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
   });
   const compareLiveLease = async () =>
     withIdentityStore(db.url('uts_app_a'), context, store =>
-      store.transaction(tx => liveBotRuntimeLease(tx, environment, id))
+      store.transaction(tx => liveBotRuntimeLease(tx, environment, id, null))
     );
   expect(await compareLiveLease()).toMatchObject({ grantId: grant, subject: account, target });
   await expect(
@@ -912,7 +920,7 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
     [environment]
   );
   const pending = new IdentityStore(reader).transaction(tx =>
-    liveBotRuntimeLease(tx, environment, id)
+    liveBotRuntimeLease(tx, environment, id, null)
   );
   try {
     await expect
@@ -1153,7 +1161,7 @@ it.each(
     principal: job.principal,
   });
   const grant = job.root
-    ? await workSources(db.url('uts_app_a'), context).derive({
+    ? await workSources(db.url('uts_app_a'), context, mirrorAuthorityPorts(owner)).derive({
         environment,
         grantId: enrollment,
         actor: job.actor,
@@ -1173,7 +1181,12 @@ it.each(
   });
   const workspace = await automationWorkspaceId(binding);
   const id = workspace.slice('workspace_'.length);
-  const store = botRuntimeDelegations(db.url('uts_app_a'), context, true);
+  const store = botRuntimeDelegations(
+    db.url('uts_app_a'),
+    context,
+    true,
+    mirrorAuthorityPorts(owner)
+  );
   let valid = true;
   const admissionEntered = Promise.withResolvers<void>();
   const releaseAdmission = Promise.withResolvers<void>();
@@ -1253,7 +1266,12 @@ it.each(
         config,
         sign: signRuntime,
         publish,
-        store: botRuntimeDelegations(db.url('uts_app_a'), context),
+        store: botRuntimeDelegations(
+          db.url('uts_app_a'),
+          context,
+          false,
+          mirrorAuthorityPorts(owner)
+        ),
         validateLink: async () => 'invalid',
       },
     });
@@ -1323,7 +1341,7 @@ it.each(
     config,
     sign: disabledSigner,
     publish: botRuntime.publish,
-    store: botRuntimeDelegations(db.url('uts_app_a'), context),
+    store: botRuntimeDelegations(db.url('uts_app_a'), context, false, mirrorAuthorityPorts(owner)),
     validateLink: async () => 'valid',
   };
   await invalidGrant(await act(id, { botRuntime: disabledAutomation }));
@@ -1412,7 +1430,12 @@ it('binds Discord tickets to the admitted run and never extends its authority', 
       body: JSON.stringify(body),
     });
   }
-  const runtime = botRuntimeDelegations(db.url('uts_app_a'), context);
+  const runtime = botRuntimeDelegations(
+    db.url('uts_app_a'),
+    context,
+    false,
+    mirrorAuthorityPorts(owner)
+  );
   const lease = await issueBotRuntime(
     await request(UTS_BOT_RUNTIME_ISSUE_PATH, UTS_BOT_RUNTIME_ISSUE_SCOPE, actor, {
       launch_token: signedLaunch,
@@ -1461,7 +1484,8 @@ it('binds Discord tickets to the admitted run and never extends its authority', 
       async link => {
         expect(link).toEqual(expectedLink);
         return liveLink;
-      }
+      },
+      mirrorAuthorityPorts(owner)
     );
   }
   const register = '/internal/discord-stream/register';
@@ -1751,12 +1775,12 @@ describe('Cloud Agent runtime delegation', () => {
       [orgId]
     );
     expect((await act(id)).status).toBe(200);
-    for (const status of ['inactive', 'active']) {
-      await owner.query('UPDATE uts.sso_connections SET status = $2 WHERE org_id = $1', [
-        orgId,
-        status,
-      ]);
-    }
+    // The organization now serves a different WorkOS connection, so the delegation's stored proof
+    // no longer names its live authority on either isolate.
+    await owner.query(
+      'UPDATE uts.sso_connections SET workos_connection_id = $2 WHERE org_id = $1',
+      [orgId, `conn_${randomUUID()}`]
+    );
     await invalidGrant(await act(id, { bundle: cachedBundle }));
     await invalidGrant(await act(id, { bundle: rotatedBundle }));
   });

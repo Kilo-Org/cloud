@@ -40,6 +40,7 @@ export async function syncCredentialRemoval(
   tx: UtsDb,
   input: CredentialRemovalInput,
   mirroredLegacyRef?: Buffer,
+  ssoRequired = false,
   unmirrored: UnmirroredWorkos = new Map()
 ): Promise<SyncRow> {
   const { request, workload, environment } = input;
@@ -155,7 +156,7 @@ export async function syncCredentialRemoval(
         }
       }
     }
-    const methods = await remainingMethods(tx, subject, account.email, unmirrored);
+    const methods = await remainingMethods(tx, subject, account.email, ssoRequired, unmirrored);
     if (method === 'passkey' && !methods.passkey) strongestClassLost = 'passkey';
     else if (method === 'workos' && (methods.ssoRequired || !methods.passkey) && !methods.sso)
       strongestClassLost = 'sso';

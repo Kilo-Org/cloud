@@ -294,6 +294,7 @@ describe('STS scope registry', () => {
           'uts:workflow-token.mint',
           'uts:workflow-grant.migrate-git-forge',
           'uts:keys.revoke-kid',
+          'uts:recovery.clear',
           'uts:work-grant.revoke',
           'uts:work-grant.derive',
           'uts:work-grant.runtime',

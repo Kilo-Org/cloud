@@ -2,6 +2,7 @@ import {
   UTS_GIT_FORGE_GRANT_SCOPES,
   UTS_WORKFLOW_GRANT_MAX_SCOPES,
   type UtsEnvironment,
+  type UtsOrgRole,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { and, eq, gt, sql } from 'drizzle-orm';
@@ -18,15 +19,25 @@ import {
   accounts,
   browserSessions,
   dpopProofs,
-  orgMemberships,
   revocations,
   workflowGrants,
   workSources,
 } from '../db/schema';
 import type { FeedEntry } from '../revocation/entries';
 import { feedEntriesOfTransaction, liveFeedEntries } from '../revocation/store';
+import { handleAccountId, workflowGrantBinding } from '../sso-authority/prefetch';
+import {
+  resolveOrgAuthorityOrNull,
+  type AuthorityPorts,
+  type OrgAuthorityAnswer,
+} from '../sso-authority/ports';
 import { lockSubject } from '../subjects/authority-locks';
-import { browserSessionSatisfiesOrgSso, selectedOrgSsoRequirement } from '../subjects/selected-sso';
+import {
+  browserSessionSatisfiesOrgSso,
+  orgAuthorityIsMember,
+  orgAuthorityRole,
+  selectedOrgSsoRequirement,
+} from '../subjects/selected-sso';
 
 export type WorkflowGrantInput = {
   environment: UtsEnvironment;
@@ -127,10 +138,7 @@ function audiences(scopes: readonly string[]) {
   return scopes.map(scope => scope.slice(0, scope.indexOf(':')));
 }
 
-function allowsScopes(
-  scopes: readonly string[],
-  role: typeof orgMemberships.$inferSelect.role | null
-) {
+function allowsScopes(scopes: readonly string[], role: UtsOrgRole | null) {
   return scopes.every(scope => {
     const subjects = utsScopeEntry(scope)?.subjects;
     return (
@@ -180,7 +188,8 @@ export async function readWorkflowAuthorizer(tx: UtsDb, handleHash: Uint8Array) 
 export async function createWorkflowGrant(
   tx: UtsDb,
   input: WorkflowGrantInput,
-  sourceBound: boolean
+  sourceBound: boolean,
+  authority: OrgAuthorityAnswer | null
 ): Promise<CreateWorkflowGrantResult> {
   if (
     !workloadName.test(input.purpose) ||
@@ -215,21 +224,12 @@ export async function createWorkflowGrant(
   const { orgId, scopes } = input;
   if (orgId === null) {
     if (!allowsScopes(scopes, null)) return { outcome: 'org_denied' };
-  } else {
-    const [member] = await tx
-      .select({
-        status: orgMemberships.status,
-        role: orgMemberships.role,
-      })
-      .from(orgMemberships)
-      .where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.accountId, live.accountId)));
-    if (
-      member?.status !== 'active' ||
-      !allowsScopes(scopes, member.role) ||
-      !(await browserSessionSatisfiesOrgSso(tx, live.id, live.accountId, orgId))
-    ) {
-      return { outcome: 'org_denied' };
-    }
+  } else if (
+    !orgAuthorityIsMember(authority) ||
+    !allowsScopes(scopes, orgAuthorityRole(authority)) ||
+    !browserSessionSatisfiesOrgSso(authority, live)
+  ) {
+    return { outcome: 'org_denied' };
   }
   const grantId = crypto.randomUUID();
   await tx.execute(sql`
@@ -268,7 +268,8 @@ export async function createWorkflowGrant(
  */
 export async function migrateGitForgeGrant(
   tx: UtsDb,
-  input: MigrateGitForgeGrantInput
+  input: MigrateGitForgeGrantInput,
+  authority: OrgAuthorityAnswer | null
 ): Promise<MigrateGitForgeGrantResult> {
   const scopes = [...input.scopes].sort();
   if (
@@ -285,18 +286,13 @@ export async function migrateGitForgeGrant(
     .from(accounts)
     .where(eq(accounts.id, input.accountId));
   if (subject?.status !== 'active') return { outcome: 'subject_not_found' };
-  let role: typeof orgMemberships.$inferSelect.role | null = null;
+  let role: UtsOrgRole | null = null;
   if (input.org !== null) {
-    const requirement = await selectedOrgSsoRequirement(tx, input.accountId, input.org);
+    const requirement = selectedOrgSsoRequirement(authority);
     if (requirement === 'not_member') return { outcome: 'org_denied' };
     // A backfill never stands in for the SSO sign-in an enforcing organization requires.
     if (requirement === 'required') return { outcome: 'sso_required' };
-    const [member] = await tx
-      .select({ role: orgMemberships.role })
-      .from(orgMemberships)
-      .where(and(eq(orgMemberships.orgId, input.org), eq(orgMemberships.accountId, input.accountId)));
-    if (member === undefined) return { outcome: 'org_denied' };
-    role = member.role;
+    role = orgAuthorityRole(authority);
   }
   if (!allowsScopes(scopes, role)) return { outcome: 'org_denied' };
   const grantId = crypto.randomUUID();
@@ -400,12 +396,28 @@ async function revokeBitbucketGrant(tx: UtsDb, input: BitbucketRevocation, codeR
   return liveFeedEntries(tx, 'workflow_grant', grantId);
 }
 
-export function identityStoreWorkflowGrants(store: IdentityStore): WorkflowGrantStore {
+export function identityStoreWorkflowGrants(
+  store: IdentityStore,
+  ports: AuthorityPorts
+): WorkflowGrantStore {
   return {
-    create: input => store.transaction(tx => createWorkflowGrant(tx, input, false)),
-    migrateGitForgeGrant: input => store.transaction(tx => migrateGitForgeGrant(tx, input)),
-    mint: input =>
-      store.transaction<MintWorkflowTokenResult>(async tx => {
+    async create(input) {
+      const accountId = await store.drizzle(db => handleAccountId(db, input.handleHash));
+      const authority =
+        accountId === null ? null : await resolveOrgAuthorityOrNull(ports, accountId, input.orgId);
+      return store.transaction(tx => createWorkflowGrant(tx, input, false, authority));
+    },
+    async migrateGitForgeGrant(input) {
+      const authority = await resolveOrgAuthorityOrNull(ports, input.accountId, input.org);
+      return store.transaction(tx => migrateGitForgeGrant(tx, input, authority));
+    },
+    async mint(input) {
+      const binding = await store.drizzle(db => workflowGrantBinding(db, input.grantId));
+      const authority =
+        binding === null
+          ? null
+          : await resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId);
+      return store.transaction<MintWorkflowTokenResult>(async tx => {
         const { workload, scope, purposes, lifetimeSeconds } = input;
         const grantId = input.grantId.toLowerCase();
         const [grant] = await tx
@@ -417,21 +429,12 @@ export function identityStoreWorkflowGrants(store: IdentityStore): WorkflowGrant
             scopes: workflowGrants.allowedScopes,
             grantStatus: workflowGrants.status,
             accountStatus: accounts.status,
-            memberStatus: orgMemberships.status,
-            role: orgMemberships.role,
             notRevoked: subjectNotRevoked(workflowGrants.createdAt),
             bound: sql<boolean>`${workflowGrants.sourceBound} or ${workSources.grantId} is not null`,
           })
           .from(workflowGrants)
           .innerJoin(accounts, eq(accounts.id, workflowGrants.accountId))
           .leftJoin(workSources, eq(workSources.grantId, workflowGrants.id))
-          .leftJoin(
-            orgMemberships,
-            and(
-              eq(orgMemberships.orgId, workflowGrants.orgId),
-              eq(orgMemberships.accountId, workflowGrants.accountId)
-            )
-          )
           .where(eq(workflowGrants.id, grantId));
         if (grant?.bound) return { outcome: 'grant_inactive' };
         if (
@@ -456,7 +459,8 @@ export function identityStoreWorkflowGrants(store: IdentityStore): WorkflowGrant
                     : !purposes.includes(grant.purpose)
                       ? 'purpose_not_allowed'
                       : grant.orgId !== null &&
-                          (grant.memberStatus !== 'active' || !allowsScopes([scope], grant.role))
+                          (!orgAuthorityIsMember(authority) ||
+                            !allowsScopes([scope], orgAuthorityRole(authority)))
                         ? 'membership_denied'
                         : 'issued';
         const tokenId = outcome === 'issued' ? crypto.randomUUID() : null;
@@ -495,7 +499,8 @@ export function identityStoreWorkflowGrants(store: IdentityStore): WorkflowGrant
           orgId: grant.orgId,
           purpose: grant.purpose,
         };
-      }),
+      });
+    },
     revokeBitbucketWorkspaceAccessToken: input =>
       store.transaction(tx => revokeBitbucketGrant(tx, input, false)),
     revokeBitbucketCodeReview: input =>
@@ -506,8 +511,11 @@ export function identityStoreWorkflowGrants(store: IdentityStore): WorkflowGrant
 /** Each call opens one identity-store connection for its work and closes it in the background. */
 export function workflowGrantAccess(
   connectionString: string,
-  context: WaitUntil
+  context: WaitUntil,
+  ports: AuthorityPorts
 ): WorkflowGrantAccess {
   return work =>
-    withIdentityStore(connectionString, context, store => work(identityStoreWorkflowGrants(store)));
+    withIdentityStore(connectionString, context, store =>
+      work(identityStoreWorkflowGrants(store, ports))
+    );
 }

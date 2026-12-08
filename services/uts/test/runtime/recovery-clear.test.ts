@@ -1,0 +1,256 @@
+import {
+  ClearCredentialRecoveryAnswerSchema,
+  UTS_RECOVERY_CLEAR_PATH,
+  UTS_RECOVERY_STAFF_TOKEN_HEADER,
+} from '@kilocode/uts-contracts';
+import { describe, expect, it } from 'vitest';
+import { developmentServiceTokens } from '../../src/dev';
+import type { StaffCheck } from '../../src/operator/staff';
+import { handleClearCredentialRecovery } from '../../src/recovery/clear';
+import type { ClearCredentialRecoveryOutcome } from '../../src/recovery/store';
+import type { FeedEntry } from '../../src/revocation/entries';
+import { config } from './test-env';
+
+/**
+ * The credential-recovery clear route (0051): its two admissions (the web STS caller and the
+ * approving staff token), the exact body, and the outcome each store answer produces. The statement
+ * itself runs against Postgres in `test/db/credential-recovery.test.ts`.
+ */
+
+const TOKEN = 'Bearer uts-dev-sts:web:uts:recovery.clear';
+const STAFF = { accountId: 'staff-1', sessionId: 'staff-session-1' };
+const SUBJECT = 'oauth/quarantined-1';
+const OPERATION_ID = '6f1d3b1a-6a1f-4c54-9d5e-1f2a3b4c5d6e';
+const BODY = { subject: SUBJECT, source_version: 41, operation_id: OPERATION_ID };
+
+const entry: FeedEntry = {
+  kind: 'unblocked_account',
+  id: SUBJECT,
+  revokedBefore: null,
+  revokedAt: Date.now(),
+  expiresAt: Date.now() + 20 * 60_000,
+};
+
+type Recorded = {
+  subject: string;
+  sourceVersion: number;
+  operationId: string;
+  actor: { accountId: string; sessionId: string };
+};
+
+/** The route over a recording store write and a recording publisher. */
+function deps(
+  overrides: {
+    staff?: () => Promise<StaffCheck>;
+    outcome?: ClearCredentialRecoveryOutcome | 'throws' | 'unbound';
+    published?: 'published' | 'unpublished';
+  } = {}
+) {
+  const recorded: Recorded[] = [];
+  const published: FeedEntry[][] = [];
+  const outcome = overrides.outcome ?? { status: 'cleared', entries: [entry], replayed: false };
+  return {
+    recorded,
+    published,
+    route: {
+      callers: developmentServiceTokens,
+      staff: overrides.staff ?? (async () => ({ status: 'ok' as const, ...STAFF })),
+      record:
+        outcome === 'unbound'
+          ? null
+          : async (input: Recorded): Promise<ClearCredentialRecoveryOutcome> => {
+              recorded.push(input);
+              if (outcome === 'throws') throw new Error('connection reset');
+              return outcome;
+            },
+      publish: async (entries: readonly FeedEntry[]) => {
+        published.push([...entries]);
+        return overrides.published ?? ('published' as const);
+      },
+    },
+  };
+}
+
+const post = (authorization: string | null, body: unknown, staff = 'Bearer staff-token') =>
+  new Request(`${config.endpoints.issuer}${UTS_RECOVERY_CLEAR_PATH}`, {
+    method: 'POST',
+    headers: {
+      ...(authorization === null ? {} : { Authorization: authorization }),
+      ...(staff === '' ? {} : { [UTS_RECOVERY_STAFF_TOKEN_HEADER]: staff }),
+    },
+    body: JSON.stringify(body),
+  });
+
+describe('the credential-recovery clear route', () => {
+  it('serves POST only', async () => {
+    const { route } = deps();
+    const response = await handleClearCredentialRecovery(post(TOKEN, BODY), route);
+    expect(response.status).toBe(200);
+    const get = await handleClearCredentialRecovery(
+      new Request(`${config.endpoints.issuer}${UTS_RECOVERY_CLEAR_PATH}`, { method: 'GET' }),
+      route
+    );
+    expect(get.status).toBe(405);
+    expect(get.headers.get('Allow')).toBe('POST');
+  });
+
+  it('refuses a missing or foreign STS caller before it reads a staff token', async () => {
+    const { recorded, published, route } = deps();
+    let staffCalls = 0;
+    const counting = {
+      ...route,
+      staff: async (): Promise<StaffCheck> => {
+        staffCalls += 1;
+        return { status: 'ok', ...STAFF };
+      },
+    };
+    const missing = await handleClearCredentialRecovery(post(null, BODY), counting);
+    expect(missing.status).toBe(401);
+    expect(await missing.json()).toEqual({ error: 'invalid_token' });
+    const wrongScope = await handleClearCredentialRecovery(
+      post('Bearer uts-dev-sts:web:uts:authority.sync', BODY),
+      counting
+    );
+    expect(wrongScope.status).toBe(403);
+    expect(await wrongScope.json()).toEqual({ error: 'insufficient_scope' });
+    expect(staffCalls).toBe(0);
+    expect(recorded).toEqual([]);
+    expect(published).toEqual([]);
+  });
+
+  it.each([
+    ['missing', '', 401, 'staff_token_required', { status: 'missing' as const }],
+    ['invalid', 'Bearer forged', 401, 'invalid_staff_token', { status: 'invalid' as const }],
+    ['not_staff', 'Bearer staff-token', 403, 'staff_required', { status: 'not_staff' as const }],
+    [
+      'unavailable',
+      'Bearer staff-token',
+      503,
+      'temporarily_unavailable',
+      { status: 'unavailable' as const },
+    ],
+  ] as const)(
+    'refuses a staff token that is %s, writing nothing',
+    async (_name, staffHeader, expectedStatus, expectedError, check) => {
+      const { recorded, published, route } = deps({ staff: async () => check });
+      const response = await handleClearCredentialRecovery(post(TOKEN, BODY, staffHeader), route);
+      expect(response.status).toBe(expectedStatus);
+      expect(await response.json()).toEqual({ error: expectedError });
+      if (expectedStatus === 503) expect(response.headers.get('Retry-After')).toBe('5');
+      expect(recorded).toEqual([]);
+      expect(published).toEqual([]);
+    }
+  );
+
+  it('refuses a body that is not one account and one version, with no write', async () => {
+    const { recorded, published, route } = deps();
+    for (const body of [
+      {},
+      { subject: SUBJECT },
+      { subject: '', source_version: 1, operation_id: OPERATION_ID },
+      { subject: SUBJECT, source_version: -1, operation_id: OPERATION_ID },
+      { subject: SUBJECT, source_version: 1.5, operation_id: OPERATION_ID },
+      { subject: SUBJECT, source_version: 1, reason: 'extra', operation_id: OPERATION_ID },
+      { subject: SUBJECT, source_version: 1, operation_id: 'not-a-uuid' },
+    ]) {
+      const response = await handleClearCredentialRecovery(post(TOKEN, body), route);
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ error: 'invalid_request' });
+    }
+    expect(recorded).toEqual([]);
+    expect(published).toEqual([]);
+  });
+
+  it('fails closed with a retryable 503 while the operator store is unbound', async () => {
+    const { published, route } = deps({ outcome: 'unbound' });
+    const response = await handleClearCredentialRecovery(post(TOKEN, BODY), route);
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('5');
+    expect(await response.json()).toEqual({ error: 'temporarily_unavailable' });
+    expect(published).toEqual([]);
+  });
+
+  it('clears the quarantine with the operator token and publishes its entry', async () => {
+    const { recorded, published, route } = deps();
+    const response = await handleClearCredentialRecovery(post(TOKEN, BODY), route);
+    expect(response.status).toBe(200);
+    expect(ClearCredentialRecoveryAnswerSchema.parse(await response.json())).toEqual({
+      subject: SUBJECT,
+      replayed: false,
+    });
+    expect(recorded).toEqual([
+      { subject: SUBJECT, sourceVersion: 41, operationId: OPERATION_ID, actor: STAFF },
+    ]);
+    expect(published).toEqual([[entry]]);
+  });
+
+  it("forwards the caller's operation id and reports the repeat as a replay", async () => {
+    const { recorded, published, route } = deps();
+    let calls = 0;
+    const flipping = {
+      ...route,
+      record: async (input: Recorded): Promise<ClearCredentialRecoveryOutcome> => {
+        recorded.push(input);
+        return { status: 'cleared', entries: [entry], replayed: ++calls > 1 };
+      },
+    };
+    const first = await handleClearCredentialRecovery(post(TOKEN, BODY), flipping);
+    const retry = await handleClearCredentialRecovery(post(TOKEN, BODY), flipping);
+    expect(first.status).toBe(200);
+    expect(retry.status).toBe(200);
+    expect(await first.json()).toEqual({ subject: SUBJECT, replayed: false });
+    expect(await retry.json()).toEqual({ subject: SUBJECT, replayed: true });
+    expect(recorded.map(call => call.operationId)).toEqual([OPERATION_ID, OPERATION_ID]);
+    expect(published).toEqual([[entry], [entry]]);
+  });
+
+  it('answers a clean refusal without publishing', async () => {
+    const { published, route } = deps({
+      outcome: { status: 'refused', error: 'not_quarantined' },
+    });
+    const response = await handleClearCredentialRecovery(post(TOKEN, BODY), route);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: 'not_quarantined' });
+    expect(published).toEqual([]);
+  });
+
+  it('answers the block floor as a clean 409 with the wait, never as an outage', async () => {
+    const { published, route } = deps({
+      outcome: { status: 'block_too_recent', retryAfterSeconds: 60 },
+    });
+    const response = await handleClearCredentialRecovery(post(TOKEN, BODY), route);
+    expect(response.status).toBe(409);
+    expect(response.headers.get('Retry-After')).toBe('60');
+    expect(await response.json()).toEqual({ error: 'block_too_recent', retry_after_seconds: 60 });
+    expect(published).toEqual([]);
+  });
+
+  it.each(['hold_active', 'mailbox_pending'] as const)(
+    'answers the %s precondition as a named 409 without publishing',
+    async error => {
+      const { published, route } = deps({ outcome: { status: 'refused', error } });
+      const response = await handleClearCredentialRecovery(post(TOKEN, BODY), route);
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual({ error });
+      expect(published).toEqual([]);
+    }
+  );
+
+  it('answers 503, not success, when the store write throws', async () => {
+    const { published, route } = deps({ outcome: 'throws' });
+    const response = await handleClearCredentialRecovery(post(TOKEN, BODY), route);
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('5');
+    expect(await response.json()).toEqual({ error: 'temporarily_unavailable' });
+    expect(published).toEqual([]);
+  });
+
+  it('answers 503 with a failed-publish name, not a wait, when no feed object confirmed it', async () => {
+    const { published, route } = deps({ published: 'unpublished' });
+    const response = await handleClearCredentialRecovery(post(TOKEN, BODY), route);
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('5');
+    expect(await response.json()).toEqual({ error: 'feed_publish_failed' });
+    expect(published).toEqual([[entry]]);
+  });
+});

@@ -890,7 +890,6 @@ describe('/api/trpc with a UTS token', () => {
           aud: 'session-ingest',
           tokenPurpose: 'internal-service',
         });
-        // Exactly the revocation fields: a wider grant object must not reach the claim.
         expect((jwt.decode(bearer) as { relayGrant?: unknown }).relayGrant).toEqual({
           sid,
           issuedAt: iat,

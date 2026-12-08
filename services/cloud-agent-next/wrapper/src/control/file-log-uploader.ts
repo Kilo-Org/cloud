@@ -20,6 +20,7 @@ export type ControlFileLogUploader = {
   start: (intervalMs?: number) => void;
   uploadNow: () => Promise<void>;
   finalize: (timeoutMs?: number) => Promise<void>;
+  finalizeNativeStop: () => Promise<void>;
   stop: () => void;
 };
 
@@ -47,6 +48,8 @@ const UPLOAD_TIMEOUT_MS = 15_000;
  * an accepted upload returns as soon as storage answers.
  */
 const FINAL_UPLOAD_DEADLINE_MS = 30_000;
+// The provider allows 10 seconds, including up to 1 second for its PID 1 probe.
+export const NATIVE_FINAL_UPLOAD_DEADLINE_MS = 8_000;
 const INTERVAL_MS = 30_000;
 
 export function createControlFileLogUploader(options: Options): ControlFileLogUploader {
@@ -241,9 +244,17 @@ export function createControlFileLogUploader(options: Options): ControlFileLogUp
   }
 
   function finalize(timeoutMs = FINAL_UPLOAD_DEADLINE_MS): Promise<void> {
+    return finish(runFinalUpload, timeoutMs);
+  }
+
+  function finalizeNativeStop(): Promise<void> {
+    return finish(runNativeFinalUpload, NATIVE_FINAL_UPLOAD_DEADLINE_MS);
+  }
+
+  function finish(upload: (timeoutMs: number) => Promise<void>, timeoutMs: number): Promise<void> {
     if (finalUpload) return finalUpload;
     clearUploadInterval();
-    finalUpload = runFinalUpload(timeoutMs)
+    finalUpload = upload(timeoutMs)
       .catch(() => {
         reportFailure('timeout');
         logToFile('Final control file log upload timed out');
@@ -254,25 +265,30 @@ export function createControlFileLogUploader(options: Options): ControlFileLogUp
 
   async function runFinalUpload(timeoutMs: number): Promise<void> {
     const deadlineAt = Date.now() + timeoutMs;
-    // Let a periodic upload finish instead of replacing a healthy PUT with a
-    // second one. The final window extends the attempt's own periodic deadline,
-    // while reserving half the shutdown window for a fresh archive if needed.
     const inFlight = activeUpload;
-    const queued = queuedUpload;
-    queued?.abort.abort();
-    await queued?.promise;
     if (inFlight) {
-      const periodicBudgetMs = Math.floor(timeoutMs / 2);
-      inFlight.extendDeadline(periodicBudgetMs);
+      inFlight.extendDeadline(timeoutMs);
       await withTimeoutAndAbort(inFlight.promise, {
-        timeoutMs: periodicBudgetMs,
+        timeoutMs,
         timeoutMessage: 'Final control file log upload timed out',
         abortMessage: 'Final control file log upload aborted',
       }).catch(() => undefined);
       if (inFlight.delivered) return;
-      inFlight.abort.abort();
-      await inFlight.promise;
     }
+    await uploadFreshFinalArchive(deadlineAt);
+  }
+
+  async function runNativeFinalUpload(timeoutMs: number): Promise<void> {
+    const deadlineAt = Date.now() + timeoutMs;
+    const inFlight = activeUpload;
+    const queued = queuedUpload;
+    queued?.abort.abort();
+    inFlight?.abort.abort();
+    await Promise.all([inFlight?.promise, queued?.promise]);
+    await uploadFreshFinalArchive(deadlineAt);
+  }
+
+  async function uploadFreshFinalArchive(deadlineAt: number): Promise<void> {
     const remaining = deadlineAt - Date.now();
     if (remaining <= 0) throw new Error('Final control file log upload timed out');
     await withTimeoutAndAbort(runUpload(finalArchivePath, remaining), {
@@ -289,5 +305,5 @@ export function createControlFileLogUploader(options: Options): ControlFileLogUp
     queuedUpload?.abort.abort();
   }
 
-  return { start, uploadNow, finalize, stop };
+  return { start, uploadNow, finalize, finalizeNativeStop, stop };
 }

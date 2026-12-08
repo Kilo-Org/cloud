@@ -12,7 +12,11 @@
 //                                `shutdown` frame maps through the real
 //                                `controlPlaneExitPolicy('shutdown')`.
 import { appendFileSync } from 'node:fs';
-import { controlPlaneExitPolicy, createControlPlaneLifecycle } from './main.js';
+import {
+  controlPlaneExitPolicy,
+  createControlPlaneLifecycle,
+  nativeSupervisorStopRequested,
+} from './main.js';
 import { createControlPlaneConnection, type ControlPlaneConnection } from './connection.js';
 import { resolveControlPlaneTimers } from '../../../src/shared/control-plane-timers.js';
 
@@ -57,7 +61,11 @@ const connection =
 const lifecycle = createControlPlaneLifecycle({
   connection,
   diagnostics: { onDiagnostic: () => undefined, finalize: async () => undefined },
-  fileLogs: { finalize: async () => undefined },
+  fileLogs: {
+    finalize: async () => undefined,
+    finalizeNativeStop: async () => emit('native final archive'),
+  },
+  nativeStopRequested: () => nativeSupervisorStopRequested(process.env),
   exit: code => {
     emit(`exit ${code}`);
     process.exit(code);

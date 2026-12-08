@@ -2721,7 +2721,7 @@ describe('SandboxContainers stop', () => {
     expect(container.runningAtDestroy).toEqual([true]);
   });
 
-  it('does not signal when the PID 1 read takes the whole shutdown budget', async () => {
+  it('does not signal if the PID 1 probe misses its shutdown budget', async () => {
     vi.useFakeTimers();
     const { instance, container } = setup({
       record: { ...idleRecord, state: 'running', allocationRef: REF_A },
@@ -2732,7 +2732,7 @@ describe('SandboxContainers stop', () => {
     const signal = vi.spyOn(container, 'signal');
 
     const stop = instance.stop(REF_A);
-    await vi.advanceTimersByTimeAsync(9_999);
+    await vi.advanceTimersByTimeAsync(999);
     expect(exec).toHaveBeenCalledExactlyOnceWith(['cat', '/proc/1/cmdline']);
     expect(container.destroyCalls).toBe(0);
 

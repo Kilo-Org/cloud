@@ -86,6 +86,7 @@ function createLifecycle(
     log?: (message: string) => void;
     stop?: () => Promise<void>;
     sentry?: WrapperSentryReporter;
+    nativeStopRequested?: () => boolean;
   } = {}
 ): {
   lifecycle: ControlPlaneLifecycle;
@@ -97,6 +98,7 @@ function createLifecycle(
   connectionState: ReturnType<typeof createFakeConnection>;
   logs: string[];
   stopCalls: () => number;
+  nativeFileLogFinalizes: () => number;
 } {
   const proc = options.process ?? createFakeProcess();
   const exits: number[] = [];
@@ -105,6 +107,7 @@ function createLifecycle(
   const logs: string[] = [];
   let diagnosticsFinalize = 0;
   let fileLogFinalize = 0;
+  let nativeFileLogFinalize = 0;
   let stopCalls = 0;
   const connectionState = createFakeConnection();
   const lifecycle = createControlPlaneLifecycle({
@@ -123,7 +126,11 @@ function createLifecycle(
       finalize: async () => {
         fileLogFinalize += 1;
       },
+      finalizeNativeStop: async () => {
+        nativeFileLogFinalize += 1;
+      },
     },
+    nativeStopRequested: options.nativeStopRequested,
     onNativeDiagnostic: (event, fields) => nativeRecords.push({ event, fields }),
     exit: options.exit ?? (code => exits.push(code)),
     process: proc,
@@ -150,6 +157,7 @@ function createLifecycle(
     phases,
     nativeRecords,
     finalizes: () => ({ diagnostics: diagnosticsFinalize, fileLogs: fileLogFinalize }),
+    nativeFileLogFinalizes: () => nativeFileLogFinalize,
     connectionState,
     logs,
     stopCalls: () => stopCalls,
@@ -429,7 +437,17 @@ describe('createControlPlaneLifecycle', () => {
     expect(state.phases).toContain('stopping');
     expect(state.phases).not.toContain('failed');
     expect(state.finalizes()).toEqual({ diagnostics: 1, fileLogs: 1 });
+    expect(state.nativeFileLogFinalizes()).toBe(0);
     expect(state.connectionState.closed()).toBe(1);
+  });
+
+  it('uses fresh archive finalization when the native supervisor forwards SIGTERM', async () => {
+    const state = createLifecycle({ nativeStopRequested: () => true });
+    state.process.emit('SIGTERM');
+    await Bun.sleep(0);
+    expect(state.exits).toEqual([1]);
+    expect(state.nativeFileLogFinalizes()).toBe(1);
+    expect(state.finalizes()).toEqual({ diagnostics: 1, fileLogs: 0 });
   });
 
   it('exits 1 on an uncaught exception so the supervisor restarts it', async () => {
@@ -680,7 +698,10 @@ describe('control-plane wrapper file log path wiring', () => {
       `mock.module(${JSON.stringify(uploaderModule)}, () => ({
         createControlFileLogUploader: options => {
           received = options.wrapperLogPath;
-          return { start() {}, uploadNow: async () => {}, finalize: async () => {}, stop() {} };
+          return {
+            start() {}, uploadNow: async () => {}, finalize: async () => {},
+            finalizeNativeStop: async () => {}, stop() {},
+          };
         },
       }));`,
       `const { runControlPlaneWrapper } = await import(${JSON.stringify(mainModule)});`,

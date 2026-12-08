@@ -1,4 +1,4 @@
-import { constants } from 'node:fs';
+import { constants, existsSync } from 'node:fs';
 import fsp from 'node:fs/promises';
 import { createWrapperWakeups } from './cloud-wakeups.js';
 import { rememberLogSecrets } from '../log-redaction.js';
@@ -151,7 +151,8 @@ type ControlPlaneSentryContext = Pick<
 export type ControlPlaneLifecycleDeps = {
   connection: ControlPlaneConnection;
   diagnostics: Pick<ControlDiagnostics, 'onDiagnostic' | 'finalize'>;
-  fileLogs: Pick<ControlFileLogUploader, 'finalize'>;
+  fileLogs: Pick<ControlFileLogUploader, 'finalize' | 'finalizeNativeStop'>;
+  nativeStopRequested?: () => boolean;
   onNativeDiagnostic?: ControlDiagnosticReporter;
   exit: (code: number) => void;
   process?: ControlPlaneProcess;
@@ -173,6 +174,11 @@ function rejectionDetail(reason: unknown): string {
   return diagnosticDetail(text) ?? '';
 }
 
+export function nativeSupervisorStopRequested(env: Record<string, string | undefined>): boolean {
+  const marker = env.CONTROL_PLANE_NATIVE_STOP_MARKER;
+  return marker !== undefined && existsSync(marker);
+}
+
 async function settle(action: () => Promise<void>): Promise<void> {
   try {
     await action();
@@ -192,7 +198,8 @@ export function createControlPlaneLifecycle(
     exitCode: number,
     reason: string,
     phase: 'stopping' | 'failed' = exitCode === 0 ? 'stopping' : 'failed',
-    flushSentry = false
+    flushSentry = false,
+    nativeStop = false
   ): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
@@ -209,7 +216,7 @@ export function createControlPlaneLifecycle(
     await Promise.all([
       runtimeStop,
       settle(() => deps.diagnostics.finalize(DIAGNOSTICS_FINALIZE_TIMEOUT_MS)),
-      settle(() => deps.fileLogs.finalize()),
+      settle(() => (nativeStop ? deps.fileLogs.finalizeNativeStop() : deps.fileLogs.finalize())),
     ]);
     if (sentryFlush) await settle(() => sentryFlush);
     deps.exit(exitCode);
@@ -229,14 +236,12 @@ export function createControlPlaneLifecycle(
         exitCode,
       });
     }
-    // SIGTERM is a stop, not a wrapper failure: the wrapper cannot tell the
-    // supervisor's forwarded TERM from a stray one, and the supervisor's
-    // `wrapper_restart` or `supervisor_exit` line records which it was.
     void shutdown(
       exitCode,
       reason,
       event === 'sigterm' ? 'stopping' : 'failed',
-      event === 'uncaught_exception'
+      event === 'uncaught_exception',
+      event === 'sigterm' && deps.nativeStopRequested?.() === true
     );
   }
 
@@ -876,6 +881,7 @@ async function main(
     connection,
     diagnostics,
     fileLogs,
+    nativeStopRequested: () => nativeSupervisorStopRequested(env),
     onNativeDiagnostic: projector,
     sentry,
     sentryContext,

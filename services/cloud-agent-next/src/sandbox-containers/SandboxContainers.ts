@@ -190,6 +190,7 @@ const WRAPPER_READINESS_POLL_MS = 1_000;
 export const SNAPSHOT_CAPTURE_TIMEOUT_MS = 5 * 60_000;
 const DESTROY_TIMEOUT_MS = 30_000;
 const SUPERVISOR_SHUTDOWN_TIMEOUT_MS = 10_000;
+const SUPERVISOR_SHUTDOWN_PROBE_TIMEOUT_MS = 1_000;
 const SIGTERM = 15;
 
 /**
@@ -1498,7 +1499,11 @@ export class SandboxContainers extends DurableObject<Env> {
   }
 
   private async requestSupervisorShutdown(container: Container, deadlineAt: number) {
-    const observation = await this.observeMainProcess(container, undefined, deadlineAt);
+    const observation = await this.observeMainProcess(
+      container,
+      undefined,
+      Math.min(deadlineAt, Date.now() + SUPERVISOR_SHUTDOWN_PROBE_TIMEOUT_MS)
+    );
     const timeoutMs = remainingMs(deadlineAt);
     if (timeoutMs === 0) return 'deadline';
     if (observation.identity !== 'supervisor' || !container.running) return 'no_supervisor';

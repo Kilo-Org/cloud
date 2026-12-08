@@ -246,11 +246,16 @@ export type InfisicalWindow = {
 
 export class InfisicalAuditFetchError extends Error {
   readonly stage: 'request' | 'status' | 'body' | 'validation' | 'size' | 'split' | 'budget';
+  readonly observedEvents?: number;
 
-  constructor(stage: 'request' | 'status' | 'body' | 'validation' | 'size' | 'split' | 'budget') {
+  constructor(
+    stage: 'request' | 'status' | 'body' | 'validation' | 'size' | 'split' | 'budget',
+    observedEvents?: number
+  ) {
     super(`Infisical audit export failed at ${stage}`);
     this.name = 'InfisicalAuditFetchError';
     this.stage = stage;
+    this.observedEvents = observedEvents;
   }
 }
 
@@ -407,7 +412,7 @@ async function fetchRange(
     http,
     budget
   );
-  if (result.more) throw new InfisicalAuditFetchError('split');
+  if (result.more) throw new InfisicalAuditFetchError('split', result.logs.length);
   return { logs: result.logs, bytes: result.bytes };
 }
 
@@ -428,7 +433,7 @@ async function fetchAdaptive(
     // Only an accepted leaf is retained; a discarded parent probe costs I/O but
     // never the 24 MiB retained-window budget.
     if (retained.bytes + result.bytes > INFISICAL_AUDIT_MAX_WINDOW_BYTES) {
-      throw new InfisicalAuditFetchError('size');
+      throw new InfisicalAuditFetchError('size', result.logs.length);
     }
     retained.bytes += result.bytes;
     return result;
@@ -439,7 +444,10 @@ async function fetchAdaptive(
     if (spanMs <= INFISICAL_AUDIT_MIN_SPAN_MS) {
       // A one-minute slice cannot be shrunk and still fills a page, so offset
       // pagination could skip an event. Fail visibly instead of advancing.
-      throw new InfisicalAuditFetchError('size');
+      throw new InfisicalAuditFetchError(
+        'size',
+        error instanceof InfisicalAuditFetchError ? error.observedEvents : undefined
+      );
     }
     const mid = fromMs + Math.floor((toMs - fromMs) / 2);
     const left = await fetchAdaptive(

@@ -7,6 +7,7 @@ export * from './bot-token';
 export * from './browser-sessions';
 export * from './ci';
 export * from './clients';
+export * from './credential-recovery';
 export * from './environment';
 export * from './exchange';
 export * from './discord-stream';

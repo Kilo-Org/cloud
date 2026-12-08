@@ -1,0 +1,260 @@
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { IdentityStore, IdentityStoreError } from '../../src/db/client';
+import {
+  clearCredentialRecovery,
+  type ClearCredentialRecoveryOutcome,
+} from '../../src/recovery/store';
+import { TestDatabase, sqlStateOf } from './harness';
+
+/** The credential-recovery clear (0051): the one write that lifts an account's quarantine.
+ *
+ * The clear runs as a real `uts_kid_revoker_a` login — the capability role that holds EXECUTE on
+ * the `uts_owner`-owned routine and no table privilege at all. The app login can neither clear the
+ * flag directly (0025's trigger, narrowed in 0051 to the owner) nor call the routine. */
+
+let db: TestDatabase;
+/** The app login's store: it must never clear the flag or execute the routine. */
+let appStore: IdentityStore;
+/** The operator login's store, as `IDENTITY_STORE_OPERATOR` serves the route. */
+let operatorStore: IdentityStore;
+
+const OPERATOR = { accountId: 'staff-operator-1', sessionId: 'staff-session-1' };
+
+beforeAll(async () => {
+  db = await TestDatabase.create();
+  appStore = new IdentityStore(await db.connect('uts_app_a'));
+  operatorStore = new IdentityStore(await db.connect('uts_kid_revoker_a'));
+});
+afterAll(() => db.drop());
+
+type Quarantined = { subject: string; blockedAt: Date; statusVersion: number };
+
+/** One blocked, quarantined account. `blockedSecondsAgo` keeps 0051's 60-second floor in reach. */
+async function insertQuarantined(blockedSecondsAgo = 120): Promise<Quarantined> {
+  const owner = await db.connectAsOwner();
+  const subject = `oauth/quarantine-${randomUUID()}`;
+  const version = 900 + Math.floor(Math.random() * 90);
+  const { rows } = await owner.query<{ blocked_at: Date }>(
+    `INSERT INTO uts.accounts (id, primary_email, status, blocked_at, status_version,
+        credential_recovery_required)
+     VALUES ($1, $2, 'blocked', now() - make_interval(secs => $3), $4, true)
+     RETURNING blocked_at`,
+    [subject, `${randomUUID().slice(0, 8)}@example.test`, blockedSecondsAgo, version]
+  );
+  const blockedAt = rows[0]?.blocked_at;
+  if (blockedAt === undefined) throw new Error('the account insert returned no row');
+  return { subject, blockedAt, statusVersion: version };
+}
+
+const clear = (
+  subject: string,
+  sourceVersion: number,
+  operationId = randomUUID()
+): Promise<ClearCredentialRecoveryOutcome> =>
+  operatorStore.transaction(tx =>
+    clearCredentialRecovery(tx, {
+      environment: 'development',
+      subject,
+      operationId,
+      sourceVersion,
+      ...OPERATOR,
+    })
+  );
+
+describe('the credential-recovery clear', () => {
+  it('clears the quarantine with its receipt, audit row and 20-minute feed entry', async () => {
+    const account = await insertQuarantined();
+    const sourceVersion = account.statusVersion + 7;
+    const before = Date.now();
+    const outcome = await clear(account.subject, sourceVersion);
+    expect(outcome.status).toBe('cleared');
+    if (outcome.status !== 'cleared') return;
+    const [entry] = outcome.entries;
+    if (entry === undefined) throw new Error('the clear returned no entry');
+    expect(entry).toMatchObject({ kind: 'unblocked_account', id: account.subject });
+    expect(entry.revokedBefore).toBeNull();
+    expect(entry.revokedAt).toBeGreaterThanOrEqual(before);
+    // The feed carries the unblock for 20 minutes, the window every unblock publishes.
+    expect(entry.expiresAt - entry.revokedAt).toBe(20 * 60_000);
+
+    const owner = await db.connectAsOwner();
+    const accountRow = await owner.query<{
+      status: string;
+      blocked_at: Date | null;
+      credential_recovery_required: boolean;
+      status_version: string;
+    }>(
+      `SELECT status, blocked_at, credential_recovery_required, status_version
+         FROM uts.accounts WHERE id = $1`,
+      [account.subject]
+    );
+    expect(accountRow.rows[0]).toEqual({
+      status: 'active',
+      blocked_at: null,
+      credential_recovery_required: false,
+      status_version: String(sourceVersion),
+    });
+
+    const receipt = await owner.query<{
+      operation: string;
+      target: string;
+      source_version: string;
+      feed_entries: unknown;
+      expires_at: Date;
+      created_at: Date;
+    }>(
+      `SELECT operation, target, source_version, feed_entries, expires_at, created_at
+         FROM uts.subject_operations WHERE target = $1`,
+      [account.subject]
+    );
+    expect(receipt.rows).toHaveLength(1);
+    expect(receipt.rows[0]?.operation).toBe('unblock');
+    expect(receipt.rows[0]?.source_version).toBe(String(sourceVersion));
+    expect(receipt.rows[0]?.feed_entries).toEqual([
+      {
+        kind: 'unblocked_account',
+        id: account.subject,
+        revoked_before: null,
+        revoked_at: entry.revokedAt,
+        expires_at: entry.expiresAt,
+      },
+    ]);
+    // A receipt keeps for the standard seven days.
+    const kept = receipt.rows[0];
+    if (kept === undefined) throw new Error('the receipt read returned no row');
+    expect(kept.expires_at.getTime() - kept.created_at.getTime()).toBe(7 * 24 * 60 * 60_000);
+
+    const feed = await owner.query<{ revoked_at: Date; feed_expires_at: Date }>(
+      `SELECT revoked_at, feed_expires_at FROM uts.revocations
+        WHERE kind = 'unblocked_account' AND subject_id = $1`,
+      [account.subject]
+    );
+    expect(feed.rows[0]?.revoked_at.getTime()).toBe(entry.revokedAt);
+    expect(feed.rows[0]?.feed_expires_at.getTime()).toBe(entry.expiresAt);
+
+    // The audit row names the account it unblocked and the operator who approved.
+    const audit = await owner.query<{ account_id: string; event: Record<string, unknown> }>(
+      `SELECT account_id, event FROM uts.audit_events
+        WHERE event_type = 'ai.kilo.uts.subject.unblocked'
+          AND event #>> '{data,attributes,operationId}' IS NOT NULL
+          AND account_id = $1`,
+      [account.subject]
+    );
+    expect(audit.rows).toHaveLength(1);
+    expect(audit.rows[0]?.account_id).toBe(account.subject);
+    const event = audit.rows[0]?.event as {
+      data: { actor: { kind: string; id: string }; attributes: Record<string, unknown> };
+    };
+    expect(event.data.actor).toEqual({ kind: 'user', id: OPERATOR.accountId });
+    expect(event.data.attributes).toMatchObject({
+      reason: 'access_unblock',
+      requestedBy: OPERATOR.accountId,
+      requestingWorkload: 'web',
+      sourceVersion,
+      staffSessionId: OPERATOR.sessionId,
+      recoveryCleared: true,
+    });
+  });
+
+  it('answers a repeat with the live entry and writes nothing new', async () => {
+    const account = await insertQuarantined();
+    const first = await clear(account.subject, account.statusVersion + 1);
+    expect(first.status).toBe('cleared');
+    const owner = await db.connectAsOwner();
+    const { rows: versions } = await owner.query<{ status_version: string }>(
+      'SELECT status_version FROM uts.accounts WHERE id = $1',
+      [account.subject]
+    );
+    const repeat = await clear(account.subject, account.statusVersion + 1);
+    expect(repeat.status).toBe('cleared');
+    if (first.status !== 'cleared' || repeat.status !== 'cleared') return;
+    expect(repeat.entries).toEqual(first.entries);
+    // One receipt: the repeat answered the entry the first clear published.
+    const receipts = await owner.query('SELECT operation_id FROM uts.subject_operations WHERE target = $1', [
+      account.subject,
+    ]);
+    expect(receipts.rows).toHaveLength(1);
+    const { rows: after } = await owner.query<{ status_version: string }>(
+      'SELECT status_version FROM uts.accounts WHERE id = $1',
+      [account.subject]
+    );
+    expect(after[0]?.status_version).toBe(versions[0]?.status_version);
+  });
+
+  it('refuses an account that is not quarantined, with no write', async () => {
+    const owner = await db.connectAsOwner();
+    const subject = `oauth/active-${randomUUID()}`;
+    await owner.query(
+      `INSERT INTO uts.accounts (id, primary_email, status, status_version)
+       VALUES ($1, $2, 'active', 3)`,
+      [subject, `${randomUUID().slice(0, 8)}@example.test`]
+    );
+    const outcome = await clear(subject, 4);
+    expect(outcome).toEqual({ status: 'refused', error: 'not_quarantined' });
+    const receipts = await owner.query('SELECT operation_id FROM uts.subject_operations WHERE target = $1', [
+      subject,
+    ]);
+    expect(receipts.rows).toHaveLength(0);
+  });
+
+  it('refuses an unknown subject', async () => {
+    const outcome = await clear(`oauth/missing-${randomUUID()}`, 4);
+    expect(outcome).toEqual({ status: 'refused', error: 'unknown_subject' });
+  });
+
+  it('refuses a block younger than a minute and leaves the quarantine in place', async () => {
+    const account = await insertQuarantined(5);
+    const outcome = await clear(account.subject, account.statusVersion + 1);
+    expect(outcome).toEqual({ status: 'retryable', retryAfterSeconds: 60 });
+    const owner = await db.connectAsOwner();
+    const { rows } = await owner.query<{ credential_recovery_required: boolean }>(
+      'SELECT credential_recovery_required FROM uts.accounts WHERE id = $1',
+      [account.subject]
+    );
+    expect(rows[0]?.credential_recovery_required).toBe(true);
+  });
+
+  it('keeps the quarantine while the app role clears the flag directly', async () => {
+    const account = await insertQuarantined();
+    const app = await db.connect('uts_app_a');
+    await expect(
+      sqlStateOf(() =>
+        app.query('UPDATE uts.accounts SET credential_recovery_required = false WHERE id = $1', [
+          account.subject,
+        ])
+      )
+    ).resolves.toBe('23514');
+    const owner = await db.connectAsOwner();
+    const { rows } = await owner.query<{ credential_recovery_required: boolean }>(
+      'SELECT credential_recovery_required FROM uts.accounts WHERE id = $1',
+      [account.subject]
+    );
+    expect(rows[0]?.credential_recovery_required).toBe(true);
+  });
+
+  it('refuses the routine on the app role with 42501 and writes nothing', async () => {
+    const account = await insertQuarantined();
+    const failure: unknown = await appStore
+      .transaction(tx =>
+        clearCredentialRecovery(tx, {
+          environment: 'development',
+          subject: account.subject,
+          operationId: randomUUID(),
+          sourceVersion: account.statusVersion + 1,
+          ...OPERATOR,
+        })
+      )
+      .catch((error: unknown) => error);
+    if (!(failure instanceof IdentityStoreError)) {
+      throw new Error('expected the app-role call to fail with an IdentityStoreError');
+    }
+    expect(failure.sqlState).toBe('42501');
+    const owner = await db.connectAsOwner();
+    const { rows } = await owner.query<{ credential_recovery_required: boolean }>(
+      'SELECT credential_recovery_required FROM uts.accounts WHERE id = $1',
+      [account.subject]
+    );
+    expect(rows[0]?.credential_recovery_required).toBe(true);
+  });
+});

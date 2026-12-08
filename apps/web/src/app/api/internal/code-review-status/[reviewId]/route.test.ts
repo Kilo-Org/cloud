@@ -64,6 +64,9 @@ const mockCreateInfraRetryAttemptIfMissing = jest.fn() as jest.MockedFunction<
 const mockRecordCodeReviewAttemptPublicationStatus = jest.fn() as jest.MockedFunction<
   typeof codeReviewsDbModule.recordCodeReviewAttemptPublicationStatus
 >;
+const mockRecordGitLabRunningStatus = jest.fn() as jest.MockedFunction<
+  typeof codeReviewsDbModule.recordGitLabRunningStatus
+>;
 const mockSetCodeReviewCouncilResult = jest.fn() as jest.MockedFunction<
   typeof codeReviewsDbModule.setCodeReviewCouncilResult
 >;
@@ -186,6 +189,7 @@ jest.mock('@/lib/code-reviews/db/code-reviews', () => ({
     mockGetCodeReviewAttemptPublicationStatus(...args),
   claimCodeReviewAttemptPublicationOutcome: (...args: unknown[]) =>
     mockClaimCodeReviewAttemptPublicationOutcome(...args),
+  recordGitLabRunningStatus: mockRecordGitLabRunningStatus,
   failCodeReviewAttemptAndParentForMissingPublication:
     mockFailCodeReviewAttemptAndParentForMissingPublication,
 }));
@@ -376,6 +380,7 @@ function makeReview(overrides: Partial<CloudAgentCodeReview> = {}): CloudAgentCo
     terminal_reason: null,
     agent_version: 'v2',
     check_run_id: 12345,
+    gitlab_running_status_sha: null,
     repository_review_instructions_used: false,
     repository_review_instructions_ref: null,
     repository_review_instructions_truncated: false,
@@ -573,6 +578,7 @@ beforeEach(async () => {
   mockUpdateCodeReviewStatusIfNonTerminal.mockResolvedValue(true);
   mockSetCodeReviewCouncilResult.mockResolvedValue(undefined);
   mockRecordCodeReviewAttemptPublicationStatus.mockResolvedValue('recorded');
+  mockRecordGitLabRunningStatus.mockResolvedValue(undefined);
   mockRecordCodeReviewPublicationOutcome.mockResolvedValue('recorded');
   mockGetCodeReviewAttemptPublicationStatus.mockResolvedValue(null);
   mockClaimCodeReviewAttemptPublicationOutcome.mockResolvedValue('recorded');
@@ -1885,6 +1891,232 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
           cliSessionId: 'ses_current',
         })
       );
+    });
+
+    it('posts one GitLab running status for the two running callbacks of an attempt', async () => {
+      const queuedReview = makeReview({
+        platform: 'gitlab',
+        platform_project_id: 42,
+        check_run_id: null,
+        status: 'queued',
+        started_at: null,
+        gitlab_running_status_sha: null,
+      });
+      const runningReview = makeReview({
+        platform: 'gitlab',
+        platform_project_id: 42,
+        check_run_id: null,
+        status: 'running',
+        session_id: 'agent-current',
+        // The first callback's post was confirmed by GitLab.
+        gitlab_running_status_sha: 'abc123',
+      });
+      mockGetCodeReviewById
+        .mockResolvedValueOnce(queuedReview)
+        .mockResolvedValueOnce(runningReview);
+      mockGitLabReviewIntegration();
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(
+        makeAttempt({ status: 'running', session_id: 'agent-current' })
+      );
+
+      // The orchestrator posts running before session preparation...
+      const first = await POST(makeRequest({ status: 'running' }), makeParams(REVIEW_ID));
+      expect(first.status).toBe(200);
+      expect(mockSetCommitStatus).toHaveBeenCalledTimes(1);
+      expect(mockRecordGitLabRunningStatus).toHaveBeenCalledWith({
+        codeReviewId: REVIEW_ID,
+        sha: 'abc123',
+      });
+
+      // ...and again after it with the session. GitLab has no running -> running
+      // transition, so that callback must not post a second status.
+      const second = await POST(
+        makeRequest({
+          status: 'running',
+          sessionId: 'agent-current',
+          cliSessionId: 'ses_current',
+        }),
+        makeParams(REVIEW_ID)
+      );
+      expect(second.status).toBe(200);
+
+      expect(mockSetCommitStatus).toHaveBeenCalledTimes(1);
+      expect(mockSetCommitStatus).toHaveBeenCalledWith(
+        'mock-token',
+        42,
+        'abc123',
+        'running',
+        expect.objectContaining({ description: 'Kilo Code Review in progress' }),
+        'https://gitlab.com'
+      );
+      // The later callback still records the session metadata.
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).toHaveBeenLastCalledWith(
+        REVIEW_ID,
+        'running',
+        expect.objectContaining({
+          sessionId: 'agent-current',
+          cliSessionId: 'ses_current',
+        })
+      );
+    });
+
+    it('retries the GitLab running post when the first post failed', async () => {
+      const queuedReview = makeReview({
+        platform: 'gitlab',
+        platform_project_id: 42,
+        check_run_id: null,
+        status: 'queued',
+        started_at: null,
+        gitlab_running_status_sha: null,
+      });
+      const runningReview = makeReview({
+        platform: 'gitlab',
+        platform_project_id: 42,
+        check_run_id: null,
+        status: 'running',
+        session_id: 'agent-current',
+        // The failed first post wrote no confirmation.
+        gitlab_running_status_sha: null,
+      });
+      mockGetCodeReviewById
+        .mockResolvedValueOnce(queuedReview)
+        .mockResolvedValueOnce(runningReview);
+      mockGitLabReviewIntegration();
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(
+        makeAttempt({ status: 'running', session_id: 'agent-current' })
+      );
+      mockSetCommitStatus.mockRejectedValueOnce(new Error('GitLab set commit status failed: 409'));
+
+      const first = await POST(makeRequest({ status: 'running' }), makeParams(REVIEW_ID));
+      expect(first.status).toBe(200);
+      expect(mockSetCommitStatus).toHaveBeenCalledTimes(1);
+
+      const second = await POST(
+        makeRequest({
+          status: 'running',
+          sessionId: 'agent-current',
+          cliSessionId: 'ses_current',
+        }),
+        makeParams(REVIEW_ID)
+      );
+      expect(second.status).toBe(200);
+      expect(mockSetCommitStatus).toHaveBeenCalledTimes(2);
+      expect(mockRecordGitLabRunningStatus).toHaveBeenCalledTimes(1);
+      expect(mockRecordGitLabRunningStatus).toHaveBeenCalledWith({
+        codeReviewId: REVIEW_ID,
+        sha: 'abc123',
+      });
+    });
+
+    it('keeps the confirmation write failure free of bound identifiers', async () => {
+      const review = makeReview({
+        platform: 'gitlab',
+        platform_project_id: 42,
+        check_run_id: null,
+        status: 'queued',
+        started_at: null,
+        head_sha: 'invented-sha-9c1f',
+        gitlab_running_status_sha: null,
+      });
+      mockGetCodeReviewById.mockResolvedValue(review);
+      mockGitLabReviewIntegration();
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(makeAttempt({ status: 'running' }));
+      mockRecordGitLabRunningStatus.mockRejectedValueOnce(
+        new Error(`write failed for ${REVIEW_ID} ${review.head_sha}: sensitive-write-detail`)
+      );
+
+      const response = await POST(makeRequest({ status: 'running' }), makeParams(REVIEW_ID));
+
+      expect(response.status).toBe(200);
+      expect(mockSetCommitStatus).toHaveBeenCalledTimes(1);
+
+      const logExceptInTest = (
+        jest.requireMock('@kilocode/web-shared/lib/utils.server') as {
+          logExceptInTest: jest.Mock;
+        }
+      ).logExceptInTest;
+      expect(logExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] Failed to record GitLab running status',
+        { reason: 'write_failed' }
+      );
+      const stableCall = logExceptInTest.mock.calls.find(
+        ([message]) => message === '[code-review-status] Failed to record GitLab running status'
+      );
+      expect(JSON.stringify(stableCall)).not.toContain(REVIEW_ID);
+      expect(JSON.stringify(stableCall)).not.toContain('invented-sha-9c1f');
+      expect(JSON.stringify(stableCall)).not.toContain('sensitive-write-detail');
+    });
+
+    it('does not log a status update when GitLab accepts a duplicate', async () => {
+      const review = makeReview({
+        platform: 'gitlab',
+        platform_project_id: 42,
+        check_run_id: null,
+        status: 'queued',
+        started_at: null,
+        repo_full_name: 'invented-org/invented-repo',
+        pr_number: 4242,
+        head_sha: 'invented-sha-7b21',
+        gitlab_running_status_sha: null,
+      });
+      mockGetCodeReviewById.mockResolvedValue(review);
+      mockGitLabReviewIntegration();
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(makeAttempt({ status: 'running' }));
+      mockSetCommitStatus.mockResolvedValueOnce('already-running');
+
+      const response = await POST(makeRequest({ status: 'running' }), makeParams(REVIEW_ID));
+
+      expect(response.status).toBe(200);
+      expect(mockRecordGitLabRunningStatus).toHaveBeenCalledWith({
+        codeReviewId: REVIEW_ID,
+        sha: 'invented-sha-7b21',
+      });
+
+      const logExceptInTest = (
+        jest.requireMock('@kilocode/web-shared/lib/utils.server') as {
+          logExceptInTest: jest.Mock;
+        }
+      ).logExceptInTest;
+      const serialized = JSON.stringify(logExceptInTest.mock.calls);
+      expect(serialized).not.toContain('invented-org/invented-repo');
+      expect(serialized).not.toContain('4242');
+    });
+
+    it('posts running for a migrated merge-commit head after the old commit ran', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({
+          platform: 'gitlab',
+          platform_project_id: 42,
+          check_run_id: null,
+          status: 'running',
+          session_id: 'agent-current',
+          head_sha: 'merge-sha',
+          // The old commit's status was confirmed running before the migration.
+          gitlab_running_status_sha: 'old-sha',
+        })
+      );
+      mockGitLabReviewIntegration();
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(
+        makeAttempt({ status: 'running', session_id: 'agent-current' })
+      );
+
+      const response = await POST(
+        makeRequest({ status: 'running', sessionId: 'agent-current' }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockSetCommitStatus).toHaveBeenCalledTimes(1);
+      expect(mockSetCommitStatus.mock.calls[0]?.slice(0, 4)).toEqual([
+        'mock-token',
+        42,
+        'merge-sha',
+        'running',
+      ]);
+      expect(mockRecordGitLabRunningStatus).toHaveBeenCalledWith({
+        codeReviewId: REVIEW_ID,
+        sha: 'merge-sha',
+      });
     });
 
     it('retries a first SIGTERM infra failure without marking parent terminal', async () => {

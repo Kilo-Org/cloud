@@ -3233,9 +3233,35 @@ function gitLabCommitStatusFailureReason(status: number): GitLabCommitStatusFail
 }
 
 /**
- * GitLab commit statuses are idempotent by (sha, name): posting the same
- * name+sha combination updates the existing status rather than creating
- * a duplicate. This means we don't need to track a status ID like GitHub.
+ * GitLab's own message for a repeated `running` post. Its CommitStatus run
+ * event allows only pending -> running, so the existing running status cannot
+ * transition again.
+ */
+const GITLAB_RUNNING_TRANSITION_ERROR = /cannot transition status via :run from :running/i;
+
+function readGitLabErrorMessage(body: string): string | undefined {
+  try {
+    const parsed: unknown = JSON.parse(body);
+    if (isJsonObject(parsed) && typeof parsed.message === 'string') return parsed.message;
+  } catch {
+    // Not JSON. The caller falls back to the raw body for the duplicate check.
+  }
+  return undefined;
+}
+
+/**
+ * Outcome of a commit status post. GitLab answers 400 to a repeated
+ * `running` state because its run event only moves pending -> running, so the
+ * adapter reports that accepted duplicate instead of failing.
+ */
+export type SetCommitStatusResult = 'set' | 'already-running';
+
+/**
+ * GitLab commit statuses are idempotent by (sha, name) while the new state can
+ * be applied: posting the same name+sha combination updates the existing
+ * status rather than creating a duplicate. A repeated `running` state is the
+ * exception because GitLab has no running -> running transition. This means we
+ * don't need to track a status ID like GitHub.
  *
  * The status appears in the MR pipeline widget and can be configured as
  * a required external approval in merge request approval rules.
@@ -3250,7 +3276,7 @@ export async function setCommitStatus(
     description?: string;
   } = {},
   instanceUrl: string = DEFAULT_GITLAB_URL
-): Promise<void> {
+): Promise<SetCommitStatusResult> {
   const encodedProjectId =
     typeof projectId === 'string' ? encodeURIComponent(projectId) : projectId;
   const requestPath = `/api/v4/projects/${encodedProjectId}/statuses/${sha}`;
@@ -3270,6 +3296,22 @@ export async function setCommitStatus(
   });
 
   if (!response.ok) {
+    if (state === 'running' && response.status === 400) {
+      const body = await response.text().catch(() => '');
+      const gitlabMessage = readGitLabErrorMessage(body);
+      // GitLab resolves the second 'running' post to the external status that
+      // is already running, then refuses the transition. The visible status is
+      // already what the caller asked for, so the duplicate is accepted.
+      if (GITLAB_RUNNING_TRANSITION_ERROR.test(gitlabMessage ?? body)) {
+        logExceptInTest('[setCommitStatus] Commit status already running', {
+          projectId,
+          sha: sha.substring(0, 8),
+          state,
+        });
+        return 'already-running';
+      }
+    }
+
     // The response body belongs to the provider and can carry anything a
     // self-managed instance or an intermediate proxy chooses to return, so it
     // never reaches a log line or an error. The status, the request and a
@@ -3305,4 +3347,6 @@ export async function setCommitStatus(
     state,
     description: options.description,
   });
+
+  return 'set';
 }

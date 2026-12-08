@@ -7051,6 +7051,13 @@ export const cloud_agent_code_reviews = pgTable(
     // PR gate check tracking
     // GitHub Check Run ID; null for GitLab or pre-feature reviews
     check_run_id: bigint({ mode: 'number' }),
+    /**
+     * GitLab commit whose `kilo/code-review` status was last confirmed
+     * `running`. A repeated running callback skips its post only while this
+     * matches the review's current head_sha; a failed or timed-out post leaves
+     * it null so the later callback retries.
+     */
+    gitlab_running_status_sha: text(),
 
     // REVIEW.md usage metadata
     repository_review_instructions_used: boolean().notNull().default(false),

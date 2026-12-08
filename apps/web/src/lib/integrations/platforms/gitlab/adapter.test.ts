@@ -1928,6 +1928,78 @@ describe('provider failure content', () => {
   });
 });
 
+describe('setCommitStatus', () => {
+  beforeEach(() => {
+    mockFetch.mockReset();
+    mockLogExceptInTest.mockReset();
+  });
+
+  it('returns set for an applied status', async () => {
+    mockFetch.mockResolvedValueOnce({ ok: true, status: 201, text: async () => '{}' });
+
+    await expect(
+      setCommitStatus('test-token', 123, 'abc123def456', 'running', { description: 'in progress' })
+    ).resolves.toBe('set');
+
+    expect(mockFetch).toHaveBeenCalledWith(
+      expect.stringContaining('/api/v4/projects/123/statuses/abc123def456'),
+      expect.objectContaining({ method: 'POST' })
+    );
+    expect(mockLogExceptInTest).toHaveBeenCalledWith('[setCommitStatus] Set commit status', {
+      projectId: 123,
+      sha: 'abc123de',
+      state: 'running',
+      description: 'in progress',
+    });
+  });
+
+  it('accepts a repeated running state that GitLab refuses to transition', async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 400,
+      text: async () =>
+        JSON.stringify({
+          message:
+            'Cannot transition status via :run from :running (Reason(s): Status cannot transition via "run")',
+        }),
+    });
+
+    await expect(setCommitStatus('test-token', 123, 'abc123def456', 'running')).resolves.toBe(
+      'already-running'
+    );
+
+    expect(mockLogExceptInTest).toHaveBeenCalledWith(
+      '[setCommitStatus] Commit status already running',
+      { projectId: 123, sha: 'abc123de', state: 'running' }
+    );
+  });
+
+  it('still fails a running 400 that is not the duplicate transition', async () => {
+    const providerText = 'private-request-detail-7f3a';
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 400,
+      text: async () => JSON.stringify({ message: providerText }),
+    });
+
+    await expect(setCommitStatus('test-token', 123, 'abc123def456', 'running')).rejects.toThrow(
+      'GitLab set commit status failed: POST /api/v4/projects/123/statuses/abc123def456 returned 400'
+    );
+
+    expect(mockLogExceptInTest).toHaveBeenCalledWith(
+      '[setCommitStatus] Failed to set commit status',
+      {
+        status: 400,
+        reason: 'request_failed',
+        projectId: 123,
+        sha: 'abc123de',
+        state: 'running',
+      }
+    );
+    expect(JSON.stringify(mockLogExceptInTest.mock.calls)).not.toContain(providerText);
+  });
+});
+
 const TOKEN_USER = {
   id: 42,
   username: 'kilo-review-bot',

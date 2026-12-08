@@ -36,7 +36,6 @@ import type * as GitLabService from './gitlab-service';
 import type * as GitLabProjectTokenHandles from './platforms/gitlab/project-token-handles';
 import type * as ForgeGrantModule from '@/lib/integrations/platforms/gitlab/forge-grant';
 import type * as AgentConfigsModule from '@/lib/agent-config/db/agent-configs';
-import { gitLabForgeBearer } from '@/lib/integrations/platforms/gitlab/forge-grant';
 import { GITLAB_RECONNECT_REQUIRED_MESSAGE } from '@/lib/integrations/platforms/gitlab/credential-errors';
 import type { fetchGitLabCredential as FetchGitLabCredential } from '@/lib/integrations/platforms/gitlab/credential-broker-client';
 import { isPlatformIntegrationSuspended } from './core/health';
@@ -53,6 +52,8 @@ const mockFetchGitLabProjectAccessLevel =
 const mockFetchGitLabCredential = jest.fn<typeof FetchGitLabCredential>();
 const mockResetCodeReviewConfigForOwner =
   jest.fn<(owner: unknown, platform: string) => Promise<void>>();
+
+jest.mock('next/headers', () => ({ headers: () => Promise.resolve(new Headers()) }));
 
 jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
   ...jest.requireActual<typeof GitLabAdapter>('@/lib/integrations/platforms/gitlab/adapter'),
@@ -4397,7 +4398,12 @@ describe('GitLab encrypted credential persistence', () => {
       .select()
       .from(platform_integrations)
       .where(eq(platform_integrations.id, connected.integration.id));
-    jest.mocked(gitLabForgeBearer).mockResolvedValueOnce({ kind: 'unenrolled' });
+    const forgeGrantModule = jest.requireMock<typeof ForgeGrantModule>(
+      '@/lib/integrations/platforms/gitlab/forge-grant'
+    );
+    jest
+      .mocked(forgeGrantModule.gitLabForgeBearer)
+      .mockResolvedValueOnce({ kind: 'unenrolled' });
     mockCreateProjectAccessToken.mockImplementationOnce(async () => {
       // An enrollment commits while the provider mints the token.
       await db
@@ -4487,7 +4493,12 @@ describe('GitLab encrypted credential persistence', () => {
         )
       );
 
-    jest.mocked(gitLabForgeBearer).mockResolvedValueOnce({ kind: 'unenrolled' });
+    const forgeGrantModule = jest.requireMock<typeof ForgeGrantModule>(
+      '@/lib/integrations/platforms/gitlab/forge-grant'
+    );
+    jest
+      .mocked(forgeGrantModule.gitLabForgeBearer)
+      .mockResolvedValueOnce({ kind: 'unenrolled' });
     mockRotateProjectAccessToken.mockImplementationOnce(async () => {
       // The reviewer deselects the project while the provider rotates the token.
       await db
@@ -4557,11 +4568,12 @@ describe('GitLab encrypted credential persistence', () => {
         },
       })
       .where(eq(platform_integrations.id, connected.integration.id));
-    mockCreateGitForgeGrant.mockResolvedValueOnce({ kind: 'created', grantId: randomUUID() });
+    const grantId = randomUUID();
+    mockCreateGitForgeGrant.mockResolvedValueOnce({ kind: 'created', grantId });
 
     await expect(
       enrollSelectedGitLabProjects({ type: 'user', id: user.id }, user.id)
-    ).resolves.toBe('enrolled');
+    ).resolves.toBeUndefined();
     const [credential] = await db
       .select()
       .from(platform_access_token_credentials)
@@ -4572,5 +4584,15 @@ describe('GitLab encrypted credential persistence', () => {
         )
       );
     expect(credential).toBeDefined();
+    const [enrolled] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    const binding = readGitLabForgeGrantBinding(enrolled?.metadata);
+    expect(binding?.grant_id).toBe(grantId);
+    expect(binding?.projects['42']).toMatchObject({
+      credential_id: credential?.id,
+      credential_version: credential?.credential_version,
+    });
   });
 });

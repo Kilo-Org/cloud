@@ -135,9 +135,7 @@ export async function fetchGitLabCredential(
       utsBearer
     );
     response = await fetch(
-      `${GIT_TOKEN_SERVICE_API_URL}${
-        unenrolledFallback ? toUnenrolledGitTokenPath(path) : path
-      }`,
+      `${GIT_TOKEN_SERVICE_API_URL}${unenrolledFallback ? toUnenrolledGitTokenPath(path) : path}`,
       {
         method: 'POST',
         headers: {

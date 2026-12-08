@@ -36,10 +36,26 @@ describe('the organizations list contract', () => {
     });
   });
 
+  it('narrows to one organization when it names one', () => {
+    expect(
+      UtsOrgsListRequestSchema.parse({ appUserId: 'oauth/user-1', appOrganizationId: item.id })
+    ).toEqual({ appUserId: 'oauth/user-1', appOrganizationId: item.id });
+    // UTS may pass the organization id as it holds it; the route canonicalizes the case.
+    const uppercase = item.id.toUpperCase();
+    expect(
+      UtsOrgsListRequestSchema.parse({ appUserId: 'oauth/user-1', appOrganizationId: uppercase })
+    ).toEqual({ appUserId: 'oauth/user-1', appOrganizationId: uppercase });
+  });
+
   it.each([
     ['an empty account id', { appUserId: '' }],
     ['a missing account id', {}],
-    ['an unknown field', { appUserId: 'user-1', appOrganizationId: item.id }],
+    ['a non-uuid organization id', { appUserId: 'user-1', appOrganizationId: 'acme' }],
+    ['an unknown field', { appUserId: 'user-1', organizationId: item.id }],
+    [
+      'an unknown field beside a known one',
+      { appUserId: 'user-1', appOrganizationId: item.id, organizationId: item.id },
+    ],
   ])('refuses %s', (_label, body) => {
     expect(UtsOrgsListRequestSchema.safeParse(body).success).toBe(false);
   });

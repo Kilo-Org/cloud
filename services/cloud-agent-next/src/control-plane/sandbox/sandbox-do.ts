@@ -232,6 +232,7 @@ import { logger } from '../../logger.js';
 import type { PreviewTunnelDemandResult } from '../../preview-tunnel/tunnel-demand.js';
 import {
   diagnosticCause,
+  logAlarmSchedule,
   logControlDiagnostic,
   type ControlDiagnosticFields,
 } from '../../sandbox-control/diagnostics.js';
@@ -3830,7 +3831,16 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const at = await this.alarmInstant(state);
     if (at === null) return;
     const existing = await this.ctx.storage.getAlarm();
-    if (existing === null || at < existing) await this.ctx.storage.setAlarm(at);
+    if (existing === null || at < existing) {
+      await this.ctx.storage.setAlarm(at);
+      logAlarmSchedule({
+        entrypoint: 'SandboxControl',
+        objectName: this.sandboxId,
+        source: 'cold_start',
+        alarmAt: at,
+        replacedAt: existing,
+      });
+    }
   }
 
   private currentProvider(): AgentSandboxProvider {
@@ -9750,7 +9760,16 @@ export class SandboxControlV2 extends DurableObject<Env> {
       if (existing !== null) await this.ctx.storage.deleteAlarm();
       return;
     }
-    if (existing !== at) await this.ctx.storage.setAlarm(at);
+    if (existing !== at) {
+      await this.ctx.storage.setAlarm(at);
+      logAlarmSchedule({
+        entrypoint: 'SandboxControl',
+        objectName: this.sandboxId,
+        source: 'arm',
+        alarmAt: at,
+        replacedAt: existing,
+      });
+    }
   }
 
   private sandboxTimers(): SandboxTimers {

@@ -44,9 +44,12 @@ SERVICE_ACCOUNT_PATTERN='^[^@[:space:]]+@[^@[:space:]]+\.iam\.gserviceaccount\.c
 
 KEYS=(scm-oauth slack-oauth byoc-credentials cloud-agent-env)
 
-WEB_TOKEN=""
-GIT_TOKEN_SERVICE_TOKEN=""
-CLOUD_AGENT_NEXT_TOKEN=""
+# Never inherit a caller's exported value: a pre-set variable could carry an
+# impersonated bearer token into every child gcloud/curl/python3 environment.
+unset WEB_TOKEN GIT_TOKEN_SERVICE_TOKEN CLOUD_AGENT_NEXT_TOKEN
+declare +x WEB_TOKEN=""
+declare +x GIT_TOKEN_SERVICE_TOKEN=""
+declare +x CLOUD_AGENT_NEXT_TOKEN=""
 
 fail() {
   printf 'error: %s\n' "$*" >&2

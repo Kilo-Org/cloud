@@ -145,6 +145,9 @@ describe('mcp-catalog catalog', () => {
       expect(isDenylistedPath('activeSessions.widgetCredential')).toBe(true);
       expect(isDenylistedPath('agentBriefing.updateContextPreferences')).toBe(true);
       expect(isDenylistedPath('githubApps.provideUserToken')).toBe(true);
+      expect(isDenylistedPath('githubApps.generateUserSigningKey')).toBe(true);
+      expect(isDenylistedPath('githubApps.setUserSigningKey')).toBe(true);
+      expect(isDenylistedPath('githubApps.removeUserSigningKey')).toBe(true);
       expect(isDenylistedPath('agentBriefing.estimateSummary')).toBe(false);
       expect(isDenylistedPath('agentBriefing.dismiss')).toBe(false);
       expect(isDenylistedPath('activeSessions.getToken')).toBe(true);

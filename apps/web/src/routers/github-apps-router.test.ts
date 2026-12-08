@@ -14,10 +14,12 @@ import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/or
 import type * as OrganizationAuditLogsModule from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import type * as UtilsServerModule from '@kilocode/web-shared/lib/utils.server';
 import type * as GithubAppsRouterModule from './github-apps-router';
+import type * as SigningKeyModule from '@/lib/integrations/platforms/github/signing-key';
 import {
   GITHUB_LISTING_BUDGET_MESSAGE,
   GitHubListingBudgetExceededError,
 } from '@/lib/integrations/platforms/github/listing-budget';
+import { GitHubSigningKeyError } from '@/lib/integrations/platforms/github/signing-key';
 
 type TestIntegration = {
   id: string;
@@ -255,6 +257,26 @@ jest.mock('@/lib/github-pr-review/dev-seed', () => ({
   seedUserGithubToken: (...args: [Record<string, unknown>]) => mockSeedUserGithubToken(...args),
 }));
 
+const mockGenerateUserSigningKey =
+  jest.fn<(kiloUserId: string, input: unknown) => Promise<unknown>>();
+const mockSetUserSigningKey = jest.fn<(kiloUserId: string, input: unknown) => Promise<unknown>>();
+const mockRemoveUserSigningKey =
+  jest.fn<(kiloUserId: string, input: unknown) => Promise<unknown>>();
+jest.mock('@/lib/integrations/platforms/github/signing-key', () => {
+  const actual = jest.requireActual(
+    '@/lib/integrations/platforms/github/signing-key'
+  ) as typeof SigningKeyModule;
+  return {
+    ...actual,
+    generateGitHubUserSigningKey: (kiloUserId: string, input: unknown) =>
+      mockGenerateUserSigningKey(kiloUserId, input),
+    setGitHubUserSigningKey: (kiloUserId: string, input: unknown) =>
+      mockSetUserSigningKey(kiloUserId, input),
+    removeGitHubUserSigningKey: (kiloUserId: string, input: unknown) =>
+      mockRemoveUserSigningKey(kiloUserId, input),
+  };
+});
+
 let createCaller: (ctx: { user: User }) => {
   provideUserToken: (input: unknown) => Promise<unknown>;
   listIntegrations: (input?: { organizationId?: string }) => Promise<unknown[]>;
@@ -330,6 +352,16 @@ let createCaller: (ctx: { user: User }) => {
     integrationId: string;
     repositoryId: number;
   }) => Promise<{ success: boolean }>;
+  generateUserSigningKey: (input: {
+    expected: { authorizationId: string; signingKeyVersion: number };
+  }) => Promise<unknown>;
+  setUserSigningKey: (input: {
+    privateKey: string;
+    expected: { authorizationId: string; signingKeyVersion: number };
+  }) => Promise<unknown>;
+  removeUserSigningKey: (input: {
+    expected: { authorizationId: string; signingKeyVersion: number };
+  }) => Promise<unknown>;
 };
 
 describe('personal GitHub token submission', () => {
@@ -368,6 +400,93 @@ describe('personal GitHub token submission', () => {
     } finally {
       fetchSpy.mockRestore();
     }
+  });
+});
+
+describe('personal commit signing key mutations', () => {
+  const expected = {
+    authorizationId: '00000000-0000-4000-8000-000000000002',
+    signingKeyVersion: 0,
+  };
+
+  beforeEach(() => {
+    mockGenerateUserSigningKey.mockReset();
+    mockSetUserSigningKey.mockReset();
+    mockRemoveUserSigningKey.mockReset();
+  });
+
+  it('passes the signed-in user and expected revision to the store', async () => {
+    mockGenerateUserSigningKey.mockResolvedValue({
+      publicKey: 'ssh-ed25519 AAAA',
+      signingKeyVersion: 1,
+    });
+    const caller = createCaller({ user: { id: 'personal-user', is_admin: false } as User });
+    await expect(caller.generateUserSigningKey({ expected })).resolves.toEqual({
+      publicKey: 'ssh-ed25519 AAAA',
+      signingKeyVersion: 1,
+    });
+    expect(mockGenerateUserSigningKey).toHaveBeenCalledWith('personal-user', { expected });
+  });
+
+  it('maps fixed signing-key reasons to fixed tRPC errors', async () => {
+    const caller = createCaller({ user: { id: 'personal-user', is_admin: false } as User });
+    mockSetUserSigningKey.mockRejectedValueOnce(new GitHubSigningKeyError('invalid_signing_key'));
+    await expect(
+      caller.setUserSigningKey({ privateKey: 'not-a-key', expected })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: 'invalid_signing_key' });
+
+    mockRemoveUserSigningKey.mockRejectedValueOnce(
+      new GitHubSigningKeyError('connection_conflict')
+    );
+    await expect(caller.removeUserSigningKey({ expected })).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'connection_conflict',
+    });
+
+    mockGenerateUserSigningKey.mockRejectedValueOnce(new GitHubSigningKeyError('feature_disabled'));
+    await expect(caller.generateUserSigningKey({ expected })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'feature_disabled',
+    });
+  });
+
+  it('hides storage errors behind a fixed message for every signing mutation', async () => {
+    const caller = createCaller({ user: { id: 'personal-user', is_admin: false } as User });
+    const storageError = () =>
+      new Error(
+        'Failed query: select "user_github_app_tokens"."id" from "user_github_app_tokens" where "kilo_user_id" = $1 params: personal-user'
+      );
+    const expectFixed = async (call: () => Promise<unknown>) => {
+      const error = await call().catch((failure: unknown) => failure);
+      expect(error).toMatchObject({
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'signing_key_unavailable',
+      });
+      expect((error as Error).message).not.toContain('personal-user');
+      expect((error as { cause?: unknown }).cause).toBeUndefined();
+    };
+
+    mockGenerateUserSigningKey.mockRejectedValueOnce(storageError());
+    await expectFixed(() => caller.generateUserSigningKey({ expected }));
+
+    mockSetUserSigningKey.mockRejectedValueOnce(storageError());
+    await expectFixed(() => caller.setUserSigningKey({ privateKey: 'not-a-key', expected }));
+
+    mockRemoveUserSigningKey.mockRejectedValueOnce(storageError());
+    await expectFixed(() => caller.removeUserSigningKey({ expected }));
+  });
+
+  it('rejects private key input outside the strict schema', async () => {
+    const caller = createCaller({ user: { id: 'personal-user', is_admin: false } as User });
+    await expect(
+      caller.setUserSigningKey({
+        privateKey: 'x'.repeat(4097),
+        expected,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      caller.setUserSigningKey({ privateKey: 'x', expected, extra: true } as never)
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
 });
 

@@ -1,6 +1,7 @@
 import { parseGitHubCapabilityRequest, decodePathnameIteratively } from './github-legacy-policy.js';
 import { redeemLegacyGitHubCapability } from './github-legacy-authorization.js';
 import { createGitHubEgressRoutes, type GitHubEgressRoutes } from './github-egress.js';
+import { isGitHubPersonalCommitSigningEnabledForUser } from '@kilocode/worker-utils/personal-commit-signing';
 import {
   GitHubIdentityPreconditionSchema,
   GitHubIdentityConflictError,
@@ -110,6 +111,9 @@ import {
 import {
   GitHubUserAuthorizationService,
   type GitAuthorConfig,
+  type GitHubCommitSigningGrant,
+  type GitHubCommitSigningFailureReason,
+  type GitHubCommitSigningResult as UserCommitSigningResult,
   type ManagedGitHubFallbackReason as UserAuthorizationFallbackReason,
 } from './github-user-authorization-service.js';
 import {
@@ -214,6 +218,8 @@ export type GetCloudAgentAuthForRepoSuccess = {
   ownedByOrganizationId: string | null;
   gitAuthor: GitAuthorConfig;
   commitCoAuthor?: GitAuthorConfig;
+  /** Present only for a personal, non-task-scoped grant with a stored signing key. */
+  gitSigning?: GitHubCommitSigningGrant;
   fallbackReason?: ManagedGitHubFallbackReason;
 };
 
@@ -264,6 +270,23 @@ export type IssueGitHubSessionCapabilityResult =
         | typeof GITHUB_INSTALLATION_TOKEN_REJECTED
         | typeof GITHUB_IP_ALLOW_LIST;
     };
+
+export type GitCommitSigningRequest = {
+  capability: string;
+  outboundContainerId: string;
+  commitBytes: Uint8Array;
+};
+export type GitCommitSigningFailureReason =
+  | GitHubSessionCapabilityFailureReason
+  | 'container_mismatch'
+  | 'task_capability_not_signable'
+  | 'not_a_personal_capability'
+  | 'signing_not_granted'
+  | 'signing_unavailable'
+  | GitHubCommitSigningFailureReason;
+export type GitCommitSigningResult =
+  | { success: true; signature: string }
+  | { success: false; reason: GitCommitSigningFailureReason };
 
 export type RedeemGitHubSessionCapabilityParams = {
   requestContentType?: string;
@@ -729,6 +752,15 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
     this.githubUserAuthorizationService = new GitHubUserAuthorizationService(env, ctx);
   }
 
+  /** The rollout allowlist, read from the Worker var so no mocked service decides it. */
+  private isPersonalCommitSigningEnabled(userId: string): boolean {
+    return isGitHubPersonalCommitSigningEnabledForUser(
+      (this.env as { GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS?: string })
+        .GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS,
+      userId
+    );
+  }
+
   private async refreshGitHubInstallationLogins(
     params: GetCloudAgentAuthForRepoParams,
     authorizationMode: 'generic' | 'managed' = 'generic',
@@ -1101,7 +1133,10 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
       return installationAuth('insufficient_user_access');
     }
 
-    const selection = await this.githubUserAuthorizationService.selectUserAuthorization(params);
+    const selection = await this.githubUserAuthorizationService.selectUserAuthorization({
+      ...params,
+      allowCommitSigning: params.taskScope === undefined,
+    });
     if (!selection.selected) return installationAuth(selection.reason);
     if (params.taskScope && selection.credentialSource === 'provided_token')
       return { success: false, reason: 'provided_token_not_supported' };
@@ -1116,6 +1151,11 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
       ownedByOrganizationId: installation.ownedByOrganizationId,
       gitAuthor: selection.gitAuthor,
       commitCoAuthor: installationAuthor,
+      ...(selection.gitSigning &&
+      params.taskScope === undefined &&
+      this.isPersonalCommitSigningEnabled(params.userId)
+        ? { gitSigning: selection.gitSigning }
+        : {}),
     };
   }
 
@@ -1209,6 +1249,10 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
               'SCM_SESSION_CAPABILITY_ENCRYPTION_KEY',
               this.secretsCtx
             );
+            const signing =
+              params.taskScope === undefined && this.isPersonalCommitSigningEnabled(params.userId)
+                ? auth.gitSigning
+                : undefined;
             capability = new GitHubSessionCapabilityCodec(encryptionKey).issue({
               userId: params.userId,
               accessPurpose: params.accessPurpose ?? 'workflow',
@@ -1223,6 +1267,16 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
               source: auth.source,
               identity: this.getSessionIdentity(auth),
               ...(taskGrant ? { taskGrant } : {}),
+              ...(signing
+                ? {
+                    signing: {
+                      authorizationId: signing.authorizationId,
+                      githubUserId: signing.githubUserId,
+                      connectionGeneration: signing.connectionGeneration,
+                      signingKeyVersion: signing.signingKeyVersion,
+                    },
+                  }
+                : {}),
             });
           } catch {
             return { success: false, reason: 'capability_configuration_error' };
@@ -1239,6 +1293,9 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
             ownedByOrganizationId: auth.ownedByOrganizationId,
             gitAuthor: auth.gitAuthor,
             ...(auth.commitCoAuthor !== undefined ? { commitCoAuthor: auth.commitCoAuthor } : {}),
+            ...(auth.gitSigning !== undefined && this.isPersonalCommitSigningEnabled(params.userId)
+              ? { gitSigning: auth.gitSigning }
+              : {}),
             ...(auth.fallbackReason !== undefined ? { fallbackReason: auth.fallbackReason } : {}),
           };
         }
@@ -1941,6 +1998,76 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
   private getGitLabSessionIdentity(integration: GitLabLookupSuccess): GitLabSessionIdentity | null {
     if (integration.accountId === null && integration.accountLogin === null) return null;
     return { accountId: integration.accountId, accountLogin: integration.accountLogin };
+  }
+}
+
+/**
+ * Signs personal GitHub commit bytes for Cloud Agent. It is a separate entrypoint
+ * so only the service binding that names it can call it; `security-sync` and
+ * `security-auto-analysis` bind `GitTokenRPCEntrypoint` and therefore cannot.
+ * The caller supplies no identity values: every one comes from the sealed
+ * capability and is re-checked against the database row before a key is used.
+ */
+export class GitCommitSigningRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
+  private githubUserAuthorizationService: GitHubUserAuthorizationService;
+  /** The invocation context every secret read from this entrypoint runs under. */
+  private readonly secretsCtx: ExecutionContext;
+
+  constructor(ctx: ExecutionContext, env: CloudflareEnv) {
+    super(ctx, env);
+    this.secretsCtx = ctx;
+    this.githubUserAuthorizationService = new GitHubUserAuthorizationService(env, ctx);
+  }
+
+  async signGitCommit(params: GitCommitSigningRequest): Promise<GitCommitSigningResult> {
+    const deny = (reason: GitCommitSigningFailureReason): GitCommitSigningResult => {
+      console.warn(JSON.stringify({ logTag: 'github_user_commit_sign_denied', reason }));
+      return { success: false, reason };
+    };
+
+    let claims;
+    try {
+      const encryptionKey = await readGitTokenServiceSecret(
+        this.env,
+        'SCM_SESSION_CAPABILITY_ENCRYPTION_KEY',
+        this.secretsCtx
+      );
+      claims = new GitHubSessionCapabilityCodec(encryptionKey).decode(params.capability);
+    } catch (error) {
+      return deny(
+        error instanceof GitHubSessionCapabilityError
+          ? error.reason
+          : 'capability_configuration_error'
+      );
+    }
+
+    if (claims.outboundContainerId !== params.outboundContainerId)
+      return deny('container_mismatch');
+    // Version 3 is a task-scoped capability. Its grant can act through a user's
+    // OAuth authorization, but it must never carry or obtain a signing key.
+    if (claims.version !== 2) return deny('task_capability_not_signable');
+    if (claims.source !== 'user') return deny('not_a_personal_capability');
+    const signing = claims.signing;
+    if (!signing) return deny('signing_not_granted');
+
+    let result: UserCommitSigningResult;
+    try {
+      result = await this.githubUserAuthorizationService.signCommitForUser({
+        kiloUserId: claims.userId,
+        githubUserId: signing.githubUserId,
+        authorizationId: signing.authorizationId,
+        connectionGeneration: signing.connectionGeneration,
+        signingKeyVersion: signing.signingKeyVersion,
+        commitBytes: params.commitBytes,
+      });
+    } catch {
+      // A storage or crypto failure can carry the query and its identity
+      // parameters. The caller gets a fixed reason; the log gets the same one.
+      return deny('signing_unavailable');
+    }
+    return result.ok
+      ? { success: true, signature: result.signature }
+      : { success: false, reason: result.reason };
   }
 }
 

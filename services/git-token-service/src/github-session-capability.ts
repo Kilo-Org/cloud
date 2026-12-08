@@ -29,6 +29,15 @@ const GitAuthorSchema = z
     email: z.string().min(1),
   })
   .strict();
+/** The sealed commit-signing tuple. Only a personal, non-task-scoped `standard` grant carries it. */
+const GitHubCommitSigningClaimSchema = z
+  .object({
+    authorizationId: z.string().uuid(),
+    githubUserId: z.string().min(1),
+    connectionGeneration: z.string().uuid(),
+    signingKeyVersion: z.number().int().positive(),
+  })
+  .strict();
 const GitHubSessionIdentitySchema = z
   .object({
     installationId: z.string().min(1),
@@ -57,6 +66,7 @@ const GitHubBoundSessionCapabilityClaimsSchema = GitHubSessionCapabilityClaimsBa
   version: z.literal(2),
   outboundContainerId: z.string().min(1),
   permissionScope: z.literal('repository').optional(),
+  signing: GitHubCommitSigningClaimSchema.optional(),
 }).strict();
 const GitHubTaskSessionCapabilityClaimsSchema = GitHubSessionCapabilityClaimsBaseSchema.extend({
   version: z.literal(3),
@@ -76,6 +86,14 @@ const GitHubSessionCapabilityClaimsSchema = z
   )
   .refine(
     claims =>
+      claims.version !== 2 ||
+      claims.signing === undefined ||
+      (claims.source === 'user' &&
+        claims.permissionScope === undefined &&
+        claims.identity.appType === 'standard')
+  )
+  .refine(
+    claims =>
       claims.version !== 3 ||
       (claims.taskGrant.repository.owner === claims.owner &&
         claims.taskGrant.repository.name === claims.repo)
@@ -87,11 +105,14 @@ const GitHubSessionCapabilityClaimsSchema = z
 
 export type GitHubAuthSource = 'user' | 'installation';
 export type GitHubSessionIdentity = z.infer<typeof GitHubSessionIdentitySchema>;
+export type GitHubCommitSigningClaim = z.infer<typeof GitHubCommitSigningClaimSchema>;
 export type GitHubSessionCapabilitySubject = {
   userId: string;
   outboundContainerId: string;
   permissionScope?: 'repository';
   taskGrant?: GitHubTaskGrant;
+  /** Sealed only on a personal, non-task-scoped v2 capability. */
+  signing?: GitHubCommitSigningClaim;
   orgId?: string;
   integrationId?: string;
   accessPurpose?: 'workflow' | 'agent';
@@ -153,13 +174,14 @@ export class GitHubSessionCapabilityCodec {
       throw new GitHubSessionCapabilityError('capability_configuration_error');
     }
     const issuedAt = Date.now();
-    const { taskGrant, ...boundSubject } = subject;
+    const { taskGrant, signing, ...boundSubject } = subject;
     const version = taskGrant ? 3 : 2;
     const parsed = GitHubSessionCapabilityClaimsSchema.safeParse({
       purpose: CAPABILITY_PURPOSE,
       version,
       ...boundSubject,
       ...(taskGrant ? { taskGrant } : {}),
+      ...(!taskGrant && signing !== undefined ? { signing } : {}),
       issuedAt,
       expiresAt: issuedAt + MAX_GITHUB_SCM_SESSION_CAPABILITY_LIFETIME_MS,
     });

@@ -213,10 +213,10 @@ export function hashDeviceSecret(secret: string): string {
 /**
  * Create a new device authorization request.
  *
- * `code` is a high-entropy poll secret kept by the requesting client, while
- * `user_code` is the short code shown to the user and typed into the approval
- * page. `device_code_hash` covers the device secret used by the newer
- * device-code flow.
+ * `device_code_hash` holds the digest of the one high-entropy secret both poll
+ * paths present: `code` for the legacy poll and `deviceCode` for the current
+ * one. `user_code` is the short code shown to the user and typed into the
+ * approval page. The raw secret is returned to the caller and never stored.
  *
  * A request that already has `MAX_PENDING_REQUESTS_PER_IP` live pending rows from
  * the same address is refused before any row is written, with a
@@ -250,7 +250,9 @@ export async function createDeviceAuthRequest(params: {
     throw new Error('IP address is required in production');
   }
 
-  const pollSecret = generateDeviceSecret();
+  // One secret backs both poll paths: the legacy GET poll presents it as the
+  // code, the current POST poll presents it as the device code. Only its digest
+  // is stored.
   const deviceSecret = generateDeviceSecret();
   const deviceCodeHash = hashDeviceSecret(deviceSecret);
   const expiresAt = new Date(Date.now() + CODE_EXPIRATION_MINUTES * 60 * 1000);
@@ -302,7 +304,7 @@ export async function createDeviceAuthRequest(params: {
         const [inserted] = await tx
           .insert(device_auth_requests)
           .values({
-            code: pollSecret,
+            code: null,
             user_code: userCode,
             device_code_hash: deviceCodeHash,
             status: 'pending',
@@ -323,7 +325,7 @@ export async function createDeviceAuthRequest(params: {
         if (inserted) {
           return {
             requestId: inserted.id,
-            code: pollSecret,
+            code: deviceSecret,
             userCode,
             deviceCode: deviceSecret,
             expiresAt,
@@ -594,10 +596,16 @@ export async function denyDeviceAuthRequest(userCode: string): Promise<{ request
 export async function cancelDeviceAuthRequest(
   code: string
 ): Promise<{ requestId: string; changed: boolean }> {
+  // The digest identifies a row written since the cutover; the raw arm covers a
+  // request created before it, which expires within ten minutes.
+  const identity = or(
+    eq(device_auth_requests.device_code_hash, hashDeviceSecret(code)),
+    eq(device_auth_requests.code, code)
+  );
   const [cancelled] = await db
     .update(device_auth_requests)
     .set({ status: 'denied' })
-    .where(and(eq(device_auth_requests.code, code), eq(device_auth_requests.status, 'pending')))
+    .where(and(identity, eq(device_auth_requests.status, 'pending')))
     .returning({ id: device_auth_requests.id });
 
   if (cancelled) {
@@ -607,7 +615,7 @@ export async function cancelDeviceAuthRequest(
   const [request] = await db
     .select({ id: device_auth_requests.id, status: device_auth_requests.status })
     .from(device_auth_requests)
-    .where(eq(device_auth_requests.code, code))
+    .where(identity)
     .limit(1);
 
   if (!request) {
@@ -787,7 +795,7 @@ export async function consumeDeviceAuthByDeviceCode(
         return {
           token: await generateApiToken(
             user,
-            { deviceAuthRequestCode: request.code },
+            { deviceAuthRequestCode: request.code ?? deviceCode },
             { expiresIn: TOKEN_EXPIRY.thirtyDays }
           ),
           userId: user.id,
@@ -833,7 +841,8 @@ export async function consumeDeviceAuthByDeviceCode(
 
 /**
  * Poll for device authorization status and return token if approved.
- * Legacy path — keyed on the high-entropy poll secret stored in `code`.
+ * Legacy path — presents the high-entropy poll secret, matched by its stored
+ * digest (or the raw `code` of a row written before the digest cutover).
  * Redeems through the shared pipeline, which consumes atomically to prevent
  * double-spend and restores the row to `approved` when minting fails.
  */
@@ -856,12 +865,17 @@ export async function pollDeviceAuthRequest(code: string): Promise<{
     userId: string;
     userEmail: string;
   }>({
-    identity: eq(device_auth_requests.code, code),
+    // The current flow stores the digest; the raw column answers only for a
+    // request created before the cutover, which expires within ten minutes.
+    identity: or(
+      eq(device_auth_requests.device_code_hash, hashDeviceSecret(code)),
+      eq(device_auth_requests.code, code)
+    ),
     consumeGuard: isNotNull(device_auth_requests.kilo_user_id),
-    mint: async ({ user, request }) => {
+    mint: async ({ user }) => {
       const token = await generateApiToken(
         user,
-        { deviceAuthRequestCode: request.code },
+        { deviceAuthRequestCode: code },
         { expiresIn: TOKEN_EXPIRY.thirtyDays }
       );
       recordProvenance =

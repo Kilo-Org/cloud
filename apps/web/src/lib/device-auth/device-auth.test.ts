@@ -224,7 +224,9 @@ describe('Device Auth', () => {
         await approveDeviceAuthRequest(created.userCode, testUserId);
 
         expect(created.userCode).toBe('BBBB-BBBB');
-        expect((await getDeviceAuthRequest(created.userCode))?.code).toBe(created.code);
+        expect((await getDeviceAuthRequest(created.userCode))?.device_code_hash).toBe(
+          hashDeviceSecret(created.code)
+        );
         expect(randomIntSpy).toHaveBeenCalledTimes(16);
       } finally {
         randomIntSpy.mockRestore();
@@ -250,7 +252,7 @@ describe('Device Auth', () => {
       }
     });
 
-    test('stores a poll secret in code and the displayed user code separately', async () => {
+    test('stores only the digest of the poll secret, never the raw value', async () => {
       const result = await createDeviceAuthRequest({
         userAgent: 'test-agent',
         ipAddress: '127.0.0.1',
@@ -259,15 +261,16 @@ describe('Device Auth', () => {
       expect(result.userCode).toMatch(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
       expect(result.code).not.toBe(result.userCode);
       expect(result.code).toMatch(/^[A-Za-z0-9_-]{43,}$/);
-      expect(result.deviceCode).toMatch(/^[A-Za-z0-9_-]+$/);
-      expect(result.deviceCode).not.toBe(result.code);
+      // One secret serves both poll paths, so a legacy poll and the current
+      // device-code poll present the same credential.
+      expect(result.deviceCode).toBe(result.code);
       expect(result.expiresAt).toBeInstanceOf(Date);
       expect(result.expiresAt.getTime()).toBeGreaterThan(Date.now());
 
       const request = await getDeviceAuthRequest(result.userCode);
       expect(request).toBeDefined();
       expect(request?.status).toBe('pending');
-      expect(request?.code).toBe(result.code);
+      expect(request?.code).toBeNull();
       expect(request?.user_code).toBe(result.userCode);
       expect(request?.device_code_hash).toBe(hashDeviceSecret(result.deviceCode));
       expect(request?.user_agent).toBe('test-agent');
@@ -1199,6 +1202,24 @@ describe('Device Auth', () => {
       expect(result.token).toBeUndefined();
     });
 
+    test('redeems a request written with a raw poll secret before the digest cutover', async () => {
+      const pollSecret = generateDeviceSecret();
+      await db.insert(device_auth_requests).values({
+        code: pollSecret,
+        user_code: 'LEGA-CY01',
+        device_code_hash: hashDeviceSecret(generateDeviceSecret()),
+        kilo_user_id: testUserId,
+        status: 'approved',
+        approved_at: new Date().toISOString(),
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+      });
+
+      const result = await pollDeviceAuthRequest(pollSecret);
+
+      expect(result.status).toBe('approved');
+      expect(result.token).toBeDefined();
+    });
+
     test('does not redeem an approved request with the displayed user code', async () => {
       const { code: pollSecret, userCode } = await createDeviceAuthRequest({});
       await approveDeviceAuthRequest(userCode, testUserId);
@@ -1421,7 +1442,9 @@ describe('Device Auth', () => {
     afterEach(async () => {
       jest.useRealTimers();
       for (const code of createdCodes.splice(0)) {
-        await db.delete(device_auth_requests).where(eq(device_auth_requests.code, code));
+        await db
+          .delete(device_auth_requests)
+          .where(eq(device_auth_requests.device_code_hash, hashDeviceSecret(code)));
       }
     });
 
@@ -1435,7 +1458,7 @@ describe('Device Auth', () => {
       await db
         .update(device_auth_requests)
         .set({ expires_at: expiresAt })
-        .where(eq(device_auth_requests.code, code));
+        .where(eq(device_auth_requests.device_code_hash, hashDeviceSecret(code)));
     }
 
     test('a request expires at its deadline, not after it', () => {

@@ -19,6 +19,10 @@
  * `resetInviteEmailForResend` resets the existing row for a `resendInvite`
  * mutation: it returns the row to `pending` with a cleared attempt clock and
  * never inserts a second row, so the unique `invitation_id` constraint holds.
+ *
+ * `payload.acceptInviteUrl` holds the invite bearer, so a row keeps it only
+ * while a send still needs it: delivery, terminal failure, forced failure, and
+ * revocation strip it. A resend writes the fresh URL for the rotated token.
  */
 import { and, eq, exists, gt, inArray, isNull, sql } from 'drizzle-orm';
 import type { ExtractTablesWithRelations } from 'drizzle-orm';
@@ -148,6 +152,10 @@ export async function markInviteEmailDelivered(
       delivered_at: sql`now()`,
       next_attempt_at: null,
       claimed_at: null,
+      // The accept URL carries the invite bearer. Keep it only while a send
+      // still needs it; a resend rotates the invitation token and writes a new
+      // URL.
+      payload: sql`${external_side_effect_outbox.payload} - 'acceptInviteUrl'::text`,
     })
     .where(
       and(
@@ -179,6 +187,13 @@ export async function markInviteEmailRetry(
       next_attempt_at: sql`case
         when ${external_side_effect_outbox.attempts} + 1 >= ${INVITE_EMAIL_OUTBOX_MAX_ATTEMPTS} then null
         else now() + (least(${INVITE_EMAIL_OUTBOX_INITIAL_RETRY_BACKOFF_MS} * pow(2.0, ${external_side_effect_outbox.attempts}::float8), ${INVITE_EMAIL_OUTBOX_MAX_RETRY_BACKOFF_MS}) * interval '1 millisecond')
+      end`,
+      // A retry still needs the accept URL; a terminal failure does not, and
+      // the URL holds the invite bearer.
+      payload: sql`case
+        when ${external_side_effect_outbox.attempts} + 1 >= ${INVITE_EMAIL_OUTBOX_MAX_ATTEMPTS}
+        then ${external_side_effect_outbox.payload} - 'acceptInviteUrl'::text
+        else ${external_side_effect_outbox.payload}
       end`,
       claimed_at: null,
       last_error: input.error ?? null,
@@ -219,6 +234,7 @@ export async function markInviteEmailFailed(
       next_attempt_at: null,
       claimed_at: null,
       last_error: input.error ?? null,
+      payload: sql`${external_side_effect_outbox.payload} - 'acceptInviteUrl'::text`,
     })
     .where(
       and(
@@ -260,9 +276,10 @@ export async function reclaimStaleInviteEmails(
 
 /**
  * Resets the existing outbox row for a `resendInvite` mutation: returns it to
- * `pending` with a cleared attempt clock and error, ready for the next cron
- * pass. It updates the existing row rather than inserting a second one, so the
- * unique `invitation_id` constraint is never violated.
+ * `pending` with a cleared attempt clock and error, and writes the fresh accept
+ * URL the caller minted for the rotated invitation token. A delivered or failed
+ * row keeps no accept URL, because the row holds the invite bearer only while a
+ * send still needs it.
  *
  * The update is fenced on the linked invitation still being valid: it only
  * matches while the `organization_invitations` row has `expires_at > now()` and
@@ -278,7 +295,8 @@ export async function reclaimStaleInviteEmails(
  */
 export async function resetInviteEmailForResend(
   database: SideEffectOutboxDatabase,
-  invitationId: string
+  invitationId: string,
+  acceptInviteUrl: string
 ): Promise<ExternalSideEffectOutboxRow | null> {
   const [updated] = await database
     .update(external_side_effect_outbox)
@@ -288,6 +306,7 @@ export async function resetInviteEmailForResend(
       next_attempt_at: sql`now()`,
       claimed_at: null,
       last_error: null,
+      payload: sql`jsonb_set(${external_side_effect_outbox.payload}, '{acceptInviteUrl}', to_jsonb(${acceptInviteUrl}::text))`,
     })
     .where(
       and(

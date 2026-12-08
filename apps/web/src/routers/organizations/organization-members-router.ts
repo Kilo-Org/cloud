@@ -12,6 +12,7 @@ import {
   assertInviteeAddressIsAvailable,
   inviteUserToOrganization,
   getAcceptInviteUrl,
+  hashOrganizationInviteToken,
   lockOrganizationMembershipMutation,
   CHILD_ORGANIZATION_INVITE_REQUIRES_PARENT_MEMBER,
   ORGANIZATION_MISSING_MESSAGE,
@@ -71,7 +72,8 @@ import {
   resetInviteEmailForResend,
 } from '@kilocode/db/external-side-effect-outbox';
 import { TRPCError } from '@trpc/server';
-import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull } from 'drizzle-orm';
+import { randomUUID } from 'node:crypto';
 import * as z from 'zod';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
@@ -1048,6 +1050,8 @@ export const organizationsMembersRouter = createTRPCRouter({
                 claimed_at: null,
                 next_attempt_at: null,
                 last_error: 'revoked',
+                // The revoked link is dead; drop the bearer it carried.
+                payload: sql`${external_side_effect_outbox.payload} - 'acceptInviteUrl'::text`,
               })
               .where(eq(external_side_effect_outbox.invitation_id, inviteId));
 
@@ -1124,12 +1128,30 @@ export const organizationsMembersRouter = createTRPCRouter({
         ownerAuthority,
         { inviteRole: invitation.role },
         async () => {
-          // Reset the existing outbox row rather than inserting a second one. The
-          // reset fences on the invitation still being valid, so a concurrent
-          // revoke (or a missing row) matches zero rows — refuse rather than
+          // A resend starts a fresh link: the stored digest changes with the
+          // URL, so the previous link stops working. One transaction rotates
+          // the token and writes the new URL into the existing outbox row,
+          // rather than inserting a second row. The reset fences on the
+          // invitation still being valid and on the row not being mid-send, so
+          // a concurrent revoke or send matches zero rows — refuse rather than
           // report a queued resend that never happened.
-          const reset = await resetInviteEmailForResend(db, inviteId);
-          if (reset === null) {
+          const resent = await db.transaction(async tx => {
+            const token = randomUUID();
+            const [rotated] = await tx
+              .update(organization_invitations)
+              .set({ token: null, token_hash: hashOrganizationInviteToken(token) })
+              .where(
+                and(
+                  eq(organization_invitations.id, inviteId),
+                  isNull(organization_invitations.accepted_at),
+                  gt(organization_invitations.expires_at, sql`NOW()`)
+                )
+              )
+              .returning({ id: organization_invitations.id });
+            if (!rotated) return null;
+            return resetInviteEmailForResend(tx, inviteId, getAcceptInviteUrl(token));
+          });
+          if (resent === null) {
             throw new TRPCError({
               code: 'CONFLICT',
               message: 'This invitation can no longer be resent',

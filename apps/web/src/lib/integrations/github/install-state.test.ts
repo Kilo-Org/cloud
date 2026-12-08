@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { github_install_states, kilocode_users } from '@kilocode/db/schema';
 import { eq, inArray, sql } from 'drizzle-orm';
@@ -12,6 +12,11 @@ import {
 
 const testUserId = `oauth/install-state-alice-${randomUUID()}`;
 const otherUserId = `install-state-bob-${randomUUID()}`;
+
+/** The digest `createInstallState` stores as the row key. */
+function stateKey(token: string): string {
+  return createHash('sha256').update(token).digest('hex');
+}
 
 async function mintState() {
   return createInstallState({
@@ -27,7 +32,7 @@ async function readState(token: string) {
   const [state] = await db
     .select()
     .from(github_install_states)
-    .where(eq(github_install_states.token, token));
+    .where(eq(github_install_states.token, stateKey(token)));
   if (!state) throw new Error('Expected test state to exist');
   return state;
 }
@@ -53,12 +58,12 @@ describe('install-state', () => {
   });
 
   describe('createInstallState', () => {
-    test('stores an opaque token with its initiating user and installation context', async () => {
+    test('stores the token digest with its initiating user and installation context', async () => {
       const token = await mintState();
       expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
       const state = await readState(token);
       expect(state).toMatchObject({
-        token,
+        token: stateKey(token),
         kilo_user_id: testUserId,
         owner_type: 'org',
         owner_id: 'test-organization',
@@ -68,6 +73,31 @@ describe('install-state', () => {
       });
       expect(new Date(state.expires_at).getTime()).toBeGreaterThan(Date.now());
       expect(new Date(state.expires_at).getTime()).toBeLessThanOrEqual(Date.now() + 600_000);
+
+      // The raw bearer never reaches the table: nothing is keyed by it.
+      const [rawRow] = await db
+        .select({ token: github_install_states.token })
+        .from(github_install_states)
+        .where(eq(github_install_states.token, token));
+      expect(rawRow).toBeUndefined();
+    });
+
+    test('accepts a raw token written before the digest cutover', async () => {
+      const token = randomBytes(32).toString('base64url');
+      await db.insert(github_install_states).values({
+        token,
+        kilo_user_id: testUserId,
+        owner_type: 'org',
+        owner_id: 'test-organization',
+        github_app_type: 'lite',
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+      });
+
+      await expect(checkInstallState(token, testUserId)).resolves.toEqual({ status: 'valid' });
+      const result = await consumeInstallState(token, testUserId);
+      expect(result.status).toBe('success');
+      if (result.status !== 'success') throw new Error('Expected legacy state to be consumed');
+      expect(result.state.kilo_user_id).toBe(testUserId);
     });
 
     test('stores personal ownership and a null return path', async () => {
@@ -200,7 +230,7 @@ describe('install-state', () => {
           await db
             .update(github_install_states)
             .set({ expires_at: sql`NOW() - INTERVAL '1 second'` })
-            .where(eq(github_install_states.token, token));
+            .where(eq(github_install_states.token, stateKey(token)));
         }
         if (kind === 'consumed') {
           await consumeInstallState(token, testUserId);
@@ -223,7 +253,7 @@ describe('install-state', () => {
     await db
       .update(github_install_states)
       .set({ expires_at: sql`NOW() - INTERVAL '1 second'` })
-      .where(eq(github_install_states.token, token));
+      .where(eq(github_install_states.token, stateKey(token)));
     await expect(consumeInstallState(token, testUserId)).resolves.toEqual({
       status: 'unusable',
       reason: 'expired',
@@ -240,7 +270,7 @@ describe('install-state', () => {
     await db
       .update(github_install_states)
       .set({ expires_at: sql`NOW()` })
-      .where(eq(github_install_states.token, token));
+      .where(eq(github_install_states.token, stateKey(token)));
     await expect(consumeInstallState(token, testUserId)).resolves.toEqual({
       status: 'unusable',
       reason: 'expired',
@@ -249,7 +279,7 @@ describe('install-state', () => {
     await db
       .update(github_install_states)
       .set({ consumed_at: sql`NOW()` })
-      .where(eq(github_install_states.token, token));
+      .where(eq(github_install_states.token, stateKey(token)));
     await expect(consumeInstallState(token, testUserId)).resolves.toEqual({
       status: 'unusable',
       reason: 'consumed',
@@ -263,13 +293,13 @@ describe('install-state', () => {
       await db
         .update(github_install_states)
         .set({ expires_at: sql`NOW() - INTERVAL '1 second'` })
-        .where(eq(github_install_states.token, expired));
+        .where(eq(github_install_states.token, stateKey(expired)));
       expect(await cleanupExpiredInstallStates()).toBeGreaterThanOrEqual(1);
       const remaining = await db
         .select({ token: github_install_states.token })
         .from(github_install_states)
         .where(eq(github_install_states.kilo_user_id, testUserId));
-      expect(remaining).toEqual([{ token: live }]);
+      expect(remaining).toEqual([{ token: stateKey(live) }]);
     });
   });
 });

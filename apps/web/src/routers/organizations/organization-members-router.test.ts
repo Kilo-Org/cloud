@@ -3156,6 +3156,16 @@ describe('organizations members trpc router', () => {
       expect(outboxRows).toHaveLength(1);
       expect(outboxRows[0].status).toBe('pending');
       expect(outboxRows[0].payload.to).toBe(email);
+      expect(outboxRows[0].payload.acceptInviteUrl).toMatch(/\/users\/accept-invite\/.+/);
+
+      // The invitation row keeps only the digest; the URL in the outbox holds
+      // the bearer until the send completes.
+      const [invitation] = await db
+        .select()
+        .from(organization_invitations)
+        .where(eq(organization_invitations.id, result.invitationId));
+      expect(invitation.token).toBeNull();
+      expect(invitation.token_hash).toMatch(/^[0-9a-f]{64}$/);
     });
 
     it('drain sends the invite email once and marks the row delivered', async () => {
@@ -3182,6 +3192,8 @@ describe('organizations members trpc router', () => {
 
       expect(outboxRow.status).toBe('delivered');
       expect(sendInviteEmail).toHaveBeenCalledWith(expect.objectContaining({ to: email }));
+      // The accept URL is a bearer secret; a delivered row keeps no copy.
+      expect(outboxRow.payload).not.toHaveProperty('acceptInviteUrl');
     });
 
     it('does not send the invite email after the invitation is accepted', async () => {
@@ -3247,6 +3259,15 @@ describe('organizations members trpc router', () => {
       expect(outboxRows[0].status).toBe('pending');
       expect(outboxRows[0].attempts).toBe(0);
       expect(outboxRows[0].last_error).toBeNull();
+      expect(outboxRows[0].payload.acceptInviteUrl).toMatch(/\/users\/accept-invite\/.+/);
+
+      // A resend starts a fresh link: the invitation keeps only a new digest.
+      const [invitation] = await db
+        .select()
+        .from(organization_invitations)
+        .where(eq(organization_invitations.id, result.invitationId));
+      expect(invitation.token).toBeNull();
+      expect(invitation.token_hash).toMatch(/^[0-9a-f]{64}$/);
     });
 
     it('resendInvite refuses a revoked invitation and leaves the outbox row terminal', async () => {
@@ -3278,6 +3299,7 @@ describe('organizations members trpc router', () => {
         .where(eq(external_side_effect_outbox.invitation_id, result.invitationId));
       expect(outboxRow.status).toBe('failed');
       expect(outboxRow.last_error).toBe('revoked');
+      expect(outboxRow.payload).not.toHaveProperty('acceptInviteUrl');
     });
 
     it('resetInviteEmailForResend does not re-arm a revoked invitation outbox row', async () => {
@@ -3299,7 +3321,11 @@ describe('organizations members trpc router', () => {
 
       // Call the DB reset directly, bypassing the router-level guard, to prove
       // the fence itself refuses a revoked invitation.
-      const reset = await resetInviteEmailForResend(db, result.invitationId);
+      const reset = await resetInviteEmailForResend(
+        db,
+        result.invitationId,
+        'https://app.kilo.ai/users/accept-invite/test-token'
+      );
 
       expect(reset).toBeNull();
 
@@ -3327,7 +3353,11 @@ describe('organizations members trpc router', () => {
         .set({ status: 'sending', claimed_at: sql`NOW()` })
         .where(eq(external_side_effect_outbox.invitation_id, result.invitationId));
 
-      const reset = await resetInviteEmailForResend(db, result.invitationId);
+      const reset = await resetInviteEmailForResend(
+        db,
+        result.invitationId,
+        'https://app.kilo.ai/users/accept-invite/test-token'
+      );
 
       expect(reset).toBeNull();
 
@@ -3429,6 +3459,9 @@ describe('organizations members trpc router', () => {
 
         expect(outboxRow.status).toBe('failed');
         expect(outboxRow.attempts).toBe(8);
+        // A terminal failure holds no accept URL: the link is useless without a
+        // resend, and the URL carries the invite bearer.
+        expect(outboxRow.payload).not.toHaveProperty('acceptInviteUrl');
 
         // The invitation row is untouched: still pending, not accepted, not expired.
         const [invitation] = await db

@@ -44,7 +44,7 @@ import type { DrizzleConnection, DrizzleTransaction } from '@kilocode/web-shared
 import { auto_deleted_at, db, sql } from '@kilocode/web-shared/lib/drizzle';
 import { and, asc, desc, eq, inArray, isNull, gt, or } from 'drizzle-orm';
 import { TRIAL_DURATION_DAYS } from '@kilocode/web-shared/lib/constants';
-import { randomUUID } from 'crypto';
+import { randomUUID, createHash } from 'crypto';
 import {
   getDeliveredEmailAddress,
   getLowerDomainFromEmail,
@@ -77,6 +77,23 @@ function liveInvitationCondition(organizationId: string) {
     eq(organization_invitations.organization_id, organizationId),
     isNull(organization_invitations.accepted_at),
     gt(organization_invitations.expires_at, sql`NOW()`)
+  );
+}
+
+/** The digest stored for an accept-invite token: SHA-256 hex, never the raw secret. */
+export function hashOrganizationInviteToken(token: string): string {
+  return createHash('sha256').update(token).digest('hex');
+}
+
+/**
+ * Matches an accept-invite token by its stored digest, and by the raw column for
+ * invitations written before the digest cutover. Those rows expire within seven
+ * days, so the raw arm goes away with them.
+ */
+function invitationTokenMatches(inviteToken: string) {
+  return or(
+    eq(organization_invitations.token_hash, hashOrganizationInviteToken(inviteToken)),
+    eq(organization_invitations.token, inviteToken)
   );
 }
 
@@ -577,7 +594,7 @@ export async function addSsoUserToOrganization(
         .where(
           and(
             liveInvitationCondition(organizationId),
-            eq(organization_invitations.token, options.invitationToken),
+            invitationTokenMatches(options.invitationToken),
             eq(organization_invitations.authentication_requirement, 'workos'),
             eq(organization_invitations.sso_source_organization_id, invitationSourceOrganizationId)
           )
@@ -1025,6 +1042,13 @@ export type InviteUserOptions = {
   addressAlreadyChecked?: boolean;
 };
 
+/**
+ * The stored invitation row, with the raw accept-invite token it was created
+ * with: only the digest is persisted, so the caller that builds the invite URL
+ * holds the one copy of the token.
+ */
+export type OrganizationInvitationWithToken = OrganizationInvitation & { token: string };
+
 export async function inviteUserToOrganization(
   organizationId: Organization['id'],
   invitingUserId: User['id'],
@@ -1032,8 +1056,8 @@ export async function inviteUserToOrganization(
   role: OrganizationRole,
   txn?: DrizzleTransaction,
   options: InviteUserOptions = {}
-): Promise<OrganizationInvitation> {
-  const run = async (tx: DrizzleTransaction): Promise<OrganizationInvitation> => {
+): Promise<OrganizationInvitationWithToken> {
+  const run = async (tx: DrizzleTransaction): Promise<OrganizationInvitationWithToken> => {
     const membershipRule = await decideChildOrganizationMembership(tx, organizationId, { email });
     if (membershipRule === 'organization_missing') {
       throw new Error(ORGANIZATION_MISSING_MESSAGE);
@@ -1063,6 +1087,7 @@ export async function inviteUserToOrganization(
       await assertInviteeAddressIsAvailable(tx, organizationId, email);
     }
 
+    const token = randomUUID();
     const [invitation] = await tx
       .insert(organization_invitations)
       .values({
@@ -1070,14 +1095,15 @@ export async function inviteUserToOrganization(
         email,
         role,
         invited_by: invitingUserId,
-        token: randomUUID(),
+        token: null,
+        token_hash: hashOrganizationInviteToken(token),
         expires_at: sql`NOW() + INTERVAL '7 days'`,
         authentication_requirement: authenticationRequirement,
         sso_source_organization_id: ssoSourceOrganizationId,
       })
       .returning();
 
-    return invitation;
+    return { ...invitation, token };
   };
 
   return txn ? run(txn) : db.transaction(run);
@@ -1167,9 +1193,15 @@ export async function getOrganizationMembers(
       role: invitation.role,
       status: 'invited' as const,
       inviteDate: invitation.inviteDate,
-      inviteToken: invitation.token,
+      // A row created after the digest cutover has no raw token to rebuild the
+      // link from; the URL is shown once, when the invitation is created.
+      ...(invitation.token
+        ? {
+            inviteToken: invitation.token,
+            inviteUrl: getAcceptInviteUrl(invitation.token),
+          }
+        : {}),
       inviteId: invitation.id,
-      inviteUrl: getAcceptInviteUrl(invitation.token),
       emailStatus: invitation.emailStatus,
       dailyUsageLimitUsd: null, // Invited members don't have limits yet
       currentDailyUsageUsd: null, // Invited members don't have usage yet
@@ -1248,7 +1280,7 @@ export async function acceptOrganizationInvite(
       const [candidate] = await tx
         .select({ organizationId: organization_invitations.organization_id })
         .from(organization_invitations)
-        .where(eq(organization_invitations.token, inviteToken))
+        .where(invitationTokenMatches(inviteToken))
         .limit(1);
 
       if (!candidate) {
@@ -1267,7 +1299,7 @@ export async function acceptOrganizationInvite(
         .from(organization_invitations)
         .where(
           and(
-            eq(organization_invitations.token, inviteToken),
+            invitationTokenMatches(inviteToken),
             eq(organization_invitations.organization_id, candidate.organizationId)
           )
         )
@@ -1379,7 +1411,7 @@ export async function acceptOrganizationInvite(
         const [updatedInvitation] = await tx
           .update(organization_invitations)
           .set({ accepted_at: sql`NOW()` })
-          .where(eq(organization_invitations.token, inviteToken))
+          .where(eq(organization_invitations.id, invitation.id))
           .returning();
 
         return successResult({
@@ -1438,7 +1470,7 @@ export async function acceptOrganizationInvite(
       const [updatedInvitation] = await tx
         .update(organization_invitations)
         .set({ accepted_at: sql`NOW()` })
-        .where(eq(organization_invitations.token, inviteToken))
+        .where(eq(organization_invitations.id, invitation.id))
         .returning();
 
       await createAuditLog({
@@ -1474,7 +1506,7 @@ export async function acceptOrganizationInvite(
   }
 }
 
-export function getAcceptInviteUrl(inviteToken: OrganizationInvitation['token']): string {
+export function getAcceptInviteUrl(inviteToken: string): string {
   const acceptInviteUrl = `${APP_URL}/users/accept-invite/${inviteToken}`;
   return acceptInviteUrl;
 }

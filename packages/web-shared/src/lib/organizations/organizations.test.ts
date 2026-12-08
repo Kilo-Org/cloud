@@ -24,6 +24,7 @@ import {
   addSsoUserToOrganization,
   updateUserRoleInOrganization,
   inviteUserToOrganization,
+  hashOrganizationInviteToken,
   CHILD_ORGANIZATION_INVITE_REQUIRES_PARENT_MEMBER,
   CHILD_ORGANIZATION_ACCEPT_REQUIRES_PARENT_MEMBER,
   getOrganizationMembers,
@@ -1466,6 +1467,25 @@ describe('Organizations', () => {
       expect(uuidRegex.test(invitation.token)).toBe(true);
     });
 
+    test('persists only the token digest and hands the raw token to the caller', async () => {
+      const owner = await insertTestUser();
+      const organization = await createOrganization('Digest Only Org', owner.id);
+
+      const invitation = await inviteUserToOrganization(
+        organization.id,
+        owner.id,
+        'digest-only@example.com',
+        'member'
+      );
+
+      const stored = await db.query.organization_invitations.findFirst({
+        where: eq(organization_invitations.id, invitation.id),
+      });
+      expect(stored?.token).toBeNull();
+      expect(stored?.token_hash).toBe(hashOrganizationInviteToken(invitation.token));
+      expect(stored?.token_hash).not.toBe(invitation.token);
+    });
+
     test('should create invitation with owner role', async () => {
       const owner = await insertTestUser();
       const organization = await createOrganization('Test Org', owner.id);
@@ -2478,9 +2498,11 @@ describe('Organizations', () => {
 
         expect(pendingInvitations.every(member => member.status === 'invited')).toBe(true);
         expect(pendingInvitations.every(member => member.email !== '')).toBe(true);
-        expect(pendingInvitations.every(member => 'inviteToken' in member)).toBe(true);
+        // Invitations persist only the token digest, so the list carries no
+        // accept secret; the invite mutation returns the URL once.
+        expect(pendingInvitations.every(member => !('inviteToken' in member))).toBe(true);
         expect(pendingInvitations.every(member => 'inviteId' in member)).toBe(true);
-        expect(pendingInvitations.every(member => 'inviteUrl' in member)).toBe(true);
+        expect(pendingInvitations.every(member => !('inviteUrl' in member))).toBe(true);
 
         const allRoles = result.map(member => member.role).sort();
         expect(allRoles).toEqual(['member', 'owner', 'owner', 'owner']);
@@ -2693,14 +2715,38 @@ describe('Organizations', () => {
             expect('id' in member && member.id !== '').toBe(true);
             expect('name' in member && member.name !== '').toBe(true);
           } else if (member.status === 'invited') {
-            expect('inviteToken' in member).toBe(true);
             expect('inviteId' in member).toBe(true);
-            expect('inviteUrl' in member).toBe(true);
+            expect('inviteToken' in member).toBe(false);
+            expect('inviteUrl' in member).toBe(false);
           }
         });
       });
     });
     describe('acceptOrganizationInvite', () => {
+      test('accepts an invitation written with a raw token before the digest cutover', async () => {
+        const owner = await insertTestUser();
+        const invitee = await insertTestUser();
+        const organization = await createOrganization('Legacy Invite Org', owner.id);
+        const legacyToken = randomUUID();
+
+        await db.insert(organization_invitations).values({
+          organization_id: organization.id,
+          email: invitee.google_user_email,
+          role: 'member',
+          invited_by: owner.id,
+          token: legacyToken,
+          expires_at: sql`NOW() + INTERVAL '7 days'`,
+        });
+
+        const result = await acceptOrganizationInvite(invitee.id, legacyToken);
+
+        expect(result.success).toBe(true);
+        if (result.success) {
+          expect(result.organizationId).toBe(organization.id);
+          expect(result.role).toBe('member');
+        }
+      });
+
       test('should accept valid invitation and add user to organization', async () => {
         const owner = await insertTestUser();
         const invitee = await insertTestUser();
@@ -2729,7 +2775,7 @@ describe('Organizations', () => {
         expect(userOrgs[0].role).toBe('member');
 
         const storedInvitation = await db.query.organization_invitations.findFirst({
-          where: eq(organization_invitations.token, invitation.token),
+          where: eq(organization_invitations.id, invitation.id),
         });
         expect(storedInvitation?.accepted_at).toBeDefined();
         expect(storedInvitation?.accepted_at).not.toBeNull();
@@ -3067,7 +3113,7 @@ describe('Organizations', () => {
         }
 
         const storedInvitation = await db.query.organization_invitations.findFirst({
-          where: eq(organization_invitations.token, invitation.token),
+          where: eq(organization_invitations.id, invitation.id),
         });
         expect(storedInvitation?.accepted_at).toBeNull();
 
@@ -3431,7 +3477,7 @@ describe('Organizations', () => {
         }
 
         const storedInvitation = await db.query.organization_invitations.findFirst({
-          where: eq(organization_invitations.token, invitation.token),
+          where: eq(organization_invitations.id, invitation.id),
         });
         expect(storedInvitation?.accepted_at).not.toBeNull();
 
@@ -3468,12 +3514,12 @@ describe('Organizations', () => {
         await acceptOrganizationInvite(invitee1.id, invitation1.token);
 
         const storedInvitation1 = await db.query.organization_invitations.findFirst({
-          where: eq(organization_invitations.token, invitation1.token),
+          where: eq(organization_invitations.id, invitation1.id),
         });
         expect(storedInvitation1?.accepted_at).not.toBeNull();
 
         const storedInvitation2 = await db.query.organization_invitations.findFirst({
-          where: eq(organization_invitations.token, invitation2.token),
+          where: eq(organization_invitations.id, invitation2.id),
         });
         expect(storedInvitation2?.accepted_at).toBeNull();
 

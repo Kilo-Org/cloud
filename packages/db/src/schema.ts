@@ -4789,7 +4789,10 @@ export const organization_invitations = pgTable(
     email: text().notNull(),
     role: text().$type<OrganizationRole>().notNull(),
     invited_by: text().notNull(),
-    token: text().notNull(),
+    /** Legacy plaintext accept-invite token. New rows store only `token_hash`. */
+    token: text(),
+    /** SHA-256 hex digest of the accept-invite token a new row was created with. */
+    token_hash: text(),
     expires_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
     accepted_at: timestamp({ withTimezone: true, mode: 'string' }),
     authentication_requirement: text().$type<'default' | 'workos'>().default('default').notNull(),
@@ -4804,6 +4807,9 @@ export const organization_invitations = pgTable(
   },
   table => [
     uniqueIndex('UQ_organization_invitations_token').on(table.token),
+    uniqueIndex('UQ_organization_invitations_token_hash')
+      .on(table.token_hash)
+      .where(sql`${table.token_hash} IS NOT NULL`),
     index('IDX_organization_invitations_org_id').on(table.organization_id),
     index('IDX_organization_invitations_email').on(table.email),
     index('IDX_organization_invitations_expires_at').on(table.expires_at),
@@ -8432,7 +8438,8 @@ export const device_auth_requests = pgTable(
       .default(sql`pg_catalog.gen_random_uuid()`)
       .primaryKey()
       .notNull(),
-    code: text().notNull(),
+    /** Legacy plaintext poll secret. New rows store only `device_code_hash`. */
+    code: text(),
     kilo_user_id: text().references(() => kilocode_users.id, {
       onDelete: 'cascade',
     }),
@@ -10737,6 +10744,7 @@ export const kiloclaw_google_oauth_connections = pgTable(
     account_email: text().notNull(),
     account_subject: text().notNull(),
     oauth_client_id: text().notNull(),
+    /** Unused: no reader or writer. Dropped once this schema change is deployed everywhere. */
     oauth_client_secret_encrypted: text(),
     credential_profile: text()
       .$type<KiloClawGoogleOAuthCredentialProfile>()
@@ -12959,6 +12967,10 @@ export type ContainerUsageSegment = typeof container_usage_segment.$inferSelect;
 export const github_install_states = pgTable(
   'github_install_states',
   {
+    /**
+     * SHA-256 hex digest of the install state token. Rows written before the
+     * digest cutover keep the raw token until they expire (10 minutes).
+     */
     token: text().primaryKey().notNull(),
     kilo_user_id: text()
       .notNull()
@@ -13170,6 +13182,11 @@ export type ExternalSideEffectOutboxPayload = {
   to: string;
   organizationName: string;
   inviterName: string;
+  /**
+   * The accept URL, which carries the invite bearer. Present only while the row
+   * still needs a send: delivery, terminal failure, forced failure and
+   * revocation strip it, and a resend writes the fresh URL.
+   */
   acceptInviteUrl: string;
 };
 

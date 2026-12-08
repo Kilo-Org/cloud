@@ -2,12 +2,22 @@ import 'server-only';
 import crypto from 'node:crypto';
 import { TRPCError } from '@trpc/server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { sql, eq, and, isNull } from 'drizzle-orm';
+import { sql, eq, and, isNull, inArray } from 'drizzle-orm';
 import { github_install_states, type GitHubInstallState } from '@kilocode/db/schema';
+import { hashOpaqueSecret } from '@/lib/auth/secret-hash';
 import { validateReturnPath } from '@/lib/integrations/validate-return-path';
 import { APP_SHELL_PREFIX } from '@/lib/app-shell/shell-paths';
 
 const STATE_TTL_MINUTES = 10;
+
+/**
+ * The row key for a state token: its digest, with the raw value as the legacy
+ * arm for rows written before the digest cutover. A state lives ten minutes, so
+ * the raw arm only covers installs already in flight during the rollover.
+ */
+function stateTokenCandidates(token: string): string[] {
+  return [hashOpaqueSecret(token), token];
+}
 
 export type CreateInstallStateParams = {
   kiloUserId: string;
@@ -35,7 +45,7 @@ export async function createInstallState(params: CreateInstallStateParams): Prom
   const expiresAt = new Date(Date.now() + STATE_TTL_MINUTES * 60 * 1000).toISOString();
 
   await db.insert(github_install_states).values({
-    token,
+    token: hashOpaqueSecret(token),
     kilo_user_id: params.kiloUserId,
     owner_type: params.ownerType,
     owner_id: params.ownerId,
@@ -86,7 +96,7 @@ export async function checkInstallState(
     .from(github_install_states)
     .where(
       and(
-        eq(github_install_states.token, token),
+        inArray(github_install_states.token, stateTokenCandidates(token)),
         isNull(github_install_states.consumed_at),
         sql`${github_install_states.expires_at} > NOW()`
       )
@@ -116,7 +126,7 @@ export async function consumeInstallState(
     .set({ consumed_at: sql`NOW()` })
     .where(
       and(
-        eq(github_install_states.token, token),
+        inArray(github_install_states.token, stateTokenCandidates(token)),
         eq(github_install_states.kilo_user_id, userId),
         mode === 'shell' ? shellPath : sql`NOT ${shellPath}`,
         isNull(github_install_states.consumed_at),
@@ -139,7 +149,7 @@ export async function consumeInstallState(
       expired: sql<boolean>`${github_install_states.expires_at} <= NOW()`,
     })
     .from(github_install_states)
-    .where(eq(github_install_states.token, token))
+    .where(inArray(github_install_states.token, stateTokenCandidates(token)))
     .limit(1);
 
   if (!diagnostic) return { status: 'unusable', reason: 'not_found' };

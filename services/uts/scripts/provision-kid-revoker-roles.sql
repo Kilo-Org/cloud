@@ -51,11 +51,9 @@ BEGIN
      AND EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = 'uts') THEN
     EXECUTE 'SET LOCAL ROLE uts_owner';
     EXECUTE 'GRANT USAGE ON SCHEMA uts TO uts_kid_revoker';
-    IF EXISTS (
-      SELECT 1 FROM pg_catalog.pg_proc
-       WHERE oid::regprocedure::text =
-         'uts.revoke_signing_key(text,text,timestamp with time zone,text,integer,double precision,text)'
-    ) THEN
+    IF to_regprocedure(
+      'uts.revoke_signing_key(text, text, timestamp with time zone, text, integer, double precision, text)'
+    ) IS NOT NULL THEN
       EXECUTE 'GRANT EXECUTE ON FUNCTION uts.revoke_signing_key(text, text, timestamp with time zone, text, integer, double precision, text) TO uts_kid_revoker';
     END IF;
   END IF;

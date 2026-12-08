@@ -12,6 +12,7 @@ import { developmentServiceTokens } from '../../src/dev';
 import { getSignerStub } from '../../src/dos/stubs';
 import { handleRevokeKid, type StaffCheck } from '../../src/keys/revoke-kid';
 import type { KidRemoval } from '../../src/keys/lifecycle';
+import { KID_REVOCATION_MIN_LIFETIME_MS } from '../../src/keys/revoke-store';
 import type { FeedEntry } from '../../src/revocation/entries';
 import { claims, keySet, resetSigner, utsFeed } from './support';
 import { config, env } from './test-env';
@@ -61,7 +62,10 @@ function deps(
           id: kid,
           revokedBefore: null,
           revokedAt: Date.now(),
-          expiresAt: Math.max(removal.revokeUntil, Date.now() + 24 * 60 * 60_000),
+          expiresAt: Math.max(
+            removal.revokeUntil,
+            removal.removedAt + KID_REVOCATION_MIN_LIFETIME_MS
+          ),
         };
         return [entry];
       },
@@ -193,8 +197,9 @@ describe('the emergency key removal route', () => {
     expect(batch?.[0]).toMatchObject({ kind: 'kid', id: signed.kid, revokedBefore: null });
     if (batch?.[0] === undefined) throw new Error('nothing published');
     // The tombstone outlives the 24-hour verifier key-set hold, not just the token lifetime.
-    expect(batch[0].expiresAt).toBeGreaterThanOrEqual(Date.now() + 24 * 60 * 60_000);
-
+    expect(batch[0].expiresAt).toBeGreaterThanOrEqual(
+      first.removal.removedAt + KID_REVOCATION_MIN_LIFETIME_MS
+    );
     const keys = await getSignerStub(env, config, SIGNER).publicKeys();
     if (keys.status !== 'ok') throw new Error(`signer answered ${keys.status}`);
     expect(keys.keys.map(key => key.kid)).not.toContain(signed.kid);

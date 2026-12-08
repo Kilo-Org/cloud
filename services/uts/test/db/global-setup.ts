@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import type { TestProject } from 'vitest/node';
 import { applyMigrations, loadMigrations } from '../../scripts/migrator';
@@ -40,7 +41,7 @@ export default async function setup(project: TestProject): Promise<() => Promise
     // non-superuser admin login, exactly as a provisioned cluster's operator run would. Its
     // conditional grants land in the template before the logins get this run's password.
     const provision = await readFile(
-      new URL('../../scripts/provision-kid-revoker-roles.sql', import.meta.url),
+      fileURLToPath(new URL('../../scripts/provision-kid-revoker-roles.sql', import.meta.url).href),
       'utf8'
     );
     await template.query(provision.replaceAll('--> statement-breakpoint', ''));

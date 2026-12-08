@@ -27,6 +27,7 @@ function input(overrides: Partial<AdminActionsFeedInput> = {}): AdminActionsFeed
     errorCode: null,
     targetType: 'user',
     targetIds: [TARGET_ID],
+    targetIdsResolved: true,
     persisted: true,
     networkDecision: 'allowed',
     stepUp: {
@@ -94,20 +95,24 @@ describe('admin actions feed payload', () => {
     expect(message.text).toContain('(+2 more)');
   });
 
-  test('omits free-form target values and concrete request pathnames', () => {
+  test('omits target ids the audit layer did not resolve on the server', () => {
     const payload = adminActionsFeedPayload(
       input({
         targetType: 'model',
         targetIds: ['anthropic/claude-3.5'],
-        route: '/admin/api/users/11111111-1111-4111-8111-111111111111/reset',
+        targetIdsResolved: false,
       })
     );
     expect(payload.target.id).toBeNull();
     expect(payload.target.ids).toBeNull();
-    expect(payload.route).toBeNull();
+    expect(payload.target.count).toBe(1);
+  });
 
+  test('keeps the route the handler declared', () => {
     const templated = adminActionsFeedPayload(input({ route: '/admin/api/users/[id]/reset' }));
     expect(templated.route).toBe('/admin/api/users/[id]/reset');
+    const none = adminActionsFeedPayload(input({ route: null }));
+    expect(none.route).toBeNull();
   });
 });
 

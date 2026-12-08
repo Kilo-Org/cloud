@@ -213,7 +213,8 @@ function eventAttribution(ctx: AdminActionContext): AdminActionEventAttribution 
 async function writeAdminActions(
   ctx: AdminActionContext,
   entries: readonly AdminActionEntry[],
-  stepUpOverride?: AdminActionsFeedStepUp | null
+  stepUpOverride?: AdminActionsFeedStepUp | null,
+  targetIdsResolved = true
 ): Promise<boolean> {
   if (entries.length === 0) return true;
 
@@ -248,7 +249,14 @@ async function writeAdminActions(
   const attribution = eventAttribution(ctx);
   if (entries.length === 1) {
     emit(entryEvent(attribution, entries[0], insertedIds[0] ?? null));
-    emitAdminActionsFeed(ctx, attribution, entries, insertedIds.length === 1, stepUpOverride);
+    emitAdminActionsFeed(
+      ctx,
+      attribution,
+      entries,
+      insertedIds.length === 1,
+      stepUpOverride,
+      targetIdsResolved
+    );
     return insertedIds.length === 1;
   }
 
@@ -271,7 +279,8 @@ async function writeAdminActions(
         attribution,
         indexes.map(index => entries[index]),
         stored,
-        stepUpOverride
+        stepUpOverride,
+        targetIdsResolved
       );
       const lineEntries = stored ? indexes.length : UNSTORED_LINE_ENTRIES;
       for (let offset = 0; offset < indexes.length; offset += lineEntries) {
@@ -335,7 +344,8 @@ function emitAdminActionsFeed(
   attribution: AdminActionEventAttribution,
   entries: readonly AdminActionEntry[],
   persisted: boolean,
-  stepUpOverride?: AdminActionsFeedStepUp | null
+  stepUpOverride?: AdminActionsFeedStepUp | null,
+  targetIdsResolved = true
 ): void {
   const [first] = entries;
   const firstType = first.target?.type ?? null;
@@ -352,10 +362,13 @@ function emitAdminActionsFeed(
     errorCode: feedErrorCode(entries),
     targetType: sharedType ? firstType : null,
     targetIds: entries.map(entry => entry.target?.id ?? null),
+    targetIdsResolved,
     persisted,
     networkDecision: ctx.networkDecision ?? null,
     stepUp: stepUpOverride === undefined ? feedStepUp(ctx) : stepUpOverride,
-    route: attribution.route,
+    // The route is the declared tRPC path or the REST template the handler
+    // named; the request pathname is never forwarded to a shared channel.
+    route: ctx.auditRouteTemplate ?? ctx.trpcPath ?? null,
   };
   queueAdminActionsFeed(adminActionsFeedPayload(input));
 }
@@ -930,14 +943,20 @@ export async function runAdminAuditScope<TResult>(
     if (ctx === null) {
       reportAdminAuditGap(`${params.route} succeeded without naming its admin actor`);
     } else {
-      await writeAdminActions(ctx, [
-        {
-          action: spec.action,
-          target: await scopeTarget(params, state),
-          message: params.route,
-          metadata: scopeMetadata(state),
-        },
-      ]);
+      const targetFromHandler = state.target.kind === 'set';
+      await writeAdminActions(
+        ctx,
+        [
+          {
+            action: spec.action,
+            target: await scopeTarget(params, state),
+            message: params.route,
+            metadata: scopeMetadata(state),
+          },
+        ],
+        undefined,
+        targetFromHandler
+      );
     }
   } else if (state.recordCalls === 0) {
     reportAdminAuditGap(`${params.route} succeeded without recording ${spec.actions.join(', ')}`);
@@ -971,7 +990,8 @@ async function recordScopeFailure<TResult>(
         metadata: scopeMetadata(state),
       },
     ],
-    stepUp
+    stepUp,
+    state.target.kind === 'set'
   );
 }
 
@@ -1037,7 +1057,8 @@ const AUDITED_ADMIN_ROUTE = Symbol.for('kilocode.auditedAdminRoute');
  */
 export function auditedAdminRoute<TArgs extends [Request, ...unknown[]]>(
   spec: AdminAuditSpec,
-  handler: (...args: TArgs) => Promise<Response>
+  handler: (...args: TArgs) => Promise<Response>,
+  routeTemplate?: string
 ): (...args: TArgs) => Promise<Response> {
   const wrapped = (...args: TArgs): Promise<Response> => {
     const [request, routeContext] = args;
@@ -1048,7 +1069,11 @@ export function auditedAdminRoute<TArgs extends [Request, ...unknown[]]>(
       context: actor =>
         actor === null
           ? null
-          : { ...adminActionContextFromHeaders(actor, request.headers), auditRoute: route },
+          : {
+              ...adminActionContextFromHeaders(actor, request.headers),
+              auditRoute: route,
+              auditRouteTemplate: routeTemplate,
+            },
       input: () => routeParams(routeContext),
       reportsInputParsing: false,
       run: () => handler(...args),

@@ -36,11 +36,13 @@ export const INFISICAL_AUDIT_TOKEN_SECRET = 'INFISICAL_EU_AUDIT_READ_TOKEN';
 export const INFISICAL_AUDIT_PAGE_LIMIT = 1000;
 /** A window above this many pages in one time slice is reported, never half-exported. */
 export const INFISICAL_AUDIT_MAX_PAGES = 20;
-/**
- * A dense window is read as independent time slices, so pagination never depends
- * on a stable total order across a whole hour: no slice can exceed this span.
- */
-export const INFISICAL_AUDIT_SLICE_MS = 5 * 60 * 1000;
+/** A slice that still hits the page cap is split down to this minimum span. */
+export const INFISICAL_AUDIT_MIN_SPAN_MS = 60 * 1000;
+/** Adjacent ranges overlap by this much and dedupe on `id`, so a boundary is never lost. */
+export const INFISICAL_AUDIT_OVERLAP_MS = 1000;
+/** One cron run's subrequest bound; the run also has a wall-time bound. */
+export const INFISICAL_AUDIT_MAX_REQUESTS_PER_RUN = 200;
+export const INFISICAL_AUDIT_MAX_RUN_MS = 8 * 60 * 1000;
 /** The largest response body read and parsed; a larger page fails visibly. */
 export const INFISICAL_AUDIT_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 /** The most a single window may read across all pages; above it the run fails visibly. */
@@ -233,7 +235,7 @@ export type InfisicalPage = {
   logs: SanitizedInfisicalAuditLog[];
   /** Bytes read for this page, counted against the window budget. */
   bytes: number;
-  /** False means the last page was short: the slice is complete. */
+  /** False means the last page was short: the range is complete. */
   more: boolean;
 };
 
@@ -243,13 +245,33 @@ export type InfisicalWindow = {
 };
 
 export class InfisicalAuditFetchError extends Error {
-  readonly stage: 'request' | 'status' | 'body' | 'validation' | 'budget';
+  readonly stage: 'request' | 'status' | 'body' | 'validation' | 'split' | 'budget';
 
-  constructor(stage: 'request' | 'status' | 'body' | 'validation' | 'budget') {
+  constructor(stage: 'request' | 'status' | 'body' | 'validation' | 'split' | 'budget') {
     super(`Infisical audit export failed at ${stage}`);
     this.name = 'InfisicalAuditFetchError';
     this.stage = stage;
   }
+}
+
+/** One cron run's remaining subrequests and wall-clock deadline. */
+export type FetchBudget = {
+  requests: number;
+  deadline: number;
+};
+
+export function createFetchBudget(
+  requests = INFISICAL_AUDIT_MAX_REQUESTS_PER_RUN,
+  runMs = INFISICAL_AUDIT_MAX_RUN_MS
+): FetchBudget {
+  return { requests, deadline: Date.now() + runMs };
+}
+
+function spendRequest(budget: FetchBudget): void {
+  if (budget.requests <= 0 || Date.now() >= budget.deadline) {
+    throw new InfisicalAuditFetchError('budget');
+  }
+  budget.requests -= 1;
 }
 
 /**
@@ -263,7 +285,10 @@ async function readBoundedBody(response: Response, limit: number): Promise<Uint8
     throw new InfisicalAuditFetchError('body');
   }
   if (response.body === null) return new Uint8Array();
-  const reader = response.body.getReader();
+  // The platform types the body as `ReadableStream<unknown>`; the reader yields
+  // `unknown` and each chunk is checked before use.
+  const stream: ReadableStream<unknown> = response.body;
+  const reader = stream.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
   try {
@@ -304,8 +329,10 @@ export async function fetchInfisicalAuditPage(
   from: Date,
   to: Date,
   offset: number,
-  http: typeof fetch = fetch
+  http: typeof fetch = fetch,
+  budget: FetchBudget = createFetchBudget()
 ): Promise<InfisicalPage> {
+  spendRequest(budget);
   const url = new URL(INFISICAL_AUDIT_PATH, baseUrl);
   url.searchParams.set('startDate', from.toISOString());
   url.searchParams.set('endDate', to.toISOString());
@@ -329,7 +356,9 @@ export async function fetchInfisicalAuditPage(
         const body = await readBoundedBody(response, INFISICAL_AUDIT_MAX_RESPONSE_BYTES);
         bytes = body.byteLength;
         try {
-          return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body)) as unknown;
+          return JSON.parse(
+            new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(body)
+          ) as unknown;
         } catch {
           throw new InfisicalAuditFetchError('body');
         }
@@ -351,44 +380,134 @@ export async function fetchInfisicalAuditPage(
   return { logs, bytes, more: parsed.data.auditLogs.length >= INFISICAL_AUDIT_PAGE_LIMIT };
 }
 
+type RangeResult = { logs: SanitizedInfisicalAuditLog[]; bytes: number };
+
 /**
- * Every sanitized log in `[from, to]`. The window is read as independent time
- * slices, so pagination is stable (a slice has no cross-slice ordering race) and
- * a dense window is split instead of exhausting one offset walk. The total bytes
- * read are bounded; a window above the bound fails visibly and is retried.
+ * One bounded range, paginated by offset until a short page. An exact-full final
+ * page is followed by one more request; nothing assumes a successor exists.
+ * A range still full at the page cap signals `split`.
+ */
+async function fetchRange(
+  baseUrl: string,
+  token: string,
+  fromMs: number,
+  queryEndMs: number,
+  http: typeof fetch,
+  budget: FetchBudget
+): Promise<RangeResult> {
+  const logs: SanitizedInfisicalAuditLog[] = [];
+  let bytes = 0;
+  for (let page = 0; page < INFISICAL_AUDIT_MAX_PAGES; page += 1) {
+    const result = await fetchInfisicalAuditPage(
+      baseUrl,
+      token,
+      new Date(fromMs),
+      new Date(queryEndMs),
+      page * INFISICAL_AUDIT_PAGE_LIMIT,
+      http,
+      budget
+    );
+    bytes += result.bytes;
+    if (bytes > INFISICAL_AUDIT_MAX_WINDOW_BYTES) {
+      throw new InfisicalAuditFetchError('budget');
+    }
+    logs.push(...result.logs);
+    if (!result.more) return { logs, bytes };
+    if (page === INFISICAL_AUDIT_MAX_PAGES - 1) throw new InfisicalAuditFetchError('split');
+  }
+  throw new InfisicalAuditFetchError('split');
+}
+
+async function fetchAdaptive(
+  baseUrl: string,
+  token: string,
+  fromMs: number,
+  toMs: number,
+  windowEndMs: number,
+  http: typeof fetch,
+  budget: FetchBudget
+): Promise<RangeResult> {
+  const queryEndMs = Math.min(toMs + INFISICAL_AUDIT_OVERLAP_MS, windowEndMs);
+  try {
+    return await fetchRange(baseUrl, token, fromMs, queryEndMs, http, budget);
+  } catch (error) {
+    const splittable = error instanceof InfisicalAuditFetchError && error.stage === 'split';
+    if (!splittable) throw error;
+    if (toMs - fromMs <= INFISICAL_AUDIT_MIN_SPAN_MS) {
+      throw new InfisicalAuditFetchError('budget');
+    }
+    const mid = fromMs + Math.floor((toMs - fromMs) / 2);
+    const left = await fetchAdaptive(baseUrl, token, fromMs, mid, windowEndMs, http, budget);
+    const right = await fetchAdaptive(baseUrl, token, mid, toMs, windowEndMs, http, budget);
+    return { logs: [...left.logs, ...right.logs], bytes: left.bytes + right.bytes };
+  }
+}
+
+/**
+ * Every sanitized log in `[from, to]`. The whole window is queried first; only a
+ * range that hits the page cap is split in half (down to one minute), and the
+ * 1-second overlap plus an `id` dedupe keeps a boundary unstable event. The run
+ * budget bounds subrequests and wall time, so a dense window defers instead of
+ * exhausting the cron.
  */
 export async function fetchInfisicalAuditWindow(
   baseUrl: string,
   token: string,
   from: Date,
   to: Date,
-  http: typeof fetch = fetch
+  http: typeof fetch = fetch,
+  budget: FetchBudget = createFetchBudget()
 ): Promise<InfisicalWindow> {
-  const logs: SanitizedInfisicalAuditLog[] = [];
-  let totalBytes = 0;
-  for (let start = from.getTime(); start < to.getTime(); start += INFISICAL_AUDIT_SLICE_MS) {
-    const sliceEnd = Math.min(start + INFISICAL_AUDIT_SLICE_MS, to.getTime());
-    let offset = 0;
-    for (let page = 0; page < INFISICAL_AUDIT_MAX_PAGES; page += 1) {
-      const result = await fetchInfisicalAuditPage(
-        baseUrl,
-        token,
-        new Date(start),
-        new Date(sliceEnd),
-        offset,
-        http
-      );
-      totalBytes += result.bytes;
-      if (totalBytes > INFISICAL_AUDIT_MAX_WINDOW_BYTES) {
-        throw new InfisicalAuditFetchError('budget');
-      }
-      logs.push(...result.logs);
-      if (!result.more) break;
-      offset += INFISICAL_AUDIT_PAGE_LIMIT;
-      if (page === INFISICAL_AUDIT_MAX_PAGES - 1) throw new InfisicalAuditFetchError('budget');
-    }
+  const fetched = await fetchAdaptive(
+    baseUrl,
+    token,
+    from.getTime(),
+    to.getTime(),
+    to.getTime(),
+    http,
+    budget
+  );
+  if (fetched.bytes > INFISICAL_AUDIT_MAX_WINDOW_BYTES) {
+    throw new InfisicalAuditFetchError('budget');
   }
-  return { logs, bytes: totalBytes };
+  const byId = new Map<string, SanitizedInfisicalAuditLog>();
+  for (const log of fetched.logs) if (!byId.has(log.id)) byId.set(log.id, log);
+  return { logs: [...byId.values()], bytes: fetched.bytes };
+}
+
+const SanitizedLogSchema = z.object({
+  id: z.uuid(),
+  createdAt: z.iso.datetime(),
+  eventType: z.string().min(1).max(128),
+  eventClass: z.enum(EVENT_CLASSES),
+  actorType: z.string().min(1).max(64),
+  actorId: z.string().max(128).nullable(),
+  orgId: z.string().max(64).nullable(),
+  projectId: z.string().max(128).nullable(),
+  projectName: z.string().max(256).nullable(),
+  userAgentType: z.string().max(64).nullable(),
+  environment: z.string().max(64).nullable(),
+  secretPath: z.string().max(512).nullable(),
+  secretKey: z.string().max(256).nullable(),
+  secretVersion: z.number().int().min(0).nullable(),
+});
+
+/** Parses one of our own JSONL archives; a bad line fails the window visibly. */
+export function parseInfisicalJsonl(text: string): SanitizedInfisicalAuditLog[] {
+  const logs: SanitizedInfisicalAuditLog[] = [];
+  for (const line of text.split('\n')) {
+    if (line === '') continue;
+    let raw: unknown;
+    try {
+      raw = JSON.parse(line) as unknown;
+    } catch {
+      throw new InfisicalAuditFetchError('validation');
+    }
+    const parsed = SanitizedLogSchema.safeParse(raw);
+    if (!parsed.success) throw new InfisicalAuditFetchError('validation');
+    logs.push(parsed.data);
+  }
+  return logs;
 }
 
 /** An error class name only; a URL or body could carry tenant data. */

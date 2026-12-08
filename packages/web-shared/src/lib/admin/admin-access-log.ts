@@ -442,6 +442,12 @@ export type AdminAuditContext = {
    */
   auditRoute?: string;
   /**
+   * The static route template a REST handler declares for shared channels (for
+   * example `/admin/api/users/[id]/reset`). The feed uses it instead of the
+   * concrete request pathname, which can carry a user id.
+   */
+  auditRouteTemplate?: string;
+  /**
    * Actual request method for a REST caller. Takes precedence over the
    * `x-http-method` derivation.
    */

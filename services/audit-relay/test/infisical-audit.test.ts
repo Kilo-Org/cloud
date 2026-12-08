@@ -85,7 +85,11 @@ function sink(logs: unknown[], options: { axiomFails?: boolean } = {}) {
 async function resetCursor(): Promise<void> {
   await getRegistryDOStub(env).writeInfisicalAuditCursor({
     hourlyThrough: null,
+    hourlyAnchor: null,
     dailyThrough: null,
+    dailyAnchor: null,
+    axiomDigests: {},
+    dailyProgress: null,
   });
 }
 
@@ -183,7 +187,7 @@ describe('runInfisicalAuditExport', () => {
       url.includes('startDate=2026-12-08T09%3A00%3A00.000Z')
     );
     expect(hourlyRequest).toBeDefined();
-    expect(hourlyRequest).toContain('endDate=2026-12-08T09%3A05%3A00.000Z');
+    expect(hourlyRequest).toContain('endDate=2026-12-08T10%3A00%3A00.000Z');
     expect(hourlyRequest).toContain('limit=1000');
     expect(hourlyRequest).toContain('offset=0');
     expect(mock.requests.some(url => url.includes('startDate=2026-12-07T00%3A00%3A00.000Z'))).toBe(
@@ -278,8 +282,8 @@ describe('runInfisicalAuditExport', () => {
         const body = JSON.parse(String(init?.body ?? '[]')) as unknown[];
         return Response.json({ ingested: body.length, failed: 0 });
       }
-      // Only the 13:10 slice carries the fixture; every other slice is empty.
-      if (url.searchParams.get('startDate') !== '2026-12-08T13:10:00.000Z') {
+      // Only the 13:00 hour carries the fixture.
+      if (url.searchParams.get('startDate') !== '2026-12-08T13:00:00.000Z') {
         return Response.json({ auditLogs: [] });
       }
       const offset = url.searchParams.get('offset') ?? '0';

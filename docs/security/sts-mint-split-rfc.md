@@ -64,14 +64,19 @@ deliberate: if `sts-mint` accepted `sts` tokens, a compromise of the bundle path
 `sts` token for a CI grant and defeat the split.
 
 Callers that must move: the CI workflows and `scripts/ci/sts-deploy-token.sh`, plus the Vercel
-caller `apps/web/src/lib/github/sts-admin-stats-token.ts` (it mints a GitHub App installation
-token for admin stats through `/v1/ci/github-app-token`). The Vercel caller authenticates with a
-service token from `sts`; after the split that token is verified by `sts-mint` against the same
-verifier, and the Vercel app's OIDC audience/scope grant must be admitted by `sts-mint` directly.
+caller `apps/web/src/lib/github/sts-admin-stats-token.ts` (lines 671-697 mint a GitHub App
+installation token for admin stats through `/v1/ci/github-app-token`). The Vercel caller presents
+its own **Vercel OIDC identity token**, not a token minted by the bundle Worker. `sts-mint` must
+verify that identity token directly against Vercel's OIDC issuer, with a `sts-mint`-specific
+audience and the Web workload's scope grant; it must never accept an STS token signed by the
+bundle Worker for this route, or the split would recreate the trust path it removes.
 
 `GithubAppTokenDO` keeps its own GitHub relay authentication (`GITHUB_APP_RELAY_URL` and its
-short-lived relay token signed by `sts-mint`'s manager signer). `sts-mint` does not share the
-bundle Worker's relay token cache, so a relay 401 evicts only the minting Worker's copy.
+short-lived relay token signed by `sts-mint`'s manager signer). The relay cutover is a separate
+change: `github-app-relay` must trust a new `sts-mint` relay credential/issuer and its own keyset,
+and stop trusting the bundle Worker's signing key for minting, before the old minting routes are
+removed. Until that verifier is live, keep the old relay path serving; do not dual-trust both
+issuers longer than the drain window.
 
 ### 3.1 Blast-radius reduction
 
@@ -111,12 +116,16 @@ Steps:
 
 1. Create `sts-mint` with its own EU-jurisdiction DO classes and its own audit streams. It writes
    to the same `kilo-audit` queue.
-2. **Dual-run.** Deploy `sts-mint` with the minting routes live but no traffic. Add a
-   `STS_MINT_URL` variable to the CI workflows and deploy the four routes to a canary workflow
-   first. The old `sts` routes stay live and keep serving.
-3. **Switch callers.** Change the base URL for the four routes in the CI workflows/actions and in
-   `scripts/ci/sts-deploy-token.sh`. A caller that still points at `sts` is refused with `410 Gone`
-   (a policy flag), not silently redirected, so an un-migrated caller fails closed and pages.
+2. **Dual-run.** Deploy `sts-mint` with all five routes live but no traffic: Cloudflare deploy
+   token mint and revoke, GitHub App token, and database lease mint and revoke. Add a
+   `STS_MINT_URL` variable to the CI workflows and prove each route on a canary workflow,
+   including the two revoke calls (a mint with no working revoke leaves an account token behind).
+   Exercise the Vercel Web caller (`sts-admin-stats-token.ts`) against `sts-mint`'s own OIDC
+   audience. The old `sts` routes stay live and keep serving.
+3. **Switch callers.** Change the base URL for all five routes in the CI workflows/actions, in
+   `scripts/ci/sts-deploy-token.sh`, and for the Vercel Web caller. A caller that still points at
+   `sts` is refused with `410 Gone` (a policy flag) only after both the mint and its revoke are
+   proven on `sts-mint`; not silently redirected, so an un-migrated caller fails closed and pages.
 4. **Drain.** After the last request to the old routes, wait one token TTL plus the audit relay
    window (at least 1 h) before removing the classes. The old objects' streams relay their final
    rows; the audit queue is the record after that.
@@ -126,21 +135,33 @@ Steps:
 6. **Remove the old routes** from `sts` in the same change that deletes the classes, so no caller
    can hit a half-removed route.
 
-Cloudflare's `transferred_classes` migration is evaluated and rejected for this cutover: it moves
-a class definition into another Worker but not the live object's storage, and the old Worker must
-stop binding the class at the same time. With only transient mint state, a fresh-class cutover
-above is simpler and reversible; `transferred_classes` would add a version-ordering constraint
-without removing the drain.
+Cloudflare's `transferred_classes` migration **does** preserve the Durable Object's storage: the
+object moves with its data to the receiving Worker, and the sending Worker must stop using the
+class. So there is a genuine choice:
 
-The migration does not copy DO storage. That is safe only because every object's durable state is
-either an in-flight mint (bounded by the TTL above) or an audit row already relayed. A future
-object that keeps long-lived state must not move under this procedure.
+- **State-preserving transfer:** no mint drain, no double-mint risk, but the objects become
+  writable by `sts-mint` only after a coordinated deploy and the old Worker keeps the storage until
+  the transfer completes. A rollback after the transfer is another transfer back, not a URL
+  switch.
+- **Fresh classes plus drain (recommended):** re-create the objects in `sts-mint`, wait out the
+  TTLs above, then delete the old classes. It is slower but reversible with a URL switch until
+  deletion, and the old and new objects never share state.
 
-`DbMigrationLeaseDO` is the exception to the short drain: its lease rows and revocation retries
-can stay owed for up to 24 hours (the revocation retry window). Keep the old `DbMigrationLeaseDO`
-and its `sts:<environment>:db-migration-leases` stream alive until every owed row and retry has
-relayed and drained, even after the other two old classes are removed. Do not delete it on the
-same schedule as the deploy-token and GitHub-app objects.
+The fresh-class path is chosen because these objects hold only transient mint state and the
+audit stream; a transfer would save a one-hour drain but make rollback harder.
+
+The fresh-class migration does not copy DO storage (whereas a `transferred_classes` move would). That is
+safe only because every object's durable state is either an in-flight mint (bounded by the TTL
+above) or an audit row already relayed. A future object that keeps long-lived state must use the
+transfer path or its own drain, not this procedure.
+
+`DbMigrationLeaseDO` is excluded from the short-drain deletion. Its lease rows and revocation
+retries can stay owed for up to 24 hours, and rows whose outcome is `unconfirmed` can outlive that
+window. Keep the old `DbMigrationLeaseDO` and its `sts:<environment>:db-migration-leases` stream
+alive until an explicit database proof shows every issued role and session is dropped: query the
+lease records, the `unconfirmed` rows, and the database's `pg_roles`/`pg_stat_activity` for the
+issuer's roles, and require zero live roles, zero live sessions and zero owed rows. Do not delete
+it on the same schedule as the deploy-token and GitHub-app classes.
 
 ## 5. Infisical and policy isolation
 

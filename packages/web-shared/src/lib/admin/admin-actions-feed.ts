@@ -41,28 +41,12 @@ export const ADMIN_ACTIONS_FEED_WEBHOOK_SECRET = 'ADMIN_ACTIONS_FEED_SLACK_WEBHO
 const MAX_LISTED_TARGETS = 10;
 
 /**
- * A target id reaches Slack only when it is one of the database's canonical
- * UUIDs. A declarative target read from request input (a model name, a slug,
- * free text) is therefore omitted, while the target type still names the kind.
+ * Target ids are passed only when the audit layer says they were resolved by
+ * server code (`targetIdsResolved`). An id read from raw request input is never
+ * forwarded, and the feed does not guess whether a value is safe.
  */
-const CANONICAL_TARGET_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-/**
- * The route reaches Slack only when it is a static identifier: a tRPC procedure
- * path (`admin.users.resetAPIKey`) or a REST template with a parameter segment
- * (`/admin/api/users/[id]/reset`). A concrete pathname can carry a user id or a
- * free-form segment, so it is omitted instead.
- */
-const TRPC_ROUTE = /^[a-z][a-zA-Z0-9]*(\.[a-zA-Z][a-zA-Z0-9]*)+$/;
-const TEMPLATED_ROUTE = /^\/[A-Za-z0-9._~\-\/[\]]*\[[a-zA-Z][a-zA-Z0-9]*\][A-Za-z0-9._~\-\/[\]]*$/;
-
-function safeTargetIds(ids: readonly (string | null)[]): string[] {
-  return ids.filter((id): id is string => id !== null && CANONICAL_TARGET_ID.test(id));
-}
-
-function safeRoute(route: string | null): string | null {
-  if (route === null) return null;
-  return TRPC_ROUTE.test(route) || TEMPLATED_ROUTE.test(route) ? route : null;
+function resolvedTargetIds(ids: readonly (string | null)[], resolved: boolean): string[] {
+  return resolved ? ids.filter((id): id is string => id !== null) : [];
 }
 
 export type AdminActionsFeedStepUp = {
@@ -88,6 +72,8 @@ export type AdminActionsFeedInput = {
   targetType: string | null;
   /** One id per recorded entry, in entry order; `null` where an entry named none. */
   targetIds: readonly (string | null)[];
+  /** True only when server code resolved every id (never a raw request value). */
+  targetIdsResolved: boolean;
   persisted: boolean;
   networkDecision: 'allowed' | 'denied' | null;
   stepUp: AdminActionsFeedStepUp | null;
@@ -117,7 +103,7 @@ export type AdminActionsFeedPayload = {
 
 /** One audit call's feed payload, with only the listed operational fields. */
 export function adminActionsFeedPayload(input: AdminActionsFeedInput): AdminActionsFeedPayload {
-  const ids = safeTargetIds(input.targetIds);
+  const ids = resolvedTargetIds(input.targetIds, input.targetIdsResolved);
   const sharedId = ids.length === 1 && ids.length === input.targetIds.length ? ids[0] : null;
   const listed = ids.length > MAX_LISTED_TARGETS ? ids.slice(0, MAX_LISTED_TARGETS) : ids;
   return {
@@ -135,7 +121,9 @@ export function adminActionsFeedPayload(input: AdminActionsFeedInput): AdminActi
     },
     networkDecision: input.networkDecision,
     stepUp: input.stepUp,
-    route: safeRoute(input.route),
+    // The route is a declared tRPC path or a REST template the handler named;
+    // the audit layer never passes a raw request pathname here.
+    route: input.route,
     persisted: input.persisted,
   };
 }

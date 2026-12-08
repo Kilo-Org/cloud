@@ -4,8 +4,18 @@ import type { Env } from '../env';
 
 /** How far the scheduled Infisical audit exporter has written, as ISO window starts. */
 export type InfisicalAuditCursor = {
+  /** Last hourly window fully delivered. */
   hourlyThrough: string | null;
+  /** The first hourly window ever attempted; persisted before delivery. */
+  hourlyAnchor: string | null;
+  /** Last daily window fully delivered. */
   dailyThrough: string | null;
+  /** The first daily window ever attempted; persisted before delivery. */
+  dailyAnchor: string | null;
+  /** The last Axiom-delivered digest per archive key, so reconciliation never re-posts. */
+  axiomDigests: Record<string, string>;
+  /** A day being assembled from resumable hour parts. */
+  dailyProgress: { day: string; nextHour: string } | null;
 };
 
 const INFISICAL_AUDIT_CURSOR = 'infisical-audit:cursor';
@@ -31,12 +41,49 @@ export class RegistryDO extends DurableObject<Env> {
   async readInfisicalAuditCursor(): Promise<InfisicalAuditCursor> {
     const stored = await this.ctx.storage.get<unknown>(INFISICAL_AUDIT_CURSOR);
     if (stored === null || typeof stored !== 'object') {
-      return { hourlyThrough: null, dailyThrough: null };
+      return {
+        hourlyThrough: null,
+        hourlyAnchor: null,
+        dailyThrough: null,
+        dailyAnchor: null,
+        axiomDigests: {},
+        dailyProgress: null,
+      };
     }
-    const value = stored as { hourlyThrough?: unknown; dailyThrough?: unknown };
+    const value = stored as {
+      hourlyThrough?: unknown;
+      hourlyAnchor?: unknown;
+      dailyThrough?: unknown;
+      dailyAnchor?: unknown;
+      axiomDigests?: unknown;
+      dailyProgress?: unknown;
+    };
+    const iso = (candidate: unknown): string | null =>
+      typeof candidate === 'string' ? candidate : null;
+    const digests: Record<string, string> = {};
+    if (value.axiomDigests !== null && typeof value.axiomDigests === 'object') {
+      for (const [key, digest] of Object.entries(value.axiomDigests)) {
+        if (typeof digest === 'string') digests[key] = digest;
+      }
+    }
+    const progress = value.dailyProgress;
+    const dailyProgress =
+      progress !== null &&
+      typeof progress === 'object' &&
+      typeof (progress as { day?: unknown }).day === 'string' &&
+      typeof (progress as { nextHour?: unknown }).nextHour === 'string'
+        ? {
+            day: (progress as { day: string }).day,
+            nextHour: (progress as { nextHour: string }).nextHour,
+          }
+        : null;
     return {
-      hourlyThrough: typeof value.hourlyThrough === 'string' ? value.hourlyThrough : null,
-      dailyThrough: typeof value.dailyThrough === 'string' ? value.dailyThrough : null,
+      hourlyThrough: iso(value.hourlyThrough),
+      hourlyAnchor: iso(value.hourlyAnchor),
+      dailyThrough: iso(value.dailyThrough),
+      dailyAnchor: iso(value.dailyAnchor),
+      axiomDigests: digests,
+      dailyProgress,
     };
   }
 

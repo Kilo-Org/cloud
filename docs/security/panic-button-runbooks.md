@@ -64,9 +64,18 @@ live, the route removes the key from its signer object at once, writes the revoc
 must hold the staff scope `uts:keys.revoke-kid` (audience `uts`), which is minted after a passkey
 step-up and held only by a browser session of the admin console. No static secret can call it.
 
-1. Mint the staff token from the admin console: open the UTS account page, complete the passkey
-   step-up, and copy the short-lived token (scope `uts:keys.revoke-kid`). Do not paste it into the
-   incident record.
+1. Use the guarded Web admin path added in PR #14255. The operator signs into `/admin` and
+   completes the passkey step-up; the Web route performs the dual-credential UTS call for you.
+   The two credentials it presents are:
+
+   - `Authorization: Bearer <STS web token>` — the short-lived service token Web mints for the
+     `uts:keys.revoke-kid` scope after the admin step-up;
+   - `X-Uts-Staff-Authorization: Bearer <stepped-up UTS staff token>` — the UTS staff token the
+     guard mints for the same browser session.
+
+   Never put either token in the incident record or a shell history. If you must call the UTS
+   route directly (the Web path is unavailable), mint both from the admin console and send the
+   two headers exactly as above; the UTS route refuses a call with only one.
 2. Read the exposed `kid` from the token header, or from the feed Worker's key set on
    `uts-feed.kiloapps.io` (the same public set UTS verifiers read):
 
@@ -78,8 +87,12 @@ step-up and held only by a browser session of the admin console. No static secre
    **first** and the current key second, and wait 5 minutes 17 seconds between the two calls.
 
    ```sh
+   # Direct UTS call; the guarded Web admin path from PR #14255 makes this call for you.
+   # Both credentials are required: the STS web token proves the Web workload, and the
+   # UTS staff header proves the stepped-up operator. One without the other is refused.
    curl -fsS -X POST https://uts.kiloapps.io/internal/keys/revoke-kid \
-     -H "Authorization: Bearer $UTS_STAFF_TOKEN" \
+     -H "Authorization: Bearer $STS_WEB_TOKEN" \
+     -H "X-Uts-Staff-Authorization: Bearer $UTS_STAFF_TOKEN" \
      -H 'content-type: application/json' \
      -d "{\"kid\":\"$KID\"}"
    ```
@@ -150,7 +163,7 @@ Use an organization owner token; never a personal token from the compromised lap
 
 ```sh
 gh api -X DELETE "/orgs/Kilo-Org/members/$GITHUB_USER"
-gh api -X PUT "/orgs/Kilo-Org/blocked/$GITHUB_USER"
+gh api -X PUT "/orgs/Kilo-Org/blocks/$GITHUB_USER"
 ```
 
 GitHub does not let an organization admin revoke another user's personal access tokens or SSH
@@ -159,9 +172,13 @@ cuts organization resources. Then:
 
 - revoke the account's personal access tokens, SSH keys and active sessions from the account's own
   `Settings > Sessions` (the account owner or a support-assisted sign-in must do it);
-- revoke every GitHub App installation token the account could mint: rotate the Kilo Maintainer
-  App key (runbook 3c) and check the App's `Installations` page for a token minted during the
-  exposure window;
+- revoke every GitHub App installation token the account could mint and, where an installation
+  itself is suspect, **suspend the installation** (App settings → Installations → Suspend), which
+  refuses new tokens immediately; rotate the Kilo Maintainer App key as well (runbook 3c) and
+  check the App's `Installations` page for tokens minted during the exposure window. GitHub does
+  not expose per-token revocation for installation tokens: a token minted before the suspension
+  stays valid until its one-hour expiry, so record that residual expiry in the incident and treat
+  the installation as untrusted until it passes;
 - confirm the account is not a member of any team holding `actions: write`, `contents: write` or
   environment approval rights.
 
@@ -196,9 +213,11 @@ cuts organization resources. Then:
 ### 2e. Vercel
 
 1. Remove the member from the team: `Team Settings > Members > $USER > Remove`.
-2. Revoke the member's tokens: `Account Settings > Tokens > revoke all`, including any token used
-   from the laptop. Team removal does **not** revoke personal tokens; do both, and revoke any
-   team-scoped token the member created (`Team Settings > Tokens`).
+2. Revoke the member's tokens. Personal access tokens live under the **individual owner's**
+   account (`Account Settings > Tokens`), not the team: team removal does not touch them. Team and
+   project-scoped tokens live under `Team Settings > Tokens`; revoke those separately. If the
+   owner is unreachable, ask Vercel support to revoke the personal tokens; until then, record the
+   residual access and rotate every project secret the tokens could read.
 3. Review `Deployments` and `Project Settings > Environment Variables` for changes in the exposure
    window. Rotate any secret value the member could read, then redeploy.
 
@@ -213,8 +232,12 @@ cuts organization resources. Then:
 ### 2g. Close
 
 The laptop purge is complete only when every provider above reports the account removed or every
-session revoked, and each rotated secret has propagated. Attach the provider responses and the
-Axiom timestamps to the incident record. The laptop is not returned to service until it is wiped.
+session revoked, each rotated secret has propagated, and the account's **Kilo first-party**
+browser sessions, API tokens and device sessions are revoked. The admin guard checks the Kilo
+browser-session pepper, not the Google session: a suspended Google account does not end a Kilo
+cookie or a minted device token. Attach the provider responses, the Kilo revocation evidence and
+the Axiom timestamps to the incident record. The laptop is not returned to service until it is
+wiped.
 
 ---
 
@@ -229,12 +252,17 @@ in the incident.
 Blast radius: every NextAuth session cookie minted by `apps/web`. Rotating it signs every user out.
 That is expected and acceptable during a compromise.
 
-1. Generate a new value directly into the secret store; never print it, paste it into a terminal
-   transcript, or attach it to the incident record. In the controlled operator shell:
+1. Rotate through the approved Infisical EU workflow, which reads the new value from a pipe and
+   never puts it on the command line. The project, environment and path are explicit:
 
    ```sh
-   openssl rand -base64 48 | infisical secrets set --path=/shared NEXTAUTH_SECRET
+   openssl rand -base64 48 \
+     | infisical secrets set --projectId "$INFISICAL_PROJECT_ID" --env=prod --path=/shared \
+         NEXTAUTH_SECRET --silent
    ```
+
+   The value is never printed, pasted into a transcript, or attached to the incident record. If
+   the CLI asks for it interactively, type it at the prompt; never pass it as an argument.
 
 2. Write it to Infisical EU `/shared/NEXTAUTH_SECRET` (production project, production
    environment). Keep the old value in a temporary `NEXTAUTH_SECRET_PREVIOUS` entry only if a
@@ -247,9 +275,16 @@ That is expected and acceptable during a compromise.
 5. Revoke the old value from Infisical (it is now unused). Rotate `CRON_SECRET` and
    `INTERNAL_API_SECRET` too if the same exposure could read them.
 6. Revoke every device session the old signing key protected, not only the browser cookies:
-   `revoke-device-sessions-for-secret-rotation` through `prod-operator-script.yml` (dry-run, then
-   apply with `reason=secret_rotation`). A stolen `NEXTAUTH_SECRET` also signs device and native
-   session material, so cookies alone are not a complete purge.
+   dispatch `prod-operator-script.yml` with `revoke-device-sessions-for-secret-rotation` and the
+   mandatory cutoff in both modes. A stolen `NEXTAUTH_SECRET` also signs device and native session
+   material, so cookies alone are not a complete purge.
+
+   ```sh
+   gh workflow run prod-operator-script.yml -f script_id=revoke-device-sessions-for-secret-rotation \
+     -f mode=dry-run -f reason=secret_rotation \
+     -f args_json='["--created-before","<ISO-UTC cutoff from the incident>"]'
+   # inspect the counts, then the same args with -f mode=apply
+   ```
 
 ### 3b. `CLOUDFLARE_MINTING_TOKEN` (CI deploy-token minting)
 
@@ -298,24 +333,28 @@ Before revoking the old credential, create and verify a replacement login so rev
 become a self-inflicted outage: keep the old login alive while the new one serves traffic, and
 revoke the old login only after the app and every Worker read the new value.
 
-1. Reset the primary password in Supabase (`Project Settings > Database > Reset database password`).
-   Save it directly into Infisical; never into a shell history or the incident record.
-2. Update Infisical EU `/shared/POSTGRES_URL`. Do the same for `POSTGRES_REPLICA_US_URL`,
-   `POSTGRES_REPLICA_EU_URL` and `POSTGRES_REPLICA_EU_URL_2` only if their passwords changed.
-3. Wait ≤10 minutes for the STS bundle, then redeploy `apps/web` if an isolate keeps a pooled
-   connection with the old password (Vercel's function instances are replaced on deploy; use
-   `redeploy-web.yml` if a stale instance keeps failing).
-4. End the old sessions and confirm the old password no longer authenticates:
+1. Create a replacement login (or reset the password of a new dedicated login) in Supabase. Store
+   it directly in Infisical; never in a shell history or the incident record.
+2. Publish the replacement DSN in Infisical EU `/shared/POSTGRES_URL` (and the replica URLs only
+   if their passwords changed), wait ≤10 minutes for the STS bundle, and verify live traffic on
+   the replacement login: `/api/health` is green and Axiom shows no `password authentication
+   failed`.
+3. Disable the compromised login before ending its sessions:
 
    ```sh
-   # As the database admin, after the new password is live. Name the login whose
-   # credential was compromised; never terminate every session of the database.
+   # As the database admin, with PGPASSFILE set (no DSN on the command line):
+   psql -X -c "alter role $COMPROMISED_LOGIN nologin;"
+   ```
+4. Terminate only that login's backends:
+
+   ```sh
    psql -X -c \
      "select pg_terminate_backend(pid) from pg_stat_activity where usename = '$COMPROMISED_LOGIN' and pid <> pg_backend_pid();"
    ```
-
-5. Verify: `/api/health` (or the app's health route) is green, no `password authentication failed`
-   in Axiom, and the prod-operator dry run obtains a lease.
+5. Verify a reconnect with the old credential now fails (`psql` exits with `28P01` invalid
+   password) and the app still serves on the replacement. Only then revoke the old secret in
+   Infisical. If a Worker holds a pooled connection, redeploy it; a stale instance must not keep
+   serving on the disabled login.
 6. If the leak included the read replica, rotate `kilo_lease_replica_admin` from the Supabase SQL
    editor and update its dynamic secret configuration; the replica sweeper picks it up on its next
    run.
@@ -367,7 +406,8 @@ keep the exact patterns in the incident record.
 
    ```sh
    curl -fsS "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/workers/domains" \
-     -H "Authorization: Bearer $CF_OPERATOR_TOKEN" | jq -r '.result[] | [.id, .hostname, .service] | @tsv'
+     -H "Authorization: Bearer $CF_OPERATOR_TOKEN" \
+     | jq -r '.result[] | [.id, .hostname, .service, .zone_id, .environment] | @tsv'
    ```
 
 2. Delete the route (zone) or detach the custom domain:
@@ -390,8 +430,12 @@ keep the exact patterns in the incident record.
      -H "Authorization: Bearer $CF_OPERATOR_TOKEN" \
      -H 'content-type: application/json' \
      -d "{\"pattern\":\"$ROUTE_PATTERN\",\"script\":\"$WORKER\"}"
-   # custom domain: POST /accounts/$CF_ACCOUNT_ID/workers/domains with the recorded hostname,
-   # service and zone_id
+   # custom domain: PUT (attach), with the recorded hostname, service, zone_id and environment
+   curl -fsS -X PUT \
+     "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/workers/domains" \
+     -H "Authorization: Bearer $CF_OPERATOR_TOKEN" \
+     -H 'content-type: application/json' \
+     -d "{\"hostname\":\"$HOSTNAME\",\"service\":\"$WORKER\",\"zone_id\":\"$CF_ZONE_ID\",\"environment\":\"$CF_ENVIRONMENT\"}"
    ```
 
 4. Verify with `curl -fsS -o /dev/null -w '%{http_code}\n' "https://$HOST/"` and the Worker's
@@ -415,13 +459,19 @@ production deployment → `⋯` → `Promote to Production`.
 Verify:
 
 ```sh
-vercel inspect "$PREVIOUS_DEPLOYMENT_URL" --token "$VERCEL_TOKEN" | grep -E 'status|url|commit'
-vercel alias ls --token "$VERCEL_TOKEN" | grep -E "app\.kilo\.ai|$PREVIOUS_DEPLOYMENT_URL"
+vercel inspect "$PREVIOUS_DEPLOYMENT_URL" --token "$VERCEL_TOKEN" | grep -E 'status|commit'
+
+# One record must map the production alias to exactly this deployment.
+prev_host=$(printf '%s' "$PREVIOUS_DEPLOYMENT_URL" | sed -E 's#^https?://##; s#/$##')
+curl -fsS "https://api.vercel.com/v4/aliases?limit=100" \
+  -H "Authorization: Bearer $VERCEL_TOKEN" \
+  | jq -e --arg alias "app.kilo.ai" --arg host "$prev_host" \
+      '.aliases[] | select(.alias == $alias and .deployment.url == $host)'
 ```
 
-The promoted deployment must show `Ready`, its `commit` must be the last known-good commit, and
-the production alias must resolve to that deployment. A `Ready` deployment is not proof that the
-alias moved: check the alias target explicitly. Then remove the bad
+The `inspect` output must show `Ready` and the last known-good commit, and `jq -e` must exit 0
+on the single alias record whose `deployment.url` equals `$prev_host`. A `Ready` deployment is not
+proof that the alias moved: the alias target is the proof. Then remove the bad
 deployment's environment-variable changes, and rotate any secret the bad deployment read. If the
 bad deployment is still building, cancel it in the dashboard before promoting.
 

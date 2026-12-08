@@ -130,13 +130,22 @@ moves, so re-enabling resumes from the same window.
 
 Verify after provisioning:
 
-```sh
-# Axiom Worker logs: the last 2 hours of exported windows
-#   dataset cloudflare-logpush, query: ['infisical_audit.window_exported']
-# Axiom events: dataset kilo-audit, type: ai.kilo.infisical.audit_log
-# R2 (dashboard or `wrangler r2 object list`):
-#   infisical-audit/hourly/ and infisical-audit/daily/ gain one new object per window
+The window log lines are Worker logs, so they live in `cloudflare-logpush` with the same parsed
+shape as the drain query above:
+
+```apl
+['cloudflare-logpush']
+| where ScriptName == 'audit-relay'
+| project Logs
+| mv-expand Logs
+| extend event = parse_json(tostring(Logs.Message[0]))
+| where tostring(event.event) == 'infisical_audit.window_exported'
+| summarize windows = count(), last = max(_time) by window = tostring(event.window)
 ```
+
+The exported events are in `kilo-audit` as `ai.kilo.infisical.audit_log`. In R2 (dashboard or
+`wrangler r2 object list`), `infisical-audit/hourly/`, `infisical-audit/daily/` and the resumable
+`infisical-audit/daily-parts/` gain objects as windows complete.
 
 ## Configuration and local checks
 

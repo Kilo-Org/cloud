@@ -26,6 +26,7 @@ import {
   approveDeviceAuthRequest,
   denyDeviceAuthRequest,
   pollDeviceAuthRequest,
+  cancelDeviceAuthRequest,
   consumeDeviceAuthByDeviceCode,
   isDeviceAuthRequestExpired,
   cleanupExpiredDeviceAuthRequests,
@@ -1219,6 +1220,24 @@ describe('Device Auth', () => {
 
       expect(result.status).toBe('approved');
       expect(result.token).toBeDefined();
+    });
+
+    test('never redeems or cancels a modern device code through the legacy handler', async () => {
+      const { code: pollSecret, deviceCode, userCode } = await createDeviceAuthRequest({});
+      await approveDeviceAuthRequest(userCode, testUserId);
+
+      const result = await pollDeviceAuthRequest(deviceCode);
+      expect(result.status).toBe('expired');
+      expect(result.token).toBeUndefined();
+
+      await expect(cancelDeviceAuthRequest(deviceCode)).rejects.toMatchObject({
+        code: DEVICE_AUTH_REFUSAL_CODES.requestNotFound,
+      });
+
+      // The legacy poll secret still redeems the same row.
+      const retry = await pollDeviceAuthRequest(pollSecret);
+      expect(retry.status).toBe('approved');
+      expect(retry.token).toBeDefined();
     });
 
     test('does not redeem an approved request with the displayed user code', async () => {

@@ -591,15 +591,6 @@ export async function denyDeviceAuthRequest(userCode: string): Promise<{ request
 }
 
 /**
- * Identity predicate for a poll secret: the device-code digest, or the raw
- * legacy `code` column. A definite `SQL` so a caller that requires a
- * non-optional predicate can take it.
- */
-function pollSecretIdentity(secret: string): SQL {
-  return sql`(${device_auth_requests.device_code_hash} = ${hashDeviceSecret(secret)} OR ${device_auth_requests.code} = ${secret})`;
-}
-
-/**
  * Cancel a request from the device that started it. The poll secret is that
  * device's proof of ownership: it already authorises polling the request and
  * no browser session exists in the client that started it. Returns the
@@ -609,7 +600,9 @@ function pollSecretIdentity(secret: string): SQL {
 export async function cancelDeviceAuthRequest(
   code: string
 ): Promise<{ requestId: string; changed: boolean }> {
-  const identity = pollSecretIdentity(code);
+  // Phase 1 matches only the legacy plaintext column: a modern device code must
+  // never be redeemable through this handler.
+  const identity = eq(device_auth_requests.code, code);
   const [cancelled] = await db
     .update(device_auth_requests)
     .set({ status: 'denied' })
@@ -873,9 +866,9 @@ export async function pollDeviceAuthRequest(code: string): Promise<{
     userId: string;
     userEmail: string;
   }>({
-    // The current flow stores the digest; the raw column answers only for a
-    // request created before the cutover, which expires within ten minutes.
-    identity: pollSecretIdentity(code),
+    // Phase 1 matches only the legacy plaintext column, so a modern device code
+    // is never redeemable through this handler (or its provenance path).
+    identity: eq(device_auth_requests.code, code),
     consumeGuard: isNotNull(device_auth_requests.kilo_user_id),
     mint: async ({ user }) => {
       const token = await generateApiToken(

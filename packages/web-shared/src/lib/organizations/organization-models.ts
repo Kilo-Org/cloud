@@ -39,6 +39,7 @@ import { kiloRouteIneligibleCandidates } from '@kilocode/web-shared/lib/ai-gatew
 import { getRuntimeOrganizationFeatures } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 import { getOrganizationGatewaySettings } from '@kilocode/web-shared/lib/ai-gateway/providers/organization-gateway-settings';
 import { getEffectiveProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
+import { getVercelLanguageModelIdsFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { isNonTrialEnterpriseOrganization } from '@kilocode/web-shared/lib/organizations/non-trial-enterprise';
 import {
   getEnkryptBenchmarks,
@@ -149,11 +150,7 @@ export async function getAvailableModelsForOrganization(
   availableModels = availableModels.filter(
     model => !keyOnlyModelIds.has(model.id) || model.hasUserByokAvailable === true
   );
-  availableModels = await withoutModelsOutsideInferenceRegion(
-    organization,
-    policy,
-    availableModels
-  );
+  availableModels = await withoutModelsGatewaySettingsRefuse(organization, policy, availableModels);
 
   const snapshot = await getEnkryptBenchmarks({ fromDb });
   return {
@@ -166,22 +163,30 @@ export async function getAvailableModelsForOrganization(
 }
 
 /**
- * Leaves out the models the organization's inference region refuses: those no route Kilo pays
- * for serves in the region, unless the caller's own key or connection serves them, since the
- * region exempts those (see `getGatewaySettingsRefusal`).
+ * Leaves out the models the organization's gateway settings refuse: with OpenRouter off, directly
+ * or through an inference region, those no route Kilo pays for serves (through Vercel, pinned to the
+ * region when set), unless the caller's own key or connection serves them, since the settings
+ * exempt those (see `getGatewaySettingsRefusal`).
  */
-async function withoutModelsOutsideInferenceRegion(
+async function withoutModelsGatewaySettingsRefuse(
   organization: Pick<Organization, 'id' | 'plan' | 'settings'>,
   policy: EffectiveOrganizationModelPolicy,
   models: OpenRouterCatalogModel[]
 ): Promise<OpenRouterCatalogModel[]> {
-  // Skips the feature lookup for the organizations it could never apply to.
-  if (organization.plan !== 'enterprise' || !organization.settings.data_region) return models;
-  const { dataRegion } = getOrganizationGatewaySettings(
+  // Skips the feature lookup for the organizations the settings could never apply to.
+  if (
+    organization.plan !== 'enterprise' ||
+    !(organization.settings.disable_openrouter || organization.settings.data_region)
+  ) {
+    return models;
+  }
+  const { openRouterDisabled, dataRegion } = getOrganizationGatewaySettings(
     await getRuntimeOrganizationFeatures(),
     organization
   );
-  if (!dataRegion) return models;
+  if (!openRouterDisabled) return models;
+  // Without Vercel's catalog every model would look unservable; list them all rather than none.
+  if ((await getVercelLanguageModelIdsFromDatabase()).size === 0) return models;
   let isNonTrialEnterprise: Promise<boolean> | undefined;
   const ineligible = new Set(
     await kiloRouteIneligibleCandidates(

@@ -123,13 +123,12 @@ With OpenRouter off, directly or through a region, the classifier tiers and cust
 deny candidates no Kilo-paid route can serve (through Vercel, pinned to the region when set),
 unless a route the caller pays for serves them, and `kilo-auto/free` skips them
 (`gateway-settings-candidates.ts`). Fixed targets (`kilo-auto/small`, concrete Organization
-Auto routes, static fallbacks) are not filtered and get the refusal.
+Auto routes, static fallbacks) are not filtered and get the refusal. Organization model lists
+(`getAvailableModelsForOrganization`) leave out the same models, except fixed virtual entries,
+and list everything while Vercel's model catalog is unavailable.
 
 Deliberate limitations until users ask:
 
-- Organization model lists leave out models a region refuses (no Kilo-paid route serves them
-  in the region and no key or connection of the caller does), but are not filtered by OpenRouter
-  off alone.
 - Embeddings and System One use Vercel only when `mapModelIdToVercel` maps the id to a
   Vercel model of that type; Vercel-only models are unsupported.
 - Transcriptions and image-only models are OpenRouter-only.

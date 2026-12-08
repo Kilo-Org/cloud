@@ -14,9 +14,7 @@ export type ManagedGatewayId = 'openrouter';
  * are a linked ChatGPT subscription or Claude billing connection, and autocomplete (FIM)
  * completions, which go straight to their providers without this policy.
  *
- * Organization model lists leave out models the region refuses; turning OpenRouter off alone does
- * not change them. That is a deliberate limitation until end users ask for it; see
- * `packages/web-shared/AGENTS.md`.
+ * Organization model lists leave out the models they refuse; see `packages/web-shared/AGENTS.md`.
  */
 export type OrganizationGatewaySettings = {
   /**

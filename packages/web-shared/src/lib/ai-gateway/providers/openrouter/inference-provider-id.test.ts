@@ -134,6 +134,12 @@ describe('inference provider ids', () => {
     expect(openRouterToVercelInferenceProviderId('claude-on-aws')).toBe('claudeaws');
   });
 
+  test('maps the OpenRouter Pareto Inference provider to its Vercel provider id', () => {
+    expect(OpenRouterInferenceProviderIdSchema.parse('pareto-inference')).toBe('pareto-inference');
+    expect(VercelNonUserByokInferenceProviderIdSchema.parse('pareto')).toBe('pareto');
+    expect(openRouterToVercelInferenceProviderId('pareto-inference')).toBe('pareto');
+  });
+
   test('maps the OpenRouter Particle AI provider to its Vercel provider id', () => {
     expect(OpenRouterInferenceProviderIdSchema.parse('particle-ai')).toBe('particle-ai');
     expect(VercelNonUserByokInferenceProviderIdSchema.parse('particle')).toBe('particle');

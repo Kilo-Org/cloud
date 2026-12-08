@@ -4634,6 +4634,12 @@ describe('GitLab encrypted credential persistence', () => {
       '@/lib/integrations/platforms/gitlab/forge-grant'
     );
     jest.mocked(forgeGrantModule.gitLabForgeBearer).mockResolvedValueOnce({ kind: 'unenrolled' });
+    mockFetchGitLabCredential.mockResolvedValueOnce({
+      status: 'available' as const,
+      token: 'glpat-primary-token',
+      instanceUrl: oldInstance,
+      glabIsOAuth2: false,
+    });
     const switchedMetadata = JSON.stringify({
       uts_forge_grant: { grant_id: randomUUID() },
       gitlab_instance_url: newInstance,
@@ -4770,19 +4776,19 @@ describe('GitLab encrypted credential persistence', () => {
     );
     jest.mocked(forgeGrantModule.gitLabForgeBearer).mockResolvedValueOnce({ kind: 'unenrolled' });
 
-    await expect(
-      getOrCreateProjectAccessToken(withLegacy, 42, { userId: user.id })
-    ).resolves.toBe('glpat-fixture00');
+    await expect(getOrCreateProjectAccessToken(withLegacy, 42, { userId: user.id })).resolves.toBe(
+      'glpat-fixture00'
+    );
     expect(mockRevokeProjectAccessToken).toHaveBeenCalledWith(
       'glpat-primary-token',
-      42,
+      '42',
       777,
       'https://gitlab.com',
       undefined
     );
     expect(mockRevokeProjectAccessToken).toHaveBeenCalledWith(
       'glpat-primary-token',
-      42,
+      '42',
       888,
       'https://gitlab.com',
       undefined

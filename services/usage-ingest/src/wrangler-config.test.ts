@@ -24,8 +24,12 @@ describe('usage-ingest wrangler.jsonc ingress', () => {
     const staging = unstable_readConfig({ config, env: 'staging' });
 
     expect(staging.name).toBe('usage-ingest-staging');
-    // A top-level route is inherited into every environment unless its block clears it.
-    expect(staging.routes).toEqual([]);
+    // A top-level route is inherited into every environment unless its block clears it. Read the
+    // two keys a deploy can apply, since a cleared list can resolve with no `routes` at all.
+    const stagingRoutes: { routes?: readonly unknown[]; route?: unknown } = staging;
+    expect(
+      stagingRoutes.routes ?? (stagingRoutes.route === undefined ? [] : [stagingRoutes.route])
+    ).toEqual([]);
     expect(staging.workers_dev).toBe(true);
   });
 });

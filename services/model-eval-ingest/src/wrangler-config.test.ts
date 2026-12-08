@@ -42,6 +42,11 @@ describe('model-eval-ingest wrangler.jsonc secrets', () => {
     expect(dev.secrets_store_secrets).toEqual([]);
     expect(dev.triggers).toEqual({ crons: [] });
     expect(dev.logpush).toBe(true);
-    expect(dev.routes).toEqual([]);
+    // Read the two keys a deploy can apply, since a config without them can resolve with no
+    // `routes` at all: the dev block must not inherit the production custom domain under either.
+    const devRoutes: { routes?: readonly unknown[]; route?: unknown } = dev;
+    expect(devRoutes.routes ?? (devRoutes.route === undefined ? [] : [devRoutes.route])).toEqual(
+      []
+    );
   });
 });

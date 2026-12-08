@@ -4,6 +4,7 @@ import type { GcpAccessTokenSource, GcpFetch } from './gcp-kms-auth';
 import {
   GcpKmsAuthError,
   GcpKmsConfigurationError,
+  GcpKmsError,
   GcpKmsFormatError,
   GcpKmsIntegrityError,
   GcpKmsRejectedError,
@@ -36,27 +37,38 @@ const KMS_MAX_ATTEMPTS = 3;
 const KMS_BASE_RETRY_DELAY_MS = 100;
 const KMS_MAX_RETRY_DELAY_MS = 5_000;
 const KMS_MAX_RESPONSE_CHARS = 1_048_576;
+const DEK_CACHE_SWEEP_MAX_MS = 60_000;
+
+const RESOURCE_COMPONENT = '[A-Za-z0-9_-]+';
+const CRYPTO_KEY_NAME_PATTERN = new RegExp(
+  `^projects/${RESOURCE_COMPONENT}/locations/${RESOURCE_COMPONENT}/keyRings/${RESOURCE_COMPONENT}/cryptoKeys/${RESOURCE_COMPONENT}$`,
+  'u'
+);
+const CRYPTO_KEY_VERSION_NAME_PATTERN = new RegExp(
+  `^projects/${RESOURCE_COMPONENT}/locations/${RESOURCE_COMPONENT}/keyRings/${RESOURCE_COMPONENT}/cryptoKeys/${RESOURCE_COMPONENT}/cryptoKeyVersions/[1-9][0-9]*$`,
+  'u'
+);
 
 const base64Schema = z
   .string()
   .regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u);
 
+const crc32cTextSchema = z.string().regex(/^(?:0|[1-9][0-9]*)$/u);
+
 const cryptoKeyNameSchema = z
   .string()
-  .regex(
-    /^projects\/[^/]+\/locations\/[^/]+\/keyRings\/[^/]+\/cryptoKeys\/[^/]+$/u,
-    'must name a Cloud KMS CryptoKey'
-  );
+  .regex(CRYPTO_KEY_NAME_PATTERN, 'must name a canonical Cloud KMS CryptoKey');
 
 const cryptoKeyVersionNameSchema = z
   .string()
-  .regex(
-    /^projects\/[^/]+\/locations\/[^/]+\/keyRings\/[^/]+\/cryptoKeys\/[^/]+\/cryptoKeyVersions\/[^/]+$/u,
-    'must name a Cloud KMS CryptoKeyVersion'
-  );
+  .regex(CRYPTO_KEY_VERSION_NAME_PATTERN, 'must name a canonical Cloud KMS CryptoKeyVersion');
 
 function base64Bytes(value: string): Uint8Array<ArrayBuffer> {
   return Uint8Array.from(Buffer.from(value, 'base64'));
+}
+
+function encodeBase64(bytes: Uint8Array): string {
+  return Buffer.from(bytes).toString('base64');
 }
 
 /**
@@ -103,6 +115,35 @@ export function parseGcpKmsEnvelope(value: unknown): GcpKmsEnvelope {
   return parsed.data;
 }
 
+/**
+ * CRC32C (Castagnoli) as Google Cloud KMS uses it for request and response
+ * integrity. Returned as an unsigned 32-bit number; the JSON API carries the
+ * int64 value as a decimal string.
+ */
+const CRC32C_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let index = 0; index < 256; index += 1) {
+    let crc = index;
+    for (let bit = 0; bit < 8; bit += 1) {
+      crc = (crc & 1) === 1 ? (crc >>> 1) ^ 0x82f63b78 : crc >>> 1;
+    }
+    table[index] = crc >>> 0;
+  }
+  return table;
+})();
+
+export function crc32c(bytes: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (const byte of bytes) {
+    crc = CRC32C_TABLE[(crc ^ byte) & 0xff] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function crc32cText(bytes: Uint8Array): string {
+  return String(crc32c(bytes));
+}
+
 export type GcpKmsEncrypter = {
   readonly scheme: typeof GCP_KMS_ENVELOPE_SCHEME;
   /** Returns the serialized `GcpKmsEnvelope` JSON. */
@@ -134,8 +175,8 @@ export type GcpKmsDekCacheOptions = {
 export type GcpKmsDecrypterOptions = GcpKmsCommonOptions & {
   /**
    * Opt-in plaintext-DEK cache. Bounded by `maxEntries` and `ttlMs`; the default
-   * keeps nothing. Use it only for read-heavy paths where one row is decrypted
-   * repeatedly inside one request or one batch.
+   * keeps nothing. A cached DEK is valid only for its key version, wrapped DEK,
+   * and AAD, and the cache hands each caller its own copy.
    */
   dekCache?: GcpKmsDekCacheOptions;
 };
@@ -155,10 +196,15 @@ const dekCacheOptionsSchema = z.object({
 const encryptResponseSchema = z.object({
   name: cryptoKeyVersionNameSchema,
   ciphertext: base64Schema.min(1),
+  ciphertextCrc32c: crc32cTextSchema,
+  verifiedPlaintextCrc32c: z.literal(true),
+  verifiedAdditionalAuthenticatedDataCrc32c: z.literal(true),
 });
 
 const decryptResponseSchema = z.object({
   plaintext: base64Schema.min(1),
+  plaintextCrc32c: crc32cTextSchema,
+  verifiedAdditionalAuthenticatedDataCrc32c: z.literal(true),
 });
 
 function aadBytes(aad: string): Uint8Array<ArrayBuffer> {
@@ -170,6 +216,11 @@ function aadBytes(aad: string): Uint8Array<ArrayBuffer> {
     throw new GcpKmsConfigurationError('AAD exceeds the 64 KiB Cloud KMS limit');
   }
   return bytes;
+}
+
+async function aadFingerprint(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+  return encodeBase64(new Uint8Array(digest));
 }
 
 function assertFetch(fetchImpl: GcpFetch | undefined): GcpFetch {
@@ -209,17 +260,26 @@ function parseCommonOptions(options: GcpKmsCommonOptions) {
   };
 }
 
+/**
+ * Parse a `Retry-After` header in either RFC 9110 form: delay-seconds or an
+ * HTTP-date. Returns `undefined` when the header is absent or unusable.
+ */
+export function parseRetryAfterMs(header: string | null, now = Date.now()): number | undefined {
+  if (header === null) return undefined;
+  const seconds = Number(header);
+  if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000;
+  const date = Date.parse(header);
+  if (Number.isNaN(date)) return undefined;
+  return Math.max(0, date - now);
+}
+
 function retryDelayMs(
   response: Response | undefined,
   attempt: number,
   baseDelayMs: number
 ): number {
-  const header = response?.headers.get('retry-after') ?? null;
-  const seconds = header === null ? Number.NaN : Number(header);
-  const delay =
-    Number.isFinite(seconds) && seconds >= 0
-      ? seconds * 1000
-      : baseDelayMs * 2 ** (attempt - 1);
+  const parsed = parseRetryAfterMs(response?.headers.get('retry-after') ?? null);
+  const delay = parsed ?? baseDelayMs * 2 ** (attempt - 1);
   return Math.min(delay, KMS_MAX_RETRY_DELAY_MS);
 }
 
@@ -230,16 +290,7 @@ function sleep(milliseconds: number): Promise<void> {
   return promise;
 }
 
-async function readJsonBody(
-  response: Response,
-  operation: 'encrypt' | 'decrypt'
-): Promise<unknown> {
-  let text: string;
-  try {
-    text = await response.text();
-  } catch {
-    throw new GcpKmsFormatError(`Cloud KMS ${operation} response could not be read`);
-  }
+function parseJsonText(text: string, operation: 'encrypt' | 'decrypt'): unknown {
   if (text.length > KMS_MAX_RESPONSE_CHARS) {
     throw new GcpKmsFormatError(`Cloud KMS ${operation} response is too large`);
   }
@@ -261,8 +312,14 @@ type KmsTransport = {
 
 function createKmsTransport(options: GcpKmsCommonOptions): KmsTransport {
   const parsed = parseCommonOptions(options);
-  const { keyName, fetch: fetchImpl, getAccessToken, maxAttempts, baseRetryDelayMs, timeoutMs } =
-    parsed;
+  const {
+    keyName,
+    fetch: fetchImpl,
+    getAccessToken,
+    maxAttempts,
+    baseRetryDelayMs,
+    timeoutMs,
+  } = parsed;
 
   async function call(
     operation: 'encrypt' | 'decrypt',
@@ -278,9 +335,19 @@ function createKmsTransport(options: GcpKmsCommonOptions): KmsTransport {
         if (typeof token.accessToken !== 'string' || !/^[\x21-\x7e]+$/u.test(token.accessToken)) {
           throw new GcpKmsAuthError('Cloud KMS access token is not usable');
         }
+        if (!Number.isFinite(token.expiresAt) || token.expiresAt <= Date.now()) {
+          throw new GcpKmsAuthError('Cloud KMS access token is expired');
+        }
         accessToken = token.accessToken;
       } catch (error) {
-        if (error instanceof GcpKmsAuthError) throw error;
+        if (error instanceof GcpKmsTransientError) {
+          if (attempt < maxAttempts) {
+            await sleep(retryDelayMs(undefined, attempt, baseRetryDelayMs));
+            continue;
+          }
+          throw error;
+        }
+        if (error instanceof GcpKmsError) throw error;
         throw new GcpKmsAuthError('Cloud KMS access token is unavailable');
       }
 
@@ -294,6 +361,7 @@ function createKmsTransport(options: GcpKmsCommonOptions): KmsTransport {
             Accept: 'application/json',
           },
           body: JSON.stringify(body),
+          redirect: 'manual',
           signal: AbortSignal.timeout(timeoutMs),
         });
       } catch {
@@ -304,7 +372,26 @@ function createKmsTransport(options: GcpKmsCommonOptions): KmsTransport {
         throw new GcpKmsTransientError(`Cloud KMS ${operation} request did not complete`);
       }
 
-      if (response.ok) return readJsonBody(response, operation);
+      if (response.status >= 300 && response.status < 400) {
+        throw new GcpKmsRejectedError(
+          `Cloud KMS ${operation} redirected the request`,
+          response.status
+        );
+      }
+
+      if (response.ok) {
+        let text: string;
+        try {
+          text = await response.text();
+        } catch {
+          if (attempt < maxAttempts) {
+            await sleep(retryDelayMs(undefined, attempt, baseRetryDelayMs));
+            continue;
+          }
+          throw new GcpKmsTransientError(`Cloud KMS ${operation} response could not be read`);
+        }
+        return parseJsonText(text, operation);
+      }
 
       if (response.status === 401 || response.status === 403) {
         throw new GcpKmsAuthError(`Cloud KMS ${operation} was refused`, response.status);
@@ -315,10 +402,7 @@ function createKmsTransport(options: GcpKmsCommonOptions): KmsTransport {
           await sleep(retryDelayMs(response, attempt, baseRetryDelayMs));
           continue;
         }
-        throw new GcpKmsTransientError(
-          `Cloud KMS ${operation} is unavailable`,
-          response.status
-        );
+        throw new GcpKmsTransientError(`Cloud KMS ${operation} is unavailable`, response.status);
       }
 
       throw new GcpKmsRejectedError(`Cloud KMS ${operation} rejected the request`, response.status);
@@ -353,11 +437,10 @@ async function sealPayload(
   );
   const ciphertext = sealed.subarray(0, sealed.length - GCP_KMS_TAG_BYTES);
   const tag = sealed.subarray(sealed.length - GCP_KMS_TAG_BYTES);
-  return {
-    ciphertext: Buffer.from(ciphertext).toString('base64'),
-    tag: Buffer.from(tag).toString('base64'),
-  };
+  return { ciphertext: encodeBase64(ciphertext), tag: encodeBase64(tag) };
 }
+
+const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 async function openPayload(
   dek: Uint8Array<ArrayBuffer>,
@@ -371,7 +454,7 @@ async function openPayload(
   sealed.set(ciphertext);
   sealed.set(tag, ciphertext.length);
 
-  let plaintext: Uint8Array;
+  let plaintext: Uint8Array<ArrayBuffer>;
   try {
     plaintext = new Uint8Array(
       await globalThis.crypto.subtle.decrypt(
@@ -383,13 +466,22 @@ async function openPayload(
   } catch {
     throw new GcpKmsIntegrityError();
   }
-  return new TextDecoder().decode(plaintext);
+  try {
+    return UTF8_DECODER.decode(plaintext);
+  } catch {
+    throw new GcpKmsFormatError('Envelope plaintext is not valid UTF-8');
+  }
 }
 
 type DekCache = {
-  get(wrappedDek: string): Uint8Array<ArrayBuffer> | undefined;
-  set(wrappedDek: string, dek: Uint8Array<ArrayBuffer>): void;
+  /** Returns a caller-owned copy, or undefined on a miss. */
+  get(key: string): Uint8Array<ArrayBuffer> | undefined;
+  set(key: string, dek: Uint8Array<ArrayBuffer>): void;
 };
+
+function cacheKeyOf(versionName: string, wrappedDek: string, aadSha256: string): string {
+  return `${versionName}\n${wrappedDek}\n${aadSha256}`;
+}
 
 function createDekCache(options: GcpKmsDekCacheOptions): DekCache {
   const parsed = dekCacheOptionsSchema.safeParse(options);
@@ -401,25 +493,52 @@ function createDekCache(options: GcpKmsDekCacheOptions): DekCache {
   const { ttlMs, maxEntries } = parsed.data;
   const entries = new Map<string, { dek: Uint8Array<ArrayBuffer>; expiresAt: number }>();
 
+  function drop(key: string): void {
+    const entry = entries.get(key);
+    if (!entry) return;
+    entry.dek.fill(0);
+    entries.delete(key);
+  }
+
+  function sweep(): void {
+    const now = Date.now();
+    for (const [key, entry] of entries) {
+      if (entry.expiresAt <= now) drop(key);
+    }
+  }
+
+  const sweepInterval = setInterval(sweep, Math.min(ttlMs, DEK_CACHE_SWEEP_MAX_MS));
+  const unref: unknown =
+    typeof sweepInterval === 'object' && sweepInterval !== null
+      ? Reflect.get(sweepInterval, 'unref')
+      : undefined;
+  if (typeof unref === 'function') {
+    Reflect.apply(unref, sweepInterval, []);
+  } else {
+    // A Worker has no unref; its request-scoped cache expires lazily on access.
+    clearInterval(sweepInterval);
+  }
+
   return {
-    get(wrappedDek) {
-      const entry = entries.get(wrappedDek);
+    get(key) {
+      const entry = entries.get(key);
       if (!entry) return undefined;
       if (entry.expiresAt <= Date.now()) {
-        entries.delete(wrappedDek);
+        drop(key);
         return undefined;
       }
       // Refresh insertion order so the bound evicts the least recently used.
-      entries.delete(wrappedDek);
-      entries.set(wrappedDek, entry);
-      return entry.dek;
+      entries.delete(key);
+      entries.set(key, entry);
+      return entry.dek.slice();
     },
-    set(wrappedDek, dek) {
+    set(key, dek) {
+      drop(key);
       if (entries.size >= maxEntries) {
         const oldest = entries.keys().next();
-        if (!oldest.done) entries.delete(oldest.value);
+        if (!oldest.done) drop(oldest.value);
       }
-      entries.set(wrappedDek, { dek: dek.slice(), expiresAt: Date.now() + ttlMs });
+      entries.set(key, { dek: dek.slice(), expiresAt: Date.now() + ttlMs });
     },
   };
 }
@@ -444,8 +563,10 @@ export function createGcpKmsEncrypter(options: GcpKmsCommonOptions): GcpKmsEncry
       try {
         const sealed = await sealPayload(dek, iv, boundAad, plaintext);
         const response = await call('encrypt', keyName, {
-          plaintext: Buffer.from(dek).toString('base64'),
-          additionalAuthenticatedData: Buffer.from(boundAad).toString('base64'),
+          plaintext: encodeBase64(dek),
+          plaintextCrc32c: crc32cText(dek),
+          additionalAuthenticatedData: encodeBase64(boundAad),
+          additionalAuthenticatedDataCrc32c: crc32cText(boundAad),
         });
 
         const parsed = encryptResponseSchema.safeParse(response);
@@ -457,13 +578,17 @@ export function createGcpKmsEncrypter(options: GcpKmsCommonOptions): GcpKmsEncry
         if (!parsed.data.name.startsWith(`${keyName}/cryptoKeyVersions/`)) {
           throw new GcpKmsFormatError('Cloud KMS wrapped the DEK with a different key');
         }
+        const wrappedDek = base64Bytes(parsed.data.ciphertext);
+        if (parsed.data.ciphertextCrc32c !== crc32cText(wrappedDek)) {
+          throw new GcpKmsIntegrityError('Cloud KMS wrapped DEK failed CRC32C verification');
+        }
 
         return JSON.stringify({
           scheme: GCP_KMS_ENVELOPE_SCHEME,
           version: GCP_KMS_ENVELOPE_VERSION,
           kmsKeyVersionName: parsed.data.name,
           wrappedDek: parsed.data.ciphertext,
-          iv: Buffer.from(iv).toString('base64'),
+          iv: encodeBase64(iv),
           tag: sealed.tag,
           ciphertext: sealed.ciphertext,
         } satisfies GcpKmsEnvelope);
@@ -492,12 +617,24 @@ export function createGcpKmsDecrypter(options: GcpKmsDecrypterOptions): GcpKmsDe
         throw new GcpKmsFormatError('Envelope was encrypted with a different Cloud KMS key');
       }
 
-      const cachedDek = cache?.get(envelope.wrappedDek);
-      let dek = cachedDek;
+      let dek: Uint8Array<ArrayBuffer> | undefined;
+      let cacheKey: string | undefined;
+      if (cache) {
+        cacheKey = cacheKeyOf(
+          envelope.kmsKeyVersionName,
+          envelope.wrappedDek,
+          await aadFingerprint(boundAad)
+        );
+        dek = cache.get(cacheKey);
+      }
+
       if (!dek) {
-        const response = await call('decrypt', envelope.kmsKeyVersionName, {
+        // Symmetric decrypt takes the CryptoKey, never a CryptoKeyVersion.
+        const response = await call('decrypt', keyName, {
           ciphertext: envelope.wrappedDek,
-          additionalAuthenticatedData: Buffer.from(boundAad).toString('base64'),
+          ciphertextCrc32c: crc32cText(base64Bytes(envelope.wrappedDek)),
+          additionalAuthenticatedData: encodeBase64(boundAad),
+          additionalAuthenticatedDataCrc32c: crc32cText(boundAad),
         });
         const parsed = decryptResponseSchema.safeParse(response);
         if (!parsed.success) {
@@ -505,11 +642,20 @@ export function createGcpKmsDecrypter(options: GcpKmsDecrypterOptions): GcpKmsDe
             `Cloud KMS decrypt returned an unusable response: ${describeIssues(parsed.error)}`
           );
         }
-        dek = base64Bytes(parsed.data.plaintext);
-        if (dek.length !== DEK_BYTES) {
-          throw new GcpKmsFormatError('Cloud KMS returned a DEK of the wrong length');
+        const unwrapped = base64Bytes(parsed.data.plaintext);
+        try {
+          if (unwrapped.length !== DEK_BYTES) {
+            throw new GcpKmsFormatError('Cloud KMS returned a DEK of the wrong length');
+          }
+          if (parsed.data.plaintextCrc32c !== crc32cText(unwrapped)) {
+            throw new GcpKmsIntegrityError('Cloud KMS unwrapped DEK failed CRC32C verification');
+          }
+        } catch (error) {
+          unwrapped.fill(0);
+          throw error;
         }
-        cache?.set(envelope.wrappedDek, dek);
+        dek = unwrapped;
+        if (cacheKey) cache?.set(cacheKey, dek);
       }
 
       try {
@@ -521,7 +667,7 @@ export function createGcpKmsDecrypter(options: GcpKmsDecrypterOptions): GcpKmsDe
           base64Bytes(envelope.tag)
         );
       } finally {
-        if (!cachedDek) dek.fill(0);
+        dek.fill(0);
       }
     },
   });

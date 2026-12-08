@@ -18,11 +18,16 @@ import { handleDeviceDecision, handleDevicePage } from '../../src/signin/device/
 import type { BrowserSession } from '../../src/signin/store';
 import {
   type ClientResolution,
+  FAILED_FETCH_PAUSE_MS,
   type ThirdPartyClientsDeps,
   thirdPartyClients,
 } from '../../src/third-party/clients';
 import { consentStep, handleAppsPage } from '../../src/third-party/consent';
-import type { MetadataFetcher } from '../../src/third-party/metadata';
+import {
+  type ClientMetadataFetchBudget,
+  type MetadataFetcher,
+  clientMetadataFetchBudget,
+} from '../../src/third-party/metadata';
 import type { CachedClient, ThirdPartyAccess, ThirdPartyStore } from '../../src/third-party/store';
 import { signerAccess } from '../../src/token/mint';
 import { recordingPublisher, storeFailure, testScopes } from './oauth-support';
@@ -107,9 +112,18 @@ function resolverDeps(
   store: ThirdPartyAccess,
   fetcher: MetadataFetcher,
   now = () => 1_000_000,
-  fetchRetryAfter: ThirdPartyClientsDeps['fetchRetryAfter'] = () => null
+  fetchRetryAfter: ThirdPartyClientsDeps['fetchRetryAfter'] = () => null,
+  budget: ClientMetadataFetchBudget = clientMetadataFetchBudget()
 ): ThirdPartyClientsDeps {
-  return { store, fetcher, now, failures: new Map(), inFlight: new Map(), fetchRetryAfter };
+  return {
+    store,
+    fetcher,
+    now,
+    failures: new Map(),
+    inFlight: new Map(),
+    fetchRetryAfter,
+    budget,
+  };
 }
 
 describe('the third-party client resolver', () => {
@@ -198,7 +212,7 @@ describe('the third-party client resolver', () => {
     ).toEqual({ kind: 'refused', reason: 'blocked' });
   });
 
-  it('after a failed fetch, does not fetch the same id again for a minute', async () => {
+  it('after a failed fetch, backs off further on each consecutive failure', async () => {
     let now = 1_000_000;
     let fetches = 0;
     const store = fakeStore({ readClient: async () => null });
@@ -213,12 +227,48 @@ describe('the third-party client resolver', () => {
       )
     );
     expect(await resolve(CLIENT_ID, ADDRESS)).toEqual({ kind: 'unavailable' });
-    now += 59_000;
+    now += FAILED_FETCH_PAUSE_MS - 1;
     expect(await resolve(CLIENT_ID, ADDRESS)).toEqual({ kind: 'unavailable' });
     expect(fetches).toBe(1);
-    now += 1_000;
+    // The first pause ended: one more fetch, and the next pause is twice as long.
+    now += 1;
     await resolve(CLIENT_ID, ADDRESS);
     expect(fetches).toBe(2);
+    now += 2 * FAILED_FETCH_PAUSE_MS - 1;
+    await resolve(CLIENT_ID, ADDRESS);
+    expect(fetches).toBe(2);
+    now += 1;
+    await resolve(CLIENT_ID, ADDRESS);
+    expect(fetches).toBe(3);
+    now += 4 * FAILED_FETCH_PAUSE_MS - 1;
+    await resolve(CLIENT_ID, ADDRESS);
+    expect(fetches).toBe(3);
+  });
+
+  it("stops every fetch once the isolate's outbound budget is spent, whatever the address", async () => {
+    let fetches = 0;
+    const store = fakeStore({
+      readClient: async () => null,
+      saveClient: async () => activeClient(true),
+    });
+    const resolve = thirdPartyClients(
+      resolverDeps(
+        store.access,
+        async () => {
+          fetches += 1;
+          return Response.json(metadataDocument);
+        },
+        undefined,
+        undefined,
+        clientMetadataFetchBudget(1)
+      )
+    );
+    expect((await resolve(CLIENT_ID, ADDRESS)).kind).toBe('client');
+    // A different client id from a different address is a different network and a different
+    // host; only the isolate's budget stands between it and an outbound fetch.
+    const other = await resolve('https://other.example.com/oauth/client.json', '198.51.100.99');
+    expect(other).toEqual({ kind: 'rate_limited', retryAfterSeconds: 60 });
+    expect(fetches).toBe(1);
   });
 
   it('runs one fetch for concurrent requests of one client id', async () => {

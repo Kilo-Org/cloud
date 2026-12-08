@@ -110,8 +110,9 @@ function refused(refusal: StaffRefusal): StaffAdmissionResult {
  * own id. The network, browser-session and pepper checks do not depend on
  * `ADMIN_STEP_UP_ENABLED`; only the proof does.
  *
- * A legacy browser session without a `webSessionId` is admitted here; a
- * `request` proof then refuses it with `SESSION_UNBOUND` while step-up is on.
+ * A browser session without a web-session id is refused with `SESSION_UNBOUND`
+ * before the proof: it can never bind one, so it never holds staff authority,
+ * whatever the step-up switch says and whichever proof kind the route names.
  *
  * Returns a refusal for a policy verdict. Throws only for an unexpected failure
  * (a database error, or an operation that cannot name a proof binding).
@@ -148,6 +149,21 @@ export async function admitStaff(request: StaffAdmissionRequest): Promise<StaffA
   }
   if (!isWebSessionCurrent(request.webSessionPepper, current)) {
     return refused({ kind: 'reauth' });
+  }
+
+  // A legacy browser session carries no web-session id, so no step-up proof can bind it. It is
+  // refused here, before the proof, so a proof kind that skips the guard (bootstrap, resolver)
+  // cannot admit one either.
+  if (!request.webSessionId) {
+    return refused({
+      kind: 'step_up',
+      cause: stepUpRequirement({
+        code: 'SESSION_UNBOUND',
+        actionClass: request.actionClass,
+        operation: null,
+      }),
+      message: 'MFA is required for this action',
+    });
   }
 
   const { proof } = request;

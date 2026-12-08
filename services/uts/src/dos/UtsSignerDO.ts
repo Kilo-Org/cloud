@@ -300,10 +300,10 @@ export class UtsSignerDO extends DurableObject<Env> {
 
   /**
    * Emergency removal of one `kid` from this signer's published keys. An internal operation: only
-   * the mint Worker binds this namespace, and no route calls it until the operator route that
-   * audits and alerts on it exists. The result is the entry the revocation feed carries. The
-   * entry is stored with the key change, so a caller whose answer was lost gets the same entry
-   * when it calls again, until the entry's `revokeUntil`.
+   * the mint Worker binds this namespace, and the mint Worker's stepped-up staff route
+   * `POST /internal/keys/revoke-kid` is its one caller (src/keys/revoke-kid.ts). The result is the
+   * entry the revocation feed carries. The entry is stored with the key change, so a caller whose
+   * answer was lost gets the same entry when it calls again, until the entry's `revokeUntil`.
    */
   async removeKid(kid: string): Promise<RemoveKidResult> {
     const target = KidSchema.parse(kid);

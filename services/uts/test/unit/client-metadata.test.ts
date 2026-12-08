@@ -4,6 +4,7 @@ import {
   type MetadataFetcher,
   cacheSecondsOf,
   clientIdUrlProblem,
+  clientMetadataFetchBudget,
   fetchClientMetadata,
   isAllowedThirdPartyRedirect,
 } from '../../src/third-party/metadata';
@@ -240,5 +241,18 @@ describe('metadata fetch', () => {
       kind: 'unavailable',
       reason,
     });
+  });
+});
+
+describe('the isolate fetch budget', () => {
+  it('takes every fetch of a window up to its limit, then names the wait to the reset', () => {
+    const budget = clientMetadataFetchBudget(2, 60_000);
+    expect(budget.take(1_000)).toEqual({ status: 'taken' });
+    expect(budget.take(1_001)).toEqual({ status: 'taken' });
+    expect(budget.take(1_002)).toEqual({ status: 'spent', retryAfterSeconds: 60 });
+    expect(budget.take(60_998)).toEqual({ status: 'spent', retryAfterSeconds: 1 });
+    expect(budget.take(61_000)).toEqual({ status: 'taken' });
+    expect(budget.take(61_001)).toEqual({ status: 'taken' });
+    expect(budget.take(61_002)).toEqual({ status: 'spent', retryAfterSeconds: 60 });
   });
 });

@@ -28,6 +28,48 @@ export const CLIENT_METADATA_TIMEOUT_MS = 5_000;
 export const CLIENT_METADATA_MIN_CACHE_SECONDS = 5 * 60;
 export const CLIENT_METADATA_MAX_CACHE_SECONDS = 24 * 60 * 60;
 export const CLIENT_METADATA_DEFAULT_CACHE_SECONDS = 60 * 60;
+
+/**
+ * The most CIMD fetches one isolate starts in one window, across every client id and source
+ * address. A caller that rotates addresses still reaches this ceiling, so UTS cannot be turned
+ * into an outbound HTTP beacon by a distributed set of requests. Production starts a handful of
+ * fetches a minute (each answer is cached for its document's cache time), so the ceiling is
+ * reached only by abuse.
+ */
+export const CLIENT_METADATA_FETCH_BUDGET = 120;
+/** The window the budget counts over. */
+export const CLIENT_METADATA_FETCH_BUDGET_WINDOW_MS = 60_000;
+
+/**
+ * Per isolate: the outbound fetch budget of the CIMD resolver. `take` either starts one fetch or
+ * names the seconds until the window resets.
+ */
+export type ClientMetadataFetchBudget = {
+  take(now: number): { status: 'taken' } | { status: 'spent'; retryAfterSeconds: number };
+};
+
+/** The isolate's budget counter, over `limit` fetches in any `windowMs` milliseconds. */
+export function clientMetadataFetchBudget(
+  limit = CLIENT_METADATA_FETCH_BUDGET,
+  windowMs = CLIENT_METADATA_FETCH_BUDGET_WINDOW_MS
+): ClientMetadataFetchBudget {
+  let windowStart: number | null = null;
+  let used = 0;
+  return {
+    take(now) {
+      if (windowStart === null || now - windowStart >= windowMs) {
+        windowStart = now;
+        used = 0;
+      }
+      if (used >= limit) {
+        const retryAfterSeconds = Math.ceil((windowStart + windowMs - now) / 1000);
+        return { status: 'spent', retryAfterSeconds: Math.max(1, retryAfterSeconds) };
+      }
+      used += 1;
+      return { status: 'taken' };
+    },
+  };
+}
 const MAX_CLIENT_ID_LENGTH = 2048;
 const MAX_ETAG_LENGTH = 256;
 

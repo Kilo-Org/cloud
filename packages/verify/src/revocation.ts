@@ -21,8 +21,14 @@ export const FEED_REFRESH_AFTER_MS = 10_000;
 export const FEED_WAIT_AFTER_MS = 30_000;
 /** A fetched head older than this counts as a failed fetch. */
 export const FEED_MAX_FETCHED_HEAD_AGE_MS = 30_000;
-/** Head-age limit for a token that lives 10 minutes or less. */
-export const FEED_SHORT_CREDENTIAL_MAX_HEAD_AGE_MS = 10 * 60_000;
+/**
+ * Head-age limit for a token that lives 10 minutes or less. It equals the long-credential limit:
+ * design invariant I1 is that a revoked credential stops verifying within 60 seconds, whatever its
+ * lifetime. The feed serves no head over 20 seconds old (a feed object refuses one), so 60 seconds
+ * leaves three times that headroom while a feed outage can no longer stretch a short token's
+ * revocation lag to its 10-minute lifetime.
+ */
+export const FEED_SHORT_CREDENTIAL_MAX_HEAD_AGE_MS = 60_000;
 /** Head-age limit for a longer-lived credential (PAT, 1-hour CI token, 1-hour sandbox fallback). */
 export const FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS = 60_000;
 /** Lifetime up to which a token counts as short for the head-age limit. */

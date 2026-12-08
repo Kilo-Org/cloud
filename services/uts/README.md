@@ -93,8 +93,8 @@ Each object:
   entry with the key change and keeps it until `revokeUntil`, so a repeated call for the same `kid`
   (after a lost answer, or an alarm write that failed behind a stored removal) answers the same
   entry and changes nothing. The feed carries such an entry as kind `kid` in `uts.revocations`
-  ("Revocation feed" below). No route calls `removeKid` yet: it stays unreachable until the
-  operator route exists, which writes that entry, audits and alerts on each removal;
+  ("Revocation feed" below). `POST /internal/keys/revoke-kid` calls it on a stepped-up staff
+  request and writes that entry (Revocation feed, "Emergency key removal");
 - logs each rotation and removal as `uts.signer.key_event` (`SignerKeyEvent`, public `kid`s only),
   the event the UTS audit pipeline will carry (design 8.3).
 
@@ -195,7 +195,21 @@ family, session and sandbox grant → `revoked_sids`; PAT and bot key → `revok
 it removes the account's `blocked_account` entry unless that block is newer, and keeps an older
 copy of the block out while it lasts (`mergeEntry`, migration 0014). A PAT entry stays 15 minutes;
 a grant or family entry 20 minutes. The feed objects' public keys reach the key set through the
-key-set shards, beside the signers'. The feed Worker reads heads and lists through the `FeedReads`
+key-set shards, beside the signers'.
+
+**Emergency key removal.** `POST /internal/keys/revoke-kid` (`src/keys/revoke-kid.ts`) removes one
+signing key. It admits an STS token for `uts:keys.revoke-kid`, a scope only a per-browser-session
+mint after a passkey step-up issues and that no grant, PAT or third-party client can hold
+(`UTS_SCOPE_REGISTRY`), from the `web` workload in production alone. The route parses `{kid}`
+(`UtsTokenKidSchema`) and resolves the signer from it, then calls `removeKid` first: a
+`misconfigured` signer answers 500 and an unknown `kid` 404, both without a write. It then records
+the `kid` revocation row and the `ai.kilo.uts.kid.revoked` audit row in one transaction
+(`src/keys/revoke-store.ts`) and publishes the entry. A failure at either step answers 503, so
+nothing reports success that did not commit; because `removeKid` is idempotent, a retry answers
+the same entry. An existing row keeps the later expiry, so a repeated removal never shortens the
+window. The route logs `uts.keys.revoke_kid` on each removal, and
+`uts.keys.revoke_kid.unpublished` when the immediate publish did not confirm (the objects'
+backfill still adds the entry within its next runs). The feed Worker reads heads and lists through the `FeedReads`
 entrypoint, which answers only the feed Worker's `props.caller` and gives each object call 800 ms.
 Without an `IDENTITY_STORE` binding (staging and production today) no backfill runs, so the objects
 sign no head and the feed answers `unavailable`.
@@ -561,10 +575,14 @@ Design 5.9. A third-party client id is the HTTPS URL of its Client ID Metadata D
   consent and confirm pages show the whole redirect URI, and `/authorize` checks a cached URI
   against the same rule again. A blocked client is never served and keeps its
   status through a refresh. Each isolate runs one fetch per client id at a time, and after a
-  failure it waits 60 seconds before it fetches that id again. Every fetch also counts against the
-  requesting network's anonymous-write allowance (10 a minute per network per isolate, its own
-  window, `src/signin/limits.ts`); past it `/authorize` answers `429 temporarily_unavailable` with
-  `Retry-After`, and a cached client costs nothing. The minute cron deletes an active client that
+  failure it waits 60 seconds before it fetches that id again, doubling per consecutive failure up
+  to an hour (`FAILED_FETCH_PAUSE_MS`, `FAILED_FETCH_MAX_PAUSE_MS`). Every fetch also draws on the
+  isolate's outbound budget: 120 a minute across every client id and address
+  (`CLIENT_METADATA_FETCH_BUDGET`), so rotating source addresses cannot turn UTS into an outbound
+  beacon. A fetch also counts against the requesting network's anonymous-write allowance (10 a
+  minute per network per isolate, its own window, `src/signin/limits.ts`). Past either limit
+  `/authorize` answers `429 temporarily_unavailable` with `Retry-After`, and a cached client costs
+  nothing. The minute cron deletes an active client that
   no consent names one day after its cache time ended (`uts.maintain_third_party_client_rows`,
   migration 0021). Only `uts.save_third_party_client` and `uts.extend_third_party_client` write a
   client; the app login has no DML on the table. A Worker cannot see the address a name resolves

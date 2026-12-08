@@ -45,7 +45,11 @@
     // The released Android app's signing certificates, as `android:apk-key-hash:` origins derived
     // from public/.well-known/assetlinks.json. Only the native passkey sign-in accepts them.
     "WEBAUTHN_ANDROID_ORIGINS": "android:apk-key-hash:OYcNOQ5FiE-4sC2lDOSXm-xnss9fadmohHleZf24hec,android:apk-key-hash:iY7SytoBDXbRzrSYoUAN5FFC0-BHBwzOtg7L53M4nWs",
-    // Login rotation remains off until its STS bundle is provisioned and the origins are pinned.
+    // Login rotation stays off. Its STS bundle policy exists (services/sts/policy/
+    // uts-login-rotation.yaml), but production and staging pin no origin yet (ORIGIN_PINS,
+    // src/rotation/config.ts), so the job would only report misconfigured; the README's other
+    // preconditions (a Worker TLS handshake to the direct host, a real staging Hyperdrive PATCH
+    // under load, the switch-token check) are not verified either.
     "LOGIN_ROTATION": "off",
     // The bot-token mint (src/bot-token/policy.ts) admits each caller only for its pinned bot
     // account and organization. The benchmark Worker gets the four destination scopes its split

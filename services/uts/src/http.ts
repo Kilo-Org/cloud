@@ -13,6 +13,7 @@ import {
   UTS_BITBUCKET_WORKSPACE_ACCESS_TOKEN_GRANT_REVOKE_PATH,
   UTS_INTERNAL_BOT_ACCOUNT_PATH,
   UTS_BOT_KEY_LOOKUP_PATH,
+  UTS_KEYS_REVOKE_KID_PATH,
   UTS_PAT_LOOKUP_PATH,
   UTS_ORGANIZATION_AUTHORITY_HOLD_PATH,
   UTS_RUNTIME_DELEGATION_PATHS,
@@ -29,6 +30,7 @@ import {
   UTS_SANDBOX_TOKEN_PATH,
   UTS_WORKFLOW_GRANTS_PATH,
   UTS_WORKFLOW_TOKENS_PATH,
+  signerOfTokenKid,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { shardAccessTokenKeys } from './account/bearer';
@@ -675,6 +677,30 @@ export async function handleRequest(
       callers: mint.serviceTokens,
       store: workSources(binding.connectionString, ctx),
       validateLink: workGrantLinkValidator(env.STS, config, ctx),
+    });
+  }
+  if (pathname === UTS_KEYS_REVOKE_KID_PATH) {
+    const binding = identityStoreBinding(env);
+    if (binding.kind !== 'ready') return temporarilyUnavailable();
+    return await handleRevokeKid(request, {
+      callers: mint.serviceTokens,
+      removeKid: async kid => {
+        const signer = signerOfTokenKid(kid);
+        if (signer === null) return { status: 'unknown_kid' };
+        return await getSignerStub(env, config, signer).removeKid(kid);
+      },
+      record: (kid, removal, workload) =>
+        withIdentityStore(binding.connectionString, ctx, store =>
+          store.transaction(tx =>
+            recordKidRevocation(tx, {
+              environment: config.environment,
+              kid,
+              removal,
+              workload,
+            })
+          )
+        ),
+      publish: feedPublisher(env, config, ctx),
     });
   }
   if (pathname === UTS_WORK_GRANT_REVOKE_PATH) {

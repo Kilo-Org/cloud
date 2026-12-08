@@ -225,7 +225,7 @@ describe('Device Auth', () => {
 
         expect(created.userCode).toBe('BBBB-BBBB');
         expect((await getDeviceAuthRequest(created.userCode))?.device_code_hash).toBe(
-          hashDeviceSecret(created.code)
+          hashDeviceSecret(created.deviceCode)
         );
         expect(randomIntSpy).toHaveBeenCalledTimes(16);
       } finally {
@@ -252,7 +252,7 @@ describe('Device Auth', () => {
       }
     });
 
-    test('stores the raw poll secret and its digest for the rolling release', async () => {
+    test('keeps the legacy poll secret distinct from the device-code digest', async () => {
       const result = await createDeviceAuthRequest({
         userAgent: 'test-agent',
         ipAddress: '127.0.0.1',
@@ -261,9 +261,10 @@ describe('Device Auth', () => {
       expect(result.userCode).toMatch(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
       expect(result.code).not.toBe(result.userCode);
       expect(result.code).toMatch(/^[A-Za-z0-9_-]{43,}$/);
-      // One secret serves both poll paths, so a legacy poll and the current
-      // device-code poll present the same credential.
-      expect(result.deviceCode).toBe(result.code);
+      // Phase 1 writes the legacy poll secret raw; a DB reader must not learn
+      // the current device credential from it.
+      expect(result.deviceCode).not.toBe(result.code);
+      expect(result.deviceCode).toMatch(/^[A-Za-z0-9_-]+$/);
       expect(result.expiresAt).toBeInstanceOf(Date);
       expect(result.expiresAt.getTime()).toBeGreaterThan(Date.now());
 
@@ -1442,9 +1443,7 @@ describe('Device Auth', () => {
     afterEach(async () => {
       jest.useRealTimers();
       for (const code of createdCodes.splice(0)) {
-        await db
-          .delete(device_auth_requests)
-          .where(eq(device_auth_requests.device_code_hash, hashDeviceSecret(code)));
+        await db.delete(device_auth_requests).where(eq(device_auth_requests.code, code));
       }
     });
 
@@ -1458,7 +1457,7 @@ describe('Device Auth', () => {
       await db
         .update(device_auth_requests)
         .set({ expires_at: expiresAt })
-        .where(eq(device_auth_requests.device_code_hash, hashDeviceSecret(code)));
+        .where(eq(device_auth_requests.code, code));
     }
 
     test('a request expires at its deadline, not after it', () => {

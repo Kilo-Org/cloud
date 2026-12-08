@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useMemo } from 'react';
+import { useEffect, useRef, useState, useMemo } from 'react';
 import * as z from 'zod';
 import { Button } from '@/components/ui/button';
 import { LockableContainer } from '../LockableContainer';
@@ -114,6 +114,16 @@ export function InviteMemberDialog({
   const [isEmailFocused, setIsEmailFocused] = useState(false);
   /** The invite link, shown once: the member list stops carrying it after Phase 2. */
   const [createdInviteUrl, setCreatedInviteUrl] = useState<string | null>(null);
+  // Every open is one attempt. A success that arrives after the dialog closed
+  // (or reopened) must not write its link into the next occurrence.
+  const openAttemptRef = useRef(0);
+  const openRef = useRef(open);
+  useEffect(() => {
+    if (open === openRef.current) return;
+    openRef.current = open;
+    openAttemptRef.current += 1;
+    if (open) setCreatedInviteUrl(null);
+  }, [open]);
   const posthog = usePostHog();
 
   const currentUserRole = useUserOrganizationRole();
@@ -167,6 +177,8 @@ export function InviteMemberDialog({
       return;
     }
 
+    // The attempt that owns this request; a later open starts a new one.
+    const attempt = openAttemptRef.current;
     inviteMemberMutation.mutate(
       {
         organizationId,
@@ -175,9 +187,12 @@ export function InviteMemberDialog({
       },
       {
         onSuccess: result => {
+          // The invite exists, so the list must refresh even when the dialog
+          // that started it is gone.
+          onMemberInvited();
+          if (attempt !== openAttemptRef.current) return;
           toast.success(INVITE_SUCCESS_MESSAGE);
           setCreatedInviteUrl(result.acceptInviteUrl);
-          onMemberInvited();
           handleReset();
           // Compatibility: keep capture properties to `role` only. The old form
           // also sent the organization id and the email; do not restore it.
@@ -203,6 +218,7 @@ export function InviteMemberDialog({
   };
 
   const handleClose = () => {
+    openAttemptRef.current += 1;
     onOpenChange(false);
     setCreatedInviteUrl(null);
     handleReset();

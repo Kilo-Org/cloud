@@ -6,7 +6,7 @@ import {
   kilocode_users,
   legacy_device_auth_issuance,
 } from '@kilocode/db/schema';
-import { eq, and, gt, isNull, isNotNull, not, or, sql, type SQL } from 'drizzle-orm';
+import { eq, and, gt, isNull, isNotNull, not, sql, type SQL } from 'drizzle-orm';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { randomInt, randomBytes } from 'node:crypto';
 import { createDeviceSessionWithCredentials } from '@/lib/auth/device-sessions';
@@ -213,10 +213,10 @@ export function hashDeviceSecret(secret: string): string {
 /**
  * Create a new device authorization request.
  *
- * `device_code_hash` holds the digest of the one high-entropy secret both poll
- * paths present: `code` for the legacy poll and `deviceCode` for the current
- * one. `user_code` is the short code shown to the user and typed into the
- * approval page. The raw secret is returned to the caller and never stored.
+ * `code` is the legacy high-entropy poll secret kept by the requesting client
+ * and stored raw in Phase 1; `device_code_hash` is the digest of the separate
+ * secret the current poll presents. `user_code` is the short code shown to the
+ * user and typed into the approval page.
  *
  * A request that already has `MAX_PENDING_REQUESTS_PER_IP` live pending rows from
  * the same address is refused before any row is written, with a
@@ -250,9 +250,11 @@ export async function createDeviceAuthRequest(params: {
     throw new Error('IP address is required in production');
   }
 
-  // One secret backs both poll paths: the legacy GET poll presents it as the
-  // code, the current POST poll presents it as the device code. Only its digest
-  // is stored.
+  // Phase 1 keeps the two poll credentials distinct: the legacy GET poll
+  // presents the raw `code`, while the current POST poll presents `deviceCode`
+  // and matches its digest. Writing one secret to both columns would expose the
+  // modern device credential to any reader of the plaintext `code` column.
+  const pollSecret = generateDeviceSecret();
   const deviceSecret = generateDeviceSecret();
   const deviceCodeHash = hashDeviceSecret(deviceSecret);
   const expiresAt = new Date(Date.now() + CODE_EXPIRATION_MINUTES * 60 * 1000);
@@ -306,7 +308,7 @@ export async function createDeviceAuthRequest(params: {
           .values({
             // Dual-write for the rolling release: old instances match the raw
             // poll secret, new instances match the digest. Phase 2 stops writing it.
-            code: deviceSecret,
+            code: pollSecret,
             user_code: userCode,
             device_code_hash: deviceCodeHash,
             status: 'pending',
@@ -327,7 +329,7 @@ export async function createDeviceAuthRequest(params: {
         if (inserted) {
           return {
             requestId: inserted.id,
-            code: deviceSecret,
+            code: pollSecret,
             userCode,
             deviceCode: deviceSecret,
             expiresAt,
@@ -589,6 +591,15 @@ export async function denyDeviceAuthRequest(userCode: string): Promise<{ request
 }
 
 /**
+ * Identity predicate for a poll secret: the device-code digest, or the raw
+ * legacy `code` column. A definite `SQL` so a caller that requires a
+ * non-optional predicate can take it.
+ */
+function pollSecretIdentity(secret: string): SQL {
+  return sql`(${device_auth_requests.device_code_hash} = ${hashDeviceSecret(secret)} OR ${device_auth_requests.code} = ${secret})`;
+}
+
+/**
  * Cancel a request from the device that started it. The poll secret is that
  * device's proof of ownership: it already authorises polling the request and
  * no browser session exists in the client that started it. Returns the
@@ -598,12 +609,7 @@ export async function denyDeviceAuthRequest(userCode: string): Promise<{ request
 export async function cancelDeviceAuthRequest(
   code: string
 ): Promise<{ requestId: string; changed: boolean }> {
-  // The digest identifies a row written since the cutover; the raw arm covers a
-  // request created before it, which expires within ten minutes.
-  const identity = or(
-    eq(device_auth_requests.device_code_hash, hashDeviceSecret(code)),
-    eq(device_auth_requests.code, code)
-  );
+  const identity = pollSecretIdentity(code);
   const [cancelled] = await db
     .update(device_auth_requests)
     .set({ status: 'denied' })
@@ -869,10 +875,7 @@ export async function pollDeviceAuthRequest(code: string): Promise<{
   }>({
     // The current flow stores the digest; the raw column answers only for a
     // request created before the cutover, which expires within ten minutes.
-    identity: or(
-      eq(device_auth_requests.device_code_hash, hashDeviceSecret(code)),
-      eq(device_auth_requests.code, code)
-    ),
+    identity: pollSecretIdentity(code),
     consumeGuard: isNotNull(device_auth_requests.kilo_user_id),
     mint: async ({ user }) => {
       const token = await generateApiToken(

@@ -151,8 +151,18 @@ async function cfRequest(
   const retry = options.authRetry ?? {};
   const timeoutMs = retry.timeoutMs ?? AUTH_RETRY_TIMEOUT_MS;
   const delayMs = retry.delayMs ?? AUTH_RETRY_DELAY_MS;
+  // Validate the timing before any request: a bad budget would otherwise
+  // surface as a confusing error after Cloudflare has already been called.
+  if (!Number.isFinite(timeoutMs) || timeoutMs < 0) {
+    throw new RangeError(`authRetry.timeoutMs must be a finite number >= 0; got ${timeoutMs}`);
+  }
+  if (!Number.isFinite(delayMs) || delayMs <= 0) {
+    throw new RangeError(`authRetry.delayMs must be a finite number > 0; got ${delayMs}`);
+  }
   const sleep = retry.sleep ?? defaultSleep;
-  const now = retry.now ?? Date.now;
+  // A monotonic clock: a wall-clock jump (NTP, leap second) must not shrink or
+  // extend the retry budget.
+  const now = retry.now ?? (() => performance.now());
   const startedAt = now();
   // One attempt per iteration: a propagating 401 sleeps while the budget holds
   // and loops, and every other failure, or a spent budget, throws.
@@ -172,6 +182,10 @@ async function cfRequest(
       // A non-JSON body is reported through the status check below.
     }
     if (!response.ok || body.success === false) {
+      const apiError = new CfApiError(
+        `Cloudflare API ${init?.method ?? 'GET'} ${path} failed (HTTP ${response.status}): ${errorDetail(body) || 'no error detail'}`,
+        response.status
+      );
       const elapsed = now() - startedAt;
       if (isPropagatingAuthError(response.status, body) && timeoutMs > 0 && elapsed < timeoutMs) {
         const waitMs = Math.min(delayMs, timeoutMs - elapsed);
@@ -179,11 +193,11 @@ async function cfRequest(
           `  Cloudflare API 401 (code 10000) on ${init?.method ?? 'GET'} ${path}: the token is not propagated yet; retrying in ${waitMs}ms`
         );
         await sleep(waitMs);
+        // The sleep can overshoot the deadline; never send another request on
+        // a budget that is already spent.
+        if (now() - startedAt > timeoutMs) throw apiError;
       } else {
-        throw new CfApiError(
-          `Cloudflare API ${init?.method ?? 'GET'} ${path} failed (HTTP ${response.status}): ${errorDetail(body) || 'no error detail'}`,
-          response.status
-        );
+        throw apiError;
       }
     } else {
       return body.result;

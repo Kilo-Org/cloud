@@ -6,6 +6,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { EMBEDDING_DIMENSIONS, EMBEDDING_METRIC, EMBEDDING_MODEL } from '../src/embedding';
 import type { Catalog } from '../src/types';
 import {
+  AUTH_RETRY_DELAY_MS,
+  AUTH_RETRY_TIMEOUT_MS,
   CfApiError,
   EMBED_BATCH_SIZE,
   PRUNE_BATCH_SIZE,
@@ -447,12 +449,17 @@ describe('auth retry (401 code 10000)', () => {
       catalog: catalogOf(1),
       fetchImpl,
       log,
-      authRetry: retryOf(clock),
+      // Only the clock and sleep are injected: the production timeout and
+      // delay defaults must drive this retry.
+      authRetry: { now: clock.now, sleep: clock.sleep },
     });
     expect(outcome).toEqual({ vectors: 1 });
     expect(calls.filter(call => call.url.includes('/ai/run/'))).toHaveLength(2);
-    expect(clock.sleeps).toEqual([1_000]);
-    expect(log).toHaveBeenCalledWith(expect.stringContaining('retrying in 1000ms'));
+    expect(AUTH_RETRY_TIMEOUT_MS).toBeGreaterThan(AUTH_RETRY_DELAY_MS);
+    expect(clock.sleeps).toEqual([AUTH_RETRY_DELAY_MS]);
+    expect(log).toHaveBeenCalledWith(
+      expect.stringContaining(`retrying in ${AUTH_RETRY_DELAY_MS}ms`)
+    );
   });
 
   it('retries a propagating 401 on the upsert endpoint', async () => {
@@ -604,6 +611,86 @@ describe('auth retry (401 code 10000)', () => {
     if (!(error instanceof CfApiError)) throw new Error('expected a CfApiError');
     expect(error.status).toBe(403);
     expect(error.message).toContain('code 10000');
+    expect(calls).toHaveLength(1);
+    expect(clock.sleeps).toEqual([]);
+  });
+
+  it('sends no second request when the sleep wakes past the deadline', async () => {
+    let time = 0;
+    let first = true;
+    const sleeps: number[] = [];
+    const { fetchImpl, calls } = httpFake(() => {
+      if (first) {
+        first = false;
+        // The 401 arrives 29.9 s into the 30 s budget.
+        time = 29_900;
+      }
+      return AUTH_PROPAGATION_ERROR;
+    });
+    const error = await embedAndUpsert({
+      ...ENV,
+      catalog: catalogOf(1),
+      fetchImpl,
+      authRetry: {
+        timeoutMs: 30_000,
+        delayMs: 1_000,
+        now: () => time,
+        sleep: async ms => {
+          sleeps.push(ms);
+          // The wake overshoots the deadline by 50 ms.
+          time = 30_050;
+        },
+      },
+    }).then(
+      () => undefined,
+      (thrown: unknown) => thrown
+    );
+    if (!(error instanceof CfApiError)) throw new Error('expected a CfApiError');
+    expect(error.status).toBe(401);
+    expect(error.message).toContain('code 10000');
+    expect(calls).toHaveLength(1);
+    expect(sleeps).toEqual([100]);
+  });
+
+  it.each([
+    ['Infinity', Number.POSITIVE_INFINITY],
+    ['-1', -1],
+    ['NaN', Number.NaN],
+  ])('rejects timeoutMs %s before sending a request', async (_label, timeoutMs) => {
+    const { fetchImpl, calls } = httpFake(() => AUTH_PROPAGATION_ERROR);
+    await expect(
+      embedAndUpsert({ ...ENV, catalog: catalogOf(1), fetchImpl, authRetry: { timeoutMs } })
+    ).rejects.toThrow(RangeError);
+    expect(calls).toHaveLength(0);
+  });
+
+  it.each([
+    ['0', 0],
+    ['-1', -1],
+    ['Infinity', Number.POSITIVE_INFINITY],
+    ['NaN', Number.NaN],
+  ])('rejects delayMs %s before sending a request', async (_label, delayMs) => {
+    const { fetchImpl, calls } = httpFake(() => AUTH_PROPAGATION_ERROR);
+    await expect(
+      embedAndUpsert({ ...ENV, catalog: catalogOf(1), fetchImpl, authRetry: { delayMs } })
+    ).rejects.toThrow(RangeError);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('disables retries with an explicit timeoutMs of 0', async () => {
+    const clock = fakeClock();
+    const { fetchImpl, calls } = httpFake(() => AUTH_PROPAGATION_ERROR);
+    const error = await embedAndUpsert({
+      ...ENV,
+      catalog: catalogOf(1),
+      fetchImpl,
+      authRetry: { timeoutMs: 0, now: clock.now, sleep: clock.sleep },
+    }).then(
+      () => undefined,
+      (thrown: unknown) => thrown
+    );
+    if (!(error instanceof CfApiError)) throw new Error('expected a CfApiError');
+    expect(error.status).toBe(401);
     expect(calls).toHaveLength(1);
     expect(clock.sleeps).toEqual([]);
   });

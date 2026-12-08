@@ -744,9 +744,11 @@ function ConnectedSummary({
         <div className="bg-background space-y-3 rounded-lg border p-4 text-sm">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h5 className="font-medium">
-              {updateInstructions.updateAvailable
-                ? 'Stack update ready'
-                : 'Stack is on the latest template'}
+              {updateInstructions.requiresStagedMigration
+                ? 'Staged migration required'
+                : updateInstructions.updateAvailable
+                  ? 'Stack update ready'
+                  : 'Stack is on the latest template'}
             </h5>
             <Badge variant={updateInstructions.updateAvailable ? 'secondary' : 'new'}>
               Template {updateInstructions.currentTemplateVersion} →{' '}
@@ -810,30 +812,30 @@ function ConnectedSummary({
                   </pre>
                 </div>
               )}
+              <div className="flex flex-wrap items-center gap-2">
+                <Button className="min-h-11 sm:min-h-9" asChild size="sm" variant="outline">
+                  <a href={updateInstructions.consoleUrl} target="_blank" rel="noopener noreferrer">
+                    Open change sets
+                    <ExternalLink className="size-4" />
+                  </a>
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="min-h-11 sm:min-h-9"
+                  onClick={() => void copyValue('template', updateInstructions.templateUrl)}
+                >
+                  {copiedField === 'template' ? (
+                    <Check className="size-4" />
+                  ) : (
+                    <Copy className="size-4" />
+                  )}
+                  {copiedField === 'template' ? 'Template URL copied' : 'Copy template URL'}
+                </Button>
+              </div>
             </>
           )}
-          <div className="flex flex-wrap items-center gap-2">
-            <Button className="min-h-11 sm:min-h-9" asChild size="sm" variant="outline">
-              <a href={updateInstructions.consoleUrl} target="_blank" rel="noopener noreferrer">
-                Open change sets
-                <ExternalLink className="size-4" />
-              </a>
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              className="min-h-11 sm:min-h-9"
-              onClick={() => void copyValue('template', updateInstructions.templateUrl)}
-            >
-              {copiedField === 'template' ? (
-                <Check className="size-4" />
-              ) : (
-                <Copy className="size-4" />
-              )}
-              {copiedField === 'template' ? 'Template URL copied' : 'Copy template URL'}
-            </Button>
-          </div>
         </div>
       )}
       {checked && (

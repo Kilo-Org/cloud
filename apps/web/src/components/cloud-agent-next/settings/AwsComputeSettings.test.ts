@@ -396,10 +396,14 @@ describe('AWS compute settings', () => {
       })
     );
     const markup = render();
+    expect(markup).toContain('Staged migration required');
     expect(markup).toContain('cannot run as a single-step Change Set');
     expect(markup).toContain('10.84.0.10');
     expect(markup).toContain('eipalloc-0123456789abcdef0');
+    expect(markup).not.toContain('Stack update ready');
     expect(markup).not.toContain('AWS CLI Change Set command');
+    expect(markup).not.toContain('Open change sets');
+    expect(markup).not.toContain('Copy template URL');
   });
 
   it('shows the server error when a connected check fails', () => {

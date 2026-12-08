@@ -136,6 +136,37 @@ it('pins the enabled project’s provisioned source and binds the one live grant
   );
 });
 
+it('mints through an injected server-side grant instead of a browser session', async () => {
+  const { owner, integrationId, configId, credentialId } = await selectedProject();
+  process.env.GITLAB_CREDENTIAL_TOKEN_ISSUER = 'enroll';
+  const createGrant = jest.fn(async () => ({ kind: 'created' as const, grantId }));
+  const result = await enrollGitLabForgeGrant(
+    owner,
+    owner.id,
+    async (_integration, projectId) => {
+      if (projectId !== '42') throw new Error('provisioned an unselected project');
+      return { token: syntheticToken, credentialId, credentialVersion: 3 };
+    },
+    undefined,
+    undefined,
+    createGrant
+  );
+  const [row] = await db
+    .select({ metadata: platform_integrations.metadata })
+    .from(platform_integrations)
+    .where(eq(platform_integrations.id, integrationId));
+  expect(result).toBe('enrolled');
+  expect(createGrant).toHaveBeenCalledExactlyOnceWith({
+    scopes: ['git-token-service:gitlab.credentials.read'],
+  });
+  // The flag-gated backfill has no browser session, so enrolment must never reach for one.
+  expect(mockCreateGitForgeGrant).not.toHaveBeenCalled();
+  expect(row.metadata).toHaveProperty(
+    'uts_forge_grant',
+    binding(owner.id, configId, credentialId, grantId)
+  );
+});
+
 it('binds manually added repositories alongside the selected ones', async () => {
   const { owner, integrationId, configId, credentialId } = await selectedProject();
   const [credential43] = await db

@@ -230,7 +230,8 @@ export { BITBUCKET_WORKSPACE_ACCESS_TOKEN_AUDIENCE };
 const BITBUCKET_WORKSPACE_ACCESS_TOKEN_RELEASE_PATH = '/internal/bitbucket/workspace-access-token';
 const BITBUCKET_WORKSPACE_ACCESS_TOKEN_RESPONSE_MAX_BYTES = 16_384;
 const BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUEST_TIMEOUT_MS = 30_000;
-const BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE = 'git-token-service:bitbucket.workspace-access-token';
+export const BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE =
+  'git-token-service:bitbucket.workspace-access-token';
 
 type BitbucketWorkspaceGrant =
   | { kind: 'bound'; grantId: string; subjectUserId: string }

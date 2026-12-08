@@ -69,18 +69,6 @@ export const BitbucketCodeReviewGrantRevokeRequestSchema = z.strictObject({
   org: z.uuid(),
 });
 
-/** The Web migration request: one existing forge connection's owner and its exact grant scopes. */
-export const WorkflowGrantMigrateGitForgeRequestSchema = z.strictObject({
-  user_id: z.string().min(1),
-  scopes: z.array(z.string().min(1)).min(1).max(UTS_WORKFLOW_GRANT_MAX_SCOPES),
-  org: z.uuid().optional(),
-});
-export type WorkflowGrantMigrateGitForgeRequest = z.infer<
-  typeof WorkflowGrantMigrateGitForgeRequestSchema
->;
-
-export const WorkflowGrantMigrateGitForgeResponseSchema = z.strictObject({ grant_id: z.uuid() });
-
 export const CODE_REVIEWER_SUBJECT_PREFIX = 'bot-code-review';
 
 export function bitbucketCodeReviewerSubject(organizationId: string): string {
@@ -113,6 +101,18 @@ export function workflowScopeEligible(scope: string, entry: UtsScopeEntry): bool
 
 /** The most scopes one grant names. */
 export const UTS_WORKFLOW_GRANT_MAX_SCOPES = 8;
+
+/** The Web migration request: one existing forge connection's owner and its exact grant scopes. */
+export const WorkflowGrantMigrateGitForgeRequestSchema = z.strictObject({
+  user_id: z.string().min(1),
+  scopes: z.array(z.string().min(1)).min(1).max(UTS_WORKFLOW_GRANT_MAX_SCOPES),
+  org: z.uuid().optional(),
+});
+export type WorkflowGrantMigrateGitForgeRequest = z.infer<
+  typeof WorkflowGrantMigrateGitForgeRequestSchema
+>;
+
+export const WorkflowGrantMigrateGitForgeResponseSchema = z.strictObject({ grant_id: z.uuid() });
 
 /**
  * The exact scopes one `git-forge` grant holds: the six the forge integrations mint. The audited

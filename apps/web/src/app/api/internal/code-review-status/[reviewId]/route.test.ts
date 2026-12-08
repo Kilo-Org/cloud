@@ -392,6 +392,7 @@ function makeReview(overrides: Partial<CloudAgentCodeReview> = {}): CloudAgentCo
     agent_version: 'v2',
     check_run_id: 12345,
     gitlab_running_status_sha: null,
+    gitlab_running_status_attempt_id: null,
     repository_review_instructions_used: false,
     repository_review_instructions_ref: null,
     repository_review_instructions_truncated: false,
@@ -1934,8 +1935,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         check_run_id: null,
         status: 'running',
         session_id: 'agent-current',
-        // The first callback's post was confirmed by GitLab.
+        // The first callback's post was confirmed by GitLab for this attempt.
         gitlab_running_status_sha: 'abc123',
+        gitlab_running_status_attempt_id: '00000000-0000-0000-0000-000000000101',
       });
       mockGetCodeReviewById
         .mockResolvedValueOnce(queuedReview)
@@ -1951,6 +1953,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       expect(mockSetCommitStatus).toHaveBeenCalledTimes(1);
       expect(mockRecordGitLabRunningStatus).toHaveBeenCalledWith({
         codeReviewId: REVIEW_ID,
+        attemptId: '00000000-0000-0000-0000-000000000101',
         sha: 'abc123',
       });
 
@@ -2030,6 +2033,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       expect(mockRecordGitLabRunningStatus).toHaveBeenCalledTimes(1);
       expect(mockRecordGitLabRunningStatus).toHaveBeenCalledWith({
         codeReviewId: REVIEW_ID,
+        attemptId: '00000000-0000-0000-0000-000000000101',
         sha: 'abc123',
       });
     });
@@ -2095,6 +2099,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       expect(response.status).toBe(200);
       expect(mockRecordGitLabRunningStatus).toHaveBeenCalledWith({
         codeReviewId: REVIEW_ID,
+        attemptId: '00000000-0000-0000-0000-000000000101',
         sha: 'invented-sha-7b21',
       });
 
@@ -2119,6 +2124,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
           head_sha: 'merge-sha',
           // The old commit's status was confirmed running before the migration.
           gitlab_running_status_sha: 'old-sha',
+          gitlab_running_status_attempt_id: '00000000-0000-0000-0000-000000000101',
         })
       );
       mockGitLabReviewIntegration();
@@ -2141,7 +2147,74 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       ]);
       expect(mockRecordGitLabRunningStatus).toHaveBeenCalledWith({
         codeReviewId: REVIEW_ID,
+        attemptId: '00000000-0000-0000-0000-000000000101',
         sha: 'merge-sha',
+      });
+    });
+
+    it('posts for a retry after a delayed confirmation from the attempt it replaced', async () => {
+      const replacedAttemptId = '00000000-0000-0000-0000-0000000001a1';
+      const retryAttemptId = '00000000-0000-0000-0000-0000000002b2';
+      const retryAttempt = makeAttempt({
+        id: retryAttemptId,
+        attempt_number: 2,
+        retry_of_attempt_id: replacedAttemptId,
+        retry_reason: 'user_retry',
+        status: 'running',
+        session_id: 'agent-retry',
+      });
+      // The retry was reset and its first post failed, so it wrote no confirmation.
+      const resetReview = makeReview({
+        platform: 'gitlab',
+        platform_project_id: 42,
+        check_run_id: null,
+        status: 'running',
+        session_id: 'agent-retry',
+        gitlab_running_status_sha: null,
+        gitlab_running_status_attempt_id: null,
+      });
+      // The replaced attempt's confirmation write landed after the reset. Its
+      // commit matches head, but GitLab still shows pending for the retry.
+      const delayedConfirmationReview = makeReview({
+        platform: 'gitlab',
+        platform_project_id: 42,
+        check_run_id: null,
+        status: 'running',
+        session_id: 'agent-retry',
+        gitlab_running_status_sha: 'abc123',
+        gitlab_running_status_attempt_id: replacedAttemptId,
+      });
+      mockGetCodeReviewById
+        .mockResolvedValueOnce(resetReview)
+        .mockResolvedValueOnce(delayedConfirmationReview);
+      mockGitLabReviewIntegration();
+      mockUpdateCodeReviewAttemptForCallback.mockResolvedValue(retryAttempt);
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(retryAttempt);
+      mockSetCommitStatus.mockRejectedValueOnce(new Error('GitLab set commit status failed: 409'));
+
+      const first = await POST(
+        makeRequest({ status: 'running', sessionId: 'agent-retry' }),
+        makeParams(REVIEW_ID)
+      );
+      expect(first.status).toBe(200);
+      expect(mockSetCommitStatus).toHaveBeenCalledTimes(1);
+      expect(mockRecordGitLabRunningStatus).not.toHaveBeenCalled();
+
+      const second = await POST(
+        makeRequest({
+          status: 'running',
+          sessionId: 'agent-retry',
+          cliSessionId: 'ses_retry',
+        }),
+        makeParams(REVIEW_ID)
+      );
+      expect(second.status).toBe(200);
+      expect(mockSetCommitStatus).toHaveBeenCalledTimes(2);
+      expect(mockRecordGitLabRunningStatus).toHaveBeenCalledTimes(1);
+      expect(mockRecordGitLabRunningStatus).toHaveBeenCalledWith({
+        codeReviewId: REVIEW_ID,
+        attemptId: retryAttemptId,
+        sha: 'abc123',
       });
     });
 

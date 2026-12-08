@@ -1946,6 +1946,78 @@ Rules the loader enforces (`src/policy/schema.ts`):
   launcher (`services/uts/scripts/migrate.sh` as `postgres`) before or during that migration's
   rollout.
 
+### Runtime DDL de-privileging (`sql/harden-runtime-db-roles.sql`)
+
+- `kilocode_web` and `kilocode_worker` are `LOGIN` roles that are members of the `NOLOGIN` owner
+  `kilocode_app` and carry `SET role = 'kilocode_app'`, so every runtime connection is the owner of
+  every app object. `sql/harden-runtime-db-roles.sql` removes that path in two stages while leaving
+  `kilocode_app` — and therefore Drizzle migrations — untouched.
+- **Stage 1** (no flags) creates `kilocode_bouncer_readonly` when it is absent and verifies it on
+  every rerun: `LOGIN NOINHERIT`, no role membership, no owned object, no `CREATE`, no write grant,
+  `default_transaction_read_only = on`, 30 s `statement_timeout`, and column-level `SELECT` on
+  exactly the columns `bouncer/watch/container/accounts.mjs` reads (13 relations, 55 columns) —
+  never on a whole table and never on `public` as a whole. The credential and personal columns
+  (`api_token_pepper`, `web_session_pepper`, `email`, …), `web_browser_authorities`,
+  `web_browser_continuations`, `uts_guided_subject_reservations` and both usage views stay
+  unreadable. It then verifies the role's whole effective ACL — table-level privileges, every
+  column's SELECT, sequence privileges, USAGE on every non-system schema other than `public`
+  (which catches `net`/`pg_net` and the lease schemas), EXECUTE on every non-system
+  `SECURITY DEFINER` routine (PUBLIC's default EXECUTE on extension functions fails it), database
+  CREATE and default ACLs — including anything inherited from PUBLIC, and fails closed on a missing
+  or excess grant. A grant held directly by the login reports its own `REVOKE`; one inherited from
+  PUBLIC (a platform or managed extension such as `pg_net`, whose grants Supabase owns) reports the
+  ACL source and escalates to the platform owner instead of a global `REVOKE ... FROM PUBLIC` (a
+  PUBLIC grant applies to every role, so a dedicated role cannot avoid it).
+  Existing roles are
+  never altered on `SUPERUSER`/`CREATEDB`/`CREATEROLE`/`REPLICATION`/`BYPASSRLS` (PG 15 needs a
+  superuser for those options even when false); the script verifies them and prints the corrective
+  superuser `ALTER` (e.g. `ALTER ROLE x NOSUPERUSER NOINHERIT`) when they are wrong. This login
+  replaces bouncer-watch's `POSTGRES_REPLICA_EU_URL` alias, which hands the external watcher the Web
+  runtime credential. Stage 1 changes no runtime privilege.
+- **Stage 2** (`-v apply_runtime_strip=true -v runtime_ddl_relocated=true`) grants each runtime
+  login direct DML, sequence and function privileges in `public`, `web_uts_import`,
+  `web_uts_authority` and `web_desktop_auth`, plus `SELECT` on the owner-owned
+  `public.microdollar_usage_view` the admin heuristic-analysis routes read, `RESET role`, revokes
+  its `kilocode_app` membership, and removes any `CREATE` on schema `public` and the database.
+  Every rerun performs the resets and every assertion again, so a partially stripped role cannot
+  hide. It fails closed when a login can still reach the owner, still holds `CREATE`, lost DML or
+  sequence access in any of the four schemas, lost `EXECUTE` on a public function, lost the usage
+  view, or when a table is owned by another role (the postgres-owned
+  `microdollar_usage_with_metadata` is never in the grant loop).
+- **Stage 2 is blocked until every ownership-dependent job leaves `apps/web`.** Partition
+  maintenance issues `CREATE TABLE … PARTITION OF`, `CREATE INDEX`, `DETACH PARTITION` and
+  `DROP TABLE` as the runtime login from `app/api/cron/usage-partition-maintenance`,
+  `app/api/cron/cleanup-webhook-events`, and `withWebhookEventPartitions` on the webhook write path.
+  `app/api/cron/analyze-partitioned-tables` filters on `pg_has_role(c.relowner, 'USAGE')`, so after
+  the strip it silently skips every parent; PG 15 has no `MAINTAIN`, so it needs owner credentials
+  or a migration-time `ANALYZE`. Those paths must move first; until they do, the script refuses
+  Stage 2 and prints the list. `packages/db/src/migrations/**` stays on `kilocode_app` throughout.
+- **Pooled sessions** are drained after the strip commits: `-v terminate_runtime_sessions=true`
+  captures the runtime PIDs only after the commit (so a session that connected during the commit is
+  included), terminates them with the bounded `pg_terminate_backend(pid, 5000)` in a second
+  transaction, and verifies in a third — after `pg_stat_clear_snapshot()` — that zero captured
+  backends remain (a `REVOKE` does not change `current_user` of an open connection). This is a
+  **bounded best-effort** drain: a backend publishes its startup data only after
+  `process_settings` -> `pgstat_bestart`, so a login still in that window at the scan is invisible
+  and survives it (the same window the revocation bullet above describes). Complete elimination
+  requires recycling the connection pools (Supavisor, Vercel, or a Worker restart) or a brief
+  login-quiesce cutover with a follow-up check after startup sessions settle. The flag is refused on
+  a Stage 1-only run. Prove a fresh connection's role with `select current_user`.
+- **Guards and rollback.** The script refuses role-name collisions among `owner_role`, `web_role`,
+  `worker_role`, `readonly_role` and the reserved `postgres`/`supabase_admin`. `-v rollback=true`
+  restores `GRANT kilocode_app` and `SET role`/`search_path` in one transaction.
+  `-v drop_readonly_role=true` requires the rollback, runs in a **separate** transaction, refuses to
+  drop a login that owns any object recorded in `pg_shdepend` (`deptype = 'o'`, which includes large
+  objects), revokes only its column and table grants, and never runs `DROP OWNED BY`. The PG 16+
+  grantor preflight runs only for a certified Stage 2 and tells the operator to re-run the whole
+  script as the granting role or a superuser, so the DML grants and the membership revocation stay
+  in one transaction.
+- Proven against PostgreSQL 16: Stage 1 twice with the watcher denied every non-allowlisted column,
+  the sensitive trio and both usage views; Stage 2 refused without certification, then run twice;
+  runtime DML kept in all four schemas plus the usage view; `kilocode_app` still running DDL and
+  `ANALYZE`; a foreign-owned table and a dirty reporting role failing closed; the post-commit drain;
+  and the rollback plus separate drop.
+
 ### Lifecycle, revocation, and audit
 
 - `DbMigrationLeaseDO` (one SQLite Durable Object per environment in EU jurisdiction) enforces

@@ -4503,9 +4503,9 @@ describe('GitLab encrypted credential persistence', () => {
     });
     mockFetchGitLabCredential.mockClear();
 
-    await expect(
-      getOrCreateProjectAccessToken(integration, 42, { userId: user.id })
-    ).resolves.toBe('glpat-fixture00');
+    await expect(getOrCreateProjectAccessToken(integration, 42, { userId: user.id })).resolves.toBe(
+      'glpat-fixture00'
+    );
     expect(mockRotateProjectAccessToken).not.toHaveBeenCalled();
     expect(mockValidateProjectAccessToken).not.toHaveBeenCalled();
     expect(mockFetchGitLabCredential).not.toHaveBeenCalledWith(
@@ -4630,7 +4630,7 @@ describe('GitLab encrypted credential persistence', () => {
       id: 777,
       name: 'Kilo Code Review Bot',
       token: 'glpat-fixture01',
-      expires_at: '2026-07-14',
+      expires_at: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
       scopes: ['api', 'self_rotate'],
       access_level: 30,
       active: true,

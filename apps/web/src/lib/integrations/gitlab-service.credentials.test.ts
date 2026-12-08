@@ -4708,10 +4708,9 @@ describe('GitLab encrypted credential persistence', () => {
     ).resolves.toMatchObject({ success: true });
     expect(mockRevokeProjectAccessToken).toHaveBeenCalledWith(
       'glpat-old-reconnect-token',
-      42,
+      '42',
       909,
-      oldInstance,
-      undefined
+      oldInstance
     );
     const [cleared] = await db
       .select()
@@ -4732,6 +4731,12 @@ describe('GitLab encrypted credential persistence', () => {
       .select()
       .from(platform_integrations)
       .where(eq(platform_integrations.id, connected.integration.id));
+    mockFetchGitLabCredential.mockResolvedValueOnce({
+      status: 'available' as const,
+      token: 'glpat-primary-token',
+      instanceUrl: 'https://gitlab-old.example',
+      glabIsOAuth2: false,
+    });
     await getOrCreateProjectAccessToken(stale, 42, { userId: user.id });
     const liveInstanceMetadata = JSON.stringify({
       gitlab_instance_url: 'https://gitlab-new.example',

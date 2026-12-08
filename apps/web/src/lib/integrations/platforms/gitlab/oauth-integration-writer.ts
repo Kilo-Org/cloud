@@ -158,7 +158,7 @@ export async function storeGitLabOAuthIntegration(
         });
       }
       await ensureStoredProjectTokensSettledBeforeInstanceChange(
-        existing,
+        { ...existing, metadata: retained.metadata },
         gitLabCredentialActor(input.owner, input.authorizedByUserId)
       );
     }

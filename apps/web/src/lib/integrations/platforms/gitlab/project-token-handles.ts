@@ -94,7 +94,7 @@ export async function settleUnrevokedProjectTokenHandlesForInstance(input: {
   integrationId: string;
   instanceUrl: string;
   userToken: string;
-}): Promise<{ blockingProjectIds: string[] }> {
+}): Promise<{ blockingProjectIds: string[]; metadata: PlatformIntegration['metadata'] }> {
   const canonicalInstanceUrl = normalizeGitLabInstanceUrl(input.instanceUrl);
   const metadata = await db.transaction(tx =>
     readGitLabMetadataInTransaction(tx, input.integrationId)
@@ -135,9 +135,10 @@ export async function settleUnrevokedProjectTokenHandlesForInstance(input: {
     }
   }
 
+  let nextMetadata: PlatformIntegration['metadata'] = metadata;
   if (revokedKeys.size > 0) {
-    await db.transaction(async tx => {
-      await mutateGitLabMetadataInTransaction(tx, input.integrationId, current => {
+    nextMetadata = await db.transaction(async tx =>
+      mutateGitLabMetadataInTransaction(tx, input.integrationId, current => {
         const record = readRetainedProjectTokenHandleRecord(current);
         for (const projectId of Object.keys(record)) {
           record[projectId] = record[projectId].filter(
@@ -151,11 +152,11 @@ export async function settleUnrevokedProjectTokenHandlesForInstance(input: {
           return { delete: ['unrevoked_project_token_ids'] };
         }
         return { set: { unrevoked_project_token_ids: record } };
-      });
-    });
+      })
+    );
   }
 
-  return { blockingProjectIds: [...blockingProjectIds] };
+  return { blockingProjectIds: [...blockingProjectIds], metadata: nextMetadata };
 }
 
 /**

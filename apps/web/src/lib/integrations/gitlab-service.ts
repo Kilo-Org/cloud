@@ -1925,7 +1925,7 @@ export async function connectWithPAT(
         });
       }
       await ensureStoredProjectTokensSettledBeforeInstanceChange(
-        existingIntegration,
+        { ...existingIntegration, metadata: retained.metadata },
         gitLabCredentialActor(owner, authorizedByUserId)
       );
     }

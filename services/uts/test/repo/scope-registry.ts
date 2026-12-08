@@ -5,6 +5,7 @@ import {
   UTS_CREDENTIAL_SCOPES,
   UTS_EXCHANGE_POLICY,
   UTS_ORG_ROLES,
+  UTS_RECOVERY_CLEAR_SCOPE,
   UtsEnvironmentSchema,
   UtsScopeSchema,
   type UtsFirstPartyClient,
@@ -114,9 +115,15 @@ export function scopeRegistryProblems(registry: Readonly<Record<string, UtsScope
     if (entry.patEligible && UTS_CREDENTIAL_SCOPES.includes(scope)) {
       problem('changes credentials but is PAT-eligible');
     }
-    // A staff-only scope behind a live browser session may move its step-up to the Web action
-    // that alone mints it, which binds the ceremony to the exact target (`uts:recovery.clear`).
-    const webBoundStepUp = entry.subjects.kind === 'staff' && entry.requiresSession;
+    // The one scope whose step-up the Web action binds itself: the credential-recovery clear, a
+    // staff-only scope behind a live browser session, minted only from the Web BFF. Any other
+    // privileged scope needs its own `stepUp`.
+    const webBoundStepUp =
+      scope === UTS_RECOVERY_CLEAR_SCOPE &&
+      entry.subjects.kind === 'staff' &&
+      entry.requiresSession &&
+      entry.allowedClients.length === 1 &&
+      entry.allowedClients[0] === 'kilo-web';
     if (entry.privileged && !entry.stepUp && !webBoundStepUp) {
       problem('is privileged without a step-up');
     }

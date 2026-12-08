@@ -32,7 +32,7 @@ import {
   type ScopeRegistry,
   accountOnlyRefusal,
   clientScopeRefusal,
-  needsStepUp,
+  needsPerSessionMint,
   orgScopeRefusal,
 } from '../scopes/policy';
 import { requestNetwork } from '../signin/network';
@@ -313,11 +313,8 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   if (clientScopeRefusal(scopes, client, deps.scopes) !== null) {
     return refuse('invalid_scope', 'a requested scope is not registered for this client');
   }
-  if (client.kind === 'confidential_web' && needsStepUp(scopes, deps.scopes)) {
-    return refuse(
-      'invalid_scope',
-      'a scope that needs a step-up is minted only per browser session'
-    );
+  if (client.kind === 'confidential_web' && needsPerSessionMint(scopes, deps.scopes)) {
+    return refuse('invalid_scope', 'a staff or step-up scope is minted only per browser session');
   }
 
   const resources = params.all('resource');

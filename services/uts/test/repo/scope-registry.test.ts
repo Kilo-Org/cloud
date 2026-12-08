@@ -1165,6 +1165,32 @@ describe('the registry check', () => {
       'without a step-up',
     ],
     [
+      'a staff scope under another name behind a live session without a step-up',
+      'admin:users.read',
+      {
+        allowedClients: ['kilo-web'],
+        subjects: { kind: 'staff', list: 'kilo-platform-admins' },
+        privileged: true,
+        patEligible: false,
+        requiresSession: true,
+        maxLifetimeSeconds: 300,
+      },
+      'without a step-up',
+    ],
+    [
+      'the credential-recovery clear minted for a non-Web client without a step-up',
+      UTS_RECOVERY_CLEAR_SCOPE,
+      {
+        allowedClients: ['kilo-cli'],
+        subjects: { kind: 'staff', list: 'kilo-platform-admins' },
+        privileged: true,
+        patEligible: false,
+        requiresSession: true,
+        maxLifetimeSeconds: 300,
+      },
+      'without a step-up',
+    ],
+    [
       'a privileged scope over 5 minutes',
       'admin:users.read',
       { privileged: true, stepUp: true, patEligible: false },
@@ -1275,10 +1301,11 @@ describe('the registry check', () => {
     expect(check(scope, overrides)).toEqual([expect.stringContaining(message)]);
   });
 
-  it('admits a staff-only privileged scope behind a live session without a mint step-up', () => {
+  it('admits the credential-recovery clear behind its live Web session without a mint step-up', () => {
     expect(
-      check('admin:users.read', {
-        subjects: { kind: 'staff', list: 'kilo-platform-admins' },
+      check(UTS_RECOVERY_CLEAR_SCOPE, {
+        allowedClients: ['kilo-web'],
+        subjects: { kind: 'staff', list: UTS_KEYS_STAFF_LIST },
         privileged: true,
         patEligible: false,
         requiresSession: true,

@@ -17,6 +17,12 @@ jest.mock('@kilocode/db/client', () => ({
   getWorkerDb: (...args: unknown[]) => mockGetWorkerDb(...args),
 }));
 
+const mockAdmitsInteractiveOrganizationCredential = jest.fn();
+jest.mock('@kilocode/worker-utils/organization-sso', () => ({
+  admitsInteractiveOrganizationCredential: (...args: unknown[]) =>
+    mockAdmitsInteractiveOrganizationCredential(...args),
+}));
+
 import type { WorkerDb } from '@kilocode/db/client';
 import { kilocode_users } from '@kilocode/db/schema';
 import {
@@ -166,6 +172,7 @@ function advertisedMetadataPath(response: Response): string {
 beforeEach(() => {
   trackAttribution.mockReset().mockReturnValue({ ok: true });
   mockGetWorkerDb.mockReset().mockImplementation(() => database());
+  mockAdmitsInteractiveOrganizationCredential.mockReset().mockResolvedValue(true);
   activeAccount('member');
 });
 
@@ -236,6 +243,38 @@ describe('the track route with UTS on', () => {
 
     expect(response.status).toBe(403);
     expect(trackAttribution).not.toHaveBeenCalled();
+  });
+
+  it('refuses an interactive organization token the live SSO policy does not admit', async () => {
+    mockAdmitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    const response = await call(
+      await token(dev, { scope: WRITE_SCOPE }),
+      '/attributions/track',
+      utsEnv()
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ success: false, error: 'sso_required' });
+    expect(mockAdmitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: ORGANIZATION_ID,
+      amr: undefined,
+    });
+    expect(trackAttribution).not.toHaveBeenCalled();
+  });
+
+  it('admits an interactive organization token that signed in through SSO', async () => {
+    const response = await call(
+      await token(dev, { scope: WRITE_SCOPE, amr: ['sso'] }),
+      '/attributions/track',
+      utsEnv()
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockAdmitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: ORGANIZATION_ID,
+      amr: ['sso'],
+    });
+    expect(trackAttribution).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -275,6 +275,13 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
 jest.mock('@kilocode/worker-utils/organization-membership', () => ({
   hasEffectiveOrganizationAccess: jest.fn(async () => true),
 }));
+// The gateway reads the organization SSO policy from the real database; these proxy cases fix the
+// policy answer so the readDb stub stays a stub. The dedicated gateway-bearer suite covers the
+// policy itself.
+jest.mock('@kilocode/worker-utils/organization-sso', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@kilocode/worker-utils/organization-sso'),
+  admitsInteractiveOrganizationCredential: jest.fn(async () => true),
+}));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets', () => {
   const actual = jest.requireActual<Record<string, unknown>>(
     '@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets'

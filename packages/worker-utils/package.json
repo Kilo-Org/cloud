@@ -6,6 +6,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./account-access": "./src/account-access.ts",
+    "./organization-sso": "./src/organization-sso.ts",
     "./bitbucket-workspace-access-token": "./src/bitbucket-workspace-access-token.ts",
     "./git-token-assertion": "./src/git-token-assertion.ts",
     "./gitlab-credential": "./src/gitlab-credential.ts",

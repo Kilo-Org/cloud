@@ -2,6 +2,7 @@ import type { WorkerDb } from '@kilocode/db/client';
 import { kilocode_users } from '@kilocode/db/schema';
 import type { OrganizationRole } from '@kilocode/db/schema-types';
 import { findOrganizationMemberRole } from '@kilocode/worker-utils/account-access';
+import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
 import { isKiloUserCredentialPepperCurrent } from '@kilocode/worker-utils/kilo-token-pepper';
 import { eq } from 'drizzle-orm';
 
@@ -15,6 +16,7 @@ export type AttributionIdentityRefusal =
   | 'identity_blocked'
   | 'credential_stale'
   | 'membership_missing'
+  | 'sso_required'
   | 'role_not_allowed';
 
 /**
@@ -30,7 +32,13 @@ export type AttributionIdentityClaims =
       /** The token's `apiTokenPepper` claim; `undefined` when the token carries none. */
       apiTokenPepper: string | null | undefined;
     }
-  | { credential: 'uts'; kiloUserId: string; organizationId: string };
+  | {
+      credential: 'uts';
+      kiloUserId: string;
+      organizationId: string;
+      amr: readonly string[] | undefined;
+      interactive: boolean;
+    };
 
 /** The organization roles an attribution token may act in, as the legacy claim schema names them. */
 export type AttributionOrganizationRole = Extract<OrganizationRole, 'owner' | 'member'>;
@@ -88,6 +96,18 @@ export async function findAttributionIdentityVerdict(
     claims.kiloUserId
   );
   if (organizationRole === null) return { admitted: false, refusal: 'membership_missing' };
+  // An interactive user token answers to the organization's live SSO policy; a workload token
+  // keeps its grant-based admission.
+  if (
+    claims.credential === 'uts' &&
+    claims.interactive &&
+    !(await admitsInteractiveOrganizationCredential(db, {
+      organizationId: claims.organizationId,
+      amr: claims.amr,
+    }))
+  ) {
+    return { admitted: false, refusal: 'sso_required' };
+  }
   if (claims.credential === 'uts' && !isAttributionOrganizationRole(organizationRole)) {
     return { admitted: false, refusal: 'role_not_allowed' };
   }

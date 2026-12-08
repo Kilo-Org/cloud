@@ -62,6 +62,8 @@ import {
   type KiloApiUserVerifier,
 } from '@kilocode/web-shared/lib/user/kilo-api-uts-transport';
 import type { User } from '@kilocode/db/schema';
+import { organization_sso_domains } from '@kilocode/db/schema';
+import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import {
@@ -669,6 +671,43 @@ describe('UTS bearer admission', () => {
 
       expect(result.user?.id).toBe(user.id);
       expect(result.organizationId).toBe(organization.id);
+    });
+
+    describe('organization SSO policy', () => {
+      async function ssoOrganization(): Promise<{ user: User; organizationId: string }> {
+        const { user, organizationId } = await member();
+        await db.insert(organization_sso_domains).values({
+          organization_id: organizationId,
+          domain: `sso-${crypto.randomUUID()}.example.test`,
+        });
+        return { user, organizationId };
+      }
+
+      test('refuses an interactive token without an SSO sign-in', async () => {
+        const { user, organizationId } = await ssoOrganization();
+        bearer(await utsToken({ sub: user.id, org: organizationId }));
+
+        const result = await getUserFromAuth(orgRoute(organizationId));
+
+        expect(result.user).toBeNull();
+        expect(result.utsRefusal).toEqual({ error: 'access_denied' });
+        expect(result.authFailedResponse?.status).toBe(403);
+        expect(result.authFailedResponse?.headers.get('cache-control')).toBe('no-store');
+        expect(await result.authFailedResponse?.json()).toEqual({
+          success: false,
+          error: 'access_denied',
+        });
+      });
+
+      test('admits an interactive token that signed in through SSO', async () => {
+        const { user, organizationId } = await ssoOrganization();
+        bearer(await utsToken({ sub: user.id, org: organizationId, amr: ['sso'] }));
+
+        const result = await getUserFromAuth(orgRoute(organizationId));
+
+        expect(result.user?.id).toBe(user.id);
+        expect(result.organizationId).toBe(organizationId);
+      });
     });
   });
 

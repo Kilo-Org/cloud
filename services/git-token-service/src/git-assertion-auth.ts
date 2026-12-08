@@ -10,6 +10,9 @@ import {
   type UtsUserRoute,
 } from '@kilocode/worker-uts-auth';
 import { GITLAB_CREDENTIALS_READ_SCOPE } from '@kilocode/worker-utils/gitlab-credential';
+import { getWorkerDb } from '@kilocode/db/client';
+import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
+import { isInteractiveUserUtsGrant } from '@kilocode/uts-contracts';
 import {
   GIT_TOKEN_REQUEST_MAX_BYTES,
   readGitAssertionVerifyingKeys,
@@ -35,6 +38,7 @@ export type GitAssertionEnv = InternalReceiverEnv & {
   WORKER_ENV?: string;
   ENVIRONMENT?: string;
   UTS_FEED?: UtsFeedBinding;
+  HYPERDRIVE?: { connectionString: string };
 };
 
 type Admission =
@@ -302,6 +306,21 @@ export async function admitGitAssertion(
     if (utsRoute.gate === 'bitbucketRepositories') {
       // The proof carries no body digest, so this route admits it only for an empty body.
       if (decision.caller.org === null) return refused(401, 'unauthorized');
+      // An interactive user token acting for an organization answers to that organization's live
+      // SSO policy; every workflow-grant route above keeps its grant-based admission.
+      if (isInteractiveUserUtsGrant(claims)) {
+        if (!env.HYPERDRIVE) return refused(503, 'authentication_unavailable');
+        let admitted: boolean;
+        try {
+          admitted = await admitsInteractiveOrganizationCredential(
+            getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 2_000 }),
+            { organizationId: decision.caller.org, amr: claims.amr }
+          );
+        } catch {
+          return refused(503, 'authentication_unavailable');
+        }
+        if (!admitted) return refused(403, 'sso_required');
+      }
       const bytes =
         request.body === null
           ? new Uint8Array()

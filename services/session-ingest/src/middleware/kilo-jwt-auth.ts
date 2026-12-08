@@ -1,4 +1,5 @@
 import { findActiveDeviceSession } from '@kilocode/worker-utils/device-session-auth';
+import { getWorkerDb } from '@kilocode/db/client';
 import { createMiddleware } from 'hono/factory';
 import { extractBearerToken } from '@kilocode/worker-utils';
 import { internalCredentialAcceptance } from '@kilocode/worker-utils/internal-service-receiver';
@@ -17,6 +18,7 @@ import {
   verifyRuntimeProxyAttestation,
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
 import { decodeJwt, decodeProtectedHeader } from 'jose';
+import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
 import { RelayGrantClaimSchema } from '@kilocode/worker-utils/kilo-token';
 import { z } from 'zod';
 import { userBearerFamily } from '@kilocode/worker-uts-auth';
@@ -27,6 +29,7 @@ import {
   SESSION_INGEST_RENAME_NOTIFY_SCOPE,
   SESSION_INGEST_RUNTIME_WRITE_SCOPE,
   SessionIngestRootSessionIdSchema,
+  isInteractiveUserUtsGrant,
   signerOfTokenKid,
 } from '@kilocode/uts-contracts';
 import { PAT_PREFIX } from '@kilocode/verify';
@@ -488,6 +491,28 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
         return c.json({ success: false, error: 'Invalid or expired token' }, 401, {
           'cache-control': 'no-store',
         });
+      }
+      // An interactive user token acting for an organization answers to that organization's
+      // live SSO policy. A runtime or delegated token carries none of the interactive claims
+      // and keeps its grant-based admission.
+      if (decision.caller.org !== null && isInteractiveUserUtsGrant(decision.claims)) {
+        let admitted: boolean;
+        try {
+          admitted = await admitsInteractiveOrganizationCredential(
+            getWorkerDb(c.env.HYPERDRIVE.connectionString, { statement_timeout: 2_000 }),
+            { organizationId: decision.caller.org, amr: decision.claims.amr }
+          );
+        } catch {
+          return c.json({ success: false, error: 'Service temporarily unavailable' }, 503, {
+            'cache-control': 'no-store',
+            'retry-after': '5',
+          });
+        }
+        if (!admitted) {
+          return c.json({ success: false, error: 'sso_required' }, 403, {
+            'cache-control': 'no-store',
+          });
+        }
       }
       c.set('user_id', userId);
       c.set('userBearer', 'uts');

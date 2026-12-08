@@ -303,6 +303,76 @@ describe('Web lifecycle authority outbox', () => {
     }
   });
 
+  it('logs a dead-lettered operation with its identity and reason', async () => {
+    legacyAuthority();
+    const user = await insertTestUser();
+    await withWebAuthorityWriter(tx =>
+      enqueueUserAuthority(tx, user.id, {
+        kind: 'revoke',
+        body: { actor, reason: 'access_block' },
+      })
+    );
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      await expect(
+        drainWebAuthority({
+          lookupSso,
+          send: async () => ({ state: 'dead', reason: 'invalid_event' }),
+        })
+      ).resolves.toMatchObject({ dead: 1 });
+      const deadLogs = warn.mock.calls.filter(
+        ([line]) => line === '[uts-web-authority] operation dead-lettered'
+      );
+      expect(deadLogs).toEqual([
+        [
+          '[uts-web-authority] operation dead-lettered',
+          expect.objectContaining({ deadReason: 'invalid_event', kind: 'revoke', attempts: 1 }),
+        ],
+      ]);
+      expect(deadLogs[0][1]).toMatchObject({ operationId: expect.any(String) });
+    } finally {
+      warn.mockRestore();
+    }
+    expect(await queuedFor(user.id)).toEqual([
+      expect.objectContaining({ dead_reason: 'invalid_event', lease_id: null }),
+    ]);
+  });
+
+  it('redacts an unknown outbox kind in the dead-letter log', async () => {
+    legacyAuthority();
+    const user = await insertTestUser();
+    await withWebAuthorityWriter(tx => advanceUserAuthorityVersion(tx, user.id));
+    await db.insert(uts_web_authority_outbox).values({
+      operation_id: randomUUID(),
+      stream: 'user',
+      subject: user.id,
+      source_version: 999_999,
+      kind: 'bogus_kind',
+      body: {},
+    });
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      await expect(
+        drainWebAuthority({
+          lookupSso,
+          send: async () => ({ state: 'dead', reason: 'invalid_event' }),
+        })
+      ).resolves.toMatchObject({ dead: 1 });
+      const deadLogs = warn.mock.calls.filter(
+        ([line]) => line === '[uts-web-authority] operation dead-lettered'
+      );
+      expect(deadLogs).toEqual([
+        [
+          '[uts-web-authority] operation dead-lettered',
+          expect.objectContaining({ deadReason: 'invalid_event', kind: 'unknown', attempts: 1 }),
+        ],
+      ]);
+      expect(deadLogs[0][1]).toMatchObject({ operationId: expect.any(String) });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it('does not use stale discovery after authoritative removal or repair a Web tombstone', async () => {
     legacyAuthority();
     const user = await insertTestUser();

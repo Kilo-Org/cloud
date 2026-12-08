@@ -103,7 +103,9 @@
       "uts:token-exchange",
       "uts:delegation-renew",
       "uts:sandbox-grant.issue",
-      "uts:sandbox-token.mint"
+      "uts:sandbox-token.mint",
+      "session-sync:hosted-lifecycle.write",
+      "session-sync:summaries.read"
     ]
   },
   "uts": {
@@ -137,6 +139,7 @@
       "security-sync:manual-sync.enqueue",
       "security-sync:dismiss-finding.enqueue",
       "session-sync:internal.call",
+      "session-sync:summaries.read",
       "kilo-chat:messages.post-as-user",
       "session-ingest:session-access.invalidate",
       "session-ingest:device-sessions.close",

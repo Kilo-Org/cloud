@@ -191,6 +191,7 @@ environmentGrants:
       - model-eval-ingest:internal.call
       - webhook-agent-ingest:internal.call
       - session-sync:internal.call
+      - session-sync:summaries.read
       - notifications:internal.call
       - auto-routing:admin.read
       - auto-routing:admin.write

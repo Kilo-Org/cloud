@@ -511,6 +511,27 @@ export const STS_SESSION_SYNC_INTERNAL_CALL = {
 } as const;
 
 /**
+ * The Cloud Agent control plane owns the hosted session lifecycle in Session Sync: it precreates a
+ * session before a sandbox exists, moves the producer lease on sandbox replacement, updates hosted
+ * metadata, and brokers deletion (`/internal/sessions/:id/*`). Only `cloud-agent-next` may send it:
+ * the web app has no hosted lifecycle authority of its own.
+ */
+export const STS_SESSION_SYNC_HOSTED_LIFECYCLE_WRITE = {
+  audience: 'session-sync',
+  scope: 'session-sync:hosted-lifecycle.write',
+} as const;
+
+/**
+ * The web app and the Cloud Agent control plane read one user's compact session summary index
+ * (`/internal/users/:userID/sessions/*`) instead of fanning out to per-session objects. Only those
+ * two workloads may send it.
+ */
+export const STS_SESSION_SYNC_SUMMARIES_READ = {
+  audience: 'session-sync',
+  scope: 'session-sync:summaries.read',
+} as const;
+
+/**
  * The web app calls the Notifications Worker's web-called `/internal/*` routes. Only the `web`
  * workload may send it.
  */
@@ -1167,7 +1188,13 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
   'model-eval-ingest': {
     scopes: [STS_MODEL_EVAL_INGEST_INTERNAL_CALL.scope],
   },
-  'session-sync': { scopes: [STS_SESSION_SYNC_INTERNAL_CALL.scope] },
+  'session-sync': {
+    scopes: [
+      STS_SESSION_SYNC_INTERNAL_CALL.scope,
+      STS_SESSION_SYNC_HOSTED_LIFECYCLE_WRITE.scope,
+      STS_SESSION_SYNC_SUMMARIES_READ.scope,
+    ],
+  },
   notifications: {
     scopes: [STS_NOTIFICATIONS_INTERNAL_CALL.scope, STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH.scope],
   },

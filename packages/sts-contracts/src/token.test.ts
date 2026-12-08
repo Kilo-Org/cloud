@@ -51,7 +51,9 @@ import {
   STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
   STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
   STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
+  STS_SESSION_SYNC_HOSTED_LIFECYCLE_WRITE,
   STS_SESSION_SYNC_INTERNAL_CALL,
+  STS_SESSION_SYNC_SUMMARIES_READ,
   STS_USAGE_PUBLISH,
   STS_USAGE_RECORD,
   STS_USER_DATA_EXPORT_DISPATCH,
@@ -392,7 +394,13 @@ describe('STS scope registry', () => {
         ],
       },
       'model-eval-ingest': { scopes: ['model-eval-ingest:internal.call'] },
-      'session-sync': { scopes: ['session-sync:internal.call'] },
+      'session-sync': {
+        scopes: [
+          'session-sync:internal.call',
+          'session-sync:hosted-lifecycle.write',
+          'session-sync:summaries.read',
+        ],
+      },
       notifications: {
         scopes: ['notifications:internal.call', 'notifications:low-balance.dispatch'],
       },
@@ -609,6 +617,12 @@ describe('STS scope registry', () => {
       STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL,
     ],
     ['session-sync:internal.call', 'session-sync', STS_SESSION_SYNC_INTERNAL_CALL],
+    [
+      'session-sync:hosted-lifecycle.write',
+      'session-sync',
+      STS_SESSION_SYNC_HOSTED_LIFECYCLE_WRITE,
+    ],
+    ['session-sync:summaries.read', 'session-sync', STS_SESSION_SYNC_SUMMARIES_READ],
     ['notifications:internal.call', 'notifications', STS_NOTIFICATIONS_INTERNAL_CALL],
     ['notifications:low-balance.dispatch', 'notifications', STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH],
     ['kilo-chat:messages.post-as-user', 'kilo-chat', STS_KILO_CHAT_MESSAGES_POST_AS_USER],

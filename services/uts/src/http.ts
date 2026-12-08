@@ -15,6 +15,8 @@ import {
   UTS_BOT_KEY_LOOKUP_PATH,
   UTS_KEYS_REVOKE_KID_PATH,
   UTS_KEYS_REVOKE_KID_SCOPE,
+  UTS_RECOVERY_CLEAR_PATH,
+  UTS_RECOVERY_CLEAR_SCOPE,
   UTS_PAT_LOOKUP_PATH,
   UTS_RUNTIME_DELEGATION_PATHS,
   UTS_PREVIEW_SESSION_PATH,
@@ -33,10 +35,13 @@ import {
   signerOfTokenKid,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
-import { bearerTokenKid, checkAccountBearer, shardAccessTokenKeys } from './account/bearer';
+import { shardAccessTokenKeys } from './account/bearer';
 import { getSignerStub } from './dos/stubs';
 import { handleRevokeKid } from './keys/revoke-kid';
-import { readStaffStepUp, recordKidRevocation } from './keys/revoke-store';
+import { recordKidRevocation } from './keys/revoke-store';
+import { staffAdmission } from './operator/staff';
+import { handleClearCredentialRecovery } from './recovery/clear';
+import { clearCredentialRecovery } from './recovery/store';
 import {
   handleAccountCheckRequest,
   primaryAccountEmailCheck,
@@ -783,40 +788,13 @@ export async function handleRequest(
     const staffKeys = shardAccessTokenKeys(env, config);
     return await handleRevokeKid(request, {
       callers: mint.serviceTokens,
-      staff: async authorization => {
-        const check = await checkAccountBearer(
-          authorization,
-          UTS_KEYS_REVOKE_KID_SCOPE,
-          config,
-          staffKeys,
-          Math.floor(Date.now() / 1000)
-        );
-        if (check.status === 'missing') return { status: 'missing' };
-        if (check.status === 'unavailable') return { status: 'unavailable' };
-        if (check.status !== 'ok') return { status: 'invalid' };
-        if (!config.staffAccountIds?.has(check.caller.accountId)) return { status: 'not_staff' };
-        const kid = bearerTokenKid(authorization);
-        if (kid === null) return { status: 'invalid' };
-        let stepUp;
-        try {
-          stepUp = await withIdentityStore(
-            binding.connectionString,
-            ctx,
-            store => readStaffStepUp(store, check.caller.grantId, kid),
-            { connectionTimeoutMillis: 5_000 }
-          );
-        } catch {
-          return { status: 'unavailable' };
-        }
-        if (stepUp === null || stepUp.accountId !== check.caller.accountId) {
-          return { status: 'invalid' };
-        }
-        return {
-          status: 'ok',
-          accountId: check.caller.accountId,
-          sessionId: check.caller.grantId,
-        };
-      },
+      staff: staffAdmission({
+        config,
+        context: ctx,
+        connectionString: binding.connectionString,
+        keys: staffKeys,
+        scope: UTS_KEYS_REVOKE_KID_SCOPE,
+      }),
       removeKid: async kid => {
         const signer = signerOfTokenKid(kid);
         if (signer === null) return { status: 'unknown_kid' };
@@ -851,6 +829,44 @@ export async function handleRequest(
                 sessionId: staff.sessionId,
               })
             ),
+          { connectionTimeoutMillis: 5_000 }
+        ),
+      publish: feedPublisher(env, config, ctx),
+    });
+  }
+
+  if (pathname === UTS_RECOVERY_CLEAR_PATH) {
+    const binding = identityStoreBinding(env);
+    if (binding.kind !== 'ready') return temporarilyUnavailable();
+    // The write needs the operator capability (`uts_kid_revoker`, 0048/0051) on its dedicated
+    // binding, the same one the key removal uses. Until an environment provisions it, the route
+    // fails closed before anything is written, and never falls back to the app login.
+    const operatorBinding = operatorStoreBinding(env);
+    if (operatorBinding.kind !== 'ready') {
+      return jsonResponse({ error: 'operator_store_unconfigured' }, 503, { 'Retry-After': '5' });
+    }
+    return await handleClearCredentialRecovery(request, {
+      callers: mint.serviceTokens,
+      staff: staffAdmission({
+        config,
+        context: ctx,
+        connectionString: binding.connectionString,
+        keys: shardAccessTokenKeys(env, config),
+        scope: UTS_RECOVERY_CLEAR_SCOPE,
+      }),
+      record: input =>
+        withIdentityStore(
+          operatorBinding.connectionString,
+          ctx,
+          store =>
+            clearCredentialRecovery(store, {
+              environment: config.environment,
+              subject: input.subject,
+              operationId: input.operationId,
+              sourceVersion: input.sourceVersion,
+              accountId: input.actor.accountId,
+              sessionId: input.actor.sessionId,
+            }),
           { connectionTimeoutMillis: 5_000 }
         ),
       publish: feedPublisher(env, config, ctx),

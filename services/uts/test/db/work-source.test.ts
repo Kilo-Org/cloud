@@ -64,7 +64,7 @@ async function browserAuthority(account: string) {
 }
 
 async function membership(account: string, org: string, role: OrgRole) {
-  await authorityFixture.member(account, org, role);
+  authorityFixture.member(account, org, role);
 }
 
 async function enroll(hash: Buffer, source = review, jti = randomUUID(), jkt = randomBytes(32)) {
@@ -371,13 +371,9 @@ it('derives the Webhook bot at the issuer from the enrolled organization', async
     subject_id: bot,
     org_id: org,
   });
-  await authorityFixture.removeMember(bot, org);
+  authorityFixture.removeMember(bot, org);
+  // The removed membership is refused live; no mirror trigger writes a local revocation.
   expect(await exchange(grant, source)).toMatchObject({ outcome: 'invalid_grant' });
-  const revoked = await owner.query<{ kind: string }>(
-    'SELECT kind FROM uts.revocations WHERE subject_id = $1',
-    [grant]
-  );
-  expect(revoked.rows).toEqual([{ kind: 'workflow_grant' }]);
 });
 
 it('requires Web resolution of a Security organization principal and rechecks membership', async () => {
@@ -432,13 +428,13 @@ it('requires Web resolution of a Security organization principal and rechecks me
   expect(await exchange(grant, source, resolved, true)).toMatchObject({
     outcome: 'invalid_grant',
   });
-  await authorityFixture.member(resolved, org, 'member');
+  authorityFixture.member(resolved, org, 'member');
   expect(await exchange(grant, source, resolved, true)).toMatchObject({
     outcome: 'issued',
     subject_id: resolved,
     org_id: org,
   });
-  await authorityFixture.removeMember(resolved, org);
+  authorityFixture.removeMember(resolved, org);
   expect(await exchange(grant, source, resolved, true)).toMatchObject({
     outcome: 'invalid_grant',
   });

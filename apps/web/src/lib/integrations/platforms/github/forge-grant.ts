@@ -63,16 +63,51 @@ const currentConnection = and(
 const retired = () =>
   notExists(db.select({ id: authorizations.id }).from(authorizations).where(currentConnection));
 
-export async function boundGitHubForgeGrant(kiloUserId: string): Promise<string | null> {
+export type GitHubForgeGrantResolution =
+  | { kind: 'bound'; grantId: string }
+  | { kind: 'unenrolled'; authorizationId: string }
+  | { kind: 'refused' }
+  | { kind: 'not_connected' };
+
+/**
+ * The grant state of the caller's live `standard` GitHub user authorization. A grant row for the
+ * connection generation is the binding, whatever its environment: one minted in the other
+ * environment is a refusal, never an unenrolled connection, because the binding exists. Only a
+ * generation with no grant row at all never enrolled. Rows for retired generations are ignored,
+ * so a finished retirement never turns a bound connection into an unenrolled one.
+ */
+export async function resolveGitHubForgeGrant(
+  kiloUserId: string
+): Promise<GitHubForgeGrantResolution> {
   const environment = utsBrowserSessionServingEnvironment();
   if (environment === null) throw new Error('GitHub forge issuer is not configured');
   const [row] = await db
-    .select({ grantId: grants.grant_id })
-    .from(grants)
-    .innerJoin(authorizations, currentConnection)
-    .where(and(eq(authorizations.kilo_user_id, kiloUserId), eq(grants.environment, environment)))
+    .select({
+      authorizationId: authorizations.id,
+      grantId: grants.grant_id,
+      grantEnvironment: grants.environment,
+    })
+    .from(authorizations)
+    .leftJoin(
+      grants,
+      and(
+        eq(grants.authorization_id, authorizations.id),
+        eq(grants.connection_generation, authorizations.connection_generation)
+      )
+    )
+    .where(
+      and(
+        eq(authorizations.kilo_user_id, kiloUserId),
+        eq(authorizations.github_app_type, 'standard'),
+        isNull(authorizations.revoked_at)
+      )
+    )
     .limit(1);
-  return row?.grantId ?? null;
+  if (!row) return { kind: 'not_connected' };
+  if (row.grantId === null) return { kind: 'unenrolled', authorizationId: row.authorizationId };
+  return row.grantEnvironment === environment
+    ? { kind: 'bound', grantId: row.grantId }
+    : { kind: 'refused' };
 }
 
 export async function githubForgeGrantRetirementPending(input: {

@@ -479,10 +479,13 @@ describe('WorkOS SSO', () => {
       [orgId, workosOrg, domain, connection, 'required'],
       [optionalOrg, optionalWorkosOrg, optionalDomain, optionalConnection, 'optional'],
       [offOrg, offWorkosOrg, offDomain, offConnection, 'off'],
-    ]) {
-      await authorityFixture.connection(org, { workosConnectionId: orgConnection, workosOrganizationId: workosOrganization });
-      await authorityFixture.domain(org, orgDomain);
-      await authorityFixture.policy(org, enforcement);
+    ] as const) {
+      authorityFixture.connection(org, {
+        workosConnectionId: orgConnection,
+        workosOrganizationId: workosOrganization,
+      });
+      authorityFixture.domain(org, orgDomain);
+      authorityFixture.policy(org, enforcement);
     }
   });
 
@@ -506,7 +509,7 @@ describe('WorkOS SSO', () => {
     expect(await signIn.cliOrgPreflight(sha256(browser.token), orgId)).toMatchObject({
       kind: 'not_member',
     });
-    await authorityFixture.member(accountId, orgId, 'member');
+    authorityFixture.member(accountId, orgId, 'member');
     authorityFixture.member(otherAccountId, orgId, 'member');
     const result = await signIn.cliOrgPreflight(sha256(browser.token), orgId);
     if (result.kind !== 'needs_sso') throw new Error(`expected SSO, got ${result.kind}`);
@@ -617,17 +620,20 @@ describe('WorkOS SSO', () => {
     // Inactive connections and active connections without a verified domain are not served either.
     const pendingOrg = randomUUID();
     const pendingConnection = `conn_${randomBytes(6).toString('hex')}`;
-    await authorityFixture.connection(pendingOrg, { workosConnectionId: pendingConnection });
-    await authorityFixture.domain(pendingOrg, `${randomBytes(4).toString('hex')}.example.org`, 'pending');
-    await authorityFixture.policy(pendingOrg, 'required');
+    authorityFixture.connection(pendingOrg, { workosConnectionId: pendingConnection });
+    authorityFixture.domain(pendingOrg, `${randomBytes(4).toString('hex')}.example.org`, 'pending');
+    authorityFixture.policy(pendingOrg, 'required');
     expect((await startFlow('workos', { ssoConnectionId: pendingConnection })).result).toEqual({
       outcome: 'no_sso_connection',
     });
     const inactiveConnection = `conn_${randomBytes(6).toString('hex')}`;
     const inactiveOrg = randomUUID();
-    await authorityFixture.connection(inactiveOrg, { workosConnectionId: inactiveConnection, status: 'inactive' });
-    await authorityFixture.domain(inactiveOrg, `${randomBytes(4).toString('hex')}.example.org`);
-    await authorityFixture.policy(inactiveOrg, 'required');
+    authorityFixture.connection(inactiveOrg, {
+      workosConnectionId: inactiveConnection,
+      status: 'inactive',
+    });
+    authorityFixture.domain(inactiveOrg, `${randomBytes(4).toString('hex')}.example.org`);
+    authorityFixture.policy(inactiveOrg, 'required');
     expect((await startFlow('workos', { ssoConnectionId: inactiveConnection })).result).toEqual({
       outcome: 'no_sso_connection',
     });
@@ -663,9 +669,9 @@ describe('WorkOS SSO', () => {
     const plainOrg = randomUUID();
     const plainDomain = `${randomBytes(4).toString('hex')}.example.org`;
     const plainConnection = `conn_${randomBytes(6).toString('hex')}`;
-    await authorityFixture.connection(plainOrg, { workosConnectionId: plainConnection });
-    await authorityFixture.domain(plainOrg, plainDomain);
-    await authorityFixture.policy(plainOrg, 'required');
+    authorityFixture.connection(plainOrg, { workosConnectionId: plainConnection });
+    authorityFixture.domain(plainOrg, plainDomain);
+    authorityFixture.policy(plainOrg, 'required');
     // The card would offer a flow whose return can never name the authority it showed, so it is
     // never shown, and the named start answers exactly like an unknown connection.
     expect(await store.ssoConnectionCard(plainConnection)).toBeUndefined();
@@ -721,8 +727,10 @@ describe('WorkOS SSO', () => {
     expect(await store.ssoDispatchOf('unverified.example.org')).toBe('none');
     const pendingOrg = randomUUID();
     const pendingDomain = `${randomBytes(4).toString('hex')}.example.org`;
-    await authorityFixture.connection(pendingOrg, { workosConnectionId: `conn_${randomBytes(6).toString('hex')}` });
-    await authorityFixture.domain(pendingOrg, pendingDomain, 'pending');
+    authorityFixture.connection(pendingOrg, {
+      workosConnectionId: `conn_${randomBytes(6).toString('hex')}`,
+    });
+    authorityFixture.domain(pendingOrg, pendingDomain, 'pending');
     expect(await store.ssoDispatchOf(pendingDomain)).toBe('none');
   });
 
@@ -767,9 +775,12 @@ describe('WorkOS SSO', () => {
     const workosOrg = `org_${randomUUID()}`;
     const workosConnection = `conn_${randomUUID()}`;
     const verifiedDomain = `${randomBytes(4).toString('hex')}.example.org`;
-    await authorityFixture.connection(orgId, { workosConnectionId: workosConnection, workosOrganizationId: workosOrg });
-    await authorityFixture.domain(orgId, verifiedDomain);
-    await authorityFixture.policy(orgId, 'required');
+    authorityFixture.connection(orgId, {
+      workosConnectionId: workosConnection,
+      workosOrganizationId: workosOrg,
+    });
+    authorityFixture.domain(orgId, verifiedDomain);
+    authorityFixture.policy(orgId, 'required');
     const email = `member@${verifiedDomain}`;
     const subject = randomUUID();
     await seedMethod(await accountWithEmail(email), 'workos', subject, email, workosConnection);
@@ -811,7 +822,10 @@ describe('WorkOS SSO', () => {
     const otherOrg = randomUUID();
     const otherWorkosOrg = `org_${randomUUID()}`;
     const otherConnection = `conn_${randomUUID()}`;
-    await authorityFixture.connection(otherOrg, { workosConnectionId: otherConnection, workosOrganizationId: otherWorkosOrg });
+    authorityFixture.connection(otherOrg, {
+      workosConnectionId: otherConnection,
+      workosOrganizationId: otherWorkosOrg,
+    });
     const accountId = await insertAccount(owner);
     const stateHash = sha256(token());
     const client = await db.connect('uts_app_a');
@@ -880,9 +894,9 @@ describe('WorkOS SSO', () => {
     const plainOrg = randomUUID();
     const plainDomain = `${randomBytes(4).toString('hex')}.example.org`;
     const plainConnection = `conn_${randomBytes(6).toString('hex')}`;
-    await authorityFixture.connection(plainOrg, { workosConnectionId: plainConnection });
-    await authorityFixture.domain(plainOrg, plainDomain);
-    await authorityFixture.policy(plainOrg, 'required');
+    authorityFixture.connection(plainOrg, { workosConnectionId: plainConnection });
+    authorityFixture.domain(plainOrg, plainDomain);
+    authorityFixture.policy(plainOrg, 'required');
     // The live authority refuses a connection with no WorkOS organization (`misconfigured`), so
     // neither the address nor the provider tile starts a flow that could never name it.
     for (const start of [{ ssoDomain: plainDomain }, { ssoConnectionId: plainConnection }]) {
@@ -959,18 +973,16 @@ describe('WorkOS SSO', () => {
   it('records the WorkOS text ids on a started flow and a linked method', async () => {
     const flow = await ssoFlow();
     const flowRow = await owner.query<{
-      sso_connection_id: string | null;
       workos_connection_id: string | null;
       workos_organization_id: string | null;
       app_organization_id: string | null;
     }>(
-      `SELECT sso_connection_id, workos_connection_id, workos_organization_id, app_organization_id
+      `SELECT workos_connection_id, workos_organization_id, app_organization_id
        FROM uts.sign_in_flows WHERE state_hash = $1`,
       [sha256(flow.state)]
     );
     // The flow names its connection by the WorkOS ids alone: it reads no mirror row.
     expect(flowRow.rows[0]).toEqual({
-      sso_connection_id: null,
       workos_connection_id: connection,
       workos_organization_id: workosOrg,
       app_organization_id: orgId,
@@ -1044,9 +1056,10 @@ describe('WorkOS SSO', () => {
     ).toEqual({ outcome: 'started', workosConnectionId: unmirroredConnection });
     expect(
       (
-        await owner.query('SELECT workos_connection_id FROM uts.sign_in_flows WHERE state_hash = $1', [
-          stateHash,
-        ])
+        await owner.query(
+          'SELECT workos_connection_id FROM uts.sign_in_flows WHERE state_hash = $1',
+          [stateHash]
+        )
       ).rows
     ).toEqual([{ workos_connection_id: unmirroredConnection }]);
     const subject = randomUUID();
@@ -1084,9 +1097,12 @@ describe('WorkOS SSO', () => {
     const importedConnection = `conn_${randomBytes(6).toString('hex')}`;
     const importedDomain = `${randomBytes(4).toString('hex')}.example.org`;
     const email = `imported-${randomUUID()}@${importedDomain}`;
-    await authorityFixture.connection(organization, { workosConnectionId: importedConnection, workosOrganizationId: workosOrganization });
-    await authorityFixture.domain(organization, importedDomain);
-    await authorityFixture.policy(organization, 'required');
+    authorityFixture.connection(organization, {
+      workosConnectionId: importedConnection,
+      workosOrganizationId: workosOrganization,
+    });
+    authorityFixture.domain(organization, importedDomain);
+    authorityFixture.policy(organization, 'required');
     const accountId = `oauth/imported-${randomUUID()}`;
     await owner.query(
       `INSERT INTO uts.accounts (id, primary_email, imported_at) VALUES ($1, $2, now())`,
@@ -1094,7 +1110,7 @@ describe('WorkOS SSO', () => {
     );
     const subject = randomUUID();
     await seedMethod(accountId, 'workos', subject, undefined, importedConnection);
-    await authorityFixture.member(accountId, organization, 'member');
+    authorityFixture.member(accountId, organization, 'member');
     const identity = {
       subject,
       email,
@@ -1118,7 +1134,7 @@ describe('WorkOS SSO', () => {
     });
     expect(signedIn.result).toMatchObject({ outcome: 'signed_in', signedIn: { accountId } });
     // The identity provider still signs this person in after Web removed them.
-    await authorityFixture.removeMember(accountId, organization);
+    authorityFixture.removeMember(accountId, organization);
     const removed = await complete((await flow()).flow, {
       ...identity,
       workosOrganizationId: workosOrganization,
@@ -1134,9 +1150,12 @@ describe('WorkOS SSO', () => {
     const liveConnection = `conn_${randomBytes(6).toString('hex')}`;
     const firstDomain = `${randomBytes(4).toString('hex')}.example.org`;
     const secondDomain = `${randomBytes(4).toString('hex')}.example.org`;
-    await authorityFixture.connection(organization, { workosConnectionId: liveConnection, workosOrganizationId: workosOrganization });
-    await authorityFixture.domain(organization, firstDomain);
-    await authorityFixture.policy(organization, 'required');
+    authorityFixture.connection(organization, {
+      workosConnectionId: liveConnection,
+      workosOrganizationId: workosOrganization,
+    });
+    authorityFixture.domain(organization, firstDomain);
+    authorityFixture.policy(organization, 'required');
     const cached = memoizeSsoAuthority(authorityFixture.sso);
     const live = identityStoreProviderSignIn(new IdentityStore(app), cached, {
       freshSso: authorityFixture.sso,
@@ -1146,7 +1165,7 @@ describe('WorkOS SSO', () => {
       organizationId: workosOrganization,
       domains: [firstDomain],
     });
-    await authorityFixture.domain(organization, secondDomain);
+    authorityFixture.domain(organization, secondDomain);
     // A sync added a verified domain. The confirmation POST re-renders the card for what Web
     // answers now, and the start refuses the stale confirmation instead of starting WorkOS.
     expect(await live.ssoConnectionCard(liveConnection)).toMatchObject({
@@ -1181,14 +1200,17 @@ describe('WorkOS SSO', () => {
       [firstOrg, firstWorkosOrg, firstDomain, firstConnection],
       [secondOrg, secondWorkosOrg, secondDomain, secondConnection],
     ] as const) {
-      await authorityFixture.connection(org, { workosConnectionId: orgConnection, workosOrganizationId: workosOrganization });
-      await authorityFixture.domain(org, orgDomain);
-      await authorityFixture.policy(org, 'required');
+      authorityFixture.connection(org, {
+        workosConnectionId: orgConnection,
+        workosOrganizationId: workosOrganization,
+      });
+      authorityFixture.domain(org, orgDomain);
+      authorityFixture.policy(org, 'required');
     }
     const accountId = await insertAccount(owner);
     const subject = randomUUID();
     await seedMethod(accountId, 'workos', subject, undefined, firstConnection);
-    await authorityFixture.member(accountId, firstOrg, 'member');
+    authorityFixture.member(accountId, firstOrg, 'member');
     authorityFixture.member(accountId, secondOrg, 'member');
     // The browser signs in through the first organization's connection, so the session carries
     // that organization's WorkOS proof and activation marker.
@@ -1359,7 +1381,7 @@ describe('WorkOS SSO', () => {
     const accountId = await insertAccount(owner);
     const subject = randomUUID();
     await seedMethod(accountId, 'workos', subject, undefined, connection);
-    await authorityFixture.member(accountId, orgId, 'member');
+    authorityFixture.member(accountId, orgId, 'member');
     const signedIn = await complete(flow, {
       subject,
       email: `member@${domain}`,
@@ -1441,7 +1463,7 @@ describe('WorkOS SSO', () => {
   it('starts a CLI flow from the activation marker a preflight answered', async () => {
     const accountId = await insertAccount(owner);
     const session = await browserSession(accountId);
-    await authorityFixture.member(accountId, orgId, 'member');
+    authorityFixture.member(accountId, orgId, 'member');
     // The preflight derived the marker from the session and the organization before the session
     // held any proof; the signed continuation carries it to this start.
     const marker = localSsoActivation(session.id, orgId);
@@ -1461,7 +1483,6 @@ describe('WorkOS SSO', () => {
       ).result
     ).toEqual({ outcome: 'started', workosConnectionId: connection });
   });
-
 });
 
 describe('email sign-in', () => {
@@ -1582,7 +1603,10 @@ describe('email sign-in', () => {
     resetSsoAuthorityCache();
     const organization = randomUUID();
     const domain = `${randomBytes(4).toString('hex')}.example.org`;
-    await authorityFixture.connection(organization, { workosConnectionId: `conn_${randomBytes(6).toString('hex')}`, workosOrganizationId: `org_${randomBytes(6).toString('hex')}` });
+    authorityFixture.connection(organization, {
+      workosConnectionId: `conn_${randomBytes(6).toString('hex')}`,
+      workosOrganizationId: `org_${randomBytes(6).toString('hex')}`,
+    });
     const cached = memoizeSsoAuthority(authorityFixture.sso);
     const live = identityStoreProviderSignIn(new IdentityStore(app), cached, {
       freshSso: authorityFixture.sso,
@@ -1603,8 +1627,8 @@ describe('email sign-in', () => {
         clientIp: network.clientIp,
       })
     ).toMatchObject({ outcome: 'stored', withCode: true });
-    await authorityFixture.domain(organization, domain);
-    await authorityFixture.policy(organization, 'required');
+    authorityFixture.domain(organization, domain);
+    authorityFixture.policy(organization, 'required');
     expect(
       await live.verifyEmailCode({
         environment,

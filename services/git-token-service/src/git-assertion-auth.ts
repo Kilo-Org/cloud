@@ -238,7 +238,8 @@ export async function admitGitAssertion(
   request: Request,
   env: GitAssertionEnv,
   path: GitTokenRoute,
-  ctx?: ExecutionContext
+  ctx?: ExecutionContext,
+  options: { unenrolledFallback?: boolean } = {}
 ): Promise<Admission> {
   const acceptance = internalCredentialAcceptance(env.INTERNAL_CREDENTIAL_ACCEPT, {
     production: env.WORKER_ENV === 'production',
@@ -355,6 +356,7 @@ export async function admitGitAssertion(
     proof = await verifyGitUserAssertion(assertion, keys, {
       route: path,
       environment: environment.data,
+      expectedFallback: options.unenrolledFallback ? 'unenrolled' : undefined,
     });
   } catch {
     // A malformed assertion (wrong typ, bad header) rejects or throws; either way it is refused.

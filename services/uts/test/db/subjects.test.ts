@@ -225,13 +225,15 @@ async function syncSso(
   version: number,
   domains: string[] = []
 ) {
-  await authorityFixture.policy(orgId, 'required');
-  await authorityFixture.disconnect(orgId);
+  authorityFixture.policy(orgId, 'required');
+  authorityFixture.disconnect(orgId);
   for (const connection of connections)
-    await authorityFixture.connection(orgId, { workosConnectionId: connection, workosOrganizationId: workosOrg });
-  await authorityFixture.unverifyDomains(orgId);
-  for (const domain of domains)
-    await authorityFixture.domain(orgId, domain);
+    authorityFixture.connection(orgId, {
+      workosConnectionId: connection,
+      workosOrganizationId: workosOrg,
+    });
+  authorityFixture.unverifyDomains(orgId);
+  for (const domain of domains) authorityFixture.domain(orgId, domain);
   return { outcome: 'applied' as const };
 }
 
@@ -719,7 +721,10 @@ describe('credential removal authority', () => {
     const org = randomUUID();
     const workosOrg = `org_${randomUUID()}`;
     const connection = `conn_${randomUUID()}`;
-    await authorityFixture.connection(org, { workosConnectionId: connection, workosOrganizationId: workosOrg });
+    authorityFixture.connection(org, {
+      workosConnectionId: connection,
+      workosOrganizationId: workosOrg,
+    });
     const google = identity('google');
     const email = `${randomBytes(5).toString('hex')}@example.com`;
     const request = importRequest({
@@ -741,7 +746,7 @@ describe('credential removal authority', () => {
       },
     });
     expect(await importAccount(request)).toEqual({ outcome: 'imported' });
-    await authorityFixture.connectionStatus(connection, 'inactive');
+    authorityFixture.connectionStatus(connection, 'inactive');
     // The live authority serves no active connection for the organization, so the method proves
     // nothing and the removal leaves the account without a usable way back in.
     expect(
@@ -1695,8 +1700,8 @@ describe('uts.apply_subject_operation', () => {
     const accountId = await insertAccount(owner);
     const adminId = await insertAccount(owner);
     const orgId = randomUUID();
-    await authorityFixture.member(accountId, orgId, 'member');
-  authorityFixture.member(adminId, orgId, 'admin');
+    authorityFixture.member(accountId, orgId, 'member');
+    authorityFixture.member(adminId, orgId, 'admin');
     await owner.query(
       `INSERT INTO uts.org_bot_keys (org_id, created_by, name, token_hash, last_four, audience,
          scope, gate_pass_id, expires_at)
@@ -2082,8 +2087,8 @@ describe('round-2 review fixes', () => {
       const accountId = await insertAccount(owner);
       const adminId = await insertAccount(owner);
       const orgId = randomUUID();
-      await authorityFixture.member(accountId, orgId, 'member');
-  authorityFixture.member(adminId, orgId, 'admin');
+      authorityFixture.member(accountId, orgId, 'member');
+      authorityFixture.member(adminId, orgId, 'admin');
       await owner.query(
         `INSERT INTO uts.org_bot_keys (org_id, created_by, name, token_hash, last_four, audience,
            scope, gate_pass_id, expires_at)

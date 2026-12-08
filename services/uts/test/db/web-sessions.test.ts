@@ -818,9 +818,9 @@ describe('an organization-bound token from the browser session', () => {
 
   async function joinOrg(accountId: string, role: OrgRole, enforcement?: 'required') {
     const orgId = randomUUID();
-    await authorityFixture.member(accountId, orgId, role);
+    authorityFixture.member(accountId, orgId, role);
     if (enforcement !== undefined) {
-      await authorityFixture.policy(orgId, enforcement);
+      authorityFixture.policy(orgId, enforcement);
     }
     return orgId;
   }
@@ -979,7 +979,7 @@ describe('an organization-bound token from the browser session', () => {
         orgId,
       })
     ).toMatchObject({ outcome: 'issued' });
-    await authorityFixture.removeMember(accountId, orgId);
+    authorityFixture.removeMember(accountId, orgId);
     // The membership alone admitted the member before: every organization-bound step now refuses.
     expect((await mint(handle, ORG_SCOPE, orgId)).outcome).toBe('org_denied');
     expect((await exchange(code, token())).outcome).toBe('invalid_grant');

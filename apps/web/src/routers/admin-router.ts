@@ -6,6 +6,7 @@ import {
 } from '@/lib/trpc/admin-procedures';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { adminUtsAccountRouter } from './admin/uts-account-router';
+import { adminUtsRecoveryRouter } from './admin/uts-recovery-router';
 import { adminUtsSigningKeysRouter } from './admin/uts-signing-keys-router';
 import {
   enqueueUserAuthority,
@@ -695,6 +696,7 @@ export const adminRouter = createTRPCRouter({
     };
   }),
   utsAccount: adminUtsAccountRouter,
+  utsRecovery: adminUtsRecoveryRouter,
   signingKeys: adminUtsSigningKeysRouter,
   impactReferrals: adminImpactReferralsRouter,
   webhookTriggers: adminWebhookTriggersRouter,

@@ -120,9 +120,9 @@ async function membership(
   role: OrgRole,
   enforcement?: Parameters<AuthorityFixture['policy']>[1]
 ) {
-  await authorityFixture.member(accountId, orgId, role);
+  authorityFixture.member(accountId, orgId, role);
   if (enforcement !== undefined) {
-    await authorityFixture.policy(orgId, enforcement);
+    authorityFixture.policy(orgId, enforcement);
   }
 }
 
@@ -815,18 +815,21 @@ describe('org bot keys', () => {
       `UPDATE uts.org_bot_keys SET status = 'flagged', flagged_at = now() WHERE id = $1`,
       [key.id]
     );
-    await authorityFixture.member(admin.accountId, orgId, 'member');
+    authorityFixture.member(admin.accountId, orgId, 'member');
     expect((await account.createBotKey(botKeyInput(admin, orgId).input)).outcome).toBe(
       'not_org_admin'
     );
     expect(await account.keepBotKey({ environment, ...admin, orgId, keyId: key.id })).toBe(
       'not_org_admin'
     );
-    await authorityFixture.member(admin.accountId, orgId, 'admin');
+    authorityFixture.member(admin.accountId, orgId, 'admin');
     const connection = `conn_${randomUUID()}`;
     const workosOrganization = `org_${randomUUID()}`;
-    await authorityFixture.connection(orgId, { workosConnectionId: connection, workosOrganizationId: workosOrganization });
-    await authorityFixture.policy(orgId, 'required');
+    authorityFixture.connection(orgId, {
+      workosConnectionId: connection,
+      workosOrganizationId: workosOrganization,
+    });
+    authorityFixture.policy(orgId, 'required');
     expect((await account.createBotKey(botKeyInput(admin, orgId).input)).outcome).toBe(
       'org_sso_required'
     );

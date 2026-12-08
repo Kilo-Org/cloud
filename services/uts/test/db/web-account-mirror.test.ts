@@ -509,9 +509,12 @@ it('binds a WorkOS subject to the matching verified domain and connection', asyn
   const org = randomUUID();
   const externalOrg = `org_${randomUUID()}`;
   const connection = `conn_${randomUUID()}`;
-  await authorityFixture.connection(org, { workosConnectionId: connection, workosOrganizationId: externalOrg });
-  await authorityFixture.policy(org, 'required');
-  await authorityFixture.domain(org, 'company.example.test');
+  authorityFixture.connection(org, {
+    workosConnectionId: connection,
+    workosOrganizationId: externalOrg,
+  });
+  authorityFixture.policy(org, 'required');
+  authorityFixture.domain(org, 'company.example.test');
   const subject = randomUUID();
   const ssoAuthority = {
     app_organization_id: org,
@@ -556,7 +559,7 @@ it('binds a WorkOS subject to the matching verified domain and connection', asyn
   ).toEqual([{ workos_connection_id: connection }]);
   expect(authorityFixture.membershipsOf(snapshot.app_user_id)).toEqual([]);
   // Web is the authority the ports answer with; the import copies no membership of its own.
-  await authorityFixture.member(snapshot.app_user_id, org, 'member');
+  authorityFixture.member(snapshot.app_user_id, org, 'member');
   const methods = identityStoreProviderSignIn(
     new IdentityStore(await db.connect('uts_app_a')),
     authorityFixture.sso,
@@ -610,9 +613,12 @@ it('settles a required-policy credential removal from the WorkOS answers its pre
   const externalOrg = `org_${randomUUID()}`;
   const connection = `conn_${randomUUID()}`;
   const domain = `${randomUUID().slice(0, 8)}.company.test`;
-  await authorityFixture.connection(org, { workosConnectionId: connection, workosOrganizationId: externalOrg });
-  await authorityFixture.policy(org, 'required');
-  await authorityFixture.domain(org, domain);
+  authorityFixture.connection(org, {
+    workosConnectionId: connection,
+    workosOrganizationId: externalOrg,
+  });
+  authorityFixture.policy(org, 'required');
+  authorityFixture.domain(org, domain);
   const subject = randomUUID();
   const workos = {
     provider: 'workos' as const,
@@ -722,11 +728,7 @@ it('denies the ordinary login import proof and mirror write authority', async ()
     )
   ).resolves.toBe('42501');
   await expect(
-    sqlStateOf(() =>
-      ordinary.query(
-        `update uts.sign_in_methods set verified_email = null`
-      )
-    )
+    sqlStateOf(() => ordinary.query(`update uts.sign_in_methods set verified_email = null`))
   ).resolves.toBe('42501');
   await expect(
     sqlStateOf(() =>

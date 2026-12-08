@@ -66,7 +66,7 @@ const device = {
 async function member(role: UtsOrgRole) {
   const accountId = await insertAccount(owner);
   const orgId = randomUUID();
-  await authorityFixture.member(accountId, orgId, role);
+  authorityFixture.member(accountId, orgId, role);
   return { accountId, orgId };
 }
 
@@ -134,7 +134,7 @@ async function grantFor(accountId: string, orgId: string | null, scopes: string[
 }
 
 async function setRole(orgId: string, accountId: string, role: UtsOrgRole) {
-  await authorityFixture.member(accountId, orgId, role);
+  authorityFixture.member(accountId, orgId, role);
 }
 
 /** What the account has in the identity store: codes, sessions, grants and audit row types. */

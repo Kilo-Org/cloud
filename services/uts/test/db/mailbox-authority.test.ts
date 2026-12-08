@@ -523,9 +523,12 @@ it.each([false, true])(
     if (requiresSso) {
       const orgId = randomUUID();
       const connection = `conn_${randomUUID()}`;
-      await authorityFixture.policy(orgId, 'required');
-      await authorityFixture.connection(orgId, { workosConnectionId: connection, workosOrganizationId: `org_${randomUUID()}` });
-      await authorityFixture.domain(orgId, domain);
+      authorityFixture.policy(orgId, 'required');
+      authorityFixture.connection(orgId, {
+        workosConnectionId: connection,
+        workosOrganizationId: `org_${randomUUID()}`,
+      });
+      authorityFixture.domain(orgId, domain);
     }
     const primaryEmail = `account@${domain}`;
     const operationId = randomUUID();

@@ -175,7 +175,7 @@ describe('UTS runtime handles', () => {
   it('rejects a handle revoked while the live authority read was in flight', async () => {
     const accountId = await insertAccount(owner);
     const orgId = randomUUID();
-    await authorityFixture.member(accountId, orgId, 'member');
+    authorityFixture.member(accountId, orgId, 'member');
     const iat = Math.floor(Date.now() / 1000);
     const sessionId = `agent_${randomUUID()}`;
     const binding = {

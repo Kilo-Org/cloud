@@ -154,7 +154,7 @@ async function auditTypes(accountId: string) {
 }
 
 async function member(accountId: string, orgId: string) {
-  await authorityFixture.member(accountId, orgId, 'member');
+  authorityFixture.member(accountId, orgId, 'member');
 }
 
 const refresh = (grantId: string, token: string, jkt: Buffer, scopes: string[] | null = null) =>
@@ -503,7 +503,7 @@ describe('the home-widget exchange in an organization', () => {
     ).toEqual({ outcome: 'org_denied' });
     const ssoOrg = randomUUID();
     await member(parent.accountId, ssoOrg);
-    await authorityFixture.policy(ssoOrg, 'required');
+    authorityFixture.policy(ssoOrg, 'required');
     expect(
       await grants.exchangeHomeWidget(widgetExchange(parent, { orgId: ssoOrg }).input)
     ).toEqual({ outcome: 'org_denied' });

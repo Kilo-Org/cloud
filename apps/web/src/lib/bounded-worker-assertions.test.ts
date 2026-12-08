@@ -20,15 +20,25 @@ import {
 
 jest.mock('@/lib/integrations/platforms/github/forge-grant', () => ({
   GITHUB_USER_TOKEN_SCOPE: 'git-token-service:github-user-access-token',
-  boundGitHubForgeGrant: jest.fn(async () => 'bounded-grant'),
+  resolveGitHubForgeGrant: jest.fn(async () => ({ kind: 'bound', grantId: 'bounded-grant' })),
 }));
 
 jest.mock('@/lib/integrations/platforms/git-forge-grants', () => ({
   mintGitForgeToken: jest.fn(async () => ({ kind: 'ok', token: 'uts-bounded-proof' })),
+  isUnenrolledGitForgeFallbackEnabled: () => true,
+  logUnenrolledGitForgeFallback: () => {},
+  hasForgeGrantMetadataKey: (metadata: unknown, key: string) =>
+    typeof metadata === 'object' &&
+    metadata !== null &&
+    !Array.isArray(metadata) &&
+    Object.hasOwn(metadata, key),
 }));
 
 jest.mock('@/lib/integrations/platforms/bitbucket/code-review-grant', () => ({
-  liveBitbucketCodeReviewGrant: jest.fn(async () => ({ grantId: 'bounded-grant' })),
+  resolveBitbucketCodeReviewGrant: jest.fn(async () => ({
+    kind: 'bound',
+    grantId: 'bounded-grant',
+  })),
 }));
 
 jest.mock('@/lib/integrations/platforms/git-token-service-auth', () => {

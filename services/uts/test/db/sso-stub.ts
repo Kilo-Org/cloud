@@ -98,20 +98,28 @@ export class AuthorityFixture {
   connectionStatus(workosConnectionId: string, status: 'active' | 'inactive'): this {
     const connection = this.#connection(workosConnectionId);
     if (connection === undefined) throw new Error(`the fixture holds no ${workosConnectionId}`);
-    connection.status = status;
+    if (connection.status !== status) {
+      connection.status = status;
+      connection.selectedSsoActivation = randomUUID();
+    }
     return this;
   }
 
   /**
-   * A re-bound WorkOS connection: the organization's one connection now carries the new id, and
-   * keeps its WorkOS organization, status and activation marker.
+   * A re-bound WorkOS connection: the organization's one connection now carries the new id, keeps
+   * its WorkOS organization and status, and takes a new activation marker as a changed connection
+   * does.
    */
   replaceConnection(orgId: string, workosConnectionId: string): this {
     const [previous] = this.#activeConnections(orgId);
     if (previous === undefined) throw new Error(`the fixture holds no connection for ${orgId}`);
     const organization = this.#org(orgId);
     organization.connections.delete(previous.workosConnectionId);
-    organization.connections.set(workosConnectionId, { ...previous, workosConnectionId });
+    organization.connections.set(workosConnectionId, {
+      ...previous,
+      workosConnectionId,
+      selectedSsoActivation: randomUUID(),
+    });
     return this;
   }
 
@@ -131,14 +139,20 @@ export class AuthorityFixture {
   workosOrganization(workosConnectionId: string, workosOrganizationId: string): this {
     const connection = this.#connection(workosConnectionId);
     if (connection === undefined) throw new Error(`the fixture holds no ${workosConnectionId}`);
-    connection.workosOrganizationId = workosOrganizationId;
+    if (connection.workosOrganizationId !== workosOrganizationId) {
+      connection.workosOrganizationId = workosOrganizationId;
+      connection.selectedSsoActivation = randomUUID();
+    }
     return this;
   }
 
   /** Every connection of the organization now answers this WorkOS organization. */
   organizationAuthority(orgId: string, workosOrganizationId: string): this {
-    for (const connection of this.#org(orgId).connections.values())
+    for (const connection of this.#org(orgId).connections.values()) {
+      if (connection.workosOrganizationId === workosOrganizationId) continue;
       connection.workosOrganizationId = workosOrganizationId;
+      connection.selectedSsoActivation = randomUUID();
+    }
     return this;
   }
 
@@ -227,15 +241,11 @@ export class AuthorityFixture {
         ],
       }),
     };
-    const standIn = async (
-      _input: RequestInfo | URL,
-      init?: RequestInit
-    ): Promise<Response> => {
+    const standIn = async (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const body = UtsSsoResolveRequestSchema.or(UtsOrgsListRequestSchema).parse(
         JSON.parse(typeof init?.body === 'string' ? init.body : 'null')
       );
-      const answer =
-        'kind' in body ? await this.#resolve(body) : await this.#directory(body);
+      const answer = 'kind' in body ? await this.#resolve(body) : await this.#directory(body);
       return Response.json(answer);
     };
     return { binding, standIn: standIn as typeof fetch };
@@ -343,7 +353,9 @@ export class AuthorityFixture {
     appOrganizationId?: string;
   }): Promise<UtsOrgsListResponse> {
     const memberships = [...(this.#memberships.get(input.appUserId) ?? [])]
-      .filter(([orgId]) => input.appOrganizationId === undefined || orgId === input.appOrganizationId)
+      .filter(
+        ([orgId]) => input.appOrganizationId === undefined || orgId === input.appOrganizationId
+      )
       .sort(([left], [right]) => left.localeCompare(right));
     return {
       outcome: 'ok',

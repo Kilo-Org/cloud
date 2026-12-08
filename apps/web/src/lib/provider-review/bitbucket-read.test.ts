@@ -28,7 +28,10 @@ jest.mock('@/lib/integrations/platforms/bitbucket/workspace-access-token-reposit
 
 jest.mock('@/lib/integrations/platforms/bitbucket/code-review-grant', () => ({
   ...jest.requireActual('@/lib/integrations/platforms/bitbucket/code-review-grant'),
-  liveBitbucketCodeReviewGrant: jest.fn(async () => ({ grantId: 'grant-fixture' })),
+  resolveBitbucketCodeReviewGrant: jest.fn(async () => ({
+    kind: 'bound',
+    grantId: 'grant-fixture',
+  })),
 }));
 
 jest.mock('@/lib/integrations/platforms/git-forge-grants', () => ({
@@ -61,6 +64,7 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
                 displayName: 'Fixture',
                 workflowGrantId: '12345678-1234-4234-9234-123456789abc',
               },
+              createdByUserId: 'user_1',
             },
           ],
         }),

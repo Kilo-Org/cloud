@@ -13,7 +13,7 @@
 import 'server-only';
 
 import { z } from 'zod';
-import { and, eq, isNull, or, sql } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { platform_integrations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -21,7 +21,12 @@ import {
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { BitbucketWorkspaceAccessTokenMetadataSchema } from '@/lib/integrations/platforms/bitbucket/metadata';
-import { mintGitForgeToken } from '@/lib/integrations/platforms/git-forge-grants';
+import {
+  hasForgeGrantMetadataKey,
+  isUnenrolledGitForgeFallbackEnabled,
+  logUnenrolledGitForgeFallback,
+  mintGitForgeToken,
+} from '@/lib/integrations/platforms/git-forge-grants';
 import { TRPCError } from '@trpc/server';
 import {
   isNetworkFailure,
@@ -30,6 +35,7 @@ import {
   type ProviderReviewErrorKind,
 } from '@kilocode/app-shared/provider-review';
 import { BITBUCKET_WORKSPACE_ACCESS_TOKEN_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { toUnenrolledGitTokenPath } from '@kilocode/worker-utils/git-token-assertion';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
 import { gitTokenServiceAuth } from '@/lib/integrations/platforms/git-token-service-auth';
 import {
@@ -227,29 +233,30 @@ const BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUEST_TIMEOUT_MS = 30_000;
 const BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE = 'git-token-service:bitbucket.workspace-access-token';
 
 /**
- * The grant stored on the exact live workspace integration for the member who connected it.
- * The caller cannot select a different grant subject or use consent from another workspace.
+ * The grant state of the exact live workspace integration. The caller cannot select a different
+ * grant subject or use consent from another workspace.
+ *
+ * A metadata object without the `workflowGrantId` key never carried a binding: the connection
+ * never enrolled, so the caller (any member of the owning organization) may keep the pre-enrolment
+ * STS + Ed25519 assertion. A present key — malformed or mismatched, including a subject that is
+ * neither the connector nor the recorded consent subject — is refused.
  */
-async function readWorkspaceGrant(input: {
+async function resolveWorkspaceGrant(input: {
   userId: string;
   organizationId: string;
   integrationId: string;
   expectedWorkspace: BitbucketWorkspace;
-}): Promise<string | undefined> {
+}): Promise<{ kind: 'bound'; grantId: string } | { kind: 'unenrolled' } | { kind: 'refused' }> {
   const [row] = await db
     .select({
       metadata: platform_integrations.metadata,
+      createdByUserId: platform_integrations.created_by_user_id,
     })
     .from(platform_integrations)
     .where(
       and(
         eq(platform_integrations.id, input.integrationId),
         eq(platform_integrations.owned_by_organization_id, input.organizationId),
-        // The grant's recorded consent subject admits a manager who replaced the connector's token.
-        or(
-          eq(platform_integrations.created_by_user_id, input.userId),
-          sql`${platform_integrations.metadata}->>'workflowGrantSubjectId' = ${input.userId}`
-        ),
         eq(platform_integrations.platform_account_id, input.expectedWorkspace.uuid),
         eq(platform_integrations.platform_account_login, input.expectedWorkspace.slug),
         eq(platform_integrations.integration_status, 'active'),
@@ -262,7 +269,26 @@ async function readWorkspaceGrant(input: {
       )
     )
     .limit(1);
-  return BitbucketWorkspaceAccessTokenMetadataSchema.safeParse(row?.metadata).data?.workflowGrantId;
+  if (!row) return { kind: 'refused' };
+  const parsed = BitbucketWorkspaceAccessTokenMetadataSchema.safeParse(row.metadata);
+  if (!parsed.success) return { kind: 'refused' };
+  const hasGrantId = hasForgeGrantMetadataKey(row.metadata, 'workflowGrantId');
+  const hasSubject = hasForgeGrantMetadataKey(row.metadata, 'workflowGrantSubjectId');
+  if (!hasGrantId && !hasSubject) {
+    if (!isUnenrolledGitForgeFallbackEnabled()) return { kind: 'refused' };
+    logUnenrolledGitForgeFallback({
+      platform: 'bitbucket_workspace',
+      resourceId: input.integrationId,
+    });
+    return { kind: 'unenrolled' };
+  }
+  // A partial binding — a subject or a null tombstone without a grant — is never unenrolled.
+  if (!hasGrantId || parsed.data.workflowGrantId === undefined) return { kind: 'refused' };
+  // The connector's own token, or a manager's replacement recorded with its consent subject.
+  if (row.createdByUserId !== input.userId && parsed.data.workflowGrantSubjectId !== input.userId) {
+    return { kind: 'refused' };
+  }
+  return { kind: 'bound', grantId: parsed.data.workflowGrantId };
 }
 
 const BitbucketWorkspaceAccessTokenReleaseResultSchema = z.discriminatedUnion('status', [
@@ -357,29 +383,41 @@ export async function fetchBitbucketWorkspaceAccessToken(input: {
   });
 
   let response: Response;
+  let unenrolledFallback = false;
   try {
-    // Missing or refused consent ends the release without falling back.
-    const grantId = await readWorkspaceGrant(input);
-    if (!grantId) return { status: 'reconnect_required' };
-    const minted = await mintGitForgeToken({
-      grantId,
-      scope: BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE,
-      userId: input.userId,
-      org: input.organizationId,
-      destination: GIT_TOKEN_SERVICE_API_URL,
-    });
-    if (minted.kind === 'refused') return { status: 'reconnect_required' };
-    if (minted.kind !== 'ok') return { status: 'temporarily_unavailable' };
-    const utsBearer: string = minted.token;
+    // A refused grant state ends the release without falling back. A connection that never
+    // enrolled keeps the Web STS caller token plus the Ed25519 web user assertion.
+    const grant = await resolveWorkspaceGrant(input);
+    if (grant.kind === 'refused') return { status: 'reconnect_required' };
+    let utsBearer: string | undefined;
+    if (grant.kind === 'bound') {
+      const minted = await mintGitForgeToken({
+        grantId: grant.grantId,
+        scope: BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE,
+        userId: input.userId,
+        org: input.organizationId,
+        destination: GIT_TOKEN_SERVICE_API_URL,
+      });
+      if (minted.kind === 'refused') return { status: 'reconnect_required' };
+      if (minted.kind !== 'ok') return { status: 'temporarily_unavailable' };
+      utsBearer = minted.token;
+    } else {
+      unenrolledFallback = true;
+    }
     const { headers } = await gitTokenServiceAuth(
       BITBUCKET_WORKSPACE_ACCESS_TOKEN_RELEASE_PATH,
       input.userId,
       input.organizationId,
       body,
-      utsBearer
+      utsBearer,
+      { unenrolledFallback }
     );
     response = await fetch(
-      `${GIT_TOKEN_SERVICE_API_URL}${BITBUCKET_WORKSPACE_ACCESS_TOKEN_RELEASE_PATH}`,
+      `${GIT_TOKEN_SERVICE_API_URL}${
+        unenrolledFallback
+          ? toUnenrolledGitTokenPath(BITBUCKET_WORKSPACE_ACCESS_TOKEN_RELEASE_PATH)
+          : BITBUCKET_WORKSPACE_ACCESS_TOKEN_RELEASE_PATH
+      }`,
       {
         method: 'POST',
         headers: {

@@ -28,7 +28,6 @@ function mockedCreateGitHubEgressFetch(): jest.Mock {
     .createGitHubEgressFetch;
 }
 
-import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
 import { parseGithubListPullRequestsSummaryResponse } from '@/lib/github/open-pull-request-counts';
 
@@ -99,14 +98,9 @@ async function capturePullCountFailureWarning(response: Response): Promise<unkno
   }
 }
 
-it('rejects a malformed selected admin token before the GitHub request', async () => {
-  const originalReader = globalThis.__kilocodeServerSecretRead;
+it('rejects a malformed admin token before the GitHub request', async () => {
+  process.env.GITHUB_ADMIN_STATS_TOKEN = 'fixture-token\r\ninvalid';
   const fetchSpy = jest.spyOn(globalThis, 'fetch');
-  installServerSecretRead(
-    Object.assign(async () => 'fixture-token\r\ninvalid', {
-      fromSts: (name: string) => name === 'GITHUB_ADMIN_STATS_TOKEN',
-    })
-  );
   try {
     const { getKilocodeRepoOpenPullRequestCounts } = await importModule();
     await expect(getKilocodeRepoOpenPullRequestCounts()).rejects.toHaveProperty(
@@ -115,7 +109,6 @@ it('rejects a malformed selected admin token before the GitHub request', async (
     );
     expect(fetchSpy).not.toHaveBeenCalled();
   } finally {
-    globalThis.__kilocodeServerSecretRead = originalReader;
     fetchSpy.mockRestore();
   }
 });

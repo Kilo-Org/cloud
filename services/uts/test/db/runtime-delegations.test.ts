@@ -139,11 +139,7 @@ type Enrollment = {
 };
 
 async function enroll(input: Enrollment) {
-  const created = await workSources(
-    db.url('uts_app_a'),
-    context,
-    authorityFixture.ports
-  ).create({
+  const created = await workSources(db.url('uts_app_a'), context, authorityFixture.ports).create({
     environment,
     handleHash: input.hash,
     assertion: {
@@ -229,7 +225,7 @@ afterAll(async () => {
 async function selectedSso(accountId: string, orgId: string) {
   const connection = `conn_${randomUUID()}`;
   const organization = `org_${randomUUID()}`;
-  await authorityFixture.member(accountId, orgId, 'member');
+  authorityFixture.member(accountId, orgId, 'member');
   const { selectedSsoActivation } = authorityFixture.connection(orgId, {
     workosConnectionId: connection,
     workosOrganizationId: organization,
@@ -524,7 +520,7 @@ it('mints the organization catalog read only for a live organization worktree gr
      WHERE id=$1`,
     [session, randomHash()]
   );
-  await authorityFixture.member(account, orgId, 'member');
+  authorityFixture.member(account, orgId, 'member');
   const binding: WorktreeGrantBinding = {
     grantId: randomUUID(),
     ownerId: account,
@@ -1126,7 +1122,7 @@ it.each(
   const hash = randomHash();
   const org = job.organization ? randomUUID() : null;
   if (org) {
-    await authorityFixture.member(account, org, 'owner');
+    authorityFixture.member(account, org, 'owner');
   }
   await owner.query(
     `UPDATE uts.browser_sessions SET handle_hash=$2, handle_issued_at=now(), handle_auth_time=now(),
@@ -1175,12 +1171,7 @@ it.each(
   });
   const workspace = await automationWorkspaceId(binding);
   const id = workspace.slice('workspace_'.length);
-  const store = botRuntimeDelegations(
-    db.url('uts_app_a'),
-    context,
-    true,
-    authorityFixture.ports
-  );
+  const store = botRuntimeDelegations(db.url('uts_app_a'), context, true, authorityFixture.ports);
   let valid = true;
   const admissionEntered = Promise.withResolvers<void>();
   const releaseAdmission = Promise.withResolvers<void>();
@@ -1260,12 +1251,7 @@ it.each(
         config,
         sign: signRuntime,
         publish,
-        store: botRuntimeDelegations(
-          db.url('uts_app_a'),
-          context,
-          false,
-          authorityFixture.ports
-        ),
+        store: botRuntimeDelegations(db.url('uts_app_a'), context, false, authorityFixture.ports),
         validateLink: async () => 'invalid',
       },
     });
@@ -1759,11 +1745,11 @@ describe('Cloud Agent runtime delegation', () => {
     const orgId = randomUUID();
     const { id } = await issue(orgId);
     expect((await act(id, { bundle: rotatedBundle })).status).toBe(503);
-    await authorityFixture.policy(orgId, 'required');
+    authorityFixture.policy(orgId, 'required');
     expect((await act(id)).status).toBe(200);
     // The organization now serves a different WorkOS connection, so the delegation's stored proof
     // no longer names its live authority on either isolate.
-    await authorityFixture.replaceConnection(orgId, `conn_${randomUUID()}`);
+    authorityFixture.replaceConnection(orgId, `conn_${randomUUID()}`);
     await invalidGrant(await act(id, { bundle: cachedBundle }));
     await invalidGrant(await act(id, { bundle: rotatedBundle }));
   });

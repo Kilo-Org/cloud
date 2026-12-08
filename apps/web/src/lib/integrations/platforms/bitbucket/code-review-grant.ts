@@ -1,9 +1,13 @@
 import 'server-only';
 
 import { BITBUCKET_CODE_REVIEW_SCOPES } from '@kilocode/uts-contracts';
-import { bitbucket_code_review_grants } from '@kilocode/db/schema';
+import {
+  agent_configs,
+  bitbucket_code_review_grants,
+  platform_integrations,
+} from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, eq, exists, inArray, isNull, sql } from 'drizzle-orm';
 import { createGitForgeGrant, endBitbucketCodeReviewWorkflowGrant } from '../git-forge-grants';
 
 /** The Bitbucket workspace a code-review grant or token-service call is bound to. */
@@ -31,6 +35,87 @@ export async function liveBitbucketCodeReviewGrant(input: {
     )
     .limit(1);
   return row ?? null;
+}
+
+/** The repository a Code Reviewer read names, when the operation is repository-scoped. */
+export type BitbucketCodeReviewGrantRepository = {
+  repositoryUuid: string;
+  repositoryFullName: string;
+};
+
+export type BitbucketCodeReviewGrantResolution =
+  | { kind: 'bound'; grantId: string }
+  | { kind: 'revoked' }
+  | { kind: 'unenrolled' }
+  | { kind: 'refused' };
+
+/**
+ * The grant state for exactly this organization, integration and workspace: a live matching row is
+ * the binding. Any other row on the integration — revoked, or for another organization, workspace or
+ * revoked generation — means the integration carried a binding, so it is final and never falls back.
+ * Only an integration with no row at all may be unenrolled, and then only while the live integration
+ * and (for repository reads) the selection still admit the operation.
+ */
+export async function resolveBitbucketCodeReviewGrant(input: {
+  organizationId: string;
+  workspace: BitbucketCodeReviewWorkspaceIdentity;
+  repository?: BitbucketCodeReviewGrantRepository;
+}): Promise<BitbucketCodeReviewGrantResolution> {
+  const rows = await db
+    .select({
+      grantId: bitbucket_code_review_grants.grant_id,
+      organizationId: bitbucket_code_review_grants.organization_id,
+      workspaceUuid: bitbucket_code_review_grants.workspace_uuid,
+      revokedAt: bitbucket_code_review_grants.revoked_at,
+    })
+    .from(bitbucket_code_review_grants)
+    .where(eq(bitbucket_code_review_grants.platform_integration_id, input.workspace.integrationId));
+  const live = rows.find(
+    row =>
+      row.revokedAt === null &&
+      row.organizationId === input.organizationId &&
+      row.workspaceUuid === input.workspace.workspaceUuid
+  );
+  if (live) return { kind: 'bound', grantId: live.grantId };
+  if (rows.length > 0) return { kind: 'revoked' };
+
+  // Never enrolled: recheck the receiver's own admission so an enrollment, reconnect or repository
+  // deselection between the Web read and dispatch converges here too.
+  const repository = input.repository;
+  const selected =
+    repository &&
+    db
+      .select({ id: agent_configs.id })
+      .from(agent_configs)
+      .where(
+        and(
+          eq(agent_configs.owned_by_organization_id, input.organizationId),
+          eq(agent_configs.agent_type, 'code_review'),
+          eq(agent_configs.platform, 'bitbucket'),
+          eq(agent_configs.is_enabled, true),
+          sql`${agent_configs.config}->'selected_repository_ids' @> jsonb_build_array(${repository.repositoryUuid}::text)`
+        )
+      );
+  const [integration] = await db
+    .select({ id: platform_integrations.id })
+    .from(platform_integrations)
+    .where(
+      and(
+        eq(platform_integrations.id, input.workspace.integrationId),
+        eq(platform_integrations.owned_by_organization_id, input.organizationId),
+        eq(platform_integrations.platform, 'bitbucket'),
+        eq(platform_integrations.integration_type, 'workspace_access_token'),
+        eq(platform_integrations.integration_status, 'active'),
+        isNull(platform_integrations.auth_invalid_at),
+        eq(platform_integrations.platform_account_id, input.workspace.workspaceUuid),
+        eq(platform_integrations.platform_account_login, input.workspace.workspaceSlug),
+        repository &&
+          sql`${platform_integrations.repositories} @> jsonb_build_array(jsonb_build_object('id', ${repository.repositoryUuid}::text, 'full_name', ${repository.repositoryFullName}::text))`,
+        selected && exists(selected)
+      )
+    )
+    .limit(1);
+  return integration ? { kind: 'unenrolled' } : { kind: 'refused' };
 }
 
 export type BitbucketCodeReviewEnrollment =

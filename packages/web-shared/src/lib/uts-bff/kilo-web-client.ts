@@ -119,6 +119,9 @@ const ACCOUNT_MINT_SCOPES: ReadonlySet<string> = new Set([
   // that the admin console mints from the operator's own browser session and forwards to UTS
   // beside the `web` STS caller (`X-Uts-Staff-Authorization`).
   'uts:keys.revoke-kid',
+  // The credential-recovery clear's operator token: the same staff shape, minted from the
+  // operator's own browser session and forwarded to UTS beside the `web` STS caller.
+  'uts:recovery.clear',
   'kilo-api:organizations.mcp-guardrails.write',
   'kilo-chat:chat.use',
   'event-service:events.subscribe',

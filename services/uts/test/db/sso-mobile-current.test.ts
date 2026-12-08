@@ -49,8 +49,11 @@ it('matches mobile current through the store against an active, row-locked and r
     const orgId = randomUUID();
     const subject = await insertAccount(owner);
     const device = await insertDeviceSession(owner, subject, 'mobile');
-    await authorityFixture.connection(orgId, { workosConnectionId: 'conn_mobile', workosOrganizationId: 'org_mobile' });
-    await authorityFixture.member(subject, orgId, 'member');
+    authorityFixture.connection(orgId, {
+      workosConnectionId: 'conn_mobile',
+      workosOrganizationId: 'org_mobile',
+    });
+    authorityFixture.member(subject, orgId, 'member');
     const scope = KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE;
     const grantId = randomUUID();
     const proof = authorityFixture.connectionOf(orgId);
@@ -95,7 +98,7 @@ it('matches mobile current through the store against an active, row-locked and r
     await owner.query('select 1 from uts.refresh_grants where id = $1 for update', [grantId]);
     await expect(readCurrent(request)).rejects.toMatchObject({ sqlState: '55P03' });
     await owner.query('rollback');
-    await authorityFixture.removeMember(subject, orgId);
+    authorityFixture.removeMember(subject, orgId);
     expect(await readCurrent(request)).toEqual({ current: false });
   } finally {
     await Promise.all(cleanup);

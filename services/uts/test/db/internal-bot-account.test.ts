@@ -86,7 +86,7 @@ async function auditTypes(accountId: string) {
 
 async function reset() {
   for (const { userId } of BOTS) {
-    await authorityFixture.forgetMember(userId);
+    authorityFixture.forgetMember(userId);
     await owner.query('DELETE FROM uts.subject_tombstones WHERE subject = $1', [userId]);
     await owner.query('DELETE FROM uts.revocations WHERE subject_id = $1', [userId]);
     await owner.query('DELETE FROM uts.accounts WHERE id = $1', [userId]);
@@ -127,7 +127,7 @@ describe('uts.ensure_internal_bot_account', () => {
       BENCHMARK.userId,
       'benchmark-internal-bot@kilocode.internal',
     ]);
-    await authorityFixture.member(BENCHMARK.userId, other, 'owner');
+    authorityFixture.member(BENCHMARK.userId, other, 'owner');
     expect((await ensure(BENCHMARK.bot)).status).toBe(200);
     expect(await memberships(BENCHMARK.userId)).toEqual([{ orgId: other, role: 'owner' }]);
     expect(await memberships(WATCH.userId)).toEqual([]);

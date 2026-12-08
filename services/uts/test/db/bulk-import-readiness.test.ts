@@ -156,18 +156,21 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
     body: { outcome: 'refused', error: 'unverified_primary_email' },
   });
   const org = randomUUID();
-  await authorityFixture.policy(org, 'required');
-  await authorityFixture.domain(org, 'company.test');
+  authorityFixture.policy(org, 'required');
+  authorityFixture.domain(org, 'company.test');
   expect(await post(importPath, fixture('member@company.test'), importScope)).toEqual({
     status: 409,
     body: { outcome: 'refused', error: 'sso_authority_mismatch' },
   });
   const workosOrg = `org_${randomUUID()}`;
   const workosConnection = `conn_${randomUUID().replaceAll('-', '')}`;
-  await authorityFixture.connection(org, { workosConnectionId: workosConnection, workosOrganizationId: workosOrg });
+  authorityFixture.connection(org, {
+    workosConnectionId: workosConnection,
+    workosOrganizationId: workosOrg,
+  });
   const otherOrg = randomUUID();
-  await authorityFixture.policy(otherOrg, 'optional');
-  await authorityFixture.domain(otherOrg, 'other.test');
+  authorityFixture.policy(otherOrg, 'optional');
+  authorityFixture.domain(otherOrg, 'other.test');
   const workos = {
     ...fixture('member@other.test'),
     verified_identities: [
@@ -316,7 +319,6 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
 
 it('reads one request-scoped registration for the admitted bulk receiver', async () => {
   const context: WaitUntil = { waitUntil() {} };
-  const owner = await database.connectAsOwner();
   const { binding: stsBinding, standIn } = authorityFixture.sts();
   vi.spyOn(globalThis, 'fetch').mockImplementation(standIn);
   const config: UtsConfig = {
@@ -417,7 +419,6 @@ it('reads one request-scoped registration for the admitted bulk receiver', async
 
 it('keeps the GitLab legacy path on bulk until the registry names GitLab', async () => {
   const context: WaitUntil = { waitUntil() {} };
-  const owner = await database.connectAsOwner();
   const { binding: stsBinding, standIn } = authorityFixture.sts();
   vi.spyOn(globalThis, 'fetch').mockImplementation(standIn);
   const config: UtsConfig = {

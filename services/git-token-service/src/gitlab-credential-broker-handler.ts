@@ -42,8 +42,8 @@ export function createGitLabCredentialBroker(
 ): GitLabCredentialBroker {
   const credentialService = createGitLabCredentialService(env, ctx);
   return new GitLabCredentialBroker({
-    getEncryptedCredential: (actor, selector, workflowGrantId) =>
-      credentialService.getCredential(actor, selector, workflowGrantId),
+    getEncryptedCredential: (actor, selector, workflowGrantId, options) =>
+      credentialService.getCredential(actor, selector, workflowGrantId, options),
     hasProjectCredentialCandidates: (actor, integrationId) =>
       credentialService.hasProjectCredentialCandidates(actor, integrationId),
   });
@@ -55,13 +55,14 @@ export async function handleGitLabCredentialBrokerRequest(
   selector: GitLabCredentialBrokerRequest,
   ctx?: SecretsExecutionContext,
   workflowGrantId?: string,
-  options: { includeIdentity?: boolean } = {}
+  options: { includeIdentity?: boolean; unenrolledFallback?: boolean } = {}
 ) {
-  const { includeIdentity = false } = options;
+  const { includeIdentity = false, unenrolledFallback = false } = options;
   const result = await createGitLabCredentialBroker(env, ctx).resolveCredential(
     actor,
     selector,
-    workflowGrantId
+    workflowGrantId,
+    { unenrolledFallback }
   );
   if (result.status !== 'available') return result;
   return {

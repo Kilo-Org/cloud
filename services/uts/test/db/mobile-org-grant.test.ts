@@ -129,7 +129,7 @@ describe('mobile organization-bound grant', () => {
   it('issues, exchanges and refreshes with the organization and its narrow scopes', async () => {
     const accountId = await insertAccount(owner);
     const orgId = randomUUID();
-    await authorityFixture.member(accountId, orgId, 'member');
+    authorityFixture.member(accountId, orgId, 'member');
     const fixture = await issueCode(accountId, orgId);
     const { code, refresh } = exchange(fixture);
 
@@ -152,7 +152,7 @@ describe('mobile organization-bound grant', () => {
   it('stops when the membership ends', async () => {
     const accountId = await insertAccount(owner);
     const orgId = randomUUID();
-    await authorityFixture.member(accountId, orgId, 'member');
+    authorityFixture.member(accountId, orgId, 'member');
     const { code, refresh } = exchange(await issueCode(accountId, orgId));
     await grants.exchangeCode(code);
     authorityFixture.removeOrganizationMembers(orgId);
@@ -162,17 +162,17 @@ describe('mobile organization-bound grant', () => {
   it('stops when the organization requires SSO the grant did not use', async () => {
     const accountId = await insertAccount(owner);
     const orgId = randomUUID();
-    await authorityFixture.member(accountId, orgId, 'member');
+    authorityFixture.member(accountId, orgId, 'member');
     const { code, refresh } = exchange(await issueCode(accountId, orgId));
     await grants.exchangeCode(code);
-    await authorityFixture.policy(orgId, 'required');
+    authorityFixture.policy(orgId, 'required');
     expect(await grants.refreshFirstParty(refresh)).toEqual({ outcome: 'invalid_grant' });
   });
 
   it('keeps the selected-organization pending read a browser sign-in grant', async () => {
     const accountId = await insertAccount(owner);
     const orgId = randomUUID();
-    await authorityFixture.member(accountId, orgId, 'member');
+    authorityFixture.member(accountId, orgId, 'member');
     const scopes = [KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE];
     const code = token();
     const result = await grants.issueCode({

@@ -56,7 +56,7 @@ beforeAll(async () => {
     ACCOUNT,
     `${randomBytes(4).toString('hex')}-sandbox@example.com`,
   ]);
-  await authorityFixture.member(ACCOUNT, ORG, 'member');
+  authorityFixture.member(ACCOUNT, ORG, 'member');
 });
 
 function input(overrides: Partial<SandboxGrantInput> = {}): SandboxGrantInput {
@@ -419,7 +419,7 @@ describe('sandbox grant issue and mint', () => {
       'user-data-export:exports.download',
     ];
     const orgId = randomUUID();
-    await authorityFixture.member(ACCOUNT, orgId, 'member');
+    authorityFixture.member(ACCOUNT, orgId, 'member');
     const roleScope = 'ai-attribution:identity.read';
     const issued = await store.issue(input({ orgId, scopes: [roleScope] }));
     if (issued.outcome !== 'issued') throw new Error('expected issued');
@@ -442,7 +442,7 @@ describe('sandbox grant issue and mint', () => {
       'UPDATE uts.sandbox_grants SET allowed_scopes = ARRAY[$2::text] WHERE id = $1',
       [issued.grantId, roleScope]
     );
-    await authorityFixture.member(ACCOUNT, orgId, 'billing_manager');
+    authorityFixture.member(ACCOUNT, orgId, 'billing_manager');
     expect(await store.issue(input({ orgId, scopes: [roleScope] }))).toEqual({
       outcome: 'scope_denied',
     });

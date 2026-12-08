@@ -84,7 +84,7 @@ async function sessionFor(accountId: string, handleValue = handle()) {
 
 async function member(role: OrgRole = 'member') {
   const accountId = await insertAccount(owner);
-  await authorityFixture.member(accountId, ORG, role);
+  authorityFixture.member(accountId, ORG, role);
   return accountId;
 }
 
@@ -147,9 +147,9 @@ it('retires only the named Bitbucket grant, refuses the next mint and republishe
     grants.revokeBitbucketCodeReview({ ...revoke, grantId: unrelated.grantId })
   ).resolves.toEqual([]);
   await expect(grants.mint(mint)).resolves.toMatchObject({ outcome: 'issued', subjectId: manager });
-  await authorityFixture.member(manager, ORG, 'member');
+  authorityFixture.member(manager, ORG, 'member');
   await expect(grants.mint(mint)).resolves.toEqual({ outcome: 'membership_denied' });
-  await authorityFixture.member(manager, ORG, 'owner');
+  authorityFixture.member(manager, ORG, 'owner');
   await expect(grants.mint(mint)).resolves.toMatchObject({ outcome: 'issued' });
   const entries = await grants.revokeBitbucketCodeReview(revoke);
   expect(entries).toMatchObject([{ kind: 'workflow_grant', id: grantId }]);
@@ -194,8 +194,8 @@ describe('uts.create_workflow_grant', () => {
     const session = await sessionFor(accountId);
     const connection = `conn_${randomUUID()}`;
     const workosOrg = `org_${randomUUID()}`;
-    await authorityFixture.member(accountId, org, 'member');
-    await authorityFixture.policy(org, 'required');
+    authorityFixture.member(accountId, org, 'member');
+    authorityFixture.policy(org, 'required');
     const other = authorityFixture.connection(otherOrg, {
       workosConnectionId: connection,
       workosOrganizationId: workosOrg,
@@ -333,7 +333,7 @@ describe('uts.mint_workflow_token', () => {
 
     const second = await member();
     const secondGrant = await liveGrant(second, { orgId: ORG });
-    await authorityFixture.forgetMember(second);
+    authorityFixture.forgetMember(second);
     expect((await mint(second, secondGrant)).outcome).toBe('membership_denied');
 
     const third = await member();

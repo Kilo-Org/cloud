@@ -62,10 +62,13 @@ it('returns exactly one ticket to two queued Drizzle writers', async () => {
   await owner.query('SELECT ticket_hash FROM uts.tickets WHERE ticket_hash = $1 FOR UPDATE', [
     hash,
   ]);
-  const first = identityStoreTickets(
-    new IdentityStore(racers[0]),
-    authorityFixture.ports
-  ).redeem('development', hash, 'cloud-agent-preview', 'preview', '/fixture');
+  const first = identityStoreTickets(new IdentityStore(racers[0]), authorityFixture.ports).redeem(
+    'development',
+    hash,
+    'cloud-agent-preview',
+    'preview',
+    '/fixture'
+  );
   let second: Promise<unknown> | undefined;
   try {
     await waitForLock(pids[0]);

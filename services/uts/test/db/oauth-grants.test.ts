@@ -240,7 +240,7 @@ describe('authorization codes', () => {
   it('issues, exchanges and refreshes an open-organization extension grant without SSO', async () => {
     const accountId = await insertAccount(owner);
     const orgId = randomUUID();
-    await authorityFixture.member(accountId, orgId, 'member');
+    authorityFixture.member(accountId, orgId, 'member');
     const jkt = randomBytes(32);
     const redirectUri = `https://${'a'.repeat(32)}.chromiumapp.org/kilo-account`;
     const code = token();
@@ -354,8 +354,8 @@ describe('authorization codes', () => {
     expect(await grants.issueCode({ ...base, accountId: member, orgId })).toEqual({
       outcome: 'access_denied',
     });
-    await authorityFixture.member(member, orgId, 'member');
-    await authorityFixture.policy(orgId, 'required');
+    authorityFixture.member(member, orgId, 'member');
+    authorityFixture.policy(orgId, 'required');
     expect(await grants.issueCode({ ...base, accountId: member, orgId })).toEqual({
       outcome: 'access_denied',
     });
@@ -828,10 +828,13 @@ describe('first-party refresh', () => {
     const authTime = new Date();
     const scopes = [KILO_API_UTS_SCOPES.permissionPolicyRead];
     const amr = ['sso'] as const;
-    await authorityFixture.member(accountId, orgId, 'member');
-    await authorityFixture.policy(orgId, 'required');
-    await authorityFixture.connection(orgId, { workosConnectionId: connection, workosOrganizationId: workosOrg });
-    await authorityFixture.domain(orgId, `${randomUUID()}.example.org`);
+    authorityFixture.member(accountId, orgId, 'member');
+    authorityFixture.policy(orgId, 'required');
+    authorityFixture.connection(orgId, {
+      workosConnectionId: connection,
+      workosOrganizationId: workosOrg,
+    });
+    authorityFixture.domain(orgId, `${randomUUID()}.example.org`);
     await owner.query(
       `INSERT INTO uts.browser_sessions (id, account_id, token_hash, auth_time, amr, idle_expires_at, expires_at) VALUES ($1, $2, $3, $4, '{sso}', now() + interval '1 day', now() + interval '2 days')`,
       [browserSessionId, accountId, randomBytes(32), authTime]
@@ -856,7 +859,12 @@ describe('first-party refresh', () => {
     await owner.query(
       `UPDATE uts.browser_sessions SET sso_connection_id = $2, sso_organization_id = $3,
          selected_sso_activation = $4 WHERE id = $1`,
-      [browserSessionId, proof.workosConnectionId, proof.workosOrganizationId, proof.selectedSsoActivation]
+      [
+        browserSessionId,
+        proof.workosConnectionId,
+        proof.workosOrganizationId,
+        proof.selectedSsoActivation,
+      ]
     );
     const issue = () =>
       issueFirstPartyCode(accountId, { browserSessionId, orgId, authTime, amr }, scopes);
@@ -870,7 +878,7 @@ describe('first-party refresh', () => {
       refreshToken: exchanged.refreshToken,
     };
     expect(await refresh(grant)).toMatchObject({ outcome: 'issued', orgId, scopes });
-    await authorityFixture.organizationAuthority(orgId, `org_${randomUUID()}`);
+    authorityFixture.organizationAuthority(orgId, `org_${randomUUID()}`);
     expect(await grants.exchangeCode(exchangeInput(pending))).toMatchObject({
       outcome: 'invalid_grant',
     });
@@ -886,12 +894,15 @@ describe('first-party refresh', () => {
     const browserSessionId = randomUUID();
     const authTime = new Date();
     const scopes = [KILO_API_UTS_SCOPES.permissionPolicyRead];
-    await authorityFixture.member(accountId, orgId, 'member');
-    await authorityFixture.connection(orgId, { workosConnectionId: connection, workosOrganizationId: workosOrg });
+    authorityFixture.member(accountId, orgId, 'member');
+    authorityFixture.connection(orgId, {
+      workosConnectionId: connection,
+      workosOrganizationId: workosOrg,
+    });
     // The issue path reads the same required policy through the mirror port, so the code records
     // the browser session's proof; the exchange then re-checks it against the live authority.
-    await authorityFixture.policy(orgId, 'required');
-    await authorityFixture.domain(orgId, domain);
+    authorityFixture.policy(orgId, 'required');
+    authorityFixture.domain(orgId, domain);
     await owner.query(
       `INSERT INTO uts.browser_sessions (id, account_id, token_hash, auth_time, amr, idle_expires_at, expires_at)
        VALUES ($1, $2, $3, $4, '{sso}', now() + interval '1 day', now() + interval '2 days')`,
@@ -902,7 +913,12 @@ describe('first-party refresh', () => {
       `UPDATE uts.browser_sessions SET sso_connection_id = $2,
          sso_organization_id = $3, selected_sso_activation = $4
        WHERE id = $1`,
-      [browserSessionId, secondProof.workosConnectionId, secondProof.workosOrganizationId, secondProof.selectedSsoActivation]
+      [
+        browserSessionId,
+        secondProof.workosConnectionId,
+        secondProof.workosOrganizationId,
+        secondProof.selectedSsoActivation,
+      ]
     );
     // The live authority an organization with two connections answers: both serve its policy.
     const connections = [connection];
@@ -967,10 +983,13 @@ describe('first-party refresh', () => {
     const connection = `conn_${randomUUID()}`;
     const workosOrg = `org_${randomUUID()}`;
     const domain = `${randomUUID().slice(0, 8)}.example.org`;
-    await authorityFixture.member(accountId, orgId, 'member');
-    await authorityFixture.connection(orgId, { workosConnectionId: connection, workosOrganizationId: workosOrg });
-    await authorityFixture.domain(orgId, domain);
-    await authorityFixture.policy(orgId, 'required');
+    authorityFixture.member(accountId, orgId, 'member');
+    authorityFixture.connection(orgId, {
+      workosConnectionId: connection,
+      workosOrganizationId: workosOrg,
+    });
+    authorityFixture.domain(orgId, domain);
+    authorityFixture.policy(orgId, 'required');
     const device = await owner.query<{ id: string }>(
       `INSERT INTO uts.device_sessions (account_id, client_class, device_label, platform, auth_time, amr)
        VALUES ($1, 'desktop', 'hold fence', 'linux', now(), '{passkey}') RETURNING id`,
@@ -1259,7 +1278,7 @@ describe('first-party refresh', () => {
 
     const memberId = await insertAccount(owner);
     const orgId = randomUUID();
-    await authorityFixture.member(memberId, orgId, 'member');
+    authorityFixture.member(memberId, orgId, 'member');
     const fixture = await issueFirstPartyCode(memberId, { orgId });
     const input = exchangeInput(fixture);
     const exchanged = await grants.exchangeCode(input);
@@ -1597,7 +1616,7 @@ describe('introspection', () => {
   it('rechecks a first-party organization grant against its membership before answering', async () => {
     const accountId = await insertAccount(owner);
     const orgId = randomUUID();
-    await authorityFixture.member(accountId, orgId, 'member');
+    authorityFixture.member(accountId, orgId, 'member');
     const jkt = randomBytes(32);
     const redirectUri = `https://${'a'.repeat(32)}.chromiumapp.org/kilo-account`;
     const code = token();

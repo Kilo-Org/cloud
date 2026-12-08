@@ -396,7 +396,6 @@ export const SignInFlowRowSchema = z.strictObject({
   intent: z.enum(enums.SIGN_IN_INTENTS),
   link_session_id: uuid.nullable(),
   gate_pass_id: uuid.nullable(),
-  sso_connection_id: uuid.nullable(),
   return_to: z.string(),
   created_at: timestamp,
   expires_at: timestamp,

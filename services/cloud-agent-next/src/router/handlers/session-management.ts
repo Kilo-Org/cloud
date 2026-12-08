@@ -37,6 +37,11 @@ import type { CloudAgentSessionState } from '../../persistence/types.js';
 import type { ControlPlaneSessionMetadataSummary } from '../../control-plane/session/session-do.js';
 import type { MessageResultRPCResponse } from '../../session/message-result.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
+import {
+  getSandboxSelectionCapabilities,
+  isSandboxAllocationAvailable,
+} from '../../sandbox-selection.js';
+import { CODE_REVIEW_PLATFORM } from '../../session-identity.js';
 import { authorizeBotExecution } from './session-execution.js';
 import { getPgDb } from '../../db/pg.js';
 import { cli_sessions_v2, organization_memberships, organizations } from '@kilocode/db/schema';
@@ -834,6 +839,45 @@ export function createSessionManagementHandlers() {
               }
             })();
 
+          const storedAllocation = metadata.workspace?.sandboxAllocation;
+          // Continuation reuses only compute the owner can still select. The
+          // default placement needs no check, and a non-review session has no
+          // review allocation to authorize.
+          const isCodeReviewSession =
+            metadata.identity.billingOrigin === CODE_REVIEW_PLATFORM ||
+            metadata.identity.createdOnPlatform === CODE_REVIEW_PLATFORM;
+          let sandboxAllocationAuthorized: boolean | undefined;
+          if (isCodeReviewSession) {
+            if (storedAllocation === undefined) {
+              sandboxAllocationAuthorized = true;
+            } else {
+              try {
+                const capabilities = await getSandboxSelectionCapabilities(
+                  env,
+                  {
+                    userId: metadata.identity.userId,
+                    ...(metadata.identity.orgId === undefined
+                      ? {}
+                      : { orgId: metadata.identity.orgId }),
+                  },
+                  {
+                    ...(metadata.repository === undefined
+                      ? {}
+                      : { repositoryType: metadata.repository.type }),
+                    capability: 'review',
+                    ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
+                  }
+                );
+                sandboxAllocationAuthorized = isSandboxAllocationAvailable(
+                  capabilities,
+                  storedAllocation
+                );
+              } catch {
+                sandboxAllocationAuthorized = false;
+              }
+            }
+          }
+
           return {
             cloudAgentSessionId: sessionId,
             sandboxId,
@@ -841,6 +885,8 @@ export function createSessionManagementHandlers() {
             executionHealth,
             activeExecutionId: activeExecutionId ?? undefined,
             activeExecutionStatus,
+            ...(storedAllocation === undefined ? {} : { sandboxAllocation: storedAllocation }),
+            ...(sandboxAllocationAuthorized === undefined ? {} : { sandboxAllocationAuthorized }),
           };
         });
       }),

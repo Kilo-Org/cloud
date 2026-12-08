@@ -9,7 +9,6 @@ import { DurableObject } from 'cloudflare:workers';
 import {
   CloudAgentNextBillingError,
   CloudAgentNextError,
-  type CloudAgentPrepareSessionInput,
   type CloudAgentSessionHealthOutput,
   type CloudAgentTerminalReason,
 } from '@kilocode/worker-utils';
@@ -23,8 +22,10 @@ import type {
   ReviewAgentsConfig,
 } from './types';
 import { InternalStatusResponseSchema } from './types';
+import { normalizeSandboxAllocation } from '@kilocode/worker-utils/sandbox-allocation';
 import { doNameForAttempt } from './do-name';
 import { readCodeReviewInfraSecret } from './secrets';
+import { buildPrepareSessionInput } from './prepare-session-input';
 import {
   createCloudAgentNextCaller,
   type CloudAgentNextCaller,
@@ -1474,18 +1475,18 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
         : bitbucketCloudReviewSkillAttached
           ? [BITBUCKET_CLOUD_REVIEW_SKILL]
           : undefined;
-      const prepareInput: CloudAgentPrepareSessionInput = {
-        ...sessionInput,
+      const prepareInput = buildPrepareSessionInput({
+        sessionInput,
         prompt: skillCue ? `${skillCue}\n\n${sessionInput.prompt}` : sessionInput.prompt,
-        runtimeSkills,
-        createdOnPlatform: 'code-review' as const,
+        ...(runtimeSkills === undefined ? {} : { runtimeSkills }),
         callbackTarget,
-      };
+      });
 
       console.log('[CodeReviewOrchestrator] Calling prepareSession', {
         reviewId: this.state.reviewId,
         callbackUrl: callbackTarget.url,
         createdOnPlatform: prepareInput.createdOnPlatform,
+        sandboxAllocation: prepareInput.sandboxAllocation ?? null,
         skipBalanceCheck: this.state.skipBalanceCheck,
         githubCloudReviewSkill: {
           attached: githubCloudReviewSkillAttached,
@@ -1684,6 +1685,37 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
           executionHealth: health.executionHealth,
           activeExecutionId: health.activeExecutionId,
         });
+        await this.runFreshCloudAgentNextFallback(previousSessionId);
+        return;
+      }
+
+      // A continuation stays on the previous sandbox, so it may reuse the
+      // session only while the review's compute choice still matches that
+      // sandbox and the owner may still select it. The default placement is
+      // always authorized; an older Worker that reports neither field is
+      // reused only on that default path.
+      const effectiveAllocation =
+        this.state.sessionInput.sandboxAllocation === undefined
+          ? undefined
+          : normalizeSandboxAllocation(this.state.sessionInput.sandboxAllocation);
+      const storedAllocation =
+        health.sandboxAllocation === undefined
+          ? undefined
+          : normalizeSandboxAllocation(health.sandboxAllocation);
+      const placementMatches = storedAllocation === effectiveAllocation;
+      const allocationAuthorized =
+        effectiveAllocation === undefined || health.sandboxAllocationAuthorized === true;
+      if (!placementMatches || !allocationAuthorized) {
+        console.warn(
+          '[CodeReviewOrchestrator] Previous session placement changed or is no longer authorized',
+          {
+            reviewId: this.state.reviewId,
+            previousCloudAgentSessionId: previousSessionId,
+            storedAllocation: storedAllocation ?? null,
+            effectiveAllocation: effectiveAllocation ?? null,
+            allocationAuthorized,
+          }
+        );
         await this.runFreshCloudAgentNextFallback(previousSessionId);
         return;
       }

@@ -2,8 +2,15 @@ import { randomUUID } from 'node:crypto';
 import { SignJWT } from 'jose';
 import { TRPC_ERROR_CODES_BY_KEY } from '@trpc/server/rpc';
 import type { User } from '@kilocode/db/schema';
-import { getSandboxAllocationRequest } from '@kilocode/worker-utils/sandbox-allocation';
-import { loadSandboxCapabilities } from './sandbox-allocation-offers';
+import {
+  SELECTABLE_SANDBOX_ALLOCATIONS,
+  getSandboxAllocationRequest,
+} from '@kilocode/worker-utils/sandbox-allocation';
+import { CODE_REVIEW_SANDBOX_ALLOCATIONS } from '@kilocode/db/schema-types';
+import {
+  assertReviewAllocationOffered,
+  loadSandboxCapabilities,
+} from './sandbox-allocation-offers';
 
 const mockMint = jest.fn();
 const mockSetup = jest.fn();
@@ -248,4 +255,28 @@ it('rejects a Worker answer that is not an offers document', async () => {
     code: 'SERVICE_UNAVAILABLE',
   });
   expect(mockLegacyMint).not.toHaveBeenCalled();
+});
+
+describe('assertReviewAllocationOffered', () => {
+  it('keeps the stored review allocation list equal to the Cloud Agent catalog', () => {
+    expect([...CODE_REVIEW_SANDBOX_ALLOCATIONS]).toEqual([...SELECTABLE_SANDBOX_ALLOCATIONS]);
+  });
+
+  it('accepts an allocation the owner is offered', () => {
+    expect(() =>
+      assertReviewAllocationOffered(capabilities, 'cloudflare-containers-standard-3', 'github')
+    ).not.toThrow();
+  });
+
+  it('refuses an allocation the owner is no longer offered', () => {
+    expect(() => assertReviewAllocationOffered(capabilities, 'aws-ec2-8g', 'github')).toThrow(
+      'This sandbox allocation is no longer offered'
+    );
+  });
+
+  it('refuses an unselectable legacy key', () => {
+    expect(() =>
+      assertReviewAllocationOffered(capabilities, 'cloudflare-single', 'github')
+    ).toThrow('This sandbox allocation is no longer offered');
+  });
 });

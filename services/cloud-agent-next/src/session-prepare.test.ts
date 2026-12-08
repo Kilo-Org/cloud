@@ -2550,3 +2550,27 @@ describe('schema validation', () => {
     ).toBe(false);
   });
 });
+
+describe('prepareSession code-review allocation provenance', () => {
+  const orgId = '00000000-0000-4000-8000-000000000101';
+
+  it('rejects an allocation with code-review origin from a public caller', async () => {
+    const caller = appRouter.createCaller(createInternalApiContext({ skipBalanceCheck: true }));
+
+    await expect(
+      caller.prepareSession({
+        prompt: 'Test prompt',
+        mode: 'code',
+        model: 'claude-3',
+        githubRepo: 'acme/repo',
+        kilocodeOrganizationId: orgId,
+        sandboxAllocation: 'cloudflare-containers-standard-3',
+        createdOnPlatform: 'code-review',
+      })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'Sandbox allocation cannot be combined with code review',
+    });
+    expect(createCliSessionMock).not.toHaveBeenCalled();
+  });
+});

@@ -155,17 +155,45 @@ describe('selectControlPlaneSandbox', () => {
     expect(decision.sandboxKind).toBe('code-review');
   });
 
-  it('rejects an explicit allocation combined with code-review routing', async () => {
-    await expect(
-      selectControlPlaneSandbox({
+  it.each([
+    ['cloudflare-containers-standard-4', 'cloudflare-containers', 'isolated-small'],
+    ['aws-ec2-16g', 'aws-ec2', 'isolated-small'],
+    ['vercel-large', 'vercel', 'isolated-small'],
+  ] as const)(
+    'places a code review on its chosen %s allocation as a normal placed sandbox',
+    async (allocation, provider, idClass) => {
+      const decision = await selectControlPlaneSandbox({
         env: {},
         sessionId: SESSION_ID,
         userId: 'user-1',
         codeReview: true,
-        sandboxAllocation: 'cloudflare-containers-standard-3',
-        requestedAllocation: 'cloudflare-single',
+        sandboxAllocation: allocation,
+        requestedAllocation: allocation,
+      });
+
+      expect(decision.provider).toBe(provider);
+      expect(decision.sandboxKind).toBe('isolated');
+      expect(
+        resolveSandboxIdClass({ sandboxId: decision.sandboxId, sandboxKind: decision.sandboxKind })
+      ).toBe(idClass);
+    }
+  );
+
+  it('bills a code review on a Cloudflare container size in that size class', () => {
+    expect(() =>
+      assertSandboxBillingAllocation('SandboxContainersStandard4', {
+        ...billingInput('isolated'),
+        sandboxKind: 'isolated',
+        metadata: { origin: 'code-review' },
       })
-    ).rejects.toThrow('specialized');
+    ).not.toThrow();
+    expect(() =>
+      assertSandboxBillingAllocation('SandboxContainersCodeReview', {
+        ...billingInput('isolated'),
+        sandboxKind: 'isolated',
+        metadata: { origin: 'code-review' },
+      })
+    ).toThrow('incompatible sandbox ID');
   });
 });
 

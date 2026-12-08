@@ -47,6 +47,11 @@ import {
   ReviewGuidelineSourceRepositoriesSchema,
   type CodeReviewCouncilConfig,
 } from '@kilocode/db/schema-types';
+import { sandboxAllocationSchema } from '@kilocode/worker-utils/sandbox-allocation';
+import {
+  assertReviewAllocationOffered,
+  loadSandboxCapabilities,
+} from '@/lib/cloud-agent-next/sandbox-allocation-offers';
 import { isCouncilActive } from '@kilocode/worker-utils/code-review-council';
 import { settleFailedCodeReviewWrite } from '@/lib/code-reviews/settle-failed-selection';
 import { PLATFORM } from '@/lib/integrations/core/constants';
@@ -227,6 +232,11 @@ const PatchReviewConfigInputSchema = OrganizationIdInputSchema.extend({
   gateThreshold: z.enum(['off', 'all', 'warning', 'critical']).optional(),
   council: CodeReviewCouncilConfigSchema.nullable().optional(),
   councilEnabledRepositoryIds: z.array(z.union([z.number(), z.string()])).optional(),
+  // Compute allocation this platform's reviews run on. `null` clears to the
+  // dedicated Kilo review container; omission preserves the stored value.
+  // Every catalog key is accepted so a retired one is refused with the
+  // picker's reason instead of a bare enum error.
+  sandboxAllocation: sandboxAllocationSchema.nullable().optional(),
   // GitLab-specific: only consulted when `selectedRepositoryIds` or
   // `selectedRepositoryDelta` is also present in the patch.
   autoConfigureWebhooks: z.boolean().optional(),
@@ -683,6 +693,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           skipBotPullRequests: true,
           autoResolveFixedThreads: false,
           reviewMemoryEnabled: false,
+          sandboxAllocation: null,
           actionRequired: null,
         };
       }
@@ -734,6 +745,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
         council: cfg.council ?? null,
         councilEnabledRepositoryIds: cfg.council_enabled_repository_ids ?? [],
         reviewMemoryEnabled: isBitbucket ? false : getReviewMemoryEnabledFromConfig(config.config),
+        sandboxAllocation: cfg.sandbox_allocation ?? null,
         actionRequired: getCodeReviewActionRequiredState(config),
       };
     }),
@@ -757,9 +769,11 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           : repositoryModeForPlatform(platform, input.repositorySelectionMode);
 
         const previousConfig = await getAgentConfig(input.organizationId, 'code_review', platform);
-        const previousRepoIds =
-          (previousConfig?.config as CodeReviewAgentConfig | undefined)?.selected_repository_ids ||
-          [];
+        const previousConfigValues = previousConfig?.config as CodeReviewAgentConfig | undefined;
+        const previousRepoIds = previousConfigValues?.selected_repository_ids || [];
+        // The full save never edits compute; a scope save must carry the stored
+        // choice forward or the Bitbucket full save would clear it.
+        const previousSandboxAllocation = previousConfigValues?.sandbox_allocation ?? null;
         let selectedRepositoryIds = requireRepositoryIdsForPlatform(
           platform,
           input.selectedRepositoryIds
@@ -853,6 +867,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
               : {}),
             review_memory_enabled: false,
             review_analytics_enabled: false,
+            sandbox_allocation: previousSandboxAllocation,
           },
           preserveCodeReviewFeatureSettings: !isBitbucket,
           isEnabled: isBitbucket && !previousConfig ? false : undefined,
@@ -1080,6 +1095,14 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           });
         }
 
+        // A newly chosen compute allocation is validated against the same live
+        // offers the settings picker shows. `null` only clears, so it needs no
+        // check. Retired or unoffered keys are refused with the picker's reason.
+        if (input.sandboxAllocation) {
+          const capabilities = await loadSandboxCapabilities(ctx, input.organizationId, platform);
+          assertReviewAllocationOffered(capabilities, input.sandboxAllocation);
+        }
+
         const previousConfig = await getAgentConfig(input.organizationId, 'code_review', platform);
         const prevCfg: Partial<CodeReviewAgentConfig> = previousConfig
           ? (previousConfig.config as CodeReviewAgentConfig)
@@ -1129,6 +1152,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           councilEnabledRepositoryIds: isBitbucket
             ? []
             : (prevCfg.council_enabled_repository_ids ?? []),
+          sandboxAllocation: prevCfg.sandbox_allocation ?? null,
         };
 
         // Field-merge: every key absent from `input` is preserved from
@@ -1288,6 +1312,10 @@ export const organizationReviewAgentRouter = createTRPCRouter({
               : {}),
             review_memory_enabled: false,
             review_analytics_enabled: false,
+            // Omission preserves the stored choice; `null` clears it, so the
+            // dedicated Kilo review container is used again.
+            sandbox_allocation: (merged.sandboxAllocation ??
+              null) as CodeReviewAgentConfig['sandbox_allocation'],
           },
           preserveCodeReviewFeatureSettings: !isBitbucket,
           createdBy: ctx.user.id,

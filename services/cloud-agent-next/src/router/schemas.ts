@@ -4,6 +4,7 @@ import { egressPolicySchema } from '@kilocode/worker-utils/egress-allowlist';
 import {
   getSandboxAllocation,
   sandboxAllocationInputSchema,
+  sandboxAllocationSchema,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import {
   clientKiloSessionIdSchema,
@@ -760,14 +761,6 @@ export const PrepareSessionInput = z
         message: 'Sandbox allocation cannot be combined with devcontainer',
       });
     }
-    if (data.sandboxAllocation !== undefined && data.createdOnPlatform === 'code-review') {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['sandboxAllocation'],
-        message: 'Sandbox allocation cannot be combined with code review',
-      });
-    }
-
     if (
       data.githubRepositoryId !== undefined &&
       (data.githubRepo === undefined ||
@@ -1261,6 +1254,14 @@ export const GetSessionHealthOutput = z.object({
     .string()
     .optional()
     .describe('Compatibility identity for active work: legacy executionId or current messageId'),
+  /** The compute allocation this session's stored metadata pins, when it has one. */
+  sandboxAllocation: sandboxAllocationSchema.optional(),
+  /**
+   * Code review only: whether the stored allocation is still offered to the
+   * owner for review work. A code-review session that chose no allocation
+   * reports `true`.
+   */
+  sandboxAllocationAuthorized: z.boolean().optional(),
 });
 
 export type GetSessionHealthResponse = z.infer<typeof GetSessionHealthOutput>;

@@ -95,12 +95,13 @@ function controlPlaneSandboxKind(input: {
 }): PlacedSandboxKind {
   const allocation = input.sandboxAllocation;
   if (allocation !== undefined) {
-    if (input.codeReview) {
-      throw new Error('Sandbox allocations cannot be combined with specialized sandbox routing');
-    }
     if (allocation === 'cloudflare-shared') {
       throw new Error(RETIRED_SHARED_SANDBOX_MESSAGE);
     }
+    // A code review on a chosen allocation is a normal placed sandbox. Its
+    // review attribution lives in session metadata, not in the sandbox kind, so
+    // its billing class is the allocation's own class. Without a choice the
+    // dedicated `code-review` kind still applies.
     return allocation === 'isolated-standard' ? 'isolated-standard' : 'isolated';
   }
   return input.codeReview ? 'code-review' : 'isolated';

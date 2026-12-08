@@ -6,11 +6,21 @@ import type { SQL } from 'drizzle-orm';
 import type { TRPCContext } from '../../types.js';
 import type { ControlPlaneSessionMetadataSummary } from '../../control-plane/session/session-do.js';
 import type { PreparationAttempt } from '../../shared/protocol.js';
+import type * as SelectionModule from '../../sandbox-selection.js';
+import { getSandboxAllocationRequest } from '@kilocode/worker-utils/sandbox-allocation';
 
-const { access, getPgDb } = vi.hoisted(() => ({ access: vi.fn(), getPgDb: vi.fn() }));
+const { access, getPgDb, getSandboxSelectionCapabilities } = vi.hoisted(() => ({
+  access: vi.fn(),
+  getPgDb: vi.fn(),
+  getSandboxSelectionCapabilities: vi.fn(),
+}));
 vi.mock('@cloudflare/sandbox', () => ({ getSandbox: vi.fn() }));
 vi.mock('../../session-access.js', () => ({ requireCurrentSessionAccess: access }));
 vi.mock('../../db/pg.js', () => ({ getPgDb }));
+vi.mock('../../sandbox-selection.js', async importOriginal => ({
+  ...(await importOriginal<typeof SelectionModule>()),
+  getSandboxSelectionCapabilities,
+}));
 
 import { router } from '../auth.js';
 import { createSessionManagementHandlers } from './session-management.js';
@@ -1053,4 +1063,85 @@ describe('getSessionAuxiliaryMetadata', () => {
       );
     }
   );
+});
+
+function reviewMetadata(overrides: { sandboxAllocation?: 'vercel-small' } = {}) {
+  return parseSessionMetadata({
+    metadataSchemaVersion: 2,
+    identity: {
+      sessionId,
+      userId,
+      createdOnPlatform: 'code-review',
+      billingOrigin: 'code-review',
+    },
+    auth: { kiloSessionId },
+    repository: { type: 'github', repo: 'acme/repo', upstreamBranch: 'main' },
+    workspace: {
+      sandboxId: 'sbx-0123456789abcdef0123456789abcdef0123456789abcdef',
+      sandboxKind: overrides.sandboxAllocation === undefined ? 'code-review' : 'isolated',
+      sandboxProvider:
+        overrides.sandboxAllocation === undefined ? 'cloudflare-containers' : 'vercel',
+      ...(overrides.sandboxAllocation === undefined
+        ? {}
+        : { sandboxAllocation: overrides.sandboxAllocation }),
+    },
+    lifecycle: { timestamp: 1, version: 1 },
+  });
+}
+
+describe('getSessionHealth code-review allocation authorization', () => {
+  beforeEach(() => {
+    getSandboxSelectionCapabilities.mockResolvedValue({
+      enabled: true,
+      options: [{ allocation: getSandboxAllocationRequest('vercel-small') }],
+    });
+  });
+
+  it('reports the stored allocation and its current authorization', async () => {
+    const { caller, stub } = setup('code-review');
+    stub.getMetadata.mockResolvedValue(reviewMetadata({ sandboxAllocation: 'vercel-small' }));
+
+    await expect(
+      caller.getSessionHealth({ cloudAgentSessionId: sessionId })
+    ).resolves.toMatchObject({
+      sandboxAllocation: 'vercel-small',
+      sandboxAllocationAuthorized: true,
+    });
+    expect(getSandboxSelectionCapabilities).toHaveBeenCalledWith(
+      expect.anything(),
+      { userId, orgId: undefined },
+      expect.objectContaining({ capability: 'review' })
+    );
+  });
+
+  it('reports a stored allocation the owner can no longer select as unauthorized', async () => {
+    getSandboxSelectionCapabilities.mockResolvedValue({ enabled: true, options: [] });
+    const { caller, stub } = setup('code-review');
+    stub.getMetadata.mockResolvedValue(reviewMetadata({ sandboxAllocation: 'vercel-small' }));
+
+    await expect(
+      caller.getSessionHealth({ cloudAgentSessionId: sessionId })
+    ).resolves.toMatchObject({
+      sandboxAllocation: 'vercel-small',
+      sandboxAllocationAuthorized: false,
+    });
+  });
+
+  it('authorizes the default review placement without an offer read', async () => {
+    const { caller, stub } = setup('code-review');
+    stub.getMetadata.mockResolvedValue(reviewMetadata());
+
+    await expect(
+      caller.getSessionHealth({ cloudAgentSessionId: sessionId })
+    ).resolves.toMatchObject({ sandboxAllocationAuthorized: true });
+    expect(getSandboxSelectionCapabilities).not.toHaveBeenCalled();
+  });
+
+  it('reports no authorization for a non-review session', async () => {
+    const { caller } = setup('slack');
+
+    await expect(
+      caller.getSessionHealth({ cloudAgentSessionId: sessionId })
+    ).resolves.not.toHaveProperty('sandboxAllocationAuthorized');
+  });
 });

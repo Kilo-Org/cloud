@@ -50,6 +50,7 @@ import {
   registerNewSession,
   sessionCreateIntentFingerprint,
   SESSION_CREATE_ABANDON_AFTER_SECONDS,
+  SESSION_CREATE_DROPPED_ALLOCATION_KEY,
   SESSION_CREATE_ABANDONED_OUTCOME_CODE,
   SESSION_CREATE_SAVED_ALLOCATION_KEY,
   SESSION_CREATE_FINALIZATION_VERSION_KEY,
@@ -60,6 +61,7 @@ import {
   type SessionRegistrationContext,
 } from './session-registration.js';
 import { prepareInputToSessionCreateRequest } from '../router/handlers/session-prepare.js';
+import { CODE_REVIEW_WORKLOAD } from '../session-identity.js';
 import { VERCEL_RUNTIME_UPGRADE_REASON } from '../sandbox-selection.js';
 import { vercelRuntimeBaseDigest } from '../byoc/vercel-runtime-base.js';
 import { PrepareSessionInput, StartSessionInput } from '../router/schemas.js';
@@ -9606,5 +9608,110 @@ describe('prepareInputToSessionCreateRequest environment selection', () => {
     expect(
       prepareInputToSessionCreateRequest(parse({ requestedEnvironmentId: ENVIRONMENT_ID }))
     ).not.toHaveProperty('requestedEnvironment');
+  });
+});
+
+describe('code-review compute allocation', () => {
+  const ORG_ID = '00000000-0000-4000-8000-000000000102';
+
+  function codeReviewRequest() {
+    return makeRequest({
+      runtime: { sandboxAllocation: 'cloudflare-containers-standard-3' },
+      options: {
+        operationKey: OPERATION_KEY,
+        createdOnPlatform: 'code-review',
+        kilocodeOrganizationId: ORG_ID,
+      },
+    });
+  }
+
+  function trustedContext(doStub: ReturnType<typeof makeDoStub>): SessionRegistrationContext {
+    return {
+      ...makeContext(doStub),
+      internalServiceWorkload: CODE_REVIEW_WORKLOAD,
+    };
+  }
+
+  it('registers a code review on an allocation the organization is offered', async () => {
+    generateSessionIdMock.mockReturnValue(WORKSPACE_SESSION_ID);
+    const doStub = makeDoStub();
+    const ctx = trustedContext(doStub);
+    Object.assign(ctx.env, { SANDBOX_SELECTION_IDS: ORG_ID });
+    getPgDbMock.mockReturnValue(
+      makeDb([[{ id: 'member' }], [], [{ email: 'test@example.com' }], [{ id: 'member' }]])
+    );
+    admitOperationMock.mockResolvedValue({
+      admission: 'admitted',
+      row: makeLedgerRow({ organization_id: ORG_ID }),
+    });
+
+    await createSessionWithLedger(codeReviewRequest(), ctx, {
+      ...CREATE_OPTIONS,
+      billingOrigin: 'code-review',
+    });
+
+    expect(createdMetadata(doStub)?.workspace).toMatchObject({
+      sandboxAllocation: 'cloudflare-containers-standard-3',
+      sandboxKind: 'isolated',
+      sandboxProvider: 'cloudflare-containers',
+    });
+    expect(createdMetadata(doStub)?.identity).toMatchObject({
+      createdOnPlatform: 'code-review',
+      billingOrigin: 'code-review',
+    });
+  });
+
+  it('runs a code review on the default when the saved allocation is unavailable', async () => {
+    generateSessionIdMock.mockReturnValue(WORKSPACE_SESSION_ID);
+    const doStub = makeDoStub();
+    const ctx = trustedContext(doStub);
+    getPgDbMock.mockReturnValue(
+      makeDb([[{ id: 'member' }], [], [{ email: 'test@example.com' }], [{ id: 'member' }]])
+    );
+    admitOperationMock.mockResolvedValue({
+      admission: 'admitted',
+      row: makeLedgerRow({ organization_id: ORG_ID }),
+    });
+
+    await createSessionWithLedger(codeReviewRequest(), ctx, {
+      ...CREATE_OPTIONS,
+      billingOrigin: 'code-review',
+    });
+
+    expect(logging.entries).toContainEqual({
+      level: 'warn',
+      message: 'Code review compute allocation is unavailable; using the default',
+      fields: expect.objectContaining({
+        orgId: ORG_ID,
+        sandboxAllocation: 'cloudflare-containers-standard-3',
+      }),
+    });
+    expect(createdMetadata(doStub)?.workspace).toMatchObject({
+      sandboxKind: 'code-review',
+      sandboxProvider: 'cloudflare-containers',
+    });
+    expect(createdMetadata(doStub)?.workspace?.sandboxAllocation).toBeUndefined();
+  });
+
+  it('keeps a same-key retry on the recorded default when the first attempt dropped the allocation', async () => {
+    const doStub = makeDoStub();
+    const ctx = trustedContext(doStub);
+    const request = codeReviewRequest();
+    const row = makeLedgerRow({
+      organization_id: ORG_ID,
+      canonical_result: {
+        [SESSION_CREATE_INTENT_FINGERPRINT_KEY]: await sessionCreateIntentFingerprint({
+          ...request,
+          runtime: undefined,
+        }),
+        [SESSION_CREATE_DROPPED_ALLOCATION_KEY]: 'cloudflare-containers-standard-3',
+      },
+    });
+    getPgDbMock.mockReturnValue(makeDb([[{ id: 'member' }], [row]]));
+    admitOperationMock.mockResolvedValue({ admission: 'duplicate_in_flight', row });
+
+    await expect(
+      createSessionWithLedger(request, ctx, { ...CREATE_OPTIONS, billingOrigin: 'code-review' })
+    ).rejects.toMatchObject({ code: 'CONFLICT', message: 'creation_in_progress' });
   });
 });

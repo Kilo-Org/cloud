@@ -2776,6 +2776,27 @@ export type ReviewGuidelineImport = {
     | 'dropped_budget';
 };
 
+/**
+ * Compute allocations an organization may choose for its code reviews. Mirrors
+ * `SELECTABLE_SANDBOX_ALLOCATIONS` in `@kilocode/worker-utils/sandbox-allocation`;
+ * `packages/db` cannot import that package because it depends on this one, so a
+ * web test asserts the two lists stay equal.
+ */
+export const CODE_REVIEW_SANDBOX_ALLOCATIONS = [
+  'cloudflare-containers-standard-3',
+  'cloudflare-containers-standard-4',
+  'vercel-small',
+  'vercel-large',
+  'aws-ec2-4g',
+  'aws-ec2-8g',
+  'aws-ec2-8g-4vcpu',
+  'aws-ec2-16g',
+] as const;
+
+export const CodeReviewSandboxAllocationSchema = z.enum(CODE_REVIEW_SANDBOX_ALLOCATIONS);
+
+export type CodeReviewSandboxAllocation = z.infer<typeof CodeReviewSandboxAllocationSchema>;
+
 export const CodeReviewAgentConfigSchema = z.object({
   review_style: z.enum(REVIEW_STYLES),
   focus_areas: z.array(z.string()),
@@ -2836,6 +2857,10 @@ export const CodeReviewAgentConfigSchema = z.object({
   // honored before a review binds resolution candidates, and the completion
   // callback rechecks the live thread, head and opt-in before any write.
   auto_resolve_fixed_threads: z.boolean().optional(),
+  // Cloud Agent compute allocation this platform's reviews run on. Absent or null
+  // keeps the dedicated Kilo review container. Organization settings only; a
+  // personal config never stores one.
+  sandbox_allocation: CodeReviewSandboxAllocationSchema.nullable().optional(),
 });
 
 export type CodeReviewAgentConfig = z.infer<typeof CodeReviewAgentConfigSchema>;

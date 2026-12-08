@@ -199,6 +199,18 @@ describe('legacy sandbox retirement', () => {
   );
 });
 
+describe('sandbox identity for a code review with a compute choice', () => {
+  it('generates the allocation prefix instead of the dedicated review namespace', async () => {
+    const sandboxId = await generateSandboxId('workspace_abc123', {
+      sandboxAllocation: 'cloudflare-containers-standard-4',
+      createdOnPlatform: 'code-review',
+    });
+
+    expect(sandboxId.startsWith('ses-')).toBe(true);
+    expect(sandboxId.startsWith('crv-')).toBe(false);
+  });
+});
+
 describe('getManagedOutboundContainerId', () => {
   const env = {
     SANDBOX_CONTAINERS: {

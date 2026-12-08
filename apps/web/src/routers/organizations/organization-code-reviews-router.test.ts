@@ -3,6 +3,8 @@ const mockGetValidGitLabToken = jest.fn();
 const mockIsGitLabCredentialConnected = jest.fn();
 const mockGetBitbucketCodeReviewerReadiness = jest.fn();
 const mockEnrollSelectedGitLabProjects = jest.fn();
+const mockLoadSandboxCapabilities = jest.fn();
+const mockAssertReviewAllocationOffered = jest.fn();
 
 jest.mock('@/lib/integrations/platforms/gitlab/webhook-sync', () => ({
   syncWebhooksForRepositories: (...args: unknown[]) => mockSyncWebhooksForRepositories(...args),
@@ -17,6 +19,11 @@ jest.mock('@/lib/integrations/gitlab-service', () => ({
 jest.mock('@/lib/integrations/platforms/bitbucket/workspace-access-token-repository-cache', () => ({
   getBitbucketCodeReviewerReadiness: (...args: unknown[]) =>
     mockGetBitbucketCodeReviewerReadiness(...args),
+}));
+
+jest.mock('@/lib/cloud-agent-next/sandbox-allocation-offers', () => ({
+  loadSandboxCapabilities: (...args: unknown[]) => mockLoadSandboxCapabilities(...args),
+  assertReviewAllocationOffered: (...args: unknown[]) => mockAssertReviewAllocationOffered(...args),
 }));
 
 // NOTE: `jest` is intentionally NOT imported from '@jest/globals' here. The
@@ -357,6 +364,116 @@ describe('organization review agent router: patchReviewConfig', () => {
     });
     const stored = await getAgentConfig(organization.id, 'code_review', 'github');
     expect(stored?.is_enabled).toBe(false);
+  });
+
+  it('saves an offered compute allocation and returns it on read', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    const caller = await createCallerForUser(owner.id);
+    const capabilities = { enabled: true, options: [] };
+    mockLoadSandboxCapabilities.mockResolvedValueOnce(capabilities);
+
+    await caller.organizations.reviewAgent.patchReviewConfig({
+      organizationId: organization.id,
+      platform: 'github',
+      sandboxAllocation: 'cloudflare-containers-standard-3',
+    });
+
+    expect(mockLoadSandboxCapabilities).toHaveBeenCalledWith(
+      expect.anything(),
+      organization.id,
+      'github'
+    );
+    expect(mockAssertReviewAllocationOffered).toHaveBeenCalledWith(
+      capabilities,
+      'cloudflare-containers-standard-3'
+    );
+    expect(
+      await caller.organizations.reviewAgent.getReviewConfig({
+        organizationId: organization.id,
+        platform: 'github',
+      })
+    ).toMatchObject({ sandboxAllocation: 'cloudflare-containers-standard-3' });
+    expect((await getAgentConfig(organization.id, 'code_review', 'github'))?.config).toMatchObject({
+      sandbox_allocation: 'cloudflare-containers-standard-3',
+    });
+  });
+
+  it('clears the compute allocation with null', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    const caller = await createCallerForUser(owner.id);
+    await caller.organizations.reviewAgent.patchReviewConfig({
+      organizationId: organization.id,
+      platform: 'github',
+      sandboxAllocation: 'cloudflare-containers-standard-3',
+    });
+
+    await caller.organizations.reviewAgent.patchReviewConfig({
+      organizationId: organization.id,
+      platform: 'github',
+      sandboxAllocation: null,
+    });
+
+    expect((await getAgentConfig(organization.id, 'code_review', 'github'))?.config).toMatchObject({
+      sandbox_allocation: null,
+    });
+    expect(
+      await caller.organizations.reviewAgent.getReviewConfig({
+        organizationId: organization.id,
+        platform: 'github',
+      })
+    ).toMatchObject({ sandboxAllocation: null });
+  });
+
+  it('preserves the compute allocation on a full save', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    const caller = await createCallerForUser(owner.id);
+    await caller.organizations.reviewAgent.patchReviewConfig({
+      organizationId: organization.id,
+      platform: 'github',
+      sandboxAllocation: 'cloudflare-containers-standard-4',
+    });
+
+    await caller.organizations.reviewAgent.saveReviewConfig({
+      organizationId: organization.id,
+      platform: 'github',
+      reviewStyle: 'balanced',
+      focusAreas: [],
+      modelSlug: 'anthropic/claude-sonnet-5',
+      repositorySelectionMode: 'all',
+      selectedRepositoryIds: [],
+      disableReviewMd: true,
+    });
+
+    expect(
+      await caller.organizations.reviewAgent.getReviewConfig({
+        organizationId: organization.id,
+        platform: 'github',
+      })
+    ).toMatchObject({ sandboxAllocation: 'cloudflare-containers-standard-4' });
+  });
+
+  it('refuses a compute allocation the live offers reject', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    const caller = await createCallerForUser(owner.id);
+    mockLoadSandboxCapabilities.mockResolvedValueOnce({ enabled: true, options: [] });
+    mockAssertReviewAllocationOffered.mockImplementationOnce(() => {
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: 'This sandbox allocation is no longer offered',
+      });
+    });
+
+    await expect(
+      caller.organizations.reviewAgent.patchReviewConfig({
+        organizationId: organization.id,
+        platform: 'github',
+        sandboxAllocation: 'aws-ec2-8g',
+      })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'This sandbox allocation is no longer offered',
+    });
+    expect(await getAgentConfig(organization.id, 'code_review', 'github')).toBeNull();
   });
 
   it('preserves council, councilEnabled, manuallyAddedRepositories, and overrides when the mobile-shaped patch omits them', async () => {

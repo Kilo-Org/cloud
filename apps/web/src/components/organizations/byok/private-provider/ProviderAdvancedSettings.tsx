@@ -134,11 +134,8 @@ export function ProviderAdvancedSettings({
           onChange={disable_url_suffix => onChange({ disable_url_suffix })}
           hint={
             <>
-              For deployment URLs such as{' '}
-              <code className="wrap-anywhere">
-                …/openai/deployments/gpt/chat/completions?api-version=…
-              </code>
-              . Needs exactly one supported API.
+              For upstreams that serve their one API at a fixed URL rather than under an API root.
+              Needs exactly one supported API.
             </>
           }
         />

@@ -5301,7 +5301,7 @@ describe('GitLab encrypted credential persistence', () => {
 
     await expect(
       enrollSelectedGitLabProjects({ type: 'user', id: user.id }, user.id)
-    ).resolves.toBeUndefined();
+    ).resolves.toBe('enrolled');
     const [credential] = await db
       .select()
       .from(platform_access_token_credentials)

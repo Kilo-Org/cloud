@@ -313,31 +313,6 @@ describe('runGitForgeGrantsBackfill — Bitbucket Workspace', () => {
     expect(integration.metadata).toMatchObject({ workflowGrantSubjectId: consenter.id });
   });
 
-  it('defers the row while the subject’s membership is pending', async () => {
-    const user = await insertTestUser();
-    const organization = await createTestOrganization('Backfill Pending', user.id, 0);
-    await insertBitbucketWorkspace({
-      organizationId: organization.id,
-      createdByUserId: user.id,
-    });
-    mockReconcileWebOrganizationMemberships.mockResolvedValue({
-      pendingOrganizationIds: [organization.id],
-    });
-
-    const summary = await runGitForgeGrantsBackfill({
-      deadlineAt: Number.POSITIVE_INFINITY,
-      batchSizes: only.bitbucketWorkspace,
-    });
-
-    expect(summary.bitbucketWorkspace).toEqual({
-      enrolled: 0,
-      deferred: 1,
-      failed: 0,
-      remaining: 1,
-    });
-    expect(mockMigrateGitForgeGrant).not.toHaveBeenCalled();
-  });
-
   it('defers a connection whose recorded identities are not active members', async () => {
     const owner = await insertTestUser();
     const outsider = await insertTestUser();

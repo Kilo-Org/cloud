@@ -4723,7 +4723,7 @@ describe('personalReviewAgent.patchReviewConfig', () => {
     expect(result.success).toBe(true);
     expect(mockRepairGitLabForgeGrantEnrollment).toHaveBeenCalledTimes(1);
     expect(mockRepairGitLabForgeGrantEnrollment).toHaveBeenCalledWith(
-      { type: 'user', id: testUser.id },
+      { type: 'user', id: testUser.id, userId: testUser.id },
       testUser.id
     );
     expect(mockSyncWebhooksForRepositories).not.toHaveBeenCalled();

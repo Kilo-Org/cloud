@@ -8,6 +8,7 @@ import { kilocode_users, organization_memberships, organizations } from '@kiloco
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
+import { resetBrowserSessionReadCacheForTest } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
   createFakeUts,
   generateKiloWebTestKey,
@@ -260,6 +261,8 @@ describe('app-shell hand-off with scoped sign-in', () => {
     expect(location(unknown)).toBe(EXPIRED_PATH);
     const legacy = await redeem(browserRequest(legacyPath, browser));
     expect(location(legacy)).toBe('/app-shell/connected-accounts');
+    // The per-request reuse has expired, so the next handoff asks the issuer again.
+    resetBrowserSessionReadCacheForTest();
     uts.failNext('/account/browser-sessions/read', 503, { error: 'temporarily_unavailable' });
     const unavailable = await redeem(browserRequest(boundPath, browser));
     expect(location(unavailable)).toBe(EXPIRED_PATH);

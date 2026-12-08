@@ -346,7 +346,8 @@ async function resolveUtsBrowserSession(
   opts: RequiredPermissions,
   fromDb: typeof db,
   requestCookieHeader: string | null,
-  scopedCredential?: string
+  scopedCredential?: string,
+  freshIssuerRead = false
 ): Promise<UtsBrowserSessionResolution | null> {
   if (!acceptsBrowserSessions()) return null;
   const environment =
@@ -380,9 +381,15 @@ async function resolveUtsBrowserSession(
   );
   if (loaded === null) return unavailable(UTS_RETRY_AFTER_SECONDS);
   const { bff, setup } = loaded;
-  const read = await bff.readBrowserSession(setup, cookieHeader);
+  const read = freshIssuerRead
+    ? await bff.readBrowserSession(setup, cookieHeader)
+    : await bff.readBrowserSessionForRequest(setup, cookieHeader);
   if (read.status === 'unavailable') {
-    warnExceptInTest(`UTS browser session read unavailable: ${read.reason}`);
+    // The shared read counts a rate-limited refusal once per issuer call; a fresh read answers
+    // this one request, so it counts it here.
+    if (read.counted !== true) {
+      warnExceptInTest(`UTS browser session read unavailable: ${read.reason}`);
+    }
     return unavailable(read.retryAfterSeconds);
   }
   if (read.status !== 'active') {
@@ -577,7 +584,8 @@ async function resolveScopedBrowserSession(
   opts: RequiredPermissions,
   fromDb: typeof db,
   cookieHeader: string | null,
-  utsOnly = false
+  utsOnly = false,
+  freshIssuerRead = false
 ): Promise<ScopedBrowserSession | null> {
   if (!acceptsBrowserSessions()) return null;
   const secure = NEXTAUTH_URL.startsWith('https://');
@@ -610,7 +618,7 @@ async function resolveScopedBrowserSession(
   if (authority.kind !== 'current') return ended();
   const { credential, authority: current } = authority;
   if (current.family === 'uts') {
-    const result = await resolveUtsBrowserSession(opts, fromDb, null, credential);
+    const result = await resolveUtsBrowserSession(opts, fromDb, null, credential, freshIssuerRead);
     const userId = result?.auth.user?.id ?? result?.restrictedSession?.userId;
     if (result === null || (userId !== undefined && userId !== current.user_id)) return ended();
     return {
@@ -1094,7 +1102,16 @@ export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAut
   return result;
 }
 
-type SessionReadOptions = { includeVerifiedExpiry?: true; requestHeaders?: Headers };
+type SessionReadOptions = {
+  includeVerifiedExpiry?: true;
+  requestHeaders?: Headers;
+  /**
+   * Ask UTS for the session instead of reusing this instance's read. Credential issuance and staff
+   * step-up need the issuer's current answer, or a session the issuer ended elsewhere could act for
+   * its account.
+   */
+  freshIssuerRead?: true;
+};
 
 /**
  * Reads the browser session only. A request that presents a credential is
@@ -1115,7 +1132,10 @@ async function resolveSessionOnly(
     return authError(401, 'Unauthorized', '?');
   }
 
-  return resolveUserFromSession(opts, db, headersList.get('cookie'), options);
+  return resolveUserFromSession(opts, db, headersList.get('cookie'), {
+    ...options,
+    freshIssuerRead: true,
+  });
 }
 
 /**
@@ -1284,7 +1304,8 @@ export async function getUserFromSessionForCredentialIssuanceOrRedirect(
     await resolveUserFromSession(
       { adminOnly: false, DANGEROUS_allowBlockedUsers: true },
       db,
-      headersList.get('cookie')
+      headersList.get('cookie'),
+      { freshIssuerRead: true }
     ),
     loggedOutRedirectUrl
   );
@@ -2022,10 +2043,17 @@ async function resolveUserFromSession(
     includeVerifiedExpiry,
     discoveryCookieHeader,
     requestHeaders,
+    freshIssuerRead,
   }: SessionReadOptions & { discoveryCookieHeader?: string | null } = {}
 ): Promise<GetAuthResponse & { verifiedExpiresAt?: string }> {
   try {
-    const scoped = await resolveScopedBrowserSession(opts, fromDb, cookieHeader);
+    const scoped = await resolveScopedBrowserSession(
+      opts,
+      fromDb,
+      cookieHeader,
+      false,
+      freshIssuerRead === true
+    );
     if (scoped !== null) {
       const projection =
         scoped.family === 'uts' &&
@@ -2042,7 +2070,13 @@ async function resolveUserFromSession(
         : projection;
     }
     // A request with a UTS session cookie belongs to the UTS family; no NextAuth session answers it.
-    const utsBrowserSession = await resolveUtsBrowserSession(opts, fromDb, cookieHeader);
+    const utsBrowserSession = await resolveUtsBrowserSession(
+      opts,
+      fromDb,
+      cookieHeader,
+      undefined,
+      freshIssuerRead === true
+    );
     if (utsBrowserSession !== null) {
       const { auth, expires } = utsBrowserSession;
       return includeVerifiedExpiry && auth.user && expires !== null

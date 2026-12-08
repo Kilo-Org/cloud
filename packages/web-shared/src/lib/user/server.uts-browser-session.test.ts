@@ -70,6 +70,7 @@ import {
   browserSessionSetup,
   completeBrowserSignIn,
   endBrowserSession,
+  resetBrowserSessionReadCacheForTest,
   startBrowserSignIn,
   type BrowserCallbackOutcome,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
@@ -85,6 +86,7 @@ import {
   getBrowserSessionState,
   getUserFromAuth,
   getUserFromAuthOrRedirect,
+  getUserFromSessionForCredentialIssuance,
   getUserFromSessionForStepUp,
 } from './server';
 
@@ -97,6 +99,7 @@ let uts: FakeUts;
 let fetchSpy: jest.SpyInstance;
 
 beforeEach(async () => {
+  resetBrowserSessionReadCacheForTest();
   mockHeaders.mockReset();
   mockGetServerSession.mockReset();
   mockRedirect.mockClear();
@@ -656,6 +659,8 @@ describe('account and SSO policy', () => {
     await getUserFromAuth({ adminOnly: false });
     expect(uts.touches()).toBe(0);
     uts.ageIdle(11 * 60);
+    // The short per-request reuse has expired by the next page load.
+    resetBrowserSessionReadCacheForTest();
     await getUserFromAuth({ adminOnly: false });
     expect(uts.touches()).toBe(1);
   });
@@ -731,4 +736,21 @@ test('a verified UTS session retries a replica account miss without a second iss
     [user.id, db],
   ]);
   expect(uts.calls.slice(before).filter(call => call.path === READ_PATH)).toHaveLength(1);
+});
+
+test('credential issuance and staff step-up ask the issuer inside the reuse window', async () => {
+  const user = await insertTestUser();
+  requestWith(await signInThroughUts(user));
+  expect((await getUserFromAuth({ adminOnly: false })).user?.id).toBe(user.id);
+
+  // The issuer ends the session elsewhere. Ordinary requests reuse the last good read...
+  for (const session of uts.sessions.values()) session.ended = true;
+  expect((await getUserFromAuth({ adminOnly: false })).user?.id).toBe(user.id);
+
+  // ...but minting a credential and minting a staff proof read the issuer again.
+  expect((await getUserFromSessionForCredentialIssuance()).user).toBeNull();
+  expect(await getUserFromSessionForStepUp()).toMatchObject({ user: null });
+
+  // The fresh check discredited the cached answer, so ordinary requests stop accepting it too.
+  expect((await getUserFromAuth({ adminOnly: false })).user).toBeNull();
 });

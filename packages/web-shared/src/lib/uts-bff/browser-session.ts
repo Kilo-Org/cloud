@@ -15,6 +15,7 @@ import { z } from 'zod';
 import type { User } from '@kilocode/db/schema';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
+import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { readOrganizationAuthorityBinding } from './web-organization-authority-hold';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
@@ -772,8 +773,45 @@ export async function completeBrowserSignIn(
 export type BrowserSessionRead =
   | { status: 'absent' }
   | { status: 'ended'; wellFormedHandle: boolean }
-  | { status: 'unavailable'; reason: string; retryAfterSeconds: number | null }
+  | {
+      status: 'unavailable';
+      reason: string;
+      retryAfterSeconds: number | null;
+      /** The BFF already wrote this refusal's counted warning, once per issuer call. */
+      counted?: true;
+    }
   | { status: 'active'; handle: string; binding: string; session: BrowserSession };
+
+/** The issuer's answer for one handle, without the request's cookie binding. */
+type IssuerSessionRead =
+  | {
+      status: 'active';
+      session: BrowserSession;
+      /** Served from the last good read after a rate-limited refusal, not freshly confirmed. */
+      fromCache?: true;
+    }
+  | { status: 'ended' }
+  | {
+      status: 'unavailable';
+      reason: string;
+      retryAfterSeconds: number | null;
+      /** The counted warning for this refusal was already written here. */
+      counted?: true;
+    };
+
+async function readIssuerSession(
+  setup: BrowserSessionSetup,
+  handle: string
+): Promise<IssuerSessionRead> {
+  const read = await setup.client.readSession(handle);
+  if (read.kind === 'ok') return { status: 'active', session: read.value };
+  if (read.kind === 'invalid_session') return { status: 'ended' };
+  return {
+    status: 'unavailable',
+    reason: failureCode(read),
+    retryAfterSeconds: read.kind === 'retryable' ? read.retryAfterSeconds : null,
+  };
+}
 
 export async function readBrowserSession(
   setup: BrowserSessionSetup,
@@ -784,21 +822,214 @@ export async function readBrowserSession(
   if (stored.status === 'invalid') {
     return { status: 'ended', wellFormedHandle: stored.handles.length > 0 };
   }
-  const read = await setup.client.readSession(stored.cookie.handle);
-  if (read.kind === 'ok') {
+  const read = await readIssuerSession(setup, stored.cookie.handle);
+  if (read.status === 'active') {
     return {
       status: 'active',
       handle: stored.cookie.handle,
       binding: stored.cookie.binding,
-      session: read.value,
+      session: read.session,
     };
   }
-  if (read.kind === 'invalid_session') return { status: 'ended', wellFormedHandle: true };
-  return {
-    status: 'unavailable',
-    reason: failureCode(read),
-    retryAfterSeconds: read.kind === 'retryable' ? read.retryAfterSeconds : null,
+  if (read.status === 'ended') {
+    // This read is authoritative: a cached answer for the handle must not outlive it.
+    invalidateSessionRead(sessionReadKey(setup, stored.cookie.handle));
+    return { status: 'ended', wellFormedHandle: true };
+  }
+  return read;
+}
+
+/**
+ * How long one handle's issuer read is reused in this isolate. The browser-session API counts every
+ * call against a handle's 60-a-minute allowance (`services/uts/src/bff/limits.ts`), and the app reads
+ * the session on every request that carries its cookie, so ordinary polling would spend that
+ * allowance by itself. A session ended at UTS elsewhere is still accepted here for at most this
+ * long, and this isolate drops it immediately when it ends or touches that handle itself.
+ */
+export const BROWSER_SESSION_READ_REUSE_MS = 30_000;
+
+/**
+ * A rate-limited read (the handle's own allowance is spent) serves the last good session for a
+ * further grace period, so a burst does not fail every procedure. A 503 or any other failure never
+ * serves it: a genuine issuer outage stays an outage.
+ */
+export const BROWSER_SESSION_READ_RATE_LIMIT_GRACE_MS = 60_000;
+
+/** The longest a cached read may answer after UTS last confirmed it. */
+const BROWSER_SESSION_READ_MAX_AGE_MS =
+  BROWSER_SESSION_READ_REUSE_MS + BROWSER_SESSION_READ_RATE_LIMIT_GRACE_MS;
+
+/** Every cached read in this isolate; past this bound, the oldest entry is dropped. */
+const MAX_CACHED_SESSION_READS = 10_000;
+
+type SessionReadCacheEntry = {
+  session: BrowserSession;
+  /** When UTS last confirmed the session. */
+  readAt: number;
+  /** When a read last used the entry, so a rate-limited entry is not retried on every request. */
+  usedAt: number;
+};
+
+/** One issuer read that concurrent requests share, and whether an end or touch invalidated it. */
+type PendingSessionRead = {
+  promise: Promise<IssuerSessionRead>;
+  invalidated: boolean;
+};
+
+const sessionReadCache = new Map<string, SessionReadCacheEntry>();
+const sessionReadLoads = new Map<string, PendingSessionRead>();
+
+let countedIssuerRefusalWarnings = 0;
+
+/** Test seam: counted refusal warnings written since the last reset. */
+export function countedIssuerRefusalWarningsForTest(): number {
+  return countedIssuerRefusalWarnings;
+}
+
+/** Test seam: the maps live for the life of an isolate. */
+export function resetBrowserSessionReadCacheForTest(): void {
+  sessionReadCache.clear();
+  sessionReadLoads.clear();
+  countedIssuerRefusalWarnings = 0;
+}
+
+/**
+ * Drops the cached read and stops an in-flight read from restoring it. A request that already
+ * holds the issuer's answer still returns it, but it never writes the entry back, so a session
+ * ended or touched here is not accepted again from a read that started before the change.
+ */
+function invalidateSessionRead(key: string): void {
+  sessionReadCache.delete(key);
+  const pending = sessionReadLoads.get(key);
+  if (pending !== undefined) {
+    pending.invalidated = true;
+    sessionReadLoads.delete(key);
+  }
+}
+
+function sessionReadKey(setup: BrowserSessionSetup, handle: string): string {
+  return `${setup.environment}\n${setup.issuer}\n${handle}`;
+}
+
+/** A session the issuer confirmed is only served while its own two deadlines hold. */
+function sessionIsLive(session: BrowserSession, now: number): boolean {
+  const seconds = Math.floor(now / 1000);
+  return session.expires_at > seconds && session.idle_expires_at > seconds;
+}
+
+function rememberSessionRead(key: string, session: BrowserSession, now: number): void {
+  sessionReadCache.delete(key);
+  sessionReadCache.set(key, { session, readAt: now, usedAt: now });
+  if (sessionReadCache.size > MAX_CACHED_SESSION_READS) {
+    const oldest = sessionReadCache.keys().next();
+    if (!oldest.done) sessionReadCache.delete(oldest.value);
+  }
+}
+
+/**
+ * The issuer's answer for one handle, plus the rate-limit grace. It runs once per issuer call,
+ * even when several requests share it, so one refusal writes one counted warning.
+ */
+async function readIssuerSessionWithGrace(
+  setup: BrowserSessionSetup,
+  key: string,
+  handle: string
+): Promise<IssuerSessionRead> {
+  const read = await readIssuerSession(setup, handle);
+  if (read.status !== 'unavailable' || read.reason !== 'rate_limited') return read;
+  // Both bounds are checked after the issuer answers: a slow refusal must not serve a session
+  // that passed its maximum age or its own deadlines while the call was in flight.
+  const after = Date.now();
+  const fallback = sessionReadCache.get(key);
+  if (
+    fallback !== undefined &&
+    sessionIsLive(fallback.session, after) &&
+    after - fallback.readAt <= BROWSER_SESSION_READ_MAX_AGE_MS
+  ) {
+    fallback.usedAt = after;
+    countedIssuerRefusalWarnings += 1;
+    warnExceptInTest('UTS browser session read rate limited; served the last good session');
+    return { status: 'active', session: fallback.session, fromCache: true };
+  }
+  if (fallback !== undefined && after - fallback.readAt > BROWSER_SESSION_READ_MAX_AGE_MS) {
+    sessionReadCache.delete(key);
+  }
+  countedIssuerRefusalWarnings += 1;
+  warnExceptInTest('UTS browser session read unavailable: rate_limited');
+  return { ...read, counted: true };
+}
+
+/** One issuer read for concurrent requests of the same handle; the binding stays per request. */
+async function sharedIssuerSessionRead(
+  setup: BrowserSessionSetup,
+  key: string,
+  handle: string
+): Promise<IssuerSessionRead> {
+  const pending = sessionReadLoads.get(key);
+  if (pending !== undefined) return pending.promise;
+  // The promise starts below with the entry in scope, so an invalidation is seen before the cache
+  // write, and the entry stays pending until that write finishes. There is no gap in which a
+  // sign-out can complete and the answer still restore the entry afterwards.
+  const entry: PendingSessionRead = {
+    promise: Promise.resolve({ status: 'ended' }),
+    invalidated: false,
   };
+  entry.promise = (async () => {
+    const read = await readIssuerSessionWithGrace(setup, key, handle);
+    if (read.status === 'active' && read.fromCache !== true && !entry.invalidated) {
+      rememberSessionRead(key, read.session, Date.now());
+    }
+    return read;
+  })();
+  sessionReadLoads.set(key, entry);
+  try {
+    return await entry.promise;
+  } finally {
+    if (sessionReadLoads.get(key) === entry) sessionReadLoads.delete(key);
+  }
+}
+
+/**
+ * The session read the app's per-request auth uses. It shares one issuer read per handle for a short
+ * window, and shares a concurrent read (a page load's batch) too, so ordinary polling stays far
+ * below the handle's allowance. A rate-limited read serves the last good session within the grace
+ * period; every other failure is reported unchanged. `readBrowserSession` remains the uncached read
+ * for flows that must ask the issuer each time.
+ */
+export async function readBrowserSessionForRequest(
+  setup: BrowserSessionSetup,
+  cookieHeader: string | null
+): Promise<BrowserSessionRead> {
+  const stored = requestSessionCookies(setup, cookieHeader);
+  if (stored.status === 'none') return { status: 'absent' };
+  if (stored.status === 'invalid') {
+    return { status: 'ended', wellFormedHandle: stored.handles.length > 0 };
+  }
+  const { handle, binding } = stored.cookie;
+  const key = sessionReadKey(setup, handle);
+  const now = Date.now();
+  let cached = sessionReadCache.get(key);
+  if (
+    cached !== undefined &&
+    (now - cached.readAt > BROWSER_SESSION_READ_MAX_AGE_MS || !sessionIsLive(cached.session, now))
+  ) {
+    // The grace path moves `usedAt`, so the reuse window alone does not bound how long it answers.
+    sessionReadCache.delete(key);
+    cached = undefined;
+  }
+  if (cached !== undefined && now - cached.usedAt < BROWSER_SESSION_READ_REUSE_MS) {
+    return { status: 'active', handle, binding, session: cached.session };
+  }
+
+  const read = await sharedIssuerSessionRead(setup, key, handle);
+  if (read.status === 'active') {
+    return { status: 'active', handle, binding, session: read.session };
+  }
+  if (read.status === 'ended') {
+    invalidateSessionRead(key);
+    return { status: 'ended', wellFormedHandle: true };
+  }
+  return read;
 }
 
 /**
@@ -846,8 +1077,14 @@ export async function touchBrowserSession(
   handle: string
 ): Promise<'touched' | 'ended' | 'failed'> {
   const touched = await setup.client.touchSession(handle);
-  if (touched.kind === 'ok') return 'touched';
-  return touched.kind === 'invalid_session' ? 'ended' : 'failed';
+  if (touched.kind === 'ok') {
+    // The cached read still carries the old idle deadline; the next request reads the moved one.
+    invalidateSessionRead(sessionReadKey(setup, handle));
+    return 'touched';
+  }
+  if (touched.kind !== 'invalid_session') return 'failed';
+  invalidateSessionRead(sessionReadKey(setup, handle));
+  return 'ended';
 }
 
 /**
@@ -889,6 +1126,7 @@ export async function endBrowserSession(
         retryAfterSeconds: ended.kind === 'retryable' ? ended.retryAfterSeconds : null,
       };
     }
+    invalidateSessionRead(sessionReadKey(setup, handle));
     if (ended.kind === 'ok' && ended.value !== null && ended.value.ended > 0) othersEnded = true;
   }
   return {

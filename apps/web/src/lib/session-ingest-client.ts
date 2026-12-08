@@ -4,6 +4,7 @@ import { captureException } from '@sentry/nextjs';
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 import { SESSION_INGEST_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
+import { SESSION_INGEST_UNAVAILABLE_ERROR_NAME } from '@kilocode/web-shared/lib/trpc/session-messages-page-retryable';
 import { sessionIngestCredentialRetryAfterSeconds } from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
 import {
   resolveServiceSenderAuth,
@@ -211,7 +212,7 @@ export class SessionIngestAuthDeniedError extends Error {
 export class SessionIngestUnavailableError extends Error {
   constructor(readonly retryAfterSeconds: number | null) {
     super('Session Ingest is temporarily unavailable');
-    this.name = 'SessionIngestUnavailableError';
+    this.name = SESSION_INGEST_UNAVAILABLE_ERROR_NAME;
   }
 }
 
@@ -226,12 +227,26 @@ function retryAfterSecondsOf(response: Response): number | null {
 type SessionIngestFailureEndpoint = 'export' | 'messagesPage' | 'share' | 'unshare' | 'delete';
 
 /**
+ * The endpoints whose UTS 503 is the worker's documented retryable answer, not
+ * an unexpected one. The transcript page read is the one endpoint a cold UTS
+ * key set refuses this way: the worker names a retry window, the router answers
+ * with it unchanged and counts the occurrence, and the server `beforeSend`
+ * keeps the answer out of the error tracker. Every other endpoint keeps
+ * reporting its 503.
+ */
+const RETRYABLE_UTS_UNAVAILABLE_ENDPOINTS: ReadonlySet<SessionIngestFailureEndpoint> = new Set([
+  'messagesPage',
+]);
+
+/**
  * The error one refused Session Ingest answer becomes.
  *
  * The selected UTS arm keeps the worker's meaning: 401 is a typed auth denial
  * and 503 is retryable unavailability with the worker's `Retry-After`. Its body
  * is never read, so no worker text reaches a client, an error message or
  * Sentry. The legacy arm keeps today's error text, which includes the body.
+ * A retryable unavailability on an endpoint that expects it is returned without
+ * a capture here; the router that owns the procedure records the occurrence.
  */
 async function sessionIngestFailure(
   response: Response,
@@ -249,6 +264,12 @@ async function sessionIngestFailure(
         : response.status === 503
           ? new SessionIngestUnavailableError(retryAfterSecondsOf(response))
           : new Error(`${label} failed: ${response.status} ${response.statusText}`);
+    if (
+      error instanceof SessionIngestUnavailableError &&
+      RETRYABLE_UTS_UNAVAILABLE_ENDPOINTS.has(endpoint)
+    ) {
+      return error;
+    }
     captureException(error, {
       tags: { source: 'session-ingest-client', endpoint },
       extra: { sessionId, status: response.status },

@@ -49,6 +49,7 @@ import type {
   fetchSessionDiff as FetchSessionDiffType,
   fetchSessionMessagesPage as FetchSessionMessagesPageType,
 } from '@/lib/session-ingest-client';
+import { SessionIngestUnavailableError } from '@/lib/session-ingest-client';
 import { notifyCliSessionRenamed } from '@/lib/cloud-agent/session-events';
 import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
 import {
@@ -1657,6 +1658,41 @@ describe('cli-sessions-v2-router', () => {
       });
       // The timeout stays attributable rather than being swallowed.
       expect(rejection.cause).toBe(timeoutError);
+    });
+
+    it('records a retryable worker 503 in one line without a session or input value', async () => {
+      const unavailable = new SessionIngestUnavailableError(7);
+      fetchSessionMessagesPage.mockRejectedValueOnce(unavailable);
+      const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+      const errorLog = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+
+      try {
+        const caller = await createCallerForUser(regularUser.id);
+        const rejection = await caller.cliSessionsV2
+          .getSessionMessagesPage({ session_id: sessionId, limit: 50 })
+          .catch(err => err);
+
+        expect(rejection).toMatchObject({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Failed to fetch session messages page',
+        });
+        expect(rejection.cause).toBe(unavailable);
+        expect(log).toHaveBeenCalledTimes(1);
+        const line = String(log.mock.calls[0]?.[0]);
+        expect(JSON.parse(line)).toEqual({
+          type: 'session_ingest_unavailable',
+          procedure: 'cliSessionsV2.getSessionMessagesPage',
+          endpoint: 'messagesPage',
+          cause: 'SessionIngestUnavailableError',
+          retryAfterSeconds: 7,
+        });
+        expect(line).not.toContain(sessionId);
+        expect(line).not.toContain(regularUser.id);
+        expect(errorLog).not.toHaveBeenCalled();
+      } finally {
+        log.mockRestore();
+        errorLog.mockRestore();
+      }
     });
 
     it('rejects a continuation cursor without a positive limit', async () => {

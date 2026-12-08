@@ -190,8 +190,12 @@ async function fetchGitLabOnce(
   init?: RequestInit,
   budget?: GitLabListingBudget
 ): Promise<Response> {
-  const resolvedUrl = budget
-    ? await withDeadline(resolveGitLabUrlSafely(url), budget.signal)
+  const dnsSignal =
+    budget && init?.signal
+      ? AbortSignal.any([budget.signal, init.signal])
+      : (budget?.signal ?? init?.signal ?? undefined);
+  const resolvedUrl = dnsSignal
+    ? await withDeadline(resolveGitLabUrlSafely(url), dnsSignal)
     : await resolveGitLabUrlSafely(url);
   if (!resolvedUrl.address) {
     return fetchBounded(url, init, budget);

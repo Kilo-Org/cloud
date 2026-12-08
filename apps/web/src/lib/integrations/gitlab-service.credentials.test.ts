@@ -4793,10 +4793,14 @@ describe('GitLab encrypted credential persistence', () => {
       .from(platform_integrations)
       .where(eq(platform_integrations.id, connected.integration.id));
 
+    const controller = new AbortController();
+    const secondEntered = Promise.withResolvers<void>();
     mockRevokeProjectAccessToken.mockImplementation(
       async (_token, _project, tokenId, _url, signal) => {
         if (tokenId === 910) {
+          secondEntered.resolve();
           const stalled = Promise.withResolvers<void>();
+          if (signal?.aborted) throw new Error('aborted');
           signal?.addEventListener('abort', () => stalled.reject(new Error('aborted')), {
             once: true,
           });
@@ -4805,12 +4809,15 @@ describe('GitLab encrypted credential persistence', () => {
       }
     );
 
-    const first = await settleUnrevokedProjectTokenHandlesForInstance({
+    const pendingFirst = settleUnrevokedProjectTokenHandlesForInstance({
       integrationId: integration.id,
       instanceUrl: 'https://gitlab.com',
       userToken: 'glpat-primary-token',
-      signal: AbortSignal.timeout(40),
+      signal: controller.signal,
     });
+    await secondEntered.promise;
+    controller.abort(new Error('budget elapsed'));
+    const first = await pendingFirst;
     expect(first.blockingProjectIds).toEqual(['43']);
     const [afterFirst] = await db
       .select()

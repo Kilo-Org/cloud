@@ -1647,6 +1647,29 @@ describe('revokeProjectAccessToken', () => {
       statusCode: 403,
     });
   });
+
+  it('aborts a stalled self-hosted DNS lookup when the caller signal fires', async () => {
+    const controller = new AbortController();
+    const lookupStarted = Promise.withResolvers<void>();
+    const stalledLookup = Promise.withResolvers<never>();
+    mockLookup.mockImplementationOnce(() => {
+      lookupStarted.resolve();
+      return stalledLookup.promise;
+    });
+
+    const pending = revokeProjectAccessToken(
+      'user-token',
+      42,
+      601,
+      'https://gitlab.self-hosted.example',
+      controller.signal
+    );
+    await lookupStarted.promise;
+    controller.abort(new Error('settlement deadline elapsed'));
+
+    await expect(pending).rejects.toThrow('settlement deadline elapsed');
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
 });
 
 describe('validatePersonalAccessToken', () => {

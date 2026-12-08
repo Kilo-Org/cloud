@@ -3,6 +3,7 @@ import 'server-only';
 import { z } from 'zod';
 import { BITBUCKET_CODE_REVIEW_SCOPES } from '@kilocode/uts-contracts';
 import { BITBUCKET_MAX_REPOSITORY_ITEMS } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
+import { toUnenrolledGitTokenPath } from '@kilocode/worker-utils/git-token-assertion';
 import type { GitTokenRoute } from '@kilocode/worker-utils/git-token-assertion';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
 import { gitTokenServiceAuth } from '../git-token-service-auth';
@@ -425,27 +426,27 @@ async function callBitbucketCodeReviewTokenService<Result>(
       requestBody,
       utsBearer
     );
-    response = await fetch(`${GIT_TOKEN_SERVICE_API_URL}${options.path}`, {
-      method: 'POST',
-      headers: {
-        Accept: 'application/json',
-        ...headers,
-        'Content-Type': 'application/json',
-      },
-      body: requestBody,
-      redirect: redirect ?? 'manual',
-      signal: AbortSignal.timeout(30_000),
-    });
+    response = await fetch(
+      `${GIT_TOKEN_SERVICE_API_URL}${
+        unenrolledFallback ? toUnenrolledGitTokenPath(options.path) : options.path
+      }`,
+      {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          ...headers,
+          'Content-Type': 'application/json',
+        },
+        body: requestBody,
+        redirect: redirect ?? 'manual',
+        signal: AbortSignal.timeout(30_000),
+      }
+    );
   } catch {
     return TEMPORARILY_UNAVAILABLE;
   }
   if (response.status === 401 || response.status === 403) return AUTHORIZATION_REQUIRED;
   if (!response.ok || response.redirected) return TEMPORARILY_UNAVAILABLE;
-  // An older worker released the fallback before the fence existed: never accept that credential.
-  if (unenrolledFallback && response.headers.get('x-kilo-unenrolled-fenced') !== '1') {
-    await response.body?.cancel().catch(() => undefined);
-    return TEMPORARILY_UNAVAILABLE;
-  }
 
   try {
     const parsed = options.resultSchema.safeParse(

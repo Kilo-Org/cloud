@@ -34,6 +34,8 @@ import {
 import {
   GIT_TOKEN_LEGACY_AUDIENCES,
   GIT_TOKEN_REQUEST_MAX_BYTES,
+  UNENROLLED_GIT_TOKEN_ROUTES,
+  UNENROLLED_GIT_TOKEN_ROUTE_PREFIX,
   type GitAssertionActor,
   type GitTokenRoute,
 } from '@kilocode/worker-utils/git-token-assertion';
@@ -1949,17 +1951,28 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
 
 export default {
   async fetch(request: Request, env: ServiceHttpEnv, ctx?: ExecutionContext): Promise<Response> {
-    const path = new URL(request.url).pathname;
+    const requestPath = new URL(request.url).pathname;
     if (
-      path === RESOURCE_METADATA_PATH &&
+      requestPath === RESOURCE_METADATA_PATH &&
       (request.method === 'GET' || request.method === 'HEAD')
     ) {
       return gitBrowserResourceMetadata(env);
     }
-    if (request.method === 'GET' && path === gitServiceReceiver.metadataPath) {
+    if (request.method === 'GET' && requestPath === gitServiceReceiver.metadataPath) {
       return gitServiceResourceMetadata(env) ?? new Response(null, { status: 404 });
     }
+    // The runtime fallback twin of a route: an old worker has no prefix handling, so it answers
+    // 404 before admission and before any database read or provider mutation.
+    const isUnenrolledFallbackRoute = requestPath.startsWith(
+      `${UNENROLLED_GIT_TOKEN_ROUTE_PREFIX}/`
+    );
+    const path = isUnenrolledFallbackRoute
+      ? `/internal/${requestPath.slice(UNENROLLED_GIT_TOKEN_ROUTE_PREFIX.length + 1)}`
+      : requestPath;
     if (!isGitTokenRoute(path)) return new Response(null, { status: 404 });
+    if (isUnenrolledFallbackRoute && UNENROLLED_GIT_TOKEN_ROUTES[path] !== true) {
+      return new Response(null, { status: 404 });
+    }
     const isGitLabCredentialBroker = path === GITLAB_CREDENTIAL_BROKER_PATH;
     // Credential-bearing endpoints must never be cached, including on their
     // shared early-return error paths (405/401/503). The GitHub user-access
@@ -1986,6 +1999,12 @@ export default {
         admission.response.headers.set('Cache-Control', 'no-store');
       }
       return admission.response;
+    }
+    if (isUnenrolledFallbackRoute && admission.kind !== 'sts') {
+      return Response.json(
+        { error: 'unauthorized' },
+        { status: 403, headers: privateNoStoreHeaders }
+      );
     }
     let authorization: GitAssertionActor;
     if (admission.kind === 'sts' || admission.kind === 'uts') {
@@ -2086,12 +2105,6 @@ export default {
       // credential, then answers only when the requested workspace identity
       // matches the integration the token belongs to.
       const requested = parsed.data;
-      // Every STS answer from this path carries the fence marker so a Web client never accepts a
-      // credential an older, unenrolled-unaware worker released.
-      const fencedHeaders =
-        admission.kind === 'uts'
-          ? privateNoStoreHeaders
-          : { ...privateNoStoreHeaders, 'x-kilo-unenrolled-fenced': '1' };
       try {
         const authorizationService = new BitbucketWorkspaceAccessTokenAuthorizationService(
           env,
@@ -2111,7 +2124,7 @@ export default {
         if (workspaceAuthorization.status !== 'available') {
           return Response.json(
             { status: workspaceAuthorization.status },
-            { headers: fencedHeaders }
+            { headers: privateNoStoreHeaders }
           );
         }
         if (
@@ -2119,7 +2132,10 @@ export default {
           workspaceAuthorization.workspace.uuid !== requested.workspaceUuid ||
           workspaceAuthorization.workspace.slug !== requested.workspaceSlug
         ) {
-          return Response.json({ status: 'reconnect_required' }, { headers: fencedHeaders });
+          return Response.json(
+            { status: 'reconnect_required' },
+            { headers: privateNoStoreHeaders }
+          );
         }
         if (admission.kind === 'uts' && admission.expiresAt <= Math.floor(Date.now() / 1000)) {
           return Response.json(
@@ -2136,10 +2152,13 @@ export default {
               slug: workspaceAuthorization.workspace.slug,
             },
           },
-          { headers: fencedHeaders }
+          { headers: privateNoStoreHeaders }
         );
       } catch {
-        return Response.json({ status: 'temporarily_unavailable' }, { headers: fencedHeaders });
+        return Response.json(
+          { status: 'temporarily_unavailable' },
+          { headers: privateNoStoreHeaders }
+        );
       }
     }
 
@@ -2170,7 +2189,7 @@ export default {
           { status: 401, headers: { 'Cache-Control': 'no-store' } }
         );
       }
-      const unenrolledFallback = request.headers.get('x-kilo-gitlab-unenrolled-fallback') === '1';
+      const unenrolledFallback = isUnenrolledFallbackRoute;
       try {
         const result = await handleGitLabCredentialBrokerRequest(
           env,
@@ -2186,12 +2205,7 @@ export default {
             unenrolledFallback,
           }
         );
-        return Response.json(result, {
-          headers: {
-            'Cache-Control': 'no-store',
-            ...(unenrolledFallback ? { 'x-kilo-unenrolled-fenced': '1' } : {}),
-          },
-        });
+        return Response.json(result, { headers: { 'Cache-Control': 'no-store' } });
       } catch {
         return Response.json(
           { status: 'temporarily_unavailable' },
@@ -2246,11 +2260,6 @@ export default {
           ? Response.json({ error: 'grant_inactive' }, { status: 403 })
           : null;
 
-      const success = (body: unknown): Response =>
-        admission.kind === 'uts'
-          ? Response.json(body)
-          : Response.json(body, { headers: { 'x-kilo-unenrolled-fenced': '1' } });
-
       try {
         switch (path) {
           case BITBUCKET_CODE_REVIEW_PULL_REQUEST_PATH: {
@@ -2260,7 +2269,7 @@ export default {
             }
             return (
               (await inactiveGrant(parsed.data, parsed.data)) ??
-              success(await service.getPullRequest({ owner, ...parsed.data }))
+              Response.json(await service.getPullRequest({ owner, ...parsed.data }))
             );
           }
           case BITBUCKET_CODE_REVIEW_SUMMARY_PATH: {
@@ -2270,7 +2279,7 @@ export default {
             }
             return (
               (await inactiveGrant(parsed.data, parsed.data)) ??
-              success(await service.getCodeReviewSummary({ owner, ...parsed.data }))
+              Response.json(await service.getCodeReviewSummary({ owner, ...parsed.data }))
             );
           }
           case BITBUCKET_CODE_REVIEW_WEBHOOK_ENSURE_PATH: {
@@ -2280,7 +2289,7 @@ export default {
             }
             return (
               (await inactiveGrant(parsed.data)) ??
-              success(await service.ensureWorkspaceWebhook({ owner, ...parsed.data }))
+              Response.json(await service.ensureWorkspaceWebhook({ owner, ...parsed.data }))
             );
           }
           case BITBUCKET_CODE_REVIEW_WEBHOOK_DELETE_PATH: {
@@ -2290,7 +2299,7 @@ export default {
             }
             return (
               (await inactiveGrant(parsed.data)) ??
-              success(await service.deleteWorkspaceWebhooks({ owner, ...parsed.data }))
+              Response.json(await service.deleteWorkspaceWebhooks({ owner, ...parsed.data }))
             );
           }
           default:
@@ -2332,11 +2341,6 @@ export default {
                 grantId: admission.grantId,
               })
             : await service.getUserAccessToken(authorization.kiloUserId, parsed.data);
-        // The Web client accepts an STS release only when this worker fenced it.
-        const fencedHeaders: Record<string, string> = {
-          'Cache-Control': 'no-store',
-          ...(admission.kind === 'uts' ? {} : { 'x-kilo-unenrolled-fenced': '1' }),
-        };
         if (result === 'grant_not_bound') {
           return Response.json(
             { error: 'grant_not_bound' },
@@ -2349,9 +2353,9 @@ export default {
           env.GITHUB_USER_TOKEN_SOURCE_METADATA_ENABLED !== 'true'
         ) {
           const { credentialSource: _source, refreshSupported: _refresh, ...legacy } = result;
-          return Response.json(legacy, { headers: fencedHeaders });
+          return Response.json(legacy, { headers: { 'Cache-Control': 'no-store' } });
         }
-        return Response.json(result, { headers: fencedHeaders });
+        return Response.json(result, { headers: { 'Cache-Control': 'no-store' } });
       } catch (error) {
         if (error instanceof Error && error.message === 'temporarily_unavailable') {
           return Response.json(

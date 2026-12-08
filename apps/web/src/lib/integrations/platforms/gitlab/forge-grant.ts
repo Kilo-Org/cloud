@@ -62,7 +62,7 @@ const storedStringSelectionSchema = z.looseObject({
  * legacy `repository_selection_mode: 'all'` never authorizes a project; there is no allowlist to
  * fall back to.
  */
-function configAuthorizesProject(
+export function configAllowsGitLabProject(
   config: unknown,
   projectSelected: boolean,
   projectId: number
@@ -375,7 +375,7 @@ export async function gitLabForgeBearer(
   if (!hasForgeGrantMetadataKey(integration.metadata, GITLAB_FORGE_GRANT_METADATA_KEY)) {
     if (
       !isUnenrolledGitForgeFallbackEnabled() ||
-      !configAuthorizesProject(integration.config, integration.projectSelected, projectIdNumber)
+      !configAllowsGitLabProject(integration.config, integration.projectSelected, projectIdNumber)
     ) {
       return { kind: 'refused' } as const;
     }

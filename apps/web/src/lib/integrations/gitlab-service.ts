@@ -23,13 +23,16 @@ import { updateRepositoriesForIntegration } from '@/lib/integrations/db/platform
 import { ownerCondition } from '@/lib/integrations/db/predicates';
 import {
   resetCodeReviewConfigForOwner,
+  gitLabReviewProjectSelected,
   type AgentConfigOwner,
 } from '@/lib/agent-config/db/agent-configs';
 import {
+  configAllowsGitLabProject,
   enrollGitLabForgeGrant,
   gitLabForgeBearer,
   retireGitLabForgeGrantMetadata,
 } from '@/lib/integrations/platforms/gitlab/forge-grant';
+import { hasForgeGrantMetadataKey } from '@/lib/integrations/platforms/git-forge-grants';
 import {
   fetchGitLabProjects,
   fetchGitLabBranches,
@@ -1117,6 +1120,7 @@ async function provisionGitLabProjectAccessToken(
   // grant check is separate from the credential release below, so a stored credential that is
   // missing or broken can still recover while the grant is live, and a healthy read never resolves
   // the project credential twice.
+  let unenrolledFence: GitLabUnenrolledProvisioningFence | undefined;
   if (!enrollment) {
     const bearer = await gitLabForgeBearer(actor, integration.id, projectIdStr);
     if (bearer.kind === 'refused') {
@@ -1128,6 +1132,7 @@ async function provisionGitLabProjectAccessToken(
         message: 'GitLab project authorization is temporarily unavailable.',
       });
     }
+    if (bearer.kind === 'unenrolled') unenrolledFence = { actor, projectId: projectIdStr };
   }
 
   if (storedCredential?.unusable) {
@@ -1295,7 +1300,8 @@ async function provisionGitLabProjectAccessToken(
             credentialId: storedCredential.credentialId,
             credentialVersion: storedCredential.credentialVersion,
           },
-          assertLeaseOwned
+          assertLeaseOwned,
+          unenrolledFence
         );
 
         logExceptInTest('[getOrCreateProjectAccessToken] Token rotated successfully', {
@@ -1379,7 +1385,8 @@ async function provisionGitLabProjectAccessToken(
         projectIdStr,
         newToken,
         createPrecondition,
-        assertLeaseOwned
+        assertLeaseOwned,
+        unenrolledFence
       );
     } catch (error) {
       // The provider token was minted but never stored — most often because a concurrent
@@ -1452,6 +1459,11 @@ async function syncGitLabForgeGrantProjectCredential(
   });
 }
 
+type GitLabUnenrolledProvisioningFence = {
+  actor: GitLabCredentialActor;
+  projectId: string;
+};
+
 /**
  * Stores only the exact encrypted project credential.
  */
@@ -1460,7 +1472,8 @@ async function updateStoredProjectAccessToken(
   projectId: string,
   providerToken: GitLabProjectAccessToken,
   expected?: { credentialId: string; credentialVersion: number } | 'absent',
-  assertLeaseOwned?: () => void
+  assertLeaseOwned?: () => void,
+  unenrolledFence?: GitLabUnenrolledProvisioningFence
 ): Promise<{ credentialId: string; credentialVersion: number }> {
   if (!providerToken.token) {
     throw new Error('GitLab project access token value is required');
@@ -1501,6 +1514,8 @@ async function updateStoredProjectAccessToken(
       .select({
         platform_account_id: platform_integrations.platform_account_id,
         platform_installation_id: platform_integrations.platform_installation_id,
+        integration_status: platform_integrations.integration_status,
+        auth_invalid_at: platform_integrations.auth_invalid_at,
       })
       .from(platform_integrations)
       .where(
@@ -1512,6 +1527,49 @@ async function updateStoredProjectAccessToken(
       .limit(1);
     if (!currentIntegration || readGitLabAccountId(currentIntegration) !== authorizedAccountId) {
       throw new Error('GitLab integration changed while storing project credential');
+    }
+    if (unenrolledFence) {
+      // Revalidate the unenrolled fallback under the integration lifecycle lock: an enrollment,
+      // tombstone, reconnect or deselection that committed after the initial read must roll back
+      // this write instead of returning a token the live policy no longer allows.
+      const projectIdNumber = /^[1-9][0-9]*$/.test(unenrolledFence.projectId)
+        ? Number(unenrolledFence.projectId)
+        : Number.NaN;
+      const [reviewerConfig] = Number.isSafeInteger(projectIdNumber)
+        ? await tx
+            .select({
+              config: agent_configs.config,
+              projectSelected: gitLabReviewProjectSelected(projectIdNumber),
+            })
+            .from(agent_configs)
+            .where(
+              and(
+                unenrolledFence.actor.organizationId
+                  ? eq(agent_configs.owned_by_organization_id, unenrolledFence.actor.organizationId)
+                  : eq(agent_configs.owned_by_user_id, unenrolledFence.actor.userId),
+                eq(agent_configs.agent_type, 'code_review'),
+                eq(agent_configs.platform, PLATFORM.GITLAB),
+                eq(agent_configs.is_enabled, true)
+              )
+            )
+            .limit(1)
+        : [];
+      const stillUnenrolled =
+        !hasForgeGrantMetadataKey(currentMetadata, GITLAB_FORGE_GRANT_METADATA_KEY) &&
+        currentIntegration.integration_status === 'active' &&
+        currentIntegration.auth_invalid_at === null &&
+        reviewerConfig !== undefined &&
+        configAllowsGitLabProject(
+          reviewerConfig.config,
+          reviewerConfig.projectSelected,
+          projectIdNumber
+        );
+      if (!stillUnenrolled) {
+        throw new TRPCError({
+          code: 'UNAUTHORIZED',
+          message: GITLAB_RECONNECT_REQUIRED_MESSAGE,
+        });
+      }
     }
     const [existingCredential] = await tx
       .select()

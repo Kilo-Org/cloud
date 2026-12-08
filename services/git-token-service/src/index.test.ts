@@ -341,7 +341,11 @@ describe('Bitbucket workspace access-token release HTTP authorization', () => {
 
   async function postRelease(
     body: unknown,
-    options: { audience?: string | null; extraClaims?: { organizationId?: string } } = {}
+    options: {
+      audience?: string | null;
+      extraClaims?: { organizationId?: string };
+      path?: string;
+    } = {}
   ): Promise<Response> {
     const { token } = await signKiloToken({
       userId: 'member-1',
@@ -354,14 +358,19 @@ describe('Bitbucket workspace access-token release HTTP authorization', () => {
       },
     });
     return gitTokenServiceWorker.fetch(
-      new Request('https://git-token-service.test/internal/bitbucket/workspace-access-token', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(body),
-      }),
+      new Request(
+        `https://git-token-service.test${
+          options.path ?? '/internal/bitbucket/workspace-access-token'
+        }`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(body),
+        }
+      ),
       env
     );
   }
@@ -387,6 +396,26 @@ describe('Bitbucket workspace access-token release HTTP authorization', () => {
 
   beforeEach(() => {
     serviceMocks.getBitbucketWorkspaceAuthorization.mockReset();
+  });
+
+  it('refuses a non-STS caller on the prefixed fallback route before dispatch', async () => {
+    const response = await postRelease(releaseBody(), {
+      path: '/internal/unenrolled/bitbucket/workspace-access-token',
+    });
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ error: 'unauthorized' });
+    expect(serviceMocks.getBitbucketWorkspaceAuthorization).not.toHaveBeenCalled();
+  });
+
+  it('refuses a prefixed route outside the fallback allowlist before admission', async () => {
+    const response = await postRelease(releaseBody(), {
+      path: '/internal/unenrolled/bitbucket/repositories',
+    });
+
+    expect(response.status).toBe(404);
+    expect(serviceMocks.getBitbucketWorkspaceAuthorization).not.toHaveBeenCalled();
+    expect(serviceMocks.listBitbucketRepositories).not.toHaveBeenCalled();
   });
 
   it('releases the decrypted workspace token for the claimed organization', async () => {

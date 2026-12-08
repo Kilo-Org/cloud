@@ -118,10 +118,10 @@ function cacheAvailable() {
 
 let fetchMock: jest.Mock;
 
-function jsonResponse(data: unknown, status = 200, headers: Record<string, string> = {}): Response {
+function jsonResponse(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { 'content-type': 'application/json', ...headers },
+    headers: { 'content-type': 'application/json' },
   });
 }
 
@@ -411,16 +411,11 @@ describe('fetchBitbucketWorkspaceAccessToken — release contract', () => {
       expect(fetchMock).not.toHaveBeenCalled();
     });
 
-    it('releases an unenrolled workspace through the STS and Ed25519 assertion', async () => {
+    it('releases an unenrolled workspace through the prefixed fallback path', async () => {
       // Any member of the owning organization reaches a connection that never enrolled.
       mockIntegrationRows = [
         { metadata: { displayName: 'Acme' }, createdByUserId: 'someone-else' },
       ];
-      fetchMock.mockImplementation(async () =>
-        jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE }, 200, {
-          'x-kilo-unenrolled-fenced': '1',
-        })
-      );
 
       await expect(fetchBitbucketWorkspaceAccessToken(releaseInput)).resolves.toMatchObject({
         status: 'available',
@@ -437,14 +432,18 @@ describe('fetchBitbucketWorkspaceAccessToken — release contract', () => {
         expect.any(String),
         undefined
       );
+      expect(fetchMock.mock.calls[0][0]).toBe(
+        'https://token-service.example.com/internal/unenrolled/bitbucket/workspace-access-token'
+      );
       expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe('Bearer pinned-caller-token');
       expect(fetchMock.mock.calls[0][1].headers['x-test-uts']).toBeUndefined();
     });
 
-    it('refuses an unfenced fallback answer from an older worker', async () => {
+    it('maps an older worker’s 404 on the fallback route to temporary unavailability', async () => {
       mockIntegrationRows = [
         { metadata: { displayName: 'Acme' }, createdByUserId: 'someone-else' },
       ];
+      fetchMock.mockImplementation(async () => new Response(null, { status: 404 }));
 
       await expect(fetchBitbucketWorkspaceAccessToken(releaseInput)).resolves.toEqual({
         status: 'temporarily_unavailable',

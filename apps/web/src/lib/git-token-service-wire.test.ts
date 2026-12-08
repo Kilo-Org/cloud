@@ -1056,6 +1056,7 @@ it('releases the GitHub credential to the unenrolled fallback and refuses enroll
     status: 'connected',
     credential,
   });
+  expect(sent.at(-1)?.path).toBe('/internal/unenrolled/github-user-authorizations/token');
   // The receiver dispatched the STS arm: no grant binding and an Ed25519 assertion, not a UTS
   // token.
   expect(mockGitHub).toHaveBeenLastCalledWith(userId, { op: 'fetch' });
@@ -1073,9 +1074,9 @@ it('releases the GitHub credential to the unenrolled fallback and refuses enroll
   expect(sent.at(-1)?.status).toBe(403);
 });
 
-it('sends the unenrolled GitLab read with the fallback header and assertion', async () => {
+it('sends the unenrolled GitLab read on the prefixed fallback route', async () => {
   process.env[senderFlag] = 'sts';
-  await fixture('legacy-and-sts');
+  const { sent } = await fixture('legacy-and-sts');
   mockDestination = origin;
   const actor = { userId, organizationId };
   const project = {
@@ -1099,6 +1100,7 @@ it('sends the unenrolled GitLab read with the fallback header and assertion', as
   if (!call) throw new Error('Missing GitLab broker call');
   expect(call[4]).toBeUndefined();
   expect(call[5]).toEqual({ includeIdentity: true, unenrolledFallback: true });
+  expect(sent.at(-1)?.path).toBe('/internal/unenrolled/gitlab/credentials');
 
   // A concurrent enrollment at the receiver refuses the claimed fallback.
   mockGitLabForgeBearer.mockResolvedValueOnce({ kind: 'unenrolled' });
@@ -1110,7 +1112,7 @@ it('sends the unenrolled GitLab read with the fallback header and assertion', as
 
 it('deletes the code-review webhook under the unenrolled fallback and refuses enrollment', async () => {
   process.env[senderFlag] = 'sts';
-  await fixture('legacy-and-sts');
+  const { sent } = await fixture('legacy-and-sts');
   mockDestination = origin;
   mockWebResolveBitbucketGrant.mockResolvedValue({ kind: 'unenrolled' });
   const params = {
@@ -1125,6 +1127,7 @@ it('deletes the code-review webhook under the unenrolled fallback and refuses en
   await expect(deleteBitbucketWorkspaceWebhooksFromTokenService(params)).resolves.toEqual({
     success: true,
   });
+  expect(sent.at(-1)?.path).toBe('/internal/unenrolled/bitbucket/code-review/webhooks/delete');
   // The webhook cleanup is not repository-scoped, so the fallback check omits the repository.
   const resolverInput = mockWebResolveBitbucketGrant.mock.calls.at(-1)?.[0];
   expect(resolverInput).toMatchObject({ organizationId, workspace });

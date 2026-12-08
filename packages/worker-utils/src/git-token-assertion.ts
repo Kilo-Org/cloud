@@ -63,6 +63,27 @@ export const GIT_TOKEN_LEGACY_AUDIENCES = {
 } as const satisfies Record<keyof typeof STS_GIT_TOKEN_SERVICE_ROUTES, string>;
 
 export type GitTokenRoute = keyof typeof GIT_TOKEN_LEGACY_AUDIENCES;
+
+/**
+ * The rollout-safe fallback twin of a git token route. An older worker has no prefix handling, so
+ * it answers the prefixed path with 404 before admission, any database read or any mutation.
+ */
+export const UNENROLLED_GIT_TOKEN_ROUTE_PREFIX = '/internal/unenrolled';
+
+/** The routes the Web app may call on the prefixed runtime fallback path. */
+export const UNENROLLED_GIT_TOKEN_ROUTES: Readonly<Partial<Record<GitTokenRoute, true>>> = {
+  '/internal/gitlab/credentials': true,
+  '/internal/github-user-authorizations/token': true,
+  '/internal/bitbucket/workspace-access-token': true,
+  '/internal/bitbucket/code-review/pull-request': true,
+  '/internal/bitbucket/code-review/pull-request-summary': true,
+  '/internal/bitbucket/code-review/webhooks/ensure': true,
+  '/internal/bitbucket/code-review/webhooks/delete': true,
+};
+
+export function toUnenrolledGitTokenPath(route: GitTokenRoute): string {
+  return `${UNENROLLED_GIT_TOKEN_ROUTE_PREFIX}/${route.slice('/internal/'.length)}`;
+}
 export type GitAssertionActor = { kiloUserId: string; organizationId?: string };
 type Binding = { route: GitTokenRoute; environment: z.infer<typeof StsEnvironmentSchema> };
 type SigningKey = { kid: string; key: CryptoKey };

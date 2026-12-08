@@ -1,6 +1,7 @@
 import 'server-only';
 
 import { z } from 'zod';
+import { toUnenrolledGitTokenPath } from '@kilocode/worker-utils/git-token-assertion';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
 import { gitTokenServiceAuth } from '../git-token-service-auth';
 import {
@@ -152,17 +153,22 @@ async function callTokenService(
       requestBody,
       utsBearer
     );
-    response = await fetch(`${GIT_TOKEN_SERVICE_API_URL}${path}`, {
-      method: 'POST',
-      headers: {
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-        ...headers,
-      },
-      body: requestBody,
-      ...(redirect === undefined ? {} : { redirect }),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
+    response = await fetch(
+      `${GIT_TOKEN_SERVICE_API_URL}${
+        unenrolledFallback ? toUnenrolledGitTokenPath(path) : path
+      }`,
+      {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          ...headers,
+        },
+        body: requestBody,
+        ...(redirect === undefined ? {} : { redirect }),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      }
+    );
   } catch {
     return { status: 'temporarily_unavailable' };
   }
@@ -183,11 +189,6 @@ async function callTokenService(
     return { status: 'temporarily_unavailable' };
   }
   if (!response.ok) {
-    return { status: 'temporarily_unavailable' };
-  }
-  // An older worker released the fallback before the fence existed: never accept that credential.
-  if (unenrolledFallback && response.headers.get('x-kilo-unenrolled-fenced') !== '1') {
-    await response.body?.cancel().catch(() => undefined);
     return { status: 'temporarily_unavailable' };
   }
   let json: unknown;

@@ -35,6 +35,7 @@ import {
   type ProviderReviewErrorKind,
 } from '@kilocode/app-shared/provider-review';
 import { BITBUCKET_WORKSPACE_ACCESS_TOKEN_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { toUnenrolledGitTokenPath } from '@kilocode/worker-utils/git-token-assertion';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
 import { gitTokenServiceAuth } from '@/lib/integrations/platforms/git-token-service-auth';
 import {
@@ -411,7 +412,11 @@ export async function fetchBitbucketWorkspaceAccessToken(input: {
       utsBearer
     );
     response = await fetch(
-      `${GIT_TOKEN_SERVICE_API_URL}${BITBUCKET_WORKSPACE_ACCESS_TOKEN_RELEASE_PATH}`,
+      `${GIT_TOKEN_SERVICE_API_URL}${
+        unenrolledFallback
+          ? toUnenrolledGitTokenPath(BITBUCKET_WORKSPACE_ACCESS_TOKEN_RELEASE_PATH)
+          : BITBUCKET_WORKSPACE_ACCESS_TOKEN_RELEASE_PATH
+      }`,
       {
         method: 'POST',
         headers: {
@@ -428,11 +433,6 @@ export async function fetchBitbucketWorkspaceAccessToken(input: {
     return { status: 'temporarily_unavailable' };
   }
   if (!response.ok || response.redirected) return { status: 'temporarily_unavailable' };
-  // An older worker released the fallback before the fence existed: never accept that credential.
-  if (unenrolledFallback && response.headers.get('x-kilo-unenrolled-fenced') !== '1') {
-    await response.body?.cancel().catch(() => undefined);
-    return { status: 'temporarily_unavailable' };
-  }
 
   try {
     const parsed = BitbucketWorkspaceAccessTokenReleaseResultSchema.safeParse(

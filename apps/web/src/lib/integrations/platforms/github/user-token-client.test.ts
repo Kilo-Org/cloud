@@ -96,16 +96,13 @@ type FetchHandler = (input: RequestInfo | URL, init?: RequestInit) => Promise<Re
 
 let fetchMock: jest.Mock<ReturnType<FetchHandler>, Parameters<FetchHandler>>;
 
-function makeConnectedResponse(
-  overrides: {
-    token?: string;
-    expiresAtEpochMs?: number;
-    githubLogin?: string;
-    authorizationId?: string;
-    credentialVersion?: number;
-  },
-  fenced = false
-): Response {
+function makeConnectedResponse(overrides: {
+  token?: string;
+  expiresAtEpochMs?: number;
+  githubLogin?: string;
+  authorizationId?: string;
+  credentialVersion?: number;
+}): Response {
   return new Response(
     JSON.stringify({
       connected: true,
@@ -115,13 +112,7 @@ function makeConnectedResponse(
       authorizationId: overrides.authorizationId ?? 'auth-1',
       credentialVersion: overrides.credentialVersion ?? 1,
     }),
-    {
-      status: 200,
-      headers: {
-        'content-type': 'application/json',
-        ...(fenced ? { 'x-kilo-unenrolled-fenced': '1' } : {}),
-      },
-    }
+    { status: 200, headers: { 'content-type': 'application/json' } }
   );
 }
 
@@ -170,13 +161,16 @@ describe('getGitHubUserAccessToken', () => {
 
   it('sends the STS and Ed25519 assertion for an unenrolled connection', async () => {
     mockResolveGrant.mockResolvedValue({ kind: 'unenrolled', authorizationId: 'auth-live' });
-    fetchMock.mockResolvedValueOnce(makeConnectedResponse({ token: 'ghs_xyz' }, true));
+    fetchMock.mockResolvedValueOnce(makeConnectedResponse({ token: 'ghs_xyz' }));
 
     const result = await getGitHubUserAccessToken('kilo-user-1', { op: 'fetch' });
 
     expect(result.status).toBe('connected');
     expect(mockMintGitForgeToken).not.toHaveBeenCalled();
     expect(mockLogFallback).toHaveBeenCalledWith({ platform: 'github', resourceId: 'auth-live' });
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      'https://git-token-service.example.com/internal/unenrolled/github-user-authorizations/token'
+    );
     const [, init] = fetchMock.mock.calls[0]!;
     const headers = (init?.headers ?? {}) as Record<string, string>;
     expect(headers['x-kilo-git-user-assertion']).toBeUndefined();
@@ -190,9 +184,9 @@ describe('getGitHubUserAccessToken', () => {
     );
   });
 
-  it('refuses an unfenced fallback answer from an older worker', async () => {
+  it('maps an older worker’s 404 on the fallback route to temporary unavailability', async () => {
     mockResolveGrant.mockResolvedValue({ kind: 'unenrolled', authorizationId: 'auth-live' });
-    fetchMock.mockResolvedValueOnce(makeConnectedResponse({ token: 'ghs_xyz' }));
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 404 }));
 
     await expect(getGitHubUserAccessToken('kilo-user-1', { op: 'fetch' })).resolves.toEqual({
       status: 'temporarily_unavailable',

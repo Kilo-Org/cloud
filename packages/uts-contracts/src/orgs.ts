@@ -13,9 +13,14 @@ export const UTS_ORGS_LIST_PATH = '/api/internal/uts/orgs/list';
 /** The most organizations one answer carries; a picker beyond this lists the first names. */
 export const UTS_ORGS_LIST_MAX = 500;
 
-/** The account whose organizations the answer lists: a Web user id, which UTS passes through. */
+/**
+ * The account whose organizations the answer lists: a Web user id, which UTS passes through.
+ * `appOrganizationId` narrows the answer to that one organization, which is read by its own key
+ * rather than from the capped list, so a membership check never depends on a picker's page size.
+ */
 export const UtsOrgsListRequestSchema = z.strictObject({
   appUserId: z.string().min(1).max(255),
+  appOrganizationId: z.uuid().optional(),
 });
 export type UtsOrgsListRequest = z.output<typeof UtsOrgsListRequestSchema>;
 

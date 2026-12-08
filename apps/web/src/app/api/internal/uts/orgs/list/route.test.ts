@@ -277,6 +277,140 @@ describe('the organizations list answer', () => {
   });
 });
 
+describe('one named organization', () => {
+  it('answers only that organization, canonicalizing its id and bounding its name', async () => {
+    const userId = await seedUser();
+    const named = await seedOrganization({ name: `  ${'a'.repeat(300)}  ` });
+    const other = await seedOrganization({ name: 'Other' });
+    await seedMembership(named, userId, 'admin');
+    await seedMembership(other, userId, 'owner');
+
+    const { status, cache, body } = await callJson({
+      appUserId: userId,
+      appOrganizationId: named.toUpperCase(),
+    });
+
+    expect({ status, cache }).toEqual({ status: 200, cache: 'no-store' });
+    expect(UtsOrgsListResponseSchema.parse(body)).toEqual({
+      outcome: 'ok',
+      organizations: [{ id: named, name: 'a'.repeat(255), role: 'admin', ssoEnforcement: 'off' }],
+    });
+    // The named organization is read by its own key: the capped list is never built for it.
+    expect(mockEffectiveMemberships).not.toHaveBeenCalled();
+  });
+
+  it('answers a child organization with the role its live parent confers', async () => {
+    const userId = await seedUser();
+    const parent = await seedOrganization({ name: 'Parent' });
+    const child = await seedOrganization({ name: 'Child', parentId: parent });
+    await seedMembership(parent, userId, 'billing_manager');
+
+    const { body } = await callJson({ appUserId: userId, appOrganizationId: child });
+
+    expect(body).toEqual({
+      outcome: 'ok',
+      organizations: [{ id: child, name: 'Child', role: 'billing_manager', ssoEnforcement: 'off' }],
+    });
+  });
+
+  it('keeps the higher-priority role when a direct and an inherited membership both apply', async () => {
+    const userId = await seedUser();
+    const parent = await seedOrganization({ name: 'Parent' });
+    const child = await seedOrganization({ name: 'Child', parentId: parent });
+    await seedMembership(parent, userId, 'owner');
+    await seedMembership(child, userId, 'member');
+
+    const { body } = await callJson({ appUserId: userId, appOrganizationId: child });
+
+    expect(body).toEqual({
+      outcome: 'ok',
+      organizations: [{ id: child, name: 'Child', role: 'owner', ssoEnforcement: 'off' }],
+    });
+  });
+
+  it('reports the SSO policy that organization carries', async () => {
+    const userId = await seedUser();
+    const required = await seedOrganization({
+      name: 'Required',
+      domains: [`${randomUUID()}.example.test`],
+    });
+    const off = await seedOrganization({ name: 'Off' });
+    await seedMembership(required, userId, 'member');
+    await seedMembership(off, userId, 'admin');
+
+    expect((await callJson({ appUserId: userId, appOrganizationId: required })).body).toEqual({
+      outcome: 'ok',
+      organizations: [
+        { id: required, name: 'Required', role: 'member', ssoEnforcement: 'required' },
+      ],
+    });
+    expect((await callJson({ appUserId: userId, appOrganizationId: off })).body).toEqual({
+      outcome: 'ok',
+      organizations: [{ id: off, name: 'Off', role: 'admin', ssoEnforcement: 'off' }],
+    });
+  });
+
+  it('reports a misconfigured policy as required, never a weaker sign-in', async () => {
+    const userId = await seedUser();
+    const parent = await seedOrganization({ name: 'Parent' });
+    // A child that claims its own domains beside a parent is a conflicting policy.
+    const child = await seedOrganization({
+      name: 'Child',
+      parentId: parent,
+      domains: [`${randomUUID()}.example.test`],
+    });
+    await seedMembership(child, userId, 'member');
+
+    const { body } = await callJson({ appUserId: userId, appOrganizationId: child });
+
+    expect(body).toEqual({
+      outcome: 'ok',
+      organizations: [{ id: child, name: 'Child', role: 'member', ssoEnforcement: 'required' }],
+    });
+  });
+
+  it('answers an empty list for a person outside that organization, even one in others', async () => {
+    const userId = await seedUser();
+    const other = await seedOrganization({ name: 'Other' });
+    const elsewhere = await seedOrganization({ name: 'Elsewhere' });
+    await seedMembership(other, userId, 'owner');
+
+    const { body } = await callJson({ appUserId: userId, appOrganizationId: elsewhere });
+
+    expect(body).toEqual({ outcome: 'ok', organizations: [] });
+    expect(mockEffectiveMemberships).not.toHaveBeenCalled();
+  });
+
+  it('answers an empty list for a soft-deleted organization', async () => {
+    const userId = await seedUser();
+    const gone = await seedOrganization({ name: 'Gone', deleted: true });
+    await seedMembership(gone, userId, 'owner');
+
+    const { body } = await callJson({ appUserId: userId, appOrganizationId: gone });
+
+    expect(body).toEqual({ outcome: 'ok', organizations: [] });
+  });
+
+  it('answers not_found for an account this app does not hold', async () => {
+    const { body } = await callJson({
+      appUserId: `user-${randomUUID()}`,
+      appOrganizationId: randomUUID(),
+    });
+
+    expect(body).toEqual({ outcome: 'not_found' });
+  });
+
+  it('answers not_found for a blocked account', async () => {
+    const userId = await seedUser({ blocked: true });
+    const organizationId = await seedOrganization({ name: 'Acme' });
+    await seedMembership(organizationId, userId, 'owner');
+
+    const { body } = await callJson({ appUserId: userId, appOrganizationId: organizationId });
+
+    expect(body).toEqual({ outcome: 'not_found' });
+  });
+});
+
 describe('the account the list is about', () => {
   it('answers not_found for an account this app does not hold', async () => {
     const { status, cache, body } = await callJson({ appUserId: `user-${randomUUID()}` });

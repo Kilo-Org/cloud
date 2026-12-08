@@ -319,6 +319,7 @@ describe('the UTS scope registry', () => {
     ['session-ingest:live.register', ['kilo-cli'], true, 600, false],
     ['session-ingest:live.command', ['kilo-web'], true, 600, false],
     ['session-ingest:sessions.share', ['kilo-web', 'kilo-cli'], true, 600, false],
+    ['session-ingest:sessions.diff', ['kilo-mobile'], true, 600, false],
     ['session-ingest:sessions.rename-notify', ['kilo-web'], true, 600, false],
 
     ['session-ingest:sessions.delete-personal', ['kilo-web', 'kilo-cli'], true, 600, false],
@@ -362,6 +363,7 @@ describe('the UTS scope registry', () => {
         privileged: false,
         requiresSession,
         requiresOrgClaim: orgClaim,
+        ...(scope === 'session-ingest:sessions.diff' ? { forbidsOrgClaim: true } : {}),
         ...(scope === 'session-ingest:live.connect' ||
         scope === 'git-token-service:github-user-authorizations.read'
           ? { accountOnly: true }
@@ -374,6 +376,14 @@ describe('the UTS scope registry', () => {
       expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });
     }
   );
+
+  it('refuses organization-bound authorization for the native diff', () => {
+    const scope = 'session-ingest:sessions.diff';
+    const org = '4a091774-1b6e-49c9-9e13-899dffac2452';
+    expect(orgScopeRefusal([scope], org, undefined, utsScopeEntry)).toBe(scope);
+    expect(orgScopeRefusal([scope], org, 'owner', utsScopeEntry)).toBe(scope);
+    expect(orgScopeRefusal([scope], null, null, utsScopeEntry)).toBeNull();
+  });
 
   it.each(Object.values(BITBUCKET_CODE_REVIEW_SCOPES))(
     'lists %s for the Code Reviewer workflow grant only: org managers, 5 minutes, no session',
@@ -749,6 +759,7 @@ describe('Wave 1 resource and grant closure', () => {
       'session-ingest:live.connect',
       'session-ingest:live.register',
       'session-ingest:sessions.delete-personal',
+      'session-ingest:sessions.diff',
       'session-ingest:sessions.read',
       'session-ingest:sessions.rename-notify',
       'session-ingest:sessions.share',
@@ -834,6 +845,13 @@ describe('Wave 1 resource and grant closure', () => {
       'session-ingest',
       'session-ingest:sessions.share',
       'kilo-web',
+      'https://ingest.kilosessions.ai',
+      8821,
+    ],
+    [
+      'session-ingest',
+      'session-ingest:sessions.diff',
+      'kilo-mobile',
       'https://ingest.kilosessions.ai',
       8821,
     ],

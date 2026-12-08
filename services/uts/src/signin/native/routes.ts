@@ -33,7 +33,12 @@ import {
 } from '../../oauth/clients';
 import { readBoundedText } from '../../request-body';
 import { jsonResponse } from '../../responses';
-import { accountOnlyRefusal, clientScopeRefusal, type ScopeRegistry } from '../../scopes/policy';
+import {
+  accountOnlyRefusal,
+  clientScopeRefusal,
+  orgScopeRefusal,
+  type ScopeRegistry,
+} from '../../scopes/policy';
 import { base64url, randomCredential, sha256 } from '../../token/credentials';
 import type { SignInMethods } from '../flows';
 import { emailHashes, newCode } from '../email/codes';
@@ -280,7 +285,7 @@ async function resolvedAccount(
 }
 
 /** What the request's scopes and resources name, or the refusal to answer. */
-function scopeRefusal(
+export function scopeRefusal(
   body: {
     client_id: string;
     scope: readonly string[];
@@ -307,6 +312,11 @@ function scopeRefusal(
   const orgId = body.org ?? null;
   if (accountOnlyRefusal(scopes, orgId, deps.scopes) !== null) {
     return refusal('invalid_scope', 'an account-only scope cannot be bound to an organization');
+  }
+  // A personal-only scope cannot be minted for an organization. Refusing here keeps the
+  // native sign-in from storing a code that the token exchange must then discard.
+  if (orgId !== null && orgScopeRefusal(scopes, orgId, undefined, deps.scopes) !== null) {
+    return refusal('invalid_scope', 'a requested scope is personal only');
   }
   if (
     scopes.some(scope => {

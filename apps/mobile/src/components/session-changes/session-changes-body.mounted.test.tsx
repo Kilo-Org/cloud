@@ -5,11 +5,11 @@
 // `px-4` page gutter, so the two add up instead of the band's inline padding
 // swallowing the gutter.
 
-import { type ComponentProps, createElement } from 'react';
+import { type ComponentProps, createElement, type ReactElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-import '@/i18n';
+import { i18n } from '@/i18n';
 import { SessionChangesBody } from './session-changes-body';
 
 const state = vi.hoisted(() => ({ insets: { left: 0, right: 0 } }));
@@ -26,7 +26,10 @@ vi.mock('react-native-safe-area-context', () => ({
     right: state.insets.right,
   }),
 }));
-vi.mock('@/components/empty-state', () => ({ EmptyState: 'EmptyState' }));
+vi.mock('@/components/empty-state', () => ({
+  EmptyState: 'EmptyState',
+  StateAction: 'StateAction',
+}));
 vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
 vi.mock('@/components/pr-review/diff/pr-diff-file-list-loading', () => ({
   PrDiffFileListLoading: 'PrDiffFileListLoading',
@@ -40,7 +43,7 @@ vi.mock('@/components/session-changes/session-changes-file-view', () => ({
 vi.mock('@/components/session-changes/session-diff-file-list', () => ({
   SessionDiffFileList: 'SessionDiffFileList',
 }));
-vi.mock('@/components/ui/icons', () => ({ FileDiff: 'FileDiff' }));
+vi.mock('@/components/ui/icons', () => ({ FileDiff: 'FileDiff', UserRound: 'UserRound' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 
 let renderer: TestRenderer.ReactTestRenderer | undefined = undefined;
@@ -67,8 +70,13 @@ function readOnlyProps(): ComponentProps<typeof SessionChangesBody> {
     readOnly: true,
     legacyFiles: [READ_ONLY_FILE],
     legacyTooLarge: false,
+    legacyUnavailable: false,
     legacyPending: false,
     legacyFailed: false,
+    legacyReauthorizationRequired: false,
+    reauthorizing: false,
+    reauthorizeError: null,
+    onReauthorize: noop,
     onRetryLegacy: noop,
     changesPending: false,
     changesFailed: false,
@@ -99,9 +107,9 @@ afterEach(() => {
   renderer = undefined;
 });
 
-function mountBody(): TestRenderer.ReactTestRenderer {
+function mountBody(props = readOnlyProps()): TestRenderer.ReactTestRenderer {
   act(() => {
-    renderer = TestRenderer.create(createElement(SessionChangesBody, readOnlyProps()));
+    renderer = TestRenderer.create(createElement(SessionChangesBody, props));
   });
   const mounted = renderer;
   if (!mounted) {
@@ -109,6 +117,32 @@ function mountBody(): TestRenderer.ReactTestRenderer {
   }
   return mounted;
 }
+
+it('renders unavailable session changes without an empty list or retry', () => {
+  const { root } = mountBody({ ...readOnlyProps(), legacyFiles: null, legacyUnavailable: true });
+  expect(
+    root.findAll(node => String(node.type) === 'EmptyState').map(node => node.props.title)
+  ).toEqual([i18n.t('agentChat.modelSelector.unavailable')]);
+  expect(root.findAll(node => String(node.type) === 'QueryError')).toEqual([]);
+});
+
+it('offers a new authorization for a grant that lacks the diff scope', () => {
+  const { root } = mountBody({
+    ...readOnlyProps(),
+    legacyFiles: null,
+    legacyFailed: false,
+    legacyReauthorizationRequired: true,
+    onReauthorize: () => undefined,
+  });
+  const [empty] = root.findAll(node => Object.is(node.type, 'EmptyState'));
+  const action = empty?.props.action as
+    | ReactElement<{ label: string; icon: unknown; disabled: boolean; onPress: () => void }>
+    | undefined;
+  expect(action?.props.label).toBe(i18n.t('modelChat.mcpOAuth.signIn'));
+  expect(action?.props.icon).toBeDefined();
+  expect(action?.props.disabled).toBe(false);
+  expect(action?.props.onPress).toBeInstanceOf(Function);
+});
 
 /** The notice paragraph, the padded bar around it, and the full-bleed band above. */
 function noticeNodes(root: TestRenderer.ReactTestInstance) {

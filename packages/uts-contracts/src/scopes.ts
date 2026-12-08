@@ -72,6 +72,12 @@ export type UtsScopeEntry = {
    */
   requiresOrgClaim: boolean;
   /**
+   * Whether a mint that names an organization is refused outright. Unlike `accountOnly`, the
+   * refusal is about the request, not the subject: a personal read whose grant may still be
+   * organization-bound must never be minted as an organization actor.
+   */
+  forbidsOrgClaim?: true;
+  /**
    * Whether the scope acts for the account alone: a mint that names an organization is refused
    * and no token for it carries an `org` claim. Absent means the scope may be organization-bound.
    */
@@ -705,6 +711,12 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'session-ingest:sessions.share': firstPartyScope('session-ingest', [BFF, CLI], {
     requiresSession: true,
   }),
+  // The cumulative diff of one personal session, minted only for the mobile app's managed
+  // Agents view. The scope is personal no matter how the grant was bound.
+  'session-ingest:sessions.diff': {
+    ...firstPartyScope('session-ingest', [MOBILE], { requiresSession: true }),
+    forbidsOrgClaim: true,
+  },
   [SESSION_INGEST_RENAME_NOTIFY_SCOPE]: firstPartyScope('session-ingest', [BFF], {
     requiresSession: true,
   }),

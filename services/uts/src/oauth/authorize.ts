@@ -494,6 +494,14 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   if (approval.orgId === null && orgScopeRefusal(scopes, null, null, deps.scopes) !== null) {
     return fail('invalid_scope', 'a requested scope needs an organization');
   }
+  // A scope whose entry forbids an organization claim stays personal: an approval that selected
+  // an organization cannot mint it, so no code is stored for it.
+  if (
+    approval.orgId !== null &&
+    orgScopeRefusal(scopes, approval.orgId, undefined, deps.scopes) !== null
+  ) {
+    return fail('invalid_scope', 'a requested scope is personal only');
+  }
   // An account-only scope acts for the account alone, so no code is stored for an organization.
   if (accountOnlyRefusal(scopes, approval.orgId, deps.scopes) !== null) {
     return fail('invalid_scope', 'an account-only scope cannot be bound to an organization');

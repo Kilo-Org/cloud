@@ -7674,6 +7674,7 @@ export const cli_sessions_v2 = pgTable(
     cloud_agent_session_id: text(),
     cloud_agent_session_scope_id: text(),
     cloud_agent_worktree_id: text(),
+    ingest_scope_revision: uuid(),
     created_on_platform: text().notNull().default('unknown'),
     git_url: text(),
     git_branch: text(),

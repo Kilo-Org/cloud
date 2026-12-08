@@ -852,8 +852,8 @@ export function applyModelsDevProposal(
       next.client_api = definition.client_api;
       next.reasoning_format = definition.reasoning_format;
       next.send_max_completion_tokens = definition.send_max_completion_tokens;
-      // A proposed base URL is an API root.
-      next.disable_url_suffix = false;
+      // A proposed base URL is an API root; a kept URL keeps its mode.
+      if (definition.base_url.trim() !== '') next.disable_url_suffix = false;
       break;
     case 'bedrock':
       next.region = filled(definition.region, form.region);

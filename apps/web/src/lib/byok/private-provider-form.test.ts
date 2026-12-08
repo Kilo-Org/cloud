@@ -1043,6 +1043,23 @@ describe('applyModelsDevProposal', () => {
     send_max_completion_tokens: false,
   };
 
+  test('keeps a full request URL together with its mode when the proposal has no base URL', () => {
+    const form = {
+      ...toPrivateProviderForm(null),
+      base_url: 'https://api.example.com/completion',
+      disable_url_suffix: true,
+    };
+
+    expect(applyModelsDevProposal(form, { ...openRouter, base_url: '' }, [])).toMatchObject({
+      base_url: 'https://api.example.com/completion',
+      disable_url_suffix: true,
+    });
+    expect(applyModelsDevProposal(form, openRouter, [])).toMatchObject({
+      base_url: 'https://openrouter.ai/api/v1',
+      disable_url_suffix: false,
+    });
+  });
+
   test('sets the type and settings, and adds the models with their endpoints', () => {
     const applied = applyModelsDevProposal(
       { ...toPrivateProviderForm(null), region: 'eu-west-1' },

@@ -76,5 +76,37 @@ export function useAwsComputeData(organizationId?: string) {
       await invalidate();
     },
   });
-  return { status, enrollment, prepare, instructions, validate, discard };
+  const updateInstructions = useMutation({
+    mutationKey: [...statusOptions.queryKey, 'updateInstructions'],
+    gcTime: 0,
+    mutationFn: () =>
+      organizationId !== undefined
+        ? client.organizations.awsCompute.updateInstructions.mutate({ organizationId })
+        : client.awsCompute.updateInstructions.mutate(),
+  });
+  const disconnect = useMutation({
+    mutationKey: [...statusOptions.queryKey, 'disconnect'],
+    gcTime: 0,
+    mutationFn: () =>
+      organizationId !== undefined
+        ? client.organizations.awsCompute.disconnect.mutate({ organizationId })
+        : client.awsCompute.disconnect.mutate(),
+    onSuccess: async () => {
+      instructions.reset();
+      prepare.reset();
+      validate.reset();
+      updateInstructions.reset();
+      await invalidateSandboxAvailability();
+    },
+  });
+  return {
+    status,
+    enrollment,
+    prepare,
+    instructions,
+    validate,
+    discard,
+    updateInstructions,
+    disconnect,
+  };
 }

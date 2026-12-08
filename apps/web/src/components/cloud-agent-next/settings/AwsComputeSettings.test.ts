@@ -112,6 +112,8 @@ function data(overrides: Record<string, unknown> = {}) {
     instructions: mutation(),
     validate: mutation(),
     discard: mutation(),
+    updateInstructions: mutation(),
+    disconnect: mutation(),
     ...overrides,
   };
 }
@@ -298,10 +300,61 @@ describe('AWS compute settings', () => {
     expect(markup).toContain('203.0.113.10');
     expect(markup).toContain('Template 3');
     expect(markup).toContain('Check connection');
+    expect(markup).toContain('Update stack');
     expect(markup).toContain('Open AWS stack');
+    expect(markup).toContain('Disconnect AWS compute');
     expect(markup).toContain('Connection check passed.');
     expect(markup).not.toContain('Continue');
     expect(markup).not.toContain('1. Account');
+  });
+
+  it('renders the update panel, rollback warning, and proxy badge for a connected stack', () => {
+    mockData.mockReturnValue(
+      data({
+        status: {
+          ...readyStatus,
+          data: {
+            ...readyStatus.data,
+            templateVersion: 1,
+            stackStatus: 'UPDATE_ROLLBACK_COMPLETE',
+            updateAvailable: true,
+            egressAllocationId: 'eipalloc-0123456789abcdef0',
+            proxy: { connected: true, proxyVersion: '2026.12.08-1' },
+          },
+        },
+        updateInstructions: mutation({
+          isSuccess: true,
+          data: {
+            stackName,
+            stackId: readyStatus.data.stackId,
+            region: 'us-east-1',
+            accountId,
+            stackStatus: 'UPDATE_ROLLBACK_COMPLETE',
+            rolledBack: true,
+            updateAvailable: true,
+            currentTemplateVersion: 1,
+            latestTemplateVersion: 2,
+            currentHostAmiId: 'ami-0123456789abcdef0',
+            latestHostAmiId: 'ami-fedcba98765432100',
+            tierSupport: 'supported',
+            egressAllocationId: 'eipalloc-0123456789abcdef0',
+            egressIp: '203.0.113.10',
+            proxy: { connected: true, proxyVersion: '2026.12.08-1' },
+            templateUrl: 'https://kilo-releases.s3.us-east-1.amazonaws.com/v2/template.ec2.json',
+            changeSetCommand:
+              'aws cloudformation create-change-set --region us-east-1 --stack-name kilo-test',
+            consoleUrl: 'https://us-east-1.console.aws.amazon.com/cloudformation/home',
+          },
+        }),
+      })
+    );
+    const markup = render();
+    expect(markup).toContain('Update available');
+    expect(markup).toContain('The previous CloudFormation update rolled back.');
+    expect(markup).toContain('2026.12.08-1');
+    expect(markup).toContain('Stack update ready');
+    expect(markup).toContain('aws cloudformation create-change-set --region us-east-1');
+    expect(markup).toContain('Open change sets');
   });
 
   it('shows the server error when a connected check fails', () => {

@@ -1,7 +1,8 @@
 'use client';
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useId, useState, type FormEvent, type ReactNode } from 'react';
-import { ExternalLink, Info, Loader2 } from 'lucide-react';
+import { Check, Copy, ExternalLink, Info, Loader2 } from 'lucide-react';
+import type { AwsUpdateInstructions } from '@kilocode/worker-utils/aws-onboarding-api';
 import { useAwsComputeData } from '@/hooks/useAwsComputeData';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import {
@@ -63,6 +64,7 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
   const [signInSubmitted, setSignInSubmitted] = useState(false);
   const [step, setStep] = useState<AwsSetupStep | null>(null);
   const [discardOpen, setDiscardOpen] = useState(false);
+  const [disconnectOpen, setDisconnectOpen] = useState(false);
   const data = useAwsComputeData(organizationId);
   const status = data.status.data;
   const draft = status?.state === 'pending' ? status : null;
@@ -72,15 +74,21 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
     data.prepare.isPending ||
     data.instructions.isPending ||
     (data.validate.isPending && !pending) ||
-    data.discard.isPending;
+    data.discard.isPending ||
+    data.updateInstructions.isPending ||
+    data.disconnect.isPending;
   const enrolled = data.enrollment.data?.enrolled === true;
   const available = data.enrollment.data?.available === true;
   // Discard resets the validate and instructions mutations before the status refresh completes.
   // While it runs, the old draft is still pending, so its automatic requests must stay paused.
   const discardPending = data.discard.isPending;
-  const actionError = [data.prepare, data.instructions, data.discard].sort(
-    (a, b) => b.submittedAt - a.submittedAt
-  )[0]?.error;
+  const actionError = [
+    data.prepare,
+    data.instructions,
+    data.discard,
+    data.updateInstructions,
+    data.disconnect,
+  ].sort((a, b) => b.submittedAt - a.submittedAt)[0]?.error;
   const validateError = data.validate.error;
   const validAccount = /^\d{12}$/.test(accountId.trim());
   const accountError = accountTouched && !validAccount ? 'Enter a 12-digit AWS account ID.' : null;
@@ -303,7 +311,18 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
                   enrolled={enrolled}
                   checking={data.validate.isPending}
                   checked={data.validate.isSuccess}
+                  loadingUpdate={data.updateInstructions.isPending}
+                  updateInstructions={data.updateInstructions.data}
+                  disconnecting={data.disconnect.isPending}
+                  disconnectOpen={disconnectOpen}
+                  onDisconnectOpenChange={setDisconnectOpen}
                   onCheck={() => data.validate.mutate()}
+                  onLoadUpdate={() => data.updateInstructions.mutate()}
+                  onDisconnect={() =>
+                    data.disconnect.mutate(undefined, {
+                      onSettled: () => setDisconnectOpen(false),
+                    })
+                  }
                 />
               </>
             ) : pending && draft ? (
@@ -574,14 +593,36 @@ function ConnectedSummary({
   enrolled,
   checking,
   checked,
+  loadingUpdate,
+  updateInstructions,
+  disconnecting,
+  disconnectOpen,
+  onDisconnectOpenChange,
   onCheck,
+  onLoadUpdate,
+  onDisconnect,
 }: {
   status: {
     accountId: string;
     roleArn: string;
     region: string;
     egressIp: string;
+    egressAllocationId?: string;
     templateVersion: number;
+    hostAmiId?: string;
+    proxyAmiId?: string;
+    stackStatus?: string;
+    lastUpdatedTime?: string;
+    tierSupport?: 'supported' | 'update_required' | 'unavailable';
+    proxy?: {
+      connected: boolean;
+      instanceId?: string;
+      proxyVersion?: string;
+      protocolVersion?: number;
+      connectedAt?: number;
+    };
+    updateAvailable?: boolean;
+    latestTemplateVersion?: number;
     lastVerifiedAt: string;
     stackId: string;
   };
@@ -589,10 +630,39 @@ function ConnectedSummary({
   enrolled: boolean;
   checking: boolean;
   checked: boolean;
+  loadingUpdate: boolean;
+  updateInstructions?: AwsUpdateInstructions;
+  disconnecting: boolean;
+  disconnectOpen: boolean;
+  onDisconnectOpenChange: (open: boolean) => void;
   onCheck: () => void;
+  onLoadUpdate: () => void;
+  onDisconnect: () => void;
 }) {
+  const [copiedField, setCopiedField] = useState<'command' | 'template' | null>(null);
+  const rolledBack = status.stackStatus === 'UPDATE_ROLLBACK_COMPLETE';
+  const updateNeeded = status.updateAvailable === true || status.tierSupport === 'update_required';
+
+  async function copyValue(field: 'command' | 'template', value: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedField(field);
+      setTimeout(() => setCopiedField(current => (current === field ? null : current)), 2_000);
+    } catch {
+      /* Clipboard may be unavailable in restricted contexts. */
+    }
+  }
+
   return (
     <>
+      {rolledBack && (
+        <Alert variant="destructive">
+          <AlertDescription>
+            The previous CloudFormation update rolled back. Check proxy health before retrying the
+            update.
+          </AlertDescription>
+        </Alert>
+      )}
       <dl className="bg-background grid min-w-0 grid-cols-1 gap-x-4 gap-y-2 rounded-lg border p-4 text-sm sm:grid-cols-[auto_minmax(0,1fr)]">
         <dt className="text-muted-foreground">Account</dt>
         <dd className="min-h-11 font-mono sm:min-h-9">{status.accountId}</dd>
@@ -601,9 +671,34 @@ function ConnectedSummary({
         <dt className="text-muted-foreground">Region</dt>
         <dd className="font-mono">{status.region}</dd>
         <dt className="text-muted-foreground">Egress IP</dt>
-        <dd className="font-mono">{status.egressIp}</dd>
+        <dd className="font-mono">
+          {status.egressIp}
+          {status.egressAllocationId ? (
+            <span className="text-muted-foreground ml-2 text-xs">
+              ({status.egressAllocationId})
+            </span>
+          ) : null}
+        </dd>
         <dt className="text-muted-foreground">Release</dt>
-        <dd>Template {status.templateVersion}</dd>
+        <dd className="flex flex-wrap items-center gap-2">
+          <span>Template {status.templateVersion}</span>
+          {updateNeeded && <Badge variant="secondary">Update available</Badge>}
+        </dd>
+        {status.proxy !== undefined && (
+          <>
+            <dt className="text-muted-foreground">Proxy</dt>
+            <dd className="flex flex-wrap items-center gap-2">
+              <Badge variant={status.proxy.connected ? 'new' : 'destructive'}>
+                {status.proxy.connected ? 'Connected' : 'Disconnected'}
+              </Badge>
+              {status.proxy.proxyVersion && (
+                <span className="text-muted-foreground font-mono text-xs">
+                  {status.proxy.proxyVersion}
+                </span>
+              )}
+            </dd>
+          </>
+        )}
         <dt className="text-muted-foreground">Last checked</dt>
         <dd>{new Date(status.lastVerifiedAt).toLocaleString()}</dd>
       </dl>
@@ -617,6 +712,15 @@ function ConnectedSummary({
           {checking && <Loader2 className="size-4 animate-spin" />}
           {checking ? 'Checking connection…' : 'Check connection'}
         </Button>
+        <Button
+          className="min-h-11 sm:min-h-9"
+          variant={updateNeeded ? 'default' : 'outline'}
+          disabled={busy || !enrolled}
+          onClick={onLoadUpdate}
+        >
+          {loadingUpdate && <Loader2 className="size-4 animate-spin" />}
+          {loadingUpdate ? 'Loading update…' : 'Update stack'}
+        </Button>
         <Button className="min-h-11 sm:min-h-9" asChild variant="ghost">
           <a
             href={`https://${status.region}.console.aws.amazon.com/cloudformation/home?region=${status.region}#/stacks/stackinfo?stackId=${encodeURIComponent(status.stackId)}`}
@@ -627,16 +731,119 @@ function ConnectedSummary({
             <ExternalLink className="size-4" />
           </a>
         </Button>
+        <Button
+          className="text-destructive hover:text-destructive min-h-11 sm:min-h-9"
+          variant="ghost"
+          disabled={busy}
+          onClick={() => onDisconnectOpenChange(true)}
+        >
+          Disconnect AWS compute
+        </Button>
       </div>
+      {updateInstructions && (
+        <div className="bg-background space-y-3 rounded-lg border p-4 text-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h5 className="font-medium">
+              {updateInstructions.updateAvailable
+                ? 'Stack update ready'
+                : 'Stack is on the latest template'}
+            </h5>
+            <Badge variant={updateInstructions.updateAvailable ? 'secondary' : 'new'}>
+              Template {updateInstructions.currentTemplateVersion} →{' '}
+              {updateInstructions.latestTemplateVersion}
+            </Badge>
+          </div>
+          {updateInstructions.rolledBack && (
+            <Alert variant="destructive">
+              <AlertDescription>
+                The last CloudFormation update rolled back. Confirm the proxy is connected before
+                executing a new Change Set.
+              </AlertDescription>
+            </Alert>
+          )}
+          <p className="text-muted-foreground text-xs">
+            Your static egress IP{' '}
+            <span className="text-foreground font-mono">{updateInstructions.egressIp}</span> (
+            <span className="font-mono">{updateInstructions.egressAllocationId}</span>) stays
+            unchanged. Create the Change Set below, review that{' '}
+            <span className="font-mono">EgressAddress</span> is not replaced, execute it, then run{' '}
+            <span className="text-foreground font-medium">Check connection</span>.
+          </p>
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-muted-foreground text-xs font-medium">
+                AWS CLI Change Set command
+              </span>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="h-7 px-2 text-xs"
+                onClick={() => void copyValue('command', updateInstructions.changeSetCommand)}
+              >
+                {copiedField === 'command' ? (
+                  <Check className="size-3.5" />
+                ) : (
+                  <Copy className="size-3.5" />
+                )}
+                {copiedField === 'command' ? 'Copied' : 'Copy command'}
+              </Button>
+            </div>
+            <pre className="bg-muted/40 overflow-x-auto rounded-md border p-2.5 font-mono text-xs whitespace-pre-wrap break-all">
+              {updateInstructions.changeSetCommand}
+            </pre>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button className="min-h-11 sm:min-h-9" asChild size="sm" variant="outline">
+              <a href={updateInstructions.consoleUrl} target="_blank" rel="noopener noreferrer">
+                Open change sets
+                <ExternalLink className="size-4" />
+              </a>
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="min-h-11 sm:min-h-9"
+              onClick={() => void copyValue('template', updateInstructions.templateUrl)}
+            >
+              {copiedField === 'template' ? (
+                <Check className="size-4" />
+              ) : (
+                <Copy className="size-4" />
+              )}
+              {copiedField === 'template' ? 'Template URL copied' : 'Copy template URL'}
+            </Button>
+          </div>
+        </div>
+      )}
       {checked && (
         <p role="status" className="text-muted-foreground text-sm">
           Connection check passed.
         </p>
       )}
+      <AlertDialog open={disconnectOpen} onOpenChange={onDisconnectOpenChange}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Disconnect AWS compute?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Kilo will stop launching sandboxes in account {status.accountId} and close the stack
+              proxy link. Your CloudFormation stack and Elastic IP ({status.egressIp}) stay in your
+              AWS account. You can reuse that Elastic IP by passing its allocation ID if you
+              reconnect later.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction disabled={disconnecting} onClick={onDisconnect}>
+              Disconnect AWS compute
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </>
   );
 }
-
 function HowAwsComputeWorks() {
   return (
     <Popover>

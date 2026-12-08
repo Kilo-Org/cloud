@@ -151,6 +151,28 @@ beforeEach(async () => {
       );
     if (input.action === 'revalidate')
       return Response.json({ verified: true, egressIp: revalidatedEgressIp });
+    if (input.action === 'update_instructions')
+      return Response.json({
+        stackName: `kilo-${String(input.credentialId).replaceAll('-', '')}`,
+        stackId: ec2Configuration.stackId,
+        region: 'us-east-1',
+        accountId,
+        stackStatus: 'CREATE_COMPLETE',
+        rolledBack: false,
+        updateAvailable: true,
+        currentTemplateVersion: 1,
+        latestTemplateVersion: 2,
+        currentHostAmiId: ec2Configuration.imageId,
+        latestHostAmiId: 'ami-fedcba98765432100',
+        tierSupport: 'supported',
+        egressAllocationId: 'eipalloc-0123456789abcdef0',
+        egressIp: '192.0.2.10',
+        proxy: { connected: true, proxyVersion: 'baked', protocolVersion: 2 },
+        templateUrl: `https://kilo-releases.s3.us-east-1.amazonaws.com/${hash}/template.json`,
+        changeSetCommand: 'aws cloudformation create-change-set --stack-name test',
+        consoleUrl: 'https://us-east-1.console.aws.amazon.com/cloudformation/home',
+      });
+    if (input.action === 'disconnect') return Response.json({ disconnected: true });
     return Response.json({
       launchUrl: 'https://us-east-1.console.aws.amazon.com/cloudformation/home',
       accountId,
@@ -230,6 +252,7 @@ describe('EC2 owner and persistence contracts', () => {
     expect(Object.keys(status).sort()).toEqual([
       'accountId',
       'egressIp',
+      'hostAmiId',
       'lastVerifiedAt',
       'region',
       'roleArn',
@@ -263,7 +286,24 @@ describe('EC2 owner and persistence contracts', () => {
     await caller.validate();
     revalidatedEgressIp = '192.0.2.11';
     await expect(caller.validate()).resolves.toMatchObject({ egressIp: '192.0.2.11' });
-    expect(requests.at(-1)).toMatchObject({ action: 'revalidate', roleArn });
+    expect(requests.at(-1)).toMatchObject({
+      action: 'revalidate',
+      roleArn,
+      expectedEgressIp: '192.0.2.10',
+    });
+  });
+  it('loads Change Set update instructions and cleanly disconnects a ready AWS connection', async () => {
+    const caller = personalCaller({ user });
+    await caller.prepare({ accountId });
+    await caller.validate();
+    const instructions = await caller.updateInstructions();
+    expect(instructions.updateAvailable).toBe(true);
+    expect(instructions.latestTemplateVersion).toBe(2);
+    expect(requests.at(-1)).toMatchObject({ action: 'update_instructions', roleArn });
+
+    await expect(caller.disconnect()).resolves.toEqual({ disconnected: true });
+    expect(requests.at(-1)).toMatchObject({ action: 'disconnect', roleArn });
+    expect(await caller.getStatus()).toBeNull();
   });
   it('failed validation preserves the draft and returns fixed recovery text', async () => {
     const caller = personalCaller({ user });

@@ -38,6 +38,8 @@ export type InfisicalAuditCursor = {
   hourlyGaps: string[];
   /** Permanent operator-attention gaps: `YYYY-MM-DD` days, never auto-cleared. */
   dailyGaps: string[];
+  /** Permanently failed hours inside `dailyGaps` days: ISO hour starts. */
+  dailyGappedHours: string[];
 };
 
 const INFISICAL_AUDIT_CURSOR = 'infisical-audit:cursor';
@@ -76,6 +78,7 @@ export class RegistryDO extends DurableObject<Env> {
         pendingHourly: null,
         hourlyGaps: [],
         dailyGaps: [],
+        dailyGappedHours: [],
       };
     }
     const readHours = (hours: unknown): Record<string, DailyPartEntry> => {
@@ -138,6 +141,7 @@ export class RegistryDO extends DurableObject<Env> {
       pendingHourly?: unknown;
       hourlyGaps?: unknown;
       dailyGaps?: unknown;
+      dailyGappedHours?: unknown;
     };
     const iso = (candidate: unknown): string | null =>
       typeof candidate === 'string' ? candidate : null;
@@ -182,6 +186,7 @@ export class RegistryDO extends DurableObject<Env> {
       pendingHourly,
       hourlyGaps: readGapStrings(value.hourlyGaps, 'hourStart'),
       dailyGaps: readGapStrings(value.dailyGaps, 'day'),
+      dailyGappedHours: readGapStrings(value.dailyGappedHours, 'hourStart'),
     };
   }
 

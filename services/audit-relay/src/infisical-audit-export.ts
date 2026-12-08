@@ -342,13 +342,21 @@ async function finishDay(
   );
   if (stored === 'existing') await verifyExisting(env, key, manifest, 'json');
   let capacityReached = false;
-  if (gaps.length > 0 && !cursor.dailyGaps.includes(dayKey(day))) {
-    if (cursor.dailyGaps.length >= MAX_GAPS) {
+  if (gaps.length > 0) {
+    const dayKnown = cursor.dailyGaps.includes(dayKey(day));
+    const newGappedHours = gaps.filter(hour => !cursor.dailyGappedHours.includes(hour));
+    if (
+      (!dayKnown && cursor.dailyGaps.length >= MAX_GAPS) ||
+      cursor.dailyGappedHours.length + newGappedHours.length > MAX_GAPS
+    ) {
       capacityReached = true;
       console.error(
         JSON.stringify({ event: 'infisical_audit.gap_capacity_reached', window: 'daily' })
       );
-    } else cursor.dailyGaps.push(dayKey(day));
+    } else {
+      if (!dayKnown) cursor.dailyGaps.push(dayKey(day));
+      cursor.dailyGappedHours.push(...newGappedHours);
+    }
   }
   if (!capacityReached) {
     cursor.dailyScannedThrough = maxIso(cursor.dailyScannedThrough, dayIso);
@@ -688,14 +696,14 @@ export async function runInfisicalAuditExport(
     if (nextDay.getTime() > yesterday.getTime()) break;
     const dayEnd = addUtcDays(nextDay, 1);
     const dayIso = nextDay.toISOString();
-    if (cursor.dailyGaps.includes(dayKey(nextDay))) {
-      nextDay = dayEnd;
-      continue;
-    }
     try {
       let progress: DailyProgress | null = cursor.dailyProgress;
       if (progress === null || progress.day !== dayIso) {
-        progress = { day: dayIso, hours: {}, gaps: [] };
+        progress = {
+          day: dayIso,
+          hours: {},
+          gaps: cursor.dailyGappedHours.filter(hour => hour.startsWith(dayKey(nextDay))),
+        };
         cursor.dailyProgress = progress;
         await registry.writeInfisicalAuditCursor(cursor);
       }

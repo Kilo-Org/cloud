@@ -112,7 +112,7 @@ function validate(workflow) {
   // The exact off-peak twice-daily cron: 06:41 and 18:41 UTC. One assertion pins
   // the minute, the two hours and their 12-hour spacing, and it rejects a
   // top-of-the-hour minute, shifted or uneven hours, a third run, another
-  // schedule entry, and a `timezone` override (GitHub cron is always UTC).
+  // schedule entry, and a `timezone` override (omitting it keeps the UTC default).
   assert.deepEqual(
     workflow.on.schedule,
     [{ cron: '41 6,18 * * *' }],

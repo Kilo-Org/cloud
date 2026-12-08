@@ -3680,7 +3680,7 @@
       "seatsFull": "Efa ampiasaina avokoa ny toerana rehetra ({{used}}/{{total}}). Angataho amin'ny tompon'ny fikambanana iray ny hanampy toerana alohan'ny hanasanao mpikambana fanampiny.",
       "seatsFullCanInviteBilling": "Efa ampiasaina avokoa ny toerana rehetra ({{used}}/{{total}}). Mbola afaka manasa mpitantana faktiora ianao, izay tsy mibodo toerana.",
       "noSeatsAvailable": "Efa ampiasaina avokoa ny toerana rehetra. Angataho amin'ny tompon'ny fikambanana iray ny hanampy toerana alohan'ny hanasanao mpikambana fanampiny.",
-      "oneTimeLinkNote": "Eto ihany no aseho ity rohy ity. Zarao na adikao izy vao manidy."
+      "oneTimeLinkNote": "Zarao na adikao ity rohy fanasana ity alohan'ny hakatonanao."
     },
     "invoices": {
       "downloadA11y": "Alao ny faktiora {{number}}, {{amount}}, {{date}}, {{status}}",

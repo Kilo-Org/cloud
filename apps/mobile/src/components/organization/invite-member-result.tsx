@@ -4,6 +4,7 @@ import { Share, View } from 'react-native';
 import { SheetHeader } from '@/components/sheet-header';
 import { SheetScrollView } from '@/components/tab-screen';
 import { Button } from '@/components/ui/button';
+import { SelectableText } from '@/components/ui/selectable-text';
 import { Text } from '@/components/ui/text';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useFormSheetHeaderTopInset } from '@/lib/navigation/sheet-header-top-inset';
@@ -22,12 +23,15 @@ type InviteMemberResultProps = {
  * with the one share action left to take. It replaces the form, so the sheet
  * holds no dirty state and Back closes it without a discard confirmation.
  *
- * The link is shown once and never reaches the member list again, so the copy
- * above it says a close ends the sender's only view of it, and the share
- * action is the sheet's filled primary rather than a quiet outline. The
- * selectable URL sits in its own box pinned to the left edge and a
- * left-to-right paragraph: the interface may be mirrored, but the address it
- * wraps reads in the one order it can be typed.
+ * The link is on this screen for the sender to take now; a pending row can
+ * re-share it only while the Phase 1 dual-write holds, so the copy asks to
+ * share or copy it before closing whatever the rollout has dropped. The share
+ * action is the sheet's filled primary rather than a quiet outline. The URL is
+ * a `SelectableText`: iOS cannot deliver `Text selectable` copy in React Native
+ * 0.86, and this screen's whole purpose is handing the address over. It sits
+ * in its own box pinned to the left edge and a left-to-right paragraph: the
+ * interface may be mirrored, but the address it wraps reads in the one order
+ * it can be typed.
  */
 export function InviteMemberResult({ acceptInviteUrl, onDone }: Readonly<InviteMemberResultProps>) {
   const { t } = useTranslation();
@@ -47,11 +51,12 @@ export function InviteMemberResult({ acceptInviteUrl, onDone }: Readonly<InviteM
             {t('organization.inviteMember.oneTimeLinkNote')}
           </Text>
           <View className="rounded-lg border border-border bg-background p-3">
-            <Text className="text-sm text-foreground" selectable style={codeFieldTextStyle()}>
+            <SelectableText className="text-sm text-foreground" style={codeFieldTextStyle()}>
               {acceptInviteUrl}
-            </Text>
+            </SelectableText>
           </View>
           <Button
+            size="action"
             onPress={() => {
               void Share.share({ message: acceptInviteUrl });
             }}

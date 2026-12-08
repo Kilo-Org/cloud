@@ -3680,7 +3680,7 @@
       "seatsFull": "Zonke izihlalo ziyasetshenziswa ({{used}}/{{total}}). Cela umnikazi wenhlangano ukuthi engeze izihlalo ngaphambi kokumema amanye amalungu.",
       "seatsFullCanInviteBilling": "Zonke izihlalo ziyasetshenziswa ({{used}}/{{total}}). Usengakwazi ukumema abaphathi bezokukhokha, abangasebenzisi isihlalo.",
       "noSeatsAvailable": "Zonke izihlalo ziyasetshenziswa. Cela umnikazi wenhlangano ukuthi engeze izihlalo ngaphambi kokumema amanye amalungu.",
-      "oneTimeLinkNote": "Lesi sixhumanisi sibonakala lapha kuphela. Yabelana ngaso noma sikopishe ngaphambi kokuvala."
+      "oneTimeLinkNote": "Yabelana ngoma noma ukopishe lesi sixhumanisi sesimemo ngaphambi kokuthi uvale."
     },
     "invoices": {
       "downloadA11y": "Landa i-invoyisi {{number}}, {{amount}}, {{date}}, {{status}}",

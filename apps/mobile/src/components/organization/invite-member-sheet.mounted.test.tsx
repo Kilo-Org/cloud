@@ -113,6 +113,7 @@ vi.mock('@/components/ui/radio-group', () => ({
   radioItemA11y: () => ({}),
 }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
+vi.mock('@/components/ui/selectable-text', () => ({ SelectableText: 'SelectableText' }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/icons', () => ({ Check: 'Check' }));
@@ -646,10 +647,10 @@ describe('InviteMemberSheet dismissal', () => {
   });
 });
 
-/** The plain-text children of every Text node, in screen order. */
-function textChildren(rendered: RenderWithProvidersResult): unknown[] {
+/** The children of every copy node — text and the selectable value — in screen order. */
+function copyChildren(rendered: RenderWithProvidersResult): unknown[] {
   return rendered.renderer.root
-    .findAll(node => String(node.type) === 'Text')
+    .findAll(node => ['Text', 'SelectableText'].includes(String(node.type)))
     .map(node => node.props.children);
 }
 
@@ -693,20 +694,22 @@ describe('InviteMemberSheet saved success', () => {
     return rendered;
   }
 
-  it('warns above the link that closing hides it, and shares it from the filled action', async () => {
+  it('warns above the link to share or copy it before closing, and shares it from the filled action', async () => {
     const rendered = await openResult();
-    const texts = textChildren(rendered);
+    const copy = copyChildren(rendered);
     const note = i18n.t('organization.inviteMember.oneTimeLinkNote');
-    const noteIndex = texts.indexOf(note);
+    const noteIndex = copy.indexOf(note);
     // The note is the one-time warning, so it sits above the address it names.
     expect(noteIndex).toBeGreaterThan(-1);
-    expect(texts.indexOf(ACCEPT_URL)).toBeGreaterThan(noteIndex);
+    expect(copy.indexOf(ACCEPT_URL)).toBeGreaterThan(noteIndex);
 
     const button = rendered.renderer.root.findAll(node => String(node.type) === 'Button').at(0);
     if (!button) {
       throw new Error('missing share button');
     }
     expect(button.props.children).toBe(i18n.t('organization.members.shareInviteLink'));
+    // The screen's one action keeps Android's 48dp action floor.
+    expect(button.props.size).toBe('action');
     act(() => {
       (button.props.onPress as () => void)();
     });
@@ -714,13 +717,12 @@ describe('InviteMemberSheet saved success', () => {
     rendered.unmount();
   });
 
-  it('keeps the address selectable in a left-to-right box, whatever the interface direction', async () => {
+  it('renders the address as working selectable text in a left-to-right box', async () => {
     const rendered = await openResult();
     const url = rendered.renderer.root
-      .findAll(node => String(node.type) === 'Text')
+      .findAll(node => String(node.type) === 'SelectableText')
       .find(node => node.props.children === ACCEPT_URL);
 
-    expect(url?.props.selectable).toBe(true);
     expect(url?.props.style).toMatchObject({
       direction: 'ltr',
       writingDirection: 'ltr',

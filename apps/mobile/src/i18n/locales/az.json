@@ -3680,7 +3680,7 @@
       "seatsFull": "Bütün yerlər istifadədədir ({{used}}/{{total}}). Daha çox üzv dəvət etməzdən əvvəl təşkilat sahibindən yer əlavə etməsini xahiş et.",
       "seatsFullCanInviteBilling": "Bütün yerlər istifadədədir ({{used}}/{{total}}). Yer tutmayan ödəniş menecerlərini yenə də dəvət edə bilərsən.",
       "noSeatsAvailable": "Bütün yerlər istifadədədir. Daha çox üzv dəvət etməzdən əvvəl təşkilat sahibindən yer əlavə etməsini xahiş et.",
-      "oneTimeLinkNote": "Bu keçid yalnız burada göstərilir. Bağlamazdan əvvəl onu paylaş və ya kopyala."
+      "oneTimeLinkNote": "Bağlamazdan əvvəl bu dəvət keçidini paylaş və ya kopyala."
     },
     "invoices": {
       "downloadA11y": "{{number}} nömrəli hesab-fakturanı endir, {{amount}}, {{date}}, {{status}}",

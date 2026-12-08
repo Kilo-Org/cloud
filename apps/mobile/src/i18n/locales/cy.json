@@ -3952,7 +3952,7 @@
       "seatsFull": "Mae'r holl seddi'n cael eu defnyddio ({{used}}/{{total}}). Gofynnwch i berchennog sefydliad ychwanegu seddi cyn gwahodd rhagor o aelodau.",
       "seatsFullCanInviteBilling": "Mae'r holl seddi'n cael eu defnyddio ({{used}}/{{total}}). Gallwch barhau i wahodd rheolwyr bilio, nad ydynt yn defnyddio sedd.",
       "noSeatsAvailable": "Mae'r holl seddi'n cael eu defnyddio. Gofynnwch i berchennog sefydliad ychwanegu seddi cyn gwahodd rhagor o aelodau.",
-      "oneTimeLinkNote": "Dim ond yma y dangosir y ddolen hon. Rhannwch neu copïwch hi cyn cau."
+      "oneTimeLinkNote": "Rhannwch neu copïwch y ddolen wahoddiad hon cyn cau."
     },
     "invoices": {
       "downloadA11y": "Lawrlwytho anfoneb {{number}}, {{amount}}, {{date}}, {{status}}",

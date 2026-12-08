@@ -3752,7 +3752,7 @@
       "seatsFull": "Tutti i posti sono in uso ({{used}}/{{total}}). Chiedi a un proprietario dell'organizzazione di aggiungere posti prima di invitare altri membri.",
       "seatsFullCanInviteBilling": "Tutti i posti sono in uso ({{used}}/{{total}}). Puoi comunque invitare responsabili della fatturazione, che non occupano un posto.",
       "noSeatsAvailable": "Tutti i posti sono in uso. Chiedi a un proprietario dell'organizzazione di aggiungere posti prima di invitare altri membri.",
-      "oneTimeLinkNote": "Questo link è mostrato solo qui. Condividilo o copialo prima di chiudere."
+      "oneTimeLinkNote": "Condividi o copia questo link di invito prima di chiudere."
     },
     "invoices": {
       "downloadA11y": "Scarica la fattura {{number}}, {{amount}}, {{date}}, {{status}}",

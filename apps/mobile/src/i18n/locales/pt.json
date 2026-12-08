@@ -3816,7 +3816,7 @@
       "seatsFull": "Todos os lugares estão ocupados ({{used}}/{{total}}). Peça a um proprietário da organização que adicione lugares antes de convidar mais membros.",
       "seatsFullCanInviteBilling": "Todos os lugares estão ocupados ({{used}}/{{total}}). Ainda pode convidar gestores de faturação, que não ocupam um lugar.",
       "noSeatsAvailable": "Todos os lugares estão ocupados. Peça a um proprietário da organização que adicione lugares antes de convidar mais membros.",
-      "oneTimeLinkNote": "Esta ligação só é mostrada aqui. Partilhe-a ou copie-a antes de fechar."
+      "oneTimeLinkNote": "Partilhe ou copie esta ligação de convite antes de fechar."
     },
     "invoices": {
       "downloadA11y": "Transferir fatura {{number}}, {{amount}}, {{date}}, {{status}}",

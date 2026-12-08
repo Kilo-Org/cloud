@@ -3816,7 +3816,7 @@
       "seatsFull": "Visos vietos užimtos ({{used}}/{{total}}). Paprašykite organizacijos savininko pridėti vietų, prieš kviesdami daugiau narių.",
       "seatsFullCanInviteBilling": "Visos vietos užimtos ({{used}}/{{total}}). Vis tiek galite kviesti atsiskaitymų administratorius, nes jie neužima vietos.",
       "noSeatsAvailable": "Visos vietos užimtos. Paprašykite organizacijos savininko pridėti vietų, prieš kviesdami daugiau narių.",
-      "oneTimeLinkNote": "Ši nuoroda rodoma tik čia. Bendrinkite ją arba nusikopijuokite prieš uždarydami."
+      "oneTimeLinkNote": "Bendrinkite arba nukopijuokite šią kvietimo nuorodą prieš uždarydami."
     },
     "invoices": {
       "downloadA11y": "Atsisiųsti sąskaitą {{number}}, {{amount}}, {{date}}, {{status}}",

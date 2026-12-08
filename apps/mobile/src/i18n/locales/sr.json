@@ -3748,7 +3748,7 @@
       "seatsFull": "Sva mesta su zauzeta ({{used}}/{{total}}). Zamoli vlasnika organizacije da doda mesta pre nego što pozoveš još članova.",
       "seatsFullCanInviteBilling": "Sva mesta su zauzeta ({{used}}/{{total}}). I dalje možeš da pozoveš menadžere za naplatu, koji ne zauzimaju mesto.",
       "noSeatsAvailable": "Sva mesta su zauzeta. Zamoli vlasnika organizacije da doda mesta pre nego što pozoveš još članova.",
-      "oneTimeLinkNote": "Ovaj link se prikazuje samo ovde. Podeli ga ili kopiraj pre zatvaranja."
+      "oneTimeLinkNote": "Podeli ili kopiraj ovaj link pozivnice pre zatvaranja."
     },
     "invoices": {
       "downloadA11y": "Preuzmi fakturu {{number}}, {{amount}}, {{date}}, {{status}}",

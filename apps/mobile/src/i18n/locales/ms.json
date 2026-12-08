@@ -3619,7 +3619,7 @@
       "seatsFull": "Semua tempat duduk sedang digunakan ({{used}}/{{total}}). Minta pemilik organisasi menambah tempat duduk sebelum menjemput lebih ramai ahli.",
       "seatsFullCanInviteBilling": "Semua tempat duduk sedang digunakan ({{used}}/{{total}}). Anda masih boleh menjemput pengurus pengebilan, yang tidak menggunakan tempat duduk.",
       "noSeatsAvailable": "Semua tempat duduk sedang digunakan. Minta pemilik organisasi menambah tempat duduk sebelum menjemput lebih ramai ahli.",
-      "oneTimeLinkNote": "Pautan ini hanya dipaparkan di sini. Kongsi atau salin pautan ini sebelum menutup."
+      "oneTimeLinkNote": "Kongsi atau salin pautan jemputan ini sebelum menutup."
     },
     "invoices": {
       "downloadA11y": "Muat turun invois {{number}}, {{amount}}, {{date}}, {{status}}",

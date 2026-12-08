@@ -3794,7 +3794,7 @@
       "seatsFull": "All seats are in use ({{used}}/{{total}}). Ask an organization owner to add seats before inviting more members.",
       "seatsFullCanInviteBilling": "All seats are in use ({{used}}/{{total}}). You can still invite billing managers, who don't consume a seat.",
       "noSeatsAvailable": "All seats are in use. Ask an organization owner to add seats before inviting more members.",
-      "oneTimeLinkNote": "This link is only shown here. Share or copy it before closing."
+      "oneTimeLinkNote": "Share or copy this invite link before closing."
     },
     "invoices": {
       "downloadA11y": "Download invoice {{number}}, {{amount}}, {{date}}, {{status}}",

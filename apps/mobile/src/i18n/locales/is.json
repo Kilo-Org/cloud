@@ -3680,7 +3680,7 @@
       "seatsFull": "Öll sæti eru í notkun ({{used}}/{{total}}). Biddu eiganda fyrirtækisins að bæta við sætum áður en þú býður fleiri meðlimum.",
       "seatsFullCanInviteBilling": "Öll sæti eru í notkun ({{used}}/{{total}}). Þú getur samt boðið innheimtustjórum, sem nota ekki sæti.",
       "noSeatsAvailable": "Öll sæti eru í notkun. Biddu eiganda fyrirtækisins að bæta við sætum áður en þú býður fleiri meðlimum.",
-      "oneTimeLinkNote": "Þessi tengill birtist aðeins hér. Deildu honum eða afritaðu hann áður en þú lokar."
+      "oneTimeLinkNote": "Deildu eða afritaðu þennan boðstengil áður en þú lokar."
     },
     "invoices": {
       "downloadA11y": "Sækja reikning {{number}}, {{amount}}, {{date}}, {{status}}",

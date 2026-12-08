@@ -3820,7 +3820,7 @@
       "seatsFull": "Todos os assentos estão em uso ({{used}}/{{total}}). Peça a um proprietário da organização que adicione assentos antes de convidar mais membros.",
       "seatsFullCanInviteBilling": "Todos os assentos estão em uso ({{used}}/{{total}}). Você ainda pode convidar gerentes de cobrança, que não ocupam um assento.",
       "noSeatsAvailable": "Todos os assentos estão em uso. Peça a um proprietário da organização que adicione assentos antes de convidar mais membros.",
-      "oneTimeLinkNote": "Este link só é mostrado aqui. Compartilhe-o ou copie-o antes de fechar."
+      "oneTimeLinkNote": "Compartilhe ou copie este link de convite antes de fechar."
     },
     "invoices": {
       "downloadA11y": "Baixar fatura {{number}}, {{amount}}, {{date}}, {{status}}",

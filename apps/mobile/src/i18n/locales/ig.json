@@ -3623,7 +3623,7 @@
       "seatsFull": "A na-eji oche niile ugbu a ({{used}}/{{total}}). Rịọ onye nwe òtù ka ọ tinyekwuo oche tupu ị kpọọ ndị otu ọzọ òkù.",
       "seatsFullCanInviteBilling": "A na-eji oche niile ugbu a ({{used}}/{{total}}). Ị ka nwere ike ịkpọ ndị njikwa ịgba ụgwọ òkù, ndị anaghị eji oche ọ bụla.",
       "noSeatsAvailable": "A na-eji oche niile ugbu a. Rịọ onye nwe òtù ka ọ tinyekwuo oche tupu ị kpọọ ndị otu ọzọ òkù.",
-      "oneTimeLinkNote": "A na-egosi njikọ a naanị ebe a. Kekọrịta ya ma ọ bụ detuo ya tupu i mechie."
+      "oneTimeLinkNote": "Kekọrịta ma ọ bụ detuo njikọ òkù a tupu i mechie."
     },
     "invoices": {
       "downloadA11y": "Budata akwụkwọ ịgba ụgwọ {{number}}, {{amount}}, {{date}}, {{status}}",

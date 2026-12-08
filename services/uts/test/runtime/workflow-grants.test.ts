@@ -1,13 +1,18 @@
 import { createExecutionContext } from 'cloudflare:test';
-import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
+import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
   UTS_BITBUCKET_WORKSPACE_ACCESS_TOKEN_GRANT_REVOKE_PATH,
   BITBUCKET_CODE_REVIEW_SCOPES,
   UTS_BITBUCKET_CODE_REVIEW_GRANT_REVOKE_PATH,
   UTS_CLIENT_ASSERTION_TYPE,
+  UTS_ENDPOINTS,
+  UTS_GIT_FORGE_GRANT_SCOPES,
   UTS_WORKFLOW_GRANTS_PATH,
+  UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_PATH,
+  UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE,
   UTS_WORKFLOW_TOKENS_PATH,
   UtsAccessTokenClaimsSchema,
+  WorkflowGrantMigrateGitForgeResponseSchema,
   WorkflowTokenResponseSchema,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
@@ -17,6 +22,7 @@ import { Buffer } from 'node:buffer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { webClientKeys } from '../../src/bff/client-auth';
 import { handleRequest } from '../../src/http';
+import type { UtsConfig } from '../../src/env';
 import { deployedStsCallers, resetStsCallerVerifier } from '../../src/sts-callers';
 import { type SignerAccess, signerAccess } from '../../src/token/mint';
 import type { FeedEntry } from '../../src/revocation/entries';
@@ -27,14 +33,18 @@ import {
 } from '../../src/workflow-grants/policy';
 import {
   type WorkflowGrantDeps,
+  type WorkflowGrantMigrationDeps,
   type WorkflowTokenDeps,
   handleBitbucketWorkspaceAccessTokenGrantRevoke,
   handleBitbucketCodeReviewGrantRevoke,
+  handleWorkflowGrantMigrateGitForgeRequest,
   handleWorkflowGrantRequest,
   handleWorkflowTokenRequest,
 } from '../../src/workflow-grants/routes';
 import type {
   CreateWorkflowGrantResult,
+  MigrateGitForgeGrantInput,
+  MigrateGitForgeGrantResult,
   MintWorkflowTokenInput,
   MintWorkflowTokenResult,
   WorkflowGrantAccess,
@@ -93,11 +103,16 @@ const stsJwks: JwksSource = async () => ({
   oldestAge: null,
 });
 
-async function stsToken(workload: string, scope = 'uts:workflow-token.mint') {
+async function stsToken(
+  workload: string,
+  scope = 'uts:workflow-token.mint',
+  options: { environment?: 'staging' | 'production'; issuer?: string } = {}
+) {
+  const environment = options.environment ?? 'staging';
   const now = Math.floor(Date.now() / 1000);
-  return await new SignJWT({ client_id: workload, req: workload, scope, env: 'staging' })
+  return await new SignJWT({ client_id: workload, req: workload, scope, env: environment })
     .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: STS_KID })
-    .setIssuer(LOCAL_STS_ISSUER)
+    .setIssuer(options.issuer ?? LOCAL_STS_ISSUER)
     .setAudience('uts')
     .setSubject(`service:${workload}`)
     .setJti(crypto.randomUUID())
@@ -115,6 +130,15 @@ const policies: WorkflowTokenPolicies = workflowTokenPolicies(
   utsScopeEntry
 );
 
+const gitForgePolicies: WorkflowTokenPolicies = workflowTokenPolicies(
+  {
+    WORKFLOW_TOKEN_POLICIES: JSON.stringify([
+      { workload: WORKLOAD, purpose: 'git-forge', scopes: UTS_GIT_FORGE_GRANT_SCOPES },
+    ]),
+  },
+  utsScopeEntry
+);
+
 function recordingGrants(
   create: () => Promise<CreateWorkflowGrantResult> = async () => ({
     outcome: 'created',
@@ -127,15 +151,24 @@ function recordingGrants(
     orgId: ORG,
     purpose: 'code-review',
     grantId: GRANT,
+  }),
+  migrate: () => Promise<MigrateGitForgeGrantResult> = async () => ({
+    outcome: 'created',
+    grantId: crypto.randomUUID(),
   })
 ) {
   const creates: WorkflowGrantInput[] = [];
   const mints: MintWorkflowTokenInput[] = [];
+  const migrations: MigrateGitForgeGrantInput[] = [];
   const access: WorkflowGrantAccess = work =>
     work({
       create: async input => {
         creates.push(input);
         return await create();
+      },
+      migrateGitForgeGrant: async input => {
+        migrations.push(input);
+        return await migrate();
       },
       mint: async input => {
         mints.push(input);
@@ -144,7 +177,7 @@ function recordingGrants(
       revokeBitbucketWorkspaceAccessToken: async () => [],
       revokeBitbucketCodeReview: async () => [],
     });
-  return { access, creates, mints };
+  return { access, creates, mints, migrations };
 }
 
 function grantDeps(overrides: Partial<WorkflowGrantDeps> = {}): WorkflowGrantDeps {
@@ -188,6 +221,48 @@ function mintRequest(body: unknown, token: string | null): Request {
       ...(token === null ? {} : { authorization: `Bearer ${token}` }),
     },
     body: JSON.stringify(body),
+  });
+}
+
+function migrationRequest(body: unknown, token: string | null): Request {
+  return new Request(
+    `${config.endpoints.issuer}${UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_PATH}`,
+    {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(token === null ? {} : { authorization: `Bearer ${token}` }),
+      },
+      body: JSON.stringify(body),
+    }
+  );
+}
+
+const productionConfig: UtsConfig = {
+  ...config,
+  environment: 'production',
+  endpoints: UTS_ENDPOINTS.production,
+  jurisdiction: 'eu',
+};
+
+function migrationDeps(
+  overrides: Partial<WorkflowGrantMigrationDeps> = {}
+): WorkflowGrantMigrationDeps {
+  return {
+    config: productionConfig,
+    callers: deployedStsCallers(productionConfig, createExecutionContext(), () => stsJwks)
+      .serviceTokens,
+    scopes: utsScopeEntry,
+    grants: recordingGrants().access,
+    policies: gitForgePolicies,
+    ...overrides,
+  };
+}
+
+async function productionMigrationToken(workload = WORKLOAD) {
+  return await stsToken(workload, UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE, {
+    environment: 'production',
+    issuer: STS_ISSUERS.production,
   });
 }
 
@@ -651,6 +726,141 @@ describe('POST /internal/workflow-tokens', () => {
   );
 });
 
+describe('POST /internal/workflow-grants/migrate-git-forge', () => {
+  const migrated = (scopes: string[], org?: string) => ({
+    user_id: 'app-user-42',
+    scopes,
+    ...(org === undefined ? {} : { org }),
+  });
+
+  it('mints the audited git-forge grant for the Web workload in production', async () => {
+    const store = recordingGrants();
+    const response = await handleWorkflowGrantMigrateGitForgeRequest(
+      migrationRequest(
+        migrated(['git-token-service:gitlab.credentials.read'], ORG),
+        await productionMigrationToken()
+      ),
+      migrationDeps({ grants: store.access })
+    );
+    expect(response.status).toBe(201);
+    expect(WorkflowGrantMigrateGitForgeResponseSchema.parse(await response.json())).toEqual({
+      grant_id: expect.any(String),
+    });
+    expect(store.migrations).toEqual([
+      {
+        environment: 'production',
+        accountId: 'app-user-42',
+        scopes: ['git-token-service:gitlab.credentials.read'],
+        org: ORG,
+        migratedByWorkload: 'web',
+      },
+    ]);
+  });
+
+  it('refuses a staging caller, another workload and a scope outside git-forge', async () => {
+    const store = recordingGrants();
+    const stagingDeps = migrationDeps({
+      config,
+      callers: deployedStsCallers(config, createExecutionContext(), () => stsJwks).serviceTokens,
+      grants: store.access,
+    });
+    const staging = await handleWorkflowGrantMigrateGitForgeRequest(
+      migrationRequest(
+        migrated([...UTS_GIT_FORGE_GRANT_SCOPES]),
+        await stsToken(WORKLOAD, UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE)
+      ),
+      stagingDeps
+    );
+    expect(staging.status).toBe(403);
+    expect(await staging.json()).toMatchObject({ error: 'access_denied' });
+
+    const otherWorkload = await handleWorkflowGrantMigrateGitForgeRequest(
+      migrationRequest(
+        migrated([...UTS_GIT_FORGE_GRANT_SCOPES]),
+        await productionMigrationToken('security-auto-analysis')
+      ),
+      migrationDeps({ grants: store.access })
+    );
+    expect(otherWorkload.status).toBe(403);
+
+    const clientScope = 'cloud-agent-next:sessions.read';
+    const outsideForge = await handleWorkflowGrantMigrateGitForgeRequest(
+      migrationRequest(migrated([clientScope]), await productionMigrationToken()),
+      migrationDeps({ grants: store.access })
+    );
+    expect(outsideForge.status).toBe(400);
+    expect(outsideForge.headers.get('Cache-Control')).toBe('no-store');
+    expect(store.migrations).toHaveLength(0);
+  });
+
+  it('maps the store refusals and hides the route while the workflow policies are off', async () => {
+    const body = migrated([...UTS_GIT_FORGE_GRANT_SCOPES], ORG);
+    const token = await productionMigrationToken();
+    const refusals: MigrateGitForgeGrantResult[] = [
+      { outcome: 'org_denied' },
+      { outcome: 'sso_required' },
+      { outcome: 'subject_not_found' },
+      { outcome: 'invalid_scopes' },
+    ];
+    for (const refusal of refusals) {
+      const store = recordingGrants(undefined, undefined, async () => refusal);
+      const response = await handleWorkflowGrantMigrateGitForgeRequest(
+        migrationRequest(body, token),
+        migrationDeps({ grants: store.access })
+      );
+      const expected =
+        refusal.outcome === 'subject_not_found'
+          ? 404
+          : refusal.outcome === 'invalid_scopes'
+            ? 400
+            : 403;
+      expect(response.status, refusal.outcome).toBe(expected);
+    }
+    const off = await handleWorkflowGrantMigrateGitForgeRequest(
+      migrationRequest(body, token),
+      migrationDeps({ policies: { status: 'off' }, grants: null })
+    );
+    expect(off.status).toBe(503);
+    expect(await off.json()).toMatchObject({ error: 'temporarily_unavailable' });
+  });
+
+  it('requires POST, a token, an exact scope and a well-formed body', async () => {
+    const token = await productionMigrationToken();
+    const get = await handleWorkflowGrantMigrateGitForgeRequest(
+      new Request(`${config.endpoints.issuer}${UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_PATH}`),
+      migrationDeps()
+    );
+    expect(get.status).toBe(405);
+    expect(get.headers.get('Allow')).toBe('POST');
+    const missing = await handleWorkflowGrantMigrateGitForgeRequest(
+      migrationRequest(migrated([...UTS_GIT_FORGE_GRANT_SCOPES]), null),
+      migrationDeps()
+    );
+    expect(missing.status).toBe(401);
+    const wrongScope = await handleWorkflowGrantMigrateGitForgeRequest(
+      migrationRequest(
+        migrated([...UTS_GIT_FORGE_GRANT_SCOPES]),
+        await stsToken(WORKLOAD, 'uts:workflow-token.mint', {
+          environment: 'production',
+          issuer: STS_ISSUERS.production,
+        })
+      ),
+      migrationDeps()
+    );
+    expect(wrongScope.status).toBe(403);
+    const malformed = await handleWorkflowGrantMigrateGitForgeRequest(
+      migrationRequest({ user_id: '', scopes: [] }, token),
+      migrationDeps()
+    );
+    expect(malformed.status).toBe(400);
+    const unavailable = await handleWorkflowGrantMigrateGitForgeRequest(
+      migrationRequest(migrated([...UTS_GIT_FORGE_GRANT_SCOPES]), token),
+      migrationDeps({ grants: null })
+    );
+    expect(unavailable.status).toBe(503);
+  });
+});
+
 it('authenticates Bitbucket grant retirement as Web and refuses a caller-supplied actor', async () => {
   const revoke = vi.fn(async () => []);
   const publish = vi.fn(async () => 'published' as const);
@@ -660,6 +870,9 @@ it('authenticates Bitbucket grant retirement as Web and refuses a caller-supplie
       work({
         create: async () => {
           throw new Error('unexpected consent');
+        },
+        migrateGitForgeGrant: async () => {
+          throw new Error('unexpected migration');
         },
         mint: async () => {
           throw new Error('unexpected mint');
@@ -706,6 +919,9 @@ describe('POST the Bitbucket workspace grant revocation', () => {
         work({
           create: async () => {
             throw new Error('unexpected consent');
+          },
+          migrateGitForgeGrant: async () => {
+            throw new Error('unexpected migration');
           },
           mint: async () => {
             throw new Error('unexpected mint');

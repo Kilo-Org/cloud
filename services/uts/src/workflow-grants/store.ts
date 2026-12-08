@@ -1,4 +1,9 @@
-import { type UtsEnvironment, utsScopeEntry } from '@kilocode/uts-contracts';
+import {
+  UTS_GIT_FORGE_GRANT_SCOPES,
+  UTS_WORKFLOW_GRANT_MAX_SCOPES,
+  type UtsEnvironment,
+  utsScopeEntry,
+} from '@kilocode/uts-contracts';
 import { and, eq, gt, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
 import type { JtiUse } from '../bff/client-auth';
@@ -21,7 +26,7 @@ import {
 import type { FeedEntry } from '../revocation/entries';
 import { feedEntriesOfTransaction, liveFeedEntries } from '../revocation/store';
 import { lockSubject } from '../subjects/authority-locks';
-import { browserSessionSatisfiesOrgSso } from '../subjects/selected-sso';
+import { browserSessionSatisfiesOrgSso, selectedOrgSsoRequirement } from '../subjects/selected-sso';
 
 export type WorkflowGrantInput = {
   environment: UtsEnvironment;
@@ -67,8 +72,26 @@ export type MintWorkflowTokenResult =
         | 'purpose_not_allowed';
     };
 
+/**
+ * One audited `git-forge` migration mint: a pre-existing connection's owner and the exact scopes
+ * its live code mints. The caller is the verified STS workload (`web` in production).
+ */
+export type MigrateGitForgeGrantInput = {
+  environment: UtsEnvironment;
+  accountId: string;
+  scopes: readonly string[];
+  org: string | null;
+  migratedByWorkload: string;
+};
+
+export type MigrateGitForgeGrantResult =
+  | { outcome: 'created'; grantId: string }
+  | { outcome: 'invalid_scopes' | 'subject_not_found' | 'org_denied' | 'sso_required' };
+
 export type WorkflowGrantStore = {
   create(input: WorkflowGrantInput): Promise<CreateWorkflowGrantResult>;
+  /** The audited server-side migration mint of one pre-existing `git-forge` connection. */
+  migrateGitForgeGrant(input: MigrateGitForgeGrantInput): Promise<MigrateGitForgeGrantResult>;
   mint(input: MintWorkflowTokenInput): Promise<MintWorkflowTokenResult>;
   /** Ends the organization's Bitbucket workspace access-token grant; see the migration. */
   revokeBitbucketWorkspaceAccessToken(input: {
@@ -237,6 +260,80 @@ export async function createWorkflowGrant(
   return { outcome: 'created', grantId };
 }
 
+/**
+ * One `git-forge` grant minted for an existing connection, with the creation audit event the
+ * `workflow_grant_creation_audited` trigger requires in the same transaction. The caller is a
+ * verified STS workload (`web` in production), never a browser session: only the closed
+ * `git-forge` scope set is mintable, and only for a subject the organization still admits.
+ */
+export async function migrateGitForgeGrant(
+  tx: UtsDb,
+  input: MigrateGitForgeGrantInput
+): Promise<MigrateGitForgeGrantResult> {
+  const scopes = [...input.scopes].sort();
+  if (
+    scopes.length === 0 ||
+    scopes.length > UTS_WORKFLOW_GRANT_MAX_SCOPES ||
+    new Set(scopes).size !== scopes.length ||
+    scopes.some(scope => !UTS_GIT_FORGE_GRANT_SCOPES.includes(scope))
+  ) {
+    return { outcome: 'invalid_scopes' };
+  }
+  await lockSubject(tx, input.accountId);
+  const [subject] = await tx
+    .select({ status: accounts.status })
+    .from(accounts)
+    .where(eq(accounts.id, input.accountId));
+  if (subject?.status !== 'active') return { outcome: 'subject_not_found' };
+  let role: typeof orgMemberships.$inferSelect.role | null = null;
+  if (input.org !== null) {
+    const requirement = await selectedOrgSsoRequirement(tx, input.accountId, input.org);
+    if (requirement === 'not_member') return { outcome: 'org_denied' };
+    // A backfill never stands in for the SSO sign-in an enforcing organization requires.
+    if (requirement === 'required') return { outcome: 'sso_required' };
+    const [member] = await tx
+      .select({ role: orgMemberships.role })
+      .from(orgMemberships)
+      .where(
+        and(
+          eq(orgMemberships.orgId, input.org),
+          eq(orgMemberships.accountId, input.accountId)
+        )
+      );
+    if (member === undefined) return { outcome: 'org_denied' };
+    role = member.role;
+  }
+  if (!allowsScopes(scopes, role)) return { outcome: 'org_denied' };
+  const grantId = crypto.randomUUID();
+  await tx.execute(sql`
+    insert into ${workflowGrants}
+      (id, account_id, purpose, requesting_workload, client_id, allowed_scopes, org_id, source_bound)
+    values (${grantId}, ${input.accountId}, 'git-forge', 'web',
+      'kilo-web', ${sql.param(scopes)}, ${input.org}, false)
+  `);
+  await writeAuditEvent(tx, {
+    environment: input.environment,
+    type: 'ai.kilo.uts.workflow_grant.created',
+    classUid: 3002,
+    activityId: 1,
+    outcome: 'success',
+    accountId: input.accountId,
+    actor: { kind: 'workload', id: input.migratedByWorkload },
+    attributes: {
+      clientId: 'kilo-web',
+      clientKind: 'confidential_web',
+      grantId,
+      purpose: 'git-forge',
+      requestingWorkload: 'web',
+      scopes,
+      audiences: audiences(scopes),
+      source: 'server_migration',
+      migratedByWorkload: input.migratedByWorkload,
+    },
+  });
+  return { outcome: 'created', grantId };
+}
+
 /** Revoke and record the bearer feed entry together before the enclosing audit and commit. */
 export async function revokeWorkflowGrant(tx: UtsDb, grantId: string, accountId?: string) {
   const [ended] = await tx
@@ -311,6 +408,8 @@ async function revokeBitbucketGrant(tx: UtsDb, input: BitbucketRevocation, codeR
 export function identityStoreWorkflowGrants(store: IdentityStore): WorkflowGrantStore {
   return {
     create: input => store.transaction(tx => createWorkflowGrant(tx, input, false)),
+    migrateGitForgeGrant: input =>
+      store.transaction(tx => migrateGitForgeGrant(tx, input)),
     mint: input =>
       store.transaction<MintWorkflowTokenResult>(async tx => {
         const { workload, scope, purposes, lifetimeSeconds } = input;

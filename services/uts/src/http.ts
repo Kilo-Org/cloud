@@ -30,6 +30,7 @@ import {
   UTS_SANDBOX_GRANT_PATH,
   UTS_SANDBOX_TOKEN_PATH,
   UTS_WORKFLOW_GRANTS_PATH,
+  UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_PATH,
   UTS_WORKFLOW_TOKENS_PATH,
   signerOfTokenKid,
   utsScopeEntry,
@@ -116,9 +117,11 @@ import { runtimeTokenStore } from './session-ingest-runtime/store';
 import { workflowTokenPolicies } from './workflow-grants/policy';
 import {
   type WorkflowGrantDeps,
+  type WorkflowGrantMigrationDeps,
   type WorkflowTokenDeps,
   handleBitbucketWorkspaceAccessTokenGrantRevoke,
   handleBitbucketCodeReviewGrantRevoke,
+  handleWorkflowGrantMigrateGitForgeRequest,
   handleWorkflowGrantRequest,
   handleWorkflowTokenRequest,
 } from './workflow-grants/routes';
@@ -300,6 +303,26 @@ function workflowTokenDeps(
     grants: binding.kind === 'ready' ? workflowGrantAccess(binding.connectionString, ctx) : null,
     policies: workflowTokenPolicies(env, mint.scopes),
     nowSeconds: () => Math.floor(Date.now() / 1000),
+  };
+}
+
+/**
+ * The audited `git-forge` migration mint (src/workflow-grants/): the same policies gate it, and
+ * the STS admission of its one scope narrows it to the Web workload in production.
+ */
+function workflowGrantMigrationDeps(
+  env: Env,
+  ctx: ExecutionContext,
+  config: UtsConfig,
+  mint: MintOptions
+): WorkflowGrantMigrationDeps {
+  const binding = identityStoreBinding(env);
+  return {
+    config,
+    callers: mint.serviceTokens,
+    scopes: mint.scopes,
+    grants: binding.kind === 'ready' ? workflowGrantAccess(binding.connectionString, ctx) : null,
+    policies: workflowTokenPolicies(env, mint.scopes),
   };
 }
 
@@ -678,6 +701,12 @@ export async function handleRequest(
   }
   if (pathname === UTS_WORKFLOW_TOKENS_PATH) {
     return await handleWorkflowTokenRequest(request, workflowTokenDeps(env, ctx, config, mint));
+  }
+  if (pathname === UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_PATH) {
+    return await handleWorkflowGrantMigrateGitForgeRequest(
+      request,
+      workflowGrantMigrationDeps(env, ctx, config, mint)
+    );
   }
   if (pathname === UTS_BITBUCKET_WORKSPACE_ACCESS_TOKEN_GRANT_REVOKE_PATH) {
     return await handleBitbucketWorkspaceAccessTokenGrantRevoke(request, {

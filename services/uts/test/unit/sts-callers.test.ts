@@ -21,6 +21,7 @@ import {
   UTS_TOKEN_EXCHANGE_ACTOR,
   UTS_TOKEN_EXCHANGE_STS_SCOPE,
   UTS_WORK_GRANT_REVOKE_SCOPE,
+  UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE,
   type UtsEnvironment,
   type UtsPatLookupResult,
 } from '@kilocode/uts-contracts';
@@ -139,6 +140,27 @@ describe('deployed STS callers', () => {
       });
       resetStsCallerVerifier();
     }
+  });
+
+  it('admits only the Web workload in production for the audited git-forge migration', async () => {
+    const scope = UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE;
+    const production = await stsToken('web', scope, { environment: 'production' });
+    expect(await callers('production').serviceTokens(`Bearer ${production}`, scope)).toEqual({
+      status: 'verified',
+      workload: 'web',
+    });
+    resetStsCallerVerifier();
+    const staging = await stsToken('web', scope);
+    expect(await callers('staging').serviceTokens(`Bearer ${staging}`, scope)).toEqual({
+      status: 'workload_refused',
+      workload: 'web',
+    });
+    resetStsCallerVerifier();
+    const intruder = await stsToken('security-auto-analysis', scope, { environment: 'production' });
+    expect(await callers('production').serviceTokens(`Bearer ${intruder}`, scope)).toEqual({
+      status: 'workload_refused',
+      workload: 'security-auto-analysis',
+    });
   });
 
   it('admits only the exact Web revoke scope in the configured environment', async () => {

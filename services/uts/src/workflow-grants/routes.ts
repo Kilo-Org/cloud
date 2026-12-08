@@ -10,6 +10,9 @@ import {
   UtsScopeSchema,
   UtsWorkflowPurposeSchema,
   UtsWorkGrantTargetSchema,
+  UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE,
+  WorkflowGrantMigrateGitForgeRequestSchema,
+  WorkflowGrantMigrateGitForgeResponseSchema,
   WorkflowGrantResponseSchema,
   WorkflowTokenRequestSchema,
   WorkflowTokenResponseSchema,
@@ -84,6 +87,15 @@ export type WorkflowTokenDeps = {
   grants: WorkflowGrantAccess | null;
   policies: WorkflowTokenPolicies;
   nowSeconds: () => number;
+};
+
+/** The audited migration route's dependency: the STS check and the workflow-grant store. */
+export type WorkflowGrantMigrationDeps = {
+  config: UtsConfig;
+  callers: ServiceTokenVerifier;
+  scopes: ScopeRegistry;
+  grants: WorkflowGrantAccess | null;
+  policies: WorkflowTokenPolicies;
 };
 
 const OrgSchema = z.uuid();
@@ -389,6 +401,106 @@ export async function handleWorkflowTokenRequest(
 
 /** The one workload that consents to and mints from a `git-forge` grant: the web app. */
 const FORGE_WORKLOAD = 'web';
+
+/**
+ * Answers `POST /internal/workflow-grants/migrate-git-forge`: the audited mint the flag-gated
+ * Web backfill calls for a connection that predates the cutover. The caller presents the one
+ * production Web STS scope and the workload it names; the request body names only the existing
+ * connection's owner, its exact `git-forge` scopes and its optional organization.
+ */
+export async function handleWorkflowGrantMigrateGitForgeRequest(
+  request: Request,
+  deps: WorkflowGrantMigrationDeps
+): Promise<Response> {
+  if (deps.policies.status !== 'on') {
+    if (deps.policies.status === 'misconfigured') {
+      console.error(
+        JSON.stringify({ event: 'uts.workflow.misconfigured', problems: deps.policies.problems })
+      );
+    }
+    return jsonResponse({ error: 'temporarily_unavailable' }, 503, { 'Retry-After': '60' });
+  }
+  if (request.method !== 'POST') {
+    return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
+  }
+  const check = await deps.callers(
+    request.headers.get('Authorization'),
+    UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE
+  );
+  switch (check.status) {
+    case 'missing':
+    case 'invalid':
+      return jsonResponse({ error: 'invalid_token' }, 401, {
+        'WWW-Authenticate': 'Bearer error="invalid_token"',
+      });
+    case 'insufficient_scope':
+      return jsonResponse({ error: 'insufficient_scope' }, 403, {
+        'WWW-Authenticate': `Bearer error="insufficient_scope", scope="${UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE}"`,
+      });
+    case 'unavailable':
+      return jsonResponse({ error: 'temporarily_unavailable' }, 503, {
+        'Retry-After': String(check.retryAfterSeconds),
+      });
+    case 'workload_refused':
+    case 'verified':
+      break;
+  }
+  if (check.workload !== FORGE_WORKLOAD) {
+    console.warn(
+      JSON.stringify({
+        event: 'uts.internal.workload_refused',
+        scope: UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE,
+        workload: check.workload,
+      })
+    );
+    return jsonResponse({ error: 'access_denied' }, 403);
+  }
+  const body = WorkflowGrantMigrateGitForgeRequestSchema.safeParse(
+    await request.json().catch(() => undefined)
+  );
+  if (!body.success) {
+    return oauthError(
+      'invalid_request',
+      400,
+      'user_id, one to eight scopes and one optional organization are required'
+    );
+  }
+  const orgId = body.data.org ?? null;
+  if (workflowGrantScopeRefusal(body.data.scopes, orgId, deps.scopes) !== null) {
+    return oauthError('invalid_scope', 400, 'a scope cannot be held by a workflow grant');
+  }
+  if (deps.grants === null) return temporarilyUnavailable();
+  let result;
+  try {
+    result = await deps.grants(store =>
+      store.migrateGitForgeGrant({
+        environment: deps.config.environment,
+        accountId: body.data.user_id,
+        scopes: body.data.scopes,
+        org: orgId,
+        migratedByWorkload: check.workload,
+      })
+    );
+  } catch (error) {
+    return failureResponse(error, 'workflow_grant_migration');
+  }
+  switch (result.outcome) {
+    case 'created':
+      return jsonResponse(
+        WorkflowGrantMigrateGitForgeResponseSchema.parse({ grant_id: result.grantId }),
+        201,
+        { Pragma: 'no-cache' }
+      );
+    case 'invalid_scopes':
+      return oauthError('invalid_scope', 400, 'the scopes do not name one git-forge grant');
+    case 'subject_not_found':
+      return jsonResponse({ error: 'subject_not_found' }, 404);
+    case 'org_denied':
+      return jsonResponse({ error: 'org_denied' }, 403);
+    case 'sso_required':
+      return jsonResponse({ error: 'sso_required' }, 403);
+  }
+}
 
 /**
  * Answers `POST /internal/bitbucket-workspace-access-token-grants/revoke`: ends the `git-forge`

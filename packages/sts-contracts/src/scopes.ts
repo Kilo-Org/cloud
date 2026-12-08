@@ -1045,6 +1045,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       'uts:bot-token.mint',
       'uts:ci-bot-account.provision',
       'uts:workflow-token.mint',
+      'uts:workflow-grant.migrate-git-forge',
       STS_UTS_KEYS_REVOKE_KID.scope,
       'uts:work-grant.revoke',
       'uts:work-grant.derive',

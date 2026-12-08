@@ -571,3 +571,101 @@ it('refuses a source-bound workflow grant without its work source', async () => 
     await client.query('rollback');
   }
 });
+
+describe('the audited git-forge migration mint', () => {
+  const GITLAB_SCOPE = 'git-token-service:gitlab.credentials.read';
+  const migrate = (accountId: string, org: string | null = ORG, scopes = [GITLAB_SCOPE]) =>
+    grants.migrateGitForgeGrant({
+      environment,
+      accountId,
+      scopes,
+      org,
+      migratedByWorkload: 'web',
+    });
+
+  it('stores the grant with its creation audit event for an active member', async () => {
+    const accountId = await member();
+    const result = await migrate(accountId);
+    expect(result.outcome).toBe('created');
+    if (result.outcome !== 'created') return;
+    const row = await owner.query(
+      `SELECT account_id, purpose, requesting_workload, client_id, allowed_scopes, org_id,
+         source_bound, status
+       FROM uts.workflow_grants WHERE id = $1`,
+      [result.grantId]
+    );
+    expect(row.rows[0]).toEqual({
+      account_id: accountId,
+      purpose: 'git-forge',
+      requesting_workload: 'web',
+      client_id: 'kilo-web',
+      allowed_scopes: [GITLAB_SCOPE],
+      org_id: ORG,
+      source_bound: false,
+      status: 'active',
+    });
+    const audits = await auditRows(accountId);
+    expect(
+      audits.filter(audit => audit.type === 'ai.kilo.uts.workflow_grant.created')
+    ).toMatchObject([
+      {
+        event: {
+          data: {
+            actor: { kind: 'workload', id: 'web' },
+            attributes: { grantId: result.grantId, source: 'server_migration' },
+          },
+        },
+      },
+    ]);
+    // The grant is a live consent: the web app can mint its one scope from it.
+    await expect(
+      grants.mint({
+        environment,
+        workload: 'web',
+        grantId: result.grantId,
+        scope: GITLAB_SCOPE,
+        purposes: ['git-forge'],
+        lifetimeSeconds: 300,
+      })
+    ).resolves.toMatchObject({ outcome: 'issued', subjectId: accountId, orgId: ORG });
+  });
+
+  it('refuses a scope outside git-forge, a missing subject, an outsider and enforced SSO', async () => {
+    const accountId = await member();
+    expect(await migrate(accountId, ORG, [SCOPE])).toEqual({ outcome: 'invalid_scopes' });
+    expect(await migrate(accountId, ORG, [])).toEqual({ outcome: 'invalid_scopes' });
+    expect(await migrate(`missing-${randomUUID()}`)).toEqual({ outcome: 'subject_not_found' });
+    const outsider = await insertAccount(owner);
+    expect(await migrate(outsider)).toEqual({ outcome: 'org_denied' });
+    const ssoOrg = randomUUID();
+    await owner.query(
+      "INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 1)",
+      [ssoOrg, accountId]
+    );
+    await owner.query(
+      "INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'required', 1)",
+      [ssoOrg]
+    );
+    expect(await migrate(accountId, ssoOrg)).toEqual({ outcome: 'sso_required' });
+    const rows = await owner.query<{ count: number }>(
+      'SELECT count(*)::integer AS count FROM uts.workflow_grants WHERE account_id = $1',
+      [accountId]
+    );
+    expect(rows.rows[0].count).toBe(0);
+  });
+
+  it('refuses a blocked subject and a removed member', async () => {
+    const blocked = await member();
+    await owner.query(
+      "UPDATE uts.accounts SET status = 'blocked', blocked_at = now(), updated_at = now() WHERE id = $1",
+      [blocked]
+    );
+    expect(await migrate(blocked)).toEqual({ outcome: 'subject_not_found' });
+    const removed = await member();
+    await owner.query(
+      "UPDATE uts.org_memberships SET status = 'removed', removed_at = now() WHERE account_id = $1",
+      [removed]
+    );
+    expect(await migrate(removed)).toEqual({ outcome: 'org_denied' });
+  });
+});

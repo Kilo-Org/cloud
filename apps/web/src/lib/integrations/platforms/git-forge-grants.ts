@@ -8,10 +8,13 @@ import {
   UTS_BITBUCKET_WORKSPACE_ACCESS_TOKEN_GRANT_REVOKE_PATH,
   UTS_ENDPOINTS,
   UTS_WORKFLOW_PURPOSES,
+  UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_PATH,
+  UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE,
   UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_WORKFLOW_TOKEN_MINT_SCOPE,
   UTS_WORKFLOW_TOKENS_PATH,
   UtsAccessTokenClaimsSchema,
+  WorkflowGrantMigrateGitForgeResponseSchema,
   WorkflowTokenResponseSchema,
   audienceOfScope,
   resourceOriginOf,
@@ -133,6 +136,55 @@ export async function createGitForgeGrant(
   return answer.kind === 'invalid_session' ||
     (answer.kind === 'failed' && answer.httpStatus !== null && answer.httpStatus < 500)
     ? { kind: 'denied' }
+    : { kind: 'unavailable' };
+}
+
+/**
+ * One audited `git-forge` grant for a connection that predates the cutover, minted by the web
+ * app's service identity instead of a browser session: the flag-gated backfill's only mint. UTS
+ * admits the production Web workload alone, mints only the six `git-forge` scopes, and writes the
+ * grant's creation audit event with `source: server_migration`. A refusal is final for the row
+ * (`denied`); anything else is retryable (`unavailable`), so the next tick tries again.
+ */
+export async function migrateGitForgeGrant(input: {
+  userId: string;
+  scopes: readonly string[];
+  org?: string;
+}): Promise<GitForgeGrantCreation> {
+  const connection = await gitForgeUtsConnection();
+  if (connection === null) return { kind: 'unavailable' };
+  let response: Response;
+  try {
+    const sts = await stsServiceTokenFrom(connection.sts, {
+      audience: 'uts',
+      scope: UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE,
+    });
+    response = await fetch(new URL(UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_PATH, connection.issuer), {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${sts}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        user_id: input.userId,
+        scopes: input.scopes,
+        ...(input.org === undefined ? {} : { org: input.org }),
+      }),
+      cache: 'no-store',
+      redirect: 'error',
+      signal: AbortSignal.timeout(8_000),
+    });
+  } catch {
+    return { kind: 'unavailable' };
+  }
+  const body: unknown = await response.json().catch(() => null);
+  if (!response.ok) {
+    // A final refusal for this row: the subject is gone, the organization refuses it, the
+    // organization enforces SSO the backfill never satisfies, or the scopes are not git-forge.
+    return response.status === 400 || response.status === 403 || response.status === 404
+      ? { kind: 'denied' }
+      : { kind: 'unavailable' };
+  }
+  const answer = WorkflowGrantMigrateGitForgeResponseSchema.safeParse(body);
+  return answer.success
+    ? { kind: 'created', grantId: answer.data.grant_id }
     : { kind: 'unavailable' };
 }
 

@@ -11,6 +11,7 @@ type AwsConnectStepProps = {
   enrolled: boolean;
   checking: boolean;
   stackDetected: boolean;
+  stackDetectedBefore: boolean;
   checkFailed: boolean;
   pollExpired: boolean;
   errorMessage?: string;
@@ -29,6 +30,7 @@ export function AwsConnectStep({
   enrolled,
   checking,
   stackDetected,
+  stackDetectedBefore,
   checkFailed,
   pollExpired,
   errorMessage,
@@ -38,16 +40,17 @@ export function AwsConnectStep({
   onDiscard,
 }: AwsConnectStepProps) {
   const hero = connectHero({ enrolled, checking, stackDetected, checkFailed, pollExpired });
+  const announcedProgress = connectProgress({ enrolled, stackDetected, checkFailed, pollExpired });
   const stackRow: TimelineState = !enrolled
     ? 'todo'
-    : checkFailed || stackDetected
+    : stackDetected || stackDetectedBefore
       ? 'done'
-      : pollExpired
+      : checkFailed || pollExpired
         ? 'failed'
         : 'running';
   const provisioningRow: TimelineState = !enrolled
     ? 'todo'
-    : checkFailed || (pollExpired && stackDetected)
+    : (checkFailed || pollExpired) && stackDetectedBefore
       ? 'failed'
       : stackDetected
         ? 'running'
@@ -57,11 +60,25 @@ export function AwsConnectStep({
     stackRow === 'done'
       ? 'CloudFormation stack detected'
       : stackRow === 'failed'
-        ? 'CloudFormation stack not found'
+        ? checkFailed
+          ? 'CloudFormation stack not confirmed'
+          : 'CloudFormation stack not found'
         : 'Waiting for CloudFormation stack';
+  const stackMeta = !enrolled
+    ? 'Not checked'
+    : stackRow === 'done'
+      ? 'Detected'
+      : stackRow === 'failed'
+        ? checkFailed
+          ? 'Not confirmed'
+          : 'Not found'
+        : 'Checking every 15s';
 
   return (
     <div className="space-y-4">
+      <p className="sr-only" role="status" aria-atomic="true">
+        {announcedProgress}
+      </p>
       <div className="flex items-start gap-3">
         {hero.tone === 'failed' ? (
           <CircleAlert aria-hidden className="text-destructive mt-0.5 size-5 shrink-0" />
@@ -112,19 +129,7 @@ export function AwsConnectStep({
         className="bg-background space-y-3 rounded-lg border p-4"
       >
         <TimelineRow state="done" label="Setup prepared in Kilo" meta={accountId} monoMeta />
-        <TimelineRow
-          state={stackRow}
-          label={stackLabel}
-          meta={
-            !enrolled
-              ? 'Not checked'
-              : stackRow === 'done'
-                ? 'Detected'
-                : stackRow === 'failed'
-                  ? 'Not found'
-                  : 'Checking every 15s'
-          }
-        />
+        <TimelineRow state={stackRow} label={stackLabel} meta={stackMeta} />
         <TimelineRow
           state={provisioningRow}
           label="Provisioning VPC, IAM roles & stack proxy"
@@ -215,6 +220,28 @@ function connectHero({
     description: 'Click Create stack in your AWS tab. Kilo checks every 15 seconds.',
     tone: 'busy',
   };
+}
+
+/**
+ * The announced progress excludes the transient "checking" state, so the live region changes only
+ * when polling confirms a new phase and stays quiet on each 15-second poll.
+ */
+function connectProgress({
+  enrolled,
+  stackDetected,
+  checkFailed,
+  pollExpired,
+}: {
+  enrolled: boolean;
+  stackDetected: boolean;
+  checkFailed: boolean;
+  pollExpired: boolean;
+}): string {
+  if (!enrolled) return 'Setup saved in Kilo';
+  if (pollExpired) return 'Kilo stopped checking';
+  if (checkFailed) return 'Connection check did not pass';
+  if (stackDetected) return 'AWS is creating your stack';
+  return 'Waiting for stack launch in AWS';
 }
 
 function TimelineRow({

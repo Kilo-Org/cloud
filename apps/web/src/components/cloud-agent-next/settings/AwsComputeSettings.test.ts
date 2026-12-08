@@ -7,7 +7,12 @@ import type { AwsComputeSettings as AwsComputeSettingsComponent } from './AwsCom
 import type { AwsConnectStep as AwsConnectStepComponent } from './AwsConnectStep';
 import type { AwsLaunchStep as AwsLaunchStepComponent } from './AwsLaunchStep';
 import type { AwsSignInStep as AwsSignInStepComponent } from './AwsSignInStep';
-import { canContinueToLaunch, pendingSetupStep, portalLaunchUrlFor } from './aws-compute-setup';
+import {
+  canContinueToLaunch,
+  pendingSetupStep,
+  portalLaunchUrlFor,
+  stepAfterNavigation,
+} from './aws-compute-setup';
 
 const mockData = jest.fn();
 jest.mock('@/hooks/useAwsComputeData', () => ({ useAwsComputeData: () => mockData() }));
@@ -152,6 +157,7 @@ function renderConnect(overrides: Partial<ConnectProps> = {}): string {
       enrolled: true,
       checking: false,
       stackDetected: false,
+      stackDetectedBefore: false,
       checkFailed: false,
       pollExpired: false,
       busy: false,
@@ -287,6 +293,24 @@ describe('AWS compute settings', () => {
     expect(markup).not.toContain('1. Account');
   });
 
+  it('shows the server error when a connected check fails', () => {
+    mockData.mockReturnValue(
+      data({
+        status: readyStatus,
+        validate: mutation({
+          submittedAt: 1,
+          isError: true,
+          error: { message: 'The stack role can no longer be assumed.' },
+        }),
+      })
+    );
+    const markup = render();
+
+    expect(markup).toContain('The stack role can no longer be assumed.');
+    expect(markup).toContain('Check connection');
+    expect(markup).not.toContain('Connection check passed.');
+  });
+
   it('keeps a saved pending setup visible when the owner is not enrolled', () => {
     mockData.mockReturnValue(
       data({
@@ -356,6 +380,7 @@ describe('AWS architecture explainer', () => {
     expect(html).toContain('Connection Checks');
     expect(html).toContain('STS AssumeRole');
     expect(html).toContain('Outbound TLS');
+    expect(html).toContain('connects outbound over TLS to the Kilo control plane');
     expect(html).toContain('No public inbound ports');
     expect(html).toContain('Your Account (Isolated VPC)');
     expect(html).toContain('Stack Proxy');
@@ -512,13 +537,41 @@ describe('AWS connect step', () => {
     expect(markup).toContain('Discard setup');
   });
 
-  it('keeps the stack row consistent when a check fails after detection', () => {
+  it('reports a failure before the stack is detected without claiming progress', () => {
     const markup = renderConnect({ checkFailed: true });
+
+    expect(markup).toContain('Connection check did not pass');
+    expect(markup).toContain('CloudFormation stack not confirmed');
+    expect(markup).toContain('Not confirmed');
+    expect(markup).not.toContain('CloudFormation stack detected');
+    expect(markup).not.toContain('Did not pass');
+  });
+
+  it('keeps the detected stack row when a check fails after detection', () => {
+    const markup = renderConnect({ checkFailed: true, stackDetectedBefore: true });
 
     expect(markup).toContain('Connection check did not pass');
     expect(markup).toContain('CloudFormation stack detected');
     expect(markup).toContain('Detected');
-    expect(markup).not.toContain('Waiting for CloudFormation stack');
+    expect(markup).toContain('Did not pass');
+    expect(markup).not.toContain('CloudFormation stack not confirmed');
+  });
+
+  it('announces confirmed progress without announcing each poll', () => {
+    const waiting = renderConnect();
+    const checking = renderConnect({ checking: true });
+    const detected = renderConnect({ stackDetected: true });
+
+    expect(waiting).toContain(
+      '<p class="sr-only" role="status" aria-atomic="true">Waiting for stack launch in AWS</p>'
+    );
+    expect(checking).toContain(
+      '<p class="sr-only" role="status" aria-atomic="true">Waiting for stack launch in AWS</p>'
+    );
+    expect(checking).not.toContain('aria-atomic="true">Checking the stack in Kilo');
+    expect(detected).toContain(
+      '<p class="sr-only" role="status" aria-atomic="true">AWS is creating your stack</p>'
+    );
   });
 
   it('shows the checking state', () => {
@@ -574,6 +627,22 @@ describe('AWS setup transitions', () => {
     expect(
       canContinueToLaunch({ mode: 'portal', portal: { ...portal, portalUrl: 'example.com' } })
     ).toBe(false);
+  });
+
+  it('requires the sign-in choice on every route into Launch', () => {
+    const emptyPortal = { portalUrl: '', roleName: '' };
+    const portal = {
+      portalUrl: 'https://d-1234567890.awsapps.com/start',
+      roleName: 'AdministratorAccess',
+    };
+
+    expect(stepAfterNavigation(3, { mode: null, portal: emptyPortal })).toBe(2);
+    expect(stepAfterNavigation(3, { mode: 'portal', portal: emptyPortal })).toBe(2);
+    expect(stepAfterNavigation(3, { mode: 'portal', portal })).toBe(3);
+    expect(stepAfterNavigation(3, { mode: 'console', portal: emptyPortal })).toBe(3);
+    expect(stepAfterNavigation(1, { mode: null, portal: emptyPortal })).toBe(1);
+    expect(stepAfterNavigation(2, { mode: null, portal: emptyPortal })).toBe(2);
+    expect(stepAfterNavigation(4, { mode: null, portal: emptyPortal })).toBe(4);
   });
 
   it('ignores saved portal values when the user chooses the AWS Console', () => {

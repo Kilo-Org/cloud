@@ -22,8 +22,8 @@ export function AwsComputeArchitecture() {
             className="bg-background block w-full rounded-lg border border-border"
           >
             <title id={titleId}>
-              The Kilo control plane connects outbound over TLS to an isolated VPC in your AWS
-              account. No public inbound ports open.
+              An isolated VPC in your AWS account connects outbound over TLS to the Kilo control
+              plane. No public inbound ports open.
             </title>
             <defs>
               <marker

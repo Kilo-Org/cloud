@@ -55,3 +55,16 @@ export function portalLaunchUrlFor(input: {
     destination: input.launch.launchUrl,
   });
 }
+
+/**
+ * Every route into Launch passes the sign-in choice first, including the progress track and
+ * "Re-open AWS link". Without it a jump to Launch would expose the direct AWS link, which uses the
+ * browser's current AWS session. Other steps stay reachable, so Connect and its retry keep working.
+ */
+export function stepAfterNavigation(
+  next: AwsSetupStep,
+  signIn: { mode: AwsSignInMode | null; portal: AwsAccessPortal }
+): AwsSetupStep {
+  if (next !== 3) return next;
+  return canContinueToLaunch(signIn) ? 3 : 2;
+}

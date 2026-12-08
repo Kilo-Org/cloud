@@ -29,6 +29,7 @@ import {
   canContinueToLaunch,
   pendingSetupStep,
   portalLaunchUrlFor,
+  stepAfterNavigation,
   type AwsSetupStep,
   type AwsSignInMode,
 } from './aws-compute-setup';
@@ -128,6 +129,14 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
   const waitingReason = data.validate.data?.state === 'waiting' ? data.validate.data.reason : null;
   const stackDetected = waitingReason === 'stack_in_progress';
   const checkFailed = data.validate.isError;
+  // A failed check loses the waiting data, so remember that this draft's stack was seen: the
+  // Connect timeline must not claim detection it never confirmed.
+  const draftGeneration = draft?.generation ?? null;
+  const [detectedGeneration, setDetectedGeneration] = useState<string | null>(null);
+  useEffect(() => {
+    if (stackDetected && draftGeneration) setDetectedGeneration(draftGeneration);
+  }, [stackDetected, draftGeneration]);
+  const stackDetectedBefore = draftGeneration !== null && detectedGeneration === draftGeneration;
 
   // A failed or expired check is only actionable on Connect. Open it as soon as it happens.
   useEffect(() => {
@@ -148,7 +157,9 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
 
   function selectStep(next: AwsSetupStep) {
     if (!pending) return;
-    setStep(next);
+    const target = stepAfterNavigation(next, { mode: signInMode, portal });
+    if (next === 3 && target === 2) setSignInSubmitted(true);
+    setStep(target);
   }
 
   async function prepare(event: FormEvent) {
@@ -246,14 +257,21 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
               </p>
             )}
             {status?.state === 'ready' ? (
-              <ConnectedSummary
-                status={status}
-                busy={busy}
-                enrolled={enrolled}
-                checking={data.validate.isPending}
-                checked={data.validate.isSuccess}
-                onCheck={() => data.validate.mutate()}
-              />
+              <>
+                {validateError && (
+                  <Alert variant="destructive">
+                    <AlertDescription>{validateError.message}</AlertDescription>
+                  </Alert>
+                )}
+                <ConnectedSummary
+                  status={status}
+                  busy={busy}
+                  enrolled={enrolled}
+                  checking={data.validate.isPending}
+                  checked={data.validate.isSuccess}
+                  onCheck={() => data.validate.mutate()}
+                />
+              </>
             ) : pending && draft ? (
               <div className="space-y-4">
                 <SetupProgress current={currentStep} enabled onSelect={selectStep} />
@@ -321,12 +339,13 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
                     enrolled={enrolled}
                     checking={data.validate.isPending}
                     stackDetected={stackDetected}
+                    stackDetectedBefore={stackDetectedBefore}
                     checkFailed={checkFailed}
                     pollExpired={pollUntil === null}
                     errorMessage={validateError?.message}
                     busy={busy}
                     onCheckAgain={retryCheck}
-                    onReopenLaunch={() => setStep(3)}
+                    onReopenLaunch={() => selectStep(3)}
                     onDiscard={() => setDiscardOpen(true)}
                   />
                 )}
@@ -609,8 +628,8 @@ function HowAwsComputeWorks() {
         <div className="space-y-1">
           <p className="text-sm font-medium">How AWS compute works</p>
           <p className="text-muted-foreground text-xs">
-            Kilo orchestrates sessions. Code, virtual machines, disks and egress stay in your AWS
-            account.
+            Kilo orchestrates sessions. The workspace checkout, its disk and build artifacts reside
+            in your AWS account.
           </p>
         </div>
         <AwsComputeArchitecture />

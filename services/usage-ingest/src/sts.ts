@@ -15,8 +15,9 @@ export type StsEnv = {
 
 /**
  * This Worker's own origin per STS environment, named in the publish routes' 401 and 403
- * challenges: each script's `workers.dev` address (it has no routes). Fixed here, never taken
- * from the request, so a client cannot choose the challenge or a verifier instance.
+ * challenges: each script's `workers.dev` address, the one its publishers call (`wrangler.jsonc`
+ * also serves `usage-ingest.kiloapps.io`). Fixed here, never taken from the request, so a client
+ * cannot choose the challenge or a verifier instance.
  */
 export const USAGE_INGEST_RESOURCE_ORIGINS: Readonly<Record<StsEnvironment, string>> = {
   production: 'https://usage-ingest.engineering-e11.workers.dev',

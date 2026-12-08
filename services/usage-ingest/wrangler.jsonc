@@ -6,7 +6,17 @@
   // Matches the workerd runtime pinned by the repository's Wrangler version.
   "compatibility_date": "2026-09-18",
   "compatibility_flags": ["nodejs_compat"],
+  // The deploy attaches the custom domain beside the script's `workers.dev` name. Every publisher
+  // and this Worker's STS challenge origin still name the `workers.dev` address (src/sts.ts), so
+  // `workers_dev` stays on until every caller moves to this domain (IMP-20).
   "workers_dev": true,
+  "routes": [
+    {
+      "pattern": "usage-ingest.kiloapps.io",
+      "zone_name": "kiloapps.io",
+      "custom_domain": true,
+    },
+  ],
   "preview_urls": false,
   "logpush": true,
   // env.staging inherits this block. Traces stay off: a config that binds STS may not record
@@ -103,6 +113,8 @@
       "name": "usage-ingest-staging",
       "logpush": true,
       "workers_dev": true,
+      // An inherited `routes` would attach the production custom domain to the staging script.
+      "routes": [],
       "vars": {
         "USAGE_INGEST_PARALLELISM": "2",
         "USAGE_WRITER_URL": "https://staging-app.kilo.ai/api/internal/usage/record",

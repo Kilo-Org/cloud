@@ -48,5 +48,10 @@ describe('kiloclaw-inbound-email wrangler.jsonc', () => {
     ]);
     expect(production.secrets_store_secrets).toEqual([]);
     expect(production.logpush).toBe(true);
+    // Email Routing and the queue consumer are the only ingress; the public hostname only ever
+    // answered scanner probes, so the deploy retires it instead of attaching a route.
+    expect(production.routes).toEqual([]);
+    expect(production.workers_dev).toBe(false);
+    expect(production.preview_urls).toBe(false);
   });
 });

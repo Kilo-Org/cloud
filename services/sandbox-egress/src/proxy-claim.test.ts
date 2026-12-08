@@ -1,0 +1,390 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { AwsStackProxyMessage } from '@kilocode/worker-utils/aws-stack-proxy';
+import type { InstanceNetworkState, ProxyControlAws } from './proxy-aws.js';
+import {
+  proxyClaimBoot,
+  proxyClaimReconcile,
+  proxyClaimSignal,
+  type ProxyClaimDeps,
+} from './proxy-claim.js';
+import { createStackLink, type LinkSocket } from './stack-link.js';
+const config = {
+  installationId: '00000000-0000-4000-8000-000000000001',
+  proxyAddress: '10.84.0.10',
+  egressAllocationId: 'eipalloc-0123456789abcdef0',
+  publicSubnetId: 'subnet-0123456789abcdef0',
+  stackName: 'kilo-test-stack',
+  proxyResourceId: 'ProxyInstance',
+};
+
+const identity = {
+  accountId: '123456789012',
+  region: 'us-east-1' as const,
+  instanceId: 'i-0123456789abcdef0',
+};
+
+function createFixture(
+  overrides: {
+    initialState?: InstanceNetworkState;
+    expectedIpFile?: string;
+    ready?: boolean;
+  } = {}
+) {
+  let state: InstanceNetworkState = overrides.initialState ?? {
+    interfaceId: 'eni-0123456789abcdef0',
+    primaryPrivateIp: '10.84.0.25',
+    localIpv4s: ['10.84.0.25'],
+    publicIp: '198.51.100.42',
+  };
+  let storedExpectedIp = overrides.expectedIpFile;
+  let ready = overrides.ready ?? false;
+  let currentTime = 0;
+
+  const aws: ProxyControlAws = {
+    describeAddress: vi.fn(async () => ({
+      allocationId: config.egressAllocationId,
+      publicIp: '203.0.113.7',
+      associationId: 'eipassoc-0123456789abcdef0',
+      instanceId: 'i-00000000000000000',
+    })),
+    describeNetworkInterfacesByPrivateIp: vi.fn(async () => []),
+    assignPrivateIpAddress: vi.fn(async (_eni, ip) => {
+      if (!state.localIpv4s.includes(ip))
+        state = { ...state, localIpv4s: [...state.localIpv4s, ip] };
+    }),
+    unassignPrivateIpAddress: vi.fn(async (_eni, ip) => {
+      state = { ...state, localIpv4s: state.localIpv4s.filter(x => x !== ip) };
+    }),
+    associateAddress: vi.fn(async () => {
+      state = { ...state, publicIp: '203.0.113.7' };
+    }),
+    signalResource: vi.fn(async () => {}),
+    readParameter: vi.fn(async () => undefined),
+  };
+
+  const configureLocalAddress = vi.fn(async () => {});
+  const removeLocalAddress = vi.fn(async () => {});
+  const restartProxy = vi.fn(async () => {});
+  const removeReadyMarker = vi.fn(async () => {
+    ready = false;
+  });
+
+  const deps: ProxyClaimDeps = {
+    config,
+    identity,
+    networkState: async () => state,
+    aws,
+    configureLocalAddress,
+    removeLocalAddress,
+    writeExpectedEgressIp: async (_path, ip) => {
+      storedExpectedIp = ip;
+    },
+    readExpectedEgressIp: async () => storedExpectedIp,
+    hasReadyMarker: async () => ready,
+    removeReadyMarker,
+    restartProxy,
+    sleep: async ms => {
+      currentTime += ms;
+    },
+    now: () => currentTime,
+  };
+
+  return {
+    deps,
+    aws,
+    configureLocalAddress,
+    removeLocalAddress,
+    restartProxy,
+    removeReadyMarker,
+    setState(next: InstanceNetworkState) {
+      state = next;
+    },
+    setReady(value: boolean) {
+      ready = value;
+    },
+    getExpectedIp: () => storedExpectedIp,
+  };
+}
+
+describe('Option B proxy claim, signal, and rollback reclaim', () => {
+  it('boot runs preflight on ephemeral IP, claims .10 and EIP, confirms via IMDS, and writes expected IP', async () => {
+    const f = createFixture();
+    const result = await proxyClaimBoot(f.deps);
+    expect(result).toEqual({
+      interfaceId: 'eni-0123456789abcdef0',
+      expectedEgressIp: '203.0.113.7',
+    });
+    expect(f.aws.describeAddress).toHaveBeenCalledWith(config.egressAllocationId);
+    expect(f.aws.readParameter).toHaveBeenCalledWith(`/kilo/${config.installationId}/proxy-ca`);
+    expect(f.aws.assignPrivateIpAddress).toHaveBeenCalledWith(
+      'eni-0123456789abcdef0',
+      '10.84.0.10',
+      true
+    );
+    expect(f.aws.associateAddress).toHaveBeenCalledWith(
+      config.egressAllocationId,
+      'eni-0123456789abcdef0',
+      '10.84.0.25',
+      true
+    );
+    expect(f.configureLocalAddress).toHaveBeenCalledWith('10.84.0.10');
+    expect(f.getExpectedIp()).toBe('203.0.113.7');
+  });
+
+  it('boot preflight failure signals FAILURE immediately without ever touching .10 or EIP', async () => {
+    const f = createFixture();
+    vi.mocked(f.aws.readParameter).mockRejectedValueOnce(new Error('AccessDenied'));
+    await expect(proxyClaimBoot(f.deps)).rejects.toThrow('AccessDenied');
+    expect(f.aws.assignPrivateIpAddress).not.toHaveBeenCalled();
+    expect(f.aws.associateAddress).not.toHaveBeenCalled();
+    expect(f.aws.unassignPrivateIpAddress).not.toHaveBeenCalled();
+    expect(f.aws.signalResource).toHaveBeenCalledWith(
+      config.stackName,
+      config.proxyResourceId,
+      identity.instanceId,
+      'FAILURE'
+    );
+  });
+
+  it('boot failure after assigning .10 unassigns .10 and signals FAILURE so CFN rolls back cleanly', async () => {
+    const f = createFixture();
+    vi.mocked(f.aws.associateAddress).mockRejectedValueOnce(new Error('AssociateAddress failed'));
+    await expect(proxyClaimBoot(f.deps)).rejects.toThrow('AssociateAddress failed');
+    expect(f.aws.unassignPrivateIpAddress).toHaveBeenCalledWith(
+      'eni-0123456789abcdef0',
+      '10.84.0.10'
+    );
+    expect(f.removeLocalAddress).toHaveBeenCalledWith('10.84.0.10');
+    expect(f.aws.signalResource).toHaveBeenCalledWith(
+      config.stackName,
+      config.proxyResourceId,
+      identity.instanceId,
+      'FAILURE'
+    );
+  });
+
+  it('signal waits for ready marker and IMDS ownership before signaling SUCCESS', async () => {
+    const f = createFixture({
+      initialState: {
+        interfaceId: 'eni-0123456789abcdef0',
+        primaryPrivateIp: '10.84.0.25',
+        localIpv4s: ['10.84.0.25', '10.84.0.10'],
+        publicIp: '203.0.113.7',
+      },
+      expectedIpFile: '203.0.113.7',
+      ready: true,
+    });
+    await expect(proxyClaimSignal(f.deps)).resolves.toEqual({ signaled: 'SUCCESS' });
+    expect(f.aws.signalResource).toHaveBeenCalledWith(
+      config.stackName,
+      config.proxyResourceId,
+      identity.instanceId,
+      'SUCCESS'
+    );
+  });
+
+  it('signal timeout releases .10 and signals FAILURE', async () => {
+    const f = createFixture({
+      initialState: {
+        interfaceId: 'eni-0123456789abcdef0',
+        primaryPrivateIp: '10.84.0.25',
+        localIpv4s: ['10.84.0.25', '10.84.0.10'],
+        publicIp: '203.0.113.7',
+      },
+      expectedIpFile: '203.0.113.7',
+      ready: false,
+    });
+    await expect(proxyClaimSignal({ ...f.deps, signalTimeoutMs: 2_000 })).rejects.toThrow(
+      'Proxy did not become ready'
+    );
+    expect(f.aws.unassignPrivateIpAddress).toHaveBeenCalledWith(
+      'eni-0123456789abcdef0',
+      '10.84.0.10'
+    );
+    expect(f.aws.signalResource).toHaveBeenCalledWith(
+      config.stackName,
+      config.proxyResourceId,
+      identity.instanceId,
+      'FAILURE'
+    );
+  });
+
+  it('reconcile makes zero AWS calls when healthy', async () => {
+    const f = createFixture({
+      initialState: {
+        interfaceId: 'eni-0123456789abcdef0',
+        primaryPrivateIp: '10.84.0.25',
+        localIpv4s: ['10.84.0.25', '10.84.0.10'],
+        publicIp: '203.0.113.7',
+      },
+      expectedIpFile: '203.0.113.7',
+    });
+    expect(await proxyClaimReconcile(f.deps)).toEqual({ action: 'healthy' });
+    expect(f.aws.describeAddress).not.toHaveBeenCalled();
+    expect(f.aws.describeNetworkInterfacesByPrivateIp).not.toHaveBeenCalled();
+    expect(f.configureLocalAddress).toHaveBeenCalledWith('10.84.0.10');
+  });
+
+  it('reconcile yields cleanly while another ENI owns .10 during a healthy update', async () => {
+    const f = createFixture({
+      initialState: {
+        interfaceId: 'eni-old',
+        primaryPrivateIp: '10.84.0.20',
+        localIpv4s: ['10.84.0.20'],
+        publicIp: '198.51.100.77',
+      },
+      expectedIpFile: '203.0.113.7',
+    });
+    vi.mocked(f.aws.describeNetworkInterfacesByPrivateIp).mockResolvedValueOnce([
+      { networkInterfaceId: 'eni-new', privateIps: ['10.84.0.30', '10.84.0.10'] },
+    ]);
+    expect(await proxyClaimReconcile(f.deps)).toEqual({ action: 'yielded', ownerEni: 'eni-new' });
+    expect(f.aws.assignPrivateIpAddress).not.toHaveBeenCalled();
+    expect(f.aws.associateAddress).not.toHaveBeenCalled();
+    expect(f.removeLocalAddress).toHaveBeenCalledWith('10.84.0.10');
+  });
+
+  it('reconcile reclaims .10 (without AllowReassignment) and EIP immediately after rollback frees .10', async () => {
+    const f = createFixture({
+      initialState: {
+        interfaceId: 'eni-0123456789abcdef0',
+        primaryPrivateIp: '10.84.0.20',
+        localIpv4s: ['10.84.0.20'],
+        publicIp: '198.51.100.77',
+      },
+      expectedIpFile: '203.0.113.7',
+    });
+    vi.mocked(f.aws.describeNetworkInterfacesByPrivateIp).mockResolvedValueOnce([]);
+    expect(await proxyClaimReconcile(f.deps)).toEqual({ action: 'reclaimed' });
+    expect(f.aws.assignPrivateIpAddress).toHaveBeenCalledWith(
+      'eni-0123456789abcdef0',
+      '10.84.0.10',
+      false
+    );
+    expect(f.aws.associateAddress).toHaveBeenCalledWith(
+      config.egressAllocationId,
+      'eni-0123456789abcdef0',
+      '10.84.0.20',
+      true
+    );
+    expect(f.restartProxy).toHaveBeenCalledTimes(1);
+  });
+
+  it('reconcile reassociates EIP when our own ENI holds .10 without the EIP', async () => {
+    const f = createFixture({
+      initialState: {
+        interfaceId: 'eni-0123456789abcdef0',
+        primaryPrivateIp: '10.84.0.20',
+        localIpv4s: ['10.84.0.20', '10.84.0.10'],
+        publicIp: '198.51.100.77',
+      },
+      expectedIpFile: '203.0.113.7',
+    });
+    vi.mocked(f.aws.describeNetworkInterfacesByPrivateIp).mockResolvedValueOnce([
+      { networkInterfaceId: 'eni-0123456789abcdef0', privateIps: ['10.84.0.20', '10.84.0.10'] },
+    ]);
+    expect(await proxyClaimReconcile(f.deps)).toEqual({ action: 'reassociated_eip' });
+    expect(f.aws.assignPrivateIpAddress).not.toHaveBeenCalled();
+    expect(f.aws.associateAddress).toHaveBeenCalledTimes(1);
+    expect(f.restartProxy).toHaveBeenCalledTimes(1);
+  });
+
+  it('exercises fresh v2 stack boot: unassociated EIP + missing proxy CA -> DO handshake -> ready marker -> CFN SUCCESS', async () => {
+    const f = createFixture();
+    // Fresh stack: newly created EIP is unassociated and /kilo/<id>/proxy-ca does not exist yet.
+    vi.mocked(f.aws.describeAddress).mockResolvedValue({
+      allocationId: config.egressAllocationId,
+      publicIp: '203.0.113.7',
+    });
+    vi.mocked(f.aws.readParameter).mockResolvedValue(undefined);
+
+    const boot = await proxyClaimBoot(f.deps);
+    expect(boot.expectedEgressIp).toBe('203.0.113.7');
+
+    // Simulated stack-proxy WebSocket handshake completing against a pre-configured DO.
+    let activeSocket:
+      | {
+          socket: LinkSocket;
+          emit(type: string, event: unknown): void;
+        }
+      | undefined;
+    const linkController = new AbortController();
+    const link = createStackLink({
+      origin: 'https://worker.example.com',
+      installationId: config.installationId,
+      proxyVersion: 'baked',
+      generation: crypto.randomUUID(),
+      prove: async nonce => ({
+        nonce,
+        date: '20261208T000000Z',
+        sessionToken: 'token',
+        authorization: 'AWS4-HMAC-SHA256 Credential=test',
+      }),
+      upstream: async () => new Response('ok'),
+      readSecret: async () => 'secret',
+      onReady: () => {
+        f.setReady(true);
+      },
+      connect: () => {
+        const listeners = new Map<string, Array<(event: unknown) => void>>();
+        const socket: LinkSocket = {
+          addEventListener(type, listener) {
+            const list = listeners.get(type) ?? [];
+            list.push(listener as (event: unknown) => void);
+            listeners.set(type, list);
+          },
+          send(data) {
+            const parsed = JSON.parse(data) as AwsStackProxyMessage;
+            if (parsed.type === 'proof') {
+              for (const fn of listeners.get('message') ?? []) {
+                fn({
+                  data: JSON.stringify({
+                    type: 'snapshot',
+                    grants: [],
+                    freshForMs: 30_000,
+                  }),
+                });
+              }
+            }
+          },
+          close(code = 1000) {
+            for (const fn of listeners.get('close') ?? []) fn({ code });
+          },
+        };
+        activeSocket = {
+          socket,
+          emit(type, event) {
+            for (const fn of listeners.get(type) ?? []) fn(event);
+          },
+        };
+        queueMicrotask(() => {
+          activeSocket?.emit('message', {
+            data: JSON.stringify({ type: 'challenge', nonce: 'n'.repeat(43) }),
+          });
+        });
+        return socket;
+      },
+    });
+    let signalClock = 0;
+    const runPromise = link.run(linkController.signal);
+    const signaled = await proxyClaimSignal({
+      ...f.deps,
+      now: () => signalClock,
+      sleep: async ms => {
+        signalClock += ms;
+        const { promise, resolve } = Promise.withResolvers<void>();
+        setImmediate(resolve);
+        await promise;
+      },
+    });
+    expect(signaled).toEqual({ signaled: 'SUCCESS' });
+    expect(f.aws.signalResource).toHaveBeenCalledWith(
+      config.stackName,
+      config.proxyResourceId,
+      identity.instanceId,
+      'SUCCESS'
+    );
+    linkController.abort();
+    await runPromise;
+  });
+});

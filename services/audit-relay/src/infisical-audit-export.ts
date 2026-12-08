@@ -64,8 +64,6 @@ export type InfisicalAuditExportResult =
   | { status: 'incomplete'; hours: number; days: number; gaps: number }
   | { status: 'failed'; detail: string };
 
-type PartEntry = { key: string; digest: string; events: number; posted: boolean };
-
 type WindowExport = {
   events: number;
   bytes: number;

@@ -255,8 +255,14 @@ const mockCreateControlTokenForRequest = jest.fn<
   (...args: Parameters<typeof createControlTokenForRequest>) => Promise<{ token: string }>
 >(async () => ({ token: 'cloud-agent-token' }));
 
+const mockLoadSandboxCapabilities =
+  jest.fn<(...args: unknown[]) => Promise<SandboxSelectionCapabilities>>();
+
 jest.mock('@/lib/auth/resource-delegation', () => ({
   createControlTokenForRequest: mockCreateControlTokenForRequest,
+}));
+jest.mock('@/lib/cloud-agent-next/sandbox-allocation-offers', () => ({
+  loadSandboxCapabilities: (...args: unknown[]) => mockLoadSandboxCapabilities(...args),
 }));
 
 jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
@@ -428,6 +434,7 @@ let createCaller: (ctx: {
   headersList?: Headers;
   authViaToken?: boolean;
   controlPlaneStartedAt?: number;
+  scopedUtsBrowserSession?: true;
 }) => {
   getSession: (input: { organizationId: string; cloudAgentSessionId: string }) => Promise<unknown>;
   interruptSession: (input: { sessionId: string; organizationId: string }) => Promise<unknown>;
@@ -439,6 +446,7 @@ let createCaller: (ctx: {
   getSandboxSelectionOptions: (input: {
     organizationId: string;
     devcontainer?: boolean;
+    repositoryType?: 'github' | 'gitlab' | 'bitbucket' | 'git';
     capability?: 'review';
   }) => Promise<SandboxSelectionCapabilities>;
   listPreviewServices: (
@@ -2407,7 +2415,7 @@ describe('organizationCloudAgentNextRouter.getSandboxSelectionOptions', () => {
       defaultDestination: getSandboxAllocationRequest('cloudflare-containers-standard-3'),
       options: [],
     };
-    mockGetSandboxSelectionOptions.mockResolvedValueOnce(capabilities);
+    mockLoadSandboxCapabilities.mockResolvedValueOnce(capabilities);
     const caller = createCaller({ user: { id: 'oauth/member', is_admin: false } as User });
 
     await expect(
@@ -2416,10 +2424,42 @@ describe('organizationCloudAgentNextRouter.getSandboxSelectionOptions', () => {
         capability: 'review',
       })
     ).resolves.toEqual(capabilities);
-    expect(mockGetSandboxSelectionOptions).toHaveBeenCalledWith({
-      kilocodeOrganizationId: ORGANIZATION_ID,
-      capability: 'review',
+    expect(mockLoadSandboxCapabilities).toHaveBeenCalledWith(
+      expect.anything(),
+      ORGANIZATION_ID,
+      undefined,
+      'review'
+    );
+  });
+
+  it('routes a scoped review read through the scoped offers loader, not a general token', async () => {
+    const capabilities: SandboxSelectionCapabilities = {
+      enabled: true,
+      defaultDestination: getSandboxAllocationRequest('cloudflare-containers-standard-3'),
+      options: [],
+    };
+    mockLoadSandboxCapabilities.mockResolvedValueOnce(capabilities);
+    const caller = createCaller({
+      user: { id: 'oauth/member', is_admin: false } as User,
+      headersList: new Headers(),
+      scopedUtsBrowserSession: true,
     });
+
+    await expect(
+      caller.getSandboxSelectionOptions({
+        organizationId: ORGANIZATION_ID,
+        repositoryType: 'github',
+        capability: 'review',
+      })
+    ).resolves.toEqual(capabilities);
+    expect(mockLoadSandboxCapabilities).toHaveBeenCalledWith(
+      expect.objectContaining({ scopedUtsBrowserSession: true }),
+      ORGANIZATION_ID,
+      'github',
+      'review'
+    );
+    expect(mockCreateControlTokenForRequest).not.toHaveBeenCalled();
+    expect(mockCreateCloudAgentNextClient).not.toHaveBeenCalled();
   });
 
   it('rejects non-members before calling the Worker', async () => {

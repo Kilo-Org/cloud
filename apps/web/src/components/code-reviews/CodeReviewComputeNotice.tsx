@@ -51,15 +51,19 @@ export function reviewComputeNoticeKind(
 
 export function CodeReviewComputeNotice({
   organizationId,
+  repositoryType,
   allocation = null,
 }: {
   organizationId?: string;
+  repositoryType: 'github' | 'gitlab' | 'bitbucket';
   allocation?: string | null;
 }) {
   const trpc = useTRPC();
+  // Same input and key as the Compute field, so both controls read one result.
   const offers = useQuery({
     ...trpc.organizations.cloudAgentNext.getSandboxSelectionOptions.queryOptions({
       organizationId: organizationId ?? '',
+      repositoryType,
       capability: 'review',
     }),
     enabled: organizationId !== undefined && allocation !== null,
@@ -76,8 +80,11 @@ export function CodeReviewComputeNotice({
   );
 
   // A selected allocation is described only after its offer is known; showing
-  // the fallback copy while the offers load would be wrong.
-  if (kind === undefined || (allocation !== null && offers.isPending)) return null;
+  // the fallback copy while the offers load or after a failed refresh would
+  // disagree with the picker.
+  if (kind === undefined || (allocation !== null && (offers.isPending || offers.isError))) {
+    return null;
+  }
 
   if (kind.kind === 'fallback') {
     return (

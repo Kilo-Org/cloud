@@ -996,7 +996,11 @@ export function ReviewConfigForm({
       </CardHeader>
       <CardContent>
         <div className="space-y-8">
-          <CodeReviewComputeNotice organizationId={organizationId} allocation={sandboxAllocation} />
+          <CodeReviewComputeNotice
+            organizationId={organizationId}
+            repositoryType={platform}
+            allocation={sandboxAllocation}
+          />
           {configData?.actionRequired && (
             <CodeReviewActionRequiredAlert
               actionRequired={configData.actionRequired}

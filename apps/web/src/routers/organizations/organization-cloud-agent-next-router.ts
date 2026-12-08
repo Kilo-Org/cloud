@@ -14,6 +14,7 @@ import { rethrowAsTerminalError } from '@/lib/cloud-agent-next/terminal-errors';
 import { createWorktreeChat } from '@/lib/cloud-agent-next/worktree-chat';
 import { assertSessionWorktree } from '@/lib/cloud-agent-next/worktree-review-access';
 import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
+import { loadSandboxCapabilities } from '@/lib/cloud-agent-next/sandbox-allocation-offers';
 import { mintWorkspaceBrowserAdmission } from '@/lib/cloud-agent-next/workspace-browser-admission';
 import { WORKSPACE_PARENT_SCOPE } from '@kilocode/worker-utils/workspace-sidebar-grant';
 import type { User } from '@kilocode/db/schema';
@@ -401,6 +402,12 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     )
     .output(sandboxSelectionCapabilitiesSchema)
     .query(async ({ ctx, input }) => {
+      // Review settings read the same scoped offers as their save. A scoped
+      // browser session must reach the Worker's target-organization check, so
+      // it never mints a general control token for review compute.
+      if (input.capability === 'review') {
+        return loadSandboxCapabilities(ctx, input.organizationId, input.repositoryType, 'review');
+      }
       const authToken = await createCloudAgentControlToken(
         ctx.user,
         ctx.headersList,
@@ -410,7 +417,6 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         kilocodeOrganizationId: input.organizationId,
         ...(input.repositoryType ? { repositoryType: input.repositoryType } : {}),
         ...(input.repositoryFullName ? { repositoryFullName: input.repositoryFullName } : {}),
-        ...(input.capability ? { capability: input.capability } : {}),
       });
     }),
 

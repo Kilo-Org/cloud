@@ -244,7 +244,14 @@ function assertSupportedSandboxAllocation(
   // cloudflare-single is the compatibility alias for the native containers
   // default. The other retired allocations are rejected rather than silently
   // remapped; a saved legacy value is skipped before reaching this check.
-  if (isRetiredSandboxAllocation(allocation)) {
+  // A retired key from a public request keeps its specific refusal. A trusted
+  // code-review choice is a saved value: it reaches the logged fallback, which
+  // drops it to the default before registration.
+  const trustedReviewChoice =
+    trustedCodeReview === true &&
+    (options?.billingOrigin === 'code-review' ||
+      input.options?.createdOnPlatform === 'code-review');
+  if (isRetiredSandboxAllocation(allocation) && !trustedReviewChoice) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: RETIRED_SANDBOX_ALLOCATION_MESSAGE });
   }
   if (

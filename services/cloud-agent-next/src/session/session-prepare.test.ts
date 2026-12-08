@@ -9729,6 +9729,89 @@ describe('code-review compute allocation', () => {
     expect(createdMetadata(doStub)?.workspace?.sandboxAllocation).toBeUndefined();
   });
 
+  it('runs a code review on the default for a paid personal owner with no organization', async () => {
+    generateSessionIdMock.mockReturnValue(WORKSPACE_SESSION_ID);
+    const doStub = makeDoStub();
+    const ctx = trustedContext(doStub);
+    Object.assign(ctx.env, {
+      CONTAINER_USAGE_METER: { getBillingMode: vi.fn().mockResolvedValue('paid') },
+    });
+    getPgDbMock.mockReturnValue(
+      makeDb([[{ id: 'member' }], [], [{ email: 'test@example.com' }], [{ id: 'member' }]])
+    );
+    admitOperationMock.mockResolvedValue({
+      admission: 'admitted',
+      row: makeLedgerRow({ organization_id: null }),
+    });
+
+    await expect(
+      createSessionWithLedger(
+        makeRequest({
+          runtime: { sandboxAllocation: 'cloudflare-containers-standard-3' },
+          options: { operationKey: OPERATION_KEY, createdOnPlatform: 'code-review' },
+        }),
+        ctx,
+        { ...CREATE_OPTIONS, billingOrigin: 'code-review' }
+      )
+    ).resolves.toMatchObject({ cloudAgentSessionId: WORKSPACE_SESSION_ID });
+
+    expect(logging.entries).toContainEqual({
+      level: 'warn',
+      message: 'Code review compute allocation is unavailable; using the default',
+      fields: expect.objectContaining({
+        orgId: '(personal)',
+        sandboxAllocation: 'cloudflare-containers-standard-3',
+      }),
+    });
+    expect(createdMetadata(doStub)?.workspace).toMatchObject({
+      sandboxKind: 'code-review',
+      sandboxProvider: 'cloudflare-containers',
+    });
+    expect(createdMetadata(doStub)?.workspace?.sandboxAllocation).toBeUndefined();
+  });
+
+  it('drops a retired saved allocation from a trusted review instead of failing it', async () => {
+    generateSessionIdMock.mockReturnValue(WORKSPACE_SESSION_ID);
+    const doStub = makeDoStub();
+    const ctx = trustedContext(doStub);
+    getPgDbMock.mockReturnValue(
+      makeDb([[{ id: 'member' }], [], [{ email: 'test@example.com' }], [{ id: 'member' }]])
+    );
+    admitOperationMock.mockResolvedValue({
+      admission: 'admitted',
+      row: makeLedgerRow({ organization_id: ORG_ID }),
+    });
+
+    await expect(
+      createSessionWithLedger(
+        makeRequest({
+          runtime: { sandboxAllocation: 'cloudflare-shared' },
+          options: {
+            operationKey: OPERATION_KEY,
+            createdOnPlatform: 'code-review',
+            kilocodeOrganizationId: ORG_ID,
+          },
+        }),
+        ctx,
+        { ...CREATE_OPTIONS, billingOrigin: 'code-review' }
+      )
+    ).resolves.toMatchObject({ cloudAgentSessionId: WORKSPACE_SESSION_ID });
+
+    expect(logging.entries).toContainEqual({
+      level: 'warn',
+      message: 'Code review compute allocation is unavailable; using the default',
+      fields: expect.objectContaining({
+        orgId: ORG_ID,
+        sandboxAllocation: 'cloudflare-shared',
+      }),
+    });
+    expect(createdMetadata(doStub)?.workspace).toMatchObject({
+      sandboxKind: 'code-review',
+      sandboxProvider: 'cloudflare-containers',
+    });
+    expect(createdMetadata(doStub)?.workspace?.sandboxAllocation).toBeUndefined();
+  });
+
   it('runs a code review on the default when its Vercel runtime is stale', async () => {
     generateSessionIdMock.mockReturnValue(WORKSPACE_SESSION_ID);
     const doStub = makeDoStub();

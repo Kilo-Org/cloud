@@ -26,6 +26,7 @@ import { providerSupports } from '@kilocode/worker-utils/sandbox-provider-capabi
 import { PROVIDER_DESCRIPTORS } from './shared/sandbox-provider.js';
 import { getDefaultSandboxDestination, isOrgInList } from './sandbox-id.js';
 import { containersBillingIdentity } from './container-usage-context.js';
+import { logger } from './logger.js';
 import type { Env } from './types.js';
 
 export { isSandboxAllocationAvailable } from '@kilocode/worker-utils/sandbox-allocation';
@@ -156,11 +157,18 @@ export async function getSandboxSelectionCapabilities(
   }
 ): Promise<SandboxSelectionCapabilities> {
   const capability = options?.capability;
+  // A review always belongs to an organization. Return no review offer before
+  // any billing lookup, so a paid personal account cannot receive review
+  // compute through the paid-container path.
+  if (capability === 'review' && owner.orgId === undefined) {
+    return {
+      enabled: false,
+      defaultDestination: getDefaultSandboxDestination(env, owner),
+      options: [],
+    };
+  }
   const eligibility = eligibilityOwnerFor(owner, capability);
-  // A review always belongs to an organization; a wildcard or personal entry
-  // never turns a personal session into a review-compute owner.
-  const selectionAllowed =
-    (capability !== 'review' || owner.orgId !== undefined) && selectionAllowedFor(env, eligibility);
+  const selectionAllowed = selectionAllowedFor(env, eligibility);
 
   // Report every selectable allocation with its unavailability reasons so the
   // picker can show disabled entries; a reason-bearing option is unavailable.
@@ -300,7 +308,18 @@ export async function resolveVercelSelectionReadiness(
       byocOwner.organizationId !== undefined
         ? await fetchByocVercelEnrollment(env, byocOwner.organizationId, ctx)
         : await fetchByocVercelEnrollmentForUser(env, byocOwner.userId, ctx);
-  } catch {
+  } catch (error) {
+    // A review hides a Vercel allocation either way, but an unexpected lookup
+    // failure must be distinguishable from an enrollment that is not ready.
+    if (capability === 'review') {
+      logger
+        .withFields({
+          logTag: 'vercel_selection_readiness_lookup_failed',
+          orgId: owner.orgId ?? '(personal)',
+          error: error instanceof Error ? error.message : String(error),
+        })
+        .warn('Vercel selection readiness lookup failed');
+    }
     return { vercelUnavailableReason: VERCEL_NOT_READY_REASON };
   }
   if (enrollment.setupStatus !== 'ready')

@@ -16,6 +16,7 @@ import {
   vercelRuntimeUpgradeReason,
 } from './sandbox-selection.js';
 import { vercelRuntimeBaseDigest } from './byoc/vercel-runtime-base.js';
+import { logger } from './logger.js';
 import { classifySandboxId, selectSandboxForNewSession } from './sandbox-id.js';
 import { appRouter } from './router.js';
 import { ByocCredentialMissingError } from './byoc/vercel-credential-resolver.js';
@@ -653,6 +654,32 @@ describe('Vercel runtime upgrade gate', () => {
     expect(readiness.vercelUnavailableReason).not.toBe(VERCEL_RUNTIME_UPGRADE_REASON);
   });
 
+  it('logs an unexpected review lookup failure and keeps the default fallback', async () => {
+    const withFields = vi.spyOn(logger, 'withFields');
+    try {
+      fetchByocVercelEnrollmentMock.mockRejectedValue(new Error('credential service unavailable'));
+      await expect(resolveVercelSelectionReadiness(byocEnv, owner, 'review')).resolves.toEqual({
+        vercelUnavailableReason: 'Vercel compute setup is not ready',
+      });
+      expect(withFields).toHaveBeenCalledWith(
+        expect.objectContaining({
+          logTag: 'vercel_selection_readiness_lookup_failed',
+          orgId: owner.orgId,
+        })
+      );
+
+      // A general offer keeps the same fallback without the review event.
+      withFields.mockClear();
+      fetchByocVercelEnrollmentMock.mockRejectedValue(new Error('credential service unavailable'));
+      await expect(resolveVercelSelectionReadiness(byocEnv, owner)).resolves.toEqual({
+        vercelUnavailableReason: 'Vercel compute setup is not ready',
+      });
+      expect(withFields).not.toHaveBeenCalled();
+    } finally {
+      withFields.mockRestore();
+    }
+  });
+
   it('gates a review allocation on the snapshot the review tools need', async () => {
     enrolledWith(await vercelRuntimeBaseDigest());
     await expect(
@@ -724,6 +751,27 @@ describe('review offer eligibility', () => {
     await expect(
       getSandboxSelectionCapabilities(env, { userId: 'oauth/personal' }, { capability: 'review' })
     ).resolves.toMatchObject({ enabled: false, options: [] });
+  });
+
+  it('returns no review offer to a paid personal owner, before any billing lookup', async () => {
+    const getBillingMode = vi.fn().mockResolvedValue('paid');
+    const env = {
+      ...configured,
+      SANDBOX_SELECTION_IDS: '',
+      CONTAINER_USAGE_METER: { getBillingMode },
+    } as unknown as Env;
+    const personal = { userId: 'oauth/personal' };
+
+    await expect(
+      getSandboxSelectionCapabilities(env, personal, { capability: 'review' })
+    ).resolves.toMatchObject({ enabled: false, options: [] });
+    expect(getBillingMode).not.toHaveBeenCalled();
+
+    // The same personal account keeps its general paid Cloud Agent offers.
+    const general = await getSandboxSelectionCapabilities(env, personal);
+    expect(general.enabled).toBe(true);
+    expect(isSandboxAllocationAvailable(general, 'cloudflare-containers-standard-3')).toBe(true);
+    expect(getBillingMode).toHaveBeenCalled();
   });
 
   it('gates an organization Vercel review on the organization enrollment', async () => {

@@ -323,6 +323,33 @@ describe('contributor champions service', () => {
     expect(await db.select().from(contributor_champion_events)).toEqual([]);
   });
 
+  it('logs the sanitized GitHub error reason on a non-2xx search response', async () => {
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    mockedFetchWithBackoff.mockResolvedValueOnce(
+      new Response(JSON.stringify({ message: 'Bad credentials\u0007' }), {
+        status: 403,
+        headers: { 'x-github-request-id': 'EFGH:9876' },
+      })
+    );
+    try {
+      await expect(syncContributorChampionData()).rejects.toHaveProperty(
+        'message',
+        'GitHub search PRs failed: 403'
+      );
+      expect(warnSpy).toHaveBeenCalledWith(
+        'GitHub admin request failed',
+        expect.objectContaining({
+          status: 403,
+          operation: 'search PRs',
+          githubMessage: 'Bad credentials',
+          requestId: 'EFGH:9876',
+        })
+      );
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
   it('sync is idempotent, excludes team members, and updates rolling/all-time counts', async () => {
     mockedFetchWithBackoff.mockImplementation(async url => {
       const parsedUrl = toUrl(url);
@@ -394,7 +421,10 @@ describe('contributor champions service', () => {
       1,
       expect.stringContaining('/search/issues'),
       expect.objectContaining({
-        headers: expect.objectContaining({ Authorization: 'Bearer test-github-token' }),
+        headers: expect.objectContaining({
+          Authorization: 'Bearer test-github-token',
+          'User-Agent': 'kilo-cloud-web',
+        }),
       }),
       expect.objectContaining({
         requestErrorMessage: 'GitHub contributor champions request failed',

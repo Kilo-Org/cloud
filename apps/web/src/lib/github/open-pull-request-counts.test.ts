@@ -78,6 +78,97 @@ it('uses the current legacy admin token for each uncached request', async () => 
   }
 });
 
+it('sends the kilo-cloud-web User-Agent on each admin stats request', async () => {
+  const { getKilocodeRepoOpenPullRequestCounts } = await importModule();
+  const fetchMock = jest
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation(async () => Response.json([]));
+  try {
+    await getKilocodeRepoOpenPullRequestCounts({ ttlMs: 0 });
+    expect(fetchMock.mock.calls.length).toBeGreaterThan(0);
+    expect(
+      fetchMock.mock.calls.map(([, init]) => new Headers(init?.headers).get('User-Agent'))
+    ).toEqual(fetchMock.mock.calls.map(() => 'kilo-cloud-web'));
+  } finally {
+    fetchMock.mockRestore();
+  }
+});
+
+it('logs the sanitized GitHub error reason and request id on a non-2xx response', async () => {
+  const { getKilocodeRepoOpenPullRequestCounts } = await importModule();
+  const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  const fetchMock = jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+    new Response(
+      JSON.stringify({ message: 'API rate limit exceeded for installation\u0000\u001b' }),
+      {
+        status: 403,
+        headers: { 'x-github-request-id': 'ABCD:1234:5678' },
+      }
+    )
+  );
+  try {
+    await expect(getKilocodeRepoOpenPullRequestCounts({ ttlMs: 0 })).rejects.toHaveProperty(
+      'message',
+      'GitHub list pulls failed: 403'
+    );
+    expect(warnSpy).toHaveBeenCalledWith(
+      'GitHub admin request failed',
+      expect.objectContaining({
+        status: 403,
+        operation: 'list pulls',
+        githubMessage: 'API rate limit exceeded for installation',
+        requestId: 'ABCD:1234:5678',
+      })
+    );
+  } finally {
+    fetchMock.mockRestore();
+    warnSpy.mockRestore();
+  }
+});
+
+it.each([
+  [
+    'plain text',
+    () =>
+      new Response('synthetic-admin-provider-body', {
+        status: 403,
+        statusText: 'synthetic-admin-provider-status',
+      }),
+    'synthetic-admin-provider-body',
+  ],
+  [
+    'a non-string message',
+    () => Response.json({ message: { nested: 'synthetic-provider-body' } }, { status: 403 }),
+    null,
+  ],
+] as const)(
+  'logs a sanitized %s GitHub error body without leaking headers',
+  async (_case, makeResponse, githubMessage) => {
+    const { getKilocodeRepoOpenPullRequestCounts } = await importModule();
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const fetchMock = jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(makeResponse());
+    try {
+      await expect(getKilocodeRepoOpenPullRequestCounts({ ttlMs: 0 })).rejects.toHaveProperty(
+        'message',
+        'GitHub list pulls failed: 403'
+      );
+      const lastCall = warnSpy.mock.calls[warnSpy.mock.calls.length - 1];
+      const details = lastCall?.[1];
+      expect(details).toEqual(
+        expect.objectContaining({
+          status: 403,
+          operation: 'list pulls',
+          githubMessage,
+        })
+      );
+      expect(JSON.stringify(details)).not.toContain('test-token');
+    } finally {
+      fetchMock.mockRestore();
+      warnSpy.mockRestore();
+    }
+  }
+);
+
 it.each([
   [
     'HTTP failure',

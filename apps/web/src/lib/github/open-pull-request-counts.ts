@@ -361,6 +361,7 @@ async function githubRequest(url: string, init?: RequestInit): Promise<Response>
         headers: {
           Accept: 'application/vnd.github+json',
           Authorization: providerApiKeyHeaderValue(token, 'bearer'),
+          'User-Agent': 'kilo-cloud-web',
           'X-GitHub-Api-Version': '2022-11-28',
           ...(init?.headers ?? {}),
         },

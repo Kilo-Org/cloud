@@ -75,9 +75,9 @@ function principal(authorization: { userID: string; organizationID?: string }): 
 }
 
 /**
- * The authenticated runtime allocation. Both fields are optional for older Cloud Agent bindings;
- * a missing allocation never authorizes a hosted session, and a missing epoch is checked only
- * against the allocation.
+ * The authenticated runtime allocation. Both fields stay optional so an older binding keeps working
+ * on local idle sessions; a hosted write requires both, because a same-allocation wrapper restart
+ * changes only the epoch.
  */
 function hostedProducer(authorization: HostedProducer): HostedProducer {
   return {

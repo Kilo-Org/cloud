@@ -24,6 +24,7 @@ export const KEY = 1;
 export type HostedRefusalReason =
   | 'producer_missing'
   | 'allocation_mismatch'
+  | 'epoch_missing'
   | 'epoch_mismatch'
   | 'source_unbound'
   | 'binding_conflict';
@@ -78,9 +79,11 @@ export function isHosted(meta: Meta): boolean {
 }
 
 /**
- * Every hosted mutation requires the authenticated runtime allocation that owns the current lease.
- * A null `source_id` is a bindable slot, never an authorization. An omitted `producerEpoch` still
- * checks the allocation; a supplied one must match the committed epoch.
+ * Every hosted mutation requires the authenticated runtime allocation and its producer epoch.
+ * A null `source_id` is a bindable slot, never an authorization. The epoch is mandatory: the Cloud
+ * Agent control plane can keep the same allocation ID across a wrapper restart, so an
+ * allocation-only credential cannot fence a request that was already admitted before the
+ * transition. Local `idle_90d` sessions keep the old rules and need no producer identity.
  */
 export function assertHostedProducer(
   meta: Meta,
@@ -88,7 +91,7 @@ export function assertHostedProducer(
   operation: HostedOperation
 ): void {
   if (!isHosted(meta)) return;
-  if (producer?.allocationID === undefined) {
+  if (producer === undefined || producer.allocationID === undefined) {
     logHostedRefusal(operation, 'producer_missing');
     raise('producer_fenced', 'The hosted session requires its authenticated runtime allocation');
   }
@@ -96,7 +99,11 @@ export function assertHostedProducer(
     logHostedRefusal(operation, 'allocation_mismatch');
     raise('producer_fenced', 'Another runtime allocation owns this hosted session');
   }
-  if (producer.producerEpoch !== undefined && producer.producerEpoch !== meta.producer_epoch) {
+  if (producer.producerEpoch === undefined) {
+    logHostedRefusal(operation, 'epoch_missing');
+    raise('producer_fenced', 'The hosted writer must present its producer epoch');
+  }
+  if (producer.producerEpoch !== meta.producer_epoch) {
     logHostedRefusal(operation, 'epoch_mismatch');
     raise('producer_fenced', 'The hosted producer lease moved to another runtime');
   }

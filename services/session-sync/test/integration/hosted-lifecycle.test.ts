@@ -206,6 +206,143 @@ describe('authenticated producer adoption', () => {
     ).toMatchObject({ ok: false, error: { code: 'session_not_found' } });
   });
 
+  it('requires the producer epoch on every hosted write', async () => {
+    const principal = personal(`hosted-epoch-required-${crypto.randomUUID()}`);
+    const { sessionID, stub, sourceID } = await precreated(principal);
+    const register = (producerInput: unknown) =>
+      stub.register({ principal, sessionID, request: { version: 1, sourceID } }, producerInput);
+
+    expect(await register({ allocationID: ALLOCATION_A })).toMatchObject({
+      ok: false,
+      error: { code: 'producer_fenced' },
+    });
+    expect(await register(producer(ALLOCATION_A, 1))).toMatchObject({ ok: true });
+
+    const body = JSON.stringify(
+      batch(sourceID, 0, 1, [{ op: 'put', kind: 'message', id: 'm', value: 'one' }])
+    );
+    expect(
+      await stub.applyBatch({ principal, sessionID, body }, { allocationID: ALLOCATION_A })
+    ).toMatchObject({ ok: false, error: { code: 'producer_fenced' } });
+    expect(
+      await stub.setStatus(
+        { principal, sessionID, request: { version: 1, sourceID, after: 0, status: 'busy' } },
+        { allocationID: ALLOCATION_A }
+      )
+    ).toMatchObject({ ok: false, error: { code: 'producer_fenced' } });
+    const bytes = new TextEncoder().encode('epoch required blob');
+    expect(
+      await stub.beginBlob(
+        { principal, sessionID, blob: { hash: await sha256(bytes), bytes: bytes.byteLength } },
+        { allocationID: ALLOCATION_A }
+      )
+    ).toMatchObject({ ok: false, error: { code: 'producer_fenced' } });
+
+    // A local idle session keeps the old rule: an allocation-only credential is ignored there.
+    const localID = newSessionID();
+    const local = getSessionSyncDOStub(testEnv, { tenant: principal.tenant, sessionID: localID });
+    const localSource = crypto.randomUUID();
+    expect(
+      await local.register({
+        principal,
+        sessionID: localID,
+        request: { version: 1, sourceID: localSource },
+      })
+    ).toMatchObject({ ok: true });
+    expect(
+      await local.applyBatch(
+        {
+          principal,
+          sessionID: localID,
+          body: JSON.stringify(
+            batch(localSource, 0, 1, [{ op: 'put', kind: 'message', id: 'm', value: 'local' }])
+          ),
+        },
+        { allocationID: ALLOCATION_A }
+      )
+    ).toMatchObject({ ok: true });
+  });
+
+  it('fences an admitted write when the same allocation advances its epoch', async () => {
+    const principal = personal(`hosted-same-allocation-${crypto.randomUUID()}`);
+    const { sessionID, stub, sourceID } = await precreated(principal);
+    await stub.register(
+      { principal, sessionID, request: { version: 1, sourceID } },
+      producer(ALLOCATION_A, 1)
+    );
+    expect(
+      await stub.applyBatch(
+        {
+          principal,
+          sessionID,
+          body: JSON.stringify(
+            batch(sourceID, 0, 1, [{ op: 'put', kind: 'message', id: 'm', value: 'first' }])
+          ),
+        },
+        producer(ALLOCATION_A, 1)
+      )
+    ).toMatchObject({ ok: true });
+
+    expect(
+      await stub.advanceProducerLease({
+        sessionID,
+        request: {
+          version: 1,
+          principal,
+          expectedEpoch: 1,
+          transitionId: crypto.randomUUID(),
+          nextAllocationID: ALLOCATION_A,
+        },
+      })
+    ).toMatchObject({ ok: true, value: { producerEpoch: 2, allocationID: ALLOCATION_A } });
+
+    // The epoch-1 write that was already admitted is fenced although its allocation still matches.
+    expect(
+      await stub.applyBatch(
+        {
+          principal,
+          sessionID,
+          body: JSON.stringify(
+            batch(sourceID, 1, 2, [{ op: 'put', kind: 'message', id: 'm2', value: 'stale' }])
+          ),
+        },
+        producer(ALLOCATION_A, 1)
+      )
+    ).toMatchObject({ ok: false, error: { code: 'producer_fenced' } });
+    expect(
+      await stub.setStatus(
+        { principal, sessionID, request: { version: 1, sourceID, after: 0, status: 'busy' } },
+        producer(ALLOCATION_A, 1)
+      )
+    ).toMatchObject({ ok: false, error: { code: 'producer_fenced' } });
+    expect(
+      await stub.register(
+        { principal, sessionID, request: { version: 1, sourceID } },
+        producer(ALLOCATION_A, 1)
+      )
+    ).toMatchObject({ ok: false, error: { code: 'producer_fenced' } });
+
+    const newSource = crypto.randomUUID();
+    expect(
+      await stub.register(
+        { principal, sessionID, request: { version: 1, sourceID: newSource } },
+        producer(ALLOCATION_A, 2)
+      )
+    ).toMatchObject({ ok: true });
+    expect(
+      await stub.applyBatch(
+        {
+          principal,
+          sessionID,
+          body: JSON.stringify(
+            batch(newSource, 0, 1, [{ op: 'put', kind: 'message', id: 'm3', value: 'second' }])
+          ),
+        },
+        producer(ALLOCATION_A, 2)
+      )
+    ).toMatchObject({ ok: true });
+  });
+
   it('fences batch, status and blob writes from a stale allocation', async () => {
     const principal = personal(`hosted-fence-${crypto.randomUUID()}`);
     const { sessionID, stub, sourceID } = await precreated(principal);

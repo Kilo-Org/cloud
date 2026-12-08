@@ -36,9 +36,8 @@ export const sessionSyncLiveResourceSchema = z.union([
 
 /**
  * The authenticated hosted producer identity a Cloud Agent runtime upload carries. Both fields are
- * optional so a binding deployed before hosted adoption keeps working: an authorization without an
- * `allocationID` never authorizes a hosted session, and one without a `producerEpoch` is checked
- * against the current epoch only through its allocation.
+ * optional so a binding deployed before hosted adoption keeps working on local idle sessions: a
+ * hosted write requires both, and a credential that omits either can never write a hosted session.
  */
 export const hostedProducerSchema = z.strictObject({
   allocationID: z.string().min(1).max(256).optional(),

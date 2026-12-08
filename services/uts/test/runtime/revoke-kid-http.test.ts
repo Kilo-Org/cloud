@@ -14,7 +14,11 @@ import { config, env } from './test-env';
 const url = `${config.endpoints.issuer}${UTS_KEYS_REVOKE_KID_PATH}`;
 
 const request = (init: RequestInit = {}) =>
-  new Request(url, { method: 'POST', body: JSON.stringify({ kid: 'x' }), ...init });
+  new Request(url, {
+    method: 'POST',
+    body: JSON.stringify({ kid: 'x' }),
+    ...init,
+  });
 
 const fetchMint = (input: Request) => handleRequest(input, env, createExecutionContext());
 

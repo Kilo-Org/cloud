@@ -259,7 +259,7 @@ async function boundedBytes(response: Response, maxBytes: number): Promise<Uint8
     await response.body?.cancel();
     return null;
   }
-  if (response.body === null) return '';
+  if (response.body === null) return new Uint8Array(0);
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;

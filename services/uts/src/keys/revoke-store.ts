@@ -1,9 +1,9 @@
 import { UTS_SIGNER_KEYS_HOLD_MS } from '@kilocode/uts-contracts';
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
-import { and, eq, gt, sql } from 'drizzle-orm';
-import { writeAuditEvent } from '../audit/write';
+import { and, eq, notExists, sql } from 'drizzle-orm';
+import { subjectNotRevoked } from '../bff/session-queries';
 import type { IdentityStore, UtsDb } from '../db/client';
-import { browserSessions, revocations } from '../db/schema';
+import { accounts, browserSessions, revocations } from '../db/schema';
 import { StatementFeedEntriesSchema, type FeedEntry } from '../revocation/entries';
 import type { KidRemoval } from './lifecycle';
 
@@ -12,62 +12,61 @@ import type { KidRemoval } from './lifecycle';
  * `UTS_SIGNER_KEYS_HOLD_MS` (24 hours) after its read, so the feed must reject the `kid` for at
  * least that long after the removal, plus the head's 5-second future skew: the removal's own
  * `revokeUntil` (last signed token + 10 minutes) alone would let a verifier with a stale key set
- * accept the compromised key again. The trade is that the tombstone names the `kid` for a day; a
- * `kid` is public.
+ * accept the compromised key again. It counts from the signer's own `removedAt`, so a retry of the
+ * same removal computes the same window and nothing moves.
  */
 export const KID_REVOCATION_MIN_LIFETIME_MS = UTS_SIGNER_KEYS_HOLD_MS + 5_000;
 
 /** A live browser session's step-up, as the removal route needs it. */
-export type StaffStepUp = { accountId: string; fresh: boolean };
+export type StaffStepUp = { accountId: string };
 
 /**
- * The approving operator's browser session: active, unexpired, and signed in with a passkey
- * within the last 10 minutes (design 5.7, 5.14). The mint enforced the same freshness when it
- * issued the token; this reads it again so a token replayed later cannot remove a key on a stale
- * step-up. `null` when no such session exists.
+ * The approving operator's browser session, read like `liveWebSession`: by its id, active and
+ * unexpired, its account active and not revoked since the handle was issued, signed in with a
+ * passkey within the last 10 minutes (design 5.7, 5.14). The key that signed the operator's own
+ * token must not be revoked either: a compromised signing key cannot authorize removing another.
+ * `null` when no session satisfies every check.
  */
 export async function readStaffStepUp(
   store: IdentityStore,
-  sessionId: string
+  sessionId: string,
+  kid: string
 ): Promise<StaffStepUp | null> {
   const [row] = await store.drizzle(db =>
     db
-      .select({
-        accountId: browserSessions.accountId,
-        authTime: browserSessions.handleAuthTime,
-        amr: browserSessions.handleAmr,
-      })
+      .select({ accountId: browserSessions.accountId })
       .from(browserSessions)
+      .innerJoin(accounts, eq(accounts.id, browserSessions.accountId))
       .where(
         and(
           eq(browserSessions.id, sessionId),
           eq(browserSessions.status, 'active'),
-          gt(browserSessions.expiresAt, sql`now()`),
-          gt(browserSessions.idleExpiresAt, sql`now()`)
+          sql`${browserSessions.idleExpiresAt} > now()`,
+          sql`${browserSessions.expiresAt} > now()`,
+          eq(accounts.status, 'active'),
+          sql`${browserSessions.handleAmr} @> array['passkey']::uts.auth_method[]`,
+          sql`${browserSessions.handleAuthTime} > now() - interval '10 minutes'`,
+          subjectNotRevoked(db, browserSessions.accountId, browserSessions.handleIssuedAt),
+          notExists(
+            db
+              .select({ id: revocations.id })
+              .from(revocations)
+              .where(and(eq(revocations.kind, 'kid'), eq(revocations.subjectId, kid)))
+          )
         )
       )
       .limit(1)
   );
-  if (row === undefined) return null;
-  const fresh =
-    (row.amr ?? []).includes('passkey') &&
-    row.authTime !== null &&
-    Date.now() - Date.parse(row.authTime) <= 10 * 60_000;
-  return { accountId: row.accountId, fresh };
+  return row === undefined ? null : { accountId: row.accountId };
 }
 
 /**
- * Records one emergency key removal (design 5.7) in the identity store: the `kid` revocation the
- * feed carries and the audit row that names the approving operator, in one transaction. A failed
- * write commits nothing, so the route answers a failure rather than a silent success; the signer
- * object has already removed the key, and its `removeKid` answers the same removal again, so the
- * caller can retry safely.
- *
- * The write is idempotent. A repeat inside the existing window changes nothing (`WHERE ... <`),
- * and the caller still gets the live row back to republish it; an existing row only ever moves
- * its `feed_expires_at` later, never its `revoked_at`. The expiry is floored at
- * `KID_REVOCATION_MIN_LIFETIME_MS` so a verifier holding a stale key set cannot accept the key
- * again.
+ * Records one emergency key removal (design 5.7) through `uts.revoke_signing_key`, the one definer
+ * routine the app role may use for a `kid` row: the trigger `uts.revocations_guard_operator_key`
+ * refuses a direct write, so the function inserts or extends the entry and writes the audit row
+ * that names the approving operator and staff session in one statement. The write is idempotent:
+ * a repeat inside the existing window changes nothing and still returns the live row, and the
+ * expiry is floored at `KID_REVOCATION_MIN_LIFETIME_MS` after `removedAt`.
  */
 export async function recordKidRevocation(
   tx: UtsDb,
@@ -83,42 +82,19 @@ export async function recordKidRevocation(
 ): Promise<FeedEntry[]> {
   const expiresAt = Math.max(
     input.removal.revokeUntil,
-    Date.now() + KID_REVOCATION_MIN_LIFETIME_MS
+    input.removal.removedAt + KID_REVOCATION_MIN_LIFETIME_MS
   );
-  const columns = sql`kind, subject_id as id, null as revoked_before,
-    floor(extract(epoch from revoked_at) * 1000)::float8 as revoked_at,
-    floor(extract(epoch from feed_expires_at) * 1000)::float8 as expires_at`;
-  const written = await tx.execute(sql`
-    insert into ${revocations} (kind, subject_id, feed_expires_at)
-    values ('kid', ${input.kid}, ${new Date(expiresAt).toISOString()}::timestamptz)
-    on conflict (kind, subject_id) do update
-      set feed_expires_at = excluded.feed_expires_at
-      where ${revocations}.feed_expires_at < excluded.feed_expires_at
-    returning ${columns}
+  const { rows } = await tx.execute(sql`
+    select kind, id, revoked_before, revoked_at, expires_at
+    from uts.revoke_signing_key(
+      ${input.environment},
+      ${input.kid},
+      ${new Date(expiresAt).toISOString()}::timestamptz,
+      ${input.accountId},
+      ${input.removal.signer},
+      ${input.removal.revokeUntil}::double precision,
+      ${input.sessionId}
+    )
   `);
-  const rows =
-    written.rows.length > 0
-      ? written.rows
-      : (
-          await tx.execute(sql`
-            select ${columns} from ${revocations}
-            where kind = 'kid' and subject_id = ${input.kid}
-          `)
-        ).rows;
-  await writeAuditEvent(tx, {
-    environment: input.environment,
-    type: 'ai.kilo.uts.kid.revoked',
-    classUid: 6003,
-    activityId: 4,
-    outcome: 'success',
-    accountId: input.accountId,
-    attributes: {
-      kid: input.kid,
-      signer: input.removal.signer,
-      revokeUntil: input.removal.revokeUntil,
-      requestingWorkload: 'web',
-      staffSessionId: input.sessionId,
-    },
-  });
   return StatementFeedEntriesSchema.parse(rows);
 }

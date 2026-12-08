@@ -435,14 +435,14 @@ describe('the feed entry for a PAT id overrides both layers', () => {
     expect(await verify(pat, {}, other)).toMatchObject({ ok: false, reason: 'pat_revoked' });
   });
 
-  it('refuses a PAT, cached or not, once the signed head is over 60 s old', async () => {
+  it('refuses a PAT, cached or not, once the signed head is past its ceiling', async () => {
     await verify();
     h.feed.mode = 'fail';
     advance(60_001);
     expect(await verify()).toMatchObject({ ok: false, status: 503, reason: 'feed_unavailable' });
   });
 
-  it('serves no stale entry once the signed head is over 60 s old', async () => {
+  it('serves no stale entry once the signed head is past its ceiling', async () => {
     await verify();
     lookup.answer = 'throw';
     h.feed.mode = 'fail';
@@ -511,15 +511,15 @@ describe('the feed entry for a PAT id overrides both layers', () => {
     expect(lookup.hashes).toHaveLength(3);
   });
 
-  it('refuses a PAT whose feed head passes 60 s while its lookup runs', async () => {
+  it('refuses a PAT whose feed head passes its ceiling while its lookup runs', async () => {
     h.feed.headAgeMs = 25_000;
     await verify();
     await drain(h.background);
     const other = createPatString();
     lookup.records.set(await hashPat(other), record({ patId: 'pat-other' }));
     h.feed.mode = 'fail';
-    // The head is 59 s old when the request starts, 61 s old when the lookup answers.
-    advance(34_000);
+    // The head is 54 s old when the request starts, 56 s old when the lookup answers.
+    advance(29_000);
     lookup.gate = gate();
     const pending = verify(other);
     await vi.waitFor(() => expect(lookup.hashes).toHaveLength(2));

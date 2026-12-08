@@ -138,7 +138,13 @@ export function thirdPartyClients(deps: ThirdPartyClientsDeps): ThirdPartyClient
       const cached = await deps.store(store => store.readClient(clientId));
       if (cached !== null && (cached.status === 'blocked' || cached.fresh)) return served(cached);
       const failed = deps.failures.get(clientId);
-      if (failed !== undefined && failed.until > deps.now()) return failed.outcome;
+      if (failed !== undefined && failed.until > deps.now()) {
+        if (failed.outcome.kind === 'unavailable') {
+          const remaining = Math.max(1, Math.ceil((failed.until - deps.now()) / 1000));
+          return { kind: 'unavailable', retryAfterSeconds: remaining };
+        }
+        return failed.outcome;
+      }
       const running = deps.inFlight.get(clientId);
       if (running !== undefined) return await running;
       // The requesting network's own allowance goes first: a network that spent it starts no

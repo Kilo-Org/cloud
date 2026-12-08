@@ -125,7 +125,10 @@ export async function handleRevokeKid(request: Request, deps: RevokeKidDeps): Pr
 
   let entries: FeedEntry[];
   try {
-    entries = await deps.record(kid, removed.removal, staff);
+    entries = await deps.record(kid, removed.removal, {
+      accountId: staff.accountId,
+      sessionId: staff.sessionId,
+    });
   } catch (error) {
     // No row committed. The removal stands, and a retry answers the same one.
     logFailure('uts.keys.revoke_kid.record_failed', { kid, signer, error: String(error) });

@@ -34,7 +34,7 @@ import {
   signerOfTokenKid,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
-import { checkAccountBearer, shardAccessTokenKeys } from './account/bearer';
+import { bearerTokenKid, checkAccountBearer, shardAccessTokenKeys } from './account/bearer';
 import { getSignerStub } from './dos/stubs';
 import { handleRevokeKid } from './keys/revoke-kid';
 import { readStaffStepUp, recordKidRevocation } from './keys/revoke-store';
@@ -700,14 +700,23 @@ export async function handleRequest(
         if (check.status === 'missing') return { status: 'missing' };
         if (check.status === 'unavailable') return { status: 'unavailable' };
         if (check.status !== 'ok') return { status: 'invalid' };
-        if (!config.staffAccountIds.has(check.caller.accountId)) return { status: 'not_staff' };
-        const stepUp = await withIdentityStore(binding.connectionString, ctx, store =>
-          readStaffStepUp(store, check.caller.grantId)
-        );
+        if (!config.staffAccountIds?.has(check.caller.accountId)) return { status: 'not_staff' };
+        const kid = bearerTokenKid(authorization);
+        if (kid === null) return { status: 'invalid' };
+        let stepUp;
+        try {
+          stepUp = await withIdentityStore(
+            binding.connectionString,
+            ctx,
+            store => readStaffStepUp(store, check.caller.grantId, kid),
+            { connectionTimeoutMillis: 5_000 }
+          );
+        } catch {
+          return { status: 'unavailable' };
+        }
         if (stepUp === null || stepUp.accountId !== check.caller.accountId) {
           return { status: 'invalid' };
         }
-        if (!stepUp.fresh) return { status: 'step_up_required' };
         return {
           status: 'ok',
           accountId: check.caller.accountId,
@@ -720,16 +729,20 @@ export async function handleRequest(
         return await getSignerStub(env, config, signer).removeKid(kid);
       },
       record: (kid, removal, staff) =>
-        withIdentityStore(binding.connectionString, ctx, store =>
-          store.transaction(tx =>
-            recordKidRevocation(tx, {
-              environment: config.environment,
-              kid,
-              removal,
-              accountId: staff.accountId,
-              sessionId: staff.sessionId,
-            })
-          )
+        withIdentityStore(
+          binding.connectionString,
+          ctx,
+          store =>
+            store.transaction(tx =>
+              recordKidRevocation(tx, {
+                environment: config.environment,
+                kid,
+                removal,
+                accountId: staff.accountId,
+                sessionId: staff.sessionId,
+              })
+            ),
+          { connectionTimeoutMillis: 5_000 }
         ),
       publish: feedPublisher(env, config, ctx),
     });

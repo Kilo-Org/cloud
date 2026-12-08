@@ -208,7 +208,7 @@ async function mintSessionToken(
       orgId,
       ...(inheritedMembership === undefined ? {} : { inheritedMembership }),
       ...(entry.subjects.kind === 'staff'
-        ? { staff: { accountIds: deps.config.staffAccountIds } }
+        ? { staff: { accountIds: deps.config.staffAccountIds ?? new Set<string>() } }
         : {}),
     })
   );

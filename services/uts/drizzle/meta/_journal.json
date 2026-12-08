@@ -323,6 +323,13 @@
       "when": 1796515203000,
       "tag": "0045_third_party_device_grants",
       "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "7",
+      "when": 1796515204000,
+      "tag": "0046_kid_revocation_operator_function",
+      "breakpoints": true
     }
   ]
 }

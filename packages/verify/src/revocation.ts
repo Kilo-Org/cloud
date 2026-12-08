@@ -186,11 +186,13 @@ export function createRevocationFeed(
     const held = copy;
     const serving = held !== null && at - held.headAt <= FEED_SHORT_CREDENTIAL_MAX_HEAD_AGE_MS;
     let wait = serving ? backoffMs(FEED_RETRY_MS, FEED_MAX_RETRY_MS, consecutive) : FEED_RETRY_MS;
-    // Never wait past the held copy's own expiry: a probe at the ceiling is what lets a verifier
-    // recover a fresh head before its tokens fail closed. An upstream Retry-After still wins.
+    // While the held copy still serves, never wait past its expiry: one probe at the ceiling is
+    // what lets a verifier recover a fresh head before its tokens fail closed. Once it expired the
+    // cold 5-second floor applies, so a feed outage cannot become a tight retry loop. An upstream
+    // Retry-After still wins over both.
     if (held !== null) {
       const remaining = held.headAt + FEED_SHORT_CREDENTIAL_MAX_HEAD_AGE_MS - at;
-      wait = Math.min(wait, Math.max(remaining, 0));
+      wait = remaining > 0 ? Math.min(wait, remaining) : FEED_RETRY_MS;
     }
     failure = { attemptId: done.id, retryAt: at + Math.max(wait, retryMs), consecutive };
   }

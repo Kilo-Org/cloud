@@ -1445,6 +1445,7 @@ describe('functions', () => {
       { routine: 'lookup_bot_key', grantee: 'uts_pat' },
       { routine: 'lookup_pat', grantee: 'uts_pat' },
       { routine: 'maintain_audit_partitions', grantee: 'uts_app' },
+      { routine: 'revoke_signing_key', grantee: 'uts_app' },
     ]);
   });
 
@@ -1582,6 +1583,7 @@ describe('functions', () => {
       'uts.require_inputs(text,boolean)',
       'uts.require_live_device_code_for_token_rotation()',
       'uts.require_refresh_rotation_tombstone()',
+      'uts.revoke_signing_key(text,text,timestamp with time zone,text,integer,double precision,text)',
       'uts.rotate_selected_sso_activation()',
       'uts.stamp_attestation_counter()',
       'uts.stamp_revocation()',

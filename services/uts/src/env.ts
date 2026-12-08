@@ -175,8 +175,8 @@ export type UtsConfig = {
   accountImportSsoPolicy?: true;
   /** Production's one admitted app user id; absent refuses every id there. */
   accountImportCanaryId?: string;
-  /** The platform-admin staff accounts the emergency key removal admits; empty refuses all. */
-  staffAccountIds: ReadonlySet<string>;
+  /** The platform-admin staff accounts the emergency key removal admits; absent refuses all. */
+  staffAccountIds?: ReadonlySet<string>;
   /** Development only: the stand-in manager's origin (src/manager/config.ts). */
   managerBaseUrl: string | null;
   /** The identity-store login rotation switch (src/rotation/config.ts); off unless `LOGIN_ROTATION=on`. */

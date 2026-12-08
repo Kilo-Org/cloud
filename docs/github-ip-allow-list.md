@@ -29,10 +29,10 @@ Do not copy the placeholders.
 
 ## What the feature covers
 
-For an enrolled Kilo organization, Kilo sends GitHub App installation-token calls through
-the shared egress. The feature is limited to GitHub App installation tokens. This covers
-the web application, the GitHub token service, the Cloud Agent hosted-workspace
-pull-request read, Cloudflare Security Sync, and Security Auto Analysis.
+For an enrolled Kilo organization, Kilo sends GitHub App installation-token calls, and the App's
+installation-details read, through the shared egress. This covers the web application, the GitHub
+token service, the Cloud Agent hosted-workspace pull-request read, Cloudflare Security Sync, and
+Security Auto Analysis.
 
 The feature does not cover these flows:
 

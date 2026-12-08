@@ -4,6 +4,7 @@ import * as z from 'zod';
 import { fetchWithBackoff } from '@kilocode/web-shared/lib/fetchWithBackoff';
 import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import { readGitHubAdminJson } from '@/lib/integrations/platforms/github/admin-response';
+import { gitHubEgressFetchForKiloOrganization } from '@/lib/integrations/platforms/github/egress';
 import { withGitHubAdminStatsToken } from '@/lib/github/sts-admin-stats-token';
 
 type OpenPullRequestCounts = {
@@ -353,6 +354,7 @@ function isBotGithubUser(user: GithubUserLite): boolean {
 }
 
 async function githubRequest(url: string, init?: RequestInit): Promise<Response> {
+  const egress = await gitHubEgressFetchForKiloOrganization();
   return await withGitHubAdminStatsToken(token =>
     fetchWithBackoff(
       url,
@@ -370,6 +372,7 @@ async function githubRequest(url: string, init?: RequestInit): Promise<Response>
         retryResponse: r => r.status === 429 || r.status >= 500,
         maxDelayMs: 10_000,
         requestErrorMessage: 'GitHub admin PR counts request failed',
+        ...(egress === null ? {} : { fetch: egress }),
       }
     )
   );

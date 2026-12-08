@@ -9,6 +9,7 @@ import {
   readGitHubAdminJson,
 } from '@/lib/integrations/platforms/github/admin-response';
 import { withGitHubAdminStatsToken } from '@/lib/github/sts-admin-stats-token';
+import { gitHubEgressFetchForKiloOrganization } from '@/lib/integrations/platforms/github/egress';
 import teamLoginsJson from '@/data/contributor-champion-kilo-team.json';
 import {
   contributor_champion_contributors,
@@ -328,6 +329,7 @@ function parseContributorTier(value: string | null): ContributorTier | null {
 }
 
 async function githubRequest(url: string): Promise<Response> {
+  const egress = await gitHubEgressFetchForKiloOrganization();
   return await withGitHubAdminStatsToken(token =>
     fetchWithBackoff(
       url,
@@ -344,6 +346,7 @@ async function githubRequest(url: string): Promise<Response> {
         retryResponse: response => response.status === 429 || response.status >= 500,
         maxDelayMs: 10_000,
         requestErrorMessage: 'GitHub contributor champions request failed',
+        ...(egress === null ? {} : { fetch: egress }),
       }
     )
   );

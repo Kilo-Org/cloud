@@ -56,6 +56,56 @@ it('does not log provider or URL details when an HTTP retry exhausts its budget'
   }
 });
 
+it('uses the supplied transport instead of the global fetch', async () => {
+  const transport = jest.fn(async () => new Response(null, { status: 200 }));
+  const directFetch = jest.spyOn(globalThis, 'fetch');
+
+  await expect(
+    fetchWithBackoff('https://provider.example.test', undefined, {
+      fetch: transport,
+      maxDelayMs: 0,
+    })
+  ).resolves.toHaveProperty('status', 200);
+  expect(directFetch).not.toHaveBeenCalled();
+  expect(transport).toHaveBeenCalledTimes(1);
+});
+
+function streamedResponse(status: number, onCancel: () => void): Response {
+  return new Response(
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('discarded'));
+      },
+      cancel() {
+        onCancel();
+      },
+    }),
+    { status }
+  );
+}
+
+it('cancels the discarded retryable response body and keeps the returned body', async () => {
+  const discarded = Promise.withResolvers<void>();
+  const discardedCancel = jest.fn(() => discarded.resolve());
+  const keptCancel = jest.fn();
+  const transport = jest
+    .fn()
+    .mockResolvedValueOnce(streamedResponse(429, discardedCancel))
+    .mockResolvedValueOnce(streamedResponse(200, keptCancel));
+
+  const result = await fetchWithBackoff('https://provider.example.test', undefined, {
+    fetch: transport,
+    baseDelayMs: 1,
+    retryResponse: response => response.status === 429,
+    requestErrorMessage: 'Provider request failed',
+  });
+
+  expect(result.status).toBe(200);
+  await discarded.promise;
+  expect(discardedCancel).toHaveBeenCalledTimes(1);
+  expect(keptCancel).not.toHaveBeenCalled();
+});
+
 it('still retries eligible HTTP responses and returns the final upstream status', async () => {
   const fetch = jest
     .spyOn(globalThis, 'fetch')

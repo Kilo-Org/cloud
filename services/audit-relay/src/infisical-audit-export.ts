@@ -1,12 +1,5 @@
 import { SecretUnavailableError } from '@kilocode/secrets-client';
-import { z } from 'zod';
-import {
-  getRegistryDOStub,
-  type DailyGap,
-  type DailyProgress,
-  type FailedHour,
-  type InfisicalAuditCursor,
-} from './dos/RegistryDO';
+import { getRegistryDOStub, type DailyProgress, type InfisicalAuditCursor } from './dos/RegistryDO';
 import type { Env } from './env';
 import { gzipText, putImmutable, readAtMost } from './relay/archive';
 import { ingestAuditEvents } from './relay/axiom';
@@ -73,21 +66,8 @@ export type InfisicalAuditExportResult =
 
 type PartEntry = { key: string; digest: string; events: number; posted: boolean };
 
-/** An archive-cap failure after a successful fetch, carrying the observed rows. */
-class ObservedGapError extends Error {
-  readonly observedEvents: number;
-  readonly sampleEventIds: string[];
-  constructor(observedEvents: number, sampleEventIds: string[] = []) {
-    super('observed_gap');
-    this.name = 'ObservedGapError';
-    this.observedEvents = observedEvents;
-    this.sampleEventIds = sampleEventIds;
-  }
-}
-
 type WindowExport = {
   events: number;
-  eventIds: string[];
   bytes: number;
   archive: 'written' | 'existing';
   axiom: 'ok' | 'skipped';
@@ -300,8 +280,7 @@ async function ensureDailyPart(
     }
     return;
   }
-  const priorGap = progress.gaps.find(gap => gap.hourStart === hourIso);
-  if (priorGap?.unrecoverable === true) return;
+  if (progress.gaps.includes(hourIso)) return;
   const fetched = await fetchInfisicalAuditWindow(
     baseUrl,
     token,
@@ -310,39 +289,16 @@ async function ensureDailyPart(
     http,
     budget
   );
-  if (
-    priorGap !== undefined &&
-    !gapRecovered(
-      priorGap,
-      fetched.logs.map(log => log.id)
-    )
-  ) {
-    priorGap.unrecoverable = true;
-    logGapUnrecoverable('daily', hourIso, fetched.logs.length, priorGap.minObservedEvents);
-    await getRegistryDOStub(env).writeInfisicalAuditCursor(cursor);
-    return;
-  }
   const jsonl = infisicalJsonl(fetched.logs);
   const digest = await sha256Hex(new TextEncoder().encode(jsonl));
   const key = dailyPartKey(day, label, digest);
-  try {
-    await putJsonl(env, key, jsonl, budget);
-  } catch (error) {
-    if (isPermanentWindowFailure(error)) {
-      throw new ObservedGapError(
-        fetched.logs.length,
-        fetched.logs.slice(0, 32).map(log => log.id)
-      );
-    }
-    throw error;
-  }
+  await putJsonl(env, key, jsonl, budget);
   progress.hours[label] = {
     key,
     digest,
     events: fetched.logs.length,
     posted: fetched.logs.length === 0,
   };
-  progress.gaps = progress.gaps.filter(gap => gap.hourStart !== hourIso);
   await getRegistryDOStub(env).writeInfisicalAuditCursor(cursor);
   await postAxiom(env, key, digest, fetched.logs, cursor, http, budget);
   progress.hours[label].posted = true;
@@ -354,8 +310,7 @@ async function finishDay(
   env: Env,
   day: Date,
   cursor: InfisicalAuditCursor,
-  budget: FetchBudget,
-  slot: 'dailyProgress' | 'dailyRepair'
+  budget: FetchBudget
 ): Promise<{
   key: string;
   digest: string;
@@ -364,7 +319,7 @@ async function finishDay(
   gaps: number;
   capacityReached: boolean;
 }> {
-  const progress = cursor[slot];
+  const progress = cursor.dailyProgress;
   const dayIso = day.toISOString();
   if (progress === null || progress.day !== dayIso) {
     throw new Error('daily_progress_missing');
@@ -372,11 +327,7 @@ async function finishDay(
   const hours = Object.entries(progress.hours)
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([hour, entry]) => ({ hour, key: entry.key, digest: entry.digest, events: entry.events }));
-  const failedByHour = new Map<string, FailedHour>();
-  for (const gap of progress.gaps) failedByHour.set(gap.hourStart, gap);
-  const gaps: FailedHour[] = [...failedByHour.values()].sort((left, right) =>
-    left.hourStart.localeCompare(right.hourStart)
-  );
+  const gaps = [...new Set(progress.gaps)].sort();
   if (hours.length + gaps.length !== 24) throw new Error('daily_progress_incomplete');
   const events = hours.reduce((total, hour) => total + hour.events, 0);
   const manifest = JSON.stringify({ day: dayKey(day), hours, gaps }, null, 0);
@@ -391,34 +342,13 @@ async function finishDay(
   );
   if (stored === 'existing') await verifyExisting(env, key, manifest, 'json');
   let capacityReached = false;
-  if (gaps.length > 0) {
-    const existing = cursor.dailyGaps.findIndex(gap => gap.day === dayIso);
-    const entry: DailyGap = {
-      day: dayIso,
-      manifestKey: key,
-      manifestDigest: digest,
-      failedHours: gaps,
-    };
-    if (existing >= 0) {
-      const priorAttempt = cursor.dailyGaps[existing]?.lastAttemptAt;
-      if (priorAttempt !== undefined) entry.lastAttemptAt = priorAttempt;
-      cursor.dailyGaps[existing] = entry;
-    } else if (cursor.dailyGaps.length >= MAX_GAPS) {
+  if (gaps.length > 0 && !cursor.dailyGaps.includes(dayKey(day))) {
+    if (cursor.dailyGaps.length >= MAX_GAPS) {
       capacityReached = true;
       console.error(
         JSON.stringify({ event: 'infisical_audit.gap_capacity_reached', window: 'daily' })
       );
-    } else cursor.dailyGaps.push(entry);
-  } else {
-    cursor.dailyGaps = cursor.dailyGaps.filter(gap => gap.day !== dayIso);
-    const sameDayRepair = cursor.dailyRepair;
-    if (
-      slot === 'dailyProgress' &&
-      sameDayRepair?.day === dayIso &&
-      Object.values(sameDayRepair.hours).every(part => part.posted)
-    ) {
-      cursor.dailyRepair = null;
-    }
+    } else cursor.dailyGaps.push(dayKey(day));
   }
   if (!capacityReached) {
     cursor.dailyScannedThrough = maxIso(cursor.dailyScannedThrough, dayIso);
@@ -426,76 +356,13 @@ async function finishDay(
       cursor.dailyAnchor,
       cursor.dailyThrough,
       cursor.dailyScannedThrough,
-      cursor.dailyGaps.map(gap => gap.day),
+      cursor.dailyGaps.map(gapDay => `${gapDay}T00:00:00.000Z`),
       stepDay
     );
-    cursor[slot] = null;
+    cursor.dailyProgress = null;
   }
   await getRegistryDOStub(env).writeInfisicalAuditCursor(cursor);
   return { key, digest, events, parts: hours.length, gaps: gaps.length, capacityReached };
-}
-
-const StoredManifestSchema = z.object({
-  day: z.string(),
-  hours: z.array(
-    z.object({
-      hour: z.string(),
-      key: z.string(),
-      digest: z.string(),
-      events: z.number().int().nonnegative(),
-    })
-  ),
-  gaps: z
-    .array(
-      z.union([
-        z.string(),
-        z.object({
-          hourStart: z.string(),
-          minObservedEvents: z.number().int().positive(),
-          unrecoverable: z.boolean().optional(),
-          sampleEventIds: z.array(z.string()).optional(),
-          lastAttemptAt: z.number().optional(),
-        }),
-      ])
-    )
-    .optional(),
-});
-
-async function seedRepairFromManifest(
-  env: Env,
-  gap: DailyGap,
-  budget: FetchBudget
-): Promise<DailyProgress | null> {
-  assertDeadline(budget);
-  if (gap.manifestKey === '' || gap.manifestDigest === '') return null;
-  const stored = await env.AUDIT_ARCHIVE.get(gap.manifestKey);
-  if (stored === null) return null;
-  const bytes = await readAtMost(stored.body, MAX_ARCHIVE_EXPANDED_BYTES);
-  if (bytes === null) return null;
-  if ((await sha256Hex(bytes)) !== gap.manifestDigest) return null;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes));
-  } catch {
-    return null;
-  }
-  const manifest = StoredManifestSchema.safeParse(parsed);
-  if (!manifest.success) return null;
-  if (manifest.data.day !== gap.day.slice(0, 10)) return null;
-  const hours: Record<string, PartEntry> = {};
-  for (const hour of manifest.data.hours) {
-    hours[hour.hour] = { key: hour.key, digest: hour.digest, events: hour.events, posted: true };
-  }
-  const manifestGaps: FailedHour[] = (manifest.data.gaps ?? []).map(entry =>
-    typeof entry === 'string' ? { hourStart: entry, minObservedEvents: 1 } : entry
-  );
-  const progress: DailyProgress = {
-    day: gap.day,
-    hours,
-    gaps:
-      gap.failedHours.length > 0 ? gap.failedHours.map(failed => ({ ...failed })) : manifestGaps,
-  };
-  return progress;
 }
 
 function logHour(from: Date, result: WindowExport): void {
@@ -553,74 +420,13 @@ function logFailure(window: string, from: Date, error: unknown): void {
 
 /** A window that can never be exported: size at the floor, or an archive cap. */
 function isPermanentWindowFailure(error: unknown): boolean {
-  return (
-    error instanceof ObservedGapError ||
-    (error instanceof InfisicalAuditFetchError && error.stage === 'size')
-  );
+  return error instanceof InfisicalAuditFetchError && error.stage === 'size';
 }
 
-function minObservedFor(error: unknown): number {
-  if (error instanceof ObservedGapError) return Math.max(1, error.observedEvents);
-  if (error instanceof InfisicalAuditFetchError) {
-    return Math.max(1, error.observedEvents ?? 1);
-  }
-  return 1;
-}
-
-function sampleIdsFor(error: unknown): string[] | undefined {
-  if (error instanceof ObservedGapError) return error.sampleEventIds;
-  if (error instanceof InfisicalAuditFetchError) return error.sampleEventIds;
-  return undefined;
-}
-
-function gapRecovered(gap: FailedHour, recoveredIds: readonly string[]): boolean {
-  if (recoveredIds.length < gap.minObservedEvents) return false;
-  if (gap.sampleEventIds === undefined || gap.sampleEventIds.length === 0) return true;
-  const recovered = new Set(recoveredIds);
-  return gap.sampleEventIds.every(id => recovered.has(id));
-}
-
-function addFailedHour(
-  gaps: FailedHour[],
-  hourStart: string,
-  minObservedEvents: number,
-  sampleEventIds?: string[]
-): FailedHour[] {
-  const existing = gaps.find(gap => gap.hourStart === hourStart);
-  if (existing === undefined) {
-    const failed: FailedHour = { hourStart, minObservedEvents };
-    if (sampleEventIds !== undefined && sampleEventIds.length > 0) {
-      failed.sampleEventIds = sampleEventIds.slice(0, 32);
-    }
-    gaps.push(failed);
-  } else {
-    existing.minObservedEvents = Math.max(existing.minObservedEvents, minObservedEvents);
-    if (
-      existing.sampleEventIds === undefined &&
-      sampleEventIds !== undefined &&
-      sampleEventIds.length > 0
-    ) {
-      existing.sampleEventIds = sampleEventIds.slice(0, 32);
-    }
-  }
+/** Durable gap list: deduplicated and NEVER evicted or auto-cleared. */
+function addGap(gaps: string[], iso: string): string[] {
+  if (!gaps.includes(iso)) gaps.push(iso);
   return gaps;
-}
-
-function logGapUnrecoverable(
-  window: 'hourly' | 'daily',
-  from: string,
-  events: number,
-  minObservedEvents: number
-): void {
-  console.error(
-    JSON.stringify({
-      event: 'infisical_audit.gap_unrecoverable',
-      window,
-      from,
-      events,
-      minObservedEvents,
-    })
-  );
 }
 
 function stepHour(iso: string): string {
@@ -694,30 +500,12 @@ async function deliverHour(
   const jsonl = infisicalJsonl(fetched.logs);
   const digest = await digestOf(fetched.logs);
   const key = infisicalHourlyKey(hour, digest);
-  let archive: 'written' | 'existing';
-  try {
-    archive = await putJsonl(env, key, jsonl, budget);
-  } catch (error) {
-    if (isPermanentWindowFailure(error)) {
-      throw new ObservedGapError(
-        fetched.logs.length,
-        fetched.logs.slice(0, 32).map(log => log.id)
-      );
-    }
-    throw error;
-  }
+  const archive = await putJsonl(env, key, jsonl, budget);
   cursor.pendingHourly = { hourStart: hour.toISOString(), key, digest };
   await getRegistryDOStub(env).writeInfisicalAuditCursor(cursor);
   const axiom = await postAxiom(env, key, digest, fetched.logs, cursor, http, budget);
   cursor.pendingHourly = null;
-  return {
-    events: fetched.logs.length,
-    eventIds: fetched.logs.map(log => log.id),
-    bytes: fetched.bytes,
-    archive,
-    axiom,
-    key,
-  };
+  return { events: fetched.logs.length, bytes: fetched.bytes, archive, axiom, key };
 }
 
 /**
@@ -729,8 +517,9 @@ async function deliverHour(
  * `hourlyThrough`/`dailyThrough` only ever cross a window whose R2 write and
  * Axiom receipt both succeeded and which is not in that stream's gap list.
  * `hourlyScannedThrough`/`dailyScannedThrough` may pass a gap, so later healthy
- * windows still export; `coalesceThrough` then pulls the delivered boundary
- * across every already-delivered window once the gap recovers.
+ * windows still export. A size/archive-cap gap is a permanent operator-attention
+ * record: it is never auto-retried or auto-cleared, and the delivered boundary
+ * stays pinned before it.
  */
 export async function runInfisicalAuditExport(
   env: Env,
@@ -776,28 +565,16 @@ export async function runInfisicalAuditExport(
   }
   const hourlyAnchor = cursorDate(cursor.hourlyAnchor) ?? previousHour;
 
-  /**
-   * The hour is delivered: drop any gap and pull the boundary across it. A
-   * gapped hour returning fewer rows than earlier observed proved nothing
-   * (the data may have aged out), so its gap stays as unrecoverable.
-   */
-  const settleHour = (hourIso: string, recoveredIds: readonly string[]): boolean => {
-    const gap = cursor.hourlyGaps.find(entry => entry.hourStart === hourIso);
-    if (gap !== undefined && !gapRecovered(gap, recoveredIds)) {
-      gap.unrecoverable = true;
-      logGapUnrecoverable('hourly', hourIso, recoveredIds.length, gap.minObservedEvents);
-      return false;
-    }
-    cursor.hourlyGaps = cursor.hourlyGaps.filter(entry => entry.hourStart !== hourIso);
+  /** Delivered: advance the scan and pull delivery across it, never over a gap. */
+  const settleHour = (hourIso: string): void => {
     cursor.hourlyScannedThrough = maxIso(cursor.hourlyScannedThrough, hourIso);
     cursor.hourlyThrough = coalesceThrough(
       cursor.hourlyAnchor,
       cursor.hourlyThrough,
       cursor.hourlyScannedThrough,
-      cursor.hourlyGaps.map(entry => entry.hourStart),
+      cursor.hourlyGaps,
       stepHour
     );
-    return true;
   };
 
   let hourlyBlocked = false;
@@ -821,56 +598,21 @@ export async function runInfisicalAuditExport(
       );
       logHour(pendingStart, {
         events: logs.length,
-        eventIds: logs.map(log => log.id),
         bytes: 0,
         archive: 'existing',
         axiom,
         key: pending.key,
       });
+      hours += 1;
       cursor.pendingHourly = null;
       cursor.hourlyDeferredAttempts = 0;
-      if (
-        settleHour(
-          pending.hourStart,
-          logs.map(log => log.id)
-        )
-      )
-        hours += 1;
+      settleHour(pending.hourStart);
       await registry.writeInfisicalAuditCursor(cursor);
     } catch (error) {
       logFailure('hourly', pendingStart, error);
       if (isBudget(error)) deferred = true;
       else failure = infisicalExportErrorDetail(error);
       hourlyBlocked = true;
-    }
-  }
-
-  // Bounded retry of the oldest recoverable gap, wherever it sits; delivery
-  // stays pinned before any earlier unresolved gap via coalesceThrough.
-  const oldestGapEntry = cursor.hourlyGaps
-    .filter(gap => gap.unrecoverable !== true)
-    .sort(
-      (left, right) =>
-        (left.lastAttemptAt ?? 0) - (right.lastAttemptAt ?? 0) ||
-        left.hourStart.localeCompare(right.hourStart)
-    )[0];
-  const oldestGap =
-    oldestGapEntry === undefined ? undefined : (cursorDate(oldestGapEntry.hourStart) ?? undefined);
-  if (!hourlyBlocked && oldestGap !== undefined && oldestGapEntry !== undefined) {
-    try {
-      const gapBudget = createFetchBudget(20, 30_000);
-      const result = await deliverHour(env, token, baseUrl, oldestGap, cursor, http, gapBudget);
-      logHour(oldestGap, result);
-      cursor.hourlyDeferredAttempts = 0;
-      if (settleHour(oldestGap.toISOString(), result.eventIds)) hours += 1;
-      await registry.writeInfisicalAuditCursor(cursor);
-    } catch (error) {
-      logFailure('hourly', oldestGap, error);
-      if (isPermanentWindowFailure(error) || isBudget(error)) {
-        oldestGapEntry.lastAttemptAt = now.getTime();
-        await registry.writeInfisicalAuditCursor(cursor);
-      }
-      hourlyBlocked = cursor.pendingHourly !== null;
     }
   }
 
@@ -888,13 +630,13 @@ export async function runInfisicalAuditExport(
       logHour(nextHour, result);
       hours += 1;
       cursor.hourlyDeferredAttempts = 0;
-      settleHour(hourIso, result.eventIds);
+      settleHour(hourIso);
       await registry.writeInfisicalAuditCursor(cursor);
       nextHour = windowEnd;
     } catch (error) {
       logFailure('hourly', nextHour, error);
       if (isPermanentWindowFailure(error)) {
-        const known = cursor.hourlyGaps.some(gap => gap.hourStart === hourIso);
+        const known = cursor.hourlyGaps.includes(hourIso);
         if (!known && cursor.hourlyGaps.length >= MAX_GAPS) {
           logGap('hourly', nextHour, error);
           console.error(
@@ -902,12 +644,7 @@ export async function runInfisicalAuditExport(
           );
           break;
         }
-        cursor.hourlyGaps = addFailedHour(
-          cursor.hourlyGaps,
-          hourIso,
-          minObservedFor(error),
-          sampleIdsFor(error)
-        );
+        cursor.hourlyGaps = addGap(cursor.hourlyGaps, hourIso);
         logGap('hourly', nextHour, error);
         cursor.hourlyScannedThrough = maxIso(cursor.hourlyScannedThrough, hourIso);
         cursor.hourlyDeferredAttempts = 0;
@@ -945,103 +682,20 @@ export async function runInfisicalAuditExport(
 
   const dailyBudget: FetchBudget = createFetchBudget(100, 4 * 60 * 1000);
 
-  // ONE bounded gap repair with its own small budget, seeded from the day's
-  // manifest so only the failed hours are fetched. Fresh exports keep the full
-  // daily budget and always get their turn afterwards.
-  const existingRepair: DailyProgress | null = cursor.dailyRepair;
-  let repair: DailyProgress | null = existingRepair;
-  const repairGap: DailyGap | undefined =
-    existingRepair !== null
-      ? cursor.dailyGaps.find(gap => gap.day === existingRepair.day)
-      : cursor.dailyGaps
-          .filter(
-            gap =>
-              gap.failedHours.length === 0 ||
-              gap.failedHours.some(failed => failed.unrecoverable !== true)
-          )
-          .sort(
-            (left, right) =>
-              (left.lastAttemptAt ?? 0) - (right.lastAttemptAt ?? 0) ||
-              left.day.localeCompare(right.day)
-          )[0];
-  if (repairGap !== undefined && repairGap.day <= yesterday.toISOString()) {
-    const gapDay = new Date(repairGap.day);
-    const gapBudget = createFetchBudget(20, 30_000);
-    try {
-      if (repair === null) {
-        repair = await seedRepairFromManifest(env, repairGap, gapBudget);
-        if (repair !== null) {
-          cursor.dailyRepair = repair;
-          await registry.writeInfisicalAuditCursor(cursor);
-        }
-      }
-      if (repair !== null && repair.day === gapDay.toISOString()) {
-        const activeRepair: DailyProgress = repair;
-        const gapDayEnd = addUtcDays(gapDay, 1);
-        for (let at = gapDay.getTime(); at < gapDayEnd.getTime(); at += 60 * 60 * 1000) {
-          const hour = new Date(at);
-          try {
-            await ensureDailyPart(
-              env,
-              token,
-              baseUrl,
-              gapDay,
-              hour,
-              cursor,
-              activeRepair,
-              http,
-              gapBudget
-            );
-          } catch (error) {
-            if (!isPermanentWindowFailure(error)) throw error;
-            activeRepair.gaps = addFailedHour(
-              activeRepair.gaps,
-              hour.toISOString(),
-              minObservedFor(error),
-              sampleIdsFor(error)
-            );
-            logGap('daily', hour, error);
-            await registry.writeInfisicalAuditCursor(cursor);
-          }
-        }
-        const repaired = await finishDay(env, gapDay, cursor, gapBudget, 'dailyRepair');
-        if (logDaily(gapDay, repaired)) incomplete = true;
-        if (repaired.gaps > 0) {
-          const stillGapped = cursor.dailyGaps.find(gap => gap.day === gapDay.toISOString());
-          if (stillGapped !== undefined) {
-            stillGapped.lastAttemptAt = now.getTime();
-            await registry.writeInfisicalAuditCursor(cursor);
-          }
-        }
-      }
-    } catch (error) {
-      logFailure('daily', gapDay, error);
-      if (isPermanentWindowFailure(error) || isBudget(error)) {
-        repairGap.lastAttemptAt = now.getTime();
-        await registry.writeInfisicalAuditCursor(cursor);
-      }
-    }
-  }
-
   let nextDay =
     cursor.dailyProgress !== null ? new Date(cursor.dailyProgress.day) : normalDailyStart();
   while (!dailyDeferred && days < MAX_DAYS_PER_RUN) {
     if (nextDay.getTime() > yesterday.getTime()) break;
     const dayEnd = addUtcDays(nextDay, 1);
     const dayIso = nextDay.toISOString();
-    if (cursor.dailyRepair?.day === dayIso) {
+    if (cursor.dailyGaps.includes(dayKey(nextDay))) {
       nextDay = dayEnd;
       continue;
     }
     try {
       let progress: DailyProgress | null = cursor.dailyProgress;
       if (progress === null || progress.day !== dayIso) {
-        const knownGap = cursor.dailyGaps.find(gap => gap.day === dayIso);
-        progress = {
-          day: dayIso,
-          hours: {},
-          gaps: knownGap === undefined ? [] : knownGap.failedHours.map(failed => ({ ...failed })),
-        };
+        progress = { day: dayIso, hours: {}, gaps: [] };
         cursor.dailyProgress = progress;
         await registry.writeInfisicalAuditCursor(cursor);
       }
@@ -1062,17 +716,12 @@ export async function runInfisicalAuditExport(
           );
         } catch (error) {
           if (!isPermanentWindowFailure(error)) throw error;
-          activeProgress.gaps = addFailedHour(
-            activeProgress.gaps,
-            hour.toISOString(),
-            minObservedFor(error),
-            sampleIdsFor(error)
-          );
+          activeProgress.gaps = addGap(activeProgress.gaps, hour.toISOString());
           logGap('daily', hour, error);
           await registry.writeInfisicalAuditCursor(cursor);
         }
       }
-      const finished = await finishDay(env, nextDay, cursor, dailyBudget, 'dailyProgress');
+      const finished = await finishDay(env, nextDay, cursor, dailyBudget);
       if (logDaily(nextDay, finished)) incomplete = true;
       if (finished.capacityReached) break;
       days += 1;

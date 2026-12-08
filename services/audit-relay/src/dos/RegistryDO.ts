@@ -5,29 +5,11 @@ import type { Env } from '../env';
 /** One exact hourly part of a day, checkpointed before its Axiom forward. */
 export type DailyPartEntry = { key: string; digest: string; events: number; posted: boolean };
 
-/** An hour that could not be exported, with the source rows earlier observed. */
-export type FailedHour = {
-  hourStart: string;
-  minObservedEvents: number;
-  sampleEventIds?: string[];
-  unrecoverable?: boolean;
-  lastAttemptAt?: number;
-};
-
 /** A day being assembled from exact, resumable hour part keys. */
 export type DailyProgress = {
   day: string;
   hours: Record<string, DailyPartEntry>;
-  gaps: FailedHour[];
-};
-
-/** A day whose manifest is incomplete, with its exact trusted manifest. */
-export type DailyGap = {
-  day: string;
-  manifestKey: string;
-  manifestDigest: string;
-  failedHours: FailedHour[];
-  lastAttemptAt?: number;
+  gaps: string[];
 };
 
 /** How far the scheduled Infisical audit exporter has written, as ISO window starts. */
@@ -46,18 +28,16 @@ export type InfisicalAuditCursor = {
   dailyAnchor: string | null;
   /** The last Axiom-delivered digest per archive key, so reconciliation never re-posts. */
   axiomDigests: Record<string, string>;
-  /** A fresh-scan day being assembled from exact, resumable hour part keys. */
+  /** A day being assembled from exact, resumable hour part keys. */
   dailyProgress: DailyProgress | null;
-  /** A gap-repair day, kept apart so a paused repair never blocks fresh scans. */
-  dailyRepair: DailyProgress | null;
   /** Consecutive budget deferrals of the oldest hourly window. */
   hourlyDeferredAttempts: number;
   /** An hourly R2 object written but not yet confirmed by Axiom. */
   pendingHourly: { hourStart: string; key: string; digest: string } | null;
-  /** Hours that could never be exported (size at the floor or archive caps). */
-  hourlyGaps: FailedHour[];
-  /** Days whose manifest is incomplete (one or more unexportable hours). */
-  dailyGaps: DailyGap[];
+  /** Permanent operator-attention gaps: ISO hour starts, never auto-cleared. */
+  hourlyGaps: string[];
+  /** Permanent operator-attention gaps: `YYYY-MM-DD` days, never auto-cleared. */
+  dailyGaps: string[];
 };
 
 const INFISICAL_AUDIT_CURSOR = 'infisical-audit:cursor';
@@ -92,7 +72,6 @@ export class RegistryDO extends DurableObject<Env> {
         dailyAnchor: null,
         axiomDigests: {},
         dailyProgress: null,
-        dailyRepair: null,
         hourlyDeferredAttempts: 0,
         pendingHourly: null,
         hourlyGaps: [],
@@ -122,42 +101,17 @@ export class RegistryDO extends DurableObject<Env> {
       }
       return result;
     };
-    const readFailedHours = (candidate: unknown): FailedHour[] => {
+    const readGapStrings = (candidate: unknown, field: 'hourStart' | 'day'): string[] => {
       if (!Array.isArray(candidate)) return [];
-      const result: FailedHour[] = [];
+      const result: string[] = [];
       for (const item of candidate) {
         if (typeof item === 'string') {
-          result.push({ hourStart: item, minObservedEvents: 1 });
+          result.push(field === 'day' ? item.slice(0, 10) : item);
           continue;
         }
         if (item === null || typeof item !== 'object') continue;
-        const fields = item as {
-          hourStart?: unknown;
-          minObservedEvents?: unknown;
-          sampleEventIds?: unknown;
-          unrecoverable?: unknown;
-          lastAttemptAt?: unknown;
-        };
-        if (typeof fields.hourStart !== 'string') continue;
-        const failed: FailedHour = {
-          hourStart: fields.hourStart,
-          minObservedEvents:
-            typeof fields.minObservedEvents === 'number' &&
-            Number.isInteger(fields.minObservedEvents) &&
-            fields.minObservedEvents >= 1
-              ? fields.minObservedEvents
-              : 1,
-        };
-        if (fields.unrecoverable === true) failed.unrecoverable = true;
-        if (Array.isArray(fields.sampleEventIds)) {
-          failed.sampleEventIds = fields.sampleEventIds
-            .filter((id): id is string => typeof id === 'string')
-            .slice(0, 32);
-        }
-        if (typeof fields.lastAttemptAt === 'number' && Number.isFinite(fields.lastAttemptAt)) {
-          failed.lastAttemptAt = fields.lastAttemptAt;
-        }
-        result.push(failed);
+        const value = (item as { hourStart?: unknown; day?: unknown })[field];
+        if (typeof value === 'string') result.push(field === 'day' ? value.slice(0, 10) : value);
       }
       return result;
     };
@@ -168,38 +122,8 @@ export class RegistryDO extends DurableObject<Env> {
       return {
         day: fields.day,
         hours: readHours(fields.hours),
-        gaps: readFailedHours(fields.gaps),
+        gaps: readGapStrings(fields.gaps, 'hourStart'),
       };
-    };
-    const readDailyGaps = (candidate: unknown): DailyGap[] => {
-      if (!Array.isArray(candidate)) return [];
-      const result: DailyGap[] = [];
-      for (const item of candidate) {
-        if (typeof item === 'string') {
-          result.push({ day: item, manifestKey: '', manifestDigest: '', failedHours: [] });
-          continue;
-        }
-        if (item === null || typeof item !== 'object') continue;
-        const fields = item as {
-          day?: unknown;
-          manifestKey?: unknown;
-          manifestDigest?: unknown;
-          failedHours?: unknown;
-          lastAttemptAt?: unknown;
-        };
-        if (typeof fields.day !== 'string') continue;
-        const dailyGap: DailyGap = {
-          day: fields.day,
-          manifestKey: typeof fields.manifestKey === 'string' ? fields.manifestKey : '',
-          manifestDigest: typeof fields.manifestDigest === 'string' ? fields.manifestDigest : '',
-          failedHours: readFailedHours(fields.failedHours),
-        };
-        if (typeof fields.lastAttemptAt === 'number' && Number.isFinite(fields.lastAttemptAt)) {
-          dailyGap.lastAttemptAt = fields.lastAttemptAt;
-        }
-        result.push(dailyGap);
-      }
-      return result;
     };
     const value = stored as {
       hourlyThrough?: unknown;
@@ -210,7 +134,6 @@ export class RegistryDO extends DurableObject<Env> {
       dailyAnchor?: unknown;
       axiomDigests?: unknown;
       dailyProgress?: unknown;
-      dailyRepair?: unknown;
       hourlyDeferredAttempts?: unknown;
       pendingHourly?: unknown;
       hourlyGaps?: unknown;
@@ -225,7 +148,6 @@ export class RegistryDO extends DurableObject<Env> {
       }
     }
     const dailyProgress = readProgress(value.dailyProgress);
-    const dailyRepair = readProgress(value.dailyRepair);
     const pending = value.pendingHourly;
     const pendingHourly =
       pending !== null &&
@@ -251,7 +173,6 @@ export class RegistryDO extends DurableObject<Env> {
       dailyAnchor: iso(value.dailyAnchor),
       axiomDigests: digests,
       dailyProgress,
-      dailyRepair,
       hourlyDeferredAttempts:
         typeof value.hourlyDeferredAttempts === 'number' &&
         Number.isInteger(value.hourlyDeferredAttempts) &&
@@ -259,8 +180,8 @@ export class RegistryDO extends DurableObject<Env> {
           ? value.hourlyDeferredAttempts
           : 0,
       pendingHourly,
-      hourlyGaps: readFailedHours(value.hourlyGaps),
-      dailyGaps: readDailyGaps(value.dailyGaps),
+      hourlyGaps: readGapStrings(value.hourlyGaps, 'hourStart'),
+      dailyGaps: readGapStrings(value.dailyGaps, 'day'),
     };
   }
 

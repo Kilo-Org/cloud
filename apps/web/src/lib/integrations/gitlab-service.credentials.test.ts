@@ -47,7 +47,7 @@ const mockCreateProjectAccessToken = jest.fn<typeof GitLabAdapter.createProjectA
 const mockRotateProjectAccessToken = jest.fn<typeof GitLabAdapter.rotateProjectAccessToken>();
 const mockValidateProjectAccessToken = jest.fn<typeof GitLabAdapter.validateProjectAccessToken>();
 const mockRevokeProjectAccessToken = jest.fn<typeof GitLabAdapter.revokeProjectAccessToken>();
-const mockCreateGitForgeGrant = jest.fn();
+const mockCreateGitForgeGrant = jest.fn<typeof GitForgeGrantsModule.createGitForgeGrant>();
 const mockFetchGitLabProjectAccessLevel =
   jest.fn<typeof GitLabAdapter.fetchGitLabProjectAccessLevel>();
 const mockFetchGitLabCredential = jest.fn<typeof FetchGitLabCredential>();
@@ -85,7 +85,9 @@ jest.mock('@/lib/integrations/platforms/git-forge-grants', () => ({
   ...jest.requireActual<typeof GitForgeGrantsModule>(
     '@/lib/integrations/platforms/git-forge-grants'
   ),
-  createGitForgeGrant: (...args: unknown[]) => mockCreateGitForgeGrant(...args),
+  createGitForgeGrant: (
+    ...args: Parameters<typeof GitForgeGrantsModule.createGitForgeGrant>
+  ) => mockCreateGitForgeGrant(...args),
 }));
 
 jest.mock('@/lib/integrations/platforms/gitlab/forge-grant', () => ({

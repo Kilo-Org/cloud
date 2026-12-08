@@ -1,7 +1,7 @@
 SET LOCAL ROLE uts_owner;
 --> statement-breakpoint
 
--- The secret-CRUD approval confirmations (0048): the app role may read them, create a pending
+-- The secret-CRUD approval confirmations (0049): the app role may read them, create a pending
 -- row in its own columns, move status forward once per transition under the guard below, and
 -- delete only past retention. Nothing else is its.
 GRANT SELECT, DELETE ON uts.secret_crud_confirmations TO uts_app;

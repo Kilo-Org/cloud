@@ -19,6 +19,11 @@ import type {
   createSessionCallerForUser as CreateSessionCallerForUser,
 } from '@/routers/test-utils';
 import { CONTROL_PLANE_UPSTREAM_BUDGET_MS } from '@/lib/bounded-service-fetch';
+import {
+  isExpectedSessionIngestCredentialFailure,
+  isSessionIngestCredentialUnavailableError,
+  type SessionIngestCredentialUnavailableError,
+} from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
 
 let mockWorkerUrl = 'http://localhost:8821';
 const mockBrowserSessionSetup = jest.fn<(...args: unknown[]) => unknown>();
@@ -1263,38 +1268,125 @@ describe('active-sessions-router', () => {
       expect(fetchSpy).not.toHaveBeenCalled();
     });
 
-    it('keeps a retryable UTS mint retryable', async () => {
-      process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
-      mockMintAccountToken.mockResolvedValue({
-        kind: 'retryable',
-        reason: 'unavailable',
-        retryAfterSeconds: 5,
+    describe('a transient UTS mint', () => {
+      beforeEach(() => {
+        process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
+        jest.spyOn(console, 'log').mockImplementation(() => undefined);
       });
-      const fetchSpy = jest.spyOn(global, 'fetch');
 
-      const caller = await utsCaller();
-      await expect(caller.activeSessions.listInstances()).rejects.toMatchObject({
-        code: 'SERVICE_UNAVAILABLE',
-      });
-      expect(fetchSpy).not.toHaveBeenCalled();
-    });
+      function countedLines(): Record<string, unknown>[] {
+        return jest
+          .mocked(console.log)
+          .mock.calls.map(([line]) => JSON.parse(String(line)) as Record<string, unknown>);
+      }
 
-    it('refuses a mint whose claims do not name this route scope', async () => {
-      process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
-      mockMintAccountToken.mockResolvedValue({
-        kind: 'ok',
-        value: {
-          token: await instancesToken({ scope: 'session-ingest:live.connect' }),
-          sessionDeadline: nowSeconds() + 600,
+      async function mintFailure(): Promise<unknown> {
+        const caller = await utsCaller();
+        return caller.activeSessions.listInstances().then(
+          () => undefined,
+          (rejection: unknown) => rejection
+        );
+      }
+
+      it.each([
+        {
+          name: 'a rate limit',
+          reason: 'rate_limited',
+          retryAfterSeconds: 34,
+          droppedFromTracker: true,
         },
-      });
-      const fetchSpy = jest.spyOn(global, 'fetch');
+        {
+          name: 'an issuer 503',
+          reason: 'unavailable',
+          retryAfterSeconds: 60,
+          droppedFromTracker: false,
+        },
+        {
+          name: 'a timeout',
+          reason: 'timeout',
+          retryAfterSeconds: null,
+          droppedFromTracker: false,
+        },
+      ])(
+        'answers $name as the typed retryable with one counted line',
+        async ({ reason, retryAfterSeconds, droppedFromTracker }) => {
+          mockMintAccountToken.mockResolvedValue({
+            kind: 'retryable',
+            reason,
+            retryAfterSeconds,
+          });
+          const fetchSpy = jest.spyOn(global, 'fetch');
 
-      const caller = await utsCaller();
-      await expect(caller.activeSessions.listInstances()).rejects.toMatchObject({
-        code: 'BAD_GATEWAY',
+          const error = await mintFailure();
+          // Loaded here, after the worker URL is configured, so the module's
+          // settings do not freeze the test setup's value.
+          const { sessionIngestResponseHeaders } = await import('@/lib/session-ingest-client');
+
+          expect(isSessionIngestCredentialUnavailableError(error)).toBe(true);
+          const typed = error as SessionIngestCredentialUnavailableError;
+          expect(typed.code).toBe('SERVICE_UNAVAILABLE');
+          expect(typed.stage).toBe('mint');
+          expect(typed.reason).toBe(reason);
+          expect(typed.retryAfterSeconds).toBe(retryAfterSeconds);
+          expect(sessionIngestResponseHeaders([typed])).toEqual(
+            retryAfterSeconds === null ? {} : { 'Retry-After': String(retryAfterSeconds) }
+          );
+          // Only the confirmed rate limit leaves the error tracker; an issuer 503 and a
+          // timeout keep reporting, as they do for the cliSessionsV2 credential.
+          expect(isExpectedSessionIngestCredentialFailure(error)).toBe(droppedFromTracker);
+          expect(countedLines()).toEqual([
+            {
+              type: 'session_ingest_credential_unavailable',
+              operation: 'active_sessions',
+              stage: 'mint',
+              reason,
+              ...(retryAfterSeconds === null ? {} : { retryAfterSeconds }),
+            },
+          ]);
+          expect(fetchSpy).not.toHaveBeenCalled();
+        }
+      );
+
+      it('keeps a refused scope and a rejected claim as distinct final answers', async () => {
+        const fetchSpy = jest.spyOn(global, 'fetch');
+        const caller = await utsCaller();
+
+        mockMintAccountToken.mockResolvedValue({
+          kind: 'failed',
+          reason: 'refused',
+          error: 'access_denied',
+          httpStatus: 403,
+        });
+        const refused = await caller.activeSessions.listInstances().then(
+          () => undefined,
+          (rejection: unknown) => rejection
+        );
+        expect(refused).toMatchObject({
+          code: 'FORBIDDEN',
+          message: 'Session Ingest browser scope denied',
+        });
+        expect(isSessionIngestCredentialUnavailableError(refused)).toBe(false);
+
+        mockMintAccountToken.mockResolvedValue({
+          kind: 'ok',
+          value: {
+            token: await instancesToken({ scope: 'session-ingest:live.connect' }),
+            sessionDeadline: nowSeconds() + 600,
+          },
+        });
+        const mismatched = await caller.activeSessions.listInstances().then(
+          () => undefined,
+          (rejection: unknown) => rejection
+        );
+        expect(mismatched).toMatchObject({
+          code: 'BAD_GATEWAY',
+          message: 'Invalid Session Ingest browser token',
+        });
+        expect(isSessionIngestCredentialUnavailableError(mismatched)).toBe(false);
+
+        expect(countedLines()).toHaveLength(0);
+        expect(fetchSpy).not.toHaveBeenCalled();
       });
-      expect(fetchSpy).not.toHaveBeenCalled();
     });
 
     it('fails closed when this deployment has no browser-session setup', async () => {

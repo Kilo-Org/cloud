@@ -82,6 +82,7 @@ describe('secret-crud confirmation page and start', () => {
     const anonymous = fakeSignIn({});
     const webOrigin = resourceOriginOf(anonymous.deps.config.environment, 'kilo-api');
     const reauthUrl = `${webOrigin ?? ''}/admin/secrets?reauth_required=1`;
+    const signInUrl = `${webOrigin ?? ''}/users/sign_in?callbackPath=${encodeURIComponent('/admin/secrets')}`;
     const anonymousResponse = await handleSecretCrudConfirmPage(
       new Request(`${ORIGIN}${UTS_SECRET_CRUD_CONFIRM_PATH}?${QUERY}&target=%2Fevil%2FPWN`),
       anonymous.deps
@@ -89,6 +90,8 @@ describe('secret-crud confirmation page and start', () => {
     expect(anonymousResponse.status).toBe(200);
     const anonymousHtml = await anonymousResponse.text();
     expect(anonymousHtml).toContain(`href="${reauthUrl}"`);
+    expect(anonymousHtml).toContain(`href="${signInUrl}"`);
+    expect(anonymousHtml).toContain('If you are signed out of Kilo, sign in here first');
     expect(anonymousHtml).toContain('sign in again through Kilo');
     expect(anonymousHtml).not.toContain('secret-crud-confirm-button');
     expect(anonymousHtml).not.toContain('PWN');
@@ -111,6 +114,7 @@ describe('secret-crud confirmation page and start', () => {
     expect(handleLessResponse.status).toBe(200);
     const handleLessHtml = await handleLessResponse.text();
     expect(handleLessHtml).toContain('/admin/secrets?reauth_required=1');
+    expect(handleLessHtml).toContain('/users/sign_in?callbackPath=%2Fadmin%2Fsecrets');
     expect(handleLessHtml).not.toContain('secret-crud-confirm-button');
     expect(lookedUp).toBe(false);
   });

@@ -130,18 +130,22 @@ const INVALID_LINK =
  * with a live Web session the UTS start route shortcuts back without contacting UTS,
  * because a fresh exchange needs the session-bound reauth the Web origin mints when
  * it signs the operator out. The admin page owns that flow: `reauth_required=1` makes
- * it surface its sign-out-and-sign-in-again control on arrival (and a signed-out
- * visitor gets the admin sign-in surface first).
+ * it surface its sign-out-and-sign-in-again control on arrival. A fully signed-out
+ * operator would only meet the admin layout's access-denied page there, so the
+ * second link goes straight to Web sign-in with the same return path.
  */
 function webRecoveryPage(deps: SignInDeps): Response {
   const origin = resourceOriginOf(deps.config.environment, 'kilo-api');
   const recovery = '/admin/secrets?reauth_required=1';
   const href = origin === null ? recovery : `${origin}${recovery}`;
+  const signIn = `/users/sign_in?callbackPath=${encodeURIComponent('/admin/secrets')}`;
+  const signInHref = origin === null ? signIn : `${origin}${signIn}`;
   return page(
     'Confirm secret change',
     'message',
-    `<p>Return to the admin secrets page and sign in again through Kilo (sign in on Kilo first if you are signed out), then start this approval again.</p>
-<p><a class="button" href="${escapeHtml(href)}">Return to the admin secrets page</a></p>`,
+    `<p>Return to the admin secrets page and sign in again through Kilo, then start this approval again.</p>
+<p><a class="button" href="${escapeHtml(href)}">Return to the admin secrets page</a></p>
+<p><a href="${escapeHtml(signInHref)}">If you are signed out of Kilo, sign in here first</a></p>`,
     200
   );
 }

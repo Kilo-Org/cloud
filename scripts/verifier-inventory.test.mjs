@@ -191,7 +191,7 @@ const SURFACES = [
       dir: 'services/pages',
       pin: 'services/pages/source.json',
       repository: 'nteract/nteract',
-      webSide: ['apps/web/src/lib/pages-auth/pages-auth-clients.ts', 'primitive'],
+      webSide: ['apps/web/src/lib/internal-api-auth.ts', 'primitive'],
     },
   },
   {
@@ -693,7 +693,7 @@ test('services/pages is verified in the pinned nteract/nteract source', () => {
     [],
     'the Pages service source lives in the pinned repository'
   );
-  assert.ok(hasHit(external.webSide), 'the web app still checks the Pages exchange secret');
+  assert.ok(hasHit(external.webSide), 'the web app still verifies the Pages scoped token');
 });
 
 test('every credential check outside the listed surfaces is classified', () => {

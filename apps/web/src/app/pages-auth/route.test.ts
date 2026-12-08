@@ -23,8 +23,7 @@ describe('GET /pages-auth', () => {
   beforeEach(() => {
     jest.replaceProperty(process, 'env', {
       ...process.env,
-      PAGES_DEV_AUTH_SECRET: 'p'.repeat(40),
-      PAGES_AUTH_ACCEPT: 'legacy-only',
+      PAGES_AUTH_ACCEPT: 'sts-only',
     });
     jest.clearAllMocks();
     mockedGetUser.mockResolvedValue({ id: 'user-1' } as never);
@@ -92,8 +91,7 @@ describe('GET /pages-auth', () => {
     });
   });
 
-  test('a deployment without a secret is admitted when STS acceptance is on', async () => {
-    process.env.PAGES_DEV_AUTH_SECRET = '';
+  test('a deployment is admitted under legacy-and-sts too', async () => {
     process.env.PAGES_AUTH_ACCEPT = 'legacy-and-sts';
 
     const response = await enter(queryOf(PAGES_DEV, STATE));
@@ -144,15 +142,11 @@ describe('GET /pages-auth', () => {
     ['an origin instead of an audience', queryOf('https://pages-dev.kiloapps.io', STATE)],
     ['a different case', queryOf('PAGES-DEV', STATE)],
     ['the retired production deployment', queryOf('pages', STATE)],
-    ['a deployment without a secret', queryOf(PAGES_DEV, STATE)],
     ['a short state', queryOf(PAGES_DEV, 'short')],
     ['a state with other characters', queryOf(PAGES_DEV, `${'S'.repeat(42)}/`)],
     ['a repeated state', `${queryOf(PAGES_DEV, STATE)}&state=${STATE}`],
     ['a repeated audience', `${queryOf(PAGES_DEV, STATE)}&audience=${PAGES_DEV}`],
-  ])('refuses %s without asking anyone to sign in', async (name, query) => {
-    if (name === 'a deployment without a secret') {
-      process.env.PAGES_DEV_AUTH_SECRET = '';
-    }
+  ])('refuses %s without asking anyone to sign in', async (_name, query) => {
     const response = await enter(query);
 
     expect(response.status).toBe(400);

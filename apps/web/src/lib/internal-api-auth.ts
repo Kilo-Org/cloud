@@ -55,7 +55,7 @@ import {
 } from '@kilocode/worker-utils/internal-auth-observation';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
-import { pagesAuthAcceptance } from '@/lib/pages-auth/pages-auth-accept';
+import { pagesAuthAcceptMode } from '@/lib/pages-auth/pages-auth-accept';
 
 // Both headers carry the same shared secret; the two spellings come from
 // different internal callers and must be accepted interchangeably.
@@ -720,8 +720,8 @@ export async function internalServiceResourceMetadata(): Promise<Response> {
     }
   }
   // The pages-auth routes live outside /api/internal but name this document as their challenge, so
-  // it advertises their scopes whenever the receiver admits STS there.
-  if (pagesAuthAcceptance()?.sts === true) {
+  // it advertises their scopes whenever the receiver knows its acceptance mode.
+  if (pagesAuthAcceptMode() !== null) {
     scopes.add(STS_WEB_PAGES_AUTH_EXCHANGE.scope);
     scopes.add(STS_WEB_PAGES_AUTH_ORGANIZATION_MEMBERS_READ.scope);
   }

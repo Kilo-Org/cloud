@@ -104,11 +104,10 @@ async function userIdFromPagesToken(token: string, audience: string): Promise<st
  * names.
  *
  * The Pages dev deployment calls this from its server with its `audience`
- * (`pages-dev`) and either its shared secret or an STS token for the
- * `pages-dev` workload, plus one of:
+ * (`pages-dev`) and a scoped STS token for the `pages-dev` workload, plus one of:
  * - the code its callback received and the `state` it started the sign-in with
- *   (browser flow; a scoped token also sends `origin` and `verifier`), or
- * - a legacy agent token minted for it at `POST /api/auth/resource-token`, or a scoped UTS access
+ *   (browser flow; its request also sends `origin` and `verifier`), or
+ * - a Pages agent token minted for it at `POST /api/auth/resource-token`, or a scoped UTS access
  *   token for `pages-dev` when enabled. A token is only valid for its own deployment.
  *
  * The answer is identity only, and no Kilo token is issued:
@@ -139,19 +138,19 @@ async function userIdFromPagesToken(token: string, audience: string): Promise<st
  * Each status has one meaning, and Pages reads the status to decide what failed. A caller that is
  * not a configured deployment gets 401 `invalid_client` before the code or token is checked; no
  * other answer is a 401. A code that is forged, stale, or minted for another deployment or another
- * `state` gets 400 `invalid_code`. A token refused for any reason, legacy or UTS, gets 400
+ * `state` gets 400 `invalid_code`. A token refused for any reason, Pages or UTS, gets 400
  * `invalid_token`. A UTS check that can't run right now gets 503 `temporarily_unavailable` with
  * `Retry-After`. A body with both or neither of `code` and `token` gets 400 `invalid_request`.
  *
- * A scoped STS caller exchanges a code only with its fixed deployment `origin` and a `verifier`,
- * and the code must carry the matching challenge; a missing one is 400 `invalid_request`, a
- * mismatched one 400 `invalid_code`. Its `{ token, audience }` exchange is unchanged: the Pages
- * token already names the deployment.
+ * A code exchange carries its fixed deployment `origin` and a `verifier`, and the code must carry
+ * the matching challenge; a missing one is 400 `invalid_request`, a mismatched one 400
+ * `invalid_code`. Its `{ token, audience }` exchange is unchanged: the Pages token already names
+ * the deployment.
  *
  * The account is read again, since the code was minted up to a minute ago and a
  * token up to five: one that no longer exists, is blocked, or is on a
  * blacklisted email domain gets 403. UTS tokens also require a live session as seen in the UTS
- * revocation feed. Sign-in codes and legacy tokens do not carry a UTS session.
+ * revocation feed. Sign-in codes and Pages tokens do not carry a UTS session.
  */
 export const POST = withRestTiming('/api/pages-auth/exchange', async (request: Request) => {
   // An unknown acceptance mode is a configuration fault: refuse every request before reading a
@@ -165,24 +164,16 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
   const caller = await pagesAuthCaller(request, audience, PAGES_AUTH_EXCHANGE_GRANT);
   if ('refusal' in caller) return caller.refusal;
 
-  if (caller.auth === 'sts') {
-    // A scoped code exchange names its own origin and proves the browser binding Kilo recorded. A
-    // Pages agent token is already audience-bound and needs neither.
-    if (exchange.kind === 'code') {
-      if (exchange.origin === undefined || exchange.verifier === undefined) {
-        return refuse(400, 'invalid_request');
-      }
-      const deployment = pagesAuthDeployment(audience);
-      if (!deployment || exchange.origin !== deployment.baseUrl) {
-        return refuse(400, 'invalid_request');
-      }
+  // A scoped code exchange names its own origin and proves the browser binding Kilo recorded. A
+  // Pages agent token is already audience-bound and needs neither.
+  if (exchange.kind === 'code') {
+    if (exchange.origin === undefined || exchange.verifier === undefined) {
+      return refuse(400, 'invalid_request');
     }
-  } else if (
-    exchange.kind === 'code' &&
-    (exchange.origin !== undefined || exchange.verifier !== undefined)
-  ) {
-    // The legacy contract has exactly three code fields; nothing new is accepted on it.
-    return refuse(400, 'invalid_request');
+    const deployment = pagesAuthDeployment(audience);
+    if (!deployment || exchange.origin !== deployment.baseUrl) {
+      return refuse(400, 'invalid_request');
+    }
   }
 
   let userId: string;
@@ -191,19 +182,15 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
     if (!grant || grant.audience !== audience || grant.state !== exchange.state) {
       return refuse(400, 'invalid_code');
     }
-    // An STS code exchange must present the browser binding Pages recorded: a challenge-less
-    // grant is only redeemable on the legacy path.
-    if (caller.auth === 'sts' && grant.challenge === undefined) {
+    // A code exchange must present the browser binding Pages recorded.
+    if (grant.challenge === undefined) {
       return refuse(400, 'invalid_code');
     }
-    if (grant.challenge !== undefined) {
-      if (
-        exchange.verifier === undefined ||
-        crypto.createHash('sha256').update(exchange.verifier).digest('base64url') !==
-          grant.challenge
-      ) {
-        return refuse(400, 'invalid_code');
-      }
+    if (
+      exchange.verifier === undefined ||
+      crypto.createHash('sha256').update(exchange.verifier).digest('base64url') !== grant.challenge
+    ) {
+      return refuse(400, 'invalid_code');
     }
     userId = grant.userId;
   } else {

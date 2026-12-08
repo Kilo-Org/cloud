@@ -60,7 +60,8 @@ export async function serveDeployToken(
   }
 ): Promise<CloudflareDeployTokenResult> {
   const { caller, waitUntil } = input;
-  if (!CloudflareDeployTokenRequestSchema.safeParse(input.request).success) {
+  const parsed = CloudflareDeployTokenRequestSchema.safeParse(input.request);
+  if (!parsed.success) {
     return { status: 'invalid_request' };
   }
   const policy = input.policies.get(config.environment, caller.workload);
@@ -86,6 +87,7 @@ export async function serveDeployToken(
         environment: config.environment,
         caller: auditCaller,
         grant,
+        ...(parsed.data.script === undefined ? {} : { script: parsed.data.script }),
         requestedAt,
       }),
     deadlineMs: DEPLOY_TOKEN_OBJECT_DEADLINE_MS,

@@ -1,5 +1,6 @@
 import {
   CLOUDFLARE_DEPLOY_MAX_TTL_SECONDS,
+  CloudflareDeployScriptSchema,
   CloudflareTokenIdSchema,
   StsEnvironmentSchema,
   type AuditEvent,
@@ -84,6 +85,8 @@ export type DeployTokenMintRequest = {
   caller: DeployTokenAuditCaller;
   /** The policy's `cloudflare-deploy` entry, as loaded. */
   grant: CloudflareDeployGrant;
+  /** The one Worker this job deploys, when it asks for a per-Worker scoped token. */
+  script?: string;
   /** When STS called this object (epoch milliseconds): the creation budget runs from here. */
   requestedAt: number;
 };
@@ -92,6 +95,7 @@ const DeployTokenMintRequestSchema = z.strictObject({
   environment: StsEnvironmentSchema,
   caller: GithubHttpCallerSchema,
   grant: CloudflareDeployGrantSchema,
+  script: CloudflareDeployScriptSchema.optional(),
   requestedAt: z.number().int().positive(),
 });
 
@@ -99,8 +103,11 @@ export type DeployTokenMintResult =
   /** Handed to the caller; its `deploy_token.minted` row is committed. */
   | { status: 'minted'; token: string; tokenId: string; expiresAt: number; ttlSeconds: number }
   | { status: 'limited'; reason: DeployTokenLimitedReason; retryAfterSeconds: number }
-  /** Not retryable: this STS's setup is incomplete (setup step 3 did not pin the forbidden ids). */
-  | { status: 'refused'; reason: 'not_configured' }
+  /**
+   * Not retryable: this STS's setup is incomplete (setup step 3 did not pin the forbidden ids), or
+   * the request names a Worker its grant does not map to a script tag.
+   */
+  | { status: 'refused'; reason: 'not_configured' | 'script_not_allowed' }
   | { status: 'unavailable'; retryAfterSeconds: number };
 
 export type DeployTokenRevokeRequest = {
@@ -137,18 +144,39 @@ export function deployTokenNamePrefix(environment: string): string {
 /**
  * The policies a token of `grant` carries: the account-scoped groups on the account, the
  * zone-scoped groups on each listed zone (https://developers.cloudflare.com/fundamentals/api/how-to/create-via-api/).
+ * With `scriptTag`, the account-wide `pins.scriptsWriteGroupId` group is replaced by
+ * `pins.perWorkerScriptsGroup` on that one script's nested resource, so the token can change that
+ * Worker alone:
+ * `{"com.cloudflare.api.account.<account>": {"com.cloudflare.edge.worker.script.<tag>": "*"}}`.
  */
 export function deployTokenPolicies(
   accountId: string,
-  grant: CloudflareDeployGrant
+  grant: CloudflareDeployGrant,
+  options: { scriptTag?: string; pins: CloudflareDeployPins }
 ): CloudflareTokenPolicy[] {
+  const { scriptTag, pins } = options;
   const policies: CloudflareTokenPolicy[] = [];
-  const account = grant.permissionGroups.filter(group => group.scope === 'account');
+  const account = grant.permissionGroups.filter(
+    group =>
+      group.scope === 'account' &&
+      (scriptTag === undefined || group.id !== pins.scriptsWriteGroupId)
+  );
   if (account.length > 0) {
     policies.push({
       effect: 'allow',
       permission_groups: account.map(group => ({ id: group.id })),
       resources: { [`com.cloudflare.api.account.${accountId}`]: '*' },
+    });
+  }
+  if (scriptTag !== undefined) {
+    policies.push({
+      effect: 'allow',
+      permission_groups: [{ id: pins.perWorkerScriptsGroup.id }],
+      resources: {
+        [`com.cloudflare.api.account.${accountId}`]: {
+          [`com.cloudflare.edge.worker.script.${scriptTag}`]: '*',
+        },
+      },
     });
   }
   const zone = grant.permissionGroups.filter(group => group.scope === 'zone');
@@ -166,23 +194,36 @@ export function deployTokenPolicies(
 
 /**
  * Why the policies Cloudflare returns for a created token are not exactly the ones STS sent, or
- * null when they are: the same policies with the same effect, permission-group ids and resources,
- * and every returned group named exactly as the policy declares its id (a name Cloudflare leaves
- * out makes the list unreadable, `null`). The loader refuses a declared name that administers
- * tokens or members and `mint` refuses a pinned forbidden id before the call, so an exact match
- * holds neither. Never includes a token value.
+ * null when they are: the same policies with the same effect, permission-group ids and resources
+ * (a nested per-Worker resource is canonicalized key by key, so a widened account-wide `*`
+ * differs), and every returned group named exactly as `named` declares its id (a name Cloudflare
+ * leaves out makes the list unreadable, `null`). `named` is the grant's groups plus the per-Worker
+ * group of a scoped mint. The loader refuses a declared name that administers tokens or members
+ * and `mint` refuses a pinned forbidden id before the call, so an exact match holds neither. Never
+ * includes a token value.
  */
 export function returnedGrantProblem(
   returned: ReturnedTokenPolicy[] | null,
   sent: CloudflareTokenPolicy[],
-  grant: CloudflareDeployGrant
+  named: readonly { id: string; name: string }[]
 ): string | null {
   if (returned === null) return 'the returned policies are unreadable or name no group';
-  const key = (effect: string, ids: string[], resources: Record<string, string>) =>
+  const key = (
+    effect: string,
+    ids: string[],
+    resources: Record<string, string | Record<string, string>>
+  ) =>
     JSON.stringify([
       effect,
       [...ids].sort(),
-      Object.entries(resources).sort(([left], [right]) => left.localeCompare(right)),
+      Object.entries(resources)
+        .map(([name, value]) => [
+          name,
+          typeof value === 'string'
+            ? value
+            : Object.entries(value).sort(([left], [right]) => left.localeCompare(right)),
+        ])
+        .sort(([left], [right]) => String(left).localeCompare(String(right))),
     ]);
   const asked = sent
     .map(policy =>
@@ -205,7 +246,7 @@ export function returnedGrantProblem(
   if (asked.length !== got.length || asked.some((entry, index) => entry !== got[index])) {
     return 'the returned effect, groups or resources differ from the ones sent';
   }
-  const declared = new Map(grant.permissionGroups.map(group => [group.id, group.name]));
+  const declared = new Map(named.map(group => [group.id, group.name]));
   for (const policy of returned) {
     for (const group of policy.permissionGroups) {
       if (declared.get(group.id) !== group.name) {
@@ -389,6 +430,25 @@ export class DeployTokenDO extends DurableObject<Env> {
       });
       return UNAVAILABLE;
     }
+    // A request for one Worker's own scope fails closed: the grant must map that Worker to a
+    // script tag and still declare the account-wide script group the mint replaces.
+    let scopedScript: { name: string; tag: string } | undefined;
+    if (input.script !== undefined) {
+      const tag = grant.scriptTags?.[input.script];
+      if (
+        tag === undefined ||
+        !grant.permissionGroups.some(
+          group => group.id === pins.scriptsWriteGroupId && group.scope === 'account'
+        )
+      ) {
+        console.error('sts: deploy token refused: the grant maps no script tag for this Worker', {
+          workload: caller.workload,
+          script: input.script,
+        });
+        return { status: 'refused', reason: 'script_not_allowed' };
+      }
+      scopedScript = { name: input.script, tag };
+    }
     const limited =
       this.#accountLimit(callStartedAt) ??
       (grant.maxPerRun === undefined
@@ -417,7 +477,7 @@ export class DeployTokenDO extends DurableObject<Env> {
       this.#ensureSweepScheduled(callStartedAt);
       // Should this instance stop during the creation, the alarm finds the row past its budget.
       await scheduleAlarmAt(this.ctx.storage, deadline);
-      return await this.#create(slot, caller, grant, accountId, deadline);
+      return await this.#create(slot, caller, grant, scopedScript, accountId, deadline);
     } finally {
       this.#creating.delete(slot);
     }
@@ -428,6 +488,7 @@ export class DeployTokenDO extends DurableObject<Env> {
     slot: number,
     caller: DeployTokenAuditCaller,
     grant: CloudflareDeployGrant,
+    scopedScript: { name: string; tag: string } | undefined,
     accountId: string,
     deadline: number
   ): Promise<DeployTokenMintResult> {
@@ -441,8 +502,9 @@ export class DeployTokenDO extends DurableObject<Env> {
       // caller's run limit counts. A transient manager or signer error must not spend the last one.
       return await this.#releaseCreation(slot);
     }
+    const pins = (this.constructor as typeof DeployTokenDO).cloudflareDeployPins;
     const name = this.#tokenName(caller.workload, caller.run.runId, slot);
-    const policies = deployTokenPolicies(accountId, grant);
+    const policies = deployTokenPolicies(accountId, grant, { scriptTag: scopedScript?.tag, pins });
     const notBefore = Date.now();
     const requestedExpiry = Date.parse(cloudflareTime(notBefore + grant.ttlSeconds * 1000));
     if (Date.now() >= deadline) {
@@ -504,7 +566,13 @@ export class DeployTokenDO extends DurableObject<Env> {
     ) {
       cause = 'expiry_mismatch';
     } else {
-      const problem = returnedGrantProblem(token.policies, policies, grant);
+      const problem = returnedGrantProblem(
+        token.policies,
+        policies,
+        scopedScript === undefined
+          ? grant.permissionGroups
+          : [...grant.permissionGroups, pins.perWorkerScriptsGroup]
+      );
       if (problem !== null) {
         console.error('sts: Cloudflare returned another grant than the one asked for', {
           workload: caller.workload,
@@ -525,9 +593,12 @@ export class DeployTokenDO extends DurableObject<Env> {
             tokenName: name,
             ttlSeconds: grant.ttlSeconds,
             expiresAt: token.expiresAt,
-            permissionGroups: grant.permissionGroups.map(group => group.id),
+            permissionGroups: policies.flatMap(policy =>
+              policy.permission_groups.map(group => group.id)
+            ),
             zones: grant.zones,
             intendedScripts: grant.intendedScripts,
+            ...(scopedScript === undefined ? {} : { script: scopedScript.name }),
           })
         );
         // The row is written; the token still goes back only while STS is waiting for it.

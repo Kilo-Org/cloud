@@ -5,20 +5,22 @@ import { CLOUDFLARE_FETCH_TIMEOUT_MS, DEPLOY_TOKEN_ROUTES_PER_ZONE_MAX } from '.
 export const CLOUDFLARE_API_BASE = 'https://api.cloudflare.com/client/v4';
 
 /**
- * One token policy as Cloudflare takes it: allow these permission groups on these resources.
+ * One token policy as Cloudflare takes it: allow these permission groups on these resources. A
+ * resource value is `*`, or, for a per-Worker group, a nested object keyed by the script's
+ * resource (`com.cloudflare.edge.worker.script.<tag>`).
  * https://developers.cloudflare.com/fundamentals/api/how-to/create-via-api/
  */
 export type CloudflareTokenPolicy = {
   effect: 'allow';
   permission_groups: { id: string }[];
-  resources: Record<string, '*'>;
+  resources: Record<string, '*' | Record<string, '*'>>;
 };
 
 /** One policy of a created token as Cloudflare returns it: every group with its name. */
 const ReturnedPolicySchema = z.object({
   effect: z.string(),
   permission_groups: z.array(z.object({ id: z.string().min(1), name: z.string().min(1) })).min(1),
-  resources: z.record(z.string(), z.string()),
+  resources: z.record(z.string(), z.union([z.string(), z.record(z.string(), z.string())])),
 });
 
 const CreatedTokenSchema = z.object({
@@ -79,7 +81,7 @@ const ListedRoutesSchema = z.object({
 export type ReturnedTokenPolicy = {
   effect: string;
   permissionGroups: { id: string; name: string }[];
-  resources: Record<string, string>;
+  resources: Record<string, string | Record<string, string>>;
 };
 
 /** What Cloudflare says about the token it made; never logged, `value` goes to the caller only. */

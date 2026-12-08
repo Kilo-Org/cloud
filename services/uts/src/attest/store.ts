@@ -1,6 +1,7 @@
 import type { UtsAttestationType, UtsEnvironment } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
+import { countEmailStartPlayDecode } from '../signin/rate-store';
 
 import {
   advanceAppAttestKey,
@@ -66,6 +67,12 @@ export type AttestationStore = {
   }): Promise<'registered' | 'key_known'>;
   /** Advances a registered key's sign counter; false when it did not increase. */
   advanceAppAttestKey(input: { keyId: Uint8Array; signCount: number }): Promise<boolean>;
+  /**
+   * Counts one Play Integrity decode of the unauthenticated email start against the project-wide
+   * daily budget; false once the day's decodes are spent (migration
+   * `email_start_play_decode_budget`).
+   */
+  countEmailStartPlayDecode(): Promise<boolean>;
 };
 
 /** Runs `work` with the attestation store of one identity-store connection. */
@@ -82,6 +89,7 @@ export function identityStoreAttestations(store: IdentityStore): AttestationStor
     appAttestKey: keyId => store.drizzle(db => readAppAttestKey(db, keyId)),
     registerAppAttestKey: input => store.transaction(tx => registerAppAttestKey(tx, input)),
     advanceAppAttestKey: input => store.transaction(tx => advanceAppAttestKey(tx, input)),
+    countEmailStartPlayDecode: () => store.drizzle(db => countEmailStartPlayDecode(db)),
 
     async exempt(input) {
       const row = await store.maybeOne(

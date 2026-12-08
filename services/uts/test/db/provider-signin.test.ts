@@ -8,6 +8,7 @@ import { maintainRows } from '../../src/audit/outbox';
 import { IdentityStore } from '../../src/db/client';
 import { openBrowserTierAGatePass } from '../../src/signin/gates-store';
 import { maintainProviderSignInRows } from '../../src/signin/providers/maintenance';
+import { countEmailStartPlayDecode } from '../../src/signin/rate-store';
 import {
   type FlowIntent,
   type FlowProvider,
@@ -58,6 +59,8 @@ const address = () => `${randomBytes(5).toString('hex')}@example.com`;
 beforeEach(async () => {
   // Every case starts with its own per-network start window; the cap has a test of its own.
   await owner.query('DELETE FROM uts.network_email_sign_in_starts');
+  await owner.query('DELETE FROM uts.network_email_start_attestations');
+  await owner.query('DELETE FROM uts.email_start_play_decode_budget');
 });
 
 const AuditRowSchema = z.object({ event_type: z.string(), event: z.unknown() });
@@ -1369,7 +1372,11 @@ describe('email sign-in', () => {
     // The 31st start of the /24, from another address of it, stores and sends nothing.
     const refusedAddress = address();
     const refused = await sendEmailFrom('192.0.2.200', refusedAddress);
-    expect(refused.result).toEqual({ outcome: 'rate_limited' });
+    expect(refused.result).toMatchObject({ outcome: 'rate_limited' });
+    if (refused.result.outcome === 'rate_limited') {
+      expect(refused.result.retryAfterSeconds).toBeGreaterThan(0);
+      expect(refused.result.retryAfterSeconds).toBeLessThanOrEqual(3600);
+    }
     expect(
       (await owner.query('SELECT 1 FROM uts.email_codes WHERE email = $1', [refusedAddress]))
         .rowCount
@@ -1396,6 +1403,64 @@ describe('email sign-in', () => {
     ).toEqual([{ starts: 1 }]);
   });
 
+  it('caps device-proof attempts apart from sends, so failed proofs never spend a browser email', async () => {
+    const signIn = identityStoreSignIn(new IdentityStore(app));
+    for (let round = 0; round < 30; round += 1) {
+      expect(await signIn(store => store.countEmailStartAttestationAttempt('203.0.113.9'))).toEqual({
+        allowed: true,
+      });
+    }
+    const capped = await signIn(store =>
+      store.countEmailStartAttestationAttempt('203.0.113.200')
+    );
+    expect(capped.allowed).toBe(false);
+    if (!capped.allowed) {
+      expect(capped.retryAfterSeconds).toBeGreaterThan(0);
+      expect(capped.retryAfterSeconds).toBeLessThanOrEqual(3600);
+    }
+    // The send window is untouched: a browser email from the same /24 still stores and mails.
+    expect((await sendEmailFrom('203.0.113.9', address())).result).toMatchObject({
+      outcome: 'stored',
+    });
+    expect(
+      (await owner.query('SELECT attempts FROM uts.network_email_start_attestations')).rows
+    ).toEqual([{ attempts: 30 }]);
+    await expect(
+      app.query('UPDATE uts.network_email_start_attestations SET attempts = 1')
+    ).rejects.toMatchObject({ code: '23514', constraint: 'sign_in_start_window' });
+  });
+
+  it('caps the project-wide daily Play Integrity budget and keeps its count one-way', async () => {
+    const countDecode = () =>
+      new IdentityStore(app).drizzle(tx => countEmailStartPlayDecode(tx));
+    await owner.query(
+      `INSERT INTO uts.email_start_play_decode_budget (budget_day, decodes)
+       VALUES ((now() at time zone 'utc')::date, 4999)`
+    );
+    expect(await countDecode()).toBe(true);
+    expect(await countDecode()).toBe(false);
+    expect(
+      (await owner.query('SELECT decodes FROM uts.email_start_play_decode_budget')).rows
+    ).toEqual([{ decodes: 5000 }]);
+    await expect(
+      app.query('UPDATE uts.email_start_play_decode_budget SET decodes = 1')
+    ).rejects.toMatchObject({ code: '23514', constraint: 'email_start_play_budget' });
+    // A new UTC day begins its own row at one.
+    await owner.query(
+      `UPDATE uts.email_start_play_decode_budget
+         SET budget_day = (now() at time zone 'utc')::date - 8`
+    );
+    expect(await countDecode()).toBe(true);
+    expect(
+      (
+        await owner.query(
+          `SELECT decodes FROM uts.email_start_play_decode_budget
+           WHERE budget_day = (now() at time zone 'utc')::date`
+        )
+      ).rows
+    ).toEqual([{ decodes: 1 }]);
+  });
+
   it('answers a capped network before it touches the address, so no limit row or code stop is written', async () => {
     const cappedEmail = address();
     const accountId = await accountWithEmail(cappedEmail);
@@ -1409,7 +1474,7 @@ describe('email sign-in', () => {
     for (let round = 0; round < 30; round += 1) {
       expect((await sendEmailFrom('192.0.2.10', address())).result.outcome).toBe('stored');
     }
-    expect((await sendEmailFrom('192.0.2.200', cappedEmail)).result).toEqual({
+    expect((await sendEmailFrom('192.0.2.200', cappedEmail)).result).toMatchObject({
       outcome: 'rate_limited',
     });
     const limits = await owner.query<{
@@ -1432,12 +1497,17 @@ describe('email sign-in', () => {
     expect(codes.rowCount).toBe(0);
   });
 
-  it('stops codes after 20 wrong entries in a day', async () => {
+  it('stops codes after 20 wrong entries in a day, answering the stop on the entry that activates it', async () => {
     const email = address();
+    const outcomes: string[] = [];
     for (let round = 0; round < 4; round += 1) {
       await sendEmail(email);
-      for (let entry = 0; entry < 5; entry += 1) await enter(email, '000000');
+      for (let entry = 0; entry < 5; entry += 1) {
+        outcomes.push((await enter(email, '000000')).result.outcome);
+      }
     }
+    expect(outcomes.slice(0, 19).every(outcome => outcome === 'invalid_code')).toBe(true);
+    expect(outcomes[19]).toBe('codes_stopped');
     const limits = await owner.query(
       `SELECT failures_in_day, status FROM uts.email_code_limits WHERE email_hash = $1`,
       [keyed('kilo-uts-email', email)]
@@ -1635,6 +1705,15 @@ describe('privileges and maintenance', () => {
        VALUES ('198.51.100.0/24', 3, now() - interval '2 hours'),
               ('203.0.113.0/24', 3, now() - interval '10 minutes')`
     );
+    await owner.query(
+      `INSERT INTO uts.network_email_start_attestations (client_network, attempts, window_started_at)
+       VALUES ('198.51.100.0/24', 3, now() - interval '2 hours'),
+              ('203.0.113.0/24', 3, now() - interval '10 minutes')`
+    );
+    await owner.query(
+      `INSERT INTO uts.email_start_play_decode_budget (budget_day, decodes)
+       VALUES ((now() at time zone 'utc')::date - 8, 5), ((now() at time zone 'utc')::date, 5)`
+    );
     const rows = await new IdentityStore(app).drizzle(tx => maintainProviderSignInRows(tx));
     expect(rows.map(row => row.kind)).toEqual([
       'sign_in_flows',
@@ -1642,6 +1721,8 @@ describe('privileges and maintenance', () => {
       'email_code_limits',
       'network_email_code_failures',
       'network_email_sign_in_starts',
+      'network_email_start_attestations',
+      'email_start_play_decode_budget',
       'sign_in_pending_signups',
     ]);
     const left = await owner.query(
@@ -1654,6 +1735,18 @@ describe('privileges and maintenance', () => {
        WHERE client_network IN ('198.51.100.0/24', '203.0.113.0/24')`
     );
     expect(starts.rows).toEqual([{ network: '203.0.113.0/24' }]);
+    const attestations = await owner.query(
+      `SELECT client_network::text AS network FROM uts.network_email_start_attestations
+       WHERE client_network IN ('198.51.100.0/24', '203.0.113.0/24')`
+    );
+    expect(attestations.rows).toEqual([{ network: '203.0.113.0/24' }]);
+    const budget = await owner.query(
+      `SELECT budget_day::text AS day FROM uts.email_start_play_decode_budget`
+    );
+    const today = await owner.query(
+      `SELECT ((now() at time zone 'utc')::date)::text AS day`
+    );
+    expect(budget.rows).toEqual(today.rows);
   });
 });
 

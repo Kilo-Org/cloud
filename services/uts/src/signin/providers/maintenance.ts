@@ -3,8 +3,10 @@ import type { UtsDb } from '../../db/client';
 import {
   emailCodeLimits,
   emailCodes,
+  emailStartPlayDecodeBudget,
   networkEmailCodeFailures,
   networkEmailSignInStarts,
+  networkEmailStartAttestations,
   signInFlows,
   signInPendingSignups,
 } from '../../db/schema';
@@ -88,12 +90,32 @@ export async function maintainProviderSignInRows(tx: UtsDb) {
     .where(
       inArray(s.id, tx.select({ id: s.id }).from(s).where(lt(s.expiresAt, hourAgo)).limit(batch))
     );
+  const a = networkEmailStartAttestations;
+  const attestations = await tx.delete(a).where(
+    and(
+      lte(a.windowStartedAt, hourAgo),
+      inArray(
+        a.clientNetwork,
+        tx
+          .select({ key: a.clientNetwork })
+          .from(a)
+          .where(lte(a.windowStartedAt, hourAgo))
+          .limit(batch)
+      )
+    )
+  );
+  const b = emailStartPlayDecodeBudget;
+  const budget = await tx
+    .delete(b)
+    .where(lt(b.budgetDay, sql`(now() at time zone 'utc')::date - 7`));
   return [
     { kind: 'sign_in_flows', deleted: flow.rowCount ?? 0 },
     { kind: 'sign_in_emails', deleted: email.rowCount ?? 0 },
     { kind: 'email_code_limits', deleted: limits.rowCount ?? 0 },
     { kind: 'network_email_code_failures', deleted: network.rowCount ?? 0 },
     { kind: 'network_email_sign_in_starts', deleted: starts.rowCount ?? 0 },
+    { kind: 'network_email_start_attestations', deleted: attestations.rowCount ?? 0 },
+    { kind: 'email_start_play_decode_budget', deleted: budget.rowCount ?? 0 },
     { kind: 'sign_in_pending_signups', deleted: pending.rowCount ?? 0 },
   ];
 }

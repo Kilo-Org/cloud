@@ -972,6 +972,85 @@ describe('SSO routes', () => {
     ]);
   });
 
+  it('links a cancelled hinted SSO start back to the SSO form, not the old session confirmation', async () => {
+    const state = 'S'.repeat(43);
+    const flowCookie = flowCookieName(await sha256(state));
+    const hinted = '/authorize?client_id=kilo-mobile&sso=true&domain=acme.com';
+    const { methods } = methodsWith({
+      readFlow: async () => ({
+        intent: 'sign_in',
+        returnTo: hinted,
+        connection: 'conn_1',
+        organization: 'org_1',
+        appOrganizationId: crypto.randomUUID(),
+      }),
+    });
+    const response = await handleSsoRequest(
+      new Request(
+        `${ISSUER}/signin/sso/callback?${new URLSearchParams({ error: 'access_denied', state })}`,
+        { headers: { Cookie: `${flowCookie}=${'B'.repeat(43)}` } }
+      ),
+      '/signin/sso/callback',
+      methods
+    );
+    expect(response?.status).toBe(400);
+    const html = (await response?.text()) ?? '';
+    const href = /<a href="([^"]+)" class="back-link">Back<\/a>/.exec(html)?.[1] ?? '';
+    const back = new URL(href.replaceAll('&amp;', '&'), ISSUER);
+    expect(back.pathname).toBe('/authorize');
+    expect(back.searchParams.get('sso')).toBe('true');
+    expect(back.searchParams.get('domain')).toBe('acme.com');
+  });
+
+  it('drops the sign-in hint only when a hinted SSO start completes', async () => {
+    const state = 'S'.repeat(43);
+    const flowCookie = flowCookieName(await sha256(state));
+    const hinted = '/authorize?client_id=kilo-mobile&sso=true&domain=acme.com';
+    const { methods } = methodsWith({
+      readFlow: async () => ({
+        intent: 'sign_in',
+        returnTo: hinted,
+        connection: null,
+        organization: null,
+        appOrganizationId: null,
+      }),
+      completeFlow: async () => ({
+        outcome: 'signed_in',
+        returnTo: hinted,
+        signedIn: {
+          sessionId: crypto.randomUUID(),
+          accountId: 'a',
+          accountCreated: false,
+          methodLinked: false,
+        },
+      }),
+    });
+    const response = await finishFlow(
+      new Request(`${ISSUER}/signin/oauth/google/callback`, {
+        headers: { Cookie: `${flowCookie}=${'B'.repeat(43)}` },
+      }),
+      methods,
+      'google',
+      state,
+      async () => ({
+        status: 'ok',
+        identity: {
+          subject: 'g-hint',
+          email: null,
+          emailProven: false,
+          workosConnectionId: null,
+          workosOrganizationId: null,
+        },
+      })
+    );
+    expect(response.status).toBe(303);
+    const location = new URL(response.headers.get('Location') ?? '/', ISSUER);
+    expect(location.pathname).toBe('/authorize');
+    expect(location.searchParams.get('client_id')).toBe('kilo-mobile');
+    expect(location.searchParams.has('sso')).toBe(false);
+    expect(location.searchParams.has('domain')).toBe(false);
+  });
+
   it('refuses a start posted from another site', async () => {
     const { methods, calls } = methodsWith({});
     const response = await handleSsoRequest(

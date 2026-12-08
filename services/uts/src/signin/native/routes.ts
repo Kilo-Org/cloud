@@ -43,6 +43,7 @@ import { requestNetwork } from '../network';
 import { anonymousWriteRefusal, anonymousWriteRetryAfter } from '../limits';
 import type { SignInAccess } from '../store';
 import { recipientAllowed, type SignInConfig } from '../providers/config';
+import type { EmailNetworkStartCount } from '../rate-store';
 import {
   IdTokenClaimsSchema,
   ProviderError,
@@ -133,6 +134,17 @@ function retryLater(retryAfterSeconds = 2): Response {
     {},
     { 'Retry-After': String(Math.max(1, Math.ceil(retryAfterSeconds))) }
   );
+}
+
+/** The seconds until the email start's daily decode budget resets, at the next UTC midnight. */
+function secondsUntilUtcMidnight(now = Date.now()): number {
+  const today = new Date(now);
+  const next = Date.UTC(
+    today.getUTCFullYear(),
+    today.getUTCMonth(),
+    today.getUTCDate() + 1
+  );
+  return Math.max(1, Math.ceil((next - now) / 1000));
 }
 
 async function readJson<Schema extends z.ZodType>(
@@ -634,22 +646,44 @@ export async function handleNativeEmailStart(
     if (!consumed) {
       return refusal('invalid_grant', 'the challenge is unknown, used or expired');
     }
-    // The network's durable 30 starts an hour are counted before the device proof and before mail:
-    // a capped network spends no Play Integrity decode and no message, and the start below passes
-    // `networkAlreadyCounted` so a request that passes counts once. A store failure here is
-    // retryable and left the proof unverified.
-    try {
-      const counted = await deps.signIn(store => store.countEmailNetworkStart(network.clientIp));
-      if (!counted) {
-        return refusal('rate_limited', 'too many sign-in emails', {}, { 'Retry-After': '3600' });
+    // The network's durable 30 device proofs an hour are counted before Play Integrity (migration
+    // `network_email_start_attestations`): a capped network spends no decode and no message, and
+    // this window is apart from the sends a verified start or the browser sign-in shares. A store
+    // failure here is retryable and left the proof unverified.
+    if (attestation.kind === 'verified' && proof !== undefined) {
+      let admitted: EmailNetworkStartCount;
+      try {
+        admitted = await deps.signIn(store =>
+          store.countEmailStartAttestationAttempt(network.clientIp)
+        );
+      } catch (error) {
+        return classifyFailure(error, 'native_email_attestation') === 'retryable'
+          ? retryLater()
+          : refusal('temporarily_unavailable', 'the device attestation could not be verified');
       }
-      if (attestation.kind === 'verified' && proof !== undefined) {
+      if (!admitted.allowed) {
+        return refusal(
+          'rate_limited',
+          'too many device attestations',
+          {},
+          { 'Retry-After': String(admitted.retryAfterSeconds) }
+        );
+      }
+      try {
         const verdict = await attestEmailStart({
           attestation: proof,
           challenge: read.challenge,
           deps: attestation.gate,
         });
         if (verdict === 'retryable') return retryLater();
+        if (verdict === 'rate_limited') {
+          return refusal(
+            'rate_limited',
+            'too many sign-in emails',
+            {},
+            { 'Retry-After': String(secondsUntilUtcMidnight()) }
+          );
+        }
         if (verdict === 'attestation_required') {
           return refusal(
             'attestation_required',
@@ -659,11 +693,11 @@ export async function handleNativeEmailStart(
         if (verdict === 'refused') {
           return refusal('invalid_grant', 'the device attestation was refused');
         }
+      } catch (error) {
+        return classifyFailure(error, 'native_email_attestation') === 'retryable'
+          ? retryLater()
+          : refusal('temporarily_unavailable', 'the device attestation could not be verified');
       }
-    } catch (error) {
-      return classifyFailure(error, 'native_email_attestation') === 'retryable'
-        ? retryLater()
-        : refusal('temporarily_unavailable', 'the device attestation could not be verified');
     }
     const linkToken = randomCredential();
     const linkHash = await sha256(linkToken);
@@ -682,7 +716,6 @@ export async function handleNativeEmailStart(
           binderHash: await sha256(binder),
           returnTo: UTS_SIGNED_IN_PATH,
           clientIp: network.clientIp,
-          networkAlreadyCounted: true,
         })
       );
     } catch (error) {
@@ -694,7 +727,12 @@ export async function handleNativeEmailStart(
       return refusal('sso_required', 'the address signs in through its organization');
     }
     if (stored.outcome === 'rate_limited') {
-      return refusal('rate_limited', 'too many sign-in emails', {}, { 'Retry-After': '3600' });
+      return refusal(
+        'rate_limited',
+        'too many sign-in emails',
+        {},
+        { 'Retry-After': String(stored.retryAfterSeconds) }
+      );
     }
     if (stored.outcome !== 'stored') {
       return refusal('rate_limited', 'too many sign-in emails', {}, { 'Retry-After': '600' });

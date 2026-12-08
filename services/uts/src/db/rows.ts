@@ -470,6 +470,17 @@ export const NetworkEmailSignInStartRowSchema = z.strictObject({
   window_started_at: timestamp,
 });
 
+export const NetworkEmailStartAttestationRowSchema = z.strictObject({
+  client_network: z.string(),
+  attempts: z.number().int(),
+  window_started_at: timestamp,
+});
+
+export const EmailStartPlayDecodeBudgetRowSchema = z.strictObject({
+  budget_day: timestamp,
+  decodes: z.number().int(),
+});
+
 export const PersonalAccessTokenRowSchema = z.strictObject({
   id: uuid,
   account_id: z.string(),
@@ -834,6 +845,8 @@ export const IDENTITY_STORE_TABLES = {
   network_user_code_failures: NetworkUserCodeFailureRowSchema,
   network_email_code_failures: NetworkEmailCodeFailureRowSchema,
   network_email_sign_in_starts: NetworkEmailSignInStartRowSchema,
+  network_email_start_attestations: NetworkEmailStartAttestationRowSchema,
+  email_start_play_decode_budget: EmailStartPlayDecodeBudgetRowSchema,
   personal_access_tokens: PersonalAccessTokenRowSchema,
   org_bot_keys: OrgBotKeyRowSchema,
   ci_trust_policies: CiTrustPolicyRowSchema,

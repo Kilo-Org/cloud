@@ -329,8 +329,9 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
         const started = await startNativeEmailSignIn(email);
         if (!started.withCode) {
           // Sign-in codes are stopped for this address: only the emailed link carries the
-          // sign-in, and that link completes on the browser sign-in page, not in the app.
-          setEmailErrorKey('authErrors.signupStepUp');
+          // sign-in, and that link completes on the browser sign-in page, not in the app. The
+          // copy names too many attempts, never an account that is still being created.
+          setEmailErrorKey('authErrors.tooManySignInAttempts');
           return false;
         }
         return true;
@@ -381,11 +382,12 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
           };
         }
         if (error instanceof MobileUtsError && error.code === 'codes_stopped') {
-          // Codes are stopped for the address: no new code arrives, so the emailed link or the
-          // browser sign-in is the way on, exactly as the start reports the same stop.
+          // Codes are stopped for the address: no new code arrives, so the options control (the
+          // emailed link and the browser sign-in) is the way on; the copy names no pending
+          // account creation.
           return {
             ok: false,
-            message: i18n.t('authErrors.signupStepUp'),
+            message: i18n.t('authErrors.tooManySignInAttempts'),
             recovery: 'options',
             deadEnd: true,
           };

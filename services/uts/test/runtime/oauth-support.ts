@@ -184,6 +184,9 @@ export const exemptOnlyStore: AttestationAccess = work =>
     advanceAppAttestKey: async () => {
       throw new Error('unexpected advanceAppAttestKey');
     },
+    countEmailStartPlayDecode: async () => {
+      throw new Error('unexpected countEmailStartPlayDecode');
+    },
   });
 
 /**

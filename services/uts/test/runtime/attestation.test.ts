@@ -78,6 +78,9 @@ function recordingStore(
     async advanceAppAttestKey() {
       throw new Error('unexpected advanceAppAttestKey');
     },
+    async countEmailStartPlayDecode() {
+      throw new Error('unexpected countEmailStartPlayDecode');
+    },
   };
   const access: AttestationAccess = work => work(store);
   return { access, claims, settles };
@@ -587,6 +590,9 @@ describe('token endpoint: kilo-mobile code exchange', () => {
         async advanceAppAttestKey() {
           throw new Error('unexpected advanceAppAttestKey');
         },
+        async countEmailStartPlayDecode() {
+          throw new Error('unexpected countEmailStartPlayDecode');
+        },
       });
     const { attestation } = await service(failing, async () => {
       throw new TypeError('decode crashed');
@@ -632,6 +638,9 @@ describe('token endpoint: kilo-mobile code exchange', () => {
         },
         async advanceAppAttestKey() {
           throw new Error('unexpected advanceAppAttestKey');
+        },
+        async countEmailStartPlayDecode() {
+          throw new Error('unexpected countEmailStartPlayDecode');
         },
       });
     const code = randomCredential();

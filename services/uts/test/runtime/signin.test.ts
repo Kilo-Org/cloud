@@ -1704,7 +1704,7 @@ describe('mobile browser hand-off hints', () => {
     expect(await result.response.text()).toContain('id="confirm-app"');
   });
 
-  it('shows the company SSO form over a live session, returning without the hint', async () => {
+  it('shows the company SSO form over a live session, keeping the hint for a failed start', async () => {
     const live = session(0);
     const handoff = signInHandoff(
       { ...fakeSignIn({ readSession: async () => live }).deps, methods: methodsWith(false, true) },
@@ -1722,9 +1722,12 @@ describe('mobile browser hand-off hints', () => {
     expect(html).not.toContain('id="confirm-app"');
     const returnTo = /<input type="hidden" name="return_to" value="([^"]+)"/.exec(html)?.[1];
     if (returnTo === undefined) throw new Error('no return target');
+    // A failed or cancelled start returns to this hinted request, so the form shows again; only a
+    // completed sign-in drops the hint (src/signin/flows.ts `completedReturnPath`).
     const returned = new URL(returnTo.replaceAll('&amp;', '&'), ORIGIN);
-    expect(returned.searchParams.has('sso')).toBe(false);
-    expect(returned.searchParams.has('domain')).toBe(false);
+    expect(returned.pathname).toBe('/authorize');
+    expect(returned.searchParams.get('sso')).toBe('true');
+    expect(returned.searchParams.get('domain')).toBe('acme.com');
   });
 
   it('keeps the ordinary page when the named provider is not served', async () => {

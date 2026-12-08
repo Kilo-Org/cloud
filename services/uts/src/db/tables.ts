@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm';
 import {
   boolean,
   check,
+  date,
   foreignKey,
   index,
   inet,
@@ -2286,6 +2287,56 @@ export const networkEmailSignInStarts = uts.table(
       sql`(client_network = (network(client_network))::inet)`
     ),
     check('network_email_sign_in_starts_starts_check', sql`((starts >= 1) AND (starts <= 30))`),
+  ]
+);
+
+/**
+ * The device-proof admission of the emails one client network starts an hour (migration
+ * `network_email_start_attestations`): the unauthenticated native start verifies one platform
+ * proof before mail, so each network may attempt at most 30 proofs an hour. It is separate from
+ * `network_email_sign_in_starts` so a failed proof never spends a send the Turnstile-guarded
+ * browser sign-in shares.
+ */
+export const networkEmailStartAttestations = uts.table(
+  'network_email_start_attestations',
+  {
+    clientNetwork: inet('client_network').primaryKey().notNull(),
+    attempts: smallint().notNull(),
+    windowStartedAt: timestamp('window_started_at', {
+      withTimezone: true,
+      mode: 'string',
+    }).notNull(),
+  },
+  table => [
+    index('network_email_start_attestations_window_idx').using('btree', table.windowStartedAt),
+    check(
+      'network_email_start_attestations_client_network_check',
+      sql`(client_network = (network(client_network))::inet)`
+    ),
+    check(
+      'network_email_start_attestations_attempts_check',
+      sql`((attempts >= 1) AND (attempts <= 30))`
+    ),
+  ]
+);
+
+/**
+ * The project-wide daily Play Integrity decodes the unauthenticated native email start may spend
+ * (migration `email_start_play_decode_budget`): Google's default 10,000 decodes a day are shared
+ * with `POST /token`'s own, so the start is held to at most half of them, whatever isolates serve
+ * it. `budget_day` is the UTC day the decodes were spent on.
+ */
+export const emailStartPlayDecodeBudget = uts.table(
+  'email_start_play_decode_budget',
+  {
+    budgetDay: date('budget_day', { mode: 'string' }).primaryKey().notNull(),
+    decodes: integer().notNull(),
+  },
+  table => [
+    check(
+      'email_start_play_decode_budget_decodes_check',
+      sql`((decodes >= 1) AND (decodes <= 5000))`
+    ),
   ]
 );
 

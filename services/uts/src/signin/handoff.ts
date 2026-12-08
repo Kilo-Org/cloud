@@ -444,9 +444,12 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
     }
     // A mobile app that named the company SSO form shows it first, even over a live session: the
     // app's own sheet asked for that identity, so reusing the session would sign in another. The
-    // form's return target drops the hint, so a completed SSO reaches the confirm page once.
+    // form returns to the hinted request, so a failed or cancelled start shows this form again
+    // rather than the old session's confirmation; only a completed sign-in drops the hint
+    // (`completedReturnPath`).
     const ssoFormHint =
       request.method === 'GET' && !explicitChoice && hint?.kind === 'sso' ? hint : null;
+    const hintedRequested = ssoFormHint === null ? null : `${url.pathname}${url.search}`;
     if (
       session === null ||
       !sessionIsFresh ||
@@ -471,12 +474,17 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       const requested = `${url.pathname}${url.search}`;
       const returnTo = returnPathOf(requested);
       if (returnTo !== requested) return tooLongSignInRequest();
+      const hintedReturnTo = hintedRequested === null ? undefined : returnPathOf(hintedRequested);
+      if (hintedRequested !== null && hintedReturnTo !== hintedRequested) {
+        return tooLongSignInRequest();
+      }
       const choices = signInChoices(
         deps.methods,
         request,
         returnTo,
         pending.signInHint?.kind === 'sso' ? pending.signInHint : undefined,
-        signUpMode ? 'signup' : undefined
+        signUpMode ? 'signup' : undefined,
+        hintedReturnTo
       );
       return { status: 'interaction', response: signInPage(choices) };
     }

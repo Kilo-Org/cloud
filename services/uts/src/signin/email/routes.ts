@@ -17,6 +17,7 @@ import {
   returnPathOf,
   signedInRedirect,
   signUpRedirect,
+  completedReturnPath,
   rateLimitedPage,
   upstreamFailurePage,
 } from '../flows';
@@ -282,8 +283,11 @@ export async function handleEmailRequest(
     const code = newCode();
     const { emailHash, codeHash } = await emailHashes(hashKey, email, code);
     let stored;
-    // Only the device page's sign-in returns with the tab's code.
-    const storedReturnTo = await emailReturnPath(hashKey, returnTo, form.get('device_code'));
+    // Only the device page's sign-in returns with the tab's code. The return target drops the
+    // sign-in hint: this email completes the sign-in, so the hinted SSO form must not follow it.
+    const storedReturnTo = completedReturnPath(
+      await emailReturnPath(hashKey, returnTo, form.get('device_code'))
+    );
     try {
       stored = await methods.store(async store =>
         store.startEmail({
@@ -302,7 +306,7 @@ export async function handleEmailRequest(
     }
     if (stored.outcome === 'rate_limited') {
       logSignInOutcome('email', null, stored.outcome);
-      return rateLimitedPage(3600, returnTo);
+      return rateLimitedPage(stored.retryAfterSeconds, returnTo);
     }
     if (stored.outcome !== 'stored') {
       logSignInOutcome('email', null, stored.outcome);

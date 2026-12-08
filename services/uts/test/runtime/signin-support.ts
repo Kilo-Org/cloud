@@ -48,6 +48,11 @@ export function fakeSignIn(implementation: Partial<SignInStore> = {}) {
       calls,
       implementation.countEmailNetworkStart
     ),
+    countEmailStartAttestationAttempt: recorded(
+      'countEmailStartAttestationAttempt',
+      calls,
+      implementation.countEmailStartAttestationAttempt
+    ),
     readAssertion: recorded('readAssertion', calls, implementation.readAssertion),
     completeSignIn: recorded('completeSignIn', calls, implementation.completeSignIn),
     completeStepUp: recorded('completeStepUp', calls, implementation.completeStepUp),

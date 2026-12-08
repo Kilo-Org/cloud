@@ -26,6 +26,7 @@ import {
   standInAppAttestDevice,
 } from '../../scripts/attest-standins';
 import { handleNativeSignInRequest, type NativeSignInDeps } from '../../src/signin/native/routes';
+import type { EmailNetworkStartCount } from '../../src/signin/rate-store';
 import type { SignInStore } from '../../src/signin/store';
 import type {
   ProviderSignInStore,
@@ -199,7 +200,8 @@ type KeyCall =
 /** An attestation store that records the key statements and reads the key it is given. */
 function keyStore(
   stored: AppAttestKey | null = null,
-  failure?: Error
+  failure?: Error,
+  decodeBudget = true
 ): {
   access: AttestationAccess;
   calls: KeyCall[];
@@ -229,6 +231,7 @@ function keyStore(
       if (failure !== undefined) throw failure;
       return true;
     },
+    countEmailStartPlayDecode: async () => decodeBudget,
   };
   return { access: work => work(store), calls };
 }
@@ -256,13 +259,17 @@ function emailStartDeps(options: {
   attestation: AttestationService;
   startEmail?: (input: StartEmailInput) => Promise<StartEmailResult>;
   mailer?: SignInMailer;
-  /** The network's start count; true unless the test caps the network or fails the statement. */
-  countNetworkStart?: () => Promise<boolean>;
+  /** The network's send count; allowed unless the test caps the network. */
+  countNetworkStart?: () => Promise<EmailNetworkStartCount>;
+  /** The network's device-proof count; allowed unless the test caps the network. */
+  countAttestation?: () => Promise<EmailNetworkStartCount>;
 }) {
   const challenges = emailChallengeStore();
   const signIn = fakeSignIn({
     ...challenges,
-    countEmailNetworkStart: options.countNetworkStart ?? (async () => true),
+    countEmailNetworkStart: options.countNetworkStart ?? (async () => ({ allowed: true })),
+    countEmailStartAttestationAttempt:
+      options.countAttestation ?? (async () => ({ allowed: true })),
   });
   const provider = fakeProviderStore({
     startEmail:
@@ -501,11 +508,11 @@ describe('native email sign-in', () => {
     expect(message.code).toMatch(/^\d{6}$/);
   });
 
-  it('answers a capped network as 429 before the proof or any mail', async () => {
+  it('answers a capped send network as 429 with its window left, and mails nothing', async () => {
     const sent: unknown[] = [];
-    const { deps, signIn, provider } = emailStartDeps({
+    const { deps, provider } = emailStartDeps({
       attestation: { kind: 'unattested_development', store: exemptOnlyStore },
-      countNetworkStart: async () => false,
+      startEmail: async () => ({ outcome: 'rate_limited', retryAfterSeconds: 1234 }),
       mailer: async message => {
         sent.push(message);
         return 'sent';
@@ -519,16 +526,15 @@ describe('native email sign-in', () => {
     );
     if (response === null) throw new Error('no native email start handler');
     expect(response.status).toBe(429);
-    expect(response.headers.get('Retry-After')).toBe('3600');
-    expect(signIn.calls.map(call => call.method)).toContain('countEmailNetworkStart');
+    expect(response.headers.get('Retry-After')).toBe('1234');
+    expect(provider.calls.filter(call => call.method === 'startEmail')).toHaveLength(1);
     expect(sent).toHaveLength(0);
-    expect(provider.calls).toHaveLength(0);
   });
 
-  it('answers a retryable 503 when the network count cannot be stored', async () => {
+  it('answers a retryable 503 when the send count cannot be stored', async () => {
     const { deps } = emailStartDeps({
       attestation: { kind: 'unattested_development', store: exemptOnlyStore },
-      countNetworkStart: async () => {
+      startEmail: async () => {
         throw storeFailure('retryable');
       },
     });
@@ -735,6 +741,80 @@ describe('native email start attestation', () => {
     expect(result).toMatchObject({ status: 400, body: { error: 'invalid_grant' } });
     expect(decodes).toBe(0);
     expect(provider.calls).toHaveLength(0);
+  });
+
+  it('answers a capped proof network as 429 before the decode or any send', async () => {
+    let decodes = 0;
+    const store = keyStore();
+    const service = await verifiedAttestation(store.access, async () => {
+      decodes += 1;
+      throw new Error('unexpected decode');
+    });
+    const { deps, provider, signIn } = emailStartDeps({
+      attestation: service.attestation,
+      countAttestation: async () => ({ allowed: false, retryAfterSeconds: 900 }),
+    });
+    const challenge = await issueEmailChallenge(deps);
+    const response = await handleNativeSignInRequest(
+      jsonRequest(
+        UTS_NATIVE_EMAIL_START_PATH,
+        emailStartBody(challenge, { type: 'play_integrity', proof: playIntegrityToken() })
+      ),
+      UTS_NATIVE_EMAIL_START_PATH,
+      deps
+    );
+    if (response === null) throw new Error('no native email start handler');
+    expect(response.status).toBe(429);
+    expect(response.headers.get('Retry-After')).toBe('900');
+    expect(decodes).toBe(0);
+    expect(signIn.calls.map(call => call.method)).toContain('countEmailStartAttestationAttempt');
+    expect(signIn.calls.map(call => call.method)).not.toContain('countEmailNetworkStart');
+    expect(provider.calls).toHaveLength(0);
+  });
+
+  it('answers 429 when the daily decode budget is spent, before any decode or send', async () => {
+    let decodes = 0;
+    const store = keyStore(null, undefined, false);
+    const service = await verifiedAttestation(store.access, async () => {
+      decodes += 1;
+      throw new Error('unexpected decode');
+    });
+    const { deps, provider } = emailStartDeps({ attestation: service.attestation });
+    const challenge = await issueEmailChallenge(deps);
+    const response = await handleNativeSignInRequest(
+      jsonRequest(
+        UTS_NATIVE_EMAIL_START_PATH,
+        emailStartBody(challenge, { type: 'play_integrity', proof: playIntegrityToken() })
+      ),
+      UTS_NATIVE_EMAIL_START_PATH,
+      deps
+    );
+    if (response === null) throw new Error('no native email start handler');
+    expect(response.status).toBe(429);
+    expect(Number(response.headers.get('Retry-After'))).toBeGreaterThan(0);
+    expect(decodes).toBe(0);
+    expect(provider.calls).toHaveLength(0);
+  });
+
+  it('never spends a send slot when the proof is refused', async () => {
+    const store = keyStore(null);
+    const service = await verifiedAttestation(store.access, unexpectedDecode);
+    const { deps, provider, signIn } = emailStartDeps({ attestation: service.attestation });
+    const challenge = await issueEmailChallenge(deps);
+    const device = await standInAppAttestDevice(service.ca, APP_ID);
+    const { clientDataHash } = await emailProofTarget(challenge.challenge);
+    const result = await call(
+      deps,
+      UTS_NATIVE_EMAIL_START_PATH,
+      emailStartBody(challenge, {
+        type: 'app_attest_assertion',
+        proof: await device.assert(clientDataHash),
+        key_id: device.keyId,
+      })
+    );
+    expect(result).toMatchObject({ status: 400, body: { error: 'attestation_required' } });
+    expect(signIn.calls.map(call => call.method)).not.toContain('countEmailNetworkStart');
+    expect(provider.calls.filter(call => call.method === 'startEmail')).toHaveLength(0);
   });
 
   it('answers a retryable 503 when the key statement cannot be stored', async () => {

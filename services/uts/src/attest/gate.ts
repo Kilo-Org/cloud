@@ -419,7 +419,9 @@ export type EmailStartAttestationOutcome =
   | 'attested'
   | 'attestation_required'
   | 'refused'
-  | 'retryable';
+  | 'retryable'
+  /** The project-wide daily Play Integrity decode budget is spent; the start mails nothing. */
+  | 'rate_limited';
 
 function logEmailStartRefusal(type: UtsAttestationType, reason: string): void {
   console.error(
@@ -450,11 +452,16 @@ export async function attestEmailStart(input: {
   }
   const target = await challengeOf(emailStartAttestationChallengeInput(input.challenge));
   if (proof.type === 'play_integrity') {
-    // The unauthenticated start's decodes are budgeted per isolate, so its traffic cannot spend
-    // the Google quota the code exchange's own decodes need.
+    // The unauthenticated start's decodes are budgeted per isolate (a minute) and, durably, per
+    // project and day (migration `email_start_play_decode_budget`): its traffic cannot spend the
+    // Google quota the code exchange's own decodes need, whatever isolates serve it.
     if (!emailStartPlayDecodeAllowed(deps.now())) {
-      logEmailStartRefusal(proof.type, 'decode_budget');
+      logEmailStartRefusal(proof.type, 'decode_window');
       return 'retryable';
+    }
+    if (!(await deps.store(store => store.countEmailStartPlayDecode()))) {
+      logEmailStartRefusal(proof.type, 'decode_budget');
+      return 'rate_limited';
     }
     const verdict = await verifyProof(proof, null, target, deps);
     if (verdict.kind === 'released') return 'retryable';

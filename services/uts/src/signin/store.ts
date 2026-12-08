@@ -17,7 +17,11 @@ import {
   recordPasskeyFailure,
   registerPasskey,
 } from './passkey/store';
-import { countEmailNetworkStart } from './rate-store';
+import {
+  type EmailNetworkStartCount,
+  countEmailNetworkStart,
+  countEmailStartAttestationAttempt,
+} from './rate-store';
 
 export type AuthMethod = (typeof AUTH_METHODS)[number];
 
@@ -262,12 +266,19 @@ export type SignInStore = {
   /** Consumes that challenge once; false when it is unknown, used or expired. */
   consumeEmailChallenge(input: { stateHash: Uint8Array; binderHash: Uint8Array }): Promise<boolean>;
   /**
-   * Counts one native email start of `clientIp`'s network; false when the network used its 30
-   * starts of the hour already (migration `network_email_sign_in_starts`). The native endpoint
-   * counts before the device proof, so a capped network spends no Play Integrity decode and no
-   * message.
+   * Counts one email start of `clientIp`'s network; refused once the network used its 30 starts
+   * of the hour already (migration `network_email_sign_in_starts`), with the seconds its window
+   * has left. The native endpoint reaches this only after the device proof passed, so a failed
+   * proof never spends a send.
    */
-  countEmailNetworkStart(clientIp: string | null): Promise<boolean>;
+  countEmailNetworkStart(clientIp: string | null): Promise<EmailNetworkStartCount>;
+  /**
+   * Counts one device-proof attempt of the unauthenticated native email start's network; refused
+   * once the network attempted 30 this hour already (migration
+   * `network_email_start_attestations`). Its own window, so a failed proof never spends a send a
+   * verified start or the browser sign-in shares.
+   */
+  countEmailStartAttestationAttempt(clientIp: string | null): Promise<EmailNetworkStartCount>;
   readAssertion(input: AssertionInput): Promise<AssertionRead>;
   completeSignIn(input: SignInInput): Promise<SignInResult>;
   completeStepUp(input: StepUpInput): Promise<StepUpResult>;
@@ -329,6 +340,8 @@ export function identityStoreSignIn(store: IdentityStore): SignInStore {
     createEmailChallenge: input => store.transaction(tx => createEmailChallenge(tx, input)),
     consumeEmailChallenge: input => store.transaction(tx => consumeEmailChallenge(tx, input)),
     countEmailNetworkStart: clientIp => store.drizzle(db => countEmailNetworkStart(db, clientIp)),
+    countEmailStartAttestationAttempt: clientIp =>
+      store.drizzle(db => countEmailStartAttestationAttempt(db, clientIp)),
     readAssertion: input => store.drizzle(db => readAssertion(db, input)),
     completeSignIn: input => store.transaction(tx => completeSignIn(tx, input)),
     completeStepUp: input => store.transaction(tx => completeStepUp(tx, input)),

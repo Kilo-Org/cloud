@@ -78,7 +78,8 @@ export function signInChoices(
   request: Request,
   returnTo: string,
   hint?: { domain: string | null },
-  mode?: 'signup'
+  mode?: 'signup',
+  ssoHintReturnTo?: string
 ): SignInChoices {
   const { settings, config } = methods;
   const ssoOn = settings.sso.status === 'on';
@@ -100,6 +101,7 @@ export function signInChoices(
           },
     sso: ssoOn,
     ...(hint !== undefined && ssoOn ? { ssoHint: { domain: hint.domain } } : {}),
+    ...(hint !== undefined && ssoOn && ssoHintReturnTo !== undefined ? { ssoHintReturnTo } : {}),
     device: null,
     lastUsed: lastMethodOf(request),
     ...(mode === undefined ? {} : { mode }),
@@ -158,6 +160,19 @@ export function returnPathOf(value: string | null): string {
       : url.pathname;
   }
   return url.pathname === UTS_AUTHORIZE_PATH ? `${url.pathname}${url.search}` : url.pathname;
+}
+
+/**
+ * Where a completed sign-in returns: the request's sign-in hint (`sso`, `domain`) is spent, so it
+ * is dropped. Only completion does this; a failed or cancelled start keeps the hinted request, so
+ * its form shows again instead of the old browser session's confirmation.
+ */
+export function completedReturnPath(path: string): string {
+  const url = new URL(path, 'https://issuer.invalid');
+  if (!url.searchParams.has('sso') && !url.searchParams.has('domain')) return path;
+  url.searchParams.delete('sso');
+  url.searchParams.delete('domain');
+  return `${url.pathname}${url.search}${url.hash}`;
 }
 
 export type NewFlow = {
@@ -400,9 +415,10 @@ export function refusalPage(refusal: SignInRefusal, returnTo: string | null): Re
 
 /** Too many anonymous sign-in starts from one network: 429 with `Retry-After`, and a way back. */
 export function rateLimitedPage(retryAfter: number, returnTo: string | null): Response {
+  // The window is an hour, not the minute the page used to promise: copy that fits both.
   const response = messagePage(
     'Sign in to Kilo',
-    'Too many sign-in attempts from your network. Wait a minute and try again.',
+    'Too many sign-in attempts from your network. Please wait and try again later.',
     429,
     returnTo
   );
@@ -704,8 +720,12 @@ async function startStoredFlow(
  * A callback that came back with `error` (the user cancelled, or the provider refused): the flow
  * expires unused, and the answer clears its binder cookie.
  */
-export async function cancelledFlowPage(state: string | null, message: string): Promise<Response> {
-  const response = messagePage('Sign in to Kilo', message, 400, null);
+export async function cancelledFlowPage(
+  state: string | null,
+  message: string,
+  back: string | null = null
+): Promise<Response> {
+  const response = messagePage('Sign in to Kilo', message, 400, back);
   if (state !== null && isRandomCredential(state)) {
     response.headers.append('Set-Cookie', clearedFlowCookie(flowCookieName(await sha256(state))));
   }
@@ -728,7 +748,8 @@ export async function finishFlow(
   state: string | null,
   identityOf: ((secrets: { verifier: string; nonce: string }) => Promise<IdentityResult>) | null
 ): Promise<Response> {
-  const cancelled = () => cancelledFlowPage(state, 'The single sign-on was not completed.');
+  const cancelled = (back: string | null = null) =>
+    cancelledFlowPage(state, 'The single sign-on was not completed.', back);
   if (state === null || !isRandomCredential(state))
     return identityOf === null ? cancelled() : refusalPage('invalid_state', null);
   const stateHash = await sha256(state);
@@ -747,7 +768,6 @@ export async function finishFlow(
     return withCleared(refusalPage('invalid_state', null));
   }
   const cliOrgSso = readCliOrgSsoBinder(binder);
-  if (identityOf === null && cliOrgSso === null) return cancelled();
   const binderHash = await sha256(binder);
   let flow;
   try {
@@ -755,7 +775,13 @@ export async function finishFlow(
   } catch (error) {
     return withCleared(unavailablePage(classifyFailure(error, 'signin_flow_read') === 'retryable'));
   }
-  if (flow === null) return withCleared(refusalPage('invalid_state', null));
+  // A cancelled callback (no identity) has no back target without its flow; an expired one gets
+  // the cancellation page exactly as before.
+  if (flow === null) {
+    return withCleared(
+      identityOf === null ? cancelled() : refusalPage('invalid_state', null)
+    );
+  }
   const sessionBeforeSso = cliOrgSso === null ? null : sessionCookieValue(request);
   if (cliOrgSso !== null && sessionBeforeSso === null) {
     return withCleared(refusalPage('invalid_state', null));
@@ -765,7 +791,7 @@ export async function finishFlow(
       cleared,
     ]);
   }
-  if (identityOf === null) return cancelled();
+  if (identityOf === null) return cancelled(plainReturnPath(flow.returnTo));
   const secrets = await flowSecrets(binder);
   const identity = await identityOf(secrets);
   if (identity.status === 'failed') {
@@ -931,11 +957,17 @@ export async function finishFlow(
         );
       }
       const back = continuedReturnPath(result.returnTo);
-      return signedInRedirect(sessionToken, back.returnTo, provider, [cleared, ...back.cookies]);
+      return signedInRedirect(sessionToken, completedReturnPath(back.returnTo), provider, [
+        cleared,
+        ...back.cookies,
+      ]);
     }
     case 'linked': {
       const back = continuedReturnPath(result.returnTo);
-      return redirectWithCookies(back.returnTo, [cleared, ...back.cookies]);
+      return redirectWithCookies(completedReturnPath(back.returnTo), [
+        cleared,
+        ...back.cookies,
+      ]);
     }
     case 'account_missing':
       return withCleared(refusalPage('link_required', plainReturnPath(result.returnTo)));

@@ -1360,7 +1360,10 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           ) {
             // The save changed no selection, but an enabled connection whose binding the
             // cutover left missing still needs one; the repair never fails the save.
-            await repairGitLabForgeGrantEnrollment(owner, ctx.user.id);
+            await repairGitLabForgeGrantEnrollment(
+              { type: 'org', id: input.organizationId },
+              ctx.user.id
+            );
           }
         }
 

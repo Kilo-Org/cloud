@@ -45,9 +45,10 @@ describe('migrateGitForgeGrant', () => {
     const grantId = randomUUID();
     fetchSpy.mockResolvedValue(Response.json({ grant_id: grantId }, { status: 201 }));
 
-    await expect(
-      migrateGitForgeGrant({ userId: USER, scopes: [SCOPE] })
-    ).resolves.toEqual({ kind: 'created', grantId });
+    await expect(migrateGitForgeGrant({ userId: USER, scopes: [SCOPE] })).resolves.toEqual({
+      kind: 'created',
+      grantId,
+    });
 
     expect(mockStsServiceTokenFrom).toHaveBeenCalledWith('https://sts.example.test', {
       audience: 'uts',

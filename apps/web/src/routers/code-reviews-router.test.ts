@@ -4720,7 +4720,8 @@ describe('personalReviewAgent.patchReviewConfig', () => {
     // The save changed no selection, but its enabled connection may still have
     // no readable `uts_forge_grant` binding; the repair never fails the save.
     expect(result.success).toBe(true);
-    expect(mockRepairGitLabForgeGrantEnrollment).toHaveBeenCalledExactlyOnceWith(
+    expect(mockRepairGitLabForgeGrantEnrollment).toHaveBeenCalledTimes(1);
+    expect(mockRepairGitLabForgeGrantEnrollment).toHaveBeenCalledWith(
       { type: 'user', id: testUser.id },
       testUser.id
     );

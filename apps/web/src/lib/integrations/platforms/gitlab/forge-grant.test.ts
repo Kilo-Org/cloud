@@ -156,7 +156,8 @@ it('mints through an injected server-side grant instead of a browser session', a
     .from(platform_integrations)
     .where(eq(platform_integrations.id, integrationId));
   expect(result).toBe('enrolled');
-  expect(createGrant).toHaveBeenCalledExactlyOnceWith({
+  expect(createGrant).toHaveBeenCalledTimes(1);
+  expect(createGrant).toHaveBeenCalledWith({
     scopes: ['git-token-service:gitlab.credentials.read'],
   });
   // The flag-gated backfill has no browser session, so enrolment must never reach for one.

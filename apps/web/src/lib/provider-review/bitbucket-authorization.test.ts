@@ -538,6 +538,7 @@ describe('fetchBitbucketWorkspaceAccessToken — release contract', () => {
             workflowGrantSubjectId: 'user_1',
           },
           createdByUserId: 'someone-else',
+          member: true,
         },
       ];
 

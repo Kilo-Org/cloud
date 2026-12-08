@@ -8,9 +8,9 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { and, eq, inArray } from 'drizzle-orm';
 import type { OrganizationAccess } from '@kilocode/web-shared/lib/admin/support-access';
 import type { Owner } from '@/lib/integrations/core/types';
-import {
+import type {
   getGitHubAppCredentials,
-  type GitHubAppType,
+  GitHubAppType,
 } from '@/lib/integrations/platforms/github/app-selector';
 import type { UpsertPlatformIntegrationResult } from '@/lib/integrations/db/platform-integrations';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
@@ -202,24 +202,43 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => {
   };
 });
 
+const mockGetGitHubAppCredentials = jest.fn<typeof getGitHubAppCredentials>();
+
 jest.mock('@/lib/integrations/platforms/github/app-selector', () => ({
-  getGitHubAppCredentials: jest.fn(),
+  getGitHubAppCredentials: (...args: Parameters<typeof getGitHubAppCredentials>) =>
+    mockGetGitHubAppCredentials(...args),
   getGitHubAppTypeForOrganization: (organizationId: string | null) =>
     mockGetGitHubAppTypeForOrganization(organizationId),
 }));
 
-const mockGetGitHubUserAuthorizationStatus = jest.fn();
-const mockCreateGitHubUserAuthorizationState = jest.fn();
+type AuthorizationStatus = {
+  authorizationId: string | null;
+  credentialVersion: number | null;
+  githubLogin: string | null;
+  revokedAt: string | null;
+  credentialSource: 'github_app' | 'provided_token' | null;
+  expiresAt: string | null;
+  connected: boolean;
+  revoked: boolean;
+  grantBound: boolean;
+};
+
+const mockGetGitHubUserAuthorizationStatus = jest.fn<
+  (kiloUserId: string) => Promise<AuthorizationStatus>
+>();
+const mockCreateGitHubUserAuthorizationState = jest.fn<
+  (userId: string, expected: unknown) => Promise<{ state: string; codeChallenge: string }>
+>();
 
 jest.mock('@/lib/integrations/platforms/github/user-authorization', () => ({
-  getGitHubUserAuthorizationStatus: (...args: unknown[]) =>
-    mockGetGitHubUserAuthorizationStatus(...args),
+  getGitHubUserAuthorizationStatus: (kiloUserId: string) =>
+    mockGetGitHubUserAuthorizationStatus(kiloUserId),
   disconnectGitHubUserAuthorization: jest.fn(),
 }));
 
 jest.mock('@/lib/integrations/platforms/github/user-authorization-state', () => ({
-  createGitHubUserAuthorizationState: (...args: unknown[]) =>
-    mockCreateGitHubUserAuthorizationState(...args),
+  createGitHubUserAuthorizationState: (userId: string, expected: unknown) =>
+    mockCreateGitHubUserAuthorizationState(userId, expected),
 }));
 
 jest.mock('@/lib/integrations/github/install-state', () => ({
@@ -1360,9 +1379,24 @@ describe('githubAppsRouter organization pending installation cancel', () => {
 describe('githubAppsRouter user authorization', () => {
   const liveAuthorizationId = '00000000-0000-4000-8000-000000000010';
 
+  function authorizationStatus(overrides: Partial<AuthorizationStatus> = {}): AuthorizationStatus {
+    return {
+      authorizationId: liveAuthorizationId,
+      credentialVersion: 3,
+      githubLogin: 'octocat',
+      revokedAt: null,
+      credentialSource: 'github_app',
+      expiresAt: null,
+      connected: true,
+      revoked: false,
+      grantBound: true,
+      ...overrides,
+    };
+  }
+
   beforeEach(() => {
     jest.clearAllMocks();
-    jest.mocked(getGitHubAppCredentials).mockResolvedValue({
+    mockGetGitHubAppCredentials.mockResolvedValue({
       appId: '1',
       privateKey: 'synthetic-private-key',
       clientId: 'github-client-id',
@@ -1373,12 +1407,7 @@ describe('githubAppsRouter user authorization', () => {
   });
 
   it('returns the status read verbatim, including the grant binding', async () => {
-    const status = {
-      authorizationId: liveAuthorizationId,
-      credentialVersion: 3,
-      connected: true,
-      grantBound: false,
-    };
+    const status = authorizationStatus({ grantBound: false });
     mockGetGitHubUserAuthorizationStatus.mockResolvedValue(status);
     const caller = createCaller({ user: { id: 'personal-user', is_admin: false } as User });
 
@@ -1386,12 +1415,9 @@ describe('githubAppsRouter user authorization', () => {
   });
 
   it('starts a reconnect for a live connection that never bound a grant', async () => {
-    mockGetGitHubUserAuthorizationStatus.mockResolvedValue({
-      authorizationId: liveAuthorizationId,
-      credentialVersion: 3,
-      connected: true,
-      grantBound: false,
-    });
+    mockGetGitHubUserAuthorizationStatus.mockResolvedValue(
+      authorizationStatus({ grantBound: false })
+    );
     mockCreateGitHubUserAuthorizationState.mockResolvedValue({
       state: 'synthetic-state',
       codeChallenge: 'synthetic-challenge',
@@ -1408,12 +1434,7 @@ describe('githubAppsRouter user authorization', () => {
   });
 
   it('refuses a second account while the live connection keeps its grant', async () => {
-    mockGetGitHubUserAuthorizationStatus.mockResolvedValue({
-      authorizationId: liveAuthorizationId,
-      credentialVersion: 3,
-      connected: true,
-      grantBound: true,
-    });
+    mockGetGitHubUserAuthorizationStatus.mockResolvedValue(authorizationStatus());
     const caller = createCaller({ user: { id: 'personal-user', is_admin: false } as User });
 
     await expect(caller.connectUserAuthorization()).rejects.toMatchObject({
@@ -1424,12 +1445,16 @@ describe('githubAppsRouter user authorization', () => {
   });
 
   it('connects a first account that has no authorization yet', async () => {
-    mockGetGitHubUserAuthorizationStatus.mockResolvedValue({
-      authorizationId: null,
-      credentialVersion: null,
-      connected: false,
-      grantBound: false,
-    });
+    mockGetGitHubUserAuthorizationStatus.mockResolvedValue(
+      authorizationStatus({
+        authorizationId: null,
+        credentialVersion: null,
+        githubLogin: null,
+        credentialSource: null,
+        connected: false,
+        grantBound: false,
+      })
+    );
     mockCreateGitHubUserAuthorizationState.mockResolvedValue({
       state: 'synthetic-state',
       codeChallenge: 'synthetic-challenge',

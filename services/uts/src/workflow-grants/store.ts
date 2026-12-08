@@ -294,12 +294,7 @@ export async function migrateGitForgeGrant(
     const [member] = await tx
       .select({ role: orgMemberships.role })
       .from(orgMemberships)
-      .where(
-        and(
-          eq(orgMemberships.orgId, input.org),
-          eq(orgMemberships.accountId, input.accountId)
-        )
-      );
+      .where(and(eq(orgMemberships.orgId, input.org), eq(orgMemberships.accountId, input.accountId)));
     if (member === undefined) return { outcome: 'org_denied' };
     role = member.role;
   }
@@ -408,8 +403,7 @@ async function revokeBitbucketGrant(tx: UtsDb, input: BitbucketRevocation, codeR
 export function identityStoreWorkflowGrants(store: IdentityStore): WorkflowGrantStore {
   return {
     create: input => store.transaction(tx => createWorkflowGrant(tx, input, false)),
-    migrateGitForgeGrant: input =>
-      store.transaction(tx => migrateGitForgeGrant(tx, input)),
+    migrateGitForgeGrant: input => store.transaction(tx => migrateGitForgeGrant(tx, input)),
     mint: input =>
       store.transaction<MintWorkflowTokenResult>(async tx => {
         const { workload, scope, purposes, lifetimeSeconds } = input;

@@ -17,10 +17,18 @@ import type { enrollSelectedGitLabProjects as EnrollSelectedGitLabProjects } fro
 import type { reconcileWebOrganizationMemberships as ReconcileWebOrganizationMemberships } from '@kilocode/web-shared/lib/uts-bff/web-membership-reconciliation';
 import { runGitForgeGrantsBackfill } from './git-forge-grants';
 
-const mockMigrateGitForgeGrant = jest.fn<typeof MigrateGitForgeGrant>();
-const mockEnrollSelectedGitLabProjects = jest.fn<typeof EnrollSelectedGitLabProjects>();
-const mockReconcileWebOrganizationMemberships =
-  jest.fn<typeof ReconcileWebOrganizationMemberships>();
+const mockMigrateGitForgeGrant = jest.fn<
+  ReturnType<typeof MigrateGitForgeGrant>,
+  Parameters<typeof MigrateGitForgeGrant>
+>();
+const mockEnrollSelectedGitLabProjects = jest.fn<
+  ReturnType<typeof EnrollSelectedGitLabProjects>,
+  Parameters<typeof EnrollSelectedGitLabProjects>
+>();
+const mockReconcileWebOrganizationMemberships = jest.fn<
+  ReturnType<typeof ReconcileWebOrganizationMemberships>,
+  Parameters<typeof ReconcileWebOrganizationMemberships>
+>();
 const mockGitForgeUtsConnection = jest.fn(async () => ({
   environment: 'production' as const,
   issuer: 'https://uts.example.test',
@@ -28,9 +36,7 @@ const mockGitForgeUtsConnection = jest.fn(async () => ({
 }));
 
 jest.mock('@/lib/integrations/platforms/git-forge-grants', () => ({
-  ...jest.requireActual<Record<string, unknown>>(
-    '@/lib/integrations/platforms/git-forge-grants'
-  ),
+  ...jest.requireActual<Record<string, unknown>>('@/lib/integrations/platforms/git-forge-grants'),
   migrateGitForgeGrant: (...args: Parameters<typeof MigrateGitForgeGrant>) =>
     mockMigrateGitForgeGrant(...args),
   gitForgeUtsConnection: () => mockGitForgeUtsConnection(),

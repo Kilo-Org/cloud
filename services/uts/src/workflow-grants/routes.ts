@@ -442,15 +442,26 @@ export async function handleWorkflowGrantMigrateGitForgeRequest(
         'Retry-After': String(check.retryAfterSeconds),
       });
     case 'workload_refused':
+      // The environment refuses this workload on this route (the migration is production-only):
+      // a named `web` token does not make the refusal a pass.
+      console.warn(
+        JSON.stringify({
+          event: 'uts.internal.workload_refused',
+          scope: UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE,
+          workload: check.workload,
+        })
+      );
+      return jsonResponse({ error: 'access_denied' }, 403);
     case 'verified':
       break;
   }
-  if (check.workload !== FORGE_WORKLOAD) {
+  const workload = check.workload;
+  if (workload !== FORGE_WORKLOAD) {
     console.warn(
       JSON.stringify({
         event: 'uts.internal.workload_refused',
         scope: UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE,
-        workload: check.workload,
+        workload,
       })
     );
     return jsonResponse({ error: 'access_denied' }, 403);
@@ -478,7 +489,7 @@ export async function handleWorkflowGrantMigrateGitForgeRequest(
         accountId: body.data.user_id,
         scopes: body.data.scopes,
         org: orgId,
-        migratedByWorkload: check.workload,
+        migratedByWorkload: workload,
       })
     );
   } catch (error) {

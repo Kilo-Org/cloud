@@ -55,10 +55,12 @@ export type GitForgeBackfillCounts = {
   remaining: number;
 };
 
-export type GitForgeGrantsBackfillSummary = Record<
-  GitForgeBackfillPlatform,
-  GitForgeBackfillCounts
->;
+export type GitForgeGrantsBackfillSummary = {
+  github: GitForgeBackfillCounts;
+  bitbucketWorkspace: GitForgeBackfillCounts;
+  bitbucketCodeReview: GitForgeBackfillCounts;
+  gitlab: GitForgeBackfillCounts;
+};
 
 export type GitForgeGrantsBackfillBatchSizes = {
   github?: number;
@@ -519,11 +521,7 @@ async function runBitbucketCodeReviewBackfill(input: {
           .from(platform_integrations)
           .where(eq(platform_integrations.id, row.integrationId))
           .for('update');
-        if (
-          !current ||
-          current.integrationStatus !== 'active' ||
-          current.workspaceUuid === null
-        ) {
+        if (!current || current.integrationStatus !== 'active' || current.workspaceUuid === null) {
           return false;
         }
         const [existing] = await tx

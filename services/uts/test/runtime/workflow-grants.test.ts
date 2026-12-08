@@ -225,17 +225,14 @@ function mintRequest(body: unknown, token: string | null): Request {
 }
 
 function migrationRequest(body: unknown, token: string | null): Request {
-  return new Request(
-    `${config.endpoints.issuer}${UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_PATH}`,
-    {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        ...(token === null ? {} : { authorization: `Bearer ${token}` }),
-      },
-      body: JSON.stringify(body),
-    }
-  );
+  return new Request(`${config.endpoints.issuer}${UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_PATH}`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      ...(token === null ? {} : { authorization: `Bearer ${token}` }),
+    },
+    body: JSON.stringify(body),
+  });
 }
 
 const productionConfig: UtsConfig = {
@@ -759,15 +756,24 @@ describe('POST /internal/workflow-grants/migrate-git-forge', () => {
 
   it('refuses a staging caller, another workload and a scope outside git-forge', async () => {
     const store = recordingGrants();
+    const stagingConfig: UtsConfig = {
+      ...config,
+      environment: 'staging',
+      endpoints: UTS_ENDPOINTS.staging,
+    };
     const stagingDeps = migrationDeps({
-      config,
-      callers: deployedStsCallers(config, createExecutionContext(), () => stsJwks).serviceTokens,
+      config: stagingConfig,
+      callers: deployedStsCallers(stagingConfig, createExecutionContext(), () => stsJwks)
+        .serviceTokens,
       grants: store.access,
     });
     const staging = await handleWorkflowGrantMigrateGitForgeRequest(
       migrationRequest(
-        migrated([...UTS_GIT_FORGE_GRANT_SCOPES]),
-        await stsToken(WORKLOAD, UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE)
+        migrated(['git-token-service:gitlab.credentials.read']),
+        await stsToken(WORKLOAD, UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE, {
+          environment: 'staging',
+          issuer: STS_ISSUERS.staging,
+        })
       ),
       stagingDeps
     );
@@ -794,7 +800,7 @@ describe('POST /internal/workflow-grants/migrate-git-forge', () => {
   });
 
   it('maps the store refusals and hides the route while the workflow policies are off', async () => {
-    const body = migrated([...UTS_GIT_FORGE_GRANT_SCOPES], ORG);
+    const body = migrated(['git-token-service:gitlab.credentials.read']);
     const token = await productionMigrationToken();
     const refusals: MigrateGitForgeGrantResult[] = [
       { outcome: 'org_denied' },
@@ -854,7 +860,7 @@ describe('POST /internal/workflow-grants/migrate-git-forge', () => {
     );
     expect(malformed.status).toBe(400);
     const unavailable = await handleWorkflowGrantMigrateGitForgeRequest(
-      migrationRequest(migrated([...UTS_GIT_FORGE_GRANT_SCOPES]), token),
+      migrationRequest(migrated(['git-token-service:gitlab.credentials.read']), token),
       migrationDeps({ grants: null })
     );
     expect(unavailable.status).toBe(503);

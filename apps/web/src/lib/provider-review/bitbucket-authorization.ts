@@ -409,7 +409,8 @@ export async function fetchBitbucketWorkspaceAccessToken(input: {
       input.userId,
       input.organizationId,
       body,
-      utsBearer
+      utsBearer,
+      { unenrolledFallback }
     );
     response = await fetch(
       `${GIT_TOKEN_SERVICE_API_URL}${

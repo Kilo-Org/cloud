@@ -180,7 +180,8 @@ describe('getGitHubUserAccessToken', () => {
       'kilo-user-1',
       undefined,
       expect.any(String),
-      undefined
+      undefined,
+      { unenrolledFallback: true }
     );
   });
 

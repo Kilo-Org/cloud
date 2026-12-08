@@ -45,6 +45,7 @@ const claims = z.strictObject({
   scope: z.string(),
   env: StsEnvironmentSchema,
   body_sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  fallback: z.literal('unenrolled').optional(),
   iat: date,
   exp: date,
 });
@@ -85,7 +86,14 @@ export function toUnenrolledGitTokenPath(route: GitTokenRoute): string {
   return `${UNENROLLED_GIT_TOKEN_ROUTE_PREFIX}/${route.slice('/internal/'.length)}`;
 }
 export type GitAssertionActor = { kiloUserId: string; organizationId?: string };
-type Binding = { route: GitTokenRoute; environment: z.infer<typeof StsEnvironmentSchema> };
+type Binding = {
+  route: GitTokenRoute;
+  environment: z.infer<typeof StsEnvironmentSchema>;
+  /** Signed by a Web fallback call; canonical calls never set it. */
+  fallback?: 'unenrolled';
+  /** Required by the receiver for the route family it admitted. */
+  expectedFallback?: 'unenrolled';
+};
 type SigningKey = { kid: string; key: CryptoKey };
 type VerifyingKeys = ReadonlyMap<string, CryptoKey>;
 
@@ -128,6 +136,7 @@ export async function signGitUserAssertion(
     env: binding.environment,
     scope: STS_GIT_TOKEN_SERVICE_ROUTES[binding.route].scope,
     body_sha256: await sha256GitRequestBody(bytes),
+    ...(binding.fallback === undefined ? {} : { fallback: binding.fallback }),
     iat: now,
     exp: now + LIFETIME_SECONDS,
   });
@@ -140,7 +149,7 @@ export async function verifyGitUserAssertion(
   token: string,
   keys: VerifyingKeys,
   binding: Binding
-): Promise<{ actor: GitAssertionActor; bodyDigest: string; expiresAt: number }> {
+): Promise<{ actor: GitAssertionActor; bodyDigest: string; expiresAt: number } | null> {
   if (token.length > 2048) throw new Error('Invalid Git assertion size');
   const { kid } = protectedHeader.parse(decodeProtectedHeader(token));
   const key = keys.get(kid);
@@ -160,6 +169,9 @@ export async function verifyGitUserAssertion(
     parsed.exp - parsed.iat > LIFETIME_SECONDS
   )
     throw new Error('Invalid Git assertion binding');
+  // The route family is part of the signed proof: a fallback assertion cannot be replayed on a
+  // canonical route, and a canonical assertion cannot be replayed on a fallback route.
+  if ((parsed.fallback ?? undefined) !== binding.expectedFallback) return null;
   return {
     actor: { kiloUserId: parsed.sub, organizationId: parsed.org },
     bodyDigest: parsed.body_sha256,

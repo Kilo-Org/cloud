@@ -424,7 +424,8 @@ async function callBitbucketCodeReviewTokenService<Result>(
       options.actorUserId,
       options.organizationId,
       requestBody,
-      utsBearer
+      utsBearer,
+      { unenrolledFallback }
     );
     response = await fetch(
       `${GIT_TOKEN_SERVICE_API_URL}${

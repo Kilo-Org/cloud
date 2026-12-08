@@ -151,7 +151,8 @@ async function callTokenService(
       userId,
       undefined,
       requestBody,
-      utsBearer
+      utsBearer,
+      { unenrolledFallback }
     );
     response = await fetch(
       `${GIT_TOKEN_SERVICE_API_URL}${unenrolledFallback ? toUnenrolledGitTokenPath(path) : path}`,

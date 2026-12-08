@@ -382,7 +382,8 @@ describe('fetchBitbucketWorkspaceAccessToken — release contract', () => {
         releaseInput.userId,
         'org_1',
         expect.any(String),
-        'uts-workflow-token'
+        'uts-workflow-token',
+        { unenrolledFallback: false }
       );
       expect(fetchMock.mock.calls[0][1].headers.Authorization).toBeUndefined();
     });
@@ -430,7 +431,8 @@ describe('fetchBitbucketWorkspaceAccessToken — release contract', () => {
         'user_1',
         'org_1',
         expect.any(String),
-        undefined
+        undefined,
+        { unenrolledFallback: true }
       );
       expect(fetchMock.mock.calls[0][0]).toBe(
         'https://token-service.example.com/internal/unenrolled/bitbucket/workspace-access-token'

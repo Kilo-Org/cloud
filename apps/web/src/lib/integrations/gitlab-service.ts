@@ -8,7 +8,7 @@ import {
   platform_oauth_credentials,
 } from '@kilocode/db/schema';
 import { fenceInstallationWorkGrants } from '@kilocode/db/unattended-work-grants';
-import { eq, and, isNull } from 'drizzle-orm';
+import { eq, and, isNull, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import {
   GITLAB_PROJECT_NOT_IN_CACHE_MESSAGE,
@@ -73,6 +73,7 @@ import {
 import {
   ProjectCredentialReplacedError,
   deleteStoredProjectCredential,
+  markStoredProjectCredentialUnusable,
   readGitLabAccountId,
   retireStoredProjectCredential,
   type StoredProjectCredential,
@@ -1293,17 +1294,60 @@ async function provisionGitLabProjectAccessToken(
       if (rotatedToken?.token) {
         // Keep persistence outside the provider fallback so a version conflict fails closed.
         assertLeaseOwned?.();
-        const rotatedVersion = await updateStoredProjectAccessToken(
-          integration,
-          projectIdStr,
-          rotatedToken,
-          {
-            credentialId: storedCredential.credentialId,
-            credentialVersion: storedCredential.credentialVersion,
-          },
-          assertLeaseOwned,
-          unenrolledFence
-        );
+        let rotatedVersion: { credentialId: string; credentialVersion: number };
+        try {
+          rotatedVersion = await updateStoredProjectAccessToken(
+            integration,
+            projectIdStr,
+            rotatedToken,
+            {
+              credentialId: storedCredential.credentialId,
+              credentialVersion: storedCredential.credentialVersion,
+            },
+            assertLeaseOwned,
+            unenrolledFence
+          );
+        } catch (error) {
+          // GitLab's rotation already revoked the stored token and returned the replacement. A
+          // refused persistence leaves it live and unstored, so settle it here and retire only the
+          // exact stale local generation.
+          try {
+            await revokeProjectAccessToken(userToken, projectId, rotatedToken.id, instanceUrl);
+          } catch (revokeError) {
+            logExceptInTest(
+              '[getOrCreateProjectAccessToken] Failed to revoke an unpersisted rotated token',
+              {
+                projectId,
+                tokenId: rotatedToken.id,
+                error: revokeError instanceof Error ? revokeError.message : String(revokeError),
+              }
+            );
+          }
+          try {
+            await markStoredProjectCredentialUnusable({
+              integrationId: integration.id,
+              projectId: projectIdStr,
+              credential: {
+                credentialId: storedCredential.credentialId,
+                credentialVersion: storedCredential.credentialVersion,
+              },
+              reason: 'rotated_unpersisted',
+            });
+          } catch (markError) {
+            // A newer credential replaced the stale generation first: leave that newer row alone.
+            if (!(markError instanceof ProjectCredentialReplacedError)) {
+              logExceptInTest(
+                '[getOrCreateProjectAccessToken] Failed to retire an unpersisted rotation',
+                {
+                  projectId,
+                  tokenId: rotatedToken.id,
+                  error: markError instanceof Error ? markError.message : String(markError),
+                }
+              );
+            }
+          }
+          throw error;
+        }
 
         logExceptInTest('[getOrCreateProjectAccessToken] Token rotated successfully', {
           projectId,
@@ -1498,19 +1542,15 @@ async function updateStoredProjectAccessToken(
     authorizedAccountId,
   });
   const validatedAt = new Date().toISOString();
+  const ownerLockKey = `agent-config:${owner.type}:${owner.id}:gitlab:code_review`;
 
   return db.transaction(async tx => {
-    const currentMetadata = await readGitLabMetadataInTransaction(tx, integration.id);
-    // The integration lifecycle lock is held: a holder that lost its recovery claim must not
-    // overwrite the row the new holder owns.
-    assertLeaseOwned?.();
-    const currentProviderBaseUrl = normalizeInstanceUrl(
-      readOptionalMetadataString(currentMetadata, 'gitlab_instance_url')
+    // Same order as `enrollGitLabForgeGrant` and the agent-config writers: the advisory config
+    // lock first, then the integration row. A config save or enrollment cannot commit between the
+    // eligibility read below and the credential write.
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtextextended(${ownerLockKey}, 0))`
     );
-    const currentIntegrationType = readOptionalMetadataString(currentMetadata, 'auth_type');
-    if (currentProviderBaseUrl !== providerBaseUrl || currentIntegrationType !== integrationType) {
-      throw new Error('GitLab integration changed while storing project credential');
-    }
     const [currentIntegration] = await tx
       .select({
         platform_account_id: platform_integrations.platform_account_id,
@@ -1525,7 +1565,18 @@ async function updateStoredProjectAccessToken(
           eq(platform_integrations.platform, PLATFORM.GITLAB)
         )
       )
-      .limit(1);
+      .for('update');
+    // The integration lifecycle lock is held: a holder that lost its recovery claim must not
+    // overwrite the row the new holder owns.
+    assertLeaseOwned?.();
+    const currentMetadata = await readGitLabMetadataInTransaction(tx, integration.id);
+    const currentProviderBaseUrl = normalizeInstanceUrl(
+      readOptionalMetadataString(currentMetadata, 'gitlab_instance_url')
+    );
+    const currentIntegrationType = readOptionalMetadataString(currentMetadata, 'auth_type');
+    if (currentProviderBaseUrl !== providerBaseUrl || currentIntegrationType !== integrationType) {
+      throw new Error('GitLab integration changed while storing project credential');
+    }
     if (!currentIntegration || readGitLabAccountId(currentIntegration) !== authorizedAccountId) {
       throw new Error('GitLab integration changed while storing project credential');
     }

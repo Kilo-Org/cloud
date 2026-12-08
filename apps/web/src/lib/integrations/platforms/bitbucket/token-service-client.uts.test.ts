@@ -216,7 +216,8 @@ it.each(operations)(
       bot,
       organizationId,
       expect.any(String),
-      undefined
+      undefined,
+      { unenrolledFallback: true }
     );
     expect(fetchSpy.mock.calls[0]?.[0]).toBe(
       `https://git-token-service.example.test/internal/unenrolled/${operation.path.slice(

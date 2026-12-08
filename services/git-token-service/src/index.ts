@@ -1993,7 +1993,9 @@ export default {
       return new Response(null, { status: 405, headers: privateNoStoreHeaders });
     }
 
-    const admission = await admitGitAssertion(request, env, path, ctx);
+    const admission = await admitGitAssertion(request, env, path, ctx, {
+      unenrolledFallback: isUnenrolledFallbackRoute,
+    });
     if (admission.kind === 'refused') {
       if (path === BITBUCKET_WORKSPACE_ACCESS_TOKEN_PATH) {
         admission.response.headers.set('Cache-Control', 'no-store');

@@ -117,6 +117,7 @@ export async function markStoredProjectCredentialUnusable(input: {
   integrationId: string;
   projectId: string;
   credential: ProjectCredentialRef;
+  reason?: 'account-changed' | 'rotated_unpersisted';
 }): Promise<void> {
   const validatedAt = new Date().toISOString();
   await db.transaction(async tx => {
@@ -141,7 +142,7 @@ export async function markStoredProjectCredentialUnusable(input: {
     }
     const providerMetadata = GitLabProjectAccessTokenMetadataSchema.parse({
       ...GitLabProjectAccessTokenMetadataSchema.parse(row.provider_metadata),
-      unusableReason: 'account-changed',
+      unusableReason: input.reason ?? 'account-changed',
     });
     const updated = await tx
       .update(platform_access_token_credentials)

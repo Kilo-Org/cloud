@@ -4540,6 +4540,106 @@ describe('GitLab encrypted credential persistence', () => {
       );
     expect(stored?.credential_version).toBe(initialCredential?.credential_version);
     expect(stored?.token_encrypted).toBe(initialCredential?.token_encrypted);
+    expect(stored?.provider_metadata).toMatchObject({ unusableReason: 'rotated_unpersisted' });
+    expect(mockRevokeProjectAccessToken).toHaveBeenCalledWith(
+      'glpat-primary-token',
+      42,
+      910,
+      'https://gitlab.com'
+    );
+  });
+
+  it('serializes the credential write behind the agent-config lock', async () => {
+    const user = await insertTestUser();
+    const connected = await connectWithPAT(
+      { type: 'user', id: user.id },
+      'glpat-primary-token',
+      'https://gitlab.com',
+      user.id
+    );
+    await db.insert(agent_configs).values({
+      owned_by_user_id: user.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      created_by: user.id,
+      is_enabled: true,
+      config: { repository_selection_mode: 'selected', selected_repository_ids: [42] },
+    });
+    const [integration] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+
+    const lockKey = `agent-config:user:${user.id}:gitlab:code_review`;
+    const holding = Promise.withResolvers<void>();
+    const releaseHolder = Promise.withResolvers<void>();
+    const holder = db.transaction(async tx => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`);
+      holding.resolve();
+      await releaseHolder.promise;
+      // Commit the deselection only after this transaction holds the config lock.
+      await tx
+        .update(agent_configs)
+        .set({
+          config: { repository_selection_mode: 'selected', selected_repository_ids: [43] },
+        })
+        .where(eq(agent_configs.owned_by_user_id, user.id));
+    });
+    await holding.promise;
+
+    const pending = getOrCreateProjectAccessToken(integration, 42, { userId: user.id });
+    const abort = new AbortController();
+    const waitingForLock = (async () => {
+      const deadline = Date.now() + 5000;
+      while (!abort.signal.aborted && Date.now() < deadline) {
+        const waiting = await db.execute(sql`
+          SELECT 1 FROM pg_locks
+          WHERE locktype = 'advisory' AND NOT granted
+            AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+        `);
+        if (waiting.rows.length > 0) return 'waiting';
+        await setImmediate();
+      }
+      return 'timeout';
+    })();
+    let progress: string;
+    try {
+      progress = await Promise.race([
+        waitingForLock,
+        pending.then(
+          () => 'completed',
+          () => 'completed'
+        ),
+      ]);
+    } finally {
+      abort.abort();
+      await waitingForLock;
+      releaseHolder.resolve();
+    }
+    await holder;
+
+    expect(progress).toBe('waiting');
+    await expect(pending).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+      message: GITLAB_RECONNECT_REQUIRED_MESSAGE,
+    });
+    expect(mockRevokeProjectAccessToken).toHaveBeenCalledWith(
+      'glpat-primary-token',
+      42,
+      777,
+      'https://gitlab.com'
+    );
+    await expect(
+      db
+        .select()
+        .from(platform_access_token_credentials)
+        .where(
+          and(
+            eq(platform_access_token_credentials.platform_integration_id, connected.integration.id),
+            eq(platform_access_token_credentials.provider_resource_id, '42')
+          )
+        )
+    ).resolves.toEqual([]);
   });
 
   it('keeps explicit enrollment provisioning outside the runtime fallback fence', async () => {

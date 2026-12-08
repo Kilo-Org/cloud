@@ -1153,6 +1153,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     markRetryable(
       this.prototype.getSnapshotValidatorStatus,
       this.prototype.getAllocationState,
+      this.prototype.isLogUploadAuthorized,
       this.prototype.getProviderRuntime,
       this.prototype.getWorkspaceSnapshotRecovery,
       this.prototype.getWrapperId,

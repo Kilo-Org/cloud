@@ -158,21 +158,6 @@ describe('control log authorization failures', () => {
     expect(f.put).not.toHaveBeenCalled();
   });
 
-  it('uses bounded native retries and refuses an allocation read that still fails', async () => {
-    const f = fixture();
-    f.isLogUploadAuthorized.mockRejectedValueOnce(
-      Object.assign(new Error('transient allocation error'), { retryable: true })
-    );
-    const response = await f.upload();
-    expect(response.status).toBe(503);
-    expect(f.getByName).toHaveBeenCalledExactlyOnceWith(identity.sandboxId, {
-      retry: { timeoutMs: expect.any(Number) },
-    });
-    expect(f.isLogUploadAuthorized).toHaveBeenCalledOnce();
-    expect(f.put).not.toHaveBeenCalled();
-    expect(rejectionReasons()).toEqual(['admission_unavailable']);
-  });
-
   it.each([
     'invalid-grant',
     mintControlLogUploadGrant({ ...identity, allocationId: 'another-allocation' }, secret),

@@ -14,6 +14,7 @@ import {
   CONTROL_FINAL_LOG_ARCHIVE_NAME,
   CONTROL_LOG_ARCHIVE_NAME,
 } from '../../src/shared/control-diagnostics.js';
+import { isRegisteredRetryable } from '../../src/utils/retryable-registry.js';
 
 /** The denied-upload diagnostics the Sandbox DO emits, observed directly. */
 const diagnostics = vi.hoisted(() => ({
@@ -120,6 +121,19 @@ afterEach(async () => {
 });
 
 describe('control log allocation revocation', () => {
+  it('registers the final archive allocation read, but not the quota write, for native retry', async () => {
+    const f = await fixture('stopping');
+    const retryable = await runInDurableObject(f.stub, instance => ({
+      allocationRead: isRegisteredRetryable(Reflect.get(instance, 'isLogUploadAuthorized')),
+      quotaWrite: isRegisteredRetryable(Reflect.get(instance, 'reserveLogUpload')),
+    }));
+    expect(retryable).toEqual({ allocationRead: true, quotaWrite: false });
+
+    const upload = f.upload(uploads[1], uploads[1].body, CONTROL_FINAL_LOG_ARCHIVE_NAME);
+    expect((await upload.response).status).toBe(204);
+    expect(await (await env.R2_BUCKET.get(upload.key))?.text()).toBe(uploads[1].body);
+  });
+
   it('rejects unknown allocations and identities belonging to another sandbox', async () => {
     const f = await fixture();
     const unknownSandboxId = `sbx_log_${crypto.randomUUID()}`;

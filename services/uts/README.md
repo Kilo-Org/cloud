@@ -1963,6 +1963,11 @@ config's connection limit changes the var in the same deploy. Staging and produc
 start without a valid var; development may leave it out (cap 100).
 
 Staging and production bind the primary, PAT lookup, import and replica configs in `wrangler.jsonc`.
+Production additionally binds `IDENTITY_STORE_OPERATOR`, the cache-disabled config whose login
+`uts_kid_revoker_a` inherits the `uts_kid_revoker` capability role of migration 0048: only the
+emergency key removal (`POST /internal/keys/revoke-kid`) reads it, and that route answers 503
+`operator_store_unconfigured` while the binding is absent (staging, which has no `uts_kid_revoker`
+cluster roles, stays unbound).
 `test/repo` fails a deployed block whose Hyperdrive bindings differ from
 `IDENTITY_STORE_HYPERDRIVE` in `test/repo/worker-configs.ts`, or that names a local connection
 string. Apply a new migration to both stores before the deploy that needs it.

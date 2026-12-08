@@ -175,6 +175,10 @@
     { "binding": "IDENTITY_STORE_PAT", "id": "f041609cd77043d7b81bdd9265f46cec" },
     { "binding": "IDENTITY_STORE_IMPORT", "id": "2aae2941dad84879ba75a7a03057c718" },
     { "binding": "IDENTITY_STORE_REPLICA", "id": "4194e3ece2b442e381ec6d82f9bc0dcf" },
+    // The emergency signing-key removal's own primary config: `uts_kid_revoker_a` (cache
+    // disabled) inheriting the `uts_kid_revoker` capability role of 0048. Without it the route
+    // answers 503 `operator_store_unconfigured` before a signer removes anything.
+    { "binding": "IDENTITY_STORE_OPERATOR", "id": "124aebc4100a4237a10ecdb44ff70264" },
   ],
   "env": {
     "staging": {

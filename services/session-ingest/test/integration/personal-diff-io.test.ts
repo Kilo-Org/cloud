@@ -241,18 +241,20 @@ it('refuses to commit a replay key that cleanup already retired', async () => {
       'retired:ingest/source'
     );
   });
-  await expect(
-    stub.ingestScoped(
-      [{ type: 'session_diff', orgId: null, data: [] }],
-      kiloUserId,
-      id,
-      1,
-      Date.now(),
-      null,
-      { session_diff: key },
-      { uploadKey: 'upload' }
-    )
-  ).rejects.toThrow(/retired/);
+  await runInDurableObject(stub, async instance => {
+    await expect(
+      instance.ingestScoped(
+        [{ type: 'session_diff', orgId: null, data: [] }],
+        kiloUserId,
+        id,
+        1,
+        Date.now(),
+        null,
+        { session_diff: key },
+        { uploadKey: 'upload' }
+      )
+    ).rejects.toThrow(/retired/);
+  });
 });
 
 it('rejects a replay reference after cleanup removed its tracking row', async () => {
@@ -269,12 +271,12 @@ it('rejects a replay reference after cleanup removed its tracking row', async ()
   await env.SESSION_INGEST_R2.delete(source);
   await runInDurableObject(stub, async (instance, state) => {
     state.storage.sql.exec(
-      'INSERT INTO ingest_meta (key, value) VALUES (?, ?)',
+      'INSERT OR REPLACE INTO ingest_meta (key, value) VALUES (?, ?)',
       `replayStagedAt/${key}`,
       String(Date.now() - 11 * 60_000)
     );
     state.storage.sql.exec(
-      'INSERT INTO ingest_meta (key, value) VALUES (?, ?)',
+      'INSERT OR REPLACE INTO ingest_meta (key, value) VALUES (?, ?)',
       'replayCleanupAt',
       String(Date.now() - 1)
     );
@@ -287,18 +289,20 @@ it('rejects a replay reference after cleanup removed its tracking row', async ()
     ),
   ]);
   expect(tracked[0]?.count).toBe(0);
-  await expect(
-    stub.ingestScoped(
-      [{ type: 'session_diff', orgId: null, data: [] }],
-      kiloUserId,
-      id,
-      1,
-      Date.now(),
-      null,
-      { session_diff: key },
-      { uploadKey: 'upload' }
-    )
-  ).rejects.toThrow(/retired/);
+  await runInDurableObject(stub, async instance => {
+    await expect(
+      instance.ingestScoped(
+        [{ type: 'session_diff', orgId: null, data: [] }],
+        kiloUserId,
+        id,
+        1,
+        Date.now(),
+        null,
+        { session_diff: key },
+        { uploadKey: 'upload' }
+      )
+    ).rejects.toThrow(/retired/);
+  });
 });
 
 it('stops re-arming the sweep for a live diff whose source expired', async () => {

@@ -253,7 +253,8 @@ function createProvider(
       // An organization's upstream has no use for the user and session ids Kilo adds. This runs
       // after `extra_body`, so the fields it removes always stay removed.
       removeTrackingIds(body);
-      if (!route.sendPromptCacheKey) delete body.prompt_cache_key;
+      // Only Chat Completions and Responses define the field.
+      if (!route.sendPromptCacheKey || request.kind === 'messages') delete body.prompt_cache_key;
       switch (route.requestFormat) {
         case 'standard':
         case 'full-url':

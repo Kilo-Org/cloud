@@ -484,6 +484,15 @@ describe('createByokPrivateProviderDirectProvider', () => {
     }
   });
 
+  it('never sends a prompt cache key over Messages, where it means nothing', async () => {
+    const request = messagesRequest();
+    Object.assign(request.body, { prompt_cache_key: 'client-key' });
+
+    const { body } = await transform(definition({ send_prompt_cache_key: true }), request);
+
+    expect(body).not.toHaveProperty('prompt_cache_key');
+  });
+
   it('drops metadata.user_id and the metadata it leaves empty', async () => {
     const { body } = await transform(definition(), messagesRequest());
     expect(body).not.toHaveProperty('metadata');

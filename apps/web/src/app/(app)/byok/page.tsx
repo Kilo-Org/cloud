@@ -35,8 +35,8 @@ export default function PersonalBYOKPage() {
           <OpenAiChatGptCardView status={undefined} />
         ) : null}
         <ClaudeBillingCard />
-        <ByokKiloCreditsFallbackCard />
         <BYOKKeysManager />
+        <ByokKiloCreditsFallbackCard />
       </div>
     </PageLayout>
   );

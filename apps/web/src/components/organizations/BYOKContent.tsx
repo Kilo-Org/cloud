@@ -97,7 +97,6 @@ export function BYOKContent({
           >
             <ClaudeBillingCard organizationId={organizationId} scope="organization" />
           </ConnectionSection>
-          <ByokKiloCreditsFallbackCard organizationId={organizationId} canEdit={hasPermission} />
           {hasPermission ? (
             <>
               <ConnectionSection
@@ -125,6 +124,7 @@ export function BYOKContent({
               </AlertDescription>
             </Alert>
           ) : null}
+          <ByokKiloCreditsFallbackCard organizationId={organizationId} canEdit={hasPermission} />
         </div>
       </div>
     </OrganizationContextProvider>

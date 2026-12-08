@@ -11,7 +11,10 @@ import { signInWithMethod } from '../../src/signin/identity-settlement';
 import { StatementFeedEntriesSchema } from '../../src/revocation/entries';
 import { type SubjectStore, type SyncRow, identityStoreSubjects } from '../../src/subjects/store';
 import { TestDatabase, insertGatePass } from './harness';
-import { mirrorSsoAuthority } from './sso-stub';
+import { AuthorityFixture } from './sso-stub';
+
+/** The in-memory organization authority each store in this file reads. */
+const authorityFixture = new AuthorityFixture();
 
 let db: TestDatabase;
 let owner: pg.Client;
@@ -32,7 +35,7 @@ beforeAll(async () => {
     undefined,
     false,
     {
-      sso: mirrorSsoAuthority(owner),
+      sso: authorityFixture.sso,
     }
   );
   importer = identityStoreSubjects(
@@ -41,7 +44,7 @@ beforeAll(async () => {
     undefined,
     false,
     {
-      sso: mirrorSsoAuthority(owner),
+      sso: authorityFixture.sso,
     }
   );
 });

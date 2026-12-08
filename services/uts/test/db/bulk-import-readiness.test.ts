@@ -15,7 +15,10 @@ import { accountImportDeps, subjectDeps } from '../../src/subjects/deps';
 import { importContinuityFor } from '../../src/subjects/import-continuity';
 import { handleInternalRequest } from '../../src/subjects/routes';
 import { TestDatabase } from './harness';
-import { mirrorStsAuthority } from './sso-stub';
+import { AuthorityFixture } from './sso-stub';
+
+/** The in-memory organization authority each store in this file reads. */
+const authorityFixture = new AuthorityFixture();
 
 let database: TestDatabase;
 let heartbeatGeneration = 0;
@@ -33,7 +36,7 @@ afterAll(async () => {
 it('only admits bulk with live scoped authority and rejects unqualified snapshots before any write', async () => {
   const context: WaitUntil = { waitUntil() {} };
   const owner = await database.connectAsOwner();
-  const { binding: stsBinding, standIn } = mirrorStsAuthority(owner);
+  const { binding: stsBinding, standIn } = authorityFixture.sts();
   vi.spyOn(globalThis, 'fetch').mockImplementation(standIn);
   const config: UtsConfig = {
     environment: 'production',
@@ -153,34 +156,18 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
     body: { outcome: 'refused', error: 'unverified_primary_email' },
   });
   const org = randomUUID();
-  await owner.query(
-    "INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'required', 1)",
-    [org]
-  );
-  await owner.query(
-    "INSERT INTO uts.sso_domains (org_id, domain, status, verified_at) VALUES ($1, 'company.test', 'verified', now())",
-    [org]
-  );
+  await authorityFixture.policy(org, 'required');
+  await authorityFixture.domain(org, 'company.test');
   expect(await post(importPath, fixture('member@company.test'), importScope)).toEqual({
     status: 409,
     body: { outcome: 'refused', error: 'sso_authority_mismatch' },
   });
   const workosOrg = `org_${randomUUID()}`;
   const workosConnection = `conn_${randomUUID().replaceAll('-', '')}`;
-  await owner.query(
-    `INSERT INTO uts.sso_connections (org_id, workos_organization_id, workos_connection_id)
-     VALUES ($1, $2, $3)`,
-    [org, workosOrg, workosConnection]
-  );
+  await authorityFixture.connection(org, { workosConnectionId: workosConnection, workosOrganizationId: workosOrg });
   const otherOrg = randomUUID();
-  await owner.query(
-    "INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'optional', 1)",
-    [otherOrg]
-  );
-  await owner.query(
-    "INSERT INTO uts.sso_domains (org_id, domain, status, verified_at) VALUES ($1, 'other.test', 'verified', now())",
-    [otherOrg]
-  );
+  await authorityFixture.policy(otherOrg, 'optional');
+  await authorityFixture.domain(otherOrg, 'other.test');
   const workos = {
     ...fixture('member@other.test'),
     verified_identities: [
@@ -219,12 +206,8 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
     status: 200,
     body: { account_id: workos.app_user_id, outcome: 'imported' },
   });
-  // The import leaves organization membership to Web: the mirror keeps no row to copy.
-  const membership = await owner.query(
-    'SELECT org_id, role FROM uts.org_memberships WHERE account_id = $1',
-    [workos.app_user_id]
-  );
-  expect(membership.rows).toEqual([]);
+  // The import leaves organization membership to Web: UTS keeps no membership to copy.
+  expect(authorityFixture.membershipsOf(workos.app_user_id)).toEqual([]);
 
   for (const lockType of ['advisory', 'transactionid'] as const) {
     const renewed = heartbeat();
@@ -334,7 +317,7 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
 it('reads one request-scoped registration for the admitted bulk receiver', async () => {
   const context: WaitUntil = { waitUntil() {} };
   const owner = await database.connectAsOwner();
-  const { binding: stsBinding, standIn } = mirrorStsAuthority(owner);
+  const { binding: stsBinding, standIn } = authorityFixture.sts();
   vi.spyOn(globalThis, 'fetch').mockImplementation(standIn);
   const config: UtsConfig = {
     environment: 'production',
@@ -435,7 +418,7 @@ it('reads one request-scoped registration for the admitted bulk receiver', async
 it('keeps the GitLab legacy path on bulk until the registry names GitLab', async () => {
   const context: WaitUntil = { waitUntil() {} };
   const owner = await database.connectAsOwner();
-  const { binding: stsBinding, standIn } = mirrorStsAuthority(owner);
+  const { binding: stsBinding, standIn } = authorityFixture.sts();
   vi.spyOn(globalThis, 'fetch').mockImplementation(standIn);
   const config: UtsConfig = {
     environment: 'production',

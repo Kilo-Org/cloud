@@ -18,7 +18,10 @@ import { type SubjectStore, identityStoreSubjects } from '../../src/subjects/sto
 import { identityStoreTickets } from '../../src/tickets/store';
 import { revokedWidgetGrants } from '../../src/widget-grant-status';
 import { TestDatabase, insertAccount, insertDeviceSession, sqlStateOf } from './harness';
-import { mirrorAuthorityPorts } from './sso-stub';
+import { AuthorityFixture } from './sso-stub';
+
+/** The in-memory organization authority each store in this file reads. */
+const authorityFixture = new AuthorityFixture();
 
 /**
  * The home-widget exchange (migration 0024) through the Worker's own statement
@@ -35,7 +38,7 @@ beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
   app = await db.connect('uts_app_a');
-  grants = identityStoreGrants(new IdentityStore(app), mirrorAuthorityPorts(owner));
+  grants = identityStoreGrants(new IdentityStore(app), authorityFixture.ports);
 });
 afterAll(() => db.drop());
 
@@ -151,10 +154,7 @@ async function auditTypes(accountId: string) {
 }
 
 async function member(accountId: string, orgId: string) {
-  await owner.query(
-    `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 1)`,
-    [orgId, accountId]
-  );
+  await authorityFixture.member(accountId, orgId, 'member');
 }
 
 const refresh = (grantId: string, token: string, jkt: Buffer, scopes: string[] | null = null) =>
@@ -436,7 +436,7 @@ describe('the home-widget exchange', () => {
   it('refuses a ticket from a widget grant, which the app grant still mints', async () => {
     const parent = await appGrant();
     const widget = await issuedWidget(parent);
-    const tickets = identityStoreTickets(new IdentityStore(app), mirrorAuthorityPorts(owner));
+    const tickets = identityStoreTickets(new IdentityStore(app), authorityFixture.ports);
     const ticket = (grantId: string, token: string) =>
       tickets.issue({
         environment,
@@ -503,10 +503,7 @@ describe('the home-widget exchange in an organization', () => {
     ).toEqual({ outcome: 'org_denied' });
     const ssoOrg = randomUUID();
     await member(parent.accountId, ssoOrg);
-    await owner.query(
-      `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'required', 1)`,
-      [ssoOrg]
-    );
+    await authorityFixture.policy(ssoOrg, 'required');
     expect(
       await grants.exchangeHomeWidget(widgetExchange(parent, { orgId: ssoOrg }).input)
     ).toEqual({ outcome: 'org_denied' });

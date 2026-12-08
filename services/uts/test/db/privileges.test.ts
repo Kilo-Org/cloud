@@ -71,10 +71,6 @@ const APP_SELECT_TABLES = [
   'third_party_consents',
   'notices',
   'accounts',
-  'sso_connections',
-  'sso_domains',
-  'org_sso_policies',
-  'org_memberships',
   'secret_crud_confirmations',
 ];
 
@@ -252,7 +248,6 @@ const UPDATE_COLUMN: Partial<Record<string, string>> = {
   known_networks: 'network_key',
   sign_ins: 'new_device',
   notices: 'created_at',
-  org_sso_policies: 'enforcement',
   web_authority_readiness: 'fresh_until',
   session_ingest_runtime_parents: 'expires_at',
   retired_sandbox_sessions: 'retired_at',
@@ -289,27 +284,10 @@ const AUTHORITY_COLUMN_GRANTS = {
       'credential_recovery_required',
     ],
   },
-  sso_connections: {
-    INSERT: ['org_id', 'workos_connection_id', 'workos_organization_id'],
-    UPDATE: ['org_id', 'workos_organization_id', 'status', 'updated_at'],
-  },
-  sso_domains: { INSERT: ['org_id', 'domain', 'status', 'verified_at'] },
-  org_sso_policies: {
-    INSERT: ['org_id', 'enforcement', 'event_version', 'updated_at'],
-    UPDATE: ['enforcement', 'event_version', 'updated_at'],
-  },
-  org_memberships: {
-    INSERT: ['org_id', 'account_id', 'role', 'status', 'removed_at', 'event_version'],
-    UPDATE: ['account_id', 'role', 'status', 'removed_at', 'event_version', 'updated_at'],
-  },
   org_bot_keys: { UPDATE: ['flagged_at'] },
   subject_tombstones: {
     SELECT: ['id', 'subject', 'operation', 'reason', 'source_version', 'created_at'],
     INSERT: ['subject', 'operation', 'reason', 'source_version', 'operation_id'],
-  },
-  absent_membership_receipts: {
-    SELECT: ['operation_id', 'subject', 'effect_digest'],
-    INSERT: ['operation_id', 'subject', 'effect_digest'],
   },
   authority_holds: {
     SELECT: ['predecessor_version', 'last_version', 'saved_status', 'saved_blocked_at'],
@@ -349,7 +327,6 @@ const AUTHORITY_COLUMN_GRANTS = {
     SELECT: ['operation_id', 'subject', 'effect_digest', 'outcome', 'mailbox_action', 'expires_at'],
     INSERT: ['operation_id', 'subject', 'effect_digest', 'outcome', 'mailbox_action', 'expires_at'],
   },
-  web_organization_authority_holds: { UPDATE: ['state', 'effect'] },
 };
 
 let db: TestDatabase;
@@ -1032,7 +1009,6 @@ describe('relation privileges', () => {
           'provider',
           'provider_subject',
           'verified_email',
-          'sso_connection_id',
           'gate_pass_id',
           'last_used_at',
           'added_at',
@@ -1104,7 +1080,6 @@ describe('relation privileges', () => {
           'intent',
           'link_session_id',
           'gate_pass_id',
-          'sso_connection_id',
           'return_to',
           'expires_at',
           'workos_connection_id',
@@ -1320,13 +1295,6 @@ describe('relation privileges', () => {
           columns.map(column => app(`uts.${table}(${column})`, privilege))
         )
       ),
-      app('uts.sso_domains', 'DELETE'),
-      ...['SELECT', 'INSERT'].map(privilege =>
-        app('uts.web_organization_authority_holds', privilege)
-      ),
-      ...['SELECT', 'INSERT', 'DELETE'].map(privilege =>
-        app('uts.web_organization_authority_domains', privilege)
-      ),
       app('uts.subject_operations', 'DELETE'),
       app('uts.web_invalidation_floors', 'SELECT'),
       app('uts.web_invalidation_floors', 'INSERT'),
@@ -1512,15 +1480,12 @@ describe('functions', () => {
       'uts.check_workflow_source_binding()',
       'uts.check_worktree_issue_not_retired()',
       'uts.check_worktree_retirement_binding()',
-      'uts.clear_deleted_absent_membership_receipts()',
       'uts.clear_deleted_pending_mailbox_move()',
       'uts.deny_bot_runtime_reopening()',
       'uts.deny_live_bot_runtime_delete()',
       'uts.deny_runtime_lock_column_update()',
       'uts.end_long_transactions()',
       'uts.end_long_transactions_after(interval)',
-      'uts.end_removed_member_sandbox_grants()',
-      'uts.end_removed_member_workflow_grants()',
       'uts.end_subject_workflow_grants()',
       'uts.end_workflow_grants_of(text,uuid)',
       'uts.exempt_code_attestation(text,bytea)',
@@ -1528,9 +1493,6 @@ describe('functions', () => {
       'uts.feed_ended_sandbox_grant()',
       'uts.feed_entries_of_statement()',
       'uts.feed_retired_bot_runtime_lease()',
-      'uts.fence_workos_callback_during_organization_hold()',
-      'uts.fill_flow_workos_ids()',
-      'uts.fill_method_workos_id()',
       'uts.fill_notice_recipient()',
       'uts.flag_bot_keys_of_deleted_account()',
       'uts.guard_account_erasure()',
@@ -1538,7 +1500,6 @@ describe('functions', () => {
       'uts.guard_account_recovery_stop()',
       'uts.guard_account_revocation_progress()',
       'uts.guard_account_status_operation()',
-      'uts.guard_active_sso_connection_owner()',
       'uts.guard_attestation_claim()',
       'uts.guard_audit_watermark()',
       'uts.guard_authority_credential_delete()',
@@ -1566,12 +1527,8 @@ describe('functions', () => {
       'uts.guard_mailbox_code_stop()',
       'uts.guard_mailbox_code_windows()',
       'uts.guard_mailbox_reservation_result()',
-      'uts.guard_membership_evidence()',
-      'uts.guard_membership_version()',
       'uts.guard_notice_transition()',
       'uts.guard_operator_key_revocation()',
-      'uts.guard_organization_domain_release()',
-      'uts.guard_organization_hold_lifecycle()',
       'uts.guard_passkey_counter_use()',
       'uts.guard_pending_mailbox_version()',
       'uts.guard_preview_ticket_redemption()',
@@ -1588,8 +1545,6 @@ describe('functions', () => {
       'uts.guard_sign_in_pending_signups_consume()',
       'uts.guard_sign_in_retention()',
       'uts.guard_sign_in_start_window()',
-      'uts.guard_sso_domain_withdrawal()',
-      'uts.guard_sso_policy_version()',
       'uts.guard_third_party_consent_withdrawal()',
       'uts.guard_ticket_retention()',
       'uts.guard_user_code_failure_retention()',
@@ -1607,8 +1562,6 @@ describe('functions', () => {
       'uts.lookup_bot_key(bytea)',
       'uts.lookup_pat(bytea)',
       'uts.maintain_audit_partitions()',
-      'uts.organization_authority_unheld(uuid)',
-      'uts.pin_selected_sso_activation()',
       'uts.protect_blocked_client_metadata()',
       'uts.protect_consumed_authorization_code()',
       'uts.protect_live_oauth_row()',
@@ -1625,7 +1578,6 @@ describe('functions', () => {
       'uts.require_live_device_code_for_token_rotation()',
       'uts.require_refresh_rotation_tombstone()',
       'uts.revoke_signing_key(text,text,timestamp with time zone,text,integer,double precision,text)',
-      'uts.rotate_selected_sso_activation()',
       'uts.stamp_attestation_counter()',
       'uts.stamp_revocation()',
       'uts.tier_b_checks(text,uuid,uuid)',

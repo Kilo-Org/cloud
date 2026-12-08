@@ -3,7 +3,10 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
 import { identityStoreTickets } from '../../src/tickets/store';
 import { insertAccount, randomHash, TestDatabase } from './harness';
-import { mirrorAuthorityPorts } from './sso-stub';
+import { AuthorityFixture } from './sso-stub';
+
+/** The in-memory organization authority each store in this file reads. */
+const authorityFixture = new AuthorityFixture();
 
 let db: TestDatabase;
 let owner: pg.Client;
@@ -61,12 +64,12 @@ it('returns exactly one ticket to two queued Drizzle writers', async () => {
   ]);
   const first = identityStoreTickets(
     new IdentityStore(racers[0]),
-    mirrorAuthorityPorts(owner)
+    authorityFixture.ports
   ).redeem('development', hash, 'cloud-agent-preview', 'preview', '/fixture');
   let second: Promise<unknown> | undefined;
   try {
     await waitForLock(pids[0]);
-    second = identityStoreTickets(new IdentityStore(racers[1]), mirrorAuthorityPorts(owner)).redeem(
+    second = identityStoreTickets(new IdentityStore(racers[1]), authorityFixture.ports).redeem(
       'development',
       hash,
       'cloud-agent-preview',

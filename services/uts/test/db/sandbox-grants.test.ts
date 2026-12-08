@@ -10,7 +10,10 @@ import {
   identityStoreSandboxGrants,
 } from '../../src/sandbox/store';
 import { TestDatabase } from './harness';
-import { mirrorAuthorityPorts, mirrorSsoAuthority } from './sso-stub';
+import { AuthorityFixture } from './sso-stub';
+
+/** The in-memory organization authority each store in this file reads. */
+const authorityFixture = new AuthorityFixture();
 
 /**
  * The sandbox grant statements through the Worker's own store (`src/sandbox/store.ts`), run as the
@@ -28,9 +31,9 @@ beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
   const identity = new IdentityStore(await db.connect('uts_app_a'));
-  store = identityStoreSandboxGrants(identity, mirrorAuthorityPorts(owner));
+  store = identityStoreSandboxGrants(identity, authorityFixture.ports);
   subjects = identityStoreSubjects(identity, undefined, undefined, false, {
-    sso: mirrorSsoAuthority(owner),
+    sso: authorityFixture.sso,
   });
   importer = identityStoreSubjects(
     new IdentityStore(await db.connect('uts_import')),
@@ -38,7 +41,7 @@ beforeAll(async () => {
     undefined,
     false,
     {
-      sso: mirrorSsoAuthority(owner),
+      sso: authorityFixture.sso,
     }
   );
 });
@@ -53,10 +56,7 @@ beforeAll(async () => {
     ACCOUNT,
     `${randomBytes(4).toString('hex')}-sandbox@example.com`,
   ]);
-  await owner.query(
-    'INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, $3, 1)',
-    [ORG, ACCOUNT, 'member']
-  );
+  await authorityFixture.member(ACCOUNT, ORG, 'member');
 });
 
 function input(overrides: Partial<SandboxGrantInput> = {}): SandboxGrantInput {
@@ -419,10 +419,7 @@ describe('sandbox grant issue and mint', () => {
       'user-data-export:exports.download',
     ];
     const orgId = randomUUID();
-    await owner.query(
-      "INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 1)",
-      [orgId, ACCOUNT]
-    );
+    await authorityFixture.member(ACCOUNT, orgId, 'member');
     const roleScope = 'ai-attribution:identity.read';
     const issued = await store.issue(input({ orgId, scopes: [roleScope] }));
     if (issued.outcome !== 'issued') throw new Error('expected issued');
@@ -445,10 +442,7 @@ describe('sandbox grant issue and mint', () => {
       'UPDATE uts.sandbox_grants SET allowed_scopes = ARRAY[$2::text] WHERE id = $1',
       [issued.grantId, roleScope]
     );
-    await owner.query(
-      "UPDATE uts.org_memberships SET role = 'billing_manager' WHERE org_id = $1 AND account_id = $2",
-      [orgId, ACCOUNT]
-    );
+    await authorityFixture.member(ACCOUNT, orgId, 'billing_manager');
     expect(await store.issue(input({ orgId, scopes: [roleScope] }))).toEqual({
       outcome: 'scope_denied',
     });
@@ -465,7 +459,7 @@ describe('sandbox grant issue and mint', () => {
     expect(await store.end({ ...end, authorizationId: 'wrong' })).toBeNull();
     const other = identityStoreSandboxGrants(
       new IdentityStore(await db.connect('uts_app_a')),
-      mirrorAuthorityPorts(owner)
+      authorityFixture.ports
     );
     const [first, retry] = await Promise.all([store.end(end), other.end(end)]);
     expect(first).toEqual([expect.objectContaining({ kind: 'sandbox_grant', id: issued.grantId })]);
@@ -490,7 +484,7 @@ describe('sandbox grant issue and mint', () => {
       );
       const other = identityStoreSandboxGrants(
         new IdentityStore(await db.connect('uts_app_a')),
-        mirrorAuthorityPorts(owner)
+        authorityFixture.ports
       );
       const minted = other.mint({ grantId: issued.grantId, scope: SCOPES[0] });
       await untilBlocked(1, minted);
@@ -551,7 +545,7 @@ describe('sandbox grant issue and mint', () => {
     try {
       const retiring = identityStoreSandboxGrants(
         new IdentityStore(connection),
-        mirrorAuthorityPorts(owner)
+        authorityFixture.ports
       );
       await connection.query('BEGIN');
       expect(await retiring.end({ ...binding, environment: 'development' })).toEqual([]);
@@ -570,7 +564,7 @@ describe('sandbox grant issue and mint', () => {
     try {
       const issuing = identityStoreSandboxGrants(
         new IdentityStore(connection),
-        mirrorAuthorityPorts(owner)
+        authorityFixture.ports
       );
       await connection.query('BEGIN');
       const issued = await issuing.issue(binding);

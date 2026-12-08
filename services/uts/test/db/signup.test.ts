@@ -19,7 +19,10 @@ import { handleSignUpRequest } from '../../src/signin/signup/routes';
 import { completeSignUp } from '../../src/signin/signup/store';
 import { signInInput } from '../secrets-support';
 import { TestDatabase, insertAccount, sqlStateOf } from './harness';
-import { mirrorSsoAuthority } from './sso-stub';
+import { AuthorityFixture } from './sso-stub';
+
+/** The in-memory organization authority each store in this file reads. */
+const authorityFixture = new AuthorityFixture();
 
 /**
  * A pending sign-up (migration 0039) through the Worker's own statements: the row the card reads,
@@ -36,7 +39,7 @@ beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
   app = await db.connect('uts_app_a');
-  store = identityStoreProviderSignIn(new IdentityStore(app), mirrorSsoAuthority(owner));
+  store = identityStoreProviderSignIn(new IdentityStore(app), authorityFixture.sso);
 });
 afterAll(() => db.drop());
 
@@ -273,7 +276,7 @@ describe('pending sign-ups', () => {
       .rows[0].pid;
     const second = identityStoreProviderSignIn(
       new IdentityStore(secondClient),
-      mirrorSsoAuthority(owner)
+      authorityFixture.sso
     );
     // The first transaction completes the row and keeps its lock; the second is proven blocked on
     // it before the first commits, so a completion without `FOR UPDATE` fails this test rather
@@ -404,7 +407,7 @@ describe('email sign-up routes over the real store', () => {
       config: ROUTE_CONFIG,
       settings: readSignInConfig(signInInput({}), ROUTE_CONFIG),
       store: work =>
-        work(identityStoreProviderSignIn(new IdentityStore(app), mirrorSsoAuthority(owner))),
+        work(identityStoreProviderSignIn(new IdentityStore(app), authorityFixture.sso)),
       email,
       resolve: async () => ({ outcome: 'missing' as const }),
       create: async input => {

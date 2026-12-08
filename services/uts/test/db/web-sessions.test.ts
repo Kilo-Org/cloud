@@ -23,7 +23,10 @@ import {
   insertGatePass,
   sqlStateOf,
 } from './harness';
-import { mirrorAuthorityPorts, mirrorSsoAuthority } from './sso-stub';
+import { AuthorityFixture, type OrgRole } from './sso-stub';
+
+/** The in-memory organization authority each store in this file reads. */
+const authorityFixture = new AuthorityFixture();
 
 /**
  * The browser-session statements of the web BFF (migration 0013) through the Worker's own
@@ -44,12 +47,12 @@ beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
   app = await db.connect('uts_app_a');
-  sessions = identityStoreWebSessions(new IdentityStore(app), mirrorAuthorityPorts(owner));
-  grants = identityStoreGrants(new IdentityStore(app), mirrorAuthorityPorts(owner));
+  sessions = identityStoreWebSessions(new IdentityStore(app), authorityFixture.ports);
+  grants = identityStoreGrants(new IdentityStore(app), authorityFixture.ports);
   subjects = identityStoreSubjects(new IdentityStore(app), undefined, undefined, false, {
-    sso: mirrorSsoAuthority(owner),
+    sso: authorityFixture.sso,
   });
-  tickets = identityStoreTickets(new IdentityStore(app), mirrorAuthorityPorts(owner));
+  tickets = identityStoreTickets(new IdentityStore(app), authorityFixture.ports);
 });
 afterAll(() => db.drop());
 
@@ -813,32 +816,28 @@ describe('an organization-bound token from the browser session', () => {
   /** `ai-attribution:identity.read` allows owners and members only (`uts.scope_org_roles`). */
   const ROLE_SCOPE = 'ai-attribution:identity.read';
 
-  async function joinOrg(accountId: string, role: string, enforcement?: 'required') {
+  async function joinOrg(accountId: string, role: OrgRole, enforcement?: 'required') {
     const orgId = randomUUID();
-    await owner.query(
-      `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, $3, 1)`,
-      [orgId, accountId, role]
-    );
+    await authorityFixture.member(accountId, orgId, role);
     if (enforcement !== undefined) {
-      await owner.query(
-        `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, $2, 1)`,
-        [orgId, enforcement]
-      );
+      await authorityFixture.policy(orgId, enforcement);
     }
     return orgId;
   }
 
   /** A required-SSO organization and its active connection, with the proof a sign-in records. */
-  async function joinSsoOrg(accountId: string, role: string) {
+  async function joinSsoOrg(accountId: string, role: OrgRole) {
     const orgId = await joinOrg(accountId, role, 'required');
     const connection = `conn_${randomUUID()}`;
     const organization = `org_${randomUUID()}`;
-    const result = await owner.query<{ activation: string }>(
-      `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
-       VALUES ($1, $2, $3) RETURNING selected_sso_activation::text AS activation`,
-      [orgId, connection, organization]
-    );
-    return { orgId, proof: { connection, organization, activation: result.rows[0].activation } };
+    const { selectedSsoActivation } = authorityFixture.connection(orgId, {
+      workosConnectionId: connection,
+      workosOrganizationId: organization,
+    });
+    return {
+      orgId,
+      proof: { connection, organization, activation: selectedSsoActivation },
+    };
   }
 
   async function proveSso(
@@ -980,11 +979,7 @@ describe('an organization-bound token from the browser session', () => {
         orgId,
       })
     ).toMatchObject({ outcome: 'issued' });
-    await owner.query(
-      `UPDATE uts.org_memberships SET status = 'removed', removed_at = now(), event_version = 2
-       WHERE org_id = $1 AND account_id = $2`,
-      [orgId, accountId]
-    );
+    await authorityFixture.removeMember(accountId, orgId);
     // The membership alone admitted the member before: every organization-bound step now refuses.
     expect((await mint(handle, ORG_SCOPE, orgId)).outcome).toBe('org_denied');
     expect((await exchange(code, token())).outcome).toBe('invalid_grant');

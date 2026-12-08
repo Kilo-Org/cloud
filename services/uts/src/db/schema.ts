@@ -105,7 +105,6 @@ export const signInMethodsView = utsRead
     accountId: accountId('account_id'),
     provider: tables.signInProvider(),
     verifiedEmail: email('verified_email'),
-    ssoConnectionId: uuid('sso_connection_id'),
     addedAt: timestamp('added_at', { withTimezone: true, mode: 'string' }),
     lastUsedAt: timestamp('last_used_at', { withTimezone: true, mode: 'string' }),
   })

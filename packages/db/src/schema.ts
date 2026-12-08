@@ -671,7 +671,6 @@ export const uts_web_authority_versions = web_uts_authority_schema.table(
     source_version: bigint({ mode: 'number' }).notNull(),
     last_invalidating_version: bigint({ mode: 'number' }),
     mailbox_unconfirmed: boolean().notNull().default(false),
-    workos_organization_id: text(),
     deleted: boolean().notNull().default(false),
     hold_required: boolean().notNull().default(false),
   },
@@ -734,26 +733,6 @@ export const uts_web_authority_intents = web_uts_authority_schema.table(
       'uts_web_authority_intents_digest_check',
       sql`${table.phase} NOT IN ('prepared', 'committed') OR ${table.batch_digest} IS NOT NULL`
     ),
-  ]
-);
-
-export const uts_web_organization_authority_intents = web_uts_authority_schema.table(
-  'uts_web_organization_authority_intents',
-  {
-    organization_id: uuid().primaryKey(),
-    intent_id: uuid().notNull().unique(),
-    phase: text({
-      enum: ['reserved', 'prepared', 'external_pending', 'committed', 'aborted'],
-    }).notNull(),
-    request: jsonb().$type<Record<string, unknown>>().notNull(),
-    batch_digest: text(),
-    lease_id: uuid().notNull(),
-    due_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
-  },
-  table => [
-    index('uts_web_org_authority_intents_due_idx')
-      .on(table.due_at, table.organization_id)
-      .where(sql`${table.phase} <> 'external_pending'`),
   ]
 );
 

@@ -19,41 +19,44 @@ import { workSources } from '../../src/workflow-grants/work-source-store';
 import { insertAccount, randomHash, TestDatabase } from './harness';
 
 /**
- * Every live path against the live authority ports, with the organization mirror tables empty:
- * no row of `org_memberships`, `org_sso_policies`, `sso_connections`, `sso_domains` or
- * `web_organization_authority_holds` exists in this database, so a path that still reads one
- * refuses and every test that passes proves it reads Web instead. The ports answer from this
- * test's own values, and the last test asserts the five tables stayed empty.
+ * Every live path against the live authority ports, in a database with no organization mirror at
+ * all: `org_memberships`, `org_sso_policies`, `sso_connections`, `sso_domains`,
+ * `web_organization_authority_holds`, `web_organization_authority_domains` and
+ * `absent_membership_receipts` are dropped, so every test that passes here proves the path reads
+ * Web instead. The ports answer from this test's own values, and the last test asserts the seven
+ * tables do not exist.
  */
 
 let db: TestDatabase;
 let owner: pg.Client;
 let app: pg.Client;
 
-const MIRRORS = [
+const DROPPED_MIRRORS = [
   'org_memberships',
   'org_sso_policies',
   'sso_connections',
   'sso_domains',
   'web_organization_authority_holds',
+  'web_organization_authority_domains',
+  'absent_membership_receipts',
 ] as const;
 
-async function mirrorCounts() {
-  const counts: Record<string, string> = {};
-  for (const table of MIRRORS) {
-    const { rows } = await owner.query<{ count: string }>(
-      `SELECT count(*)::text AS count FROM uts.${table}`
-    );
-    counts[table] = rows[0]?.count ?? 'missing';
-  }
-  return counts;
+/** The dropped mirror tables this database still has, which must be none. */
+async function presentMirrors() {
+  const { rows } = await owner.query<{ table_name: string }>(
+    `SELECT table_name::text AS table_name FROM information_schema.tables
+     WHERE table_schema = 'uts' AND table_name = ANY ($1::text[])
+     ORDER BY table_name`,
+    [DROPPED_MIRRORS]
+  );
+  return rows.map(row => row.table_name);
 }
 
 beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
   app = await db.connect('uts_app_a');
-  expect(await mirrorCounts()).toEqual(Object.fromEntries(MIRRORS.map(table => [table, '0'])));
+  expect(await presentMirrors()).toEqual([]);
 });
 afterAll(() => db.drop());
 
@@ -481,7 +484,7 @@ it('creates and exchanges a Webhook bot work source from the live membership, an
   });
 });
 
-it('signs in and issues an organization-bound code for a WorkOS connection the mirror never saw', async () => {
+it('signs in and issues an organization-bound code for a WorkOS connection no mirror row serves', async () => {
   const ports = portsOf({ role: 'owner', enforcement: 'required' });
   const provider = identityStoreProviderSignIn(new IdentityStore(app), ports.sso, {
     orgs: ports.orgs,
@@ -501,7 +504,7 @@ it('signs in and issues an organization-bound code for a WorkOS connection the m
       returnTo: '/authorize?client_id=kilo-cli',
     })
   ).toEqual({ outcome: 'started', workosConnectionId: CONNECTION });
-  // No mirror row serves the connection, so the pin trigger leaves the flow's marker null.
+  // Nothing pins a marker on the flow, so it carries none.
   expect(
     (
       await owner.query(
@@ -547,7 +550,7 @@ it('signs in and issues an organization-bound code for a WorkOS connection the m
       [sessionToken]
     )
   ).rows;
-  // The unmirrored sign-in records the connection and organization but no pinned marker.
+  // The sign-in records the connection and organization but no pinned marker.
   expect(session.selected_sso_activation).toBeNull();
   // The org-bound code derives its own marker from the session, and the exchange re-checks it.
   const codeHash = randomBytes(32);
@@ -598,6 +601,6 @@ it('signs in and issues an organization-bound code for a WorkOS connection the m
   expect(exchanged).toMatchObject({ outcome: 'issued', orgId: ORG });
 });
 
-it('left every organization mirror table empty', async () => {
-  expect(await mirrorCounts()).toEqual(Object.fromEntries(MIRRORS.map(table => [table, '0'])));
+it('carries no organization mirror table at all', async () => {
+  expect(await presentMirrors()).toEqual([]);
 });

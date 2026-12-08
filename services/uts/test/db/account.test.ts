@@ -12,7 +12,10 @@ import { lookupBotKey, lookupPat } from '../../src/db/lookups';
 import { createSecret, lastFour } from '../../src/pat/format';
 import { hexOfHash } from '../pat-format-support';
 import { TestDatabase, insertAccount, insertGatePass, sqlStateOf } from './harness';
-import { mirrorOrgsDirectory, mirrorSsoAuthority } from './sso-stub';
+import { AuthorityFixture, type OrgRole } from './sso-stub';
+
+/** The in-memory organization authority each store in this file reads. */
+const authorityFixture = new AuthorityFixture();
 
 /**
  * The account functions (migration 0005) through the Worker's own statements
@@ -33,8 +36,8 @@ beforeAll(async () => {
   app = await db.connect('uts_app_a');
   patLogin = await db.connect('uts_pat_a');
   account = identityStoreAccount(new IdentityStore(app), {
-    orgs: mirrorOrgsDirectory(owner),
-    sso: mirrorSsoAuthority(owner),
+    orgs: authorityFixture.orgs,
+    sso: authorityFixture.sso,
   });
 });
 afterAll(() => db.drop());
@@ -51,8 +54,8 @@ async function secondConnection() {
     client,
     pid,
     account: identityStoreAccount(new IdentityStore(client), {
-      orgs: mirrorOrgsDirectory(owner),
-      sso: mirrorSsoAuthority(owner),
+      orgs: authorityFixture.orgs,
+      sso: authorityFixture.sso,
     }),
   };
 }
@@ -111,17 +114,15 @@ async function session(
   return { accountId, grantId: grant.rows[0].id, deviceSessionId: device.rows[0].id, orgId: null };
 }
 
-async function membership(orgId: string, accountId: string, role: string, enforcement?: string) {
-  await owner.query(
-    `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, $3, 1)`,
-    [orgId, accountId, role]
-  );
+async function membership(
+  orgId: string,
+  accountId: string,
+  role: OrgRole,
+  enforcement?: Parameters<AuthorityFixture['policy']>[1]
+) {
+  await authorityFixture.member(accountId, orgId, role);
   if (enforcement !== undefined) {
-    await owner.query(
-      `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, $2, 1)
-       ON CONFLICT (org_id) DO NOTHING`,
-      [orgId, enforcement]
-    );
+    await authorityFixture.policy(orgId, enforcement);
   }
 }
 
@@ -375,14 +376,6 @@ describe('PAT create', () => {
       id,
     ]);
     expect(row.rows).toEqual([{ org_id: orgId }]);
-    expect(
-      (
-        await owner.query(
-          'SELECT 1 FROM uts.org_memberships WHERE org_id = $1 AND account_id = $2',
-          [randomUUID(), web.accountId]
-        )
-      ).rowCount
-    ).toBe(0);
   });
 
   it('keeps an account at 100 live PATs; revoked and expired ones do not count', async () => {
@@ -690,13 +683,13 @@ describe('org bot keys', () => {
   it('checks its organization by id, so a list longer than the answer cap never truncates it', async () => {
     const { orgId, admin } = await organization();
     const asks: UtsOrgsListRequest[] = [];
-    const directory = mirrorOrgsDirectory(owner);
+    const directory = authorityFixture.orgs;
     const recording = identityStoreAccount(new IdentityStore(app), {
       orgs: async input => {
         asks.push(input);
         return await directory(input);
       },
-      sso: mirrorSsoAuthority(owner),
+      sso: authorityFixture.sso,
     });
     expect((await recording.createBotKey(botKeyInput(admin, orgId).input)).outcome).toBe('created');
     expect(asks).toEqual([{ appUserId: admin.accountId, appOrganizationId: orgId }]);
@@ -822,31 +815,18 @@ describe('org bot keys', () => {
       `UPDATE uts.org_bot_keys SET status = 'flagged', flagged_at = now() WHERE id = $1`,
       [key.id]
     );
-    await owner.query(
-      `UPDATE uts.org_memberships SET role = 'member' WHERE org_id = $1 AND account_id = $2`,
-      [orgId, admin.accountId]
-    );
+    await authorityFixture.member(admin.accountId, orgId, 'member');
     expect((await account.createBotKey(botKeyInput(admin, orgId).input)).outcome).toBe(
       'not_org_admin'
     );
     expect(await account.keepBotKey({ environment, ...admin, orgId, keyId: key.id })).toBe(
       'not_org_admin'
     );
-    await owner.query(
-      `UPDATE uts.org_memberships SET role = 'admin' WHERE org_id = $1 AND account_id = $2`,
-      [orgId, admin.accountId]
-    );
+    await authorityFixture.member(admin.accountId, orgId, 'admin');
     const connection = `conn_${randomUUID()}`;
     const workosOrganization = `org_${randomUUID()}`;
-    await owner.query(
-      `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
-       VALUES ($1, $2, $3)`,
-      [orgId, connection, workosOrganization]
-    );
-    await owner.query(
-      `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'required', 1)`,
-      [orgId]
-    );
+    await authorityFixture.connection(orgId, { workosConnectionId: connection, workosOrganizationId: workosOrganization });
+    await authorityFixture.policy(orgId, 'required');
     expect((await account.createBotKey(botKeyInput(admin, orgId).input)).outcome).toBe(
       'org_sso_required'
     );

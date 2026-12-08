@@ -26,7 +26,10 @@ import {
   insertGatePass,
   sqlStateOf,
 } from './harness';
-import { mirrorAuthorityPorts, mirrorOrgsDirectory, mirrorSsoAuthority } from './sso-stub';
+import { AuthorityFixture } from './sso-stub';
+
+/** The in-memory organization authority each store in this file reads. */
+const authorityFixture = new AuthorityFixture();
 
 /**
  * Identity import, authority sync and subject operations (migration 0014) through the Worker's own
@@ -47,7 +50,7 @@ beforeAll(async () => {
   app = await db.connect('uts_app_a');
   const store = new IdentityStore(app);
   subjects = identityStoreSubjects(store, undefined, undefined, false, {
-    sso: mirrorSsoAuthority(owner),
+    sso: authorityFixture.sso,
   });
   const importer = identityStoreSubjects(
     new IdentityStore(await db.connect('uts_import')),
@@ -55,12 +58,12 @@ beforeAll(async () => {
     undefined,
     false,
     {
-      sso: mirrorSsoAuthority(owner),
+      sso: authorityFixture.sso,
     }
   );
   subjects.importAccount = importer.importAccount;
-  signIn = identityStoreSignIn(store, mirrorSsoAuthority(owner));
-  grants = identityStoreGrants(store, mirrorAuthorityPorts(owner));
+  signIn = identityStoreSignIn(store, authorityFixture.sso);
+  grants = identityStoreGrants(store, authorityFixture.ports);
 });
 afterAll(() => db.drop());
 
@@ -222,26 +225,13 @@ async function syncSso(
   version: number,
   domains: string[] = []
 ) {
-  await owner.query(
-    `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version)
-     VALUES ($1, 'required', $2)
-     ON CONFLICT (org_id) DO UPDATE SET enforcement = 'required', event_version = $2`,
-    [orgId, version]
-  );
-  await owner.query('DELETE FROM uts.sso_connections WHERE org_id = $1', [orgId]);
+  await authorityFixture.policy(orgId, 'required');
+  await authorityFixture.disconnect(orgId);
   for (const connection of connections)
-    await owner.query(
-      `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
-       VALUES ($1, $2, $3)`,
-      [orgId, connection, workosOrg]
-    );
-  await owner.query('DELETE FROM uts.sso_domains WHERE org_id = $1', [orgId]);
+    await authorityFixture.connection(orgId, { workosConnectionId: connection, workosOrganizationId: workosOrg });
+  await authorityFixture.unverifyDomains(orgId);
   for (const domain of domains)
-    await owner.query(
-      `INSERT INTO uts.sso_domains (org_id, domain, status, verified_at)
-       VALUES ($1, $2, 'verified', now())`,
-      [orgId, domain]
-    );
+    await authorityFixture.domain(orgId, domain);
   return { outcome: 'applied' as const };
 }
 
@@ -721,12 +711,6 @@ describe('credential removal authority', () => {
       },
     });
     expect(await importAccount(request)).toEqual({ outcome: 'imported' });
-    // The worker writes the WorkOS id, so a re-linked method may keep no mirror uuid.
-    await owner.query(
-      `UPDATE uts.sign_in_methods SET sso_connection_id = NULL
-       WHERE account_id = $1 AND provider = 'workos'`,
-      [request.app_user_id]
-    );
     expect(await removal(request.app_user_id, google, 10)).toMatchObject({ outcome: 'applied' });
     expect(await accountRow(request.app_user_id)).toMatchObject({ status: 'active' });
   });
@@ -735,11 +719,7 @@ describe('credential removal authority', () => {
     const org = randomUUID();
     const workosOrg = `org_${randomUUID()}`;
     const connection = `conn_${randomUUID()}`;
-    await owner.query(
-      `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
-       VALUES ($1, $2, $3)`,
-      [org, connection, workosOrg]
-    );
+    await authorityFixture.connection(org, { workosConnectionId: connection, workosOrganizationId: workosOrg });
     const google = identity('google');
     const email = `${randomBytes(5).toString('hex')}@example.com`;
     const request = importRequest({
@@ -761,10 +741,7 @@ describe('credential removal authority', () => {
       },
     });
     expect(await importAccount(request)).toEqual({ outcome: 'imported' });
-    await owner.query(
-      `UPDATE uts.sso_connections SET status = 'inactive' WHERE workos_connection_id = $1`,
-      [connection]
-    );
+    await authorityFixture.connectionStatus(connection, 'inactive');
     // The live authority serves no active connection for the organization, so the method proves
     // nothing and the removal leaves the account without a usable way back in.
     expect(
@@ -1279,7 +1256,7 @@ describe('credential removal authority', () => {
       },
       false,
       {
-        required: await requiredSsoOrganization(mirrorSsoAuthority(owner), request.primary_email),
+        required: await requiredSsoOrganization(authorityFixture.sso, request.primary_email),
         authority: null,
       }
     );
@@ -1718,11 +1695,8 @@ describe('uts.apply_subject_operation', () => {
     const accountId = await insertAccount(owner);
     const adminId = await insertAccount(owner);
     const orgId = randomUUID();
-    await owner.query(
-      `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version)
-       VALUES ($1, $2, 'member', 1), ($1, $3, 'admin', 1)`,
-      [orgId, accountId, adminId]
-    );
+    await authorityFixture.member(accountId, orgId, 'member');
+  authorityFixture.member(adminId, orgId, 'admin');
     await owner.query(
       `INSERT INTO uts.org_bot_keys (org_id, created_by, name, token_hash, last_four, audience,
          scope, gate_pass_id, expires_at)
@@ -2108,11 +2082,8 @@ describe('round-2 review fixes', () => {
       const accountId = await insertAccount(owner);
       const adminId = await insertAccount(owner);
       const orgId = randomUUID();
-      await owner.query(
-        `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version)
-         VALUES ($1, $2, 'member', 1), ($1, $3, 'admin', 1)`,
-        [orgId, accountId, adminId]
-      );
+      await authorityFixture.member(accountId, orgId, 'member');
+  authorityFixture.member(adminId, orgId, 'admin');
       await owner.query(
         `INSERT INTO uts.org_bot_keys (org_id, created_by, name, token_hash, last_four, audience,
            scope, gate_pass_id, expires_at)
@@ -2138,8 +2109,8 @@ describe('round-2 review fixes', () => {
       expect(
         await identityStoreThirdParty(
           new IdentityStore(app),
-          mirrorOrgsDirectory(owner),
-          mirrorSsoAuthority(owner)
+          authorityFixture.orgs,
+          authorityFixture.sso
         ).findConsent({
           accountId,
           clientId,

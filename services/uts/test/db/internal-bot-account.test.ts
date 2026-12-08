@@ -13,6 +13,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { ensureInternalBotAccount, handleInternalBotAccount } from '../../src/bot-token/ci-account';
 import { TestDatabase } from './harness';
+import { AuthorityFixture } from './sso-stub';
 
 /**
  * The internal bot ensure (`src/bot-token/ci-account.ts`) run as the app login: only the fixed
@@ -24,6 +25,8 @@ import { TestDatabase } from './harness';
 
 let db: TestDatabase;
 let owner: pg.Client;
+
+const authorityFixture = new AuthorityFixture();
 
 beforeAll(async () => {
   db = await TestDatabase.create();
@@ -67,12 +70,7 @@ async function ensure(bot: EnsurableInternalBot) {
 }
 
 async function memberships(accountId: string) {
-  return (
-    await owner.query(
-      'SELECT org_id, role, status FROM uts.org_memberships WHERE account_id = $1 ORDER BY org_id',
-      [accountId]
-    )
-  ).rows;
+  return authorityFixture.membershipsOf(accountId);
 }
 
 async function auditTypes(accountId: string) {
@@ -88,7 +86,7 @@ async function auditTypes(accountId: string) {
 
 async function reset() {
   for (const { userId } of BOTS) {
-    await owner.query('DELETE FROM uts.org_memberships WHERE account_id = $1', [userId]);
+    await authorityFixture.forgetMember(userId);
     await owner.query('DELETE FROM uts.subject_tombstones WHERE subject = $1', [userId]);
     await owner.query('DELETE FROM uts.revocations WHERE subject_id = $1', [userId]);
     await owner.query('DELETE FROM uts.accounts WHERE id = $1', [userId]);
@@ -129,14 +127,9 @@ describe('uts.ensure_internal_bot_account', () => {
       BENCHMARK.userId,
       'benchmark-internal-bot@kilocode.internal',
     ]);
-    await owner.query(
-      'INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, $3, 1)',
-      [other, BENCHMARK.userId, 'owner']
-    );
+    await authorityFixture.member(BENCHMARK.userId, other, 'owner');
     expect((await ensure(BENCHMARK.bot)).status).toBe(200);
-    expect(await memberships(BENCHMARK.userId)).toEqual([
-      { org_id: other, role: 'owner', status: 'active' },
-    ]);
+    expect(await memberships(BENCHMARK.userId)).toEqual([{ orgId: other, role: 'owner' }]);
     expect(await memberships(WATCH.userId)).toEqual([]);
   });
 
@@ -182,19 +175,12 @@ describe('uts.ensure_internal_bot_account', () => {
 });
 
 describe('reserved bot identities', () => {
-  it('restrict provisioning to the fixed identities and their matching membership', async () => {
+  it('restrict provisioning to the fixed identities', async () => {
     const app = await db.connect('uts_app_a');
-    const kilo = KILO_CI_BOT_PAYER_ORGANIZATION_ID;
     const ciBot = GATEWAY_CI_BOTS['ci-handbook-kilo-review'];
     const bot = ciBot.accountId;
     const ensure = (id: string, email: string) =>
       app.query('insert into uts.accounts (id, primary_email) values ($1,$2)', [id, email]);
-    const membership = (orgId: string, role: string, eventVersion: number) =>
-      app.query(
-        `insert into uts.org_memberships (org_id,account_id,role,event_version)
-        values ($1,$2,$3,$4)`,
-        [orgId, bot, role, eventVersion]
-      );
     // The same app role registers ordinary accounts through the sign-in flow.
     await expect(ensure('ordinary-account', 'ordinary@example.test')).resolves.toMatchObject({
       rowCount: 1,
@@ -213,9 +199,5 @@ describe('reserved bot identities', () => {
     ).rejects.toMatchObject({ code: '42501' });
     await expect(ensure(bot, 'wrong@example.test')).rejects.toMatchObject({ code: '42501' });
     await expect(ensure(bot, ciBot.email)).resolves.toMatchObject({ rowCount: 1 });
-    await expect(membership(randomUUID(), 'member', 0)).rejects.toMatchObject({ code: '42501' });
-    await expect(membership(kilo, 'owner', 0)).rejects.toMatchObject({ code: '42501' });
-    await expect(membership(kilo, 'member', 1)).rejects.toMatchObject({ code: '42501' });
-    await expect(membership(kilo, 'member', 0)).resolves.toMatchObject({ rowCount: 1 });
   });
 });

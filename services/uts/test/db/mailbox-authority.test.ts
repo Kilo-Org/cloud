@@ -7,7 +7,10 @@ import { openBrowserSession, signInWithMethod } from '../../src/signin/identity-
 import { maintainSubjectOperationRows } from '../../src/subjects/maintenance-store';
 import { identityStoreSubjects, type SubjectStore } from '../../src/subjects/store';
 import { TestDatabase } from './harness';
-import { mirrorSsoAuthority } from './sso-stub';
+import { AuthorityFixture } from './sso-stub';
+
+/** The in-memory organization authority each store in this file reads. */
+const authorityFixture = new AuthorityFixture();
 
 let db: TestDatabase;
 let owner: pg.Client;
@@ -25,7 +28,7 @@ beforeAll(async () => {
     undefined,
     false,
     {
-      sso: mirrorSsoAuthority(owner),
+      sso: authorityFixture.sso,
     }
   );
   importer = identityStoreSubjects(
@@ -34,7 +37,7 @@ beforeAll(async () => {
     undefined,
     false,
     {
-      sso: mirrorSsoAuthority(owner),
+      sso: authorityFixture.sso,
     }
   );
 });
@@ -520,20 +523,9 @@ it.each([false, true])(
     if (requiresSso) {
       const orgId = randomUUID();
       const connection = `conn_${randomUUID()}`;
-      await owner.query(
-        "INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'required', 1)",
-        [orgId]
-      );
-      await owner.query(
-        `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
-         VALUES ($1, $2, $3)`,
-        [orgId, connection, `org_${randomUUID()}`]
-      );
-      await owner.query(
-        `INSERT INTO uts.sso_domains (org_id, domain, status, verified_at)
-         VALUES ($1, $2, 'verified', now())`,
-        [orgId, domain]
-      );
+      await authorityFixture.policy(orgId, 'required');
+      await authorityFixture.connection(orgId, { workosConnectionId: connection, workosOrganizationId: `org_${randomUUID()}` });
+      await authorityFixture.domain(orgId, domain);
     }
     const primaryEmail = `account@${domain}`;
     const operationId = randomUUID();

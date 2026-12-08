@@ -34,6 +34,12 @@ const GITHUB_ERROR_REASON_MATCHERS: readonly (readonly [string, GitHubErrorReaso
 ];
 
 const BODY_READ_TIMED_OUT = Symbol('body_read_timeout');
+const GITHUB_REQUEST_ID_PATTERN = /^[A-Za-z0-9:_-]{1,64}$/;
+
+function readGitHubRequestId(response: Response): string | null {
+  const requestId = response.headers.get('x-github-request-id');
+  return requestId !== null && GITHUB_REQUEST_ID_PATTERN.test(requestId) ? requestId : null;
+}
 
 function classifyGitHubErrorReason(message: string | null): GitHubErrorReason {
   if (message === null) return 'unrecognized_error';
@@ -68,33 +74,33 @@ async function readErrorBody(
   const body = response.body;
   if (!body) return { text: '' };
 
-  const reader = body.getReader();
-  const reading = (async () => {
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    while (total < MAX_ERROR_BODY_BYTES) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value || value.byteLength === 0) continue;
-      const remaining = MAX_ERROR_BODY_BYTES - total;
-      const chunk = value.byteLength > remaining ? value.subarray(0, remaining) : value;
-      chunks.push(chunk);
-      total += chunk.byteLength;
-    }
-    await reader.cancel().catch(() => undefined);
-    const buffer = new Uint8Array(total);
-    let offset = 0;
-    for (const chunk of chunks) {
-      buffer.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    return new TextDecoder().decode(buffer);
-  })();
-
   const timedOut = Promise.withResolvers<typeof BODY_READ_TIMED_OUT>();
   const timer = setTimeout(() => timedOut.resolve(BODY_READ_TIMED_OUT), ERROR_BODY_TIMEOUT_MS);
 
   try {
+    const reader = body.getReader();
+    const reading = (async () => {
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      while (total < MAX_ERROR_BODY_BYTES) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        const remaining = MAX_ERROR_BODY_BYTES - total;
+        const chunk = value.byteLength > remaining ? value.subarray(0, remaining) : value;
+        chunks.push(chunk);
+        total += chunk.byteLength;
+      }
+      await reader.cancel().catch(() => undefined);
+      const buffer = new Uint8Array(total);
+      let offset = 0;
+      for (const chunk of chunks) {
+        buffer.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      return new TextDecoder().decode(buffer);
+    })();
+
     const result = await Promise.race([reading, timedOut.promise]);
     if (result === BODY_READ_TIMED_OUT) {
       reading.catch(() => undefined);
@@ -103,7 +109,6 @@ async function readErrorBody(
     }
     return { text: result };
   } catch {
-    void reader.cancel().catch(() => undefined);
     return { failure: 'body_read_failed' };
   } finally {
     clearTimeout(timer);
@@ -119,7 +124,7 @@ export async function logGitHubAdminFailure(response: Response, operation: strin
     status: response.status,
     operation,
     githubErrorReason,
-    requestId: response.headers.get('x-github-request-id'),
+    requestId: readGitHubRequestId(response),
   });
 }
 

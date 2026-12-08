@@ -217,6 +217,69 @@ it('preserves the HTTP error when the error body stream rejects', async () => {
   );
 });
 
+it('drops a malformed x-github-request-id instead of logging it', async () => {
+  const details = await capturePullCountFailureWarning(
+    new Response(JSON.stringify({ message: 'Resource not accessible by integration' }), {
+      status: 403,
+      headers: { 'x-github-request-id': 'Bearer synthetic-request-id-secret' },
+    })
+  );
+  expect(details).toEqual(
+    expect.objectContaining({
+      status: 403,
+      operation: 'list pulls',
+      githubErrorReason: 'resource_not_accessible_by_integration',
+      requestId: null,
+    })
+  );
+  expect(JSON.stringify(details)).not.toContain('synthetic-request-id-secret');
+});
+
+it('logs body_read_failed when the error body is already locked', async () => {
+  const locked = new Response('locked', { status: 403 });
+  if (!locked.body) throw new Error('expected a response body');
+  locked.body.getReader();
+  const details = await capturePullCountFailureWarning(locked);
+  expect(details).toEqual(
+    expect.objectContaining({
+      status: 403,
+      operation: 'list pulls',
+      githubErrorReason: 'body_read_failed',
+    })
+  );
+});
+
+it('logs body_read_timeout when the error body stream stalls', async () => {
+  jest.useFakeTimers();
+  const { getKilocodeRepoOpenPullRequestCounts } = await importModule();
+  const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  const stalledBody = new ReadableStream<Uint8Array>({ start() {} });
+  const fetchMock = jest
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(new Response(stalledBody, { status: 403 }));
+  try {
+    const pending = getKilocodeRepoOpenPullRequestCounts({ ttlMs: 0 }).then(
+      () => undefined,
+      (error: unknown) => error
+    );
+    await jest.advanceTimersByTimeAsync(500);
+    const error = await pending;
+    expect(error).toHaveProperty('message', 'GitHub list pulls failed: 403');
+    expect(warnSpy).toHaveBeenCalledWith(
+      'GitHub admin request failed',
+      expect.objectContaining({
+        status: 403,
+        operation: 'list pulls',
+        githubErrorReason: 'body_read_timeout',
+      })
+    );
+  } finally {
+    fetchMock.mockRestore();
+    warnSpy.mockRestore();
+    jest.useRealTimers();
+  }
+});
+
 it.each([
   [
     'HTTP failure',

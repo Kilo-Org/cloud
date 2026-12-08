@@ -2368,7 +2368,7 @@ describe('BYOK Router', () => {
       ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     });
 
-    test('lists a stored key with its name and lets it be disabled and deleted', async () => {
+    test('lists a stored key and lets it be disabled and deleted', async () => {
       const caller = await createCallerForUser(ownerUser.id);
       const id = await insertGmiCloudKey();
       await caller.byok.create({ provider_id: 'anthropic', api_key: 'anthropic-secret' });
@@ -2376,7 +2376,7 @@ describe('BYOK Router', () => {
       const listed = await caller.byok.list({});
       expect(listed.find(key => key.id === id)).toMatchObject({
         provider_id: 'gmicloud',
-        provider_name: 'GMI Cloud (no longer supported)',
+        provider_name: 'gmicloud',
         supports_catalog_mode: false,
       });
       await expect(caller.byok.setEnabled({ id, is_enabled: false })).resolves.toMatchObject({

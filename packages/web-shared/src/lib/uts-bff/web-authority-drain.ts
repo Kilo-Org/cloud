@@ -587,8 +587,17 @@ async function deliverAuthorityBatch(
                     }
               )
               .where(where);
-      if (settled.rowCount === 1) counts[result.state]++;
-      else counts.expired++;
+      if (settled.rowCount === 1) {
+        counts[result.state]++;
+        if (result.state === 'dead') {
+          console.warn('[uts-web-authority] operation dead-lettered', {
+            operationId: row.operation_id,
+            kind: row.kind,
+            deadReason: result.reason,
+            attempts: row.attempts,
+          });
+        }
+      } else counts.expired++;
     })
   );
   return counts;

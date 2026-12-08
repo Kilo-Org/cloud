@@ -711,6 +711,30 @@ it('retries while a session-end effect still defers the copy', async () => {
   expect(mockSend).not.toHaveBeenCalled();
 });
 
+it('ignores a dead non-membership effect instead of retrying the sign-in forever', async () => {
+  const input = await seedWorkosSignup();
+  const id = await seedDomainAccount(input, [{ provider: 'workos', subject: input.subject }]);
+  const [effect] = await db
+    .insert(uts_web_authority_outbox)
+    .values({
+      operation_id: randomUUID(),
+      stream: 'user',
+      subject: id,
+      source_version: 999_999,
+      kind: 'revoke',
+      body: { actor: 'system:fixture', reason: 'access_block' },
+    })
+    .returning({ operation_id: uts_web_authority_outbox.operation_id });
+  // A live effect still holds the account back.
+  expect(await (await call(input)).json()).toEqual({ outcome: 'retry' });
+  await db
+    .update(uts_web_authority_outbox)
+    .set({ dead_reason: 'invalid_event' })
+    .where(eq(uts_web_authority_outbox.operation_id, effect.operation_id));
+  expect(await (await call(input)).json()).toEqual({ outcome: 'ready', accountId: id });
+  expect(mockSend).toHaveBeenCalled();
+});
+
 it('refuses when the domain stops requiring SSO before the settlement writes', async () => {
   const input = await seedWorkosSignup();
   const id = await seedDomainAccount(input, [{ provider: 'workos', subject: input.subject }]);

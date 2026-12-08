@@ -885,6 +885,11 @@ describe('NotificationChannelDO.dispatchPush', () => {
     vi.spyOn(env.EVENT_SERVICE, 'isUserInContext').mockResolvedValue(false);
     vi.mocked(sendPushNotifications).mockRejectedValueOnce(new Error('boom'));
     const stub = getDO('user-pending-alarm');
+    // Mark legacy migration complete so the cleanup alarm must come from the
+    // pending push marker rather than the empty-source migration path.
+    await runInDurableObject(stub, async (_inst, state) => {
+      await state.storage.put('meta:migrated_v1', { state: 'done' });
+    });
 
     const result = await stub.dispatchPush(baseInput({ idempotencyKey: 'k-pending-alarm' }));
     expect(result.kind).toBe('failed');

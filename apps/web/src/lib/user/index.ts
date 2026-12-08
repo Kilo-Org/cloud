@@ -899,15 +899,7 @@ export async function createOrUpdateUser(
             }))
           )
             return { outcome: 'refused' } as const;
-          // The snapshot retires the replaced methods in copy mode, but only when it can describe
-          // the WorkOS identity, which needs the callback proof stored on the row. A proofless
-          // SCIM takeover cannot publish that snapshot (`workos_authority_unsynced`), so it keeps
-          // retiring the old methods here.
-          const workosCallbackProof = options.utsImportProof;
-          return settleWorkosMethod(tx, locked, args, {
-            ...(workosCallbackProof ? { proof: workosCallbackProof } : {}),
-            retireRemovedMethods: !(webAccountCopyEnabled() && workosCallbackProof !== undefined),
-          });
+          return settleWorkosMethod(tx, locked, args, { retireRemovedMethods: true });
         });
         if (settled.outcome === 'refused') return failureResult('BLOCKED');
         linkedUser = settled.user;

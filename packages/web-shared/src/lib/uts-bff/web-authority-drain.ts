@@ -21,7 +21,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { webAuthorityTransportConfig } from './web-authority-transport';
-import { webAccountCopyEnabled } from './account-import-config';
+import { webAccountCopyEnabled, utsAccountImportDrain } from './account-import-config';
 import {
   isSubjectOperation,
   webAuthorityEnabled,
@@ -381,6 +381,15 @@ async function settleMailboxConflict(row: ClaimedRow, leaseId: string, retryDela
 }
 
 function authorityCandidates(subjects: SQL) {
+  // Only a configured drain, and only its own subjects, can deliver the snapshot this removal
+  // waits for. An off drain or another account's canary releases the removal instead of wedging it.
+  const importScope = utsAccountImportDrain(process.env);
+  const importCoversSubject =
+    importScope === null
+      ? sql`false`
+      : importScope.mode === 'all'
+        ? sql`true`
+        : sql`q.subject = ${importScope.userId}`;
   return sql`
     SELECT DISTINCT ON (q.stream, q.subject) q.stream, q.subject, q.operation_id, q.due_at,
       lane.urgent
@@ -396,10 +405,7 @@ function authorityCandidates(subjects: SQL) {
     WHERE ${subjects} AND q.dead_reason IS NULL
       -- A copy-mode membership or credential removal must land after the snapshot that carries its
       -- replacement, or UTS sees the removal first and contains the account. A terminal import
-      -- (refused, conflict, deleted) never delivers a replacement, so it holds nothing back. Only a
-      -- freshly queued import (attempts 0) holds the removal: a claimed or backing-off one must not
-      -- wedge it. An unconfirmed mailbox move is the exception, because the snapshot refuses while
-      -- the mailbox is unconfirmed, so that move must run before the import rather than wait.
+      -- (refused, conflict, deleted) never delivers a replacement, so it holds nothing back.
       AND (NOT ${webAccountCopyEnabled()} OR NOT (
         (q.kind = 'membership' AND NOT (q.body @> '{"role":null}'::jsonb)
           AND EXISTS (
@@ -407,12 +413,21 @@ function authorityCandidates(subjects: SQL) {
             WHERE imported.user_id = q.subject AND imported.status <> 'completed'
           ))
         OR (q.kind = 'credential-removal'
+          AND ${importCoversSubject}
           AND EXISTS (
             SELECT 1 FROM ${uts_account_import_outbox} imported
             WHERE imported.user_id = q.subject AND imported.status = 'pending'
-              -- A fresh marker waits for its first snapshot. An import already in a retry backoff
-              -- (a deletion request, a mailbox correction) must never hold this effect for days.
-              AND imported.attempts = 0
+              -- Fresh (its first snapshot never ran) or claimed for a first attempt still inside the
+              -- claim window. A row that settled into a retry backoff must not hold this for days.
+              AND (imported.attempts = 0 OR imported.claim_id IS NOT NULL)
+          )
+          -- Any other live effect blocks the import's own claim, so holding this removal here would
+          -- deadlock both drains. Release it and let the effect that comes first settle.
+          AND NOT EXISTS (
+            SELECT 1 FROM ${uts_web_authority_outbox} other
+            WHERE other.stream = 'user' AND other.subject = q.subject
+              AND other.kind NOT IN ('membership', 'credential-removal')
+              AND other.dead_reason IS NULL
           ))
       ))
       AND (q.due_at <= now() OR (lane.security_effect AND q.lease_id IS NOT NULL))

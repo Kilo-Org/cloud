@@ -2382,6 +2382,68 @@ describe('User', () => {
       expect(providers.map(row => row.provider)).toEqual(['workos']);
     });
 
+    it.each([
+      ['on', ['end-browser-sessions']],
+      ['off', ['credential-removal', 'credential-removal', 'end-browser-sessions']],
+    ] as const)(
+      'leaves the replaced methods to the mirror snapshot for a WorkOS relink when account copy is %s',
+      async (copyMode, expectedKinds) => {
+        const flags = jest.replaceProperty(process, 'env', {
+          ...process.env,
+          UTS_WEB_ACCOUNT_COPY: copyMode,
+          UTS_WEB_AUTHORITY_SCRUB: copyMode === 'off' ? 'on' : 'off',
+          UTS_WEB_AUTHORITY_OUTBOX: copyMode === 'off' ? 'on' : 'off',
+          UTS_BROWSER_SESSIONS: 'off',
+        });
+        const email = `workos-removals-${copyMode}@example.com`;
+        const existingUser = await insertTestUser({ google_user_email: email });
+        try {
+          await db.insert(user_auth_provider).values([
+            {
+              kilo_user_id: existingUser.id,
+              provider: 'google',
+              provider_account_id: `google-${existingUser.id}`,
+              email,
+              avatar_url: '',
+              hosted_domain: 'example.com',
+            },
+            {
+              kilo_user_id: existingUser.id,
+              provider: 'github',
+              provider_account_id: `github-${existingUser.id}`,
+              email,
+              avatar_url: '',
+              hosted_domain: 'example.com',
+            },
+          ]);
+
+          const result = await createOrUpdateUser(
+            {
+              google_user_email: email,
+              google_user_name: 'WorkOS Removals',
+              google_user_image_url: '',
+              hosted_domain: 'example.com',
+              provider: 'workos',
+              provider_account_id: `workos-removals-${existingUser.id}`,
+            },
+            undefined,
+            true
+          );
+
+          expect(result.success).toBe(true);
+          if (!result.success) return;
+          const events = await db
+            .select({ kind: uts_web_authority_outbox.kind })
+            .from(uts_web_authority_outbox)
+            .where(eq(uts_web_authority_outbox.subject, existingUser.id));
+          expect(events.map(row => row.kind).sort()).toEqual(expectedKinds);
+        } finally {
+          flags.restore();
+          await clearUtsCopyFixtures([existingUser.id]);
+        }
+      }
+    );
+
     it('preserves existing google_user_image_url on WorkOS relink when incoming image is empty', async () => {
       const existingUser = await insertTestUserAndGoogleAuth({
         google_user_email: 'workos-keep-photo@example.com',

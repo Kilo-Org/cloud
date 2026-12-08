@@ -899,7 +899,12 @@ export async function createOrUpdateUser(
             }))
           )
             return { outcome: 'refused' } as const;
-          return settleWorkosMethod(tx, locked, args, { retireRemovedMethods: true });
+          // In copy mode the mirror snapshot delivers right after this commit and retires the
+          // replaced methods after it adds the replacement, so the link does not emit a standalone
+          // removal that could land first.
+          return settleWorkosMethod(tx, locked, args, {
+            retireRemovedMethods: !webAccountCopyEnabled(),
+          });
         });
         if (settled.outcome === 'refused') return failureResult('BLOCKED');
         linkedUser = settled.user;

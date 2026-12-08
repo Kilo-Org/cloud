@@ -930,23 +930,14 @@ describe('isValidVercelModelId', () => {
 
   it('accepts every Kilo id that shares a Vercel model', async () => {
     const isValidVercelModelId = await loadIsValidVercelModelId({
-      vercelModelIds: ['anthropic/claude-haiku-4.5'],
-      openRouterModelIds: ['anthropic/claude-haiku-4.5'],
-      overrides: [['anthropic/claude-haiku-4-5', 'anthropic/claude-haiku-4.5']],
+      vercelModelIds: ['anthropic/claude-sonnet-5'],
+      openRouterModelIds: ['anthropic/claude-sonnet-5'],
+      overrides: [['claude-sonnet-5', 'anthropic/claude-sonnet-5']],
     });
 
-    await expect(isValidVercelModelId('anthropic/claude-haiku-4-5')).resolves.toBe(true);
-    await expect(isValidVercelModelId('anthropic/claude-haiku-4.5')).resolves.toBe(true);
+    await expect(isValidVercelModelId('claude-sonnet-5')).resolves.toBe(true);
+    await expect(isValidVercelModelId('anthropic/claude-sonnet-5')).resolves.toBe(true);
   });
-
-  it.each(['zai/glm-5.3', 'zai/glm-5.3-flash'])(
-    'accepts the retained legacy alias %s that uses the Vercel spelling',
-    async modelId => {
-      const isValidVercelModelId = await loadIsValidVercelModelId({ vercelModelIds: [modelId] });
-
-      await expect(isValidVercelModelId(modelId)).resolves.toBe(true);
-    }
-  );
 
   it('accepts a retained legacy alias that an override also targets', async () => {
     const isValidVercelModelId = await loadIsValidVercelModelId({

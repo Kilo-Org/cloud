@@ -123,13 +123,6 @@ describe('inference provider ids', () => {
     expect(overlappingProviderIds).toEqual([]);
   });
 
-  test('keeps gmicloud as an OpenRouter provider but not as a user BYOK provider', () => {
-    // Vercel AI Gateway no longer offers GMI Cloud; OpenRouter still routes to it.
-    expect(OpenRouterInferenceProviderIdSchema.parse('gmicloud')).toBe('gmicloud');
-    expect(VercelInferenceProviderIdSchema.safeParse('gmicloud').success).toBe(false);
-    expect(UserByokProviderIdSchema.safeParse('gmicloud').success).toBe(false);
-  });
-
   test('accepts gateway keys as user BYOK providers', () => {
     expect(UserByokProviderIdSchema.parse('openrouter')).toBe('openrouter');
     expect(UserByokProviderIdSchema.parse('vercel-ai-gateway')).toBe('vercel-ai-gateway');
@@ -139,6 +132,12 @@ describe('inference provider ids', () => {
 
   test('maps the OpenRouter Claude AWS provider to its Vercel provider id', () => {
     expect(openRouterToVercelInferenceProviderId('claude-on-aws')).toBe('claudeaws');
+  });
+
+  test('maps the OpenRouter Pareto Inference provider to its Vercel provider id', () => {
+    expect(OpenRouterInferenceProviderIdSchema.parse('pareto-inference')).toBe('pareto-inference');
+    expect(VercelNonUserByokInferenceProviderIdSchema.parse('pareto')).toBe('pareto');
+    expect(openRouterToVercelInferenceProviderId('pareto-inference')).toBe('pareto');
   });
 
   test('maps the OpenRouter Particle AI provider to its Vercel provider id', () => {

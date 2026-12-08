@@ -969,12 +969,12 @@ describe('POST /api/pages-auth/exchange pages-auth acceptance', () => {
     });
   }
 
-  async function scopedCode(challenge: string | undefined = CHALLENGE) {
+  async function scopedCode(challenge: string | null = CHALLENGE) {
     return await createPagesAuthCode({
       userId: 'user-1',
       audience: PAGES_DEV,
       state: STATE,
-      ...(challenge === undefined ? {} : { challenge }),
+      ...(challenge === null ? {} : { challenge }),
     });
   }
 
@@ -1057,7 +1057,7 @@ describe('POST /api/pages-auth/exchange pages-auth acceptance', () => {
   test('refuses a code exchange whose grant carries no challenge', async () => {
     const response = await exchange(
       {
-        code: await scopedCode(undefined),
+        code: await scopedCode(null),
         audience: PAGES_DEV,
         state: STATE,
         origin: 'https://pages-dev.kiloapps.io',

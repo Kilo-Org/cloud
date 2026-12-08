@@ -92,6 +92,10 @@
     // Browser sign-in mints a `web:pages-auth.exchange` token at STS and sends
     // the browser challenge; no shared deployment secret is configured.
     "PAGES_KILO_SCOPED_EXCHANGE": "true",
+    // Member search and member resolution mint
+    // `web:pages-auth.organization-members.read` tokens at STS instead of
+    // presenting the shared deployment secret.
+    "PAGES_KILO_SCOPED_DIRECTORY": "true",
     "NOTEBOOK_CLOUD_OIDC_FLOW": "server",
     "PAGES_OAUTH_METADATA_EGRESS": "public-https",
     // The link-preview card, a PNG in PAGES_ASSETS. The 12 hex digits in its

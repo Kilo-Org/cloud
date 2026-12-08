@@ -191,7 +191,7 @@ const SURFACES = [
       dir: 'services/pages',
       pin: 'services/pages/source.json',
       repository: 'nteract/nteract',
-      webSide: ['apps/web/src/lib/internal-api-auth.ts', 'primitive'],
+      webSide: ['apps/web/src/lib/pages-auth/pages-auth-caller.ts', 'helper-call'],
     },
   },
   {

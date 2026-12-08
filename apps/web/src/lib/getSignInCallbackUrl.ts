@@ -19,6 +19,12 @@ export function isValidCallbackPath(path: string): boolean {
   if (path === '/api/auth/pending-link/complete') {
     return true;
   }
+  // The one admin destination a sign-in may return to: Web's step-up re-auth and the
+  // UTS secret-CRUD confirmation recovery both land the operator back on the admin
+  // secrets page. Exact path only — no other /admin/* path is a sign-in destination.
+  if (path === '/admin/secrets') {
+    return true;
+  }
   if (isAppShellHandoffStartCallback(path)) {
     return true;
   }

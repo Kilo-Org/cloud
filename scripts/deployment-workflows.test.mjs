@@ -18,6 +18,9 @@ import { runInNewContext } from 'node:vm';
 
 import { load } from 'js-yaml';
 
+import externalWorkloads from '../services/sts/test/repo/external-workloads.json' with {
+  type: 'json',
+};
 import { jsoncToJson } from './jsonc.mjs';
 
 function workflow(name) {
@@ -4059,16 +4062,26 @@ function serviceWorkerConfigs() {
     });
 }
 
-/** The two places Wrangler reads service bindings from: the top level and a named env block. */
+/**
+ * The Wrangler blocks that can carry service bindings: the top level, a named env block, and the
+ * `previews` block of either. A preview runs unreviewed code, so the test rejects any STS binding
+ * there rather than validating its props.
+ */
 function stsBlocks(config) {
+  const block = (where, env, value) => ({
+    where,
+    env,
+    preview: where.endsWith(' previews'),
+    services: value?.services ?? [],
+  });
   return [
-    { where: 'top level', env: null, services: config.services ?? [] },
-    ...Object.entries(config.env ?? {}).map(([env, block]) => ({
-      where: `env.${env}`,
-      env,
-      services: block?.services ?? [],
-    })),
-  ].filter(block => Array.isArray(block.services));
+    block('top level', null, config),
+    block('top level previews', null, config.previews),
+    ...Object.entries(config.env ?? {}).flatMap(([env, value]) => [
+      block(`env.${env}`, env, value),
+      block(`env.${env} previews`, env, value?.previews),
+    ]),
+  ].filter(candidate => Array.isArray(candidate.services));
 }
 
 /**
@@ -4081,27 +4094,13 @@ function expectedStsTarget(file, env) {
   return file === 'wrangler.jsonc' ? 'sts' : 'sts-local';
 }
 
-/**
- * Worker names reserved to another repository: `EXTERNAL_WORKLOADS` and
- * `EXTERNAL_DEPLOYMENT_NAMES` in worker-configs.ts. That file is TypeScript, which this
- * dependency-free suite cannot import, so read both Map literals' `['name', 'owner']` rows.
- */
+/** Worker names reserved to another repository; worker-configs.ts reads the same JSON file. */
 function reservedCallerNames() {
-  const source = readFileSync(
-    new URL('../services/sts/test/repo/worker-configs.ts', import.meta.url),
-    'utf8'
-  );
-  const rows = declaration => {
-    const start = source.indexOf(`const ${declaration}`);
-    assert.ok(start >= 0, `${declaration} is declared in worker-configs.ts`);
-    const end = source.indexOf(']);', start);
-    assert.ok(end > start, `${declaration} is a Map literal`);
-    return [...source.slice(start, end).matchAll(/\['([a-z0-9-]+)',\s*'[^']+'\]/g)].map(
-      match => match[1]
-    );
-  };
-  const names = [...rows('EXTERNAL_WORKLOADS'), ...rows('EXTERNAL_DEPLOYMENT_NAMES')];
-  assert.ok(names.length >= 2, 'the external caller lists were parsed');
+  const names = [
+    ...Object.keys(externalWorkloads.workloads),
+    ...Object.keys(externalWorkloads.deploymentNames),
+  ];
+  assert.ok(names.length >= 2, 'the shared external caller list was not empty');
   return new Set(names);
 }
 
@@ -4139,6 +4138,10 @@ test('every STS SecretsBroker binding names a caller its own service directory o
         if (!/^sts(-|$)/.test(binding.service)) continue;
         stsBindings += 1;
         const where = `${path} (${block.where}): ${binding.binding}`;
+        assert.ok(
+          !block.preview,
+          `${where} binds ${binding.service} in a preview block; a preview runs unreviewed code and binds no STS`
+        );
         const expected = expectedStsTarget(file, block.env);
         assert.ok(STS_TARGETS.has(expected), `${where} has no STS deployment for ${block.where}`);
         assert.equal(binding.service, expected, `${where} must bind ${expected}`);
@@ -4146,6 +4149,11 @@ test('every STS SecretsBroker binding names a caller its own service directory o
           binding.entrypoint,
           'SecretsBroker',
           `${where} must use entrypoint SecretsBroker`
+        );
+        assert.equal(
+          binding.environment,
+          undefined,
+          `${where} must not name a service environment; bind the deployed name ${expected}`
         );
         assert.deepEqual(
           Object.keys(binding.props ?? {}),

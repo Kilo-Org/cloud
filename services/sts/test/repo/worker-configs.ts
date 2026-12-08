@@ -5,6 +5,7 @@ import { LOCAL_STS_ISSUER, STS_ISSUERS, type StsEnvironment } from '@kilocode/st
 import { z } from 'zod';
 import { EnvVarsSchema } from '../../src/env';
 import type { Policy } from '../../src/policy/schema';
+import externalWorkloads from './external-workloads.json';
 
 /**
  * Every deployed name of the STS Worker and the STS environment it serves. A consumer's top-level
@@ -145,13 +146,13 @@ const DEPLOYMENT_OWNERS: ReadonlyMap<string, string> = new Map<string, string>([
  * Workloads with a worker-binding policy whose Worker config lives in another repository, which
  * this check cannot read; that repository's review covers the config's STS binding. No config here
  * may deploy under one of these names: it would replace that Worker and, with `props.caller` set to
- * its own top-level name, read that workload's bundle.
+ * its own top-level name, read that workload's bundle. `bouncer-watch` is Kilo-Org/bouncer's watch
+ * Worker, which binds `sts` from its top-level (production) block once bouncer's step 2 lands.
+ * The list lives in external-workloads.json so the deployment-wiring suite reads the same data.
  */
-export const EXTERNAL_WORKLOADS: ReadonlyMap<string, string> = new Map([
-  // watch/wrangler.jsonc there is to bind `sts` from its top-level (production) block once
-  // bouncer's step 2 lands.
-  ['bouncer-watch', 'Kilo-Org/bouncer'],
-]);
+export const EXTERNAL_WORKLOADS: ReadonlyMap<string, string> = new Map(
+  Object.entries(externalWorkloads.workloads)
+);
 
 /**
  * Deployment names reserved for Workers whose config lives in another repository even though this
@@ -159,9 +160,9 @@ export const EXTERNAL_WORKLOADS: ReadonlyMap<string, string> = new Map([
  * policy still backs; a name moves here when its policy is retired, so an in-repo config still
  * cannot deploy over that Worker.
  */
-const EXTERNAL_DEPLOYMENT_NAMES: ReadonlyMap<string, string> = new Map([
-  ['bouncer', 'Kilo-Org/bouncer'],
-]);
+const EXTERNAL_DEPLOYMENT_NAMES: ReadonlyMap<string, string> = new Map(
+  Object.entries(externalWorkloads.deploymentNames)
+);
 
 const STS_ENTRYPOINT = 'SecretsBroker';
 

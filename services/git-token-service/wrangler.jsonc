@@ -61,8 +61,9 @@
   ],
   // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
   // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
-  // git-token-service.yaml grants every credential below. Every runtime secret read goes through
-  // this binding.
+  // git-token-service.yaml grants every production credential the reader asks for. Every
+  // production runtime secret read goes through this binding; the legacy git assertion arm is
+  // non-production only and reads the dev Secrets Store binding below.
   "services": [
     {
       "binding": "STS",

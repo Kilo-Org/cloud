@@ -69,6 +69,7 @@ const SCALAR_SAMPLES: Record<string, string> = {
   xid8: `'1'::xid8`,
   boolean: 'true',
   'timestamp with time zone': 'now()',
+  date: `'2026-01-01'::date`,
   bytea: `decode(repeat('00', 32), 'hex')`,
   uuid: 'gen_random_uuid()',
   jsonb: `'{}'::jsonb`,

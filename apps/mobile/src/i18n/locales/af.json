@@ -3893,7 +3893,9 @@
     "retryableAdmission": "Kon nie hierdie toestel verifieer nie. Probeer weer.",
     "couldNotOpenBrowser": "Kon nie die blaaier oopmaak nie. Probeer asseblief weer.",
     "signInTimedOut": "Die tyd vir aanmelding het verstryk. Probeer asseblief weer.",
-    "tooManySignInAttempts": "Te veel aanmeldpogings. Wag asseblief en probeer weer."
+    "tooManySignInAttempts": "Te veel aanmeldpogings. Wag asseblief en probeer weer.",
+    "emailLinkSent": "Ons het 'n aanmeldskakel na jou e-pos gestuur. Maak dit oop om aan te meld, of gebruik '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Aanmeldkodes is tydelik onbeskikbaar vir hierdie e-posadres. Gebruik die aanmeldskakel in jou inkassie of '$t(login.moreSignInOptions)'."
   },
   "models": {
     "auto": {

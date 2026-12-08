@@ -2,9 +2,14 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { KILO_MOBILE_CLIENT_ID, UTS_SCOPE_REGISTRY } from '@kilocode/uts-contracts';
+import {
+  KILO_API_HOME_WIDGET_SCOPE,
+  KILO_MOBILE_CLIENT_ID,
+  UTS_SCOPE_REGISTRY,
+} from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 
+import { MOBILE_SCOPES } from './uts-config';
 import { MOBILE_UTS_PROCEDURE_SCOPES, mobileUtsRoutedProcedures } from './uts-procedures';
 
 /**
@@ -278,6 +283,16 @@ describe('mobile UTS procedure coverage', () => {
       [...scopes].filter(
         scope => !UTS_SCOPE_REGISTRY[scope]?.allowedClients.includes(KILO_MOBILE_CLIENT_ID)
       )
+    ).toEqual([]);
+  });
+
+  it('asks only for scopes a personal grant carries, so no sign-in needs an organization', () => {
+    // The app signs in without an organization (`org` omitted): every scope it requests must be
+    // personal, or `/signin/native/token` and `/authorize` refuse the whole request as
+    // `invalid_scope`.
+    const requested = [...MOBILE_SCOPES, KILO_API_HOME_WIDGET_SCOPE];
+    expect(
+      requested.filter(scope => UTS_SCOPE_REGISTRY[scope]?.requiresOrgClaim !== false)
     ).toEqual([]);
   });
 });

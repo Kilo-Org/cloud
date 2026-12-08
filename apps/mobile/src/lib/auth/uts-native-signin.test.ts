@@ -1,0 +1,152 @@
+import { KILO_MOBILE_CLIENT_ID } from '@kilocode/uts-contracts';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { startNativeEmailSignIn } from './uts-native-signin';
+
+const native = vi.hoisted(() => ({
+  attestation: vi.fn(),
+  fetch: vi.fn<(input: string, init: RequestInit) => Promise<Response>>(),
+}));
+
+vi.mock('react-native', () => ({ Platform: { OS: 'ios' } }));
+vi.mock('./uts-config', () => ({
+  MOBILE_UTS_REDIRECT: 'com.kilocode.kiloapp:/oauth/callback',
+  PROFILE_SCOPE: 'kilo-api:profile.read',
+  mobileUtsConfig: () => ({
+    environment: 'development',
+    issuer: 'https://uts.example.test',
+    scopes: [],
+    unattestedLoopback: false,
+  }),
+}));
+vi.mock('./uts-attestation', () => ({
+  addUtsAttestation: vi.fn(),
+  buildEmailStartAttestation: native.attestation,
+}));
+vi.mock('./uts-protocol', () => ({
+  readScopedTokens: vi.fn(),
+  refreshGrantSchema: { parse: vi.fn() },
+  requestUtsTokens: vi.fn(),
+  revokeMobileGrant: vi.fn(),
+  tokenSelection: vi.fn(),
+}));
+vi.mock('./uts-login', () => ({ createWidgetSigner: vi.fn() }));
+vi.mock('./uts-widget-key', () => ({ deleteUtsWidgetKey: vi.fn() }));
+vi.mock('./uts-dpop', () => ({
+  createDpopKey: vi.fn(),
+  dpopThumbprint: vi.fn(),
+  randomOAuthValue: vi.fn(),
+  sha256Base64url: vi.fn(),
+}));
+
+const EMAIL = 'user@example.com';
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return Response.json(body, { status });
+}
+
+function emailChallenge(id: string, challenge: string) {
+  return { method: 'email', challenge_id: id, challenge, expires_in: 300 };
+}
+
+const refusal = (error: string) => jsonResponse({ error }, 400);
+
+function bodies(): Record<string, unknown>[] {
+  return native.fetch.mock.calls.map(call => {
+    const body = call[1].body;
+    if (typeof body !== 'string') {
+      throw new TypeError('the request body is not a JSON string');
+    }
+    const parsed: unknown = JSON.parse(body);
+    if (typeof parsed !== 'object' || parsed === null) {
+      throw new TypeError('the request body is not a JSON object');
+    }
+    return parsed as Record<string, unknown>;
+  });
+}
+
+beforeEach(() => {
+  vi.stubGlobal('fetch', native.fetch);
+  native.fetch.mockReset();
+  native.attestation.mockReset();
+});
+
+describe('native email start', () => {
+  it('names the single-use email challenge and its device proof', async () => {
+    native.attestation.mockResolvedValue({
+      kind: 'other',
+      attestation: { type: 'app_attest_key', proof: 'attestation', key_id: 'new-key' },
+    });
+    native.fetch
+      .mockResolvedValueOnce(jsonResponse(emailChallenge('A'.repeat(43), 'B'.repeat(43))))
+      .mockResolvedValueOnce(jsonResponse({ sent: true, with_code: true, expires_in: 600 }));
+    expect(await startNativeEmailSignIn(EMAIL)).toEqual({ withCode: true });
+    expect(native.attestation).toHaveBeenCalledExactlyOnceWith('B'.repeat(43), false);
+    expect(bodies()).toEqual([
+      { client_id: KILO_MOBILE_CLIENT_ID, method: 'email' },
+      {
+        client_id: KILO_MOBILE_CLIENT_ID,
+        email: EMAIL,
+        challenge_id: 'A'.repeat(43),
+        challenge: 'B'.repeat(43),
+        attestation: { type: 'app_attest_key', proof: 'attestation', key_id: 'new-key' },
+      },
+    ]);
+  });
+
+  it('sends no attestation in the unattested loopback build', async () => {
+    native.attestation.mockResolvedValue(null);
+    native.fetch
+      .mockResolvedValueOnce(jsonResponse(emailChallenge('A'.repeat(43), 'B'.repeat(43))))
+      .mockResolvedValueOnce(jsonResponse({ sent: true, with_code: false, expires_in: 600 }));
+    expect(await startNativeEmailSignIn(EMAIL)).toEqual({ withCode: false });
+    expect(bodies()[1]).toEqual({
+      client_id: KILO_MOBILE_CLIENT_ID,
+      email: EMAIL,
+      challenge_id: 'A'.repeat(43),
+      challenge: 'B'.repeat(43),
+    });
+  });
+
+  it('retries once over a fresh challenge when the stored App Attest key is unknown', async () => {
+    native.attestation
+      .mockResolvedValueOnce({
+        kind: 'assertion',
+        attestation: { type: 'app_attest_assertion', proof: 'assertion', key_id: 'stored' },
+      })
+      .mockResolvedValueOnce({
+        kind: 'other',
+        attestation: { type: 'app_attest_key', proof: 'fresh', key_id: 'new-key' },
+      });
+    native.fetch
+      .mockResolvedValueOnce(jsonResponse(emailChallenge('A'.repeat(43), 'B'.repeat(43))))
+      .mockResolvedValueOnce(refusal('attestation_required'))
+      .mockResolvedValueOnce(jsonResponse(emailChallenge('C'.repeat(43), 'D'.repeat(43))))
+      .mockResolvedValueOnce(jsonResponse({ sent: true, with_code: true, expires_in: 600 }));
+    expect(await startNativeEmailSignIn(EMAIL)).toEqual({ withCode: true });
+    expect(native.fetch).toHaveBeenCalledTimes(4);
+    expect(native.attestation.mock.calls).toEqual([
+      ['B'.repeat(43), false],
+      ['D'.repeat(43), true],
+    ]);
+    expect(bodies()[3]).toMatchObject({
+      challenge_id: 'C'.repeat(43),
+      challenge: 'D'.repeat(43),
+      attestation: { type: 'app_attest_key', proof: 'fresh', key_id: 'new-key' },
+    });
+  });
+
+  it('does not retry a refusal that no App Attest assertion preceded', async () => {
+    native.attestation.mockResolvedValue({
+      kind: 'other',
+      attestation: { type: 'play_integrity', proof: 'token' },
+    });
+    native.fetch
+      .mockResolvedValueOnce(jsonResponse(emailChallenge('A'.repeat(43), 'B'.repeat(43))))
+      .mockResolvedValueOnce(refusal('attestation_required'));
+    await expect(startNativeEmailSignIn(EMAIL)).rejects.toMatchObject({
+      code: 'attestation_required',
+    });
+    expect(native.fetch).toHaveBeenCalledTimes(2);
+  });
+});

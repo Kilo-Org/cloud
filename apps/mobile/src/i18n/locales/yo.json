@@ -3836,7 +3836,9 @@
     "retryableAdmission": "A kò lè jẹ́rìí ẹ̀rọ yìí. Gbìyànjú lẹ́ẹ̀kan sí i.",
     "couldNotOpenBrowser": "A kò lè ṣí aṣàwákiri. Jọ̀wọ́ tún gbìyànjú.",
     "signInTimedOut": "Àkókò ìwọlé ti parí. Jọ̀wọ́ tún gbìyànjú.",
-    "tooManySignInAttempts": "Ìgbìyànjú ìwọlé ti pọ̀ jù. Jọ̀wọ́ dúró, kí o sì gbìyànjú lẹ́ẹ̀kan sí i."
+    "tooManySignInAttempts": "Ìgbìyànjú ìwọlé ti pọ̀ jù. Jọ̀wọ́ dúró, kí o sì gbìyànjú lẹ́ẹ̀kan sí i.",
+    "emailLinkSent": "A fi ìjápọ̀ ìwọlé ránṣẹ́ sí ímeèlì rẹ. Ṣí i láti wọlé, tàbí lo '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Kóòdù ìwọlé kò sí fún ímeèlì yìí lọ́wọ́lọ́wọ́. Lo ìjápọ̀ ìwọlé tó wà nínú àpótí ìwé rẹ tàbí '$t(login.moreSignInOptions)'."
   },
   "models": {
     "auto": {

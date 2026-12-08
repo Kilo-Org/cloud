@@ -3893,7 +3893,9 @@
     "retryableAdmission": "Kunne ikke bekræfte denne enhed. Prøv igen.",
     "couldNotOpenBrowser": "Kunne ikke åbne browseren. Prøv igen.",
     "signInTimedOut": "Tiden til at logge ind er udløbet. Prøv igen.",
-    "tooManySignInAttempts": "For mange loginforsøg. Vent lidt, og prøv igen."
+    "tooManySignInAttempts": "For mange loginforsøg. Vent lidt, og prøv igen.",
+    "emailLinkSent": "Vi har sendt et loginlink til din e-mail. Åbn det for at logge ind, eller brug '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Loginkoder er midlertidigt utilgængelige for denne e-mail. Brug loginlinket i din indbakke, eller vælg '$t(login.moreSignInOptions)'."
   },
   "models": {
     "auto": {

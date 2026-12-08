@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { CLOUDFLARE_DEPLOY_PINS } from '../../src/constants';
 import { IdentityVerifier } from '../../src/identity/verify';
 import { policyIndex } from '../../src/policy';
 import { loadPolicies } from '../../src/policy/load';
@@ -150,6 +151,24 @@ describe('Kilo-Org/cloud deploy policies', () => {
       maxPerRun: 40,
       ttlSeconds: 3600,
     });
+  });
+
+  it('maps every production Worker to a distinct script tag for a per-Worker mint', () => {
+    const grant = policyIndex.get('production', 'ci-deploy-cloud')?.dynamic[0];
+    if (grant?.grant !== 'cloudflare-deploy') throw new Error('no deploy grant');
+    const tags = grant.scriptTags ?? {};
+    expect(Object.keys(tags).sort()).toEqual([...grant.intendedScripts].sort());
+    expect(Object.values(tags).every(tag => /^[0-9a-f]{32}$/.test(tag))).toBe(true);
+    // Two Workers sharing one tag would scope a token to the wrong script.
+    expect(new Set(Object.values(tags)).size).toBe(grant.intendedScripts.length);
+    // The account-wide group stays declared: the mint replaces it only when the request names a
+    // Worker, so a request without `script` keeps the permissions the running workflow expects.
+    expect(
+      grant.permissionGroups.some(
+        group =>
+          group.id === CLOUDFLARE_DEPLOY_PINS.scriptsWriteGroupId && group.scope === 'account'
+      )
+    ).toBe(true);
   });
 
   it('accept workflow_run with the other events and production for the carved-out deploy files (Q71b)', () => {

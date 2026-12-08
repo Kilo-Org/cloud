@@ -9,6 +9,18 @@
   // rejection (panva/jose#892), is the default from 2026-03-03; workerd refuses the old flag there.
   "compatibility_flags": ["nodejs_compat"],
   "upload_source_maps": true,
+  // The deploy attaches the custom domain beside the script's `workers.dev` name, so a request
+  // reaches the same Worker at either hostname. Callers still address the `workers.dev` name and
+  // the receiver's STS resource origin still names it (src/backend-auth.ts), so `workers_dev` stays
+  // on: the subdomain turns off only after every caller moves to this domain (IMP-20).
+  "workers_dev": true,
+  "routes": [
+    {
+      "pattern": "code-review.kiloapps.io",
+      "zone_name": "kiloapps.io",
+      "custom_domain": true,
+    },
+  ],
   "observability": {
     "enabled": true,
     // Traces stay off: a trace records outbound URLs, and a Worker that binds STS records none

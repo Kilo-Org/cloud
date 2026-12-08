@@ -3893,7 +3893,9 @@
     "retryableAdmission": "Hindi mapatunayan ang device na ito. Subukan muli.",
     "couldNotOpenBrowser": "Hindi mabuksan ang browser. Pakisubukan muli.",
     "signInTimedOut": "Naubos ang oras para sa pag-sign in. Pakisubukan muli.",
-    "tooManySignInAttempts": "Masyadong maraming pagtatangkang mag-sign in. Pakihintay at subukan muli."
+    "tooManySignInAttempts": "Masyadong maraming pagtatangkang mag-sign in. Pakihintay at subukan muli.",
+    "emailLinkSent": "Nagpadala kami ng link para sa pag-sign in sa iyong email. Buksan ito para mag-sign in, o gamitin ang '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Pansamantalang hindi available ang mga code para sa pag-sign in para sa email na ito. Gamitin ang link para sa pag-sign in sa iyong inbox o ang '$t(login.moreSignInOptions)'."
   },
   "models": {
     "auto": {

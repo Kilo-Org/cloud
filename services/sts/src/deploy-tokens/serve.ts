@@ -13,12 +13,27 @@ import type { DeployTokenRevokeOutcome } from '../dos/DeployTokenDO';
 import { getDeployTokenStub } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
 import type { PolicyIndex } from '../policy/load';
-import { cloudflareDeployGrant } from '../policy/schema';
+import { cloudflareDeployGrant, type CloudflareDeployGrant } from '../policy/schema';
 
 const UNAVAILABLE = {
   status: 'unavailable',
   retryAfterSeconds: DEPLOY_TOKEN_RETRY_AFTER_SECONDS,
 } as const;
+
+/**
+ * The grant a mint RPC carries. A scoped mint needs `scriptTags` so the object can resolve the
+ * Worker. An unscoped mint leaves them out: a new HTTP Worker must not hand a previous active
+ * deploy-token object (whose strict schema predates `scriptTags`) a field it rejects, or a
+ * rolling deploy would answer 503 until every object runs the new code.
+ */
+export function deployTokenGrantForRpc(
+  grant: CloudflareDeployGrant,
+  script: string | undefined
+): CloudflareDeployGrant {
+  const rpcGrant = { ...grant };
+  if (script === undefined) delete rpcGrant.scriptTags;
+  return rpcGrant;
+}
 
 /** Audits a refused deploy token or revoke after the response (one denial-object hop at most). */
 export function recordDeployTokenDenial(
@@ -60,7 +75,8 @@ export async function serveDeployToken(
   }
 ): Promise<CloudflareDeployTokenResult> {
   const { caller, waitUntil } = input;
-  if (!CloudflareDeployTokenRequestSchema.safeParse(input.request).success) {
+  const parsed = CloudflareDeployTokenRequestSchema.safeParse(input.request);
+  if (!parsed.success) {
     return { status: 'invalid_request' };
   }
   const policy = input.policies.get(config.environment, caller.workload);
@@ -85,7 +101,8 @@ export async function serveDeployToken(
       await getDeployTokenStub(env, config).mint({
         environment: config.environment,
         caller: auditCaller,
-        grant,
+        grant: deployTokenGrantForRpc(grant, parsed.data.script),
+        ...(parsed.data.script === undefined ? {} : { script: parsed.data.script }),
         requestedAt,
       }),
     deadlineMs: DEPLOY_TOKEN_OBJECT_DEADLINE_MS,

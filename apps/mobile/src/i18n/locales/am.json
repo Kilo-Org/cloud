@@ -3893,7 +3893,9 @@
     "retryableAdmission": "ይህን መሣሪያ ማረጋገጥ አልተቻለም። እንደገና ሞክር።",
     "couldNotOpenBrowser": "አሳሹን መክፈት አልተቻለም። እንደገና ሞክር።",
     "signInTimedOut": "ለመግባት የተፈቀደው ጊዜ አልቋል። እንደገና ሞክር።",
-    "tooManySignInAttempts": "በጣም ብዙ የመግቢያ ሙከራዎች ተደርገዋል። ትንሽ ጠብቅና እንደገና ሞክር።"
+    "tooManySignInAttempts": "በጣም ብዙ የመግቢያ ሙከራዎች ተደርገዋል። ትንሽ ጠብቅና እንደገና ሞክር።",
+    "emailLinkSent": "የመግቢያ አገናኝ ወደ ኢሜይልህ ልከናል። ለመግባት ክፈተው፣ ወይም '$t(login.moreSignInOptions)'ን ተጠቀም።",
+    "emailCodesStopped": "የመግቢያ ኮዶች ለዚህ ኢሜይል ለጊዜው አይገኙም። በመግቢያ ሳጥንህ ውስጥ ያለውን የመግቢያ አገናኝ ተጠቀም ወይም '$t(login.moreSignInOptions)'ን ተጠቀም።"
   },
   "models": {
     "auto": {

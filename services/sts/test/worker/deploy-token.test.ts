@@ -38,6 +38,7 @@ import {
   MINTING_FOLDER,
   type CloudflareDeployPins,
 } from '../../src/constants';
+import { deployTokenGrantForRpc } from '../../src/deploy-tokens/serve';
 import {
   DeployTokenDO,
   deployTokenPolicies,
@@ -64,10 +65,16 @@ const OTHER_WORKFLOW = 'acme/other/.github/workflows/deploy.yml@refs/heads/main'
 const PLAIN_WORKFLOW = 'acme/bouncer/.github/workflows/lint.yml@refs/heads/main';
 /** A workflow whose parallel jobs each get a token: its policy sets maxPerRun. */
 const RUNS_WORKFLOW = 'acme/runs/.github/workflows/deploy.yml@refs/heads/main';
+/** A deploy workflow whose policy maps its Workers to script tags, so a mint can name one. */
+const SCRIPTED_WORKFLOW = 'acme/scripted/.github/workflows/deploy.yml@refs/heads/main';
 const ACCOUNT_ID = '0123456789abcdef0123456789abcdef';
 const SCRIPTS_GROUP = 'a'.repeat(32);
 const CONTAINERS_GROUP = 'b'.repeat(32);
 const ROUTES_GROUP = 'c'.repeat(32);
+const PER_WORKER_GROUP = 'e'.repeat(32);
+const PER_WORKER_NAME = 'Individual Workers Editor';
+const SCRIPT_TAG = '3'.repeat(32);
+const OTHER_SCRIPT_TAG = '4'.repeat(32);
 const ZONE_ID = 'd'.repeat(32);
 /** Nine further zones of the staging environment, for the zone bound of the window check. */
 const MORE_ZONES = Array.from({ length: 9 }, (_, index) =>
@@ -86,12 +93,15 @@ const TEST_PINS: CloudflareDeployPins = {
     { id: ROUTES_GROUP, scope: 'zone' },
   ],
   allowedZones: { staging: [ZONE_ID, ...MORE_ZONES], production: [ZONE_ID] },
+  scriptsWriteGroupId: SCRIPTS_GROUP,
+  perWorkerScriptsGroup: { id: PER_WORKER_GROUP, name: PER_WORKER_NAME },
 };
 
 const GROUP_NAMES: Record<string, string> = {
   [SCRIPTS_GROUP]: 'Workers Scripts Write',
   [CONTAINERS_GROUP]: 'Containers Write',
   [ROUTES_GROUP]: 'Workers Routes Write',
+  [PER_WORKER_GROUP]: PER_WORKER_NAME,
 };
 
 function deployPolicy(workload: string, repository: string, workflow: string, ids: string[]) {
@@ -141,6 +151,29 @@ const authority: MintAuthority = {
       ])
         .replace('maxActive: 2', 'maxActive: 1')
         .replace('maxPerHour: 4', 'maxPerHour: 2\n    maxPerRun: 3'),
+      // Maps both of its Workers to a script tag, so a mint may name one. Its groups are declared
+      // zone-first to prove the legacy audit keeps the YAML order rather than regrouping.
+      'ci-deploy-scripted.yaml': deployPolicy(
+        'ci-deploy-scripted',
+        'acme/scripted',
+        SCRIPTED_WORKFLOW,
+        ['324', '654']
+      )
+        .replace(
+          `      - { id: '${SCRIPTS_GROUP}', name: Workers Scripts Write, scope: account }
+      - { id: '${CONTAINERS_GROUP}', name: Containers Write, scope: account }
+      - { id: '${ROUTES_GROUP}', name: Workers Routes Write, scope: zone }`,
+          `      - { id: '${ROUTES_GROUP}', name: Workers Routes Write, scope: zone }
+      - { id: '${SCRIPTS_GROUP}', name: Workers Scripts Write, scope: account }
+      - { id: '${CONTAINERS_GROUP}', name: Containers Write, scope: account }`
+        )
+        .replace(
+          '    intendedScripts: [bouncer, bouncer-watch]',
+          `    intendedScripts: [bouncer, bouncer-watch]
+    scriptTags:
+      bouncer: '${SCRIPT_TAG}'
+      bouncer-watch: '${OTHER_SCRIPT_TAG}'`
+        ),
       'ci-bouncer-lint.yaml': `
 workload: ci-bouncer-lint
 environments: [staging]
@@ -482,6 +515,19 @@ function runsClaims(runId: string, runAttempt = '1'): Record<string, string> {
   };
 }
 
+/** A job of the scripted deploy workflow, whose policy maps its Workers to script tags. */
+function scriptedClaims(runId = '8001'): Record<string, string> {
+  return {
+    ...JOB_CLAIMS,
+    sub: 'repo:acme@654/scripted@324:environment:production',
+    repository: 'acme/scripted',
+    repository_id: '324',
+    job_workflow_ref: SCRIPTED_WORKFLOW,
+    run_id: runId,
+    run_attempt: '1',
+  };
+}
+
 async function post(path: string, body: string, token?: string, bindings = env): Promise<Response> {
   const ctx = {
     waitUntil: (promise: Promise<unknown>) => {
@@ -624,6 +670,20 @@ async function windowCheckOf(
       .toArray()
       .at(0)
   );
+}
+
+/** A minted row's effective window intent, as the alarm reads it. */
+async function intendedScriptsOf(tokenId: string): Promise<string[]> {
+  return await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) => {
+    const row = state.storage.sql
+      .exec<{ intended_scripts: string }>(
+        `SELECT intended_scripts FROM deploy_token WHERE token_id = '${tokenId}'`
+      )
+      .toArray()
+      .at(0);
+    if (row === undefined) throw new Error('no deploy token row');
+    return JSON.parse(row.intended_scripts) as string[];
+  });
 }
 
 /** The deploy-token object's stored credential hold, or undefined when none runs. */
@@ -801,6 +861,144 @@ describe('mint', () => {
       status: 'invalid_request',
     });
     expect(cloudflare.creates()).toHaveLength(1);
+  });
+
+  it('scopes a token to the one Worker the request names, replacing the account-wide script group', async () => {
+    const cloudflare = installFakes(github);
+    const { status, result } = await mint(scriptedClaims(), '{"script":"bouncer"}');
+    expect(status).toBe(200);
+    expect(issued(result).permissionSet).toBe('bouncer-deploy');
+    const [create] = cloudflare.creates();
+    const body = create.body as { policies: unknown };
+    expect(body.policies).toEqual([
+      {
+        effect: 'allow',
+        permission_groups: [{ id: CONTAINERS_GROUP }],
+        resources: { [`com.cloudflare.api.account.${ACCOUNT_ID}`]: '*' },
+      },
+      {
+        effect: 'allow',
+        permission_groups: [{ id: PER_WORKER_GROUP }],
+        resources: {
+          [`com.cloudflare.api.account.${ACCOUNT_ID}`]: {
+            [`com.cloudflare.edge.worker.script.${SCRIPT_TAG}`]: '*',
+          },
+        },
+      },
+      {
+        effect: 'allow',
+        permission_groups: [{ id: ROUTES_GROUP }],
+        resources: { [`com.cloudflare.api.account.zone.${ZONE_ID}`]: '*' },
+      },
+    ]);
+    // The account-wide group appears nowhere: neither as a group nor as a resource.
+    expect(JSON.stringify(body.policies)).not.toContain(SCRIPTS_GROUP);
+    const [minted] = await deployTokenEvents('minted');
+    expect(minted.data.attributes).toMatchObject({
+      script: 'bouncer',
+      permissionGroups: [CONTAINERS_GROUP, PER_WORKER_GROUP, ROUTES_GROUP],
+    });
+  });
+
+  it('mints the account-wide permission set when the request names no Worker, even for a mapped policy', async () => {
+    const cloudflare = installFakes(github);
+    expect((await mint(scriptedClaims(), '{}')).status).toBe(200);
+    const body = cloudflare.creates()[0].body as { policies: unknown };
+    expect(JSON.stringify(body.policies)).toContain(SCRIPTS_GROUP);
+    expect(JSON.stringify(body.policies)).not.toContain(PER_WORKER_GROUP);
+    const [minted] = await deployTokenEvents('minted');
+    expect(minted.data.attributes.script).toBeUndefined();
+  });
+
+  it('refuses a Worker its grant does not map, with no Cloudflare call and a denial row', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    // Neither a mapped Worker of a grant without tags, nor a name outside the mapping.
+    for (const [claims, script] of [
+      [JOB_CLAIMS, 'bouncer'],
+      [scriptedClaims(), 'not-a-worker'],
+    ] as const) {
+      const { status, result } = await mint(claims, JSON.stringify({ script }));
+      expect(status).toBe(403);
+      expect(result).toEqual({ status: 'denied', reason: 'script_not_allowed' });
+    }
+    expect(cloudflare.calls).toEqual([]);
+    const denials = (await flushedDenials()).map(event => event.data.attributes);
+    expect(denials.map(attributes => attributes.reason)).toEqual([
+      'script_not_allowed',
+      'script_not_allowed',
+    ]);
+  });
+
+  it('deletes a token Cloudflare widens from the named Worker to the whole account', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    cloudflare.editPolicies(policies => {
+      policies[1].resources = { [`com.cloudflare.api.account.${ACCOUNT_ID}`]: '*' };
+    });
+    expect((await mint(scriptedClaims(), '{"script":"bouncer"}')).result).toMatchObject({
+      status: 'unavailable',
+    });
+    expect(cloudflare.deletes()).toHaveLength(1);
+    expect(cloudflare.tokens.size).toBe(0);
+    expect((await tokenEvents()).map(event => [event.type, event.data.attributes.cause])).toEqual([
+      ['ai.kilo.sts.deploy_token.revoked', 'grant_mismatch'],
+    ]);
+  });
+
+  it('leaves scriptTags out of an unscoped mint RPC and keeps them for a scoped one', () => {
+    const scripted = authority.policies.get('staging', 'ci-deploy-scripted')?.dynamic[0];
+    if (scripted?.grant !== 'cloudflare-deploy') throw new Error('no scripted grant');
+    const unscoped = deployTokenGrantForRpc(scripted, undefined);
+    expect(Object.hasOwn(unscoped, 'scriptTags')).toBe(false);
+    expect(unscoped).toMatchObject({
+      grant: 'cloudflare-deploy',
+      permissionSet: scripted.permissionSet,
+      permissionGroups: scripted.permissionGroups,
+    });
+    // A scoped mint needs the tags for the object to resolve the Worker.
+    expect(deployTokenGrantForRpc(scripted, 'bouncer').scriptTags).toEqual(scripted.scriptTags);
+  });
+
+  it('refuses an inherited object key as a Worker name, with no Cloudflare call', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { status, result } = await mint(scriptedClaims(), '{"script":"constructor"}');
+    expect(status).toBe(403);
+    expect(result).toEqual({ status: 'denied', reason: 'script_not_allowed' });
+    expect(cloudflare.calls).toEqual([]);
+  });
+
+  it('answers a permanent script refusal before a Cloudflare rate hold', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    cloudflare.setCreateStatus(429);
+    expect((await mint()).result).toMatchObject({ status: 'unavailable' });
+    const calls = cloudflare.calls.length;
+    cloudflare.setCreateStatus(200);
+    const { status, result } = await mint(JOB_CLAIMS, '{"script":"bouncer"}');
+    expect(status).toBe(403);
+    expect(result).toEqual({ status: 'denied', reason: 'script_not_allowed' });
+    expect(cloudflare.calls).toHaveLength(calls);
+  });
+
+  it('stores only the named Worker as a scoped window intent, and the full list unscoped', async () => {
+    installFakes(github);
+    const scoped = issued((await mint(scriptedClaims(), '{"script":"bouncer"}')).result);
+    expect(await intendedScriptsOf(scoped.tokenId)).toEqual(['bouncer']);
+    const unscoped = issued((await mint(scriptedClaims('8002'), '{}')).result);
+    expect(await intendedScriptsOf(unscoped.tokenId)).toEqual(['bouncer', 'bouncer-watch']);
+  });
+
+  it('keeps the YAML permission-group order in an unscoped mint audit row', async () => {
+    installFakes(github);
+    expect((await mint(scriptedClaims(), '{}')).status).toBe(200);
+    const [minted] = await deployTokenEvents('minted');
+    expect(minted.data.attributes.permissionGroups).toEqual([
+      ROUTES_GROUP,
+      SCRIPTS_GROUP,
+      CONTAINERS_GROUP,
+    ]);
   });
 
   it('refuses another workflow, a pull_request job and another GitHub environment, with no Cloudflare call', async () => {
@@ -2313,7 +2511,7 @@ describe('window check', () => {
 
 describe('returned grant check', () => {
   const grant = bouncerGrant();
-  const sent = deployTokenPolicies(ACCOUNT_ID, grant);
+  const sent = deployTokenPolicies(ACCOUNT_ID, grant, { pins: TEST_PINS });
   const returned = () =>
     sent.map(policy => ({
       effect: policy.effect,
@@ -2325,8 +2523,31 @@ describe('returned grant check', () => {
     }));
 
   it('accepts exactly the grant sent, and refuses an unreadable list', () => {
-    expect(returnedGrantProblem(returned(), sent, grant)).toBeNull();
-    expect(returnedGrantProblem(null, sent, grant)).toMatch('unreadable');
+    expect(returnedGrantProblem(returned(), sent, grant.permissionGroups)).toBeNull();
+    expect(returnedGrantProblem(null, sent, grant.permissionGroups)).toMatch('unreadable');
+  });
+
+  it('accepts the nested per-Worker resource and refuses the same group widened to the account', () => {
+    const scoped = deployTokenPolicies(ACCOUNT_ID, grant, {
+      scriptTag: SCRIPT_TAG,
+      pins: TEST_PINS,
+    });
+    const named = [...grant.permissionGroups, TEST_PINS.perWorkerScriptsGroup];
+    const scopedReturned = scoped.map(policy => ({
+      effect: policy.effect,
+      permissionGroups: policy.permission_groups.map(group => ({
+        id: group.id,
+        name: GROUP_NAMES[group.id],
+      })),
+      resources: structuredClone(policy.resources) as Record<
+        string,
+        string | Record<string, string>
+      >,
+    }));
+    expect(returnedGrantProblem(scopedReturned, scoped, named)).toBeNull();
+    const widened = structuredClone(scopedReturned);
+    widened[1].resources = { [`com.cloudflare.api.account.${ACCOUNT_ID}`]: '*' };
+    expect(returnedGrantProblem(widened, scoped, named)).toMatch('differ');
   });
 });
 
@@ -2391,6 +2612,56 @@ dynamic:${value.grant}
     expect(index.snapshot('production')[0].dynamic).toEqual([
       `cloudflare-deploy:x-deploy:3600:1:2:${SCRIPTS_GROUP}:account:Workers Scripts Write::[]:[]:run40`,
     ]);
+  });
+
+  it('snapshots the script tag mapping and refuses a Worker outside intendedScripts', () => {
+    const mapped = base.grant.replace(
+      '    intendedScripts: [x]',
+      `    intendedScripts: [x]\n    scriptTags:\n      x: '${SCRIPT_TAG}'`
+    );
+    const index = load(policyFile({ grant: mapped }));
+    expect(index.snapshot('production')[0].dynamic).toEqual([
+      `cloudflare-deploy:x-deploy:3600:1:2:${SCRIPTS_GROUP}:account:Workers Scripts Write::["x"]:[]:tags:[["x","${SCRIPT_TAG}"]]`,
+    ]);
+    expect(() => load(policyFile({ grant: mapped.replace("      x: '", "      y: '") }))).toThrow(
+      'which intendedScripts does not list'
+    );
+  });
+
+  it('refuses two Workers mapped to one script tag', () => {
+    const mapped = base.grant.replace(
+      '    intendedScripts: [x]',
+      `    intendedScripts: [x, y]
+    scriptTags:
+      x: '${SCRIPT_TAG}'
+      y: '${SCRIPT_TAG}'`
+    );
+    expect(() => load(policyFile({ grant: mapped }))).toThrow('maps two Workers to one script tag');
+  });
+
+  it('refuses a malformed script tag, and a mapping without the account-wide script group', () => {
+    expect(() =>
+      load(
+        policyFile({
+          grant: base.grant.replace(
+            '    intendedScripts: [x]',
+            `    intendedScripts: [x]\n    scriptTags:\n      x: 'not-a-tag'`
+          ),
+        })
+      )
+    ).toThrow();
+    const withoutScriptsGroup = base.grant
+      .replace(
+        `      - { id: '${SCRIPTS_GROUP}', name: Workers Scripts Write, scope: account }`,
+        `      - { id: '${CONTAINERS_GROUP}', name: Containers Write, scope: account }`
+      )
+      .replace(
+        '    intendedScripts: [x]',
+        `    intendedScripts: [x]\n    scriptTags:\n      x: '${SCRIPT_TAG}'`
+      );
+    expect(() => load(policyFile({ grant: withoutScriptsGroup }))).toThrow(
+      'needs the account-wide Workers Scripts Write group'
+    );
   });
 
   it.each([
@@ -2533,8 +2804,11 @@ secrets: [${CLOUDFLARE_MINTING_TOKEN_SECRET}]
       ...CLOUDFLARE_DEPLOY_PINS.forbiddenGroupIds,
       ...CLOUDFLARE_DEPLOY_PINS.allowedGroups.map(group => group.id),
       ...Object.values(CLOUDFLARE_DEPLOY_PINS.allowedZones).flat(),
+      CLOUDFLARE_DEPLOY_PINS.scriptsWriteGroupId,
+      CLOUDFLARE_DEPLOY_PINS.perWorkerScriptsGroup.id,
     ];
     expect(pinned.every(id => /^[0-9a-f]{32}$/.test(id))).toBe(true);
+    expect(CLOUDFLARE_DEPLOY_PINS.perWorkerScriptsGroup.name).toBe('Individual Workers Editor');
   });
 
   it.each<[string, CloudflareDeployPins, string]>([

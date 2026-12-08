@@ -9,6 +9,7 @@ import type { ScopeRegistry } from '../scopes/policy';
 import { selectedCliOrgAuthority, selectedOrgSsoFromBrowser } from '../subjects/selected-sso';
 import { exchangeDeviceCode } from './device/exchange-store';
 import { createDeviceCode, decideDeviceCode, readDeviceCode } from './device/store';
+import { consumeEmailChallenge, createEmailChallenge } from './native/email-challenge';
 import {
   completeSignIn,
   completeStepUp,
@@ -17,6 +18,11 @@ import {
   recordPasskeyFailure,
   registerPasskey,
 } from './passkey/store';
+import {
+  type EmailNetworkStartCount,
+  countEmailNetworkStart,
+  countEmailStartAttestationAttempt,
+} from './rate-store';
 
 export type AuthMethod = (typeof AUTH_METHODS)[number];
 
@@ -265,6 +271,28 @@ export type SignInStore = {
   cliOrgPreflight(sessionTokenHash: Uint8Array, orgId: string): Promise<CliOrgPreflight>;
   endSession(environment: UtsEnvironment, sessionTokenHash: Uint8Array): Promise<FeedEntry[]>;
   createChallenge(input: ChallengeInput): Promise<ChallengeResult>;
+  /** Stores the single-use challenge of one native email start (design 5.5). */
+  createEmailChallenge(input: {
+    stateHash: Uint8Array;
+    binderHash: Uint8Array;
+    returnTo: string;
+  }): Promise<void>;
+  /** Consumes that challenge once; false when it is unknown, used or expired. */
+  consumeEmailChallenge(input: { stateHash: Uint8Array; binderHash: Uint8Array }): Promise<boolean>;
+  /**
+   * Counts one email start of `clientIp`'s network; refused once the network used its 30 starts
+   * of the hour already (migration `network_email_sign_in_starts`), with the seconds its window
+   * has left. The native endpoint reaches this only after the device proof passed, so a failed
+   * proof never spends a send.
+   */
+  countEmailNetworkStart(clientIp: string | null): Promise<EmailNetworkStartCount>;
+  /**
+   * Counts one device-proof attempt of the unauthenticated native email start's network; refused
+   * once the network attempted 30 this hour already (migration
+   * `network_email_start_attestations`). Its own window, so a failed proof never spends a send a
+   * verified start or the browser sign-in shares.
+   */
+  countEmailStartAttestationAttempt(clientIp: string | null): Promise<EmailNetworkStartCount>;
   readAssertion(input: AssertionInput): Promise<AssertionRead>;
   completeSignIn(input: SignInInput): Promise<SignInResult>;
   completeStepUp(input: StepUpInput): Promise<StepUpResult>;
@@ -323,6 +351,11 @@ export function identityStoreSignIn(store: IdentityStore): SignInStore {
       store.transaction(tx => endIssuerBrowserSession(tx, environment, sessionTokenHash)),
 
     createChallenge: input => store.transaction(tx => createChallenge(tx, input)),
+    createEmailChallenge: input => store.transaction(tx => createEmailChallenge(tx, input)),
+    consumeEmailChallenge: input => store.transaction(tx => consumeEmailChallenge(tx, input)),
+    countEmailNetworkStart: clientIp => store.drizzle(db => countEmailNetworkStart(db, clientIp)),
+    countEmailStartAttestationAttempt: clientIp =>
+      store.drizzle(db => countEmailStartAttestationAttempt(db, clientIp)),
     readAssertion: input => store.drizzle(db => readAssertion(db, input)),
     completeSignIn: input => store.transaction(tx => completeSignIn(tx, input)),
     completeStepUp: input => store.transaction(tx => completeStepUp(tx, input)),

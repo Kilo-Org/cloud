@@ -3834,7 +3834,9 @@
     "retryableAdmission": "Enweghị ike ịnyochaa ngwaọrụ a. Nwaa ọzọ.",
     "couldNotOpenBrowser": "Enweghị ike imepe ihe nchọgharị. Biko nwaa ọzọ.",
     "signInTimedOut": "Oge nbanye agwụla. Biko nwaa ọzọ.",
-    "tooManySignInAttempts": "Mgbalị nbanye karịrị akarị. Biko chere ma nwaa ọzọ."
+    "tooManySignInAttempts": "Mgbalị nbanye karịrị akarị. Biko chere ma nwaa ọzọ.",
+    "emailLinkSent": "Anyị ezigara gị njikọ nbanye na email gị. Mepee ya ka ịbanye, ma ọ bụ jiri '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Koodu nbanye adịghị adị nwa oge maka email a. Jiri njikọ nbanye dị na inbox gị ma ọ bụ jiri '$t(login.moreSignInOptions)'."
   },
   "models": {
     "auto": {

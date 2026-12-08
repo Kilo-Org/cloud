@@ -3893,7 +3893,9 @@
     "retryableAdmission": "Dit apparaat kon niet worden geverifieerd. Probeer het opnieuw.",
     "couldNotOpenBrowser": "De browser kon niet worden geopend. Probeer het opnieuw.",
     "signInTimedOut": "Het aanmelden duurde te lang. Probeer het opnieuw.",
-    "tooManySignInAttempts": "Te veel aanmeldpogingen. Wacht even en probeer het opnieuw."
+    "tooManySignInAttempts": "Te veel aanmeldpogingen. Wacht even en probeer het opnieuw.",
+    "emailLinkSent": "We hebben een aanmeldlink naar je e-mail gestuurd. Open deze om je aan te melden, of gebruik '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Aanmeldcodes zijn tijdelijk niet beschikbaar voor dit e-mailadres. Gebruik de aanmeldlink in je inbox of '$t(login.moreSignInOptions)'."
   },
   "models": {
     "auto": {

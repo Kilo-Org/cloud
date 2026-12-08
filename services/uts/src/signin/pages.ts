@@ -221,6 +221,11 @@ export type SignInChoices = {
   /** The Web sign-in's validated routing hint: show the address form first. */
   ssoHint?: { domain: string | null };
   /**
+   * Where the address form returns when the hinted SSO start fails or the person goes back: the
+   * hinted request itself, so the form (not the old browser session's confirmation) shows again.
+   */
+  ssoHintReturnTo?: string;
+  /**
    * The device page's sign-in, or null for any other. Its email form posts the tab's code from a
    * link (`device_code`), and `handoff` gives a continuation's code to the tab
    * (src/signin/device/continuation.ts).
@@ -281,6 +286,8 @@ function providerTiles(
  */
 function addressForm(choices: SignInChoices, returnTo: string): string {
   const domain = choices.ssoHint?.domain ?? null;
+  const formReturnTo =
+    choices.ssoHintReturnTo === undefined ? returnTo : escapeHtml(choices.ssoHintReturnTo);
   const intro =
     domain === null
       ? ''
@@ -288,7 +295,7 @@ function addressForm(choices: SignInChoices, returnTo: string): string {
   const placeholder = domain === null ? '' : ` placeholder="you@${escapeHtml(domain)}"`;
   if (choices.email === null) {
     return `${intro}<form method="post" action="${UTS_SSO_START_PATH}" id="sso-form">
-<input type="hidden" name="return_to" value="${returnTo}">
+<input type="hidden" name="return_to" value="${formReturnTo}">
 <div class="field">
 <label for="sso-email">Work email address</label>
 <input id="sso-email" name="email" type="email" autocomplete="email webauthn" maxlength="320"${placeholder} required>
@@ -308,7 +315,7 @@ function addressForm(choices: SignInChoices, returnTo: string): string {
     : '';
   const describedBy = choices.sso ? ' aria-describedby="email-sso-note"' : '';
   return `${intro}<form method="post" action="${UTS_EMAIL_START_PATH}" id="email-form">
-<input type="hidden" name="return_to" value="${returnTo}">
+<input type="hidden" name="return_to" value="${formReturnTo}">
 ${deviceCode}<div class="field">
 <label for="email-address">Email address</label>
 <input id="email-address" name="email" type="email" autocomplete="email webauthn" maxlength="320"${placeholder}${describedBy} required>${ssoNote}

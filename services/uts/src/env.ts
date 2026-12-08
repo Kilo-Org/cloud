@@ -49,8 +49,9 @@ const EnvVarsSchema = z
       .pipe(z.array(z.string().refine(isKiloExtensionRedirect)).min(1).max(2))
       .optional(),
     /**
-     * Serves the native email sign-in (code send and code settlement). Off unless `on`: the start
-     * has no abuse-control proof yet, so a deployment stays closed until one ships.
+     * Serves the native email sign-in (code send and code settlement). Off unless `on`. A start
+     * sends mail with no Turnstile, so it is admitted only with a verified device attestation over
+     * a single-use `email` challenge and a durable 30-starts-an-hour cap per client network.
      */
     UTS_NATIVE_EMAIL_SIGNIN: z.enum(['on', 'off']).optional(),
     /** Each switch reads `on` to serve its route; absent or `off` keeps it off. */
@@ -163,7 +164,7 @@ export type UtsConfig = {
   jurisdiction: 'eu' | 'none';
   relyingParty: RelyingParty;
   extensionRedirectUris?: readonly string[];
-  /** Serves the native email sign-in; absent until an abuse-control proof ships for the start. */
+  /** Serves the native email sign-in; the start proves the app and caps its network (design 5.5). */
   nativeEmailSignin?: true;
   /** Serves the MCP organization pending-interactions scopes; absent keeps them unserved. */
   mcpOrgPendingInteractions?: true;

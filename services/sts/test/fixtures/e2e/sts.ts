@@ -29,6 +29,11 @@ const E2E_PINS: CloudflareDeployPins = {
     { id: 'e2e0000000000000000000000000a003', scope: 'zone' },
   ],
   allowedZones: { staging: ['e2e0000000000000000000000000c001'], production: [] },
+  scriptsWriteGroupId: 'e2e0000000000000000000000000a001',
+  perWorkerScriptsGroup: {
+    id: 'e2e0000000000000000000000000a009',
+    name: 'Individual Workers Editor',
+  },
 };
 
 const E2E_POLICIES = loadPolicies(

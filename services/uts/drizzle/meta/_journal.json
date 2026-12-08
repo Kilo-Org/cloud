@@ -327,8 +327,22 @@
     {
       "idx": 46,
       "version": "7",
-      "when": 1796515204000,
-      "tag": "0046_kid_revocation_operator_function",
+      "when": 1796689360938,
+      "tag": "0046_network_email_sign_in_starts",
+      "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1796689374168,
+      "tag": "0047_network_email_sign_in_starts_access",
+      "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1796689375168,
+      "tag": "0048_kid_revocation_operator_function",
       "breakpoints": true
     }
   ]

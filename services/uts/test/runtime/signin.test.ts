@@ -11,18 +11,21 @@ import { sessionSyncRelayResource } from '@kilocode/worker-utils/cloud-agent-ses
 import { Buffer } from 'node:buffer';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import type { PendingAuthorization } from '../../src/oauth/authorize';
+import type { AuthorizationSignInHint, PendingAuthorization } from '../../src/oauth/authorize';
 import { handleOAuthRequest } from '../../src/oauth/routes';
 import { type DeviceDeps, handleDeviceAuthorization } from '../../src/signin/device/authorization';
 import { deviceCodeGrant } from '../../src/signin/device/grant';
 import { handleDeviceDecision, handleDevicePage } from '../../src/signin/device/verification';
 import { signInHandoff } from '../../src/signin/handoff';
 import { handlePasskeyOptions, handlePasskeyVerify } from '../../src/signin/passkey/ceremonies';
+import { type SignInMethods } from '../../src/signin/flows';
+import { readSignInConfig } from '../../src/signin/providers/config';
 import type { BrowserSession, DeviceCodeRead, DeviceExchangeResult } from '../../src/signin/store';
 import type { ConsentStep } from '../../src/third-party/consent';
 import { TICKET_REDEEMERS, handleTicketIssue, redeemTicket } from '../../src/tickets/routes';
 import { firstPartyRefreshToken, randomCredential, sha256 } from '../../src/token/credentials';
 import { signerAccess } from '../../src/token/mint';
+import { signInInput } from '../secrets-support';
 import {
   dpopKey,
   dpopProof,
@@ -1640,5 +1643,153 @@ describe('sign-in routes', () => {
         )
       ).toBeNull();
     }
+  });
+});
+
+describe('mobile browser hand-off hints', () => {
+  const authorizeUrl = `${config.endpoints.issuer}/authorize`;
+  const mobileUrl = (extra: Record<string, string> = {}) => {
+    const url = new URL(authorizeUrl);
+    const params = {
+      client_id: 'kilo-mobile',
+      redirect_uri: 'com.kilocode.kiloapp:/oauth/callback',
+      response_type: 'code',
+      code_challenge: Buffer.alloc(32, 1).toString('base64url'),
+      code_challenge_method: 'S256',
+      dpop_jkt: Buffer.alloc(32, 2).toString('base64url'),
+      scope: 'kilo-api:profile.read',
+      state: 'mobile-state',
+      ...extra,
+    };
+    for (const [name, value] of Object.entries(params)) url.searchParams.set(name, value);
+    return url.toString();
+  };
+  /**
+   * The sign-in methods of one test: Google on or off, and WorkOS SSO on or off. No store call is
+   * expected, so any statement fails the request.
+   */
+  function methodsWith(google: boolean, sso: boolean): SignInMethods {
+    return {
+      config,
+      settings: readSignInConfig(
+        signInInput({
+          ...(google
+            ? {
+                SIGNIN_GOOGLE_CLIENT_ID: 'google-client',
+                SIGNIN_GOOGLE_CLIENT_SECRET: 'google-secret',
+              }
+            : {}),
+          ...(sso
+            ? { SIGNIN_WORKOS_CLIENT_ID: 'client_workos', SIGNIN_WORKOS_API_KEY: 'sk_test' }
+            : {}),
+        }),
+        config
+      ),
+      store: async () => {
+        throw new Error('unexpected sign-in method store call');
+      },
+      email: { status: 'off' },
+    };
+  }
+  const mobilePending = (signInHint: AuthorizationSignInHint): PendingAuthorization => ({
+    ...pending('private_use_scheme'),
+    signInHint,
+  });
+
+  it('starts the named provider without the chooser and returns to the request with the hint dropped', async () => {
+    const request = mobileUrl({ provider: 'google' });
+    const handoff = signInHandoff(
+      { ...fakeSignIn().deps, methods: methodsWith(true, false) },
+      null
+    );
+    const result = await handoff(
+      new Request(request),
+      mobilePending({ kind: 'provider', provider: 'google' })
+    );
+    if (result.status !== 'interaction') throw new Error('expected the provider redirect');
+    expect(result.response.status).toBe(302);
+    expect(result.response.headers.get('Cache-Control')).toBe('no-store');
+    const location = new URL(result.response.headers.get('Location') ?? '/', ORIGIN);
+    expect(location.pathname).toBe('/signin/oauth/google/start');
+    const returnTo = location.searchParams.get('return_to');
+    if (returnTo === null) throw new Error('expected a return target');
+    const returned = new URL(returnTo, ORIGIN);
+    const expected = new URL(request);
+    expected.searchParams.delete('provider');
+    expect(`${returned.pathname}${returned.search}`).toBe(`${expected.pathname}${expected.search}`);
+    expect(returned.searchParams.has('provider')).toBe(false);
+  });
+
+  it('keeps the ordinary page for a browser that already holds a session', async () => {
+    const live = session(0);
+    const handoff = signInHandoff(
+      { ...fakeSignIn({ readSession: async () => live }).deps, methods: methodsWith(true, false) },
+      null
+    );
+    const result = await handoff(
+      withCookie(mobileUrl({ provider: 'google' })),
+      mobilePending({ kind: 'provider', provider: 'google' })
+    );
+    if (result.status !== 'interaction') throw new Error('expected the confirm page');
+    expect(result.response.status).toBe(200);
+    expect(result.response.headers.get('Location')).toBeNull();
+    expect(await result.response.text()).toContain('id="confirm-app"');
+  });
+
+  it('shows the company SSO form over a live session, keeping the hint for a failed start', async () => {
+    const live = session(0);
+    const handoff = signInHandoff(
+      { ...fakeSignIn({ readSession: async () => live }).deps, methods: methodsWith(false, true) },
+      null
+    );
+    const result = await handoff(
+      withCookie(mobileUrl({ sso: 'true', domain: 'acme.com' })),
+      mobilePending({ kind: 'sso', domain: 'acme.com' })
+    );
+    if (result.status !== 'interaction') throw new Error('expected the sign-in page');
+    expect(result.response.status).toBe(200);
+    const html = await result.response.text();
+    // The app asked for the company account, so the form comes before the session's confirm page.
+    expect(html).toContain('Continue with your company account at acme.com.');
+    expect(html).not.toContain('id="confirm-app"');
+    const returnTo = /<input type="hidden" name="return_to" value="([^"]+)"/.exec(html)?.[1];
+    if (returnTo === undefined) throw new Error('no return target');
+    // A failed or cancelled start returns to this hinted request, so the form shows again; only a
+    // completed sign-in drops the hint (src/signin/flows.ts `completedReturnPath`).
+    const returned = new URL(returnTo.replaceAll('&amp;', '&'), ORIGIN);
+    expect(returned.pathname).toBe('/authorize');
+    expect(returned.searchParams.get('sso')).toBe('true');
+    expect(returned.searchParams.get('domain')).toBe('acme.com');
+  });
+
+  it('keeps the ordinary page when the named provider is not served', async () => {
+    const handoff = signInHandoff(
+      { ...fakeSignIn().deps, methods: methodsWith(false, false) },
+      null
+    );
+    const result = await handoff(
+      new Request(mobileUrl({ provider: 'google' })),
+      mobilePending({ kind: 'provider', provider: 'google' })
+    );
+    if (result.status !== 'interaction') throw new Error('expected the sign-in page');
+    expect(result.response.status).toBe(200);
+    expect(result.response.headers.get('Location')).toBeNull();
+    expect(await result.response.text()).toContain('Sign in with a passkey');
+  });
+
+  it('shows the company domain of the SSO recovery hint on the ordinary page', async () => {
+    const handoff = signInHandoff(
+      { ...fakeSignIn().deps, methods: methodsWith(false, true) },
+      null
+    );
+    const result = await handoff(
+      new Request(mobileUrl({ sso: 'true', domain: 'example.com' })),
+      mobilePending({ kind: 'sso', domain: 'example.com' })
+    );
+    if (result.status !== 'interaction') throw new Error('expected the sign-in page');
+    const html = await result.response.text();
+    expect(result.response.status).toBe(200);
+    expect(html).toContain('Continue with your company account at example.com.');
+    expect(html).toContain('placeholder="you@example.com"');
   });
 });

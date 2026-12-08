@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { anonymousWriteRefusal, anonymousWriteRetryAfter } from '../../src/signin/limits';
+import {
+  anonymousWriteRefusal,
+  anonymousWriteRetryAfter,
+  emailStartPlayDecodeAllowed,
+} from '../../src/signin/limits';
 import { anonymousWriter, requestNetwork } from '../../src/signin/network';
 
 /**
@@ -47,6 +51,20 @@ describe('client address', () => {
     expect(clientIp('::1')).toBe('::1');
     expect(clientIp('64:ff9b::192.0.2.1')).toBe('64:ff9b::192.0.2.1');
     expect(clientIp('not an address')).toBeNull();
+  });
+});
+
+describe('email start Play Integrity decode budget', () => {
+  it('allows 60 decodes a minute per isolate, then refuses without spending another', () => {
+    // A clock before every real request keeps this window out of the tests that run later.
+    const start = 1_000_000;
+    for (let decode = 0; decode < 60; decode++) {
+      expect(emailStartPlayDecodeAllowed(start + decode)).toBe(true);
+    }
+    expect(emailStartPlayDecodeAllowed(start + 40_000)).toBe(false);
+    expect(emailStartPlayDecodeAllowed(start + 59_999)).toBe(false);
+    // The window ends a minute after its first decode.
+    expect(emailStartPlayDecodeAllowed(start + 60_000)).toBe(true);
   });
 });
 

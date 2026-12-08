@@ -56,6 +56,10 @@
     // preconditions (a Worker TLS handshake to the direct host, a real staging Hyperdrive PATCH
     // under load, the switch-token check) are not verified either.
     "LOGIN_ROTATION": "off",
+    // The app's email sign-in. A start sends mail with no Turnstile, so it is admitted only with a
+    // verified device attestation over a single-use `email` challenge and the identity store's
+    // durable 30-starts-an-hour cap per client network (src/signin/native/routes.ts).
+    "UTS_NATIVE_EMAIL_SIGNIN": "on",
     // The bot-token mint (src/bot-token/policy.ts) admits each caller only for its pinned bot
     // account and organization. The benchmark Worker gets the four destination scopes its split
     // debug CLI and catalog reads need. Bouncer Watch gets Gateway inference and its own

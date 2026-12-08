@@ -230,7 +230,10 @@ function InvitedBadge({ member }: InvitedBadgeProps) {
   const isFailed = member.emailStatus === 'failed';
   const variant = isFailed ? 'destructive' : 'secondary';
 
-  const canCopy = canManageMembers(currentUserRole, isKiloAdmin) && 'inviteUrl' in member;
+  const canCopy =
+    canManageMembers(currentUserRole, isKiloAdmin) &&
+    'inviteUrl' in member &&
+    member.inviteUrl !== undefined;
 
   const handleCopy = async (e: React.MouseEvent) => {
     e.preventDefault();
@@ -238,7 +241,7 @@ function InvitedBadge({ member }: InvitedBadgeProps) {
 
     // The member variant strips the invite URL, so the copy action is only
     // available on the admin-and-above variant that still carries it.
-    if (!('inviteUrl' in member)) {
+    if (!('inviteUrl' in member) || member.inviteUrl === undefined) {
       return;
     }
 

@@ -18,6 +18,7 @@ import { runInNewContext } from 'node:vm';
 
 import { load } from 'js-yaml';
 
+import externalWorkloads from '../services/sts/test/repo/external-workloads.json' with { type: 'json' };
 import { jsoncToJson } from './jsonc.mjs';
 
 function workflow(name) {
@@ -4024,6 +4025,263 @@ test('the STS deploy policy intends exactly the Workers deploy-workers.yml can d
   // One token per deploy job of a run, plus cloud-agent-next's runtime token and one spare for an
   // ordered job that follows: maxPerRun covers the most a run can mint.
   assert.ok(grant.maxPerRun >= names.length + 2);
+});
+
+/**
+ * Callers a service directory may name in an STS `SecretsBroker` binding beyond the Worker names
+ * its own configs declare. STS trusts `props.caller` because only a deploy in the account can set
+ * it, so a config must never claim another Worker's name, here or in another repository. The STS
+ * suite models every deployed config (services/sts/test/repo/worker-configs.ts); this scan holds
+ * a config no suite reads yet, with the same STS deployments and reserved names. `uts` serves its
+ * scheduled login rotation from the same Worker through `STS_ROTATION`, so that directory owns
+ * the dedicated caller too (services/uts/README.md).
+ */
+const STS_CALLER_ALLOWLIST = { 'services/uts': ['uts-login-rotation'] };
+
+/** The STS deployments (`STS_DEPLOYMENTS` in worker-configs.ts). Nothing else may be a target. */
+const STS_TARGETS = new Set(['sts', 'sts-staging', 'sts-local']);
+
+/** Every direct `services/<dir>/wrangler*.jsonc`, parsed with the JSONC reader a deploy uses. */
+function serviceWorkerConfigs() {
+  const services = new URL('../services/', import.meta.url);
+  return readdirSync(services, { withFileTypes: true })
+    .filter(entry => entry.isDirectory())
+    .flatMap(entry => {
+      const directory = `services/${entry.name}`;
+      const root = new URL(`${entry.name}/`, services);
+      return readdirSync(root, { withFileTypes: true })
+        .filter(
+          file => (file.isFile() || file.isSymbolicLink()) && /^wrangler.*\.jsonc$/.test(file.name)
+        )
+        .map(file => {
+          assert.ok(
+            !file.isSymbolicLink(),
+            `${directory}/${file.name} is a symlink; Wrangler follows it, so it must be a regular file`
+          );
+          return {
+            directory,
+            file: file.name,
+            path: `${directory}/${file.name}`,
+            config: JSON.parse(jsoncToJson(readFileSync(new URL(file.name, root), 'utf8'))),
+          };
+        });
+    });
+}
+
+/**
+ * Wrangler resolves a manifest before the audited `wrangler.jsonc`: a `wrangler.json` (or any
+ * `wrangler*.json`) or `wrangler*.toml` in the service directory or a parent, and a committed
+ * `.wrangler/deploy/config.json` redirect. Any of them would deploy bindings no test here reads,
+ * so the checkout holds none (services/sts/test/repo/worker-configs.test.ts holds the same fence).
+ * A symlink is refused too: a scan that filters on `isFile()` skips it, while Wrangler follows it.
+ */
+test('no Wrangler manifest wins over the audited wrangler*.jsonc', () => {
+  const tracked = execFileSync('git', ['ls-files', '-s', '-z', '--cached'], {
+    cwd: fileURLToPath(new URL('..', import.meta.url)),
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+  })
+    .split('\0')
+    .filter(Boolean)
+    .map(entry => {
+      const tab = entry.indexOf('\t');
+      return { mode: entry.slice(0, tab).split(' ')[0], path: entry.slice(tab + 1) };
+    });
+  const paths = tracked.map(entry => entry.path);
+  const isManifest = path => /(^|\/)wrangler[^/]*\.(json|jsonc|toml)$/.test(path);
+  const isRedirect = path => /(^|\/)\.wrangler(\/|$)/.test(path);
+
+  assert.deepEqual(
+    paths.filter(path => /^(services\/([^/]+\/)?)?wrangler[^/]*\.(json|toml)$/.test(path)),
+    [],
+    'a wrangler*.json or wrangler*.toml manifest is resolved before the audited wrangler*.jsonc'
+  );
+  assert.deepEqual(
+    tracked
+      .filter(
+        entry => (isManifest(entry.path) || isRedirect(entry.path)) && entry.mode === '120000'
+      )
+      .map(entry => entry.path),
+    [],
+    'a tracked Wrangler manifest or .wrangler redirect is a symlink'
+  );
+  assert.deepEqual(
+    paths.filter(isRedirect),
+    [],
+    'a .wrangler deploy config redirects the deploy away from the audited manifests'
+  );
+  // git tracks no directories, so a directory named wrangler.jsonc appears as a path segment
+  // followed by '/'. The deploy's find treats such a directory as a Worker to deploy, and Wrangler
+  // reads a wrangler.json parent directory the same way.
+  assert.deepEqual(
+    paths.filter(path =>
+      path
+        .split('/')
+        .slice(0, -1)
+        .some(segment => /^wrangler.*\.(jsonc?|toml)$/.test(segment))
+    ),
+    [],
+    'a directory named wrangler*.json/jsonc/toml is mistaken for a Worker or a config'
+  );
+  // deploy-workers.yml reads every directory named wrangler.jsonc the find lists as a Worker, and
+  // the find skips only test/fixtures: a nested one elsewhere deploys unaudited bindings.
+  assert.deepEqual(
+    paths.filter(
+      path =>
+        /^services\/.+\/wrangler\.jsonc$/.test(path) &&
+        !/^services\/[^/]+\/wrangler\.jsonc$/.test(path) &&
+        !/^services\/[^/]+\/test\/fixtures\//.test(path)
+    ),
+    [],
+    'a nested wrangler.jsonc outside test/fixtures is deployed as a Worker'
+  );
+});
+
+/**
+ * The Wrangler blocks that can carry service bindings: the top level, a named env block, and the
+ * `previews` block of either. A preview runs unreviewed code, so the test rejects any STS binding
+ * there rather than validating its props.
+ */
+function stsBlocks(config) {
+  const block = (where, env, value) => ({
+    where,
+    env,
+    raw: value,
+    preview: where.endsWith(' previews'),
+    services: value?.services ?? [],
+  });
+  return [
+    block('top level', null, config),
+    block('top level previews', null, config.previews),
+    ...Object.entries(config.env ?? {}).flatMap(([env, value]) => [
+      block(`env.${env}`, env, value),
+      block(`env.${env} previews`, env, value?.previews),
+    ]),
+  ].filter(candidate => Array.isArray(candidate.services));
+}
+
+/**
+ * The STS deployment a block binds: the top level of `wrangler.jsonc` is the production `sts`, a
+ * named environment block is `sts-<env>`, and another config file (`wrangler.dev.jsonc` and the
+ * other variants) runs against the local `sts-local`, as worker-configs.ts models it.
+ */
+function expectedStsTarget(file, env) {
+  if (env !== null) return `sts-${env}`;
+  return file === 'wrangler.jsonc' ? 'sts' : 'sts-local';
+}
+
+/** Worker names reserved to another repository; worker-configs.ts reads the same JSON file. */
+function reservedCallerNames() {
+  const stringMap = (name, value) => {
+    assert.ok(
+      value !== null &&
+        typeof value === 'object' &&
+        !Array.isArray(value) &&
+        Object.values(value).every(entry => typeof entry === 'string'),
+      `external-workloads.json ${name} must be an object of repository strings`
+    );
+    return Object.keys(value);
+  };
+  return new Set([
+    ...stringMap('workloads', externalWorkloads.workloads),
+    ...stringMap('deploymentNames', externalWorkloads.deploymentNames),
+  ]);
+}
+
+test('every STS SecretsBroker binding names a caller its own service directory owns', () => {
+  const configs = serviceWorkerConfigs();
+  const reserved = reservedCallerNames();
+  const ownedBy = new Map();
+  for (const { directory, config } of configs) {
+    if (typeof config.name !== 'string') continue;
+    ownedBy.set(config.name, [...(ownedBy.get(config.name) ?? []), directory]);
+  }
+  for (const [name, directories] of ownedBy) {
+    assert.equal(
+      new Set(directories).size,
+      1,
+      `Worker name ${name} is claimed by several directories: ${directories.join(', ')}`
+    );
+    assert.ok(!reserved.has(name), `Worker name ${name} is reserved to another repository`);
+  }
+
+  const ownCallers = directory =>
+    new Set([
+      ...configs
+        .filter(entry => entry.directory === directory && typeof entry.config.name === 'string')
+        .map(entry => entry.config.name),
+      ...(STS_CALLER_ALLOWLIST[directory] ?? []),
+    ]);
+
+  const usedAllowlistEntries = new Set();
+  let stsBindings = 0;
+  for (const { directory, file, path, config } of configs) {
+    const callers = ownCallers(directory);
+    for (const block of stsBlocks(config)) {
+      assert.equal(
+        block.raw?.unsafe,
+        undefined,
+        `${path} (${block.where}) sets unsafe; raw bindings bypass the audited services arrays`
+      );
+      for (const binding of block.services) {
+        if (!/^sts(-|$)/.test(binding.service)) continue;
+        stsBindings += 1;
+        const where = `${path} (${block.where}): ${binding.binding}`;
+        assert.ok(
+          !block.preview,
+          `${where} binds ${binding.service} in a preview block; a preview runs unreviewed code and binds no STS`
+        );
+        const expected = expectedStsTarget(file, block.env);
+        assert.ok(STS_TARGETS.has(expected), `${where} has no STS deployment for ${block.where}`);
+        assert.equal(binding.service, expected, `${where} must bind ${expected}`);
+        assert.equal(
+          binding.entrypoint,
+          'SecretsBroker',
+          `${where} must use entrypoint SecretsBroker`
+        );
+        assert.equal(
+          binding.environment,
+          undefined,
+          `${where} must not name a service environment; bind the deployed name ${expected}`
+        );
+        assert.deepEqual(
+          Object.keys(binding.props ?? {}),
+          ['caller'],
+          `${where} must set exactly props.caller`
+        );
+        assert.match(
+          String(binding.props?.caller),
+          /^[a-z0-9][a-z0-9-]*$/,
+          `${where} props.caller must be a Worker name`
+        );
+        assert.ok(
+          !reserved.has(binding.props.caller),
+          `${where} names reserved caller ${binding.props.caller}`
+        );
+        assert.ok(
+          callers.has(binding.props.caller),
+          `${where} names caller ${binding.props.caller}; ${directory} owns only ${[...callers].sort().join(', ')}`
+        );
+        if (STS_CALLER_ALLOWLIST[directory]?.includes(binding.props.caller)) {
+          usedAllowlistEntries.add(`${directory}:${binding.props.caller}`);
+        }
+      }
+    }
+  }
+
+  assert.ok(stsBindings > 0, 'no STS service binding was found');
+  for (const [directory, entries] of Object.entries(STS_CALLER_ALLOWLIST)) {
+    for (const caller of entries) {
+      assert.ok(
+        usedAllowlistEntries.has(`${directory}:${caller}`),
+        `${directory} no longer names allowlisted caller ${caller}; remove the entry`
+      );
+      assert.ok(
+        (ownedBy.get(caller) ?? []).every(owner => owner === directory),
+        `allowlisted caller ${caller} is ${ownedBy.get(caller)?.join(', ')}'s Worker name`
+      );
+    }
+  }
 });
 
 test('the automatic deploy filter drops the manual-only Worker and keeps a control', () => {

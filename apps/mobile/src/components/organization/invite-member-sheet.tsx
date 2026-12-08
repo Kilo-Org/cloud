@@ -7,6 +7,7 @@ import { BackHandler, Pressable, View } from 'react-native';
 
 import { roleLabel } from '@/components/organization/member-row';
 import { getInviteSuccessMessage } from '@/components/organization/invited-member-row-state';
+import { InviteMemberResult } from '@/components/organization/invite-member-result';
 import {
   inviteEmailError,
   inviteEmailErrorMessages,
@@ -69,6 +70,8 @@ export function InviteMemberSheet() {
   const selectedRole = submittedInviteRole(myRole, role);
   const openedOnceRef = useRef(false);
   const [formEpoch, setFormEpoch] = useState(0);
+  /** The invite link, shown once: the member list stops carrying it after Phase 2. */
+  const [createdInviteUrl, setCreatedInviteUrl] = useState<string | null>(null);
   const resetInvite = mutations.invite.reset;
   // A rejected invite is rendered in localized copy, never as the server wrote
   // it: a schema rejection is a JSON issue array (internal code, raw pattern,
@@ -113,6 +116,7 @@ export function InviteMemberSheet() {
       setCanSubmit(false);
       setRole('member');
       setFormEpoch(epoch => epoch + 1);
+      setCreatedInviteUrl(null);
       submittedThisOpenRef.current = false;
       if (!invitePendingRef.current) {
         resetInvite();
@@ -148,6 +152,14 @@ export function InviteMemberSheet() {
       };
     }, [])
   );
+
+  if (createdInviteUrl !== null) {
+    return (
+      <PresentedContent>
+        <InviteMemberResult acceptInviteUrl={createdInviteUrl} onDone={popOnce} />
+      </PresentedContent>
+    );
+  }
 
   if (isResolving) {
     return (
@@ -211,12 +223,16 @@ export function InviteMemberSheet() {
     mutations.invite.mutate(
       { email, role: selectedRole },
       {
-        onSuccess: () => {
+        onSuccess: result => {
           captureEvent(ORGANIZATION_MEMBER_INVITED_EVENT, { role: selectedRole });
           announcingToast.success(getInviteSuccessMessage());
-          // The user can leave first (a Back the write outlived, the discard
-          // guard), so the success dismisses this route at most once.
-          popOnce();
+          // Keep the sheet up with the one-time link. Clearing the field and
+          // resetting the role leaves no dirty form, so Back closes cleanly
+          // without a discard confirmation.
+          emailRef.current = '';
+          setCanSubmit(false);
+          setRole('member');
+          setCreatedInviteUrl(result.acceptInviteUrl);
         },
       }
     );

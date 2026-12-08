@@ -3893,7 +3893,9 @@
     "retryableAdmission": "Det gick inte att verifiera den här enheten. Försök igen.",
     "couldNotOpenBrowser": "Kunde inte öppna webbläsaren. Försök igen.",
     "signInTimedOut": "Inloggningen tog för lång tid. Försök igen.",
-    "tooManySignInAttempts": "För många inloggningsförsök. Vänta ett tag och försök igen."
+    "tooManySignInAttempts": "För många inloggningsförsök. Vänta ett tag och försök igen.",
+    "emailLinkSent": "Vi har skickat en inloggningslänk till din e-post. Öppna den för att logga in, eller använd ”$t(login.moreSignInOptions)”.",
+    "emailCodesStopped": "Inloggningskoder är tillfälligt otillgängliga för den här e-postadressen. Använd inloggningslänken i din inkorg eller ”$t(login.moreSignInOptions)”."
   },
   "models": {
     "auto": {

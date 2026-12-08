@@ -3893,7 +3893,9 @@
     "retryableAdmission": "Ba a iya tabbatar da wannan na'urar ba. Sake gwadawa.",
     "couldNotOpenBrowser": "Ba a iya buɗe burauza ba. Sake gwadawa.",
     "signInTimedOut": "Wa'adin shiga ya ƙare. Sake gwadawa.",
-    "tooManySignInAttempts": "An yi ƙoƙarin shiga da yawa. Jira ɗan lokaci ka sake gwadawa."
+    "tooManySignInAttempts": "An yi ƙoƙarin shiga da yawa. Jira ɗan lokaci ka sake gwadawa.",
+    "emailLinkSent": "Mun aika maka da hanyar haɗi ta shiga zuwa imel ɗinka. Buɗe ta don shiga, ko kuma yi amfani da '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Lambobin shiga ba su samuwa na ɗan lokaci ga wannan imel ɗin. Yi amfani da hanyar haɗi ta shiga da ke cikin akwatin saƙonka ko kuma '$t(login.moreSignInOptions)'."
   },
   "models": {
     "auto": {

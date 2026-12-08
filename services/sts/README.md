@@ -2222,6 +2222,9 @@ dynamic:
       - { id: '28f4b596e7d643029c524985477ae49a', name: Workers Routes Write, scope: zone }
     zones: ['9f7103cbcadbe93a052c120f231e8507'] # kiloapps.io
     intendedScripts: [bouncer, bouncer-watch]
+    scriptTags: # optional: each Worker's script tag, for a mint that names that one Worker
+      bouncer: '<32-hex script tag from GET /accounts/<account>/workers/scripts>'
+      bouncer-watch: '<32-hex script tag>'
     intendedRoutes: [] # zone route patterns the job may add or change; bouncer uses a Custom Domain
     ttlSeconds: 900 # 300 to 3600; the default is 3600
     maxActive: 2 # unexpired tokens at once
@@ -2256,6 +2259,21 @@ https://developers.cloudflare.com/fundamentals/api/get-started/account-owned-tok
 for members). So the pins and the runtime check of the returned token are what keep token
 provisioning, and any group beyond the deploy groups, out of a minted token; setup check 6
 confirms the minting token's fixed policy bounds it too.
+
+**Per-Worker scope (`scriptTags`).** A grant may map a Worker of `intendedScripts` to its
+Cloudflare script tag: `scriptTags: { <worker>: '<32-hex tag>' }`, read once from
+`GET /accounts/<account>/workers/scripts` (non-secret resource ids, like the zone ids). A mint whose
+body names one of those Workers (`{"script":"<worker>"}`) replaces the account-wide `Workers
+Scripts Write` group with `Individual Workers Editor`
+(`CLOUDFLARE_DEPLOY_PINS.perWorkerScriptsGroup`) on
+`{"com.cloudflare.api.account.<account>": {"com.cloudflare.edge.worker.script.<tag>": "*"}}`, and
+keeps every other declared group. Cloudflare's returned policies must carry exactly that nested
+resource and that group's name, or STS deletes the token (`grant_mismatch`). A request that names a
+Worker its grant does not map, or a grant that no longer declares the account-wide group, answers
+`denied` `script_not_allowed` (403, not retryable) and calls nothing. A request without `script`
+mints the declared account-wide set exactly as before, so STS and the workflow can roll out in
+either order. If Cloudflare refuses a scoped create with 403, the mint answers `unavailable`; the
+minting token then needs a group that covers the per-Worker scope.
 
 **Per-run limits (`maxPerRun`).** A grant that sets `maxPerRun` counts `maxActive` and
 `maxPerHour` in GitHub run attempts (run id and attempt) instead of tokens, and allows each run
@@ -2374,9 +2392,9 @@ curl -sS -X POST https://sts.kiloapps.io/v1/ci/cloudflare-deploy-token/revoke \
 | Answer | HTTP | Meaning |
 |---|---|---|
 | `ok` | 200 | `token` (`cfat_...`), `tokenId`, `expiresAt`, `ttlSeconds`, `permissionSet` |
-| `denied` | 401 or 403 | `identity_rejected` (401: another workflow, event, ref or GitHub environment, a fork's event, or a token without a run id), `unknown_workload`, `environment_mismatch`, `grant_not_allowed`, `not_configured` (STS's setup step 3 has not pinned the forbidden and allowed groups; no retry helps) |
+| `denied` | 401 or 403 | `identity_rejected` (401: another workflow, event, ref or GitHub environment, a fork's event, or a token without a run id), `unknown_workload`, `environment_mismatch`, `grant_not_allowed`, `not_configured` (STS's setup step 3 has not pinned the forbidden and allowed groups; no retry helps), `script_not_allowed` (the body names a Worker the grant's `scriptTags` does not map, or the grant no longer declares the account-wide script group) |
 | `limited` | 429, `Retry-After` | `too_many_active` (the policy's `maxActive` unexpired tokens, one being made or one whose deletion failed included; run attempts holding one under `maxPerRun`), `rate_limited` (`maxPerHour` mint requests in the last hour; run attempts under `maxPerRun`), `run_limit` (this run attempt made `maxPerRun` mint requests in the last hour) or `account_limit` (this environment holds 100 tokens that may exist at Cloudflare: being made, unexpired, owed a deletion, possibly left by a creation whose outcome is unknown (not one Cloudflare refused or that was never sent), or found by the sweep and not yet deleted; two environments then hold at most 200 of the account's 500, 5 minutes) |
-| `invalid_request` | 400 (413 above 1 KB) | A body other than empty or `{}` |
+| `invalid_request` | 400 (413 above 1 KB) | A body other than empty, `{}`, or `{"script":"<worker>"}` |
 | `unavailable` | 503, `Retry-After` | No minting credential, Cloudflare refused or failed (a 429's `Retry-After` is passed on), the object did not answer in 35 seconds, or the environment has no `CF_DEPLOY_ACCOUNT_ID` |
 
 Revoke answers `revoked` (200) for the caller's own token, also when it is already deleted (no
@@ -2544,7 +2562,8 @@ deploy sets the mode to `on` ([cutover](#infisical-setup-per-environment)).
 **Audit.** On the `sts:<environment>:deploy-tokens` stream, with flat attributes and never a
 token value or the minting credential: `ai.kilo.sts.deploy_token.minted` (workload, identity,
 channel, `provider: cloudflare`, `permissionSet`, `tokenId`, `tokenName`, `ttlSeconds`,
-`expiresAt`, `permissionGroups` (ids), `zones`, `intendedScripts`, and the job's `jobWorkflowRef`,
+`expiresAt`, `permissionGroups` (ids the token carries), `zones`, `intendedScripts`, `script` when
+the mint pinned one Worker, and the job's `jobWorkflowRef`,
 `runId`, `runAttempt`); `ai.kilo.sts.deploy_token.mint_failed` (outcome `unknown` or `refused`,
 `slot`, `tokenName`, `httpStatus` for a refusal, the workload, permission set and run);
 `ai.kilo.sts.deploy_token.revoked` (`cause`: `caller`, `late`, `expiry_mismatch`,

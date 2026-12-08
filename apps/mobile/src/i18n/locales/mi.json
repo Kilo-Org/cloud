@@ -3893,7 +3893,9 @@
     "retryableAdmission": "Kāore i taea tēnei pūrere te manatoko. Whakamātau anō.",
     "couldNotOpenBrowser": "Kāore i taea te whakatuwhera i te pūtirotiro. Whakamātau anō.",
     "signInTimedOut": "Kua pau te wā mō te takiuru. Whakamātau anō.",
-    "tooManySignInAttempts": "He nui rawa ngā whakamātau takiuru. Tatari, ka whakamātau anō."
+    "tooManySignInAttempts": "He nui rawa ngā whakamātau takiuru. Tatari, ka whakamātau anō.",
+    "emailLinkSent": "Kua tukuna e mātou he hononga takiuru ki tō īmēra. Whakatuwheratia kia takiuru ai, whakamahia rānei te '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Kāore ngā waehere takiuru e wātea ana mō tēnei īmēra mō te wā. Whakamahia te hononga takiuru kei tō pounamu īmēra, te '$t(login.moreSignInOptions)' rānei."
   },
   "models": {
     "auto": {

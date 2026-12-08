@@ -3963,7 +3963,9 @@
     "retryableAdmission": "No se pudo verificar este dispositivo. Inténtalo de nuevo.",
     "couldNotOpenBrowser": "No se pudo abrir el navegador. Inténtalo de nuevo.",
     "signInTimedOut": "Se agotó el tiempo para iniciar sesión. Inténtalo de nuevo.",
-    "tooManySignInAttempts": "Demasiados intentos de inicio de sesión. Espera e inténtalo de nuevo."
+    "tooManySignInAttempts": "Demasiados intentos de inicio de sesión. Espera e inténtalo de nuevo.",
+    "emailLinkSent": "Te enviamos un enlace de inicio de sesión a tu correo electrónico. Ábrelo para iniciar sesión o usa «$t(login.moreSignInOptions)».",
+    "emailCodesStopped": "Los códigos de inicio de sesión no están disponibles temporalmente para este correo electrónico. Usa el enlace de inicio de sesión de tu bandeja de entrada o «$t(login.moreSignInOptions)»."
   },
   "models": {
     "auto": {

@@ -4033,7 +4033,9 @@
     "retryableAdmission": "Não foi possível verificar este dispositivo. Tente novamente.",
     "couldNotOpenBrowser": "Não foi possível abrir o navegador. Tente novamente.",
     "signInTimedOut": "O tempo para fazer login esgotou. Tente novamente.",
-    "tooManySignInAttempts": "Muitas tentativas de login. Aguarde e tente novamente."
+    "tooManySignInAttempts": "Muitas tentativas de login. Aguarde e tente novamente.",
+    "emailLinkSent": "Enviamos um link de login para o seu email. Abra-o para entrar ou use '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Os códigos de login estão temporariamente indisponíveis para este email. Use o link de login na sua caixa de entrada ou '$t(login.moreSignInOptions)'."
   },
   "models": {
     "auto": {

@@ -2,6 +2,7 @@ import {
   AudienceSchema,
   CLOUDFLARE_DEPLOY_MAX_TTL_SECONDS,
   CLOUDFLARE_DEPLOY_MIN_TTL_SECONDS,
+  CloudflareDeployScriptSchema,
   DB_MIGRATION_LEASE_DEFAULT_TTL_SECONDS,
   DB_MIGRATION_LEASE_MAX_TTL_SECONDS,
   DB_MIGRATION_LEASE_MIN_TTL_SECONDS,
@@ -529,9 +530,10 @@ const CloudflarePermissionGroupSchema = z.strictObject({
  * One Cloudflare deploy-token grant (design 4.5, 6.3 `dynamic`): the permission set a GitHub
  * deploy job's token carries, its lifetime, and the workload's limits. `intendedScripts` names the
  * Workers the job deploys (empty for a job that deploys none) and `intendedRoutes` the zone route
- * patterns it may add or change, for audit and review only: Cloudflare's API cannot limit an API
- * token to named Workers or routes, so the token can change every Worker and route its permission
- * groups reach in the account.
+ * patterns it may add or change, for audit and review only. `scriptTags` maps a Worker of
+ * `intendedScripts` to its Cloudflare script tag: a mint that names that Worker carries
+ * `pins.perWorkerScriptsGroup` on that tag instead of the account-wide `Workers Scripts Write`
+ * group. Without it, or for a Worker it does not map, a mint cannot be scoped to one Worker.
  */
 export const CloudflareDeployGrantSchema = z.strictObject({
   grant: z.literal(CLOUDFLARE_DEPLOY_GRANT),
@@ -545,6 +547,7 @@ export const CloudflareDeployGrantSchema = z.strictObject({
     .array(z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/))
     .max(64)
     .default([]),
+  scriptTags: z.record(CloudflareDeployScriptSchema, CloudflareIdSchema).optional(),
   intendedRoutes: z.array(z.string().min(1).max(256)).max(16).default([]),
   ttlSeconds: z
     .number()
@@ -1169,6 +1172,37 @@ function cloudflareDeployProblems(
   }
   if (hasDuplicates(entry.intendedScripts)) {
     problems.push(`dynamic ${CLOUDFLARE_DEPLOY_GRANT}: intendedScripts contains a duplicate`);
+  }
+  if (entry.scriptTags !== undefined) {
+    for (const script of Object.keys(entry.scriptTags)) {
+      if (!entry.intendedScripts.includes(script)) {
+        problems.push(
+          `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: scriptTags maps ${script}, which intendedScripts does not list`
+        );
+      }
+    }
+    const tags = Object.values(entry.scriptTags);
+    if (new Set(tags).size !== tags.length) {
+      problems.push(
+        `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: scriptTags maps two Workers to one script tag`
+      );
+    }
+    if (Object.keys(entry.scriptTags).length > 0) {
+      if (
+        !entry.permissionGroups.some(
+          group => group.id === pins.scriptsWriteGroupId && group.scope === 'account'
+        )
+      ) {
+        problems.push(
+          `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: scriptTags needs the account-wide Workers Scripts Write group the per-Worker mint replaces`
+        );
+      }
+      if (pins.perWorkerScriptsGroup.id === pins.scriptsWriteGroupId) {
+        problems.push(
+          `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: the pins name one group as both the account-wide and the per-Worker script group`
+        );
+      }
+    }
   }
   if (hasDuplicates(entry.intendedRoutes)) {
     problems.push(`dynamic ${CLOUDFLARE_DEPLOY_GRANT}: intendedRoutes contains a duplicate`);

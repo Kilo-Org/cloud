@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer';
 import { encode } from 'cbor2';
 import { describe, expect, it } from 'vitest';
 import { rawToDerSignature } from '../../scripts/attest-standins';
+import type { UtsConfig } from '../../src/env';
 import { lastMethodCookie } from '../../src/signin/last-method';
 import { handlePasskeyVerify } from '../../src/signin/passkey/ceremonies';
 import { fakeSignIn, pageJson } from '../runtime/signin-support';
@@ -28,12 +29,12 @@ function coseKey(x: Uint8Array, y: Uint8Array): Uint8Array {
   );
 }
 
-async function assertionOf() {
-  const { rpId, origins } = config.relyingParty;
+async function assertionOf(relyingParty: { rpId?: string; origin?: string } = {}) {
+  const { rpId = config.relyingParty.rpId, origin = config.relyingParty.origins[0] } = relyingParty;
   const challenge = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url');
   const userHandle = crypto.getRandomValues(new Uint8Array(32));
   const clientData = encoder.encode(
-    JSON.stringify({ type: 'webauthn.get', challenge, origin: origins[0], crossOrigin: false })
+    JSON.stringify({ type: 'webauthn.get', challenge, origin, crossOrigin: false })
   );
   const authenticatorData = Buffer.concat([
     Buffer.from(await crypto.subtle.digest('SHA-256', encoder.encode(rpId))),
@@ -157,5 +158,35 @@ describe('passkey sign-in', () => {
     );
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({ error: 'account_inactive' });
+  });
+
+  it('refuses the app host on the browser flow even when it is the relying party', async () => {
+    // `WEBAUTHN_ORIGINS` names the pages that run the ceremony. A deployed relying party is the
+    // app host, while only the native flow admits `https://<rpId>`, so a page that ran on the app
+    // host is refused here.
+    const iosConfig: UtsConfig = {
+      ...config,
+      relyingParty: { rpId: 'app.kilo.ai', origins: ['https://uts.kiloapps.io'] },
+    };
+    const assertion = await assertionOf({ rpId: 'app.kilo.ai', origin: 'https://app.kilo.ai' });
+    const store = fakeSignIn({
+      readAssertion: async () => ({
+        outcome: 'ok',
+        passkeyId: crypto.randomUUID(),
+        accountId: 'account-1',
+        publicKey: assertion.publicKey,
+        signCount: 0n,
+        userHandle: assertion.userHandle,
+        transports: [],
+      }),
+      recordPasskeyFailure: async () => undefined,
+    });
+    const response = await handlePasskeyVerify(pageJson('/signin/passkey/verify', assertion.body), {
+      ...store.deps,
+      config: iosConfig,
+    });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'passkey_refused' });
+    expect(store.calls.map(call => call.method)).toEqual(['readAssertion', 'recordPasskeyFailure']);
   });
 });

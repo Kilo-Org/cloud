@@ -6,7 +6,17 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-02-26",
   "compatibility_flags": ["nodejs_compat"],
+  // The deploy attaches the custom domain beside the script's `workers.dev` name. The sender and
+  // this Worker's STS resource origin still name the `workers.dev` address (vars below), so
+  // `workers_dev` stays on until every caller moves to this domain (IMP-20).
   "workers_dev": true,
+  "routes": [
+    {
+      "pattern": "model-eval-ingest.kiloapps.io",
+      "zone_name": "kiloapps.io",
+      "custom_domain": true,
+    },
+  ],
   "dev": {
     "port": 8798,
     "local_protocol": "http",

@@ -3963,7 +3963,9 @@
     "retryableAdmission": "Impossibile verificare questo dispositivo. Riprova.",
     "couldNotOpenBrowser": "Impossibile aprire il browser. Riprova.",
     "signInTimedOut": "Il tempo disponibile per accedere è scaduto. Riprova.",
-    "tooManySignInAttempts": "Troppi tentativi di accesso. Attendi e riprova."
+    "tooManySignInAttempts": "Troppi tentativi di accesso. Attendi e riprova.",
+    "emailLinkSent": "Ti abbiamo inviato un link di accesso via email. Aprilo per accedere, oppure usa \"$t(login.moreSignInOptions)\".",
+    "emailCodesStopped": "I codici di accesso sono temporaneamente non disponibili per questa email. Usa il link di accesso nella tua casella di posta oppure \"$t(login.moreSignInOptions)\"."
   },
   "models": {
     "auto": {

@@ -10,6 +10,7 @@ import { useAuth } from '@/lib/auth/auth-context';
 import {
   type AuthErrorMessageKey,
   mapErrorKey,
+  nativeRefusalKey,
   signupStepUpMessage,
 } from '@/lib/auth/auth-error-messages';
 import { type PendingLinkOffer } from '@/lib/auth/native-auth-contract';
@@ -40,18 +41,23 @@ export function abortPendingNativeSignIn(): void {
 export type BusyAction = 'apple' | 'google' | 'passkey' | 'otp-send' | 'otp-verify' | undefined;
 
 /**
- * An inline refusal on the code step. `recovery: 'options'` marks a refusal no further code can
- * clear, so the step offers the other sign-in methods its message names.
+ * An inline refusal on the code step. `recovery: 'options'` marks a refusal whose copy names the
+ * other sign-in methods, so the step offers that control beside the message.
  */
 export type EmailCodeRefusal = {
   ok: false;
   message: string;
-  /** A refusal no further code can clear, so the step offers the other sign-in methods. */
+  /** The copy names the other sign-in methods, so the step offers that control. */
   recovery?: 'options';
+  /**
+   * Nothing a new code can do clears this refusal (an address the OTP route silently refused, or
+   * codes stopped for it), so it outlives an edit and a resend. A wrong code clears on an edit.
+   */
+  deadEnd?: true;
 };
 
 /** Outcome of an email-code verification attempt: a token, or an inline refusal. */
-type EmailCodeVerifyResult = { ok: true } | EmailCodeRefusal;
+export type EmailCodeVerifyResult = { ok: true } | EmailCodeRefusal;
 
 type EmailErrorKey = 'login.pleaseEnterEmail' | AuthErrorMessageKey;
 
@@ -89,8 +95,9 @@ function platformErrorCode(error: unknown): string | undefined {
 }
 
 /** The message for a UTS native refusal, in the active language. */
-function refusalMessage(): string {
-  return i18n.t('login.couldNotCompleteSignIn');
+function refusalMessage(error?: unknown): string {
+  const key = error instanceof MobileUtsError ? nativeRefusalKey(error.code) : undefined;
+  return i18n.t(key ?? 'login.couldNotCompleteSignIn');
 }
 
 /** No UTS account holds this identity: the browser sign-in page is where sign-up/link lives. */
@@ -213,7 +220,7 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
         reportFailure(signupStepUpMessage(undefined, { apple: false, google: false }));
         return;
       }
-      reportFailure(refusalMessage());
+      reportFailure(refusalMessage(error));
     } finally {
       if (activeNativeController === controller) {
         activeNativeController = undefined;
@@ -239,7 +246,7 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
       /* The issuer requires the OpenID Connect nonce on Google's ID token, and the pinned native
          Google SDK cannot inject one. The browser sign-in page runs the authorization-code flow
          (PKCE, nonce, related-origin passkeys) for this provider instead. */
-      await signInWithUts(controller.signal);
+      await signInWithUts(controller.signal, { kind: 'provider', provider: 'google' });
     } catch {
       // A sheet the person closed aborts the attempt; only a real failure is reported.
       if (!controller.signal.aborted) {
@@ -287,7 +294,7 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
         reportFailure(signupStepUpMessage(undefined, { apple: false, google: false }));
         return;
       }
-      reportFailure(refusalMessage());
+      reportFailure(refusalMessage(error));
     } finally {
       if (activeNativeController === controller) {
         activeNativeController = undefined;
@@ -323,7 +330,7 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
         if (!started.withCode) {
           // Sign-in codes are stopped for this address: only the emailed link carries the
           // sign-in, and that link completes on the browser sign-in page, not in the app.
-          setEmailErrorKey('authErrors.signupStepUp');
+          setEmailErrorKey('authErrors.emailLinkSent');
           return false;
         }
         return true;
@@ -331,7 +338,7 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
         if (error instanceof MobileUtsError && error.code === 'sso_required') {
           handleSsoError(email, undefined);
         } else {
-          reportFailure(refusalMessage());
+          reportFailure(refusalMessage(error));
         }
         return false;
       } finally {
@@ -370,9 +377,25 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
             ok: false,
             message: signupStepUpMessage(undefined, { apple: false, google: false }, 'code'),
             recovery: 'options',
+            deadEnd: true,
           };
         }
-        return { ok: false, message: refusalMessage() };
+        if (error instanceof MobileUtsError && error.code === 'codes_stopped') {
+          // Codes are stopped for the address: no new code arrives, so the options control (the
+          // emailed link and the browser sign-in) is the way on; the copy names the link.
+          return {
+            ok: false,
+            message: i18n.t('authErrors.emailCodesStopped'),
+            recovery: 'options',
+            deadEnd: true,
+          };
+        }
+        const refusal = { ok: false as const, message: refusalMessage(error) };
+        // `authErrors.invalidCode` names the resend and the other sign-in methods, so the step
+        // offers the methods control that copy promises.
+        return error instanceof MobileUtsError && error.code === 'invalid_code'
+          ? { ...refusal, recovery: 'options' }
+          : refusal;
       } finally {
         if (activeNativeController === controller) {
           activeNativeController = undefined;

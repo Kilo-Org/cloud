@@ -68,9 +68,9 @@
   ],
   // Images and other files people add to a Page.
   "r2_buckets": [{ "binding": "PAGES_ASSETS", "bucket_name": "pages-dev-assets" }],
-  // STS serves the session keyring, the sign-in exchange secret and the two Slack keys over the
-  // account-internal binding. `props.caller` is what STS authorizes on and must equal this Worker's
-  // top-level name; services/sts/policy/pages-dev.yaml grants all four names.
+  // STS serves the session keyring and the two Slack keys over the account-internal binding.
+  // `props.caller` is what STS authorizes on and must equal this Worker's top-level name;
+  // services/sts/policy/pages-dev.yaml grants all three names.
   // The Worker also exchanges a sign-in code and searches organization members at the web app with
   // its own STS token (`web:pages-auth.exchange`, `web:pages-auth.organization-members.read`).
   "services": [
@@ -90,9 +90,11 @@
     "PAGES_KILO_APP_URL": "https://app.kilo.ai",
     "PAGES_KILO_AUDIENCE": "pages-dev",
     // Browser sign-in mints a `web:pages-auth.exchange` token at STS and sends
-    // the browser challenge, instead of presenting the shared deployment
-    // secret. The web app still accepts that secret (`legacy-and-sts`).
+    // the browser challenge; no shared deployment secret is configured.
     "PAGES_KILO_SCOPED_EXCHANGE": "true",
+    // Member search and member resolution mint
+    // `web:pages-auth.organization-members.read` tokens at STS instead of
+    // presenting the shared deployment secret.
     "PAGES_KILO_SCOPED_DIRECTORY": "true",
     "NOTEBOOK_CLOUD_OIDC_FLOW": "server",
     "PAGES_OAUTH_METADATA_EGRESS": "public-https",

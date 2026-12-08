@@ -27,6 +27,7 @@ import {
   resourceOriginOf,
 } from '@kilocode/uts-contracts';
 import { decodeJwt } from 'jose';
+import { SessionIngestCredentialUnavailableError } from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
 import {
   browserSessionSetup,
   decodeBrowserSessionCookie,
@@ -333,6 +334,42 @@ function instancesReadUnavailable(): TRPCError {
   });
 }
 
+/**
+ * One line per retryable active-session credential mint: the step that refused and its
+ * reason. It reuses the `type` the cliSessionsV2 credential failures write, so one query
+ * counts every flow, and names this flow in `operation`. No user, session, cookie, claim
+ * or token value is read, so the line stays countable in Axiom.
+ */
+function countMintCredentialFailure(reason: string, retryAfterSeconds: number | null): void {
+  try {
+    console.log(
+      JSON.stringify({
+        type: 'session_ingest_credential_unavailable',
+        operation: 'active_sessions',
+        stage: 'mint',
+        reason,
+        ...(retryAfterSeconds === null ? {} : { retryAfterSeconds }),
+      })
+    );
+  } catch {
+    // Logging must never throw into the request path.
+  }
+}
+
+/**
+ * A mint answer a retry may resolve: a rate limit, an outage, a timeout or a network
+ * fault. The typed answer keeps the issuer's `Retry-After`, and the shared `beforeSend`
+ * drops the confirmed rate limit. An unexplained 503, a timeout and a network fault keep
+ * reporting, exactly as the cliSessionsV2 credential answers them.
+ */
+function retryableMint(
+  reason: string,
+  retryAfterSeconds: number | null
+): SessionIngestCredentialUnavailableError {
+  countMintCredentialFailure(reason, retryAfterSeconds);
+  return new SessionIngestCredentialUnavailableError('mint', reason, retryAfterSeconds);
+}
+
 function accessTokenClaims(token: string) {
   try {
     // UTS returned this over its pinned transport; the checks below are shape and binding.
@@ -405,7 +442,7 @@ async function mintSessionIngestBrowserToken(
     signal
   );
   if (mint.kind === 'invalid_session') throw staleBrowserSession();
-  if (mint.kind === 'retryable') throw instancesReadUnavailable();
+  if (mint.kind === 'retryable') throw retryableMint(mint.reason, mint.retryAfterSeconds);
   if (mint.kind !== 'ok') {
     // A refusal of the scope or the target, or a malformed success, is final.
     if (mint.httpStatus === 403) {
@@ -453,7 +490,16 @@ function mintRelayTicket(
 ) {
   // A verified UTS user bearer's grant travels with the mint, for both ticket kinds. A UTS
   // bearer without a grant is refused here: it never falls back to an unbound legacy ticket.
-  const relayGrant = ctx.utsGrant;
+  // The relay claim carries only the grant's revocation fields; the wider caller context also
+  // names `authenticatedAt`, which the strict relay claim does not admit.
+  const relayGrant =
+    ctx.utsGrant === undefined
+      ? undefined
+      : {
+          sid: ctx.utsGrant.sid,
+          issuedAt: ctx.utsGrant.issuedAt,
+          expiresAt: ctx.utsGrant.expiresAt,
+        };
   if (ctx.userBearerFamily === 'uts' && relayGrant === undefined) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'A relay ticket needs a revocable grant' });
   }

@@ -118,6 +118,13 @@ const GITHUB_BRANCHES_IP_ALLOW_LIST_MESSAGE =
   "The GitHub organization IP allow list blocks Kilo from listing this repository's branches. Ask a GitHub organization administrator to review the allow list.";
 
 /**
+ * The refresh reads the installation with an App JWT. A GitHub organization IP
+ * allow list that refuses that read is not cleared by a retry or a reconnect.
+ */
+const GITHUB_REFRESH_INSTALLATION_IP_ALLOW_LIST_MESSAGE =
+  'The GitHub organization IP allow list blocks Kilo from refreshing this integration. Ask a GitHub organization administrator to review the allow list.';
+
+/**
  * Reads the installation's repositories, answering a listing that passed the
  * adapter's pagination budget as a permanent `PAYLOAD_TOO_LARGE` instead of a
  * generic failure. Every other error is rethrown unchanged.
@@ -848,7 +855,22 @@ export const githubAppsRouter = createTRPCRouter({
       const installationId = integration.platform_installation_id;
       const appType = integration.github_app_type || 'standard';
 
-      const installationDetails = await fetchGitHubInstallationDetails(installationId, appType);
+      let installationDetails;
+      try {
+        installationDetails = await fetchGitHubInstallationDetails(installationId, appType);
+      } catch (error) {
+        if (!isGitHubIpAllowListDenial(error)) throw error;
+        logExceptInTest(
+          JSON.stringify({
+            event: 'github.refresh_installation_ip_allow_list_denied',
+            reason: GITHUB_IP_ALLOW_LIST_ERROR,
+          })
+        );
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: GITHUB_REFRESH_INSTALLATION_IP_ALLOW_LIST_MESSAGE,
+        });
+      }
       if (!installationDetails.account.id || !installationDetails.account.login) {
         throw new TRPCError({
           code: 'BAD_GATEWAY',

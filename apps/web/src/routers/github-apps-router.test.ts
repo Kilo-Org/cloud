@@ -878,6 +878,46 @@ describe('githubAppsRouter.refreshInstallation', () => {
 
     expect(mockUpdateRepositoriesForIntegration).not.toHaveBeenCalled();
   });
+
+  it('answers a GitHub organization IP allow-list denial with a clear FORBIDDEN error', async () => {
+    mockFetchGitHubInstallationDetails.mockRejectedValue(
+      Object.assign(
+        new Error('The organization has an IP allow list enabled, and 192.0.2.1 is not permitted.'),
+        { status: 403 }
+      )
+    );
+    const caller = createCaller({ user: { id: 'user-1' } as User });
+
+    await expect(caller.refreshInstallation()).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message:
+        'The GitHub organization IP allow list blocks Kilo from refreshing this integration. Ask a GitHub organization administrator to review the allow list.',
+    });
+
+    expect(mockLogExceptInTest.mock.calls).toEqual([
+      [
+        '{"event":"github.refresh_installation_ip_allow_list_denied","reason":"github_ip_allow_list"}',
+      ],
+    ]);
+    expect(mockObserveGitHubInstallationLifecycle).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [403, 'Resource not accessible by integration'],
+    [500, 'The organization has an IP allow list enabled, and 192.0.2.1 is not permitted.'],
+  ])('leaves an unrelated GitHub error (%s) unchanged', async (status, message) => {
+    const failure = Object.assign(new Error(message), { status });
+    mockFetchGitHubInstallationDetails.mockRejectedValue(failure);
+    const caller = createCaller({ user: { id: 'user-1' } as User });
+
+    await expect(caller.refreshInstallation()).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+      message,
+      cause: failure,
+    });
+
+    expect(mockLogExceptInTest).not.toHaveBeenCalled();
+  });
 });
 
 describe('githubAppsRouter.devSeedUserGithubToken', () => {

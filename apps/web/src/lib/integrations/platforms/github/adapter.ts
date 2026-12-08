@@ -489,6 +489,11 @@ export async function fetchGitHubBranches(
   return branches;
 }
 
+/**
+ * The installation's current details, read with an App JWT. GitHub applies an organization's IP
+ * allow list to the App's own requests too, so an installation of an enrolled organization reads
+ * through the shared egress; a user-owned installation stays direct.
+ */
 export async function fetchGitHubInstallationDetails(
   installationId: string,
   appType: GitHubAppType = 'standard'
@@ -516,7 +521,10 @@ export async function fetchGitHubInstallationDetails(
   });
 
   const { token } = await auth({ type: 'app' });
-  const octokit = new Octokit({ auth: token });
+  const octokit = createGitHubOctokit({
+    auth: token,
+    egress: await gitHubEgressFetchForInstallation(installationId),
+  });
 
   const { data } = await octokit.apps.getInstallation({
     installation_id: parseInt(installationId),

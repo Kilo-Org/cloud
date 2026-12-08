@@ -96,7 +96,6 @@ export const VercelUserByokInferenceProviderIdSchema = z.enum([
   'cohere',
   'deepseek',
   'fireworks',
-  'gmicloud',
   'google', // Google AI Studio
   'openai',
   'minimax',
@@ -157,7 +156,6 @@ export const UserByokTestModels = {
   [VercelUserByokInferenceProviderIdSchema.enum.cohere]: 'cohere/command-a',
   [VercelUserByokInferenceProviderIdSchema.enum.deepseek]: 'deepseek/deepseek-v3.2',
   [VercelUserByokInferenceProviderIdSchema.enum.fireworks]: 'openai/gpt-oss-20b',
-  [VercelUserByokInferenceProviderIdSchema.enum.gmicloud]: 'zai/glm-5.3-flash',
   [VercelUserByokInferenceProviderIdSchema.enum.moonshotai]: 'moonshotai/kimi-k2.5',
   [VercelUserByokInferenceProviderIdSchema.enum.nebius]: 'openai/gpt-oss-120b',
   [VercelUserByokInferenceProviderIdSchema.enum.novita]: 'openai/gpt-oss-20b',

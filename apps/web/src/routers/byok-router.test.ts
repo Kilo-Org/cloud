@@ -2340,6 +2340,85 @@ describe('BYOK Router', () => {
     });
   });
 
+  describe('removed gmicloud provider', () => {
+    async function insertGmiCloudKey() {
+      const [row] = await db
+        .insert(byok_api_keys)
+        .values({
+          kilo_user_id: ownerUser.id,
+          provider_id: 'gmicloud',
+          encrypted_api_key_envelope: testByokEnvelope('gmicloud-secret'),
+          created_by: ownerUser.id,
+        })
+        .returning({ id: byok_api_keys.id });
+      return row.id;
+    }
+
+    test('is no longer offered and cannot be added', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+
+      const providers = await caller.byok.listProviders({});
+      expect(providers.map(provider => provider.id)).not.toContain('gmicloud');
+      await expect(
+        caller.byok.create({
+          // @ts-expect-error gmicloud is no longer a BYOK provider
+          provider_id: 'gmicloud',
+          api_key: 'new-secret',
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    });
+
+    test('lists a stored key with its name and lets it be disabled and deleted', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+      const id = await insertGmiCloudKey();
+      await caller.byok.create({ provider_id: 'anthropic', api_key: 'anthropic-secret' });
+
+      const listed = await caller.byok.list({});
+      expect(listed.find(key => key.id === id)).toMatchObject({
+        provider_id: 'gmicloud',
+        provider_name: 'GMI Cloud (no longer supported)',
+        supports_catalog_mode: false,
+      });
+      await expect(caller.byok.setEnabled({ id, is_enabled: false })).resolves.toMatchObject({
+        id,
+        is_enabled: false,
+      });
+      await expect(caller.byok.delete({ id })).resolves.toEqual({ success: true });
+      expect(await db.select().from(byok_api_keys).where(eq(byok_api_keys.id, id))).toEqual([]);
+    });
+
+    test('reports a stored key as unsupported instead of testing it', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+      const id = await insertGmiCloudKey();
+
+      await expect(caller.byok.testApiKey({ id })).resolves.toEqual({
+        outcome: 'unsupported-provider',
+        success: false,
+        message: 'Provider gmicloud is no longer supported.',
+      });
+    });
+
+    test('rejects a new credential for a stored key', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+      const id = await insertGmiCloudKey();
+
+      await expect(caller.byok.update({ id, api_key: 'replacement' })).rejects.toThrow(
+        'Provider gmicloud is no longer supported. Delete this key instead.'
+      );
+      const [row] = await db.select().from(byok_api_keys).where(eq(byok_api_keys.id, id));
+      expect(decryptStoredKey(row)).toBe('gmicloud-secret');
+    });
+
+    test('leaves a stored key out of routing', async () => {
+      await insertGmiCloudKey();
+      const caller = await createCallerForUser(ownerUser.id);
+      await caller.byok.create({ provider_id: 'anthropic', api_key: 'anthropic-secret' });
+
+      const states = await getByokKeyStates(db, byokOwner(ownerUser.id, undefined));
+      expect(states.map(state => state.providerId)).toEqual(['anthropic']);
+    });
+  });
+
   describe('Coding Plan-installed credentials', () => {
     test('rejects removed dedicated provider identity in manual creation requests', async () => {
       const caller = await createCallerForUser(ownerUser.id);

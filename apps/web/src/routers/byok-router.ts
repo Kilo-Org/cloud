@@ -874,6 +874,13 @@ export const byokRouter = createTRPCRouter({
       }
 
       rejectManagedKeyMutation(existingKey.management_source);
+      // A key whose provider was removed serves no request, so a new credential would be stored for nothing.
+      if (!UserByokProviderIdSchema.safeParse(existingKey.provider_id).success) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: `Provider ${existingKey.provider_id} is no longer supported. Delete this key instead.`,
+        });
+      }
       if (isByokPrivateProviderId(existingKey.provider_id)) {
         throw new TRPCError({
           code: 'BAD_REQUEST',

@@ -16,6 +16,7 @@ const { parseHTML } = requireFromHere('linkedom') as { parseHTML: LinkedomParseH
 const { window: domWindow, document: domDocument } = parseHTML(
   '<!doctype html><html><body></body></html>'
 );
+domDocument.oninput = null;
 
 const storage = new Map<string, string>();
 const localStorageStub = {
@@ -274,5 +275,93 @@ describe('AWS compute settings remount', () => {
     renderPanel();
 
     expect(activeStep()).toContain('2. Sign-in');
+  });
+});
+
+describe('AWS compute settings discard refresh', () => {
+  it('pauses automatic requests during the refresh and starts them for the replacement', async () => {
+    const oldValidate = mutation({ isIdle: true });
+    const oldInstructions = mutation();
+    let current = data({
+      status: status(generation),
+      validate: oldValidate,
+      instructions: oldInstructions,
+      discard: mutation({ submittedAt: 1, isPending: true }),
+    });
+    mockData.mockImplementation(() => current);
+
+    renderPanel();
+    expect(activeStep()).toContain('2. Sign-in');
+    expect(domDocument.body.textContent).toContain('How do you sign in to AWS?');
+    expect(oldValidate.mutate).not.toHaveBeenCalled();
+    expect(oldInstructions.mutate).not.toHaveBeenCalled();
+
+    // The discard completes; the status refresh shows no draft.
+    current = data({
+      status: { isPending: false, isError: false, isSuccess: true, data: null, refetch: jest.fn() },
+      discard: mutation({ submittedAt: 2, isSuccess: true }),
+    });
+    mockData.mockImplementation(() => current);
+    rerenderPanel();
+    expect(domDocument.body.textContent).toContain('Enter your AWS account ID');
+
+    const replacementValidate = mutation({ isIdle: true });
+    const replacementInstructions = mutation();
+    // Continue saved a replacement draft; the old draft's mutations stay silent.
+    current = data({
+      status: status(nextGeneration),
+      validate: replacementValidate,
+      instructions: replacementInstructions,
+    });
+    mockData.mockImplementation(() => current);
+    rerenderPanel();
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+
+    expect(activeStep()).toContain('2. Sign-in');
+    expect(replacementValidate.mutate).toHaveBeenCalledTimes(1);
+    expect(replacementInstructions.mutate).toHaveBeenCalledTimes(1);
+    expect(oldValidate.mutate).not.toHaveBeenCalled();
+    expect(oldInstructions.mutate).not.toHaveBeenCalled();
+    expect(domDocument.body.textContent).not.toContain('Connection check did not pass');
+    expect(domDocument.body.textContent).not.toContain('AWS setup changed.');
+  });
+
+  it('resumes both requests for the still-valid draft after a failed discard', async () => {
+    const validate = mutation({ isIdle: true });
+    const instructions = mutation();
+    let current = data({
+      status: status(generation),
+      validate,
+      instructions,
+      discard: mutation({ submittedAt: 1, isPending: true }),
+    });
+    mockData.mockImplementation(() => current);
+
+    renderPanel();
+    expect(validate.mutate).not.toHaveBeenCalled();
+    expect(instructions.mutate).not.toHaveBeenCalled();
+
+    current = data({
+      status: status(generation),
+      validate,
+      instructions,
+      discard: mutation({
+        submittedAt: 2,
+        isError: true,
+        error: { message: 'Could not discard the setup.' },
+      }),
+    });
+    mockData.mockImplementation(() => current);
+    rerenderPanel();
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+
+    expect(instructions.mutate).toHaveBeenCalledTimes(1);
+    expect(validate.mutate).toHaveBeenCalledTimes(1);
+    expect(activeStep()).toContain('2. Sign-in');
+    expect(domDocument.body.textContent).toContain('Could not discard the setup.');
   });
 });

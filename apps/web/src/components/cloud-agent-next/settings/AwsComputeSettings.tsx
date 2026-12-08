@@ -75,6 +75,9 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
     data.discard.isPending;
   const enrolled = data.enrollment.data?.enrolled === true;
   const available = data.enrollment.data?.available === true;
+  // Discard resets the validate and instructions mutations before the status refresh completes.
+  // While it runs, the old draft is still pending, so its automatic requests must stay paused.
+  const discardPending = data.discard.isPending;
   const actionError = [data.prepare, data.instructions, data.discard].sort(
     (a, b) => b.submittedAt - a.submittedAt
   )[0]?.error;
@@ -104,7 +107,15 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
   const validateFailed = data.validate.isError;
   const validatedAt = data.validate.submittedAt;
   useEffect(() => {
-    if (!pending || !enrolled || pollUntil === null || validatePending || validateFailed) return;
+    if (
+      discardPending ||
+      !pending ||
+      !enrolled ||
+      pollUntil === null ||
+      validatePending ||
+      validateFailed
+    )
+      return;
     const remaining = Math.max(0, pollUntil - Date.now());
     const timer = setTimeout(
       () => (Date.now() >= pollUntil ? setPollUntil(null) : validateMutate()),
@@ -112,6 +123,7 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
     );
     return () => clearTimeout(timer);
   }, [
+    discardPending,
     pending,
     enrolled,
     pollUntil,
@@ -130,8 +142,9 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
   const instructionsBlocked = data.instructions.isPending || data.instructions.isError;
   const needsLaunchLink = data.instructions.data === undefined;
   useEffect(() => {
-    if (pending && enrolled && needsLaunchLink && !instructionsBlocked) instructionsMutate();
-  }, [pending, enrolled, needsLaunchLink, instructionsBlocked, instructionsMutate]);
+    if (discardPending || !pending || !enrolled || !needsLaunchLink || instructionsBlocked) return;
+    instructionsMutate();
+  }, [discardPending, pending, enrolled, needsLaunchLink, instructionsBlocked, instructionsMutate]);
   const waitingReason = data.validate.data?.state === 'waiting' ? data.validate.data.reason : null;
   const checkFailed = data.validate.isError;
   const draftGeneration = draft?.generation ?? null;

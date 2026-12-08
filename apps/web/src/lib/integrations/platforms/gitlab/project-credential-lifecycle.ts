@@ -118,6 +118,11 @@ export async function markStoredProjectCredentialUnusable(input: {
   projectId: string;
   credential: ProjectCredentialRef;
   reason?: 'account-changed' | 'rotated_unpersisted';
+  /**
+   * Replacement token id that is still live on GitLab because its revocation failed. The exact
+   * stale generation keeps it as its revocable handle so the next cleanup settles it.
+   */
+  retainTokenId?: number;
 }): Promise<void> {
   const validatedAt = new Date().toISOString();
   await db.transaction(async tx => {
@@ -143,6 +148,9 @@ export async function markStoredProjectCredentialUnusable(input: {
     const providerMetadata = GitLabProjectAccessTokenMetadataSchema.parse({
       ...GitLabProjectAccessTokenMetadataSchema.parse(row.provider_metadata),
       unusableReason: input.reason ?? 'account-changed',
+      ...(input.retainTokenId === undefined
+        ? {}
+        : { providerCredentialId: String(input.retainTokenId) }),
     });
     const updated = await tx
       .update(platform_access_token_credentials)

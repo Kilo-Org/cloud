@@ -4549,6 +4549,195 @@ describe('GitLab encrypted credential persistence', () => {
     );
   });
 
+  it('retains a live replacement token when its revocation fails', async () => {
+    const user = await insertTestUser();
+    const connected = await connectWithPAT(
+      { type: 'user', id: user.id },
+      'glpat-primary-token',
+      'https://gitlab.com',
+      user.id
+    );
+    await db.insert(agent_configs).values({
+      owned_by_user_id: user.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      created_by: user.id,
+      is_enabled: true,
+      config: { repository_selection_mode: 'selected', selected_repository_ids: [42] },
+    });
+    const [integration] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    mockCreateProjectAccessToken.mockResolvedValueOnce({
+      id: 777,
+      name: 'Kilo Code Review Bot',
+      token: 'glpat-fixture01',
+      expires_at: '2026-07-14',
+      scopes: ['api', 'self_rotate'],
+      access_level: 30,
+      active: true,
+      revoked: false,
+      created_at: '2026-07-13T00:00:00.000Z',
+      last_used_at: null,
+      user_id: 123,
+    });
+    await getOrCreateProjectAccessToken(integration, 42, { userId: user.id });
+    const [initialCredential] = await db
+      .select()
+      .from(platform_access_token_credentials)
+      .where(
+        and(
+          eq(platform_access_token_credentials.platform_integration_id, connected.integration.id),
+          eq(platform_access_token_credentials.provider_resource_id, '42')
+        )
+      );
+
+    const forgeGrantModule = jest.requireMock<typeof ForgeGrantModule>(
+      '@/lib/integrations/platforms/gitlab/forge-grant'
+    );
+    jest.mocked(forgeGrantModule.gitLabForgeBearer).mockResolvedValueOnce({ kind: 'unenrolled' });
+    mockRotateProjectAccessToken.mockImplementationOnce(async () => {
+      await db
+        .update(agent_configs)
+        .set({
+          config: { repository_selection_mode: 'selected', selected_repository_ids: [43] },
+        })
+        .where(eq(agent_configs.owned_by_user_id, user.id));
+      return {
+        id: 910,
+        name: 'Kilo Code Review Bot',
+        token: 'glpat-rotated-unrevoked',
+        expires_at: '2027-07-13',
+        scopes: ['api', 'self_rotate'],
+        access_level: 30,
+        active: true,
+        revoked: false,
+        created_at: '2026-07-13T00:00:00.000Z',
+        last_used_at: null,
+        user_id: 123,
+      };
+    });
+    mockRevokeProjectAccessToken.mockRejectedValueOnce(new Error('provider unreachable'));
+
+    await expect(
+      getOrCreateProjectAccessToken(integration, 42, { userId: user.id })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED', message: GITLAB_RECONNECT_REQUIRED_MESSAGE });
+    const [stored] = await db
+      .select()
+      .from(platform_access_token_credentials)
+      .where(
+        and(
+          eq(platform_access_token_credentials.platform_integration_id, connected.integration.id),
+          eq(platform_access_token_credentials.provider_resource_id, '42')
+        )
+      );
+    // The live replacement token becomes the stale generation's revocable handle.
+    expect(stored?.credential_version).toBe(initialCredential?.credential_version);
+    expect(stored?.provider_metadata).toMatchObject({
+      providerCredentialId: '910',
+      unusableReason: 'rotated_unpersisted',
+    });
+
+    const [after] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    await expect(
+      removeStoredProjectAccessToken(after, 42, { userToken: 'glpat-primary-token' })
+    ).resolves.toEqual({ outcome: 'removed' });
+    expect(mockRevokeProjectAccessToken).toHaveBeenCalledWith(
+      'glpat-primary-token',
+      42,
+      910,
+      'https://gitlab.com',
+      undefined
+    );
+  });
+
+  it('waits on the integration lifecycle lock before the row lock', async () => {
+    const user = await insertTestUser();
+    const connected = await connectWithPAT(
+      { type: 'user', id: user.id },
+      'glpat-primary-token',
+      'https://gitlab.com',
+      user.id
+    );
+    await db.insert(agent_configs).values({
+      owned_by_user_id: user.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      created_by: user.id,
+      is_enabled: true,
+      config: { repository_selection_mode: 'selected', selected_repository_ids: [42] },
+    });
+    const [integration] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+
+    const lifecycleKey = `gitlab-integration:${integration.id}`;
+    const holding = Promise.withResolvers<void>();
+    const releaseHolder = Promise.withResolvers<void>();
+    const holder = db.transaction(async tx => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${lifecycleKey}, 0))`);
+      await tx.execute(
+        sql`SELECT 1 FROM platform_integrations WHERE id = ${integration.id} FOR UPDATE`
+      );
+      holding.resolve();
+      await releaseHolder.promise;
+      await tx
+        .update(platform_integrations)
+        .set({ metadata: sql`COALESCE(metadata, '{}'::jsonb) || '{"reconnect_marker":true}'::jsonb` })
+        .where(eq(platform_integrations.id, integration.id));
+    });
+    await holding.promise;
+
+    const pending = getOrCreateProjectAccessToken(integration, 42, { userId: user.id });
+    const abort = new AbortController();
+    const waitingForLock = (async () => {
+      const deadline = Date.now() + 5000;
+      while (!abort.signal.aborted && Date.now() < deadline) {
+        const waiting = await db.execute(sql`
+          SELECT 1 FROM pg_locks
+          WHERE locktype = 'advisory' AND NOT granted
+            AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+        `);
+        if (waiting.rows.length > 0) return 'waiting';
+        await setImmediate();
+      }
+      return 'timeout';
+    })();
+    let progress: string;
+    try {
+      progress = await Promise.race([
+        waitingForLock,
+        pending.then(
+          () => 'completed',
+          () => 'completed'
+        ),
+      ]);
+    } finally {
+      abort.abort();
+      await waitingForLock;
+      releaseHolder.resolve();
+    }
+    await holder;
+
+    expect(progress).toBe('waiting');
+    await expect(pending).resolves.toBe('glpat-fixture00');
+    const [stored] = await db
+      .select()
+      .from(platform_access_token_credentials)
+      .where(
+        and(
+          eq(platform_access_token_credentials.platform_integration_id, connected.integration.id),
+          eq(platform_access_token_credentials.provider_resource_id, '42')
+        )
+      );
+    expect(stored?.credential_version).toBe(1);
+  });
+
   it('serializes the credential write behind the agent-config lock', async () => {
     const user = await insertTestUser();
     const connected = await connectWithPAT(

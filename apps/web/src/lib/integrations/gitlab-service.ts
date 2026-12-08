@@ -1311,8 +1311,10 @@ async function provisionGitLabProjectAccessToken(
           // GitLab's rotation already revoked the stored token and returned the replacement. A
           // refused persistence leaves it live and unstored, so settle it here and retire only the
           // exact stale local generation.
+          let revokedReplacement = false;
           try {
             await revokeProjectAccessToken(userToken, projectId, rotatedToken.id, instanceUrl);
+            revokedReplacement = true;
           } catch (revokeError) {
             logExceptInTest(
               '[getOrCreateProjectAccessToken] Failed to revoke an unpersisted rotated token',
@@ -1332,6 +1334,9 @@ async function provisionGitLabProjectAccessToken(
                 credentialVersion: storedCredential.credentialVersion,
               },
               reason: 'rotated_unpersisted',
+              // A failed revocation keeps the live replacement as this exact generation's handle
+              // so the next disconnect or recovery settles it instead of leaking it.
+              ...(revokedReplacement ? {} : { retainTokenId: rotatedToken.id }),
             });
           } catch (markError) {
             // A newer credential replaced the stale generation first: leave that newer row alone.
@@ -1549,6 +1554,10 @@ async function updateStoredProjectAccessToken(
     // lock first, then the integration row. A config save or enrollment cannot commit between the
     // eligibility read below and the credential write.
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${ownerLockKey}, 0))`);
+    // One lock order for config saves, reconnects, enrollment and provisioning: config advisory,
+    // integration lifecycle advisory (inside this read), then the integration row lock. Taking the
+    // row lock first would deadlock against a reconnect that holds the lifecycle lock.
+    const currentMetadata = await readGitLabMetadataInTransaction(tx, integration.id);
     const [currentIntegration] = await tx
       .select({
         platform_account_id: platform_integrations.platform_account_id,
@@ -1567,7 +1576,6 @@ async function updateStoredProjectAccessToken(
     // The integration lifecycle lock is held: a holder that lost its recovery claim must not
     // overwrite the row the new holder owns.
     assertLeaseOwned?.();
-    const currentMetadata = await readGitLabMetadataInTransaction(tx, integration.id);
     const currentProviderBaseUrl = normalizeInstanceUrl(
       readOptionalMetadataString(currentMetadata, 'gitlab_instance_url')
     );

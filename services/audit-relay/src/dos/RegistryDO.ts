@@ -30,6 +30,8 @@ export type InfisicalAuditCursor = {
   pendingHourly: { hourStart: string; key: string; digest: string } | null;
   /** Hours that could never be exported (size at the floor or archive caps). */
   hourlyGaps: string[];
+  /** Days whose manifest is incomplete (one or more unexportable hours). */
+  dailyGaps: string[];
 };
 
 const INFISICAL_AUDIT_CURSOR = 'infisical-audit:cursor';
@@ -67,6 +69,7 @@ export class RegistryDO extends DurableObject<Env> {
         hourlyDeferredAttempts: 0,
         pendingHourly: null,
         hourlyGaps: [],
+        dailyGaps: [],
       };
     }
     const readStringArray = (value: unknown): string[] =>
@@ -111,6 +114,7 @@ export class RegistryDO extends DurableObject<Env> {
       hourlyDeferredAttempts?: unknown;
       pendingHourly?: unknown;
       hourlyGaps?: unknown;
+      dailyGaps?: unknown;
     };
     const iso = (candidate: unknown): string | null =>
       typeof candidate === 'string' ? candidate : null;
@@ -164,6 +168,7 @@ export class RegistryDO extends DurableObject<Env> {
           : 0,
       pendingHourly,
       hourlyGaps: readStringArray(value.hourlyGaps),
+      dailyGaps: readStringArray(value.dailyGaps),
     };
   }
 

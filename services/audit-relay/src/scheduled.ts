@@ -15,8 +15,19 @@ export const INFISICAL_AUDIT_CRON = '10 * * * *';
 export async function handleScheduled(controller: ScheduledController, env: Env): Promise<void> {
   if (controller.cron === INFISICAL_AUDIT_CRON) {
     const result = await runInfisicalAuditExport(env);
-    // A failed run is marked failed so the Cloudflare alert and Axiom monitor see it;
-    // the checkpoint did not advance, and the next run retries the same window.
+    // A failed or incomplete run is marked failed so the Cloudflare alert and Axiom monitor
+    // see it; a gap never silently succeeds.
+    if (result.status === 'incomplete') {
+      console.error(
+        JSON.stringify({
+          event: 'infisical_audit.scheduled_incomplete',
+          hours: result.hours,
+          days: result.days,
+          gaps: result.gaps,
+        })
+      );
+      throw new Error(`infisical_audit_export_incomplete:${result.gaps}`);
+    }
     if (result.status === 'failed')
       throw new Error(`infisical_audit_export_failed:${result.detail}`);
     return;

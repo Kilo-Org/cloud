@@ -55,6 +55,8 @@ const MAX_ARCHIVE_EXPANDED_BYTES = 32 * 1024 * 1024;
 const MAX_DIGEST_HISTORY = 200;
 /** The oldest hourly window may defer twice; the third attempt fails visibly. */
 const MAX_HOURLY_DEFERRALS = 2;
+/** Each gap stream stops scanning rather than evicting an unresolved gap. */
+const MAX_GAPS = 200;
 
 export type InfisicalAuditExportResult =
   | { status: 'skipped'; reason: string }
@@ -346,9 +348,6 @@ async function finishDay(
     'application/json'
   );
   if (stored === 'existing') await verifyExisting(env, key, manifest, 'json');
-  // A day's failed hours stay durable in the global gap list after its progress
-  // entry is cleared.
-  for (const gap of gaps) cursor.hourlyGaps = addGap(cursor.hourlyGaps, gap);
   cursor.dailyProgress = null;
   await getRegistryDOStub(env).writeInfisicalAuditCursor(cursor);
   return {
@@ -389,10 +388,45 @@ function isPermanentWindowFailure(error: unknown): boolean {
   return error instanceof InfisicalAuditFetchError && error.stage === 'size';
 }
 
-/** Durable gap list: deduplicated and bounded, newest kept. */
+/** Durable gap list: deduplicated and NEVER evicted. */
 function addGap(gaps: string[], iso: string): string[] {
   if (!gaps.includes(iso)) gaps.push(iso);
-  return gaps.length > MAX_DIGEST_HISTORY ? gaps.slice(-MAX_DIGEST_HISTORY) : gaps;
+  return gaps;
+}
+
+function stepHour(iso: string): string {
+  return addUtcHours(new Date(iso), 1).toISOString();
+}
+
+function stepDay(iso: string): string {
+  return addUtcDays(new Date(iso), 1).toISOString();
+}
+
+function maxIso(left: string | null, right: string): string {
+  return left === null || right > left ? right : left;
+}
+
+/**
+ * The pure contiguous boundary: every window in `(through, scannedThrough]`
+ * that is not in `gaps` was delivered, so extend `through` across it and stop at
+ * the first gap. Works when `through` is null (start at the anchor).
+ */
+export function coalesceThrough(
+  anchor: string | null,
+  through: string | null,
+  scannedThrough: string | null,
+  gaps: readonly string[],
+  step: (value: string) => string
+): string | null {
+  if (scannedThrough === null) return through;
+  const gapSet = new Set(gaps);
+  let current = through === null ? anchor : step(through);
+  let settled = through;
+  while (current !== null && current <= scannedThrough && !gapSet.has(current)) {
+    settled = current;
+    current = step(current);
+  }
+  return settled;
 }
 
 function logGap(window: 'hourly' | 'daily', from: Date, error: unknown): void {
@@ -444,10 +478,12 @@ async function deliverHour(
  * neither. A missing token or a disabled flag returns `skipped`; an STS failure
  * throws; a budget exhaustion defers the remaining windows to the next cron.
  *
- * `hourlyThrough` / `dailyThrough` only ever name the last fully delivered
- * contiguous window. `hourlyScannedThrough` / `dailyScannedThrough` name what
- * has been attempted, so a permanently unexportable window becomes a durable gap
- * while later healthy windows keep exporting.
+ * Two independent streams, each with a delivered boundary and a scan boundary:
+ * `hourlyThrough`/`dailyThrough` only ever cross a window whose R2 write and
+ * Axiom receipt both succeeded and which is not in that stream's gap list.
+ * `hourlyScannedThrough`/`dailyScannedThrough` may pass a gap, so later healthy
+ * windows still export; `coalesceThrough` then pulls the delivered boundary
+ * across every already-delivered window once the gap recovers.
  */
 export async function runInfisicalAuditExport(
   env: Env,
@@ -491,20 +527,19 @@ export async function runInfisicalAuditExport(
     cursor.hourlyAnchor = previousHour.toISOString();
     await registry.writeInfisicalAuditCursor(cursor);
   }
-  const advanceHour = (hour: Date): void => {
-    const through = cursorDate(cursor.hourlyThrough);
-    if (through === null) {
-      const anchor = cursorDate(cursor.hourlyAnchor);
-      if (anchor !== null && hour.getTime() === anchor.getTime()) {
-        cursor.hourlyThrough = hour.toISOString();
-      }
-    } else if (hour.getTime() === addUtcHours(through, 1).getTime()) {
-      cursor.hourlyThrough = hour.toISOString();
-    }
-    const scanned = cursorDate(cursor.hourlyScannedThrough);
-    if (scanned === null || hour.getTime() > scanned.getTime()) {
-      cursor.hourlyScannedThrough = hour.toISOString();
-    }
+  const hourlyAnchor = cursorDate(cursor.hourlyAnchor) ?? previousHour;
+
+  /** The hour is delivered: drop any gap and pull the boundary across it. */
+  const settleHour = (hourIso: string): void => {
+    cursor.hourlyGaps = cursor.hourlyGaps.filter(gap => gap !== hourIso);
+    cursor.hourlyScannedThrough = maxIso(cursor.hourlyScannedThrough, hourIso);
+    cursor.hourlyThrough = coalesceThrough(
+      cursor.hourlyAnchor,
+      cursor.hourlyThrough,
+      cursor.hourlyScannedThrough,
+      cursor.hourlyGaps,
+      stepHour
+    );
   };
 
   let hourlyBlocked = false;
@@ -536,7 +571,7 @@ export async function runInfisicalAuditExport(
       hours += 1;
       cursor.pendingHourly = null;
       cursor.hourlyDeferredAttempts = 0;
-      advanceHour(pendingStart);
+      settleHour(pending.hourStart);
       await registry.writeInfisicalAuditCursor(cursor);
     } catch (error) {
       logFailure('hourly', pendingStart, error);
@@ -546,38 +581,35 @@ export async function runInfisicalAuditExport(
     }
   }
 
-  // Bounded retry of the oldest gap: only the hour immediately after the last
-  // delivered boundary, with its own small budget so it cannot starve the scan.
-  const through = cursorDate(cursor.hourlyThrough);
+  // Bounded retry of the oldest gap, only when it is the next contiguous hour.
   const oldestGap = cursor.hourlyGaps
     .map(gap => cursorDate(gap))
     .filter((gap): gap is Date => gap !== null)
     .sort((left, right) => left.getTime() - right.getTime())[0];
+  const throughHour = cursorDate(cursor.hourlyThrough);
+  const nextContiguous = throughHour === null ? hourlyAnchor : addUtcHours(throughHour, 1);
   if (
     !hourlyBlocked &&
-    through !== null &&
     oldestGap !== undefined &&
-    oldestGap.getTime() === addUtcHours(through, 1).getTime()
+    oldestGap.getTime() === nextContiguous.getTime()
   ) {
     try {
       const gapBudget = createFetchBudget(20, 30_000);
       const result = await deliverHour(env, token, baseUrl, oldestGap, cursor, http, gapBudget);
       logHour(oldestGap, result);
       hours += 1;
-      cursor.hourlyGaps = cursor.hourlyGaps.filter(gap => gap !== oldestGap.toISOString());
       cursor.hourlyDeferredAttempts = 0;
-      advanceHour(oldestGap);
+      settleHour(oldestGap.toISOString());
       await registry.writeInfisicalAuditCursor(cursor);
     } catch (error) {
       logFailure('hourly', oldestGap, error);
-      // The gap stays durable; scanning continues unless the retry left an
+      // The gap stays durable; the scan continues unless the retry left an
       // unconfirmed pending object that the next run must resolve first.
       hourlyBlocked = cursor.pendingHourly !== null;
     }
   }
 
   const scannedHour = cursorDate(cursor.hourlyScannedThrough) ?? cursorDate(cursor.hourlyThrough);
-  const hourlyAnchor = cursorDate(cursor.hourlyAnchor) ?? previousHour;
   let nextHour = scannedHour === null ? hourlyAnchor : addUtcHours(scannedHour, 1);
   while (
     !hourlyBlocked &&
@@ -585,20 +617,29 @@ export async function runInfisicalAuditExport(
     hours < MAX_HOURS_PER_RUN
   ) {
     const windowEnd = addUtcHours(nextHour, 1);
+    const hourIso = nextHour.toISOString();
     try {
       const result = await deliverHour(env, token, baseUrl, nextHour, cursor, http, hourlyBudget);
       logHour(nextHour, result);
       hours += 1;
       cursor.hourlyDeferredAttempts = 0;
-      advanceHour(nextHour);
+      settleHour(hourIso);
       await registry.writeInfisicalAuditCursor(cursor);
       nextHour = windowEnd;
     } catch (error) {
       logFailure('hourly', nextHour, error);
       if (isPermanentWindowFailure(error)) {
-        cursor.hourlyGaps = addGap(cursor.hourlyGaps, nextHour.toISOString());
+        const known = cursor.hourlyGaps.includes(hourIso);
+        if (!known && cursor.hourlyGaps.length >= MAX_GAPS) {
+          logGap('hourly', nextHour, error);
+          console.error(
+            JSON.stringify({ event: 'infisical_audit.gap_capacity_reached', window: 'hourly' })
+          );
+          break;
+        }
+        cursor.hourlyGaps = addGap(cursor.hourlyGaps, hourIso);
         logGap('hourly', nextHour, error);
-        cursor.hourlyScannedThrough = nextHour.toISOString();
+        cursor.hourlyScannedThrough = maxIso(cursor.hourlyScannedThrough, hourIso);
         cursor.hourlyDeferredAttempts = 0;
         await registry.writeInfisicalAuditCursor(cursor);
         nextHour = windowEnd;
@@ -624,24 +665,34 @@ export async function runInfisicalAuditExport(
     cursor.dailyAnchor = reconcileFrom.toISOString();
     await registry.writeInfisicalAuditCursor(cursor);
   }
-  const storedDay = cursorDate(cursor.dailyThrough);
-  const scannedDay = cursorDate(cursor.dailyScannedThrough) ?? storedDay;
   const dailyAnchor = cursorDate(cursor.dailyAnchor) ?? reconcileFrom;
+  /** The day a normal scan starts from: catch up, else the 2-day lookback. */
+  const normalDailyStart = (): Date => {
+    const scanned = cursorDate(cursor.dailyScannedThrough) ?? cursorDate(cursor.dailyThrough);
+    if (scanned === null) return dailyAnchor;
+    return scanned.getTime() < reconcileFrom.getTime() ? addUtcDays(scanned, 1) : reconcileFrom;
+  };
+
   let nextDay =
-    cursor.dailyProgress !== null
-      ? new Date(cursor.dailyProgress.day)
-      : scannedDay === null
-        ? dailyAnchor
-        : scannedDay.getTime() < reconcileFrom.getTime()
-          ? addUtcDays(scannedDay, 1)
-          : reconcileFrom;
+    cursor.dailyProgress !== null ? new Date(cursor.dailyProgress.day) : normalDailyStart();
+  const oldestDailyGap =
+    cursor.dailyProgress === null
+      ? cursor.dailyGaps
+          .map(day => cursorDate(day))
+          .filter((day): day is Date => day !== null)
+          .sort((left, right) => left.getTime() - right.getTime())[0]
+      : undefined;
+  const retryingDailyGap =
+    oldestDailyGap !== undefined && oldestDailyGap.getTime() < nextDay.getTime();
+  if (retryingDailyGap && oldestDailyGap !== undefined) nextDay = oldestDailyGap;
   const dailyBudget: FetchBudget = createFetchBudget(100, 4 * 60 * 1000);
   while (!dailyDeferred && days < MAX_DAYS_PER_RUN) {
     if (nextDay.getTime() > yesterday.getTime()) break;
     const dayEnd = addUtcDays(nextDay, 1);
+    const dayIso = nextDay.toISOString();
     try {
-      if (cursor.dailyProgress === null || cursor.dailyProgress.day !== nextDay.toISOString()) {
-        cursor.dailyProgress = { day: nextDay.toISOString(), hours: {}, gaps: [] };
+      if (cursor.dailyProgress === null || cursor.dailyProgress.day !== dayIso) {
+        cursor.dailyProgress = { day: dayIso, hours: {}, gaps: [] };
         await registry.writeInfisicalAuditCursor(cursor);
       }
       for (let at = nextDay.getTime(); at < dayEnd.getTime(); at += 60 * 60 * 1000) {
@@ -658,8 +709,26 @@ export async function runInfisicalAuditExport(
       }
       const finished = await finishDay(env, nextDay, cursor, dailyBudget);
       days += 1;
-      cursor.dailyScannedThrough = nextDay.toISOString();
-      if (finished.gaps === 0) cursor.dailyThrough = nextDay.toISOString();
+      if (finished.gaps > 0) {
+        const known = cursor.dailyGaps.includes(dayIso);
+        if (!known && cursor.dailyGaps.length >= MAX_GAPS) {
+          console.error(
+            JSON.stringify({ event: 'infisical_audit.gap_capacity_reached', window: 'daily' })
+          );
+          break;
+        }
+        cursor.dailyGaps = addGap(cursor.dailyGaps, dayIso);
+      } else {
+        cursor.dailyGaps = cursor.dailyGaps.filter(day => day !== dayIso);
+      }
+      cursor.dailyScannedThrough = maxIso(cursor.dailyScannedThrough, dayIso);
+      cursor.dailyThrough = coalesceThrough(
+        cursor.dailyAnchor,
+        cursor.dailyThrough,
+        cursor.dailyScannedThrough,
+        cursor.dailyGaps,
+        stepDay
+      );
       await registry.writeInfisicalAuditCursor(cursor);
       if (finished.gaps > 0) {
         incomplete = true;
@@ -667,7 +736,7 @@ export async function runInfisicalAuditExport(
           JSON.stringify({
             event: 'infisical_audit.window_incomplete',
             window: 'daily',
-            from: nextDay.toISOString(),
+            from: dayIso,
             parts: finished.parts,
             gaps: finished.gaps,
             status: 'incomplete',
@@ -678,13 +747,17 @@ export async function runInfisicalAuditExport(
           JSON.stringify({
             event: 'infisical_audit.window_exported',
             window: 'daily',
-            from: nextDay.toISOString(),
+            from: dayIso,
             parts: finished.parts,
             events: finished.events,
             archive: 'written',
             axiom: 'ok',
           })
         );
+      }
+      if (retryingDailyGap) {
+        // One gap retry per run keeps the reconciliation loop bounded.
+        break;
       }
       nextDay = dayEnd;
     } catch (error) {
@@ -699,8 +772,13 @@ export async function runInfisicalAuditExport(
   }
 
   if (failure !== null) return { status: 'failed', detail: failure };
-  if (incomplete || cursor.hourlyGaps.length > 0) {
-    return { status: 'incomplete', hours, days, gaps: cursor.hourlyGaps.length };
+  if (incomplete || cursor.hourlyGaps.length > 0 || cursor.dailyGaps.length > 0) {
+    return {
+      status: 'incomplete',
+      hours,
+      days,
+      gaps: cursor.hourlyGaps.length + cursor.dailyGaps.length,
+    };
   }
   return { status: 'ok', hours, days, deferred: deferred || dailyDeferred };
 }

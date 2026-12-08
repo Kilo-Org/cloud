@@ -2338,6 +2338,7 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
       'uts:work-grant.revoke',
       STS_UTS_GRANTS_LIVE_READ.scope,
       'uts:workflow-token.mint',
+      'uts:keys.revoke-kid',
       'uts:browser-sessions.end',
       'uts:authority.sync',
       'uts:subjects.revoke',

@@ -198,18 +198,25 @@ a grant or family entry 20 minutes. The feed objects' public keys reach the key 
 key-set shards, beside the signers'.
 
 **Emergency key removal.** `POST /internal/keys/revoke-kid` (`src/keys/revoke-kid.ts`) removes one
-signing key. It admits an STS token for `uts:keys.revoke-kid`, a scope only a per-browser-session
-mint after a passkey step-up issues and that no grant, PAT or third-party client can hold
-(`UTS_SCOPE_REGISTRY`), from the `web` workload in production alone. The route parses `{kid}`
+signing key. Two credentials are required, so neither side alone can remove a production key: an
+STS token for `uts:keys.revoke-kid` from the `web` workload in production alone, and the approving
+operator's own UTS access token for the same scope in `X-Uts-Staff-Authorization`. The scope is
+behind a passkey step-up, held only from a live browser session, never by a grant, PAT or
+third-party client (`UTS_SCOPE_REGISTRY`), and minted only for an account on
+`UTS_STAFF_ACCOUNT_IDS` (an empty list mints it for no one). The route checks the account against
+that list and re-reads its browser session: it must be active and signed in with a passkey within
+10 minutes. The route parses `{kid}`
 (`UtsTokenKidSchema`) and resolves the signer from it, then calls `removeKid` first: a
 `misconfigured` signer answers 500 and an unknown `kid` 404, both without a write. It then records
-the `kid` revocation row and the `ai.kilo.uts.kid.revoked` audit row in one transaction
-(`src/keys/revoke-store.ts`) and publishes the entry. A failure at either step answers 503, so
-nothing reports success that did not commit; because `removeKid` is idempotent, a retry answers
-the same entry. An existing row keeps the later expiry, so a repeated removal never shortens the
-window. The route logs `uts.keys.revoke_kid` on each removal, and
-`uts.keys.revoke_kid.unpublished` when the immediate publish did not confirm (the objects'
-backfill still adds the entry within its next runs). The feed Worker reads heads and lists through the `FeedReads`
+the `kid` revocation row and the `ai.kilo.uts.kid.revoked` audit row (the operator's account and
+staff session) in one transaction (`src/keys/revoke-store.ts`) and publishes the entry. The row's
+expiry is floored at 24 hours plus the head skew, the window a verifier may hold a key set, so a
+verifier with a stale key set cannot accept the compromised key again. A signer that cannot be
+called, a failed store write, or a publish no feed object confirmed answers 503, never 200.
+Because `removeKid` is idempotent, a retry answers the same removal, and an existing row only ever
+moves its expiry later. The route logs `uts.keys.revoke_kid` on each removal,
+`uts.keys.revoke_kid.unpublished` when the immediate publish did not confirm, and
+`uts.keys.revoke_kid.record_failed`/`signer_failed` when a step failed. The feed Worker reads heads and lists through the `FeedReads`
 entrypoint, which answers only the feed Worker's `props.caller` and gives each object call 800 ms.
 Without an `IDENTITY_STORE` binding (staging and production today) no backfill runs, so the objects
 sign no head and the feed answers `unavailable`.

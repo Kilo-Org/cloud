@@ -14,6 +14,7 @@ import {
   UTS_INTERNAL_BOT_ACCOUNT_PATH,
   UTS_BOT_KEY_LOOKUP_PATH,
   UTS_KEYS_REVOKE_KID_PATH,
+  UTS_KEYS_REVOKE_KID_SCOPE,
   UTS_PAT_LOOKUP_PATH,
   UTS_ORGANIZATION_AUTHORITY_HOLD_PATH,
   UTS_RUNTIME_DELEGATION_PATHS,
@@ -33,7 +34,10 @@ import {
   signerOfTokenKid,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
-import { shardAccessTokenKeys } from './account/bearer';
+import { checkAccountBearer, shardAccessTokenKeys } from './account/bearer';
+import { getSignerStub } from './dos/stubs';
+import { handleRevokeKid } from './keys/revoke-kid';
+import { readStaffStepUp, recordKidRevocation } from './keys/revoke-store';
 import {
   handleAccountCheckRequest,
   primaryAccountEmailCheck,
@@ -682,27 +686,55 @@ export async function handleRequest(
   if (pathname === UTS_KEYS_REVOKE_KID_PATH) {
     const binding = identityStoreBinding(env);
     if (binding.kind !== 'ready') return temporarilyUnavailable();
+    const staffKeys = shardAccessTokenKeys(env, config);
     return await handleRevokeKid(request, {
       callers: mint.serviceTokens,
+      staff: async authorization => {
+        const check = await checkAccountBearer(
+          authorization,
+          UTS_KEYS_REVOKE_KID_SCOPE,
+          config,
+          staffKeys,
+          Math.floor(Date.now() / 1000)
+        );
+        if (check.status === 'missing') return { status: 'missing' };
+        if (check.status === 'unavailable') return { status: 'unavailable' };
+        if (check.status !== 'ok') return { status: 'invalid' };
+        if (!config.staffAccountIds.has(check.caller.accountId)) return { status: 'not_staff' };
+        const stepUp = await withIdentityStore(binding.connectionString, ctx, store =>
+          readStaffStepUp(store, check.caller.grantId)
+        );
+        if (stepUp === null || stepUp.accountId !== check.caller.accountId) {
+          return { status: 'invalid' };
+        }
+        if (!stepUp.fresh) return { status: 'step_up_required' };
+        return {
+          status: 'ok',
+          accountId: check.caller.accountId,
+          sessionId: check.caller.grantId,
+        };
+      },
       removeKid: async kid => {
         const signer = signerOfTokenKid(kid);
         if (signer === null) return { status: 'unknown_kid' };
         return await getSignerStub(env, config, signer).removeKid(kid);
       },
-      record: (kid, removal, workload) =>
+      record: (kid, removal, staff) =>
         withIdentityStore(binding.connectionString, ctx, store =>
           store.transaction(tx =>
             recordKidRevocation(tx, {
               environment: config.environment,
               kid,
               removal,
-              workload,
+              accountId: staff.accountId,
+              sessionId: staff.sessionId,
             })
           )
         ),
       publish: feedPublisher(env, config, ctx),
     });
   }
+
   if (pathname === UTS_WORK_GRANT_REVOKE_PATH) {
     const binding = identityStoreBinding(env);
     if (binding.kind !== 'ready') return temporarilyUnavailable();

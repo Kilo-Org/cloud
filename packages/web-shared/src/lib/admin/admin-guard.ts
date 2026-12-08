@@ -111,8 +111,11 @@ function refused(refusal: StaffRefusal): StaffAdmissionResult {
  * `ADMIN_STEP_UP_ENABLED`; only the proof does.
  *
  * A browser session without a web-session id is refused with `SESSION_UNBOUND`
- * before the proof: it can never bind one, so it never holds staff authority,
- * whatever the step-up switch says and whichever proof kind the route names.
+ * before any action or resolver proof: it can never bind one, so it never holds
+ * staff authority, whatever the step-up switch says. A `bootstrap` proof is the
+ * exception: `stepUp.getStatus` and `POST /api/auth/step-up` exist to report or
+ * mint the proof, so they read the session's state and answer `sessionBound:
+ * false` rather than refusing an unbound session in a loop.
  *
  * Returns a refusal for a policy verdict. Throws only for an unexpected failure
  * (a database error, or an operation that cannot name a proof binding).
@@ -151,9 +154,15 @@ export async function admitStaff(request: StaffAdmissionRequest): Promise<StaffA
     return refused({ kind: 'reauth' });
   }
 
+  const { proof } = request;
+  // The bootstrap proof exists to report or mint a proof, so it never refuses a session: an
+  // unbound legacy session is told `sessionBound: false` instead of looping on a refusal.
+  if (proof.kind === 'bootstrap') {
+    return { ok: true, admission: { user: current, stepUp: ADMIN_STEP_UP_ABSENT, decision: null } };
+  }
   // A legacy browser session carries no web-session id, so no step-up proof can bind it. It is
-  // refused here, before the proof, so a proof kind that skips the guard (bootstrap, resolver)
-  // cannot admit one either.
+  // refused before any action or resolver proof, whichever proof kind the route names; a
+  // resolver route's own guard could only refuse it the same way.
   if (!request.webSessionId) {
     return refused({
       kind: 'step_up',
@@ -165,9 +174,7 @@ export async function admitStaff(request: StaffAdmissionRequest): Promise<StaffA
       message: 'MFA is required for this action',
     });
   }
-
-  const { proof } = request;
-  if (proof.kind !== 'request') {
+  if (proof.kind === 'resolver') {
     return { ok: true, admission: { user: current, stepUp: ADMIN_STEP_UP_ABSENT, decision: null } };
   }
 

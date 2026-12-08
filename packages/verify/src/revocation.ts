@@ -22,15 +22,15 @@ export const FEED_WAIT_AFTER_MS = 30_000;
 /** A fetched head older than this counts as a failed fetch. */
 export const FEED_MAX_FETCHED_HEAD_AGE_MS = 30_000;
 /**
- * Head-age limit for a token that lives 10 minutes or less. It equals the long-credential limit:
- * design invariant I1 is that a revoked credential stops verifying within 60 seconds, whatever its
- * lifetime. The feed serves no head over 20 seconds old (a feed object refuses one), so 60 seconds
- * leaves three times that headroom while a feed outage can no longer stretch a short token's
- * revocation lag to its 10-minute lifetime.
+ * Head-age limit for a token that lives 10 minutes or less: design invariant I1 is that a revoked
+ * credential stops verifying within 60 seconds of wall clock, whatever its lifetime. The limit is
+ * 55 seconds because a signed head may name a time up to `FEED_MAX_FUTURE_MS` ahead of this
+ * verifier's clock (design 5.6), so the oldest head still accepted is 60 seconds old by its own
+ * signer's clock. The feed serves no head over 20 seconds old, so the limit keeps its headroom.
  */
-export const FEED_SHORT_CREDENTIAL_MAX_HEAD_AGE_MS = 60_000;
+export const FEED_SHORT_CREDENTIAL_MAX_HEAD_AGE_MS = 55_000;
 /** Head-age limit for a longer-lived credential (PAT, 1-hour CI token, 1-hour sandbox fallback). */
-export const FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS = 60_000;
+export const FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS = 55_000;
 /** Lifetime up to which a token counts as short for the head-age limit. */
 export const SHORT_CREDENTIAL_MAX_LIFETIME_SECONDS = 10 * 60;
 /**
@@ -183,8 +183,15 @@ export function createRevocationFeed(
     if (attempt?.id !== done.id) return;
     attempt = null;
     const consecutive = (failure?.consecutive ?? 0) + 1;
-    const serving = copy !== null && at - copy.headAt <= FEED_SHORT_CREDENTIAL_MAX_HEAD_AGE_MS;
-    const wait = serving ? backoffMs(FEED_RETRY_MS, FEED_MAX_RETRY_MS, consecutive) : FEED_RETRY_MS;
+    const held = copy;
+    const serving = held !== null && at - held.headAt <= FEED_SHORT_CREDENTIAL_MAX_HEAD_AGE_MS;
+    let wait = serving ? backoffMs(FEED_RETRY_MS, FEED_MAX_RETRY_MS, consecutive) : FEED_RETRY_MS;
+    // Never wait past the held copy's own expiry: a probe at the ceiling is what lets a verifier
+    // recover a fresh head before its tokens fail closed. An upstream Retry-After still wins.
+    if (held !== null) {
+      const remaining = held.headAt + FEED_SHORT_CREDENTIAL_MAX_HEAD_AGE_MS - at;
+      wait = Math.min(wait, Math.max(remaining, 0));
+    }
     failure = { attemptId: done.id, retryAt: at + Math.max(wait, retryMs), consecutive };
   }
 

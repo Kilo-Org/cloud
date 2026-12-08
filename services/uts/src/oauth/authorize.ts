@@ -223,7 +223,9 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     };
   } else if (identity.kind === 'third_party') {
     const resolved = await deps.clients(identity.clientId, requestNetwork(request).clientIp);
-    if (resolved.kind === 'unavailable') return temporarilyUnavailable();
+    if (resolved.kind === 'unavailable') {
+      return temporarilyUnavailable(resolved.retryAfterSeconds);
+    }
     if (resolved.kind === 'rate_limited') {
       return oauthError('temporarily_unavailable', 429, 'too many new clients from this network', {
         'Retry-After': String(resolved.retryAfterSeconds),

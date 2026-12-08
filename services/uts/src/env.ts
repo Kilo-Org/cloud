@@ -83,6 +83,16 @@ const EnvVarsSchema = z
       )
       .optional(),
     MANAGER_BASE_URL: OriginSchema.optional(),
+    /**
+     * The app accounts on the platform-admin staff list, comma separated. It gates the emergency
+     * signing-key removal (`uts:keys.revoke-kid`); an empty list refuses every staff mint and
+     * every removal, so the break-glass route is armed only by naming its operators.
+     */
+    UTS_STAFF_ACCOUNT_IDS: z
+      .string()
+      .transform(value => value.split(',').filter(id => id.length > 0))
+      .pipe(z.array(z.string().min(1).max(255)).max(100))
+      .optional(),
     LOGIN_ROTATION: z.enum(['on', 'off']).optional(),
     CLOUDFLARE_API_BASE_URL: OriginSchema.optional(),
     LOGIN_ROTATION_PERIOD_SECONDS: z
@@ -165,6 +175,8 @@ export type UtsConfig = {
   accountImportSsoPolicy?: true;
   /** Production's one admitted app user id; absent refuses every id there. */
   accountImportCanaryId?: string;
+  /** The platform-admin staff accounts the emergency key removal admits; empty refuses all. */
+  staffAccountIds: ReadonlySet<string>;
   /** Development only: the stand-in manager's origin (src/manager/config.ts). */
   managerBaseUrl: string | null;
   /** The identity-store login rotation switch (src/rotation/config.ts); off unless `LOGIN_ROTATION=on`. */
@@ -316,6 +328,7 @@ export function readConfig(env: Env): UtsConfig {
     ...(vars.UTS_ACCOUNT_IMPORT_CANARY_ID === undefined
       ? {}
       : { accountImportCanaryId: vars.UTS_ACCOUNT_IMPORT_CANARY_ID }),
+    staffAccountIds: new Set(vars.UTS_STAFF_ACCOUNT_IDS ?? []),
     managerBaseUrl: vars.MANAGER_BASE_URL ?? null,
     loginRotation:
       vars.LOGIN_ROTATION === 'on'

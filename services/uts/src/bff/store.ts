@@ -78,11 +78,20 @@ export type MintInput = HandleInput & {
   stepUp: boolean;
   orgId: string | null;
   inheritedMembership?: BrowserInheritedMembership;
+  /** A staff-only scope's account list: only these accounts may be minted it. */
+  staff?: { accountIds: ReadonlySet<string> };
 };
 /** `org_denied`: the subject cannot act in the named organization for this scope (design 5.8). */
 export type MintResult =
   | ({ outcome: 'issued'; sessionId: string; sessionDeadline: Date } & TimedMint)
-  | { outcome: 'invalid_session' | 'org_denied' | 'step_up_required' | 'assertion_replay' };
+  | {
+      outcome:
+        | 'invalid_session'
+        | 'org_denied'
+        | 'step_up_required'
+        | 'assertion_replay'
+        | 'staff_required';
+    };
 
 /** A revoking call's outcome and the feed entries to publish (also on a repeat). */
 export type EndResult =

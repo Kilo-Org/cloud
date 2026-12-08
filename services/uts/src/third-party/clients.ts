@@ -26,8 +26,8 @@ export type ClientResolution =
   | { kind: 'client'; client: ThirdPartyClientRecord }
   /** Not a client UTS serves: a bad URL, a document that is missing or refused, or blocked. */
   | { kind: 'refused'; reason: string }
-  /** The store or the document host failed; a retry can succeed. */
-  | { kind: 'unavailable' }
+  /** The store or the document host failed; a retry can succeed after `retryAfterSeconds`. */
+  | { kind: 'unavailable'; retryAfterSeconds: number }
   /**
    * The requesting network's allowance, or this isolate's outbound fetch budget, is spent; nothing
    * was fetched or stored.
@@ -74,12 +74,13 @@ function remember(
     const oldest = deps.failures.keys().next();
     if (!oldest.done) deps.failures.delete(oldest.value);
   }
-  const pause = Math.min(
-    FAILED_FETCH_MAX_PAUSE_MS,
-    FAILED_FETCH_PAUSE_MS * 2 ** (consecutive - 1)
-  );
-  deps.failures.set(clientId, { until: deps.now() + pause, consecutive, outcome });
-  return outcome;
+  const pause = Math.min(FAILED_FETCH_MAX_PAUSE_MS, FAILED_FETCH_PAUSE_MS * 2 ** (consecutive - 1));
+  const remembered: ClientResolution =
+    outcome.kind === 'unavailable'
+      ? { kind: 'unavailable', retryAfterSeconds: Math.max(1, Math.ceil(pause / 1000)) }
+      : outcome;
+  deps.failures.set(clientId, { until: deps.now() + pause, consecutive, outcome: remembered });
+  return remembered;
 }
 
 function served(cached: CachedClient): ClientResolution {
@@ -125,7 +126,7 @@ async function refresh(
       console.warn(
         JSON.stringify({ event: 'uts.client_metadata.unavailable', reason: fetched.reason })
       );
-      return remember(deps, clientId, { kind: 'unavailable' });
+      return remember(deps, clientId, { kind: 'unavailable', retryAfterSeconds: 1 });
   }
 }
 
@@ -140,12 +141,14 @@ export function thirdPartyClients(deps: ThirdPartyClientsDeps): ThirdPartyClient
       if (failed !== undefined && failed.until > deps.now()) return failed.outcome;
       const running = deps.inFlight.get(clientId);
       if (running !== undefined) return await running;
+      // The requesting network's own allowance goes first: a network that spent it starts no
+      // fetch, so it never draws down the shared budget other networks depend on.
+      const retryAfter = deps.fetchRetryAfter(address);
+      if (retryAfter !== null) return { kind: 'rate_limited', retryAfterSeconds: retryAfter };
       const budget = deps.budget.take(deps.now());
       if (budget.status === 'spent') {
         return { kind: 'rate_limited', retryAfterSeconds: budget.retryAfterSeconds };
       }
-      const retryAfter = deps.fetchRetryAfter(address);
-      if (retryAfter !== null) return { kind: 'rate_limited', retryAfterSeconds: retryAfter };
       const started = refresh(deps, clientId, cached);
       deps.inFlight.set(clientId, started);
       try {
@@ -155,7 +158,7 @@ export function thirdPartyClients(deps: ThirdPartyClientsDeps): ThirdPartyClient
       }
     } catch (error) {
       classifyFailure(error, 'client_metadata');
-      return { kind: 'unavailable' };
+      return { kind: 'unavailable', retryAfterSeconds: Math.ceil(FAILED_FETCH_PAUSE_MS / 1000) };
     }
   };
 }

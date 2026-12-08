@@ -45,6 +45,11 @@
     // The released Android app's signing certificates, as `android:apk-key-hash:` origins derived
     // from public/.well-known/assetlinks.json. Only the native passkey sign-in accepts them.
     "WEBAUTHN_ANDROID_ORIGINS": "android:apk-key-hash:OYcNOQ5FiE-4sC2lDOSXm-xnss9fadmohHleZf24hec,android:apk-key-hash:iY7SytoBDXbRzrSYoUAN5FFC0-BHBwzOtg7L53M4nWs",
+    // The platform-admin staff accounts the emergency key removal (`uts:keys.revoke-kid`) admits,
+    // comma separated. Empty refuses every staff mint and every removal: the break-glass route is
+    // armed only by a reviewed deploy that names its operators. The web workload's STS token alone
+    // can never remove a key; the operator's own stepped-up browser session must approve too.
+    "UTS_STAFF_ACCOUNT_IDS": "",
     // Login rotation stays off. Its STS bundle policy exists (services/sts/policy/
     // uts-login-rotation.yaml), but production and staging pin no origin yet (ORIGIN_PINS,
     // src/rotation/config.ts), so the job would only report misconfigured; the README's other

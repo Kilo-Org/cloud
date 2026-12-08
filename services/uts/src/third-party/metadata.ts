@@ -252,8 +252,8 @@ export function cacheSecondsOf(cacheControl: string | null): number {
   );
 }
 
-/** The body as text, or null once it passes `maxBytes`; the stream is cancelled at the limit. */
-async function boundedText(response: Response, maxBytes: number): Promise<string | null> {
+/** The body's bytes, or null once it passes `maxBytes`; the stream is cancelled at the limit. */
+async function boundedBytes(response: Response, maxBytes: number): Promise<Uint8Array | null> {
   const declared = response.headers.get('Content-Length');
   if (declared !== null && Number(declared) > maxBytes) {
     await response.body?.cancel();
@@ -282,7 +282,7 @@ async function boundedText(response: Response, maxBytes: number): Promise<string
     bytes.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes);
+  return bytes;
 }
 
 function isJsonContentType(value: string | null): boolean {
@@ -324,7 +324,7 @@ export async function fetchClientMetadata(
     if (response.status >= 300 && response.status < 400) {
       return { kind: 'refused', reason: 'redirected' };
     }
-    return response.status >= 500 || response.status === 429
+    return response.status >= 500 || response.status === 429 || response.status === 408
       ? { kind: 'unavailable', reason: `status ${response.status}` }
       : { kind: 'refused', reason: `status ${response.status}` };
   }
@@ -332,15 +332,21 @@ export async function fetchClientMetadata(
     await response.body?.cancel();
     return { kind: 'refused', reason: 'not JSON' };
   }
-  let text: string | null;
+  let bytes: Uint8Array | null;
   try {
-    text = await boundedText(response, CLIENT_METADATA_MAX_BYTES);
+    bytes = await boundedBytes(response, CLIENT_METADATA_MAX_BYTES);
   } catch {
-    return signal.aborted
-      ? { kind: 'unavailable', reason: 'body timed out' }
-      : { kind: 'refused', reason: 'body is not UTF-8' };
+    // A body read that fails before the timeout is a transport failure like a connect failure: a
+    // retry can succeed, so it is never cached as a refused document.
+    return { kind: 'unavailable', reason: signal.aborted ? 'body timed out' : 'body read failed' };
   }
-  if (text === null) return { kind: 'refused', reason: 'body too large' };
+  if (bytes === null) return { kind: 'refused', reason: 'body too large' };
+  let text: string;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes);
+  } catch {
+    return { kind: 'refused', reason: 'body is not UTF-8' };
+  }
   let value: unknown;
   try {
     value = JSON.parse(text);

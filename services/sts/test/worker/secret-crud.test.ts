@@ -1333,6 +1333,52 @@ describe('secret-crud serve flow', () => {
     ).resolves.toEqual({ status: 'refused', reason: 'axiom_unavailable' });
   });
 
+  it('an uncertain write outcome holds its claim until the TTL expires', async () => {
+    const entries: CrudEntry[] = [entry('/workloads/fly-app', 'FENCE3_KEY', 'stale-value')];
+    const d = deps(entries);
+    let currentNow = NOW;
+    d.now = () => currentNow;
+    if (d.client === null) throw new Error('uncertain test needs a client');
+    d.client.writeSecretForCrud = async () => ({
+      status: 'unreachable',
+      detail: 'manager request timed out',
+      uncertain: true,
+    });
+    const requestId = await approvedDelete(d, '/workloads/fly-app', 'FENCE3_KEY');
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_DEV_WRITE_PATH,
+        {
+          environment: 'dev',
+          folder: '/workloads/web',
+          key: 'DEV_FENCE3_KEY',
+          value: 'plain',
+          operation: 'create',
+        },
+        staff('requester-serve'),
+        d
+      )
+    ).resolves.toMatchObject({ status: 'unavailable' });
+    // The write may still commit: its claim stays held, fencing the delete out.
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+        { requestId },
+        staff('requester-delete'),
+        d
+      )
+    ).resolves.toEqual({ status: 'refused', reason: 'write_in_progress' });
+    currentNow += 61_000;
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+        { requestId },
+        staff('requester-delete'),
+        d
+      )
+    ).resolves.toEqual({ status: 'refused', reason: 'axiom_unavailable' });
+  });
+
   it('answers not_configured when the CRUD identity is unset', async () => {
     const d = deps([]);
     await expect(

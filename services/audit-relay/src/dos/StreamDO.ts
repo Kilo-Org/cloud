@@ -6,6 +6,7 @@ import type { Env } from '../env';
 import { archiveObjectKey, readArchivedObjectBounded, type ArchivedRead } from '../relay/archive';
 import { canonicalJson } from '../relay/canonical';
 import { deliverAxiom, deliverBatch } from '../relay/direct-archive';
+import { noteAxiomAcked } from './RegistryDO';
 import { errorName } from '../relay/error-name';
 import * as backup from './stream/dead-letter-backup';
 
@@ -517,6 +518,7 @@ export class StreamDO extends DurableObject<Env> {
       // Axiom only: the range is already archived in its legacy chain object, and no new R2
       // object is written for it.
       await deliverAxiom(this.env, batch.events);
+      await noteAxiomAcked(this.env, batch.stream, batch.fromSeq, batch.toSeq);
       await this.ctx.storage.delete(key);
       console.log(
         JSON.stringify({

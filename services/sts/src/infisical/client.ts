@@ -109,7 +109,12 @@ export type CrudWriteResult =
   | { status: 'ok'; version: number }
   | { status: 'conflict' }
   | { status: 'not_found' }
-  | { status: 'unreachable'; detail: string };
+  | {
+      status: 'unreachable';
+      detail: string;
+      /** True when the mutation may still commit (no HTTP response was received). */
+      uncertain?: boolean;
+    };
 
 const CrudSecretSchema = z.looseObject({
   id: z.string().min(1),
@@ -164,7 +169,7 @@ async function readCappedJson(response: Response, limit: number): Promise<unknow
   } catch {
     // A mid-body disconnect is a transport failure, never a parsed answer: callers settle
     // their execution claim from this typed error instead of hanging.
-    throw new ManagerUnreachableError('manager response stream failed', null);
+    throw new ManagerUnreachableError('manager response stream failed', null, true);
   }
   const bytes = new Uint8Array(size);
   let offset = 0;
@@ -179,13 +184,41 @@ async function readCappedJson(response: Response, limit: number): Promise<unknow
   }
 }
 
+/** Races one shared manager operation against this caller's deadline, without cancelling it. */
+async function raceManagerDeadline<T>(promise: Promise<T>, deadlineMs: number): Promise<T> {
+  const remainingMs = deadlineMs - Date.now();
+  if (remainingMs <= 0) {
+    throw new ManagerUnreachableError('manager operation deadline exceeded', null);
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(
+          () => reject(new ManagerUnreachableError('manager operation deadline exceeded', null)),
+          remainingMs
+        );
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 /** Tokens are reused until this long before they expire (design 4.2: they live 10 minutes). */
 const TOKEN_EXPIRY_MARGIN_MS = 60_000;
 
 class ManagerUnreachableError extends Error {
   constructor(
     readonly detail: string,
-    readonly retryAfterMs: number | null
+    readonly retryAfterMs: number | null,
+    /**
+     * True when the request may have reached the manager (transport failure or timeout
+     * after sending): a mutation in that state may still commit, so callers must not
+     * treat the outcome as a confirmed non-write.
+     */
+    readonly uncertain = false
   ) {
     super(detail);
     this.name = 'ManagerUnreachableError';
@@ -232,7 +265,8 @@ async function managerFetch(
     const timedOut = error instanceof Error && error.name === 'TimeoutError';
     throw new ManagerUnreachableError(
       timedOut ? 'manager request timed out' : 'manager request failed',
-      null
+      null,
+      true
     );
   }
 }
@@ -256,7 +290,13 @@ export class InfisicalClient {
     if (cached !== null && cached.expiresAt - TOKEN_EXPIRY_MARGIN_MS > Date.now()) {
       return Promise.resolve(cached.value);
     }
-    if (this.pendingLogin !== null) return this.pendingLogin;
+    if (this.pendingLogin !== null) {
+      // Joining another caller's login: it keeps running for them, but this caller only
+      // waits out its own remaining budget.
+      return deadlineMs === undefined
+        ? this.pendingLogin
+        : raceManagerDeadline(this.pendingLogin, deadlineMs);
+    }
     const pending = this.performLogin(deadlineMs).finally(() => {
       this.pendingLogin = null;
     });
@@ -730,7 +770,7 @@ export class InfisicalClient {
       return { status: 'ok', version: parsed.data.secret.version };
     } catch (error) {
       if (error instanceof ManagerUnreachableError) {
-        return { status: 'unreachable', detail: error.detail };
+        return { status: 'unreachable', detail: error.detail, uncertain: error.uncertain };
       }
       throw error;
     }

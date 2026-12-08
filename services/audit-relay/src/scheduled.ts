@@ -77,6 +77,8 @@ export async function handleScheduled(controller: ScheduledController, env: Env)
   let custody: {
     hot_copy_parked: number;
     dead_letter_axiom_owed: number;
+    direct_axiom_pending: number;
+    incomplete_scans: number;
     sequence_holes: number;
     sts_bundle_streams: number;
   } | null = null;
@@ -85,6 +87,8 @@ export async function handleScheduled(controller: ScheduledController, env: Env)
     custody = {
       hot_copy_parked: totals.hotCopyParked,
       dead_letter_axiom_owed: totals.deadLetterAxiomOwed,
+      direct_axiom_pending: totals.directAxiomPending,
+      incomplete_scans: totals.incompleteScans,
       sequence_holes: totals.sequenceHoles,
       sts_bundle_streams: totals.streamsChecked,
     };

@@ -9,6 +9,7 @@ import { getRegistryDOStub } from './RegistryDO';
 import { getStreamDOStub } from './StreamDO';
 
 const STATE = 'sequence_holes';
+const SCAN_COMPLETE = 'scan_complete';
 const LEGACY_FLOOR = 'legacy_floor';
 const LAST_PAGE = 'last_hole_page';
 const SWEEP_CURSOR = 'sequence_sweep_cursor';
@@ -106,7 +107,10 @@ export class VerifierDO extends DurableObject<Env> {
       const seed = await this.completeLegacyFloor(stream, legacyFloor);
       // The registry floor was read before this listing. A truncated listing keeps its progress
       // checkpoint so the next check resumes above the pages already scanned.
-      if (seed === null) return;
+      if (seed === null) {
+        await this.ctx.storage.put(SCAN_COMPLETE, false);
+        return;
+      }
       legacyFloor = seed;
       if (legacyFloor > (savedFloor ?? 0)) {
         await this.ctx.storage.put(LEGACY_FLOOR, legacyFloor);
@@ -114,6 +118,12 @@ export class VerifierDO extends DurableObject<Env> {
     }
     const result = await scanHoles(this.env.AUDIT_ARCHIVE, { stream, legacyFloor, nowMs, state });
     await this.ctx.storage.put(STATE, result.state);
+    // Complete only when neither scan left a continuation: a forward cursor or an
+    // in-flight recheck means the archive has not been proven end to end yet.
+    await this.ctx.storage.put(
+      SCAN_COMPLETE,
+      result.state.forwardCursor === undefined && result.state.recheck === undefined
+    );
     for (const hole of result.agedHoles) {
       console.warn(
         JSON.stringify({
@@ -177,10 +187,31 @@ export class VerifierDO extends DurableObject<Env> {
     return null;
   }
 
-  /** Unresolved sequence holes from the last completed check of this object's stream. */
-  async unresolvedHoles(): Promise<number> {
-    const state = await this.ctx.storage.get<HoleScanState>(STATE);
-    return state?.holes.length ?? 0;
+  /**
+   * This stream's hole custody for the delete gate: `complete` is true only when a check
+   * has stored state AND its last scan finished without truncation — no legacy-floor
+   * listing cut short, no forward cursor, no in-flight recheck. Absent state is never
+   * reported as zero holes proven.
+   */
+  async holeCustody(): Promise<{
+    complete: boolean;
+    unresolvedHoles: number;
+    highSeq: number;
+    legacyFloor: number;
+  }> {
+    const [state, scanComplete] = await Promise.all([
+      this.ctx.storage.get<HoleScanState>(STATE),
+      this.ctx.storage.get<boolean>(SCAN_COMPLETE),
+    ]);
+    if (state === undefined) {
+      return { complete: false, unresolvedHoles: 0, highSeq: 0, legacyFloor: 0 };
+    }
+    return {
+      complete: scanComplete === true,
+      unresolvedHoles: state.holes.length,
+      highSeq: state.highSeq,
+      legacyFloor: state.legacyFloor,
+    };
   }
 
   async readSweepCursor(): Promise<string | undefined> {

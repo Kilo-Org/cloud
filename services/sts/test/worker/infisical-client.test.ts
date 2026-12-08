@@ -91,6 +91,59 @@ describe('InfisicalClient redirects', () => {
   });
 });
 
+describe('InfisicalClient write outcomes and login deadlines', () => {
+  afterEach(stubOfflineNetwork);
+
+  const write = (client: InfisicalClient) =>
+    client.writeSecretForCrud({
+      environmentSlug: 'production',
+      folder: '/workloads/web',
+      key: 'SOME_KEY',
+      value: 'v',
+      operation: 'update',
+    });
+
+  it('marks a timed-out mutation uncertain and an HTTP error confirmed', async () => {
+    standInStep(() => {
+      throw new DOMException('timed out', 'TimeoutError');
+    });
+    const timedOut = new InfisicalClient(CONFIG, async () => 'login-jwt');
+    await expect(write(timedOut)).resolves.toMatchObject({
+      status: 'unreachable',
+      uncertain: true,
+    });
+
+    standInStep(() => new Response(null, { status: 500 }));
+    const answered = new InfisicalClient(CONFIG, async () => 'login-jwt');
+    await expect(write(answered)).resolves.toMatchObject({
+      status: 'unreachable',
+      uncertain: false,
+    });
+  });
+
+  it('a caller joining a shared pending login keeps its own deadline', async () => {
+    const slowLogin = (async () => {
+      await new Promise(resolve => setTimeout(resolve, 150));
+      return Response.json({ accessToken: ACCESS_TOKEN, expiresIn: 600 });
+    }) as unknown as () => Response;
+    standInStep(() => Response.json({ secrets: [] }), slowLogin);
+    const client = new InfisicalClient(CONFIG, async () => 'login-jwt');
+    const first = client.readFolder('/workloads', null);
+    const scan = client.scanForDelete({
+      targetEnvironmentSlug: 'production',
+      targetFolder: '/shared',
+      isReference: () => false,
+      deadlineMs: Date.now() + 30,
+    });
+    await expect(scan).resolves.toEqual({
+      status: 'unreachable',
+      detail: 'manager operation deadline exceeded',
+    });
+    // The shared login itself was never cancelled: the first caller still completes.
+    await expect(first).resolves.toMatchObject({ status: 'fresh' });
+  });
+});
+
 describe('InfisicalClient delete scan', () => {
   afterEach(stubOfflineNetwork);
 

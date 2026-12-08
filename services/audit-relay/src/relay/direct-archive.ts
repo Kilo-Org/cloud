@@ -1,3 +1,4 @@
+import { noteAxiomAcked } from '../dos/RegistryDO';
 import type { AuditBatch, AuditEvent } from '@kilocode/sts-contracts';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import type { Env } from '../env';
@@ -143,6 +144,7 @@ export async function deliverBatch(
   const archive = await writeDirectBatch(env.AUDIT_ARCHIVE, batch, envelope);
   const archivedAt = Date.now();
   await deliverAxiom(env, batch.events);
+  await noteAxiomAcked(env, batch.stream, batch.fromSeq, batch.toSeq);
   return { archive, r2Ms: archivedAt - started, axiomMs: Date.now() - archivedAt };
 }
 

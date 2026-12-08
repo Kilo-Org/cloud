@@ -45,12 +45,33 @@ export type InfisicalAuditCursor = {
 
 const INFISICAL_AUDIT_CURSOR = 'infisical-audit:cursor';
 
+/** Per-stream Axiom ingestion watermark: contiguous `through`, plus ahead ranges. */
+type AxiomAckState = { through: number; ahead: [number, number][] };
+
+/**
+ * Notes one Axiom-acked batch in the registry. A failed note is logged, never thrown:
+ * the delivery already succeeded, and a lost note only keeps custody conservative.
+ */
+export async function noteAxiomAcked(
+  env: Pick<Env, 'AUDIT_REGISTRY'>,
+  stream: string,
+  fromSeq: number,
+  toSeq: number
+): Promise<void> {
+  try {
+    await getRegistryDOStub(env).noteAxiomAcked(stream, fromSeq, toSeq);
+  } catch {
+    console.error(JSON.stringify({ event: 'audit_relay.axiom_ack_note_failed', stream }));
+  }
+}
+
 /** The old registry's last archived sequence seeds the read-only hole check. */
 export class RegistryDO extends DurableObject<Env> {
   static {
     /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
     retryable(this.prototype.legacyFloor);
     retryable(this.prototype.stsBundleCustody);
+    retryable(this.prototype.noteAxiomAcked);
     retryable(this.prototype.readInfisicalAuditCursor);
     /* oxlint-enable typescript/unbound-method */
   }
@@ -67,9 +88,50 @@ export class RegistryDO extends DurableObject<Env> {
    * registry's legacy `head:` inventory (custody-only actors an archive listing can miss).
    * Any enumeration or per-stream failure throws, so the caller logs no counts at all.
    */
+  /**
+   * Records that Axiom has ingested `stream`'s batch `[fromSeq, toSeq]` (called only
+   * after its HTTP 200). The contiguous watermark advances only across gap-free ranges;
+   * out-of-order acks wait in `ahead` (capped — overflow simply cannot advance the
+   * watermark, which custody reads as pending). The first note for a stream bootstraps
+   * the watermark at that batch: earlier history is legacy-era custody, counted apart.
+   */
+  async noteAxiomAcked(stream: string, fromSeq: number, toSeq: number): Promise<void> {
+    if (
+      !Number.isSafeInteger(fromSeq) ||
+      !Number.isSafeInteger(toSeq) ||
+      fromSeq < 1 ||
+      toSeq < fromSeq
+    ) {
+      return;
+    }
+    const key = `axiom_acked:${stream}`;
+    const current = (await this.ctx.storage.get<AxiomAckState>(key)) ?? {
+      through: fromSeq - 1,
+      ahead: [],
+    };
+    if (toSeq <= current.through) return;
+    let { through } = current;
+    const ranges = [...current.ahead, [fromSeq, toSeq] as [number, number]].sort(
+      (a, b) => a[0] - b[0]
+    );
+    const ahead: [number, number][] = [];
+    for (const [from, to] of ranges) {
+      if (from <= through + 1) {
+        through = Math.max(through, to);
+      } else {
+        const last = ahead[ahead.length - 1];
+        if (last !== undefined && from <= last[1] + 1) last[1] = Math.max(last[1], to);
+        else ahead.push([from, to]);
+      }
+    }
+    await this.ctx.storage.put<AxiomAckState>(key, { through, ahead: ahead.slice(0, 64) });
+  }
+
   async stsBundleCustody(): Promise<{
     hotCopyParked: number;
     deadLetterAxiomOwed: number;
+    directAxiomPending: number;
+    incompleteScans: number;
     sequenceHoles: number;
     streamsChecked: number;
   }> {
@@ -97,6 +159,8 @@ export class RegistryDO extends DurableObject<Env> {
     }
     let hotCopyParked = 0;
     let deadLetterAxiomOwed = 0;
+    let directAxiomPending = 0;
+    let incompleteScans = 0;
     let sequenceHoles = 0;
     const ordered = [...streams];
     for (let at = 0; at < ordered.length; at += 8) {
@@ -105,22 +169,38 @@ export class RegistryDO extends DurableObject<Env> {
         wave.map(async stream => {
           const verifier = this.env.AUDIT_VERIFIER.getByName(`holes:${stream}`);
           await verifier.check(stream);
-          const [counts, holes] = await Promise.all([
+          const [counts, holes, acked] = await Promise.all([
             this.env.AUDIT_STREAM.getByName(stream).custodyCounts(),
-            verifier.unresolvedHoles(),
+            verifier.holeCustody(),
+            this.ctx.storage.get<AxiomAckState>(`axiom_acked:${stream}`),
           ]);
-          return { counts, holes };
+          return { counts, holes, acked };
         })
       );
-      for (const { counts, holes } of results) {
+      for (const { counts, holes, acked } of results) {
         hotCopyParked += counts.hotCopyParked;
         deadLetterAxiomOwed += counts.axiomOwed;
-        sequenceHoles += holes;
+        sequenceHoles += holes.unresolvedHoles;
+        if (!holes.complete) incompleteScans += 1;
+        // A direct batch sits in R2 awaiting Axiom while the acked watermark trails the
+        // archived head. No ack record at all counts only once the head has moved past
+        // the legacy floor (direct-era batches exist); at or below it, legacy custody
+        // counts above are the whole story.
+        const ackedThrough = acked?.through;
+        if (
+          ackedThrough === undefined
+            ? holes.highSeq > holes.legacyFloor
+            : ackedThrough < holes.highSeq
+        ) {
+          directAxiomPending += 1;
+        }
       }
     }
     return {
       hotCopyParked,
       deadLetterAxiomOwed,
+      directAxiomPending,
+      incompleteScans,
       sequenceHoles,
       streamsChecked: ordered.length,
     };

@@ -338,6 +338,9 @@ export async function serveSecretCrud(
       if (!(await deps.ledger.acquireWriteClaim({ writeId, now: now() }))) {
         return refused('delete_in_progress');
       }
+      // Released when Infisical confirms an outcome; an uncertain transport outcome
+      // (the write may still commit) holds the claim until its TTL expires instead.
+      let holdWriteClaim = false;
       try {
         // Authorize and reserve FIRST: requester identity, approval state and the slot token
         // are all validated by the atomic claim before any production value is compared, so
@@ -396,6 +399,7 @@ export async function serveSecretCrud(
             return fail(refused(written.status === 'conflict' ? 'already_exists' : 'not_found'));
           }
           if (written.status !== 'ok') {
+            if (written.uncertain === true) holdWriteClaim = true;
             // Outcome unknown: never retry blindly. The requester files a fresh request.
             await deps.ledger.markFailed({
               requestId: parsed.data.requestId,
@@ -426,7 +430,7 @@ export async function serveSecretCrud(
           return UNAVAILABLE;
         }
       } finally {
-        await deps.ledger.releaseWriteClaim({ writeId });
+        if (!holdWriteClaim) await deps.ledger.releaseWriteClaim({ writeId });
       }
     }
 
@@ -606,6 +610,7 @@ export async function serveSecretCrud(
       if (!(await deps.ledger.acquireWriteClaim({ writeId, now: now() }))) {
         return refused('delete_in_progress');
       }
+      let holdWriteClaim = false;
       try {
         const written = await client.writeSecretForCrud({
           environmentSlug: DEV_ENVIRONMENT_SLUG,
@@ -616,10 +621,13 @@ export async function serveSecretCrud(
         });
         if (written.status === 'conflict') return refused('already_exists');
         if (written.status === 'not_found') return refused('not_found');
-        if (written.status !== 'ok') return UNAVAILABLE;
+        if (written.status !== 'ok') {
+          if (written.uncertain === true) holdWriteClaim = true;
+          return UNAVAILABLE;
+        }
         return { status: 'ok', version: written.version };
       } finally {
-        await deps.ledger.releaseWriteClaim({ writeId });
+        if (!holdWriteClaim) await deps.ledger.releaseWriteClaim({ writeId });
       }
     }
 

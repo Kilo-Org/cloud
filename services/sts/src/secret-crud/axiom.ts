@@ -81,7 +81,7 @@ export function relaySweepApl(): string {
     `| extend event = parse_json(tostring(Logs.Message[0]))`,
     `| where tostring(event.event) == 'audit_relay.hole_sweep'`,
     `| top 1 by _time desc`,
-    `| extend clean = toint(event.failures) == 0 and toint(event.hot_copy_parked) == 0 and toint(event.dead_letter_axiom_owed) == 0 and toint(event.sequence_holes) == 0`,
+    `| extend clean = toint(event.failures) == 0 and toint(event.hot_copy_parked) == 0 and toint(event.dead_letter_axiom_owed) == 0 and toint(event.direct_axiom_pending) == 0 and toint(event.incomplete_scans) == 0 and toint(event.sequence_holes) == 0`,
     `| summarize fresh_clean_sweeps = countif(clean)`,
   ].join(' ');
 }

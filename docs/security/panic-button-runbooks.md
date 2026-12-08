@@ -266,7 +266,7 @@ That is expected and acceptable during a compromise.
    openssl rand -base64 48 \
      | jq -Rs '{workspaceId: env.INFISICAL_PROJECT_ID, environment: "prod", secretPath: "/shared",
                 secretValue: ., type: "shared"}' \
-     | curl -fsS --fail-with-body -X PATCH \
+     | curl -sS --fail-with-body -X PATCH \
          "https://eu.infisical.com/api/v3/secrets/raw/NEXTAUTH_SECRET" \
          -H "Authorization: Bearer $INFISICAL_TOKEN" \
          -H 'content-type: application/json' --data-binary @- \
@@ -485,11 +485,13 @@ Verify:
 vercel inspect "$PREVIOUS_DEPLOYMENT_URL" --token "$VERCEL_TOKEN" | grep -E 'status|commit'
 
 # One record must map the production alias to exactly this deployment.
-prev_host=$(printf '%s' "$PREVIOUS_DEPLOYMENT_URL" | sed -E 's#^https?://##; s#/$##')
+ALIAS="app.kilo.ai"
+DEPLOYMENT_URL=$(printf '%s' "$PREVIOUS_DEPLOYMENT_URL" | sed -E 's#^https?://##; s#/$##')
 curl -fsS "https://api.vercel.com/v4/aliases?limit=100" \
   -H "Authorization: Bearer $VERCEL_TOKEN" \
-  | jq -e --arg alias "app.kilo.ai" --arg host "$prev_host" \
-      '.aliases[] | select(.alias == $alias and .deployment.url == $host)'
+  | jq -e --arg alias "$ALIAS" --arg url "$DEPLOYMENT_URL" \
+      'any(.aliases[]?; .alias == $alias and .deployment.url == $url)' >/dev/null \
+  && echo "OK: alias verified"
 ```
 
 The `inspect` output must show `Ready` and the last known-good commit, and `jq -e` must exit 0

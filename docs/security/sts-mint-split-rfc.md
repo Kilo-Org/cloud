@@ -131,6 +131,11 @@ Steps:
 4. **Drain.** After the last request to the old routes, wait one token TTL plus the audit relay
    window (at least 1 h) before removing the classes. The old objects' streams relay their final
    rows; the audit queue is the record after that.
+   **Irreversible boundary.** Steps 1-4 keep a URL-only rollback. Step 5 deletes the two
+   short-drain classes and their routes; after it there is no URL-only rollback for those two
+   objects. Recovery then means redeploying/recreating the classes and their Durable Objects and
+   accepting a mint gap. Do Step 5 only after Step 4's drain is proven.
+
 5. **Short-drain cleanup.** Delete only `DeployTokenDO` and `GithubAppTokenDO` from `sts`
    (`deleted_classes`) and remove their routes and minting credentials. Keep `DbMigrationLeaseDO`,
    its routes, its policy grant and the old minting identity in place: an owed or `unconfirmed`

@@ -215,26 +215,8 @@ async function postAxiom(
   return 'ok';
 }
 
-/** Archives one hourly window as a single immutable object. */
-async function archiveHour(
-  env: Env,
-  from: Date,
-  logs: readonly SanitizedInfisicalAuditLog[],
-  bytes: number,
-  cursor: InfisicalAuditCursor,
-  http: typeof fetch,
-  budget: FetchBudget
-): Promise<WindowExport> {
-  const jsonl = infisicalJsonl(logs);
-  const digest = await sha256Hex(new TextEncoder().encode(jsonl));
-  const key = infisicalHourlyKey(from, digest);
-  const archive = await putJsonl(env, key, jsonl, budget);
-  const axiom = await postAxiom(env, key, digest, logs, cursor, http, budget);
-  return { events: logs.length, bytes, archive, axiom, key };
-}
-
-/** The newest manifest and parts of one day are content-addressed; this reads one part. */
-async function readPart(
+/** Reads one accepted part by its exact key. */
+async function readArchivedPart(
   env: Env,
   key: string,
   budget: FetchBudget
@@ -271,7 +253,12 @@ async function ensureDailyPart(
   assertDeadline(budget);
   if (recorded !== undefined) {
     if (!recorded.posted) {
-      const logs = await readPart(env, recorded.key, budget);
+      const logs = await readArchivedPart(env, recorded.key, budget);
+      if ((await digestOf(logs)) !== recorded.digest) {
+        throw new Error('daily_part_digest_mismatch');
+      }
+      // Persist the pending state before the forward (it is already persisted by
+      // the writer); then post and mark it.
       await postAxiom(env, recorded.key, recorded.digest, logs, cursor, http, budget);
       recorded.posted = true;
       await getRegistryDOStub(env).writeInfisicalAuditCursor(cursor);
@@ -291,19 +278,22 @@ async function ensureDailyPart(
   const digest = await sha256Hex(new TextEncoder().encode(jsonl));
   const key = dailyPartKey(day, label, digest);
   await putJsonl(env, key, jsonl, budget);
-  const axiom = await postAxiom(env, key, digest, fetched.logs, cursor, http, budget);
-  const entry: PartEntry = {
-    key,
-    digest,
-    events: fetched.logs.length,
-    posted: axiom !== 'skipped' || fetched.logs.length === 0,
-  };
   const progress: { day: string; hours: Record<string, PartEntry> } = cursor.dailyProgress ?? {
     day: day.toISOString(),
     hours: {},
   };
-  progress.hours[label] = entry;
+  progress.hours[label] = {
+    key,
+    digest,
+    events: fetched.logs.length,
+    posted: fetched.logs.length === 0,
+  };
   cursor.dailyProgress = progress;
+  // The exact R2 part is durable and checkpointed BEFORE the Axiom attempt, so a
+  // post/deadline failure resumes from this key without refetching Infisical.
+  await getRegistryDOStub(env).writeInfisicalAuditCursor(cursor);
+  await postAxiom(env, key, digest, fetched.logs, cursor, http, budget);
+  progress.hours[label].posted = true;
   await getRegistryDOStub(env).writeInfisicalAuditCursor(cursor);
 }
 
@@ -420,10 +410,57 @@ export async function runInfisicalAuditExport(
     cursor.hourlyAnchor = previousHour.toISOString();
     await registry.writeInfisicalAuditCursor(cursor);
   }
+  // An hourly object written but not yet confirmed by Axiom is resumed from its
+  // exact R2 key; Infisical is not queried again for that window.
+  let hourlyBlocked = false;
+  if (cursor.pendingHourly !== null) {
+    const pending = cursor.pendingHourly;
+    const pendingStart = new Date(pending.hourStart);
+    try {
+      const logs = await readArchivedPart(env, pending.key, hourlyBudget);
+      if ((await digestOf(logs)) !== pending.digest) {
+        throw new Error('hourly_pending_digest_mismatch');
+      }
+      const axiom = await postAxiom(
+        env,
+        pending.key,
+        pending.digest,
+        logs,
+        cursor,
+        http,
+        hourlyBudget
+      );
+      logHour(pendingStart, {
+        events: logs.length,
+        bytes: 0,
+        archive: 'existing',
+        axiom,
+        key: pending.key,
+      });
+      hours += 1;
+      cursor.hourlyThrough = pending.hourStart;
+      cursor.pendingHourly = null;
+      cursor.hourlyDeferredAttempts = 0;
+      await registry.writeInfisicalAuditCursor(cursor);
+    } catch (error) {
+      logFailure('hourly', pendingStart, error);
+      if (isBudget(error)) {
+        deferred = true;
+      } else {
+        failure = infisicalExportErrorDetail(error);
+      }
+      hourlyBlocked = true;
+    }
+  }
+
   const storedHour = cursorDate(cursor.hourlyThrough);
   const hourlyAnchor = cursorDate(cursor.hourlyAnchor) ?? previousHour;
   let nextHour = storedHour === null ? hourlyAnchor : addUtcHours(storedHour, 1);
-  while (nextHour.getTime() <= previousHour.getTime() && hours < MAX_HOURS_PER_RUN) {
+  while (
+    !hourlyBlocked &&
+    nextHour.getTime() <= previousHour.getTime() &&
+    hours < MAX_HOURS_PER_RUN
+  ) {
     const windowEnd = addUtcHours(nextHour, 1);
     try {
       const fetched = await fetchInfisicalAuditWindow(
@@ -434,17 +471,23 @@ export async function runInfisicalAuditExport(
         http,
         hourlyBudget
       );
-      const result = await archiveHour(
-        env,
-        nextHour,
-        fetched.logs,
-        fetched.bytes,
-        cursor,
-        http,
-        hourlyBudget
-      );
-      logHour(nextHour, result);
+      const jsonl = infisicalJsonl(fetched.logs);
+      const digest = await digestOf(fetched.logs);
+      const key = infisicalHourlyKey(nextHour, digest);
+      const archive = await putJsonl(env, key, jsonl, hourlyBudget);
+      // The exact object is durable and checkpointed BEFORE the Axiom attempt.
+      cursor.pendingHourly = { hourStart: nextHour.toISOString(), key, digest };
+      await registry.writeInfisicalAuditCursor(cursor);
+      const axiom = await postAxiom(env, key, digest, fetched.logs, cursor, http, hourlyBudget);
+      logHour(nextHour, {
+        events: fetched.logs.length,
+        bytes: fetched.bytes,
+        archive,
+        axiom,
+        key,
+      });
       hours += 1;
+      cursor.pendingHourly = null;
       cursor.hourlyThrough = nextHour.toISOString();
       cursor.hourlyDeferredAttempts = 0;
       await registry.writeInfisicalAuditCursor(cursor);

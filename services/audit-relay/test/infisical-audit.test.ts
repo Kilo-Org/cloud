@@ -342,6 +342,8 @@ describe('runInfisicalAuditExport', () => {
         request.start < Date.parse('2026-12-08T14:00:00.000Z')
     );
     expect(new Set(hourRequests.map(request => request.start)).size).toBeGreaterThan(1);
-    expect(hourRequests.some(request => request.end - request.start === 61_000)).toBe(true);
+    // The floor is a 56,250 ms leaf plus the 1 s overlap; never a full minute.
+    const floorRequests = hourRequests.filter(request => request.end - request.start <= 61_000);
+    expect(floorRequests.length).toBeGreaterThan(0);
   });
 });

@@ -21,6 +21,8 @@ export type InfisicalAuditCursor = {
   } | null;
   /** Consecutive budget deferrals of the oldest hourly window. */
   hourlyDeferredAttempts: number;
+  /** An hourly R2 object written but not yet confirmed by Axiom. */
+  pendingHourly: { hourStart: string; key: string; digest: string } | null;
 };
 
 const INFISICAL_AUDIT_CURSOR = 'infisical-audit:cursor';
@@ -54,6 +56,7 @@ export class RegistryDO extends DurableObject<Env> {
         axiomDigests: {},
         dailyProgress: null,
         hourlyDeferredAttempts: 0,
+        pendingHourly: null,
       };
     }
     const readHours = (
@@ -92,6 +95,7 @@ export class RegistryDO extends DurableObject<Env> {
       axiomDigests?: unknown;
       dailyProgress?: unknown;
       hourlyDeferredAttempts?: unknown;
+      pendingHourly?: unknown;
     };
     const iso = (candidate: unknown): string | null =>
       typeof candidate === 'string' ? candidate : null;
@@ -111,6 +115,19 @@ export class RegistryDO extends DurableObject<Env> {
             hours: readHours((progress as { hours?: unknown }).hours),
           }
         : null;
+    const pending = value.pendingHourly;
+    const pendingHourly =
+      pending !== null &&
+      typeof pending === 'object' &&
+      typeof (pending as { hourStart?: unknown }).hourStart === 'string' &&
+      typeof (pending as { key?: unknown }).key === 'string' &&
+      typeof (pending as { digest?: unknown }).digest === 'string'
+        ? {
+            hourStart: (pending as { hourStart: string }).hourStart,
+            key: (pending as { key: string }).key,
+            digest: (pending as { digest: string }).digest,
+          }
+        : null;
     return {
       hourlyThrough: iso(value.hourlyThrough),
       hourlyAnchor: iso(value.hourlyAnchor),
@@ -124,6 +141,7 @@ export class RegistryDO extends DurableObject<Env> {
         value.hourlyDeferredAttempts >= 0
           ? value.hourlyDeferredAttempts
           : 0,
+      pendingHourly,
     };
   }
 

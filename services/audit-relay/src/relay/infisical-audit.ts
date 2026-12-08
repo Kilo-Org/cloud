@@ -394,34 +394,21 @@ async function fetchRange(
   fromMs: number,
   queryEndMs: number,
   http: typeof fetch,
-  budget: FetchBudget,
-  spent: { bytes: number }
+  budget: FetchBudget
 ): Promise<RangeResult> {
-  const logs: SanitizedInfisicalAuditLog[] = [];
-  let bytes = 0;
-  for (let page = 0; page < INFISICAL_AUDIT_MAX_PAGES; page += 1) {
-    const result = await fetchInfisicalAuditPage(
-      baseUrl,
-      token,
-      new Date(fromMs),
-      new Date(queryEndMs),
-      page * INFISICAL_AUDIT_PAGE_LIMIT,
-      http,
-      budget
-    );
-    bytes += result.bytes;
-    // Charge the shared window budget page by page, before any merge.
-    spent.bytes += result.bytes;
-    if (spent.bytes > INFISICAL_AUDIT_MAX_WINDOW_BYTES) {
-      throw new InfisicalAuditFetchError('size');
-    }
-    logs.push(...result.logs);
-    if (!result.more) return { logs, bytes };
-    // A range above one page is shrunk by time instead of walking a large
-    // offset window, so a concurrent append cannot skip an event.
-    throw new InfisicalAuditFetchError('split');
-  }
-  throw new InfisicalAuditFetchError('budget');
+  // One page only: a range that needs a second page is shrunk by time, so a
+  // concurrent append can never make an offset walk skip an event.
+  const result = await fetchInfisicalAuditPage(
+    baseUrl,
+    token,
+    new Date(fromMs),
+    new Date(queryEndMs),
+    0,
+    http,
+    budget
+  );
+  if (result.more) throw new InfisicalAuditFetchError('split');
+  return { logs: result.logs, bytes: result.bytes };
 }
 
 async function fetchAdaptive(
@@ -432,12 +419,19 @@ async function fetchAdaptive(
   windowEndMs: number,
   http: typeof fetch,
   budget: FetchBudget,
-  spent: { bytes: number }
+  retained: { bytes: number }
 ): Promise<RangeResult> {
   const queryEndMs = Math.min(toMs + INFISICAL_AUDIT_OVERLAP_MS, windowEndMs);
   const spanMs = toMs - fromMs;
   try {
-    return await fetchRange(baseUrl, token, fromMs, queryEndMs, http, budget, spent);
+    const result = await fetchRange(baseUrl, token, fromMs, queryEndMs, http, budget);
+    // Only an accepted leaf is retained; a discarded parent probe costs I/O but
+    // never the 24 MiB retained-window budget.
+    if (retained.bytes + result.bytes > INFISICAL_AUDIT_MAX_WINDOW_BYTES) {
+      throw new InfisicalAuditFetchError('size');
+    }
+    retained.bytes += result.bytes;
+    return result;
   } catch (error) {
     const stage = error instanceof InfisicalAuditFetchError ? error.stage : null;
     const splittable = stage === 'split' || stage === 'size';
@@ -448,8 +442,26 @@ async function fetchAdaptive(
       throw new InfisicalAuditFetchError('size');
     }
     const mid = fromMs + Math.floor((toMs - fromMs) / 2);
-    const left = await fetchAdaptive(baseUrl, token, fromMs, mid, windowEndMs, http, budget, spent);
-    const right = await fetchAdaptive(baseUrl, token, mid, toMs, windowEndMs, http, budget, spent);
+    const left = await fetchAdaptive(
+      baseUrl,
+      token,
+      fromMs,
+      mid,
+      windowEndMs,
+      http,
+      budget,
+      retained
+    );
+    const right = await fetchAdaptive(
+      baseUrl,
+      token,
+      mid,
+      toMs,
+      windowEndMs,
+      http,
+      budget,
+      retained
+    );
     return { logs: [...left.logs, ...right.logs], bytes: left.bytes + right.bytes };
   }
 }
@@ -469,7 +481,7 @@ export async function fetchInfisicalAuditWindow(
   http: typeof fetch = fetch,
   budget: FetchBudget = createFetchBudget()
 ): Promise<InfisicalWindow> {
-  const spent = { bytes: 0 };
+  const retained = { bytes: 0 };
   const fetched = await fetchAdaptive(
     baseUrl,
     token,
@@ -478,11 +490,11 @@ export async function fetchInfisicalAuditWindow(
     to.getTime(),
     http,
     budget,
-    spent
+    retained
   );
   const byId = new Map<string, SanitizedInfisicalAuditLog>();
   for (const log of fetched.logs) if (!byId.has(log.id)) byId.set(log.id, log);
-  return { logs: [...byId.values()], bytes: spent.bytes };
+  return { logs: [...byId.values()], bytes: retained.bytes };
 }
 
 const SanitizedLogSchema = z.object({

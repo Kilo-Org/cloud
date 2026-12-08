@@ -6,7 +6,13 @@ import {
   awsTemplateVersionSchema,
 } from './aws-byoc';
 import { awsSetupBindingSchema, awsSetupOwnerSchema } from './aws-onboarding';
-import { awsEc2ByocConfigurationSchema } from './aws-ec2';
+import {
+  awsEc2ByocConfigurationSchema,
+  awsEc2EgressAllocationIdSchema,
+  awsEc2ImageIdSchema,
+  awsEc2InstanceIdSchema,
+} from './aws-ec2';
+import { awsStackProxyVersionSchema } from './aws-stack-proxy';
 import {
   awsNetworkSecretParameterSchema,
   awsNetworkSecretRefSchema,
@@ -27,6 +33,21 @@ export const awsSetupRequestSchema = z.discriminatedUnion('action', [
   z
     .object({
       action: z.literal('revalidate'),
+      ...stored,
+      roleArn: awsRoleArnSchema,
+      expectedEgressIp: z.ipv4().optional(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('update_instructions'),
+      ...stored,
+      roleArn: awsRoleArnSchema,
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('disconnect'),
       ...stored,
       roleArn: awsRoleArnSchema,
     })
@@ -88,10 +109,68 @@ export const awsSetupValidationSchema = z.discriminatedUnion('state', [
     .strict(),
 ]);
 export type AwsSetupValidation = z.infer<typeof awsSetupValidationSchema>;
-/** Revalidation reports the current egress IP, so a stack update that swaps the EIP shows up. */
-export const awsVerificationSchema = z
-  .object({ verified: z.literal(true), egressIp: z.ipv4() })
+export const awsProxyStatusSchema = z
+  .object({
+    connected: z.boolean(),
+    instanceId: awsEc2InstanceIdSchema.optional(),
+    proxyVersion: awsStackProxyVersionSchema.optional(),
+    protocolVersion: z.number().int().positive().optional(),
+    connectedAt: z.number().int().nonnegative().optional(),
+  })
   .strict();
+export type AwsProxyStatus = z.infer<typeof awsProxyStatusSchema>;
+
+export const awsTierSupportSchema = z.enum(['supported', 'update_required', 'unavailable']);
+export type AwsTierSupportStatus = z.infer<typeof awsTierSupportSchema>;
+
+/** Revalidation verifies immutable pins (including EIP) and returns refreshed live stack status. */
+export const awsVerificationSchema = z
+  .object({
+    verified: z.literal(true),
+    egressIp: z.ipv4(),
+    egressAllocationId: awsEc2EgressAllocationIdSchema.optional(),
+    templateVersion: awsTemplateVersionSchema.optional(),
+    hostAmiId: awsEc2ImageIdSchema.optional(),
+    proxyAmiId: awsEc2ImageIdSchema.optional(),
+    stackStatus: z.string().min(1).max(64).optional(),
+    lastUpdatedTime: z.string().optional(),
+    tierSupport: awsTierSupportSchema.optional(),
+    proxy: awsProxyStatusSchema.optional(),
+    updateAvailable: z.boolean().optional(),
+    latestTemplateVersion: awsTemplateVersionSchema.optional(),
+  })
+  .strict();
+export type AwsVerification = z.infer<typeof awsVerificationSchema>;
+
+export const awsUpdateInstructionsSchema = z
+  .object({
+    stackName: z.string().min(1).max(128),
+    stackId: awsStackIdSchema,
+    region: awsRegionSchema,
+    accountId: z.string().regex(/^\d{12}$/),
+    stackStatus: z.string().min(1).max(64),
+    lastUpdatedTime: z.string().optional(),
+    rolledBack: z.boolean(),
+    updateAvailable: z.boolean(),
+    currentTemplateVersion: awsTemplateVersionSchema,
+    latestTemplateVersion: awsTemplateVersionSchema,
+    currentHostAmiId: awsEc2ImageIdSchema,
+    latestHostAmiId: awsEc2ImageIdSchema,
+    currentProxyAmiId: awsEc2ImageIdSchema.optional(),
+    latestProxyAmiId: awsEc2ImageIdSchema.optional(),
+    tierSupport: awsTierSupportSchema,
+    egressAllocationId: awsEc2EgressAllocationIdSchema,
+    egressIp: z.ipv4(),
+    proxy: awsProxyStatusSchema,
+    templateUrl: z.url(),
+    changeSetCommand: z.string().min(1),
+    consoleUrl: z.url(),
+  })
+  .strict();
+export type AwsUpdateInstructions = z.infer<typeof awsUpdateInstructionsSchema>;
+
+export const awsDisconnectSchema = z.object({ disconnected: z.literal(true) }).strict();
+
 export const awsPublicConfigurationSchema = z
   .object({
     roleArn: awsRoleArnSchema,
@@ -100,5 +179,14 @@ export const awsPublicConfigurationSchema = z
     templateVersion: awsTemplateVersionSchema,
     accountId: z.string().regex(/^\d{12}$/),
     egressIp: z.ipv4(),
+    egressAllocationId: awsEc2EgressAllocationIdSchema.optional(),
+    hostAmiId: awsEc2ImageIdSchema.optional(),
+    proxyAmiId: awsEc2ImageIdSchema.optional(),
+    stackStatus: z.string().min(1).max(64).optional(),
+    lastUpdatedTime: z.string().optional(),
+    tierSupport: awsTierSupportSchema.optional(),
+    proxy: awsProxyStatusSchema.optional(),
+    updateAvailable: z.boolean().optional(),
+    latestTemplateVersion: awsTemplateVersionSchema.optional(),
   })
   .strict();

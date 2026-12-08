@@ -83,8 +83,8 @@
     "./scheduled-job-observability": "./src/scheduled-job-observability.ts",
     "./r2-client": "./src/r2-client.ts",
     "./aws-client": "./src/aws-client.ts",
+    "./aws-query-xml": "./src/aws-query-xml.ts",
     "./aws-cloudformation": "./src/aws-cloudformation.ts",
-    "./aws-onboarding": "./src/aws-onboarding.ts",
     "./aws-byoc": "./src/aws-byoc.ts",
     "./aws-egress": "./src/aws-egress.ts",
     "./aws-stack-proxy": "./src/aws-stack-proxy.ts",
@@ -109,6 +109,7 @@
     "./environment-setup-authority": "./src/environment-setup-authority.ts",
     "./web-internal-credential": "./src/web-internal-credential.ts",
     "./internal-service-receiver": "./src/internal-service-receiver.ts",
+    "./aws-onboarding": "./src/aws-onboarding.ts",
     "./aws-onboarding-api": "./src/aws-onboarding-api.ts",
     "./aws-ec2": "./src/aws-ec2.ts",
     "./aws-ec2-client": "./src/aws-ec2-client.ts"

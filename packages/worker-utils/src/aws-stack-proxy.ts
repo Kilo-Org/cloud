@@ -14,7 +14,9 @@ import { STANDARD_SCM_HOSTS } from './scm-capability-contract';
  * instance role, then mirrors the Worker's grants. The Worker owns the address-to-allocation map
  * and sends changes in order on that one socket, so the proxy applies them as a replica.
  */
-export const AWS_STACK_PROXY_PROTOCOL_VERSION = 1;
+export const AWS_STACK_PROXY_MIN_PROTOCOL_VERSION = 1;
+export const AWS_STACK_PROXY_PROTOCOL_VERSION = 2;
+export const awsStackProxyVersionSchema = z.string().regex(/^[A-Za-z0-9._-]{1,64}$/);
 /** The proxy sends a heartbeat at this interval; each reply renews the grants. */
 export const AWS_STACK_PROXY_HEARTBEAT_MS = 10_000;
 /** A proxy without a renewal for this long drops every grant, so a lost link fails closed. */
@@ -155,8 +157,14 @@ export const awsStackProxyMessageSchema = z.discriminatedUnion('type', [
   z
     .object({
       type: z.literal('proof'),
-      protocolVersion: z.literal(AWS_STACK_PROXY_PROTOCOL_VERSION),
+      protocolVersion: z
+        .number()
+        .int()
+        .min(AWS_STACK_PROXY_MIN_PROTOCOL_VERSION)
+        .max(AWS_STACK_PROXY_PROTOCOL_VERSION),
       proof: awsStackProxyProofSchema,
+      proxyVersion: awsStackProxyVersionSchema.optional(),
+      generation: z.uuid().optional(),
     })
     .strict(),
   z.object({ type: z.literal('heartbeat') }).strict(),

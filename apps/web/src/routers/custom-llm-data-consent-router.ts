@@ -13,7 +13,14 @@ import { getCustomLlmDataConsentDate } from '@kilocode/web-shared/lib/ai-gateway
 
 export const customLlmDataConsentRouter = createTRPCRouter({
   accept: baseProcedure
-    .input(z.object({ modelId: z.string().min(1).max(1000) }))
+    .input(
+      z.object({
+        modelId: z.string().min(1).max(1000),
+        /** The account the page showed, so a tab left open across an account switch cannot
+         * consent for the other account. */
+        kiloUserId: z.string().min(1),
+      })
+    )
     .output(z.object({ consentedAt: z.string() }))
     .mutation(async ({ ctx, input }) => {
       // A consent is given by a person on the consent page, never by a client holding a token.
@@ -21,6 +28,12 @@ export const customLlmDataConsentRouter = createTRPCRouter({
         throw new TRPCError({
           code: 'FORBIDDEN',
           message: 'Accept the data terms of a model from the Kilo web app.',
+        });
+      }
+      if (input.kiloUserId !== ctx.user.id) {
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: 'You are signed in to another account. Reload the page to continue.',
         });
       }
       const customLlm = await findCustomLlm(input.modelId);

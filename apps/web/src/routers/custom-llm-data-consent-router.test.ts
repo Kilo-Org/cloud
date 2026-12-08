@@ -54,7 +54,10 @@ describe('customLlmDataConsent', () => {
 
   it('stores one consent row and returns when it was given', async () => {
     const caller = await createSessionCallerForUser(testUser.id);
-    const result = await caller.customLlmDataConsent.accept({ modelId: CONSENT_MODEL_ID });
+    const result = await caller.customLlmDataConsent.accept({
+      modelId: CONSENT_MODEL_ID,
+      kiloUserId: testUser.id,
+    });
 
     const rows = await consentRows(testUser.user_numeric_id);
     expect(rows).toHaveLength(1);
@@ -64,8 +67,14 @@ describe('customLlmDataConsent', () => {
 
   it('is idempotent and keeps the original consent date', async () => {
     const caller = await createSessionCallerForUser(testUser.id);
-    const first = await caller.customLlmDataConsent.accept({ modelId: CONSENT_MODEL_ID });
-    const second = await caller.customLlmDataConsent.accept({ modelId: CONSENT_MODEL_ID });
+    const first = await caller.customLlmDataConsent.accept({
+      modelId: CONSENT_MODEL_ID,
+      kiloUserId: testUser.id,
+    });
+    const second = await caller.customLlmDataConsent.accept({
+      modelId: CONSENT_MODEL_ID,
+      kiloUserId: testUser.id,
+    });
 
     expect(second.consentedAt).toBe(first.consentedAt);
     expect(await consentRows(testUser.user_numeric_id)).toHaveLength(1);
@@ -73,8 +82,14 @@ describe('customLlmDataConsent', () => {
 
   it('matches the model id case-insensitively and stores the actual public id', async () => {
     const caller = await createSessionCallerForUser(testUser.id);
-    await caller.customLlmDataConsent.accept({ modelId: CONSENT_MODEL_ID.toLowerCase() });
-    await caller.customLlmDataConsent.accept({ modelId: CONSENT_MODEL_ID.toUpperCase() });
+    await caller.customLlmDataConsent.accept({
+      modelId: CONSENT_MODEL_ID.toLowerCase(),
+      kiloUserId: testUser.id,
+    });
+    await caller.customLlmDataConsent.accept({
+      modelId: CONSENT_MODEL_ID.toUpperCase(),
+      kiloUserId: testUser.id,
+    });
 
     const rows = await consentRows(testUser.user_numeric_id);
     expect(rows.map(row => row.model_id)).toEqual([CONSENT_MODEL_ID]);
@@ -82,16 +97,19 @@ describe('customLlmDataConsent', () => {
 
   it('rejects a public model that does not require data consent', async () => {
     const caller = await createSessionCallerForUser(testUser.id);
-    await expect(caller.customLlmDataConsent.accept({ modelId: OPEN_MODEL_ID })).rejects.toThrow(
-      expect.objectContaining({ code: 'NOT_FOUND' })
-    );
+    await expect(
+      caller.customLlmDataConsent.accept({ modelId: OPEN_MODEL_ID, kiloUserId: testUser.id })
+    ).rejects.toThrow(expect.objectContaining({ code: 'NOT_FOUND' }));
     expect(await consentRows(testUser.user_numeric_id)).toHaveLength(0);
   });
 
   it('rejects an unknown model id', async () => {
     const caller = await createSessionCallerForUser(testUser.id);
     await expect(
-      caller.customLlmDataConsent.accept({ modelId: 'acme/does-not-exist' })
+      caller.customLlmDataConsent.accept({
+        modelId: 'acme/does-not-exist',
+        kiloUserId: testUser.id,
+      })
     ).rejects.toThrow(expect.objectContaining({ code: 'NOT_FOUND' }));
     expect(await consentRows(testUser.user_numeric_id)).toHaveLength(0);
   });
@@ -100,8 +118,17 @@ describe('customLlmDataConsent', () => {
     const caller = await createCallerForUser(testUser.id);
 
     await expect(
-      caller.customLlmDataConsent.accept({ modelId: CONSENT_MODEL_ID })
+      caller.customLlmDataConsent.accept({ modelId: CONSENT_MODEL_ID, kiloUserId: testUser.id })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(await consentRows(testUser.user_numeric_id)).toHaveLength(0);
+  });
+
+  it('refuses a consent from a page that showed another account', async () => {
+    const caller = await createSessionCallerForUser(testUser.id);
+
+    await expect(
+      caller.customLlmDataConsent.accept({ modelId: CONSENT_MODEL_ID, kiloUserId: 'another-user' })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
     expect(await consentRows(testUser.user_numeric_id)).toHaveLength(0);
   });
 });

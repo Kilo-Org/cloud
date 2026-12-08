@@ -14,6 +14,7 @@ type DataConsentClientProps = {
   displayName: string;
   description: string | null;
   deniedCountries: readonly string[];
+  kiloUserId: string;
   userEmail: string;
   consentedAt: string | null;
 };
@@ -86,6 +87,7 @@ export function DataConsentClient({
   displayName,
   description,
   deniedCountries,
+  kiloUserId,
   userEmail,
   consentedAt: initialConsentedAt,
 }: DataConsentClientProps) {
@@ -146,14 +148,16 @@ export function DataConsentClient({
               {accept.error ? (
                 <Alert variant="destructive">
                   <AlertDescription>
-                    Your consent could not be saved. Try again in a moment.
+                    {accept.error.data?.code === 'CONFLICT'
+                      ? accept.error.message
+                      : 'Your consent could not be saved. Try again in a moment.'}
                   </AlertDescription>
                 </Alert>
               ) : null}
               <Button
                 className="w-full"
                 disabled={!agreed || accept.isPending}
-                onClick={() => accept.mutate({ modelId })}
+                onClick={() => accept.mutate({ modelId, kiloUserId })}
               >
                 {accept.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
                 Accept and continue

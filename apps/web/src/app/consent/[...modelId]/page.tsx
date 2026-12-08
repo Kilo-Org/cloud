@@ -51,6 +51,7 @@ export default async function DataConsentPage({ params }: PageProps) {
       displayName={customLlm.definition.display_name}
       description={customLlm.definition.public?.description ?? null}
       deniedCountries={deniedCountries}
+      kiloUserId={user.id}
       userEmail={user.google_user_email}
       consentedAt={consentedAt === null ? null : new Date(consentedAt).toISOString()}
     />

@@ -249,6 +249,81 @@ describe('clearUtsAccountRecoveryInWeb', () => {
     expect(queued[0]?.source_version).toBe(version);
   });
 
+  it('never tombstones UTS for an unconfirmed deletion request', async () => {
+    const subject = await insertTestUser(`${randomUUID()}@example.com`);
+    await db
+      .update(kilocode_users)
+      .set({ account_deletion_requested_at: new Date().toISOString() })
+      .where(eq(kilocode_users.id, subject.id));
+    await db.insert(uts_web_authority_outbox).values({
+      operation_id: randomUUID(),
+      stream: 'user',
+      subject: subject.id,
+      source_version: 5,
+      kind: 'unblock',
+      body: {},
+      dead_reason: 'credential_recovery_required',
+    });
+    await db.insert(uts_account_import_outbox).values({
+      subject_key: randomUUID(),
+      user_id: subject.id,
+      source_version: 6,
+      status: 'conflict',
+      attempts: 2,
+      last_outcome: 'conflict',
+    });
+    const version = await clearUtsAccountRecoveryInWeb(subject.id, { replayed: false });
+    expect(version).toBeNull();
+    expect(
+      await db
+        .select()
+        .from(uts_web_authority_outbox)
+        .where(eq(uts_web_authority_outbox.subject, subject.id))
+    ).toEqual([]);
+    expect(
+      await db
+        .select()
+        .from(uts_account_import_outbox)
+        .where(eq(uts_account_import_outbox.user_id, subject.id))
+    ).toEqual([
+      expect.objectContaining({ status: 'conflict', last_outcome: 'conflict', source_version: 6 }),
+    ]);
+  });
+
+  it('clears an in-flight claim on a replay that finds a claimed import', async () => {
+    const subject = await insertTestUser(`${randomUUID()}@example.com`);
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'user',
+      subject: subject.id,
+      source_version: 31,
+    });
+    await db.insert(uts_account_import_outbox).values({
+      subject_key: randomUUID(),
+      user_id: subject.id,
+      source_version: 31,
+      status: 'pending',
+      attempts: 1,
+      claim_id: randomUUID(),
+      signaled_during_claim: true,
+    });
+    const version = await clearUtsAccountRecoveryInWeb(subject.id, { replayed: true });
+    expect(version).toBeGreaterThan(31);
+    expect(
+      await db
+        .select()
+        .from(uts_account_import_outbox)
+        .where(eq(uts_account_import_outbox.user_id, subject.id))
+    ).toEqual([
+      expect.objectContaining({
+        status: 'pending',
+        attempts: 0,
+        claim_id: null,
+        signaled_during_claim: false,
+        source_version: version,
+      }),
+    ]);
+  });
+
   it('is a no-op on replay: no version bump and no rescheduled import', async () => {
     const subject = await insertTestUser(`${randomUUID()}@example.com`);
     await db.insert(uts_web_authority_versions).values({

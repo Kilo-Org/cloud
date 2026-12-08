@@ -1,5 +1,5 @@
 import 'server-only';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import {
   kilocode_users,
   uts_account_import_outbox as importOutbox,
@@ -9,12 +9,26 @@ import {
   hasPendingDeletionRequest,
   isBlockedAccount,
 } from '@kilocode/web-shared/lib/user/account-status';
+import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   advanceUserAuthorityVersion,
   enqueueUserAuthority,
   readUserAuthorityVersion,
   withWebAuthorityWriter,
 } from './web-authority-outbox';
+
+/** Removes the dead `credential_recovery_required` events of one subject. */
+async function deleteDeadRecoveryEvents(tx: DrizzleTransaction, subject: string): Promise<void> {
+  await tx
+    .delete(authorityOutbox)
+    .where(
+      and(
+        eq(authorityOutbox.stream, 'user'),
+        eq(authorityOutbox.subject, subject),
+        eq(authorityOutbox.dead_reason, 'credential_recovery_required')
+      )
+    );
+}
 
 /**
  * The Web half of a credential-recovery clear, run once UTS confirmed the account's quarantine is
@@ -33,12 +47,13 @@ import {
  * the account under the new version and the account is never left with a dead event and no import.
  *
  * A first clear always repairs: a claimed import in flight is reset too, so it cannot settle as
- * `conflict` after the clear. A replay is a no-op once no dead event and no `conflict`/`refused`
- * import remain, without advancing the version again or re-scheduling a pending import.
+ * `conflict` after the clear. A replay repairs only the rows it finds, and is a no-op only once no
+ * dead event, no `conflict`/`refused` import and no claimed `pending` import remain.
  *
- * A Web access block or deletion request that committed while UTS was clearing is re-enforced:
- * the user row is locked, re-checked, and a fresh `revoke` is queued so the mirror's block reaches
- * UTS again instead of being wiped by the clear.
+ * The user row is locked and re-checked inside the transaction. A Web access block that committed
+ * while UTS was clearing is re-enforced with one `access_block` revoke, which is reversible. A
+ * deletion request the user has not confirmed is never sent to UTS: `account_deleted` tombstones
+ * the account there, so only the dead events go and the import is left as it stands.
  * Returns the authority version, or null when the mirror holds no row for the subject.
  */
 export async function clearUtsAccountRecoveryInWeb(
@@ -55,14 +70,15 @@ export async function clearUtsAccountRecoveryInWeb(
       .from(kilocode_users)
       .where(eq(kilocode_users.id, subject))
       .for('update');
-    const blockedReason: 'account_deleted' | 'access_block' | null =
-      account === undefined
-        ? null
-        : hasPendingDeletionRequest(account)
-          ? 'account_deleted'
-          : isBlockedAccount(account)
-            ? 'access_block'
-            : null;
+    const blocked = account !== undefined && isBlockedAccount(account);
+    const deletionPending = account !== undefined && hasPendingDeletionRequest(account);
+    // A deletion confirmation the user has not answered yet must never reach UTS as a deletion:
+    // `account_deleted` tombstones the account there. Only the addressless dead events go, and the
+    // import is left exactly as it stands.
+    if (deletionPending && !blocked) {
+      await deleteDeadRecoveryEvents(tx, subject);
+      return (await readUserAuthorityVersion(tx, subject))?.version ?? null;
+    }
     const [dead] = await tx
       .select({ operationId: authorityOutbox.operation_id })
       .from(authorityOutbox)
@@ -84,21 +100,25 @@ export async function clearUtsAccountRecoveryInWeb(
         )
       )
       .limit(1);
-    if (replayed && dead === undefined && stuck === undefined && blockedReason === null) {
+    const [claimed] = await tx
+      .select({ subjectKey: importOutbox.subject_key })
+      .from(importOutbox)
+      .where(and(eq(importOutbox.user_id, subject), isNotNull(importOutbox.claim_id)))
+      .limit(1);
+    if (
+      replayed &&
+      dead === undefined &&
+      stuck === undefined &&
+      claimed === undefined &&
+      !blocked
+    ) {
       return (await readUserAuthorityVersion(tx, subject))?.version ?? null;
     }
-    if (!replayed || dead !== undefined || stuck !== undefined) {
-      await tx
-        .delete(authorityOutbox)
-        .where(
-          and(
-            eq(authorityOutbox.stream, 'user'),
-            eq(authorityOutbox.subject, subject),
-            eq(authorityOutbox.dead_reason, 'credential_recovery_required')
-          )
-        );
+    if (!replayed || dead !== undefined || stuck !== undefined || claimed !== undefined) {
+      await deleteDeadRecoveryEvents(tx, subject);
       // The bump also marks the account's copy pending at the new version; the reset below then
-      // reopens the rows that bump cannot (a `conflict` row, or one already at a later version).
+      // reopens the rows that bump cannot (a `conflict` row, or one already at a later version)
+      // and clears the claim of an import still in flight, so it cannot settle as `conflict`.
       await advanceUserAuthorityVersion(tx, subject);
       const version = (await readUserAuthorityVersion(tx, subject))?.version ?? null;
       await tx
@@ -115,21 +135,17 @@ export async function clearUtsAccountRecoveryInWeb(
         .where(
           and(
             eq(importOutbox.user_id, subject),
-            inArray(
-              importOutbox.status,
-              replayed
-                ? (['conflict', 'refused'] as const)
-                : (['pending', 'conflict', 'refused'] as const)
-            )
+            inArray(importOutbox.status, ['pending', 'conflict', 'refused'])
           )
         );
     }
-    // A block that committed while UTS was clearing is re-enforced: its own revoke was written
-    // against the pre-clear version, which the clear has now overtaken.
-    if (blockedReason !== null) {
+    // A Web access block that committed while UTS was clearing is re-enforced: its own revoke was
+    // written against the pre-clear version, which the clear has now overtaken. `access_block` is
+    // reversible; a deletion is never inferred here.
+    if (blocked) {
       await enqueueUserAuthority(tx, subject, {
         kind: 'revoke',
-        body: { actor: 'system:credential-recovery-clear', reason: blockedReason },
+        body: { actor: 'system:credential-recovery-clear', reason: 'access_block' },
       });
     }
     return (await readUserAuthorityVersion(tx, subject))?.version ?? null;

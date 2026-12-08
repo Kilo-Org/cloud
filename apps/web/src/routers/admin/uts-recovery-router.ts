@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { z } from 'zod';
@@ -16,17 +15,15 @@ import {
   redactEmailAddressesInAuditText,
   setAdminAuditTarget,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
   hasPendingDeletionRequest,
   isBlockedAccount,
 } from '@kilocode/web-shared/lib/user/account-status';
-import {
-  clearUtsAccountRecoveryInWeb,
-  readUtsAccountAuthorityVersion,
-} from '@kilocode/web-shared/lib/uts-bff/credential-recovery-clear';
+import { clearUtsAccountRecoveryInWeb } from '@kilocode/web-shared/lib/uts-bff/credential-recovery-clear';
 import { utsCredentialRecoveryOperator } from '@kilocode/web-shared/lib/uts-bff/credential-recovery-operator';
+import { readUserAuthorityVersion } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 
 function recoveryUnavailable(): TRPCError {
   return new TRPCError({
@@ -85,14 +82,15 @@ function refusalError(error: string, httpStatus: number): TRPCError {
 }
 
 /**
- * The Web-side preconditions of one clear, read before UTS is asked. An account the Web blocks or
- * is deleting, a mirror that is hold-enrolled, deleted or holding an unconfirmed mailbox move, and
- * an in-flight credential removal each make the clear wrong: the removal especially, because it
- * (and an in-flight `email` write) would recreate `credential_recovery_required` right after the
- * cleanup.
+ * The Web-side preconditions of one clear and the authority version they authorize, read in one
+ * repeatable-read snapshot: an account the Web blocks or is deleting, a mirror that is
+ * hold-enrolled, deleted or holding an unconfirmed mailbox move, and an in-flight credential
+ * removal each make the clear wrong — the removal, and an in-flight `email` write, would recreate
+ * `credential_recovery_required` right after the cleanup. Reading the version in the same snapshot
+ * guarantees `p_source_version` names the exact state that passed the checks.
  */
-async function assertRecoveryPreconditions(userId: string): Promise<void> {
-  const [user] = await db
+async function readRecoveryPreconditions(tx: DrizzleTransaction, userId: string): Promise<number> {
+  const [user] = await tx
     .select({
       id: kilocode_users.id,
       blocked_at: kilocode_users.blocked_at,
@@ -111,7 +109,7 @@ async function assertRecoveryPreconditions(userId: string): Promise<void> {
         'The account is blocked or awaiting deletion. Clear that independent block before lifting the credential-recovery quarantine.',
     });
   }
-  const [authority] = await db
+  const [authority] = await tx
     .select({
       holdRequired: uts_web_authority_versions.hold_required,
       deleted: uts_web_authority_versions.deleted,
@@ -134,7 +132,7 @@ async function assertRecoveryPreconditions(userId: string): Promise<void> {
         'The account is hold-enrolled, deleted, or holds an unconfirmed mailbox move. Settle that authority state before clearing.',
     });
   }
-  const [removal] = await db
+  const [removal] = await tx
     .select({ operationId: uts_web_authority_outbox.operation_id })
     .from(uts_web_authority_outbox)
     .where(
@@ -153,6 +151,7 @@ async function assertRecoveryPreconditions(userId: string): Promise<void> {
         'A credential removal is still queued for this account. Let it settle before clearing, or it would recreate the quarantine.',
     });
   }
+  return (await readUserAuthorityVersion(tx, userId))?.version ?? 0;
 }
 
 // The base guard binds the operation step-up proof to the requested account before this role
@@ -182,22 +181,24 @@ export const adminUtsRecoveryRouter = createTRPCRouter({
         userId: z.string().min(1).max(200),
         reason: z.string().trim().min(1).max(500),
         /** The receipt key: a caller retry passes the same id so UTS replays instead of clearing twice. */
-        operationId: z.uuid().optional(),
+        operationId: z.uuid(),
       })
     )
     .mutation(async ({ ctx, input }) => {
       setAdminAuditTarget({ type: 'user', id: input.userId });
       addAdminAuditMetadata({ reason: redactEmailAddressesInAuditText(input.reason) });
-      await assertRecoveryPreconditions(input.userId);
+      const sourceVersion = await db.transaction(
+        tx => readRecoveryPreconditions(tx, input.userId),
+        { isolationLevel: 'repeatable read', accessMode: 'read only' }
+      );
       const staffAccessToken = await mintOperatorBrowserToken(ctx, {
         scope: UTS_RECOVERY_CLEAR_SCOPE,
         unavailable: recoveryUnavailable,
       });
-      const sourceVersion = await readUtsAccountAuthorityVersion(input.userId);
       const result = await utsCredentialRecoveryOperator.clearCredentialRecovery({
         subject: input.userId,
         sourceVersion,
-        operationId: input.operationId ?? randomUUID(),
+        operationId: input.operationId,
         staffAccessToken,
       });
       switch (result.outcome) {

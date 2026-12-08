@@ -3,9 +3,7 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 import {
   uts_account_import_outbox as importOutbox,
   uts_web_authority_outbox as authorityOutbox,
-  uts_web_authority_versions as authorityVersions,
 } from '@kilocode/db/schema';
-import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   advanceUserAuthorityVersion,
   readUserAuthorityVersion,
@@ -27,10 +25,37 @@ import {
  *
  * Both happen in one transaction with the authority-version bump, so the next drain tick imports
  * the account under the new version and the account is never left with a dead event and no import.
- * Returns the new authority version, or null when the mirror holds no row for the subject.
+ *
+ * A replay is a no-op: once no dead event and no `conflict`/`refused` import remain, the current
+ * version is answered without advancing it again or re-scheduling an already pending import.
+ * Returns the authority version, or null when the mirror holds no row for the subject.
  */
 export async function clearUtsAccountRecoveryInWeb(subject: string): Promise<number | null> {
   return withWebAuthorityWriter(async tx => {
+    const [dead] = await tx
+      .select({ operationId: authorityOutbox.operation_id })
+      .from(authorityOutbox)
+      .where(
+        and(
+          eq(authorityOutbox.stream, 'user'),
+          eq(authorityOutbox.subject, subject),
+          eq(authorityOutbox.dead_reason, 'credential_recovery_required')
+        )
+      )
+      .limit(1);
+    const [stuck] = await tx
+      .select({ subjectKey: importOutbox.subject_key })
+      .from(importOutbox)
+      .where(
+        and(
+          eq(importOutbox.user_id, subject),
+          inArray(importOutbox.status, ['conflict', 'refused'])
+        )
+      )
+      .limit(1);
+    if (dead === undefined && stuck === undefined) {
+      return (await readUserAuthorityVersion(tx, subject))?.version ?? null;
+    }
     await tx
       .delete(authorityOutbox)
       .where(
@@ -63,13 +88,4 @@ export async function clearUtsAccountRecoveryInWeb(subject: string): Promise<num
       );
     return version;
   });
-}
-
-/** The subject's stored authority version, or 0 when the mirror holds no row for it. */
-export async function readUtsAccountAuthorityVersion(subject: string): Promise<number> {
-  const [row] = await db
-    .select({ version: authorityVersions.source_version })
-    .from(authorityVersions)
-    .where(and(eq(authorityVersions.stream, 'user'), eq(authorityVersions.subject, subject)));
-  return row?.version ?? 0;
 }

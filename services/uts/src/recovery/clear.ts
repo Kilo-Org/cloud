@@ -77,10 +77,7 @@ export async function handleClearCredentialRecovery(
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
-  const caller = await deps.callers(
-    request.headers.get('Authorization'),
-    UTS_RECOVERY_CLEAR_SCOPE
-  );
+  const caller = await deps.callers(request.headers.get('Authorization'), UTS_RECOVERY_CLEAR_SCOPE);
   if (caller.status !== 'verified') return callerFailure(caller);
   const staff = await deps.staff(request.headers.get(UTS_RECOVERY_STAFF_TOKEN_HEADER));
   if (staff.status !== 'ok') return staffFailure(staff);

@@ -11,7 +11,12 @@ export type ClearCredentialRecoveryOutcome =
   | { status: 'cleared'; entries: FeedEntry[] }
   | {
       status: 'refused';
-      error: 'not_quarantined' | 'unknown_subject' | 'hold_active' | 'mailbox_pending' | 'stale_version';
+      error:
+        | 'not_quarantined'
+        | 'unknown_subject'
+        | 'hold_active'
+        | 'mailbox_pending'
+        | 'stale_version';
     }
   | { status: 'block_too_recent'; retryAfterSeconds: number };
 

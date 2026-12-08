@@ -191,4 +191,47 @@ describe('clearUtsAccountRecoveryInWeb', () => {
       }),
     ]);
   });
+
+  it('is a no-op on replay: no version bump and no rescheduled import', async () => {
+    const subject = await insertTestUser(`${randomUUID()}@example.com`);
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'user',
+      subject: subject.id,
+      source_version: 17,
+    });
+    await db.insert(uts_account_import_outbox).values({
+      subject_key: randomUUID(),
+      user_id: subject.id,
+      source_version: 4,
+      status: 'conflict',
+      attempts: 3,
+      last_outcome: 'conflict',
+    });
+    const first = await clearUtsAccountRecoveryInWeb(subject.id);
+    const [repaired] = await db
+      .select()
+      .from(uts_account_import_outbox)
+      .where(eq(uts_account_import_outbox.user_id, subject.id));
+    const replay = await clearUtsAccountRecoveryInWeb(subject.id);
+    expect(replay).toBe(first);
+    expect(
+      await db
+        .select({ version: uts_web_authority_versions.source_version })
+        .from(uts_web_authority_versions)
+        .where(eq(uts_web_authority_versions.subject, subject.id))
+    ).toEqual([{ version: first }]);
+    expect(
+      await db
+        .select()
+        .from(uts_account_import_outbox)
+        .where(eq(uts_account_import_outbox.user_id, subject.id))
+    ).toEqual([
+      expect.objectContaining({
+        status: 'pending',
+        attempts: 0,
+        available_at: repaired?.available_at,
+        source_version: repaired?.source_version,
+      }),
+    ]);
+  });
 });

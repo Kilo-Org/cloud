@@ -20,10 +20,7 @@ import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import { utsCredentialRecoveryOperator } from '@kilocode/web-shared/lib/uts-bff/credential-recovery-operator';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { mintOperatorBrowserToken } from '@/lib/admin/operator-browser-token';
-import {
-  clearUtsAccountRecoveryInWeb,
-  readUtsAccountAuthorityVersion,
-} from '@kilocode/web-shared/lib/uts-bff/credential-recovery-clear';
+import { clearUtsAccountRecoveryInWeb } from '@kilocode/web-shared/lib/uts-bff/credential-recovery-clear';
 
 jest.mock('@/lib/admin/operator-browser-token', () => ({
   mintOperatorBrowserToken: jest.fn(),
@@ -33,13 +30,11 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/credential-recovery-operator', () =>
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/credential-recovery-clear', () => ({
   clearUtsAccountRecoveryInWeb: jest.fn(),
-  readUtsAccountAuthorityVersion: jest.fn(),
 }));
 
 const clearCredentialRecovery = jest.mocked(utsCredentialRecoveryOperator.clearCredentialRecovery);
 const mint = jest.mocked(mintOperatorBrowserToken);
 const repairMirror = jest.mocked(clearUtsAccountRecoveryInWeb);
-const readVersion = jest.mocked(readUtsAccountAuthorityVersion);
 
 const fixtureIds: string[] = [];
 
@@ -47,7 +42,6 @@ beforeEach(() => {
   jest.clearAllMocks();
   mint.mockResolvedValue('staff-token');
   repairMirror.mockResolvedValue(42);
-  readVersion.mockResolvedValue(41);
   clearCredentialRecovery.mockResolvedValue({
     outcome: 'cleared',
     answer: { subject: 'unused' },
@@ -129,7 +123,11 @@ describe('admin.utsRecovery.clear', () => {
           blocked_reason: 'abuse',
         });
         await expect(
-          caller.admin.utsRecovery.clear({ userId: subject.id, reason: REASON })
+          caller.admin.utsRecovery.clear({
+            userId: subject.id,
+            reason: REASON,
+            operationId: OPERATION_ID,
+          })
         ).rejects.toMatchObject({
           code: 'PRECONDITION_FAILED',
         });
@@ -146,7 +144,11 @@ describe('admin.utsRecovery.clear', () => {
           account_deletion_requested_at: new Date().toISOString(),
         });
         await expect(
-          caller.admin.utsRecovery.clear({ userId: subject.id, reason: REASON })
+          caller.admin.utsRecovery.clear({
+            userId: subject.id,
+            reason: REASON,
+            operationId: OPERATION_ID,
+          })
         ).rejects.toMatchObject({
           code: 'PRECONDITION_FAILED',
         });
@@ -170,7 +172,11 @@ describe('admin.utsRecovery.clear', () => {
           ...columns,
         });
         await expect(
-          caller.admin.utsRecovery.clear({ userId: subject.id, reason: REASON })
+          caller.admin.utsRecovery.clear({
+            userId: subject.id,
+            reason: REASON,
+            operationId: OPERATION_ID,
+          })
         ).rejects.toMatchObject({
           code: 'PRECONDITION_FAILED',
         });
@@ -194,7 +200,11 @@ describe('admin.utsRecovery.clear', () => {
             body: {},
           });
           await expect(
-            caller.admin.utsRecovery.clear({ userId: subject.id, reason: REASON })
+            caller.admin.utsRecovery.clear({
+              userId: subject.id,
+              reason: REASON,
+              operationId: OPERATION_ID,
+            })
           ).rejects.toMatchObject({
             code: 'PRECONDITION_FAILED',
           });
@@ -204,40 +214,41 @@ describe('admin.utsRecovery.clear', () => {
     }
   );
 
-  it("clears through UTS with the caller's operation id, then repairs the mirror", async () => {
-    await withEnforcedAdminNetwork(() =>
-      withAdminStepUpEnabled(async () => {
-        const { subject, caller } = await givenOperatorAndTarget();
-        await expect(
-          caller.admin.utsRecovery.clear({
-            userId: subject.id,
-            reason: REASON,
+  it("clears through UTS with the caller's operation id and the snapshot version", async () => {
+    const previousCopy = process.env.UTS_WEB_ACCOUNT_COPY;
+    process.env.UTS_WEB_ACCOUNT_COPY = 'on';
+    try {
+      await withEnforcedAdminNetwork(() =>
+        withAdminStepUpEnabled(async () => {
+          const { subject, caller } = await givenOperatorAndTarget();
+          await db.insert(uts_web_authority_versions).values({
+            stream: 'user',
+            subject: subject.id,
+            source_version: 41,
+          });
+          await expect(
+            caller.admin.utsRecovery.clear({
+              userId: subject.id,
+              reason: REASON,
+              operationId: OPERATION_ID,
+            })
+          ).resolves.toEqual({
+            outcome: 'cleared',
+            sourceVersion: 42,
+          });
+          expect(clearCredentialRecovery).toHaveBeenCalledWith({
+            subject: subject.id,
+            sourceVersion: 41,
             operationId: OPERATION_ID,
-          })
-        ).resolves.toEqual({
-          outcome: 'cleared',
-          sourceVersion: 42,
-        });
-        expect(clearCredentialRecovery).toHaveBeenCalledWith({
-          subject: subject.id,
-          sourceVersion: 41,
-          operationId: OPERATION_ID,
-          staffAccessToken: 'staff-token',
-        });
-        expect(repairMirror).toHaveBeenCalledWith(subject.id);
-      })
-    );
-  });
-
-  it('mints one operation id per call when the caller sends none', async () => {
-    await withEnforcedAdminNetwork(() =>
-      withAdminStepUpEnabled(async () => {
-        const { subject, caller } = await givenOperatorAndTarget();
-        await caller.admin.utsRecovery.clear({ userId: subject.id, reason: REASON });
-        const [sent] = clearCredentialRecovery.mock.calls[0] ?? [];
-        expect(sent?.operationId).toMatch(/^[0-9a-f-]{36}$/);
-      })
-    );
+            staffAccessToken: 'staff-token',
+          });
+          expect(repairMirror).toHaveBeenCalledWith(subject.id);
+        })
+      );
+    } finally {
+      if (previousCopy === undefined) delete process.env.UTS_WEB_ACCOUNT_COPY;
+      else process.env.UTS_WEB_ACCOUNT_COPY = previousCopy;
+    }
   });
 
   it('maps the block floor to SERVICE_UNAVAILABLE with the wait', async () => {
@@ -249,7 +260,11 @@ describe('admin.utsRecovery.clear', () => {
       withAdminStepUpEnabled(async () => {
         const { subject, caller } = await givenOperatorAndTarget();
         await expect(
-          caller.admin.utsRecovery.clear({ userId: subject.id, reason: REASON })
+          caller.admin.utsRecovery.clear({
+            userId: subject.id,
+            reason: REASON,
+            operationId: OPERATION_ID,
+          })
         ).rejects.toMatchObject({
           code: 'SERVICE_UNAVAILABLE',
           message: expect.stringContaining('60 seconds'),
@@ -271,7 +286,11 @@ describe('admin.utsRecovery.clear', () => {
       withAdminStepUpEnabled(async () => {
         const { subject, caller } = await givenOperatorAndTarget();
         await expect(
-          caller.admin.utsRecovery.clear({ userId: subject.id, reason: REASON })
+          caller.admin.utsRecovery.clear({
+            userId: subject.id,
+            reason: REASON,
+            operationId: OPERATION_ID,
+          })
         ).rejects.toMatchObject({ code });
         expect(repairMirror).not.toHaveBeenCalled();
       })
@@ -287,7 +306,11 @@ describe('admin.utsRecovery.clear', () => {
       withAdminStepUpEnabled(async () => {
         const { subject, caller } = await givenOperatorAndTarget();
         await expect(
-          caller.admin.utsRecovery.clear({ userId: subject.id, reason: REASON })
+          caller.admin.utsRecovery.clear({
+            userId: subject.id,
+            reason: REASON,
+            operationId: OPERATION_ID,
+          })
         ).rejects.toMatchObject({
           code: 'SERVICE_UNAVAILABLE',
           message: expect.not.stringContaining('too recent'),

@@ -185,25 +185,58 @@ describe('the credential-recovery clear', () => {
   it('does not answer an ordinary unblock as a replay of the staff clear', async () => {
     const owner = await db.connectAsOwner();
     const subject = `oauth/unblocked-${randomUUID()}`;
+    const ordinaryOperation = randomUUID();
     await owner.query(
       `INSERT INTO uts.accounts (id, primary_email, status, status_version)
        VALUES ($1, $2, 'active', 3)`,
       [subject, `${randomUUID().slice(0, 8)}@example.test`]
     );
-    // The app's own unblock writes the same `unblocked_account` feed row; it proves nothing about
-    // this operation, so the clear must refuse rather than replay it.
+    // The app's own unblock writes the same `unblocked_account` feed row, its own operation
+    // receipt and an audit row without `recoveryCleared`; none of them proves the staff clear ran,
+    // so even a call carrying that exact receipt id must refuse rather than replay it.
     await owner.query(
       `INSERT INTO uts.revocations (kind, subject_id, revoked_at, feed_expires_at)
        VALUES ('unblocked_account', $1, now(), now() + interval '20 minutes')`,
       [subject]
     );
-    const outcome = await clear(subject, 4);
+    await owner.query(
+      `INSERT INTO uts.subject_operations (operation_id, operation, target, source_version,
+         feed_entries, expires_at)
+       VALUES ($1, 'unblock', $2, 4, '[]'::jsonb, now() + interval '7 days')`,
+      [ordinaryOperation, subject]
+    );
+    await owner.query(
+      `WITH e AS (SELECT gen_random_uuid() AS id)
+       INSERT INTO uts.audit_events (event_id, event_type, account_id, event)
+       SELECT id, 'ai.kilo.uts.subject.unblocked', $1, jsonb_build_object(
+         'specversion', '1.0',
+         'id', id::text,
+         'source', 'kilo:uts:development',
+         'type', 'ai.kilo.uts.subject.unblocked',
+         'datacontenttype', 'application/json',
+         'time', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+         'data', jsonb_build_object(
+           'classUid', 3001,
+           'activityId', 99,
+           'outcome', 'success',
+           'actor', jsonb_build_object('kind', 'user', 'id', $3::text),
+           'attributes', jsonb_build_object(
+             'operationId', $2::text,
+             'reason', 'access_unblock',
+             'requestedBy', $3::text,
+             'requestingWorkload', 'web',
+             'sourceVersion', 5,
+             'staffSessionId', 'ordinary-session')))
+       FROM e`,
+      [subject, ordinaryOperation, 'ordinary-operator']
+    );
+    const outcome = await clear(subject, 4, ordinaryOperation);
     expect(outcome).toEqual({ status: 'refused', error: 'not_quarantined' });
-    const receipts = await owner.query(
+    const receipts = await owner.query<{ operation_id: string }>(
       'SELECT operation_id FROM uts.subject_operations WHERE target = $1',
       [subject]
     );
-    expect(receipts.rows).toHaveLength(0);
+    expect(receipts.rows).toEqual([{ operation_id: ordinaryOperation }]);
   });
 
   it('refuses an account that is not quarantined, with no write', async () => {

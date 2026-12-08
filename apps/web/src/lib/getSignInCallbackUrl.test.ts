@@ -130,6 +130,10 @@ describe('getSignInCallbackUrl', () => {
         expect(isValidCallbackPath('/integrations/gitlab')).toBe(true);
       });
 
+      test('accepts custom LLM data consent paths with a multi-segment model id', () => {
+        expect(isValidCallbackPath('/consent/stealth/space-bunny')).toBe(true);
+      });
+
       test('accepts standard OAuth connect API paths', () => {
         expect(isValidCallbackPath('/api/integrations/slack/connect')).toBe(true);
         expect(isValidCallbackPath('/api/integrations/linear/connect?organizationId=org-123')).toBe(

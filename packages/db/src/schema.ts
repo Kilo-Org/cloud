@@ -3612,6 +3612,29 @@ export const custom_llm2 = pgTable('custom_llm2', {
 export type CustomLlm2 = typeof custom_llm2.$inferSelect;
 export type NewCustomLlm2 = typeof custom_llm2.$inferInsert;
 
+/**
+ * A user's opt-in to the data terms of a public custom LLM that sets `public.require_data_consent`.
+ * Prompts reach the upstream without identifying the user, so a consent cannot be withdrawn.
+ */
+export const custom_llm_data_consents = pgTable(
+  'custom_llm_data_consents',
+  {
+    user_numeric_id: integer()
+      .notNull()
+      .references(() => kilocode_users.user_numeric_id, { onDelete: 'cascade' }),
+    model_id: text()
+      .notNull()
+      .references(() => custom_llm2.public_id, { onDelete: 'cascade', onUpdate: 'cascade' }),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+  },
+  table => [
+    primaryKey({ columns: [table.user_numeric_id, table.model_id] }),
+    index('IDX_custom_llm_data_consents_model_id').on(table.model_id),
+  ]
+);
+
+export type CustomLlmDataConsent = typeof custom_llm_data_consents.$inferSelect;
+
 export const user_admin_notes = pgTable(
   'user_admin_notes',
   {

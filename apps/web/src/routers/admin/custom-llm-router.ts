@@ -30,8 +30,15 @@ function badRequest(message: string): never {
 
 /** The gateway treats a model with a free id as free, so Kilo must never charge for one. */
 async function assertPricingMatchesPublicId(publicId: string, definition: CustomLlmDefinition) {
-  if ((await isFreeModel(publicId)) && definition.pricing) {
+  const isFree = await isFreeModel(publicId);
+  if (isFree && definition.pricing) {
     badRequest(`public_id "${publicId}" is a free model id, so pricing must not be set`);
+  }
+  // The consent page tells users the model is free of charge.
+  if (!isFree && definition.public?.require_data_consent) {
+    badRequest(
+      `public_id "${publicId}" is not a free model id, so public.require_data_consent must not be set`
+    );
   }
 }
 

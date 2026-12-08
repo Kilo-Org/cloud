@@ -855,10 +855,13 @@ describe('/api/trpc with a UTS token', () => {
     async (scope, ticketPath) => {
       const user = await insertTestUser();
       const sid = crypto.randomUUID();
+      // Every UTS token minted from a grant carries `auth_time`; the mint must carry
+      // only the revocation fields into the relay claim.
       const token = await fixture.token({
         sub: user.id,
         scope,
         sid,
+        auth_time: Math.floor(Date.now() / 1000),
         client_id: KILO_EXTENSION_CLIENT_ID,
       });
       const { iat, exp } = jwt.decode(token) as { iat: number; exp: number };
@@ -886,7 +889,12 @@ describe('/api/trpc with a UTS token', () => {
         expect(jwt.decode(bearer)).toMatchObject({
           aud: 'session-ingest',
           tokenPurpose: 'internal-service',
-          relayGrant: { sid, issuedAt: iat, expiresAt: exp },
+        });
+        // Exactly the revocation fields: a wider grant object must not reach the claim.
+        expect((jwt.decode(bearer) as { relayGrant?: unknown }).relayGrant).toEqual({
+          sid,
+          issuedAt: iat,
+          expiresAt: exp,
         });
         // A ticket bound to another grant is never handed to the caller.
         expect((await trpcMutation('activeSessions.createWebTicket', token)).status).toBe(502);

@@ -453,7 +453,16 @@ function mintRelayTicket(
 ) {
   // A verified UTS user bearer's grant travels with the mint, for both ticket kinds. A UTS
   // bearer without a grant is refused here: it never falls back to an unbound legacy ticket.
-  const relayGrant = ctx.utsGrant;
+  // The relay claim carries only the grant's revocation fields; the wider caller context also
+  // names `authenticatedAt`, which the strict relay claim does not admit.
+  const relayGrant =
+    ctx.utsGrant === undefined
+      ? undefined
+      : {
+          sid: ctx.utsGrant.sid,
+          issuedAt: ctx.utsGrant.issuedAt,
+          expiresAt: ctx.utsGrant.expiresAt,
+        };
   if (ctx.userBearerFamily === 'uts' && relayGrant === undefined) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'A relay ticket needs a revocable grant' });
   }

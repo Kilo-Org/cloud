@@ -13,8 +13,8 @@
 import 'server-only';
 
 import { z } from 'zod';
-import { and, eq, isNull } from 'drizzle-orm';
-import { platform_integrations } from '@kilocode/db/schema';
+import { and, eq, exists, isNull } from 'drizzle-orm';
+import { organization_memberships, platform_integrations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE,
@@ -232,6 +232,11 @@ const BITBUCKET_WORKSPACE_ACCESS_TOKEN_RESPONSE_MAX_BYTES = 16_384;
 const BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUEST_TIMEOUT_MS = 30_000;
 const BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE = 'git-token-service:bitbucket.workspace-access-token';
 
+type BitbucketWorkspaceGrant =
+  | { kind: 'bound'; grantId: string; subjectUserId: string }
+  | { kind: 'unenrolled' }
+  | { kind: 'refused' };
+
 /**
  * The grant state of the exact live workspace integration. The caller cannot select a different
  * grant subject or use consent from another workspace.
@@ -240,17 +245,33 @@ const BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE = 'git-token-service:bitbucket.work
  * never enrolled, so the caller (any member of the owning organization) may keep the pre-enrolment
  * STS + Ed25519 assertion. A present key — malformed or mismatched, including a subject that is
  * neither the connector nor the recorded consent subject — is refused.
+ *
+ * A bound grant is one organization consent, as GitLab's is: any active member of the owning
+ * organization releases the workspace token as the grant's recorded subject, which is what the
+ * token service verifies. A caller outside the organization is refused before any mint.
  */
 async function resolveWorkspaceGrant(input: {
   userId: string;
   organizationId: string;
   integrationId: string;
   expectedWorkspace: BitbucketWorkspace;
-}): Promise<{ kind: 'bound'; grantId: string } | { kind: 'unenrolled' } | { kind: 'refused' }> {
+}): Promise<BitbucketWorkspaceGrant> {
+  const membership = exists(
+    db
+      .select({ id: organization_memberships.id })
+      .from(organization_memberships)
+      .where(
+        and(
+          eq(organization_memberships.organization_id, input.organizationId),
+          eq(organization_memberships.kilo_user_id, input.userId)
+        )
+      )
+  );
   const [row] = await db
     .select({
       metadata: platform_integrations.metadata,
       createdByUserId: platform_integrations.created_by_user_id,
+      member: membership,
     })
     .from(platform_integrations)
     .where(
@@ -284,11 +305,13 @@ async function resolveWorkspaceGrant(input: {
   }
   // A partial binding — a subject or a null tombstone without a grant — is never unenrolled.
   if (!hasGrantId || parsed.data.workflowGrantId === undefined) return { kind: 'refused' };
-  // The connector's own token, or a manager's replacement recorded with its consent subject.
-  if (row.createdByUserId !== input.userId && parsed.data.workflowGrantSubjectId !== input.userId) {
-    return { kind: 'refused' };
-  }
-  return { kind: 'bound', grantId: parsed.data.workflowGrantId };
+  // The grant is the organization's consent, not the connector's: any active member releases
+  // the token as the recorded subject, exactly as the token service verifies. Fail closed for a
+  // caller outside the organization before minting anything.
+  if (row.member !== true) return { kind: 'refused' };
+  const subjectUserId = parsed.data.workflowGrantSubjectId ?? row.createdByUserId;
+  if (!subjectUserId) return { kind: 'refused' };
+  return { kind: 'bound', grantId: parsed.data.workflowGrantId, subjectUserId };
 }
 
 const BitbucketWorkspaceAccessTokenReleaseResultSchema = z.discriminatedUnion('status', [
@@ -389,12 +412,15 @@ export async function fetchBitbucketWorkspaceAccessToken(input: {
     // enrolled keeps the Web STS caller token plus the Ed25519 web user assertion.
     const grant = await resolveWorkspaceGrant(input);
     if (grant.kind === 'refused') return { status: 'reconnect_required' };
+    // The receiver verifies the workflow subject (or the connector) and its active membership,
+    // so both the mint and the caller token name the grant's recorded subject.
+    const releaseUserId = grant.kind === 'bound' ? grant.subjectUserId : input.userId;
     let utsBearer: string | undefined;
     if (grant.kind === 'bound') {
       const minted = await mintGitForgeToken({
         grantId: grant.grantId,
         scope: BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE,
-        userId: input.userId,
+        userId: grant.subjectUserId,
         org: input.organizationId,
         destination: GIT_TOKEN_SERVICE_API_URL,
       });
@@ -406,7 +432,7 @@ export async function fetchBitbucketWorkspaceAccessToken(input: {
     }
     const { headers } = await gitTokenServiceAuth(
       BITBUCKET_WORKSPACE_ACCESS_TOKEN_RELEASE_PATH,
-      input.userId,
+      releaseUserId,
       input.organizationId,
       body,
       utsBearer,

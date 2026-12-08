@@ -29,6 +29,7 @@ import {
   isUnenrolledGitForgeFallbackEnabled,
   logUnenrolledGitForgeFallback,
   mintGitForgeToken,
+  type GitForgeGrantCreation,
 } from '../git-forge-grants';
 
 /** The actor a GitLab credential or forge-grant request is resolved for. */
@@ -99,6 +100,16 @@ type GitLabForgeGrantEnrollment =
   | 'unavailable'
   | 'connection_changed';
 
+/**
+ * How enrolment mints its grant: the caller's live browser session by default. The flag-gated
+ * backfill passes the audited server-side migration mint instead, once for a connection that
+ * predates the cutover.
+ */
+export type GitLabForgeGrantCreate = (request: {
+  scopes: string[];
+  org?: string;
+}) => Promise<GitForgeGrantCreation>;
+
 export async function enrollGitLabForgeGrant(
   owner: AgentConfigOwner,
   userId: string,
@@ -119,7 +130,8 @@ export async function enrollGitLabForgeGrant(
    * matches, a newer save superseded this one, so enrolment refuses (`connection_changed`)
    * before minting a grant or preparing any project credential.
    */
-  expectedConfig?: { id: string; configRevision: number; updatedAt: string }
+  expectedConfig?: { id: string; configRevision: number; updatedAt: string },
+  createGrant?: GitLabForgeGrantCreate
 ): Promise<GitLabForgeGrantEnrollment> {
   const organizationId = owner.type === 'org' ? owner.id : null;
   if (owner.type === 'user' && owner.id !== userId) return 'denied';
@@ -176,10 +188,14 @@ export async function enrollGitLabForgeGrant(
     : [];
   if (!selection.success || selectedProjectIds.length === 0) return 'not_eligible';
 
-  const grant = await createGitForgeGrant(new Headers(await headers()), userId, {
+  const request = {
     scopes: [GITLAB_CREDENTIALS_READ_SCOPE],
     ...(organizationId === null ? {} : { org: organizationId }),
-  });
+  };
+  const grant = await (
+    createGrant ??
+    (async minted => createGitForgeGrant(new Headers(await headers()), userId, minted))
+  )(request);
   if (grant.kind !== 'created') return grant.kind;
 
   const projectIds = selectedProjectIds.map(String);

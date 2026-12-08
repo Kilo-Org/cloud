@@ -32,6 +32,7 @@ import {
   enrollGitLabForgeGrant,
   gitLabForgeBearer,
   retireGitLabForgeGrantMetadata,
+  type GitLabForgeGrantCreate,
 } from '@/lib/integrations/platforms/gitlab/forge-grant';
 import { hasForgeGrantMetadataKey } from '@/lib/integrations/platforms/git-forge-grants';
 import {
@@ -1063,7 +1064,8 @@ export async function enrollSelectedGitLabProjects(
   owner: AgentConfigOwner,
   userId: string,
   onCommitInTx?: (tx: DrizzleTransaction) => Promise<boolean>,
-  expectedConfig?: { id: string; configRevision: number; updatedAt: string }
+  expectedConfig?: { id: string; configRevision: number; updatedAt: string },
+  createGrant?: GitLabForgeGrantCreate
 ) {
   const outcome = await enrollGitLabForgeGrant(
     owner,
@@ -1071,7 +1073,8 @@ export async function enrollSelectedGitLabProjects(
     (integration, projectId, actor) =>
       provisionGitLabProjectAccessToken(integration, projectId, actor, true),
     onCommitInTx,
-    expectedConfig
+    expectedConfig,
+    createGrant
   );
   if (outcome === 'denied') {
     throw new TRPCError({
@@ -1089,6 +1092,31 @@ export async function enrollSelectedGitLabProjects(
     throw new TRPCError({
       code: 'CONFLICT',
       message: 'GitLab authorization changed. Reload the integration and try again.',
+    });
+  }
+}
+
+/**
+ * Best-effort `git-forge` enrolment for a live connection whose readable binding is missing: a
+ * same-account reconnect leaves the binding as a null tombstone, and a connection that predates
+ * the cutover never carried one. Either way the caller's live browser session is the consent, so
+ * the reconnect or save that called this can never fail on enrolment: a connection with no
+ * enabled config or project selection, or a request without a UTS browser session, stays as it
+ * was, and the next save with a browser session tries again.
+ */
+export async function repairGitLabForgeGrantEnrollment(
+  owner: AgentConfigOwner,
+  userId: string
+): Promise<void> {
+  try {
+    const integration = await getGitLabIntegration(owner);
+    if (!integration || readGitLabForgeGrantBinding(integration.metadata) !== null) return;
+    await enrollSelectedGitLabProjects(owner, userId);
+  } catch (error) {
+    logExceptInTest('[gitlab] Forge grant enrolment skipped', {
+      owner: owner.type,
+      reason:
+        error instanceof TRPCError ? error.code : error instanceof Error ? error.name : 'unknown',
     });
   }
 }
@@ -2118,6 +2146,10 @@ export async function connectWithPAT(
 
     if (isInstanceChange || isAccountChange) {
       await resetCodeReviewConfigForOwner(owner, PLATFORM.GITLAB);
+    } else {
+      // The reconnect retired the same connection's binding; its reviews must not stay on the
+      // pre-enrolment fallback. Enrolment is best-effort and never fails the completed reconnect.
+      await repairGitLabForgeGrantEnrollment(owner, authorizedByUserId);
     }
 
     logExceptInTest('[connectWithPAT] Integration updated', {

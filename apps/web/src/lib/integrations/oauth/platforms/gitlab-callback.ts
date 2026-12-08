@@ -11,6 +11,7 @@ import {
 } from '@/lib/integrations/platforms/gitlab/adapter';
 import { normalizeGitLabInstanceUrl } from '@/lib/integrations/platforms/gitlab/instance-url';
 import { resetCodeReviewConfigForOwner } from '@/lib/agent-config/db/agent-configs';
+import { repairGitLabForgeGrantEnrollment } from '@/lib/integrations/gitlab-service';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import {
   type VerifiedGitLabOAuthState,
@@ -197,6 +198,10 @@ export async function handleGitLabOAuthCallback(request: NextRequest) {
 
     if (stored.instanceChanged || stored.accountChanged) {
       await resetCodeReviewConfigForOwner(owner, PLATFORM.GITLAB);
+    } else {
+      // A same-account reconnect retires the connection's binding: bind one again from the
+      // caller's browser session, best-effort, so the connection never stays on the fallback.
+      await repairGitLabForgeGrantEnrollment(owner, user.id);
     }
 
     const successPath = verifiedState.returnTo

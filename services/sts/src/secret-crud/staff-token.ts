@@ -43,12 +43,14 @@ const StaffClaimsSchema = z.looseObject({
   scope: z.literal(STS_SECRET_CRUD.scope),
   client_id: z.literal('kilo-web'),
   sid: z.string().min(1),
+  jti: z.string().min(1),
   auth_time: z.number().int().nonnegative(),
   amr: z.array(z.string().min(1)).min(1).max(8),
 });
 
 export type StaffIdentity = {
   sub: string;
+  jti: string;
   authTimeSeconds: number;
   amr: readonly string[];
 };
@@ -107,7 +109,12 @@ export async function verifyStaffTokenWith(
   if (!claims.success) return { ok: false, kind: 'rejected' };
   return {
     ok: true,
-    staff: { sub: claims.data.sub, authTimeSeconds: claims.data.auth_time, amr: claims.data.amr },
+    staff: {
+      sub: claims.data.sub,
+      jti: claims.data.jti,
+      authTimeSeconds: claims.data.auth_time,
+      amr: claims.data.amr,
+    },
   };
 }
 

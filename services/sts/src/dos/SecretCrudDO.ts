@@ -1,18 +1,21 @@
 import { DurableObject } from 'cloudflare:workers';
-import type {
-  SecretChangeOperation,
-  SecretChangeReasonCode,
-  SecretChangeRequestView,
-  SecretCrudRefusalReason,
+import {
+  APPROVAL_CHALLENGE_TTL_MS,
+  type SecretChangeOperation,
+  type SecretChangeReasonCode,
+  type SecretChangeRequestView,
+  type SecretCrudRefusalReason,
 } from '@kilocode/sts-contracts';
 import type { Env } from '../env';
 import {
   applyApproval,
+  applyClaimDelete,
   applyConsumeSlot,
   applyExecuted,
   applyFailed,
   applyOpenSlot,
   applyReject,
+  applyReleaseExecution,
   expireIfStale,
   toView,
   type SecretChangeRow,
@@ -21,10 +24,11 @@ import {
 /**
  * The production secret-change approval ledger (Step 14). It lives here, not in App Postgres:
  * the web app holds full DML on App Postgres, so approval rows there could be forged by a
- * compromised web deployment. This object is the only store of request/approval state and of
- * blind-write slot hashes; the Worker verifies staff/super-admin identity cryptographically
- * before every call into it. One object per environment (`secret-crud:<environment>`), EU
- * jurisdiction like every other STS object. No secret value ever reaches this object.
+ * compromised web deployment. This object is the only store of request/approval state,
+ * blind-write slot hashes, single-use approval challenges and spent staff-token `jti`s; the
+ * Worker verifies staff/super-admin identity cryptographically before every call into it.
+ * One object per environment (`secret-crud:<environment>`), EU jurisdiction like every other
+ * STS object. No secret value (and no hash of one) ever reaches this object.
  */
 
 type StoredRow = {
@@ -43,11 +47,16 @@ type StoredRow = {
   slot_token_hash: string | null;
   slot_expires_at: number | null;
   slot_consumed_at: number | null;
-  blind_fingerprint: string | null;
   infisical_version: number | null;
   failure_code: string | null;
   created_at: number;
   updated_at: number;
+};
+
+type ChallengeRow = {
+  nonce_hash: string;
+  expires_at: number;
+  consumed_at: number | null;
 };
 
 export type CrudDoResult =
@@ -71,13 +80,14 @@ function fromStored(row: StoredRow): SecretChangeRow {
     slotTokenHash: row.slot_token_hash,
     slotExpiresAt: row.slot_expires_at,
     slotConsumedAt: row.slot_consumed_at,
-    blindFingerprint: row.blind_fingerprint,
     infisicalVersion: row.infisical_version,
     failureCode: row.failure_code,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
 }
+
+const ACTIVE_STATUSES = `('pending_approvals', 'approved_awaiting_write', 'executing')`;
 
 export class SecretCrudDO extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
@@ -100,7 +110,6 @@ export class SecretCrudDO extends DurableObject<Env> {
           slot_token_hash TEXT,
           slot_expires_at INTEGER,
           slot_consumed_at INTEGER,
-          blind_fingerprint TEXT,
           infisical_version INTEGER,
           failure_code TEXT,
           created_at INTEGER NOT NULL,
@@ -108,6 +117,18 @@ export class SecretCrudDO extends DurableObject<Env> {
         );
         CREATE INDEX IF NOT EXISTS idx_secret_change_status_created
           ON secret_change_requests (status, created_at);
+        CREATE TABLE IF NOT EXISTS approval_challenges (
+          request_id TEXT NOT NULL,
+          approver_sub TEXT NOT NULL,
+          nonce_hash TEXT NOT NULL,
+          expires_at INTEGER NOT NULL,
+          consumed_at INTEGER,
+          PRIMARY KEY (request_id, approver_sub)
+        );
+        CREATE TABLE IF NOT EXISTS used_staff_jtis (
+          jti TEXT PRIMARY KEY,
+          used_at INTEGER NOT NULL
+        );
       `);
     });
   }
@@ -124,15 +145,14 @@ export class SecretCrudDO extends DurableObject<Env> {
       `INSERT INTO secret_change_requests (
          id, operation, folder, key, reason_code, ticket_ref, requester_sub, status,
          approver1_sub, approver1_at, approver2_sub, approver2_at, slot_token_hash,
-         slot_expires_at, slot_consumed_at, blind_fingerprint, infisical_version,
+         slot_expires_at, slot_consumed_at, infisical_version,
          failure_code, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          status = excluded.status, approver1_sub = excluded.approver1_sub,
          approver1_at = excluded.approver1_at, approver2_sub = excluded.approver2_sub,
          approver2_at = excluded.approver2_at, slot_token_hash = excluded.slot_token_hash,
          slot_expires_at = excluded.slot_expires_at, slot_consumed_at = excluded.slot_consumed_at,
-         blind_fingerprint = excluded.blind_fingerprint,
          infisical_version = excluded.infisical_version, failure_code = excluded.failure_code,
          updated_at = excluded.updated_at`,
       row.id,
@@ -150,7 +170,6 @@ export class SecretCrudDO extends DurableObject<Env> {
       row.slotTokenHash,
       row.slotExpiresAt,
       row.slotConsumedAt,
-      row.blindFingerprint,
       row.infisicalVersion,
       row.failureCode,
       row.createdAt,
@@ -181,7 +200,7 @@ export class SecretCrudDO extends DurableObject<Env> {
       .exec<StoredRow>(
         `SELECT * FROM secret_change_requests
          WHERE folder = ? AND key = ? AND operation = ?
-           AND status IN ('pending_approvals', 'approved_awaiting_write')`,
+           AND status IN ${ACTIVE_STATUSES}`,
         params.folder,
         params.key,
         params.operation
@@ -206,7 +225,6 @@ export class SecretCrudDO extends DurableObject<Env> {
       slotTokenHash: null,
       slotExpiresAt: null,
       slotConsumedAt: null,
-      blindFingerprint: null,
       infisicalVersion: null,
       failureCode: null,
       createdAt: params.now,
@@ -216,33 +234,129 @@ export class SecretCrudDO extends DurableObject<Env> {
     return { ok: true, request: toView(row) };
   }
 
+  /**
+   * Active rows are always returned in full, beside the latest history page, so an old
+   * pending request can never fall out of the approval queue behind newer history.
+   */
   list(params: { now: number; limit: number }): SecretChangeRequestView[] {
-    const rows = this.ctx.storage.sql
-      .exec<StoredRow>(
-        'SELECT * FROM secret_change_requests ORDER BY created_at DESC LIMIT ?',
-        params.limit
-      )
-      .toArray()
-      .map(fromStored);
-    return rows.map(row => {
+    const read = (sql: string, ...args: (string | number)[]) =>
+      this.ctx.storage.sql
+        .exec<StoredRow>(sql, ...args)
+        .toArray()
+        .map(fromStored);
+    const active = read(
+      `SELECT * FROM secret_change_requests WHERE status IN ${ACTIVE_STATUSES} ORDER BY created_at DESC LIMIT 500`
+    );
+    const history = read(
+      `SELECT * FROM secret_change_requests WHERE status NOT IN ${ACTIVE_STATUSES} ORDER BY created_at DESC LIMIT ?`,
+      params.limit
+    );
+    const byId = new Map<string, SecretChangeRow>();
+    for (const row of [...active, ...history]) {
       const current = expireIfStale(row, params.now);
       if (current !== row) this.#save(current);
-      return toView(current);
-    });
+      byId.set(current.id, current);
+    }
+    return [...byId.values()].sort((a, b) => b.createdAt - a.createdAt).map(toView);
   }
 
-  approve(params: { requestId: string; approverSub: string; now: number }): CrudDoResult {
+  /**
+   * Issues the single-use approval challenge for one (request, approver): the nonce the BFF
+   * must present back on approve/reject, so one approval action can never be replayed onto
+   * another request. Only its hash is stored; re-issuing invalidates the previous nonce.
+   */
+  issueChallenge(params: {
+    requestId: string;
+    approverSub: string;
+    nonceHash: string;
+    now: number;
+  }): CrudDoResult {
     const row = this.#load(params.requestId, params.now);
     if (row === null) return { ok: false, reason: 'not_found' };
+    if (row.status !== 'pending_approvals') return { ok: false, reason: 'request_not_pending' };
+    this.ctx.storage.sql.exec(
+      `INSERT INTO approval_challenges (request_id, approver_sub, nonce_hash, expires_at, consumed_at)
+       VALUES (?, ?, ?, ?, NULL)
+       ON CONFLICT(request_id, approver_sub) DO UPDATE SET
+         nonce_hash = excluded.nonce_hash, expires_at = excluded.expires_at, consumed_at = NULL`,
+      params.requestId,
+      params.approverSub,
+      params.nonceHash,
+      params.now + APPROVAL_CHALLENGE_TTL_MS
+    );
+    return { ok: true, request: toView(row) };
+  }
+
+  /** Consumes the challenge and the staff token `jti`; either reuse refuses the decision. */
+  #consumeChallenge(params: {
+    requestId: string;
+    approverSub: string;
+    nonceHash: string;
+    staffJti: string;
+    now: number;
+  }): SecretCrudRefusalReason | null {
+    const rows = this.ctx.storage.sql
+      .exec<ChallengeRow>(
+        'SELECT nonce_hash, expires_at, consumed_at FROM approval_challenges WHERE request_id = ? AND approver_sub = ?',
+        params.requestId,
+        params.approverSub
+      )
+      .toArray();
+    const challenge = rows[0];
+    if (
+      challenge === undefined ||
+      challenge.nonce_hash !== params.nonceHash ||
+      challenge.consumed_at !== null ||
+      params.now > challenge.expires_at
+    ) {
+      return 'approval_challenge_invalid';
+    }
+    const spent = this.ctx.storage.sql
+      .exec('SELECT jti FROM used_staff_jtis WHERE jti = ?', params.staffJti)
+      .toArray();
+    if (spent.length > 0) return 'approval_replayed';
+    this.ctx.storage.sql.exec(
+      'UPDATE approval_challenges SET consumed_at = ? WHERE request_id = ? AND approver_sub = ?',
+      params.now,
+      params.requestId,
+      params.approverSub
+    );
+    this.ctx.storage.sql.exec(
+      'INSERT INTO used_staff_jtis (jti, used_at) VALUES (?, ?)',
+      params.staffJti,
+      params.now
+    );
+    return null;
+  }
+
+  approve(params: {
+    requestId: string;
+    approverSub: string;
+    nonceHash: string;
+    staffJti: string;
+    now: number;
+  }): CrudDoResult {
+    const row = this.#load(params.requestId, params.now);
+    if (row === null) return { ok: false, reason: 'not_found' };
+    const refusal = this.#consumeChallenge(params);
+    if (refusal !== null) return { ok: false, reason: refusal };
     const result = applyApproval(row, params.approverSub, params.now);
     if (!result.ok) return result;
     this.#save(result.row);
     return { ok: true, request: toView(result.row), fullyApproved: result.fullyApproved };
   }
 
-  reject(params: { requestId: string; approverSub: string; now: number }): CrudDoResult {
+  reject(params: {
+    requestId: string;
+    approverSub: string;
+    nonceHash: string;
+    staffJti: string;
+    now: number;
+  }): CrudDoResult {
     const row = this.#load(params.requestId, params.now);
     if (row === null) return { ok: false, reason: 'not_found' };
+    const refusal = this.#consumeChallenge(params);
+    if (refusal !== null) return { ok: false, reason: refusal };
     const result = applyReject(row, params.approverSub, params.now);
     if (!result.ok) return result;
     this.#save(result.row);
@@ -277,6 +391,24 @@ export class SecretCrudDO extends DurableObject<Env> {
     return { ok: true, request: toView(result.row) };
   }
 
+  claimDelete(params: { requestId: string; requesterSub: string; now: number }): CrudDoResult {
+    const row = this.#load(params.requestId, params.now);
+    if (row === null) return { ok: false, reason: 'not_found' };
+    const result = applyClaimDelete(row, params.requesterSub, params.now);
+    if (!result.ok) return result;
+    this.#save(result.row);
+    return { ok: true, request: toView(result.row) };
+  }
+
+  releaseExecution(params: { requestId: string; now: number }): CrudDoResult {
+    const row = this.#load(params.requestId, params.now);
+    if (row === null) return { ok: false, reason: 'not_found' };
+    const result = applyReleaseExecution(row, params.now);
+    if (!result.ok) return result;
+    this.#save(result.row);
+    return { ok: true, request: toView(result.row) };
+  }
+
   /** The target of an awaiting-write request, for the Worker's execute paths. */
   target(params: { requestId: string; now: number }): SecretChangeRow | null {
     return this.#load(params.requestId, params.now);
@@ -284,13 +416,12 @@ export class SecretCrudDO extends DurableObject<Env> {
 
   markExecuted(params: {
     requestId: string;
-    blindFingerprint: string | null;
     infisicalVersion: number | null;
     now: number;
   }): CrudDoResult {
     const row = this.#load(params.requestId, params.now);
     if (row === null) return { ok: false, reason: 'not_found' };
-    if (row.status !== 'approved_awaiting_write') {
+    if (row.status !== 'executing') {
       return { ok: false, reason: 'request_not_awaiting_write' };
     }
     const next = applyExecuted(row, params, params.now);

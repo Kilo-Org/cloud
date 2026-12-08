@@ -29,6 +29,7 @@ export const STS_SECRET_CRUD_SUBMIT_REQUEST_PATH = `${BASE}/requests`;
 export const STS_SECRET_CRUD_LIST_REQUESTS_PATH = `${BASE}/requests/list`;
 export const STS_SECRET_CRUD_APPROVE_PATH = `${BASE}/requests/approve`;
 export const STS_SECRET_CRUD_REJECT_PATH = `${BASE}/requests/reject`;
+export const STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH = `${BASE}/requests/approval-challenge`;
 export const STS_SECRET_CRUD_OPEN_SLOT_PATH = `${BASE}/requests/open-slot`;
 export const STS_SECRET_CRUD_EXECUTE_WRITE_PATH = `${BASE}/execute-write`;
 export const STS_SECRET_CRUD_EXECUTE_DELETE_PATH = `${BASE}/execute-delete`;
@@ -36,6 +37,7 @@ export const STS_SECRET_CRUD_DEV_LIST_PATH = `${BASE}/dev-list`;
 export const STS_SECRET_CRUD_DEV_READ_PATH = `${BASE}/dev-read`;
 export const STS_SECRET_CRUD_DEV_WRITE_PATH = `${BASE}/dev-write`;
 export const STS_SECRET_CRUD_DEV_DELETE_PATH = `${BASE}/dev-delete`;
+export const STS_SECRET_CRUD_DEV_EXPORT_PATH = `${BASE}/dev-export`;
 
 export const SECRET_CRUD_PATHS = [
   STS_SECRET_CRUD_LIST_METADATA_PATH,
@@ -44,6 +46,7 @@ export const SECRET_CRUD_PATHS = [
   STS_SECRET_CRUD_LIST_REQUESTS_PATH,
   STS_SECRET_CRUD_APPROVE_PATH,
   STS_SECRET_CRUD_REJECT_PATH,
+  STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
   STS_SECRET_CRUD_OPEN_SLOT_PATH,
   STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
   STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
@@ -51,15 +54,28 @@ export const SECRET_CRUD_PATHS = [
   STS_SECRET_CRUD_DEV_READ_PATH,
   STS_SECRET_CRUD_DEV_WRITE_PATH,
   STS_SECRET_CRUD_DEV_DELETE_PATH,
+  STS_SECRET_CRUD_DEV_EXPORT_PATH,
 ] as const;
 export type SecretCrudPath = (typeof SECRET_CRUD_PATHS)[number];
 
-export const SECRET_CRUD_MAX_BODY_BYTES = 64 * 1024;
+/** Carries the largest secret value (32 KiB UTF-8) at JSON's worst 6x escape expansion, plus fields. */
+export const SECRET_CRUD_MAX_BODY_BYTES = 256 * 1024;
 export const SECRET_VALUE_MAX_BYTES = 32 * 1024;
 /** A blind-write slot lives 15 minutes from the second approval and is single-use. */
 export const BLIND_WRITE_SLOT_TTL_MS = 15 * 60 * 1000;
+/** A single-use approval challenge binds one approver to one request for five minutes. */
+export const APPROVAL_CHALLENGE_TTL_MS = 5 * 60 * 1000;
 /** An approver's passkey step-up (`auth_time`) must be no older than this. */
 export const APPROVER_STEP_UP_MAX_AGE_SECONDS = 10 * 60;
+
+const utf8Encoder = new TextEncoder();
+/** Secret values are bounded by UTF-8 byte length, not UTF-16 code units. */
+export const SecretValueSchema = z
+  .string()
+  .min(1)
+  .refine(value => utf8Encoder.encode(value).byteLength <= SECRET_VALUE_MAX_BYTES, {
+    message: 'secret value exceeds the byte limit',
+  });
 
 export const SecretChangeOperationSchema = z.enum(['create', 'update', 'delete']);
 export type SecretChangeOperation = z.infer<typeof SecretChangeOperationSchema>;
@@ -97,6 +113,7 @@ export function isMintingFolder(folder: string): boolean {
 export const SECRET_CHANGE_REQUEST_STATUSES = [
   'pending_approvals',
   'approved_awaiting_write',
+  'executing',
   'executed',
   'expired',
   'rejected',
@@ -119,10 +136,6 @@ export const SecretChangeRequestViewSchema = z.strictObject({
   approver2Sub: z.string().nullable(),
   approvals: z.number().int().min(0).max(2),
   slotExpiresAt: z.string().nullable(),
-  blindFingerprint: z
-    .string()
-    .regex(/^[0-9a-f]{64}$/)
-    .nullable(),
   infisicalVersion: z.number().int().nonnegative().nullable(),
   failureCode: z.string().nullable(),
   createdAt: z.string(),
@@ -163,14 +176,23 @@ export const SecretCrudSubmitRequestSchema = z.strictObject({
   ticketRef: TicketRefSchema,
 });
 export const SecretCrudListRequestsRequestSchema = z.strictObject({});
-export const SecretCrudApproveRequestSchema = z.strictObject({ requestId: z.uuid() });
-export const SecretCrudRejectRequestSchema = z.strictObject({ requestId: z.uuid() });
+export const SecretCrudApprovalChallengeRequestSchema = z.strictObject({
+  requestId: z.uuid(),
+});
+export const SecretCrudApproveRequestSchema = z.strictObject({
+  requestId: z.uuid(),
+  approvalNonce: z.string().min(32).max(128),
+});
+export const SecretCrudRejectRequestSchema = z.strictObject({
+  requestId: z.uuid(),
+  approvalNonce: z.string().min(32).max(128),
+});
 export const SecretCrudOpenSlotRequestSchema = z.strictObject({ requestId: z.uuid() });
 export const SecretCrudExecuteWriteRequestSchema = z.strictObject({
   requestId: z.uuid(),
   slotToken: z.string().min(32).max(128),
   /** In-memory only: forwarded to Infisical, never stored or logged by either service. */
-  value: z.string().min(1).max(SECRET_VALUE_MAX_BYTES),
+  value: SecretValueSchema,
   acknowledgeDuplicateOfShared: z.boolean(),
 });
 export const SecretCrudExecuteDeleteRequestSchema = z.strictObject({ requestId: z.uuid() });
@@ -181,9 +203,13 @@ export const SecretCrudDevReadRequestSchema = z.strictObject({ ...DevTarget });
 export const SecretCrudDevWriteRequestSchema = z.strictObject({
   ...DevTarget,
   operation: z.enum(['create', 'update']),
-  value: z.string().min(1).max(SECRET_VALUE_MAX_BYTES),
+  value: SecretValueSchema,
 });
 export const SecretCrudDevDeleteRequestSchema = z.strictObject({ ...DevTarget });
+export const SecretCrudDevExportRequestSchema = z.strictObject({
+  environment: z.literal('dev'),
+  folder: SecretFolderSchema,
+});
 
 export type SecretCrudSubmitRequest = z.infer<typeof SecretCrudSubmitRequestSchema>;
 export type SecretCrudExecuteWriteRequest = z.infer<typeof SecretCrudExecuteWriteRequestSchema>;
@@ -198,14 +224,21 @@ export const SECRET_CRUD_REFUSAL_REASONS = [
   'still_referenced_in_policy',
   'recent_reads_in_axiom',
   'axiom_unavailable',
+  'invalid_reference_value',
+  'incomplete_visibility',
   'not_found',
   'already_exists',
   'duplicate_pending_request',
   'self_approval',
   'duplicate_approver',
   'not_super_admin',
+  'not_staff',
   'step_up_stale',
+  'approval_challenge_invalid',
+  'approval_replayed',
   'not_requester',
+  'operation_mismatch',
+  'already_executing',
   'slot_expired',
   'slot_consumed',
   'slot_invalid',
@@ -220,14 +253,13 @@ export const SecretCrudResultSchema = z.discriminatedUnion('status', [
     secrets: z.array(SecretMetadataSchema).optional(),
     requests: z.array(SecretChangeRequestViewSchema).optional(),
     request: SecretChangeRequestViewSchema.optional(),
-    /** Dev reads and the one-time slot token only; never a production secret value. */
+    /** Dev reads only; never a production secret value. */
     value: z.string().optional(),
+    /** Dev export rows for one folder; values exist only for the dev environment. */
+    entries: z.array(z.strictObject({ key: z.string(), value: z.string() })).optional(),
     slotToken: z.string().optional(),
+    approvalNonce: z.string().optional(),
     version: z.number().int().nonnegative().optional(),
-    blindFingerprint: z
-      .string()
-      .regex(/^[0-9a-f]{64}$/)
-      .optional(),
     duplicateOfShared: z.string().nullable().optional(),
     /** True when this second approval fully approved the request. */
     fullyApproved: z.boolean().optional(),

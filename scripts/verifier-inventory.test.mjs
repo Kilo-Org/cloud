@@ -538,6 +538,18 @@ const EXCEPTIONS = {
     signals: { primitive: 1 },
     pins: ['url.origin !== LOCAL_STS_ISSUER', 'env.STS_ISSUER !== LOCAL_STS_ISSUER'],
   },
+  'services/sts/src/secret-crud/http.ts': {
+    reason:
+      'STS secret CRUD (Step 14): STS verifies its own scoped service token (audience sts, scope sts:secret-crud, subject service:web) against its own token key set; the issuer checking its own tokens, not a phase 4 verifier',
+    signals: { primitive: 1, 'auth-library-import': 1 },
+    pins: ['STS_SECRET_CRUD.scope', "serviceSubject('web')"],
+  },
+  'services/sts/src/secret-crud/staff-token.ts': {
+    reason:
+      'STS secret CRUD (Step 14): verifies the staff member UTS access token (audience sts, scope sts:secret-crud, kilo-web session) against the UTS key set so approvals rest on UTS, not on the web BFF; a third-party issuer check inside STS, not a phase 4 verifier',
+    signals: { primitive: 1, 'auth-library-import': 1, 'verify-library': 1 },
+    pins: ["'@kilocode/verify'", 'https://uts.kiloapps.io', "client_id: z.literal('kilo-web')"],
+  },
   'services/uts/src/dev.ts': {
     reason: 'Local UTS entrypoint checks a fixture handoff against a synthetic account',
     signals: { primitive: 1 },

@@ -1,20 +1,28 @@
 import { SELF } from 'cloudflare:test';
 import {
   SECRET_CRUD_PATHS,
+  STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
   STS_SECRET_CRUD_APPROVE_PATH,
   STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
   STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
   STS_SECRET_CRUD_LIST_METADATA_PATH,
   STS_SECRET_CRUD_OPEN_SLOT_PATH,
   STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+  type SecretCrudPath,
 } from '@kilocode/sts-contracts';
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from 'jose';
 import { describe, expect, it } from 'vitest';
+import { FolderCopySchema } from '../../src/bundle/resolve';
 import { getSecretCrudStub } from '../../src/dos/stubs';
-import type { ManagerEntry } from '../../src/infisical/client';
+import type { CrudEntry, ManagerEntry } from '../../src/infisical/client';
 import { loadPolicies } from '../../src/policy/load';
-import { checkAxiomZeroReads, readsFromAxiomResponse } from '../../src/secret-crud/axiom';
 import {
+  checkAxiomZeroReads,
+  readsFromAxiomResponse,
+  watermarkFromAxiomResponse,
+} from '../../src/secret-crud/axiom';
+import {
+  checkProductionValue,
   checkProductionWriteTarget,
   checkZeroPolicyRefs,
   duplicateOfShared,
@@ -28,8 +36,10 @@ import {
 } from '../../src/secret-crud/staff-token';
 import {
   applyApproval,
+  applyClaimDelete,
   applyConsumeSlot,
   applyOpenSlot,
+  applyReleaseExecution,
   type SecretChangeRow,
 } from '../../src/secret-crud/state';
 import { config, env } from './test-env';
@@ -48,7 +58,7 @@ secrets: [APP_SECRET, SHARED_KEY, ORPHAN_CANDIDATE]
 `,
 }).forEnvironment('production');
 
-const entry = (path: string, name: string, value: string): ManagerEntry => ({
+const entry = (path: string, name: string, value: string): CrudEntry => ({
   path,
   name,
   id: `${path}/${name}`,
@@ -74,7 +84,6 @@ function baseRow(overrides: Partial<SecretChangeRow> = {}): SecretChangeRow {
     slotTokenHash: null,
     slotExpiresAt: null,
     slotConsumedAt: null,
-    blindFingerprint: null,
     infisicalVersion: null,
     failureCode: null,
     createdAt: 1_000,
@@ -114,6 +123,15 @@ describe('secret-crud production gates', () => {
     });
   });
 
+  it('folder ownership is bundleFolder-exact: /ci and /workloads are not interchangeable', () => {
+    // fly-app is a Fly workload: its own folder is /workloads/fly-app, never /ci/fly-app.
+    expect(checkProductionWriteTarget(policies, '/ci/fly-app', 'APP_SECRET')).toEqual({
+      ok: false,
+      reason: 'folder_not_canonical_owner',
+    });
+    expect(checkZeroPolicyRefs(policies, '/ci/fly-app', 'APP_SECRET')).toEqual({ ok: true });
+  });
+
   it('delete gate refuses keys still referenced in policy or Infisical values', () => {
     expect(checkZeroPolicyRefs(policies, '/workloads/fly-app', 'APP_SECRET')).toEqual({
       ok: false,
@@ -122,9 +140,49 @@ describe('secret-crud production gates', () => {
     expect(checkZeroPolicyRefs(policies, '/workloads/fly-app', 'UNDECLARED_KEY')).toEqual({
       ok: true,
     });
-    const entries = [entry('/workloads/other', 'ALIAS', '${UNDECLARED_KEY}')];
-    expect(referencedByInfisicalValue(entries, '/workloads/fly-app', 'UNDECLARED_KEY')).toBe(true);
-    expect(referencedByInfisicalValue(entries, '/workloads/fly-app', 'OTHER_KEY')).toBe(false);
+    const bare = [entry('/workloads/other', 'ALIAS', '${UNDECLARED_KEY}')];
+    expect(
+      referencedByInfisicalValue(bare, '/workloads/fly-app', 'UNDECLARED_KEY', 'production')
+    ).toBe(true);
+    const dotSyntax = [entry('/workloads/other', 'ALIAS', '${production.shared.UNDECLARED_KEY}')];
+    expect(referencedByInfisicalValue(dotSyntax, '/shared', 'UNDECLARED_KEY', 'production')).toBe(
+      true
+    );
+    expect(referencedByInfisicalValue(bare, '/workloads/fly-app', 'OTHER_KEY', 'production')).toBe(
+      false
+    );
+  });
+
+  it('production values follow the resolver reference rules', () => {
+    const shared = [entry('/shared', 'SHARED_KEY', 'plain')];
+    const base = { folder: '/workloads/fly-app', key: 'APP_SECRET', environmentSlug: 'production' };
+    expect(checkProductionValue(policies, shared, { ...base, value: 'plain-value' })).toEqual({
+      ok: true,
+    });
+    // A reference without an approved alias in the owning policy is refused.
+    expect(
+      checkProductionValue(policies, shared, { ...base, value: '${production.shared.SHARED_KEY}' })
+    ).toEqual({ ok: false, reason: 'invalid_reference_value' });
+    // Bare and partial reference forms never resolve at serve time.
+    expect(checkProductionValue(policies, shared, { ...base, value: '${SHARED_KEY}' })).toEqual({
+      ok: false,
+      reason: 'invalid_reference_value',
+    });
+    expect(
+      checkProductionValue(policies, shared, {
+        ...base,
+        value: 'x-${production.shared.SHARED_KEY}',
+      })
+    ).toEqual({ ok: false, reason: 'invalid_reference_value' });
+    // A reference stored in /shared itself is never served.
+    expect(
+      checkProductionValue(policies, shared, {
+        folder: '/shared',
+        key: 'SHARED_KEY',
+        value: '${production.shared.SHARED_KEY}',
+        environmentSlug: 'production',
+      })
+    ).toEqual({ ok: false, reason: 'invalid_reference_value' });
   });
 
   it('blind-hash dedup finds the /shared key with the same value', async () => {
@@ -136,6 +194,17 @@ describe('secret-crud production gates', () => {
   it('exposes no production value-read route', () => {
     const reads = SECRET_CRUD_PATHS.filter(path => path.includes('read'));
     expect(reads).toEqual(['/v1/internal/secret-crud/dev-read']);
+  });
+
+  it('folder snapshots keep the strict entry shape (no CRUD-only fields)', () => {
+    const plain: ManagerEntry = { path: '/shared', name: 'K', id: '1', version: 1, value: 'v' };
+    expect(FolderCopySchema.safeParse({ entries: [plain], refused: [] }).success).toBe(true);
+    expect(
+      FolderCopySchema.safeParse({
+        entries: [{ ...plain, updatedAt: '2026-12-01T00:00:00.000Z' }],
+        refused: [],
+      }).success
+    ).toBe(false);
   });
 });
 
@@ -160,7 +229,7 @@ describe('secret-crud approval state machine', () => {
     expect(second.row.slotExpiresAt).toBe(now + 15 * 60 * 1000);
   });
 
-  it('slot is requester-bound, single-use and expires after 15 minutes', () => {
+  it('slot is requester-bound, single-use, claims executing, and expires after 15 minutes', () => {
     const approved = baseRow({
       status: 'approved_awaiting_write',
       approver1Sub: 'admin-1',
@@ -173,13 +242,63 @@ describe('secret-crud approval state machine', () => {
     });
     const opened = applyOpenSlot(approved, 'requester', 'hash-1', now);
     if (!opened.ok) throw new Error('open refused');
-    const consumed = applyConsumeSlot(opened.row, 'requester', 'hash-1', now);
-    if (!consumed.ok) throw new Error('consume refused');
-    expect(applyConsumeSlot(consumed.row, 'requester', 'hash-1', now)).toEqual({
+    const claimed = applyConsumeSlot(opened.row, 'requester', 'hash-1', now);
+    if (!claimed.ok) throw new Error('consume refused');
+    expect(claimed.row.status).toBe('executing');
+    // While executing, no second slot opens and no second claim starts.
+    expect(applyOpenSlot(claimed.row, 'requester', 'hash-2', now)).toEqual({
       ok: false,
-      reason: 'slot_consumed',
+      reason: 'already_executing',
     });
+    expect(applyConsumeSlot(claimed.row, 'requester', 'hash-1', now)).toEqual({
+      ok: false,
+      reason: 'already_executing',
+    });
+    // A confirmed no-write outcome releases the claim back to awaiting write.
+    const released = applyReleaseExecution(claimed.row, now);
+    if (!released.ok) throw new Error('release refused');
+    expect(released.row.status).toBe('approved_awaiting_write');
+    expect(released.row.slotTokenHash).toBeNull();
     expect(applyOpenSlot(approved, 'requester', 'hash-2', now + 16 * 60 * 1000)).toEqual({
+      ok: false,
+      reason: 'slot_expired',
+    });
+  });
+
+  it('a delete approval can never open or claim a write slot, and vice versa', () => {
+    const deleteApproved = baseRow({
+      operation: 'delete',
+      status: 'approved_awaiting_write',
+      approver1Sub: 'admin-1',
+      approver2Sub: 'admin-2',
+      slotExpiresAt: now + 15 * 60 * 1000,
+      slotTokenHash: 'hash-1',
+    });
+    expect(applyOpenSlot(deleteApproved, 'requester', 'hash', now)).toEqual({
+      ok: false,
+      reason: 'operation_mismatch',
+    });
+    expect(applyConsumeSlot(deleteApproved, 'requester', 'hash-1', now)).toEqual({
+      ok: false,
+      reason: 'operation_mismatch',
+    });
+    const writeApproved = baseRow({
+      status: 'approved_awaiting_write',
+      slotExpiresAt: now + 15 * 60 * 1000,
+    });
+    expect(applyClaimDelete(writeApproved, 'requester', now)).toEqual({
+      ok: false,
+      reason: 'operation_mismatch',
+    });
+    // Delete claims are requester-bound.
+    expect(applyClaimDelete(deleteApproved, 'admin-1', now)).toEqual({
+      ok: false,
+      reason: 'not_requester',
+    });
+    const claimed = applyClaimDelete(deleteApproved, 'requester', now);
+    if (!claimed.ok) throw new Error('delete claim refused');
+    expect(claimed.row.status).toBe('executing');
+    expect(applyClaimDelete(deleteApproved, 'requester', now + 16 * 60 * 1000)).toEqual({
       ok: false,
       reason: 'slot_expired',
     });
@@ -187,34 +306,83 @@ describe('secret-crud approval state machine', () => {
 });
 
 describe('axiom delete gate', () => {
-  it('parses the reads count and fails closed', async () => {
-    expect(readsFromAxiomResponse({ tables: [{ rows: [[0]] }] })).toBe(0);
-    expect(readsFromAxiomResponse({ tables: [{ rows: [[7]] }] })).toBe(7);
+  const NOW = Date.parse('2026-12-08T12:00:00.000Z');
+  const tabular = (field: string, value: unknown) =>
+    JSON.stringify({
+      status: { isPartial: false },
+      tables: [{ name: '0', fields: [{ name: field }], columns: [[value]] }],
+    });
+  const fetcherFor =
+    (reads: number, latestMs: number) => async (_url: string, init?: RequestInit) => {
+      const parsedBody: unknown = JSON.parse(typeof init?.body === 'string' ? init.body : '{}');
+      const apl =
+        typeof parsedBody === 'object' && parsedBody !== null && 'apl' in parsedBody
+          ? String(parsedBody.apl)
+          : '';
+      return new Response(
+        apl.includes('summarize reads')
+          ? tabular('reads', reads)
+          : tabular('latest', new Date(latestMs).toISOString()),
+        { status: 200 }
+      );
+    };
+
+  it('parses the explicit reads aggregate and the watermark, failing closed', async () => {
+    expect(readsFromAxiomResponse(JSON.parse(tabular('reads', 0)))).toBe(0);
+    expect(readsFromAxiomResponse(JSON.parse(tabular('reads', 7)))).toBe(7);
     expect(readsFromAxiomResponse({})).toBeNull();
+    expect(
+      readsFromAxiomResponse({
+        status: { isPartial: true },
+        tables: [{ name: '0', fields: [{ name: 'reads' }], columns: [[0]] }],
+      })
+    ).toBeNull();
+    expect(
+      watermarkFromAxiomResponse(JSON.parse(tabular('latest', new Date(NOW).toISOString())))
+    ).toBe(NOW);
 
     await expect(
-      checkAxiomZeroReads({ token: null, folder: '/shared', key: 'K' })
+      checkAxiomZeroReads({ token: null, folder: '/shared', key: 'K', now: NOW })
     ).resolves.toEqual({ ok: false, reason: 'axiom_unavailable' });
-    const okFetch = async () =>
-      new Response(JSON.stringify({ tables: [{ rows: [[0]] }] }), { status: 200 });
-    await expect(
-      checkAxiomZeroReads({ token: 't', folder: '/shared', key: 'K', fetcher: okFetch as never })
-    ).resolves.toEqual({ ok: true, reads: 0 });
-    const readsFetch = async () =>
-      new Response(JSON.stringify({ tables: [{ rows: [[2]] }] }), { status: 200 });
     await expect(
       checkAxiomZeroReads({
         token: 't',
         folder: '/shared',
         key: 'K',
-        fetcher: readsFetch as never,
+        fetcher: fetcherFor(0, NOW - 60_000) as never,
+        now: NOW,
+      })
+    ).resolves.toEqual({ ok: true, reads: 0 });
+    await expect(
+      checkAxiomZeroReads({
+        token: 't',
+        folder: '/shared',
+        key: 'K',
+        fetcher: fetcherFor(2, NOW - 60_000) as never,
+        now: NOW,
       })
     ).resolves.toEqual({ ok: false, reason: 'recent_reads_in_axiom', reads: 2 });
+    // A stale watermark (relay lagging/down) fails closed even at zero reads.
+    await expect(
+      checkAxiomZeroReads({
+        token: 't',
+        folder: '/shared',
+        key: 'K',
+        fetcher: fetcherFor(0, NOW - 16 * 60_000) as never,
+        now: NOW,
+      })
+    ).resolves.toEqual({ ok: false, reason: 'axiom_unavailable' });
     const downFetch = async () => {
       throw new Error('down');
     };
     await expect(
-      checkAxiomZeroReads({ token: 't', folder: '/shared', key: 'K', fetcher: downFetch as never })
+      checkAxiomZeroReads({
+        token: 't',
+        folder: '/shared',
+        key: 'K',
+        fetcher: downFetch as never,
+        now: NOW,
+      })
     ).resolves.toEqual({ ok: false, reason: 'axiom_unavailable' });
   });
 });
@@ -237,6 +405,7 @@ describe('UTS staff token verification', () => {
       .setIssuer('https://uts.test')
       .setAudience('sts')
       .setSubject('admin-1')
+      .setJti('jti-1')
       .setIssuedAt(nowSeconds)
       .setExpirationTime(nowSeconds + 300)
       .sign(pair.privateKey);
@@ -247,6 +416,7 @@ describe('UTS staff token verification', () => {
     });
     if (!verified.ok) throw new Error('staff token refused');
     expect(verified.staff.sub).toBe('admin-1');
+    expect(verified.staff.jti).toBe('jti-1');
     expect(approverRefusal(verified.staff, ['admin-1', 'admin-2'], nowSeconds)).toBeNull();
     expect(approverRefusal(verified.staff, ['admin-2'], nowSeconds)).toBe('not_super_admin');
     const stale: StaffIdentity = { ...verified.staff, authTimeSeconds: nowSeconds - 11 * 60 };
@@ -265,13 +435,21 @@ describe('UTS staff token verification', () => {
 
 describe('secret-crud serve flow', () => {
   const NOW = Date.now();
+  let jtiCounter = 0;
   const staff = (sub: string): StaffIdentity => ({
     sub,
+    jti: `jti-${++jtiCounter}`,
     authTimeSeconds: Math.floor(NOW / 1000) - 30,
     amr: ['passkey'],
   });
 
-  function deps(entries: ManagerEntry[]): SecretCrudDeps {
+  function deps(entries: CrudEntry[], opts: { hidden?: number } = {}): SecretCrudDeps {
+    const folderRead = async (folder: string) =>
+      ({
+        status: 'fresh',
+        entries: entries.filter(e => e.path === folder || e.path.startsWith(`${folder}/`)),
+        hidden: opts.hidden ?? 0,
+      }) as const;
     return {
       crud: {
         baseUrl: 'https://manager.test',
@@ -282,32 +460,85 @@ describe('secret-crud serve flow', () => {
       },
       client: {
         readAllForCrud: async () =>
-          ({ status: 'fresh', entries: [...entries], hidden: 0, etag: null }) as const,
+          ({ status: 'fresh', entries: [...entries], hidden: opts.hidden ?? 0 }) as const,
+        readFolderForCrud: async (_env: string, folder: string) => folderRead(folder),
+        listMetadataForCrud: async () =>
+          ({
+            status: 'fresh',
+            secrets: entries.map(e => ({
+              folder: e.path,
+              key: e.name,
+              version: e.version,
+              updatedAt: e.updatedAt,
+            })),
+            hidden: 0,
+          }) as const,
         writeSecretForCrud: async params => {
           entries.push(entry(params.folder, params.key, params.value));
           return { status: 'ok', version: 9 } as const;
         },
-        deleteSecretForCrud: async () => ({ status: 'ok', version: 0 }) as const,
+        deleteSecretForCrud: async () => ({ status: 'ok', version: 1 }) as const,
       },
       ledger: getSecretCrudStub(env, config),
       policies,
       superAdmins: ['admin-1', 'admin-2'],
+      staff: ['requester-serve', 'requester-delete', 'requester-replay'],
       axiomToken: null,
       now: () => NOW,
     };
   }
 
+  async function approveVia(
+    d: SecretCrudDeps,
+    sub: string,
+    requestId: string,
+    identity?: StaffIdentity
+  ) {
+    const who = identity ?? staff(sub);
+    const challenge = await serveSecretCrud(
+      STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
+      { requestId },
+      who,
+      d
+    );
+    if (challenge.status !== 'ok' || challenge.approvalNonce === undefined) return challenge;
+    return serveSecretCrud(
+      STS_SECRET_CRUD_APPROVE_PATH,
+      { requestId, approvalNonce: challenge.approvalNonce },
+      who,
+      d
+    );
+  }
+
+  it('refuses a verified UTS subject that is not on the STS staff allowlist', async () => {
+    const d = deps([]);
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+        {
+          environment: 'production',
+          operation: 'update',
+          folder: '/workloads/fly-app',
+          key: 'APP_SECRET',
+          reasonCode: 'key_rotation',
+          ticketRef: 'PR#1',
+        },
+        staff('ordinary-customer'),
+        d
+      )
+    ).resolves.toEqual({ status: 'refused', reason: 'not_staff' });
+  });
+
   it('runs submit -> 2/2 approvals -> blind write -> executed, and refuses slot reuse', async () => {
-    const entries: ManagerEntry[] = [entry('/shared', 'SHARED_KEY', 'shared-value')];
+    const entries: CrudEntry[] = [entry('/shared', 'SHARED_KEY', 'shared-value')];
     const d = deps(entries);
-    const uniqueKey = `APP_SECRET`;
     const submitted = await serveSecretCrud(
       STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
       {
         environment: 'production',
         operation: 'update',
         folder: '/workloads/fly-app',
-        key: uniqueKey,
+        key: 'APP_SECRET',
         reasonCode: 'key_rotation',
         ticketRef: 'PR#99',
       },
@@ -320,29 +551,20 @@ describe('secret-crud serve flow', () => {
     const requestId = submitted.request.id;
     expect(submitted.request.approvals).toBe(0);
 
-    // The requester cannot approve their own request even if allowlisted.
     d.superAdmins = ['admin-1', 'admin-2', 'requester-serve'];
-    await expect(
-      serveSecretCrud(STS_SECRET_CRUD_APPROVE_PATH, { requestId }, staff('requester-serve'), d)
-    ).resolves.toEqual({ status: 'refused', reason: 'self_approval' });
+    await expect(approveVia(d, 'requester-serve', requestId)).resolves.toEqual({
+      status: 'refused',
+      reason: 'self_approval',
+    });
 
-    const one = await serveSecretCrud(
-      STS_SECRET_CRUD_APPROVE_PATH,
-      { requestId },
-      staff('admin-1'),
-      d
-    );
-    if (one.status !== 'ok') throw new Error('first approval failed');
+    const one = await approveVia(d, 'admin-1', requestId);
+    if (one.status !== 'ok') throw new Error(`first approval failed: ${JSON.stringify(one)}`);
     expect(one.request?.approvals).toBe(1);
-    await expect(
-      serveSecretCrud(STS_SECRET_CRUD_APPROVE_PATH, { requestId }, staff('admin-1'), d)
-    ).resolves.toEqual({ status: 'refused', reason: 'duplicate_approver' });
-    const two = await serveSecretCrud(
-      STS_SECRET_CRUD_APPROVE_PATH,
-      { requestId },
-      staff('admin-2'),
-      d
-    );
+    await expect(approveVia(d, 'admin-1', requestId)).resolves.toEqual({
+      status: 'refused',
+      reason: 'duplicate_approver',
+    });
+    const two = await approveVia(d, 'admin-2', requestId);
     if (two.status !== 'ok') throw new Error('second approval failed');
     expect(two.request?.status).toBe('approved_awaiting_write');
 
@@ -354,7 +576,7 @@ describe('secret-crud serve flow', () => {
     );
     if (slot.status !== 'ok' || slot.slotToken === undefined) throw new Error('open slot failed');
 
-    // A value duplicating /shared is refused until explicitly acknowledged.
+    // A value duplicating /shared is refused before the slot is claimed.
     await expect(
       serveSecretCrud(
         STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
@@ -369,18 +591,11 @@ describe('secret-crud serve flow', () => {
       )
     ).resolves.toMatchObject({ status: 'refused', reason: 'duplicate_of_shared' });
 
-    const slot2 = await serveSecretCrud(
-      STS_SECRET_CRUD_OPEN_SLOT_PATH,
-      { requestId },
-      staff('requester-serve'),
-      d
-    );
-    if (slot2.status !== 'ok' || slot2.slotToken === undefined) throw new Error('reopen failed');
     const written = await serveSecretCrud(
       STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
       {
         requestId,
-        slotToken: slot2.slotToken,
+        slotToken: slot.slotToken,
         value: 'brand-new-value',
         acknowledgeDuplicateOfShared: false,
       },
@@ -389,15 +604,17 @@ describe('secret-crud serve flow', () => {
     );
     if (written.status !== 'ok') throw new Error(`write failed: ${JSON.stringify(written)}`);
     expect(written.request?.status).toBe('executed');
-    expect(written.blindFingerprint).toMatch(/^[0-9a-f]{64}$/);
     expect(written.version).toBe(9);
+    // No hash of the value ever leaves STS.
+    expect('blindFingerprint' in written).toBe(false);
+    expect(JSON.stringify(written)).not.toContain('blindFingerprint');
 
     await expect(
       serveSecretCrud(
         STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
         {
           requestId,
-          slotToken: slot2.slotToken,
+          slotToken: slot.slotToken,
           value: 'again',
           acknowledgeDuplicateOfShared: false,
         },
@@ -407,7 +624,74 @@ describe('secret-crud serve flow', () => {
     ).resolves.toEqual({ status: 'refused', reason: 'request_not_awaiting_write' });
   });
 
-  it('delete fails closed when Axiom is unconfigured', async () => {
+  it('an approval nonce and a staff jti are each single-use', async () => {
+    const d = deps([]);
+    const submitted = await serveSecretCrud(
+      STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+      {
+        environment: 'production',
+        operation: 'update',
+        folder: '/workloads/fly-app',
+        key: 'SHARED_KEY',
+        reasonCode: 'config_fix',
+        ticketRef: 'PR#5',
+      },
+      staff('requester-replay'),
+      d
+    );
+    if (submitted.status !== 'ok' || submitted.request === undefined) {
+      throw new Error('replay submit failed');
+    }
+    const requestId = submitted.request.id;
+    const admin1 = staff('admin-1');
+    const challenge = await serveSecretCrud(
+      STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
+      { requestId },
+      admin1,
+      d
+    );
+    if (challenge.status !== 'ok' || challenge.approvalNonce === undefined) {
+      throw new Error('challenge failed');
+    }
+    const nonce = challenge.approvalNonce;
+    const first = await serveSecretCrud(
+      STS_SECRET_CRUD_APPROVE_PATH,
+      { requestId, approvalNonce: nonce },
+      admin1,
+      d
+    );
+    if (first.status !== 'ok') throw new Error('first approval failed');
+    // Same nonce again (even from its rightful approver) is refused.
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_APPROVE_PATH,
+        { requestId, approvalNonce: nonce },
+        staff('admin-2'),
+        d
+      )
+    ).resolves.toEqual({ status: 'refused', reason: 'approval_challenge_invalid' });
+    // A fresh challenge but the same staff-token jti is a replay.
+    const admin2SameJti: StaffIdentity = { ...staff('admin-2'), jti: admin1.jti };
+    const challenge2 = await serveSecretCrud(
+      STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
+      { requestId },
+      admin2SameJti,
+      d
+    );
+    if (challenge2.status !== 'ok' || challenge2.approvalNonce === undefined) {
+      throw new Error('second challenge failed');
+    }
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_APPROVE_PATH,
+        { requestId, approvalNonce: challenge2.approvalNonce },
+        admin2SameJti,
+        d
+      )
+    ).resolves.toEqual({ status: 'refused', reason: 'approval_replayed' });
+  });
+
+  it('delete is requester-bound and fails closed when Axiom is unconfigured', async () => {
     const d = deps([]);
     const submitted = await serveSecretCrud(
       STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
@@ -426,10 +710,23 @@ describe('secret-crud serve flow', () => {
       throw new Error('delete submit failed');
     }
     const requestId = submitted.request.id;
-    await serveSecretCrud(STS_SECRET_CRUD_APPROVE_PATH, { requestId }, staff('admin-1'), d);
-    await serveSecretCrud(STS_SECRET_CRUD_APPROVE_PATH, { requestId }, staff('admin-2'), d);
+    await approveVia(d, 'admin-1', requestId);
+    await approveVia(d, 'admin-2', requestId);
+    // A super-admin who is not the requester cannot execute the delete.
     await expect(
       serveSecretCrud(STS_SECRET_CRUD_EXECUTE_DELETE_PATH, { requestId }, staff('admin-1'), d)
+    ).resolves.toEqual({ status: 'refused', reason: 'not_requester' });
+    // Nor can the delete approval authorize a blind write.
+    await expect(
+      serveSecretCrud(STS_SECRET_CRUD_OPEN_SLOT_PATH, { requestId }, staff('requester-delete'), d)
+    ).resolves.toEqual({ status: 'refused', reason: 'operation_mismatch' });
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+        { requestId },
+        staff('requester-delete'),
+        d
+      )
     ).resolves.toEqual({ status: 'refused', reason: 'axiom_unavailable' });
   });
 
@@ -439,7 +736,7 @@ describe('secret-crud serve flow', () => {
       serveSecretCrud(
         STS_SECRET_CRUD_LIST_METADATA_PATH,
         { environment: 'production' },
-        staff('anyone'),
+        staff('requester-serve'),
         { ...d, crud: null, client: null }
       )
     ).resolves.toEqual({ status: 'not_configured' });
@@ -453,5 +750,11 @@ describe('secret-crud serve flow', () => {
     });
     expect(response.status).toBe(503);
     await expect(response.json()).resolves.toEqual({ status: 'not_configured' });
+  });
+
+  it('routes every declared path type', () => {
+    const paths: SecretCrudPath[] = [...SECRET_CRUD_PATHS];
+    expect(paths).toContain('/v1/internal/secret-crud/dev-export');
+    expect(paths).toContain('/v1/internal/secret-crud/requests/approval-challenge');
   });
 });

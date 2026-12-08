@@ -9,11 +9,16 @@ import {
 
 /**
  * The production secret-change lifecycle as one state machine (Step 14):
- * `pending_approvals` -> `approved_awaiting_write` -> `executed`, with `expired`, `rejected`
- * and `failed` terminals. Pure transitions over one stored row; `SecretCrudDO` persists them.
- * Two DISTINCT super-admin approvals, neither from the requester, gate every production
- * mutation. The second approval opens a single-use 15-minute blind-write slot bound to the
- * requester; only its SHA-256 hash is ever stored.
+ * `pending_approvals` -> `approved_awaiting_write` -> `executing` -> `executed`, with
+ * `expired`, `rejected` and `failed` terminals. Pure transitions over one stored row;
+ * `SecretCrudDO` persists them. Two DISTINCT super-admin approvals, neither from the
+ * requester, gate every production mutation. The second approval opens a single-use
+ * 15-minute blind-write slot bound to the requester; only its SHA-256 hash is stored, and
+ * claiming it (or claiming a delete) moves the row to `executing` atomically BEFORE any
+ * Infisical call, so no second execution can start while one is in flight. A release back
+ * to `approved_awaiting_write` is allowed only on a confirmed no-write outcome. No hash of
+ * a secret value is ever stored or returned: the executed record keeps the Infisical
+ * version alone.
  */
 export type SecretChangeRow = {
   id: string;
@@ -31,7 +36,6 @@ export type SecretChangeRow = {
   slotTokenHash: string | null;
   slotExpiresAt: number | null;
   slotConsumedAt: number | null;
-  blindFingerprint: string | null;
   infisicalVersion: number | null;
   failureCode: string | null;
   createdAt: number;
@@ -46,14 +50,23 @@ function refused(reason: SecretCrudRefusalReason): Transition {
   return { ok: false, reason };
 }
 
-/** An awaiting-write row past its slot expiry is expired; the transition is lazy but total. */
+/** An execution left in flight past its slot window plus this grace is interrupted, not live. */
+const EXECUTING_GRACE_MS = 15 * 60 * 1000;
+
+/** Lazy but total expiry: awaiting rows past the slot window expire; stuck executions fail. */
 export function expireIfStale(row: SecretChangeRow, now: number): SecretChangeRow {
-  if (
-    row.status === 'approved_awaiting_write' &&
-    row.slotExpiresAt !== null &&
-    now > row.slotExpiresAt
-  ) {
+  if (row.slotExpiresAt === null) return row;
+  if (row.status === 'approved_awaiting_write' && now > row.slotExpiresAt) {
     return { ...row, status: 'expired', slotTokenHash: null, updatedAt: now };
+  }
+  if (row.status === 'executing' && now > row.slotExpiresAt + EXECUTING_GRACE_MS) {
+    return {
+      ...row,
+      status: 'failed',
+      slotTokenHash: null,
+      failureCode: 'execution_interrupted',
+      updatedAt: now,
+    };
   }
   return row;
 }
@@ -96,8 +109,9 @@ export function applyReject(input: SecretChangeRow, approverSub: string, now: nu
 }
 
 /**
- * Issues (or re-issues, invalidating the previous token) the blind-write slot token hash. Only
- * the requester, only while awaiting write and inside the 15-minute window.
+ * Issues (or re-issues, invalidating the previous token) the blind-write slot token hash.
+ * Only the requester, only for a `create`/`update` request awaiting write inside its window;
+ * a `delete` approval can never open a write slot.
  */
 export function applyOpenSlot(
   input: SecretChangeRow,
@@ -106,6 +120,8 @@ export function applyOpenSlot(
   now: number
 ): Transition {
   const row = expireIfStale(input, now);
+  if (row.operation === 'delete') return refused('operation_mismatch');
+  if (row.status === 'executing') return refused('already_executing');
   if (row.status === 'expired') return refused('slot_expired');
   if (row.status !== 'approved_awaiting_write') return refused('request_not_awaiting_write');
   if (sub !== row.requesterSub) return refused('not_requester');
@@ -115,7 +131,11 @@ export function applyOpenSlot(
   };
 }
 
-/** Atomically consumes the slot: exact hash, requester-bound, unexpired, never reused. */
+/**
+ * Atomically claims the blind-write slot for execution: exact hash, requester-bound,
+ * unexpired, never reused. The row moves to `executing` in the same transition, before any
+ * Infisical call, so no second slot can open while the write is in flight.
+ */
 export function applyConsumeSlot(
   input: SecretChangeRow,
   sub: string,
@@ -123,6 +143,8 @@ export function applyConsumeSlot(
   now: number
 ): Transition {
   const row = expireIfStale(input, now);
+  if (row.operation === 'delete') return refused('operation_mismatch');
+  if (row.status === 'executing') return refused('already_executing');
   if (row.status === 'expired') return refused('slot_expired');
   if (row.status !== 'approved_awaiting_write') return refused('request_not_awaiting_write');
   if (sub !== row.requesterSub) return refused('not_requester');
@@ -130,19 +152,52 @@ export function applyConsumeSlot(
     return refused('slot_invalid');
   }
   if (row.slotConsumedAt !== null) return refused('slot_consumed');
-  return { ok: true, row: { ...row, slotConsumedAt: now, updatedAt: now } };
+  return { ok: true, row: { ...row, status: 'executing', slotConsumedAt: now, updatedAt: now } };
+}
+
+/**
+ * Atomically claims an approved delete for execution: requester-bound, non-expired,
+ * `delete` rows only. A write approval can never claim the delete path.
+ */
+export function applyClaimDelete(input: SecretChangeRow, sub: string, now: number): Transition {
+  const row = expireIfStale(input, now);
+  if (row.operation !== 'delete') return refused('operation_mismatch');
+  if (row.status === 'executing') return refused('already_executing');
+  if (row.status === 'expired') return refused('slot_expired');
+  if (row.status !== 'approved_awaiting_write') return refused('request_not_awaiting_write');
+  if (sub !== row.requesterSub) return refused('not_requester');
+  return { ok: true, row: { ...row, status: 'executing', updatedAt: now } };
+}
+
+/**
+ * Releases an execution claim after a confirmed no-write outcome (a gate refused, or
+ * Infisical answered conflict/not-found before mutating). The slot token is burned; the
+ * requester re-opens a fresh slot inside the original window.
+ */
+export function applyReleaseExecution(input: SecretChangeRow, now: number): Transition {
+  const row = expireIfStale(input, now);
+  if (row.status !== 'executing') return refused('request_not_awaiting_write');
+  return {
+    ok: true,
+    row: {
+      ...row,
+      status: 'approved_awaiting_write',
+      slotTokenHash: null,
+      slotConsumedAt: null,
+      updatedAt: now,
+    },
+  };
 }
 
 export function applyExecuted(
   row: SecretChangeRow,
-  outcome: { blindFingerprint: string | null; infisicalVersion: number | null },
+  outcome: { infisicalVersion: number | null },
   now: number
 ): SecretChangeRow {
   return {
     ...row,
     status: 'executed',
     slotTokenHash: null,
-    blindFingerprint: outcome.blindFingerprint,
     infisicalVersion: outcome.infisicalVersion,
     updatedAt: now,
   };
@@ -170,7 +225,6 @@ export function toView(row: SecretChangeRow): SecretChangeRequestView {
     approver2Sub: row.approver2Sub,
     approvals: (row.approver1Sub === null ? 0 : 1) + (row.approver2Sub === null ? 0 : 1),
     slotExpiresAt: row.slotExpiresAt === null ? null : new Date(row.slotExpiresAt).toISOString(),
-    blindFingerprint: row.blindFingerprint,
     infisicalVersion: row.infisicalVersion,
     failureCode: row.failureCode,
     createdAt: new Date(row.createdAt).toISOString(),

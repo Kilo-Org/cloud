@@ -32,15 +32,27 @@ export class StsSecretCrudError extends Error {
   }
 }
 
+/**
+ * The staff browser session cannot currently mint a UTS token (no handle, an ended
+ * session, or a session UTS refuses). The router maps this to `uts_step_up_required` so
+ * the admin UI sends the staff member through UTS re-authentication (the admin layout's
+ * step-up interstitial / a fresh sign-in) instead of surfacing an unrecoverable conflict;
+ * retrying after re-auth mints a fresh token and the flow continues.
+ */
+export class StsStaffStepUpRequiredError extends Error {
+  constructor() {
+    super('uts_step_up_required');
+  }
+}
+
 async function utsStaffToken(): Promise<string> {
   const auth = await getUserFromAuth({ adminOnly: true });
   const handle = auth.utsBrowserSession?.handle;
-  if (handle === undefined) {
-    throw new StsSecretCrudError({ status: 'identity_rejected' });
-  }
+  if (handle === undefined) throw new StsStaffStepUpRequiredError();
   const setup = browserSessionSetup(undefined, undefined, 'existing');
   if (setup === null) throw new StsSecretCrudError({ status: 'not_configured' });
   const minted = await setup.client.mintAccountToken(handle, { scope: STS_SECRET_CRUD.scope });
+  if (minted.kind === 'invalid_session') throw new StsStaffStepUpRequiredError();
   if (minted.kind !== 'ok') {
     throw new StsSecretCrudError(
       minted.kind === 'retryable'
@@ -66,7 +78,9 @@ export async function callStsSecretCrud(
         : await stsServiceTokenFrom(localIssuer, STS_SECRET_CRUD);
     staffToken = await utsStaffToken();
   } catch (error) {
-    if (error instanceof StsSecretCrudError) throw error;
+    if (error instanceof StsSecretCrudError || error instanceof StsStaffStepUpRequiredError) {
+      throw error;
+    }
     throw new StsSecretCrudError({ status: 'unavailable', retryAfterSeconds: 30 });
   }
 

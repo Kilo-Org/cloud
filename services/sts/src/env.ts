@@ -189,6 +189,21 @@ export const EnvVarsSchema = z.object({
         .map(sub => sub.trim())
         .filter(sub => sub.length > 0)
     ),
+  /**
+   * UTS subjects allowed to use secret CRUD at all (comma list), in addition to the
+   * super-admin approvers. STS checks this itself on every CRUD route, so entitlement never
+   * rests on the web app's staff admission. Empty (with empty super-admins): nobody (fail closed).
+   */
+  SECRET_CRUD_STAFF: z
+    .string()
+    .optional()
+    .default('')
+    .transform(value =>
+      value
+        .split(',')
+        .map(sub => sub.trim())
+        .filter(sub => sub.length > 0)
+    ),
   /** Axiom query token for the delete gate's 30-day zero-read proof; empty fails deletes closed. */
   AXIOM_QUERY_TOKEN: z.string().optional().default(''),
   DO_JURISDICTION: z.enum(['eu', 'none']),
@@ -242,6 +257,8 @@ export type StsConfig = {
   crud: ManagerConfig | null;
   /** UTS subjects on the secret-CRUD super-admin approver allowlist. */
   secretCrudSuperAdmins: readonly string[];
+  /** UTS subjects on the secret-CRUD staff allowlist (approvers are staff too). */
+  secretCrudStaff: readonly string[];
   /** Axiom query token for the delete gate, or null when deletes must fail closed. */
   axiomQueryToken: string | null;
   /** Token-signing key ids never used again and dropped from the key set (emergency removal). */
@@ -278,6 +295,7 @@ export type Env = {
   MINTING_MANAGER_IDENTITY_ID: string;
   CRUD_MANAGER_IDENTITY_ID?: string;
   SECRET_CRUD_SUPER_ADMINS?: string;
+  SECRET_CRUD_STAFF?: string;
   AXIOM_QUERY_TOKEN?: string;
   DO_JURISDICTION: string;
   TOKEN_SIGNING_KIDS_REVOKED: string;
@@ -344,6 +362,7 @@ export function readConfig(env: Env): StsConfig {
         ? null
         : managerConfig(vars, vars.CRUD_MANAGER_IDENTITY_ID, 'crud'),
     secretCrudSuperAdmins: vars.SECRET_CRUD_SUPER_ADMINS,
+    secretCrudStaff: vars.SECRET_CRUD_STAFF,
     axiomQueryToken: vars.AXIOM_QUERY_TOKEN === '' ? null : vars.AXIOM_QUERY_TOKEN,
     revokedTokenKids: vars.TOKEN_SIGNING_KIDS_REVOKED,
     githubAppRelayUrl: vars.GITHUB_APP_RELAY_URL === '' ? null : vars.GITHUB_APP_RELAY_URL,

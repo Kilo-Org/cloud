@@ -61,6 +61,7 @@
     // Self-serve secret CRUD identity + approver allowlist (Step 14); empty = routes answer not_configured / nobody approves.
     "CRUD_MANAGER_IDENTITY_ID": "",
     "SECRET_CRUD_SUPER_ADMINS": "",
+    "SECRET_CRUD_STAFF": "",
     // Durable Objects hold secret material, so production and staging pin them to the EU.
     "DO_JURISDICTION": "eu",
     // Emergency removal of a service-token signing key: comma list of kids (README runbook).
@@ -137,6 +138,7 @@
         // Self-serve secret CRUD identity + approver allowlist (Step 14); empty = routes answer not_configured / nobody approves.
         "CRUD_MANAGER_IDENTITY_ID": "",
         "SECRET_CRUD_SUPER_ADMINS": "",
+        "SECRET_CRUD_STAFF": "",
         "DO_JURISDICTION": "eu",
         "TOKEN_SIGNING_KIDS_REVOKED": "",
         "GITHUB_APP_RELAY_URL": "",
@@ -192,6 +194,7 @@
         // Self-serve secret CRUD identity + approver allowlist (Step 14); empty = routes answer not_configured / nobody approves.
         "CRUD_MANAGER_IDENTITY_ID": "",
         "SECRET_CRUD_SUPER_ADMINS": "",
+        "SECRET_CRUD_STAFF": "",
         // workerd enforces no data residency, so local development keeps objects unscoped.
         "DO_JURISDICTION": "none",
         "TOKEN_SIGNING_KIDS_REVOKED": "",

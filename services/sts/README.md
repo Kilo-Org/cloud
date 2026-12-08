@@ -2887,10 +2887,14 @@ STS is the only side that talks to Infisical EU and the only side that decides i
   neither approver may be the requester, each approver's UTS subject must sit on
   `SECRET_CRUD_SUPER_ADMINS`, and their token must carry a passkey `amr` with `auth_time`
   at most 10 minutes old.
-- The second approval opens a single-use blind-write slot of 15 minutes, bound to the
-  requester; only the slot token's SHA-256 is stored. The requester pastes the value once in
-  the admin page; it transits the BFF in memory, is written to Infisical here, and only its
-  blind SHA-256 fingerprint and the new Infisical version are kept. There is no production
+- Each approval decision also consumes a single-use challenge nonce this object issues for
+  that exact (request, approver) pair and the staff token's `jti`, so an approval cannot be
+  replayed onto another request. The second approval opens a single-use blind-write slot of
+  15 minutes, bound to the requester; only the slot token's SHA-256 is stored, and claiming
+  the slot (or a delete) moves the row to `executing` before any Infisical call. The
+  requester pastes the value once in the admin page; it transits the BFF in memory, is
+  written to Infisical here, and only the new Infisical version is kept — no hash of the
+  value is stored or returned. There is no production
   value-read route anywhere. A delete executes only after re-verifying zero references in the
   live compiled production policies and Infisical `${...}` values, plus a server-side Axiom
   query proving zero deliveries of the key in 720 h (`AXIOM_QUERY_TOKEN`; absent or unreachable
@@ -2909,7 +2913,8 @@ STS is the only side that talks to Infisical EU and the only side that decides i
   refresher's, subject `sts:production:crud`), grant its role read/create/update/delete on
   `/workloads`, `/shared` and `/ci` in both `production` and `dev` with an explicit inverted
   deny on `/ci/minting` and everything below it, set `CRUD_MANAGER_IDENTITY_ID`,
-  `SECRET_CRUD_SUPER_ADMINS` (comma list of UTS subjects) and the `AXIOM_QUERY_TOKEN` secret
+  `SECRET_CRUD_SUPER_ADMINS` and `SECRET_CRUD_STAFF` (comma lists of UTS subjects; STS checks
+  both itself on every route) and the `AXIOM_QUERY_TOKEN` secret
   in `wrangler.jsonc`, deploy, then verify a dev write and a rejected `/ci/minting` request.
 
 ## Infisical setup, per environment

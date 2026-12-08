@@ -1,14 +1,18 @@
 import {
+  SecretNameSchema,
   isMintingFolder,
   type SecretChangeOperation,
   type SecretCrudRefusalReason,
 } from '@kilocode/sts-contracts';
 import type { ManagerEntry } from '../infisical/client';
-import { effectivePolicy, type Policy } from '../policy/schema';
+import { bundleFolder, effectivePolicy, type Policy } from '../policy/schema';
 
 /**
  * The automated production safety gates (Step 14, S5), run in STS against the live compiled
  * policies. Pure functions over the effective production policies so tests need no Worker.
+ * Folder ownership is the resolver's own rule: a policy's secrets live exactly at
+ * `bundleFolder(policy).path` (`/ci/<w>` for GitHub policies, `/workloads/<w>` otherwise);
+ * the two roots are never interchangeable.
  */
 
 export type GateResult = { ok: true } | { ok: false; reason: SecretCrudRefusalReason };
@@ -21,11 +25,6 @@ export function productionPolicies(policies: readonly Policy[]): Policy[] {
     .map(policy => effectivePolicy(policy, 'production'));
 }
 
-function folderWorkload(folder: string): string | null {
-  const match = /^\/(?:workloads|ci)\/([a-z0-9][a-z0-9-]*)$/.exec(folder);
-  return match === null ? null : match[1];
-}
-
 /** Whether `policy` declares `key` as a granted secret name or an approved alias name/target. */
 function declares(policy: Policy, key: string): boolean {
   if (policy.secrets.includes(key)) return true;
@@ -33,11 +32,16 @@ function declares(policy: Policy, key: string): boolean {
   return Object.hasOwn(aliases, key) || Object.values(aliases).includes(key);
 }
 
+/** The one production policy whose own folder is exactly `folder`, or undefined. */
+function folderOwner(policies: readonly Policy[], folder: string): Policy | undefined {
+  return policies.find(policy => bundleFolder(policy).path === folder);
+}
+
 /**
  * Effective-production-policy gate for Create/Update: the key must already be declared in the
- * compiled production policy of the folder's canonical owner (`/workloads/<w>`, `/ci/<w>`), or
- * by any production policy for `/shared`. Undeclared keys are refused — declaring a new secret
- * stays a reviewed policy change. `/ci/minting` is hard-blocked before anything else.
+ * compiled production policy of the folder's canonical owner, or by any production policy for
+ * `/shared`. Undeclared keys are refused — declaring a new secret stays a reviewed policy
+ * change. `/ci/minting` is hard-blocked before anything else.
  */
 export function checkProductionWriteTarget(
   policies: readonly Policy[],
@@ -51,16 +55,15 @@ export function checkProductionWriteTarget(
       ? OK
       : { ok: false, reason: 'undeclared_in_production_policy' };
   }
-  const workload = folderWorkload(folder);
-  if (workload === null) return { ok: false, reason: 'folder_not_canonical_owner' };
-  const owner = effective.find(policy => policy.workload === workload);
+  const owner = folderOwner(effective, folder);
   if (owner === undefined) return { ok: false, reason: 'folder_not_canonical_owner' };
   return declares(owner, key) ? OK : { ok: false, reason: 'undeclared_in_production_policy' };
 }
 
 /**
- * Delete gate, policy half: zero references across every effective production policy — granted
- * names of the owning workload, any grant of the name for `/shared`, and alias names/targets.
+ * Delete gate, policy half: zero references across every effective production policy — for
+ * `/shared`, any grant or alias target naming the key; for an own folder, that owner's
+ * grants and alias names.
  */
 export function checkZeroPolicyRefs(
   policies: readonly Policy[],
@@ -69,37 +72,74 @@ export function checkZeroPolicyRefs(
 ): GateResult {
   if (isMintingFolder(folder)) return { ok: false, reason: 'minting_folder_blocked' };
   const effective = productionPolicies(policies);
-  const workload = folderWorkload(folder);
-  for (const policy of effective) {
-    const aliases = policy.aliases ?? {};
-    if (Object.values(aliases).includes(key) && folder === '/shared') {
-      return { ok: false, reason: 'still_referenced_in_policy' };
-    }
-    if (folder === '/shared') {
-      if (policy.secrets.includes(key)) {
-        return { ok: false, reason: 'still_referenced_in_policy' };
-      }
-    } else if (policy.workload === workload) {
-      if (policy.secrets.includes(key) || Object.hasOwn(aliases, key)) {
-        return { ok: false, reason: 'still_referenced_in_policy' };
-      }
-    }
+  if (folder === '/shared') {
+    return effective.some(policy => declares(policy, key))
+      ? { ok: false, reason: 'still_referenced_in_policy' }
+      : OK;
   }
-  return OK;
+  const owner = folderOwner(effective, folder);
+  if (owner === undefined) return OK;
+  const aliases = owner.aliases ?? {};
+  return owner.secrets.includes(key) || Object.hasOwn(aliases, key)
+    ? { ok: false, reason: 'still_referenced_in_policy' }
+    : OK;
 }
 
-/** Delete gate, Infisical half: no other secret value references this key via `${...}` syntax. */
+/**
+ * Delete gate, Infisical half: no other secret value references this key in any form the
+ * bundle resolver or Infisical itself expands — the resolver's whole-value
+ * `${<envSlug>.shared.KEY}` form, plus bare `${KEY}` and path forms. Any mention counts:
+ * deletion must be safe even where a reference would currently be refused at serve time.
+ */
 export function referencedByInfisicalValue(
   entries: readonly ManagerEntry[],
   folder: string,
-  key: string
+  key: string,
+  environmentSlug: string
 ): boolean {
-  const needles = [`\${${key}}`, `\${${folder}/${key}}`];
+  const needles = [
+    `\${${environmentSlug}.shared.${key}}`,
+    `.shared.${key}}`,
+    `\${${key}}`,
+    `\${${folder}/${key}}`,
+    `\${${folder}.${key}}`,
+  ];
   return entries.some(
     entry =>
       !(entry.path === folder && entry.name === key) &&
+      entry.value.includes('${') &&
       needles.some(needle => entry.value.includes(needle))
   );
+}
+
+/**
+ * Production write-value validation against the bundle resolver's reference rules
+ * (`bundle/resolve.ts`): a plain value is always fine; a value containing `${` is served
+ * only as the exact whole-value reference `${<envSlug>.shared.TARGET}` from a workload or
+ * CI folder (never `/shared` itself), where TARGET is the alias the owning policy approves
+ * for this key and a plain `/shared/TARGET` row exists. Anything else would be refused at
+ * bundle serve time, so it is refused here before it can be committed.
+ */
+export function checkProductionValue(
+  policies: readonly Policy[],
+  sharedEntries: readonly ManagerEntry[],
+  params: { folder: string; key: string; value: string; environmentSlug: string }
+): GateResult {
+  if (!params.value.includes('${')) return OK;
+  const invalid: GateResult = { ok: false, reason: 'invalid_reference_value' };
+  const prefix = `\${${params.environmentSlug}.shared.`;
+  if (!params.value.startsWith(prefix) || !params.value.endsWith('}')) return invalid;
+  if (params.folder === '/shared') return invalid;
+  const parsed = SecretNameSchema.safeParse(params.value.slice(prefix.length, -1));
+  if (!parsed.success) return invalid;
+  const target = parsed.data;
+  const owner = folderOwner(productionPolicies(policies), params.folder);
+  if (owner === undefined) return invalid;
+  if ((owner.aliases ?? {})[params.key] !== target) return invalid;
+  const canonical = sharedEntries.some(
+    entry => entry.path === '/shared' && entry.name === target && !entry.value.includes('${')
+  );
+  return canonical ? OK : invalid;
 }
 
 export async function sha256Hex(value: string): Promise<string> {
@@ -110,7 +150,7 @@ export async function sha256Hex(value: string): Promise<string> {
 /**
  * In-memory blind-hash dedup: the SHA-256 of the candidate value against every `/shared`
  * value's SHA-256, all inside this call. Returns the `/shared` key it duplicates, or null.
- * The candidate value itself is never stored, logged or returned.
+ * Neither hash is stored, logged or returned.
  */
 export async function duplicateOfShared(
   entries: readonly ManagerEntry[],

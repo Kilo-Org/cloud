@@ -234,6 +234,7 @@ const WEB_PRODUCTION_AUDIENCES = [
   'git-token-service',
   'github-egress-rest',
   'github-egress-git',
+  'sts',
 ];
 const WEB_PRODUCTION_SCOPES = [
   ...WEB_BASE_SCOPES,
@@ -305,6 +306,7 @@ const WEB_PRODUCTION_SCOPES = [
   'git-token-service:bitbucket.webhooks.delete',
   'github-egress-rest:web',
   'github-egress-git:web',
+  'sts:secret-crud',
 ];
 
 /** The shipped ai-gateway policy's audiences and scopes in production. */
@@ -2010,6 +2012,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'git-token-service:bitbucket.pull-request.read': ['web'],
     'git-token-service:bitbucket.webhooks.ensure': ['web'],
     'git-token-service:bitbucket.webhooks.delete': ['web'],
+    'sts:secret-crud': ['web'],
   };
   /** The Workers that send C1 tokens over a production-only worker binding. */
   const ACTIVATED = [

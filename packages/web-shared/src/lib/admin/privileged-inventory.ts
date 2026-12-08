@@ -1491,6 +1491,11 @@ export const TARGET_ID_FIELD_BY_ADMIN_PROCEDURE: Record<string, string | null> =
   'admin.internalBotUsers.provisionCiBots': null,
   'admin.internalBotUsers.ensureInternalBot': 'bot',
   'admin.salesDemo.reset': 'organizationId',
+  'admin.secrets.approve': 'requestId',
+  'admin.secrets.reject': 'requestId',
+  'admin.secrets.openSlot': 'requestId',
+  'admin.secrets.executeWrite': 'requestId',
+  'admin.secrets.executeDelete': 'requestId',
   'admin.ossSponsorship.addExistingOrgToOss': 'organizationId',
   'admin.supportAccess.request': 'organizationId',
   'admin.supportAccess.emergencyIssue': 'organizationId',
@@ -1523,6 +1528,7 @@ const TARGET_KIND_BY_INPUT_FIELD: Record<string, PrivilegedTargetKind> = {
   kilo_user_id: 'user',
   organizationId: 'organization',
   note_id: 'none',
+  requestId: 'none',
   bot: 'none',
 };
 

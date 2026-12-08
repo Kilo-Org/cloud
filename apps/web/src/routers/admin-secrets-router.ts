@@ -1,8 +1,10 @@
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import {
+  STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
   STS_SECRET_CRUD_APPROVE_PATH,
   STS_SECRET_CRUD_DEV_DELETE_PATH,
+  STS_SECRET_CRUD_DEV_EXPORT_PATH,
   STS_SECRET_CRUD_DEV_LIST_PATH,
   STS_SECRET_CRUD_DEV_READ_PATH,
   STS_SECRET_CRUD_DEV_WRITE_PATH,
@@ -18,6 +20,7 @@ import {
   SecretChangeReasonCodeSchema,
   SecretFolderSchema,
   SecretKeySchema,
+  SecretValueSchema,
   TicketRefSchema,
   type SecretCrudPath,
   type SecretCrudResult,
@@ -25,7 +28,11 @@ import {
 import { recordAdminAction } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { superadminProcedure } from '@/lib/trpc/admin-procedures';
-import { StsSecretCrudError, callStsSecretCrud } from '@/lib/admin-secrets/sts-secret-crud-client';
+import {
+  StsSecretCrudError,
+  StsStaffStepUpRequiredError,
+  callStsSecretCrud,
+} from '@/lib/admin-secrets/sts-secret-crud-client';
 
 /**
  * `/admin/secrets` BFF (Step 14). Thin proxy: staff admission (SSO, network allowlist,
@@ -43,10 +50,16 @@ async function call(
   try {
     return await callStsSecretCrud(path, body);
   } catch (error) {
+    if (error instanceof StsStaffStepUpRequiredError) {
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'uts_step_up_required' });
+    }
     if (error instanceof StsSecretCrudError) {
       const { result } = error;
       if (result.status === 'refused') {
-        throw new TRPCError({ code: 'CONFLICT', message: result.reason });
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: result.reason === 'step_up_stale' ? 'uts_step_up_required' : result.reason,
+        });
       }
       if (result.status === 'identity_rejected') {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'identity_rejected' });
@@ -58,6 +71,22 @@ async function call(
     }
     throw error;
   }
+}
+
+/**
+ * One approval decision = one STS-issued single-use challenge for this exact request,
+ * then the decision carrying its nonce. A captured approval call cannot be replayed
+ * onto another request: STS consumes the nonce and the staff token's `jti` atomically.
+ */
+async function approveOrReject(
+  path: typeof STS_SECRET_CRUD_APPROVE_PATH | typeof STS_SECRET_CRUD_REJECT_PATH,
+  input: { requestId: string }
+): Promise<SecretCrudResult> {
+  const challenge = await call(STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH, input);
+  if (challenge.status !== 'ok' || challenge.approvalNonce === undefined) {
+    throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'unavailable' });
+  }
+  return call(path, { ...input, approvalNonce: challenge.approvalNonce });
 }
 
 const TargetInput = z.strictObject({ folder: SecretFolderSchema, key: SecretKeySchema });
@@ -117,7 +146,7 @@ export const adminSecretsRouter = createTRPCRouter({
     .meta({ adminAudit: { kind: 'handler', actions: ['secret_change.approved'] } })
     .input(RequestIdInput)
     .mutation(async ({ input, ctx }) => {
-      const result = await call(STS_SECRET_CRUD_APPROVE_PATH, input);
+      const result = await approveOrReject(STS_SECRET_CRUD_APPROVE_PATH, input);
       if (result.status !== 'ok' || result.request === undefined) {
         throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'unavailable' });
       }
@@ -140,7 +169,7 @@ export const adminSecretsRouter = createTRPCRouter({
     .meta({ adminAudit: { kind: 'handler', actions: ['secret_change.rejected'] } })
     .input(RequestIdInput)
     .mutation(async ({ input, ctx }) => {
-      const result = await call(STS_SECRET_CRUD_REJECT_PATH, input);
+      const result = await approveOrReject(STS_SECRET_CRUD_REJECT_PATH, input);
       if (result.status !== 'ok' || result.request === undefined) {
         throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'unavailable' });
       }
@@ -180,10 +209,7 @@ export const adminSecretsRouter = createTRPCRouter({
       z.strictObject({
         requestId: z.uuid(),
         slotToken: z.string().min(32).max(128),
-        value: z
-          .string()
-          .min(1)
-          .max(32 * 1024),
+        value: SecretValueSchema,
         acknowledgeDuplicateOfShared: z.boolean(),
       })
     )
@@ -250,15 +276,32 @@ export const adminSecretsRouter = createTRPCRouter({
       return { value: result.value ?? '', version: result.version ?? 0 };
     }),
 
+  devExport: adminProcedure
+    .meta({ adminAudit: { kind: 'handler', actions: ['secret_crud.dev_reveal'] } })
+    .input(z.strictObject({ folder: SecretFolderSchema }))
+    .mutation(async ({ input, ctx }) => {
+      const result = await call(STS_SECRET_CRUD_DEV_EXPORT_PATH, {
+        environment: 'dev',
+        folder: input.folder,
+      });
+      if (result.status !== 'ok') {
+        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'unavailable' });
+      }
+      await recordAdminAction(ctx, {
+        action: 'secret_crud.dev_reveal',
+        target: { type: 'other', id: input.folder },
+        message: 'Exported dev secrets for one folder',
+        metadata: { folder: input.folder, count: result.entries?.length ?? 0 },
+      });
+      return { entries: result.entries ?? [] };
+    }),
+
   devWrite: adminProcedure
     .meta({ adminAudit: { kind: 'handler', actions: ['secret_crud.dev_write'] } })
     .input(
       TargetInput.extend({
         operation: z.enum(['create', 'update']),
-        value: z
-          .string()
-          .min(1)
-          .max(32 * 1024),
+        value: SecretValueSchema,
       })
     )
     .mutation(async ({ input, ctx }) => {

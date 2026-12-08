@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState, type CSSProperties } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import AdminPage from '@/app/admin/components/AdminPage';
@@ -83,12 +83,63 @@ export default function AdminSecretsPage() {
   );
 }
 
+/**
+ * Multiline-safe secret editor: a textarea (password inputs strip newlines, which would
+ * corrupt PEM keys), masked with `-webkit-text-security` so it reads as dots while typing.
+ * Dev may reveal while editing; the production blind write never reveals.
+ */
+function MaskedSecretTextarea(props: {
+  value: string;
+  onChange: (value: string) => void;
+  placeholder: string;
+  label: string;
+  allowReveal?: boolean;
+}) {
+  const [show, setShow] = useState(false);
+  const masked = !(props.allowReveal === true && show);
+  return (
+    <div className="flex flex-col gap-1">
+      <textarea
+        value={props.value}
+        onChange={e => props.onChange(e.target.value)}
+        placeholder={props.placeholder}
+        aria-label={props.label}
+        rows={3}
+        autoComplete="off"
+        spellCheck={false}
+        className="rounded-md border px-2 py-2 font-mono text-sm"
+        style={{ WebkitTextSecurity: masked ? 'disc' : 'none' } as CSSProperties}
+      />
+      {props.allowReveal === true ? (
+        <label className="flex gap-2 text-xs">
+          <input type="checkbox" checked={show} onChange={e => setShow(e.target.checked)} />
+          Show while editing
+        </label>
+      ) : null}
+    </div>
+  );
+}
+
+/** One dotenv-safe `KEY=value` line: bare when safe, double-quoted with escapes otherwise. */
+function dotenvLine(key: string, value: string): string {
+  if (/^[A-Za-z0-9_./:@%+-]*$/.test(value)) return `${key}=${value}`;
+  const escaped = value
+    .replaceAll('\\', '\\\\')
+    .replaceAll('"', '\\"')
+    .replaceAll('$', '\\$')
+    .replaceAll('`', '\\`')
+    .replace(/\r\n|\r|\n/g, '\\n');
+  return `${key}="${escaped}"`;
+}
+
 function DevTab({ onChanged }: { onChanged: () => void }) {
   const trpc = useTRPC();
   const [folder, setFolder] = useState('/workloads/web');
   const [key, setKey] = useState('');
   const [value, setValue] = useState('');
   const [revealed, setRevealed] = useState<string | null>(null);
+  const [exportFolder, setExportFolder] = useState<string | null>(null);
+  const [exported, setExported] = useState<string | null>(null);
 
   const list = useQuery(trpc.admin.secrets.devList.queryOptions());
   const write = useMutation(
@@ -117,8 +168,18 @@ function DevTab({ onChanged }: { onChanged: () => void }) {
     })
   );
 
+  const exportSecrets = useMutation(
+    trpc.admin.secrets.devExport.mutationOptions({
+      onSuccess: data =>
+        setExported(data.entries.map(entry => dotenvLine(entry.key, entry.value)).join('\n')),
+      onError: error => toast.error(errorMessage(error)),
+    })
+  );
+
   const secrets = list.data?.secrets ?? [];
-  const envSnippet = secrets.map(secret => `${secret.key}=`).join('\n');
+  const folders = [...new Set(secrets.map(secret => secret.folder))].sort();
+  const selectedExportFolder =
+    exportFolder !== null && folders.includes(exportFolder) ? exportFolder : folders[0];
 
   return (
     <div className="flex flex-col gap-4">
@@ -142,13 +203,12 @@ function DevTab({ onChanged }: { onChanged: () => void }) {
           placeholder="MY_SECRET"
           aria-label="Key"
         />
-        <Input
+        <MaskedSecretTextarea
           value={value}
-          onChange={e => setValue(e.target.value)}
+          onChange={setValue}
           placeholder="Value"
-          type="password"
-          autoComplete="off"
-          aria-label="Value"
+          label="Value"
+          allowReveal
         />
         <Button type="submit" disabled={write.isPending || key === '' || value === ''}>
           Create / update
@@ -208,14 +268,39 @@ function DevTab({ onChanged }: { onChanged: () => void }) {
         </div>
       ) : null}
       {secrets.length > 0 ? (
-        <div>
+        <div className="flex flex-col gap-2">
           <h3 className="font-semibold">.env.local export (dev only)</h3>
-          <pre className="rounded-md border p-3 font-mono text-xs whitespace-pre-wrap">
-            {envSnippet}
-          </pre>
-          <p className="text-xs">
-            Keys only above; reveal a value to copy it into your local file.
-          </p>
+          <div className="flex gap-2">
+            <select
+              value={selectedExportFolder ?? ''}
+              onChange={e => setExportFolder(e.target.value)}
+              aria-label="Export folder"
+              className="rounded-md border px-2 py-2"
+            >
+              {folders.map(folderName => (
+                <option key={folderName} value={folderName}>
+                  {folderName}
+                </option>
+              ))}
+            </select>
+            <Button
+              type="button"
+              disabled={selectedExportFolder === undefined || exportSecrets.isPending}
+              onClick={() => {
+                if (selectedExportFolder !== undefined) {
+                  exportSecrets.mutate({ folder: selectedExportFolder });
+                }
+              }}
+            >
+              Export real values
+            </Button>
+          </div>
+          {exported !== null ? (
+            <pre className="rounded-md border p-3 font-mono text-xs whitespace-pre-wrap">
+              {exported}
+            </pre>
+          ) : null}
+          <p className="text-xs">Dev values only — never commit an exported file.</p>
         </div>
       ) : null}
     </div>
@@ -233,6 +318,12 @@ function ProdTab({ onChanged }: { onChanged: () => void }) {
   const [slotRequestId, setSlotRequestId] = useState<string | null>(null);
   const [blindValue, setBlindValue] = useState('');
   const [ackDuplicate, setAckDuplicate] = useState(false);
+
+  // The draft belongs to one target: a new slot (or a different request) starts empty.
+  useEffect(() => {
+    setBlindValue('');
+    setAckDuplicate(false);
+  }, [slotRequestId]);
 
   const list = useQuery(trpc.admin.secrets.prodList.queryOptions());
   const requests = useQuery(trpc.admin.secrets.listRequests.queryOptions());
@@ -432,13 +523,18 @@ function ProdTab({ onChanged }: { onChanged: () => void }) {
             <strong>
               Blind write — value is sent once to STS and never stored or shown again.
             </strong>
-            <Input
+            <p className="font-mono text-sm">
+              Target:{' '}
+              {pending.find(request => request.id === slotRequestId) !== undefined
+                ? `${pending.find(request => request.id === slotRequestId)?.folder}/${pending.find(request => request.id === slotRequestId)?.key}`
+                : 'unknown'}{' '}
+              · request {slotRequestId}
+            </p>
+            <MaskedSecretTextarea
               value={blindValue}
-              onChange={e => setBlindValue(e.target.value)}
-              type="password"
-              autoComplete="off"
+              onChange={setBlindValue}
               placeholder="Paste the secret value"
-              aria-label="Secret value"
+              label="Secret value"
             />
             <label className="flex gap-2 text-sm">
               <input

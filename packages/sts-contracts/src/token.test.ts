@@ -429,6 +429,7 @@ describe('STS scope registry', () => {
           'cloud-agent-next:org-pending-interactions.forward',
         ],
       },
+      sts: { scopes: ['sts:secret-crud'] },
     });
     expect(STS_RESERVED_SCOPES).toEqual(['canary:denied-probe']);
     expect(isRegisteredStsScope('web', 'web:sts.canary')).toBe(true);

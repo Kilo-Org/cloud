@@ -137,6 +137,7 @@ export async function handleSecretCrudRequest(params: {
     ledger: getSecretCrudStub(env, config),
     policies: params.policies.forEnvironment('production'),
     superAdmins: config.secretCrudSuperAdmins,
+    staff: config.secretCrudStaff,
     axiomToken: config.axiomQueryToken,
   });
   return json(result);

@@ -24,27 +24,44 @@ const SecretSchema = z.object({
   type: z.string(),
   secretPath: z.string().optional(),
   secretValueHidden: z.boolean(),
-  updatedAt: z.string().optional(),
 });
 
 const ListResponseSchema = z.object({ secrets: z.array(SecretSchema) });
 
 const NotFoundSchema = z.object({ error: z.string() });
 
-/** One secret as the manager stores it in one folder. */
+/** One secret as the manager stores it in one folder. This exact shape is sealed into folder
+ * snapshots (`FolderCopySchema` is strict), so CRUD-only fields must never join it. */
 export type ManagerEntry = {
   path: string;
   name: string;
   id: string;
   version: number;
   value: string;
-  updatedAt?: string | null;
 };
 
 export type FolderRead =
   | { status: 'fresh'; entries: ManagerEntry[]; hidden: number; etag: string | null }
   | { status: 'not_modified' }
   | { status: 'unreachable'; detail: string; retryAfterMs: number | null };
+
+/** A CRUD-only entry: `updatedAt` exists only on this projection, never on snapshot entries. */
+export type CrudEntry = ManagerEntry & { updatedAt: string | null };
+
+export type CrudFolderRead =
+  | { status: 'fresh'; entries: CrudEntry[]; hidden: number }
+  | { status: 'unreachable'; detail: string };
+
+export type CrudMetadata = {
+  folder: string;
+  key: string;
+  version: number;
+  updatedAt: string | null;
+};
+
+export type CrudMetadataRead =
+  | { status: 'fresh'; secrets: CrudMetadata[]; hidden: number }
+  | { status: 'unreachable'; detail: string };
 
 /** Outcome of one secret-CRUD write or delete; values never ride along. */
 export type CrudWriteResult =
@@ -53,9 +70,66 @@ export type CrudWriteResult =
   | { status: 'not_found' }
   | { status: 'unreachable'; detail: string };
 
-const CrudWriteResponseSchema = z.looseObject({
-  secret: z.looseObject({ version: z.number().int().nonnegative() }).optional(),
+const CrudSecretSchema = z.looseObject({
+  id: z.string().min(1),
+  secretKey: z.string().min(1),
+  secretValue: z.string().optional(),
+  version: z.number().int().nonnegative(),
+  type: z.string(),
+  secretPath: z.string().optional(),
+  secretValueHidden: z.boolean().optional(),
+  updatedAt: z.string().optional(),
 });
+
+const CrudListResponseSchema = z.looseObject({ secrets: z.array(CrudSecretSchema) });
+
+/** A completed mutation answers the written secret; anything else (approval, pending) refuses. */
+const CrudWriteResponseSchema = z.looseObject({
+  secret: z.looseObject({
+    id: z.string().min(1),
+    version: z.number().int().positive(),
+  }),
+});
+
+const CRUD_READ_MAX_BYTES = 8 * 1024 * 1024;
+const CRUD_METADATA_MAX_BYTES = 4 * 1024 * 1024;
+const CRUD_MUTATION_MAX_BYTES = 64 * 1024;
+
+/** Reads a JSON body only up to `limit` bytes; null on overflow or invalid JSON (never partial). */
+async function readCappedJson(response: Response, limit: number): Promise<unknown> {
+  const declared = Number(response.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > limit) {
+    await response.body?.cancel();
+    return null;
+  }
+  // The Workers lib types `body` as an unparameterized stream; the bytes are what we read.
+  const body = response.body as ReadableStream<Uint8Array> | null;
+  const reader = body?.getReader();
+  if (reader === undefined) return null;
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > limit) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  try {
+    return JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    return null;
+  }
+}
 
 /** Tokens are reused until this long before they expire (design 4.2: they live 10 minutes). */
 const TOKEN_EXPIRY_MARGIN_MS = 60_000;
@@ -199,25 +273,114 @@ export class InfisicalClient {
   }
 
   /**
-   * Reads every CRUD root (`/workloads`, `/shared`, `/ci`) of one environment for secret CRUD.
-   * `/ci/minting` entries are dropped by `performRead` as on every non-minting read.
+   * Reads the full in-scope CRUD inventory of one environment: every root (`/workloads`,
+   * `/shared`, `/ci`, recursively) plus top-level `/` entries. `/ci/minting` is dropped here
+   * as on every non-minting read. CRUD-only path: capped bodies, `updatedAt` projection, and
+   * no contact with the snapshot entry shape `performRead` seals.
    */
-  async readAllForCrud(environmentSlug: string): Promise<FolderRead> {
-    try {
-      const entries: ManagerEntry[] = [];
-      let hidden = 0;
-      for (const root of ['/workloads', '/shared', '/ci'] as const) {
-        const read = await this.performRead(root, true, null, environmentSlug);
-        if (read.status !== 'fresh') {
-          return { status: 'unreachable', detail: 'manager answered 304', retryAfterMs: null };
-        }
-        entries.push(...read.entries);
-        hidden += read.hidden;
+  async readAllForCrud(environmentSlug: string): Promise<CrudFolderRead> {
+    const entries: CrudEntry[] = [];
+    let hidden = 0;
+    for (const [folder, recursive] of [
+      ['/workloads', true],
+      ['/shared', true],
+      ['/ci', true],
+      ['/', false],
+    ] as const) {
+      const read = await this.performCrudRead(folder, recursive, environmentSlug, true);
+      if (read.status !== 'fresh') return read;
+      entries.push(...read.entries);
+      hidden += read.hidden;
+    }
+    return { status: 'fresh', entries, hidden };
+  }
+
+  /** Reads one folder's own rows (no recursion) for a single-target CRUD route. */
+  async readFolderForCrud(environmentSlug: string, folder: string): Promise<CrudFolderRead> {
+    return this.performCrudRead(folder, false, environmentSlug, true);
+  }
+
+  /** Metadata-only inventory: values are never fetched (`viewSecretValue=false`). */
+  async listMetadataForCrud(environmentSlug: string): Promise<CrudMetadataRead> {
+    const secrets: CrudMetadata[] = [];
+    let hidden = 0;
+    for (const [folder, recursive] of [
+      ['/workloads', true],
+      ['/shared', true],
+      ['/ci', true],
+      ['/', false],
+    ] as const) {
+      const read = await this.performCrudRead(folder, recursive, environmentSlug, false);
+      if (read.status !== 'fresh') return read;
+      hidden += read.hidden;
+      for (const entry of read.entries) {
+        secrets.push({
+          folder: entry.path,
+          key: entry.name,
+          version: entry.version,
+          updatedAt: entry.updatedAt,
+        });
       }
-      return { status: 'fresh', entries, hidden, etag: null };
+    }
+    return { status: 'fresh', secrets, hidden };
+  }
+
+  private async performCrudRead(
+    folder: string,
+    recursive: boolean,
+    environmentSlug: string,
+    viewValues: boolean
+  ): Promise<CrudFolderRead> {
+    try {
+      const token = await this.login();
+      const url = new URL(`${this.config.baseUrl}/api/v4/secrets`);
+      url.searchParams.set('projectId', this.config.projectId);
+      url.searchParams.set('environment', environmentSlug);
+      url.searchParams.set('secretPath', folder);
+      url.searchParams.set('recursive', String(recursive));
+      url.searchParams.set('expandSecretReferences', 'false');
+      url.searchParams.set('includeImports', 'false');
+      url.searchParams.set('viewSecretValue', String(viewValues));
+      const response = await managerFetch(url, {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      const limit = viewValues ? CRUD_READ_MAX_BYTES : CRUD_METADATA_MAX_BYTES;
+      if (response.status === 404) {
+        const body = NotFoundSchema.safeParse(await readCappedJson(response, limit));
+        if (body.success && body.data.error === 'SecretPathNotFound') {
+          return { status: 'fresh', entries: [], hidden: 0 };
+        }
+        throw new ManagerUnreachableError('manager crud read failed with status 404', null);
+      }
+      if (response.status === 401 || response.status === 403) this.token = null;
+      if (!response.ok) throw unreachableFor(response, 'crud read');
+      const parsed = CrudListResponseSchema.safeParse(await readCappedJson(response, limit));
+      if (!parsed.success) {
+        throw new ManagerUnreachableError('manager crud read response did not match', null);
+      }
+      const entries: CrudEntry[] = [];
+      let hidden = 0;
+      for (const secret of parsed.data.secrets) {
+        const path = (secret.secretPath ?? folder).replace(/(.)\/+$/, '$1');
+        if (path === MINTING_FOLDER || path.startsWith(`${MINTING_FOLDER}/`)) continue;
+        if (secret.type !== 'shared') continue;
+        if (secret.secretValueHidden === true) {
+          hidden += 1;
+          if (viewValues) continue;
+        }
+        entries.push({
+          path,
+          name: secret.secretKey,
+          id: secret.id,
+          version: secret.version,
+          value: viewValues ? (secret.secretValue ?? '') : '',
+          updatedAt: secret.updatedAt ?? null,
+        });
+      }
+      return { status: 'fresh', entries, hidden };
     } catch (error) {
       if (error instanceof ManagerUnreachableError) {
-        return { status: 'unreachable', detail: error.detail, retryAfterMs: error.retryAfterMs };
+        return { status: 'unreachable', detail: error.detail };
       }
       throw error;
     }
@@ -266,8 +429,15 @@ export class InfisicalClient {
       if (response.status === 404) return { status: 'not_found' };
       if (response.status === 409) return { status: 'conflict' };
       if (!response.ok) throw unreachableFor(response, 'crud write');
-      const parsed = CrudWriteResponseSchema.safeParse(await response.json().catch(() => ({})));
-      return { status: 'ok', version: parsed.success ? (parsed.data.secret?.version ?? 0) : 0 };
+      const body: unknown = await readCappedJson(response, CRUD_MUTATION_MAX_BYTES);
+      if (typeof body === 'object' && body !== null && 'approval' in body) {
+        throw new ManagerUnreachableError('manager mutation requires approval', null);
+      }
+      const parsed = CrudWriteResponseSchema.safeParse(body);
+      if (!parsed.success) {
+        throw new ManagerUnreachableError('manager mutation response did not confirm', null);
+      }
+      return { status: 'ok', version: parsed.data.secret.version };
     } catch (error) {
       if (error instanceof ManagerUnreachableError) {
         return { status: 'unreachable', detail: error.detail };
@@ -279,13 +449,12 @@ export class InfisicalClient {
   private async performRead(
     folder: string,
     recursive: boolean,
-    ifNoneMatch: string | null,
-    environmentSlug: string = this.config.environmentSlug
+    ifNoneMatch: string | null
   ): Promise<FolderRead> {
     const token = await this.login();
     const url = new URL(`${this.config.baseUrl}/api/v4/secrets`);
     url.searchParams.set('projectId', this.config.projectId);
-    url.searchParams.set('environment', environmentSlug);
+    url.searchParams.set('environment', this.config.environmentSlug);
     url.searchParams.set('secretPath', folder);
     url.searchParams.set('recursive', String(recursive));
     url.searchParams.set('expandSecretReferences', 'false');
@@ -333,7 +502,6 @@ export class InfisicalClient {
         id: secret.id,
         version: secret.version,
         value: secret.secretValue,
-        updatedAt: secret.updatedAt ?? null,
       });
     }
     return { status: 'fresh', entries, hidden, etag: response.headers.get('etag') };

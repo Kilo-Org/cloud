@@ -1006,6 +1006,7 @@ describe('GitHubUserAuthorizationService.getUserAccessToken', () => {
 
   it('refuses the STS release when the live generation carries a grant row', async () => {
     vi.stubGlobal('fetch', vi.fn());
+    database.rows = [{ ...makeRow(), connection_generation: 'generation_1' }];
     database.grantRows = [{ id: 'grant_1' }];
 
     const result = await makeService().getUserAccessToken('user_1', { op: 'fetch' });

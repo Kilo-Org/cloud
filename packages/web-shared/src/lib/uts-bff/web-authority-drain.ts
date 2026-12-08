@@ -19,7 +19,6 @@ import { webAuthorityTransportConfig } from './web-authority-transport';
 import { webAccountCopyEnabled } from './account-import-config';
 import {
   isSubjectOperation,
-  heldEffectPayloads,
   webAuthorityEnabled,
   webAuthorityPayloads,
 } from './web-authority-events';
@@ -63,28 +62,16 @@ function knownKind(kind: string): kind is keyof typeof webAuthorityPayloads {
   return Object.hasOwn(webAuthorityPayloads, kind);
 }
 
-/**
- * The hold transport replays a membership effect a previous release committed into a durable
- * intent, so it opts in to that one retired payload. Every other caller keeps it out: the ordinary
- * outbox discards retired rows before they are claimed.
- */
-export function createWebAuthoritySender(
-  {
-    issuer,
-    mint,
-  }: {
-    issuer: string;
-    mint: (scope: WebAuthorityScope) => Promise<string>;
-  },
-  { replayHeldEffects = false }: { replayHeldEffects?: boolean } = {}
-): WebAuthoritySender {
+export function createWebAuthoritySender({
+  issuer,
+  mint,
+}: {
+  issuer: string;
+  mint: (scope: WebAuthorityScope) => Promise<string>;
+}): WebAuthoritySender {
   return async (row, signal) => {
     const { kind, operation_id, source_version } = row;
-    const payload = knownKind(kind)
-      ? webAuthorityPayloads[kind].safeParse(row.body)
-      : replayHeldEffects && Object.hasOwn(heldEffectPayloads, kind)
-        ? heldEffectPayloads[kind as keyof typeof heldEffectPayloads].safeParse(row.body)
-        : undefined;
+    const payload = knownKind(kind) ? webAuthorityPayloads[kind].safeParse(row.body) : undefined;
     if (
       !payload?.success ||
       !SourceVersionSchema.safeParse(source_version).success ||

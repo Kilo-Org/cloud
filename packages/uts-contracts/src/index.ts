@@ -18,7 +18,6 @@ export * from './metadata';
 export * from './native-signin';
 export * from './oauth';
 export * from './org-pending-interactions';
-export * from './organization-authority-holds';
 export * from './orgs';
 export * from './preview-session';
 export * from './revocation';

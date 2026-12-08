@@ -505,8 +505,8 @@ async function main() {
     if (response.status !== 200) throw new Error(`timed refresh answered ${response.status}`);
   }
   const grants = identityStoreGrants(store, {
-    orgs: devOrgsDirectory(appUrl, { waitUntil: () => {} }),
-    sso: devSsoAuthority(appUrl, { waitUntil: () => {} }),
+    orgs: devOrgsDirectory(),
+    sso: devSsoAuthority(),
   });
   const statement: number[] = [];
   const grantId = (

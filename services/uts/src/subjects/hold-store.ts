@@ -131,8 +131,6 @@ async function prepare(
     return refuse('version_conflict');
   }
   const accountExists = (await lockAccount(tx, subject, 'update')).length !== 0;
-  if (!accountExists && effects.some(effect => effect.kind === 'membership'))
-    return refuse('membership_not_ready');
   const {
     rows: [prepared],
   } = await tx.execute<{ digest: Buffer }>(sql`

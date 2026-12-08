@@ -21,7 +21,7 @@ import {
 } from '../../src/grants/store';
 import { refreshThirdParty } from '../../src/grants/third-party-refresh';
 import { identityStoreSignIn, type SignInStore } from '../../src/signin/store';
-import { devOrgsDirectory } from '../../src/sso-authority/dev-resolver';
+import { devOrgsDirectory, setDevOrganizations } from '../../src/sso-authority/dev-resolver';
 import { selectedOrganizationMcpCurrent } from '../../src/subjects/selected-organization-mcp';
 import { withdrawConsent } from '../../src/third-party/consent-store';
 import { type ThirdPartyStore, identityStoreThirdParty } from '../../src/third-party/store';
@@ -1556,26 +1556,35 @@ describe('selected organization MCP delegation', () => {
 });
 
 describe('the development organization directory', () => {
-  it('labels an organization with no policy row as off', async () => {
+  it('lists a member organization with its fixture policy', async () => {
     const accountId = await insertAccount(owner);
     const offOrg = randomUUID();
     const requiredOrg = randomUUID();
-    await owner.query(
-      `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version)
-       VALUES ($1, $2, 'member', 1), ($3, $2, 'admin', 1)`,
-      [offOrg, accountId, requiredOrg]
-    );
-    await owner.query(
-      `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version)
-       VALUES ($1, 'required', 1)`,
-      [requiredOrg]
-    );
-    const list = await devOrgsDirectory(db.url('uts_app_a'), {
-      waitUntil: promise => void promise,
-    })({ appUserId: accountId });
-    if (list.outcome !== 'ok') throw new Error(`expected a list, got ${list.outcome}`);
-    const enforcement = new Map(list.organizations.map(row => [row.id, row.ssoEnforcement]));
-    expect(enforcement.get(offOrg)).toBe('off');
-    expect(enforcement.get(requiredOrg)).toBe('required');
+    setDevOrganizations([
+      {
+        id: offOrg,
+        enforcement: 'off',
+        workosConnectionIds: [],
+        verifiedDomains: [],
+        members: [{ appUserId: accountId, role: 'member' }],
+      },
+      {
+        id: requiredOrg,
+        enforcement: 'required',
+        workosConnectionIds: [],
+        verifiedDomains: [],
+        members: [{ appUserId: accountId, role: 'admin' }],
+      },
+    ]);
+    try {
+      const list = await devOrgsDirectory()({ appUserId: accountId });
+      if (list.outcome !== 'ok') throw new Error(`expected a list, got ${list.outcome}`);
+      const enforcement = new Map(list.organizations.map(row => [row.id, row.ssoEnforcement]));
+      expect(enforcement.get(offOrg)).toBe('off');
+      expect(enforcement.get(requiredOrg)).toBe('required');
+      expect(list.organizations.map(row => row.role)).toEqual(['member', 'admin']);
+    } finally {
+      setDevOrganizations([]);
+    }
   });
 });

@@ -107,10 +107,7 @@ const noRecoveryTransport = {
   async cancel() {
     throw new Error('Unexpected cancellation request');
   },
-  async prepareChunk() {
-    throw new Error('Unexpected chunk request');
-  },
-} satisfies Pick<WebAuthorityHoldTransport, 'cancel' | 'prepareChunk'>;
+} satisfies Pick<WebAuthorityHoldTransport, 'cancel'>;
 
 it('commits the unconfirmed-mailbox marker with the held primary address move', async () => {
   const subject = await setup();
@@ -838,93 +835,6 @@ describe('durable Web authority hold', () => {
       }
     }
   );
-
-  it('replays a membership effect the previous release committed and the receiver still holds', async () => {
-    const subject = await setup();
-    const intentId = randomUUID();
-    const operationId = randomUUID();
-    const organizationId = randomUUID();
-    await db.insert(uts_web_authority_intents).values({
-      subject,
-      intent_id: intentId,
-      phase: 'committed',
-      batch_digest: digest,
-      lease_id: randomUUID(),
-      due_at: sql`clock_timestamp()`,
-      request: {
-        intent_id: intentId,
-        subject,
-        predecessor_version: 40,
-        mutation_digest: digest,
-        effects: [
-          {
-            kind: 'membership',
-            body: {
-              actor,
-              operation_id: operationId,
-              subject,
-              source_version: 41,
-              app_organization_id: organizationId,
-              role: null,
-            },
-          },
-        ],
-      },
-    });
-    const delivered: { path: string; body: unknown }[] = [];
-    const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      const url = input instanceof URL ? input : new URL(String(input));
-      if (url.pathname.endsWith('/hold/status')) {
-        return Response.json({
-          outcome: 'prepared',
-          intent_id: intentId,
-          batch_digest: digest,
-          applied_count: 0,
-        });
-      }
-      if (url.pathname.endsWith('/hold/commit')) {
-        return Response.json({
-          outcome: 'committed',
-          intent_id: intentId,
-          batch_digest: digest,
-          applied_count: 1,
-        });
-      }
-      if (url.pathname === '/internal/authority/membership') {
-        delivered.push({
-          path: url.pathname,
-          body: typeof init?.body === 'string' ? JSON.parse(init.body) : null,
-        });
-        return Response.json({ outcome: 'applied', operation_id: operationId });
-      }
-      throw new Error(`Unexpected authority request ${url.pathname}`);
-    });
-    try {
-      const transport = createWebAuthorityHoldTransport({
-        issuer: 'http://127.0.0.1:8800',
-        mint: async () => 'synthetic',
-      });
-      await expect(drainWebAuthorityHold(transport)).resolves.toBe('committed');
-    } finally {
-      fetch.mockRestore();
-    }
-    expect(delivered).toEqual([
-      {
-        path: '/internal/authority/membership',
-        body: expect.objectContaining({
-          operation_id: operationId,
-          app_organization_id: organizationId,
-          role: null,
-        }),
-      },
-    ]);
-    await expect(
-      db
-        .select()
-        .from(uts_web_authority_intents)
-        .where(eq(uts_web_authority_intents.subject, subject))
-    ).resolves.toEqual([]);
-  });
 
   it('does not let a retired straggler hold a foreground hold back', async () => {
     const subject = await setup();

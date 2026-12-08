@@ -502,7 +502,7 @@ it('publishes the new block and unblock feed entries across repeated cycles', as
   }
 });
 
-it('binds a WorkOS subject to the matching verified domain, connection and membership', async () => {
+it('binds a WorkOS subject to the matching verified domain and connection', async () => {
   const org = randomUUID();
   const externalOrg = `org_${randomUUID()}`;
   const connection = `conn_${randomUUID()}`;
@@ -552,29 +552,20 @@ it('binds a WorkOS subject to the matching verified domain, connection and membe
     })
   ).toEqual({ outcome: 'refused', error: 'sso_authority_mismatch' });
   expect(await write(snapshot)).toMatchObject({ outcome: 'imported' });
-  const mirrorRow = await owner.query<{ id: string }>(
-    'select id from uts.sso_connections where workos_connection_id = $1',
-    [connection]
-  );
   expect(
     (
       await owner.query(
-        `select m.workos_connection_id, m.sso_connection_id, o.org_id, o.status, o.role
-      from uts.sign_in_methods m join uts.org_memberships o on o.account_id=m.account_id
-      where m.account_id=$1 and m.provider_subject=$2`,
+        `select workos_connection_id, sso_connection_id from uts.sign_in_methods
+         where account_id = $1 and provider_subject = $2`,
         [snapshot.app_user_id, subject]
       )
     ).rows
-  ).toEqual([
-    {
-      workos_connection_id: connection,
-      // Transition only: a PR 2a worker compares the mirror row, so the write carries it too.
-      sso_connection_id: mirrorRow.rows[0].id,
-      org_id: org,
-      status: 'active',
-      role: 'member',
-    },
-  ]);
+  ).toEqual([{ workos_connection_id: connection, sso_connection_id: null }]);
+  await expect(
+    owner.query('select 1 from uts.org_memberships where account_id = $1', [
+      snapshot.app_user_id,
+    ])
+  ).resolves.toMatchObject({ rowCount: 0 });
   const methods = identityStoreProviderSignIn(
     new IdentityStore(await db.connect('uts_app_a')),
     mirrorSsoAuthority(owner),
@@ -618,114 +609,9 @@ it('binds a WorkOS subject to the matching verified domain, connection and membe
     signedIn: { accountId: snapshot.app_user_id, accountCreated: false },
   });
 
-  const currentMembership = async () =>
-    (
-      await owner.query(
-        `select role, status, event_version from uts.org_memberships where org_id=$1 and account_id=$2`,
-        [org, snapshot.app_user_id]
-      )
-    ).rows;
+  // A later snapshot of the same authority applies; the mirror keeps no membership row to
+  // reconcile, and the import path never writes one.
   expect(await write({ ...snapshot, source_version: 102 })).toMatchObject({ outcome: 'imported' });
-  expect(
-    await authority.syncMembership({
-      ...caller,
-      subject: snapshot.app_user_id,
-      orgId: org,
-      role: 'admin',
-      actor: 'system:web',
-      operationId: randomUUID(),
-      sourceVersion: 101,
-    })
-  ).toMatchObject({ outcome: 'already_applied' });
-  expect(await currentMembership()).toEqual([
-    { role: 'member', status: 'active', event_version: 102n },
-  ]);
-
-  const prepareMembership = async (predecessor: number, role: 'member' | 'admin') => {
-    const accountId = snapshot.app_user_id;
-    const operationId = randomUUID();
-    const sourceVersion = predecessor + 1;
-    const actor = 'system:web';
-    const prepared = await authority.authorityHold({
-      ...caller,
-      action: 'prepare',
-      request: {
-        subject: accountId,
-        intent_id: randomUUID(),
-        predecessor_version: predecessor,
-        mutation_digest: 'a'.repeat(64),
-        effects: [
-          {
-            kind: 'membership',
-            body: {
-              subject: accountId,
-              app_organization_id: org,
-              role,
-              actor,
-              operation_id: operationId,
-              source_version: sourceVersion,
-            },
-          },
-        ],
-      },
-    });
-    if (prepared.outcome !== 'prepared') throw new Error(JSON.stringify(prepared));
-    return {
-      deliver: () =>
-        authority.syncMembership({
-          ...caller,
-          subject: accountId,
-          orgId: org,
-          role,
-          actor,
-          operationId,
-          sourceVersion,
-        }),
-      commit: () =>
-        authority.authorityHold({
-          ...caller,
-          action: 'commit',
-          request: {
-            subject: accountId,
-            intent_id: prepared.intent_id,
-            batch_digest: prepared.batch_digest,
-          },
-        }),
-    };
-  };
-  const initialHold = await prepareMembership(102, 'member');
-  expect(await initialHold.deliver()).toMatchObject({ outcome: 'already_applied' });
-  expect(await initialHold.commit()).toMatchObject({ outcome: 'committed' });
-  const unchanged = { ...snapshot, source_version: 104 };
-  expect(await write(unchanged)).toMatchObject({ outcome: 'imported' });
-  expect(await currentMembership()).toEqual([
-    { role: 'member', status: 'active', event_version: 103n },
-  ]);
-
-  const changed: Snapshot = {
-    ...unchanged,
-    source_version: 106,
-    sso_authority: { ...ssoAuthority, role: 'admin' },
-  };
-  const reconcile = () =>
-    runWebMirrorImport(
-      {
-        environment,
-        rpId,
-        subjects: work => work(app),
-        publish: async () => 'published',
-      },
-      changed
-    );
-  expect(await reconcile()).toMatchObject({ outcome: 'unavailable' });
-  const changedHold = await prepareMembership(104, 'admin');
-  expect(await changedHold.deliver()).toMatchObject({ outcome: 'applied' });
-  expect(await reconcile()).toMatchObject({ outcome: 'unavailable' });
-  expect(await changedHold.commit()).toMatchObject({ outcome: 'committed' });
-  expect(await reconcile()).toMatchObject({ outcome: 'imported' });
-  expect(await currentMembership()).toEqual([
-    { role: 'admin', status: 'active', event_version: 105n },
-  ]);
 });
 
 it('settles a required-policy credential removal from the WorkOS answers its pre-read resolved', async () => {

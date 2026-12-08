@@ -16,7 +16,6 @@ import { importAccountRows } from '../../src/subjects/account-import';
 import { requiredSsoOrganization } from '../../src/subjects/credential-authority';
 import { maintainSubjectOperationRows } from '../../src/subjects/maintenance-store';
 import type { FeedEntry } from '../../src/revocation/entries';
-import { identityStoreProviderSignIn } from '../../src/signin/providers/store';
 import { type SignInStore, identityStoreSignIn } from '../../src/signin/store';
 import { type SubjectStore, identityStoreSubjects } from '../../src/subjects/store';
 import { identityStoreThirdParty } from '../../src/third-party/store';
@@ -212,26 +211,38 @@ function importRequest(overrides: Partial<AccountImportRequest> = {}): AccountIm
 const importAccount = (request: AccountImportRequest, enforceSsoPolicy = false) =>
   subjects.importAccount({ environment, workload, request, rpId: 'localhost', enforceSsoPolicy });
 
+/**
+ * Seeds the organization mirror the test's Web stand-in reads: a required policy for `orgId`, its
+ * active connections and its verified domains. `version` is the policy's own event version.
+ */
 async function syncSso(
   orgId: string,
   workosOrg: string,
   connections: string[],
   version: number,
-  domains: string[] = [],
-  operationId: string = randomUUID()
+  domains: string[] = []
 ) {
-  return await subjects.syncSsoOrganization({
-    environment,
-    workload,
-    operationId,
-    actor: 'system:scim',
-    sourceVersion: version,
-    orgId,
-    workosOrganizationId: workosOrg,
-    workosConnectionIds: connections,
-    verifiedDomains: domains,
-    enforcement: 'required',
-  });
+  await owner.query(
+    `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version)
+     VALUES ($1, 'required', $2)
+     ON CONFLICT (org_id) DO UPDATE SET enforcement = 'required', event_version = $2`,
+    [orgId, version]
+  );
+  await owner.query('DELETE FROM uts.sso_connections WHERE org_id = $1', [orgId]);
+  for (const connection of connections)
+    await owner.query(
+      `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
+       VALUES ($1, $2, $3)`,
+      [orgId, connection, workosOrg]
+    );
+  await owner.query('DELETE FROM uts.sso_domains WHERE org_id = $1', [orgId]);
+  for (const domain of domains)
+    await owner.query(
+      `INSERT INTO uts.sso_domains (org_id, domain, status, verified_at)
+       VALUES ($1, $2, 'verified', now())`,
+      [orgId, domain]
+    );
+  return { outcome: 'applied' as const };
 }
 
 describe('credential removal authority', () => {
@@ -1818,62 +1829,6 @@ describe('authority sync', () => {
     );
     expect(audit.rows.some(item => item.text.includes('moved@example.com'))).toBe(false);
   });
-
-  it('adds, changes and removes a membership by version; a removal revokes org-bound PATs', async () => {
-    const accountId = await insertAccount(owner);
-    const orgId = randomUUID();
-    const sync = (role: 'member' | 'admin' | null, version: number) =>
-      subjects.syncMembership({
-        environment,
-        workload,
-        operationId: randomUUID(),
-        actor: 'admin:owner-1',
-        sourceVersion: version,
-        subject: accountId,
-        orgId,
-        role,
-      });
-    expect((await sync('member', 1)).outcome).toBe('applied');
-    expect((await sync('admin', 1)).outcome).toBe('already_applied');
-    expect((await sync('admin', 2)).outcome).toBe('applied');
-    await expect(
-      app.query(
-        "UPDATE uts.org_memberships SET role = 'owner' WHERE account_id = $1 AND org_id = $2",
-        [accountId, orgId]
-      )
-    ).rejects.toMatchObject({ code: '23514' });
-    await expect(
-      app.query(
-        "UPDATE uts.org_memberships SET role = 'owner', event_version = 3 WHERE account_id = $1 AND org_id = $2",
-        [accountId, orgId]
-      )
-    ).rejects.toThrow('membership change requires its authority operation receipt and audit');
-    await owner.query(
-      `INSERT INTO uts.personal_access_tokens (account_id, name, token_hash, last_four, audience,
-         scope, org_id, gate_pass_id, expires_at)
-       VALUES ($1, 'org', $2, 'efgh', 'uts', 'uts:probe.read', $3, $4, now() + interval '30 days')`,
-      [accountId, randomBytes(32), orgId, await insertGatePass(owner, accountId, 'pat_create')]
-    );
-    await app.query('BEGIN');
-    try {
-      await app.query(
-        `UPDATE uts.org_memberships SET status = 'removed', removed_at = now(), event_version = 3
-         WHERE account_id = $1 AND org_id = $2`,
-        [accountId, orgId]
-      );
-    } finally {
-      await app.query('ROLLBACK');
-    }
-    const removed = await sync(null, 3);
-    if (removed.outcome !== 'applied') throw new Error(`removal answered ${removed.outcome}`);
-    expect(kindsOf(removed.feedEntries)).toEqual(['pat']);
-    expect((await sync('member', 2)).outcome).toBe('already_applied');
-    const membership = await owner.query(
-      'SELECT status::text, role::text FROM uts.org_memberships WHERE org_id = $1 AND account_id = $2',
-      [orgId, accountId]
-    );
-    expect(membership.rows).toEqual([{ status: 'removed', role: 'admin' }]);
-  });
 });
 
 describe('round-1 review fixes', () => {
@@ -1994,59 +1949,6 @@ describe('round-1 review fixes', () => {
     ).toEqual({ outcome: 'imported' });
   });
 
-  it('never moves a connection that is active in another organization', async () => {
-    const connection = `conn_${randomUUID()}`;
-    const [first, second] = [randomUUID(), randomUUID()];
-    expect((await syncSso(first, 'org_x', [connection], 1)).outcome).toBe('applied');
-    expect(await syncSso(second, 'org_y', [connection], 1)).toEqual({
-      outcome: 'retry_later',
-      error: 'connection_conflict',
-    });
-    expect((await syncSso(first, 'org_x', [], 2)).outcome).toBe('applied');
-    expect((await syncSso(second, 'org_y', [connection], 2)).outcome).toBe('applied');
-    const row = await owner.query(
-      'SELECT org_id FROM uts.sso_connections WHERE workos_connection_id = $1',
-      [connection]
-    );
-    expect(row.rows).toEqual([{ org_id: second }]);
-  });
-
-  it('answers retry_later and writes nothing when another organization takes a connection during the sync', async () => {
-    const connection = `conn_${randomUUID()}`;
-    const [taker, syncing] = [randomUUID(), randomUUID()];
-    const appPid = (await app.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0].pid;
-    // The other organization's write is not committed yet, so the sync's first check misses it
-    // and its upsert waits on the connection's unique key.
-    await owner.query('BEGIN');
-    await owner.query(
-      `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
-       VALUES ($1, $2, 'org_taker')`,
-      [taker, connection]
-    );
-    const pending = syncSso(syncing, 'org_syncing', [connection], 1);
-    const deadline = Date.now() + 5_000;
-    for (;;) {
-      const waiting = await db.connect().then(async probe => {
-        const result = await probe.query<{ waiting: boolean }>(
-          'SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = $1 AND NOT granted) AS waiting',
-          [appPid]
-        );
-        await probe.end();
-        return result.rows[0].waiting;
-      });
-      if (waiting) break;
-      if (Date.now() > deadline) throw new Error('the sync never waited on the connection');
-    }
-    await owner.query('COMMIT');
-    expect(await pending).toEqual({ outcome: 'retry_later', error: 'connection_conflict' });
-    const left = await owner.query<{ policies: number; org_id: string }>(
-      `SELECT (SELECT count(*)::int FROM uts.org_sso_policies WHERE org_id = $1) AS policies,
-              (SELECT org_id FROM uts.sso_connections WHERE workos_connection_id = $2) AS org_id`,
-      [syncing, connection]
-    );
-    expect(left.rows).toEqual([{ policies: 0, org_id: taker }]);
-  });
-
   it('keeps a revoked CI trust policy and an ended sandbox grant final', async () => {
     const accountId = await insertAccount(owner);
     await owner.query(
@@ -2069,268 +1971,6 @@ describe('round-1 review fixes', () => {
         )
       ).toBe('23514');
     }
-  });
-});
-
-describe('SSO domain sync (migration 0015)', () => {
-  it('refuses a stale non-SSO snapshot after a domain requires company sign-in', async () => {
-    const domain = `required-${randomUUID()}.example.com`;
-    const snapshot = importRequest({ primary_email: `user@${domain}` });
-    const org = randomUUID();
-    const workosOrg = `org_${randomUUID()}`;
-    const conn = `conn_${randomUUID()}`;
-    expect(await syncSso(org, workosOrg, [conn], 2, [domain])).toMatchObject({
-      outcome: 'applied',
-    });
-    expect(await importAccount(importRequest({ primary_email: `canary@${domain}` }))).toEqual({
-      outcome: 'imported',
-    });
-    expect(await importAccount(snapshot, true)).toEqual({
-      outcome: 'refused',
-      error: 'sso_authority_mismatch',
-    });
-    expect(await accountRow(snapshot.app_user_id)).toBeNull();
-    expect(
-      await importAccount(
-        {
-          ...snapshot,
-          verified_identities: [
-            {
-              provider: 'workos',
-              provider_subject: randomUUID(),
-              verified_email: snapshot.primary_email,
-              workos_connection_id: conn,
-              linked_at: '2025-01-02T03:04:05Z',
-            },
-          ],
-          sso_authority: {
-            app_organization_id: org,
-            workos_organization_id: workosOrg,
-            workos_connection_id: conn,
-            role: 'member',
-          },
-        },
-        true
-      )
-    ).toEqual({ outcome: 'imported' });
-  });
-
-  const newDomain = () => `${randomBytes(4).toString('hex')}.example.org`;
-
-  /** `POST /signin/sso/start` through the Worker's own start statement, as the app login. */
-  async function ssoStart(domain: string) {
-    const provider = identityStoreProviderSignIn(new IdentityStore(app), mirrorSsoAuthority(owner));
-    return await provider.startFlow({
-      environment,
-      stateHash: createHash('sha256').update(randomUUID()).digest(),
-      binderHash: createHash('sha256').update(randomUUID()).digest(),
-      provider: 'workos',
-      intent: { kind: 'sign_in' },
-      ssoDomain: domain,
-      ssoConnectionId: null,
-      ssoConfirmed: null,
-      returnTo: '/authorize?client_id=kilo-cli',
-    });
-  }
-
-  async function domainsOf(orgId: string) {
-    const result = await owner.query<{ domain: string; status: string }>(
-      'SELECT domain, status::text FROM uts.sso_domains WHERE org_id = $1 ORDER BY domain',
-      [orgId]
-    );
-    return result.rows;
-  }
-
-  async function syncAudits(orgId: string) {
-    const result = await owner.query<{ event: unknown; text: string }>(
-      `SELECT event, event::text AS text FROM uts.audit_events
-       WHERE event_type = 'ai.kilo.uts.sso_organization.synced'
-         AND event #>> '{data,attributes,org}' = $1
-       ORDER BY id`,
-      [orgId]
-    );
-    return result.rows;
-  }
-
-  it('lets SSO start find a synced domain and refuses an unsynced one', async () => {
-    const orgId = randomUUID();
-    const connection = `conn_${randomUUID()}`;
-    const [kept, dropped, unsynced] = [newDomain(), newDomain(), newDomain()];
-    const started = { outcome: 'started', workosConnectionId: connection };
-    const refused = { outcome: 'no_sso_connection' };
-    expect(await ssoStart(kept)).toEqual(refused);
-
-    const operationId = randomUUID();
-    expect(
-      (await syncSso(orgId, 'org_d', [connection], 1, [kept, dropped], operationId)).outcome
-    ).toBe('applied');
-    expect(await ssoStart(kept)).toEqual(started);
-    expect(await ssoStart(dropped)).toEqual(started);
-    expect(await ssoStart(unsynced)).toEqual(refused);
-    expect(await domainsOf(orgId)).toEqual(
-      [kept, dropped].sort().map(domain => ({ domain, status: 'verified' }))
-    );
-
-    // The same operation id, and the same set under a new one, change nothing.
-    expect(
-      (await syncSso(orgId, 'org_d', [connection], 1, [kept, dropped], operationId)).outcome
-    ).toBe('already_applied');
-    expect((await syncSso(orgId, 'org_d', [connection], 1, [dropped, kept])).outcome).toBe(
-      'already_applied'
-    );
-
-    // A newer version replaces the set; an older one arriving late changes nothing.
-    expect((await syncSso(orgId, 'org_d', [connection], 3, [kept])).outcome).toBe('applied');
-    expect((await syncSso(orgId, 'org_d', [connection], 2, [kept, dropped])).outcome).toBe(
-      'already_applied'
-    );
-    expect(await ssoStart(kept)).toEqual(started);
-    expect(await ssoStart(dropped)).toEqual(refused);
-    expect(await domainsOf(orgId)).toEqual([{ domain: kept, status: 'verified' }]);
-
-    // An empty set leaves the organization no domain to start from.
-    expect((await syncSso(orgId, 'org_d', [connection], 4, [])).outcome).toBe('applied');
-    expect(await ssoStart(kept)).toEqual(refused);
-    expect(await domainsOf(orgId)).toEqual([]);
-  });
-
-  it('writes one audit row per applied sync that counts the domains and names none', async () => {
-    const orgId = randomUUID();
-    const domains = [newDomain(), newDomain()];
-    await syncSso(orgId, 'org_a', [`conn_${randomUUID()}`], 1, domains);
-    await syncSso(orgId, 'org_a', [], 2, domains);
-    await syncSso(orgId, 'org_a', [], 2, domains);
-    const rows = await syncAudits(orgId);
-    expect(rows).toHaveLength(2);
-    expect(rows[0].event).toMatchObject({
-      data: { attributes: { org: orgId, connections: 1, domains: 2, sourceVersion: 1 } },
-    });
-    for (const row of rows) {
-      for (const domain of domains) expect(row.text).not.toContain(domain);
-    }
-  });
-
-  it('never moves a domain verified by another organization, and writes nothing then', async () => {
-    const domain = newDomain();
-    const [first, second] = [randomUUID(), randomUUID()];
-    expect((await syncSso(first, 'org_x', [], 1, [domain])).outcome).toBe('applied');
-    const conflict = { outcome: 'retry_later', error: 'domain_conflict' };
-    expect(await syncSso(second, 'org_y', [`conn_${randomUUID()}`], 1, [domain])).toEqual(conflict);
-    const left = await owner.query<{ policies: number; connections: number }>(
-      `SELECT (SELECT count(*)::int FROM uts.org_sso_policies WHERE org_id = $1) AS policies,
-              (SELECT count(*)::int FROM uts.sso_connections WHERE org_id = $1) AS connections`,
-      [second]
-    );
-    expect(left.rows).toEqual([{ policies: 0, connections: 0 }]);
-    expect(await syncAudits(second)).toEqual([]);
-
-    expect((await syncSso(first, 'org_x', [], 2, [])).outcome).toBe('applied');
-    expect((await syncSso(second, 'org_y', [], 1, [domain])).outcome).toBe('applied');
-    expect(await domainsOf(second)).toEqual([{ domain, status: 'verified' }]);
-    expect(await domainsOf(first)).toEqual([]);
-  });
-
-  it('answers a late older sync already_applied, even when it names a domain or connection held elsewhere', async () => {
-    const domain = newDomain();
-    const connection = `conn_${randomUUID()}`;
-    const [first, second] = [randomUUID(), randomUUID()];
-    expect((await syncSso(first, 'org_x', [connection], 1, [domain])).outcome).toBe('applied');
-    expect((await syncSso(first, 'org_x', [], 3, [])).outcome).toBe('applied');
-    expect((await syncSso(second, 'org_y', [connection], 1, [domain])).outcome).toBe('applied');
-    // Version 2 of the first organization arrives after version 3; the second holds both now.
-    expect(await syncSso(first, 'org_x', [connection], 2, [domain])).toEqual({
-      outcome: 'already_applied',
-      feedEntries: [],
-    });
-    expect(await domainsOf(second)).toEqual([{ domain, status: 'verified' }]);
-  });
-
-  it('replaces a pending row of a domain sent, keeps another organization pending, and needs a challenge only while pending', async () => {
-    const [own, other] = [randomUUID(), randomUUID()];
-    const [pendingOwn, pendingOther] = [newDomain(), newDomain()];
-    for (const [org, domain] of [
-      [own, pendingOwn],
-      [other, pendingOther],
-    ]) {
-      await owner.query(
-        `INSERT INTO uts.sso_domains (org_id, domain, dns_challenge_hash) VALUES ($1, $2, $3)`,
-        [org, domain, randomBytes(32)]
-      );
-    }
-    expect((await syncSso(own, 'org_p', [], 1, [pendingOwn, pendingOther])).outcome).toBe(
-      'applied'
-    );
-    expect(await domainsOf(own)).toEqual(
-      [pendingOwn, pendingOther].sort().map(domain => ({ domain, status: 'verified' }))
-    );
-    expect(await domainsOf(other)).toEqual([{ domain: pendingOther, status: 'pending' }]);
-    expect(
-      await sqlStateOf(() =>
-        owner.query('INSERT INTO uts.sso_domains (org_id, domain) VALUES ($1, $2)', [
-          other,
-          newDomain(),
-        ])
-      )
-    ).toBe('23514');
-  });
-
-  it('stores a punycode domain and refuses a label that starts or ends with a hyphen (migration 0016)', async () => {
-    const orgId = randomUUID();
-    const connection = `conn_${randomUUID()}`;
-    const punycode = `${randomBytes(4).toString('hex')}.xn--p1ai`;
-    expect((await syncSso(orgId, 'org_i', [connection], 1, [punycode])).outcome).toBe('applied');
-    expect(await ssoStart(punycode)).toEqual({
-      outcome: 'started',
-      workosConnectionId: connection,
-    });
-    for (const domain of [`-${newDomain()}`, `${randomBytes(4).toString('hex')}-.example.org`]) {
-      expect(
-        await sqlStateOf(() =>
-          owner.query(
-            `INSERT INTO uts.sso_domains (org_id, domain, status, verified_at)
-             VALUES ($1, $2, 'verified', now())`,
-            [randomUUID(), domain]
-          )
-        )
-      ).toBe('23514');
-    }
-  });
-
-  it('answers retry_later and writes nothing when another organization takes a domain during the sync', async () => {
-    const domain = newDomain();
-    const [taker, syncing] = [randomUUID(), randomUUID()];
-    const appPid = (await app.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0].pid;
-    // The other organization's write is not committed yet, so the sync's first check misses it
-    // and its insert waits on the verified domain's unique key.
-    await owner.query('BEGIN');
-    await owner.query(
-      `INSERT INTO uts.sso_domains (org_id, domain, status, verified_at)
-       VALUES ($1, $2, 'verified', now())`,
-      [taker, domain]
-    );
-    const pending = syncSso(syncing, 'org_syncing', [`conn_${randomUUID()}`], 1, [domain]);
-    const deadline = Date.now() + 5_000;
-    for (;;) {
-      const waiting = await db.connect().then(async probe => {
-        const result = await probe.query<{ waiting: boolean }>(
-          'SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = $1 AND NOT granted) AS waiting',
-          [appPid]
-        );
-        await probe.end();
-        return result.rows[0].waiting;
-      });
-      if (waiting) break;
-      if (Date.now() > deadline) throw new Error('the sync never waited on the domain');
-    }
-    await owner.query('COMMIT');
-    expect(await pending).toEqual({ outcome: 'retry_later', error: 'domain_conflict' });
-    const left = await owner.query<{ policies: number; connections: number; org_id: string }>(
-      `SELECT (SELECT count(*)::int FROM uts.org_sso_policies WHERE org_id = $1) AS policies,
-              (SELECT count(*)::int FROM uts.sso_connections WHERE org_id = $1) AS connections,
-              (SELECT org_id FROM uts.sso_domains WHERE domain = $2) AS org_id`,
-      [syncing, domain]
-    );
-    expect(left.rows).toEqual([{ policies: 0, connections: 0, org_id: taker }]);
   });
 });
 
@@ -2600,31 +2240,5 @@ describe('round-2 review fixes', () => {
         primaryEmail: address,
       })
     ).toEqual({ outcome: 'retry_later', error: 'email_taken' });
-  });
-
-  it('raises the membership version on a sync that changes nothing, so an older event cannot win', async () => {
-    const accountId = await insertAccount(owner);
-    const orgId = randomUUID();
-    const sync = (role: 'member' | 'admin', version: number) =>
-      subjects.syncMembership({
-        environment,
-        workload,
-        operationId: randomUUID(),
-        actor: 'admin:owner-1',
-        sourceVersion: version,
-        subject: accountId,
-        orgId,
-        role,
-      });
-    expect((await sync('member', 5)).outcome).toBe('applied');
-    // The demotion of version 11 arrives before the promotion of version 9.
-    expect((await sync('member', 11)).outcome).toBe('already_applied');
-    expect((await sync('admin', 9)).outcome).toBe('already_applied');
-    const membership = await owner.query(
-      `SELECT role::text, event_version FROM uts.org_memberships
-       WHERE org_id = $1 AND account_id = $2`,
-      [orgId, accountId]
-    );
-    expect(membership.rows).toEqual([{ role: 'member', event_version: 11n }]);
   });
 });

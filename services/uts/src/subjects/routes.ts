@@ -4,18 +4,14 @@ import {
   type AuthorityHoldAction,
   AuthorityHoldActionSchema,
   AuthorityKindSchema,
-  MembershipProjectionRequestSchema,
   SelectedOrganizationMobileCurrentRequestSchema,
   type SelectedOrganizationMobileCurrentRequest,
   type SubjectOperation,
   type SubjectOperationAnswer,
   type SubjectOperationResult,
   SubjectOperationSchema,
-  OrganizationAuthorityHoldRequestSchema,
-  type OrganizationAuthorityHoldAnswer,
   SelectedOrganizationMcpCurrentRequestSchema,
   type SelectedOrganizationMcpCurrentRequest,
-  type OrganizationAuthorityHoldRequest,
   UTS_ACCOUNT_IMPORT_CONTINUITY_PATH,
   UTS_ACCOUNT_IMPORT_PATH,
   UTS_ACCOUNT_IMPORT_SCOPE,
@@ -23,9 +19,7 @@ import {
   UTS_AUTHORITY_PATH_PREFIX,
   UTS_AUTHORITY_SCOPE,
   UTS_INTERNAL_WORKLOADS,
-  UTS_MEMBERSHIP_PROJECTION_PATH,
   UTS_AUTHORITY_CONFLICT_RETRY_SECONDS,
-  UTS_ORGANIZATION_AUTHORITY_HOLD_PATH,
   UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE,
   UTS_SELECTED_ORGANIZATION_MCP_CURRENT_PATH,
   UTS_SUBJECT_OPERATIONS,
@@ -77,10 +71,6 @@ export type InternalDeps = {
   selectedOrganizationMobileCurrent?: (
     request: SelectedOrganizationMobileCurrentRequest
   ) => Promise<{ current: boolean }>;
-  organizationHold?: (
-    request: OrganizationAuthorityHoldRequest,
-    workload: string
-  ) => Promise<OrganizationAuthorityHoldAnswer>;
   bulk?: BulkImportDeps | null;
   importSsoPolicyEnabled?: boolean;
   serviceTokens: ServiceTokenVerifier;
@@ -97,9 +87,7 @@ type Route =
   | { kind: 'import' }
   | { kind: 'import_continuity' }
   | { kind: 'authority'; authority: AuthoritySyncKind }
-  | { kind: 'membership_projection' }
   | { kind: 'hold'; action: AuthorityHoldAction }
-  | { kind: 'organization_hold' }
   | { kind: 'selected_org_mcp_current' }
   | { kind: 'selected_org_mobile_current' }
   | { kind: 'readiness'; heartbeat: boolean };
@@ -110,7 +98,6 @@ function routeOf(pathname: string): Route | null {
   if (pathname === BULK_HEARTBEAT_PATH || pathname === BULK_READINESS_PATH) {
     return { kind: 'readiness', heartbeat: pathname === BULK_HEARTBEAT_PATH };
   }
-  if (pathname === UTS_ORGANIZATION_AUTHORITY_HOLD_PATH) return { kind: 'organization_hold' };
   if (pathname === UTS_SELECTED_ORGANIZATION_MCP_CURRENT_PATH) {
     return { kind: 'selected_org_mcp_current' };
   }
@@ -131,7 +118,6 @@ function routeOf(pathname: string): Route | null {
   if (pathname === UTS_UNCONFIRMED_MAILBOX_PATH) {
     return { kind: 'authority', authority: 'email-unconfirmed' };
   }
-  if (pathname === UTS_MEMBERSHIP_PROJECTION_PATH) return { kind: 'membership_projection' };
   if (pathname.startsWith(UTS_AUTHORITY_PATH_PREFIX)) {
     const name = pathname.slice(UTS_AUTHORITY_PATH_PREFIX.length);
     const authority = AuthorityKindSchema.safeParse(name);
@@ -150,9 +136,7 @@ function scopeOf(route: Route): string {
     case 'import_continuity':
       return UTS_ACCOUNT_IMPORT_SCOPE;
     case 'authority':
-    case 'membership_projection':
     case 'hold':
-    case 'organization_hold':
     case 'readiness':
       return UTS_AUTHORITY_SCOPE;
     case 'selected_org_mcp_current':
@@ -249,8 +233,6 @@ type RoutedRoute = Exclude<
       | 'import'
       | 'import_continuity'
       | 'readiness'
-      | 'organization_hold'
-      | 'membership_projection'
       | 'selected_org_mcp_current'
       | 'selected_org_mobile_current';
   }
@@ -332,24 +314,6 @@ export async function handleInternalRequest(
   const workloads: readonly string[] = UTS_INTERNAL_WORKLOADS;
   if (!workloads.includes(check.workload)) return workloadRefused(scope, check.workload);
   const body: unknown = await request.json().catch(() => undefined);
-  if (route.kind === 'membership_projection') {
-    if (check.workload !== 'web') return workloadRefused(scope, check.workload);
-    const parsed = MembershipProjectionRequestSchema.safeParse(body);
-    if (!parsed.success) return invalidRequest();
-    const subjects = deps.subjects;
-    if (subjects === null) return unavailable(NO_VERIFIER_RETRY_SECONDS);
-    try {
-      return jsonResponse(
-        await subjects.subjects(store => store.readMembershipProjection(parsed.data)),
-        200,
-        {
-          'Cache-Control': 'no-store',
-        }
-      );
-    } catch {
-      return unavailable(NO_VERIFIER_RETRY_SECONDS);
-    }
-  }
   if (route.kind === 'selected_org_mcp_current') {
     if (check.workload !== 'web') return workloadRefused(scope, check.workload);
     const parsed = SelectedOrganizationMcpCurrentRequestSchema.safeParse(body);
@@ -377,19 +341,6 @@ export async function handleInternalRequest(
       });
     } catch {
       return unavailable(NO_VERIFIER_RETRY_SECONDS);
-    }
-  }
-  if (route.kind === 'organization_hold') {
-    const parsed = OrganizationAuthorityHoldRequestSchema.safeParse(body);
-    if (!parsed.success) return invalidRequest();
-    if (!deps.organizationHold) return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
-    try {
-      const result = await deps.organizationHold(parsed.data, check.workload);
-      return jsonResponse(result, result.outcome === 'refused' ? 409 : 200, {
-        'Cache-Control': 'no-store',
-      });
-    } catch {
-      return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
     }
   }
   if (route.kind === 'import_continuity') {

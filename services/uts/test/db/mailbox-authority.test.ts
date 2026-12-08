@@ -518,19 +518,22 @@ it.each([false, true])(
     const subject = request.app_user_id;
     const domain = `company-${randomUUID()}.example.test`;
     if (requiresSso) {
-      expect(
-        await subjects.syncSsoOrganization({
-          ...caller,
-          actor,
-          operationId: randomUUID(),
-          sourceVersion: 1,
-          orgId: randomUUID(),
-          workosOrganizationId: `org_${randomUUID()}`,
-          workosConnectionIds: [`conn_${randomUUID()}`],
-          verifiedDomains: [domain],
-          enforcement: 'required',
-        })
-      ).toMatchObject({ outcome: 'applied' });
+      const orgId = randomUUID();
+      const connection = `conn_${randomUUID()}`;
+      await owner.query(
+        "INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'required', 1)",
+        [orgId]
+      );
+      await owner.query(
+        `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
+         VALUES ($1, $2, $3)`,
+        [orgId, connection, `org_${randomUUID()}`]
+      );
+      await owner.query(
+        `INSERT INTO uts.sso_domains (org_id, domain, status, verified_at)
+         VALUES ($1, $2, 'verified', now())`,
+        [orgId, domain]
+      );
     }
     const primaryEmail = `account@${domain}`;
     const operationId = randomUUID();

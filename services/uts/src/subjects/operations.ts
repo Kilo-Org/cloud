@@ -9,11 +9,9 @@ import {
   type AuthorityKind,
   CredentialRemovalRequestSchema,
   EmailSyncRequestSchema,
-  MembershipSyncRequestSchema,
   type SubjectOperation,
   SubjectOperationRequestSchema,
   type SubjectOperationResult,
-  SsoOrganizationSyncRequestSchema,
   type UtsEnvironment,
   type WebMirrorImportRequest,
   reasonAllowed,
@@ -253,44 +251,6 @@ async function syncOf(
           subject: request.subject,
           primaryEmail: request.primary_email,
           move: request.move?.kind,
-        })
-      );
-      return { operationId: request.operation_id, row };
-    }
-    case 'membership': {
-      const parsed = MembershipSyncRequestSchema.safeParse(body);
-      if (!parsed.success) return null;
-      const request = parsed.data;
-      if (request.repair && (workload !== 'web' || request.role === null)) return null;
-      const row = await deps.subjects(store =>
-        store.syncMembership({
-          ...caller,
-          operationId: request.operation_id,
-          actor: request.actor,
-          sourceVersion: request.source_version,
-          subject: request.subject,
-          orgId: request.app_organization_id,
-          role: request.role,
-          repair: request.repair,
-        })
-      );
-      return { operationId: request.operation_id, row };
-    }
-    case 'sso-organization': {
-      const parsed = SsoOrganizationSyncRequestSchema.safeParse(body);
-      if (!parsed.success) return null;
-      const request = parsed.data;
-      const row = await deps.subjects(store =>
-        store.syncSsoOrganization({
-          ...caller,
-          operationId: request.operation_id,
-          actor: request.actor,
-          sourceVersion: request.source_version,
-          orgId: request.app_organization_id,
-          workosOrganizationId: request.workos_organization_id,
-          workosConnectionIds: request.workos_connection_ids,
-          verifiedDomains: request.verified_domains,
-          enforcement: request.enforcement,
         })
       );
       return { operationId: request.operation_id, row };

@@ -5,12 +5,10 @@ import {
   accounts,
   authorityHolds,
   credentialRemovalFences,
-  orgMemberships,
   passkeyCredentials,
   pendingMailboxMoves,
   signInMethods,
   subjectTombstones,
-  webOrganizationAuthorityDomains,
 } from '../db/schema';
 import { lockSsoDomain, lockSubject } from './authority-locks';
 import type { RequiredSso } from './credential-authority';
@@ -56,9 +54,6 @@ function hasSsoIdentity(request: ImportInput['request']) {
 
 async function lockImportAuthority(tx: UtsDb, domain: string, subject: string) {
   await lockSsoDomain(tx, domain, 'shared');
-  const d = webOrganizationAuthorityDomains;
-  const [reservation] = await tx.select({ domain: d.domain }).from(d).where(eq(d.domain, domain));
-  if (reservation) rejectAuthorityEffect('40001');
   const h = authorityHolds;
   const [held] = await tx
     .select({ id: h.intentId })
@@ -303,13 +298,6 @@ async function coreImport(
       sql`, `
     )}
   `);
-  if (sso !== null && orgId !== undefined) {
-    // The mirror row stays current until PR 3 stops writing it; the import is its first version.
-    await tx.execute(sql`
-    INSERT INTO ${orgMemberships} (org_id, account_id, role, event_version)
-    VALUES (${orgId}, ${subject}, ${sso.role}, ${version})
-  `);
-  }
   const consumed = await tx.delete(t).where(eq(t.subject, subject));
   await writeAuditEvent(tx, {
     environment,

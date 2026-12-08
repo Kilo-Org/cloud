@@ -16,7 +16,6 @@ import {
   UTS_KEYS_REVOKE_KID_PATH,
   UTS_KEYS_REVOKE_KID_SCOPE,
   UTS_PAT_LOOKUP_PATH,
-  UTS_ORGANIZATION_AUTHORITY_HOLD_PATH,
   UTS_RUNTIME_DELEGATION_PATHS,
   UTS_PREVIEW_SESSION_PATH,
   UTS_PREVIEW_SESSION_VERIFY_PATH,
@@ -84,7 +83,6 @@ import {
   bulkReadinessDeps,
 } from './subjects/bulk-readiness';
 import { accountImportDeps, subjectDeps } from './subjects/deps';
-import { organizationAuthorityHold } from './subjects/organization-authority-hold';
 import { importContinuityFor } from './subjects/import-continuity';
 import { handleInternalRequest } from './subjects/routes';
 import { selectedOrganizationMcpCurrent } from './subjects/selected-organization-mcp';
@@ -630,10 +628,6 @@ export async function handleRequest(
   const importContinuity = importContinuityFor(env, config, secrets);
   const internal = await handleInternalRequest(request, pathname, {
     bulkRequested: config.accountImportBulkReceiver === true,
-    organizationHold:
-      pathname === UTS_ORGANIZATION_AUTHORITY_HOLD_PATH
-        ? organizationAuthorityHold(env, ctx, config)
-        : undefined,
     selectedOrganizationMcpCurrent:
       mcpOrgPendingEnabled && pathname === UTS_SELECTED_ORGANIZATION_MCP_CURRENT_PATH
         ? selectedOrganizationMcpCurrent(

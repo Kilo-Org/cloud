@@ -223,6 +223,7 @@ type AuthorizationStatus = {
   connected: boolean;
   revoked: boolean;
   grantBound: boolean;
+  grantReconnectRequired: boolean;
   reconnectRequired: boolean;
   signingKeyVersion: number;
   signingKeyEnabled: boolean;
@@ -1554,6 +1555,7 @@ describe('githubAppsRouter user authorization', () => {
       connected: true,
       revoked: false,
       grantBound: true,
+      grantReconnectRequired: false,
       reconnectRequired: false,
       signingKeyVersion: 0,
       signingKeyEnabled: false,
@@ -1584,8 +1586,10 @@ describe('githubAppsRouter user authorization', () => {
   });
 
   it('starts a reconnect for a live connection that never bound a grant', async () => {
+    // The legacy fallback keeps serving this connection, so the gate never asks for the reconnect;
+    // the user may still choose it, and the router must allow it.
     mockGetGitHubUserAuthorizationStatus.mockResolvedValue(
-      authorizationStatus({ grantBound: false })
+      authorizationStatus({ grantBound: false, grantReconnectRequired: false })
     );
     mockCreateGitHubUserAuthorizationState.mockResolvedValue({
       state: 'synthetic-state',

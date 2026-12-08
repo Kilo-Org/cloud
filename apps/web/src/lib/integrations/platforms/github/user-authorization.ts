@@ -11,6 +11,7 @@ import {
   retireGitHubForgeGrants,
   type GitHubForgeGrantConsent,
 } from './forge-grant';
+import { isUnenrolledGitForgeFallbackEnabled } from '../git-forge-grants';
 import { getGitHubAppCredentials, type GitHubAppType } from './app-selector';
 import {
   disconnectStoredGitHubUserAuthorization,
@@ -231,6 +232,9 @@ export async function getGitHubUserAuthorizationStatus(kiloUserId: string) {
   if (!row) throw new Error('github_identity_unavailable');
   const expired = isExpiredProvidedToken(row.credentialSource, row.expiresAt);
   const connected = row.authorizationId !== null && row.revokedAt === null && !expired;
+  const grant = connected
+    ? await githubForgeGrantState(kiloUserId)
+    : { grantBound: false, grantReconnectRequired: false };
   return {
     authorizationId: row.authorizationId,
     credentialVersion: row.credentialVersion,
@@ -240,7 +244,11 @@ export async function getGitHubUserAuthorizationStatus(kiloUserId: string) {
     expiresAt: row.expiresAt ? new Date(row.expiresAt).toISOString() : null,
     connected,
     revoked: row.revokedAt !== null || expired,
-    grantBound: connected && (await githubForgeGrantBound(kiloUserId)),
+    grantBound: grant.grantBound,
+    // Only a connection that must re-consent offers the reconnect gate. An unenrolled connection
+    // keeps working through the legacy fallback while the cutover flag permits it, so it is not
+    // asked to reconnect; a refused grant (or the fallback switched off) is.
+    grantReconnectRequired: grant.grantReconnectRequired,
     // Connections made before the generation column existed cannot receive a
     // signing grant until the user connects again.
     reconnectRequired: row.authorizationId !== null && row.connectionGeneration === null,
@@ -262,15 +270,29 @@ export async function getGitHubUserAuthorizationStatus(kiloUserId: string) {
 }
 
 /**
- * Whether the caller's live connection holds a `git-forge` grant binding. A deployment with no
- * configured issuer, or a read that raced the connection away, answers `false`: a status read
- * never fails on the grant state, and the reconnect it offers re-mints the grant.
+ * The caller's live connection's `git-forge` state, read once per status. An unenrolled connection
+ * still answers through the legacy fallback while `UTS_FORGE_GRANT_UNENROLLED_FALLBACK` permits
+ * it, so it needs no reconnect; switching the fallback off makes the same connection require one.
+ * A deployment with no configured issuer, or a read that raced the connection away, answers
+ * "unbound but not needing a reconnect": a status read never fails on the grant state, and the
+ * reconnect the account can still start by hand re-mints the grant.
  */
-async function githubForgeGrantBound(kiloUserId: string): Promise<boolean> {
+async function githubForgeGrantState(
+  kiloUserId: string
+): Promise<{ grantBound: boolean; grantReconnectRequired: boolean }> {
   try {
-    return (await resolveGitHubForgeGrant(kiloUserId)).kind === 'bound';
+    const resolved = await resolveGitHubForgeGrant(kiloUserId);
+    if (resolved.kind === 'bound') return { grantBound: true, grantReconnectRequired: false };
+    if (resolved.kind === 'refused') return { grantBound: false, grantReconnectRequired: true };
+    if (resolved.kind === 'unenrolled') {
+      return {
+        grantBound: false,
+        grantReconnectRequired: !isUnenrolledGitForgeFallbackEnabled(),
+      };
+    }
+    return { grantBound: false, grantReconnectRequired: false };
   } catch {
-    return false;
+    return { grantBound: false, grantReconnectRequired: false };
   }
 }
 

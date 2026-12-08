@@ -644,3 +644,178 @@ it('refuses the fallback for an enrolled integration after its binding is tombst
   });
   expect(mockMintGitForgeToken).not.toHaveBeenCalled();
 });
+
+it('refuses a repair over an existing binding before minting', async () => {
+  const { owner, integrationId } = await selectedProject();
+  await db
+    .update(platform_integrations)
+    .set({
+      metadata: {
+        gitlab_instance_url: providerBase,
+        uts_forge_grant: { grant_id: randomUUID() },
+      },
+    })
+    .where(eq(platform_integrations.id, integrationId));
+  const createGrant = jest.fn(async () => ({ kind: 'created' as const, grantId }));
+  const prepare = jest.fn(async () => ({
+    token: syntheticToken,
+    credentialId: randomUUID(),
+    credentialVersion: 3,
+  }));
+
+  const result = await enrollGitLabForgeGrant(
+    owner,
+    owner.id,
+    prepare,
+    undefined,
+    undefined,
+    createGrant,
+    { requireUnenrolled: true }
+  );
+
+  expect(result).toBe('already_enrolled');
+  expect(createGrant).not.toHaveBeenCalled();
+  expect(prepare).not.toHaveBeenCalled();
+});
+
+it('abandons the minted grant when a concurrent save binds the connection first', async () => {
+  const { owner, integrationId, credentialId } = await selectedProject();
+  const mintedGrantId = randomUUID();
+  const concurrentGrantId = randomUUID();
+  const createGrant = jest.fn(async () => {
+    // A settings save binds the connection between the snapshot and the final commit.
+    await db
+      .update(platform_integrations)
+      .set({
+        metadata: {
+          gitlab_instance_url: providerBase,
+          uts_forge_grant: { grant_id: concurrentGrantId },
+        },
+      })
+      .where(eq(platform_integrations.id, integrationId));
+    return { kind: 'created' as const, grantId: mintedGrantId };
+  });
+  const onAbandonedGrant = jest.fn(async (_grantId: string) => {});
+
+  const result = await enrollGitLabForgeGrant(
+    owner,
+    owner.id,
+    async () => ({ token: syntheticToken, credentialId, credentialVersion: 3 }),
+    undefined,
+    undefined,
+    createGrant,
+    { requireUnenrolled: true, onAbandonedGrant }
+  );
+
+  expect(result).toBe('connection_changed');
+  expect(onAbandonedGrant).toHaveBeenCalledTimes(1);
+  expect(onAbandonedGrant).toHaveBeenCalledWith(mintedGrantId);
+  const [row] = await db
+    .select({ metadata: platform_integrations.metadata })
+    .from(platform_integrations)
+    .where(eq(platform_integrations.id, integrationId));
+  // The winning concurrent binding stays; a repair never overwrites it.
+  expect(row.metadata).toHaveProperty('uts_forge_grant', { grant_id: concurrentGrantId });
+});
+
+it('stops a backfill that ran out of time before minting or binding', async () => {
+  const { owner, integrationId } = await selectedProject();
+  const controller = new AbortController();
+  controller.abort();
+  const createGrant = jest.fn(async () => ({ kind: 'created' as const, grantId }));
+  const prepare = jest.fn(async () => ({
+    token: syntheticToken,
+    credentialId: randomUUID(),
+    credentialVersion: 3,
+  }));
+
+  const result = await enrollGitLabForgeGrant(
+    owner,
+    owner.id,
+    prepare,
+    undefined,
+    undefined,
+    createGrant,
+    { requireUnenrolled: true, signal: controller.signal }
+  );
+
+  expect(result).toBe('aborted');
+  expect(createGrant).not.toHaveBeenCalled();
+  expect(prepare).not.toHaveBeenCalled();
+  const [row] = await db
+    .select({ metadata: platform_integrations.metadata })
+    .from(platform_integrations)
+    .where(eq(platform_integrations.id, integrationId));
+  expect(hasForgeGrantMetadataKey(row.metadata, 'uts_forge_grant')).toBe(false);
+});
+
+it('abandons a minted grant when the budget ends before the first project', async () => {
+  const { owner, integrationId } = await selectedProject();
+  const controller = new AbortController();
+  const mintedGrantId = randomUUID();
+  const createGrant = jest.fn(async () => {
+    controller.abort();
+    return { kind: 'created' as const, grantId: mintedGrantId };
+  });
+  const onAbandonedGrant = jest.fn(async (_grantId: string) => {});
+  const prepare = jest.fn(async () => ({
+    token: syntheticToken,
+    credentialId: randomUUID(),
+    credentialVersion: 3,
+  }));
+
+  const result = await enrollGitLabForgeGrant(
+    owner,
+    owner.id,
+    prepare,
+    undefined,
+    undefined,
+    createGrant,
+    { requireUnenrolled: true, signal: controller.signal, onAbandonedGrant }
+  );
+
+  expect(result).toBe('aborted');
+  expect(prepare).not.toHaveBeenCalled();
+  expect(onAbandonedGrant).toHaveBeenCalledTimes(1);
+  expect(onAbandonedGrant).toHaveBeenCalledWith(mintedGrantId);
+  const [row] = await db
+    .select({ metadata: platform_integrations.metadata })
+    .from(platform_integrations)
+    .where(eq(platform_integrations.id, integrationId));
+  expect(hasForgeGrantMetadataKey(row.metadata, 'uts_forge_grant')).toBe(false);
+});
+
+it('replaces a retired binding tombstone for a repair', async () => {
+  const { owner, integrationId, configId, credentialId } = await selectedProject();
+  // A reconnect retires the old binding to a null tombstone; its repair is the new consent.
+  await db
+    .update(platform_integrations)
+    .set({
+      metadata: {
+        gitlab_instance_url: providerBase,
+        uts_forge_grant: null,
+      },
+    })
+    .where(eq(platform_integrations.id, integrationId));
+  const grantId = randomUUID();
+  const createGrant = jest.fn(async () => ({ kind: 'created' as const, grantId }));
+
+  const result = await enrollGitLabForgeGrant(
+    owner,
+    owner.id,
+    async () => ({ token: syntheticToken, credentialId, credentialVersion: 3 }),
+    undefined,
+    undefined,
+    createGrant,
+    { requireUnenrolled: true }
+  );
+
+  expect(result).toBe('enrolled');
+  const [row] = await db
+    .select({ metadata: platform_integrations.metadata })
+    .from(platform_integrations)
+    .where(eq(platform_integrations.id, integrationId));
+  expect(readGitLabForgeGrantBinding(row.metadata)).toEqual(
+    binding(owner.id, configId, credentialId, grantId)
+  );
+});

@@ -33,6 +33,7 @@ import {
   UTS_SANDBOX_TOKEN_PATH,
   UTS_WORKFLOW_GRANTS_PATH,
   UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_PATH,
+  UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_REVOKE_PATH,
   UTS_WORKFLOW_TOKENS_PATH,
   signerOfTokenKid,
   utsScopeEntry,
@@ -127,6 +128,7 @@ import {
   handleBitbucketWorkspaceAccessTokenGrantRevoke,
   handleBitbucketCodeReviewGrantRevoke,
   handleWorkflowGrantMigrateGitForgeRequest,
+  handleWorkflowGrantMigrateGitForgeRevokeRequest,
   handleWorkflowGrantRequest,
   handleWorkflowTokenRequest,
 } from './workflow-grants/routes';
@@ -787,6 +789,12 @@ export async function handleRequest(
       request,
       workflowGrantMigrationDeps(env, ctx, config, mint, authorityPorts)
     );
+  }
+  if (pathname === UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_REVOKE_PATH) {
+    return await handleWorkflowGrantMigrateGitForgeRevokeRequest(request, {
+      ...workflowGrantMigrationDeps(env, ctx, config, mint, authorityPorts),
+      publish: feedPublisher(env, config, ctx),
+    });
   }
   if (pathname === UTS_BITBUCKET_WORKSPACE_ACCESS_TOKEN_GRANT_REVOKE_PATH) {
     return await handleBitbucketWorkspaceAccessTokenGrantRevoke(request, {

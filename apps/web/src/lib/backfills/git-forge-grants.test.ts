@@ -10,15 +10,28 @@ import {
   user_github_forge_grants,
 } from '@kilocode/db/schema';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
+import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
-import type { migrateGitForgeGrant as MigrateGitForgeGrant } from '@/lib/integrations/platforms/git-forge-grants';
+import type {
+  migrateGitForgeGrant as MigrateGitForgeGrant,
+  revokeMigratedGitForgeGrant as RevokeMigratedGitForgeGrant,
+} from '@/lib/integrations/platforms/git-forge-grants';
 import type { enrollSelectedGitLabProjects as EnrollSelectedGitLabProjects } from '@/lib/integrations/gitlab-service';
-import { runGitForgeGrantsBackfill } from './git-forge-grants';
+import {
+  runGitForgeGrantsBackfill,
+  type GitForgeBackfillCursor,
+  type GitForgeBackfillDependencies,
+  type GitForgeBackfillPlatform,
+} from './git-forge-grants';
 
 const mockMigrateGitForgeGrant = jest.fn<
   ReturnType<typeof MigrateGitForgeGrant>,
   Parameters<typeof MigrateGitForgeGrant>
+>();
+const mockRevokeMigratedGitForgeGrant = jest.fn<
+  ReturnType<typeof RevokeMigratedGitForgeGrant>,
+  Parameters<typeof RevokeMigratedGitForgeGrant>
 >();
 const mockEnrollSelectedGitLabProjects = jest.fn<
   ReturnType<typeof EnrollSelectedGitLabProjects>,
@@ -34,6 +47,8 @@ jest.mock('@/lib/integrations/platforms/git-forge-grants', () => ({
   ...jest.requireActual<Record<string, unknown>>('@/lib/integrations/platforms/git-forge-grants'),
   migrateGitForgeGrant: (...args: Parameters<typeof MigrateGitForgeGrant>) =>
     mockMigrateGitForgeGrant(...args),
+  revokeMigratedGitForgeGrant: (...args: Parameters<typeof RevokeMigratedGitForgeGrant>) =>
+    mockRevokeMigratedGitForgeGrant(...args),
   gitForgeUtsConnection: () => mockGitForgeUtsConnection(),
 }));
 
@@ -58,6 +73,20 @@ const only = {
   bitbucketCodeReview: { github: 0, bitbucketWorkspace: 0, bitbucketCodeReview: 20, gitlab: 0 },
   gitlab: { github: 0, bitbucketWorkspace: 0, bitbucketCodeReview: 0, gitlab: 10 },
 };
+
+/** A cursor store and a lock a test tick would have: each tick runs and the cursor persists. */
+function testDependencies(): GitForgeBackfillDependencies {
+  const cursors = new Map<GitForgeBackfillPlatform, GitForgeBackfillCursor | null>();
+  return {
+    cursorStore: {
+      read: async platform => cursors.get(platform) ?? null,
+      write: async (platform, cursor) => {
+        cursors.set(platform, cursor);
+      },
+    },
+    acquireLock: async () => ({ release: async () => {} }),
+  };
+}
 
 async function insertGithubAuthorization(
   input: {
@@ -90,6 +119,7 @@ async function insertBitbucketWorkspace(input: {
   createdByUserId: string;
   credentialAuthorizedByUserId?: string;
   metadata?: Record<string, unknown>;
+  createdAt?: string;
 }) {
   const workspaceUuid = randomUUID();
   const [integration] = await db
@@ -104,8 +134,12 @@ async function insertBitbucketWorkspace(input: {
       repository_access: 'all',
       integration_status: 'active',
       metadata: input.metadata ?? { displayName: 'Acme' },
+      ...(input.createdAt === undefined ? {} : { created_at: input.createdAt }),
     })
-    .returning({ id: platform_integrations.id });
+    .returning({
+      id: platform_integrations.id,
+      createdAt: platform_integrations.created_at,
+    });
   if (input.credentialAuthorizedByUserId !== undefined) {
     await db.insert(platform_access_token_credentials).values({
       platform_integration_id: integration.id,
@@ -117,13 +151,31 @@ async function insertBitbucketWorkspace(input: {
       authorized_by_user_id: input.credentialAuthorizedByUserId,
     });
   }
-  return { integrationId: integration.id, workspaceUuid };
+  return {
+    integrationId: integration.id,
+    workspaceUuid,
+    createdAt: integration.createdAt,
+  };
+}
+
+async function addMember(
+  organizationId: string,
+  kiloUserId: string,
+  role: OrganizationRole
+) {
+  await db.insert(organization_memberships).values({
+    organization_id: organizationId,
+    kilo_user_id: kiloUserId,
+    role,
+  });
 }
 
 async function insertGitlabConfig(input: {
   owner: { type: 'user'; id: string } | { type: 'org'; id: string };
   createdByUserId: string;
+  integrationType?: 'oauth' | 'pat';
   metadata?: Record<string, unknown>;
+  createdAt?: string;
 }) {
   const [config] = await db
     .insert(agent_configs)
@@ -135,6 +187,7 @@ async function insertGitlabConfig(input: {
       config: { repository_selection_mode: 'selected', selected_repository_ids: [42] },
       is_enabled: true,
       created_by: input.createdByUserId,
+      ...(input.createdAt === undefined ? {} : { created_at: input.createdAt }),
     })
     .returning({ id: agent_configs.id });
   const [integration] = await db
@@ -144,13 +197,34 @@ async function insertGitlabConfig(input: {
       owned_by_organization_id: input.owner.type === 'org' ? input.owner.id : null,
       created_by_user_id: input.createdByUserId,
       platform: 'gitlab',
-      integration_type: 'oauth',
+      integration_type: input.integrationType ?? 'oauth',
       integration_status: 'active',
       platform_account_id: '98',
       metadata: input.metadata ?? { gitlab_instance_url: 'https://gitlab.example.test' },
+      ...(input.createdAt === undefined ? {} : { created_at: input.createdAt }),
     })
-    .returning({ id: platform_integrations.id });
-  return { configId: config.id, integrationId: integration.id };
+    .returning({
+      id: platform_integrations.id,
+      createdAt: platform_integrations.created_at,
+    });
+  return {
+    configId: config.id,
+    integrationId: integration.id,
+    integrationCreatedAt: integration.createdAt,
+  };
+}
+
+async function insertGitlabPatCredential(
+  integrationId: string,
+  authorizedByUserId: string
+): Promise<void> {
+  await db.insert(platform_access_token_credentials).values({
+    platform_integration_id: integrationId,
+    token_encrypted: 'synthetic-pat-envelope',
+    provider_credential_type: 'personal_access_token',
+    provider_resource_id: null,
+    authorized_by_user_id: authorizedByUserId,
+  });
 }
 
 beforeEach(async () => {
@@ -161,6 +235,7 @@ beforeEach(async () => {
     issuer: 'https://uts.example.test',
     sts: 'https://sts.example.test',
   });
+  mockRevokeMigratedGitForgeGrant.mockResolvedValue({ kind: 'revoked' });
   jest.spyOn(console, 'error').mockImplementation(() => {});
 });
 
@@ -177,12 +252,14 @@ describe('runGitForgeGrantsBackfill — GitHub PR Review', () => {
     const summary = await runGitForgeGrantsBackfill({
       deadlineAt: Number.POSITIVE_INFINITY,
       batchSizes: only.github,
+      dependencies: testDependencies(),
     });
 
     expect(summary.github).toEqual({ enrolled: 1, deferred: 0, failed: 0, remaining: 0 });
     expect(mockMigrateGitForgeGrant).toHaveBeenCalledWith({
       userId: user.id,
       scopes: [GITHUB_USER_TOKEN_SCOPE],
+      authorizedAt: new Date(row.updated_at ?? row.created_at).toISOString(),
     });
     const [authorization] = await db
       .select()
@@ -208,6 +285,7 @@ describe('runGitForgeGrantsBackfill — GitHub PR Review', () => {
     const summary = await runGitForgeGrantsBackfill({
       deadlineAt: Number.POSITIVE_INFINITY,
       batchSizes: only.github,
+      dependencies: testDependencies(),
     });
 
     expect(summary.github.enrolled).toBe(1);
@@ -225,9 +303,46 @@ describe('runGitForgeGrantsBackfill — GitHub PR Review', () => {
     const summary = await runGitForgeGrantsBackfill({
       deadlineAt: Number.POSITIVE_INFINITY,
       batchSizes: only.github,
+      dependencies: testDependencies(),
     });
 
     expect(summary.github).toEqual({ enrolled: 0, deferred: 0, failed: 1, remaining: 1 });
+    await expect(db.select().from(user_github_forge_grants)).resolves.toHaveLength(0);
+  });
+
+  it('defers a revoked subject and advances past it', async () => {
+    await insertGithubAuthorization();
+    mockMigrateGitForgeGrant.mockResolvedValue({ kind: 'subject_revoked' });
+
+    const summary = await runGitForgeGrantsBackfill({
+      deadlineAt: Number.POSITIVE_INFINITY,
+      batchSizes: only.github,
+      dependencies: testDependencies(),
+    });
+
+    expect(summary.github).toEqual({ enrolled: 0, deferred: 1, failed: 0, remaining: 1 });
+  });
+
+  it('revokes the minted grant when the connection loses the binding race', async () => {
+    const { user, row } = await insertGithubAuthorization();
+    const grantId = randomUUID();
+    mockMigrateGitForgeGrant.mockImplementation(async () => {
+      // A concurrent revoke removes the connection after the mint and before the commit.
+      await db.delete(user_github_app_tokens).where(eq(user_github_app_tokens.id, row.id));
+      return { kind: 'created', grantId };
+    });
+
+    const summary = await runGitForgeGrantsBackfill({
+      deadlineAt: Number.POSITIVE_INFINITY,
+      batchSizes: only.github,
+      dependencies: testDependencies(),
+    });
+
+    expect(summary.github.deferred).toBe(1);
+    expect(mockRevokeMigratedGitForgeGrant).toHaveBeenCalledWith({
+      grantId,
+      userId: user.id,
+    });
     await expect(db.select().from(user_github_forge_grants)).resolves.toHaveLength(0);
   });
 
@@ -237,6 +352,7 @@ describe('runGitForgeGrantsBackfill — GitHub PR Review', () => {
     const summary = await runGitForgeGrantsBackfill({
       deadlineAt: Number.POSITIVE_INFINITY,
       batchSizes: only.github,
+      dependencies: testDependencies(),
     });
 
     expect(summary.github).toEqual({ enrolled: 0, deferred: 0, failed: 0, remaining: 0 });
@@ -248,7 +364,7 @@ describe('runGitForgeGrantsBackfill — Bitbucket Workspace', () => {
   it('binds the migration grant in the integration metadata', async () => {
     const user = await insertTestUser();
     const organization = await createTestOrganization('Backfill Workspace', user.id, 0);
-    const { integrationId } = await insertBitbucketWorkspace({
+    const { integrationId, createdAt } = await insertBitbucketWorkspace({
       organizationId: organization.id,
       createdByUserId: user.id,
     });
@@ -258,6 +374,7 @@ describe('runGitForgeGrantsBackfill — Bitbucket Workspace', () => {
     const summary = await runGitForgeGrantsBackfill({
       deadlineAt: Number.POSITIVE_INFINITY,
       batchSizes: only.bitbucketWorkspace,
+      dependencies: testDependencies(),
     });
 
     expect(summary.bitbucketWorkspace).toEqual({
@@ -270,6 +387,7 @@ describe('runGitForgeGrantsBackfill — Bitbucket Workspace', () => {
       userId: user.id,
       scopes: [WORKSPACE_SCOPE],
       org: organization.id,
+      authorizedAt: new Date(createdAt).toISOString(),
     });
     const [integration] = await db
       .select({ metadata: platform_integrations.metadata })
@@ -286,11 +404,7 @@ describe('runGitForgeGrantsBackfill — Bitbucket Workspace', () => {
     const creator = await insertTestUser();
     const consenter = await insertTestUser();
     const organization = await createTestOrganization('Backfill Consent', creator.id, 0);
-    await db.insert(organization_memberships).values({
-      organization_id: organization.id,
-      kilo_user_id: consenter.id,
-      role: 'member',
-    });
+    await addMember(organization.id, consenter.id, 'member');
     const { integrationId } = await insertBitbucketWorkspace({
       organizationId: organization.id,
       createdByUserId: creator.id,
@@ -301,6 +415,7 @@ describe('runGitForgeGrantsBackfill — Bitbucket Workspace', () => {
     await runGitForgeGrantsBackfill({
       deadlineAt: Number.POSITIVE_INFINITY,
       batchSizes: only.bitbucketWorkspace,
+      dependencies: testDependencies(),
     });
 
     expect(mockMigrateGitForgeGrant).toHaveBeenCalledWith(
@@ -325,6 +440,7 @@ describe('runGitForgeGrantsBackfill — Bitbucket Workspace', () => {
     const summary = await runGitForgeGrantsBackfill({
       deadlineAt: Number.POSITIVE_INFINITY,
       batchSizes: only.bitbucketWorkspace,
+      dependencies: testDependencies(),
     });
 
     expect(summary.bitbucketWorkspace).toEqual({
@@ -351,6 +467,7 @@ describe('runGitForgeGrantsBackfill — Bitbucket Workspace', () => {
     const summary = await runGitForgeGrantsBackfill({
       deadlineAt: Number.POSITIVE_INFINITY,
       batchSizes: only.bitbucketWorkspace,
+      dependencies: testDependencies(),
     });
 
     expect(summary.bitbucketWorkspace).toEqual({
@@ -361,15 +478,70 @@ describe('runGitForgeGrantsBackfill — Bitbucket Workspace', () => {
     });
     expect(mockMigrateGitForgeGrant).not.toHaveBeenCalled();
   });
+
+  it('advances the cursor past an un-enrollable row so the next tick enrols the next one', async () => {
+    const outsider = await insertTestUser();
+    const firstOwner = await insertTestUser();
+    const secondOwner = await insertTestUser();
+    const firstOrganization = await createTestOrganization('Backfill First', firstOwner.id, 0);
+    const secondOrganization = await createTestOrganization('Backfill Second', secondOwner.id, 0);
+    await insertBitbucketWorkspace({
+      organizationId: firstOrganization.id,
+      createdByUserId: outsider.id,
+      createdAt: '2026-01-01T00:00:00.000Z',
+    });
+    const second = await insertBitbucketWorkspace({
+      organizationId: secondOrganization.id,
+      createdByUserId: secondOwner.id,
+      createdAt: '2026-01-02T00:00:00.000Z',
+    });
+    const grantId = randomUUID();
+    mockMigrateGitForgeGrant.mockResolvedValue({ kind: 'created', grantId });
+    const dependencies = testDependencies();
+    const batchSizes = { github: 0, bitbucketWorkspace: 1, bitbucketCodeReview: 0, gitlab: 0 };
+
+    const firstTick = await runGitForgeGrantsBackfill({
+      deadlineAt: Number.POSITIVE_INFINITY,
+      batchSizes,
+      dependencies,
+    });
+    expect(firstTick.bitbucketWorkspace).toEqual({
+      enrolled: 0,
+      deferred: 1,
+      failed: 0,
+      remaining: 2,
+    });
+    expect(mockMigrateGitForgeGrant).not.toHaveBeenCalled();
+
+    const secondTick = await runGitForgeGrantsBackfill({
+      deadlineAt: Number.POSITIVE_INFINITY,
+      batchSizes,
+      dependencies,
+    });
+    expect(secondTick.bitbucketWorkspace).toEqual({
+      enrolled: 1,
+      deferred: 0,
+      failed: 0,
+      remaining: 1,
+    });
+    expect(mockMigrateGitForgeGrant).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: secondOwner.id, org: secondOrganization.id })
+    );
+    const [integration] = await db
+      .select({ metadata: platform_integrations.metadata })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, second.integrationId));
+    expect(integration.metadata).toMatchObject({ workflowGrantId: grantId });
+  });
 });
 
 describe('runGitForgeGrantsBackfill — Bitbucket Code Reviewer', () => {
   async function codeReviewerFixture() {
-    const user = await insertTestUser();
-    const organization = await createTestOrganization('Backfill Reviewer', user.id, 0);
+    const owner = await insertTestUser();
+    const organization = await createTestOrganization('Backfill Reviewer', owner.id, 0);
     const { integrationId, workspaceUuid } = await insertBitbucketWorkspace({
       organizationId: organization.id,
-      createdByUserId: user.id,
+      createdByUserId: owner.id,
     });
     const [config] = await db
       .insert(agent_configs)
@@ -379,10 +551,16 @@ describe('runGitForgeGrantsBackfill — Bitbucket Code Reviewer', () => {
         platform: 'bitbucket',
         config: {},
         is_enabled: true,
-        created_by: user.id,
+        created_by: owner.id,
       })
       .returning({ id: agent_configs.id });
-    return { user, organization, integrationId, workspaceUuid, configId: config.id };
+    return {
+      user: owner,
+      organization,
+      integrationId,
+      workspaceUuid,
+      configId: config.id,
+    };
   }
 
   it('inserts the organization grant for the live workspace integration', async () => {
@@ -393,6 +571,7 @@ describe('runGitForgeGrantsBackfill — Bitbucket Code Reviewer', () => {
     const summary = await runGitForgeGrantsBackfill({
       deadlineAt: Number.POSITIVE_INFINITY,
       batchSizes: only.bitbucketCodeReview,
+      dependencies: testDependencies(),
     });
 
     expect(summary.bitbucketCodeReview).toEqual({
@@ -405,6 +584,7 @@ describe('runGitForgeGrantsBackfill — Bitbucket Code Reviewer', () => {
       userId: user.id,
       scopes: CODE_REVIEW_SCOPES,
       org: organization.id,
+      authorizedAt: expect.any(String),
     });
     const [grant] = await db.select().from(bitbucket_code_review_grants);
     expect(grant).toMatchObject({
@@ -429,6 +609,7 @@ describe('runGitForgeGrantsBackfill — Bitbucket Code Reviewer', () => {
     const summary = await runGitForgeGrantsBackfill({
       deadlineAt: Number.POSITIVE_INFINITY,
       batchSizes: only.bitbucketCodeReview,
+      dependencies: testDependencies(),
     });
 
     expect(summary.bitbucketCodeReview).toEqual({
@@ -438,6 +619,99 @@ describe('runGitForgeGrantsBackfill — Bitbucket Code Reviewer', () => {
       remaining: 0,
     });
     expect(mockMigrateGitForgeGrant).not.toHaveBeenCalled();
+  });
+
+  it('selects the config author when the workspace connector is only a member', async () => {
+    const owner = await insertTestUser();
+    const member = await insertTestUser();
+    const organization = await createTestOrganization('Backfill Roles', owner.id, 0);
+    await addMember(organization.id, member.id, 'member');
+    const { integrationId } = await insertBitbucketWorkspace({
+      organizationId: organization.id,
+      createdByUserId: member.id,
+    });
+    await db.insert(agent_configs).values({
+      owned_by_organization_id: organization.id,
+      agent_type: 'code_review',
+      platform: 'bitbucket',
+      config: {},
+      is_enabled: true,
+      created_by: owner.id,
+    });
+    mockMigrateGitForgeGrant.mockResolvedValue({ kind: 'created', grantId: randomUUID() });
+
+    const summary = await runGitForgeGrantsBackfill({
+      deadlineAt: Number.POSITIVE_INFINITY,
+      batchSizes: only.bitbucketCodeReview,
+      dependencies: testDependencies(),
+    });
+
+    expect(mockMigrateGitForgeGrant).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: owner.id, org: organization.id })
+    );
+    expect(summary.bitbucketCodeReview.enrolled).toBe(1);
+    const [grant] = await db.select().from(bitbucket_code_review_grants);
+    expect(grant).toMatchObject({ kilo_user_id: owner.id, platform_integration_id: integrationId });
+  });
+
+  it('defers an organization whose identities are only plain members', async () => {
+    const owner = await insertTestUser();
+    const member = await insertTestUser();
+    const otherMember = await insertTestUser();
+    const organization = await createTestOrganization('Backfill Members', owner.id, 0);
+    await addMember(organization.id, member.id, 'member');
+    await addMember(organization.id, otherMember.id, 'member');
+    await insertBitbucketWorkspace({
+      organizationId: organization.id,
+      createdByUserId: member.id,
+    });
+    await db.insert(agent_configs).values({
+      owned_by_organization_id: organization.id,
+      agent_type: 'code_review',
+      platform: 'bitbucket',
+      config: {},
+      is_enabled: true,
+      created_by: otherMember.id,
+    });
+
+    const summary = await runGitForgeGrantsBackfill({
+      deadlineAt: Number.POSITIVE_INFINITY,
+      batchSizes: only.bitbucketCodeReview,
+      dependencies: testDependencies(),
+    });
+
+    expect(mockMigrateGitForgeGrant).not.toHaveBeenCalled();
+    expect(summary.bitbucketCodeReview).toEqual({
+      enrolled: 0,
+      deferred: 1,
+      failed: 0,
+      remaining: 1,
+    });
+  });
+
+  it('aborts the insert and revokes the minted grant when the config is disabled mid-mint', async () => {
+    const { user, configId } = await codeReviewerFixture();
+    const grantId = randomUUID();
+    mockMigrateGitForgeGrant.mockImplementation(async () => {
+      await db
+        .update(agent_configs)
+        .set({ is_enabled: false })
+        .where(eq(agent_configs.id, configId));
+      return { kind: 'created', grantId };
+    });
+
+    const summary = await runGitForgeGrantsBackfill({
+      deadlineAt: Number.POSITIVE_INFINITY,
+      batchSizes: only.bitbucketCodeReview,
+      dependencies: testDependencies(),
+    });
+
+    expect(summary.bitbucketCodeReview.deferred).toBe(1);
+    expect(mockRevokeMigratedGitForgeGrant).toHaveBeenCalledWith({
+      grantId,
+      userId: user.id,
+    });
+    await expect(db.select().from(bitbucket_code_review_grants)).resolves.toHaveLength(0);
   });
 });
 
@@ -464,6 +738,7 @@ describe('runGitForgeGrantsBackfill — GitLab Code Reviewer', () => {
     const summary = await runGitForgeGrantsBackfill({
       deadlineAt: Number.POSITIVE_INFINITY,
       batchSizes: only.gitlab,
+      dependencies: testDependencies(),
     });
 
     expect(summary.gitlab).toEqual({ enrolled: 1, deferred: 0, failed: 0, remaining: 0 });
@@ -472,11 +747,16 @@ describe('runGitForgeGrantsBackfill — GitLab Code Reviewer', () => {
       user.id,
       undefined,
       undefined,
-      expect.any(Function)
+      expect.any(Function),
+      expect.objectContaining({
+        requireUnenrolled: true,
+        onAbandonedGrant: expect.any(Function),
+      })
     );
     expect(mockMigrateGitForgeGrant).toHaveBeenCalledWith({
       userId: user.id,
       scopes: [GITLAB_CREDENTIALS_READ_SCOPE],
+      authorizedAt: expect.any(String),
     });
   });
 
@@ -497,14 +777,80 @@ describe('runGitForgeGrantsBackfill — GitLab Code Reviewer', () => {
     const summary = await runGitForgeGrantsBackfill({
       deadlineAt: Number.POSITIVE_INFINITY,
       batchSizes: only.gitlab,
+      dependencies: testDependencies(),
     });
 
-    expect(mockMigrateGitForgeGrant).toHaveBeenCalledWith({
-      userId: owner.id,
-      scopes: [GITLAB_CREDENTIALS_READ_SCOPE],
-      org: organization.id,
-    });
+    expect(mockMigrateGitForgeGrant).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: owner.id,
+        scopes: [GITLAB_CREDENTIALS_READ_SCOPE],
+        org: organization.id,
+      })
+    );
     expect(summary.gitlab.enrolled).toBe(1);
+  });
+
+  it('prefers the active PAT author over the original OAuth connector', async () => {
+    const creator = await insertTestUser();
+    const activeMember = await insertTestUser();
+    const organization = await createTestOrganization('Backfill PAT', creator.id, 0);
+    await addMember(organization.id, activeMember.id, 'member');
+    // The original connector left the organization after the active member reconnected it.
+    await db
+      .delete(organization_memberships)
+      .where(eq(organization_memberships.kilo_user_id, creator.id));
+    const { integrationId } = await insertGitlabConfig({
+      owner: { type: 'org', id: organization.id },
+      createdByUserId: creator.id,
+      integrationType: 'pat',
+    });
+    await insertGitlabPatCredential(integrationId, activeMember.id);
+    mockMigrateGitForgeGrant.mockResolvedValue({ kind: 'created', grantId: randomUUID() });
+    mockEnrollSelectedGitLabProjects.mockImplementation(
+      async (_owner, _userId, _onCommit, _expected, createGrant) => {
+        await createGrant?.({ scopes: [GITLAB_CREDENTIALS_READ_SCOPE], org: organization.id });
+      }
+    );
+
+    const summary = await runGitForgeGrantsBackfill({
+      deadlineAt: Number.POSITIVE_INFINITY,
+      batchSizes: only.gitlab,
+      dependencies: testDependencies(),
+    });
+
+    // The creator left the organization; the member who reconnected the PAT holds the consent.
+    expect(mockMigrateGitForgeGrant).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: activeMember.id, org: organization.id })
+    );
+    expect(summary.gitlab.enrolled).toBe(1);
+  });
+
+  it('passes the run deadline and repair fences into enrolment', async () => {
+    const user = await insertTestUser();
+    await insertGitlabConfig({
+      owner: { type: 'user', id: user.id },
+      createdByUserId: user.id,
+    });
+    mockEnrollSelectedGitLabProjects.mockResolvedValue(undefined);
+
+    await runGitForgeGrantsBackfill({
+      deadlineAt: Date.now() + 60_000,
+      batchSizes: only.gitlab,
+      dependencies: testDependencies(),
+    });
+
+    expect(mockEnrollSelectedGitLabProjects).toHaveBeenCalledWith(
+      { type: 'user', id: user.id },
+      user.id,
+      undefined,
+      undefined,
+      expect.any(Function),
+      expect.objectContaining({
+        requireUnenrolled: true,
+        signal: expect.any(AbortSignal),
+        onAbandonedGrant: expect.any(Function),
+      })
+    );
   });
 
   it('keeps enrolling other customers when one enrolment throws', async () => {
@@ -526,6 +872,7 @@ describe('runGitForgeGrantsBackfill — GitLab Code Reviewer', () => {
     const summary = await runGitForgeGrantsBackfill({
       deadlineAt: Number.POSITIVE_INFINITY,
       batchSizes: only.gitlab,
+      dependencies: testDependencies(),
     });
 
     expect(summary.gitlab.failed).toBe(1);
@@ -536,16 +883,53 @@ describe('runGitForgeGrantsBackfill — GitLab Code Reviewer', () => {
   });
 });
 
-describe('runGitForgeGrantsBackfill — deadline', () => {
+describe('runGitForgeGrantsBackfill — run control', () => {
   it('starts no item once the deadline has passed', async () => {
     await insertGithubAuthorization();
 
     const summary = await runGitForgeGrantsBackfill({
       deadlineAt: 0,
       batchSizes: only.github,
+      dependencies: testDependencies(),
     });
 
     expect(summary.github).toEqual({ enrolled: 0, deferred: 1, failed: 0, remaining: 1 });
     expect(mockMigrateGitForgeGrant).not.toHaveBeenCalled();
+  });
+
+  it('does no work while another tick holds the run lock', async () => {
+    await insertGithubAuthorization();
+
+    const summary = await runGitForgeGrantsBackfill({
+      deadlineAt: Number.POSITIVE_INFINITY,
+      batchSizes: only.github,
+      dependencies: {
+        ...testDependencies(),
+        acquireLock: async () => null,
+      },
+    });
+
+    expect(summary).toMatchObject({ locked: true, github: expect.objectContaining({ enrolled: 0 }) });
+    expect(mockMigrateGitForgeGrant).not.toHaveBeenCalled();
+  });
+
+  it('reports an orphan retirement that UTS does not confirm without failing the batch', async () => {
+    const { row } = await insertGithubAuthorization();
+    mockMigrateGitForgeGrant.mockImplementation(async () => {
+      await db.delete(user_github_app_tokens).where(eq(user_github_app_tokens.id, row.id));
+      return { kind: 'created', grantId: randomUUID() };
+    });
+    mockRevokeMigratedGitForgeGrant.mockResolvedValue({ kind: 'unavailable' });
+
+    const summary = await runGitForgeGrantsBackfill({
+      deadlineAt: Number.POSITIVE_INFINITY,
+      batchSizes: only.github,
+      dependencies: testDependencies(),
+    });
+
+    expect(summary.github.deferred).toBe(1);
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringContaining('"event":"forge_grant_backfill.orphan_revoke_failed"')
+    );
   });
 });

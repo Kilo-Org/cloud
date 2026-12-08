@@ -65,6 +65,7 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
                 workflowGrantId: '12345678-1234-4234-9234-123456789abc',
               },
               createdByUserId: 'user_1',
+              member: true,
             },
           ],
         }),

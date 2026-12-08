@@ -9,6 +9,7 @@ import {
   UTS_GIT_FORGE_GRANT_SCOPES,
   UTS_WORKFLOW_GRANTS_PATH,
   UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_PATH,
+  UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_REVOKE_PATH,
   UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE,
   UTS_WORKFLOW_TOKENS_PATH,
   UtsAccessTokenClaimsSchema,
@@ -38,6 +39,7 @@ import {
   handleBitbucketWorkspaceAccessTokenGrantRevoke,
   handleBitbucketCodeReviewGrantRevoke,
   handleWorkflowGrantMigrateGitForgeRequest,
+  handleWorkflowGrantMigrateGitForgeRevokeRequest,
   handleWorkflowGrantRequest,
   handleWorkflowTokenRequest,
 } from '../../src/workflow-grants/routes';
@@ -155,11 +157,18 @@ function recordingGrants(
   migrate: () => Promise<MigrateGitForgeGrantResult> = async () => ({
     outcome: 'created',
     grantId: crypto.randomUUID(),
-  })
+  }),
+  revokeMigrated: () => Promise<FeedEntry[]> = async () => []
 ) {
   const creates: WorkflowGrantInput[] = [];
   const mints: MintWorkflowTokenInput[] = [];
   const migrations: MigrateGitForgeGrantInput[] = [];
+  const migratedRevocations: {
+    environment: MigrateGitForgeGrantInput['environment'];
+    grantId: string;
+    accountId: string;
+    revokedByWorkload: string;
+  }[] = [];
   const access: WorkflowGrantAccess = work =>
     work({
       create: async input => {
@@ -170,6 +179,10 @@ function recordingGrants(
         migrations.push(input);
         return await migrate();
       },
+      revokeMigratedGitForgeGrant: async input => {
+        migratedRevocations.push(input);
+        return await revokeMigrated();
+      },
       mint: async input => {
         mints.push(input);
         return await mint();
@@ -177,7 +190,7 @@ function recordingGrants(
       revokeBitbucketWorkspaceAccessToken: async () => [],
       revokeBitbucketCodeReview: async () => [],
     });
-  return { access, creates, mints, migrations };
+  return { access, creates, mints, migrations, migratedRevocations };
 }
 
 function grantDeps(overrides: Partial<WorkflowGrantDeps> = {}): WorkflowGrantDeps {
@@ -724,10 +737,12 @@ describe('POST /internal/workflow-tokens', () => {
 });
 
 describe('POST /internal/workflow-grants/migrate-git-forge', () => {
+  const AUTHORIZED_AT = new Date(Date.now() - 60_000).toISOString();
   const migrated = (scopes: string[], org?: string) => ({
     user_id: 'app-user-42',
     scopes,
     ...(org === undefined ? {} : { org }),
+    authorized_at: AUTHORIZED_AT,
   });
 
   it('mints the audited git-forge grant for the Web workload in production', async () => {
@@ -749,6 +764,7 @@ describe('POST /internal/workflow-grants/migrate-git-forge', () => {
         accountId: 'app-user-42',
         scopes: ['git-token-service:gitlab.credentials.read'],
         org: ORG,
+        authorizedAt: AUTHORIZED_AT,
         migratedByWorkload: 'web',
       },
     ]);
@@ -806,7 +822,9 @@ describe('POST /internal/workflow-grants/migrate-git-forge', () => {
       { outcome: 'org_denied' },
       { outcome: 'sso_required' },
       { outcome: 'subject_not_found' },
+      { outcome: 'subject_revoked' },
       { outcome: 'invalid_scopes' },
+      { outcome: 'invalid_request' },
     ];
     for (const refusal of refusals) {
       const store = recordingGrants(undefined, undefined, async () => refusal);
@@ -817,7 +835,7 @@ describe('POST /internal/workflow-grants/migrate-git-forge', () => {
       const expected =
         refusal.outcome === 'subject_not_found'
           ? 404
-          : refusal.outcome === 'invalid_scopes'
+          : refusal.outcome === 'invalid_scopes' || refusal.outcome === 'invalid_request'
             ? 400
             : 403;
       expect(response.status, refusal.outcome).toBe(expected);
@@ -865,6 +883,226 @@ describe('POST /internal/workflow-grants/migrate-git-forge', () => {
     );
     expect(unavailable.status).toBe(503);
   });
+
+  it.each(['staging', 'development'] as const)(
+    'refuses the migration in %s before verifying any caller',
+    async environment => {
+      const response = await handleWorkflowGrantMigrateGitForgeRequest(
+        migrationRequest(migrated(['git-token-service:gitlab.credentials.read']), null),
+        migrationDeps({
+          config: { ...config, environment },
+          callers: async () => {
+            throw new Error('unexpected verifier');
+          },
+        })
+      );
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: 'access_denied' });
+    }
+  );
+
+  it('mints each canonical forge connection at its organization binding', async () => {
+    const cases: [string[], string | undefined][] = [
+      [['git-token-service:github-user-authorizations.read'], undefined],
+      [['git-token-service:gitlab.credentials.read'], undefined],
+      [['git-token-service:gitlab.credentials.read'], ORG],
+      [['git-token-service:bitbucket.workspace-access-token'], ORG],
+      [Object.values(BITBUCKET_CODE_REVIEW_SCOPES), ORG],
+    ];
+    for (const [scopes, org] of cases) {
+      const store = recordingGrants();
+      const response = await handleWorkflowGrantMigrateGitForgeRequest(
+        migrationRequest(migrated(scopes, org), await productionMigrationToken()),
+        migrationDeps({ grants: store.access })
+      );
+      expect(response.status, scopes.join(',')).toBe(201);
+      expect(store.migrations[0]).toMatchObject({ scopes: [...scopes].sort(), org: org ?? null });
+    }
+  });
+
+  it('refuses a scope set that names no single forge connection', async () => {
+    const cases: [string[], string | undefined][] = [
+      [
+        [
+          'git-token-service:bitbucket.workspace-access-token',
+          ...Object.values(BITBUCKET_CODE_REVIEW_SCOPES),
+        ],
+        ORG,
+      ],
+      [
+        [
+          'git-token-service:github-user-authorizations.read',
+          'git-token-service:gitlab.credentials.read',
+        ],
+        undefined,
+      ],
+      [Object.values(BITBUCKET_CODE_REVIEW_SCOPES).slice(0, 2), ORG],
+      [['git-token-service:github-user-authorizations.read'], ORG],
+      [['git-token-service:bitbucket.workspace-access-token'], undefined],
+      [
+        [
+          'git-token-service:gitlab.credentials.read',
+          'git-token-service:gitlab.credentials.read',
+        ],
+        undefined,
+      ],
+    ];
+    const store = recordingGrants();
+    for (const [scopes, org] of cases) {
+      const response = await handleWorkflowGrantMigrateGitForgeRequest(
+        migrationRequest(migrated(scopes, org), await productionMigrationToken()),
+        migrationDeps({ grants: store.access })
+      );
+      expect(response.status, scopes.join(',')).toBe(400);
+      expect(await response.json()).toMatchObject({ error: 'invalid_scope' });
+    }
+    expect(store.migrations).toHaveLength(0);
+  });
+
+  it('answers a subject a later revocation outlived with 403 subject_revoked', async () => {
+    const store = recordingGrants(undefined, undefined, async () => ({
+      outcome: 'subject_revoked',
+    }));
+    const response = await handleWorkflowGrantMigrateGitForgeRequest(
+      migrationRequest(
+        migrated(['git-token-service:gitlab.credentials.read'], ORG),
+        await productionMigrationToken()
+      ),
+      migrationDeps({ grants: store.access })
+    );
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'subject_revoked' });
+  });
+});
+
+describe('POST /internal/workflow-grants/migrate-git-forge/revoke', () => {
+  type RevokeDeps = Pick<WorkflowGrantMigrationDeps, 'config' | 'callers' | 'grants'> & {
+    publish: FeedPublish;
+  };
+
+  const body = { grant_id: GRANT, user_id: 'app-user-42' };
+  const entry = (): FeedEntry => ({
+    kind: 'workflow_grant',
+    id: GRANT,
+    revokedBefore: null,
+    revokedAt: Date.now(),
+    expiresAt: Date.now() + 1_200_000,
+  });
+
+  function revokeDeps(overrides: Partial<RevokeDeps> = {}): RevokeDeps {
+    return {
+      config: productionConfig,
+      callers: deployedStsCallers(productionConfig, createExecutionContext(), () => stsJwks)
+        .serviceTokens,
+      grants: recordingGrants().access,
+      publish: async () => 'published',
+      ...overrides,
+    };
+  }
+
+  async function call(deps: RevokeDeps, token: string | null, input: object = body) {
+    return await handleWorkflowGrantMigrateGitForgeRevokeRequest(
+      new Request(
+        `${productionConfig.endpoints.issuer}${UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_REVOKE_PATH}`,
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            ...(token === null ? {} : { authorization: `Bearer ${token}` }),
+          },
+          body: JSON.stringify(input),
+        }
+      ),
+      deps
+    );
+  }
+
+  it('ends the migration grant as Web and publishes its revocation', async () => {
+    const revocation = entry();
+    const store = recordingGrants(undefined, undefined, undefined, async () => [revocation]);
+    const publish = vi.fn(async () => 'published' as const);
+    const response = await call(
+      revokeDeps({ grants: store.access, publish }),
+      await productionMigrationToken()
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ revoked: true });
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(store.migratedRevocations).toEqual([
+      {
+        environment: 'production',
+        grantId: GRANT,
+        accountId: 'app-user-42',
+        revokedByWorkload: 'web',
+      },
+    ]);
+    expect(publish).toHaveBeenCalledWith([revocation]);
+  });
+
+  it('answers revoked false when no migration grant matched and publishes nothing', async () => {
+    const publish = vi.fn(async () => 'published' as const);
+    const response = await call(revokeDeps({ publish }), await productionMigrationToken());
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ revoked: false });
+    expect(publish).toHaveBeenCalledWith([]);
+  });
+
+  it('refuses another environment and another workload before touching the store', async () => {
+    const unverifiable: RevokeDeps['callers'] = async () => {
+      throw new Error('unexpected verifier');
+    };
+    const store = recordingGrants();
+    const development = await call(
+      revokeDeps({ config, callers: unverifiable, grants: store.access }),
+      null
+    );
+    expect(development.status).toBe(403);
+    expect(await development.json()).toEqual({ error: 'access_denied' });
+    const stagingConfig: UtsConfig = {
+      ...config,
+      environment: 'staging',
+      endpoints: UTS_ENDPOINTS.staging,
+    };
+    const staging = await call(
+      revokeDeps({ config: stagingConfig, callers: unverifiable, grants: store.access }),
+      null
+    );
+    expect(staging.status).toBe(403);
+    expect(await staging.json()).toEqual({ error: 'access_denied' });
+
+    const otherWorkload = await call(
+      revokeDeps({ grants: store.access }),
+      await productionMigrationToken('security-auto-analysis')
+    );
+    expect(otherWorkload.status).toBe(403);
+    expect(await otherWorkload.json()).toEqual({ error: 'access_denied' });
+    expect(store.migratedRevocations).toHaveLength(0);
+  });
+
+  it('requires POST, a token, a body and a reachable identity store', async () => {
+    const token = await productionMigrationToken();
+    const get = await handleWorkflowGrantMigrateGitForgeRevokeRequest(
+      new Request(
+        `${productionConfig.endpoints.issuer}${UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_REVOKE_PATH}`
+      ),
+      revokeDeps()
+    );
+    expect(get.status).toBe(405);
+    expect(get.headers.get('Allow')).toBe('POST');
+    expect((await call(revokeDeps(), null)).status).toBe(401);
+    expect((await call(revokeDeps(), token, { grant_id: GRANT })).status).toBe(400);
+    expect((await call(revokeDeps({ grants: null }), token)).status).toBe(503);
+  });
+
+  it('answers unavailable when the revocation cannot reach the feed', async () => {
+    const store = recordingGrants(undefined, undefined, undefined, async () => [entry()]);
+    const response = await call(
+      revokeDeps({ grants: store.access, publish: async () => 'unpublished' }),
+      await productionMigrationToken()
+    );
+    expect(response.status).toBe(503);
+    expect(store.migratedRevocations).toHaveLength(1);
+  });
 });
 
 it('authenticates Bitbucket grant retirement as Web and refuses a caller-supplied actor', async () => {
@@ -882,6 +1120,9 @@ it('authenticates Bitbucket grant retirement as Web and refuses a caller-supplie
         },
         mint: async () => {
           throw new Error('unexpected mint');
+        },
+        revokeMigratedGitForgeGrant: async () => {
+          throw new Error('unexpected migration revocation');
         },
         revokeBitbucketWorkspaceAccessToken: async () => [],
         revokeBitbucketCodeReview: revoke,
@@ -931,6 +1172,9 @@ describe('POST the Bitbucket workspace grant revocation', () => {
           },
           mint: async () => {
             throw new Error('unexpected mint');
+          },
+          revokeMigratedGitForgeGrant: async () => {
+            throw new Error('unexpected migration revocation');
           },
           revokeBitbucketCodeReview: async () => [],
           revokeBitbucketWorkspaceAccessToken: revoke,

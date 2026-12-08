@@ -404,7 +404,7 @@ describe('GitHub user authorization', () => {
     ).toHaveLength(0);
   });
 
-  it('reports a live connection with no grant binding as unbound', async () => {
+  it('reports a live connection with no grant binding as unbound without asking for a reconnect', async () => {
     const user = await insertTestUser();
     const [authorization] = await db
       .insert(user_github_app_tokens)
@@ -426,6 +426,61 @@ describe('GitHub user authorization', () => {
     await expect(getGitHubUserAuthorizationStatus(user.id)).resolves.toMatchObject({
       connected: true,
       grantBound: false,
+      // The legacy fallback still serves this connection, so it needs no user action.
+      grantReconnectRequired: false,
+    });
+  });
+
+  it('asks for a reconnect when the fallback is switched off for an unenrolled connection', async () => {
+    const user = await insertTestUser();
+    const [authorization] = await db
+      .insert(user_github_app_tokens)
+      .values({
+        kilo_user_id: user.id,
+        github_app_type: 'standard',
+        github_user_id: '101',
+        github_login: 'octocat',
+        access_token_encrypted: 'access-envelope',
+        access_token_expires_at: '2030-01-01T00:00:00.000Z',
+        refresh_token_encrypted: 'refresh-envelope',
+        refresh_token_expires_at: '2030-01-01T00:00:00.000Z',
+      })
+      .returning({ id: user_github_app_tokens.id });
+    jest
+      .mocked(resolveGitHubForgeGrant)
+      .mockResolvedValue({ kind: 'unenrolled', authorizationId: authorization.id });
+    const previous = process.env.UTS_FORGE_GRANT_UNENROLLED_FALLBACK;
+    process.env.UTS_FORGE_GRANT_UNENROLLED_FALLBACK = 'off';
+    try {
+      await expect(getGitHubUserAuthorizationStatus(user.id)).resolves.toMatchObject({
+        connected: true,
+        grantBound: false,
+        grantReconnectRequired: true,
+      });
+    } finally {
+      if (previous === undefined) delete process.env.UTS_FORGE_GRANT_UNENROLLED_FALLBACK;
+      else process.env.UTS_FORGE_GRANT_UNENROLLED_FALLBACK = previous;
+    }
+  });
+
+  it('asks for a reconnect when the connection carries a refused grant', async () => {
+    const user = await insertTestUser();
+    await db.insert(user_github_app_tokens).values({
+      kilo_user_id: user.id,
+      github_app_type: 'standard',
+      github_user_id: '101',
+      github_login: 'octocat',
+      access_token_encrypted: 'access-envelope',
+      access_token_expires_at: '2030-01-01T00:00:00.000Z',
+      refresh_token_encrypted: 'refresh-envelope',
+      refresh_token_expires_at: '2030-01-01T00:00:00.000Z',
+    });
+    jest.mocked(resolveGitHubForgeGrant).mockResolvedValue({ kind: 'refused' });
+
+    await expect(getGitHubUserAuthorizationStatus(user.id)).resolves.toMatchObject({
+      connected: true,
+      grantBound: false,
+      grantReconnectRequired: true,
     });
   });
 
@@ -448,6 +503,7 @@ describe('GitHub user authorization', () => {
     await expect(getGitHubUserAuthorizationStatus(user.id)).resolves.toMatchObject({
       connected: true,
       grantBound: true,
+      grantReconnectRequired: false,
     });
   });
 
@@ -457,11 +513,12 @@ describe('GitHub user authorization', () => {
     await expect(getGitHubUserAuthorizationStatus(user.id)).resolves.toMatchObject({
       connected: false,
       grantBound: false,
+      grantReconnectRequired: false,
     });
     expect(resolveGitHubForgeGrant).not.toHaveBeenCalled();
   });
 
-  it('answers unbound when the grant state cannot be read', async () => {
+  it('answers unbound and no reconnect when the grant state cannot be read', async () => {
     const user = await insertTestUser();
     await db.insert(user_github_app_tokens).values({
       kilo_user_id: user.id,
@@ -478,6 +535,7 @@ describe('GitHub user authorization', () => {
     await expect(getGitHubUserAuthorizationStatus(user.id)).resolves.toMatchObject({
       connected: true,
       grantBound: false,
+      grantReconnectRequired: false,
     });
   });
 

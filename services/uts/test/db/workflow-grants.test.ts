@@ -578,12 +578,22 @@ it('refuses a source-bound workflow grant without its work source', async () => 
 
 describe('the audited git-forge migration mint', () => {
   const GITLAB_SCOPE = 'git-token-service:gitlab.credentials.read';
-  const migrate = (accountId: string, org: string | null = ORG, scopes = [GITLAB_SCOPE]) =>
+  const GITHUB_SCOPE = 'git-token-service:github-user-authorizations.read';
+  const WORKSPACE_SCOPE = 'git-token-service:bitbucket.workspace-access-token';
+  const CODE_REVIEW_SCOPES = Object.values(BITBUCKET_CODE_REVIEW_SCOPES);
+  const AUTHORIZED_AT = new Date(Date.now() - 60_000).toISOString();
+  const migrate = (
+    accountId: string,
+    org: string | null = ORG,
+    scopes = [GITLAB_SCOPE],
+    authorizedAt = AUTHORIZED_AT
+  ) =>
     grants.migrateGitForgeGrant({
       environment,
       accountId,
       scopes,
       org,
+      authorizedAt,
       migratedByWorkload: 'web',
     });
 
@@ -671,5 +681,172 @@ describe('the audited git-forge migration mint', () => {
       [removed]
     );
     expect(await migrate(removed)).toEqual({ outcome: 'org_denied' });
+  });
+
+  it('refuses a scope set that names no single forge connection', async () => {
+    const accountId = await member();
+    const cases: [string[], string | null][] = [
+      [CODE_REVIEW_SCOPES.slice(0, 2), ORG],
+      [[WORKSPACE_SCOPE, ...CODE_REVIEW_SCOPES], ORG],
+      [[GITHUB_SCOPE, GITLAB_SCOPE], null],
+      [[GITHUB_SCOPE], ORG],
+      [[WORKSPACE_SCOPE], null],
+      [[GITLAB_SCOPE, GITLAB_SCOPE], null],
+      [[WORKSPACE_SCOPE, CODE_REVIEW_SCOPES[0]], ORG],
+    ];
+    for (const [scopes, org] of cases) {
+      expect(await migrate(accountId, org, scopes), scopes.join(',')).toEqual({
+        outcome: 'invalid_scopes',
+      });
+    }
+    const rows = await owner.query<{ count: number }>(
+      'SELECT count(*)::integer AS count FROM uts.workflow_grants WHERE account_id = $1',
+      [accountId]
+    );
+    expect(rows.rows[0].count).toBe(0);
+  });
+
+  it('refuses an authorization instant in the future beyond the clock skew', async () => {
+    const accountId = await member();
+    const future = new Date(Date.now() + 60 * 60_000).toISOString();
+    expect(await migrate(accountId, ORG, [GITLAB_SCOPE], future)).toEqual({
+      outcome: 'invalid_request',
+    });
+    const unparseable = await migrate(accountId, ORG, [GITLAB_SCOPE], 'not-a-date');
+    expect(unparseable).toEqual({ outcome: 'invalid_request' });
+  });
+
+  it('refuses an authorization a later account revocation outlived', async () => {
+    const accountId = await member();
+    await owner.query(
+      `UPDATE uts.accounts SET revoked_before = now() - interval '10 minutes', updated_at = now()
+       WHERE id = $1`,
+      [accountId]
+    );
+    const hourAgo = new Date(Date.now() - 60 * 60_000).toISOString();
+    expect(await migrate(accountId, ORG, [GITLAB_SCOPE], hourAgo)).toEqual({
+      outcome: 'subject_revoked',
+    });
+    // An authorization after the cutoff is the subject's live consent again.
+    expect(await migrate(accountId, ORG, [GITLAB_SCOPE])).toMatchObject({ outcome: 'created' });
+  });
+
+  it('refuses an authorization a later revocation row outlived', async () => {
+    const accountId = await member();
+    await owner.query(
+      `INSERT INTO uts.revocations (kind, subject_id, revoked_before, feed_expires_at)
+       VALUES ('subject', $1, now() - interval '10 minutes', now() + interval '1 hour')`,
+      [accountId]
+    );
+    const hourAgo = new Date(Date.now() - 60 * 60_000).toISOString();
+    expect(await migrate(accountId, ORG, [GITLAB_SCOPE], hourAgo)).toEqual({
+      outcome: 'subject_revoked',
+    });
+    expect(await migrate(accountId, ORG, [GITLAB_SCOPE])).toMatchObject({ outcome: 'created' });
+  });
+});
+
+describe('the audited git-forge migration revocation', () => {
+  const GITLAB_SCOPE = 'git-token-service:gitlab.credentials.read';
+
+  async function migrated(accountId: string): Promise<string> {
+    const result = await grants.migrateGitForgeGrant({
+      environment,
+      accountId,
+      scopes: [GITLAB_SCOPE],
+      org: ORG,
+      authorizedAt: new Date(Date.now() - 60_000).toISOString(),
+      migratedByWorkload: 'web',
+    });
+    if (result.outcome !== 'created') {
+      throw new Error(`the migration minted nothing: ${result.outcome}`);
+    }
+    return result.grantId;
+  }
+
+  it('ends the migration grant with its audit row and republishes the feed entry on retry', async () => {
+    const accountId = await member();
+    const grantId = await migrated(accountId);
+    const revoke = { environment, grantId, accountId, revokedByWorkload: 'web' };
+    const entries = await grants.revokeMigratedGitForgeGrant(revoke);
+    expect(entries).toEqual([expect.objectContaining({ kind: 'workflow_grant', id: grantId })]);
+    const row = await owner.query<{ status: string; revoked_at: Date | null }>(
+      'SELECT status, revoked_at FROM uts.workflow_grants WHERE id = $1',
+      [grantId]
+    );
+    expect(row.rows[0].status).toBe('revoked');
+    expect(row.rows[0].revoked_at).not.toBeNull();
+    const revoked = (await auditRows(accountId)).filter(
+      audit => audit.type === 'ai.kilo.uts.workflow_grant.revoked'
+    );
+    expect(revoked).toMatchObject([
+      {
+        event: {
+          data: {
+            actor: { kind: 'workload', id: 'web' },
+            attributes: { grantIds: [grantId], reason: 'migration_abandoned' },
+          },
+        },
+      },
+    ]);
+    expect(await grants.revokeMigratedGitForgeGrant(revoke)).toEqual([
+      expect.objectContaining({ kind: 'workflow_grant', id: grantId }),
+    ]);
+    expect(
+      await grants.mint({
+        environment,
+        workload: 'web',
+        grantId,
+        scope: GITLAB_SCOPE,
+        purposes: ['git-forge'],
+        lifetimeSeconds: 300,
+      })
+    ).toMatchObject({ outcome: 'grant_inactive' });
+  });
+
+  it('never ends a browser-consented grant or another account’s grant', async () => {
+    const accountId = await member();
+    const session = await sessionFor(accountId);
+    const consent = await grants.create({
+      environment,
+      handleHash: sha256(session.handle),
+      assertion: assertion(),
+      purpose: 'git-forge',
+      requestingWorkload: 'web',
+      scopes: [GITLAB_SCOPE],
+      orgId: ORG,
+    });
+    if (consent.outcome !== 'created') {
+      throw new Error(`the consent minted nothing: ${consent.outcome}`);
+    }
+    const migrationGrantId = await migrated(accountId);
+    const otherAccount = await member();
+    const revoke = (grantId: string, account: string) => ({
+      environment,
+      grantId,
+      accountId: account,
+      revokedByWorkload: 'web',
+    });
+
+    expect(await grants.revokeMigratedGitForgeGrant(revoke(consent.grantId, accountId))).toEqual(
+      []
+    );
+    expect(
+      await grants.revokeMigratedGitForgeGrant(revoke(migrationGrantId, otherAccount))
+    ).toEqual([]);
+    const rows = await owner.query<{ id: string; status: string }>(
+      'SELECT id, status FROM uts.workflow_grants WHERE id IN ($1, $2)',
+      [consent.grantId, migrationGrantId]
+    );
+    expect(rows.rows).toEqual(
+      expect.arrayContaining([
+        { id: consent.grantId, status: 'active' },
+        { id: migrationGrantId, status: 'active' },
+      ])
+    );
+    // The migration grant still ends for the account that owns it.
+    expect(await grants.revokeMigratedGitForgeGrant(revoke(migrationGrantId, accountId))).toEqual([
+      expect.objectContaining({ id: migrationGrantId }),
+    ]);
   });
 });

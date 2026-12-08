@@ -33,6 +33,7 @@ import {
   gitLabForgeBearer,
   retireGitLabForgeGrantMetadata,
   type GitLabForgeGrantCreate,
+  type GitLabForgeGrantEnrollmentOptions,
 } from '@/lib/integrations/platforms/gitlab/forge-grant';
 import { hasForgeGrantMetadataKey } from '@/lib/integrations/platforms/git-forge-grants';
 import {
@@ -1065,7 +1066,8 @@ export async function enrollSelectedGitLabProjects(
   userId: string,
   onCommitInTx?: (tx: DrizzleTransaction) => Promise<boolean>,
   expectedConfig?: { id: string; configRevision: number; updatedAt: string },
-  createGrant?: GitLabForgeGrantCreate
+  createGrant?: GitLabForgeGrantCreate,
+  options?: GitLabForgeGrantEnrollmentOptions
 ) {
   const outcome = await enrollGitLabForgeGrant(
     owner,
@@ -1074,7 +1076,8 @@ export async function enrollSelectedGitLabProjects(
       provisionGitLabProjectAccessToken(integration, projectId, actor, true),
     onCommitInTx,
     expectedConfig,
-    createGrant
+    createGrant,
+    options
   );
   if (outcome === 'denied') {
     throw new TRPCError({
@@ -1111,7 +1114,10 @@ export async function repairGitLabForgeGrantEnrollment(
   try {
     const integration = await getGitLabIntegration(owner);
     if (!integration || readGitLabForgeGrantBinding(integration.metadata) !== null) return;
-    await enrollSelectedGitLabProjects(owner, userId);
+    // An interactive repair never overwrites a binding a concurrent save already wrote.
+    await enrollSelectedGitLabProjects(owner, userId, undefined, undefined, undefined, {
+      requireUnenrolled: true,
+    });
   } catch (error) {
     logExceptInTest('[gitlab] Forge grant enrolment skipped', {
       owner: owner.type,

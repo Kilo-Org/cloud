@@ -95,10 +95,41 @@ export function retireGitLabForgeGrantMetadata(metadata: unknown): {
 type GitLabForgeGrantEnrollment =
   | 'off'
   | 'enrolled'
+  | 'already_enrolled'
+  | 'aborted'
+  | 'subject_revoked'
   | 'not_eligible'
   | 'denied'
   | 'unavailable'
   | 'connection_changed';
+
+/**
+ * Whether the connection carries a binding a repair must not overwrite. The `null` tombstone
+ * `retireGitLabForgeGrantMetadata` writes records that a binding was retired, not a live one: a
+ * reconnect's repair replaces exactly that tombstone, as it did before this fence existed.
+ */
+function carriesGitLabForgeGrantBinding(metadata: unknown): boolean {
+  return (
+    hasForgeGrantMetadataKey(metadata, GITLAB_FORGE_GRANT_METADATA_KEY) &&
+    typeof metadata === 'object' &&
+    metadata !== null &&
+    Reflect.get(metadata, GITLAB_FORGE_GRANT_METADATA_KEY) !== null
+  );
+}
+
+/**
+ * How a repair or backfill reconciles an existing connection: it must never overwrite a binding a
+ * concurrent save already wrote, must stop starting provider work when its run ends, and must hand
+ * back a minted grant it could not bind so the caller can retire it.
+ */
+export type GitLabForgeGrantEnrollmentOptions = {
+  /** Refuse to mint or bind over any binding the connection already carries. */
+  requireUnenrolled?: boolean;
+  /** Stops starting new provider work; an aborted run binds nothing. */
+  signal?: AbortSignal;
+  /** Called with a grant this enrolment minted but did not bind. */
+  onAbandonedGrant?: (grantId: string) => Promise<void>;
+};
 
 /**
  * How enrolment mints its grant: the caller's live browser session by default. The flag-gated
@@ -131,10 +162,13 @@ export async function enrollGitLabForgeGrant(
    * before minting a grant or preparing any project credential.
    */
   expectedConfig?: { id: string; configRevision: number; updatedAt: string },
-  createGrant?: GitLabForgeGrantCreate
+  createGrant?: GitLabForgeGrantCreate,
+  options?: GitLabForgeGrantEnrollmentOptions
 ): Promise<GitLabForgeGrantEnrollment> {
   const organizationId = owner.type === 'org' ? owner.id : null;
   if (owner.type === 'user' && owner.id !== userId) return 'denied';
+  if (options?.signal?.aborted) return 'aborted';
+  const requireUnenrolled = options?.requireUnenrolled === true;
   const [snapshot, ambiguous] = await db
     .select({
       integration: platform_integrations,
@@ -168,6 +202,10 @@ export async function enrollGitLabForgeGrant(
     .limit(2);
   if (!snapshot?.integration.platform_account_id) return 'not_eligible';
   if (ambiguous) return 'connection_changed';
+  // A repair or backfill must never mint for a connection that already carries a binding: a
+  // concurrent save that landed before this read won, and its binding stays.
+  if (requireUnenrolled && carriesGitLabForgeGrantBinding(snapshot.integration.metadata))
+    return 'already_enrolled';
   if (
     expectedConfig &&
     (snapshot.configId !== expectedConfig.id ||
@@ -192,150 +230,194 @@ export async function enrollGitLabForgeGrant(
     scopes: [GITLAB_CREDENTIALS_READ_SCOPE],
     ...(organizationId === null ? {} : { org: organizationId }),
   };
-  const grant = await (
-    createGrant ??
-    (async minted => createGitForgeGrant(new Headers(await headers()), userId, minted))
-  )(request);
-  if (grant.kind !== 'created') return grant.kind;
-
-  const projectIds = selectedProjectIds.map(String);
-  const actor = { userId, ...(organizationId === null ? {} : { organizationId }) };
-  const prepared = new Map<
-    string,
-    { digest: string; credentialId: string; credentialVersion: number }
-  >();
-  // A grant that enrolment does not bind is left in place: a durable grant does not expire, and it
-  // cannot release a credential because the release path requires the exact active binding.
-  for (const projectId of projectIds) {
-    if (expectedConfig) {
-      // The grant mint and each preparation above are external calls; a save superseding this
-      // one may have landed meanwhile. Recheck the expected identity before preparing
-      // (rotating or provisioning) each provider credential for a config this write no
-      // longer owns, so a mid-loop supersession never prepares the remaining projects.
-      const [liveConfig] = await db
-        .select({
-          id: agent_configs.id,
-          configRevision: agent_configs.config_revision,
-          updatedAt: agent_configs.updated_at,
-        })
-        .from(agent_configs)
-        .where(eq(agent_configs.id, expectedConfig.id))
-        .limit(1);
-      if (
-        !liveConfig ||
-        liveConfig.configRevision !== expectedConfig.configRevision ||
-        new Date(liveConfig.updatedAt).getTime() !== new Date(expectedConfig.updatedAt).getTime()
-      )
-        return 'connection_changed';
+  let mintedGrantId: string | null = null;
+  const abandonMintedGrant = async (): Promise<void> => {
+    const abandoned = mintedGrantId;
+    mintedGrantId = null;
+    if (abandoned === null) return;
+    try {
+      await options?.onAbandonedGrant?.(abandoned);
+    } catch {
+      // The caller's own structured logging owns this failure; the enrolment answer must not
+      // depend on the retirement path.
     }
-    const { token, credentialId, credentialVersion } = await prepareProject(
-      snapshot.integration,
-      projectId,
-      actor
-    );
-    prepared.set(projectId, {
-      digest: createHash('sha256').update(token).digest('hex'),
-      credentialId,
-      credentialVersion,
-    });
-  }
+  };
 
-  // Enrolment rotates and binds project credentials, and the binding lives in the integration
-  // row: that write advances the row's xmin and timestamp. The reconnect fence compares against
-  // the version the enrolment itself produced (the locked read below drops the stale pre-enrolment
-  // timestamp), or enrolment would report its own sync as a reconnect.
-  const [ownWrite] = await db
-    .select({ version: sql<string>`${platform_integrations}.xmin::text` })
-    .from(platform_integrations)
-    .where(eq(platform_integrations.id, snapshot.integration.id))
-    .limit(1);
-  const expectedConnectionVersion = ownWrite?.version ?? snapshot.connectionVersion;
+  try {
+    const grant = await (
+      createGrant ??
+      (async minted => createGitForgeGrant(new Headers(await headers()), userId, minted))
+    )(request);
+    if (grant.kind !== 'created') return grant.kind;
+    mintedGrantId = grant.grantId;
 
-  const stored = await db.transaction(async tx => {
-    // Lock in the same order as the agent-config writers — advisory config lock before any
-    // row lock — so a concurrent save and this enrolment serialize instead of deadlocking.
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-config:${owner.type}:${owner.id}:gitlab:code_review`}, 0))`
-    );
-    const [live] = await tx
+    const projectIds = selectedProjectIds.map(String);
+    const actor = { userId, ...(organizationId === null ? {} : { organizationId }) };
+    const prepared = new Map<
+      string,
+      { digest: string; credentialId: string; credentialVersion: number }
+    >();
+    // A grant enrolment does not bind must be retired by the caller; it cannot release a
+    // credential because the release path requires the exact active binding.
+    for (const projectId of projectIds) {
+      // A run whose budget ended starts no further provider work: the minted grant is retired
+      // and no partial binding is written.
+      if (options?.signal?.aborted) {
+        await abandonMintedGrant();
+        return 'aborted';
+      }
+      if (expectedConfig) {
+        // The grant mint and each preparation above are external calls; a save superseding this
+        // one may have landed meanwhile. Recheck the expected identity before preparing
+        // (rotating or provisioning) each provider credential for a config this write no
+        // longer owns, so a mid-loop supersession never prepares the remaining projects.
+        const [liveConfig] = await db
+          .select({
+            id: agent_configs.id,
+            configRevision: agent_configs.config_revision,
+            updatedAt: agent_configs.updated_at,
+          })
+          .from(agent_configs)
+          .where(eq(agent_configs.id, expectedConfig.id))
+          .limit(1);
+        if (
+          !liveConfig ||
+          liveConfig.configRevision !== expectedConfig.configRevision ||
+          new Date(liveConfig.updatedAt).getTime() !== new Date(expectedConfig.updatedAt).getTime()
+        ) {
+          await abandonMintedGrant();
+          return 'connection_changed';
+        }
+      }
+      const { token, credentialId, credentialVersion } = await prepareProject(
+        snapshot.integration,
+        projectId,
+        actor
+      );
+      prepared.set(projectId, {
+        digest: createHash('sha256').update(token).digest('hex'),
+        credentialId,
+        credentialVersion,
+      });
+    }
+
+    // Enrolment rotates and binds project credentials, and the binding lives in the integration
+    // row: that write advances the row's xmin and timestamp. The reconnect fence compares against
+    // the version the enrolment itself produced (the locked read below drops the stale
+    // pre-enrolment timestamp), or enrolment would report its own sync as a reconnect.
+    const [ownWrite] = await db
       .select({ version: sql<string>`${platform_integrations}.xmin::text` })
       .from(platform_integrations)
-      .where(
-        and(
-          eq(platform_integrations.id, snapshot.integration.id),
-          eq(platform_integrations.integration_status, 'active')
+      .where(eq(platform_integrations.id, snapshot.integration.id))
+      .limit(1);
+    const expectedConnectionVersion = ownWrite?.version ?? snapshot.connectionVersion;
+
+    const stored = await db.transaction(async tx => {
+      // Lock in the same order as the agent-config writers — advisory config lock before any
+      // row lock — so a concurrent save and this enrolment serialize instead of deadlocking.
+      await tx.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-config:${owner.type}:${owner.id}:gitlab:code_review`}, 0))`
+      );
+      const [live] = await tx
+        .select({ version: sql<string>`${platform_integrations}.xmin::text` })
+        .from(platform_integrations)
+        .where(
+          and(
+            eq(platform_integrations.id, snapshot.integration.id),
+            eq(platform_integrations.integration_status, 'active')
+          )
         )
+        .for('update');
+      if (live?.version !== expectedConnectionVersion) return false;
+      const [config] = await tx
+        .select({ id: agent_configs.id, updatedAt: agent_configs.updated_at })
+        .from(agent_configs)
+        .where(
+          and(
+            eq(agent_configs.id, snapshot.configId),
+            eq(agent_configs.config_revision, snapshot.configRevision),
+            eq(agent_configs.is_enabled, true)
+          )
+        );
+      if (!config) return false;
+      // A concurrent non-selection save keeps the revision but bumps `updated_at`; never bind
+      // over it when the caller fenced enrolment on the exact row its own write produced.
+      if (
+        expectedConfig &&
+        new Date(config.updatedAt).getTime() !== new Date(expectedConfig.updatedAt).getTime()
       )
-      .for('update');
-    if (live?.version !== expectedConnectionVersion) return false;
-    const [config] = await tx
-      .select({ id: agent_configs.id, updatedAt: agent_configs.updated_at })
-      .from(agent_configs)
-      .where(
-        and(
-          eq(agent_configs.id, snapshot.configId),
-          eq(agent_configs.config_revision, snapshot.configRevision),
-          eq(agent_configs.is_enabled, true)
+        return false;
+      const rows = await tx
+        .select({
+          id: platform_access_token_credentials.id,
+          version: platform_access_token_credentials.credential_version,
+          project: platform_access_token_credentials.provider_resource_id,
+        })
+        .from(platform_access_token_credentials)
+        .where(
+          and(
+            eq(platform_access_token_credentials.platform_integration_id, snapshot.integration.id),
+            eq(platform_access_token_credentials.provider_credential_type, 'project_access_token'),
+            inArray(platform_access_token_credentials.provider_resource_id, projectIds)
+          )
+        );
+      const projects: GitLabForgeGrantBinding['projects'] = {};
+      for (const row of rows) {
+        if (row.project === null) return false;
+        const entry = prepared.get(row.project);
+        if (entry === undefined) return false;
+        // The digest belongs to the exact credential the preparation wrote: pairing an old
+        // digest with a newer stored identity or version would bind a credential the caller never
+        // prepared.
+        if (entry.credentialId !== row.id || entry.credentialVersion !== row.version) return false;
+        projects[row.project] = {
+          credential_id: row.id,
+          credential_version: row.version,
+          token_digest: entry.digest,
+        };
+      }
+      if (rows.length !== projectIds.length) return false;
+      if (onCommitInTx && !(await onCommitInTx(tx))) return false;
+      // The binding write is the fence: a concurrent save that bound this connection after the
+      // snapshot must win, so a repair never overwrites it. A `null` tombstone is a retirement,
+      // not a binding, so a reconnect's repair may replace it.
+      const [bound] = await tx
+        .update(platform_integrations)
+        .set({
+          metadata: sql`COALESCE(${platform_integrations.metadata}, '{}'::jsonb) || ${JSON.stringify({
+            [GITLAB_FORGE_GRANT_METADATA_KEY]: {
+              grant_id: grant.grantId,
+              subject_user_id: userId,
+              organization_id: organizationId,
+              provider_account_id: snapshot.integration.platform_account_id,
+              config_id: snapshot.configId,
+              config_revision: snapshot.configRevision,
+              projects,
+            },
+          })}::jsonb`,
+        })
+        .where(
+          and(
+            eq(platform_integrations.id, snapshot.integration.id),
+            requireUnenrolled
+              ? sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${GITLAB_FORGE_GRANT_METADATA_KEY} AND COALESCE(${platform_integrations.metadata}, '{}'::jsonb) -> ${GITLAB_FORGE_GRANT_METADATA_KEY} <> 'null'::jsonb)`
+              : undefined
+          )
         )
-      );
-    if (!config) return false;
-    // A concurrent non-selection save keeps the revision but bumps `updated_at`; never bind
-    // over it when the caller fenced enrolment on the exact row its own write produced.
-    if (
-      expectedConfig &&
-      new Date(config.updatedAt).getTime() !== new Date(expectedConfig.updatedAt).getTime()
-    )
-      return false;
-    const rows = await tx
-      .select({
-        id: platform_access_token_credentials.id,
-        version: platform_access_token_credentials.credential_version,
-        project: platform_access_token_credentials.provider_resource_id,
-      })
-      .from(platform_access_token_credentials)
-      .where(
-        and(
-          eq(platform_access_token_credentials.platform_integration_id, snapshot.integration.id),
-          eq(platform_access_token_credentials.provider_credential_type, 'project_access_token'),
-          inArray(platform_access_token_credentials.provider_resource_id, projectIds)
-        )
-      );
-    const projects: GitLabForgeGrantBinding['projects'] = {};
-    for (const row of rows) {
-      if (row.project === null) return false;
-      const entry = prepared.get(row.project);
-      if (entry === undefined) return false;
-      // The digest belongs to the exact credential the preparation wrote: pairing an old digest
-      // with a newer stored identity or version would bind a credential the caller never prepared.
-      if (entry.credentialId !== row.id || entry.credentialVersion !== row.version) return false;
-      projects[row.project] = {
-        credential_id: row.id,
-        credential_version: row.version,
-        token_digest: entry.digest,
-      };
+        .returning({ id: platform_integrations.id });
+      return bound !== undefined;
+    });
+    if (!stored) {
+      await abandonMintedGrant();
+      return 'connection_changed';
     }
-    if (rows.length !== projectIds.length) return false;
-    if (onCommitInTx && !(await onCommitInTx(tx))) return false;
-    await tx
-      .update(platform_integrations)
-      .set({
-        metadata: sql`COALESCE(${platform_integrations.metadata}, '{}'::jsonb) || ${JSON.stringify({
-          [GITLAB_FORGE_GRANT_METADATA_KEY]: {
-            grant_id: grant.grantId,
-            subject_user_id: userId,
-            organization_id: organizationId,
-            provider_account_id: snapshot.integration.platform_account_id,
-            config_id: snapshot.configId,
-            config_revision: snapshot.configRevision,
-            projects,
-          },
-        })}::jsonb`,
-      })
-      .where(eq(platform_integrations.id, snapshot.integration.id));
-    return true;
-  });
-  if (!stored) return 'connection_changed';
-  return 'enrolled';
+    // The binding committed: the grant is no longer abandoned.
+    mintedGrantId = null;
+    return 'enrolled';
+  } catch (error) {
+    await abandonMintedGrant();
+    throw error;
+  }
 }
 
 /** The runtime answer of a GitLab project credential gate. */

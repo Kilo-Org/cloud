@@ -592,7 +592,7 @@ async function deliverAuthorityBatch(
         if (result.state === 'dead') {
           console.warn('[uts-web-authority] operation dead-lettered', {
             operationId: row.operation_id,
-            kind: row.kind,
+            kind: knownKind(row.kind) ? row.kind : 'unknown',
             deadReason: result.reason,
             attempts: row.attempts,
           });

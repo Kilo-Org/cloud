@@ -144,9 +144,9 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
   const liveReasonIsForDraft = otherDraftHint
     ? false
     : draftHint === null || validateSubmittedAt >= draftHint.since;
-  const lastWaitingReason = liveReasonIsForDraft
-    ? (waitingReason ?? draftHint?.reason ?? null)
-    : null;
+  // The remembered hint is selected by draft generation only; the timestamp guards live results.
+  const lastWaitingReason =
+    (liveReasonIsForDraft ? waitingReason : null) ?? draftHint?.reason ?? null;
   useEffect(() => {
     if (!draftGeneration) return;
     recordAwsDraftStepHint(

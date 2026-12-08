@@ -59,7 +59,12 @@ const generation = '00000000-0000-4000-8000-000000000001';
 const nextGeneration = '00000000-0000-4000-8000-000000000002';
 const accountId = '123456789012';
 const stackName = `kilo-${'a'.repeat(32)}`;
-const launch = { launchUrl: 'https://example.com/cloudformation', accountId, stackName, templateVersion: 1 };
+const launch = {
+  launchUrl: 'https://example.com/cloudformation',
+  accountId,
+  stackName,
+  templateVersion: 1,
+};
 const enrolled = {
   isPending: false,
   isError: false,
@@ -100,13 +105,17 @@ function status(generationValue: string) {
   };
 }
 
-function waiting() {
+function waitingAt(submittedAt: number) {
   return mutation({
-    submittedAt: 1,
+    submittedAt,
     isIdle: false,
     isSuccess: true,
     data: { state: 'waiting', reason: 'stack_in_progress' },
   });
+}
+
+function waiting() {
+  return waitingAt(1);
 }
 
 function data(overrides: Record<string, unknown> = {}) {
@@ -133,11 +142,15 @@ function renderPanel(): void {
   });
   act(() => {
     root?.render(
-      createElement(
-        QueryClientProvider,
-        { client: queryClient },
-        createElement(AwsComputeSettings)
-      )
+      createElement(QueryClientProvider, { client: queryClient }, createElement(AwsComputeSettings))
+    );
+  });
+}
+
+function rerenderPanel(): void {
+  act(() => {
+    root?.render(
+      createElement(QueryClientProvider, { client: queryClient }, createElement(AwsComputeSettings))
     );
   });
 }
@@ -150,17 +163,23 @@ function unmountPanel(): void {
 }
 
 function activeStep(): string {
-  return domDocument.querySelector('[aria-current="step"]')?.textContent?.replace(/\s+/g, ' ') ?? '';
+  return (
+    domDocument.querySelector('[aria-current="step"]')?.textContent?.replace(/\s+/g, ' ') ?? ''
+  );
 }
 
 beforeEach(() => {
   storage.clear();
   mockData.mockReset();
-  queryClient = new QueryClient();
+  // Mirror the browser cache lifetime so an evicted React Query entry would be visible here.
+  queryClient = new QueryClient({
+    defaultOptions: { queries: { gcTime: 5 * 60 * 1000 } },
+  });
 });
 
 afterEach(() => {
   unmountPanel();
+  jest.useRealTimers();
 });
 
 describe('AWS compute settings remount', () => {
@@ -177,7 +196,49 @@ describe('AWS compute settings remount', () => {
     expect(domDocument.body.textContent).toContain('Checking the stack in Kilo…');
   });
 
-  it('opens a replacement draft at Sign-in', () => {
+  it('keeps Connect after more than five idle minutes', () => {
+    jest.useFakeTimers();
+    mockData.mockReturnValue(data({ validate: waiting() }));
+    renderPanel();
+    expect(activeStep()).toContain('4. Connect');
+
+    unmountPanel();
+    jest.advanceTimersByTime(6 * 60 * 1000);
+    mockData.mockReturnValue(data({ validate: mutation({ submittedAt: 2, isPending: true }) }));
+    renderPanel();
+
+    expect(activeStep()).toContain('4. Connect');
+  });
+
+  it('does not let a late result from the discarded draft seed the replacement', () => {
+    mockData.mockReturnValue(data({ validate: waiting() }));
+    renderPanel();
+    expect(activeStep()).toContain('4. Connect');
+    expect(getAwsDraftStepHint(queryClient, undefined, generation)?.reason).toBe(
+      'stack_in_progress'
+    );
+
+    unmountPanel();
+    // The replacement renders while the discarded draft's waiting data is still in the mutation
+    // cache, so its submittedAt predates the replacement draft.
+    mockData.mockReturnValue(data({ status: status(nextGeneration), validate: waiting() }));
+    renderPanel();
+
+    expect(activeStep()).toContain('2. Sign-in');
+    expect(getAwsDraftStepHint(queryClient, undefined, nextGeneration)?.reason).toBeUndefined();
+
+    mockData.mockReturnValue(
+      data({ status: status(nextGeneration), validate: waitingAt(Date.now() + 1000) })
+    );
+    rerenderPanel();
+
+    expect(activeStep()).toContain('4. Connect');
+    expect(getAwsDraftStepHint(queryClient, undefined, nextGeneration)?.reason).toBe(
+      'stack_in_progress'
+    );
+  });
+
+  it('restores only the current draft hint on an idle remount', () => {
     mockData.mockReturnValue(data({ validate: waiting() }));
     renderPanel();
     expect(activeStep()).toContain('4. Connect');
@@ -188,8 +249,24 @@ describe('AWS compute settings remount', () => {
     unmountPanel();
     mockData.mockReturnValue(data({ status: status(nextGeneration), validate: waiting() }));
     renderPanel();
+    mockData.mockReturnValue(
+      data({ status: status(nextGeneration), validate: waitingAt(Date.now() + 1000) })
+    );
+    rerenderPanel();
+    expect(activeStep()).toContain('4. Connect');
+    expect(getAwsDraftStepHint(queryClient, undefined, nextGeneration)?.reason).toBe(
+      'stack_in_progress'
+    );
+    expect(getAwsDraftStepHint(queryClient, undefined, generation)).toBeNull();
 
-    expect(activeStep()).toContain('2. Sign-in');
+    unmountPanel();
+    // An idle remount clears the live validate state; the remembered hint must still select Connect.
+    mockData.mockReturnValue(
+      data({ status: status(nextGeneration), validate: mutation({ submittedAt: 0 }) })
+    );
+    renderPanel();
+
+    expect(activeStep()).toContain('4. Connect');
   });
 
   it('opens a fresh draft at Sign-in', () => {

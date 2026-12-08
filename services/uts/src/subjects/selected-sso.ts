@@ -117,21 +117,21 @@ function requiredSsoOf(answer: OrgAuthorityAnswer | null): OrgAuthority | null {
   if (answer === null) return null;
   if (answer.kind === 'unavailable') orgAuthorityUnavailable();
   if (answer.kind === 'not_member') return null;
-  return answer.organization.ssoEnforcement === 'required' ? answer.sso : null;
+  if (answer.organization.ssoEnforcement !== 'required') return null;
+  return answer.sso.kind === 'not_checked' ? null : answer.sso;
 }
 
 /**
  * The live authority a proof must name for this answer: a policy that requires SSO always names
  * one, and a caller that asked for the authority even under an optional or off policy (a selected
- * organization scope) names it too. Null means the answer carries no authority to compare.
+ * organization scope) names it too. Null means the read was skipped: a checked answer with
+ * `{ kind: 'absent' }` is returned as-is, so a proof comparison against it always refuses.
  */
 function enforcedSsoOf(answer: OrgAuthorityAnswer | null): OrgAuthority | null {
   if (answer === null) return null;
   if (answer.kind === 'unavailable') orgAuthorityUnavailable();
   if (answer.kind === 'not_member') return null;
-  return answer.organization.ssoEnforcement === 'required' || answer.sso.kind !== 'absent'
-    ? answer.sso
-    : null;
+  return answer.sso.kind === 'not_checked' ? null : answer.sso;
 }
 
 /**
@@ -295,14 +295,17 @@ export async function browserSessionSatisfiesOrgSsoById(
 /**
  * The SSO proof a live browser session carries, where the organization admits it. The session row
  * is UTS's own; a failed read answers null. The activation marker binds the flow to the session
- * and to the grant it creates, and an organization that requires SSO must also match live.
+ * and to the grant it creates. A connection the mirror never saw leaves the session's marker null
+ * (its flow could name no mirror row to pin), so the session's own derived marker stands in; the
+ * session still has to prove the organization's live connection and WorkOS organization.
  */
 export async function selectedOrgSsoFromBrowser(
   tx: UtsDb,
   answer: OrgAuthorityAnswer | null,
   browserSessionId: string,
   subject: string,
-  authTime: string
+  authTime: string,
+  orgId: string
 ): Promise<OrgProof | null> {
   if (answer?.kind === 'unavailable') orgAuthorityUnavailable();
   if (answer?.kind === 'not_member') return null;
@@ -324,18 +327,12 @@ export async function selectedOrgSsoFromBrowser(
       )
     )
     .for('share', { noWait: true });
-  if (
-    !proof ||
-    proof.connection === null ||
-    proof.organization === null ||
-    proof.activation === null
-  )
-    return null;
+  if (!proof || proof.connection === null || proof.organization === null) return null;
   const sso = enforcedSsoOf(answer);
   if (sso !== null && !proofMatches(sso, proof)) return null;
   return {
     connection: proof.connection,
     organization: proof.organization,
-    activation: proof.activation,
+    activation: proof.activation ?? localSsoActivation(browserSessionId, orgId),
   };
 }

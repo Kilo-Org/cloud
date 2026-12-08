@@ -223,16 +223,10 @@ export async function startFlow(
     gatePassId = input.intent.gatePassId;
   }
   // The marker binds this flow to its session and its grants locally; it is compared only against
-  // other UTS rows. A CLI flow carries the one its preflight answered. Any other WorkOS flow
-  // writes null: the mirror's pin trigger fills the marker when a mirror row serves the connection
-  // (an old worker still reads it) and leaves it null when the connection is unmirrored, which
-  // the session guard already permits.
-  const activation =
-    connection === undefined
-      ? null
-      : input.intent.kind === 'sign_in' && input.intent.cliOrgSso !== undefined
-        ? input.intent.cliOrgSso.activation
-        : null;
+  // other UTS rows. No WorkOS flow writes one of its own: the mirror's pin trigger fills the
+  // marker from the connection whenever a mirror row serves it (the PR 2a callback still reads
+  // that) and leaves it null when the connection is unmirrored. A CLI flow carries the marker its
+  // preflight answered only for its own start check, never into this row.
   await tx.execute(sql`
     insert into ${f} (${col(f.stateHash)}, ${col(f.provider)}, ${col(f.binderHash)}, ${col(f.intent)},
       ${col(f.linkSessionId)}, ${col(f.gatePassId)}, ${col(f.ssoConnectionId)},
@@ -241,7 +235,7 @@ export async function startFlow(
     values (${bytes(input.stateHash)}, ${input.provider}, ${bytes(input.binderHash)}, ${input.intent.kind},
       ${sessionId}, ${gatePassId}, ${null}, ${connection?.workosConnectionId ?? null},
       ${connection?.workosOrganizationId ?? null}, ${connection?.appOrganizationId ?? null},
-      ${activation}, ${input.returnTo}, now() + interval '10 minutes')
+      ${null}, ${input.returnTo}, now() + interval '10 minutes')
   `);
   return { outcome: 'started', workosConnectionId: connection?.workosConnectionId ?? null };
 }
@@ -255,20 +249,17 @@ async function cliOrgSsoSource(
   if (live?.id !== binding.sessionId) return;
   const authority = selectedCliOrgAuthority(cliAuthority);
   if (authority.kind !== 'required') return;
-  // The preflight answers this session's local marker unless the session already proves the same
-  // organization, in which case it answers the marker that proof carries. Both are accepted here;
-  // a session that proved another organization never lends its marker to this flow.
-  const sessionMarker =
-    live.selectedSsoActivation !== null &&
+  // A session that already proved this organization answers its own marker; the start must echo
+  // exactly that (its local derived marker when the flow pinned none). Before the session proves
+  // it, the marker comes from the signed continuation the preflight answered: a PR 2b local marker
+  // or a PR 2a mirror marker both stand, and the flow row keeps neither (the pin trigger decides).
+  if (
     live.ssoConnectionId === authority.connection &&
     live.ssoOrganizationId === authority.organization
-      ? live.selectedSsoActivation
-      : null;
-  if (
-    binding.activation !== localSsoActivation(live.id, binding.orgId) &&
-    binding.activation !== sessionMarker
-  )
-    return;
+  ) {
+    const marker = live.selectedSsoActivation ?? localSsoActivation(live.id, binding.orgId);
+    if (binding.activation !== marker) return;
+  }
   return { accountId: live.accountId, authority };
 }
 

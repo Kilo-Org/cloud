@@ -526,6 +526,7 @@ describe('WorkOS SSO', () => {
       orgId,
       activation: result.activation,
     };
+    let signedInToken: string | null = null;
     for (const attempt of [
       { profile: otherSubject, browserToken: browser.token, expected: 'link_required' },
       { profile: subject, browserToken: otherBrowser.token, expected: 'sso_refused' },
@@ -552,6 +553,7 @@ describe('WorkOS SSO', () => {
       });
       expect(complete.outcome).toBe(attempt.expected);
       if (attempt.expected === 'signed_in') {
+        signedInToken = sessionToken;
         expect(await signIn.cliOrgPreflight(sha256(sessionToken), orgId)).toMatchObject({
           kind: 'eligible',
           hasSelectedProof: true,
@@ -561,10 +563,31 @@ describe('WorkOS SSO', () => {
         expect(await sessionRow(sessionToken)).toBeUndefined();
       }
     }
+    // The starting browser has no proof yet, so the start trusts the marker its signed continuation
+    // carries (a PR 2b local marker or a PR 2a mirror marker) and records none of its own.
     expect(
       (
         await startFlow('workos', {
           intent: { kind: 'sign_in', cliOrgSso: { ...cliOrgSso, activation: randomUUID() } },
+        })
+      ).result
+    ).toEqual({ outcome: 'started', workosConnectionId: connection });
+    // A session that already proved the organization answers only the marker that proof carries.
+    if (signedInToken === null) throw new Error('expected a signed-in session');
+    const proved = await signIn.cliOrgPreflight(sha256(signedInToken), orgId);
+    if (proved.kind !== 'eligible') throw new Error(`expected proof, got ${proved.kind}`);
+    expect(
+      (
+        await startFlow('workos', {
+          intent: {
+            kind: 'sign_in',
+            cliOrgSso: {
+              sessionId: proved.session.sessionId,
+              sessionTokenHash: sha256(signedInToken),
+              orgId,
+              activation: randomUUID(),
+            },
+          },
         })
       ).result
     ).toEqual({ outcome: 'sso_changed' });
@@ -1697,6 +1720,85 @@ describe('WorkOS SSO', () => {
         )
       ).rows
     ).toEqual([{ selected_sso_activation: null }]);
+  });
+
+  it('starts a CLI flow from a PR 2a preflight’s mirror activation without a session proof', async () => {
+    const accountId = await insertAccount(owner);
+    const session = await browserSession(accountId);
+    await owner.query(
+      `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version)
+       VALUES ($1, $2, 'member', 1)`,
+      [orgId, accountId]
+    );
+    // A worker that still read the mirror answered the connection's own marker before the
+    // session had any proof; the signed continuation carries it to this start.
+    const mirrorMarker = (
+      await owner.query<{ selected_sso_activation: string }>(
+        'SELECT selected_sso_activation FROM uts.sso_connections WHERE workos_connection_id = $1',
+        [connection]
+      )
+    ).rows[0].selected_sso_activation;
+    expect(
+      (
+        await startFlow('workos', {
+          intent: {
+            kind: 'sign_in',
+            cliOrgSso: {
+              sessionId: session.id,
+              sessionTokenHash: sha256(session.token),
+              orgId,
+              activation: mirrorMarker,
+            },
+          },
+        })
+      ).result
+    ).toEqual({ outcome: 'started', workosConnectionId: connection });
+  });
+
+  it('fills a mirrored CLI flow’s activation from its connection for a PR 2a callback', async () => {
+    const accountId = await insertAccount(owner);
+    const session = await browserSession(accountId);
+    await owner.query(
+      `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version)
+       VALUES ($1, $2, 'member', 1)`,
+      [orgId, accountId]
+    );
+    const preflight = identityStoreSignIn(new IdentityStore(app), mirrorSsoAuthority(owner), {
+      freshOrgs: mirrorOrgsDirectory(owner),
+    });
+    const answer = await preflight.cliOrgPreflight(sha256(session.token), orgId);
+    if (answer.kind !== 'needs_sso') throw new Error(`expected SSO, got ${answer.kind}`);
+    const started = await startFlow('workos', {
+      intent: {
+        kind: 'sign_in',
+        cliOrgSso: {
+          sessionId: session.id,
+          sessionTokenHash: sha256(session.token),
+          orgId,
+          activation: answer.activation,
+        },
+      },
+    });
+    expect(started.result).toEqual({ outcome: 'started', workosConnectionId: connection });
+    // The flow writes no marker of its own; the mirror's pin trigger fills it, so a callback or a
+    // rolled-back PR 2a worker comparing the connection's marker still verifies the flow.
+    expect(
+      (
+        await owner.query(
+          'SELECT selected_sso_activation FROM uts.sign_in_flows WHERE state_hash = $1',
+          [sha256(started.flow.state)]
+        )
+      ).rows
+    ).toEqual([
+      {
+        selected_sso_activation: (
+          await owner.query<{ selected_sso_activation: string }>(
+            'SELECT selected_sso_activation FROM uts.sso_connections WHERE workos_connection_id = $1',
+            [connection]
+          )
+        ).rows[0].selected_sso_activation,
+      },
+    ]);
   });
 });
 

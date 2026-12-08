@@ -55,13 +55,20 @@ export type OrgMembership =
 export type AuthorityPorts = { orgs: OrgsDirectory; sso: SsoAuthority };
 
 /**
+ * The WorkOS authority a member's answer carries. `not_checked` means the read did not ask for it
+ * (an optional or off policy with no proof-carrying scope); `absent` means it asked and Web holds
+ * no authority for the organization. Only the first may skip the proof comparison.
+ */
+export type OrgSsoAuthority = OrgAuthority | { kind: 'not_checked' };
+
+/**
  * What the live read answers about one account in one organization: the membership with the role
- * and enforcement it confers, and, where the organization requires SSO, its live authority for the
- * proof comparison. `unavailable` is a failed read: an authority-gated action refuses and retries,
- * never fails open.
+ * and enforcement it confers, and, where the organization requires SSO or the caller's scope asks
+ * for it, its live authority for the proof comparison. `unavailable` is a failed read: an
+ * authority-gated action refuses and retries, never fails open.
  */
 export type OrgAuthorityAnswer =
-  | { kind: 'member'; organization: UtsOrgsListItem; sso: OrgAuthority }
+  | { kind: 'member'; organization: UtsOrgsListItem; sso: OrgSsoAuthority }
   | { kind: 'not_member' }
   | { kind: 'unavailable' };
 
@@ -173,7 +180,7 @@ export async function resolveOrgAuthority(
   const { organization } = membership;
   const required = organization.ssoEnforcement === 'required';
   if (!required && options.requireSsoAuthority !== true) {
-    return { kind: 'member', organization, sso: { kind: 'absent' } };
+    return { kind: 'member', organization, sso: { kind: 'not_checked' } };
   }
   const sso = await ssoAuthorityForOrganization(ports.sso, orgId);
   // A policy that requires SSO, or a scope that requires its evidence, cannot be decided without

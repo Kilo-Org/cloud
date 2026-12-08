@@ -4,13 +4,14 @@ import {
   type UtsSsoResolveResponse,
   type WorkGrantExchangeRule,
 } from '@kilocode/uts-contracts';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import type pg from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { identityStoreWebSessions } from '../../src/bff/store';
 import { IdentityStore } from '../../src/db/client';
 import { identityStoreGrants } from '../../src/grants/store';
 import { identityStoreSandboxGrants } from '../../src/sandbox/store';
+import { identityStoreProviderSignIn } from '../../src/signin/providers/store';
 import type { AuthorityPorts } from '../../src/sso-authority/ports';
 import { identityStoreTickets } from '../../src/tickets/store';
 import { identityStoreWorkflowGrants } from '../../src/workflow-grants/store';
@@ -478,6 +479,123 @@ it('creates and exchanges a Webhook bot work source from the live membership, an
     subject_id: bot,
     org_id: ORG,
   });
+});
+
+it('signs in and issues an organization-bound code for a WorkOS connection the mirror never saw', async () => {
+  const ports = portsOf({ role: 'owner', enforcement: 'required' });
+  const provider = identityStoreProviderSignIn(new IdentityStore(app), ports.sso, {
+    orgs: ports.orgs,
+  });
+  const stateHash = randomBytes(32);
+  const binderHash = randomBytes(32);
+  expect(
+    await provider.startFlow({
+      environment,
+      provider: 'workos',
+      stateHash,
+      binderHash,
+      intent: { kind: 'sign_in' },
+      ssoDomain: null,
+      ssoConnectionId: CONNECTION,
+      ssoConfirmed: null,
+      returnTo: '/authorize?client_id=kilo-cli',
+    })
+  ).toEqual({ outcome: 'started', workosConnectionId: CONNECTION });
+  // No mirror row serves the connection, so the pin trigger leaves the flow's marker null.
+  expect(
+    (
+      await owner.query(
+        'SELECT selected_sso_activation FROM uts.sign_in_flows WHERE state_hash = $1',
+        [stateHash]
+      )
+    ).rows
+  ).toEqual([{ selected_sso_activation: null }]);
+  const accountId = await insertAccount(owner);
+  const subject = randomUUID();
+  await owner.query(
+    `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, workos_connection_id)
+     VALUES ($1, 'workos', $2, $3)`,
+    [accountId, subject, CONNECTION]
+  );
+  const sessionToken = randomBytes(32);
+  expect(
+    await provider.completeFlow({
+      environment,
+      provider: 'workos',
+      stateHash,
+      binderHash,
+      identity: {
+        subject,
+        email: 'owner@acme.example',
+        emailProven: false,
+        workosConnectionId: CONNECTION,
+        workosOrganizationId: WORKOS_ORGANIZATION,
+      },
+      sessionTokenHash: sessionToken,
+      network: {
+        userAgent: 'empty mirror',
+        clientIp: '192.0.2.10',
+        asn: 64500,
+        country: 'DE',
+        city: 'Berlin',
+      },
+    })
+  ).toMatchObject({ outcome: 'signed_in' });
+  const [session] = (
+    await owner.query<{ id: string; auth_time: Date; selected_sso_activation: string | null }>(
+      'SELECT id, auth_time, selected_sso_activation FROM uts.browser_sessions WHERE token_hash = $1',
+      [sessionToken]
+    )
+  ).rows;
+  // The unmirrored sign-in records the connection and organization but no pinned marker.
+  expect(session.selected_sso_activation).toBeNull();
+  // The org-bound code derives its own marker from the session, and the exchange re-checks it.
+  const codeHash = randomBytes(32);
+  const verifier = randomBytes(32).toString('base64url');
+  const jkt = randomHash();
+  const challenge = createHash('sha256').update(verifier).digest('base64url');
+  expect(
+    await storesOf(ports).grants.issueCode({
+      environment,
+      codeHash,
+      client: { kind: 'first_party', clientId: 'kilo-cli', dpopJkt: jkt },
+      accountId,
+      browserSessionId: session.id,
+      redirectUri: 'http://127.0.0.1:4100/callback',
+      audiences: ['kilo-api'],
+      scopes: [PROFILE_SCOPE],
+      orgId: ORG,
+      codeChallenge: challenge,
+      authTime: new Date(session.auth_time),
+      amr: ['sso'],
+    })
+  ).toMatchObject({ outcome: 'issued', orgRole: 'owner' });
+  const refreshTokenHash = randomBytes(32);
+  const exchanged = await storesOf(ports).grants.exchangeCode({
+    environment,
+    codeHash,
+    clientId: 'kilo-cli',
+    redirectUri: 'http://127.0.0.1:4100/callback',
+    codeChallenge: challenge,
+    binding: {
+      kind: 'first_party',
+      proof: { jkt, jti: randomUUID() },
+      clientClass: 'desktop',
+      device: {
+        label: 'Kilo CLI',
+        platform: 'linux',
+        clientIp: '192.0.2.10',
+        asn: 64500,
+        country: 'DE',
+        city: 'Berlin',
+      },
+    },
+    grantId: randomUUID(),
+    refreshTokenHash,
+    scopes: null,
+    resources: null,
+  });
+  expect(exchanged).toMatchObject({ outcome: 'issued', orgId: ORG });
 });
 
 it('left every organization mirror table empty', async () => {

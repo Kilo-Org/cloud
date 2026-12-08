@@ -13,6 +13,7 @@ import {
   isCliOrgPermissionPolicy,
   selectedOrgAuthorityIsCurrent,
   storedOrgAuthority,
+  subjectAuthorityHeld,
 } from '../subjects/selected-sso';
 import { claimDeniedAudit } from '../token/denied-audit';
 import { accessTokenLifetimeSeconds } from '../token/mint';
@@ -89,6 +90,12 @@ export async function refreshFirstParty(
   if (source && !grantProofIsCurrent(source, authority)) return { outcome: 'invalid_grant' };
 
   const grant = await readFirstPartyRefresh(tx, input.tokenHash);
+  // The same UTS-local user-stream fence every selected-organization answer reads: a prepared
+  // credential removal or a removal mid-transaction makes the subject's grants not current. It
+  // takes only the shared subject lock and reads this database, so no network call waits here.
+  if (grant !== undefined && (await subjectAuthorityHeld(tx, grant.accountId))) {
+    return { outcome: 'invalid_grant' };
+  }
   if (!grant?.live || grant.id !== input.grantId || grant.clientId !== input.clientId) {
     return { outcome: 'invalid_grant' };
   }

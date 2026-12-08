@@ -992,6 +992,66 @@ describe('first-party refresh', () => {
     ).toEqual({ outcome: 'inactive' });
   });
 
+  it('fences an organization-bound refresh on a prepared credential-removal hold', async () => {
+    const accountId = await insertAccount(owner);
+    const orgId = randomUUID();
+    const connection = `conn_${randomUUID()}`;
+    const workosOrg = `org_${randomUUID()}`;
+    const domain = `${randomUUID().slice(0, 8)}.example.org`;
+    await owner.query(
+      `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 1)`,
+      [orgId, accountId]
+    );
+    await owner.query(
+      `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id) VALUES ($1, $2, $3)`,
+      [orgId, connection, workosOrg]
+    );
+    await owner.query(
+      `INSERT INTO uts.sso_domains (org_id, domain, status, dns_challenge_hash, verified_at)
+       VALUES ($1, $2, 'verified', $3, now())`,
+      [orgId, domain, randomBytes(32)]
+    );
+    await owner.query(
+      `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'required', 1)`,
+      [orgId]
+    );
+    const device = await owner.query<{ id: string }>(
+      `INSERT INTO uts.device_sessions (account_id, client_class, device_label, platform, auth_time, amr)
+       VALUES ($1, 'desktop', 'hold fence', 'linux', now(), '{passkey}') RETURNING id`,
+      [accountId]
+    );
+    const grantId = randomUUID();
+    const refreshToken = randomBytes(32);
+    const jkt = randomBytes(32);
+    await owner.query(
+      `INSERT INTO uts.refresh_grants (id, account_id, device_session_id, client_id, client_class,
+         token_hash, dpop_jkt, allowed_scopes, org_id, idle_expires_at, expires_at,
+         selected_sso_connection, selected_sso_organization, selected_sso_activation)
+       VALUES ($1, $2, $3, 'kilo-cli', 'desktop', $4, $5, array['kilo-api:profile.read']::text[], $6,
+         now() + interval '1 hour', now() + interval '30 days', $7, $8, gen_random_uuid())`,
+      [grantId, accountId, device.rows[0].id, refreshToken, jkt, orgId, connection, workosOrg]
+    );
+    const refresh = () =>
+      grants.refreshFirstParty({
+        environment,
+        tokenHash: refreshToken,
+        grantId,
+        clientId: 'kilo-cli',
+        proof: proofOf(jkt),
+        scopes: null,
+        resources: null,
+      });
+    expect(await refresh()).toMatchObject({ outcome: 'issued', orgId });
+    // A prepared credential removal holds the subject's user stream: nothing it holds is current.
+    await owner.query(
+      `INSERT INTO uts.authority_holds (intent_id, subject, predecessor_version, last_version,
+         batch_digest, state)
+       VALUES ($1, $2, 0, 1, decode(repeat('02', 32), 'hex'), 'prepared')`,
+      [randomUUID(), accountId]
+    );
+    expect(await refresh()).toEqual({ outcome: 'invalid_grant' });
+  });
+
   it.each([true, false])('drops retired refresh scopes (profile: %s)', async keepProfile => {
     const accountId = await insertAccount(owner);
     const grantId = randomUUID();

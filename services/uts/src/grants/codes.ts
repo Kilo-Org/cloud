@@ -136,7 +136,8 @@ export async function issueCode(
           authority,
           browserSessionId,
           accountId,
-          input.authTime.toISOString()
+          input.authTime.toISOString(),
+          orgId
         )
       : null;
   if (requiresProof && proof === null) return { outcome: 'access_denied' };
@@ -222,7 +223,8 @@ export async function exchangeCode(
               authority,
               source.browserSessionId,
               source.accountId,
-              new Date(source.authTime).toISOString()
+              new Date(source.authTime).toISOString(),
+              source.orgId
             )
           : null;
       if (

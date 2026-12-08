@@ -295,7 +295,8 @@ export function identityStoreThirdParty(
             authority,
             browser.sessionId,
             input.accountId,
-            browser.authTime.toISOString()
+            browser.authTime.toISOString(),
+            orgId
           );
           if (!proof) return null;
           const { rows } = await tx.execute(sql`SELECT id FROM ${thirdPartyConsents}

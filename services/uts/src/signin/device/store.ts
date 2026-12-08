@@ -254,7 +254,8 @@ export async function decideDeviceCode(
         authority,
         live.id,
         accountId,
-        new Date(live.authTime).toISOString()
+        new Date(live.authTime).toISOString(),
+        orgId
       );
       // A required organization must leave a proof the redemption and refresh can re-check.
       if (selectedSso === null && selectedOrgSsoRequirement(authority) === 'required') {

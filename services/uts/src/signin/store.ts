@@ -428,7 +428,8 @@ export function identityStoreSignIn(
           authority,
           session.sessionId,
           session.accountId,
-          session.authTime.toISOString()
+          session.authTime.toISOString(),
+          orgId
         );
         return proof !== null &&
           proof.connection === cli.connection &&

@@ -122,7 +122,8 @@ export async function grantConsent(
       authority,
       session.id,
       session.accountId,
-      new Date(session.authTime).toISOString()
+      new Date(session.authTime).toISOString(),
+      orgId
     );
     if (!selectedSso) return { outcome: 'org_denied' };
   }

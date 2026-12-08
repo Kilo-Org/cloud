@@ -93,7 +93,8 @@ export async function readIssuerBrowserSession(
         authority,
         live.sessionId,
         live.accountId,
-        authTime.toISOString()
+        authTime.toISOString(),
+        selected.organizationId
       )) === null
     )
       return null;

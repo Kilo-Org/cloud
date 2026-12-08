@@ -84,12 +84,21 @@ describe('resolveOrgAuthority', () => {
     expect(optional).toEqual({
       kind: 'member',
       organization: listed('optional'),
-      sso: { kind: 'absent' },
+      sso: { kind: 'not_checked' },
     });
     const required = await resolveOrgAuthority(ports(true, 'optional'), 'dev:subject', ORG, {
       requireSsoAuthority: true,
     });
     expect(required).toMatchObject({ kind: 'member', sso: { kind: 'ok' } });
+    // A scope that asks for the proof gets the read's own answer: an organization Web holds no
+    // WorkOS authority for is `absent`, never a skipped read that would admit any session.
+    const missing = await resolveOrgAuthority(
+      ports(true, 'optional', { outcome: 'not_found' }),
+      'dev:subject',
+      ORG,
+      { requireSsoAuthority: true }
+    );
+    expect(missing).toMatchObject({ kind: 'member', sso: { kind: 'absent' } });
   });
 });
 
@@ -121,6 +130,23 @@ describe('selected-organization proof predicates', () => {
     ).toBe(true);
   });
 
+  it('refuses every proof when the checked organization has no WorkOS authority', () => {
+    // The read ran (a proof-carrying scope named the organization) and Web holds no authority:
+    // no stored proof, matching or foreign, may count as current.
+    const answer = {
+      kind: 'member',
+      organization: listed('optional'),
+      sso: { kind: 'absent' },
+    } satisfies OrgAuthorityAnswer;
+    expect(
+      selectedOrgAuthorityIsCurrent(answer, {
+        connection: CONNECTION,
+        organization: WORKOS_ORGANIZATION,
+      })
+    ).toBe(false);
+    expect(selectedOrgAuthorityIsCurrent(answer, FOREIGN)).toBe(false);
+  });
+
   it('admits no session whose membership is gone, and refuses a failed read', () => {
     expect(
       browserSessionSatisfiesOrgSso(
@@ -130,7 +156,7 @@ describe('selected-organization proof predicates', () => {
     ).toBe(false);
     expect(
       browserSessionSatisfiesOrgSso(
-        { kind: 'member', organization: listed('off'), sso: { kind: 'absent' } },
+        { kind: 'member', organization: listed('off'), sso: { kind: 'not_checked' } },
         { ssoConnectionId: FOREIGN.connection, ssoOrganizationId: FOREIGN.organization }
       )
     ).toBe(true);

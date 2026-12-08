@@ -1,28 +1,18 @@
 name: kilo-app Release
 
 on:
-  push:
-    branches: [main]
-    # kilo-app and its direct workspace:* inputs. No pnpm-lock.yaml: an
-    # unrelated bump elsewhere in the monorepo must not submit a build. A bump
-    # of an app dependency also edits apps/mobile/package.json, which is here.
-    paths:
-      - 'apps/mobile/**'
-      - 'packages/trpc/**'
-      - 'packages/app-shared/**'
-      - 'packages/event-service/**'
-      - 'packages/notifications/**'
-      - 'packages/cloud-agent-sdk/**'
+  # A manual run is the override: it builds and submits whatever main holds.
   workflow_dispatch:
-  # A held release must run later even when main goes quiet: no push means no
-  # run, and the held submission would wait for ever. A held or no-change run
-  # costs only the check-changes job.
+  # A merge to main no longer submits on its own. Two runs a day (06:41 and
+  # 18:41 UTC) pick up a change that landed on main and resume a release the
+  # upload cap held, even when main goes quiet; the off-peak `:41` minute
+  # stays. A held or no-change run costs only the check-changes job.
   schedule:
-    - cron: '41 * * * *'
+    - cron: '41 6,18 * * *'
 
 # cancel-in-progress: false lets a running release finish. GitHub keeps one run
-# pending per group and cancels the previously pending run, so a burst of merges
-# releases the newest commit, not every one of them.
+# pending per group, so a manual run dispatched while a release is in flight
+# waits for it instead of cancelling the submission already under way.
 concurrency:
   group: kilo-app-release
   cancel-in-progress: false
@@ -86,13 +76,12 @@ jobs:
           echo "Last release tag: $LAST_TAG"
 
           # Check for changes in kilo-app or its direct workspace:* inputs since that tag.
-          # This list must mirror the push `paths` filter above: the hourly
-          # schedule has no paths filter, so anything extra here (a lockfile
-          # bump outside the app paths, say) releases on the next scheduled run
-          # what a push would have ignored. pnpm-lock.yaml is deliberately
-          # absent, for the same reason the push trigger excludes it: an
-          # unrelated dependency bump elsewhere in the monorepo must not submit
-          # a build. A bump of an app dependency also edits
+          # The schedule carries no paths filter, so this list is the only thing
+          # that decides what a run releases: a path missing here never reaches
+          # the stores, and a path that holds no app byte spends one of the
+          # ten App Store Connect uploads. pnpm-lock.yaml is deliberately
+          # absent: an unrelated dependency bump elsewhere in the monorepo must
+          # not submit a build. A bump of an app dependency also edits
           # apps/mobile/package.json, which is inside apps/mobile/ here.
           # CHANGELOG.md is excluded: the changelog commit this workflow pushes onto
           # the version-bump branch re-triggers this workflow, and the tag marks the
@@ -108,10 +97,9 @@ jobs:
           # spend one of the ten App Store Connect uploads. A script's generated
           # output is committed under apps/mobile/src, which stays in the range, so
           # a change of the generated app bytes still releases.
-          # The push `paths` filter above stays unfiltered: such a merge still
-          # starts this run and records the decision here, while the upload-cap
-          # gate and the suite lookup stay behind should_build. Add a path here
-          # only when the bundle cannot reach it.
+          # The upload-cap gate and the suite lookup stay behind should_build, so
+          # a run that holds or skips costs only this step. Add a path here only
+          # when the bundle cannot reach it.
           CHANGES=$(git diff --name-only "$LAST_TAG"..HEAD -- \
             apps/mobile/ \
             packages/trpc/ \
@@ -184,11 +172,11 @@ jobs:
       # The count is the iOS submissions themselves (the kilo-app-upload/
       # markers pushed just before Submit iOS), never the release tags: a run
       # that uploads the IPA and then fails at Submit Android writes no release
-      # tag, and with the hourly schedule it would re-upload iOS for ever while
-      # the tag count still read low. The marker is written before the
+      # tag, and the next scheduled run would re-upload iOS for ever while the
+      # tag count still read low. The marker is written before the
       # submission, so an accepted upload can never be missing from the count.
-      # A hold is not a failure: the run stays green and the next push or the
-      # hourly run resumes the same unreleased change.
+      # A hold is not a failure: the run stays green and the next scheduled run
+      # resumes the same unreleased change.
       - name: Gate on the App Store Connect upload limit
         id: cap
         if: steps.check.outputs.should_build == 'true'
@@ -198,24 +186,22 @@ jobs:
           ALLOWED=$(printf '%s\n' "$CAP_OUT" | sed -n 's/^allowed=//p')
           echo "allowed=$ALLOWED" >> "$GITHUB_OUTPUT"
           if [ "$ALLOWED" != "true" ]; then
-            echo "::notice::App Store Connect upload limit reached — no artifact is built; the next push or the hourly run picks this release up."
+            echo "::notice::App Store Connect upload limit reached — no artifact is built; the next scheduled run picks this release up."
           fi
 
-      # A push to main starts the kilo-app CI run and this release run from the
-      # same commit, and every path that triggers this workflow is inside that
-      # workflow's change detection, so its run always executes the suite for
-      # this commit. Publishing that run's id lets the `reuse` job consume its
-      # conclusion instead of the suite running a second time. The hourly
-      # schedule and a manual run of main stand on the tip of main, which the
-      # push that put it there already validated, so they reuse that same run
-      # as well — but only once it has concluded successfully and proven that
-      # it executed the suite, because kilo-app CI skips every suite job for a
-      # commit that touched no app path while the run still reports success.
-      # Every other case keeps the in-workflow suite: a manual run of another
-      # ref has no push run for its commit, a lookup that fails proves nothing,
-      # and a run that already concluded unsuccessfully is not a validation for
-      # this commit. The default `reuse=false` is therefore the fail-closed
-      # value, and only a lookup that succeeded can turn it true.
+      # Every path this workflow releases is inside kilo-app CI's change
+      # detection, so the push of an app change starts that workflow's run for
+      # the same commit. A scheduled or manual run of main stands on the tip of
+      # main, which that push already validated, so it reuses the run of its
+      # commit instead of running the suite a second time — but only once the
+      # run has concluded successfully and proven that it executed the suite,
+      # because kilo-app CI skips every suite job for a commit that touched no
+      # app path while the run still reports success. Every other case keeps the
+      # in-workflow suite: a manual run of another ref has no push run for its
+      # commit, a lookup that fails proves nothing, and a run that already
+      # concluded unsuccessfully is not a validation for this commit. The
+      # default `reuse=false` is therefore the fail-closed value, and only a
+      # lookup that succeeded can turn it true.
       - name: Look for the suite run of this commit
         id: suite
         if: steps.check.outputs.should_build == 'true' && steps.cap.outputs.allowed == 'true'
@@ -225,23 +211,20 @@ jobs:
           set -euo pipefail
           echo "reuse=false" >> "$GITHUB_OUTPUT"
 
-          # A push starts both runs, so its suite run may still be in flight:
-          # publish its id and let the `reuse` job wait for the conclusion. A
-          # schedule or a manual run of main reuses only a run that has already
-          # finished, because a suite it did not start is not something it
-          # waits on.
+          # This run started no suite, so a run still in flight is not something
+          # to wait on: only a concluded run can be reused. A schedule and a
+          # manual run of main fall through to the lookup; a manual run of
+          # another ref and any other event keep the in-workflow suite.
           case "$GITHUB_EVENT_NAME" in
-            push) REUSE_RUNNING=true ;;
-            schedule) REUSE_RUNNING=false ;;
+            schedule) ;;
             workflow_dispatch)
               if [ "$GITHUB_REF" != "refs/heads/main" ]; then
                 echo "Manual run of $GITHUB_REF — the suite runs in this workflow."
                 exit 0
               fi
-              REUSE_RUNNING=false
               ;;
             *)
-              echo "Neither a push, a schedule nor a manual run of main — the suite runs in this workflow."
+              echo "Neither a schedule nor a manual run of main — the suite runs in this workflow."
               exit 0
               ;;
           esac
@@ -281,10 +264,9 @@ jobs:
             exit 0
           fi
 
-          # Only a push started the run it is about to wait for. A schedule or
-          # a manual run of main reuses a run that already concluded, so one
-          # still in flight here leaves the suite to this workflow.
-          if [ "$STATUS" != "completed" ] && [ "$REUSE_RUNNING" = "false" ]; then
+          # A run that has not concluded cannot validate this commit, and this
+          # run started no suite to wait for, so the suite runs here instead.
+          if [ "$STATUS" != "completed" ]; then
             echo "The suite run for this commit is still $STATUS — the suite runs in this workflow instead."
             exit 0
           fi
@@ -294,34 +276,31 @@ jobs:
           # app path, and a skipped job still reports success. The tip of main
           # can be such a commit while the app change being released is older,
           # so the shard job is the proof that this run executed the suite.
-          if [ "$REUSE_RUNNING" = "false" ]; then
-            if ! SHARD=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ID/jobs?per_page=100&filter=latest" \
-                --jq '[.jobs[] | select(.name == "mobile-test (1/4)") | .conclusion // ""] | .[0] // ""'); then
-              echo "::warning::could not read the jobs of kilo-app CI run $ID — the suite runs in this workflow"
-              exit 0
-            fi
-            if [ "$SHARD" != "success" ]; then
-              echo "kilo-app CI run $ID did not execute the mobile suite for this commit (mobile-test 1/4: ${SHARD:-absent}) — the suite runs in this workflow instead."
-              exit 0
-            fi
+          if ! SHARD=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ID/jobs?per_page=100&filter=latest" \
+              --jq '[.jobs[] | select(.name == "mobile-test (1/4)") | .conclusion // ""] | .[0] // ""'); then
+            echo "::warning::could not read the jobs of kilo-app CI run $ID — the suite runs in this workflow"
+            exit 0
+          fi
+          if [ "$SHARD" != "success" ]; then
+            echo "kilo-app CI run $ID did not execute the mobile suite for this commit (mobile-test 1/4: ${SHARD:-absent}) — the suite runs in this workflow instead."
+            exit 0
           fi
 
           echo "reuse=true" >> "$GITHUB_OUTPUT"
           echo "suite_run=$ID" >> "$GITHUB_OUTPUT"
 
-  # The push-triggered release consumes the kilo-app CI conclusion instead of
-  # running the suite a second time, and so does a schedule or a manual run of
-  # main, which stands on a commit an earlier push validated. `validate` below
-  # keeps the in-workflow suite for every other path. This job only runs when
-  # check-changes found a suite run for this exact commit, and it publishes
-  # whether that run settled the validation: `passed`, or `fallback` for any
-  # other end. Only a passed run is reused, so no store submission precedes a
-  # passing suite. A cancelled run carries no verdict about this commit, so it
-  # falls back to the in-workflow suite instead of failing the release: a merge
-  # burst must not fail a release whose suite never ran to completion. The mobile
-  # workflow cancels only a superseded pull request run, so the cancellations
-  # that remain are a run a maintainer stopped and a pending run that a third
-  # push dropped before it started.
+  # The release consumes the kilo-app CI conclusion of its commit instead of
+  # running the suite a second time: a schedule or a manual run of main stands on
+  # a commit an earlier push validated. `validate` below keeps the in-workflow
+  # suite for every other path. This job only runs when check-changes found a
+  # suite run for this exact commit, and it publishes whether that run settled
+  # the validation: `passed`, or `fallback` for any other end. Only a passed run
+  # is reused, so no store submission precedes a passing suite. A cancelled run
+  # carries no verdict about this commit, so it falls back to the in-workflow
+  # suite instead of failing the release. The mobile workflow cancels only a
+  # superseded pull request run, so the cancellations that remain are a run a
+  # maintainer stopped and a run GitHub dropped as pending when a burst of main
+  # pushes entered its group.
   reuse:
     name: Reuse the same-commit suite run
     needs: [check-changes]
@@ -729,14 +708,14 @@ jobs:
       # A marker therefore means "this run submitted an iOS build". A submission
       # the stores refused keeps its slot for one window and holds the next run
       # instead, which is the safe direction: the gate must never admit an
-      # upload Apple would refuse, and a hold is a green run that the next push
-      # or the hourly schedule picks up. The marker is annotated, so its
+      # upload Apple would refuse, and a hold is a green run that the next
+      # scheduled run picks up. The marker is annotated, so its
       # creatordate is the submission moment — a release held and resumed hours
       # later still counts at the time it was submitted, not at its commit's.
-      # The run id and attempt keep the name unique, so an hourly retry of the
-      # same commit pushes a second, distinct marker instead of failing on a
-      # name that already exists. An annotated tag needs a tagger identity; the
-      # runner has none.
+      # The run id and attempt keep the name unique, so a retry of the same
+      # commit pushes a second, distinct marker instead of failing on a name that
+      # already exists. An annotated tag needs a tagger identity; the runner has
+      # none.
       # GIT_CONFIG_* is command-line level: the empty value drops the persisted
       # GITHUB_TOKEN header, and the second entry sends the release token.
       # The EXIT trap revokes the token whether the push succeeded or not.

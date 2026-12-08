@@ -99,10 +99,24 @@ function validateEasCli(workflow, mobilePackage, easConfig, lockfile) {
 }
 
 function validate(workflow) {
-  // Trigger: the hourly run resumes a held release; push stays main-only.
-  assert.deepEqual(workflow.on.push?.branches, ['main'], 'push must remain main-only');
-  assert.equal(workflow.on.schedule?.length, 1, 'exactly one scheduled run must resume a hold');
-  assert.match(workflow.on.schedule[0].cron, /^\S+ \S+ \S+ \S+ \S+$/, 'schedule must carry a cron');
+  // Trigger: two scheduled runs a day pick up a merged change and resume a held
+  // release, and a manual dispatch is the override. A push never submits.
+  assert.equal(workflow.on.push, undefined, 'a push must never release');
+  assert.notEqual(workflow.on.workflow_dispatch, undefined, 'a manual run must stay available');
+  assert.equal(workflow.on.schedule?.length, 1, 'exactly one schedule must resume a hold');
+  const cron = String(workflow.on.schedule[0].cron ?? '')
+    .trim()
+    .split(/\s+/);
+  assert.equal(cron.length, 5, 'the schedule must be a 5-field cron');
+  const [minute, hours, ...dayFields] = cron;
+  assert.match(minute, /^(?:[0-9]|[1-5][0-9])$/, 'the schedule minute must be one numeric minute');
+  const hourList = hours.split(',');
+  assert.equal(hourList.length, 2, 'the schedule must run twice a day');
+  for (const hour of hourList) {
+    assert.match(hour, /^(?:[0-9]|1[0-9]|2[0-3])$/, 'the schedule hour must be one numeric hour');
+  }
+  assert.equal(new Set(hourList).size, 2, 'the two scheduled hours must differ');
+  assert.deepEqual(dayFields, ['*', '*', '*'], 'the schedule must run every day');
   assert.deepEqual(workflow.permissions, {}, 'top-level permissions must grant no write default');
 
   const checkChanges = workflow.jobs['check-changes'];
@@ -203,14 +217,13 @@ function validate(workflow) {
     'the cap must be published as a job output'
   );
 
-  // A push to main starts the kilo-app CI run and this release run from the
-  // same commit, so the release consumes that run's conclusion instead of
-  // executing the suite again. The hourly schedule and a manual run of main
-  // stand on the tip of main, so they reuse that push run as well, but only
-  // once it has concluded. The lookup is fail-closed: the step publishes
-  // reuse=false before any decision, only a push, a schedule or a manual run of
-  // main may reuse, and only a run that concluded successfully is a validation
-  // for this commit.
+  // Every path this workflow releases is inside the kilo-app CI change
+  // detection, so the push of an app change starts the CI run of the same
+  // commit. A schedule and a manual run of main stand on the tip of main and
+  // reuse that run, but only once it concluded. The lookup is fail-closed: the
+  // step publishes reuse=false before any decision, only a schedule or a manual
+  // run of main may reuse, and only a run that concluded successfully and whose
+  // shard job proves the suite is a validation for this commit.
   const suite = step(workflow, 'check-changes', 'suite');
   assert.ok(suite, 'check-changes: the suite reuse step (id suite) is missing');
   assert.equal(
@@ -234,14 +247,14 @@ function validate(workflow) {
   const gateStart = suite.run.indexOf('case "$GITHUB_EVENT_NAME" in');
   assert.ok(gateStart >= 0, 'the suite step must gate the lookup on the event');
   const eventGate = suite.run.slice(gateStart, suite.run.indexOf('esac', gateStart));
-  assert.match(
+  assert.doesNotMatch(
     eventGate,
-    /push\) REUSE_RUNNING=true/,
-    'a push reuses the suite run it started, which may still be in flight'
+    /push\)/,
+    'a push must never reach the reuse lookup: the release has no push trigger'
   );
   assert.match(
     eventGate,
-    /schedule\) REUSE_RUNNING=false/,
+    /schedule\)\s*;;/,
     'the schedule reuses the push run of the commit it resumes at'
   );
   assert.match(
@@ -254,10 +267,15 @@ function validate(workflow) {
     /\*\)\s*\n\s*echo "[^"]*"[\s\S]*?exit 0/,
     'an event that is not a release run of main keeps the in-workflow suite'
   );
+  assert.doesNotMatch(
+    suite.run,
+    /REUSE_RUNNING/,
+    'no path waits on a suite this run did not start'
+  );
   assert.match(
     suite.run,
-    /\[ "\$STATUS" != "completed" \] && \[ "\$REUSE_RUNNING" = "false" \][\s\S]*?exit 0/,
-    'a schedule or a manual run of main reuses only a suite run that concluded'
+    /\[ "\$STATUS" != "completed" \][\s\S]*?exit 0/,
+    'a run still in flight is not a validation for this commit'
   );
   // A skipped suite still reports success, and the tip of main need not be a
   // commit that touched an app path, so the shard job is the proof that the run
@@ -1087,7 +1105,7 @@ test('an app-local tooling or docs range does not release', () => {
     ...process.env,
     GITHUB_ENV: envFile,
     GITHUB_OUTPUT: output,
-    GITHUB_EVENT_NAME: 'push',
+    GITHUB_EVENT_NAME: 'schedule',
   };
   const git = (...args) =>
     execFileSync('git', args, {
@@ -1293,57 +1311,13 @@ process.stdout.write(run ? [run.id, run.status, run.conclusion ?? ''].join('\\t'
   };
 
   try {
-    const passed = lookup({
-      event: 'push',
-      runs: [[{ id: 42, status: 'completed', conclusion: 'success' }]],
-    });
-    assert.deepEqual(passed.outputs, { reuse: 'true', suite_run: '42' });
-    assert.match(
-      passed.calls[0],
-      new RegExp(
-        `^api repos/Kilo-Org/cloud/actions/workflows/kilo-app-ci\\.yml/runs\\?head_sha=${sha}&event=push`
-      )
-    );
-
-    // Still running: the gate is what waits for it, so the run is reused.
-    const running = lookup({
-      event: 'push',
-      runs: [[{ id: 44, status: 'in_progress', conclusion: null }]],
-    });
-    assert.deepEqual(running.outputs, { reuse: 'true', suite_run: '44' });
-
-    // The runs list can lag the run the same push started: the step waits for
-    // it and reuses it once it appears.
-    const lagging = lookup({
-      event: 'push',
-      runs: [[], [{ id: 45, status: 'completed', conclusion: 'success' }]],
-    });
-    assert.deepEqual(lagging.outputs, { reuse: 'true', suite_run: '45' });
-    assert.equal(lagging.calls.length, 2, 'the lookup must wait for the runs list to catch up');
-
-    // Fail closed: a suite that did not pass, a lookup error, and an empty
-    // lookup each leave the suite to run in this workflow.
-    const failed = lookup({
-      event: 'push',
-      runs: [[{ id: 43, status: 'completed', conclusion: 'failure' }]],
-    });
-    assert.deepEqual(failed.outputs, { reuse: 'false' });
-    assert.equal(failed.calls.length, 1);
-
-    const errored = lookup({ event: 'push', runs: [[]], error: true });
-    assert.deepEqual(errored.outputs, { reuse: 'false' });
-    assert.equal(errored.calls.length, 1, 'a failed lookup must not keep retrying');
-
-    const empty = lookup({ event: 'push', runs: [[]] });
-    assert.deepEqual(empty.outputs, { reuse: 'false' });
-
     // A schedule stands on the tip of main, which the push that put it there
     // validated: it reuses that concluded pass instead of running the suite.
     const scheduled = lookup({
       event: 'schedule',
-      runs: [[{ id: 46, status: 'completed', conclusion: 'success' }]],
+      runs: [[{ id: 42, status: 'completed', conclusion: 'success' }]],
     });
-    assert.deepEqual(scheduled.outputs, { reuse: 'true', suite_run: '46' });
+    assert.deepEqual(scheduled.outputs, { reuse: 'true', suite_run: '42' });
     assert.match(
       scheduled.calls[0],
       new RegExp(
@@ -1353,10 +1327,39 @@ process.stdout.write(run ? [run.id, run.status, run.conclusion ?? ''].join('\\t'
     );
     assert.match(
       scheduled.calls[1],
-      /^api repos\/Kilo-Org\/cloud\/actions\/runs\/46\/jobs\?/,
+      /^api repos\/Kilo-Org\/cloud\/actions\/runs\/42\/jobs\?/,
       'the schedule must prove the suite ran in the run it reuses'
     );
     assert.equal(scheduled.calls.length, 2, 'one run read and one jobs read');
+
+    // The runs list can lag the run it should describe: the step waits for it
+    // and reuses it once it appears.
+    const lagging = lookup({
+      event: 'schedule',
+      runs: [[], [{ id: 45, status: 'completed', conclusion: 'success' }]],
+    });
+    assert.deepEqual(lagging.outputs, { reuse: 'true', suite_run: '45' });
+    assert.equal(
+      lagging.calls.length,
+      3,
+      'the lookup must wait for the runs list to catch up, then prove the suite'
+    );
+
+    // Fail closed: a suite that did not pass, a lookup error, and an empty
+    // lookup each leave the suite to run in this workflow.
+    const failed = lookup({
+      event: 'schedule',
+      runs: [[{ id: 43, status: 'completed', conclusion: 'failure' }]],
+    });
+    assert.deepEqual(failed.outputs, { reuse: 'false' });
+    assert.equal(failed.calls.length, 1);
+
+    const errored = lookup({ event: 'schedule', runs: [[]], error: true });
+    assert.deepEqual(errored.outputs, { reuse: 'false' });
+    assert.equal(errored.calls.length, 1, 'a failed lookup must not keep retrying');
+
+    const empty = lookup({ event: 'schedule', runs: [[]] });
+    assert.deepEqual(empty.outputs, { reuse: 'false' });
 
     // It never waits on a suite it did not start, and it reuses nothing that
     // is not already a pass.
@@ -1432,6 +1435,15 @@ process.stdout.write(run ? [run.id, run.status, run.conclusion ?? ''].join('\\t'
     });
     assert.deepEqual(other.outputs, { reuse: 'false' });
     assert.equal(other.calls.length, 0, 'only a release run of main may reuse a run');
+
+    // The release has no push trigger, so a push must never reach the lookup:
+    // a re-added trigger would otherwise start reusing suite runs.
+    const pushed = lookup({
+      event: 'push',
+      runs: [[{ id: 56, status: 'completed', conclusion: 'success' }]],
+    });
+    assert.deepEqual(pushed.outputs, { reuse: 'false' });
+    assert.equal(pushed.calls.length, 0, 'a push must not look up a suite run');
   } finally {
     rmSync(workspace, { recursive: true, force: true });
   }
@@ -1564,10 +1576,20 @@ test('every path that triggers a release is inside kilo-app CI change detection'
   const ci = load(readFileSync(new URL(`../${ciWorkflowPath}`, import.meta.url), 'utf8'));
   const detect = ci.jobs['mobile-changes'].steps.find(item => item.id === 'detect');
   assert.ok(detect, 'kilo-app CI must detect the mobile changes');
-  const patterns = readWorkflow().on.push.paths;
-  assert.ok(patterns?.length > 0, 'the release must trigger on the app paths');
+  // The schedule carries no paths filter, so the change detection diff is the
+  // only list of paths a release can submit. Each tracked directory is one
+  // pathspec entry of that diff; the `:(exclude)` entries start with a quote
+  // and are not tracked paths.
+  const check = step(readWorkflow(), 'check-changes', 'check');
+  const diff = /git diff --name-only[\s\S]*?\)\n/.exec(check.run);
+  assert.ok(diff, 'check-changes: the change detection diff is missing');
+  const patterns = diff[0]
+    .split('\n')
+    .map(line => /^\s*([^':\s][^']*\/) \\$/.exec(line)?.[1])
+    .filter(Boolean);
+  assert.ok(patterns.length > 0, 'the release must track the app paths');
   for (const pattern of patterns) {
-    const prefix = pattern.replace(/\/\*\*$/, '');
+    const prefix = pattern.replace(/\/$/, '');
     assert.match(
       detect.run,
       new RegExp(`\\^${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/`),
@@ -1675,7 +1697,7 @@ const mutations = {
   },
   'the schedule reuses a suite run still in flight': workflow => {
     const suite = step(workflow, 'check-changes', 'suite');
-    suite.run = suite.run.replace('schedule) REUSE_RUNNING=false', 'schedule) REUSE_RUNNING=true');
+    suite.run = suite.run.replace('[ "$STATUS" != "completed" ]', '[ "$STATUS" = "never" ]');
   },
   'the suite proof reads a job that runs for every commit': workflow => {
     const suite = step(workflow, 'check-changes', 'suite');
@@ -1927,8 +1949,14 @@ const mutations = {
   'the schedule is removed': workflow => {
     delete workflow.on.schedule;
   },
-  'push widens beyond main': workflow => {
-    workflow.on.push.branches = ['main', 'release'];
+  'push trigger is re-added': workflow => {
+    workflow.on.push = { branches: ['main'] };
+  },
+  'schedule reverts to hourly': workflow => {
+    workflow.on.schedule = [{ cron: '41 * * * *' }];
+  },
+  'schedule runs once a day': workflow => {
+    workflow.on.schedule = [{ cron: '41 6 * * *' }];
   },
   'top-level workflow grants contents write': workflow => {
     workflow.permissions = { contents: 'write' };

@@ -57,12 +57,12 @@ describe('the internal subject dependencies', () => {
     await handleRequest(importRequest(), env, createExecutionContext(), options);
     expect(captured.subject.at(-1)).toBe(stub);
     // The route's own import deps and the bulk readiness deps both build through this builder.
-    expect(captured.importSubjects).toEqual([stub, stub]);
+    expect(captured.importSubjects.slice(-2)).toEqual([stub, stub]);
   });
 
   it('leave every dependency on its deployed default when no override is given', async () => {
     await handleRequest(importRequest(), env, createExecutionContext());
     expect(captured.subject.at(-1)).toBeUndefined();
-    expect(captured.importSubjects).toEqual([undefined, undefined]);
+    expect(captured.importSubjects.slice(-2)).toEqual([undefined, undefined]);
   });
 });

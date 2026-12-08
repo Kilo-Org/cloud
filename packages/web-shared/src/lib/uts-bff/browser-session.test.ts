@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { jwtVerify } from 'jose';
 import {
   createFakeUts,
@@ -15,6 +15,7 @@ import {
   browserSessionResponse,
   browserSessionSetup,
   completeBrowserSignIn,
+  countedIssuerRefusalWarningsForTest,
   endBrowserSession,
   isAppOriginSubmission,
   isBrowserSessionTouchDue,
@@ -101,6 +102,33 @@ function callbackRequest(input: { requestUrl: string; cookieHeader: string }): R
 }
 
 const STAGING = 'https://staging-app.kilo.ai';
+
+/**
+ * A setup whose issuer answers wait for the test to release them, so a read can be held in flight
+ * while the clock moves or the session ends.
+ */
+function gatedSetup() {
+  let markReached!: () => void;
+  let release!: () => void;
+  const reached = new Promise<void>(resolve => {
+    markReached = resolve;
+  });
+  const gate = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  const waitForGate = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    const response = await uts.fetch(input, init);
+    markReached();
+    await gate;
+    return response;
+  }) as typeof fetch;
+  const configured = browserSessionSetup(
+    { UTS_BROWSER_SESSIONS: 'on', UTS_KILO_WEB_CLIENT_KEY: key.privateJwk },
+    waitForGate
+  );
+  if (configured === null) throw new Error('expected a development setup');
+  return { setup: configured, reached, release };
+}
 
 /** The development setup's client and cookies, on the staging app origin. */
 function stagingSetup(): BrowserSessionSetup {
@@ -975,6 +1003,7 @@ describe('readBrowserSessionForRequest', () => {
       status: 'unavailable',
       reason: 'rate_limited',
       retryAfterSeconds: 20,
+      counted: true,
     });
   });
 
@@ -999,8 +1028,104 @@ describe('readBrowserSessionForRequest', () => {
       status: 'unavailable',
       reason: 'rate_limited',
       retryAfterSeconds: 20,
+      counted: true,
     });
     expect(readCalls()).toBe(3);
+  });
+
+  test('a pending refusal cannot serve a read past its maximum age', async () => {
+    const maxAge = BROWSER_SESSION_READ_REUSE_MS + BROWSER_SESSION_READ_RATE_LIMIT_GRACE_MS;
+    const { sessionCookie } = await signIn();
+    expect((await readBrowserSessionForRequest(setup, sessionCookie)).status).toBe('active');
+    const readAt = clock;
+
+    // The refusal starts inside the bound and answers after it.
+    clock = readAt + maxAge - 1;
+    uts.failNext(READ_PATH, 429, { error: 'slow_down' }, { 'Retry-After': '20' });
+    const delayed = gatedSetup();
+    const pending = readBrowserSessionForRequest(delayed.setup, sessionCookie);
+    await delayed.reached;
+    clock = readAt + maxAge + 1;
+    delayed.release();
+    expect(await pending).toEqual({
+      status: 'unavailable',
+      reason: 'rate_limited',
+      retryAfterSeconds: 20,
+      counted: true,
+    });
+  });
+
+  test('a pending refusal cannot serve a session past its idle deadline', async () => {
+    const { sessionCookie } = await signIn();
+    for (const session of uts.sessions.values()) {
+      session.idle_expires_at = Math.floor(clock / 1000) + 40;
+    }
+    expect((await readBrowserSessionForRequest(setup, sessionCookie)).status).toBe('active');
+    clock += BROWSER_SESSION_READ_REUSE_MS;
+
+    // The refusal starts while the session is live and answers after its idle deadline.
+    uts.failNext(READ_PATH, 429, { error: 'slow_down' }, { 'Retry-After': '20' });
+    const delayed = gatedSetup();
+    const pending = readBrowserSessionForRequest(delayed.setup, sessionCookie);
+    await delayed.reached;
+    clock += 15_000;
+    delayed.release();
+    expect(await pending).toEqual({
+      status: 'unavailable',
+      reason: 'rate_limited',
+      retryAfterSeconds: 20,
+      counted: true,
+    });
+  });
+
+  test('a sign-out during a pending read is not undone by its answer', async () => {
+    const { sessionCookie } = await signIn();
+    const delayed = gatedSetup();
+    const pending = readBrowserSessionForRequest(delayed.setup, sessionCookie);
+    await delayed.reached;
+
+    // The sign-out ends the issuer session and clears the entry while the read is in flight.
+    expect(await endBrowserSession(setup, sessionCookie)).toMatchObject({ kind: 'ended' });
+    delayed.release();
+    // The request that was already in flight keeps its answer.
+    expect(await pending).toMatchObject({ status: 'active' });
+
+    // A later request is not served from the answer that the end invalidated.
+    expect(await readBrowserSessionForRequest(setup, sessionCookie)).toEqual({
+      status: 'ended',
+      wellFormedHandle: true,
+    });
+  });
+
+  test('one issuer refusal writes one grace warning for every request it answers', async () => {
+    const { sessionCookie } = await signIn();
+    expect((await readBrowserSessionForRequest(setup, sessionCookie)).status).toBe('active');
+    const counted = countedIssuerRefusalWarningsForTest();
+    clock += BROWSER_SESSION_READ_REUSE_MS;
+    uts.failNext(READ_PATH, 429, { error: 'slow_down' }, { 'Retry-After': '20' });
+    const served = await Promise.all([
+      readBrowserSessionForRequest(setup, sessionCookie),
+      readBrowserSessionForRequest(setup, sessionCookie),
+    ]);
+    expect(served.map(read => read.status)).toEqual(['active', 'active']);
+    expect(countedIssuerRefusalWarningsForTest() - counted).toBe(1);
+  });
+
+  test('one issuer refusal past the grace writes one warning', async () => {
+    const { sessionCookie } = await signIn();
+    expect((await readBrowserSessionForRequest(setup, sessionCookie)).status).toBe('active');
+    const counted = countedIssuerRefusalWarningsForTest();
+    clock += BROWSER_SESSION_READ_REUSE_MS + BROWSER_SESSION_READ_RATE_LIMIT_GRACE_MS + 1;
+    uts.failNext(READ_PATH, 429, { error: 'slow_down' }, { 'Retry-After': '20' });
+    const refused = await Promise.all([
+      readBrowserSessionForRequest(setup, sessionCookie),
+      readBrowserSessionForRequest(setup, sessionCookie),
+    ]);
+    expect(refused).toEqual([
+      { status: 'unavailable', reason: 'rate_limited', retryAfterSeconds: 20, counted: true },
+      { status: 'unavailable', reason: 'rate_limited', retryAfterSeconds: 20, counted: true },
+    ]);
+    expect(countedIssuerRefusalWarningsForTest() - counted).toBe(1);
   });
 
   test('a genuine issuer outage is never answered from the cache', async () => {

@@ -773,14 +773,31 @@ export async function completeBrowserSignIn(
 export type BrowserSessionRead =
   | { status: 'absent' }
   | { status: 'ended'; wellFormedHandle: boolean }
-  | { status: 'unavailable'; reason: string; retryAfterSeconds: number | null }
+  | {
+      status: 'unavailable';
+      reason: string;
+      retryAfterSeconds: number | null;
+      /** The BFF already wrote this refusal's counted warning, once per issuer call. */
+      counted?: true;
+    }
   | { status: 'active'; handle: string; binding: string; session: BrowserSession };
 
 /** The issuer's answer for one handle, without the request's cookie binding. */
 type IssuerSessionRead =
-  | { status: 'active'; session: BrowserSession }
+  | {
+      status: 'active';
+      session: BrowserSession;
+      /** Served from the last good read after a rate-limited refusal, not freshly confirmed. */
+      fromCache?: true;
+    }
   | { status: 'ended' }
-  | { status: 'unavailable'; reason: string; retryAfterSeconds: number | null };
+  | {
+      status: 'unavailable';
+      reason: string;
+      retryAfterSeconds: number | null;
+      /** The counted warning for this refusal was already written here. */
+      counted?: true;
+    };
 
 async function readIssuerSession(
   setup: BrowserSessionSetup,
@@ -849,13 +866,41 @@ type SessionReadCacheEntry = {
   usedAt: number;
 };
 
+/** One issuer read that concurrent requests share, and whether an end or touch invalidated it. */
+type PendingSessionRead = {
+  promise: Promise<IssuerSessionRead>;
+  invalidated: boolean;
+};
+
 const sessionReadCache = new Map<string, SessionReadCacheEntry>();
-const sessionReadLoads = new Map<string, Promise<IssuerSessionRead>>();
+const sessionReadLoads = new Map<string, PendingSessionRead>();
+
+let countedIssuerRefusalWarnings = 0;
+
+/** Test seam: counted refusal warnings written since the last reset. */
+export function countedIssuerRefusalWarningsForTest(): number {
+  return countedIssuerRefusalWarnings;
+}
 
 /** Test seam: the maps live for the life of an isolate. */
 export function resetBrowserSessionReadCacheForTest(): void {
   sessionReadCache.clear();
   sessionReadLoads.clear();
+  countedIssuerRefusalWarnings = 0;
+}
+
+/**
+ * Drops the cached read and stops an in-flight read from restoring it. A request that already
+ * holds the issuer's answer still returns it, but it never writes the entry back, so a session
+ * ended or touched here is not accepted again from a read that started before the change.
+ */
+function invalidateSessionRead(key: string): void {
+  sessionReadCache.delete(key);
+  const pending = sessionReadLoads.get(key);
+  if (pending !== undefined) {
+    pending.invalidated = true;
+    sessionReadLoads.delete(key);
+  }
 }
 
 function sessionReadKey(setup: BrowserSessionSetup, handle: string): string {
@@ -877,20 +922,56 @@ function rememberSessionRead(key: string, session: BrowserSession, now: number):
   }
 }
 
+/**
+ * The issuer's answer for one handle, plus the rate-limit grace. It runs once per issuer call,
+ * even when several requests share it, so one refusal writes one counted warning.
+ */
+async function readIssuerSessionWithGrace(
+  setup: BrowserSessionSetup,
+  key: string,
+  handle: string
+): Promise<IssuerSessionRead> {
+  const read = await readIssuerSession(setup, handle);
+  if (read.status !== 'unavailable' || read.reason !== 'rate_limited') return read;
+  // Both bounds are checked after the issuer answers: a slow refusal must not serve a session
+  // that passed its maximum age or its own deadlines while the call was in flight.
+  const after = Date.now();
+  const fallback = sessionReadCache.get(key);
+  if (
+    fallback !== undefined &&
+    sessionIsLive(fallback.session, after) &&
+    after - fallback.readAt <= BROWSER_SESSION_READ_MAX_AGE_MS
+  ) {
+    fallback.usedAt = after;
+    countedIssuerRefusalWarnings += 1;
+    warnExceptInTest('UTS browser session read rate limited; served the last good session');
+    return { status: 'active', session: fallback.session, fromCache: true };
+  }
+  if (fallback !== undefined && after - fallback.readAt > BROWSER_SESSION_READ_MAX_AGE_MS) {
+    sessionReadCache.delete(key);
+  }
+  countedIssuerRefusalWarnings += 1;
+  warnExceptInTest('UTS browser session read unavailable: rate_limited');
+  return { ...read, counted: true };
+}
+
 /** One issuer read for concurrent requests of the same handle; the binding stays per request. */
 async function sharedIssuerSessionRead(
   setup: BrowserSessionSetup,
   key: string,
   handle: string
-): Promise<IssuerSessionRead> {
+): Promise<{ read: IssuerSessionRead; valid: boolean }> {
   const pending = sessionReadLoads.get(key);
-  if (pending !== undefined) return pending;
-  const load = readIssuerSession(setup, handle);
-  sessionReadLoads.set(key, load);
+  if (pending !== undefined) return { read: await pending.promise, valid: !pending.invalidated };
+  const entry: PendingSessionRead = {
+    promise: readIssuerSessionWithGrace(setup, key, handle),
+    invalidated: false,
+  };
+  sessionReadLoads.set(key, entry);
   try {
-    return await load;
+    return { read: await entry.promise, valid: !entry.invalidated };
   } finally {
-    if (sessionReadLoads.get(key) === load) sessionReadLoads.delete(key);
+    if (sessionReadLoads.get(key) === entry) sessionReadLoads.delete(key);
   }
 }
 
@@ -926,29 +1007,16 @@ export async function readBrowserSessionForRequest(
     return { status: 'active', handle, binding, session: cached.session };
   }
 
-  const read = await sharedIssuerSessionRead(setup, key, handle);
+  const { read, valid } = await sharedIssuerSessionRead(setup, key, handle);
   if (read.status === 'active') {
-    rememberSessionRead(key, read.session, now);
+    // A grace answer carries the entry it served; a read invalidated by an end or touch here
+    // still answers this request but never restores the entry.
+    if (read.fromCache !== true && valid) rememberSessionRead(key, read.session, now);
     return { status: 'active', handle, binding, session: read.session };
   }
   if (read.status === 'ended') {
     sessionReadCache.delete(key);
     return { status: 'ended', wellFormedHandle: true };
-  }
-  // Read the entry again: an end on this isolate may have dropped it while the read was in flight.
-  const fallback = sessionReadCache.get(key);
-  if (
-    read.reason === 'rate_limited' &&
-    fallback !== undefined &&
-    sessionIsLive(fallback.session, now) &&
-    now - fallback.readAt <= BROWSER_SESSION_READ_MAX_AGE_MS
-  ) {
-    fallback.usedAt = now;
-    warnExceptInTest('UTS browser session read rate limited; served the last good session');
-    return { status: 'active', handle, binding, session: fallback.session };
-  }
-  if (fallback !== undefined && now - fallback.readAt > BROWSER_SESSION_READ_MAX_AGE_MS) {
-    sessionReadCache.delete(key);
   }
   return read;
 }
@@ -1000,11 +1068,11 @@ export async function touchBrowserSession(
   const touched = await setup.client.touchSession(handle);
   if (touched.kind === 'ok') {
     // The cached read still carries the old idle deadline; the next request reads the moved one.
-    sessionReadCache.delete(sessionReadKey(setup, handle));
+    invalidateSessionRead(sessionReadKey(setup, handle));
     return 'touched';
   }
   if (touched.kind !== 'invalid_session') return 'failed';
-  sessionReadCache.delete(sessionReadKey(setup, handle));
+  invalidateSessionRead(sessionReadKey(setup, handle));
   return 'ended';
 }
 
@@ -1047,7 +1115,7 @@ export async function endBrowserSession(
         retryAfterSeconds: ended.kind === 'retryable' ? ended.retryAfterSeconds : null,
       };
     }
-    sessionReadCache.delete(sessionReadKey(setup, handle));
+    invalidateSessionRead(sessionReadKey(setup, handle));
     if (ended.kind === 'ok' && ended.value !== null && ended.value.ended > 0) othersEnded = true;
   }
   return {

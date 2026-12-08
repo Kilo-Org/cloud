@@ -382,6 +382,76 @@ describe('preflightRuntimeAuthorizationRecovery', () => {
     ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Runtime authorization denied' });
   });
 
+  it('rejects a revoked authorization before the queue and emits no hosted outcome event', async () => {
+    const send = makeSend({ type: 'ok' });
+    const stub = {
+      getRuntimeAuthorizationStatus: vi.fn().mockResolvedValue({ state: 'revoked' }),
+      send,
+    };
+    const env = {
+      ...makeEnv(stub),
+      HYPERDRIVE: { connectionString: 'postgres://test' },
+    } as unknown as Env;
+    const logs: Record<string, unknown>[] = [];
+    const spy = vi.spyOn(console, 'log').mockImplementation((entry: unknown) => {
+      logs.push(entry as Record<string, unknown>);
+    });
+    try {
+      await expect(
+        preflightAndQueuePromptMessage(
+          promptInput,
+          { env, userId: 'user_abc', authToken: currentAuthToken },
+          'send'
+        )
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Runtime authorization denied' });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(send).not.toHaveBeenCalled();
+    expect(logs.some(entry => entry.reason === 'stored_authorization_revoked')).toBe(true);
+    expect(
+      logs.some(
+        entry =>
+          typeof entry.event === 'string' && entry.event.startsWith('cloud_agent_next_hosted_')
+      )
+    ).toBe(false);
+  });
+
+  it('keeps an optional workspace renewal failure out of the hosted send outcome', async () => {
+    const userAdmissionToken = jwt.sign(
+      {
+        aud: 'cloud-agent-next',
+        tokenPurpose: 'human-api',
+        runtimeAdmission: {
+          source: 'user',
+          authorizationUserId: 'user_abc',
+          authorizationPepper: null,
+        },
+      },
+      'test-secret'
+    );
+    const logs: Record<string, unknown>[] = [];
+    const spy = vi.spyOn(console, 'log').mockImplementation((entry: unknown) => {
+      logs.push(entry as Record<string, unknown>);
+    });
+    try {
+      await preflightRuntimeAuthorizationRecovery('workspace_a', {
+        env: authEnv({ state: 'active', workspaceSessionId: 'workspace_b' }),
+        userId: 'user_abc',
+        authToken: userAdmissionToken,
+      });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(logs.some(entry => entry.workspaceSessionId === 'workspace_b')).toBe(true);
+    expect(
+      logs.some(
+        entry =>
+          typeof entry.event === 'string' && entry.event.startsWith('cloud_agent_next_hosted_')
+      )
+    ).toBe(false);
+  });
+
   it('mints and commits a fresh authorization when the delegation expired', async () => {
     await preflightRuntimeAuthorizationRecovery('workspace_a', {
       env: authEnv({ state: 'expired', id: 'authorization-1' }),

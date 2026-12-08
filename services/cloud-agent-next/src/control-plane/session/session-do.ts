@@ -181,7 +181,12 @@ import {
 import { handleCommandsAvailable } from '../../session/ingest-handlers/commands-available.js';
 import { createMessageId } from '../../session/message-id.js';
 import { generateSessionTitle } from '../../session/generate-session-title.js';
-import type { MessageResultRPCResponse } from '../../session/message-result.js';
+import type {
+  MessageResultRPCResponse,
+  SafeMessageResultResponse,
+  TurnResultRPCResponse,
+} from '../../session/message-result.js';
+import { selectTurnMessage } from '../../session/message-result.js';
 import { createSessionEventQueries, type SessionEventQueries } from './event-queries.js';
 import {
   EVENT_PRUNE_BATCH_DELAY_MS,
@@ -4695,37 +4700,82 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     return listPreparationAttempts(this.eventQueries).at(-1) ?? null;
   }
 
-  async getMessageResult(messageId: string): Promise<MessageResultRPCResponse> {
-    await this.initialized;
-    if (this.registration === null) return { type: 'session-not-found' };
-    const message = this.messages.find(item => item.messageId === messageId);
-    if (message === undefined) return { type: 'message-not-found' };
-    const result = projectMessageResult({
+  /**
+   * The one message/turn projection. The caller owns how a failed projection
+   * read is logged: the legacy result names the session and message, the hosted
+   * result must not.
+   */
+  private projectStoredMessage(
+    message: SessionMessage,
+    onProjectionFailure: (step: 'assistant' | 'preparation') => void,
+    flushAssistantText: () => void
+  ): SafeMessageResultResponse {
+    return projectMessageResult({
       cloudAgentSessionId: this.sessionId,
       message,
       readAssistantText: assistantMessageId => {
         try {
-          this.partText.flush();
+          flushAssistantText();
           return this.eventQueries.getAssistantAnswerByMessageId(this.sessionId, assistantMessageId)
             ?.text;
         } catch {
-          logger
-            .withFields({ sessionId: this.sessionId, messageId })
-            .warn('Unable to read the assistant answer for the message result');
+          onProjectionFailure('assistant');
           return undefined;
         }
       },
       readPreparation: () => {
         try {
-          return readLatestPreparationAttemptForMessage(this.eventQueries, messageId);
+          return readLatestPreparationAttemptForMessage(this.eventQueries, message.messageId);
         } catch {
-          logger
-            .withFields({ sessionId: this.sessionId, messageId })
-            .warn('Unable to read preparation for the message result');
+          onProjectionFailure('preparation');
           return undefined;
         }
       },
     });
+  }
+
+  async getMessageResult(messageId: string): Promise<MessageResultRPCResponse> {
+    await this.initialized;
+    if (this.registration === null) return { type: 'session-not-found' };
+    const message = this.messages.find(item => item.messageId === messageId);
+    if (message === undefined) return { type: 'message-not-found' };
+    const result = this.projectStoredMessage(
+      message,
+      step => {
+        logger
+          .withFields({ sessionId: this.sessionId, messageId })
+          .warn(
+            step === 'assistant'
+              ? 'Unable to read the assistant answer for the message result'
+              : 'Unable to read preparation for the message result'
+          );
+      },
+      () => this.partText.flush()
+    );
+    return { type: 'found', result };
+  }
+
+  /**
+   * The hosted status/result read: the exact submitted message when one is
+   * named, otherwise the latest durably submitted turn. It shares the
+   * projection with `getMessageResult` but logs fixed, identifier-free failures.
+   */
+  async getTurnResult(messageId?: string): Promise<TurnResultRPCResponse> {
+    await this.initialized;
+    if (this.registration === null) return { type: 'session-not-found' };
+    const selection = selectTurnMessage(this.messages, messageId);
+    if (selection.type !== 'selected') return selection;
+    const onProjectionFailure = (step: 'assistant' | 'preparation') => {
+      logger
+        .withFields({
+          event: 'cloud_agent_next_hosted_turn_result_projection_failed',
+          reason: step === 'assistant' ? 'assistant_unavailable' : 'preparation_unavailable',
+        })
+        .warn('Hosted turn result projection failed');
+    };
+    const result = this.projectStoredMessage(selection.message, onProjectionFailure, () =>
+      this.partText.flush(() => onProjectionFailure('assistant'))
+    );
     return { type: 'found', result };
   }
 

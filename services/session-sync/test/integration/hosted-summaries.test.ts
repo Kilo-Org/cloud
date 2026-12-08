@@ -9,7 +9,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 import { app } from '../../src/app';
 import { session } from '../../src/db/sqlite-schema';
-import { createdSessions } from '../../src/db/tenant-sqlite-schema';
+import { createdSessions, usage } from '../../src/db/tenant-sqlite-schema';
 import {
   getSessionSyncDOStub,
   RETENTION_MS,
@@ -17,6 +17,8 @@ import {
   SUMMARY_RETRY_MS,
 } from '../../src/dos/SessionSyncDO';
 import { getTenantStub } from '../../src/dos/SessionSyncTenantDO';
+import * as eraseOps from '../../src/dos/session-sync/erase';
+import * as sessionOps from '../../src/dos/session-sync/session';
 import type { Env } from '../../src/env';
 import type { Principal } from '../../src/protocol';
 import { batch, newSessionID, personal, testEnv } from '../helpers';
@@ -955,5 +957,163 @@ describe('coalesced activity delivery', () => {
       ok: true,
       value: { lastActivityAt: secondAt },
     });
+  });
+});
+
+describe('deletion index recovery', () => {
+  async function indexRow(principal: Principal, sessionID: string) {
+    return runInDurableObject(
+      getTenantStub(testEnv, { type: 'user', id: principal.userID }),
+      (_instance, state) =>
+        drizzle(state.storage)
+          .select()
+          .from(createdSessions)
+          .where(eq(createdSessions.session_id, sessionID))
+          .get()
+    );
+  }
+
+  async function tenantSessions(principal: Principal) {
+    return runInDurableObject(
+      getTenantStub(testEnv, { type: 'user', id: principal.userID }),
+      (_instance, state) => drizzle(state.storage).select().from(usage).where(eq(usage.id, 1)).get()
+    );
+  }
+
+  /** Commits the SQLite tombstone without its index write, like a crash between the two. */
+  async function tombstoneWithoutIndex(principal: Principal, sessionID: string) {
+    const stub = getSessionSyncDOStub(testEnv, { tenant: principal.tenant, sessionID });
+    await runInDurableObject(stub, (_instance, state) => {
+      const db = drizzle(state.storage);
+      const meta = sessionOps.load(db);
+      if (!meta) throw new Error('Expected a stored session');
+      state.storage.transactionSync(() =>
+        eraseOps.tombstone(db, principal, sessionID, Date.now(), 'hosted')
+      );
+    });
+    return stub;
+  }
+
+  async function failTenantSummary(stub: ReturnType<typeof getSessionSyncDOStub>) {
+    await runInDurableObject(stub, instance => {
+      const exposed = instance as unknown as { env: Env };
+      const namespace = exposed.env.SESSION_SYNC_TENANT_DO;
+      exposed.env = {
+        ...exposed.env,
+        SESSION_SYNC_TENANT_DO: {
+          idFromName: namespace.idFromName.bind(namespace),
+          get: (id: DurableObjectId) => ({
+            reserve: (input: unknown) => namespace.get(id).reserve(input),
+            release: (input: unknown) => namespace.get(id).release(input),
+            trackCreatedSession: (input: unknown) => namespace.get(id).trackCreatedSession(input),
+            forgetCreatedSession: (input: unknown) => namespace.get(id).forgetCreatedSession(input),
+            upsertSessionSummary: async () => ({
+              ok: false,
+              error: { code: 'tenant_unavailable', message: 'Synthetic index failure' },
+            }),
+          }),
+        } as unknown as Env['SESSION_SYNC_TENANT_DO'],
+      };
+    });
+  }
+
+  it.each(['the alarm', 'an idempotent delete retry'] as const)(
+    'repairs a crash-committed tombstone through %s before releasing quota',
+    async recovery => {
+      const principal = personal(`summary-recover-${crypto.randomUUID()}`);
+      const fixture = await hosted(principal, 'Recovered title');
+      const stub = await tombstoneWithoutIndex(principal, fixture.sessionID);
+      const tenantStub = getTenantStub(testEnv, { type: 'user', id: principal.userID });
+
+      // Premise: the session is tombstoned, its admission is still held, and the creator index
+      // still shows a live titled row because no summary write happened.
+      await runInDurableObject(stub, (_instance, state) => {
+        const row = drizzle(state.storage).select().from(session).get();
+        expect(row?.deleted_at).not.toBeNull();
+        expect(row?.tenant_lease).toBeGreaterThanOrEqual(0);
+      });
+      expect((await indexRow(principal, fixture.sessionID))?.title).toBe('Recovered title');
+      expect(await tenantSessions(principal)).toMatchObject({ sessions: 1 });
+
+      if (recovery === 'the alarm') {
+        await runInDurableObject(stub, async instance => {
+          await instance.alarm();
+        });
+      } else {
+        expect(
+          await stub.deleteHostedSession({
+            sessionID: fixture.sessionID,
+            request: { version: 1, principal },
+          })
+        ).toMatchObject({ ok: true, value: { session: { deleted: true } } });
+      }
+
+      expect(await indexRow(principal, fixture.sessionID)).toMatchObject({
+        title: null,
+        deleted_at: expect.any(Number),
+      });
+      expect(await tenantSessions(principal)).toMatchObject({ sessions: 0 });
+      await runInDurableObject(stub, (_instance, state) => {
+        expect(drizzle(state.storage).select().from(session).get()?.tenant_lease).toBe(-1);
+      });
+
+      // A delayed live delivery still cannot restore the title or un-delete the index row.
+      expect(
+        await tenantStub.upsertSessionSummary({
+          principal,
+          sessionID: fixture.sessionID,
+          summary: summaryFields('Recovered title', Date.now(), null),
+        })
+      ).toMatchObject({ ok: true });
+      expect(await tenantStub.lookupSession({ sessionID: fixture.sessionID })).toEqual({
+        ok: true,
+        value: null,
+      });
+      expect(await indexRow(principal, fixture.sessionID)).toMatchObject({
+        title: null,
+        deleted_at: expect.any(Number),
+      });
+    }
+  );
+
+  it('fails the delete and keeps the lease when the creator-index write fails', async () => {
+    const principal = personal(`summary-index-fail-${crypto.randomUUID()}`);
+    const hostedFixture = await hosted(principal, 'Hosted fail title');
+    const localFixture = await local(principal);
+    const hostedStub = getSessionSyncDOStub(testEnv, {
+      tenant: principal.tenant,
+      sessionID: hostedFixture.sessionID,
+    });
+    const localStub = getSessionSyncDOStub(testEnv, {
+      tenant: principal.tenant,
+      sessionID: localFixture.sessionID,
+    });
+    await failTenantSummary(hostedStub);
+    await failTenantSummary(localStub);
+    expect(await tenantSessions(principal)).toMatchObject({ sessions: 2 });
+
+    expect(
+      await hostedStub.deleteHostedSession({
+        sessionID: hostedFixture.sessionID,
+        request: { version: 1, principal },
+      })
+    ).toMatchObject({ ok: false, error: { code: 'tenant_unavailable' } });
+    expect(
+      await localStub.deleteSession({ principal, sessionID: localFixture.sessionID })
+    ).toMatchObject({ ok: false, error: { code: 'tenant_unavailable' } });
+
+    // No success response without the index write, and both admissions stay held for the retry.
+    for (const [stub, sessionID] of [
+      [hostedStub, hostedFixture.sessionID],
+      [localStub, localFixture.sessionID],
+    ] as const) {
+      await runInDurableObject(stub, (_instance, state) => {
+        const row = drizzle(state.storage).select().from(session).get();
+        expect(row?.session_id).toBe(sessionID);
+        expect(row?.deleted_at).not.toBeNull();
+        expect(row?.tenant_lease).toBeGreaterThanOrEqual(0);
+      });
+    }
+    expect(await tenantSessions(principal)).toMatchObject({ sessions: 2 });
   });
 });

@@ -431,13 +431,16 @@ export class SessionSyncDO extends DurableObject<Env> {
       const tenant = { type: meta.tenant_type, id: meta.tenant_id };
       const input = { tenant, sessionID: meta.session_id, bytes: 0 };
       if (meta.deleted_at !== null && (meta.tenant_lease >= 0 || this.leaseReconcilePending)) {
+        // The creator index must hide the session before its admission is released, so the
+        // title-free tombstone is a required step rather than a best-effort push. The SQLite
+        // tombstone is already committed, so a crash before this write is repaired here by the
+        // next delete retry or alarm; a failed write keeps the lease for that retry.
+        const indexed = await this.tombstoneCreatorIndex(meta);
+        if (!indexed.ok) return indexed;
         const released = await this.tenantCall(() =>
           getTenantStub(this.env, tenant).release(input)
         );
         if (!released.ok) return released;
-        // The creator index keeps the tombstoned row (title-free, hidden from every read) until
-        // account erasure removes it: that row is what stops a delayed live delivery, whose
-        // snapshot predates the delete, from recreating a visible entry.
         session.update(this.db, { tenant_lease: -1 });
         await this.clearLeaseReconcile();
       } else if (
@@ -1291,6 +1294,24 @@ export class SessionSyncDO extends DurableObject<Env> {
       this.logSummaryFailure('unavailable');
       return false;
     }
+  }
+
+  /**
+   * Writes the title-free creator-index tombstone a deletion must acknowledge before it releases
+   * admission. `session_deleted` is settled: the personal tenant already erased the account and
+   * keeps no index. Any other failure is retryable and keeps the lease, so the next delete retry
+   * or alarm repeats this step.
+   */
+  private async tombstoneCreatorIndex(meta: session.Meta): Promise<Result<null>> {
+    if (meta.deleted_at === null) return ok(null);
+    const result = await this.tenantCall(() =>
+      getTenantStub(this.env, { type: 'user', id: meta.creator_id }).upsertSessionSummary(
+        this.summaryPayload(meta, null, meta.deleted_at)
+      )
+    );
+    if (result.ok || result.error.code === 'session_deleted') return ok(null);
+    this.logSummaryFailure(result.error.code);
+    return result;
   }
 
   /**

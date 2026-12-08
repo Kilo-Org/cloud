@@ -2282,7 +2282,7 @@ workflow; changing a credential selector does not affect them.
 
 | Workload | STS environment | GitHub environment | Workflow file | Events | Permission groups | Limits |
 |---|---|---|---|---|---|---|
-| `ci-deploy-cloud` | production | `production` | `deploy-workers.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Workers Scripts, Containers, Queues, D1, R2 Storage Write; Workers Routes Write and Zone Read on `kiloapps.io`, `kiloapps.ai`, `kilosessions.ai`, `kilousercontent.com` | 1 h, 2 runs, 12 runs/h, 40 per run |
+| `ci-deploy-cloud` | production | `production` | `deploy-workers.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Workers Scripts, Containers, Queues, D1, R2 Storage Write; Workers Routes Write and Zone Read on `kiloapps.io`, `kiloapps.ai`, `kilosessions.ai`, `kilousercontent.com` | 15 min, 2 runs, 12 runs/h, 40 per run |
 | `ci-deploy-cloud-runtime` | production | `cloud-agent-runtime-publication` | `cloud-agent-runtime-publish.yml` | `workflow_run`, `workflow_dispatch` | Containers, R2 Storage Write | 1 h, 1 active, 12/h |
 | `ci-deploy-cloud-mcp-catalog` | production | `production` | `kilo-mcp-catalog.yml` | `push` | Vectorize Read and Write, Workers AI Read and Write | 15 min, 1 active, 12/h |
 
@@ -2293,7 +2293,7 @@ workflow; changing a credential selector does not affect them.
   `cloud-agent-runtime-publish.yml` list it with `schedule` and `workflow_dispatch` and grant
   production: their jobs receive the stored `CLOUDFLARE_API_TOKEN` on the same trigger today, run
   main's workflow code, and deploy a commit that `check-deployment-changes.yml` (or the publisher's
-  admission) picked from main, so a 1-hour token is no stronger than the stored token (Q65). It
+  admission) picked from main, so a 15-minute token is no stronger than the stored token (Q65). It
   holds only for a Kilo-Org/cloud policy, by ids, bound to a GitHub environment, naming only those
   files and holding nothing but its `cloudflare-deploy` grant.
 - **Secrets Store bindings.** A minted token holds no Secrets Store permission (Edit would write

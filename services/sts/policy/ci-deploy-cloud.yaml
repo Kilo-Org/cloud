@@ -84,7 +84,12 @@ dynamic:
       - 'ops.kiloapps.io/*'
       - '*.cloud-agent.kiloapps.ai/*'
       - '*.kiloclaw.ai/*'
-    ttlSeconds: 3600
+    # 15 minutes, not 600: the deploy step can rebuild a container image (auto-routing-benchmark,
+    # cloud-agent-next, kilo-ops) on a cold runner cache, and a deploy must never fail on an
+    # expired token. Each job mints only after its long work (install, runtime preparation) and
+    # revokes in an `if: always()` step; the longest observed mint-to-revoke window is about 30 s.
+    # A token whose revoke never ran now expires 45 minutes sooner than before.
+    ttlSeconds: 900
     maxActive: 2
     maxPerHour: 12
     maxPerRun: 40

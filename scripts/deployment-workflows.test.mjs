@@ -4026,6 +4026,114 @@ test('the STS deploy policy intends exactly the Workers deploy-workers.yml can d
   assert.ok(grant.maxPerRun >= names.length + 2);
 });
 
+/**
+ * Callers a service directory may name in an STS `SecretsBroker` binding beyond the Worker names
+ * its own configs declare. STS trusts `props.caller` because only a deploy in the account can set
+ * it, so a config must never claim another Worker's name. The STS suite models every config
+ * (services/sts/test/repo/worker-configs.ts); this scan holds a config no suite reads yet.
+ * `uts` serves its scheduled login rotation from the same Worker through `STS_ROTATION`, so that
+ * directory owns the dedicated caller too (services/uts/README.md).
+ */
+const STS_CALLER_ALLOWLIST = { 'services/uts': ['uts-login-rotation'] };
+
+/** Every direct `services/<dir>/wrangler*.jsonc`, parsed with the JSONC reader a deploy uses. */
+function serviceWorkerConfigs() {
+  const services = new URL('../services/', import.meta.url);
+  return readdirSync(services, { withFileTypes: true })
+    .filter(entry => entry.isDirectory())
+    .flatMap(entry => {
+      const directory = `services/${entry.name}`;
+      const root = new URL(`${entry.name}/`, services);
+      return readdirSync(root, { withFileTypes: true })
+        .filter(file => file.isFile() && /^wrangler.*\.jsonc$/.test(file.name))
+        .map(file => ({
+          directory,
+          path: `${directory}/${file.name}`,
+          config: JSON.parse(jsoncToJson(readFileSync(new URL(file.name, root), 'utf8'))),
+        }));
+    });
+}
+
+/** Every `service` binding of a config, at any depth. */
+function serviceBindings(node) {
+  if (node === null || typeof node !== 'object') return [];
+  return [
+    ...(typeof node.service === 'string' ? [node] : []),
+    ...Object.values(node).flatMap(serviceBindings),
+  ];
+}
+
+test('every STS SecretsBroker binding names a caller its own service directory owns', () => {
+  const configs = serviceWorkerConfigs();
+  const ownedBy = new Map();
+  for (const { directory, config } of configs) {
+    if (typeof config.name !== 'string') continue;
+    ownedBy.set(config.name, [...(ownedBy.get(config.name) ?? []), directory]);
+  }
+  for (const [name, directories] of ownedBy) {
+    assert.equal(
+      new Set(directories).size,
+      1,
+      `Worker name ${name} is claimed by several directories: ${directories.join(', ')}`
+    );
+  }
+
+  const ownCallers = directory =>
+    new Set([
+      ...configs
+        .filter(entry => entry.directory === directory && typeof entry.config.name === 'string')
+        .map(entry => entry.config.name),
+      ...(STS_CALLER_ALLOWLIST[directory] ?? []),
+    ]);
+
+  const usedAllowlistEntries = new Set();
+  let stsBindings = 0;
+  for (const { directory, path, config } of configs) {
+    const callers = ownCallers(directory);
+    for (const binding of serviceBindings(config)) {
+      if (!/^sts(-|$)/.test(binding.service)) continue;
+      stsBindings += 1;
+      const where = `${path}: ${binding.binding}`;
+      assert.equal(
+        binding.entrypoint,
+        'SecretsBroker',
+        `${where} must use entrypoint SecretsBroker`
+      );
+      assert.deepEqual(
+        Object.keys(binding.props ?? {}),
+        ['caller'],
+        `${where} must set exactly props.caller`
+      );
+      assert.match(
+        String(binding.props?.caller),
+        /^[a-z0-9][a-z0-9-]*$/,
+        `${where} props.caller must be a Worker name`
+      );
+      assert.ok(
+        callers.has(binding.props.caller),
+        `${where} names caller ${binding.props.caller}; ${directory} owns only ${[...callers].sort().join(', ')}`
+      );
+      if (STS_CALLER_ALLOWLIST[directory]?.includes(binding.props.caller)) {
+        usedAllowlistEntries.add(`${directory}:${binding.props.caller}`);
+      }
+    }
+  }
+
+  assert.ok(stsBindings > 0, 'no STS service binding was found');
+  for (const [directory, entries] of Object.entries(STS_CALLER_ALLOWLIST)) {
+    for (const caller of entries) {
+      assert.ok(
+        usedAllowlistEntries.has(`${directory}:${caller}`),
+        `${directory} no longer names allowlisted caller ${caller}; remove the entry`
+      );
+      assert.ok(
+        (ownedBy.get(caller) ?? []).every(owner => owner === directory),
+        `allowlisted caller ${caller} is ${ownedBy.get(caller)?.join(', ')}'s Worker name`
+      );
+    }
+  }
+});
+
 test('the automatic deploy filter drops the manual-only Worker and keeps a control', () => {
   assert.deepEqual(filteredDeployableWorkers(['services/user-data-export', 'services/sts']), [
     'services/sts',

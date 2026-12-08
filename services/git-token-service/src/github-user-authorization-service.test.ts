@@ -1017,8 +1017,7 @@ describe('GitHubUserAuthorizationService.getUserAccessToken', () => {
   });
 
   it('refuses the STS release when a reconnect binds a grant during the refresh', async () => {
-    const row = makeRow();
-    row.connection_generation = 'generation_refresh';
+    const row = { ...makeRow(), connection_generation: 'generation_refresh' };
     row.access_token_expires_at = new Date(Date.now() - 1000).toISOString();
     database.rows = [row];
     const refreshedRow = {

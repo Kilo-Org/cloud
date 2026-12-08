@@ -3679,7 +3679,8 @@
       "alreadyMember": "Hierdie persoon is reeds 'n lid van hierdie organisasie.",
       "seatsFull": "Alle plekke is in gebruik ({{used}}/{{total}}). Vra 'n organisasie-eienaar om plekke by te voeg voordat jy meer lede nooi.",
       "seatsFullCanInviteBilling": "Alle plekke is in gebruik ({{used}}/{{total}}). Jy kan steeds faktureringsbestuurders nooi, wat nie 'n plek gebruik nie.",
-      "noSeatsAvailable": "Alle plekke is in gebruik. Vra 'n organisasie-eienaar om plekke by te voeg voordat jy meer lede nooi."
+      "noSeatsAvailable": "Alle plekke is in gebruik. Vra 'n organisasie-eienaar om plekke by te voeg voordat jy meer lede nooi.",
+      "oneTimeLinkNote": "Deel of kopieer hierdie uitnodigingskakel voordat jy toemaak."
     },
     "invoices": {
       "downloadA11y": "Laai faktuur {{number}} af, {{amount}}, {{date}}, {{status}}",

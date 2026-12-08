@@ -3679,7 +3679,8 @@
       "alreadyMember": "Esta persoa xa é membro desta organización.",
       "seatsFull": "Todas as prazas están en uso ({{used}}/{{total}}). Pídelle a un propietario da organización que engada prazas antes de convidar máis membros.",
       "seatsFullCanInviteBilling": "Todas as prazas están en uso ({{used}}/{{total}}). Aínda podes convidar xestores de facturación, que non ocupan ningunha praza.",
-      "noSeatsAvailable": "Todas as prazas están en uso. Pídelle a un propietario da organización que engada prazas antes de convidar máis membros."
+      "noSeatsAvailable": "Todas as prazas están en uso. Pídelle a un propietario da organización que engada prazas antes de convidar máis membros.",
+      "oneTimeLinkNote": "Comparte ou copia esta ligazón de invitación antes de pechar."
     },
     "invoices": {
       "downloadA11y": "Descargar factura {{number}}, {{amount}}, {{date}}, {{status}}",

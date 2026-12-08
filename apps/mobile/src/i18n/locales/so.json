@@ -3679,7 +3679,8 @@
       "alreadyMember": "Qofkani horeyba waa xubin ka mid ah ururkan.",
       "seatsFull": "Dhammaan kuraasta waa la wada isticmaalayaa ({{used}}/{{total}}). Ka codso milkiilaha ururka inuu kuraas ku daro ka hor intaadan casuumin xubno kale.",
       "seatsFullCanInviteBilling": "Dhammaan kuraasta waa la wada isticmaalayaa ({{used}}/{{total}}). Weli waad casuumi kartaa maareeyayaasha biilasha, kuwaas oo aan qaadan kursi.",
-      "noSeatsAvailable": "Dhammaan kuraasta waa la wada isticmaalayaa. Ka codso milkiilaha ururka inuu kuraas ku daro ka hor intaadan casuumin xubno kale."
+      "noSeatsAvailable": "Dhammaan kuraasta waa la wada isticmaalayaa. Ka codso milkiilaha ururka inuu kuraas ku daro ka hor intaadan casuumin xubno kale.",
+      "oneTimeLinkNote": "Wadaag ama koobi xiriiriyaha casuumaaddan ka hor intaadan xirin."
     },
     "invoices": {
       "downloadA11y": "Soo deji qaansheegta {{number}}, {{amount}}, {{date}}, {{status}}",

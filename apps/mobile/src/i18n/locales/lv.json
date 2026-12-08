@@ -3747,7 +3747,8 @@
       "alreadyMember": "Šis cilvēks jau ir šīs organizācijas dalībnieks.",
       "seatsFull": "Visas vietas ir aizņemtas ({{used}}/{{total}}). Palūdz organizācijas īpašniekam pievienot vietas, pirms uzaicini vairāk dalībnieku.",
       "seatsFullCanInviteBilling": "Visas vietas ir aizņemtas ({{used}}/{{total}}). Tu joprojām vari uzaicināt norēķinu pārvaldniekus, kuri neaizņem vietu.",
-      "noSeatsAvailable": "Visas vietas ir aizņemtas. Palūdz organizācijas īpašniekam pievienot vietas, pirms uzaicini vairāk dalībnieku."
+      "noSeatsAvailable": "Visas vietas ir aizņemtas. Palūdz organizācijas īpašniekam pievienot vietas, pirms uzaicini vairāk dalībnieku.",
+      "oneTimeLinkNote": "Kopīgo vai nokopē šo uzaicinājuma saiti pirms aizvēršanas."
     },
     "invoices": {
       "downloadA11y": "Lejupielādēt rēķinu {{number}}, {{amount}}, {{date}}, {{status}}",

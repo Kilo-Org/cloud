@@ -55,6 +55,8 @@ vi.mock('react-native', () => ({
   View: 'View',
   ScrollView: 'ScrollView',
   Pressable: 'Pressable',
+  // The invite sheet's autofocus rule reads the window height.
+  useWindowDimensions: () => ({ width: 390, height: 844 }),
   BackHandler: { addEventListener: () => ({ remove: () => undefined }) },
 }));
 vi.mock('@/components/centered-state', () => ({ CenteredState: 'CenteredState' }));

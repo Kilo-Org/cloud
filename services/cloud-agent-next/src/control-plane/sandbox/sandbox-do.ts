@@ -9753,23 +9753,23 @@ export class SandboxControlV2 extends DurableObject<Env> {
       now
     );
     // Each write replaces the pending alarm, and a replacement that lands while
-    // that alarm is due cancels its delivery. Write only when the instant
-    // changes; `getAlarm` is null inside the handler, so its re-arm still runs.
+    // that alarm is due cancels its delivery. Keep an instant that is due or
+    // earlier than the computed one, and advance only to an earlier urgent
+    // instant. `getAlarm` is null inside the handler, so its re-arm still runs.
     const existing = await this.ctx.storage.getAlarm();
     if (at === null) {
       if (existing !== null) await this.ctx.storage.deleteAlarm();
       return;
     }
-    if (existing !== at) {
-      await this.ctx.storage.setAlarm(at);
-      logAlarmSchedule({
-        entrypoint: 'SandboxControl',
-        objectName: this.sandboxId,
-        source: 'arm',
-        alarmAt: at,
-        replacedAt: existing,
-      });
-    }
+    if (existing !== null && (existing <= at || existing <= Date.now())) return;
+    await this.ctx.storage.setAlarm(at);
+    logAlarmSchedule({
+      entrypoint: 'SandboxControl',
+      objectName: this.sandboxId,
+      source: 'arm',
+      alarmAt: at,
+      replacedAt: existing,
+    });
   }
 
   private sandboxTimers(): SandboxTimers {

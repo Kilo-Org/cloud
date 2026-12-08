@@ -2732,7 +2732,12 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
           })
         );
         vi.setSystemTime(alarm);
-        await runInDurableObject(sandboxStub, instance => instance.alarm());
+        // The runtime clears the delivered alarm before it invokes the handler,
+        // so the handler's own re-arm schedules the next pause.
+        await runInDurableObject(sandboxStub, async (instance, state) => {
+          await state.storage.deleteAlarm();
+          await instance.alarm();
+        });
         if (retries < 4) {
           expect(provider.createCalls).toBe(0);
           expect(await messageStatus(sessionStub, 'm1')).toBe('queued');

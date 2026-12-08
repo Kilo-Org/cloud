@@ -30,10 +30,7 @@ type Case = {
   dynamic?: Record<string, unknown>[];
 };
 
-const BENCH_INGEST_SECRETS = [
-  'KILO_BENCH_CF_ACCESS_CLIENT_ID',
-  'KILO_BENCH_CF_ACCESS_CLIENT_SECRET',
-];
+const BENCH_INGEST_SECRETS = ['KILO_BENCH_CF_ACCESS_CLIENT_SECRET'];
 
 const CASES: Case[] = [
   {

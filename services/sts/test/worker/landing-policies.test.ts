@@ -46,7 +46,6 @@ describe('shipped landing policies', () => {
     });
     expect(policy.secrets).toEqual([
       'ENTERPRISE_WEBHOOK_URL',
-      'IMPACT_ACCOUNT_SID',
       'IMPACT_AUTH_TOKEN',
       'LAUNCH_PARTNER_WEBHOOK_URL',
       'PYLON_API_TOKEN',

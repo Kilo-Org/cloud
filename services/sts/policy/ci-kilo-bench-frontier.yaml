@@ -12,4 +12,4 @@ identity:
   directWorkflow: true
 audiences: [uts]
 scopes: [uts:bot-token.mint]
-secrets: [KILO_BENCH_CF_ACCESS_CLIENT_ID, KILO_BENCH_CF_ACCESS_CLIENT_SECRET]
+secrets: [KILO_BENCH_CF_ACCESS_CLIENT_SECRET]

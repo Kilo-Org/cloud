@@ -15,13 +15,7 @@ const REPOSITORY = 'Kilo-Org/kilo-desktop';
 const MAIN = 'refs/heads/main';
 const SUBJECT = 'repo:Kilo-Org@201822503/kilo-desktop@1428884203';
 const workflow = (file: string, ref = MAIN) => `${REPOSITORY}/.github/workflows/${file}@${ref}`;
-const SIGNING_NAMES = [
-  'OSX_BUILD_CERTIFICATE_BASE64',
-  'OSX_P12_PASSWORD',
-  'OSX_NOTARIZATION_KEY',
-  'OSX_NOTARIZATION_KEY_ID',
-  'OSX_NOTARIZATION_KEY_ISSUER',
-];
+const SIGNING_NAMES = ['OSX_BUILD_CERTIFICATE_BASE64', 'OSX_P12_PASSWORD', 'OSX_NOTARIZATION_KEY'];
 const SENTRY_NAMES = ['DESKTOP_SENTRY_AUTH_TOKEN'];
 const RELEASE_NAMES = [...SIGNING_NAMES, ...SENTRY_NAMES];
 const CASES = [

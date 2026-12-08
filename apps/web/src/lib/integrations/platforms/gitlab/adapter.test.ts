@@ -28,6 +28,7 @@ import {
   fetchGitLabProjects,
   fetchGitLabBranchHead,
   fetchGitLabBranches,
+  fetchGitLabMergeRequestPipelines,
   fetchGitLabBoundToAddress,
   fetchGitLabRootTextFileAtRef,
   fetchGitLabRepositorySize,
@@ -2889,6 +2890,40 @@ describe('setCommitStatus', () => {
     mockLogExceptInTest.mockReset();
   });
 
+  it('names the merge request source branch so the status stays on its pipeline', async () => {
+    mockFetch.mockResolvedValueOnce({ ok: true, status: 201, headers: { get: () => null } });
+
+    await setCommitStatus('test-token', 123, SHA, 'pending', {
+      targetUrl: 'https://app.example.com/code-reviews/review-1',
+      description: 'Kilo Code Review queued',
+      ref: 'feature/widgets',
+    });
+
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    const [url, init] = mockFetch.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(`https://gitlab.com/api/v4/projects/123/statuses/${SHA}`);
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(String(init.body))).toEqual({
+      state: 'pending',
+      name: 'kilo/code-review',
+      ref: 'feature/widgets',
+      target_url: 'https://app.example.com/code-reviews/review-1',
+      description: 'Kilo Code Review queued',
+    });
+  });
+
+  it('omits the ref when the review knows no source branch', async () => {
+    mockFetch.mockResolvedValueOnce({ ok: true, status: 201, headers: { get: () => null } });
+
+    await setCommitStatus('test-token', 123, SHA, 'success');
+
+    const [, init] = mockFetch.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toEqual({
+      state: 'success',
+      name: 'kilo/code-review',
+    });
+  });
+
   it('classifies a denied status without copying the provider response', async () => {
     mockFetch.mockResolvedValueOnce({
       ok: false,
@@ -2955,5 +2990,36 @@ describe('setCommitStatus', () => {
       }
     );
     expect(JSON.stringify(mockLogExceptInTest.mock.calls)).not.toContain(PRIVATE_MARKER);
+  });
+});
+
+describe('fetchGitLabMergeRequestPipelines', () => {
+  const SHA = 'abcdef0123456789abcdef0123456789abcdef01';
+
+  beforeEach(() => {
+    mockFetch.mockReset();
+  });
+
+  it('puts the page size in the query string, not in the path', async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => [{ id: 1, sha: SHA, ref: 'feature/widgets' }],
+      headers: { get: () => null },
+    });
+
+    const pipelines = await fetchGitLabMergeRequestPipelines({
+      accessToken: 'test-token',
+      projectId: 'group/project',
+      mrIid: 7,
+    });
+
+    expect(pipelines).toEqual([{ id: 1, sha: SHA, ref: 'feature/widgets' }]);
+    const [url, init] = mockFetch.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(
+      `https://gitlab.com/api/v4/projects/group%2Fproject/merge_requests/7/pipelines?per_page=100`
+    );
+    expect(url).not.toContain('%3F');
+    expect(init.method).toBeUndefined();
   });
 });

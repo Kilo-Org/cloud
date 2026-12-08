@@ -30,6 +30,7 @@ import { getIntegrationById } from '@/lib/integrations/db/platform-integrations'
 import { readCodeReviewContainerCost } from '@/lib/code-reviews/compute-billing';
 import { updateCheckRun } from '@/lib/integrations/platforms/github/adapter';
 import { setCommitStatus } from '@/lib/integrations/platforms/gitlab/adapter';
+import { resolveGitLabCommitStatusRef } from '@/lib/integrations/platforms/gitlab/commit-status-ref';
 import {
   getValidGitLabProjectAccessToken,
   getValidGitLabToken,
@@ -142,13 +143,21 @@ async function cancelPRGateCheck(review: CloudAgentCodeReview, actor: GitLabCred
     const accessToken = review.platform_project_id
       ? await getValidGitLabProjectAccessToken(integration, review.platform_project_id, actor)
       : await getValidGitLabToken(integration, actor);
+    const ref = await resolveGitLabCommitStatusRef({
+      accessToken,
+      projectId: review.platform_project_id ?? review.repo_full_name,
+      mergeRequestIid: review.pr_number,
+      sha: review.head_sha,
+      instanceUrl,
+      fallbackRef: review.head_ref,
+    });
 
     await setCommitStatus(
       accessToken,
       review.platform_project_id ?? review.repo_full_name,
       review.head_sha,
       'canceled',
-      { targetUrl: detailsUrl, description: 'Kilo Code Review cancelled' },
+      { targetUrl: detailsUrl, description: 'Kilo Code Review cancelled', ref },
       instanceUrl
     );
     logExceptInTest(

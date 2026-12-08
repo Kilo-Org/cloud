@@ -31,6 +31,12 @@ jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
   setCommitStatus: jest.fn(),
 }));
 
+jest.mock('@/lib/integrations/platforms/gitlab/commit-status-ref', () => ({
+  resolveGitLabCommitStatusRef: jest.fn(
+    async ({ fallbackRef }: { fallbackRef: string }) => fallbackRef
+  ),
+}));
+
 jest.mock('@/lib/integrations/gitlab-service', () => ({
   getValidGitLabProjectAccessToken: jest.fn(),
   getValidGitLabToken: jest.fn(),

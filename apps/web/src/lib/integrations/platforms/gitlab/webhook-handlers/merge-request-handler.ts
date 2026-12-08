@@ -34,6 +34,7 @@ import {
   buildGitLabMergeRequestUrl,
   normalizeGitLabInstanceUrl,
 } from '../instance-url';
+import { resolveGitLabCommitStatusRef } from '../commit-status-ref';
 import { z } from 'zod';
 import { resolveMergeRequestCheckoutRef } from './merge-request-checkout-ref';
 import { automatedReviewBranchExclusion } from '@/lib/code-reviews/core/branch-exclusions';
@@ -373,6 +374,8 @@ export async function handleMergeRequestCodeReview(
       }
     );
 
+    const { checkoutRef } = resolveMergeRequestCheckoutRef(payload);
+
     // Skip merge commits on update (e.g. merging base branch into feature branch).
     // Runs before cancellation so that an in-flight review at an earlier SHA is preserved:
     // a merge commit introduces no new feature work and should not supersede the existing review.
@@ -409,6 +412,7 @@ export async function handleMergeRequestCodeReview(
         integrationId: integration.id,
         projectId: project.id,
         newHeadSha: headSha,
+        checkoutRef,
         reviewScope,
         gitLabLegacyReview,
         credentialActor,
@@ -506,8 +510,6 @@ export async function handleMergeRequestCodeReview(
       );
     }
 
-    const { checkoutRef } = resolveMergeRequestCheckoutRef(payload);
-
     // The review record's session_id is updated async.
     const reviewParams = {
       owner,
@@ -565,6 +567,14 @@ export async function handleMergeRequestCodeReview(
 
         try {
           const detailsUrl = `${APP_URL}/code-reviews/${reviewId}`;
+          const ref = await resolveGitLabCommitStatusRef({
+            accessToken: pratToken,
+            projectId: project.id,
+            mergeRequestIid: mr.iid,
+            sha: headSha,
+            instanceUrl,
+            fallbackRef: checkoutRef,
+          });
           await setCommitStatus(
             pratToken,
             project.id,
@@ -573,6 +583,7 @@ export async function handleMergeRequestCodeReview(
             {
               targetUrl: detailsUrl,
               description: 'Kilo Code Review queued',
+              ref,
             },
             instanceUrl
           );
@@ -732,7 +743,14 @@ async function setCancelledGitLabStatuses(args: {
       review.platformProjectId != null &&
       review.headSha.length > 0
     ) {
-      return [{ headSha: review.headSha, platformProjectId: review.platformProjectId }];
+      return [
+        {
+          headSha: review.headSha,
+          platformProjectId: review.platformProjectId,
+          mergeRequestIid: review.prNumber,
+          ref: review.headRef,
+        },
+      ];
     }
 
     return [];
@@ -750,17 +768,24 @@ async function setCancelledGitLabStatuses(args: {
     }
     return token;
   };
-
   await Promise.allSettled(
     gitlabCancelledReviews.map(async review => {
       try {
         const pratToken = await getProjectAccessToken(review.platformProjectId);
+        const ref = await resolveGitLabCommitStatusRef({
+          accessToken: pratToken,
+          projectId: review.platformProjectId,
+          mergeRequestIid: review.mergeRequestIid,
+          sha: review.headSha,
+          instanceUrl: args.instanceUrl,
+          fallbackRef: review.ref,
+        });
         await setCommitStatus(
           pratToken,
           review.platformProjectId,
           review.headSha,
           'canceled',
-          { description: args.description },
+          { description: args.description, ref },
           args.instanceUrl
         );
       } catch (error) {
@@ -785,6 +810,7 @@ async function migrateInFlightReviewsToMergeCommitHead(args: {
   integrationId: string;
   projectId: number;
   newHeadSha: string;
+  checkoutRef: string;
   reviewScope: ReviewScope;
   gitLabLegacyReview: GitLabLegacyReviewIdentity;
   credentialActor: GitLabCredentialActor;
@@ -866,6 +892,14 @@ async function migrateInFlightReviewsToMergeCommitHead(args: {
         args.credentialActor
       );
       const detailsUrl = `${APP_URL}/code-reviews/${reviewIdToContinue}`;
+      const ref = await resolveGitLabCommitStatusRef({
+        accessToken: pratToken,
+        projectId: args.projectId,
+        mergeRequestIid: args.reviewScope.prNumber,
+        sha: args.newHeadSha,
+        instanceUrl,
+        fallbackRef: args.checkoutRef,
+      });
       await setCommitStatus(
         pratToken,
         args.projectId,
@@ -874,6 +908,7 @@ async function migrateInFlightReviewsToMergeCommitHead(args: {
         {
           targetUrl: detailsUrl,
           description: 'Kilo Code Review continuing from previous commit',
+          ref,
         },
         instanceUrl
       );

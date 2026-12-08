@@ -91,6 +91,8 @@ const mockUpdateKiloReviewComment = jest.fn<any>();
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mockSetCommitStatus = jest.fn<any>();
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
+const mockResolveGitLabCommitStatusRef = jest.fn<any>();
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mockAddReactionToMR = jest.fn<any>();
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mockFindKiloReviewNote = jest.fn<any>();
@@ -246,6 +248,10 @@ jest.mock('@/lib/integrations/gitlab-service', () => ({
   getValidGitLabProjectAccessToken: jest
     .fn<() => Promise<string>>()
     .mockResolvedValue('mock-token'),
+}));
+
+jest.mock('@/lib/integrations/platforms/gitlab/commit-status-ref', () => ({
+  resolveGitLabCommitStatusRef: (...args: unknown[]) => mockResolveGitLabCommitStatusRef(...args),
 }));
 
 jest.mock('@sentry/nextjs', () => ({
@@ -556,6 +562,9 @@ beforeEach(async () => {
   mockGetIntegrationById.mockResolvedValue(makeIntegration());
   mockUpdateCheckRun.mockResolvedValue(undefined);
   mockSetCommitStatus.mockResolvedValue(undefined);
+  mockResolveGitLabCommitStatusRef.mockImplementation(
+    async ({ fallbackRef }: { fallbackRef: string }) => fallbackRef
+  );
   mockAddReactionToPR.mockResolvedValue(undefined);
   mockCreatePRComment.mockResolvedValue(undefined);
   mockHasPRCommentWithMarker.mockResolvedValue(false);
@@ -6599,9 +6608,13 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
 
     it('records publication and sends success signals for a real-shaped verified note', async () => {
       mockGetCodeReviewById.mockResolvedValue(
-        makeGitLabReview({ previous_summary_observed: true })
+        makeGitLabReview({
+          previous_summary_observed: true,
+          head_ref: 'refs/merge-requests/1/head',
+        })
       );
       mockGitLabReviewIntegration();
+      mockResolveGitLabCommitStatusRef.mockResolvedValueOnce('feature/branch');
       const body = '<!-- kilo-review -->\n## Code Review Summary\n\n**Status:** No Issues Found';
       mockObserveKiloReviewNotes.mockResolvedValue({
         complete: true,
@@ -6623,12 +6636,17 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         'tada',
         'https://gitlab.com'
       );
+      // A manual review checks out the merge request ref, but the project runs
+      // only branch pipelines, so the status names the source branch.
+      expect(mockResolveGitLabCommitStatusRef).toHaveBeenCalledWith(
+        expect.objectContaining({ projectId: 42, mergeRequestIid: 1, sha: 'abc123' })
+      );
       expect(mockSetCommitStatus).toHaveBeenCalledWith(
         'mock-token',
         42,
         'abc123',
         'success',
-        expect.anything(),
+        expect.objectContaining({ ref: 'feature/branch' }),
         'https://gitlab.com'
       );
       expect(mockFailCodeReviewAttemptAndParentForMissingPublication).not.toHaveBeenCalled();

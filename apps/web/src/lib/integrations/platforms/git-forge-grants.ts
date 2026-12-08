@@ -201,9 +201,7 @@ export async function migrateGitForgeGrant(input: {
 }
 
 /** A retirement UTS did not confirm is retryable: the orphan grant may still be live. */
-export type MigratedGitForgeGrantRevocation =
-  | { kind: 'revoked' }
-  | { kind: 'unavailable' };
+export type MigratedGitForgeGrantRevocation = { kind: 'revoked' } | { kind: 'unavailable' };
 
 /**
  * Ends one grant the audited migration minted when the connection did not bind it (a lost race

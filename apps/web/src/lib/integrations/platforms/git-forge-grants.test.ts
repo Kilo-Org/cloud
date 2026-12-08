@@ -102,9 +102,7 @@ describe('migrateGitForgeGrant', () => {
   });
 
   it('reports a revoked subject apart from an organization refusal', async () => {
-    fetchSpy.mockResolvedValue(
-      Response.json({ error: 'subject_revoked' }, { status: 403 })
-    );
+    fetchSpy.mockResolvedValue(Response.json({ error: 'subject_revoked' }, { status: 403 }));
 
     await expect(
       migrateGitForgeGrant({ userId: USER, scopes: [SCOPE], authorizedAt: AUTHORIZED_AT })

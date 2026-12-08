@@ -940,10 +940,7 @@ describe('POST /internal/workflow-grants/migrate-git-forge', () => {
       [['git-token-service:github-user-authorizations.read'], ORG],
       [['git-token-service:bitbucket.workspace-access-token'], undefined],
       [
-        [
-          'git-token-service:gitlab.credentials.read',
-          'git-token-service:gitlab.credentials.read',
-        ],
+        ['git-token-service:gitlab.credentials.read', 'git-token-service:gitlab.credentials.read'],
         undefined,
       ],
     ];

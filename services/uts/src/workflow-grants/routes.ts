@@ -498,7 +498,7 @@ export async function handleWorkflowGrantMigrateGitForgeRequest(
       store.migrateGitForgeGrant({
         environment: deps.config.environment,
         accountId: body.data.user_id,
-        scopes: body.data.scopes,
+        scopes: [...body.data.scopes].sort(),
         org: orgId,
         authorizedAt: body.data.authorized_at,
         migratedByWorkload: workload,

@@ -384,17 +384,19 @@ export async function enrollGitLabForgeGrant(
       const [bound] = await tx
         .update(platform_integrations)
         .set({
-          metadata: sql`COALESCE(${platform_integrations.metadata}, '{}'::jsonb) || ${JSON.stringify({
-            [GITLAB_FORGE_GRANT_METADATA_KEY]: {
-              grant_id: grant.grantId,
-              subject_user_id: userId,
-              organization_id: organizationId,
-              provider_account_id: snapshot.integration.platform_account_id,
-              config_id: snapshot.configId,
-              config_revision: snapshot.configRevision,
-              projects,
-            },
-          })}::jsonb`,
+          metadata: sql`COALESCE(${platform_integrations.metadata}, '{}'::jsonb) || ${JSON.stringify(
+            {
+              [GITLAB_FORGE_GRANT_METADATA_KEY]: {
+                grant_id: grant.grantId,
+                subject_user_id: userId,
+                organization_id: organizationId,
+                provider_account_id: snapshot.integration.platform_account_id,
+                config_id: snapshot.configId,
+                config_revision: snapshot.configRevision,
+                projects,
+              },
+            }
+          )}::jsonb`,
         })
         .where(
           and(

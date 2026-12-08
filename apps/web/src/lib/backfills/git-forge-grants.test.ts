@@ -158,11 +158,7 @@ async function insertBitbucketWorkspace(input: {
   };
 }
 
-async function addMember(
-  organizationId: string,
-  kiloUserId: string,
-  role: OrganizationRole
-) {
+async function addMember(organizationId: string, kiloUserId: string, role: OrganizationRole) {
   await db.insert(organization_memberships).values({
     organization_id: organizationId,
     kilo_user_id: kiloUserId,
@@ -909,7 +905,10 @@ describe('runGitForgeGrantsBackfill — run control', () => {
       },
     });
 
-    expect(summary).toMatchObject({ locked: true, github: expect.objectContaining({ enrolled: 0 }) });
+    expect(summary).toMatchObject({
+      locked: true,
+      github: expect.objectContaining({ enrolled: 0 }),
+    });
     expect(mockMigrateGitForgeGrant).not.toHaveBeenCalled();
   });
 

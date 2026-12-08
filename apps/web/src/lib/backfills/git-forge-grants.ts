@@ -36,7 +36,6 @@ import {
   hasForgeGrantMetadataKey,
   migrateGitForgeGrant,
   revokeMigratedGitForgeGrant,
-  type GitForgeGrantCreation,
 } from '@/lib/integrations/platforms/git-forge-grants';
 import { GITHUB_USER_TOKEN_SCOPE } from '@/lib/integrations/platforms/github/forge-grant';
 import { BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE } from '@/lib/provider-review/bitbucket-authorization';
@@ -86,10 +85,7 @@ export type GitForgeBackfillCursor = { createdAt: string; id: string };
  */
 export type GitForgeBackfillCursorStore = {
   read(platform: GitForgeBackfillPlatform): Promise<GitForgeBackfillCursor | null>;
-  write(
-    platform: GitForgeBackfillPlatform,
-    cursor: GitForgeBackfillCursor | null
-  ): Promise<void>;
+  write(platform: GitForgeBackfillPlatform, cursor: GitForgeBackfillCursor | null): Promise<void>;
 };
 
 export type GitForgeBackfillRunLock = { release(): Promise<void> };
@@ -188,7 +184,7 @@ const redisCursorStore: GitForgeBackfillCursorStore = {
     try {
       const redis = await getDeferredRedisClient();
       const raw = await redis.get(`${CURSOR_KEY_PREFIX}${platform}`);
-      return raw === null ? null : parseCursor(raw);
+      return typeof raw === 'string' ? parseCursor(raw) : null;
     } catch {
       // No cache (or an outage): each pass starts at the beginning.
       return null;
@@ -456,11 +452,7 @@ async function runGithubBackfill(input: {
     .where(
       and(
         githubPendingPredicate(),
-        afterCursor(
-          user_github_app_tokens.created_at,
-          user_github_app_tokens.id,
-          input.cursor
-        )
+        afterCursor(user_github_app_tokens.created_at, user_github_app_tokens.id, input.cursor)
       )
     )
     .orderBy(user_github_app_tokens.created_at, user_github_app_tokens.id)
@@ -629,11 +621,7 @@ async function runBitbucketWorkspaceBackfill(input: {
     .where(
       and(
         bitbucketWorkspacePendingPredicate(),
-        afterCursor(
-          platform_integrations.created_at,
-          platform_integrations.id,
-          input.cursor
-        )
+        afterCursor(platform_integrations.created_at, platform_integrations.id, input.cursor)
       )
     )
     .orderBy(platform_integrations.created_at, platform_integrations.id)
@@ -848,9 +836,7 @@ async function runBitbucketCodeReviewBackfill(input: {
         continue;
       }
       const subject = subjectUserId;
-      const authorizedAt = new Date(
-        row.configUpdatedAt ?? row.configCreatedAt
-      ).toISOString();
+      const authorizedAt = new Date(row.configUpdatedAt ?? row.configCreatedAt).toISOString();
       const workspaceUuid = row.workspaceUuid;
 
       const created = await migrateGitForgeGrant({
@@ -1007,10 +993,7 @@ function gitlabConfigs(cursor: GitForgeBackfillCursor | null = null) {
     .from(agent_configs)
     .innerJoin(platform_integrations, gitlabJoin())
     .where(
-      and(
-        gitlabPendingPredicate(),
-        afterCursor(agent_configs.created_at, agent_configs.id, cursor)
-      )
+      and(gitlabPendingPredicate(), afterCursor(agent_configs.created_at, agent_configs.id, cursor))
     );
 }
 
@@ -1074,7 +1057,8 @@ async function runGitLabBackfill(input: {
       // Enrolment reports only through its return value when the config has nothing to bind, so
       // the mint callback records whether this run actually enrolled the connection.
       let minted = false;
-      let mintOutcome: GitForgeGrantCreation | null = null;
+      let abandoned = false;
+      let subjectRevoked = false;
       await enrollSelectedGitLabProjects(
         owner,
         subjectUserId,
@@ -1087,22 +1071,24 @@ async function runGitLabBackfill(input: {
             authorizedAt,
             ...(request.org === undefined ? {} : { org: request.org }),
           });
-          mintOutcome = created;
+          subjectRevoked = created.kind === 'subject_revoked';
           minted = created.kind === 'created';
           return created;
         },
         {
           requireUnenrolled: true,
           signal,
-          onAbandonedGrant: grantId =>
-            retireAbandonedMigrationGrant({
+          onAbandonedGrant: async grantId => {
+            abandoned = true;
+            await retireAbandonedMigrationGrant({
               platform: 'gitlab',
               grantId,
               userId: subjectUserId,
-            }),
+            });
+          },
         }
       );
-      if (signal?.aborted || mintOutcome?.kind === 'subject_revoked') counts.deferred += 1;
+      if (signal?.aborted || subjectRevoked || abandoned) counts.deferred += 1;
       else if (minted) counts.enrolled += 1;
       else counts.deferred += 1;
     } catch (error) {

@@ -111,7 +111,11 @@ export function valueReferencesSecret(params: {
   }
   if (!entry.value.includes('${')) return false;
   if (entryEnvironmentSlug === targetEnvironmentSlug) {
-    const needles = [`\${${targetKey}}`, `\${${targetFolder}/${targetKey}}`, `\${${targetFolder}.${targetKey}}`];
+    const needles = [
+      `\${${targetKey}}`,
+      `\${${targetFolder}/${targetKey}}`,
+      `\${${targetFolder}.${targetKey}}`,
+    ];
     if (needles.some(needle => entry.value.includes(needle))) return true;
   }
   for (const match of entry.value.matchAll(/\$\{([^}]*)\}/g)) {
@@ -126,7 +130,6 @@ export function valueReferencesSecret(params: {
   }
   return false;
 }
-
 
 /**
  * Production write-value validation against the bundle resolver's reference rules

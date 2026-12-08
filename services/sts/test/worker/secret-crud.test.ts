@@ -981,7 +981,7 @@ describe('secret-crud serve flow', () => {
   }
 
   it('delete scans, proves the 24h local tail of the canonical owner, then executes', async () => {
-    const d = deps([entry('/workloads/fly-app', 'UNDECLARED_KEY', 'stale-value')]);
+    const d = deps([entry('/workloads/fly-app', 'TAIL_KEY', 'stale-value')]);
     d.axiomToken = 't';
     const tails: Array<{ workload: string; sinceMs: number }> = [];
     d.deliveryTail = async (workload, _key, sinceMs) => {
@@ -990,7 +990,7 @@ describe('secret-crud serve flow', () => {
     };
     stubAxiomOk();
     try {
-      const requestId = await approvedDelete(d, '/workloads/fly-app', 'UNDECLARED_KEY');
+      const requestId = await approvedDelete(d, '/workloads/fly-app', 'TAIL_KEY');
       const result = await serveSecretCrud(
         STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
         { requestId },
@@ -1034,13 +1034,18 @@ describe('secret-crud serve flow', () => {
 
   it('delete refuses when a scanned value still references the key', async () => {
     const entries = [
-      entry('/templates', 'TPL', '${production.workloads.fly-app.UNDECLARED_KEY}'),
-      entry('/workloads/fly-app', 'UNDECLARED_KEY', 'stale-value'),
+      entry('/templates', 'TPL', '${production.workloads.fly-app.REFERENCED_KEY}'),
+      entry('/workloads/fly-app', 'REFERENCED_KEY', 'stale-value'),
     ];
     const d = deps(entries);
-    const requestId = await approvedDelete(d, '/workloads/fly-app', 'UNDECLARED_KEY');
+    const requestId = await approvedDelete(d, '/workloads/fly-app', 'REFERENCED_KEY');
     await expect(
-      serveSecretCrud(STS_SECRET_CRUD_EXECUTE_DELETE_PATH, { requestId }, staff('requester-delete'), d)
+      serveSecretCrud(
+        STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+        { requestId },
+        staff('requester-delete'),
+        d
+      )
     ).resolves.toEqual({ status: 'refused', reason: 'still_referenced_in_policy' });
   });
 
@@ -1051,7 +1056,12 @@ describe('secret-crud serve flow', () => {
     try {
       const requestId = await approvedDelete(d, '/shared', 'ORPHAN_KEY');
       await expect(
-        serveSecretCrud(STS_SECRET_CRUD_EXECUTE_DELETE_PATH, { requestId }, staff('requester-delete'), d)
+        serveSecretCrud(
+          STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+          { requestId },
+          staff('requester-delete'),
+          d
+        )
       ).resolves.toEqual({ status: 'refused', reason: 'imported_by_folder' });
     } finally {
       vi.unstubAllGlobals();

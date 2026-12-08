@@ -130,7 +130,8 @@ describe('InfisicalClient delete scan', () => {
   function scanWith(shape: Shape) {
     const calls = standInStep(call => {
       const env = call.url.searchParams.get('environment') ?? '';
-      const path = call.url.searchParams.get('path') ?? call.url.searchParams.get('secretPath') ?? '';
+      const path =
+        call.url.searchParams.get('path') ?? call.url.searchParams.get('secretPath') ?? '';
       if (call.url.pathname === '/api/v1/projects/project-1') {
         return Response.json({
           project: { environments: Object.keys(shape.folders).map(slug => ({ slug })) },
@@ -170,7 +171,10 @@ describe('InfisicalClient delete scan', () => {
       return Response.json({ error: 'unexpected' }, { status: 500 });
     });
     const client = new InfisicalClient(CONFIG, async () => 'login-jwt');
-    return { calls, scan: client.scanForDelete({ ...TARGET, isReference, deadlineMs: Date.now() + 25_000 }) };
+    return {
+      calls,
+      scan: client.scanForDelete({ ...TARGET, isReference, deadlineMs: Date.now() + 25_000 }),
+    };
   }
 
   it('finds cross-environment references and imports, and never reads /ci/minting', async () => {

@@ -97,7 +97,6 @@ import { type CustomerBillingFailure } from '@kilocode/session-ingest-contracts'
 import { SESSION_AUTHORIZATION_UNAVAILABLE_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import {
   readCloudAgentNextSecret,
-  runtimeAuthorizationSecretFault,
   secretReadFailure,
   type SecretReadFailure,
 } from '../../secrets.js';
@@ -2859,22 +2858,18 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     let secret: string | undefined;
     let secretFailure: SecretReadFailure | undefined;
     try {
-      const fault = runtimeAuthorizationSecretFault(this.env, 'session-do');
-      if (fault !== undefined) throw fault;
       secret = await readCloudAgentNextSecret(this.env, 'NEXTAUTH_SECRET', this.ctx);
     } catch (error) {
       secretFailure = secretReadFailure(error) ?? { reason: 'unclassified', retryable: false };
     }
     if (!secret) {
-      const failure: SecretReadFailure = secretFailure ?? { reason: 'empty', retryable: false };
       return {
         type: 'failure',
         failure: createFailure('INTERNAL', SESSION_AUTHORIZATION_UNAVAILABLE_MESSAGE),
-        // Only a read the secret client classified as retryable may answer retryably.
-        rejectionReason: failure.retryable
-          ? 'authorization_unavailable'
-          : 'authorization_secret_unreadable',
-        secretFailure: failure,
+        // A registration rejection always answers 500 here; the classified read travels
+        // separately, so retryability is not encoded in the rejection reason.
+        rejectionReason: 'authorization_unavailable',
+        secretFailure: secretFailure ?? { reason: 'empty', retryable: false },
       };
     }
     let authorization: RuntimeAuthorization;

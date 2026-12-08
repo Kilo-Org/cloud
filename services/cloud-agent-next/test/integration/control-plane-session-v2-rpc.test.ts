@@ -2755,7 +2755,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
     }));
     try {
       for (const [nextAuthSecret, seal, code, rejectionReason] of [
-        ['', input.runtimeAuthorizationSeal, 'INTERNAL', 'authorization_secret_unreadable'],
+        ['', input.runtimeAuthorizationSeal, 'INTERNAL', 'authorization_unavailable'],
         [secret, input.runtimeAuthorizationSeal, 'BAD_REQUEST', 'authorization_invalid'],
         [secret, revokedSeal, 'BAD_REQUEST', 'authorization_revoked'],
       ] as const) {
@@ -2775,7 +2775,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
       });
       await expect(stub.registerSessionFromMetadata(input)).resolves.toMatchObject({
         success: false,
-        rejectionReason: 'authorization_secret_unreadable',
+        rejectionReason: 'authorization_unavailable',
         secretFailure: { reason: 'empty', retryable: false },
       });
       // A source that cannot read at all classifies no reason, and never invites a retry.
@@ -2786,10 +2786,10 @@ describe('SandboxSessionV2 worker RPC surface', () => {
       await expect(stub.registerSessionFromMetadata(input)).resolves.toMatchObject({
         success: false,
         code: 'INTERNAL',
-        rejectionReason: 'authorization_secret_unreadable',
+        rejectionReason: 'authorization_unavailable',
         secretFailure: { reason: 'unclassified', retryable: false },
       });
-      // Only a bundle read the secret client classified as retryable may answer retryably.
+      // The rejection reason stays the base one; the classified read travels in secretFailure.
       for (const [bundle, rejectionReason, secretFailure] of [
         [
           { status: 'unavailable', reason: 'internal', retryAfterSeconds: 30 },
@@ -2798,7 +2798,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
         ],
         [
           { status: 'denied', reason: 'identity_rejected' },
-          'authorization_secret_unreadable',
+          'authorization_unavailable',
           { reason: 'denied', retryable: false },
         ],
       ] as const) {

@@ -894,7 +894,6 @@ describe('explicit sandbox session creation', () => {
     ['authorization_invalid', 'FORBIDDEN', 'Runtime delegation refused'],
     ['authorization_revoked', 'FORBIDDEN', 'Runtime delegation refused'],
     ['authorization_unavailable', 'INTERNAL_SERVER_ERROR', 'Runtime delegation refused'],
-    ['authorization_secret_unreadable', 'INTERNAL_SERVER_ERROR', 'Runtime delegation refused'],
     ['invalid_input', 'INTERNAL_SERVER_ERROR', 'Runtime delegation refused'],
   ] as const)(
     'answers a %s registration rejection with %s and rolls back the empty session',
@@ -985,22 +984,22 @@ describe('explicit sandbox session creation', () => {
   });
 
   it.each([
-    ['unavailable', true, 'authorization_unavailable'],
-    ['denied', false, 'authorization_secret_unreadable'],
-    ['not_granted', false, 'authorization_secret_unreadable'],
-    ['missing', false, 'authorization_secret_unreadable'],
-    ['empty', false, 'authorization_secret_unreadable'],
-    ['unclassified', false, 'authorization_secret_unreadable'],
+    ['unavailable', true],
+    ['denied', false],
+    ['not_granted', false],
+    ['missing', false],
+    ['empty', false],
+    ['unclassified', false],
   ] as const)(
     'logs the %s secret reason and its retryability for a registration rejection',
-    async (secretReason, retryable, rejectionReason) => {
+    async (secretReason, retryable) => {
       const doStub = makeDoStub({
         registerSessionFromMetadata: vi.fn().mockResolvedValue({
           success: false,
           code: 'INTERNAL',
           error: 'Authentication unavailable',
           failureBoundary: 'registration',
-          rejectionReason,
+          rejectionReason: 'authorization_unavailable',
           secretFailure: { reason: secretReason, retryable },
         }),
       });
@@ -1015,7 +1014,11 @@ describe('explicit sandbox session creation', () => {
 
         expect(createdRpcInput(doStub).runtimeAuthorizationSeal).toBe('runtime-seal');
         expect(withFields).toHaveBeenCalledWith(
-          expect.objectContaining({ rejectionReason, secretReason, retryable })
+          expect.objectContaining({
+            rejectionReason: 'authorization_unavailable',
+            secretReason,
+            retryable,
+          })
         );
         expect(JSON.stringify(withFields.mock.calls.map(call => call[0]))).not.toContain(
           'registration-test-secret'

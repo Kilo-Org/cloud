@@ -75,12 +75,6 @@ export type CloudAgentNextSecretsEnv = Partial<Record<BindingName, LegacySecretV
   ENVIRONMENT?: string;
   SECRETS_SOURCE?: string;
   STS?: BundleBinding;
-  /**
-   * A local-stack fault for the runtime-authorization secret read: `worker:<reason>`,
-   * `session-do:<reason>` or `both:<reason>`. Ignored in production. See
-   * `runtimeAuthorizationSecretFault`.
-   */
-  CLOUD_AGENT_NEXT_RUNTIME_SECRET_FAULT?: string;
 };
 
 export type SecretsSource = 'secrets-store' | 'sts';
@@ -178,37 +172,6 @@ export function secretReadFailure(error: unknown): SecretReadFailure | undefined
   return error instanceof SecretUnavailableError
     ? { reason: error.reason, retryable: error.retryable }
     : undefined;
-}
-
-const RUNTIME_SECRET_FAULT_REASONS = new Set<SecretUnavailableReason>([
-  'unavailable',
-  'denied',
-  'not_granted',
-  'missing',
-]);
-
-/**
- * A local-stack fault for the runtime-authorization secret read, so a tester can fail that
- * read after authentication and then retry. The value is `<site>:<reason>`, where site is
- * `worker`, `session-do` or `both`. Off by default: an absent or malformed value does
- * nothing, and a production deployment ignores the variable even when it is set.
- */
-export function runtimeAuthorizationSecretFault(
-  env: Pick<CloudAgentNextSecretsEnv, 'ENVIRONMENT' | 'CLOUD_AGENT_NEXT_RUNTIME_SECRET_FAULT'>,
-  site: 'worker' | 'session-do'
-): SecretUnavailableError | undefined {
-  if (env.ENVIRONMENT === 'production') return undefined;
-  const spec = env.CLOUD_AGENT_NEXT_RUNTIME_SECRET_FAULT;
-  if (spec === undefined) return undefined;
-  const [where, reason] = spec.split(':');
-  if (where !== site && where !== 'both') return undefined;
-  if (
-    reason === undefined ||
-    !RUNTIME_SECRET_FAULT_REASONS.has(reason as SecretUnavailableReason)
-  ) {
-    return undefined;
-  }
-  return new SecretUnavailableError(reason as SecretUnavailableReason);
 }
 
 /**

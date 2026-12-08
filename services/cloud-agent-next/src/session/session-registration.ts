@@ -28,12 +28,7 @@ import { z } from 'zod';
 import type { WorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2, kilocode_users, operation_ledgers } from '@kilocode/db/schema';
 import { ByocAwsProviderError, fetchAwsByocConnection } from '../byoc/aws-credential-resolver.js';
-import {
-  readCloudAgentNextSecret,
-  runtimeAuthorizationSecretFault,
-  secretReadFailure,
-  type SecretReadFailure,
-} from '../secrets.js';
+import { readCloudAgentNextSecret, secretReadFailure, type SecretReadFailure } from '../secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   isSelectableSandboxAllocation,
@@ -971,8 +966,6 @@ async function readRuntimeAuthorizationSecret(
   ctx: SessionRegistrationContext
 ): Promise<{ type: 'read'; secret: string } | { type: 'failed'; failure: SecretReadFailure }> {
   try {
-    const fault = runtimeAuthorizationSecretFault(ctx.env, 'worker');
-    if (fault !== undefined) throw fault;
     const secret = await readCloudAgentNextSecret(ctx.env, 'NEXTAUTH_SECRET', ctx.executionCtx);
     return secret === ''
       ? { type: 'failed', failure: { reason: 'empty', retryable: false } }

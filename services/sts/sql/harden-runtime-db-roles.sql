@@ -49,9 +49,10 @@
 -- POOLED SESSIONS: `REVOKE` does not change `current_user` in an already-open connection, and a
 -- PgBouncer/Supabase pooler keeps server sessions alive across client requests. The strip therefore
 -- governs only connections opened after it commits. Recycle the web/worker pools (deploy or restart
--- the instances), or pass `-v terminate_runtime_sessions=true`: that drain runs in a separate
--- transaction AFTER the strip commits, checks the boolean result of `pg_terminate_backend`, and
--- fails when any runtime backend remains. Prove the effective role on a fresh connection
+-- the instances), or pass `-v terminate_runtime_sessions=true`: PIDs are captured only after the
+-- strip commits, terminated with the bounded-wait `pg_terminate_backend(pid, 5000)`, and verified
+-- after `pg_stat_clear_snapshot()` reports zero of them left. The drain refuses a Stage 1-only run.
+-- Prove the effective role on a fresh connection
 -- (expected: `kilocode_web`, not `kilocode_app`), with the URL kept out of argv:
 --   PGHOST=<host> PGUSER=kilocode_web PGDATABASE=postgres \
 --   PGSSLMODE=verify-full PGSSLROOTCERT=services/uts/scripts/ca-bundle.pem \
@@ -100,8 +101,8 @@
 -- kilocode_app` and `SET search_path = public` on both runtime logins in its own transaction.
 -- `-v drop_readonly_role=true` requires the rollback, and runs afterwards in a SEPARATE
 -- transaction, so a failure to drop the reporting login can never undo the runtime recovery. It
--- verifies the login owns no permanent object, revokes its column and table grants, `DROP OWNED
--- BY`, and drops the login.
+-- refuses the drop when `pg_shdepend` records any owned object, revokes only its column and table
+-- grants, and never runs `DROP OWNED BY`, so it cannot destroy a large object or permanent data.
 --
 -- Idempotent: re-running creates nothing twice, re-grants the same privileges, verifies an existing
 -- reporting login instead of altering dangerous attributes, and re-checks a stripped role instead of
@@ -159,6 +160,9 @@ SET LOCAL kilo.worker_role = :'worker_role';
 SET LOCAL kilo.readonly_role = :'readonly_role';
 SET LOCAL kilo.rollback = :'rollback';
 SET LOCAL kilo.drop_readonly_role = :'drop_readonly_role';
+SET LOCAL kilo.apply_runtime_strip = :'apply_runtime_strip';
+SET LOCAL kilo.runtime_ddl_relocated = :'runtime_ddl_relocated';
+SET LOCAL kilo.terminate_runtime_sessions = :'terminate_runtime_sessions';
 
 -- Refuse a role-name collision or a reserved role before touching anything: a shared name would
 -- make one stage revoke the role another stage still needs.
@@ -184,6 +188,12 @@ BEGIN
   IF current_setting('kilo.drop_readonly_role')::boolean
      AND NOT current_setting('kilo.rollback')::boolean THEN
     RAISE EXCEPTION 'drop_readonly_role=true requires rollback=true; the reporting login is dropped only after a runtime recovery';
+  END IF;
+  IF current_setting('kilo.terminate_runtime_sessions')::boolean
+     AND NOT (current_setting('kilo.rollback')::boolean
+              OR (current_setting('kilo.apply_runtime_strip')::boolean
+                  AND current_setting('kilo.runtime_ddl_relocated')::boolean)) THEN
+    RAISE EXCEPTION 'terminate_runtime_sessions=true requires a certified Stage 2 (apply_runtime_strip and runtime_ddl_relocated) or rollback=true';
   END IF;
 END $$;
 
@@ -262,22 +272,25 @@ BEGIN
       current_setting('kilo.owner_role'), current_user);
   END IF;
   -- A membership granted by another bootstrap role cannot be revoked by this operator on PG 16+.
-  FOREACH v_runtime IN ARRAY ARRAY[current_setting('kilo.web_role'), current_setting('kilo.worker_role')]
-  LOOP
-    SELECT oid INTO v_runtime_oid FROM pg_catalog.pg_roles WHERE rolname = v_runtime;
-    CONTINUE WHEN v_runtime_oid IS NULL;
-    EXECUTE 'SELECT count(*) FROM pg_catalog.pg_auth_members WHERE member = $1 AND roleid = $2'
-      INTO v_missing USING v_runtime_oid, v_owner_oid;
-    CONTINUE WHEN v_missing = 0;
-    EXECUTE 'SELECT grantor FROM pg_catalog.pg_auth_members WHERE member = $1 AND roleid = $2'
-      INTO v_grantor USING v_runtime_oid, v_owner_oid;
-    IF v_grantor <> v_self_oid THEN
-      RAISE EXCEPTION '%', format(
-        'membership of %I in %I was granted by %I; as that role or a superuser run: REVOKE %I FROM %I',
-        v_runtime, current_setting('kilo.owner_role'), v_grantor::regrole,
-        current_setting('kilo.owner_role'), v_runtime);
-    END IF;
-  END LOOP;
+  -- Only a certified Stage 2 revokes the membership, so only then is the grantor relevant.
+  IF current_setting('kilo.apply_runtime_strip')::boolean
+     AND current_setting('kilo.runtime_ddl_relocated')::boolean THEN
+    FOREACH v_runtime IN ARRAY ARRAY[current_setting('kilo.web_role'), current_setting('kilo.worker_role')]
+    LOOP
+      SELECT oid INTO v_runtime_oid FROM pg_catalog.pg_roles WHERE rolname = v_runtime;
+      CONTINUE WHEN v_runtime_oid IS NULL;
+      EXECUTE 'SELECT count(*) FROM pg_catalog.pg_auth_members WHERE member = $1 AND roleid = $2'
+        INTO v_missing USING v_runtime_oid, v_owner_oid;
+      CONTINUE WHEN v_missing = 0;
+      EXECUTE 'SELECT grantor FROM pg_catalog.pg_auth_members WHERE member = $1 AND roleid = $2'
+        INTO v_grantor USING v_runtime_oid, v_owner_oid;
+      IF v_grantor <> v_self_oid THEN
+        RAISE EXCEPTION '%', format(
+          'membership of %I in %I was granted by %I; re-run this full Stage 2 script as the granting role (%I) or a superuser, so the DML grants and the membership revocation happen atomically inside one transaction',
+          v_runtime, current_setting('kilo.owner_role'), v_grantor::regrole, v_grantor::regrole);
+      END IF;
+    END LOOP;
+  END IF;
 END $$;
 
 -- The four app schemas the runtime writes must exist before Stage 2 grants anything in them.
@@ -514,13 +527,39 @@ ORDER BY r.rolname;
     IF v_count <> 0 THEN
       RAISE EXCEPTION 'reporting role % owns % object(s); reassign them first', v_readonly, v_count;
     END IF;
+    -- Beyond `public`, the reporting login must reach no schema at all: this catches `net`/`pg_net`,
+    -- the lease-minting schemas and every extension schema, including access inherited from PUBLIC.
     FOR v_schema IN
       SELECT nspname FROM pg_catalog.pg_namespace
-      WHERE nspname IN ('web_uts_import', 'web_uts_authority', 'web_desktop_auth', 'drizzle')
+      WHERE nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast', 'public')
+        AND nspname NOT LIKE 'pg_temp%'
+        AND nspname NOT LIKE 'pg_toast_temp%'
     LOOP
       IF pg_catalog.has_schema_privilege(v_oid, v_schema, 'USAGE')
          OR pg_catalog.has_schema_privilege(v_oid, v_schema, 'CREATE') THEN
-        RAISE EXCEPTION 'reporting role % holds a privilege on schema %; revoke it first', v_readonly, v_schema;
+        RAISE EXCEPTION '%', format(
+          'reporting role %I holds a privilege on schema %I (including via PUBLIC); run: REVOKE ALL ON SCHEMA %I FROM PUBLIC, %I',
+          v_readonly, v_schema, v_schema, v_readonly);
+      END IF;
+    END LOOP;
+    -- A SECURITY DEFINER routine outside the system schemas runs with its owner's authority; the
+    -- reporter must not be able to execute one. PUBLIC's default EXECUTE on extension functions
+    -- (pg_net included) fails this check and names the exact revoke.
+    FOR v_rel, v_relname IN
+      SELECT p.oid,
+             format('%I.%I(%s)', n.nspname, p.proname,
+                    pg_catalog.pg_get_function_identity_arguments(p.oid))
+      FROM pg_catalog.pg_proc p
+      JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+      WHERE p.prosecdef
+        AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+        AND n.nspname NOT LIKE 'pg_temp%'
+        AND n.nspname NOT LIKE 'pg_toast_temp%'
+    LOOP
+      IF pg_catalog.has_function_privilege(v_oid, v_rel, 'EXECUTE') THEN
+        RAISE EXCEPTION '%', format(
+          'reporting role %I can execute SECURITY DEFINER routine %s (including via PUBLIC); run: REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC, %I and grant it only to the roles that need it',
+          v_readonly, v_relname, v_relname, v_readonly);
       END IF;
     END LOOP;
     IF pg_catalog.has_schema_privilege(v_oid, 'public', 'CREATE')
@@ -835,21 +874,13 @@ ORDER BY r.rolname;
 
 \endif
 
--- Record the sessions that existed before the strip commits. They are the only sessions that can
--- still run as the owner; a backend that reconnects later already has the stripped role.
-\if :terminate_runtime_sessions
-  CREATE TEMP TABLE kilo_drain_pids ON COMMIT PRESERVE ROWS AS
-    SELECT pid FROM pg_catalog.pg_stat_activity
-    WHERE usename IN (current_setting('kilo.web_role'), current_setting('kilo.worker_role'))
-      AND pid <> pg_backend_pid();
-\endif
-
 COMMIT;
 
 -- Drain after COMMIT: the strip above is durable, and a live pooled session still runs as the
--- owner role it opened with. Terminating and verifying happen in separate transactions so a
--- terminated backend has finished exiting before the check, and a drain failure can never undo the
--- strip.
+-- owner role it opened with. PIDs are captured only now, so a session that connected while the
+-- strip was committing is included. Termination uses the bounded-wait API and the verification
+-- clears the stats snapshot first. Every step is its own transaction, so a drain failure can never
+-- undo the strip.
 \if :terminate_runtime_sessions
 
   BEGIN;
@@ -859,6 +890,21 @@ COMMIT;
   SET LOCAL kilo.web_role = :'web_role';
   SET LOCAL kilo.worker_role = :'worker_role';
 
+  SELECT pg_catalog.pg_stat_clear_snapshot();
+
+  CREATE TEMP TABLE kilo_drain_pids ON COMMIT PRESERVE ROWS AS
+    SELECT pid FROM pg_catalog.pg_stat_activity
+    WHERE usename IN (current_setting('kilo.web_role'), current_setting('kilo.worker_role'))
+      AND pid <> pg_backend_pid()
+      AND backend_start <= pg_catalog.clock_timestamp();
+
+  COMMIT;
+
+  BEGIN;
+
+  SET LOCAL lock_timeout = '5s';
+  SET LOCAL statement_timeout = '60s';
+
   DO $$
   DECLARE
     v_pid integer;
@@ -867,13 +913,14 @@ COMMIT;
   BEGIN
     FOR v_pid IN SELECT pid FROM kilo_drain_pids
     LOOP
-      IF pg_catalog.pg_terminate_backend(v_pid) THEN
+      IF pg_catalog.pg_terminate_backend(v_pid, 5000) THEN
         v_terminated := v_terminated + 1;
       ELSE
         v_failed := v_failed + 1;
       END IF;
     END LOOP;
-    RAISE NOTICE 'terminated % of % recorded runtime backend(s), % already exited',
+    PERFORM pg_catalog.pg_stat_clear_snapshot();
+    RAISE NOTICE 'terminated % of % post-commit runtime backend(s), % already exited',
       v_terminated, (SELECT count(*) FROM kilo_drain_pids), v_failed;
   END $$;
 
@@ -890,6 +937,7 @@ COMMIT;
   BEGIN
     FOR v_try IN 1..50
     LOOP
+      PERFORM pg_catalog.pg_stat_clear_snapshot();
       SELECT count(*) INTO v_remaining
       FROM pg_catalog.pg_stat_activity a
       JOIN kilo_drain_pids d ON d.pid = a.pid;
@@ -897,9 +945,9 @@ COMMIT;
       PERFORM pg_catalog.pg_sleep(0.1);
     END LOOP;
     IF v_remaining <> 0 THEN
-      RAISE EXCEPTION 'runtime drain incomplete: % recorded backend(s) still alive', v_remaining;
+      RAISE EXCEPTION 'runtime drain incomplete: % post-commit backend(s) still alive', v_remaining;
     END IF;
-    RAISE NOTICE 'every recorded runtime backend has exited; sessions now reconnect with the stripped role';
+    RAISE NOTICE 'every post-commit runtime backend has exited; sessions reconnect with the stripped role';
   END $$;
 
   DROP TABLE IF EXISTS kilo_drain_pids;
@@ -931,17 +979,16 @@ COMMIT;
     IF v_oid IS NULL THEN
       RETURN;
     END IF;
-    -- A permanent object owned by the reporting login would make DROP OWNED BY destructive.
-    SELECT (SELECT count(*) FROM pg_catalog.pg_class c
-              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-             WHERE c.relowner = v_oid AND n.nspname NOT LIKE 'pg_temp%')
-         + (SELECT count(*) FROM pg_catalog.pg_namespace
-             WHERE nspowner = v_oid AND nspname NOT LIKE 'pg_temp%')
-         + (SELECT count(*) FROM pg_catalog.pg_proc
-             WHERE proowner = v_oid)
-      INTO v_count;
+    -- `pg_shdepend` (`deptype = 'o'`) covers every owned object: tables, schemas, routines, types,
+    -- extensions and large objects. A single owned object refuses the drop, and this script never
+    -- runs DROP OWNED BY, so it can never destroy data or a large object.
+    SELECT count(*) INTO v_count
+    FROM pg_catalog.pg_shdepend s
+    WHERE s.refclassid = 'pg_catalog.pg_authid'::regclass
+      AND s.refobjid = v_oid
+      AND s.deptype = 'o';
     IF v_count <> 0 THEN
-      RAISE EXCEPTION 'reporting role % owns % permanent object(s); reassign them before dropping', v_readonly, v_count;
+      RAISE EXCEPTION 'reporting role % owns % object(s) recorded in pg_shdepend; reassign them before dropping', v_readonly, v_count;
     END IF;
 
     -- Column grants are not covered by a table-level REVOKE; revoke them from the allowlist.
@@ -961,12 +1008,8 @@ COMMIT;
     EXCEPTION WHEN insufficient_privilege THEN
       NULL;
     END;
-    -- Clean any temporary object the reporting login still owns; permanent ownership was refused.
-    BEGIN
-      EXECUTE format('DROP OWNED BY %I', v_readonly);
-    EXCEPTION WHEN insufficient_privilege THEN
-      NULL;
-    END;
+    -- No DROP OWNED BY: it can destroy any object the role owns, including a large object. Only
+    -- the allowlisted grants were revoked, so DROP ROLE fails closed on anything unexpected.
     EXECUTE format('DROP ROLE %I', v_readonly);
   END $$;
 

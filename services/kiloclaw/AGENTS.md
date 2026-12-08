@@ -211,12 +211,12 @@ The `access-gateway` routes are mounted before `requireEnvVars`, so they never r
 `redeemCodeAndSetCookie` answers `500 Server configuration error.` when `NEXTAUTH_SECRET` is absent
 and keeps the legacy auth-cookie mint on the signer until it moves to UTS.
 
-Until then, a missing value answers `503` with `Retry-After: 5` and
-`{ "error": "Configuration error" }` from `requireEnvVars`: for a platform route the check names
+For the routes `requireEnvVars` guards, a missing value answers `503` with `Retry-After: 5` and
+`{ "error": "Configuration error" }`: for a platform route the check names
 `INTERNAL_API_SECRET`, `HYPERDRIVE`, `NEXTAUTH_SECRET` and `GATEWAY_TOKEN_SECRET`; for a protected
 user route it runs `validateRequiredEnv` (`NEXTAUTH_SECRET`, `GATEWAY_TOKEN_SECRET`,
-`KILOCLAW_INSTANCE_HOST_SUFFIX`, `KILOCLAW_INSTANCE_URL_SCHEME`). A missing value is never a `500`
-and never a `401`.
+`KILOCLAW_INSTANCE_HOST_SUFFIX`, `KILOCLAW_INSTANCE_URL_SCHEME`). The `access-gateway` routes are
+not guarded by it and answer `500` as described above.
 
 Do not delete the plain bindings or the reads before the replacement is live: every path above is a
 production path.

@@ -1960,8 +1960,11 @@ Rules the loader enforces (`src/policy/schema.ts`):
   (`api_token_pepper`, `web_session_pepper`, `email`, …), `web_browser_authorities`,
   `web_browser_continuations`, `uts_guided_subject_reservations` and both usage views stay
   unreadable. It then verifies the role's whole effective ACL — table-level privileges, every
-  column's SELECT, sequence privileges, schema USAGE, database CREATE and default ACLs — including
-  anything inherited from PUBLIC, and fails closed on a missing or excess grant. Existing roles are
+  column's SELECT, sequence privileges, USAGE on every non-system schema other than `public`
+  (which catches `net`/`pg_net` and the lease schemas), EXECUTE on every non-system
+  `SECURITY DEFINER` routine (PUBLIC's default EXECUTE on extension functions fails it), database
+  CREATE and default ACLs — including anything inherited from PUBLIC, and fails closed on a missing
+  or excess grant with the exact `REVOKE`. Existing roles are
   never altered on `SUPERUSER`/`CREATEDB`/`CREATEROLE`/`REPLICATION`/`BYPASSRLS` (PG 15 needs a
   superuser for those options even when false); the script verifies them and prints the corrective
   superuser `ALTER` (e.g. `ALTER ROLE x NOSUPERUSER NOINHERIT`) when they are wrong. This login
@@ -1986,15 +1989,20 @@ Rules the loader enforces (`src/policy/schema.ts`):
   or a migration-time `ANALYZE`. Those paths must move first; until they do, the script refuses
   Stage 2 and prints the list. `packages/db/src/migrations/**` stays on `kilocode_app` throughout.
 - **Pooled sessions** are drained after the strip commits: `-v terminate_runtime_sessions=true`
-  records the pre-strip pids, terminates them in one transaction and verifies in the next that every
-  recorded backend exited (a `REVOKE` does not change `current_user` of an open connection). Prove
-  a fresh connection's role with `select current_user`.
+  captures the runtime PIDs only after the commit (so a session that connected during the commit is
+  included), terminates them with the bounded `pg_terminate_backend(pid, 5000)` in a second
+  transaction, and verifies in a third — after `pg_stat_clear_snapshot()` — that zero captured
+  backends remain (a `REVOKE` does not change `current_user` of an open connection). The flag is
+  refused on a Stage 1-only run. Prove a fresh connection's role with `select current_user`.
 - **Guards and rollback.** The script refuses role-name collisions among `owner_role`, `web_role`,
   `worker_role`, `readonly_role` and the reserved `postgres`/`supabase_admin`. `-v rollback=true`
   restores `GRANT kilocode_app` and `SET role`/`search_path` in one transaction.
   `-v drop_readonly_role=true` requires the rollback, runs in a **separate** transaction, refuses to
-  drop a login that owns a permanent object, revokes its column and table grants, `DROP OWNED BY`
-  for temporary objects, and only then drops it.
+  drop a login that owns any object recorded in `pg_shdepend` (`deptype = 'o'`, which includes large
+  objects), revokes only its column and table grants, and never runs `DROP OWNED BY`. The PG 16+
+  grantor preflight runs only for a certified Stage 2 and tells the operator to re-run the whole
+  script as the granting role or a superuser, so the DML grants and the membership revocation stay
+  in one transaction.
 - Proven against PostgreSQL 16: Stage 1 twice with the watcher denied every non-allowlisted column,
   the sensitive trio and both usage views; Stage 2 refused without certification, then run twice;
   runtime DML kept in all four schemas plus the usage view; `kilocode_app` still running DDL and

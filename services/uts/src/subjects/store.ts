@@ -249,12 +249,8 @@ export function identityStoreSubjects(
 
     syncPrimaryEmail: async input => {
       // The unmirrored answers are read before the transaction, so no lock spans a Web call.
-      const pre = await store.drizzle(db => unmirroredWorkosOf(db, input.subject));
-      const unmirrored = await resolveUnmirroredWorkos(
-        ports.sso ?? null,
-        pre.connections,
-        input.primaryEmail
-      );
+      const connections = await store.drizzle(db => unmirroredWorkosOf(db, input.subject));
+      const unmirrored = await resolveUnmirroredWorkos(ports.sso ?? null, connections);
       return await store.transaction(async tx => {
         const result = await syncPrimaryEmail(tx, input, unmirrored);
         if (input.workload === 'web' && input.move === 'unconfirmed' && 'feedEntries' in result)
@@ -269,12 +265,8 @@ export function identityStoreSubjects(
     },
 
     syncCredentialRemoval: async input => {
-      const pre = await store.drizzle(db => unmirroredWorkosOf(db, input.request.subject));
-      const unmirrored = await resolveUnmirroredWorkos(
-        ports.sso ?? null,
-        pre.connections,
-        pre.email
-      );
+      const connections = await store.drizzle(db => unmirroredWorkosOf(db, input.request.subject));
+      const unmirrored = await resolveUnmirroredWorkos(ports.sso ?? null, connections);
       return await store.transaction(async tx => {
         const result = await syncCredentialRemoval(tx, input, undefined, unmirrored);
         if (input.workload === 'web' && 'feedEntries' in result)

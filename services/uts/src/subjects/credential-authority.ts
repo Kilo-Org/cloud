@@ -27,19 +27,18 @@ function remainingAuthorityUnavailable() {
   });
 }
 
-/** What the live authority said about one unmirrored WorkOS connection and the account mailbox. */
-export type UnmirroredWorkos = ReadonlyMap<string, 'usable' | 'unusable' | 'retry'>;
+/** What the live authority said about one unmirrored WorkOS connection: its verified set, or why not. */
+export type UnmirroredWorkos = ReadonlyMap<
+  string,
+  { kind: 'ok'; verifiedDomains: ReadonlySet<string> } | { kind: 'unusable' } | { kind: 'retry' }
+>;
 
 /**
- * The WorkOS connections the mirror does not hold for `subject`, with the account mailbox, read
- * before any transaction. `remainingMethods` never calls Web itself: a caller resolves these ids
- * first and hands the answers in, so no lock is ever held across a network read.
+ * The WorkOS connections the mirror does not hold for `subject`, read before any transaction.
+ * `remainingMethods` never calls Web itself: a caller resolves these ids first and hands the
+ * answers in, so no lock is ever held across a network read.
  */
-export async function unmirroredWorkosOf(db: UtsDb, subject: string) {
-  const [account] = await db
-    .select({ email: accounts.primaryEmail })
-    .from(accounts)
-    .where(eq(accounts.id, subject));
+export async function unmirroredWorkosOf(db: UtsDb, subject: string): Promise<string[]> {
   const rows = await db
     .select({ connectionId: signInMethods.workosConnectionId })
     .from(signInMethods)
@@ -58,41 +57,31 @@ export async function unmirroredWorkosOf(db: UtsDb, subject: string) {
         isNull(ssoConnections.id)
       )
     );
-  return {
-    email: account?.email ?? null,
-    connections: [
-      ...new Set(rows.flatMap(row => (row.connectionId === null ? [] : [row.connectionId]))),
-    ],
-  };
+  return [...new Set(rows.flatMap(row => (row.connectionId === null ? [] : [row.connectionId])))];
 }
 
 /**
- * Asks the live authority about each unmirrored connection for the account's mailbox, in
- * parallel and before a transaction. A connection is usable only when the authority serves it and
- * its verified set names the mailbox's domain, the same rule the WorkOS callback applies; an
- * absence or a mismatch is unusable, and a failed read is `retry`. The account's own domain
- * resolver would answer `not_found` while SSO is off or optional, so the connection is asked
- * about by its own id.
+ * Asks the live authority about each unmirrored connection, in parallel and before a
+ * transaction. A connection the authority serves carries its verified domain set, which the
+ * settlement compares with the domain the method's own address names; an absence or a mismatch is
+ * unusable, and a failed read is `retry`. The account's own domain resolver would answer
+ * `not_found` while SSO is off or optional, so the connection is asked about by its own id.
  */
 export async function resolveUnmirroredWorkos(
   sso: SsoAuthority | null,
-  connections: readonly string[],
-  email: string | null
+  connections: readonly string[]
 ): Promise<UnmirroredWorkos> {
-  const domain = email === null ? '' : mailboxDomain(email);
   const answers = await Promise.all(
     [...new Set(connections)].map(async connectionId => {
       const authority: OrgAuthority =
         sso !== null ? await ssoAuthorityForConnection(sso, connectionId) : { kind: 'unavailable' };
-      const state =
-        authority.kind === 'ok' &&
-        authority.workosConnectionIds.includes(connectionId) &&
-        authority.verifiedDomains.includes(domain)
-          ? 'usable'
+      const answer =
+        authority.kind === 'ok' && authority.workosConnectionIds.includes(connectionId)
+          ? ({ kind: 'ok', verifiedDomains: new Set(authority.verifiedDomains) } as const)
           : authority.kind === 'unavailable'
-            ? 'retry'
-            : 'unusable';
-      return [connectionId, state] as const;
+            ? ({ kind: 'retry' } as const)
+            : ({ kind: 'unusable' } as const);
+      return [connectionId, answer] as const;
     })
   );
   return new Map(answers);
@@ -193,7 +182,10 @@ export async function remainingMethods(
   // A method whose connection the mirror knows, by either id, never falls back to the answers
   // below: an inactive mirrored connection keeps no authority even if Web still serves it.
   const unmirroredRows = await tx
-    .select({ connectionId: signInMethods.workosConnectionId })
+    .select({
+      connectionId: signInMethods.workosConnectionId,
+      verifiedEmail: signInMethods.verifiedEmail,
+    })
     .from(signInMethods)
     .leftJoin(
       ssoConnections,
@@ -220,17 +212,21 @@ export async function remainingMethods(
   if (found.sso || (!ssoRequired && (found.passkey || found.method)))
     return { ...found, ssoRequired, usable: true };
   // Otherwise the unmirrored WorkOS methods decide, from the answers the caller resolved before
-  // its transaction. No network read happens here. A missing answer (the method appeared after the
-  // read) or a failed one retries, never a guess.
+  // its transaction. The domain is the one the method's own address names, so a method linked for
+  // its organization's domain keeps its authority after the primary mailbox moves elsewhere. No
+  // network read happens here. A missing answer (the method appeared after the read) or a failed
+  // one retries, never a guess.
   let unmirroredUsable = false;
-  let retry = false;
+  let sawRetry = false;
   for (const candidate of unmirroredRows) {
     if (candidate.connectionId === null) continue;
+    const domain = mailboxDomain(candidate.verifiedEmail ?? email);
     const authority = unmirrored.get(candidate.connectionId);
-    if (authority === 'usable') unmirroredUsable = true;
-    else if (authority === undefined || authority === 'retry') retry = true;
+    if (authority === undefined || authority.kind === 'retry') sawRetry = true;
+    else if (authority.kind === 'ok' && domain !== '' && authority.verifiedDomains.has(domain))
+      unmirroredUsable = true;
   }
-  if (!unmirroredUsable && retry) throw remainingAuthorityUnavailable();
+  if (!unmirroredUsable && sawRetry) throw remainingAuthorityUnavailable();
   return { ...found, ssoRequired, usable: unmirroredUsable };
 }
 

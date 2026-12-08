@@ -869,6 +869,57 @@ describe('credential removal authority', () => {
     ).rejects.toMatchObject({ sqlState: '40001' });
   });
 
+  it('keeps an unmirrored WorkOS method for the domain it was linked for', async () => {
+    const google = identity('google');
+    const request = importRequest({
+      primary_email: `${randomBytes(5).toString('hex')}@personal.example`,
+      source_version: 9,
+      verified_identities: [imported(google)],
+    });
+    expect(await importAccount(request)).toEqual({ outcome: 'imported' });
+    const connection = `conn_${randomUUID()}`;
+    await owner.query(
+      `INSERT INTO uts.sign_in_methods
+         (account_id, provider, provider_subject, verified_email, workos_connection_id)
+       VALUES ($1, 'workos', $2, $3, $4)`,
+      [request.app_user_id, randomUUID(), 'member@corp.example', connection]
+    );
+    const asked: UtsSsoResolveRequest[] = [];
+    const store = identityStoreSubjects(new IdentityStore(app), undefined, undefined, false, {
+      sso: async input => {
+        asked.push(input);
+        return {
+          outcome: 'ok',
+          appOrganizationId: randomUUID(),
+          orgName: 'Organization fixture',
+          workosOrganizationId: `org_${randomUUID()}`,
+          workosConnectionIds: [connection],
+          workosConnectionId: connection,
+          verifiedDomains: ['corp.example'],
+          enforcement: 'off',
+        };
+      },
+    });
+    // The mailbox moved to personal.example, but the method's own address still names the
+    // organization's verified domain, so the connection keeps its authority.
+    expect(
+      await store.syncCredentialRemoval({
+        environment,
+        workload,
+        request: {
+          operation_id: randomUUID(),
+          subject: request.app_user_id,
+          credential: google,
+          source_version: 10,
+          actor,
+          assurance: { kind: 'not_attested' },
+        },
+      })
+    ).toMatchObject({ outcome: 'applied' });
+    expect(asked).toEqual([{ kind: 'connection', workosConnectionId: connection }]);
+    expect(await accountRow(request.app_user_id)).toMatchObject({ status: 'active' });
+  });
+
   it.each([false, true])(
     'uses the current required-domain policy for a late passkey removal (qualified WorkOS: %s)',
     async qualifies => {

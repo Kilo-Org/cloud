@@ -2,6 +2,31 @@ import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import type { Env } from '../env';
 
+/** One exact hourly part of a day, checkpointed before its Axiom forward. */
+export type DailyPartEntry = { key: string; digest: string; events: number; posted: boolean };
+
+/** An hour that could not be exported, with the source rows earlier observed. */
+export type FailedHour = {
+  hourStart: string;
+  minObservedEvents: number;
+  unrecoverable?: boolean;
+};
+
+/** A day being assembled from exact, resumable hour part keys. */
+export type DailyProgress = {
+  day: string;
+  hours: Record<string, DailyPartEntry>;
+  gaps: FailedHour[];
+};
+
+/** A day whose manifest is incomplete, with its exact trusted manifest. */
+export type DailyGap = {
+  day: string;
+  manifestKey: string;
+  manifestDigest: string;
+  failedHours: FailedHour[];
+};
+
 /** How far the scheduled Infisical audit exporter has written, as ISO window starts. */
 export type InfisicalAuditCursor = {
   /** Last hourly window fully delivered (contiguous R2 + Axiom receipt). */
@@ -18,20 +43,18 @@ export type InfisicalAuditCursor = {
   dailyAnchor: string | null;
   /** The last Axiom-delivered digest per archive key, so reconciliation never re-posts. */
   axiomDigests: Record<string, string>;
-  /** A day being assembled from exact, resumable hour part keys. */
-  dailyProgress: {
-    day: string;
-    hours: Record<string, { key: string; digest: string; events: number; posted: boolean }>;
-    gaps: string[];
-  } | null;
+  /** A fresh-scan day being assembled from exact, resumable hour part keys. */
+  dailyProgress: DailyProgress | null;
+  /** A gap-repair day, kept apart so a paused repair never blocks fresh scans. */
+  dailyRepair: DailyProgress | null;
   /** Consecutive budget deferrals of the oldest hourly window. */
   hourlyDeferredAttempts: number;
   /** An hourly R2 object written but not yet confirmed by Axiom. */
   pendingHourly: { hourStart: string; key: string; digest: string } | null;
   /** Hours that could never be exported (size at the floor or archive caps). */
-  hourlyGaps: string[];
+  hourlyGaps: FailedHour[];
   /** Days whose manifest is incomplete (one or more unexportable hours). */
-  dailyGaps: string[];
+  dailyGaps: DailyGap[];
 };
 
 const INFISICAL_AUDIT_CURSOR = 'infisical-audit:cursor';
@@ -66,21 +89,15 @@ export class RegistryDO extends DurableObject<Env> {
         dailyAnchor: null,
         axiomDigests: {},
         dailyProgress: null,
+        dailyRepair: null,
         hourlyDeferredAttempts: 0,
         pendingHourly: null,
         hourlyGaps: [],
         dailyGaps: [],
       };
     }
-    const readStringArray = (value: unknown): string[] =>
-      Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
-    const readHours = (
-      hours: unknown
-    ): Record<string, { key: string; digest: string; events: number; posted: boolean }> => {
-      const result: Record<
-        string,
-        { key: string; digest: string; events: number; posted: boolean }
-      > = {};
+    const readHours = (hours: unknown): Record<string, DailyPartEntry> => {
+      const result: Record<string, DailyPartEntry> = {};
       if (hours === null || typeof hours !== 'object') return result;
       for (const [hh, entry] of Object.entries(hours)) {
         if (entry === null || typeof entry !== 'object') continue;
@@ -102,6 +119,70 @@ export class RegistryDO extends DurableObject<Env> {
       }
       return result;
     };
+    const readFailedHours = (candidate: unknown): FailedHour[] => {
+      if (!Array.isArray(candidate)) return [];
+      const result: FailedHour[] = [];
+      for (const item of candidate) {
+        if (typeof item === 'string') {
+          result.push({ hourStart: item, minObservedEvents: 1 });
+          continue;
+        }
+        if (item === null || typeof item !== 'object') continue;
+        const fields = item as {
+          hourStart?: unknown;
+          minObservedEvents?: unknown;
+          unrecoverable?: unknown;
+        };
+        if (typeof fields.hourStart !== 'string') continue;
+        const failed: FailedHour = {
+          hourStart: fields.hourStart,
+          minObservedEvents:
+            typeof fields.minObservedEvents === 'number' &&
+            Number.isInteger(fields.minObservedEvents) &&
+            fields.minObservedEvents >= 1
+              ? fields.minObservedEvents
+              : 1,
+        };
+        if (fields.unrecoverable === true) failed.unrecoverable = true;
+        result.push(failed);
+      }
+      return result;
+    };
+    const readProgress = (candidate: unknown): DailyProgress | null => {
+      if (candidate === null || typeof candidate !== 'object') return null;
+      const fields = candidate as { day?: unknown; hours?: unknown; gaps?: unknown };
+      if (typeof fields.day !== 'string') return null;
+      return {
+        day: fields.day,
+        hours: readHours(fields.hours),
+        gaps: readFailedHours(fields.gaps),
+      };
+    };
+    const readDailyGaps = (candidate: unknown): DailyGap[] => {
+      if (!Array.isArray(candidate)) return [];
+      const result: DailyGap[] = [];
+      for (const item of candidate) {
+        if (typeof item === 'string') {
+          result.push({ day: item, manifestKey: '', manifestDigest: '', failedHours: [] });
+          continue;
+        }
+        if (item === null || typeof item !== 'object') continue;
+        const fields = item as {
+          day?: unknown;
+          manifestKey?: unknown;
+          manifestDigest?: unknown;
+          failedHours?: unknown;
+        };
+        if (typeof fields.day !== 'string') continue;
+        result.push({
+          day: fields.day,
+          manifestKey: typeof fields.manifestKey === 'string' ? fields.manifestKey : '',
+          manifestDigest: typeof fields.manifestDigest === 'string' ? fields.manifestDigest : '',
+          failedHours: readFailedHours(fields.failedHours),
+        });
+      }
+      return result;
+    };
     const value = stored as {
       hourlyThrough?: unknown;
       hourlyScannedThrough?: unknown;
@@ -111,6 +192,7 @@ export class RegistryDO extends DurableObject<Env> {
       dailyAnchor?: unknown;
       axiomDigests?: unknown;
       dailyProgress?: unknown;
+      dailyRepair?: unknown;
       hourlyDeferredAttempts?: unknown;
       pendingHourly?: unknown;
       hourlyGaps?: unknown;
@@ -124,17 +206,8 @@ export class RegistryDO extends DurableObject<Env> {
         if (typeof digest === 'string') digests[key] = digest;
       }
     }
-    const progress = value.dailyProgress;
-    const dailyProgress =
-      progress !== null &&
-      typeof progress === 'object' &&
-      typeof (progress as { day?: unknown }).day === 'string'
-        ? {
-            day: (progress as { day: string }).day,
-            hours: readHours((progress as { hours?: unknown }).hours),
-            gaps: readStringArray((progress as { gaps?: unknown }).gaps),
-          }
-        : null;
+    const dailyProgress = readProgress(value.dailyProgress);
+    const dailyRepair = readProgress(value.dailyRepair);
     const pending = value.pendingHourly;
     const pendingHourly =
       pending !== null &&
@@ -160,6 +233,7 @@ export class RegistryDO extends DurableObject<Env> {
       dailyAnchor: iso(value.dailyAnchor),
       axiomDigests: digests,
       dailyProgress,
+      dailyRepair,
       hourlyDeferredAttempts:
         typeof value.hourlyDeferredAttempts === 'number' &&
         Number.isInteger(value.hourlyDeferredAttempts) &&
@@ -167,8 +241,8 @@ export class RegistryDO extends DurableObject<Env> {
           ? value.hourlyDeferredAttempts
           : 0,
       pendingHourly,
-      hourlyGaps: readStringArray(value.hourlyGaps),
-      dailyGaps: readStringArray(value.dailyGaps),
+      hourlyGaps: readFailedHours(value.hourlyGaps),
+      dailyGaps: readDailyGaps(value.dailyGaps),
     };
   }
 

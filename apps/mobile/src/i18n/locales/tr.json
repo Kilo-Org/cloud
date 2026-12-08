@@ -3683,7 +3683,8 @@
       "alreadyMember": "Bu kişi zaten bu kuruluşun bir üyesi.",
       "seatsFull": "Tüm koltuklar kullanımda ({{used}}/{{total}}). Daha fazla üye davet etmeden önce bir kuruluş sahibinden koltuk eklemesini iste.",
       "seatsFullCanInviteBilling": "Tüm koltuklar kullanımda ({{used}}/{{total}}). Koltuk kullanmayan faturalandırma yöneticilerini yine de davet edebilirsin.",
-      "noSeatsAvailable": "Tüm koltuklar kullanımda. Daha fazla üye davet etmeden önce bir kuruluş sahibinden koltuk eklemesini iste."
+      "noSeatsAvailable": "Tüm koltuklar kullanımda. Daha fazla üye davet etmeden önce bir kuruluş sahibinden koltuk eklemesini iste.",
+      "oneTimeLinkNote": "Bu bağlantı yalnızca burada gösterilir. Kapatmadan önce paylaş veya kopyala."
     },
     "invoices": {
       "downloadA11y": "{{number}} numaralı faturayı indir: {{amount}}, {{date}}, {{status}}",

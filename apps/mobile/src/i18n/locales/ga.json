@@ -3883,7 +3883,8 @@
       "alreadyMember": "Tá an duine seo ina bhall den eagraíocht seo cheana féin.",
       "seatsFull": "Tá gach suíochán in úsáid ({{used}}/{{total}}). Iarr ar úinéir eagraíochta suíocháin a chur leis sula dtabharfaidh tú cuireadh do thuilleadh ball.",
       "seatsFullCanInviteBilling": "Tá gach suíochán in úsáid ({{used}}/{{total}}). Is féidir leat cuireadh a thabhairt fós do bhainisteoirí billeála, nach n-úsáideann suíochán.",
-      "noSeatsAvailable": "Tá gach suíochán in úsáid. Iarr ar úinéir eagraíochta suíocháin a chur leis sula dtabharfaidh tú cuireadh do thuilleadh ball."
+      "noSeatsAvailable": "Tá gach suíochán in úsáid. Iarr ar úinéir eagraíochta suíocháin a chur leis sula dtabharfaidh tú cuireadh do thuilleadh ball.",
+      "oneTimeLinkNote": "Ní thaispeántar an nasc seo ach anseo. Roinn nó cóipeáil é sula ndúnann tú."
     },
     "invoices": {
       "downloadA11y": "Íoslódáil sonrasc {{number}}, {{amount}}, {{date}}, {{status}}",

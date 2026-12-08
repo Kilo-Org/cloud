@@ -3815,7 +3815,8 @@
       "alreadyMember": "Ta oseba je že član te organizacije.",
       "seatsFull": "Vsa mesta so zasedena ({{used}}/{{total}}). Prosi lastnika organizacije, naj doda mesta, preden povabiš več članov.",
       "seatsFullCanInviteBilling": "Vsa mesta so zasedena ({{used}}/{{total}}). Še vedno lahko povabiš skrbnike obračunavanja, ki ne zasedajo mesta.",
-      "noSeatsAvailable": "Vsa mesta so zasedena. Prosi lastnika organizacije, naj doda mesta, preden povabiš več članov."
+      "noSeatsAvailable": "Vsa mesta so zasedena. Prosi lastnika organizacije, naj doda mesta, preden povabiš več članov.",
+      "oneTimeLinkNote": "Ta povezava je prikazana samo tukaj. Preden zapreš, jo deli ali kopiraj."
     },
     "invoices": {
       "downloadA11y": "Prenesi račun {{number}}, {{amount}}, {{date}}, {{status}}",

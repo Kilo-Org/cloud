@@ -3623,7 +3623,8 @@
       "alreadyMember": "Ẹnìkan yìí ti jẹ́ ọmọ ẹgbẹ́ àjọ yìí tẹ́lẹ̀.",
       "seatsFull": "Gbogbo ìjókòó ni wọ́n ti ń lò ({{used}}/{{total}}). Béèrè lọ́wọ́ olùní àjọ kan láti ṣàfikún ìjókòó kí o tó pe àwọn ọmọ ẹgbẹ́ míì.",
       "seatsFullCanInviteBilling": "Gbogbo ìjókòó ni wọ́n ti ń lò ({{used}}/{{total}}). O ṣì lè pe àwọn olùṣàkóso ìsanwó, tí wọn kì í gba ìjókòó.",
-      "noSeatsAvailable": "Gbogbo ìjókòó ni wọ́n ti ń lò. Béèrè lọ́wọ́ olùní àjọ kan láti ṣàfikún ìjókòó kí o tó pe àwọn ọmọ ẹgbẹ́ míì."
+      "noSeatsAvailable": "Gbogbo ìjókòó ni wọ́n ti ń lò. Béèrè lọ́wọ́ olùní àjọ kan láti ṣàfikún ìjókòó kí o tó pe àwọn ọmọ ẹgbẹ́ míì.",
+      "oneTimeLinkNote": "A kò fi ọ̀nà àsopọ̀ yìí hàn níbí kìkì. Pín tàbí dà á kí o tó tì í."
     },
     "invoices": {
       "downloadA11y": "Ṣe ìgbàsílẹ̀ ìwé ìbéèrè owó {{number}}, {{amount}}, {{date}}, {{status}}",

@@ -3,7 +3,7 @@ import { useFocusEffect } from 'expo-router';
 import { Check } from '@/components/ui/icons';
 import { type ReactNode, useCallback, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { BackHandler, Pressable, View } from 'react-native';
+import { BackHandler, Pressable, useWindowDimensions, View } from 'react-native';
 
 import { roleLabel } from '@/components/organization/member-row';
 import { getInviteSuccessMessage } from '@/components/organization/invited-member-row-state';
@@ -53,11 +53,25 @@ import { useFormSheetHeaderTopInset } from '@/lib/navigation/sheet-header-top-in
 // unchanged, so the native child order stays header-then-scroll.
 const PresentedContent = ({ children }: { children?: ReactNode }) => children;
 
+/**
+ * The shortest window whose invite form still opens focused.
+ *
+ * The compact Android cell is 640dp tall, and the software keyboard takes about
+ * 300dp of the full-detent sheet. Under that, the keyboard covers the selected
+ * `Member` row and the `Billing manager` option below it, so the form opens on
+ * a role list whose current choice the reader cannot see. A short window
+ * therefore waits for a tap on the field; a standard window (the 914dp cell)
+ * keeps the focus and the keyboard, which is the faster path when the whole
+ * form still fits above the keys.
+ */
+const INVITE_FORM_FOCUS_MIN_WINDOW_HEIGHT = 700;
+
 export function InviteMemberSheet() {
   const popOnce = usePopOnce();
   // The sheet header takes its top clearance from the one shared rule.
   const modalTopInset = useFormSheetHeaderTopInset();
   const { t, i18n } = useTranslation();
+  const windowHeight = useWindowDimensions().height;
   const colors = useThemeColors();
   const { organizationId, role: myRole, org, isResolving } = useOrgBoundary();
   const mutations = useOrganizationMutations(organizationId ?? '');
@@ -279,7 +293,7 @@ export function InviteMemberSheet() {
             autoCorrect={false}
             autoComplete="email"
             textContentType="emailAddress"
-            autoFocus
+            autoFocus={windowHeight >= INVITE_FORM_FOCUS_MIN_WINDOW_HEIGHT}
             validate={inviteEmailError}
             alwaysReserve
             reserveErrorMessages={inviteEmailErrorMessages()}

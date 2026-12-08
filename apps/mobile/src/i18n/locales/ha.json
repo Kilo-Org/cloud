@@ -3679,7 +3679,8 @@
       "alreadyMember": "Wannan mutumin ya riga ya zama memba na wannan ƙungiyar.",
       "seatsFull": "Ana amfani da dukkan gurabe ({{used}}/{{total}}). Ka nemi mai ƙungiya ya ƙara gurabe kafin ka gayyaci ƙarin membobi.",
       "seatsFullCanInviteBilling": "Ana amfani da dukkan gurabe ({{used}}/{{total}}). Har yanzu kana iya gayyatar manajannin biyan kuɗi, waɗanda ba sa ɗaukar gurbi.",
-      "noSeatsAvailable": "Ana amfani da dukkan gurabe. Ka nemi mai ƙungiya ya ƙara gurabe kafin ka gayyaci ƙarin membobi."
+      "noSeatsAvailable": "Ana amfani da dukkan gurabe. Ka nemi mai ƙungiya ya ƙara gurabe kafin ka gayyaci ƙarin membobi.",
+      "oneTimeLinkNote": "Ana nuna wannan mahaɗin a nan kawai. Ka raba ko ka kwafa shi kafin ka rufe."
     },
     "invoices": {
       "downloadA11y": "Sauke takardar biyan kuɗi {{number}}, {{amount}}, {{date}}, {{status}}",

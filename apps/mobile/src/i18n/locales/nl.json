@@ -3683,7 +3683,8 @@
       "alreadyMember": "Deze persoon is al lid van deze organisatie.",
       "seatsFull": "Alle plaatsen zijn in gebruik ({{used}}/{{total}}). Vraag een organisatie-eigenaar om plaatsen toe te voegen voordat je meer leden uitnodigt.",
       "seatsFullCanInviteBilling": "Alle plaatsen zijn in gebruik ({{used}}/{{total}}). Je kunt nog steeds factuurbeheerders uitnodigen, want zij nemen geen plaats in.",
-      "noSeatsAvailable": "Alle plaatsen zijn in gebruik. Vraag een organisatie-eigenaar om plaatsen toe te voegen voordat je meer leden uitnodigt."
+      "noSeatsAvailable": "Alle plaatsen zijn in gebruik. Vraag een organisatie-eigenaar om plaatsen toe te voegen voordat je meer leden uitnodigt.",
+      "oneTimeLinkNote": "Deze link wordt alleen hier getoond. Deel of kopieer hem voordat je sluit."
     },
     "invoices": {
       "downloadA11y": "Factuur {{number}}, {{amount}}, {{date}}, {{status}} downloaden",

@@ -3751,7 +3751,8 @@
       "alreadyMember": "Questa persona è già un membro di questa organizzazione.",
       "seatsFull": "Tutti i posti sono in uso ({{used}}/{{total}}). Chiedi a un proprietario dell'organizzazione di aggiungere posti prima di invitare altri membri.",
       "seatsFullCanInviteBilling": "Tutti i posti sono in uso ({{used}}/{{total}}). Puoi comunque invitare responsabili della fatturazione, che non occupano un posto.",
-      "noSeatsAvailable": "Tutti i posti sono in uso. Chiedi a un proprietario dell'organizzazione di aggiungere posti prima di invitare altri membri."
+      "noSeatsAvailable": "Tutti i posti sono in uso. Chiedi a un proprietario dell'organizzazione di aggiungere posti prima di invitare altri membri.",
+      "oneTimeLinkNote": "Questo link è mostrato solo qui. Condividilo o copialo prima di chiudere."
     },
     "invoices": {
       "downloadA11y": "Scarica la fattura {{number}}, {{amount}}, {{date}}, {{status}}",

@@ -3747,7 +3747,8 @@
       "alreadyMember": "Aquesta persona ja és membre d'aquesta organització.",
       "seatsFull": "Totes les places estan en ús ({{used}}/{{total}}). Demana a un propietari de l'organització que afegeixi places abans de convidar més membres.",
       "seatsFullCanInviteBilling": "Totes les places estan en ús ({{used}}/{{total}}). Encara pots convidar gestors de facturació, que no ocupen cap plaça.",
-      "noSeatsAvailable": "Totes les places estan en ús. Demana a un propietari de l'organització que afegeixi places abans de convidar més membres."
+      "noSeatsAvailable": "Totes les places estan en ús. Demana a un propietari de l'organització que afegeixi places abans de convidar més membres.",
+      "oneTimeLinkNote": "Aquest enllaç només es mostra aquí. Comparteix-lo o copia'l abans de tancar."
     },
     "invoices": {
       "downloadA11y": "Baixa la factura {{number}}, {{amount}}, {{date}}, {{status}}",

@@ -3819,7 +3819,8 @@
       "alreadyMember": "Ta osoba jest już członkiem tej organizacji.",
       "seatsFull": "Wszystkie miejsca są zajęte ({{used}}/{{total}}). Poproś właściciela organizacji o dodanie miejsc, zanim zaprosisz kolejnych członków.",
       "seatsFullCanInviteBilling": "Wszystkie miejsca są zajęte ({{used}}/{{total}}). Nadal możesz zapraszać osoby zarządzające rozliczeniami, które nie zajmują miejsca.",
-      "noSeatsAvailable": "Wszystkie miejsca są zajęte. Poproś właściciela organizacji o dodanie miejsc, zanim zaprosisz kolejnych członków."
+      "noSeatsAvailable": "Wszystkie miejsca są zajęte. Poproś właściciela organizacji o dodanie miejsc, zanim zaprosisz kolejnych członków.",
+      "oneTimeLinkNote": "Ten link jest widoczny tylko tutaj. Udostępnij go lub skopiuj przed zamknięciem."
     },
     "invoices": {
       "downloadA11y": "Pobierz fakturę {{number}}, {{amount}}, {{date}}, {{status}}",

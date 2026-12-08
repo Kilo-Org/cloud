@@ -1,13 +1,13 @@
 import { useTranslation } from 'react-i18next';
-import { Pressable, Share, View } from 'react-native';
+import { Share, View } from 'react-native';
 
 import { SheetHeader } from '@/components/sheet-header';
 import { SheetScrollView } from '@/components/tab-screen';
+import { Button } from '@/components/ui/button';
 import { Text } from '@/components/ui/text';
-import { ROW_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useFormSheetHeaderTopInset } from '@/lib/navigation/sheet-header-top-inset';
-import { cn } from '@/lib/utils';
+import { codeFieldTextStyle } from '@/lib/rtl-text';
 
 import { getInviteSuccessMessage } from './invited-member-row-state';
 
@@ -21,6 +21,13 @@ type InviteMemberResultProps = {
  * The saved-success state of the invite sheet: the created invitation's link,
  * with the one share action left to take. It replaces the form, so the sheet
  * holds no dirty state and Back closes it without a discard confirmation.
+ *
+ * The link is shown once and never reaches the member list again, so the copy
+ * above it says a close ends the sender's only view of it, and the share
+ * action is the sheet's filled primary rather than a quiet outline. The
+ * selectable URL sits in its own box pinned to the left edge and a
+ * left-to-right paragraph: the interface may be mirrored, but the address it
+ * wraps reads in the one order it can be typed.
  */
 export function InviteMemberResult({ acceptInviteUrl, onDone }: Readonly<InviteMemberResultProps>) {
   const { t } = useTranslation();
@@ -36,23 +43,21 @@ export function InviteMemberResult({ acceptInviteUrl, onDone }: Readonly<InviteM
       <SheetScrollView className="flex-1 bg-card" contentContainerClassName={SCREEN_BODY_CLASS}>
         <View className="gap-3">
           <Text className="text-sm text-foreground">{getInviteSuccessMessage()}</Text>
-          <Text className="text-sm text-foreground" selectable>
-            {acceptInviteUrl}
+          <Text className="text-sm text-foreground">
+            {t('organization.inviteMember.oneTimeLinkNote')}
           </Text>
-          <Pressable
-            accessibilityRole="button"
+          <View className="rounded-lg border border-border bg-background p-3">
+            <Text className="text-sm text-foreground" selectable style={codeFieldTextStyle()}>
+              {acceptInviteUrl}
+            </Text>
+          </View>
+          <Button
             onPress={() => {
               void Share.share({ message: acceptInviteUrl });
             }}
-            className={cn(
-              ROW_TARGET_CLASS,
-              'items-center justify-center rounded-lg border border-border px-4 py-3 active:opacity-70'
-            )}
           >
-            <Text className="text-sm font-medium text-foreground">
-              {t('organization.members.shareInviteLink')}
-            </Text>
-          </Pressable>
+            {t('organization.members.shareInviteLink')}
+          </Button>
         </View>
       </SheetScrollView>
     </>

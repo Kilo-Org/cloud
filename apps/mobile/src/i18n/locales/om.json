@@ -3679,7 +3679,8 @@
       "alreadyMember": "Namni kun duraanuu miseensa dhaabbata kanaati.",
       "seatsFull": "Teessoowwan hundi fayyadamarra jiru ({{used}}/{{total}}). Miseensoota dabalataa afeeruu kee dura, abbaa dhaabbataa teessoowwan akka dabalu gaafadhu.",
       "seatsFullCanInviteBilling": "Teessoowwan hundi fayyadamarra jiru ({{used}}/{{total}}). Bulchitoota kaffaltii, kanneen teessoo hin fudhanne, ammallee afeeruu dandeessa.",
-      "noSeatsAvailable": "Teessoowwan hundi fayyadamarra jiru. Miseensoota dabalataa afeeruu kee dura, abbaa dhaabbataa teessoowwan akka dabalu gaafadhu."
+      "noSeatsAvailable": "Teessoowwan hundi fayyadamarra jiru. Miseensoota dabalataa afeeruu kee dura, abbaa dhaabbataa teessoowwan akka dabalu gaafadhu.",
+      "oneTimeLinkNote": "Geessituun kun as qofa mul'ata. Utuu hin cufin qoodi yookaan garagalchi."
     },
     "invoices": {
       "downloadA11y": "Gaaffii kaffaltii {{number}}, {{amount}}, {{date}}, {{status}} buufadhu",

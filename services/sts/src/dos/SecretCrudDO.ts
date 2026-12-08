@@ -63,11 +63,6 @@ type ChallengeRow = {
   consumed_at: number | null;
 };
 
-type FenceRow = { request_id: string; expires_at: number };
-
-/** How long one delete execution may fence out reference-creating writes. */
-export const DELETE_FENCE_TTL_MS = 60_000;
-
 export type CrudDoResult =
   | { ok: true; request: SecretChangeRequestView; fullyApproved?: boolean }
   | { ok: false; reason: SecretCrudRefusalReason };
@@ -150,22 +145,7 @@ export class SecretCrudDO extends DurableObject<Env> {
           jti TEXT PRIMARY KEY,
           used_at INTEGER NOT NULL
         );
-        CREATE TABLE IF NOT EXISTS delete_fence (
-          request_id TEXT NOT NULL,
-          expires_at INTEGER NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS active_writes (
-          write_id TEXT PRIMARY KEY,
-          expires_at INTEGER NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS unresolved_writes (
-          write_id TEXT PRIMARY KEY,
-          environment TEXT NOT NULL,
-          folder TEXT NOT NULL,
-          key TEXT NOT NULL,
-          version_before INTEGER,
-          created_at INTEGER NOT NULL
-        );
+
       `);
       // Any object created before the decision was recorded with the challenge gains it
       // here; SQLite has no ADD COLUMN IF NOT EXISTS, so a duplicate add is expected once.
@@ -247,11 +227,10 @@ export class SecretCrudDO extends DurableObject<Env> {
     const pending = this.ctx.storage.sql
       .exec<StoredRow>(
         `SELECT * FROM secret_change_requests
-         WHERE folder = ? AND key = ? AND operation = ?
+         WHERE folder = ? AND key = ?
            AND status IN ${ACTIVE_STATUSES}`,
         params.folder,
-        params.key,
-        params.operation
+        params.key
       )
       .toArray()
       .map(fromStored)
@@ -548,134 +527,6 @@ export class SecretCrudDO extends DurableObject<Env> {
   /** The target of an awaiting-write request, for the Worker's execute paths. */
   target(params: { requestId: string; now: number }): SecretChangeRow | null {
     return this.#load(params.requestId, params.now);
-  }
-
-  /**
-   * The delete fence: while one delete scans and mutates, no reference-creating write may
-   * land (a write racing the scan could create the very reference the scan just cleared).
-   * One row, bounded TTL; re-acquiring by the same request refreshes it.
-   */
-  acquireDeleteFence(params: {
-    requestId: string;
-    now: number;
-  }): 'acquired' | 'delete_in_progress' | 'write_in_progress' {
-    const current = this.#fenceRow();
-    if (
-      current !== null &&
-      current.expires_at > params.now &&
-      current.request_id !== params.requestId
-    ) {
-      return 'delete_in_progress';
-    }
-    // The other half of the RW lock: a write already admitted (its Infisical call may
-    // land at any moment) blocks the fence until it settles and releases its claim.
-    this.ctx.storage.sql.exec('DELETE FROM active_writes WHERE expires_at <= ?', params.now);
-    const active = this.ctx.storage.sql
-      .exec<{ write_id: string }>('SELECT write_id FROM active_writes LIMIT 1')
-      .toArray();
-    if (active.length > 0) return 'write_in_progress';
-    this.ctx.storage.sql.exec('DELETE FROM delete_fence');
-    this.ctx.storage.sql.exec(
-      'INSERT INTO delete_fence (request_id, expires_at) VALUES (?, ?)',
-      params.requestId,
-      params.now + DELETE_FENCE_TTL_MS
-    );
-    return 'acquired';
-  }
-
-  /**
-   * Claims one in-flight write slot. Refused while a delete fence is held; held from
-   * before the Infisical call until it settles, so a delete can never fence (and scan)
-   * around a write that was already admitted. Same TTL bound as the fence.
-   */
-  acquireWriteClaim(params: { writeId: string; now: number }): boolean {
-    if (this.deleteInProgress({ now: params.now })) return false;
-    this.ctx.storage.sql.exec(
-      'INSERT INTO active_writes (write_id, expires_at) VALUES (?, ?) ON CONFLICT(write_id) DO UPDATE SET expires_at = excluded.expires_at',
-      params.writeId,
-      params.now + DELETE_FENCE_TTL_MS
-    );
-    return true;
-  }
-
-  releaseWriteClaim(params: { writeId: string }): void {
-    this.ctx.storage.sql.exec('DELETE FROM active_writes WHERE write_id = ?', params.writeId);
-  }
-
-  /**
-   * Writes whose Infisical outcome is uncertain (transport failure after send): they may
-   * still commit, so they never auto-expire. A delete reconciles each against live
-   * Infisical metadata before it may fence; only a proven version advance clears one.
-   */
-  recordUnresolvedWrite(params: {
-    writeId: string;
-    environment: string;
-    folder: string;
-    key: string;
-    versionBefore: number | null;
-    now: number;
-  }): void {
-    this.ctx.storage.sql.exec(
-      `INSERT INTO unresolved_writes (write_id, environment, folder, key, version_before, created_at)
-       VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT(write_id) DO NOTHING`,
-      params.writeId,
-      params.environment,
-      params.folder,
-      params.key,
-      params.versionBefore,
-      params.now
-    );
-  }
-
-  listUnresolvedWrites(): {
-    writeId: string;
-    environment: string;
-    folder: string;
-    key: string;
-    versionBefore: number | null;
-    createdAt: number;
-  }[] {
-    return this.ctx.storage.sql
-      .exec<{
-        write_id: string;
-        environment: string;
-        folder: string;
-        key: string;
-        version_before: number | null;
-        created_at: number;
-      }>(
-        'SELECT write_id, environment, folder, key, version_before, created_at FROM unresolved_writes ORDER BY created_at ASC'
-      )
-      .toArray()
-      .map(row => ({
-        writeId: row.write_id,
-        environment: row.environment,
-        folder: row.folder,
-        key: row.key,
-        versionBefore: row.version_before,
-        createdAt: row.created_at,
-      }));
-  }
-
-  clearUnresolvedWrite(params: { writeId: string }): void {
-    this.ctx.storage.sql.exec('DELETE FROM unresolved_writes WHERE write_id = ?', params.writeId);
-  }
-
-  releaseDeleteFence(params: { requestId: string }): void {
-    this.ctx.storage.sql.exec('DELETE FROM delete_fence WHERE request_id = ?', params.requestId);
-  }
-
-  deleteInProgress(params: { now: number }): boolean {
-    const current = this.#fenceRow();
-    return current !== null && current.expires_at > params.now;
-  }
-
-  #fenceRow(): FenceRow | null {
-    const rows = this.ctx.storage.sql
-      .exec<FenceRow>('SELECT request_id, expires_at FROM delete_fence LIMIT 1')
-      .toArray();
-    return rows[0] ?? null;
   }
 
   markExecuted(params: {

@@ -45,8 +45,22 @@ export type InfisicalAuditCursor = {
 
 const INFISICAL_AUDIT_CURSOR = 'infisical-audit:cursor';
 
-/** Per-stream Axiom ingestion watermark: contiguous `through`, plus ahead ranges. */
-type AxiomAckState = { through: number; ahead: [number, number][] };
+/** The 720 h delete-proof window a rollout baseline must outlive before it is trusted. */
+export const ROLLOUT_BASELINE_WARMUP_MS = 720 * 60 * 60 * 1000;
+
+/**
+ * Per-stream Axiom ingestion watermark: contiguous `through`, plus ahead ranges.
+ * `baselineSeq`/`baselineAt` record a one-time rollout seed for a pre-existing stream:
+ * sequences at or below the baseline predate ack tracking, so they are trusted only
+ * once the baseline is a full 720 h old (by then every pre-rollout batch has aged out
+ * of the delete-proof window and everything inside it carries an ack receipt).
+ */
+type AxiomAckState = {
+  through: number;
+  ahead: [number, number][];
+  baselineSeq: number;
+  baselineAt: number;
+};
 
 /**
  * Notes one Axiom-acked batch in the registry. A failed note is logged, never thrown:
@@ -108,9 +122,12 @@ export class RegistryDO extends DurableObject<Env> {
       return;
     }
     const key = `axiom_acked:${stream}`;
+    const floor = await this.legacyFloor(stream);
     const current = (await this.ctx.storage.get<AxiomAckState>(key)) ?? {
-      through: await this.legacyFloor(stream),
+      through: floor,
       ahead: [],
+      baselineSeq: floor,
+      baselineAt: 0,
     };
     if (toSeq <= current.through) return;
     let { through } = current;
@@ -127,7 +144,12 @@ export class RegistryDO extends DurableObject<Env> {
         else ahead.push([from, to]);
       }
     }
-    await this.ctx.storage.put<AxiomAckState>(key, { through, ahead: ahead.slice(0, 64) });
+    await this.ctx.storage.put<AxiomAckState>(key, {
+      through,
+      ahead: ahead.slice(0, 64),
+      baselineSeq: current.baselineSeq ?? floor,
+      baselineAt: current.baselineAt ?? 0,
+    });
   }
 
   async stsBundleCustody(): Promise<{
@@ -177,10 +199,10 @@ export class RegistryDO extends DurableObject<Env> {
             verifier.holeCustody(),
             this.ctx.storage.get<AxiomAckState>(`axiom_acked:${stream}`),
           ]);
-          return { counts, holes, acked };
+          return { stream, counts, holes, acked };
         })
       );
-      for (const { counts, holes, acked } of results) {
+      for (const { stream, counts, holes, acked } of results) {
         hotCopyParked += counts.hotCopyParked;
         deadLetterAxiomOwed += counts.axiomOwed;
         sequenceHoles += holes.unresolvedHoles;
@@ -189,12 +211,24 @@ export class RegistryDO extends DurableObject<Env> {
         // archived head. No ack record at all counts only once the head has moved past
         // the legacy floor (direct-era batches exist); at or below it, legacy custody
         // counts above are the whole story.
-        const ackedThrough = acked?.through;
-        if (
-          ackedThrough === undefined
-            ? holes.highSeq > holes.legacyFloor
-            : ackedThrough < holes.highSeq || (acked?.ahead.length ?? 0) > 0
-        ) {
+        // First sight of a pre-existing stream: persist its one-time rollout baseline
+        // at the verifier's archived head. Post-baseline acks advance contiguously from
+        // there; the baseline itself is trusted only after a full 720 h warm-up.
+        let ackState = acked;
+        if (ackState === undefined) {
+          ackState = {
+            through: holes.highSeq,
+            ahead: [],
+            baselineSeq: holes.highSeq,
+            baselineAt: holes.highSeq > holes.legacyFloor ? Date.now() : 0,
+          };
+          await this.ctx.storage.put(`axiom_acked:${stream}`, ackState);
+        }
+        const baselineSeq = ackState.baselineSeq ?? holes.legacyFloor;
+        const baselineAt = ackState.baselineAt ?? 0;
+        const baselineWarming =
+          baselineSeq > holes.legacyFloor && Date.now() - baselineAt < ROLLOUT_BASELINE_WARMUP_MS;
+        if (ackState.through < holes.highSeq || ackState.ahead.length > 0 || baselineWarming) {
           directAxiomPending += 1;
         }
       }

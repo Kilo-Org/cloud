@@ -71,13 +71,6 @@ export type SecretCrudLedger = Pick<
   | 'consumeSlot'
   | 'claimDelete'
   | 'releaseExecution'
-  | 'acquireWriteClaim'
-  | 'releaseWriteClaim'
-  | 'recordUnresolvedWrite'
-  | 'listUnresolvedWrites'
-  | 'clearUnresolvedWrite'
-  | 'acquireDeleteFence'
-  | 'releaseDeleteFence'
   | 'target'
   | 'markExecuted'
   | 'markFailed'
@@ -153,7 +146,7 @@ const INVALID: SecretCrudResult = { status: 'invalid_request' };
  * underlying call may still settle later; its result is discarded.
  */
 async function withDeadline<T>(
-  promise: Promise<T>,
+  promise: PromiseLike<T>,
   deadlineMs: number,
   now: () => number
 ): Promise<T> {
@@ -162,7 +155,7 @@ async function withDeadline<T>(
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
-      promise,
+      Promise.resolve(promise),
       new Promise<never>((_resolve, reject) => {
         timer = setTimeout(() => reject(new Error('delete gate deadline exceeded')), remainingMs);
       }),
@@ -340,175 +333,126 @@ export async function serveSecretCrud(
       const target = await deps.ledger.target({ requestId: parsed.data.requestId, now: now() });
       if (target === null) return refused('not_found');
       if (target.operation === 'delete') return refused('operation_mismatch');
-      // A delete is scanning for references right now: no write may land behind its back.
-      // The write claim is taken before the slot claim (a fenced write never burns the
-      // slot) and held until the Infisical call settles, so a delete fence can never be
-      // acquired around a write that was already admitted.
-      const writeId = crypto.randomUUID();
-      if (!(await deps.ledger.acquireWriteClaim({ writeId, now: now() }))) {
-        return refused('delete_in_progress');
-      }
-      // Released when Infisical confirms an outcome; an uncertain transport outcome
-      // (the write may still commit) holds the claim until its TTL expires instead.
-      let holdWriteClaim = false;
-      try {
-        // Authorize and reserve FIRST: requester identity, approval state and the slot token
-        // are all validated by the atomic claim before any production value is compared, so
-        // this route can never serve as an unapproved value-equality oracle.
-        const consumed = await deps.ledger.consumeSlot({
+      // CRUD writes are literals only: a reference value is refused before the slot is
+      // claimed, so this route can never create a cross-key dependency (and a refused
+      // syntax check never burns the slot).
+      if (parsed.data.value.includes('${')) return refused('reference_not_allowed');
+      // Authorize and reserve FIRST: requester identity, approval state and the slot token
+      // are all validated by the atomic claim before any production value is compared, so
+      // this route can never serve as an unapproved value-equality oracle.
+      const consumed = await deps.ledger.consumeSlot({
+        requestId: parsed.data.requestId,
+        requesterSub: staff.sub,
+        slotTokenHash: await sha256Hex(parsed.data.slotToken),
+        now: now(),
+      });
+      if (!consumed.ok) return refused(consumed.reason);
+      // The slot is non-renewable: every post-claim refusal settles the request as failed,
+      // so one approval can never be reused to probe /shared equality more than once.
+      const fail = async (result: SecretCrudResult): Promise<SecretCrudResult> => {
+        await deps.ledger.markFailed({
           requestId: parsed.data.requestId,
-          requesterSub: staff.sub,
-          slotTokenHash: await sha256Hex(parsed.data.slotToken),
+          failureCode: result.status === 'refused' ? result.reason : result.status,
           now: now(),
         });
-        if (!consumed.ok) return refused(consumed.reason);
-        // The slot is non-renewable: every post-claim refusal settles the request as failed,
-        // so one approval can never be reused to probe /shared equality more than once.
-        const fail = async (result: SecretCrudResult): Promise<SecretCrudResult> => {
+        return result;
+      };
+      try {
+        // Re-run every gate at write time: policy may have changed since approval.
+        const gate = checkProductionWriteTarget(deps.policies, target.folder, target.key);
+        if (!gate.ok) return fail(refused(gate.reason));
+        const shared = await client.readFolderForCrud(prodSlug, '/shared');
+        if (shared.status !== 'fresh') return fail(UNAVAILABLE);
+        const valueCheck = checkProductionValue(deps.policies, {
+          folder: target.folder,
+          key: target.key,
+          value: parsed.data.value,
+        });
+        if (!valueCheck.ok) return fail(refused(valueCheck.reason));
+        if (shared.hidden > 0 && !parsed.data.acknowledgeDuplicateOfShared) {
+          return fail(refused('incomplete_visibility'));
+        }
+        const duplicate = await duplicateOfShared(shared.entries, parsed.data.value);
+        if (duplicate !== null && !parsed.data.acknowledgeDuplicateOfShared) {
+          // Boolean only: the matching key's name never leaves STS.
+          return fail({
+            status: 'refused',
+            reason: 'duplicate_of_shared',
+            duplicateOfShared: true,
+          });
+        }
+        const written = await client.writeSecretForCrud({
+          environmentSlug: prodSlug,
+          folder: target.folder,
+          key: target.key,
+          value: parsed.data.value,
+          operation: target.operation === 'create' ? 'create' : 'update',
+        });
+        if (written.status === 'conflict' || written.status === 'not_found') {
+          // Nothing was written, but the slot stays burned: a fresh request is the retry.
+          return fail(refused(written.status === 'conflict' ? 'already_exists' : 'not_found'));
+        }
+        if (written.status !== 'ok') {
+          // Outcome unknown: never retry blindly. The requester files a fresh request.
           await deps.ledger.markFailed({
             requestId: parsed.data.requestId,
-            failureCode: result.status === 'refused' ? result.reason : result.status,
-            now: now(),
-          });
-          return result;
-        };
-        try {
-          // Re-run every gate at write time: policy may have changed since approval.
-          const gate = checkProductionWriteTarget(deps.policies, target.folder, target.key);
-          if (!gate.ok) return fail(refused(gate.reason));
-          const shared = await client.readFolderForCrud(prodSlug, '/shared');
-          if (shared.status !== 'fresh') return fail(UNAVAILABLE);
-          const valueCheck = checkProductionValue(deps.policies, shared.entries, {
-            folder: target.folder,
-            key: target.key,
-            value: parsed.data.value,
-            environmentSlug: prodSlug,
-          });
-          if (!valueCheck.ok) return fail(refused(valueCheck.reason));
-          if (shared.hidden > 0 && !parsed.data.acknowledgeDuplicateOfShared) {
-            return fail(refused('incomplete_visibility'));
-          }
-          const duplicate = await duplicateOfShared(shared.entries, parsed.data.value);
-          if (duplicate !== null && !parsed.data.acknowledgeDuplicateOfShared) {
-            // Boolean only: the matching key's name never leaves STS.
-            return fail({
-              status: 'refused',
-              reason: 'duplicate_of_shared',
-              duplicateOfShared: true,
-            });
-          }
-          const before = await client.readFolderForCrud(prodSlug, target.folder);
-          if (before.status !== 'fresh') return fail(UNAVAILABLE);
-          const versionBefore =
-            before.entries.find(entry => entry.path === target.folder && entry.name === target.key)
-              ?.version ?? null;
-          const written = await client.writeSecretForCrud({
-            environmentSlug: prodSlug,
-            folder: target.folder,
-            key: target.key,
-            value: parsed.data.value,
-            operation: target.operation === 'create' ? 'create' : 'update',
-          });
-          if (written.status === 'conflict' || written.status === 'not_found') {
-            // Nothing was written, but the slot stays burned: a fresh request is the retry.
-            return fail(refused(written.status === 'conflict' ? 'already_exists' : 'not_found'));
-          }
-          if (written.status !== 'ok') {
-            if (written.uncertain === true) {
-              holdWriteClaim = true;
-              await deps.ledger.recordUnresolvedWrite({
-                writeId,
-                environment: prodSlug,
-                folder: target.folder,
-                key: target.key,
-                versionBefore,
-                now: now(),
-              });
-            }
-            // Outcome unknown: never retry blindly. The requester files a fresh request.
-            await deps.ledger.markFailed({
-              requestId: parsed.data.requestId,
-              failureCode: 'infisical_unavailable',
-              now: now(),
-            });
-            return UNAVAILABLE;
-          }
-          const done = await deps.ledger.markExecuted({
-            requestId: parsed.data.requestId,
-            infisicalVersion: written.version,
-            now: now(),
-          });
-          if (!done.ok) return refused(done.reason);
-          return {
-            status: 'ok',
-            request: done.request,
-            version: written.version,
-            duplicateOfShared: duplicate !== null,
-          };
-        } catch {
-          // Every post-claim error settles the row: uncertain outcomes fail, never hang.
-          await deps.ledger.markFailed({
-            requestId: parsed.data.requestId,
-            failureCode: 'execution_error',
+            failureCode: 'infisical_unavailable',
             now: now(),
           });
           return UNAVAILABLE;
         }
-      } finally {
-        if (!holdWriteClaim) await deps.ledger.releaseWriteClaim({ writeId });
+        const done = await deps.ledger.markExecuted({
+          requestId: parsed.data.requestId,
+          infisicalVersion: written.version,
+          now: now(),
+        });
+        if (!done.ok) return refused(done.reason);
+        return {
+          status: 'ok',
+          request: done.request,
+          version: written.version,
+          duplicateOfShared: duplicate !== null,
+        };
+      } catch {
+        // Every post-claim error settles the row: uncertain outcomes fail, never hang.
+        await deps.ledger.markFailed({
+          requestId: parsed.data.requestId,
+          failureCode: 'execution_error',
+          now: now(),
+        });
+        return UNAVAILABLE;
       }
     }
 
     case STS_SECRET_CRUD_EXECUTE_DELETE_PATH: {
       const parsed = SecretCrudExecuteDeleteRequestSchema.safeParse(body);
       if (!parsed.success) return INVALID;
-      // Requester-bound atomic claim first: no cross-caller or concurrent execution.
-      const claimed = await deps.ledger.claimDelete({
-        requestId: parsed.data.requestId,
-        requesterSub: staff.sub,
-        now: now(),
-      });
-      if (!claimed.ok) return refused(claimed.reason);
-      // One deadline for the whole gate: scan, Axiom, every local tail and the DELETE.
+      // One deadline and one settlement boundary for the whole gate: claim, scan,
+      // Axiom, every local tail and the DELETE all run inside both.
       const deadlineMs = now() + DELETE_GATE_DEADLINE_MS;
-      // Reconcile uncertain writes against live Infisical metadata (no plaintext): a
-      // version advance proves the write landed and clears it; anything unproven keeps
-      // every delete refused, however old — unresolved writes never auto-expire.
-      const unresolved = await withDeadline(deps.ledger.listUnresolvedWrites(), deadlineMs, now);
-      if (unresolved.length > 0) {
-        const environments = [...new Set(unresolved.map(row => row.environment))];
-        let remaining = unresolved.length;
-        for (const environment of environments) {
-          const metadata = await client.listMetadataForCrud(environment);
-          if (metadata.status !== 'fresh') break;
-          for (const row of unresolved) {
-            if (row.environment !== environment) continue;
-            const current = metadata.secrets.find(
-              secret => secret.folder === row.folder && secret.key === row.key
-            );
-            if (current !== undefined && current.version > (row.versionBefore ?? 0)) {
-              await deps.ledger.clearUnresolvedWrite({ writeId: row.writeId });
-              remaining -= 1;
-            }
-          }
-        }
-        if (remaining > 0) {
-          await deps.ledger.releaseExecution({ requestId: parsed.data.requestId, now: now() });
-          return refused('unresolved_write_pending');
-        }
-      }
-      // Fence out reference-creating writes for the whole scan+mutation window: a write
-      // landing mid-scan could create the very reference the scan just cleared.
-      const fenced = await deps.ledger.acquireDeleteFence({
-        requestId: parsed.data.requestId,
-        now: now(),
-      });
-      if (fenced !== 'acquired') {
-        await deps.ledger.releaseExecution({ requestId: parsed.data.requestId, now: now() });
-        return refused(fenced);
-      }
+      let claimed: Awaited<ReturnType<typeof deps.ledger.claimDelete>>;
       try {
-        const target = await deps.ledger.target({ requestId: parsed.data.requestId, now: now() });
+        claimed = await withDeadline(
+          Promise.resolve(
+            deps.ledger.claimDelete({
+              requestId: parsed.data.requestId,
+              requesterSub: staff.sub,
+              now: now(),
+            })
+          ),
+          deadlineMs,
+          now
+        );
+      } catch {
+        return UNAVAILABLE;
+      }
+      if (!claimed.ok) return refused(claimed.reason);
+      try {
+        const target = await withDeadline(
+          Promise.resolve(deps.ledger.target({ requestId: parsed.data.requestId, now: now() })),
+          deadlineMs,
+          now
+        );
         if (target === null) return refused('not_found');
         const release = async (result: SecretCrudResult): Promise<SecretCrudResult> => {
           await deps.ledger.releaseExecution({ requestId: parsed.data.requestId, now: now() });
@@ -626,8 +570,6 @@ export async function serveSecretCrud(
           now: now(),
         });
         return UNAVAILABLE;
-      } finally {
-        await deps.ledger.releaseDeleteFence({ requestId: parsed.data.requestId });
       }
     }
 
@@ -672,45 +614,17 @@ export async function serveSecretCrud(
       if (isMintingFolder(parsed.data.folder)) return refused('minting_folder_blocked');
       // Dev values are literals: CRUD never creates a new Infisical reference.
       if (parsed.data.value.includes('${')) return refused('reference_not_allowed');
-      const writeId = crypto.randomUUID();
-      if (!(await deps.ledger.acquireWriteClaim({ writeId, now: now() }))) {
-        return refused('delete_in_progress');
-      }
-      let holdWriteClaim = false;
-      try {
-        const before = await client.readFolderForCrud(DEV_ENVIRONMENT_SLUG, parsed.data.folder);
-        if (before.status !== 'fresh') return UNAVAILABLE;
-        const versionBefore =
-          before.entries.find(
-            entry => entry.path === parsed.data.folder && entry.name === parsed.data.key
-          )?.version ?? null;
-        const written = await client.writeSecretForCrud({
-          environmentSlug: DEV_ENVIRONMENT_SLUG,
-          folder: parsed.data.folder,
-          key: parsed.data.key,
-          value: parsed.data.value,
-          operation: parsed.data.operation,
-        });
-        if (written.status === 'conflict') return refused('already_exists');
-        if (written.status === 'not_found') return refused('not_found');
-        if (written.status !== 'ok') {
-          if (written.uncertain === true) {
-            holdWriteClaim = true;
-            await deps.ledger.recordUnresolvedWrite({
-              writeId,
-              environment: DEV_ENVIRONMENT_SLUG,
-              folder: parsed.data.folder,
-              key: parsed.data.key,
-              versionBefore,
-              now: now(),
-            });
-          }
-          return UNAVAILABLE;
-        }
-        return { status: 'ok', version: written.version };
-      } finally {
-        if (!holdWriteClaim) await deps.ledger.releaseWriteClaim({ writeId });
-      }
+      const written = await client.writeSecretForCrud({
+        environmentSlug: DEV_ENVIRONMENT_SLUG,
+        folder: parsed.data.folder,
+        key: parsed.data.key,
+        value: parsed.data.value,
+        operation: parsed.data.operation,
+      });
+      if (written.status === 'conflict') return refused('already_exists');
+      if (written.status === 'not_found') return refused('not_found');
+      if (written.status !== 'ok') return UNAVAILABLE;
+      return { status: 'ok', version: written.version };
     }
 
     case STS_SECRET_CRUD_DEV_DELETE_PATH: {

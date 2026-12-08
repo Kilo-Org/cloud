@@ -58,7 +58,7 @@ identity:
   orgId: '1111'
   app: fly-app
   appId: '2222'
-secrets: [APP_SECRET, SHARED_KEY, ORPHAN_CANDIDATE]
+secrets: [APP_SECRET, SHARED_KEY, ORPHAN_CANDIDATE, BROKER_KEY, SCOPE_KEY]
 `,
 }).forEnvironment('production');
 
@@ -241,7 +241,7 @@ describe('secret-crud production gates', () => {
     ]);
   });
 
-  it('a local-only alias key refuses a plain value, accepts only its approved reference', () => {
+  it('a local-only alias key refuses every CRUD write; references are never written', () => {
     const aliasPolicies = loadPolicies({
       'alias-app.yaml': `
 workload: alias-app
@@ -259,56 +259,33 @@ environmentGrants:
     aliases: { ALIASED_KEY: SHARED_KEY }
 `,
     }).forEnvironment('production');
-    const shared = [entry('/shared', 'SHARED_KEY', 'plain')];
-    const base = {
-      folder: '/workloads/alias-app',
-      key: 'ALIASED_KEY',
-      environmentSlug: 'production',
-    };
-    expect(
-      checkProductionValue(aliasPolicies, shared, { ...base, value: 'rotated-plain' })
-    ).toEqual({
+    const base = { folder: '/workloads/alias-app', key: 'ALIASED_KEY' };
+    // A plain value would change what the resolver serves for the alias.
+    expect(checkProductionValue(aliasPolicies, { ...base, value: 'rotated-plain' })).toEqual({
       ok: false,
       reason: 'invalid_reference_value',
     });
+    // And CRUD never writes a reference: rotating the alias means rotating /shared.
     expect(
-      checkProductionValue(aliasPolicies, shared, {
-        ...base,
-        value: '${production.shared.SHARED_KEY}',
-      })
-    ).toEqual({ ok: true });
+      checkProductionValue(aliasPolicies, { ...base, value: '${production.shared.SHARED_KEY}' })
+    ).toEqual({ ok: false, reason: 'reference_not_allowed' });
   });
 
-  it('production values follow the resolver reference rules', () => {
-    const shared = [entry('/shared', 'SHARED_KEY', 'plain')];
-    const base = { folder: '/workloads/fly-app', key: 'APP_SECRET', environmentSlug: 'production' };
-    expect(checkProductionValue(policies, shared, { ...base, value: 'plain-value' })).toEqual({
+  it('production values are literals only', () => {
+    const base = { folder: '/workloads/fly-app', key: 'APP_SECRET' };
+    expect(checkProductionValue(policies, { ...base, value: 'plain-value' })).toEqual({
       ok: true,
     });
-    // A reference without an approved alias in the owning policy is refused.
-    expect(
-      checkProductionValue(policies, shared, { ...base, value: '${production.shared.SHARED_KEY}' })
-    ).toEqual({ ok: false, reason: 'invalid_reference_value' });
-    // Bare and partial reference forms never resolve at serve time.
-    expect(checkProductionValue(policies, shared, { ...base, value: '${SHARED_KEY}' })).toEqual({
-      ok: false,
-      reason: 'invalid_reference_value',
-    });
-    expect(
-      checkProductionValue(policies, shared, {
-        ...base,
-        value: 'x-${production.shared.SHARED_KEY}',
-      })
-    ).toEqual({ ok: false, reason: 'invalid_reference_value' });
-    // A reference stored in /shared itself is never served.
-    expect(
-      checkProductionValue(policies, shared, {
-        folder: '/shared',
-        key: 'SHARED_KEY',
-        value: '${production.shared.SHARED_KEY}',
-        environmentSlug: 'production',
-      })
-    ).toEqual({ ok: false, reason: 'invalid_reference_value' });
+    for (const value of [
+      '${production.shared.SHARED_KEY}',
+      '${SHARED_KEY}',
+      'x-${production.shared.SHARED_KEY}',
+    ]) {
+      expect(checkProductionValue(policies, { ...base, value })).toEqual({
+        ok: false,
+        reason: 'reference_not_allowed',
+      });
+    }
   });
 
   it('blind-hash dedup finds the /shared key with the same value', async () => {
@@ -1193,7 +1170,7 @@ describe('secret-crud serve flow', () => {
         environment: 'production',
         operation: 'update',
         folder: '/workloads/fly-app',
-        key: 'ORPHAN_CANDIDATE',
+        key: 'BROKER_KEY',
         reasonCode: 'key_rotation',
         ticketRef: 'PR#12',
       },
@@ -1233,7 +1210,7 @@ describe('secret-crud serve flow', () => {
       operation: 'update',
       environment: 'production',
       folder: '/workloads/fly-app',
-      key: 'ORPHAN_CANDIDATE',
+      key: 'BROKER_KEY',
       approverSub: 'admin-1',
     });
     await expect(
@@ -1266,118 +1243,23 @@ describe('secret-crud serve flow', () => {
     }
   });
 
-  it('writes are fenced out while a delete scan is in flight', async () => {
-    const entries: CrudEntry[] = [entry('/workloads/fly-app', 'FENCE_KEY', 'stale-value')];
+  it('an uncertain write outcome does not block a later delete', async () => {
+    const entries: CrudEntry[] = [entry('/workloads/fly-app', 'UNCERTAIN_KEY', 'stale-value')];
     const d = deps(entries);
-    const gate = Promise.withResolvers<{
-      status: 'fresh';
-      referenced: boolean;
-      imported: boolean;
-      hidden: number;
-    }>();
-    let scanStarted = false;
-    if (d.client === null) throw new Error('fence test needs a client');
-    d.client.scanForDelete = () => {
-      scanStarted = true;
-      return gate.promise;
-    };
-    const requestId = await approvedDelete(d, '/workloads/fly-app', 'FENCE_KEY');
-    const deleting = serveSecretCrud(
-      STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
-      { requestId },
-      staff('requester-delete'),
-      d
-    );
-    for (let spins = 0; !scanStarted && spins < 200; spins += 1) {
-      await new Promise(resolve => setTimeout(resolve, 5));
-    }
-    expect(scanStarted).toBe(true);
-    const devInput = {
-      environment: 'dev' as const,
-      folder: '/workloads/web',
-      key: 'DEV_FENCE_KEY',
-      value: 'plain-value',
-      operation: 'create' as const,
-    };
-    await expect(
-      serveSecretCrud(STS_SECRET_CRUD_DEV_WRITE_PATH, devInput, staff('requester-serve'), d)
-    ).resolves.toEqual({ status: 'refused', reason: 'delete_in_progress' });
-    gate.resolve({ status: 'fresh', referenced: false, imported: false, hidden: 0 });
-    // The delete itself then fails closed at Axiom (unconfigured here); the fence is gone.
-    await expect(deleting).resolves.toEqual({ status: 'refused', reason: 'axiom_unavailable' });
-    await expect(
-      serveSecretCrud(STS_SECRET_CRUD_DEV_WRITE_PATH, devInput, staff('requester-serve'), d)
-    ).resolves.toMatchObject({ status: 'ok' });
-  });
-
-  it('an admitted in-flight write blocks the delete fence until it settles', async () => {
-    const entries: CrudEntry[] = [entry('/workloads/fly-app', 'FENCE2_KEY', 'stale-value')];
-    const d = deps(entries);
-    const gate = Promise.withResolvers<{ status: 'ok'; version: number }>();
-    let writeStarted = false;
-    if (d.client === null) throw new Error('write fence test needs a client');
-    d.client.writeSecretForCrud = () => {
-      writeStarted = true;
-      return gate.promise;
-    };
-    const requestId = await approvedDelete(d, '/workloads/fly-app', 'FENCE2_KEY');
-    const devInput = {
-      environment: 'dev' as const,
-      folder: '/workloads/web',
-      key: 'DEV_FENCE2_KEY',
-      value: 'plain',
-      operation: 'create' as const,
-    };
-    const writing = serveSecretCrud(
-      STS_SECRET_CRUD_DEV_WRITE_PATH,
-      devInput,
-      staff('requester-serve'),
-      d
-    );
-    for (let spins = 0; !writeStarted && spins < 200; spins += 1) {
-      await new Promise(resolve => setTimeout(resolve, 5));
-    }
-    expect(writeStarted).toBe(true);
-    await expect(
-      serveSecretCrud(
-        STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
-        { requestId },
-        staff('requester-delete'),
-        d
-      )
-    ).resolves.toEqual({ status: 'refused', reason: 'write_in_progress' });
-    gate.resolve({ status: 'ok', version: 1 });
-    await expect(writing).resolves.toMatchObject({ status: 'ok' });
-    // Claim released: the delete now gets past the fence (and fails closed at Axiom).
-    await expect(
-      serveSecretCrud(
-        STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
-        { requestId },
-        staff('requester-delete'),
-        d
-      )
-    ).resolves.toEqual({ status: 'refused', reason: 'axiom_unavailable' });
-  });
-
-  it('an uncertain write outcome holds its claim until the TTL expires', async () => {
-    const entries: CrudEntry[] = [entry('/workloads/fly-app', 'FENCE3_KEY', 'stale-value')];
-    const d = deps(entries);
-    let currentNow = NOW;
-    d.now = () => currentNow;
     if (d.client === null) throw new Error('uncertain test needs a client');
     d.client.writeSecretForCrud = async () => ({
       status: 'unreachable',
       detail: 'manager request timed out',
       uncertain: true,
     });
-    const requestId = await approvedDelete(d, '/workloads/fly-app', 'FENCE3_KEY');
+    const requestId = await approvedDelete(d, '/workloads/fly-app', 'UNCERTAIN_KEY');
     await expect(
       serveSecretCrud(
         STS_SECRET_CRUD_DEV_WRITE_PATH,
         {
           environment: 'dev',
           folder: '/workloads/web',
-          key: 'DEV_FENCE3_KEY',
+          key: 'DEV_UNCERTAIN_KEY',
           value: 'plain',
           operation: 'create',
         },
@@ -1385,29 +1267,8 @@ describe('secret-crud serve flow', () => {
         d
       )
     ).resolves.toMatchObject({ status: 'unavailable' });
-    // The write may still commit: its claim stays held, fencing the delete out.
-    await expect(
-      serveSecretCrud(
-        STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
-        { requestId },
-        staff('requester-delete'),
-        d
-      )
-    ).resolves.toEqual({ status: 'refused', reason: 'unresolved_write_pending' });
-    // Even after the claim TTL expires, the persisted unresolved write blocks the delete.
-    currentNow += 61_000;
-    await expect(
-      serveSecretCrud(
-        STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
-        { requestId },
-        staff('requester-delete'),
-        d
-      )
-    ).resolves.toEqual({ status: 'refused', reason: 'unresolved_write_pending' });
-    // Infisical metadata now proves the write landed (version beyond versionBefore):
-    // reconciliation clears the row and the delete proceeds to its Axiom gate.
-    entries.push(entry('/workloads/web', 'DEV_FENCE3_KEY', 'landed'));
-    currentNow += 61_000;
+    // The write may still commit — but it is a literal on another key, so the delete's
+    // own gates (scan, Axiom, tails) remain the whole proof; here Axiom is unconfigured.
     await expect(
       serveSecretCrud(
         STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
@@ -1504,7 +1365,7 @@ describe('secret-crud serve flow', () => {
         environment: 'production',
         operation: 'create',
         folder: '/workloads/fly-app',
-        key: 'SHARED_KEY',
+        key: 'SCOPE_KEY',
         reasonCode: 'config_fix',
         ticketRef: 'PR#4',
       },

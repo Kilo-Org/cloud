@@ -1,5 +1,4 @@
 import {
-  SecretNameSchema,
   isMintingFolder,
   type SecretChangeOperation,
   type SecretCrudRefusalReason,
@@ -132,42 +131,29 @@ export function valueReferencesSecret(params: {
 }
 
 /**
- * Production write-value validation against the bundle resolver's reference rules
- * (`bundle/resolve.ts`): a plain value is always fine; a value containing `${` is served
- * only as the exact whole-value reference `${<envSlug>.shared.TARGET}` from a workload or
- * CI folder (never `/shared` itself), where TARGET is the alias the owning policy approves
- * for this key and a plain `/shared/TARGET` row exists. Anything else would be refused at
- * bundle serve time, so it is refused here before it can be committed.
+ * Production write-value validation: CRUD writes are literals only. A value containing
+ * `${` is refused outright (`reference_not_allowed`) — CRUD never creates a new
+ * Infisical reference, so no write can ever introduce a cross-key dependency a delete
+ * scan would have to race. (Pre-existing references in Infisical still resolve at bundle
+ * time and are still checked by the delete scan; rotating a shared secret is a plain
+ * write to `/shared`.) A plain value for a local-only alias key is also refused: the
+ * resolver serves that name only from its approved reference, so a plain string would
+ * silently change what the workload receives.
  */
 export function checkProductionValue(
   policies: readonly Policy[],
-  sharedEntries: readonly ManagerEntry[],
-  params: { folder: string; key: string; value: string; environmentSlug: string }
+  params: { folder: string; key: string; value: string }
 ): GateResult {
-  // The owner loads first: a local-only alias key refuses even a plain value (the resolver
-  // serves it only as the approved reference), so rotating it to a plain string is refused.
+  if (params.value.includes('${')) return { ok: false, reason: 'reference_not_allowed' };
   const owner =
     params.folder === '/shared'
       ? undefined
       : folderOwner(productionPolicies(policies), params.folder);
   const approvedAlias = owner === undefined ? undefined : (owner.aliases ?? {})[params.key];
   const localOnly = owner?.localOnlySecrets?.includes(params.key) === true;
-  const invalid: GateResult = { ok: false, reason: 'invalid_reference_value' };
-  if (!params.value.includes('${')) {
-    return localOnly && approvedAlias !== undefined ? invalid : OK;
-  }
-  const prefix = `\${${params.environmentSlug}.shared.`;
-  if (!params.value.startsWith(prefix) || !params.value.endsWith('}')) return invalid;
-  if (params.folder === '/shared') return invalid;
-  const parsed = SecretNameSchema.safeParse(params.value.slice(prefix.length, -1));
-  if (!parsed.success) return invalid;
-  const target = parsed.data;
-  if (owner === undefined) return invalid;
-  if (approvedAlias !== target) return invalid;
-  const canonical = sharedEntries.some(
-    entry => entry.path === '/shared' && entry.name === target && !entry.value.includes('${')
-  );
-  return canonical ? OK : invalid;
+  return localOnly && approvedAlias !== undefined
+    ? { ok: false, reason: 'invalid_reference_value' }
+    : OK;
 }
 
 export async function sha256Hex(value: string): Promise<string> {

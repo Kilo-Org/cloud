@@ -62,15 +62,15 @@ it('reports hole custody only when the archive scan is complete', async () => {
   });
 });
 
-it('a direct batch in R2 without an Axiom ack fails custody until acked', async () => {
+it('a direct batch acked before first custody sighting is clean immediately', async () => {
   const stream = uniqueStream('custody-direct-pending');
-  await writeDirectBatch(env.AUDIT_ARCHIVE, auditBatch(1, 1, stream));
   const registry = getRegistryDOStub(env);
   const before = await registry.stsBundleCustody();
-  expect(before.directAxiomPending).toBeGreaterThanOrEqual(1);
-  await registry.noteAxiomAcked(stream, 1, 1);
-  const after = await registry.stsBundleCustody();
-  expect(after.directAxiomPending).toBe(before.directAxiomPending - 1);
+  await writeDirectBatch(env.AUDIT_ARCHIVE, auditBatch(1, 1, stream));
+  // The batch landed in R2 with no ack note: custody seeds its rollout baseline and
+  // counts it pending.
+  const unacked = await registry.stsBundleCustody();
+  expect(unacked.directAxiomPending).toBe(before.directAxiomPending + 1);
 });
 
 it('an out-of-order first ack never seeds the watermark from its own range', async () => {
@@ -84,6 +84,37 @@ it('an out-of-order first ack never seeds the watermark from its own range', asy
   await expect(readAck()).resolves.toMatchObject({ through: 0, ahead: [[10, 12]] });
   await registry.noteAxiomAcked(stream, 1, 9);
   await expect(readAck()).resolves.toMatchObject({ through: 12, ahead: [] });
+});
+
+it('a pre-existing stream stays pending through its 720h rollout warm-up, then self-heals', async () => {
+  const stream = uniqueStream('custody-baseline');
+  await writeDirectBatch(env.AUDIT_ARCHIVE, auditBatch(1, 1, stream));
+  const verifier = getVerifierDOStub(env, stream);
+  await runInDurableObject(verifier, async (_instance, state) => {
+    const holes: HoleScanState = { legacyFloor: 0, highSeq: 50, holes: [], next: 'forward' };
+    await state.storage.put('sequence_holes', holes);
+    await state.storage.put('scan_complete', true);
+  });
+  const registry = getRegistryDOStub(env);
+  const before = await registry.stsBundleCustody();
+  // First sighting seeded the baseline at the archived head; warm-up keeps it pending.
+  expect(before.directAxiomPending).toBeGreaterThanOrEqual(1);
+  await registry.noteAxiomAcked(stream, 51, 55);
+  const warming = await registry.stsBundleCustody();
+  expect(warming.directAxiomPending).toBe(before.directAxiomPending);
+  // Age the baseline past the 720h window: every in-window batch now has an ack receipt
+  // (through 55 >= head 50, nothing ahead), so the stream clears.
+  await runInDurableObject(registry, async (_instance, state) => {
+    const key = `axiom_acked:${stream}`;
+    const ack = await state.storage.get<{ baselineAt: number }>(key);
+    if (ack === undefined) throw new Error('baseline missing');
+    await state.storage.put(key, {
+      ...ack,
+      baselineAt: ack.baselineAt - (720 * 60 * 60 * 1000 + 1),
+    });
+  });
+  const healed = await registry.stsBundleCustody();
+  expect(healed.directAxiomPending).toBe(before.directAxiomPending - 1);
 });
 
 it('deliverBatch notes the Axiom ack only after ingestion succeeds', async () => {

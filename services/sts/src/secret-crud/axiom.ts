@@ -63,7 +63,7 @@ export function relaySignalsApl(stsEnvironment: string): string {
     `| project Logs`,
     `| mv-expand Logs`,
     `| extend event = parse_json(tostring(Logs.Message[0]))`,
-    `| where tostring(event.event) in ('audit_relay.dead_letter_axiom_owed', 'audit_relay.sequence_hole', 'audit_relay.hole_check_failed', 'audit_relay.batch_delivery_failed')`,
+    `| where tostring(event.event) in ('audit_relay.dead_letter_axiom_owed', 'audit_relay.sequence_hole', 'audit_relay.hole_check_failed', 'audit_relay.batch_delivery_dropped')`,
     `| where tostring(event.stream) startswith 'sts:${stsEnvironment}:bundle:'`,
     `| summarize signals = count()`,
   ].join(' ');

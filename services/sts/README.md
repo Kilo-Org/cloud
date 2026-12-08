@@ -3021,11 +3021,13 @@ STS is the only side that talks to Infisical EU and the only side that decides i
   historically filled workload included (the refresher's workload index must first have
   covered a full 24 h window: `historical_index_warming_up` until then). The whole gate
   — scan, Axiom, tails (bounded-parallel) and the DELETE itself — runs under one shared
-  28 s deadline, and a ledger-level RW lock fences the scan from writes both ways:
-  blind/dev writes hold a write claim from admission until their Infisical call settles
-  (refused `delete_in_progress` while a fence is held), and the delete fence itself is
-  refused `write_in_progress` while any write claim is live, so no reference can be
-  created behind the scan and no scan can start behind an admitted write. Create/Update re-checks that the key is declared in the effective
+  28 s deadline. No write/delete fencing is needed: CRUD writes are literals only
+  (`${` is refused in both blind and dev writes), so no concurrent write can ever
+  create a cross-key reference behind a delete scan — and the ledger serializes
+  requests per (folder, key), persisting `executing` before any Infisical call.
+  Pre-existing direct-era streams carry a one-time rollout baseline in the relay
+  registry: their custody counts stay pending for 720 h after first sighting, then
+  self-heal once every in-window batch carries a contiguous Axiom ack. Create/Update re-checks that the key is declared in the effective
   production policy of the folder's canonical owner (`/workloads/<w>`, `/shared`, `/ci/<w>`)
   and compares the candidate's blind hash against `/shared` in memory
   (`duplicate_of_shared` unless acknowledged). `/ci/minting` is hard-blocked in code on every

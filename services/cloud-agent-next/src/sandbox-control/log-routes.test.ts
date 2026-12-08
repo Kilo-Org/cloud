@@ -69,14 +69,20 @@ afterEach(() => {
 
 describe('control log authorization failures', () => {
   it.each(['admission', 'storage'] as const)(
-    'fails closed when %s authorization fails',
+    'fails closed when the native %s authorization RPC rejects',
     async at => {
+      vi.useFakeTimers();
       const f = fixture();
       if (at === 'storage') f.isLogUploadAuthorized.mockResolvedValueOnce(true);
-      f.isLogUploadAuthorized.mockRejectedValueOnce(new Error('allocation unavailable'));
+      f.isLogUploadAuthorized.mockRejectedValue(new Error('allocation unavailable'));
       const response = await f.upload();
       expect(response.status).toBe(503);
       expect(await response.text()).toBe('Log authorization unavailable');
+      expect(f.getByName).toHaveBeenLastCalledWith(identity.sandboxId, {
+        retry: { timeoutMs: 5_000 },
+      });
+      expect(f.isLogUploadAuthorized).toHaveBeenCalledTimes(at === 'storage' ? 2 : 1);
+      expect(f.reserveLogUpload).toHaveBeenCalledTimes(at === 'storage' ? 1 : 0);
       expect(f.put).not.toHaveBeenCalled();
       expect(rejectionReasons()).toEqual(['admission_unavailable']);
       expect(JSON.stringify(logging.calls)).not.toContain('synthetic archive');

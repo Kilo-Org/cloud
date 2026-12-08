@@ -1548,9 +1548,7 @@ async function updateStoredProjectAccessToken(
     // Same order as `enrollGitLabForgeGrant` and the agent-config writers: the advisory config
     // lock first, then the integration row. A config save or enrollment cannot commit between the
     // eligibility read below and the credential write.
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtextextended(${ownerLockKey}, 0))`
-    );
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${ownerLockKey}, 0))`);
     const [currentIntegration] = await tx
       .select({
         platform_account_id: platform_integrations.platform_account_id,

@@ -48,7 +48,11 @@ beforeAll(async () => {
   const webPair = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
   if (!('privateKey' in webPair)) throw new Error('no web key pair');
   const webPrivate = await crypto.subtle.exportKey('jwk', webPair.privateKey);
-  if (typeof webPrivate.x !== 'string' || typeof webPrivate.d !== 'string') {
+  if (
+    webPrivate instanceof ArrayBuffer ||
+    typeof webPrivate.x !== 'string' ||
+    typeof webPrivate.d !== 'string'
+  ) {
     throw new Error('no web private key');
   }
   webPublicJwk = { kty: 'OKP', crv: 'Ed25519', kid: 'web-test-key', x: webPrivate.x };
@@ -148,7 +152,7 @@ async function webAssertion(fallback?: 'unenrolled'): Promise<string> {
     webSigningKey,
     { kiloUserId: 'user-1' },
     { route: PATH, environment: 'staging', ...(fallback === undefined ? {} : { fallback }) },
-    new TextEncoder().encode(WEB_BODY)
+    new Uint8Array(new TextEncoder().encode(WEB_BODY))
   );
 }
 

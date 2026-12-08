@@ -1203,17 +1203,18 @@ export class SessionSyncDO extends DurableObject<Env> {
     journal?: { cloudAgentSessionId: string }
   ): Promise<Result<erase.Tombstone>> {
     const erased = await this.serial(async () => {
-      // Prove the deletion is authorized before arming anything, so a refused delete leaves no
-      // wakeup behind. The alarm must precede the commit: a stop right after it would otherwise
-      // leave a quiet hosted session with nothing to finish the deletion.
+      // Every call, including a replay after the tombstone, must prove the same authority; only
+      // the recovery alarm depends on a new tombstone. A refused replay never reaches cleanup.
       const authorized = this.tx(() => {
         const meta = session.load(this.db);
-        if (meta === undefined || meta.deleted_at !== null) return false;
-        session.visible(this.db, principal, sessionID);
-        if (kind === 'local') session.requireLocal(meta);
-        else session.requireHosted(meta);
-        if (journal !== undefined) hosted.requireJournalBinding(meta, journal.cloudAgentSessionId);
-        return true;
+        if (meta !== undefined) {
+          session.visible(this.db, principal, sessionID);
+          if (kind === 'local') session.requireLocal(meta);
+          else session.requireHosted(meta);
+          if (journal !== undefined)
+            hosted.requireJournalBinding(meta, journal.cloudAgentSessionId);
+        }
+        return meta !== undefined && meta.deleted_at === null;
       });
       if (!authorized.ok) return authorized;
       if (authorized.value) await this.armDeletionRecovery();

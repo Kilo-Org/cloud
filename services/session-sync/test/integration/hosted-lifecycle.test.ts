@@ -973,10 +973,34 @@ describe('hosted retention and deletion', () => {
     expect(
       await fixture.stub.deleteHostedSession({ sessionID: fixture.sessionID, request: journal })
     ).toMatchObject({ ok: true, value: { session: { deleted: true } } });
-    // A repeated journal entry reports the same tombstone.
+
+    // A replayed journal entry must still prove the exact Cloud Agent binding. A mismatch is
+    // refused before any cleanup runs.
+    let finishes = 0;
+    await runInDurableObject(fixture.stub, instance => {
+      const exposed = instance as unknown as { finishDeletion: () => Promise<unknown> };
+      const finishDeletion = exposed.finishDeletion.bind(instance);
+      exposed.finishDeletion = async () => {
+        finishes += 1;
+        return finishDeletion();
+      };
+    });
+    expect(
+      await fixture.stub.deleteHostedSession({
+        sessionID: fixture.sessionID,
+        request: {
+          ...journal,
+          cleanup: { mode: 'authorized_journal', cloudAgentSessionId: 'cloud-other' },
+        },
+      })
+    ).toMatchObject({ ok: false, error: { code: 'source_conflict' } });
+    expect(finishes).toBe(0);
+
+    // An exact replay reports the same tombstone and reaches the finish sweep.
     expect(
       await fixture.stub.deleteHostedSession({ sessionID: fixture.sessionID, request: journal })
     ).toMatchObject({ ok: true, value: { session: { deleted: true } } });
+    expect(finishes).toBe(1);
   });
 
   it('fails an authorized journal delete that does not match the session binding', async () => {

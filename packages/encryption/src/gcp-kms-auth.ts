@@ -1,0 +1,243 @@
+import { createSign } from 'node:crypto';
+import { z } from 'zod';
+import { GcpKmsAuthError, GcpKmsConfigurationError } from './gcp-kms-errors';
+
+/**
+ * Bearer tokens for Cloud KMS.
+ *
+ * Two callers share this interface:
+ *
+ * - `apps/web` mints a keyless token through the existing Vercel OIDC -> GCP
+ *   Workload Identity Federation exchange (`mintVercelWifAccessToken`) and wraps
+ *   it with `createVercelWifAccessTokenSource`. It holds `cryptoKeyEncrypter`
+ *   only.
+ * - Cloudflare Workers (`git-token-service`, `cloud-agent-next`) sign a service
+ *   account JWT and exchange it at Google's OAuth token endpoint with
+ *   `createServiceAccountJwtTokenSource`. They hold `cryptoKeyDecrypter` only.
+ *
+ * The Cloud KMS client never mints a token itself, so the credential boundary
+ * stays at the caller that already owns it.
+ */
+
+export type GcpFetch = typeof fetch;
+
+/**
+ * `expiresAt` is epoch milliseconds. A source must return a token that is safe
+ * to place in an `Authorization` header and an expiry in the future.
+ */
+export type GcpAccessToken = {
+  accessToken: string;
+  expiresAt: number;
+};
+
+export type GcpAccessTokenSource = () => Promise<GcpAccessToken>;
+
+/** The scope both Cloud KMS callers request. */
+export const GCP_CLOUD_PLATFORM_SCOPE = 'https://www.googleapis.com/auth/cloud-platform';
+
+const OAUTH_TOKEN_URL = 'https://oauth2.googleapis.com/token';
+const JWT_LIFETIME_SECONDS = 3600;
+const FETCH_TIMEOUT_MS = 10_000;
+/** Re-mint this long before expiry so a request never carries a stale token. */
+const EXPIRY_MARGIN_MS = 5 * 60 * 1000;
+
+/**
+ * Printable ASCII, so no whitespace, CR, LF, or NUL can reach `Headers.set`.
+ * Google access tokens (`ya29...`) and OAuth error payloads match this shape.
+ */
+const bearerTokenSchema = z.string().regex(/^[\x21-\x7e]+$/);
+
+const serviceAccountOptionsSchema = z.object({
+  clientEmail: z.email(),
+  privateKeyPem: z.string().min(1),
+  scopes: z.array(z.string().min(1)).min(1),
+  fetch: z.custom<GcpFetch>(value => typeof value === 'function').optional(),
+  now: z.custom<() => number>(value => typeof value === 'function').optional(),
+});
+
+export type ServiceAccountJwtTokenSourceOptions = {
+  clientEmail: string;
+  /** PKCS#8 PEM. The caller keeps it in Infisical and never logs it. */
+  privateKeyPem: string | Buffer;
+  scopes: readonly string[];
+  fetch?: GcpFetch;
+  /** Test seam; production uses `Date.now`. */
+  now?: () => number;
+};
+
+const tokenResponseSchema = z.object({
+  access_token: bearerTokenSchema,
+  expires_in: z.number().positive(),
+});
+
+function describeIssues(error: z.ZodError): string {
+  return error.issues
+    .map(issue => `${issue.path.map(String).join('.')}: ${issue.message}`)
+    .join('; ');
+}
+
+function createAssertion(
+  clientEmail: string,
+  privateKeyPem: string,
+  scopes: readonly string[],
+  issuedAtSeconds: number
+): string {
+  const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+  const claims = Buffer.from(
+    JSON.stringify({
+      iss: clientEmail,
+      scope: scopes.join(' '),
+      aud: OAUTH_TOKEN_URL,
+      iat: issuedAtSeconds,
+      exp: issuedAtSeconds + JWT_LIFETIME_SECONDS,
+    })
+  ).toString('base64url');
+  const signingInput = `${header}.${claims}`;
+
+  const signer = createSign('RSA-SHA256');
+  signer.update(signingInput);
+  signer.end();
+  let signature: Buffer;
+  try {
+    signature = signer.sign(privateKeyPem);
+  } catch {
+    throw new GcpKmsAuthError('Service account key could not sign the token assertion');
+  }
+  return `${signingInput}.${signature.toString('base64url')}`;
+}
+
+/**
+ * A short-lived OAuth2 access token for one service account.
+ *
+ * The JWT assertion is signed locally with RS256; only the assertion reaches
+ * Google. A failed exchange caches nothing, so the next call retries it. A
+ * successful token is reused until the expiry margin.
+ */
+export function createServiceAccountJwtTokenSource(
+  options: ServiceAccountJwtTokenSourceOptions
+): GcpAccessTokenSource {
+  const parsed = serviceAccountOptionsSchema.safeParse({
+    ...options,
+    privateKeyPem:
+      typeof options.privateKeyPem === 'string'
+        ? options.privateKeyPem
+        : options.privateKeyPem.toString('utf8'),
+  });
+  if (!parsed.success) {
+    throw new GcpKmsConfigurationError(
+      `Invalid service account token source options: ${describeIssues(parsed.error)}`
+    );
+  }
+
+  const { clientEmail, privateKeyPem, scopes } = parsed.data;
+  const fetchImpl = parsed.data.fetch ?? fetch;
+  const now = parsed.data.now ?? Date.now;
+
+  let cached: GcpAccessToken | undefined;
+  let inflight: Promise<GcpAccessToken> | undefined;
+
+  async function exchange(): Promise<GcpAccessToken> {
+    const issuedAtSeconds = Math.floor(now() / 1000);
+    const assertion = createAssertion(clientEmail, privateKeyPem, scopes, issuedAtSeconds);
+
+    let response: Response;
+    try {
+      response = await fetchImpl(OAUTH_TOKEN_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Accept: 'application/json',
+        },
+        body: new URLSearchParams({
+          grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+          assertion,
+        }),
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      });
+    } catch {
+      throw new GcpKmsAuthError('Service account token exchange did not complete');
+    }
+
+    if (!response.ok) {
+      throw new GcpKmsAuthError('Service account token exchange failed', response.status);
+    }
+
+    let payload: z.infer<typeof tokenResponseSchema>;
+    try {
+      payload = tokenResponseSchema.parse(await response.json());
+    } catch {
+      throw new GcpKmsAuthError('Service account token exchange returned an unusable response');
+    }
+
+    const expiresAt = now() + payload.expires_in * 1000;
+    if (!Number.isFinite(expiresAt) || expiresAt <= now()) {
+      throw new GcpKmsAuthError('Service account token exchange returned an expired token');
+    }
+    return { accessToken: payload.access_token, expiresAt };
+  }
+
+  return async () => {
+    if (cached && cached.expiresAt - EXPIRY_MARGIN_MS > now()) return cached;
+    if (inflight) return inflight;
+
+    const pending = exchange().then(
+      token => {
+        cached = token;
+        inflight = undefined;
+        return token;
+      },
+      error => {
+        inflight = undefined;
+        throw error;
+      }
+    );
+    inflight = pending;
+    return pending;
+  };
+}
+
+export type VercelWifTokenMinter = (options: {
+  serviceAccountEmail: string;
+  scopes: string[];
+}) => Promise<GcpAccessToken>;
+
+export type VercelWifAccessTokenSourceOptions = {
+  serviceAccountEmail: string;
+  /**
+   * `mintVercelWifAccessToken` from `apps/web/src/lib/gcp/vercel-wif-auth.ts`.
+   * Injected so this package does not import `@vercel/oidc` or `server-only`.
+   */
+  mint: VercelWifTokenMinter;
+};
+
+/**
+ * Wrap the Web deployment's proven Vercel OIDC -> WIF token minter as a token
+ * source. The minter owns the OIDC exchange, STS exchange, impersonation, and
+ * its own access-token cache; this adapter only pins the Cloud KMS scope and
+ * rejects a token that is not safe to send.
+ */
+export function createVercelWifAccessTokenSource(
+  options: VercelWifAccessTokenSourceOptions
+): GcpAccessTokenSource {
+  if (typeof options.mint !== 'function') {
+    throw new GcpKmsConfigurationError('Vercel WIF token minter is required');
+  }
+  const serviceAccountEmail = z.email().safeParse(options.serviceAccountEmail);
+  if (!serviceAccountEmail.success) {
+    throw new GcpKmsConfigurationError('Vercel WIF service account email is invalid');
+  }
+
+  return async () => {
+    const token = await options.mint({
+      serviceAccountEmail: serviceAccountEmail.data,
+      scopes: [GCP_CLOUD_PLATFORM_SCOPE],
+    });
+    const parsed = z
+      .object({ accessToken: bearerTokenSchema, expiresAt: z.number().int().positive() })
+      .safeParse(token);
+    if (!parsed.success) {
+      throw new GcpKmsAuthError('Vercel WIF token source returned an unusable access token');
+    }
+    return parsed.data;
+  };
+}

@@ -400,7 +400,9 @@ const ACCOUNT_API = {
  * A first-party scope of a Kilo service that no PAT carries and no delegated token carries: any
  * user unless `orgRoles` limits it to the members of the bound organization, no step-up, not
  * privileged, 10 minutes unless `lifetimeSeconds` says less. A `staffList` names the people who
- * may hold it instead of a user class; a privileged scope always needs a passkey step-up.
+ * may hold it instead of a user class. A privileged scope needs a passkey step-up at this mint,
+ * unless the Web action that alone mints it binds a target-bound step-up itself
+ * (`UTS_RECOVERY_CLEAR_SCOPE`).
  */
 function firstPartyScope(
   audience: string,
@@ -545,14 +547,15 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     privileged: true,
   }),
   // The credential-recovery clear (0051): the staff action that lifts one account's quarantine
-  // after an authority sync refused to prove its credentials. Same shape as the signing-key
-  // removal — a passkey step-up, a staff list, a per-browser-session mint — and
-  // `POST /internal/recovery/clear` admits it for the `web` workload alone.
+  // after an authority sync refused to prove its credentials. A staff list, a per-browser-session
+  // mint, and `POST /internal/recovery/clear` admits it for the `web` workload alone. No UTS
+  // step-up: the Web repair binds its own target-bound passkey step-up to the exact account before
+  // it mints this token, and the route still re-reads the live session, the staff list and the
+  // account's revocation state.
   [UTS_RECOVERY_CLEAR_SCOPE]: firstPartyScope(UTS_ACCOUNT_AUDIENCE, [BFF], {
     requiresSession: true,
     lifetimeSeconds: 300,
     staffList: UTS_KEYS_STAFF_LIST,
-    stepUp: true,
     privileged: true,
   }),
   [KILO_API_PROFILE_READ_SCOPE]: {

@@ -5908,6 +5908,110 @@ describe('kilo-auto/efficient classifier billing', () => {
     expect(ctx.user_byok).toBe(false);
   });
 
+  describe('with the owner’s Kilo-credits fallback setting off', () => {
+    const REFUSAL: Awaited<ReturnType<typeof getProvider>> = {
+      kind: 'byok-kilo-credits-fallback-refused',
+      reasons: [{ route: 'byok-key', provider_id: 'anthropic', reason: 'unreadable-credential' }],
+    };
+    const kiloRoute = providerResult({
+      provider,
+      userByok: null,
+      isFree: false,
+      bypassAccessCheck: false,
+    });
+
+    /**
+     * Routing as `getProvider` decides it for a model whose BYOK key cannot serve: it falls back
+     * to Kilo's route only when the request may, and refuses otherwise.
+     */
+    function byokKeyCannotServe() {
+      mockedGetProvider.mockImplementation(async input =>
+        input.autoModel || input.byokKiloCreditsFallback ? kiloRoute : REFUSAL
+      );
+    }
+
+    function efficientDecision() {
+      mockedFetchEfficientAutoDecision.mockResolvedValue({
+        decision: {
+          model: 'anthropic/claude-haiku-4',
+          taskType: 'implementation',
+          subtaskType: 'feature_development',
+          source: 'benchmark',
+          tableVersion: 'v1',
+          sticky: false,
+        },
+        costUsd: 0,
+        routingUsage: NO_ROUTING_USAGE,
+      });
+    }
+
+    beforeEach(() => {
+      mockedGetUserFromAuth.mockResolvedValue({
+        user: {
+          id: 'user-123',
+          google_user_email: 'test@example.com',
+          microdollars_used: 0,
+          byok_kilo_credits_fallback: false,
+        } as User,
+        authFailedResponse: null,
+        organizationId: undefined,
+      });
+      byokKeyCannotServe();
+    });
+
+    it.each(['kilo-auto/efficient', 'kilo-auto/frontier'])(
+      'serves %s on Kilo’s route when the model it picks has a BYOK key that cannot serve',
+      async model => {
+        efficientDecision();
+
+        const response = await handleLlmProxyRequest(makeRequest(makeBody(model)));
+
+        expect(response.status).toBe(200);
+        expect(mockedGetProvider).toHaveBeenCalledTimes(1);
+        expect(mockedGetProvider).toHaveBeenCalledWith(
+          expect.objectContaining({
+            requestedModel: 'anthropic/claude-haiku-4',
+            byokKiloCreditsFallback: false,
+            autoModel: true,
+          })
+        );
+        expect(mockedUpstreamRequest).toHaveBeenCalledTimes(1);
+      }
+    );
+
+    it('refuses a direct request for the same model', async () => {
+      const response = await handleLlmProxyRequest(
+        makeRequest(makeBody('anthropic/claude-haiku-4'))
+      );
+      const body = (await response.json()) as { error_type: string; message: string };
+
+      expect(response.status).toBe(503);
+      expect(body.error_type).toBe('temporarily_unavailable');
+      expect(body.message).toContain('The BYOK key for anthropic could not be decrypted.');
+      expect(body.message).toContain('Falling back to Kilo credits is off');
+      expect(mockedGetProvider).toHaveBeenCalledWith(
+        expect.objectContaining({
+          requestedModel: 'anthropic/claude-haiku-4',
+          byokKiloCreditsFallback: false,
+          autoModel: false,
+        })
+      );
+      expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+    });
+
+    it('treats a direct request as a direct one even after the auto model of an earlier request', async () => {
+      efficientDecision();
+      expect(
+        (await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/efficient')))).status
+      ).toBe(200);
+
+      const direct = await handleLlmProxyRequest(makeRequest(makeBody('anthropic/claude-haiku-4')));
+
+      expect(direct.status).toBe(503);
+      expect(mockedUpstreamRequest).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('skips the paid classifier and does not bill for unauthenticated requests', async () => {
     // Unauthenticated: efficient resolves to a paid model and is rejected, so
     // the classifier must not run (no Kilo-funded spend with no user to bill).
@@ -6958,6 +7062,20 @@ describe('custom routers and signed auto decisions', () => {
         auto_model: 'kilo-auto/custom/mine',
         requested_model: haiku,
       });
+    });
+
+    it('lets a custom router’s pick fall back to Kilo credits, but not a direct request for it', async () => {
+      const routed = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/custom/mine')));
+      expect(routed.status).toBe(200);
+      expect(mockedGetProvider).toHaveBeenLastCalledWith(
+        expect.objectContaining({ requestedModel: haiku, autoModel: true })
+      );
+
+      const direct = await handleLlmProxyRequest(makeRequest(makeBody(haiku)));
+      expect(direct.status).toBe(200);
+      expect(mockedGetProvider).toHaveBeenLastCalledWith(
+        expect.objectContaining({ requestedModel: haiku, autoModel: false })
+      );
     });
 
     it('forwards the stored pool, not a definition supplied in the request body', async () => {

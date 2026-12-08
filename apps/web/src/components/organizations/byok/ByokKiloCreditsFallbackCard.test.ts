@@ -64,7 +64,7 @@ describe('ByokKiloCreditsFallbackCardView', () => {
 
   it('notes that models with no BYOK route, or only turned-off ones, always use Kilo credits', () => {
     expect(render().text).toContain(
-      'Requests for models with no BYOK route, or whose keys and connections are all turned off, always use Kilo credits.'
+      'Requests for models with no BYOK route, or whose keys and connections are all turned off, always use Kilo credits. Auto models always fall back to Kilo credits.'
     );
   });
 

@@ -22,6 +22,7 @@ import {
   capitalize,
   isKiloCreditsFallbackAttempt,
   isPartnerFailover,
+  kiloCreditsFallbackBecause,
   partnerInferenceProviderOf,
   partnerName,
   resultOfFinalAttempt,
@@ -176,9 +177,11 @@ function failoverStopLabels(stopReason: string | undefined): { title: string; de
 function FailoverNote({
   attempts,
   partnerInferenceProvider,
+  fallbackSource,
 }: {
   attempts: RequestLogByokFailoverAttempt[];
   partnerInferenceProvider: string | undefined;
+  fallbackSource: string | undefined;
 }) {
   if (isPartnerFailover(attempts)) {
     return (
@@ -193,8 +196,8 @@ function FailoverNote({
     return (
       <p className="text-muted-foreground text-xs">
         {failed === 1 ? 'The BYOK route failed' : `${failed} BYOK routes failed`} before this
-        attempt, so the request fell back to Kilo credits because falling back is on for this
-        organization. See BYOK failover.
+        attempt, so the request fell back to Kilo credits because{' '}
+        {kiloCreditsFallbackBecause(fallbackSource)}. See BYOK failover.
       </p>
     );
   }
@@ -243,8 +246,9 @@ function ResultNode({ routing }: { routing: RequestLogRoutingDetails }) {
             Every BYOK route and the Kilo credits fallback failed
           </span>
           <p className="text-muted-foreground text-xs">
-            The last error was returned. The request fell back to Kilo credits because falling back
-            is on for this organization. See BYOK failover.
+            The last error was returned. The request fell back to Kilo credits because{' '}
+            {kiloCreditsFallbackBecause(routing.byok_kilo_credits_fallback_source)}. See BYOK
+            failover.
           </p>
         </FlowNode>
       );
@@ -280,7 +284,11 @@ function ResultNode({ routing }: { routing: RequestLogRoutingDetails }) {
         </p>
       )}
       {finalAttempt && (
-        <FailoverNote attempts={attempts} partnerInferenceProvider={partnerInferenceProvider} />
+        <FailoverNote
+          attempts={attempts}
+          partnerInferenceProvider={partnerInferenceProvider}
+          fallbackSource={routing.byok_kilo_credits_fallback_source}
+        />
       )}
     </FlowNode>
   );
@@ -309,7 +317,10 @@ export function RoutingDecisionFlow({ routing }: { routing: RequestLogRoutingDet
   return (
     <ol className="flex flex-col" aria-label="Provider selection steps">
       {steps.map((step, index) => {
-        const described = describeStep(step, { failedOver: failedOverTo });
+        const described = describeStep(step, {
+          failedOver: failedOverTo,
+          fallbackSource: routing.byok_kilo_credits_fallback_source,
+        });
         return (
           <FlowNode
             key={`${step.step}-${index}`}

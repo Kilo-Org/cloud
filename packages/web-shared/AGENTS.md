@@ -137,8 +137,9 @@ Deliberate limitations until users ask:
 
 `byok/kilo-credits-fallback.ts` resolves the owner's setting from rows the request already
 loads. Off, a request that an enabled BYOK route (key, ChatGPT, Claude billing) was configured
-for but could not serve is refused; on, it continues on Kilo's route. Routes the owner turned off
-do not count, and failover between the owner's own routes ignores the setting.
+for but could not serve is refused; on, it continues on Kilo's route. Auto-model requests always
+may fall back. Routes the owner turned off do not count, and failover between the owner's own
+routes ignores the setting.
 
 ## Providers Kilo does not route to
 

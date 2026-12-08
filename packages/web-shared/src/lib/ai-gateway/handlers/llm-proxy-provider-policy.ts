@@ -246,6 +246,8 @@ export async function resolveProviderAndPolicy(
     onDecision: decision => input.providerMetadataCapture?.captureRoutingDecision(decision),
     loadStoredByokKeys: input.loadStoredByokKeys,
     byokKiloCreditsFallback,
+    // An auto model always may fall back; see `GetProviderInput.autoModel`.
+    autoModel: modelResolution.kind === 'routed',
   });
   if (getProviderResult.kind === 'chatgpt-reconnect') {
     // The person's enabled ChatGPT connection is terminally dead. Fail readably

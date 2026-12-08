@@ -390,7 +390,20 @@ function describeUnservableReason(reason: RequestLogKiloCreditsFallbackReason): 
   return `${reason.route}: ${reason.reason}`;
 }
 
-function describeKiloCreditsFallback(step: RequestLogRoutingStep): DescribedStep {
+/**
+ * The clause that says why falling back to Kilo credits was allowed, for "because ...". Records
+ * written before auto models were exempt carry no source and read as the organization's setting.
+ */
+export function kiloCreditsFallbackBecause(source: string | undefined): string {
+  return source === 'auto-model'
+    ? 'auto models always fall back to Kilo credits'
+    : 'falling back is on for this organization';
+}
+
+function describeKiloCreditsFallback(
+  step: RequestLogRoutingStep,
+  fallbackSource: string | undefined
+): DescribedStep {
   const reasons = (step.reasons ?? []).map(describeUnservableReason);
   const cause = `BYOK could not serve this request${reasons.length > 0 ? `: ${reasons.join('; ')}` : ''}.`;
   if (step.outcome === 'refused') {
@@ -402,7 +415,10 @@ function describeKiloCreditsFallback(step: RequestLogRoutingStep): DescribedStep
   }
   return {
     title: 'Kilo credits fallback',
-    detail: `${cause} The organization allows falling back to Kilo credits, so it continued on Kilo's route.`,
+    detail:
+      fallbackSource === 'auto-model'
+        ? `${cause} The request names an auto model, which always falls back to Kilo credits, so it continued on Kilo's route.`
+        : `${cause} The organization allows falling back to Kilo credits, so it continued on Kilo's route.`,
     tone: 'info',
   };
 }
@@ -450,7 +466,14 @@ type FailedOver = boolean | 'kilo-credits';
 
 export function describeStep(
   step: RequestLogRoutingStep,
-  { failedOver = false }: { failedOver?: FailedOver } = {}
+  {
+    failedOver = false,
+    fallbackSource,
+  }: {
+    failedOver?: FailedOver;
+    /** Why falling back to Kilo credits was allowed, from the routing record. */
+    fallbackSource?: string;
+  } = {}
 ): DescribedStep {
   const tone = toneOf(step.outcome);
   switch (step.step) {
@@ -500,7 +523,7 @@ export function describeStep(
     case 'partner':
       return { title: 'Direct provider', detail: describePartnerSkip(step), tone };
     case 'kilo-credits-fallback':
-      return describeKiloCreditsFallback(step);
+      return describeKiloCreditsFallback(step, fallbackSource);
     case 'kilo':
       return { title: 'Kilo credits', detail: describeKilo(step), tone };
     default:

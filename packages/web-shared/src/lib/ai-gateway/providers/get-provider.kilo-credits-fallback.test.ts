@@ -157,6 +157,8 @@ type Run = {
   requestedModel?: string;
   user?: User | ReturnType<typeof createAnonymousContext>;
   organizationId?: string;
+  /** The request named an auto model, which picked the requested model. */
+  autoModel?: boolean;
 };
 
 type Routed = { result: GetProviderResult; decision: ProviderRoutingDecision };
@@ -168,6 +170,7 @@ async function run({
   requestedModel = MODEL,
   user,
   organizationId,
+  autoModel,
 }: Run): Promise<Routed> {
   const decisions: ProviderRoutingDecision[] = [];
   const result = await getProvider(
@@ -177,6 +180,7 @@ async function run({
       user: user ?? (await insertTestUser()),
       organizationId,
       byokKiloCreditsFallback: fallback,
+      ...(autoModel !== undefined && { autoModel }),
       loadStoredByokKeys: async () => storedKeys(keys),
       onDecision: decision => decisions.push(decision),
     })
@@ -1204,12 +1208,250 @@ describe('the Kilo route appended after BYOK routes', () => {
   });
 });
 
+describe('a request that names an auto model', () => {
+  const providerSettings = [
+    { route: 'byok-key', provider_id: 'vercel-ai-gateway', reason: 'provider-settings' },
+  ];
+
+  function excludeVercel() {
+    jest
+      .mocked(getModelGatewayUserByokProviders)
+      .mockResolvedValue(['vercel-ai-gateway', 'openrouter']);
+    jest.mocked(canRouteToVercel).mockResolvedValue(false);
+    jest.mocked(shouldRouteToVercel).mockResolvedValue(false);
+  }
+
+  test('falls back for a key that cannot serve although the owner’s setting is off, and records why', async () => {
+    excludeVercel();
+    const keys = [{ providerId: 'vercel-ai-gateway' as const }];
+
+    const direct = await run({ fallback: false, keys });
+    expect(direct.result).toEqual(refused(...providerSettings));
+
+    const auto = await run({ fallback: false, keys, autoModel: true });
+    await expectKiloOnly(auto);
+    expect(fallbackSteps(auto)).toEqual([
+      { step: 'kilo-credits-fallback', outcome: 'fell-back', reasons: providerSettings },
+    ]);
+    expect(auto.decision.steps.slice(-2)).toEqual([
+      expect.objectContaining({ step: 'kilo-credits-fallback' }),
+      expect.objectContaining({ step: 'kilo', outcome: 'selected' }),
+    ]);
+    expect(auto.decision.byok_kilo_credits_fallback).toBe(true);
+    expect(auto.decision.byok_kilo_credits_fallback_source).toBe('auto-model');
+    expect(auto.decision.result).toMatchObject({ route: 'kilo', payer: 'kilo' });
+  });
+
+  test.each([
+    ['every serving key unreadable', [{ providerId: 'moonshotai' as const, unreadable: true }]],
+    ['a key whose resolution throws', [{ providerId: 'moonshotai' as const, throws: true }]],
+  ])('falls back with %s', async (_label, keys) => {
+    const auto = await run({ fallback: false, keys, autoModel: true });
+
+    await expectKiloOnly(auto);
+    expect(fallbackSteps(auto)).toHaveLength(1);
+    expect(fallbackSteps(auto)[0]).toMatchObject({ outcome: 'fell-back' });
+  });
+
+  test('falls back for a key that serves the model only over another API', async () => {
+    jest
+      .mocked(findDirectByokCatalogModels)
+      .mockResolvedValue([catalogModel('synthetic', ['chat_completions'])]);
+    const keys = [{ providerId: 'synthetic' as const, catalogMode: true }];
+
+    const direct = await run({ fallback: false, api: 'responses', keys });
+    expect(direct.result).toMatchObject({ kind: 'direct-byok-unsupported-api-kind' });
+
+    const auto = await run({ fallback: false, api: 'responses', keys, autoModel: true });
+    await expectKiloOnly(auto);
+    expect(fallbackSteps(auto)).toEqual([
+      {
+        step: 'kilo-credits-fallback',
+        outcome: 'fell-back',
+        reasons: [{ route: 'byok-key', provider_id: 'synthetic', reason: 'unsupported-api-kind' }],
+      },
+    ]);
+  });
+
+  test('falls back for a provider model id whose key is unreadable', async () => {
+    jest.mocked(getDirectByokModel).mockResolvedValue({
+      provider: catalogModel('synthetic', ['chat_completions']).provider,
+      model: {
+        id: 'hf:moonshotai/Kimi-K2.6',
+        name: 'Kimi',
+        context_length: 1,
+        max_completion_tokens: 1,
+      },
+    });
+    const keys = [{ providerId: 'synthetic' as const, unreadable: true }];
+
+    const direct = await run({ fallback: false, requestedModel: DIRECT_MODEL, keys });
+    expect(direct.result).toEqual({ kind: 'byok-key-unreadable' });
+
+    const auto = await run({
+      fallback: false,
+      requestedModel: DIRECT_MODEL,
+      keys,
+      autoModel: true,
+    });
+    await expectKiloOnly(auto);
+    expect(fallbackSteps(auto)).toEqual([
+      {
+        step: 'kilo-credits-fallback',
+        outcome: 'fell-back',
+        reasons: [
+          { route: 'direct-byok-model', provider_id: 'synthetic', reason: 'unreadable-credential' },
+        ],
+      },
+    ]);
+  });
+
+  test.each([
+    ['not-connected', { kind: 'unservable', reason: 'not-connected' }],
+    ['reconnect', { kind: 'reconnect', message: 'Reconnect ChatGPT' }],
+    ['unreadable', { kind: 'unreadable' }],
+  ] as const)('falls back for a ChatGPT connection that is %s', async (_label, chatGpt) => {
+    jest.mocked(checkOpenAiChatGptByok).mockResolvedValue(chatGpt);
+
+    const direct = await run({ fallback: false, api: 'responses' });
+    expect(direct.result.kind).not.toBe('provider');
+
+    const auto = await run({ fallback: false, api: 'responses', autoModel: true });
+    await expectKiloOnly(auto);
+    expect(fallbackSteps(auto)).toHaveLength(1);
+    expect(fallbackSteps(auto)[0]).toMatchObject({ outcome: 'fell-back' });
+  });
+
+  test.each(['unavailable', 'reconnect'] as const)(
+    'falls back for a Claude link that is %s',
+    async kind => {
+      jest.mocked(checkClaudeBilling).mockResolvedValue({ kind, message: 'No' });
+
+      expect((await run({ fallback: false })).result.kind).not.toBe('provider');
+
+      const auto = await run({ fallback: false, autoModel: true });
+      await expectKiloOnly(auto);
+      expect(fallbackSteps(auto)).toEqual([
+        {
+          step: 'kilo-credits-fallback',
+          outcome: 'fell-back',
+          reasons: [{ route: 'claude-billing', reason: kind }],
+        },
+      ]);
+    }
+  );
+
+  test('appends Kilo’s route to every serving BYOK route, only for an auto model', async () => {
+    const twoKeys: KeyFixture[] = [
+      { providerId: 'moonshotai', priority: 0 },
+      { providerId: 'anthropic', priority: 1 },
+    ];
+    const direct = await resolvedRoutes((await run({ fallback: false, keys: twoKeys })).result);
+    expect(direct).toHaveLength(2);
+
+    const auto = await resolvedRoutes(
+      (await run({ fallback: false, keys: twoKeys, autoModel: true })).result
+    );
+    expect(auto).toHaveLength(3);
+    expect(auto.at(-1)).toMatchObject({
+      userByok: null,
+      kiloCreditsFallback: true,
+      bypassAccessCheck: false,
+    });
+    expect(auto.slice(0, 2).some(route => route?.kiloCreditsFallback)).toBe(false);
+
+    jest.mocked(checkOpenAiChatGptByok).mockResolvedValue({
+      kind: 'provider',
+      provider: { ...OPENROUTER, type: 'openai-chatgpt' },
+      userByok: null,
+      bypassAccessCheck: false,
+      skipBalanceCheck: true,
+    });
+    const chatGpt = await resolvedRoutes(
+      (await run({ fallback: false, api: 'responses', autoModel: true })).result
+    );
+    expect(chatGpt.map(route => route?.provider.type)).toEqual([
+      'openai-chatgpt',
+      expect.stringMatching(/^(vercel|openrouter)$/),
+    ]);
+    expect(chatGpt[1]?.kiloCreditsFallback).toBe(true);
+  });
+
+  test.each([false, true])(
+    'does not change a request without BYOK trouble (falling back %s)',
+    async fallback => {
+      const noKeys = await run({ fallback, autoModel: true });
+      await expectKiloOnly(noKeys);
+      expect(fallbackSteps(noKeys)).toEqual([]);
+
+      const disabled = await run({
+        fallback,
+        autoModel: true,
+        keys: [{ providerId: 'moonshotai', isEnabled: false }],
+      });
+      await expectKiloOnly(disabled);
+      expect(fallbackSteps(disabled)).toEqual([]);
+    }
+  );
+
+  test('still fails over between BYOK keys before reaching Kilo', async () => {
+    const routes = await resolvedRoutes(
+      (
+        await run({
+          fallback: false,
+          autoModel: true,
+          keys: [
+            { providerId: 'moonshotai', priority: 0, unreadable: true },
+            { providerId: 'anthropic', priority: 1 },
+          ],
+        })
+      ).result
+    );
+
+    expect(routes[0]?.userByok?.[0]?.providerId).toBe('anthropic');
+    expect(routes.at(-1)?.kiloCreditsFallback).toBe(true);
+  });
+
+  test('is ignored for an anonymous caller, who has no BYOK', async () => {
+    const { decision, result } = await run({
+      fallback: false,
+      autoModel: true,
+      user: createAnonymousContext('127.0.0.1'),
+    });
+
+    expect(result.kind).toBe('provider');
+    expect(decision).not.toHaveProperty('byok_kilo_credits_fallback');
+    expect(decision).not.toHaveProperty('byok_kilo_credits_fallback_source');
+  });
+});
+
 describe('the decision record', () => {
   test.each([false, true])('records the owner’s setting (%s)', async fallback => {
     const { decision } = await run({ fallback });
 
     expect(decision.byok_kilo_credits_fallback).toBe(fallback);
+    expect(decision.byok_kilo_credits_fallback_source).toBe('setting');
   });
+
+  test.each([false, true])(
+    'records the setting as the source of a direct request, even with autoModel false (%s)',
+    async fallback => {
+      const { decision } = await run({ fallback, autoModel: false });
+
+      expect(decision.byok_kilo_credits_fallback).toBe(fallback);
+      expect(decision.byok_kilo_credits_fallback_source).toBe('setting');
+    }
+  );
+
+  test.each([false, true])(
+    'records an auto model as the source, with falling back allowed (setting %s)',
+    async fallback => {
+      const { decision } = await run({ fallback, autoModel: true });
+
+      expect(decision.byok_kilo_credits_fallback).toBe(true);
+      expect(decision.byok_kilo_credits_fallback_source).toBe('auto-model');
+    }
+  );
 
   test('records the setting for an organization request', async () => {
     const user = await insertTestUser();

@@ -6,6 +6,7 @@ import {
   describeStep,
   describeUnsentResult,
   gatewayName,
+  kiloCreditsFallbackBecause,
   rejectedResultLabel,
   resultOfFinalAttempt,
 } from './routing-labels';
@@ -288,6 +289,28 @@ describe('describeStep for the Kilo credits fallback', () => {
     });
   });
 
+  test('says an auto model always falls back to Kilo credits', () => {
+    expect(
+      describeStep(
+        { step: 'kilo-credits-fallback', outcome: 'fell-back', reasons },
+        { fallbackSource: 'auto-model' }
+      )
+    ).toEqual({
+      title: 'Kilo credits fallback',
+      detail: `${cause} The request names an auto model, which always falls back to Kilo credits, so it continued on Kilo's route.`,
+      tone: 'info',
+    });
+  });
+
+  test('keeps the setting wording for the setting source', () => {
+    expect(
+      describeStep(
+        { step: 'kilo-credits-fallback', outcome: 'fell-back', reasons },
+        { fallbackSource: 'setting' }
+      ).detail
+    ).toContain('The organization allows falling back to Kilo credits');
+  });
+
   test('says the request failed without Kilo credits when falling back is off', () => {
     expect(describeStep({ step: 'kilo-credits-fallback', outcome: 'refused', reasons })).toEqual({
       title: 'Kilo credits fallback',
@@ -367,6 +390,16 @@ describe('rejectedResultLabel for the Kilo credits fallback', () => {
     expect(rejectedResultLabel({ kind: 'byok-kilo-credits-fallback-refused' })).toBe(
       'Rejected: BYOK could not serve the request and falling back to Kilo credits is off'
     );
+  });
+});
+
+describe('kiloCreditsFallbackBecause', () => {
+  test.each([
+    ['auto-model', 'auto models always fall back to Kilo credits'],
+    ['setting', 'falling back is on for this organization'],
+    [undefined, 'falling back is on for this organization'],
+  ])('explains source %s', (source, because) => {
+    expect(kiloCreditsFallbackBecause(source)).toBe(because);
   });
 });
 

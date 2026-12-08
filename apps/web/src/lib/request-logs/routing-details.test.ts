@@ -626,6 +626,28 @@ describe('parseRoutingDetails for the Kilo credits fallback', () => {
     ).toBeUndefined();
   });
 
+  test.each(['setting', 'auto-model'])('keeps the %s source of the setting', source => {
+    expect(
+      parseRoutingDetails(
+        fallbackRecord({
+          byok_kilo_credits_fallback: true,
+          byok_kilo_credits_fallback_source: source,
+        })
+      )?.byok_kilo_credits_fallback_source
+    ).toBe(source);
+  });
+
+  test('reads a record without the source, or with an unreadable one, as having none', () => {
+    expect(
+      parseRoutingDetails(fallbackRecord({ byok_kilo_credits_fallback: true }))
+        ?.byok_kilo_credits_fallback_source
+    ).toBeUndefined();
+    expect(
+      parseRoutingDetails(fallbackRecord({ byok_kilo_credits_fallback_source: 7 }))
+        ?.byok_kilo_credits_fallback_source
+    ).toBeUndefined();
+  });
+
   test.each(['fell-back', 'refused'])('keeps the reasons of a %s step', outcome => {
     const reasons = [
       { route: 'byok-key', provider_id: 'anthropic', reason: 'unreadable-credential' },

@@ -100,6 +100,8 @@ const AiProviderMetadataRecordSchema = z.object({
   owner_type: z.string().nullable().catch(null),
   /** The fall-back-to-Kilo-credits setting as the request applied it; absent on older records. */
   byok_kilo_credits_fallback: optionalBoolean,
+  /** Why falling back was allowed: the owner's `setting` or an `auto-model` request. */
+  byok_kilo_credits_fallback_source: optionalString,
   steps: lenientArray(RoutingStepSchema),
   byok_candidates: lenientArray(ByokCandidateSchema),
   result: RoutingResultSchema.nullable().catch(null),

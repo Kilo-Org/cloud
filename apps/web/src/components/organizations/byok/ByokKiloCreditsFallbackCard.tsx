@@ -27,7 +27,7 @@ export function kiloCreditsFallbackDescription(enabled: boolean, isOrganization:
 }
 
 export const KILO_CREDITS_FALLBACK_SCOPE_NOTE =
-  'Requests for models with no BYOK route, or whose keys and connections are all turned off, always use Kilo credits.';
+  'Requests for models with no BYOK route, or whose keys and connections are all turned off, always use Kilo credits. Auto models always fall back to Kilo credits.';
 
 export type ByokKiloCreditsFallbackCardViewProps = {
   /** `undefined` while the setting loads. */

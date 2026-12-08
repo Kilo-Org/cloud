@@ -447,6 +447,60 @@ const kiloCreditsFallbackDetails: RequestLogDetails = {
   },
 };
 
+const kiloCreditsFallbackAutoModelDetails: RequestLogDetails = {
+  request: {
+    ...request,
+    model: 'gpt-5.2',
+    requested_model: 'kilo-auto/balanced',
+    provider: 'vercel',
+    inference_provider: 'OpenAI',
+    cache_write_tokens: 0,
+    finish_reason: 'stop',
+    api_kind: 'responses',
+    auto_model: 'openai/gpt-5.2',
+  },
+  metadata: {
+    status: 'available',
+    routing: {
+      requested_model: 'kilo-auto/balanced',
+      api_kind: 'responses',
+      owner_type: 'organization',
+      byok_kilo_credits_fallback: true,
+      byok_kilo_credits_fallback_source: 'auto-model',
+      steps: [
+        { step: 'custom-llm', outcome: 'skipped', reason: 'no-match' },
+        { step: 'direct-byok-model', outcome: 'skipped', reason: 'no-match' },
+        { step: 'chatgpt', outcome: 'skipped', reason: 'refresh-failed' },
+        { step: 'byok-key', outcome: 'skipped', reason: 'no-candidates' },
+        {
+          step: 'kilo-credits-fallback',
+          outcome: 'fell-back',
+          reasons: [{ route: 'chatgpt', reason: 'refresh-failed' }],
+        },
+        {
+          step: 'kilo',
+          outcome: 'selected',
+          gateway: 'vercel',
+          bounded_spending: false,
+          kilo_ignored_providers: [],
+        },
+      ],
+      byok_candidates: [],
+      result: {
+        kind: 'provider',
+        route: 'kilo',
+        provider_type: 'vercel',
+        byok_provider_ids: [],
+        payer: 'kilo',
+        is_free: false,
+      },
+      enkrypt: null,
+      enkrypt_output: null,
+      byok_failover_attempts: [],
+    },
+  },
+};
+
 const kiloCreditsFallbackRefusedDetails: RequestLogDetails = {
   request: {
     ...request,
@@ -1100,5 +1154,19 @@ export const KiloCreditsUpstreamFallback: Story = {
       generation_time_ms: 1_187,
     },
     details: kiloCreditsUpstreamFallbackDetails,
+  },
+};
+
+export const KiloCreditsFallbackAutoModel: Story = {
+  args: {
+    row: {
+      ...row,
+      model: 'kilo-auto/balanced',
+      provider: 'OpenAI',
+      is_user_byok: false,
+      cost_microdollars: 18_420,
+      cache_hit_tokens: 0,
+    },
+    details: kiloCreditsFallbackAutoModelDetails,
   },
 };

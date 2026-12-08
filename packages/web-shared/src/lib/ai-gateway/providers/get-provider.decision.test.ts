@@ -499,6 +499,7 @@ describe('getProvider routing decision', () => {
       api_kind: 'chat_completions',
       owner_type: 'user',
       byok_kilo_credits_fallback: false,
+      byok_kilo_credits_fallback_source: 'setting',
       steps: [
         NO_CUSTOM_LLM,
         NO_DIRECT_BYOK_MODEL,
@@ -738,6 +739,7 @@ describe('getProvider routing decision', () => {
       api_kind: 'responses',
       owner_type: 'user',
       byok_kilo_credits_fallback: false,
+      byok_kilo_credits_fallback_source: 'setting',
       steps: [NO_CUSTOM_LLM, NO_DIRECT_BYOK_MODEL, { step: 'chatgpt', outcome: 'selected' }],
       byok_candidates: [candidate('vercel-byok', 'moonshotai', 0, 'unreached')],
       result: {
@@ -798,6 +800,7 @@ describe('getProvider routing decision', () => {
       api_kind: 'chat_completions',
       owner_type: 'organization',
       byok_kilo_credits_fallback: false,
+      byok_kilo_credits_fallback_source: 'setting',
       steps: [
         NO_CUSTOM_LLM,
         NO_DIRECT_BYOK_MODEL,

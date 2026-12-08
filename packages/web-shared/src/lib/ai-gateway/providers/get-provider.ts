@@ -724,6 +724,11 @@ export type GetProviderInput = {
    * (`resolveByokKiloCreditsFallback`). Ignored for anonymous callers, who have no BYOK.
    */
   byokKiloCreditsFallback: boolean;
+  /**
+   * The request named an auto model, which picked `requestedModel`. Its caller left the choice of
+   * model to Kilo and pays Kilo credits for that choice anyway, so falling back is always allowed.
+   */
+  autoModel?: boolean;
 };
 
 /** The model a request is served and billed as, and that model's free class. */
@@ -737,7 +742,10 @@ export async function getProvider(input: GetProviderInput): Promise<GetProviderR
     owner_type: isAnonymousContext(user) ? 'anonymous' : organizationId ? 'organization' : 'user',
     ...(isAnonymousContext(user)
       ? {}
-      : { byok_kilo_credits_fallback: input.byokKiloCreditsFallback }),
+      : {
+          byok_kilo_credits_fallback: input.autoModel === true || input.byokKiloCreditsFallback,
+          byok_kilo_credits_fallback_source: input.autoModel ? 'auto-model' : 'setting',
+        }),
   });
   // The free class belongs to the model that is served and billed, which a `~` alias names by its target.
   const servedModel = await resolveOpenRouterModelAlias(input.requestedModel);
@@ -855,7 +863,7 @@ async function selectProvider(
     return kiloRouteFor(input, requestedModel, isFree);
   }
   const fallback = createKiloCreditsFallback(
-    !isAnonymousContext(user) && input.byokKiloCreditsFallback,
+    !isAnonymousContext(user) && (input.autoModel === true || input.byokKiloCreditsFallback),
     decision
   );
   if (model.kind === 'direct-byok-model') {

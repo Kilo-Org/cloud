@@ -343,6 +343,11 @@ const ProviderRoutingDecisionSchema = z.object({
    * it. Absent for anonymous requests and for records written before the setting existed.
    */
   byok_kilo_credits_fallback: z.boolean().optional(),
+  /**
+   * Why falling back was allowed or not: the owner's `setting`, or an `auto-model` request, which
+   * always may fall back. Absent on records written before auto models were exempt.
+   */
+  byok_kilo_credits_fallback_source: z.enum(['setting', 'auto-model']).optional(),
   steps: z.array(RoutingDecisionStepSchema),
   byok_candidates: z.array(RoutingDecisionByokCandidateSchema),
   result: RoutingDecisionResultSchema,
@@ -446,7 +451,11 @@ function payerOf(route: SelectedRoute): Payer {
 export function createRoutingDecisionRecorder(
   request: Pick<
     ProviderRoutingDecision,
-    'requested_model' | 'api_kind' | 'owner_type' | 'byok_kilo_credits_fallback'
+    | 'requested_model'
+    | 'api_kind'
+    | 'owner_type'
+    | 'byok_kilo_credits_fallback'
+    | 'byok_kilo_credits_fallback_source'
   >
 ) {
   const steps: RoutingDecisionStep[] = [];

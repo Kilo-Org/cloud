@@ -598,4 +598,86 @@ describe('RoutingSections Kilo credits fallback', () => {
     expect(text).toContain('Kilo credits were not used. See BYOK failover.');
     expect(text).toContain('Failover never uses Kilo credits.');
   });
+
+  it('says an auto model always falls back at the routing stage', () => {
+    const text =
+      render(
+        fallbackRouting({
+          byok_kilo_credits_fallback: true,
+          byok_kilo_credits_fallback_source: 'auto-model',
+          steps: [
+            {
+              step: 'kilo-credits-fallback',
+              outcome: 'fell-back',
+              reasons: [{ route: 'chatgpt', reason: 'refresh-failed' }],
+            },
+            kiloStep,
+          ],
+          result: kiloResult,
+        })
+      ).body.textContent ?? '';
+
+    expect(text).toContain(
+      "The request names an auto model, which always falls back to Kilo credits, so it continued on Kilo's route."
+    );
+    expect(text).not.toContain('The organization allows falling back');
+    expect(text).toContain('Paid by: Kilo credits');
+  });
+
+  it('says an auto model always falls back after the BYOK route failed upstream', () => {
+    const document = render({
+      ...routing([byokFailed, kiloServed]),
+      byok_kilo_credits_fallback: true,
+      byok_kilo_credits_fallback_source: 'auto-model',
+    });
+
+    const text = document.body.textContent ?? '';
+    expect(text).toContain(
+      'so the request fell back to Kilo credits because auto models always fall back to Kilo credits.'
+    );
+    expect(text).toContain(
+      'Every BYOK route failed, so Kilo then fell back to Kilo credits because auto models always fall back to Kilo credits.'
+    );
+    expect(text).not.toContain('falling back is on for this organization');
+  });
+
+  it('says an auto model always falls back when the Kilo attempt failed too', () => {
+    const text =
+      render({
+        ...routing([byokFailed, { ...kiloServed, outcome: 'failed', status: 503 }]),
+        byok_kilo_credits_fallback: true,
+        byok_kilo_credits_fallback_source: 'auto-model',
+      }).body.textContent ?? '';
+
+    expect(text).toContain('because auto models always fall back to Kilo credits.');
+    expect(text).not.toContain('falling back is on for this organization');
+  });
+
+  it('keeps the setting wording for the setting source', () => {
+    const text =
+      render({
+        ...routing([byokFailed, kiloServed]),
+        byok_kilo_credits_fallback: true,
+        byok_kilo_credits_fallback_source: 'setting',
+      }).body.textContent ?? '';
+
+    expect(text).toContain('because falling back is on for this organization');
+    expect(text).not.toContain('auto models');
+  });
+
+  it('says an auto model falls back even when this request did not use it', () => {
+    const text =
+      render({
+        ...routing([
+          byokFailed,
+          { ...byokFailed, outcome: 'failed', stop_reason: 'budget-exhausted' },
+        ]),
+        byok_kilo_credits_fallback: true,
+        byok_kilo_credits_fallback_source: 'auto-model',
+      }).body.textContent ?? '';
+
+    expect(text).toContain(
+      'Auto models always fall back to Kilo credits, but this request did not use it.'
+    );
+  });
 });

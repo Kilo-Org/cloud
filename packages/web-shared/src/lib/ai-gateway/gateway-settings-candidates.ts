@@ -62,13 +62,16 @@ export type GatewaySettingsRouting = {
   loadStoredByokKeys: (() => Promise<StoredByokKeys>) | null;
 };
 
+/** The routing a single candidate's check needs: the caller matters only to its connections. */
+type CandidateRouting = Omit<GatewaySettingsRouting, 'caller'>;
+
 /**
  * Whether Kilo's route serves the model under the gateway settings: only Vercel may, under the
  * provider settings the request would route with, and only pinned to the region when one is set.
  * Extend this when another upstream can serve those requests.
  */
 async function kiloRouteServes(
-  routing: GatewaySettingsRouting,
+  routing: CandidateRouting,
   model: string,
   provider: OpenRouterProviderConfig | undefined
 ): Promise<boolean> {
@@ -82,10 +85,7 @@ async function kiloRouteServes(
  * `kiloRouteServes`), or else one of the caller's keys, which the settings exempt (see
  * `getGatewaySettingsRefusal`).
  */
-async function isCatalogModelServable(
-  routing: GatewaySettingsRouting,
-  model: string
-): Promise<boolean> {
+async function isCatalogModelServable(routing: CandidateRouting, model: string): Promise<boolean> {
   const { policy, loadStoredByokKeys } = routing;
   const access = await resolveModelProviderAccess({
     model,
@@ -134,10 +134,7 @@ async function isCatalogModelServable(
  * provider model id the caller's key serves is the caller's own route, and with no usable key it
  * fails whatever the settings, so only a catalog-mode key's rewrite to a catalog id matters.
  */
-async function isCandidateServable(
-  routing: GatewaySettingsRouting,
-  modelId: string
-): Promise<boolean> {
+async function isCandidateServable(routing: CandidateRouting, modelId: string): Promise<boolean> {
   const { loadStoredByokKeys } = routing;
   const requested = await classifyRequestedModel(
     modelId,
@@ -180,6 +177,23 @@ export async function gatewaySettingsIneligibleCandidates(
   if (ineligible.length === 0 || !routing.loadStoredByokKeys) return ineligible;
   const servedByConnection = await candidatesServedByConnection(routing, ineligible);
   return ineligible.filter(modelId => !servedByConnection.has(modelId));
+}
+
+/**
+ * The candidates no route Kilo pays for can serve under the gateway settings. Unlike
+ * `gatewaySettingsIneligibleCandidates`, it ignores the caller's keys and connections, for callers
+ * that already know which candidates those serve.
+ */
+export async function kiloRouteIneligibleCandidates(
+  routing: Omit<GatewaySettingsRouting, 'caller' | 'loadStoredByokKeys'>,
+  candidateIds: ReadonlyArray<string>
+): Promise<string[]> {
+  const candidates = [...new Set(candidateIds.filter(id => !isVirtualAutoModelId(id)))];
+  const kiloRouting: CandidateRouting = { ...routing, loadStoredByokKeys: null };
+  const servable = await Promise.all(
+    candidates.map(modelId => isCandidateServable(kiloRouting, modelId))
+  );
+  return candidates.filter((_modelId, index) => !servable[index]);
 }
 
 /**

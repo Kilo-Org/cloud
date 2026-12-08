@@ -8,6 +8,7 @@ import {
   type UtsFixture,
 } from '@kilocode/worker-uts-auth/testing';
 import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
+import type * as OrganizationSsoModule from '@kilocode/worker-utils/organization-sso';
 import {
   clearSecretCacheForTest,
   signKiloToken,
@@ -17,6 +18,7 @@ import {
   SESSION_INGEST_AUDIENCE,
   SESSION_INGEST_USER_DELETION_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE } from '@kilocode/uts-contracts';
 import {
   issueRuntimeProxyAttestation,
   RUNTIME_PROXY_ATTESTATION_HEADER,
@@ -24,6 +26,7 @@ import {
 
 import {
   kiloJwtAuthMiddleware,
+  selectUtsActiveSessionsRoute,
   selectUtsCliRoute,
   selectUtsDiffRoute,
   selectUtsUserRoute,
@@ -44,6 +47,12 @@ const dbState = vi.hoisted(() => ({
   downstreamCalls: 0,
 }));
 const getWorkerDbMock = vi.hoisted(() => vi.fn());
+const admitsInteractiveOrganizationCredential = vi.hoisted(() => vi.fn());
+
+vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
+  ...(await importOriginal<typeof OrganizationSsoModule>()),
+  admitsInteractiveOrganizationCredential,
+}));
 
 vi.mock('@kilocode/db/client', () => ({
   getWorkerDb: getWorkerDbMock.mockImplementation(() => ({
@@ -168,6 +177,7 @@ function makeApp() {
     selectUtsUserRoute('connect')
   );
   app.on('GET', '/api/instances/active', selectUtsUserRoute('instances'));
+  app.on('GET', '/api/sessions/active', selectUtsActiveSessionsRoute());
   app.on('GET', '/api/user/cli', selectUtsCliRoute());
   app.use('/api/*', kiloJwtAuthMiddleware);
   app.get('/api/me', c => {
@@ -184,6 +194,7 @@ function makeApp() {
     dbState.downstreamCalls++;
     return c.json({ user_id: c.get('user_id'), instances: [] });
   });
+  app.get('/api/sessions/active', c => c.json({ user_id: c.get('user_id') }));
   app.get('/api/session/:sessionId/diff', c => {
     dbState.downstreamCalls++;
     return c.json({ user_id: c.get('user_id'), userBearer: c.get('userBearer') ?? null });
@@ -344,6 +355,7 @@ describe('kiloJwtAuthMiddleware', () => {
     dbState.queries = 0;
     dbState.downstreamCalls = 0;
     getWorkerDbMock.mockClear();
+    admitsInteractiveOrganizationCredential.mockReset().mockResolvedValue(true);
   });
 
   it('keeps the legacy verifier for a legacy bearer on the active-sessions read', async () => {
@@ -495,6 +507,49 @@ describe('kiloJwtAuthMiddleware', () => {
     expect(unavailable.headers.get('Retry-After')).toBe('5');
     expect(dbState.downstreamCalls).toBe(5);
     expect(legacySecret).not.toHaveBeenCalled();
+  });
+
+  it('enforces the organization SSO policy on an interactive organization token', async () => {
+    const fixture = await (connectFixture ??= createUtsFixture('production'));
+    const env: TestEnv = {
+      ...makeEnv(null),
+      NEXTAUTH_SECRET_PROD: { get: async () => TEST_JWT_SECRET },
+      WORKER_ENV: 'production',
+      UTS_FEED: fixture.feed,
+    };
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const claims = {
+      aud: SESSION_INGEST_AUDIENCE,
+      sub: 'usr_123',
+      scope: SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE,
+      client_id: 'kilo-web',
+      org: organizationId,
+    };
+    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
+
+    admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    const refused = await request(await fixture.mint(claims), {
+      env,
+      path: '/api/sessions/active',
+    }).response;
+    expect(refused.status).toBe(403);
+    expect(refused.headers.get('cache-control')).toBe('no-store');
+    expect(await refused.json()).toEqual({ success: false, error: 'sso_required' });
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId,
+      amr: undefined,
+    });
+
+    admitsInteractiveOrganizationCredential.mockResolvedValue(true);
+    const admitted = await request(await fixture.mint({ ...claims, amr: ['sso'] }), {
+      env,
+      path: '/api/sessions/active',
+    }).response;
+    expect(admitted.status).toBe(200);
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenLastCalledWith(expect.anything(), {
+      organizationId,
+      amr: ['sso'],
+    });
   });
 
   it.each(['/api/user/web-ticket', '/api/user/web-subscription-ticket'])(

@@ -28,6 +28,8 @@ import {
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { isKiloUserCredentialPepperCurrent } from '@kilocode/worker-utils/kilo-token-pepper';
 import { findEffectiveOrganizationMemberRole } from '@kilocode/worker-utils/organization-membership';
+import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
+import { isInteractiveUserUtsGrant } from '@kilocode/uts-contracts';
 import type { UtsUserGate } from '@kilocode/worker-uts-auth';
 import * as z from 'zod';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
@@ -207,6 +209,30 @@ export async function authenticateCaller(
     });
     if (organizationRole === null) {
       throw new CustomRouterError('forbidden', 'Not a member of the organization');
+    }
+    // An interactive user token answers to the organization's live SSO policy. A workload or
+    // delegated token keeps its grant-based admission.
+    if (credential.kind === 'uts' && isInteractiveUserUtsGrant(credential.claims)) {
+      let admitted: boolean;
+      try {
+        admitted = await admitsInteractiveOrganizationCredential(db, {
+          organizationId,
+          amr: credential.claims.amr,
+        });
+      } catch (error) {
+        console.warn(
+          JSON.stringify({
+            event: 'auto_routing_sso_policy_read_failed',
+            ...formatError(error),
+          })
+        );
+        throw new CustomRouterError(
+          'internal_error',
+          'Account checks are temporarily unavailable',
+          DEPENDENCY_RETRY_AFTER_SECONDS
+        );
+      }
+      if (!admitted) throw new CustomRouterError('forbidden', 'Access denied');
     }
   }
 

@@ -388,9 +388,21 @@ export async function decideGatewayUtsAccess(
     return insufficientScope('client_not_allowed');
   }
   if (claims.exp - claims.iat > scopeEntry.maxLifetimeSeconds) return insufficientScope('lifetime');
-  if (cimd) return { kind: 'uts-cimd', subject, organizationId: org } as const;
+  if (cimd) {
+    return {
+      kind: 'uts-cimd',
+      subject,
+      organizationId: org,
+      interactiveSso: { amr: claims.amr },
+    } as const;
+  }
   if (actor === null && org !== null) {
     return { kind: 'refused', status: 403, error: 'org_mismatch', reason: 'org_in_token' } as const;
   }
-  return { kind: 'uts', subject, ...(org === null ? {} : { boundOrganizationId: org }) } as const;
+  return {
+    kind: 'uts',
+    subject,
+    ...(org === null ? {} : { boundOrganizationId: org }),
+    interactiveSso: { amr: claims.amr },
+  } as const;
 }

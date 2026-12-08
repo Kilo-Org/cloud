@@ -14,6 +14,8 @@
     "./code-review": "./src/code-review/index.ts",
     "./organizations": "./src/organizations/index.ts",
     "./organizations/model-access-providers": "./src/organizations/model-access-providers.ts",
+    "./organizations/sso-domain": "./src/organizations/sso-domain.ts",
+    "./organizations/sso-policy": "./src/organizations/sso-policy.ts",
     "./platforms": "./src/platforms.ts",
     "./universal-links": "./src/universal-links/index.ts",
     "./opencode": "./src/opencode.ts",

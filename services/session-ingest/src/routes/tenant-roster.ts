@@ -2,8 +2,9 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { getWorkerDb } from '@kilocode/db/client';
 import { extractBearerToken, hasEffectiveOrganizationAccess } from '@kilocode/worker-utils';
-import { KILO_CLI_CLIENT_ID } from '@kilocode/uts-contracts';
+import { KILO_CLI_CLIENT_ID, isInteractiveUserUtsGrant } from '@kilocode/uts-contracts';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
+import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
 import { getTenantConnection, ROSTER_GRANT_HEADER } from '../dos/TenantConnectionDO';
 import type { Env } from '../env';
 import { requestContext } from '../request-context';
@@ -56,6 +57,16 @@ export const tenantRosterApi = new Hono<{ Bindings: Env }>().get(
         }))
       ) {
         return c.json({ error: 'Unauthorized' }, 403);
+      }
+      if (
+        organizationId !== null &&
+        isInteractiveUserUtsGrant(claims) &&
+        !(await admitsInteractiveOrganizationCredential(getWorkerDb(connectionString), {
+          organizationId,
+          amr: claims.amr,
+        }))
+      ) {
+        return c.json({ error: 'sso_required' }, 403);
       }
     } catch {
       return c.json({ error: 'Roster unavailable' }, 503, { 'retry-after': '5' });

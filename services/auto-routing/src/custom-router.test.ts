@@ -23,6 +23,7 @@ import type * as WorkerUtilsModule from '@kilocode/worker-utils';
 import type * as AccountAccessModule from '@kilocode/worker-utils/account-access';
 import type { OrganizationMemberBalanceRow } from '@kilocode/worker-utils/account-access';
 import type * as OrganizationMembershipModule from '@kilocode/worker-utils/organization-membership';
+import type * as OrganizationSsoModule from '@kilocode/worker-utils/organization-sso';
 import type { UsageRecordRequest } from '@kilocode/usage-contracts';
 import {
   BUNDLE_REVALIDATE_AFTER_SECONDS,
@@ -59,6 +60,7 @@ const findServingCustomRouter = vi.hoisted(() => vi.fn());
 const findCustomRouterById = vi.hoisted(() => vi.fn());
 const classifyNormalizedInput = vi.hoisted(() => vi.fn());
 const findEffectiveOrganizationMemberRole = vi.hoisted(() => vi.fn());
+const admitsInteractiveOrganizationCredential = vi.hoisted(() => vi.fn());
 const findOrganizationMemberBalanceRow = vi.hoisted(() => vi.fn());
 const capabilityRows = vi.hoisted(
   () =>
@@ -110,6 +112,11 @@ vi.mock('@kilocode/worker-utils/account-access', async importOriginal => ({
 vi.mock('@kilocode/worker-utils/organization-membership', async importOriginal => ({
   ...(await importOriginal<typeof OrganizationMembershipModule>()),
   findEffectiveOrganizationMemberRole,
+}));
+
+vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
+  ...(await importOriginal<typeof OrganizationSsoModule>()),
+  admitsInteractiveOrganizationCredential,
 }));
 
 vi.mock('@kilocode/worker-utils', async importOriginal => {
@@ -523,6 +530,7 @@ beforeEach(() => {
   });
   findCustomRouterById.mockReset().mockResolvedValue(customRouter());
   findEffectiveOrganizationMemberRole.mockReset().mockResolvedValue('member');
+  admitsInteractiveOrganizationCredential.mockReset().mockResolvedValue(true);
   findOrganizationMemberBalanceRow.mockReset().mockResolvedValue(memberBalanceRow());
   classifyNormalizedInput.mockReset().mockResolvedValue({
     cost: 0.000002,
@@ -2424,6 +2432,52 @@ describe('custom router user bearer acceptance', () => {
     });
     const verified = await verifyAutoDecision(decisionId, DECISION_SECRET, Date.now());
     expect(verified.ok && verified.payload.organizationId).toBe(ORG_ID);
+  });
+
+  it('refuses an interactive organization token the live SSO policy does not admit', async () => {
+    admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    const res = await post(
+      CUSTOM_ROUTER_DECIDE_PATH,
+      decideBody({ model: 'kilo-auto/custom/org/team' }),
+      {
+        authorization: `Bearer ${await utsToken({ org: ORG_ID })}`,
+        'X-KiloCode-OrganizationId': ORG_ID,
+      },
+      utsEnv()
+    );
+    expect(res.status).toBe(403);
+    expect(await errorResponse(res)).toEqual({
+      error: { code: 'forbidden', message: 'Access denied' },
+    });
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: ORG_ID,
+      amr: undefined,
+    });
+    expect(findServingCustomRouter).not.toHaveBeenCalled();
+  });
+
+  it('admits an interactive organization token that signed in through SSO', async () => {
+    admitsInteractiveOrganizationCredential.mockResolvedValue(true);
+    await decisionOf(
+      await post(
+        CUSTOM_ROUTER_DECIDE_PATH,
+        decideBody({ model: 'kilo-auto/custom/org/team' }),
+        {
+          authorization: `Bearer ${await utsToken({ org: ORG_ID, amr: ['sso'] })}`,
+          'X-KiloCode-OrganizationId': ORG_ID,
+        },
+        utsEnv()
+      )
+    );
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: ORG_ID,
+      amr: ['sso'],
+    });
+    expect(findServingCustomRouter).toHaveBeenLastCalledWith(
+      expect.anything(),
+      { type: 'org', id: ORG_ID },
+      'team'
+    );
   });
 
   it('bills an organization eval upload to the organization on a UTS token', async () => {

@@ -13,6 +13,7 @@ import {
   type FixtureClaims,
 } from '@kilocode/worker-uts-auth/testing';
 import type * as ValidateKiloTokenModule from '../validate-kilo-token.js';
+import type * as OrganizationSsoModule from '@kilocode/worker-utils/organization-sso';
 import type { HonoContext } from '../hono-context.js';
 import type { Env } from '../types.js';
 import { hostedCliAuth } from './hosted-cli-auth.js';
@@ -31,6 +32,12 @@ vi.mock('../validate-kilo-token.js', async () => {
 });
 
 vi.mock('@kilocode/worker-utils/kilo-token-auth', () => ({ findKiloUserPepper: vi.fn() }));
+
+const admitsInteractiveOrganizationCredential = vi.hoisted(() => vi.fn());
+vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
+  ...(await importOriginal<typeof OrganizationSsoModule>()),
+  admitsInteractiveOrganizationCredential,
+}));
 
 vi.mock('../logger.js', () => {
   const logger = {
@@ -67,6 +74,10 @@ const utsFixture = createUtsFixture();
 const { validateKiloToken } = await import('../validate-kilo-token.js');
 const { logger } = await import('../logger.js');
 const fixture = utsFixture;
+
+beforeEach(() => {
+  admitsInteractiveOrganizationCredential.mockReset().mockResolvedValue(true);
+});
 
 describe('authMiddleware', () => {
   beforeEach(() => {
@@ -833,6 +844,41 @@ describe('UTS session-reader admission', () => {
     expect(response.status).toBe(403);
     expect(findKiloUserPepper).not.toHaveBeenCalled();
     expect(validateKiloToken).not.toHaveBeenCalled();
+  });
+
+  it('refuses an interactive organization read the live SSO policy does not admit', async () => {
+    const organization = '11111111-1111-4111-8111-111111111111';
+    admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    const token = await mint({ org: organization });
+    const { response } = await request(token, {
+      headers: { 'x-kilocode-organizationid': organization },
+    });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({
+      error: { message: 'Session access denied' },
+    });
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: organization,
+      amr: undefined,
+    });
+  });
+
+  it('admits an interactive organization read that signed in through SSO', async () => {
+    const organization = '11111111-1111-4111-8111-111111111111';
+    const token = await mint({ org: organization, amr: ['sso'] });
+    const { response } = await request(token, {
+      headers: { 'x-kilocode-organizationid': organization },
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      scoped: claims.sub,
+      organization,
+      hasToken: false,
+    });
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: organization,
+      amr: ['sso'],
+    });
   });
 
   it('refuses a personal token when the request names an organization', async () => {

@@ -156,3 +156,39 @@ export const UtsAccessTokenClaimsSchema = z
     'a decision binding belongs exactly to the secret-crud approve scope'
   );
 export type UtsAccessTokenClaims = z.infer<typeof UtsAccessTokenClaimsSchema>;
+
+/**
+ * The claims that mark a non-interactive grant. A delegated, bot, CI, benchmark, workflow,
+ * sandbox or automation token carries at least one of them; an interactive user token carries
+ * none.
+ */
+type InteractiveGrantClaims = {
+  act?: unknown;
+  req?: unknown;
+  bot_user?: unknown;
+  workflow_grant?: unknown;
+  sandbox_grant?: unknown;
+  automation_runtime?: unknown;
+};
+
+/**
+ * Whether a verified UTS access token is an interactive user grant: a person acting in their own
+ * browser session, with no delegation hop, workload request, bot identity, workflow, sandbox or
+ * automation runtime. Only these tokens answer to the organization's live SSO policy; every
+ * workload token keeps its own grant-based admission.
+ */
+export function isInteractiveUserUtsGrant(claims: InteractiveGrantClaims): boolean {
+  return (
+    claims.act === undefined &&
+    claims.req === undefined &&
+    claims.bot_user === undefined &&
+    claims.workflow_grant === undefined &&
+    claims.sandbox_grant === undefined &&
+    claims.automation_runtime === undefined
+  );
+}
+
+/** Whether an `amr` claim records the SSO sign-in an SSO-required organization demands. */
+export function amrSatisfiesSso(amr: readonly string[] | undefined): boolean {
+  return amr?.includes('sso') === true;
+}

@@ -4,11 +4,14 @@ import { decodeJwt } from 'jose';
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 import { extractBearerToken } from '@kilocode/worker-utils';
+import { getWorkerDb } from '@kilocode/db/client';
+import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import {
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  isInteractiveUserUtsGrant,
   orgPendingInteractionsGrant,
 } from '@kilocode/uts-contracts';
 import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
@@ -848,6 +851,31 @@ export const authMiddleware = createMiddleware<HonoContext>(
               'Invalid or expired token',
               procedureName ?? undefined
             );
+          }
+          // An interactive user token acting for an organization answers to that organization's
+          // live SSO policy. Personal routes, and the runtime and bot grants admitted before this
+          // block, are unaffected.
+          if (org !== null && isInteractiveUserUtsGrant(decision.claims)) {
+            let admitted: boolean;
+            try {
+              admitted = await admitsInteractiveOrganizationCredential(
+                getWorkerDb(c.env.HYPERDRIVE.connectionString, { statement_timeout: 2_000 }),
+                { organizationId: org, amr: decision.claims.amr }
+              );
+            } catch {
+              return buildTrpcErrorResponse(
+                503,
+                'Authentication is temporarily unavailable',
+                procedureName ?? undefined
+              );
+            }
+            if (!admitted) {
+              return buildTrpcErrorResponse(
+                403,
+                'Session access denied',
+                procedureName ?? undefined
+              );
+            }
           }
           if (offersRead) {
             if (org === null) {

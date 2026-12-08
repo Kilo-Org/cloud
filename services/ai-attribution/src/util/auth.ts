@@ -4,7 +4,10 @@ import { getWorkerDb } from '@kilocode/db/client';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { AI_ATTRIBUTION_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { verifyKiloTokenForResource } from '@kilocode/worker-utils/kilo-token-policy';
-import { ProtectedResourceMetadataSchema } from '@kilocode/uts-contracts';
+import {
+  ProtectedResourceMetadataSchema,
+  isInteractiveUserUtsGrant,
+} from '@kilocode/uts-contracts';
 import {
   createUtsUserGate,
   type UtsFeedBinding,
@@ -202,6 +205,8 @@ export function createAuthMiddleware(
         c.set('user_id', decision.caller.userId);
         c.set('organization_id', organizationId);
         c.set('token_pepper', undefined);
+        c.set('uts_amr', decision.claims.amr);
+        c.set('uts_interactive', isInteractiveUserUtsGrant(decision.claims));
         if (presented !== null) c.set('token', presented);
 
         logger.info('Request authenticated', {
@@ -257,7 +262,13 @@ export function createIdentityMiddleware(
     const organizationId = c.get('organization_id');
     const claims: AttributionIdentityClaims =
       credential === 'uts'
-        ? { credential, kiloUserId, organizationId }
+        ? {
+            credential,
+            kiloUserId,
+            organizationId,
+            amr: c.get('uts_amr'),
+            interactive: c.get('uts_interactive') === true,
+          }
         : {
             credential,
             kiloUserId,
@@ -284,6 +295,9 @@ export function createIdentityMiddleware(
       logger.warn('Attribution identity refused', { ...loggedClaims, reason: verdict.refusal });
       if (verdict.refusal === 'credential_stale') {
         return c.json({ success: false, error: 'Invalid or expired token' }, 401);
+      }
+      if (verdict.refusal === 'sso_required') {
+        return c.json({ success: false, error: 'sso_required' }, 403);
       }
       return c.json({ success: false, error: 'Access denied' }, 403);
     }

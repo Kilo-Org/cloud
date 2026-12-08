@@ -1,6 +1,6 @@
 import { getWorkOsClient } from '@/lib/workos';
 import { organization_sso_domains, organizations } from '@kilocode/db/schema';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import { type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
 import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
@@ -9,7 +9,7 @@ const ORGANIZATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 /** The provider calls run inside the move's transaction, so each one gets a short budget. */
 const WORKOS_BUDGET = { timeout: 5_000, maxRetries: 0 } as const;
 
-export type LinkWorkosRefusal = 'previous_org_requires_sso' | 'target_missing';
+export type LinkWorkosRefusal = 'previous_org_requires_sso' | 'target_missing' | 'binding_conflict';
 
 export class LinkWorkosRefused extends Error {
   constructor(
@@ -21,11 +21,17 @@ export class LinkWorkosRefused extends Error {
   }
 }
 
-type OrganizationRow = { id: string; domains: string[]; deleted_at: string | null };
+type OrganizationRow = {
+  id: string;
+  domains: string[];
+  deleted_at: string | null;
+  external_org_id: string | null;
+};
 
 function organizationColumns() {
   return {
     id: organizations.id,
+    external_org_id: organizations.external_org_id,
     domains: sql<
       string[]
     >`COALESCE((SELECT array_agg(${organization_sso_domains.domain}) FROM ${organization_sso_domains} WHERE ${organization_sso_domains.organization_id} = ${organizations.id}), '{}'::text[])`,
@@ -80,6 +86,26 @@ function refuseSsoRequired(livePredecessors: readonly OrganizationRow[]) {
 }
 
 /**
+ * The binding is unique over live organizations, so only the target and the predecessor this move
+ * empties can hold it. A live holder that also keeps SSO domains already refused above; any other
+ * holder would either collide with the target or lose a binding it still needs.
+ */
+function refuseForeignBinding(
+  holders: readonly { id: string }[],
+  workosOrgId: string,
+  targetId: string,
+  predecessorId: string | null
+) {
+  const foreign = holders.find(holder => holder.id !== targetId && holder.id !== predecessorId);
+  if (!foreign) return;
+  throw new LinkWorkosRefused(
+    'binding_conflict',
+    `Organization ${foreign.id} already holds WorkOS organization ${workosOrgId}. Clear its ` +
+      'binding before moving the WorkOS organization to another organization.'
+  );
+}
+
+/**
  * Point a WorkOS organization at an app organization.
  *
  * The WorkOS organization's externalId names its app organization, so moving it changes the SSO
@@ -120,6 +146,32 @@ export async function linkWorkos(organizationId: string, workosOrgId: string) {
           'resynced. Restore the target organization and rerun.'
       );
     refuseSsoRequired(locked.filter(row => row.id !== targetId));
+
+    const predecessorId = observedId === targetId ? null : observedId;
+    if (lockedTarget.external_org_id !== null && lockedTarget.external_org_id !== workosOrgId) {
+      throw new LinkWorkosRefused(
+        'binding_conflict',
+        `Organization ${targetId} is already linked to WorkOS organization ` +
+          `${lockedTarget.external_org_id}. Clear its binding before moving another one onto it.`
+      );
+    }
+    const holders = await tx
+      .select({ id: organizations.id })
+      .from(organizations)
+      .where(and(eq(organizations.external_org_id, workosOrgId), isNull(organizations.deleted_at)));
+    refuseForeignBinding(holders, workosOrgId, targetId, predecessorId);
+
+    // The binding is one live row per WorkOS organization: empty the predecessor before the target
+    // takes it, so a backfilled legacy binding never trips the unique index.
+    if (predecessorId !== null)
+      await tx
+        .update(organizations)
+        .set({ external_org_id: null })
+        .where(eq(organizations.id, predecessorId));
+    await tx
+      .update(organizations)
+      .set({ external_org_id: workosOrgId })
+      .where(eq(organizations.id, targetId));
 
     // Exact equality: an uppercase externalId is repaired to the canonical id.
     if (observed !== targetId)

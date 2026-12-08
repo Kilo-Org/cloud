@@ -395,6 +395,14 @@ export const organizationSsoRouter = createTRPCRouter({
           message: 'Could not confirm the SSO configuration. Try again shortly.',
         });
       }
+      if (provider !== null && provider.id !== boundWorkosOrganizationId) {
+        // The provider answered for a WorkOS organization the binding does not name, so its
+        // verified domains are not this organization's to claim.
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message: 'This organization is bound to a different WorkOS SSO organization.',
+        });
+      }
 
       const apply = async (tx: DrizzleTransaction) => {
         const [organization] = await tx

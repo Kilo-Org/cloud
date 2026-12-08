@@ -836,6 +836,32 @@ describe('organization SSO router', () => {
       await expect(readSsoDomains(target.id)).resolves.toEqual([]);
     });
 
+    test('refuses domains when the provider names a different WorkOS organization', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const domain = `mismatched-${crypto.randomUUID()}.example.com`;
+      const target = await createSsoOrganization('Mismatched Domain Organization', null);
+      await db
+        .update(organizations)
+        .set({ external_org_id: 'workos_app_binding' })
+        .where(eq(organizations.id, target.id));
+      getOrganizationByExternalId.mockResolvedValue({
+        object: 'organization',
+        id: 'workos_other_organization',
+        name: 'Other SSO Organization',
+        domains: [{ object: 'organization_domain', domain, state: 'verified' }],
+        externalId: target.id,
+      });
+      listConnections.mockResolvedValue({ data: [], listMetadata: {} });
+
+      await expect(
+        caller.organizations.sso.addSsoDomain({ organizationId: target.id, domain })
+      ).rejects.toMatchObject({
+        code: 'PRECONDITION_FAILED',
+        message: 'This organization is bound to a different WorkOS SSO organization.',
+      });
+      await expect(readSsoDomains(target.id)).resolves.toEqual([]);
+    });
+
     test('adds a domain WorkOS verified for the bound organization', async () => {
       const caller = await createSessionCallerForUser(admin.id);
       const domain = `verified-${crypto.randomUUID()}.example.com`;

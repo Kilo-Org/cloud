@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, it } from '@jest/globals';
 import type { PoolClient } from 'pg';
-import { organization_sso_domains } from '@kilocode/db/schema';
+import { organization_sso_domains, organizations } from '@kilocode/db/schema';
+import { eq } from 'drizzle-orm';
 import { cleanupDbForTest, db, pool } from '@kilocode/web-shared/lib/drizzle';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { linkWorkos } from './link-workos';
+import { linkWorkOsOrganization } from './workos-organization-link';
 
 const mockGetWorkOsClient = jest.fn<Promise<unknown>, [unknown]>();
 jest.mock('@/lib/workos', () => ({
@@ -22,6 +24,14 @@ async function seedOrganization(name: string, ssoDomain: string | null = null) {
       .insert(organization_sso_domains)
       .values({ organization_id: organization.id, domain: ssoDomain });
   return { id: organization.id, ownerId: owner.id };
+}
+
+async function bindingOf(organizationId: string) {
+  const [row] = await db
+    .select({ externalOrgId: organizations.external_org_id })
+    .from(organizations)
+    .where(eq(organizations.id, organizationId));
+  return row?.externalOrgId ?? null;
 }
 
 /** Pauses between lock probes; Postgres emits no event when a backend starts waiting. */
@@ -175,6 +185,67 @@ describe('linkWorkos', () => {
       holder.release();
     }
   }, 30_000);
+
+  it('moves a backfilled binding off the predecessor onto the target', async () => {
+    const workosOrgId = `org_workos_${crypto.randomUUID()}`;
+    const target = await seedOrganization(`Link binding ${crypto.randomUUID()}`, 'target.test');
+    const previous = await seedOrganization(`Link binding previous ${crypto.randomUUID()}`);
+    await db
+      .update(organizations)
+      .set({ external_org_id: workosOrgId })
+      .where(eq(organizations.id, previous.id));
+    mockGetOrganization.mockResolvedValue({ id: workosOrgId, externalId: previous.id });
+
+    await expect(linkWorkos(target.id, workosOrgId)).resolves.toEqual({
+      id: workosOrgId,
+      previousExternalId: previous.id,
+    });
+
+    expect(mockUpdateOrganization).toHaveBeenCalledWith({
+      organization: workosOrgId,
+      externalId: target.id,
+    });
+    await expect(bindingOf(previous.id)).resolves.toBeNull();
+    await expect(bindingOf(target.id)).resolves.toBe(workosOrgId);
+    // The reciprocal link writer the admin flow runs next would otherwise hit the unique index.
+    await expect(linkWorkOsOrganization(target.id, workosOrgId)).resolves.toBeUndefined();
+  });
+
+  it('refuses a binding another live organization holds before calling WorkOS', async () => {
+    const workosOrgId = `org_workos_${crypto.randomUUID()}`;
+    const target = await seedOrganization(`Link conflict ${crypto.randomUUID()}`);
+    const previous = await seedOrganization(`Link conflict previous ${crypto.randomUUID()}`);
+    const holder = await seedOrganization(`Link conflict holder ${crypto.randomUUID()}`);
+    await db
+      .update(organizations)
+      .set({ external_org_id: workosOrgId })
+      .where(eq(organizations.id, holder.id));
+    mockGetOrganization.mockResolvedValue({ id: workosOrgId, externalId: previous.id });
+
+    await expect(linkWorkos(target.id, workosOrgId)).rejects.toMatchObject({
+      name: 'LinkWorkosRefused',
+      reason: 'binding_conflict',
+    });
+    expect(mockUpdateOrganization).not.toHaveBeenCalled();
+    await expect(bindingOf(holder.id)).resolves.toBe(workosOrgId);
+    await expect(bindingOf(target.id)).resolves.toBeNull();
+  });
+
+  it('refuses a target already linked to another WorkOS organization', async () => {
+    const workosOrgId = `org_workos_${crypto.randomUUID()}`;
+    const target = await seedOrganization(`Link target bound ${crypto.randomUUID()}`);
+    await db
+      .update(organizations)
+      .set({ external_org_id: `org_other_${crypto.randomUUID()}` })
+      .where(eq(organizations.id, target.id));
+    mockGetOrganization.mockResolvedValue({ id: workosOrgId, externalId: null });
+
+    await expect(linkWorkos(target.id, workosOrgId)).rejects.toMatchObject({
+      name: 'LinkWorkosRefused',
+      reason: 'binding_conflict',
+    });
+    expect(mockUpdateOrganization).not.toHaveBeenCalled();
+  });
 
   it('changes nothing for an organization that no longer exists', async () => {
     await expect(linkWorkos(crypto.randomUUID(), 'org_workos_orphan')).resolves.toBeNull();

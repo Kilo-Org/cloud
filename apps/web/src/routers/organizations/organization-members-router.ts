@@ -1050,8 +1050,6 @@ export const organizationsMembersRouter = createTRPCRouter({
                 claimed_at: null,
                 next_attempt_at: null,
                 last_error: 'revoked',
-                // The revoked link is dead; drop the bearer it carried.
-                payload: sql`${external_side_effect_outbox.payload} - 'acceptInviteUrl'::text`,
               })
               .where(eq(external_side_effect_outbox.invitation_id, inviteId));
 
@@ -1135,11 +1133,16 @@ export const organizationsMembersRouter = createTRPCRouter({
           // invitation still being valid and on the row not being mid-send, so
           // a concurrent revoke or send matches zero rows — refuse rather than
           // report a queued resend that never happened.
-          const resent = await db.transaction(async tx => {
+          const conflict = () =>
+            new TRPCError({
+              code: 'CONFLICT',
+              message: 'This invitation can no longer be resent',
+            });
+          await db.transaction(async tx => {
             const token = randomUUID();
             const [rotated] = await tx
               .update(organization_invitations)
-              .set({ token: null, token_hash: hashOrganizationInviteToken(token) })
+              .set({ token, token_hash: hashOrganizationInviteToken(token) })
               .where(
                 and(
                   eq(organization_invitations.id, inviteId),
@@ -1148,15 +1151,15 @@ export const organizationsMembersRouter = createTRPCRouter({
                 )
               )
               .returning({ id: organization_invitations.id });
-            if (!rotated) return null;
-            return resetInviteEmailForResend(tx, inviteId, getAcceptInviteUrl(token));
+            if (!rotated) throw conflict();
+            // Throw inside the transaction: a null reset must roll back the
+            // rotation so the previous invite link stays valid.
+            if (
+              (await resetInviteEmailForResend(tx, inviteId, getAcceptInviteUrl(token))) === null
+            ) {
+              throw conflict();
+            }
           });
-          if (resent === null) {
-            throw new TRPCError({
-              code: 'CONFLICT',
-              message: 'This invitation can no longer be resent',
-            });
-          }
 
           return successResult({
             updated: inviteId,

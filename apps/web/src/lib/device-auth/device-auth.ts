@@ -6,7 +6,7 @@ import {
   kilocode_users,
   legacy_device_auth_issuance,
 } from '@kilocode/db/schema';
-import { eq, and, gt, isNull, isNotNull, not, sql, type SQL } from 'drizzle-orm';
+import { eq, and, gt, isNull, isNotNull, not, or, sql, type SQL } from 'drizzle-orm';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { randomInt, randomBytes } from 'node:crypto';
 import { createDeviceSessionWithCredentials } from '@/lib/auth/device-sessions';
@@ -304,7 +304,9 @@ export async function createDeviceAuthRequest(params: {
         const [inserted] = await tx
           .insert(device_auth_requests)
           .values({
-            code: null,
+            // Dual-write for the rolling release: old instances match the raw
+            // poll secret, new instances match the digest. Phase 2 stops writing it.
+            code: deviceSecret,
             user_code: userCode,
             device_code_hash: deviceCodeHash,
             status: 'pending',

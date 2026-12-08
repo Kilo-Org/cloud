@@ -1467,7 +1467,7 @@ describe('Organizations', () => {
       expect(uuidRegex.test(invitation.token)).toBe(true);
     });
 
-    test('persists only the token digest and hands the raw token to the caller', async () => {
+    test('persists the raw token with its digest for the rolling release', async () => {
       const owner = await insertTestUser();
       const organization = await createOrganization('Digest Only Org', owner.id);
 
@@ -1481,7 +1481,9 @@ describe('Organizations', () => {
       const stored = await db.query.organization_invitations.findFirst({
         where: eq(organization_invitations.id, invitation.id),
       });
-      expect(stored?.token).toBeNull();
+      // Phase 1 dual-writes the raw token so an instance that predates the
+      // digest lookup can still accept the invitation.
+      expect(stored?.token).toBe(invitation.token);
       expect(stored?.token_hash).toBe(hashOrganizationInviteToken(invitation.token));
       expect(stored?.token_hash).not.toBe(invitation.token);
     });
@@ -2498,11 +2500,9 @@ describe('Organizations', () => {
 
         expect(pendingInvitations.every(member => member.status === 'invited')).toBe(true);
         expect(pendingInvitations.every(member => member.email !== '')).toBe(true);
-        // Invitations persist only the token digest, so the list carries no
-        // accept secret; the invite mutation returns the URL once.
-        expect(pendingInvitations.every(member => !('inviteToken' in member))).toBe(true);
+        expect(pendingInvitations.every(member => 'inviteToken' in member)).toBe(true);
         expect(pendingInvitations.every(member => 'inviteId' in member)).toBe(true);
-        expect(pendingInvitations.every(member => !('inviteUrl' in member))).toBe(true);
+        expect(pendingInvitations.every(member => 'inviteUrl' in member)).toBe(true);
 
         const allRoles = result.map(member => member.role).sort();
         expect(allRoles).toEqual(['member', 'owner', 'owner', 'owner']);
@@ -2715,9 +2715,9 @@ describe('Organizations', () => {
             expect('id' in member && member.id !== '').toBe(true);
             expect('name' in member && member.name !== '').toBe(true);
           } else if (member.status === 'invited') {
+            expect('inviteToken' in member).toBe(true);
             expect('inviteId' in member).toBe(true);
-            expect('inviteToken' in member).toBe(false);
-            expect('inviteUrl' in member).toBe(false);
+            expect('inviteUrl' in member).toBe(true);
           }
         });
       });
@@ -2745,6 +2745,32 @@ describe('Organizations', () => {
           expect(result.organizationId).toBe(organization.id);
           expect(result.role).toBe('member');
         }
+      });
+
+      test('accepts an invitation after its token rotates and drops the previous link', async () => {
+        const owner = await insertTestUser();
+        const invitee = await insertTestUser();
+        const other = await insertTestUser();
+        const organization = await createOrganization('Rotated Invite Org', owner.id);
+        const invitation = await inviteUserToOrganization(
+          organization.id,
+          owner.id,
+          invitee.google_user_email,
+          'member'
+        );
+
+        // What `resendInvite` does atomically: a new raw token and its digest.
+        const rotated = randomUUID();
+        await db
+          .update(organization_invitations)
+          .set({ token: rotated, token_hash: hashOrganizationInviteToken(rotated) })
+          .where(eq(organization_invitations.id, invitation.id));
+
+        const stale = await acceptOrganizationInvite(other.id, invitation.token);
+        expect(stale).toEqual({ success: false, error: 'Invitation not found' });
+
+        const accepted = await acceptOrganizationInvite(invitee.id, rotated);
+        expect(accepted.success).toBe(true);
       });
 
       test('should accept valid invitation and add user to organization', async () => {

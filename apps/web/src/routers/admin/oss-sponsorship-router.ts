@@ -210,7 +210,7 @@ async function processOssRow(
           email: normalizedEmail,
           role: 'owner',
           invited_by: adminUser.id,
-          token: null,
+          token: inviteToken,
           token_hash: hashOrganizationInviteToken(inviteToken),
           expires_at: inviteExpiry.toISOString(),
         });

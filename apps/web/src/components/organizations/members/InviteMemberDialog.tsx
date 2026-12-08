@@ -112,6 +112,8 @@ export function InviteMemberDialog({
   const [email, setEmail] = useState('');
   const [role, setRole] = useState<OrganizationRole>('member');
   const [isEmailFocused, setIsEmailFocused] = useState(false);
+  /** The invite link, shown once: the member list stops carrying it after Phase 2. */
+  const [createdInviteUrl, setCreatedInviteUrl] = useState<string | null>(null);
   const posthog = usePostHog();
 
   const currentUserRole = useUserOrganizationRole();
@@ -172,10 +174,10 @@ export function InviteMemberDialog({
         role,
       },
       {
-        onSuccess: () => {
+        onSuccess: result => {
           toast.success(INVITE_SUCCESS_MESSAGE);
+          setCreatedInviteUrl(result.acceptInviteUrl);
           onMemberInvited();
-          onOpenChange(false);
           handleReset();
           // Compatibility: keep capture properties to `role` only. The old form
           // also sent the organization id and the email; do not restore it.
@@ -202,6 +204,7 @@ export function InviteMemberDialog({
 
   const handleClose = () => {
     onOpenChange(false);
+    setCreatedInviteUrl(null);
     handleReset();
   };
 
@@ -217,6 +220,29 @@ export function InviteMemberDialog({
                 : 'Send an invitation to join this team. They will receive an email with instructions to join.'}
             </DialogDescription>
           </DialogHeader>
+
+          {createdInviteUrl !== null && (
+            <div className="space-y-2 rounded-md border border-border bg-muted/40 p-3">
+              <p className="text-sm">
+                Invitation created. Share this link if the email does not arrive:
+              </p>
+              <div className="flex items-center gap-2">
+                <Input readOnly value={createdInviteUrl} aria-label="Invitation link" />
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    void navigator.clipboard.writeText(createdInviteUrl).then(
+                      () => toast.success('Invite link copied'),
+                      () => toast.error('Failed to copy invite link')
+                    );
+                  }}
+                >
+                  Copy link
+                </Button>
+              </div>
+            </div>
+          )}
 
           <div className="grid py-2">
             <div className="flex items-start gap-4">

@@ -1043,9 +1043,9 @@ export type InviteUserOptions = {
 };
 
 /**
- * The stored invitation row, with the raw accept-invite token it was created
- * with: only the digest is persisted, so the caller that builds the invite URL
- * holds the one copy of the token.
+ * The invitation row, with the raw accept-invite token it was created with:
+ * Phase 1 persists that token beside its digest, and the caller that builds the
+ * invite URL always holds a copy.
  */
 export type OrganizationInvitationWithToken = OrganizationInvitation & { token: string };
 
@@ -1095,7 +1095,9 @@ export async function inviteUserToOrganization(
         email,
         role,
         invited_by: invitingUserId,
-        token: null,
+        // Dual-write for the rolling release: old instances match the raw token,
+        // new instances match the digest. Phase 2 stops writing the raw value.
+        token,
         token_hash: hashOrganizationInviteToken(token),
         expires_at: sql`NOW() + INTERVAL '7 days'`,
         authentication_requirement: authenticationRequirement,
@@ -1193,8 +1195,8 @@ export async function getOrganizationMembers(
       role: invitation.role,
       status: 'invited' as const,
       inviteDate: invitation.inviteDate,
-      // A row created after the digest cutover has no raw token to rebuild the
-      // link from; the URL is shown once, when the invitation is created.
+      // Phase 2 stops writing the raw token, so this list can no longer rebuild
+      // the link; the invite mutation returns the URL once.
       ...(invitation.token
         ? {
             inviteToken: invitation.token,

@@ -534,11 +534,9 @@ describe('removeUserFromOrganization', () => {
           expect(result.every(member => member.status === 'invited')).toBe(true);
           expect(result.every(member => member.email !== '')).toBe(true);
           expect(result.every(member => member.inviteDate !== null)).toBe(true);
+          expect(result.every(member => 'inviteToken' in member)).toBe(true);
           expect(result.every(member => 'inviteId' in member)).toBe(true);
-          // New invitations persist only the token digest, so the member list
-          // cannot rebuild the accept URL: the invite mutation returns it once.
-          expect(result.every(member => !('inviteToken' in member))).toBe(true);
-          expect(result.every(member => !('inviteUrl' in member))).toBe(true);
+          expect(result.every(member => 'inviteUrl' in member)).toBe(true);
 
           const emails = result.map(member => member.email).sort();
           expect(emails).toEqual(['invite1@example.com', 'invite2@example.com']);

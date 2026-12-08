@@ -130,8 +130,6 @@ export async function removeUserFromOrganization(
               claimed_at: null,
               next_attempt_at: null,
               last_error: 'revoked',
-              // The removed invitation's link is dead; drop the bearer it carried.
-              payload: sql`${external_side_effect_outbox.payload} - 'acceptInviteUrl'::text`,
             })
             .where(eq(external_side_effect_outbox.invitation_id, invitation.id));
         }

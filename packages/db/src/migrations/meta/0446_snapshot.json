@@ -1,5 +1,5 @@
 {
-  "id": "074eba37-34db-4202-b427-02daa39fdf74",
+  "id": "17ead14d-d7e4-484f-9d40-3ff1b2bf4936",
   "prevId": "765af61c-58e8-4c5d-971f-2e6ca44707e7",
   "version": "7",
   "dialect": "postgresql",
@@ -29141,7 +29141,7 @@
           ],
           "isUnique": true,
           "where": "\"organization_invitations\".\"token_hash\" IS NOT NULL",
-          "concurrently": false,
+          "concurrently": true,
           "method": "btree",
           "with": {}
         },

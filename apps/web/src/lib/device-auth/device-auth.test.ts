@@ -252,7 +252,7 @@ describe('Device Auth', () => {
       }
     });
 
-    test('stores only the digest of the poll secret, never the raw value', async () => {
+    test('stores the raw poll secret and its digest for the rolling release', async () => {
       const result = await createDeviceAuthRequest({
         userAgent: 'test-agent',
         ipAddress: '127.0.0.1',
@@ -270,7 +270,7 @@ describe('Device Auth', () => {
       const request = await getDeviceAuthRequest(result.userCode);
       expect(request).toBeDefined();
       expect(request?.status).toBe('pending');
-      expect(request?.code).toBeNull();
+      expect(request?.code).toBe(result.code);
       expect(request?.user_code).toBe(result.userCode);
       expect(request?.device_code_hash).toBe(hashDeviceSecret(result.deviceCode));
       expect(request?.user_agent).toBe('test-agent');

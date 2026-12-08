@@ -4789,9 +4789,9 @@ export const organization_invitations = pgTable(
     email: text().notNull(),
     role: text().$type<OrganizationRole>().notNull(),
     invited_by: text().notNull(),
-    /** Legacy plaintext accept-invite token. New rows store only `token_hash`. */
+    /** Legacy plaintext accept-invite token, still written in Phase 1 for the rolling release. */
     token: text(),
-    /** SHA-256 hex digest of the accept-invite token a new row was created with. */
+    /** SHA-256 hex digest of the accept-invite token. */
     token_hash: text(),
     expires_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
     accepted_at: timestamp({ withTimezone: true, mode: 'string' }),
@@ -4809,6 +4809,7 @@ export const organization_invitations = pgTable(
     uniqueIndex('UQ_organization_invitations_token').on(table.token),
     uniqueIndex('UQ_organization_invitations_token_hash')
       .on(table.token_hash)
+      .concurrently()
       .where(sql`${table.token_hash} IS NOT NULL`),
     index('IDX_organization_invitations_org_id').on(table.organization_id),
     index('IDX_organization_invitations_email').on(table.email),
@@ -8438,7 +8439,7 @@ export const device_auth_requests = pgTable(
       .default(sql`pg_catalog.gen_random_uuid()`)
       .primaryKey()
       .notNull(),
-    /** Legacy plaintext poll secret. New rows store only `device_code_hash`. */
+    /** Legacy plaintext poll secret, still written in Phase 1 for the rolling release. */
     code: text(),
     kilo_user_id: text().references(() => kilocode_users.id, {
       onDelete: 'cascade',
@@ -12968,8 +12969,8 @@ export const github_install_states = pgTable(
   'github_install_states',
   {
     /**
-     * SHA-256 hex digest of the install state token. Rows written before the
-     * digest cutover keep the raw token until they expire (10 minutes).
+     * The install state token. Phase 1 writes it raw for rolling-release
+     * compatibility; the contract phase stores its SHA-256 hex digest here.
      */
     token: text().primaryKey().notNull(),
     kilo_user_id: text()
@@ -13183,9 +13184,9 @@ export type ExternalSideEffectOutboxPayload = {
   organizationName: string;
   inviterName: string;
   /**
-   * The accept URL, which carries the invite bearer. Present only while the row
-   * still needs a send: delivery, terminal failure, forced failure and
-   * revocation strip it, and a resend writes the fresh URL.
+   * The accept URL, which carries the invite bearer. Present from enqueue and
+   * on every resend; a later contract phase redacts it once delivery or
+   * revocation has finished with it.
    */
   acceptInviteUrl: string;
 };

@@ -29,7 +29,7 @@ import {
 } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { and, eq } from 'drizzle-orm';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import type { Owner } from '@/lib/integrations/core/types';
 import type * as PlatformIntegrationsModule from '@/lib/integrations/db/platform-integrations';
 import {
@@ -50,11 +50,6 @@ import {
 } from '@/lib/integrations/platforms/github/listing-budget';
 
 const mockState = { kind: 'state' } as unknown as StateAdapter;
-
-/** The digest `createInstallState` stores as the row key. */
-function stateKey(token: string): string {
-  return createHash('sha256').update(token).digest('hex');
-}
 
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@kilocode/web-shared/lib/user/domain-gates', () => ({
@@ -732,7 +727,7 @@ describe('GET /api/integrations/github/callback database-backed install flow', (
       const [state] = await db
         .select({ consumedAt: github_install_states.consumed_at })
         .from(github_install_states)
-        .where(eq(github_install_states.token, stateKey(token)));
+        .where(eq(github_install_states.token, token));
       expect(state).toEqual({ consumedAt: null });
       expect(mockedUpsertPlatformIntegrationForOwner).not.toHaveBeenCalled();
       expect(mockedExchangeGitHubOAuthCode).not.toHaveBeenCalled();
@@ -2107,9 +2102,7 @@ describe('GET /api/integrations/github/callback app shell flow', () => {
   }
 
   async function deleteShellState(token: string) {
-    await db
-      .delete(github_install_states)
-      .where(eq(github_install_states.token, stateKey(token)));
+    await db.delete(github_install_states).where(eq(github_install_states.token, token));
   }
 
   beforeEach(() => {
@@ -2250,7 +2243,7 @@ describe('GET /api/integrations/github/callback app shell flow', () => {
       const [state] = await db
         .select({ consumedAt: github_install_states.consumed_at })
         .from(github_install_states)
-        .where(eq(github_install_states.token, stateKey(token)));
+        .where(eq(github_install_states.token, token));
       expect(state.consumedAt).not.toBeNull();
     } finally {
       await deleteShellState(token);

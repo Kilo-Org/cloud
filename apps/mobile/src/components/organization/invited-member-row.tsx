@@ -61,7 +61,7 @@ export function InvitedMemberRow({
   }
 
   function openActions() {
-    const hasInviteUrl = typeof invite.inviteUrl === 'string';
+    const hasInviteUrl = 'inviteUrl' in invite && invite.inviteUrl !== undefined;
     const shareLabel = t('organization.members.shareInviteLink');
     const resendLabel = t('organization.members.resendInvite');
     const revokeLabel = t('organization.members.revokeInvitation');
@@ -76,7 +76,7 @@ export function InvitedMemberRow({
       index => {
         const label = index !== undefined ? options[index] : undefined;
         if (label === shareLabel) {
-          if (typeof invite.inviteUrl === 'string') {
+          if ('inviteUrl' in invite && invite.inviteUrl !== undefined) {
             void Share.share({ message: invite.inviteUrl });
           }
         } else if (label === resendLabel) {

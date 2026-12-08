@@ -1189,6 +1189,31 @@ describe('scopes', () => {
         expect(queriesRun()).toBe(0);
       });
 
+      test('rejects org-wide and multi-org views for an admin before querying', async () => {
+        const admin = await insertTestUser();
+        await db.insert(organization_memberships).values([
+          { organization_id: orgA.id, kilo_user_id: admin.id, role: 'admin' },
+          { organization_id: orgB.id, kilo_user_id: admin.id, role: 'admin' },
+        ]);
+
+        await expect(
+          run({ organizationId: orgA.id, viewAs: 'org-wide' }, admin)
+        ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+        await expect(run({ organizationIds: [orgA.id, orgB.id] }, admin)).rejects.toMatchObject({
+          code: 'UNAUTHORIZED',
+        });
+        expect(queriesRun()).toBe(0);
+      });
+
+      test('keeps the self view of an organization open to an admin', async () => {
+        const admin = await insertTestUser();
+        await db
+          .insert(organization_memberships)
+          .values({ organization_id: orgA.id, kilo_user_id: admin.id, role: 'admin' });
+
+        await expect(run({ organizationId: orgA.id }, admin)).resolves.toBeDefined();
+      });
+
       test('rejects an organization the caller does not belong to', async () => {
         const stranger = await insertTestUser();
         await expect(run({ organizationId: orgA.id }, stranger)).rejects.toMatchObject({
@@ -1223,6 +1248,30 @@ describe('scopes', () => {
     test('allows the caller own id in the personal scope', async () => {
       await expect(summaryRequests({ userIds: [user.id] })).resolves.toBe(1);
     });
+  });
+});
+
+describe('getScopeOrganizations', () => {
+  test('rejects an admin of the page organization', async () => {
+    const parent = await createTestOrganization('Parent', other.id, 0);
+    await db
+      .insert(organization_memberships)
+      .values({ organization_id: parent.id, kilo_user_id: user.id, role: 'admin' });
+
+    await expect(
+      callerFor().getScopeOrganizations({ organizationId: parent.id })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+  });
+
+  test('returns the page organization to a billing manager', async () => {
+    const parent = await createTestOrganization('Parent', other.id, 0);
+    await db
+      .insert(organization_memberships)
+      .values({ organization_id: parent.id, kilo_user_id: user.id, role: 'billing_manager' });
+
+    await expect(callerFor().getScopeOrganizations({ organizationId: parent.id })).resolves.toEqual(
+      { organizationId: parent.id, organizationName: 'Parent', children: [] }
+    );
   });
 });
 

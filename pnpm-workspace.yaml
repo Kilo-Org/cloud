@@ -326,11 +326,12 @@ overrides:
   nanoid@^3: 3.3.20
   ajv@^8: 8.20.0
   # minimatch 11 removes only the makeRe()/regexp/AST API, which no dependent in
-  # this tree calls. 11.0.8 is the first release outside GHSA-g3hv-75wg-m249 and
-  # GHSA-c859-jr93-m5j4; glob 14 asks for ^11.0.5, so both keys name the same
-  # reviewed release and the tree keeps one copy.
-  minimatch@^10: 11.0.8
-  minimatch@^11: 11.0.8
+  # this tree calls. 11.0.10 is the first release outside GHSA-3924-r96c-gp9w and
+  # keeps the fixes for GHSA-g3hv-75wg-m249 and GHSA-c859-jr93-m5j4; glob 14 asks
+  # for ^11.0.5, so both keys name the same reviewed release and the tree keeps
+  # one copy.
+  minimatch@^10: 11.0.10
+  minimatch@^11: 11.0.10
   # get-uri 6.0.5 asks for basic-ftp ^5.0.2; 6.2.4 is the first release outside
   # GHSA-5pm8-86m8-9m6r. The 6.x API keeps the Client methods get-uri calls, and
   # its new default refuses a separate transfer host, which only matters for an

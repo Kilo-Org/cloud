@@ -115,6 +115,7 @@ const IDENTITY = {
   revoked: false,
   signingKeyVersion: 2,
   signingKeyEnabled: true,
+  reconnectRequired: false,
   signingKey: null as { publicKey: string; updatedAt: string | null } | null,
   commitEmail: '42+octocat@users.noreply.github.com',
 };
@@ -323,6 +324,26 @@ describe('GitHubIdentityCard commit signing', () => {
         await Promise.resolve();
         await Promise.resolve();
       });
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test('shows the reconnect state instead of generate and paste without a generation', async () => {
+    setIdentity({
+      ...IDENTITY,
+      reconnectRequired: true,
+      signingKey: { publicKey: 'ssh-ed25519 AAAA', updatedAt: null },
+    });
+    const { container, cleanup } = await renderCard();
+    try {
+      expect(container.textContent).toContain('Commit signing key (optional)');
+      expect(container.textContent).toContain(
+        'Reconnect GitHub to enable commit signing. Disconnect, then connect your identity again.'
+      );
+      expect(container.textContent).not.toContain('Generate new key');
+      expect(container.textContent).not.toContain('Paste replacement key');
+      expect(container.textContent).toContain('Remove key');
     } finally {
       await cleanup();
     }

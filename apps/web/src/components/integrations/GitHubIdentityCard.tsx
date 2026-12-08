@@ -28,6 +28,7 @@ const SIGNING_KEY_ERRORS: Record<string, string> = {
   invalid_signing_key:
     'That is not an unencrypted OpenSSH ed25519 private key. Generate one with ssh-keygen -t ed25519.',
   not_connected: 'Connect your GitHub identity before adding a signing key.',
+  reconnect_required: 'Reconnect GitHub to enable commit signing.',
   connection_conflict: 'Your GitHub connection changed. Reload its status and try again.',
 };
 
@@ -47,6 +48,7 @@ function CommitSigningKeyCard({
   signingKey,
   commitEmail,
   connected,
+  reconnectRequired,
   featureEnabled,
   invalidate,
 }: {
@@ -55,6 +57,7 @@ function CommitSigningKeyCard({
   signingKey: StoredSigningKey | null;
   commitEmail: string | null;
   connected: boolean;
+  reconnectRequired: boolean;
   featureEnabled: boolean;
   invalidate: () => Promise<void>;
 }) {
@@ -104,7 +107,7 @@ function CommitSigningKeyCard({
   const busy = submitting || generate.isPending || remove.isPending;
 
   async function generateKey() {
-    if (!featureEnabled || !connected) return;
+    if (!featureEnabled || !connected || reconnectRequired) return;
     if (
       signingKey &&
       !(await confirm({
@@ -253,13 +256,18 @@ function CommitSigningKeyCard({
           the stored key.
         </p>
       )}
+      {featureEnabled && connected && reconnectRequired && (
+        <p className="text-muted-foreground text-sm">
+          Reconnect GitHub to enable commit signing. Disconnect, then connect your identity again.
+        </p>
+      )}
       {!featureEnabled && signingKey && (
         <p className="text-muted-foreground text-sm">
           Commit signing is not enabled for this account. You can still remove the stored key.
         </p>
       )}
       <div className="flex flex-wrap gap-3">
-        {featureEnabled && connected && (
+        {featureEnabled && connected && !reconnectRequired && (
           <Button variant="default" disabled={busy} onClick={() => void generateKey()}>
             {generate.isPending
               ? 'Generating…'
@@ -268,7 +276,7 @@ function CommitSigningKeyCard({
                 : 'Generate signing key'}
           </Button>
         )}
-        {featureEnabled && connected && !showPrivateKey && (
+        {featureEnabled && connected && !reconnectRequired && !showPrivateKey && (
           <Button variant="outline" disabled={busy} onClick={() => setShowPrivateKey(true)}>
             {signingKey ? 'Paste replacement key' : 'Provide your own key'}
           </Button>
@@ -279,7 +287,7 @@ function CommitSigningKeyCard({
           </Button>
         )}
       </div>
-      {featureEnabled && connected && showPrivateKey && (
+      {featureEnabled && connected && !reconnectRequired && showPrivateKey && (
         <form
           onSubmit={event => void submitPrivateKey(event)}
           className="space-y-3"
@@ -582,6 +590,7 @@ export function GitHubIdentityCard({ isInstalled }: { isInstalled: boolean }) {
               signingKey={identity.signingKey}
               commitEmail={identity.commitEmail}
               connected={identity.connected}
+              reconnectRequired={identity.reconnectRequired}
               featureEnabled={identity.signingKeyEnabled}
               invalidate={async () => {
                 await invalidate();

@@ -209,6 +209,7 @@ export async function getGitHubUserAuthorizationStatus(kiloUserId: string) {
       revokedAt: user_github_app_tokens.revoked_at,
       credentialSource: user_github_app_tokens.credential_source,
       expiresAt: user_github_app_tokens.access_token_expires_at,
+      connectionGeneration: user_github_app_tokens.connection_generation,
       signingKeyVersion: user_github_app_tokens.signing_key_version,
       signingPublicKey: user_github_app_tokens.signing_public_key,
       signingKeyUpdatedAt: user_github_app_tokens.signing_key_updated_at,
@@ -234,6 +235,9 @@ export async function getGitHubUserAuthorizationStatus(kiloUserId: string) {
     expiresAt: row.expiresAt ? new Date(row.expiresAt).toISOString() : null,
     connected: row.authorizationId !== null && row.revokedAt === null && !expired,
     revoked: row.revokedAt !== null || expired,
+    // Connections made before the generation column existed cannot receive a
+    // signing grant until the user connects again.
+    reconnectRequired: row.authorizationId !== null && row.connectionGeneration === null,
     signingKeyVersion: row.signingKeyVersion ?? 0,
     signingKeyEnabled: isGitHubUserSigningKeyEnabled(kiloUserId),
     signingKey: row.signingPublicKey

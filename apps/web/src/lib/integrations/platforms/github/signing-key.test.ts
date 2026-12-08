@@ -151,6 +151,46 @@ describe('GitHub user signing key storage', () => {
     expect(stored.signing_key_updated_at).toBeNull();
   });
 
+  it('requires a new connection before a key when the generation is missing', async () => {
+    const user = await insertTestUser();
+    const row = await insertAuthorization(user.id, { connection_generation: null });
+    const key = await generateOpenSshEd25519KeyPair();
+
+    await expect(
+      generateGitHubUserSigningKey(user.id, {
+        expected: { authorizationId: row.id, signingKeyVersion: 0 },
+      })
+    ).rejects.toMatchObject({ reason: 'reconnect_required' });
+    await expect(
+      setGitHubUserSigningKey(user.id, {
+        privateKey: key.privateKeyPem,
+        expected: { authorizationId: row.id, signingKeyVersion: 0 },
+      })
+    ).rejects.toMatchObject({ reason: 'reconnect_required' });
+    await expect(getGitHubUserAuthorizationStatus(user.id)).resolves.toMatchObject({
+      reconnectRequired: true,
+      signingKey: null,
+    });
+
+    // A key stored before this rule (or left behind when the generation was
+    // cleared) must stay removable, under the same revision check.
+    await db
+      .update(user_github_app_tokens)
+      .set({
+        signing_key_encrypted: 'encrypted-signing-key',
+        signing_public_key: key.publicKey,
+        signing_key_updated_at: NOW(),
+        signing_key_version: 1,
+      })
+      .where(eq(user_github_app_tokens.id, row.id));
+    await expect(
+      removeGitHubUserSigningKey(user.id, {
+        expected: { authorizationId: row.id, signingKeyVersion: 1 },
+      })
+    ).resolves.toEqual({ authorizationId: row.id, signingKeyVersion: 2 });
+    expect((await readAuthorization(row.id)).signing_public_key).toBeNull();
+  });
+
   it('refuses a stale revision and another authorization', async () => {
     const user = await insertTestUser();
     const row = await insertAuthorization(user.id);

@@ -612,7 +612,7 @@ The WorkOS Directory Sync (SCIM) write path is `apps/web/src/app/api/internal/sc
 
 ### Feature Rollouts
 
-- `GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS` - Comma-separated Kilo user ids that may store a personal GitHub commit signing key. Empty disables it for everyone; `*` enables every user. Read by `apps/web/src/lib/integrations/platforms/github/personal-commit-signing.ts`, which refuses generation and replacement with `FORBIDDEN`, and by `services/git-token-service`, which withholds and refuses signing. Removing a user stops signing immediately, while they can still remove a stored key. Kept out of committed configuration because it lists real users; set it on the `kilocode-app` Vercel project and the git-token-service Worker. [SERVER]
+- `GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS` - Comma-separated Kilo user ids that may store a personal GitHub commit signing key. Empty disables it for everyone; `*` enables every user. Read by `apps/web/src/lib/integrations/platforms/github/personal-commit-signing.ts`, which refuses generation and replacement with `FORBIDDEN`, and by `services/git-token-service`, which withholds and refuses signing. Removing a user stops signing immediately, while they can still remove a stored key. Kept out of committed configuration because it lists real users. Set it as an environment variable on the `kilocode-app` Vercel project. On the `git-token-service` Worker, set it as a plain Worker secret with `wrangler secret put GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS`, not as a dashboard variable: a plain variable is not in `wrangler.jsonc`, so the next deploy removes it and silently disables Worker-side signing while Web still allows key setup. [SERVER]
 
 ### Email & Notifications
 

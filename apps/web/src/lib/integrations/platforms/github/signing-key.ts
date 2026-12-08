@@ -47,6 +47,7 @@ export type RemoveUserSigningKeyInput = z.infer<typeof RemoveUserSigningKeyInput
 export type GitHubSigningKeyFailureReason =
   | 'invalid_signing_key'
   | 'not_connected'
+  | 'reconnect_required'
   | 'connection_conflict'
   | 'feature_disabled';
 
@@ -79,6 +80,13 @@ function requireConnectedAuthorization(row: typeof user_github_app_tokens.$infer
     isExpiredProvidedToken(row.credential_source, row.access_token_expires_at)
   ) {
     throw signingKeyDenied('not_connected');
+  }
+  // Connections made before migration 0428 have no generation. Forge grants and
+  // the sealed signing claim key on it, so the token service never issues a
+  // signing grant for them; only a new connection can get one. The signing
+  // store must not write it, because forge grants are bound to that value.
+  if (row.connection_generation === null) {
+    throw signingKeyDenied('reconnect_required');
   }
 }
 

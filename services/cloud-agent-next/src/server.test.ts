@@ -3471,7 +3471,9 @@ describe('server control log routes', () => {
     );
     expect(response.status).toBe(204);
     expect(env.R2_BUCKET.put).toHaveBeenCalledOnce();
-    expect(env.SANDBOX_CONTROL.getByName).toHaveBeenCalledWith(identity.sandboxId);
+    expect(env.SANDBOX_CONTROL.getByName).toHaveBeenCalledWith(identity.sandboxId, {
+      retry: { timeoutMs: expect.any(Number) },
+    });
     expect(isLogUploadAuthorized).toHaveBeenCalledWith(identity);
     expect(requireCurrentSessionAccessMock).not.toHaveBeenCalled();
   });

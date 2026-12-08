@@ -77,7 +77,9 @@ export async function sendAdminSlackNotification(
     if (options.requireConfigured) {
       throw new AdminSlackNotificationError('configuration');
     }
-    console.warn(`[AdminSlackNotifications] ${webhookName} is not configured; notification skipped`);
+    console.warn(
+      `[AdminSlackNotifications] ${webhookName} is not configured; notification skipped`
+    );
     return;
   }
 

@@ -56,19 +56,22 @@ as unsafe for 10 minutes after the deploy.
 
 ### 1b. UTS access-token `kid`
 
-The operator route is `POST /internal/keys/revoke-kid` on `uts.kiloapps.io`. It removes the key
-from its signer object at once, writes the revocation-feed entry (`revokeUntil`), audits the
-removal, and alerts. It accepts a public `kid` only, and the caller must hold the staff scope
-`uts:keys.revoke-kid` (audience `uts`), which is minted after a passkey step-up and held only by a
-browser session of the admin console. No static secret can call it.
+The operator route is `POST /internal/keys/revoke-kid` on `uts.kiloapps.io`. It **lands in PR
+#14255 and is not live until that PR is merged and deployed**; until then this branch of the
+runbook is unavailable and the STS `kid` revocation (1a) is the only signing-key kill switch. Once
+live, the route removes the key from its signer object at once, writes the revocation-feed entry
+(`revokeUntil`), audits the removal, and alerts. It accepts a public `kid` only, and the caller
+must hold the staff scope `uts:keys.revoke-kid` (audience `uts`), which is minted after a passkey
+step-up and held only by a browser session of the admin console. No static secret can call it.
 
 1. Mint the staff token from the admin console: open the UTS account page, complete the passkey
    step-up, and copy the short-lived token (scope `uts:keys.revoke-kid`). Do not paste it into the
    incident record.
-2. Read the exposed `kid` from the token header, or from the feed Worker's key set:
+2. Read the exposed `kid` from the token header, or from the feed Worker's key set on
+   `uts-feed.kiloapps.io` (the same public set UTS verifiers read):
 
    ```sh
-   curl -fsS https://uts.kiloapps.io/.well-known/jwks.json | jq -r '.keys[].kid'
+   curl -fsS https://uts-feed.kiloapps.io/.well-known/jwks.json | jq -r '.keys[].kid'
    ```
 
 3. Remove the current key, then the next key if signer storage is exposed. Remove the next key
@@ -83,7 +86,8 @@ browser session of the admin console. No static secret can call it.
 
    A `200` names the `kid`, its signer and `revokeUntil` (epoch milliseconds). Repeat for the
    second `kid` only after the feed lists the signer's new next `kid`.
-4. Verify: the `kid` is absent from the key set, and in Axiom the `uts` stream carries the
+4. Verify: the `kid` is absent from `https://uts-feed.kiloapps.io/.well-known/jwks.json`, and in
+   Axiom the `uts` stream carries the
    `kid`-kind revocation entry. A token signed by the removed key is rejected within the feed's
    head age (60 seconds in production).
 
@@ -116,12 +120,14 @@ Run every provider, not just the one you believe was used.
    ```
 
 3. Revoke every third-party OAuth grant the account holds:
-
-   ```sh
-   # Admin console: Security > API controls > App access control > $USER > revoke all
-   ```
-
-4. Record the suspension time. Any Google-issued credential minted before it is treated as
+   `Admin console > Directory > Users > $USER > Security > Third-party apps > revoke all`
+   (the per-user Security page; org-wide API controls are not a per-user revocation).
+4. Revoke every first-party Kilo session for the account: browser sessions, API tokens, and device
+   sessions. Use `prod-operator-script.yml` with `revoke-device-sessions-for-secret-rotation` for
+   device sessions, and revoke the account's Kilo API tokens and passkeys from the admin console
+   (`/admin` account view) or the user's profile. A Google suspension does not end a Kilo session
+   cookie or a minted device token.
+5. Record the suspension time. Any Google-issued credential minted before it is treated as
    exposed until it expires or is rotated.
 
 ### 2b. Infisical EU (secret custody)
@@ -147,11 +153,17 @@ gh api -X DELETE "/orgs/Kilo-Org/members/$GITHUB_USER"
 gh api -X PUT "/orgs/Kilo-Org/blocked/$GITHUB_USER"
 ```
 
-Then, as the organization owner, remove the account's SSH keys and personal access tokens via
-`Settings > Sessions` for the account (GitHub does not allow an admin to revoke another user's
-PATs), and revoke any GitHub App installation token the account could mint through STS by
-rotating the App key (runbook 3c). Confirm the account is not a member of any team that holds
-`actions: write`, `contents: write` or environment approval rights.
+GitHub does not let an organization admin revoke another user's personal access tokens or SSH
+keys; removing the organization membership and blocking the account is the org-level action that
+cuts organization resources. Then:
+
+- revoke the account's personal access tokens, SSH keys and active sessions from the account's own
+  `Settings > Sessions` (the account owner or a support-assisted sign-in must do it);
+- revoke every GitHub App installation token the account could mint: rotate the Kilo Maintainer
+  App key (runbook 3c) and check the App's `Installations` page for a token minted during the
+  exposure window;
+- confirm the account is not a member of any team holding `actions: write`, `contents: write` or
+  environment approval rights.
 
 ### 2d. Cloudflare
 
@@ -163,9 +175,12 @@ rotating the App key (runbook 3c). Confirm the account is not a member of any te
      -H "Authorization: Bearer $CF_OPERATOR_TOKEN"
    ```
 
-2. Revoke every API token the account created. List account tokens with
-   `GET /accounts/$CF_ACCOUNT_ID/tokens` and delete each one whose `created_by` / name belongs to
-   the account:
+2. Revoke every API token the account created. `GET /accounts/$CF_ACCOUNT_ID/tokens` is
+   paginated (`page`, `per_page`), and each row names `creator_email_at_creation` (not a live
+   `created_by` object) and `value`-less metadata; walk every page and delete each token whose
+   `creator_email_at_creation` matches the account. Also revoke the account's **user-owned** API
+   tokens: `GET /user/tokens` returns only the caller's own tokens, so a support operator must
+   use the dashboard's `My Profile > API Tokens` as that account, or the account owner must do it.
 
    ```sh
    curl -fsS -X DELETE \
@@ -181,8 +196,9 @@ rotating the App key (runbook 3c). Confirm the account is not a member of any te
 ### 2e. Vercel
 
 1. Remove the member from the team: `Team Settings > Members > $USER > Remove`.
-2. Revoke the member's tokens: `Account Settings > Tokens > revoke all`, including any token that
-   was used from the laptop.
+2. Revoke the member's tokens: `Account Settings > Tokens > revoke all`, including any token used
+   from the laptop. Team removal does **not** revoke personal tokens; do both, and revoke any
+   team-scoped token the member created (`Team Settings > Tokens`).
 3. Review `Deployments` and `Project Settings > Environment Variables` for changes in the exposure
    window. Rotate any secret value the member could read, then redeploy.
 
@@ -213,10 +229,11 @@ in the incident.
 Blast radius: every NextAuth session cookie minted by `apps/web`. Rotating it signs every user out.
 That is expected and acceptable during a compromise.
 
-1. Generate a new value:
+1. Generate a new value directly into the secret store; never print it, paste it into a terminal
+   transcript, or attach it to the incident record. In the controlled operator shell:
 
    ```sh
-   openssl rand -base64 48
+   openssl rand -base64 48 | infisical secrets set --path=/shared NEXTAUTH_SECRET
    ```
 
 2. Write it to Infisical EU `/shared/NEXTAUTH_SECRET` (production project, production
@@ -229,6 +246,10 @@ That is expected and acceptable during a compromise.
    redirect to sign-in. No 500s appear on `/api/auth/*` in Axiom.
 5. Revoke the old value from Infisical (it is now unused). Rotate `CRON_SECRET` and
    `INTERNAL_API_SECRET` too if the same exposure could read them.
+6. Revoke every device session the old signing key protected, not only the browser cookies:
+   `revoke-device-sessions-for-secret-rotation` through `prod-operator-script.yml` (dry-run, then
+   apply with `reason=secret_rotation`). A stolen `NEXTAUTH_SECRET` also signs device and native
+   session material, so cookies alone are not a complete purge.
 
 ### 3b. `CLOUDFLARE_MINTING_TOKEN` (CI deploy-token minting)
 
@@ -268,7 +289,14 @@ Blast radius: minting installation tokens for the Kilo Maintainer App against
 ### 3d. Postgres DSNs (`POSTGRES_URL`, read replicas)
 
 Blast radius: every `apps/web` query, the operator scripts, and any Worker reading a DSN through
-STS. Read replicas have their own credentials.
+STS. Read replicas have their own credentials. A DSN contains a password, so it never appears on a
+command line, in shell history, or in the incident record: use a `0600` `PGPASSFILE` created by
+the controlled operator runner, or the runner's own lease, and pass only `PGHOST`/`PGUSER`/
+`PGDATABASE` on the command line.
+
+Before revoking the old credential, create and verify a replacement login so revocation does not
+become a self-inflicted outage: keep the old login alive while the new one serves traffic, and
+revoke the old login only after the app and every Worker read the new value.
 
 1. Reset the primary password in Supabase (`Project Settings > Database > Reset database password`).
    Save it directly into Infisical; never into a shell history or the incident record.
@@ -280,9 +308,10 @@ STS. Read replicas have their own credentials.
 4. End the old sessions and confirm the old password no longer authenticates:
 
    ```sh
-   # As the database admin, after the new password is live:
-   psql "$NEW_POSTGRES_URL" -c \
-     "select pg_terminate_backend(pid) from pg_stat_activity where usename = current_user and pid <> pg_backend_pid();"
+   # As the database admin, after the new password is live. Name the login whose
+   # credential was compromised; never terminate every session of the database.
+   psql -X -c \
+     "select pg_terminate_backend(pid) from pg_stat_activity where usename = '$COMPROMISED_LOGIN' and pid <> pg_backend_pid();"
    ```
 
 5. Verify: `/api/health` (or the app's health route) is green, no `password authentication failed`
@@ -312,37 +341,57 @@ gh workflow run worker-version-deploy.yml \
   -f reason="incident: $INCIDENT_ID containment"
 ```
 
-List candidate versions (the version serving before the incident is the one to pin):
+Pick the version from the Worker's deployment history (the version that served before the
+incident), not from a bare version list:
 
 ```sh
-npx wrangler versions list --name "$WORKER" --json | jq -r '.[] | [.id, .metadata.created_on] | @tsv'
+npx wrangler deployments list --name "$WORKER" --json \
+  | jq -r '.[] | [.versions[0].version_id, .created_on, .annotations["workers/message"] // ""] | @tsv'
 ```
 
 If no safe version exists, pause the route instead of leaving the bad code serving:
 
-1. Record the route's pattern (the incident record must keep it verbatim):
+The Worker route and the custom domain are two different objects. Workers Routes are
+**zone-scoped** (`/zones/$CF_ZONE_ID/workers/routes`); the production custom domains are account
+objects (`/accounts/$CF_ACCOUNT_ID/workers/domains`). Handle whichever serves the bad code, and
+keep the exact patterns in the incident record.
+
+1. Record the routes in the Worker's zone:
 
    ```sh
-   curl -fsS "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/workers/routes" \
+   curl -fsS "https://api.cloudflare.com/client/v4/zones/$CF_ZONE_ID/workers/routes" \
      -H "Authorization: Bearer $CF_OPERATOR_TOKEN" | jq -r '.result[] | [.id, .pattern] | @tsv'
    ```
 
-2. Delete the route (traffic stops at the edge):
+   For a custom domain, record the domain object instead:
+
+   ```sh
+   curl -fsS "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/workers/domains" \
+     -H "Authorization: Bearer $CF_OPERATOR_TOKEN" | jq -r '.result[] | [.id, .hostname, .service] | @tsv'
+   ```
+
+2. Delete the route (zone) or detach the custom domain:
 
    ```sh
    curl -fsS -X DELETE \
-     "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/workers/routes/$ROUTE_ID" \
+     "https://api.cloudflare.com/client/v4/zones/$CF_ZONE_ID/workers/routes/$ROUTE_ID" \
+     -H "Authorization: Bearer $CF_OPERATOR_TOKEN"
+   # or, for a custom domain:
+   curl -fsS -X DELETE \
+     "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/workers/domains/$DOMAIN_ID" \
      -H "Authorization: Bearer $CF_OPERATOR_TOKEN"
    ```
 
-3. Restore after containment by re-creating the route with the recorded pattern:
+3. Restore after containment by re-creating the recorded object:
 
    ```sh
    curl -fsS -X POST \
-     "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/workers/routes" \
+     "https://api.cloudflare.com/client/v4/zones/$CF_ZONE_ID/workers/routes" \
      -H "Authorization: Bearer $CF_OPERATOR_TOKEN" \
      -H 'content-type: application/json' \
      -d "{\"pattern\":\"$ROUTE_PATTERN\",\"script\":\"$WORKER\"}"
+   # custom domain: POST /accounts/$CF_ACCOUNT_ID/workers/domains with the recorded hostname,
+   # service and zone_id
    ```
 
 4. Verify with `curl -fsS -o /dev/null -w '%{http_code}\n' "https://$HOST/"` and the Worker's
@@ -366,10 +415,13 @@ production deployment → `⋯` → `Promote to Production`.
 Verify:
 
 ```sh
-vercel inspect "$PREVIOUS_DEPLOYMENT_URL" --token "$VERCEL_TOKEN" | grep -E 'status|url'
+vercel inspect "$PREVIOUS_DEPLOYMENT_URL" --token "$VERCEL_TOKEN" | grep -E 'status|url|commit'
+vercel alias ls --token "$VERCEL_TOKEN" | grep -E "app\.kilo\.ai|$PREVIOUS_DEPLOYMENT_URL"
 ```
 
-The promoted deployment must show `Ready` and serve the expected commit. Then remove the bad
+The promoted deployment must show `Ready`, its `commit` must be the last known-good commit, and
+the production alias must resolve to that deployment. A `Ready` deployment is not proof that the
+alias moved: check the alias target explicitly. Then remove the bad
 deployment's environment-variable changes, and rotate any secret the bad deployment read. If the
 bad deployment is still building, cancel it in the dashboard before promoting.
 

@@ -93,10 +93,9 @@ const TOKEN = { [INFISICAL_AUDIT_TOKEN_SECRET]: 'read-only-token' };
 
 describe('sanitizeInfisicalAuditLog', () => {
   it('keeps operational identifiers and drops raw PII and arbitrary metadata', () => {
-    const sanitized = sanitizeInfisicalAuditLog(
-      rawLog(LOG_A, '2026-12-08T09:10:00.000Z')
-    );
-    expect(sanitized).toMatchObject({
+    const sanitized = sanitizeInfisicalAuditLog(rawLog(LOG_A, '2026-12-08T09:10:00.000Z'));
+    if (!sanitized.ok) throw new Error('expected a sanitized log');
+    expect(sanitized.log).toMatchObject({
       id: LOG_A,
       eventType: 'get-secret',
       eventClass: 'data-access',
@@ -107,10 +106,12 @@ describe('sanitizeInfisicalAuditLog', () => {
       secretKey: 'DATABASE_URL',
       secretVersion: 3,
     });
-    const posted = JSON.stringify(sanitized);
+    expect('ipAddress' in sanitized.log).toBe(false);
+    const posted = JSON.stringify(sanitized.log);
     expect(posted).not.toContain('person@example.com');
     expect(posted).not.toContain('raw-agent-string');
     expect(posted).not.toContain('super-secret-value');
+    expect(posted).not.toContain('203.0.113.9');
     expect(posted).not.toContain('admin');
   });
 
@@ -120,8 +121,8 @@ describe('sanitizeInfisicalAuditLog', () => {
         event: { type: 'login-identity-universal-auth-failed', class: 'authentication' },
       })
     );
-    if (sanitized === null) throw new Error('expected a sanitized log');
-    const event = infisicalAuditEvent(sanitized, 'production');
+    if (!sanitized.ok) throw new Error('expected a sanitized log');
+    const event = infisicalAuditEvent(sanitized.log, 'production');
     expect(event).toMatchObject({
       id: LOG_B,
       source: 'kilo:infisical-audit:production',
@@ -129,13 +130,28 @@ describe('sanitizeInfisicalAuditLog', () => {
       time: '2026-12-08T09:10:00.000Z',
       data: { outcome: 'failure', actor: { kind: 'user', id: 'user-1' } },
     });
+    expect(event.data.attributes.eventType).toBe('login-identity-universal-auth-failed');
+  });
+
+  it('fails a required field visibly and omits only the invalid optional field', () => {
+    expect(sanitizeInfisicalAuditLog(rawLog('not-a-uuid', '2026-12-08T09:10:00.000Z'))).toEqual({
+      ok: false,
+      reason: 'required_field',
+    });
+
+    const optional = sanitizeInfisicalAuditLog(
+      rawLog(LOG_A, '2026-12-08T09:10:00.000Z', { projectName: { nested: true } })
+    );
+    if (!optional.ok) throw new Error('expected the row to survive an invalid optional field');
+    expect(optional.log.projectName).toBeNull();
+    expect(optional.log.id).toBe(LOG_A);
   });
 
   it('writes one JSONL line per distinct id', () => {
     const first = sanitizeInfisicalAuditLog(rawLog(LOG_A, '2026-12-08T09:10:00.000Z'));
     const duplicate = sanitizeInfisicalAuditLog(rawLog(LOG_A, '2026-12-08T09:10:00.000Z'));
-    if (first === null || duplicate === null) throw new Error('expected sanitized logs');
-    const jsonl = infisicalJsonl([first, duplicate]);
+    if (!first.ok || !duplicate.ok) throw new Error('expected sanitized logs');
+    const jsonl = infisicalJsonl([first.log, duplicate.log]);
     expect(jsonl.trim().split('\n')).toHaveLength(1);
   });
 });
@@ -153,7 +169,7 @@ describe('runInfisicalAuditExport', () => {
     expect(mock.requests).toEqual([]);
   });
 
-  it('archives the previous hour and day, then advances its checkpoint', async () => {
+  it('archives the previous hour and reconciles the recent days, then advances its checkpoint', async () => {
     await resetCursor();
     const mock = sink([rawLog(LOG_A, '2026-12-08T09:10:00.000Z')]);
     const result = await runInfisicalAuditExport(
@@ -161,29 +177,33 @@ describe('runInfisicalAuditExport', () => {
       new Date('2026-12-08T10:10:00.000Z'),
       mock.impl
     );
-    expect(result).toMatchObject({ status: 'ok', hours: 1, days: 1 });
+    expect(result).toMatchObject({ status: 'ok', hours: 1, days: 2 });
 
-    const hourlyRequest = mock.requests.find(
-      url => url.includes('startDate=2026-12-08T09%3A00%3A00.000Z')
+    const hourlyRequest = mock.requests.find(url =>
+      url.includes('startDate=2026-12-08T09%3A00%3A00.000Z')
     );
     expect(hourlyRequest).toBeDefined();
-    expect(hourlyRequest).toContain('endDate=2026-12-08T09%3A59%3A59.999Z');
+    expect(hourlyRequest).toContain('endDate=2026-12-08T09%3A05%3A00.000Z');
     expect(hourlyRequest).toContain('limit=1000');
     expect(hourlyRequest).toContain('offset=0');
-    expect(
-      mock.requests.some(url => url.includes('startDate=2026-12-07T00%3A00%3A00.000Z'))
-    ).toBe(true);
+    expect(mock.requests.some(url => url.includes('startDate=2026-12-07T00%3A00%3A00.000Z'))).toBe(
+      true
+    );
 
     const hourly = await listObjectKeys(INFISICAL_AUDIT_EXPORT_PREFIXES.hourly);
     const daily = await listObjectKeys(INFISICAL_AUDIT_EXPORT_PREFIXES.daily);
     expect(hourly).toHaveLength(1);
     expect(hourly[0]).toMatch(/^infisical-audit\/hourly\/2026-12-08T09-[0-9a-f]{64}\.jsonl\.gz$/);
-    expect(daily).toHaveLength(1);
-    expect(daily[0]).toMatch(/^infisical-audit\/daily\/2026-12-07-[0-9a-f]{64}\.jsonl\.gz$/);
+    expect(daily).toHaveLength(2);
+    expect(
+      daily.some(key => /^infisical-audit\/daily\/2026-12-07-[0-9a-f]{64}\.jsonl\.gz$/.test(key))
+    ).toBe(true);
 
     const object = await env.AUDIT_ARCHIVE.get(hourly[0]);
     if (object === null) throw new Error('missing hourly archive');
-    const text = await new Response(object.body.pipeThrough(new DecompressionStream('gzip'))).text();
+    const text = await new Response(
+      object.body.pipeThrough(new DecompressionStream('gzip'))
+    ).text();
     expect(text).toContain(LOG_A);
     expect(text).not.toContain('person@example.com');
     expect(text).not.toContain('raw-agent-string');
@@ -198,7 +218,7 @@ describe('runInfisicalAuditExport', () => {
       new Date('2026-12-08T10:10:00.000Z'),
       mock.impl
     );
-    expect(again).toMatchObject({ status: 'ok', hours: 0, days: 0 });
+    expect(again).toMatchObject({ status: 'ok', hours: 0, days: 2 });
     expect(await listObjectKeys(INFISICAL_AUDIT_EXPORT_PREFIXES.hourly)).toHaveLength(1);
   });
 
@@ -248,12 +268,19 @@ describe('runInfisicalAuditExport', () => {
         '2026-12-08T13:10:00.000Z'
       )
     );
-    const pages: Record<string, unknown[]> = { '0': fullPage, '1000': [rawLog(LOG_A, '2026-12-08T13:11:00.000Z')] };
+    const pages: Record<string, unknown[]> = {
+      '0': fullPage,
+      '1000': [rawLog(LOG_A, '2026-12-08T13:11:00.000Z')],
+    };
     const impl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = new URL(input instanceof Request ? input.url : String(input));
       if (url.hostname === 'axiom.test') {
         const body = JSON.parse(String(init?.body ?? '[]')) as unknown[];
         return Response.json({ ingested: body.length, failed: 0 });
+      }
+      // Only the 13:10 slice carries the fixture; every other slice is empty.
+      if (url.searchParams.get('startDate') !== '2026-12-08T13:10:00.000Z') {
+        return Response.json({ auditLogs: [] });
       }
       const offset = url.searchParams.get('offset') ?? '0';
       return Response.json({ auditLogs: pages[offset] ?? [] });
@@ -265,9 +292,13 @@ describe('runInfisicalAuditExport', () => {
     );
     expect(result).toMatchObject({ status: 'ok', hours: 1 });
     const hourly = await listObjectKeys(INFISICAL_AUDIT_EXPORT_PREFIXES.hourly);
-    const object = await env.AUDIT_ARCHIVE.get(hourly.find(key => key.includes('13')) ?? '');
+    const object = await env.AUDIT_ARCHIVE.get(
+      hourly.find(key => key.includes('/2026-12-08T13-')) ?? ''
+    );
     if (object === null) throw new Error('missing paged archive');
-    const text = await new Response(object.body.pipeThrough(new DecompressionStream('gzip'))).text();
+    const text = await new Response(
+      object.body.pipeThrough(new DecompressionStream('gzip'))
+    ).text();
     expect(text.trim().split('\n')).toHaveLength(1001);
   });
 });

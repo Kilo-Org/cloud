@@ -14,8 +14,9 @@
    `TokenKeySetDO`. This path is read-mostly, serves every registered workload, and necessarily
    holds the refresher identity that reads the whole `/shared` (and per-workload `/workloads/…`)
    tree.
-2. **Tier-0 minting** — `/v1/ci/cloudflare-deploy-token` (+revoke),
-   `/v1/ci/github-app-token`, `/v1/ci/db-migration-lease` (+revoke), served by
+2. **Tier-0 minting** — five routes: `/v1/ci/cloudflare-deploy-token` and
+   `/v1/ci/cloudflare-deploy-token/revoke`, `/v1/ci/github-app-token`, and
+   `/v1/ci/db-migration-lease` and `/v1/ci/db-migration-lease/revoke`, served by
    `DeployTokenDO`, `GithubAppTokenDO` and `DbMigrationLeaseDO`. These objects hold the Cloudflare
    account minting token, the Kilo Maintainer App private key and the database lease issuer login,
    and the code runs in the same script, isolate and Durable Object namespace as (1).
@@ -35,7 +36,7 @@ compromise or route-level authorization bug is a Tier-0 compromise.
 
 ### B. Split out `sts-mint` (recommended)
 
-A second Worker, `sts-mint`, owns the four minting routes and the three minting Durable Objects.
+A second Worker, `sts-mint`, owns the five minting routes and the three minting Durable Objects.
 `sts` keeps bundle serving, service-token verification, the public key routes and the refresher.
 Each Worker gets its own manager identity signer and its own Infisical identity.
 
@@ -50,9 +51,9 @@ extra trust boundary, so it is not considered separately.
 
 | Surface | `sts` (after) | `sts-mint` |
 |---|---|---|
-| Routes | `/v1/bundle`, `/v1/token`, `/.well-known/*`, `/manager-webhook` | the four `/v1/ci/*` minting routes |
+| Routes | `/v1/bundle`, `/v1/token`, `/.well-known/*`, `/manager-webhook` | the five `/v1/ci/*` minting routes (three credits, two revokes) |
 | Durable Objects | `BundleDO`, `RefresherDO`, `SignerDO`, `TokenSignerDO`, `TokenKeySetDO`, `DenialDO` | `DeployTokenDO`, `GithubAppTokenDO`, `DbMigrationLeaseDO`, plus the minting `SignerDO` that authenticates the manager login |
-| Infisical identity | refresher `MANAGER_IDENTITY_ID` (`/shared`, `/workloads/…`, `/ci/**` with the `/ci/minting` deny) | `MINTING_MANAGER_IDENTITY_ID` (`/ci/minting` only; the existing identity, unchanged) |
+| Infisical identity | refresher `MANAGER_IDENTITY_ID` (`/shared`, `/workloads/…`, `/ci/**` with the `/ci/minting` deny) | `MINTING_MANAGER_IDENTITY_ID` (`/ci/minting` only), rebound from `sts`'s signer to `sts-mint`'s signer |
 | Audit | existing streams and `kilo-audit` producer | its own stream names and the same `kilo-audit` producer |
 | Hostname | `sts.kiloapps.io` | `sts-mint.kiloapps.io` |
 | Cron | `*/5` refresher | none; minting is request-driven |
@@ -61,6 +62,16 @@ The minting routes authenticate the caller directly (GitHub OIDC `workflow_run` 
 policy loader), so `sts-mint` does **not** trust a service token minted by `sts`. That is
 deliberate: if `sts-mint` accepted `sts` tokens, a compromise of the bundle path could mint a
 `sts` token for a CI grant and defeat the split.
+
+Callers that must move: the CI workflows and `scripts/ci/sts-deploy-token.sh`, plus the Vercel
+caller `apps/web/src/lib/github/sts-admin-stats-token.ts` (it mints a GitHub App installation
+token for admin stats through `/v1/ci/github-app-token`). The Vercel caller authenticates with a
+service token from `sts`; after the split that token is verified by `sts-mint` against the same
+verifier, and the Vercel app's OIDC audience/scope grant must be admitted by `sts-mint` directly.
+
+`GithubAppTokenDO` keeps its own GitHub relay authentication (`GITHUB_APP_RELAY_URL` and its
+short-lived relay token signed by `sts-mint`'s manager signer). `sts-mint` does not share the
+bundle Worker's relay token cache, so a relay 401 evicts only the minting Worker's copy.
 
 ### 3.1 Blast-radius reduction
 
@@ -81,7 +92,9 @@ deliberate: if `sts-mint` accepted `sts` tokens, a compromise of the bundle path
 - Verifiers, token formats, `kid` sets and revocation mechanisms are untouched. The signing keys
   stay in `sts`; `sts-mint` does not sign end-user tokens.
 - The audit relay and `kilo-audit` dataset are unchanged; `sts-mint` is one more producer with
-  its own stream names.
+  its own stream names. Minting audit rows go through `AUDIT_QUEUE` to R2 and Axiom, never through
+  Web's `writeAdminActions`; verification is the Axiom `deploy_token.*`, `github_app_token.*` and
+  `db_migration_lease.*` events beside their R2 archive objects.
 
 ## 4. Durable Object migration path
 
@@ -113,9 +126,21 @@ Steps:
 6. **Remove the old routes** from `sts` in the same change that deletes the classes, so no caller
    can hit a half-removed route.
 
+Cloudflare's `transferred_classes` migration is evaluated and rejected for this cutover: it moves
+a class definition into another Worker but not the live object's storage, and the old Worker must
+stop binding the class at the same time. With only transient mint state, a fresh-class cutover
+above is simpler and reversible; `transferred_classes` would add a version-ordering constraint
+without removing the drain.
+
 The migration does not copy DO storage. That is safe only because every object's durable state is
 either an in-flight mint (bounded by the TTL above) or an audit row already relayed. A future
 object that keeps long-lived state must not move under this procedure.
+
+`DbMigrationLeaseDO` is the exception to the short drain: its lease rows and revocation retries
+can stay owed for up to 24 hours (the revocation retry window). Keep the old `DbMigrationLeaseDO`
+and its `sts:<environment>:db-migration-leases` stream alive until every owed row and retry has
+relayed and drained, even after the other two old classes are removed. Do not delete it on the
+same schedule as the deploy-token and GitHub-app objects.
 
 ## 5. Infisical and policy isolation
 
@@ -149,8 +174,9 @@ Recommendation: **proceed with Option B after Step 10**, gated on all of:
 
 1. The shared policy/OIDC code lives in one package (no forked claim checks between the Workers).
 2. The `410` drain is proven in staging: an un-migrated caller fails closed and pages.
-3. The audit streams of both Workers appear in `kilo-audit` and the admin-actions feed during the
-   dual-run.
+3. The audit streams of both Workers appear in Axiom (`kilo-audit`) and their batches in R2 during
+   the dual-run; the verification reads `AUDIT_QUEUE` delivery evidence, not Web's
+   `writeAdminActions`.
 4. The threat-model owner signs off that a compromise of the bundle path no longer reaches a
    Tier-0 credential.
 

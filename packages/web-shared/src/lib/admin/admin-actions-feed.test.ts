@@ -12,6 +12,7 @@ import {
 } from '@kilocode/web-shared/lib/admin/admin-actions-feed';
 
 const WEBHOOK_URL = 'https://hooks.slack.invalid/services/admin/actions';
+const TARGET_ID = '11111111-1111-4111-8111-111111111111';
 
 function input(overrides: Partial<AdminActionsFeedInput> = {}): AdminActionsFeedInput {
   return {
@@ -25,11 +26,14 @@ function input(overrides: Partial<AdminActionsFeedInput> = {}): AdminActionsFeed
     outcome: 'success',
     errorCode: null,
     targetType: 'user',
-    targetIds: ['target-user'],
+    targetIds: [TARGET_ID],
     persisted: true,
-    sourceIp: '203.0.113.7',
     networkDecision: 'allowed',
-    stepUp: { status: 'fresh', verifiedAt: '2026-12-08T00:00:00.000Z', actionClass: 'sensitive_write' },
+    stepUp: {
+      status: 'fresh',
+      verifiedAt: '2026-12-08T00:00:00.000Z',
+      actionClass: 'sensitive_write',
+    },
     route: 'admin.users.resetAPIKey',
     timestamp: '2026-12-08T00:00:01.000Z',
     ...overrides,
@@ -57,14 +61,13 @@ describe('admin actions feed payload', () => {
         'outcome',
         'persisted',
         'route',
-        'sourceIp',
         'stepUp',
         'target',
         'timestamp',
       ].sort()
     );
     expect(payload.outcome).toBe('allowed');
-    expect(payload.target).toEqual({ type: 'user', id: 'target-user', ids: null, count: 1 });
+    expect(payload.target).toEqual({ type: 'user', id: TARGET_ID, ids: null, count: 1 });
   });
 
   test('maps a failure to denied with its stable code', () => {
@@ -76,16 +79,35 @@ describe('admin actions feed payload', () => {
     expect(payload.stepUp).toBeNull();
   });
 
-  test('lists a bulk group with its exact count and a bounded id list', () => {
-    const ids = Array.from({ length: 12 }, (_, index) => `target-${index}`);
+  test('lists a bulk group of canonical ids with its exact count and a bounded id list', () => {
+    const ids = Array.from(
+      { length: 12 },
+      (_, index) => `11111111-1111-4111-8111-${String(index).padStart(12, '0')}`
+    );
     const payload = adminActionsFeedPayload(input({ targetIds: ids }));
     expect(payload.target.count).toBe(12);
     expect(payload.target.id).toBeNull();
     expect(payload.target.ids).toEqual(ids.slice(0, 10));
 
     const message = adminActionsFeedMessage(payload);
-    expect(message.text).toContain('12 targets');
+    expect(message.text).toContain(`target: user ${ids[0]}`);
     expect(message.text).toContain('(+2 more)');
+  });
+
+  test('omits free-form target values and concrete request pathnames', () => {
+    const payload = adminActionsFeedPayload(
+      input({
+        targetType: 'model',
+        targetIds: ['anthropic/claude-3.5'],
+        route: '/admin/api/users/11111111-1111-4111-8111-111111111111/reset',
+      })
+    );
+    expect(payload.target.id).toBeNull();
+    expect(payload.target.ids).toBeNull();
+    expect(payload.route).toBeNull();
+
+    const templated = adminActionsFeedPayload(input({ route: '/admin/api/users/[id]/reset' }));
+    expect(templated.route).toBe('/admin/api/users/[id]/reset');
   });
 });
 
@@ -111,7 +133,8 @@ describe('sendAdminActionsFeed', () => {
     const posted = slackPost();
     expect(posted.text).toContain('Admin action allowed: user.api_key.reset');
     expect(posted.text).toContain('actor-user');
-    expect(posted.text).toContain('203.0.113.7');
+    expect(posted.text).toContain('verified 2026-12-08T00:00:00.000Z');
+    expect(posted.text).not.toContain('203.0.113.7');
     expect(posted.text).toContain('step-up: fresh');
     expect(posted.blocks.length).toBeGreaterThan(0);
   });
@@ -137,7 +160,9 @@ describe('sendAdminActionsFeed', () => {
 
   test('swallows a Slack 500 without throwing', async () => {
     const logged = jest.spyOn(console, 'error').mockImplementation(() => {});
-    globalThis.fetch = jest.fn(async () => new Response('boom', { status: 500 })) as unknown as typeof fetch;
+    globalThis.fetch = jest.fn(
+      async () => new Response('boom', { status: 500 })
+    ) as unknown as typeof fetch;
 
     await expect(sendAdminActionsFeed(adminActionsFeedPayload(input()))).resolves.toBeUndefined();
     expect(JSON.parse(String(logged.mock.calls[0]?.[0]))).toMatchObject({

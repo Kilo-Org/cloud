@@ -151,7 +151,8 @@
         "AUDIT_ENVIRONMENT": "staging",
         "CREDENTIAL_ISSUANCE_RECEIPTS": "false",
         "INFISICAL_AUDIT_URL": "https://eu.infisical.com",
-        "INFISICAL_AUDIT_EXPORT_ENABLED": "true",
+        // Staging never reads the production organization's audit log.
+        "INFISICAL_AUDIT_EXPORT_ENABLED": "false",
       },
       "queues": {
         "consumers": [

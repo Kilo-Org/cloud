@@ -5,10 +5,9 @@ import {
   sendAdminSlackNotification,
   type AdminSlackNotification,
 } from '@kilocode/web-shared/lib/slack/admin-notifications';
-import type {
-  AdminAccessTier,
-  AdminStepUpState,
-} from '@kilocode/web-shared/lib/admin/privileged-access';
+import type { MrkdwnElement } from '@slack/types';
+import type { AdminAccessTier } from '@kilocode/web-shared/lib/admin/admin-access-log';
+import type { AdminStepUpState } from '@kilocode/web-shared/lib/admin/privileged-access';
 
 /**
  * The `#kilo-admin-actions-feed` Slack channel.
@@ -26,17 +25,45 @@ import type {
  *   structured line, so a Slack outage cannot fail or slow a `/admin` write.
  * - The payload carries only operational fields. It never carries the actor's
  *   email, the entry `message`, entry `metadata`, a cookie, a request body or a
- *   secret. `sourceIp` is already redacted for the canary account by the audit
- *   layer. The step-up entry names the proof's status, verification time and
- *   action class; the proof row id stays out of a shared channel, because a
- *   session-bound proof id is a correlation handle and the timestamp already
- *   ties the post to the audit row.
+ *   secret, or a raw source IP address. The network verdict is reported, never
+ *   the address. Target ids are included only when they are a canonical UUID
+ *   (never a free-form request value such as a model name), and the route is
+ *   only a tRPC procedure path or a static REST template, never a concrete
+ *   request pathname. The step-up entry names the proof's status, verification
+ *   time and action class; the proof row id stays out of a shared channel,
+ *   because a session-bound proof id is a correlation handle and the timestamp
+ *   already ties the post to the audit row.
  */
 
 export const ADMIN_ACTIONS_FEED_WEBHOOK_SECRET = 'ADMIN_ACTIONS_FEED_SLACK_WEBHOOK_URL';
 
 /** How many target ids a bulk message lists; the count is always exact. */
 const MAX_LISTED_TARGETS = 10;
+
+/**
+ * A target id reaches Slack only when it is one of the database's canonical
+ * UUIDs. A declarative target read from request input (a model name, a slug,
+ * free text) is therefore omitted, while the target type still names the kind.
+ */
+const CANONICAL_TARGET_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * The route reaches Slack only when it is a static identifier: a tRPC procedure
+ * path (`admin.users.resetAPIKey`) or a REST template with a parameter segment
+ * (`/admin/api/users/[id]/reset`). A concrete pathname can carry a user id or a
+ * free-form segment, so it is omitted instead.
+ */
+const TRPC_ROUTE = /^[a-z][a-zA-Z0-9]*(\.[a-zA-Z][a-zA-Z0-9]*)+$/;
+const TEMPLATED_ROUTE = /^\/[A-Za-z0-9._~\-\/[\]]*\[[a-zA-Z][a-zA-Z0-9]*\][A-Za-z0-9._~\-\/[\]]*$/;
+
+function safeTargetIds(ids: readonly (string | null)[]): string[] {
+  return ids.filter((id): id is string => id !== null && CANONICAL_TARGET_ID.test(id));
+}
+
+function safeRoute(route: string | null): string | null {
+  if (route === null) return null;
+  return TRPC_ROUTE.test(route) || TEMPLATED_ROUTE.test(route) ? route : null;
+}
 
 export type AdminActionsFeedStepUp = {
   status: AdminStepUpState['status'];
@@ -62,7 +89,6 @@ export type AdminActionsFeedInput = {
   /** One id per recorded entry, in entry order; `null` where an entry named none. */
   targetIds: readonly (string | null)[];
   persisted: boolean;
-  sourceIp: string | null;
   networkDecision: 'allowed' | 'denied' | null;
   stepUp: AdminActionsFeedStepUp | null;
   route: string | null;
@@ -83,7 +109,6 @@ export type AdminActionsFeedPayload = {
     ids: string[] | null;
     count: number;
   };
-  sourceIp: string | null;
   networkDecision: 'allowed' | 'denied' | null;
   stepUp: AdminActionsFeedStepUp | null;
   route: string | null;
@@ -92,7 +117,7 @@ export type AdminActionsFeedPayload = {
 
 /** One audit call's feed payload, with only the listed operational fields. */
 export function adminActionsFeedPayload(input: AdminActionsFeedInput): AdminActionsFeedPayload {
-  const ids = input.targetIds.filter((id): id is string => id !== null);
+  const ids = safeTargetIds(input.targetIds);
   const sharedId = ids.length === 1 && ids.length === input.targetIds.length ? ids[0] : null;
   const listed = ids.length > MAX_LISTED_TARGETS ? ids.slice(0, MAX_LISTED_TARGETS) : ids;
   return {
@@ -108,12 +133,18 @@ export function adminActionsFeedPayload(input: AdminActionsFeedInput): AdminActi
       ids: sharedId === null && listed.length > 0 ? listed : null,
       count: input.targetIds.length,
     },
-    sourceIp: input.sourceIp,
     networkDecision: input.networkDecision,
     stepUp: input.stepUp,
-    route: input.route,
+    route: safeRoute(input.route),
     persisted: input.persisted,
   };
+}
+
+function stepUpText(stepUp: AdminActionsFeedPayload['stepUp']): string {
+  if (stepUp === null) return 'not applicable';
+  return stepUp.verifiedAt === null
+    ? stepUp.status
+    : `${stepUp.status} (verified ${stepUp.verifiedAt})`;
 }
 
 function targetText(target: AdminActionsFeedPayload['target']): string {
@@ -127,22 +158,35 @@ function targetText(target: AdminActionsFeedPayload['target']): string {
 }
 
 /** The Slack fallback text and Block Kit fields, built from the payload alone. */
-export function adminActionsFeedMessage(
-  payload: AdminActionsFeedPayload
-): AdminSlackNotification {
+export function adminActionsFeedMessage(payload: AdminActionsFeedPayload): AdminSlackNotification {
   const outcome = payload.outcome === 'allowed' ? 'allowed' : 'DENIED';
   const summary = `Admin action ${outcome}: ${payload.action} by ${payload.actor.id}`;
   const failure = payload.errorCode === null ? '' : ` (${payload.errorCode})`;
   const text = [
     `${summary}${failure}`,
     `target: ${targetText(payload.target)}`,
-    `ip: ${payload.sourceIp ?? 'redacted'}`,
     `network: ${payload.networkDecision ?? 'not measured'}`,
-    `step-up: ${payload.stepUp === null ? 'not applicable' : payload.stepUp.status}`,
+    `step-up: ${stepUpText(payload.stepUp)}`,
     `route: ${payload.route ?? 'unrecorded'}`,
     `persisted: ${payload.persisted ? 'yes' : 'no'}`,
     `time: ${payload.timestamp}`,
   ].join('\n');
+  const stepUpVerifiedAt = payload.stepUp?.verifiedAt ?? null;
+  const fields: MrkdwnElement[] = [
+    { type: 'mrkdwn', text: `*Actor*\n${payload.actor.id} (${payload.actor.tier})` },
+    { type: 'mrkdwn', text: `*Auth*\n${payload.actor.authVia}` },
+    { type: 'mrkdwn', text: `*Target*\n${targetText(payload.target)}` },
+    { type: 'mrkdwn', text: `*Network*\n${payload.networkDecision ?? 'not measured'}` },
+    {
+      type: 'mrkdwn',
+      text: `*Step-up*\n${payload.stepUp === null ? 'not applicable' : payload.stepUp.status}`,
+    },
+    ...(stepUpVerifiedAt === null
+      ? []
+      : [{ type: 'mrkdwn' as const, text: `*Step-up verified*\n${stepUpVerifiedAt}` }]),
+    { type: 'mrkdwn', text: `*Route*\n${payload.route ?? 'unrecorded'}` },
+    { type: 'mrkdwn', text: `*Audit row*\n${payload.persisted ? 'stored' : 'not stored'}` },
+  ];
   return {
     text,
     blocks: [
@@ -154,25 +198,7 @@ export function adminActionsFeedMessage(
           emoji: false,
         },
       },
-      {
-        type: 'section',
-        fields: [
-          { type: 'mrkdwn', text: `*Actor*\n${payload.actor.id} (${payload.actor.tier})` },
-          { type: 'mrkdwn', text: `*Auth*\n${payload.actor.authVia}` },
-          { type: 'mrkdwn', text: `*Target*\n${targetText(payload.target)}` },
-          { type: 'mrkdwn', text: `*Source IP*\n${payload.sourceIp ?? 'redacted'}` },
-          {
-            type: 'mrkdwn',
-            text: `*Network*\n${payload.networkDecision ?? 'not measured'}`,
-          },
-          {
-            type: 'mrkdwn',
-            text: `*Step-up*\n${payload.stepUp === null ? 'not applicable' : payload.stepUp.status}`,
-          },
-          { type: 'mrkdwn', text: `*Route*\n${payload.route ?? 'unrecorded'}` },
-          { type: 'mrkdwn', text: `*Audit row*\n${payload.persisted ? 'stored' : 'not stored'}` },
-        ],
-      },
+      { type: 'section', fields },
       { type: 'context', elements: [{ type: 'mrkdwn', text: payload.timestamp }] },
     ],
     unfurl_links: false,
@@ -198,9 +224,7 @@ function reportFeedFailure(error: unknown): void {
  * Posts one payload, or does nothing when the webhook is unset. Never throws:
  * the caller is recording an action that already happened.
  */
-export async function sendAdminActionsFeed(
-  payload: AdminActionsFeedPayload
-): Promise<void> {
+export async function sendAdminActionsFeed(payload: AdminActionsFeedPayload): Promise<void> {
   let webhookUrl: string;
   try {
     webhookUrl = await readServerSecret(ADMIN_ACTIONS_FEED_WEBHOOK_SECRET);

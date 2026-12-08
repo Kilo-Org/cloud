@@ -920,7 +920,7 @@ const adminGuardFn = markPrivilegedGuard<AdminGuardFn>(
       const markStaffSession = (current: User) => {
         if (auditContext !== null) return;
         // The network check ran before this point, so the recorded request is a
-        // network-admitted one. The feed reports the verdict beside the source IP.
+        // network-admitted one. The feed reports the verdict, never the address.
         auditContext = { ...ctx, user: current, networkDecision: 'allowed' };
         onStaffSession?.();
       };
@@ -980,6 +980,9 @@ const adminGuardFn = markPrivilegedGuard<AdminGuardFn>(
         user: admission.user,
         adminAttribution: attribution,
         adminAdmission: admission,
+        // The network allowlist admitted this request; the audit context and the
+        // admin-actions feed report that verdict without the raw address.
+        networkDecision: 'allowed' as const,
         ...(admission.decision && {
           adminStepUpState: admission.stepUp,
           adminStepUpDecision: admission.decision,

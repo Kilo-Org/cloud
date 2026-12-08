@@ -13,10 +13,13 @@ import { timedFetch } from './timed-fetch';
  * and UTS audit streams.
  *
  * Sanitization is an allowlist, not a blocklist: the raw `userAgent`, the
- * actor's email, username and permission blocks, `expiresAt`/`updatedAt`, and
- * every event-metadata field outside the four secret identifiers are dropped.
- * Infisical event metadata can carry a secret value for a batch event, so no
- * arbitrary metadata field is ever archived or forwarded.
+ * actor's email, username and permission blocks, expiry fields, the source IP
+ * address, and every event-metadata field outside the four secret identifiers
+ * are dropped. Infisical event metadata can carry a secret value for a batch
+ * event, so no arbitrary metadata field is ever archived or forwarded.
+ *
+ * A required field that fails validation fails the window visibly; an optional
+ * field that fails is omitted on its own. No row is silently dropped.
  *
  * Immutability: the R2 object is create-only (`putImmutable`) and its key ends
  * in the SHA-256 of the JSONL body, so a retried window either reproduces the
@@ -31,44 +34,36 @@ export const INFISICAL_AUDIT_TOKEN_SECRET = 'INFISICAL_EU_AUDIT_READ_TOKEN';
 
 /** The API accepts up to 1000; one page is bounded by the timeout, not the count. */
 export const INFISICAL_AUDIT_PAGE_LIMIT = 1000;
-/** A window above this many pages is reported and retried, never half-exported. */
+/** A window above this many pages in one time slice is reported, never half-exported. */
 export const INFISICAL_AUDIT_MAX_PAGES = 20;
+/**
+ * A dense window is read as independent time slices, so pagination never depends
+ * on a stable total order across a whole hour: no slice can exceed this span.
+ */
+export const INFISICAL_AUDIT_SLICE_MS = 5 * 60 * 1000;
+/** The largest response body read and parsed; a larger page fails visibly. */
+export const INFISICAL_AUDIT_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+/** The most a single window may read across all pages; above it the run fails visibly. */
+export const INFISICAL_AUDIT_MAX_WINDOW_BYTES = 24 * 1024 * 1024;
 export const INFISICAL_AUDIT_TIMEOUT_MS = 10_000;
 
 const EVENT_CLASSES = ['management', 'authentication', 'authorization', 'data-access'] as const;
 
-const AuditLogSchema = z.object({
+const RequiredLogSchema = z.object({
   id: z.uuid(),
-  ipAddress: z.string().max(64).nullish(),
-  userAgentType: z.string().max(64).nullish(),
   createdAt: z.iso.datetime(),
-  orgId: z.string().max(64).nullish(),
-  projectId: z.string().max(128).nullish(),
-  projectName: z.string().max(256).nullish(),
   event: z.object({
     type: z.string().min(1).max(128),
     class: z.enum(EVENT_CLASSES),
-    metadata: z.unknown().optional(),
   }),
   actor: z.object({
     type: z.string().min(1).max(64),
-    metadata: z.unknown().optional(),
   }),
 });
 
 const AuditLogsResponseSchema = z.object({ auditLogs: z.array(z.unknown()) });
 
-const SecretMetadataSchema = z.object({
-  environment: z.string().max(64).optional(),
-  secretPath: z.string().max(512).optional(),
-  secretKey: z.string().max(256).optional(),
-  secretVersion: z.number().int().min(0).optional(),
-});
-
-const ActorMetadataSchema = z.object({
-  userId: z.string().min(1).max(128).optional(),
-  identityId: z.string().min(1).max(128).optional(),
-});
+const MetadataRecordSchema = z.record(z.string(), z.unknown());
 
 /** One appended JSONL line: only fields an incident responder needs. */
 export type SanitizedInfisicalAuditLog = {
@@ -81,7 +76,6 @@ export type SanitizedInfisicalAuditLog = {
   orgId: string | null;
   projectId: string | null;
   projectName: string | null;
-  ipAddress: string | null;
   userAgentType: string | null;
   environment: string | null;
   secretPath: string | null;
@@ -89,36 +83,59 @@ export type SanitizedInfisicalAuditLog = {
   secretVersion: number | null;
 };
 
-function stringOrNull(value: string | null | undefined): string | null {
-  return value === null || value === undefined || value === '' ? null : value;
+/** An optional string field, bounded; anything else becomes null. */
+function optionalString(value: unknown, max: number): string | null {
+  return typeof value === 'string' && value.length > 0 && value.length <= max ? value : null;
 }
 
-/** One raw API entry, or null when it is not the documented shape. */
-export function sanitizeInfisicalAuditLog(raw: unknown): SanitizedInfisicalAuditLog | null {
-  const parsed = AuditLogSchema.safeParse(raw);
-  if (!parsed.success) return null;
-  const log = parsed.data;
-  const secrets = SecretMetadataSchema.safeParse(log.event.metadata);
-  const actor = ActorMetadataSchema.safeParse(log.actor.metadata);
-  const secret = secrets.success ? secrets.data : {};
-  const identity = actor.success ? actor.data : {};
+function optionalInteger(value: unknown, max: number): number | null {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= max
+    ? value
+    : null;
+}
+
+function recordOf(value: unknown): Record<string, unknown> {
+  const parsed = MetadataRecordSchema.safeParse(value);
+  return parsed.success ? parsed.data : {};
+}
+
+export type SanitizeResult =
+  | { ok: true; log: SanitizedInfisicalAuditLog }
+  | { ok: false; reason: 'required_field' };
+
+/**
+ * One raw API entry. A required field that fails is reported (`required_field`),
+ * never dropped silently. Every optional field is bounded and omitted on its own.
+ * The source IP address is deliberately not archived.
+ */
+export function sanitizeInfisicalAuditLog(raw: unknown): SanitizeResult {
+  const required = RequiredLogSchema.safeParse(raw);
+  if (!required.success) return { ok: false, reason: 'required_field' };
+  const log = required.data;
+  const source = recordOf(raw);
+  const event = recordOf(source.event);
+  const eventMetadata = recordOf(event.metadata);
+  const actorMetadata = recordOf(recordOf(source.actor).metadata);
   return {
-    id: log.id,
-    createdAt: log.createdAt,
-    eventType: log.event.type,
-    eventClass: log.event.class,
-    actorType: log.actor.type,
-    // Never the email or username: the machine id is enough to correlate.
-    actorId: stringOrNull(identity.userId ?? identity.identityId),
-    orgId: stringOrNull(log.orgId),
-    projectId: stringOrNull(log.projectId),
-    projectName: stringOrNull(log.projectName),
-    ipAddress: stringOrNull(log.ipAddress),
-    userAgentType: stringOrNull(log.userAgentType),
-    environment: stringOrNull(secret.environment),
-    secretPath: stringOrNull(secret.secretPath),
-    secretKey: stringOrNull(secret.secretKey),
-    secretVersion: secret.secretVersion ?? null,
+    ok: true,
+    log: {
+      id: log.id,
+      createdAt: log.createdAt,
+      eventType: log.event.type,
+      eventClass: log.event.class,
+      actorType: log.actor.type,
+      // Never the email or username: the machine id is enough to correlate.
+      actorId:
+        optionalString(actorMetadata.userId, 128) ?? optionalString(actorMetadata.identityId, 128),
+      orgId: optionalString(source.orgId, 64),
+      projectId: optionalString(source.projectId, 128),
+      projectName: optionalString(source.projectName, 256),
+      userAgentType: optionalString(source.userAgentType, 64),
+      environment: optionalString(eventMetadata.environment, 64),
+      secretPath: optionalString(eventMetadata.secretPath, 512),
+      secretKey: optionalString(eventMetadata.secretKey, 256),
+      secretVersion: optionalInteger(eventMetadata.secretVersion, Number.MAX_SAFE_INTEGER),
+    },
   };
 }
 
@@ -136,12 +153,12 @@ export function infisicalAuditEvent(
     if (value === null) return;
     attributes[key] = value.length > 512 ? value.slice(0, 512) : value;
   };
+  set('eventType', log.eventType);
   set('eventClass', log.eventClass);
   set('actorType', log.actorType);
   set('orgId', log.orgId);
   set('projectId', log.projectId);
   set('projectName', log.projectName);
-  set('ipAddress', log.ipAddress);
   set('userAgentType', log.userAgentType);
   set('environment', log.environment);
   set('secretPath', log.secretPath);
@@ -159,7 +176,8 @@ export function infisicalAuditEvent(
       activityId: 99,
       outcome,
       actor: {
-        kind: log.actorType === 'user' ? 'user' : log.actorType === 'identity' ? 'service' : 'system',
+        kind:
+          log.actorType === 'user' ? 'user' : log.actorType === 'identity' ? 'service' : 'system',
         id: log.actorId ?? log.actorType,
       },
       attributes,
@@ -167,7 +185,7 @@ export function infisicalAuditEvent(
   };
 }
 
-/** `2026-12-08T13` for the hour's start, and the matching key part. */
+/** `infisical-audit/hourly/2026-12-08T13-<digest>.jsonl.gz`. */
 export function infisicalHourlyKey(hourStart: Date, digest: string): string {
   return `${INFISICAL_AUDIT_ARCHIVE_PREFIX}hourly/${hourStart.toISOString().slice(0, 13)}-${digest}.jsonl.gz`;
 }
@@ -213,14 +231,21 @@ export async function sha256Hex(bytes: Uint8Array): Promise<string> {
 
 export type InfisicalPage = {
   logs: SanitizedInfisicalAuditLog[];
-  /** False means the last page was short: the window is complete. */
+  /** Bytes read for this page, counted against the window budget. */
+  bytes: number;
+  /** False means the last page was short: the slice is complete. */
   more: boolean;
 };
 
-export class InfisicalAuditFetchError extends Error {
-  readonly stage: 'request' | 'status' | 'body';
+export type InfisicalWindow = {
+  logs: SanitizedInfisicalAuditLog[];
+  bytes: number;
+};
 
-  constructor(stage: 'request' | 'status' | 'body') {
+export class InfisicalAuditFetchError extends Error {
+  readonly stage: 'request' | 'status' | 'body' | 'validation' | 'budget';
+
+  constructor(stage: 'request' | 'status' | 'body' | 'validation' | 'budget') {
     super(`Infisical audit export failed at ${stage}`);
     this.name = 'InfisicalAuditFetchError';
     this.stage = stage;
@@ -228,9 +253,50 @@ export class InfisicalAuditFetchError extends Error {
 }
 
 /**
- * One page of the organization's audit log for `[from, to]` (millisecond
- * precision). The token is sent in the `Authorization` header only and is never
- * part of a log line or an error.
+ * Reads a response body up to `limit` bytes. A declared or observed body above
+ * the bound is refused before `JSON.parse` can allocate on it.
+ */
+async function readBoundedBody(response: Response, limit: number): Promise<Uint8Array> {
+  const declared = response.headers.get('content-length');
+  if (declared !== null && Number(declared) > limit) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new InfisicalAuditFetchError('body');
+  }
+  if (response.body === null) return new Uint8Array();
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!(value instanceof Uint8Array)) {
+        await reader.cancel();
+        throw new InfisicalAuditFetchError('body');
+      }
+      total += value.byteLength;
+      if (total > limit) {
+        await reader.cancel();
+        throw new InfisicalAuditFetchError('body');
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const joined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    joined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return joined;
+}
+
+/**
+ * One page of the organization's audit log for `[from, to]` (exclusive end).
+ * The token is sent in the `Authorization` header only and is never part of a
+ * log line or an error.
  */
 export async function fetchInfisicalAuditPage(
   baseUrl: string,
@@ -247,6 +313,7 @@ export async function fetchInfisicalAuditPage(
   url.searchParams.set('limit', String(INFISICAL_AUDIT_PAGE_LIMIT));
 
   let payload: unknown;
+  let bytes = 0;
   try {
     payload = await timedFetch(
       http,
@@ -259,8 +326,10 @@ export async function fetchInfisicalAuditPage(
           await response.body?.cancel();
           throw new InfisicalAuditFetchError('status');
         }
+        const body = await readBoundedBody(response, INFISICAL_AUDIT_MAX_RESPONSE_BYTES);
+        bytes = body.byteLength;
         try {
-          return (await response.json()) as unknown;
+          return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body)) as unknown;
         } catch {
           throw new InfisicalAuditFetchError('body');
         }
@@ -276,14 +345,17 @@ export async function fetchInfisicalAuditPage(
   const logs: SanitizedInfisicalAuditLog[] = [];
   for (const raw of parsed.data.auditLogs) {
     const sanitized = sanitizeInfisicalAuditLog(raw);
-    if (sanitized !== null) logs.push(sanitized);
+    if (!sanitized.ok) throw new InfisicalAuditFetchError('validation');
+    logs.push(sanitized.log);
   }
-  return { logs, more: parsed.data.auditLogs.length >= INFISICAL_AUDIT_PAGE_LIMIT };
+  return { logs, bytes, more: parsed.data.auditLogs.length >= INFISICAL_AUDIT_PAGE_LIMIT };
 }
 
 /**
- * Every sanitized log in `[from, to]`. Throws when a window exceeds the page
- * budget: a half-exported window must not advance the checkpoint.
+ * Every sanitized log in `[from, to]`. The window is read as independent time
+ * slices, so pagination is stable (a slice has no cross-slice ordering race) and
+ * a dense window is split instead of exhausting one offset walk. The total bytes
+ * read are bounded; a window above the bound fails visibly and is retried.
  */
 export async function fetchInfisicalAuditWindow(
   baseUrl: string,
@@ -291,21 +363,32 @@ export async function fetchInfisicalAuditWindow(
   from: Date,
   to: Date,
   http: typeof fetch = fetch
-): Promise<SanitizedInfisicalAuditLog[]> {
+): Promise<InfisicalWindow> {
   const logs: SanitizedInfisicalAuditLog[] = [];
-  for (let page = 0; page < INFISICAL_AUDIT_MAX_PAGES; page += 1) {
-    const result = await fetchInfisicalAuditPage(
-      baseUrl,
-      token,
-      from,
-      to,
-      page * INFISICAL_AUDIT_PAGE_LIMIT,
-      http
-    );
-    logs.push(...result.logs);
-    if (!result.more) return logs;
+  let totalBytes = 0;
+  for (let start = from.getTime(); start < to.getTime(); start += INFISICAL_AUDIT_SLICE_MS) {
+    const sliceEnd = Math.min(start + INFISICAL_AUDIT_SLICE_MS, to.getTime());
+    let offset = 0;
+    for (let page = 0; page < INFISICAL_AUDIT_MAX_PAGES; page += 1) {
+      const result = await fetchInfisicalAuditPage(
+        baseUrl,
+        token,
+        new Date(start),
+        new Date(sliceEnd),
+        offset,
+        http
+      );
+      totalBytes += result.bytes;
+      if (totalBytes > INFISICAL_AUDIT_MAX_WINDOW_BYTES) {
+        throw new InfisicalAuditFetchError('budget');
+      }
+      logs.push(...result.logs);
+      if (!result.more) break;
+      offset += INFISICAL_AUDIT_PAGE_LIMIT;
+      if (page === INFISICAL_AUDIT_MAX_PAGES - 1) throw new InfisicalAuditFetchError('budget');
+    }
   }
-  throw new InfisicalAuditFetchError('body');
+  return { logs, bytes: totalBytes };
 }
 
 /** An error class name only; a URL or body could carry tenant data. */

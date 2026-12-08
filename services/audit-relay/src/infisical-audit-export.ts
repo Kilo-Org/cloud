@@ -26,8 +26,10 @@ import { secretsFor } from './secrets';
  * Infisical EU organization audit log, forwarded to the `kilo-audit` dataset.
  *
  * The cron runs at `10 * * * *`. Each run exports the previous complete UTC
- * hour, plus every hour the checkpoint missed (bounded), and the previous UTC
- * day the same way. The R2 key is `infisical-audit/{hourly,daily}/<window>
+ * hour, plus every hour the checkpoint missed (bounded), and reconciles the two
+ * most recent closed UTC days (a late-visible event changes the content-addressed
+ * key, so reconciliation never rewrites or loses an event). The R2 key is
+ * `infisical-audit/{hourly,daily}/<window>
  * -<sha256>.jsonl.gz` and the write is create-only, so a retry of the same
  * window writes nothing and cannot lose or rewrite an event. The checkpoint
  * lives in the `AUDIT_REGISTRY` Durable Object and advances only after both the
@@ -54,12 +56,13 @@ type Window = {
   kind: WindowKind;
   /** Inclusive UTC window start. */
   from: Date;
-  /** Exclusive window end; the API query stops 1 ms before it. */
+  /** Exclusive window end; the API query uses exactly this instant. */
   to: Date;
 };
 
 type WindowExport = {
   events: number;
+  bytes: number;
   archive: 'written' | 'existing';
   axiom: 'ok' | 'skipped';
   key: string;
@@ -69,7 +72,9 @@ const AXIOM_TOKEN_SECRET = 'AUDIT_RELAY_AXIOM_TOKEN';
 /** The audit relay's own per-message bound, so one window posts bounded requests. */
 const AXIOM_EVENTS_PER_POST = 500;
 
-function environmentFor(env: Pick<Env, 'AUDIT_ENVIRONMENT'>): 'development' | 'staging' | 'production' {
+function environmentFor(
+  env: Pick<Env, 'AUDIT_ENVIRONMENT'>
+): 'development' | 'staging' | 'production' {
   if (env.AUDIT_ENVIRONMENT === 'production') return 'production';
   if (env.AUDIT_ENVIRONMENT === 'staging') return 'staging';
   return 'development';
@@ -97,20 +102,30 @@ async function exportWindow(
   window: Window,
   http: typeof fetch
 ): Promise<WindowExport> {
-  // `endDate` is compared inclusively by the API, so stop one millisecond short
-  // of the next window: an event can never land in two archive objects.
-  const queryEnd = new Date(window.to.getTime() - 1);
-  const logs = await fetchInfisicalAuditWindow(baseUrl, token, window.from, queryEnd, http);
-  const jsonl = infisicalJsonl(logs);
+  // `endDate` is exclusive: the adjacent window starts exactly here.
+  const fetched = await fetchInfisicalAuditWindow(baseUrl, token, window.from, window.to, http);
+  const jsonl = infisicalJsonl(fetched.logs);
   const body = await gzipText(jsonl);
   const digest = await sha256Hex(new TextEncoder().encode(jsonl));
   const key = windowKey(window.kind, window.from, digest);
   const archive = await putImmutable(env.AUDIT_ARCHIVE, key, body, 'application/gzip');
+  if (archive === 'existing') {
+    // The key names the digest of this JSONL; prove the stored object inflates to
+    // the same text instead of trusting the key alone. Comparing the inflated
+    // text (not the gzip bytes) keeps the check correct whether or not the
+    // platform's gzip encoder is byte-for-byte deterministic.
+    const stored = await env.AUDIT_ARCHIVE.get(key);
+    if (stored === null) throw new Error('archive_conflict:missing');
+    const inflated = await new Response(
+      stored.body.pipeThrough(new DecompressionStream('gzip'))
+    ).text();
+    if (inflated !== jsonl) throw new Error('archive_conflict:content');
+  }
 
   let axiom: 'ok' | 'skipped' = 'skipped';
-  if (logs.length > 0) {
+  if (fetched.logs.length > 0) {
     const axiomToken = await secretsFor(env).get(AXIOM_TOKEN_SECRET);
-    const events = logs.map(log => infisicalAuditEvent(log, environmentFor(env)));
+    const events = fetched.logs.map(log => infisicalAuditEvent(log, environmentFor(env)));
     for (let start = 0; start < events.length; start += AXIOM_EVENTS_PER_POST) {
       const batch = events.slice(start, start + AXIOM_EVENTS_PER_POST);
       const ingest = await ingestAuditEvents(
@@ -128,7 +143,7 @@ async function exportWindow(
     }
     axiom = 'ok';
   }
-  return { events: logs.length, archive, axiom, key };
+  return { events: fetched.logs.length, bytes: fetched.bytes, archive, axiom, key };
 }
 
 /** Log a window outcome without its URLs or token. */
@@ -139,6 +154,7 @@ function logWindow(kind: WindowKind, from: Date, result: WindowExport): void {
       window: kind,
       from: from.toISOString(),
       events: result.events,
+      bytes: result.bytes,
       archive: result.archive,
       axiom: result.axiom,
     })
@@ -173,9 +189,14 @@ export async function runInfisicalAuditExport(
   try {
     token = await secretsFor(env).get(INFISICAL_AUDIT_TOKEN_SECRET);
   } catch (error) {
-    const reason = error instanceof SecretUnavailableError ? error.reason : 'unavailable';
-    console.log(JSON.stringify({ event: 'infisical_audit.export_skipped', reason }));
-    return { status: 'skipped', reason };
+    // Only an unprovisioned name is a normal pre-provisioning state. A policy
+    // mismatch, an STS outage or a denied bundle fails the scheduled run so it
+    // is visible and retried instead of silently exporting nothing forever.
+    if (error instanceof SecretUnavailableError && error.reason === 'missing') {
+      console.log(JSON.stringify({ event: 'infisical_audit.export_skipped', reason: 'missing' }));
+      return { status: 'skipped', reason: 'missing' };
+    }
+    throw error;
   }
   if (token.trim() === '') {
     console.log(JSON.stringify({ event: 'infisical_audit.export_skipped', reason: 'empty' }));
@@ -214,12 +235,15 @@ export async function runInfisicalAuditExport(
   }
 
   const storedDay = cursorDate(cursor.dailyThrough);
-  let nextDay = storedDay === null ? yesterday : addUtcDays(storedDay, 1);
-  while (
-    failure === null &&
-    nextDay.getTime() <= yesterday.getTime() &&
-    days < MAX_DAYS_PER_RUN
-  ) {
+  // Reconcile the most recent closed day on every run, even after an hourly
+  // failure: a late-visible event changes the JSONL and therefore the key, so a
+  // reconciliation writes a new content-addressed object instead of being lost.
+  const reconcileFrom = addUtcDays(yesterday, -1);
+  let nextDay =
+    storedDay === null
+      ? reconcileFrom
+      : new Date(Math.min(storedDay.getTime(), reconcileFrom.getTime()));
+  while (nextDay.getTime() <= yesterday.getTime() && days < MAX_DAYS_PER_RUN) {
     const window: Window = { kind: 'daily', from: nextDay, to: addUtcDays(nextDay, 1) };
     try {
       const result = await exportWindow(env, token, baseUrl, window, http);

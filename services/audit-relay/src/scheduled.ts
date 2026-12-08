@@ -17,7 +17,8 @@ export async function handleScheduled(controller: ScheduledController, env: Env)
     const result = await runInfisicalAuditExport(env);
     // A failed run is marked failed so the Cloudflare alert and Axiom monitor see it;
     // the checkpoint did not advance, and the next run retries the same window.
-    if (result.status === 'failed') throw new Error(`infisical_audit_export_failed:${result.detail}`);
+    if (result.status === 'failed')
+      throw new Error(`infisical_audit_export_failed:${result.detail}`);
     return;
   }
   if (controller.cron !== '0 * * * *') return;

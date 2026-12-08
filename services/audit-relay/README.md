@@ -131,8 +131,9 @@ moves, so re-enabling resumes from the same window.
 Verify after provisioning:
 
 ```sh
-# Axiom: the last 2 hours of exported windows
-#   dataset kilo-audit, query: ['infisical_audit.window_exported']
+# Axiom Worker logs: the last 2 hours of exported windows
+#   dataset cloudflare-logpush, query: ['infisical_audit.window_exported']
+# Axiom events: dataset kilo-audit, type: ai.kilo.infisical.audit_log
 # R2 (dashboard or `wrangler r2 object list`):
 #   infisical-audit/hourly/ and infisical-audit/daily/ gain one new object per window
 ```

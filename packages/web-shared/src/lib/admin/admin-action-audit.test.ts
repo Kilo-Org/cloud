@@ -34,6 +34,7 @@ import {
   setAdminActionsFeedSinkForTest,
   type AdminActionsFeedPayload,
 } from '@kilocode/web-shared/lib/admin/admin-actions-feed';
+import { StepUpRequiredError } from '@kilocode/web-shared/lib/admin/privileged-access';
 
 function ctxFor(overrides: Partial<AdminActionContext> = {}): AdminActionContext {
   return {
@@ -888,6 +889,9 @@ describe('admin actions feed', () => {
     });
   });
 
+  const targetId = '11111111-1111-4111-8111-111111111111';
+  const organizationId = '22222222-2222-4222-8222-222222222222';
+
   test('posts one operational payload for a recorded mutation', async () => {
     const ctx = ctxFor({
       networkDecision: 'allowed',
@@ -899,13 +903,13 @@ describe('admin actions feed', () => {
       },
       adminStepUpDecision: {
         actionClass: 'sensitive_write',
-        target: { kind: 'user', id: 'target-user' },
+        target: { kind: 'user', id: targetId },
       },
     });
 
     await recordAdminAction(ctx, {
       action: 'user.api_key.reset',
-      target: userActionTarget('target-user'),
+      target: userActionTarget(targetId),
       message: 'Reset the API key after a support ticket from customer@example.com',
       metadata: { internal: 'not for the channel' },
     });
@@ -915,10 +919,9 @@ describe('admin actions feed', () => {
       event: 'admin_action_feed',
       action: 'user.api_key.reset',
       outcome: 'allowed',
-      sourceIp: '203.0.113.7',
       networkDecision: 'allowed',
       route: 'admin.users.resetAPIKey',
-      target: { type: 'user', id: 'target-user', count: 1 },
+      target: { type: 'user', id: targetId, count: 1 },
       stepUp: { status: 'fresh', actionClass: 'sensitive_write' },
       persisted: true,
     });
@@ -932,14 +935,52 @@ describe('admin actions feed', () => {
       action: 'organization.delete',
       outcome: 'failure',
       errorCode: 'FORBIDDEN',
-      target: organizationActionTarget('org-1'),
+      target: organizationActionTarget(organizationId),
       message: 'Deleted organization',
     });
 
     expect(feed[0]).toMatchObject({
       outcome: 'denied',
       errorCode: 'FORBIDDEN',
-      target: { type: 'organization', id: 'org-1' },
+      target: { type: 'organization', id: organizationId },
+    });
+  });
+
+  test('reports a refused step-up as a measured refusal, never "not applicable"', async () => {
+    const cause = new StepUpRequiredError({
+      code: 'MFA_REQUIRED',
+      actionClass: 'sensitive_write',
+      purpose: 'operation',
+      maxAgeSeconds: 300,
+    });
+    const refusal = new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'MFA is required for this action',
+      cause,
+    });
+
+    await expect(
+      runAdminAuditScope({
+        spec: {
+          kind: 'declarative',
+          action: 'user.api_key.reset',
+          target: () => userActionTarget(targetId),
+        },
+        route: 'admin.users.resetAPIKey',
+        context: () => ctxFor(),
+        input: async () => ({ id: targetId }),
+        reportsInputParsing: false,
+        run: async () => {
+          throw refusal;
+        },
+        outcomeOf: () => ({ outcome: 'success' }),
+      })
+    ).rejects.toBe(refusal);
+
+    expect(feed[0]).toMatchObject({
+      outcome: 'denied',
+      errorCode: 'FORBIDDEN',
+      stepUp: { status: 'required', verifiedAt: null, actionClass: 'sensitive_write' },
     });
   });
 

@@ -798,6 +798,55 @@ describe('organization SSO router', () => {
     });
   });
 
+  describe('addSsoDomain on a bound WorkOS organization', () => {
+    async function bindWorkosDomain(domain: string, state: string) {
+      const target = await createSsoOrganization('Bound Domain Organization', null);
+      const workosOrganizationId = `workos_org_${crypto.randomUUID()}`;
+      await db
+        .update(organizations)
+        .set({ external_org_id: workosOrganizationId })
+        .where(eq(organizations.id, target.id));
+      getOrganizationByExternalId.mockResolvedValue({
+        object: 'organization',
+        id: workosOrganizationId,
+        name: 'Bound SSO Organization',
+        domains: [{ object: 'organization_domain', domain, state }],
+        externalId: target.id,
+      });
+      listConnections.mockResolvedValue({ data: [], listMetadata: {} });
+      return target;
+    }
+
+    beforeEach(() => {
+      getOrganizationByExternalId.mockReset();
+      listConnections.mockReset();
+    });
+
+    test('refuses a domain WorkOS has not verified', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const domain = `unverified-${crypto.randomUUID()}.example.com`;
+      const target = await bindWorkosDomain(domain, 'pending');
+
+      await expect(
+        caller.organizations.sso.addSsoDomain({ organizationId: target.id, domain })
+      ).rejects.toMatchObject({
+        code: 'PRECONDITION_FAILED',
+        message: 'Verify the SSO domain before changing sign-in.',
+      });
+      await expect(readSsoDomains(target.id)).resolves.toEqual([]);
+    });
+
+    test('adds a domain WorkOS verified for the bound organization', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const domain = `verified-${crypto.randomUUID()}.example.com`;
+      const target = await bindWorkosDomain(domain, 'verified');
+
+      await caller.organizations.sso.addSsoDomain({ organizationId: target.id, domain });
+
+      await expect(readSsoDomains(target.id)).resolves.toEqual([domain]);
+    });
+  });
+
   describe('removeSsoDomain', () => {
     test('releases the recorded domain and lets another organization claim it', async () => {
       const caller = await createSessionCallerForUser(admin.id);

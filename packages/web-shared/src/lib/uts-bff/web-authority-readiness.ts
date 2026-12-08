@@ -9,6 +9,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { webAuthorityTransportConfig } from './web-authority-transport';
+import { retiredWebAuthorityRow } from './web-authority-drain';
 import { sendUtsAuthorityHeartbeat } from './account-operator';
 import {
   armWebAuthoritySenderFence,
@@ -71,7 +72,10 @@ export async function withWebAuthorityReadiness<T>(
       accept_by: string;
     }>(sql`
       SELECT NOT (
-        EXISTS (SELECT 1 FROM ${uts_web_authority_outbox}) OR
+        EXISTS (
+          SELECT 1 FROM ${uts_web_authority_outbox} q
+          WHERE NOT ${retiredWebAuthorityRow('q')}
+        ) OR
         EXISTS (SELECT 1 FROM ${uts_web_authority_intents} ${exclude})
       ) AS settled, txid_current()::text AS generation,
         (floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint + ${heartbeatWindowMs})::text AS accept_by

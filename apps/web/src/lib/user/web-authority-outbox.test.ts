@@ -188,6 +188,69 @@ describe('Web lifecycle authority outbox', () => {
     }
   });
 
+  it('claims a later event while a straggler the discard cannot reach is still queued', async () => {
+    legacyAuthority();
+    const user = await insertTestUser();
+    await db
+      .insert(uts_web_authority_versions)
+      .values({ stream: 'user', subject: user.id, source_version: 10 });
+    await db.insert(uts_web_authority_outbox).values([
+      {
+        operation_id: randomUUID(),
+        stream: 'user',
+        subject: user.id,
+        source_version: 11,
+        kind: 'membership',
+        body: { actor, app_organization_id: randomUUID(), role: null },
+      },
+      {
+        operation_id: randomUUID(),
+        stream: 'user',
+        subject: user.id,
+        source_version: 12,
+        kind: 'email',
+        body: { actor, primary_email: 'claimed@example.invalid' },
+      },
+    ]);
+    // A previous release can commit this row after the discard ran. Leaving it queued is what a
+    // real straggler looks like, and it must never fence a later security effect.
+    await db.execute(sql`
+      CREATE FUNCTION web_uts_authority.keep_fixture_retired() RETURNS trigger
+        LANGUAGE plpgsql AS $$
+      BEGIN
+        IF OLD.kind = 'membership' THEN RETURN NULL; END IF;
+        RETURN OLD;
+      END;
+      $$;
+      CREATE TRIGGER keep_fixture_retired BEFORE DELETE
+        ON web_uts_authority.uts_web_authority_outbox
+        FOR EACH ROW EXECUTE FUNCTION web_uts_authority.keep_fixture_retired();
+    `);
+    try {
+      const sent: string[] = [];
+      await expect(
+        drainWebAuthority({
+          send: async row => {
+            sent.push(row.kind);
+            return { state: 'done' };
+          },
+        })
+      ).resolves.toMatchObject({ claimed: 1, done: 1 });
+      expect(sent).toEqual(['email']);
+      await expect(
+        db
+          .select({ kind: uts_web_authority_outbox.kind })
+          .from(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, user.id))
+      ).resolves.toEqual([{ kind: 'membership' }]);
+    } finally {
+      await db.execute(sql`
+        DROP TRIGGER keep_fixture_retired ON web_uts_authority.uts_web_authority_outbox;
+        DROP FUNCTION web_uts_authority.keep_fixture_retired();
+      `);
+    }
+  });
+
   it('rejects an unmarked writer without waiting for the sender lock', async () => {
     process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
     const user = await insertTestUser();

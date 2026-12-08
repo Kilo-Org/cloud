@@ -34,6 +34,7 @@ import { successResult } from '@kilocode/web-shared/lib/maybe-result';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { lockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
+import { lookupSso } from '@/lib/organizations/workos-authority';
 import {
   WorkOsOrganizationLinkError,
   linkWorkOsOrganization,
@@ -86,6 +87,15 @@ async function readSsoDomains(tx: DrizzleTransaction, organizationId: string): P
     .where(eq(organization_sso_domains.organization_id, organizationId))
     .orderBy(organization_sso_domains.domain);
   return rows.map(row => row.domain);
+}
+
+/** The WorkOS organization the app organization binds its SSO authority to, if any. */
+async function readWorkosOrganizationId(organizationId: string): Promise<string | null> {
+  const [organization] = await db
+    .select({ workosOrganizationId: organizations.external_org_id })
+    .from(organizations)
+    .where(eq(organizations.id, organizationId));
+  return organization?.workosOrganizationId ?? null;
 }
 
 /**
@@ -374,12 +384,25 @@ export const organizationSsoRouter = createTRPCRouter({
       const { organizationId, domain } = opts.input;
       await ensureOrganizationAccess(opts.ctx, organizationId, ORGANIZATION_MANAGE_ROLES);
 
+      // An organization bound to a WorkOS SSO organization only claims domains WorkOS verified for
+      // it, so a local add never grants sign-in authority the provider never confirmed. The binding
+      // is read here and rechecked under the writer lock before the row commits.
+      const boundWorkosOrganizationId = await readWorkosOrganizationId(organizationId);
+      const provider = boundWorkosOrganizationId === null ? null : await lookupSso(organizationId);
+      if (boundWorkosOrganizationId !== null && provider === null) {
+        throw new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Could not confirm the SSO configuration. Try again shortly.',
+        });
+      }
+
       const apply = async (tx: DrizzleTransaction) => {
         const [organization] = await tx
           .select({
             id: organizations.id,
             parent_organization_id: organizations.parent_organization_id,
             deleted_at: organizations.deleted_at,
+            external_org_id: organizations.external_org_id,
           })
           .from(organizations)
           .where(eq(organizations.id, organizationId))
@@ -391,6 +414,12 @@ export const organizationSsoRouter = createTRPCRouter({
           throw new TRPCError({
             code: 'PRECONDITION_FAILED',
             message: 'Child organizations inherit SSO from their parent',
+          });
+        }
+        if (organization.external_org_id !== boundWorkosOrganizationId) {
+          throw new TRPCError({
+            code: 'SERVICE_UNAVAILABLE',
+            message: 'The SSO configuration changed. Try again shortly.',
           });
         }
 
@@ -415,6 +444,20 @@ export const organizationSsoRouter = createTRPCRouter({
           throw new TRPCError({
             code: 'BAD_REQUEST',
             message: `An organization can claim at most ${MAX_SSO_DOMAINS_PER_ORGANIZATION} SSO domains`,
+          });
+        }
+
+        // The whole set the organization would record, because every domain on an enforced
+        // organization's sign-in is one WorkOS must have verified.
+        if (
+          provider &&
+          ![...new Set([...claimedDomains, domain])].every(claimed =>
+            provider.verifiedDomains.includes(claimed)
+          )
+        ) {
+          throw new TRPCError({
+            code: 'PRECONDITION_FAILED',
+            message: 'Verify the SSO domain before changing sign-in.',
           });
         }
 

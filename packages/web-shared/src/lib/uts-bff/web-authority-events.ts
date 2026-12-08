@@ -1,6 +1,7 @@
 import {
   CredentialRemovalRequestSchema,
   EmailSyncRequestSchema,
+  MembershipSyncRequestSchema,
   SubjectOperationRequestSchema,
   UTS_SUBJECT_OPERATIONS,
   type SubjectOperation,
@@ -31,6 +32,16 @@ export const webAuthorityPayloads = {
 };
 
 type WebAuthorityKind = keyof typeof webAuthorityPayloads;
+
+/**
+ * Effects this deployment stopped enqueueing but must still deliver once: an intent the previous
+ * release committed under a durable hold keeps its membership effect, and the hold transport
+ * replays it to `/internal/authority/membership`. Ordinary outbox delivery never reaches these
+ * kinds, because the claim discards retired rows before delivering them.
+ */
+export const heldEffectPayloads = {
+  membership: MembershipSyncRequestSchema.omit(common),
+};
 export type WebAuthorityEvent = {
   [Kind in WebAuthorityKind]: { kind: Kind; body: z.input<(typeof webAuthorityPayloads)[Kind]> };
 }[WebAuthorityKind];
@@ -45,7 +56,7 @@ export function webAuthorityEnabled(): boolean {
   return webAccountCopyEnabled() || legacyWebAuthorityEnabled();
 }
 
-export function isSubjectOperation(kind: WebAuthorityKind): kind is SubjectOperation {
+export function isSubjectOperation(kind: string): kind is SubjectOperation {
   return Object.hasOwn(UTS_SUBJECT_OPERATIONS, kind);
 }
 

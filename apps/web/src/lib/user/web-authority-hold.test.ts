@@ -92,6 +92,7 @@ afterEach(async () => {
   if (flags.hold === undefined) delete process.env.UTS_WEB_AUTHORITY_HOLD;
   else process.env.UTS_WEB_AUTHORITY_HOLD = flags.hold;
   if (fixture) {
+    await db.delete(uts_web_authority_outbox).where(eq(uts_web_authority_outbox.subject, fixture));
     await db
       .delete(uts_web_authority_intents)
       .where(eq(uts_web_authority_intents.subject, fixture));
@@ -837,4 +838,220 @@ describe('durable Web authority hold', () => {
       }
     }
   );
+
+  it('replays a membership effect the previous release committed and the receiver still holds', async () => {
+    const subject = await setup();
+    const intentId = randomUUID();
+    const operationId = randomUUID();
+    const organizationId = randomUUID();
+    await db.insert(uts_web_authority_intents).values({
+      subject,
+      intent_id: intentId,
+      phase: 'committed',
+      batch_digest: digest,
+      lease_id: randomUUID(),
+      due_at: sql`clock_timestamp()`,
+      request: {
+        intent_id: intentId,
+        subject,
+        predecessor_version: 40,
+        mutation_digest: digest,
+        effects: [
+          {
+            kind: 'membership',
+            body: {
+              actor,
+              operation_id: operationId,
+              subject,
+              source_version: 41,
+              app_organization_id: organizationId,
+              role: null,
+            },
+          },
+        ],
+      },
+    });
+    const delivered: { path: string; body: unknown }[] = [];
+    const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = input instanceof URL ? input : new URL(String(input));
+      if (url.pathname.endsWith('/hold/status')) {
+        return Response.json({
+          outcome: 'prepared',
+          intent_id: intentId,
+          batch_digest: digest,
+          applied_count: 0,
+        });
+      }
+      if (url.pathname.endsWith('/hold/commit')) {
+        return Response.json({
+          outcome: 'committed',
+          intent_id: intentId,
+          batch_digest: digest,
+          applied_count: 1,
+        });
+      }
+      if (url.pathname === '/internal/authority/membership') {
+        delivered.push({
+          path: url.pathname,
+          body: typeof init?.body === 'string' ? JSON.parse(init.body) : null,
+        });
+        return Response.json({ outcome: 'applied', operation_id: operationId });
+      }
+      throw new Error(`Unexpected authority request ${url.pathname}`);
+    });
+    try {
+      const transport = createWebAuthorityHoldTransport({
+        issuer: 'http://127.0.0.1:8800',
+        mint: async () => 'synthetic',
+      });
+      await expect(drainWebAuthorityHold(transport)).resolves.toBe('committed');
+    } finally {
+      fetch.mockRestore();
+    }
+    expect(delivered).toEqual([
+      {
+        path: '/internal/authority/membership',
+        body: expect.objectContaining({
+          operation_id: operationId,
+          app_organization_id: organizationId,
+          role: null,
+        }),
+      },
+    ]);
+    await expect(
+      db
+        .select()
+        .from(uts_web_authority_intents)
+        .where(eq(uts_web_authority_intents.subject, subject))
+    ).resolves.toEqual([]);
+  });
+
+  it('does not let a retired straggler hold a foreground hold back', async () => {
+    const subject = await setup();
+    await db.insert(uts_web_authority_outbox).values({
+      operation_id: randomUUID(),
+      stream: 'user',
+      subject,
+      source_version: 1,
+      kind: 'membership',
+      body: { actor, app_organization_id: randomUUID(), role: null },
+    });
+    const transport: WebAuthorityHoldTransport = {
+      ...noRecoveryTransport,
+      ready: async () => true,
+      async command(action, request) {
+        return {
+          outcome: action === 'commit' ? 'committed' : 'prepared',
+          intent_id: request.intent_id,
+          batch_digest: digest,
+          applied_count: action === 'commit' ? 2 : 0,
+        };
+      },
+      async effect() {
+        return true;
+      },
+    };
+    await expect(runHeldWebAuthorityMutation(mutationFor(subject), transport)).resolves.toBe(
+      'done'
+    );
+  });
+
+  it('discards an expired reservation the previous release staged for memberships only', async () => {
+    const subject = await setup();
+    const stranded = randomUUID();
+    const plan = (intentId: string, effects: object[]) => ({
+      prepare: {
+        intent_id: intentId,
+        subject,
+        predecessor_version: 40,
+        mutation_digest: digest,
+        effects,
+      },
+      acknowledged: 0,
+      multipart: { parts: ['[]', '[]'], nextOffset: 0 },
+    });
+    const other = await insertTestUser();
+    const live = randomUUID();
+    try {
+      await db.insert(uts_web_authority_intents).values([
+        {
+          subject,
+          intent_id: stranded,
+          phase: 'reserved',
+          lease_id: randomUUID(),
+          due_at: sql`clock_timestamp()`,
+          request: plan(stranded, [
+            {
+              kind: 'membership',
+              body: {
+                actor,
+                operation_id: randomUUID(),
+                subject,
+                source_version: 41,
+                app_organization_id: randomUUID(),
+                role: null,
+              },
+            },
+          ]),
+        },
+        {
+          subject: other.id,
+          intent_id: live,
+          phase: 'reserved',
+          lease_id: randomUUID(),
+          due_at: sql`clock_timestamp()`,
+          request: {
+            prepare: {
+              intent_id: live,
+              subject: other.id,
+              predecessor_version: 40,
+              mutation_digest: digest,
+              effects: [
+                {
+                  kind: 'email',
+                  body: {
+                    actor,
+                    operation_id: randomUUID(),
+                    subject: other.id,
+                    source_version: 41,
+                    primary_email: 'staged@example.test',
+                  },
+                },
+              ],
+            },
+            acknowledged: 0,
+            multipart: { parts: ['[]', '[]'], nextOffset: 0 },
+          },
+        },
+      ]);
+      const transport: WebAuthorityHoldTransport = {
+        ...noRecoveryTransport,
+        ready: async () => true,
+        async command() {
+          throw new Error('a retired reservation must never reach the receiver');
+        },
+        async effect() {
+          throw new Error('a retired reservation must never reach the receiver');
+        },
+      };
+      await expect(drainWebAuthorityHold(transport)).resolves.toBe('idle');
+      await expect(
+        db
+          .select({ intentId: uts_web_authority_intents.intent_id })
+          .from(uts_web_authority_intents)
+          .where(eq(uts_web_authority_intents.subject, subject))
+      ).resolves.toEqual([]);
+      await expect(
+        db
+          .select({ intentId: uts_web_authority_intents.intent_id })
+          .from(uts_web_authority_intents)
+          .where(eq(uts_web_authority_intents.subject, other.id))
+      ).resolves.toEqual([{ intentId: live }]);
+    } finally {
+      await db
+        .delete(uts_web_authority_intents)
+        .where(eq(uts_web_authority_intents.subject, other.id));
+      await db.delete(kilocode_users).where(eq(kilocode_users.id, other.id));
+    }
+  });
 });

@@ -19,6 +19,7 @@ import { webAuthorityTransportConfig } from './web-authority-transport';
 import { webAccountCopyEnabled } from './account-import-config';
 import {
   isSubjectOperation,
+  heldEffectPayloads,
   webAuthorityEnabled,
   webAuthorityPayloads,
 } from './web-authority-events';
@@ -50,32 +51,46 @@ export type WebAuthorityScope =
 /**
  * Rows of a stream or kind this deployment retired. An instance still on the
  * previous release can enqueue one while the release rolls out; the drain
- * discards it without delivering it or marking it dead.
+ * discards it without delivering it or marking it dead. The same predicate
+ * decides whether an older row still holds its subject back: a straggler is
+ * written after the discard ran, so it must never gate a later event.
  */
-const retiredRow = sql`(q.stream = 'organization' OR q.kind IN ('membership', 'sso-organization'))`;
+export function retiredWebAuthorityRow(alias: 'q' | 'previous' | 'retired') {
+  return sql`(${sql.identifier(alias)}.stream = 'organization' OR ${sql.identifier(alias)}.kind IN ('membership', 'sso-organization'))`;
+}
 
 function knownKind(kind: string): kind is keyof typeof webAuthorityPayloads {
   return Object.hasOwn(webAuthorityPayloads, kind);
 }
 
-export function createWebAuthoritySender({
-  issuer,
-  mint,
-}: {
-  issuer: string;
-  mint: (scope: WebAuthorityScope) => Promise<string>;
-}): WebAuthoritySender {
+/**
+ * The hold transport replays a membership effect a previous release committed into a durable
+ * intent, so it opts in to that one retired payload. Every other caller keeps it out: the ordinary
+ * outbox discards retired rows before they are claimed.
+ */
+export function createWebAuthoritySender(
+  {
+    issuer,
+    mint,
+  }: {
+    issuer: string;
+    mint: (scope: WebAuthorityScope) => Promise<string>;
+  },
+  { replayHeldEffects = false }: { replayHeldEffects?: boolean } = {}
+): WebAuthoritySender {
   return async (row, signal) => {
     const { kind, operation_id, source_version } = row;
+    const payload = knownKind(kind)
+      ? webAuthorityPayloads[kind].safeParse(row.body)
+      : replayHeldEffects && Object.hasOwn(heldEffectPayloads, kind)
+        ? heldEffectPayloads[kind as keyof typeof heldEffectPayloads].safeParse(row.body)
+        : undefined;
     if (
-      !knownKind(kind) ||
+      !payload?.success ||
       !SourceVersionSchema.safeParse(source_version).success ||
-      !SubjectSchema.safeParse(row.subject).success
+      !SubjectSchema.safeParse(row.subject).success ||
+      !OperationActorSchema.safeParse(payload.data.actor).success
     ) {
-      return { state: 'dead', reason: 'invalid_event' };
-    }
-    const payload = webAuthorityPayloads[kind].safeParse(row.body);
-    if (!payload.success || !OperationActorSchema.safeParse(payload.data.actor).success) {
       return { state: 'dead', reason: 'invalid_event' };
     }
     const unconfirmedMove =
@@ -221,12 +236,13 @@ function authorityCandidates(subjects: SQL) {
       ) AS security_effect
     ) lane
     WHERE ${subjects} AND q.dead_reason IS NULL
-      AND NOT ${retiredRow}
+      AND NOT ${retiredWebAuthorityRow('q')}
       AND (q.due_at <= now() OR (lane.security_effect AND q.lease_id IS NOT NULL))
       AND NOT EXISTS (
         SELECT 1 FROM ${uts_web_authority_outbox} previous
         WHERE previous.stream = q.stream AND previous.subject = q.subject
           AND previous.source_version < q.source_version
+          AND NOT ${retiredWebAuthorityRow('previous')}
           AND (previous.dead_reason IS NULL OR (${webAccountCopyEnabled()} AND q.kind = 'unblock'
             AND previous.kind = 'revoke' AND previous.body->>'reason' = 'access_block'))
           AND CASE WHEN lane.urgent THEN
@@ -261,8 +277,7 @@ async function claim(leaseId: string, operationIds?: readonly string[]): Promise
       DELETE FROM ${uts_web_authority_outbox} q
       WHERE q.operation_id IN (
         SELECT retired.operation_id FROM ${uts_web_authority_outbox} retired
-        WHERE retired.stream = 'organization'
-          OR retired.kind IN ('membership', 'sso-organization')
+        WHERE ${retiredWebAuthorityRow('retired')}
         LIMIT ${WEB_AUTHORITY_BATCH_SIZE * 8}
       )
     `);

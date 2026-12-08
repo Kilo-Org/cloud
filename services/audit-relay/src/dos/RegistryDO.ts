@@ -9,7 +9,9 @@ export type DailyPartEntry = { key: string; digest: string; events: number; post
 export type FailedHour = {
   hourStart: string;
   minObservedEvents: number;
+  sampleEventIds?: string[];
   unrecoverable?: boolean;
+  lastAttemptAt?: number;
 };
 
 /** A day being assembled from exact, resumable hour part keys. */
@@ -25,6 +27,7 @@ export type DailyGap = {
   manifestKey: string;
   manifestDigest: string;
   failedHours: FailedHour[];
+  lastAttemptAt?: number;
 };
 
 /** How far the scheduled Infisical audit exporter has written, as ISO window starts. */
@@ -131,7 +134,9 @@ export class RegistryDO extends DurableObject<Env> {
         const fields = item as {
           hourStart?: unknown;
           minObservedEvents?: unknown;
+          sampleEventIds?: unknown;
           unrecoverable?: unknown;
+          lastAttemptAt?: unknown;
         };
         if (typeof fields.hourStart !== 'string') continue;
         const failed: FailedHour = {
@@ -144,6 +149,14 @@ export class RegistryDO extends DurableObject<Env> {
               : 1,
         };
         if (fields.unrecoverable === true) failed.unrecoverable = true;
+        if (Array.isArray(fields.sampleEventIds)) {
+          failed.sampleEventIds = fields.sampleEventIds
+            .filter((id): id is string => typeof id === 'string')
+            .slice(0, 32);
+        }
+        if (typeof fields.lastAttemptAt === 'number' && Number.isFinite(fields.lastAttemptAt)) {
+          failed.lastAttemptAt = fields.lastAttemptAt;
+        }
         result.push(failed);
       }
       return result;
@@ -172,14 +185,19 @@ export class RegistryDO extends DurableObject<Env> {
           manifestKey?: unknown;
           manifestDigest?: unknown;
           failedHours?: unknown;
+          lastAttemptAt?: unknown;
         };
         if (typeof fields.day !== 'string') continue;
-        result.push({
+        const dailyGap: DailyGap = {
           day: fields.day,
           manifestKey: typeof fields.manifestKey === 'string' ? fields.manifestKey : '',
           manifestDigest: typeof fields.manifestDigest === 'string' ? fields.manifestDigest : '',
           failedHours: readFailedHours(fields.failedHours),
-        });
+        };
+        if (typeof fields.lastAttemptAt === 'number' && Number.isFinite(fields.lastAttemptAt)) {
+          dailyGap.lastAttemptAt = fields.lastAttemptAt;
+        }
+        result.push(dailyGap);
       }
       return result;
     };

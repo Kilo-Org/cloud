@@ -428,9 +428,12 @@ describe('runInfisicalAuditExport', () => {
     );
     expect(result).toMatchObject({ status: 'incomplete', hours: 2, gaps: 1 });
     const cursor = await registry.readInfisicalAuditCursor();
-    expect(cursor.hourlyGaps).toEqual([
-      { hourStart: '2026-12-10T09:00:00.000Z', minObservedEvents: 1000 },
-    ]);
+    expect(cursor.hourlyGaps).toHaveLength(1);
+    expect(cursor.hourlyGaps[0]?.hourStart).toBe('2026-12-10T09:00:00.000Z');
+    expect(cursor.hourlyGaps[0]?.minObservedEvents).toBeGreaterThanOrEqual(1000);
+    expect(cursor.hourlyGaps[0]?.minObservedEvents).toBeLessThanOrEqual(2000);
+    expect(cursor.hourlyGaps[0]?.sampleEventIds).toHaveLength(32);
+    expect(cursor.hourlyGaps[0]?.sampleEventIds?.[0]).toBe('44444444-4444-4444-8444-000000000000');
     // Delivery stays behind the gap; the scan cursor advances past it.
     expect(cursor.hourlyThrough).toBe('2026-12-10T08:00:00.000Z');
     expect(cursor.hourlyScannedThrough).toBe('2026-12-10T11:00:00.000Z');
@@ -541,9 +544,11 @@ describe('runInfisicalAuditExport', () => {
     const afterFirst = await registry.readInfisicalAuditCursor();
     expect(afterFirst.dailyGaps).toHaveLength(1);
     expect(afterFirst.dailyGaps[0]?.day).toBe('2026-12-08T00:00:00.000Z');
-    expect(afterFirst.dailyGaps[0]?.failedHours).toEqual([
-      { hourStart: '2026-12-08T00:00:00.000Z', minObservedEvents: 1000 },
-    ]);
+    expect(afterFirst.dailyGaps[0]?.failedHours).toHaveLength(1);
+    expect(afterFirst.dailyGaps[0]?.failedHours[0]?.hourStart).toBe('2026-12-08T00:00:00.000Z');
+    expect(afterFirst.dailyGaps[0]?.failedHours[0]?.minObservedEvents).toBeGreaterThanOrEqual(1000);
+    expect(afterFirst.dailyGaps[0]?.failedHours[0]?.minObservedEvents).toBeLessThanOrEqual(2000);
+    expect(afterFirst.dailyGaps[0]?.failedHours[0]?.sampleEventIds).toHaveLength(32);
     expect(afterFirst.dailyGaps[0]?.manifestKey).toMatch(
       /^infisical-audit\/daily\/2026-12-08\/manifest-[0-9a-f]{64}\.json$/
     );
@@ -702,9 +707,13 @@ describe('runInfisicalAuditExport', () => {
     expect(result).toMatchObject({ status: 'incomplete' });
     const cursor = await registry.readInfisicalAuditCursor();
     expect(cursor.dailyGaps).toHaveLength(1);
-    expect(cursor.dailyGaps[0]?.failedHours).toEqual([
-      { hourStart: '2026-12-08T00:00:00.000Z', minObservedEvents: 5, unrecoverable: true },
-    ]);
+    expect(cursor.dailyGaps[0]?.failedHours).toHaveLength(1);
+    expect(cursor.dailyGaps[0]?.failedHours[0]).toMatchObject({
+      hourStart: '2026-12-08T00:00:00.000Z',
+      minObservedEvents: 5,
+      unrecoverable: true,
+    });
+    expect(cursor.dailyGaps[0]?.failedHours[0]?.sampleEventIds).toHaveLength(32);
     expect(cursor.dailyThrough).toBeNull();
     expect(cursor.dailyScannedThrough).toBe('2026-12-09T00:00:00.000Z');
     const enough = Array.from({ length: 10 }, (_, index) =>
@@ -866,5 +875,104 @@ describe('runInfisicalAuditExport', () => {
       )
     ).toBe(true);
     logged.mockRestore();
+  });
+  it('rejects a same-count retry whose event IDs differ from the sampled gap', async () => {
+    const registry = getRegistryDOStub(env);
+    await registry.writeInfisicalAuditCursor({
+      hourlyThrough: '2026-12-10T08:00:00.000Z',
+      hourlyScannedThrough: '2026-12-10T11:00:00.000Z',
+      hourlyAnchor: '2026-12-10T08:00:00.000Z',
+      dailyThrough: null,
+      dailyScannedThrough: null,
+      dailyAnchor: null,
+      axiomDigests: {},
+      dailyProgress: null,
+      dailyRepair: null,
+      hourlyDeferredAttempts: 0,
+      pendingHourly: null,
+      hourlyGaps: [
+        {
+          hourStart: '2026-12-10T09:00:00.000Z',
+          minObservedEvents: 2,
+          sampleEventIds: [LOG_A, LOG_B],
+        },
+      ],
+      dailyGaps: [],
+    });
+    const different = [
+      rawLog('33333333-3333-4333-8333-000000000001', '2026-12-10T09:10:00.000Z'),
+      rawLog('33333333-3333-4333-8333-000000000002', '2026-12-10T09:11:00.000Z'),
+    ];
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const result = await runInfisicalAuditExport(
+      testEnv(TOKEN),
+      new Date('2026-12-10T12:10:00.000Z'),
+      rangeStub(different)
+    );
+    expect(result).toMatchObject({ status: 'incomplete', gaps: 1 });
+    const cursor = await registry.readInfisicalAuditCursor();
+    expect(cursor.hourlyGaps).toEqual([
+      {
+        hourStart: '2026-12-10T09:00:00.000Z',
+        minObservedEvents: 2,
+        sampleEventIds: [LOG_A, LOG_B],
+        unrecoverable: true,
+      },
+    ]);
+    expect(cursor.hourlyThrough).toBe('2026-12-10T08:00:00.000Z');
+    expect(
+      logged.mock.calls.some(call =>
+        String(call[0]).includes('"event":"infisical_audit.gap_unrecoverable"')
+      )
+    ).toBe(true);
+    logged.mockRestore();
+  });
+
+  it('rotates hourly repair attempts so a stubborn gap does not starve later gaps', async () => {
+    const registry = getRegistryDOStub(env);
+    await registry.writeInfisicalAuditCursor({
+      hourlyThrough: '2026-12-10T08:00:00.000Z',
+      hourlyScannedThrough: '2026-12-10T11:00:00.000Z',
+      hourlyAnchor: '2026-12-10T08:00:00.000Z',
+      dailyThrough: null,
+      dailyScannedThrough: null,
+      dailyAnchor: null,
+      axiomDigests: {},
+      dailyProgress: null,
+      dailyRepair: null,
+      hourlyDeferredAttempts: 0,
+      pendingHourly: null,
+      hourlyGaps: [
+        { hourStart: '2026-12-10T09:00:00.000Z', minObservedEvents: 1 },
+        { hourStart: '2026-12-10T10:00:00.000Z', minObservedEvents: 1 },
+      ],
+      dailyGaps: [],
+    });
+    const START = Date.parse('2026-12-10T09:10:00.000Z');
+    const stubborn = Array.from({ length: 2000 }, (_, index) =>
+      rawLog(
+        `44444444-4444-4444-8444-${String(index).padStart(12, '0')}`,
+        new Date(START + Math.floor((index * 56_000) / 2000)).toISOString()
+      )
+    );
+    const firstNow = new Date('2026-12-10T12:10:00.000Z');
+    await runInfisicalAuditExport(testEnv(TOKEN), firstNow, rangeStub(stubborn));
+    const afterFirst = await registry.readInfisicalAuditCursor();
+    expect(afterFirst.hourlyGaps).toHaveLength(2);
+    expect(
+      afterFirst.hourlyGaps.find(gap => gap.hourStart === '2026-12-10T09:00:00.000Z')?.lastAttemptAt
+    ).toBe(firstNow.getTime());
+    expect(
+      afterFirst.hourlyGaps.find(gap => gap.hourStart === '2026-12-10T10:00:00.000Z')?.lastAttemptAt
+    ).toBeUndefined();
+    const second = await runInfisicalAuditExport(
+      testEnv(TOKEN),
+      new Date('2026-12-10T13:10:00.000Z'),
+      rangeStub([rawLog(LOG_A, '2026-12-10T10:10:00.000Z')])
+    );
+    expect(second).toMatchObject({ status: 'incomplete', gaps: 1 });
+    const cursor = await registry.readInfisicalAuditCursor();
+    expect(cursor.hourlyGaps.map(gap => gap.hourStart)).toEqual(['2026-12-10T09:00:00.000Z']);
+    expect(cursor.hourlyThrough).toBe('2026-12-10T08:00:00.000Z');
   });
 });

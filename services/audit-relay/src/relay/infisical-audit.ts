@@ -247,15 +247,18 @@ export type InfisicalWindow = {
 export class InfisicalAuditFetchError extends Error {
   readonly stage: 'request' | 'status' | 'body' | 'validation' | 'size' | 'split' | 'budget';
   readonly observedEvents?: number;
+  readonly sampleEventIds?: string[];
 
   constructor(
     stage: 'request' | 'status' | 'body' | 'validation' | 'size' | 'split' | 'budget',
-    observedEvents?: number
+    observedEvents?: number,
+    sampleEventIds?: string[]
   ) {
     super(`Infisical audit export failed at ${stage}`);
     this.name = 'InfisicalAuditFetchError';
     this.stage = stage;
     this.observedEvents = observedEvents;
+    this.sampleEventIds = sampleEventIds;
   }
 }
 
@@ -399,10 +402,9 @@ async function fetchRange(
   fromMs: number,
   queryEndMs: number,
   http: typeof fetch,
-  budget: FetchBudget
+  budget: FetchBudget,
+  seenIds: Set<string>
 ): Promise<RangeResult> {
-  // One page only: a range that needs a second page is shrunk by time, so a
-  // concurrent append can never make an offset walk skip an event.
   const result = await fetchInfisicalAuditPage(
     baseUrl,
     token,
@@ -412,7 +414,10 @@ async function fetchRange(
     http,
     budget
   );
-  if (result.more) throw new InfisicalAuditFetchError('split', result.logs.length);
+  for (const log of result.logs) seenIds.add(log.id);
+  if (result.more) {
+    throw new InfisicalAuditFetchError('split', seenIds.size, [...seenIds].slice(0, 32));
+  }
   return { logs: result.logs, bytes: result.bytes };
 }
 
@@ -424,16 +429,28 @@ async function fetchAdaptive(
   windowEndMs: number,
   http: typeof fetch,
   budget: FetchBudget,
-  retained: { bytes: number }
+  retained: { bytes: number; seenIds: Set<string> }
 ): Promise<RangeResult> {
   const queryEndMs = Math.min(toMs + INFISICAL_AUDIT_OVERLAP_MS, windowEndMs);
   const spanMs = toMs - fromMs;
   try {
-    const result = await fetchRange(baseUrl, token, fromMs, queryEndMs, http, budget);
+    const result = await fetchRange(
+      baseUrl,
+      token,
+      fromMs,
+      queryEndMs,
+      http,
+      budget,
+      retained.seenIds
+    );
     // Only an accepted leaf is retained; a discarded parent probe costs I/O but
     // never the 24 MiB retained-window budget.
     if (retained.bytes + result.bytes > INFISICAL_AUDIT_MAX_WINDOW_BYTES) {
-      throw new InfisicalAuditFetchError('size', result.logs.length);
+      throw new InfisicalAuditFetchError(
+        'size',
+        retained.seenIds.size,
+        [...retained.seenIds].slice(0, 32)
+      );
     }
     retained.bytes += result.bytes;
     return result;
@@ -442,11 +459,10 @@ async function fetchAdaptive(
     const splittable = stage === 'split' || stage === 'size';
     if (!splittable) throw error;
     if (spanMs <= INFISICAL_AUDIT_MIN_SPAN_MS) {
-      // A one-minute slice cannot be shrunk and still fills a page, so offset
-      // pagination could skip an event. Fail visibly instead of advancing.
       throw new InfisicalAuditFetchError(
         'size',
-        error instanceof InfisicalAuditFetchError ? error.observedEvents : undefined
+        retained.seenIds.size,
+        [...retained.seenIds].slice(0, 32)
       );
     }
     const mid = fromMs + Math.floor((toMs - fromMs) / 2);
@@ -489,7 +505,7 @@ export async function fetchInfisicalAuditWindow(
   http: typeof fetch = fetch,
   budget: FetchBudget = createFetchBudget()
 ): Promise<InfisicalWindow> {
-  const retained = { bytes: 0 };
+  const retained = { bytes: 0, seenIds: new Set<string>() };
   const fetched = await fetchAdaptive(
     baseUrl,
     token,

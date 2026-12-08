@@ -384,10 +384,10 @@ export function identityStoreSignIn(store: IdentityStore, sso: SsoAuthority | nu
       store.drizzle(db => countEmailStartAttestationAttempt(db, clientIp)),
     readAssertion: input => store.drizzle(db => readAssertion(db, input)),
     completeSignIn: async input => {
-      const ssoRequired = await store.drizzle(db =>
+      const decision = await store.drizzle(db =>
         ssoRequiredForSignIn(db, sso, { kind: 'passkey', passkeyId: input.passkeyId })
       );
-      return await store.transaction(tx => completeSignIn(tx, input, ssoRequired));
+      return await store.transaction(tx => completeSignIn(tx, input, decision));
     },
     completeStepUp: input => store.transaction(tx => completeStepUp(tx, input)),
     createSecretCrudConfirmation: input =>

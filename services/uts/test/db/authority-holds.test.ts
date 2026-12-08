@@ -150,7 +150,14 @@ it('keeps sign-in, PAT lookup and import closed until exact ordered effects and 
       },
       'oauth',
       undefined,
-      false,
+      {
+        checkedAccountId: subject,
+        checkedDomain: fixture.primary_email
+          .slice(fixture.primary_email.lastIndexOf('@') + 1)
+          .toLowerCase(),
+        required: false,
+      },
+      null,
       null
     )
   ).toEqual({ outcome: 'account_blocked' });

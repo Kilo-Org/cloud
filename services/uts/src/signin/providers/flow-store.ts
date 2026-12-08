@@ -157,14 +157,18 @@ export function stillConfirmed(
 }
 
 /**
- * The activation marker of a live connection, read from the organization mirror. It binds a flow
- * to its session and its grants locally: the untouched grant, ticket and widget paths still
- * compare it against the mirror's marker, so a cold login writes the same value those paths hold
- * until PR 2b makes the marker flow-local.
+ * The activation marker and uuid of a live connection, read from the organization mirror. The
+ * marker binds a flow to its session and its grants locally; the uuid keeps an old callback
+ * Worker (rolling deploy or rollback) able to complete the flow this Worker started. Both are
+ * written only while the mirror row exists: a connection Web serves that UTS never mirrored
+ * starts a flow with the text ids alone.
  */
-async function ssoActivationOf(tx: UtsDb, workosConnectionId: string): Promise<string | null> {
+async function ssoMirrorOf(
+  tx: UtsDb,
+  workosConnectionId: string
+): Promise<{ id: string; activation: string | null } | null> {
   const [row] = await tx
-    .select({ activation: ssoConnections.selectedSsoActivation })
+    .select({ id: ssoConnections.id, activation: ssoConnections.selectedSsoActivation })
     .from(ssoConnections)
     .where(
       and(
@@ -172,7 +176,7 @@ async function ssoActivationOf(tx: UtsDb, workosConnectionId: string): Promise<s
         eq(ssoConnections.status, 'active')
       )
     );
-  return row?.activation ?? null;
+  return row ?? null;
 }
 
 export async function startFlow(
@@ -243,17 +247,17 @@ export async function startFlow(
     sessionId = live.id;
     gatePassId = input.intent.gatePassId;
   }
-  const activation =
-    connection === undefined ? null : await ssoActivationOf(tx, connection.workosConnectionId);
+  const mirror =
+    connection === undefined ? null : await ssoMirrorOf(tx, connection.workosConnectionId);
   await tx.execute(sql`
     insert into ${f} (${col(f.stateHash)}, ${col(f.provider)}, ${col(f.binderHash)}, ${col(f.intent)},
-      ${col(f.linkSessionId)}, ${col(f.gatePassId)}, ${col(f.workosConnectionId)},
-      ${col(f.workosOrganizationId)}, ${col(f.appOrganizationId)}, ${col(f.selectedSsoActivation)},
-      ${col(f.returnTo)}, ${col(f.expiresAt)})
+      ${col(f.linkSessionId)}, ${col(f.gatePassId)}, ${col(f.ssoConnectionId)},
+      ${col(f.workosConnectionId)}, ${col(f.workosOrganizationId)}, ${col(f.appOrganizationId)},
+      ${col(f.selectedSsoActivation)}, ${col(f.returnTo)}, ${col(f.expiresAt)})
     values (${bytes(input.stateHash)}, ${input.provider}, ${bytes(input.binderHash)}, ${input.intent.kind},
-      ${sessionId}, ${gatePassId}, ${connection?.workosConnectionId ?? null},
+      ${sessionId}, ${gatePassId}, ${mirror?.id ?? null}, ${connection?.workosConnectionId ?? null},
       ${connection?.workosOrganizationId ?? null}, ${connection?.appOrganizationId ?? null},
-      ${activation}, ${input.returnTo}, now() + interval '10 minutes')
+      ${mirror?.activation ?? null}, ${input.returnTo}, now() + interval '10 minutes')
   `);
   return { outcome: 'started', workosConnectionId: connection?.workosConnectionId ?? null };
 }
@@ -445,13 +449,16 @@ export async function completeFlow(
       provider,
       subject: identity.subject,
       email: identity.email,
-      connectionId: flow.workosConnectionId,
-      workosOrganizationId: flow.workosOrganizationId,
+      connectionId: identity.workosConnectionId,
+      // The verified profile's own organization, never the flow's: an imported account may only
+      // sign in when the person proved this organization, whatever account the flow expected.
+      workosOrganizationId: identity.workosOrganizationId,
     },
     provider === 'workos' ? 'sso' : 'oauth',
     expectedAccount,
-    input.ssoRequired ?? false,
-    input.authority ?? null
+    input.sso ?? { checkedAccountId: null, checkedDomain: '', required: false },
+    input.authority ?? null,
+    input.membership ?? null
   );
   if (result.outcome === 'signed_in' && provider === 'workos') {
     await tx

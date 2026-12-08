@@ -88,6 +88,28 @@ export async function ssoRequiredForDomain(
   return authority.kind === 'ok' && authority.enforcement === 'required';
 }
 
+/**
+ * The SSO admission a sign-in carried into its transaction: the account whose primary email
+ * domain the pre-transaction read checked, and whether that domain's organization requires SSO.
+ * The transaction re-reads the account under its lock and refuses when the domain changed, so a
+ * concurrent mailbox change never signs in on the stale pre-lock decision.
+ */
+export type SsoDecision = {
+  /** The account whose primary email domain was checked; null when no account matched. */
+  checkedAccountId: string | null;
+  /** That account's primary email domain, lower case; '' when it holds none. */
+  checkedDomain: string;
+  /** Whether the organization whose policy holds that domain requires SSO. */
+  required: boolean;
+};
+
+/**
+ * What the settlement knows about an imported account's live organization membership, read from
+ * Web's organization list before the transaction. `unavailable` refuses with a retry: a removed
+ * member must never keep signing in through an identity provider that still accepts them.
+ */
+export type MembershipCheck = { kind: 'member' } | { kind: 'not_member' } | { kind: 'unavailable' };
+
 /** The sign-in an SSO gate applies to: the account it would open a session for, however found. */
 export type SignInSubject =
   | { kind: 'method'; provider: Provider; subject: string }
@@ -97,19 +119,22 @@ export type SignInSubject =
   | { kind: 'signup'; id: string };
 
 /**
- * The primary email of the account a sign-in would open a session for, read before the caller's
- * transaction: the address the organization SSO policy applies to. Null when no account matches,
- * which every caller treats as no policy to apply.
+ * The account a sign-in would open a session for, and its primary email, read before the caller's
+ * transaction: the account and address the organization SSO policy applies to. Null when no
+ * account matches, which every caller treats as no policy to apply.
  */
-async function signInAccountEmail(db: UtsDb, subject: SignInSubject): Promise<string | null> {
+async function signInAccount(
+  db: UtsDb,
+  subject: SignInSubject
+): Promise<{ id: string; email: string | null } | null> {
   const m = signInMethods;
   const ofMethod = async (provider: Provider, methodSubject: string) => {
     const [row] = await db
-      .select({ email: accounts.primaryEmail })
+      .select({ id: accounts.id, email: accounts.primaryEmail })
       .from(m)
       .innerJoin(accounts, eq(accounts.id, m.accountId))
       .where(and(eq(m.provider, provider), eq(m.providerSubject, methodSubject)));
-    return row?.email ?? null;
+    return row ?? null;
   };
   switch (subject.kind) {
     case 'method':
@@ -135,11 +160,11 @@ async function signInAccountEmail(db: UtsDb, subject: SignInSubject): Promise<st
     }
     case 'passkey': {
       const [row] = await db
-        .select({ email: accounts.primaryEmail })
+        .select({ id: accounts.id, email: accounts.primaryEmail })
         .from(passkeyCredentials)
         .innerJoin(accounts, eq(accounts.id, passkeyCredentials.accountId))
         .where(eq(passkeyCredentials.id, subject.passkeyId));
-      return row?.email ?? null;
+      return row ?? null;
     }
     case 'signup': {
       const [row] = await db
@@ -152,16 +177,24 @@ async function signInAccountEmail(db: UtsDb, subject: SignInSubject): Promise<st
 }
 
 /**
- * Whether the organization whose policy holds the sign-in account's email domain requires SSO,
- * resolved from the live authority before the caller's transaction. A failed authority read
- * throws retryable, so a sign-in method the organization may refuse never runs on a guess.
+ * The SSO admission of the sign-in account, resolved from the live authority before the caller's
+ * transaction: the account and domain it checked, and whether that domain's organization requires
+ * SSO. A failed authority read throws retryable, so a sign-in method the organization may refuse
+ * never runs on a guess.
  */
 export async function ssoRequiredForSignIn(
   db: UtsDb,
   sso: SsoAuthority | null,
   subject: SignInSubject
-): Promise<boolean> {
-  return await ssoRequiredForDomain(sso, await signInAccountEmail(db, subject));
+): Promise<SsoDecision> {
+  const account = await signInAccount(db, subject);
+  if (account === null) return { checkedAccountId: null, checkedDomain: '', required: false };
+  const domain = ssoDomain(account.email);
+  return {
+    checkedAccountId: account.id,
+    checkedDomain: domain,
+    required: domain === '' ? false : await ssoRequiredForDomain(sso, account.email),
+  };
 }
 
 export async function lockAccount(tx: UtsDb, accountId: string) {
@@ -242,11 +275,16 @@ export async function openBrowserSession(
 async function insertMethod(tx: UtsDb, input: Omit<Method, 'lastUsedAt'>, flowHash: Uint8Array) {
   const m = signInMethods;
   const gate = input.gatePassId ?? null;
+  // PR 2a compatibility: a method that names a live mirror connection keeps its uuid too, so the
+  // grant and consent paths that still read `sso_connection_id` (until PR 2b) see the link at once.
   const { rows } = await tx.execute<{ id: string }>(sql`
     insert into ${m} (${col(m.accountId)}, ${col(m.provider)}, ${col(m.providerSubject)},
-      ${col(m.verifiedEmail)}, ${col(m.workosConnectionId)}, ${col(m.gatePassId)}, ${col(m.lastUsedAt)},
-      ${col(m.providerFlowHash)})
+      ${col(m.verifiedEmail)}, ${col(m.ssoConnectionId)}, ${col(m.workosConnectionId)},
+      ${col(m.gatePassId)}, ${col(m.lastUsedAt)}, ${col(m.providerFlowHash)})
     values (${input.accountId}, ${input.provider}, ${input.providerSubject}, ${input.verifiedEmail ?? null},
+      (select connection.id from uts.sso_connections as connection
+        where connection.workos_connection_id = ${input.workosConnectionId ?? null}
+          and connection.status = 'active'),
       ${input.workosConnectionId ?? null}, ${gate}, case when ${gate}::uuid is null then now() end,
       ${bytes(flowHash)})
     returning ${m.id}
@@ -287,8 +325,9 @@ export async function signInWithMethod(
   identity: Identity,
   method: AuthMethod,
   expectedAccount: string | undefined,
-  ssoRequired: boolean,
-  authority: OrgAuthority | null
+  sso: SsoDecision,
+  authority: OrgAuthority | null,
+  membership: MembershipCheck | null
 ): Promise<Result> {
   const { environment } = input;
   const m = signInMethods;
@@ -337,10 +376,25 @@ export async function signInWithMethod(
       mailboxDomain(known.email) !== mailboxDomain(identity.email)
     )
       return { outcome: 'sso_required' };
+    // A WorkOS identity provider keeps accepting a person the organization removed. The live
+    // organization list is the authority, read before this transaction: no active membership
+    // means no session, and a list that could not be read is a retry.
+    if (membership === null || membership.kind === 'unavailable') throw authorityUnavailable();
+    if (membership.kind === 'not_member') {
+      await accountSignInDenied(tx, environment, accountId, 'sso_required', attributes);
+      return { outcome: 'sso_required' };
+    }
   }
-  if (identity.provider !== 'workos' && ssoRequired) {
-    await accountSignInDenied(tx, environment, accountId, 'sso_required', attributes);
-    return { outcome: 'sso_required' };
+  if (identity.provider !== 'workos') {
+    // The policy decision was read before the lock. The account's mailbox is the gate, so its
+    // current domain proves the decision still applies; a change (or an account the read did not
+    // find) is a retry, never an admission on the stale answer.
+    if (sso.checkedAccountId !== accountId || ssoDomain(known.email) !== sso.checkedDomain)
+      throw authorityUnavailable();
+    if (sso.required) {
+      await accountSignInDenied(tx, environment, accountId, 'sso_required', attributes);
+      return { outcome: 'sso_required' };
+    }
   }
   await tx
     .update(m)

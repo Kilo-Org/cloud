@@ -11,6 +11,7 @@ import { lookupBotKey, lookupPat } from '../../src/db/lookups';
 import { createSecret, lastFour } from '../../src/pat/format';
 import { hexOfHash } from '../pat-format-support';
 import { TestDatabase, insertAccount, insertGatePass, sqlStateOf } from './harness';
+import { mirrorOrgsDirectory, mirrorSsoAuthority } from './sso-stub';
 
 /**
  * The account functions (migration 0005) through the Worker's own statements
@@ -30,7 +31,10 @@ beforeAll(async () => {
   owner = await db.connectAsOwner();
   app = await db.connect('uts_app_a');
   patLogin = await db.connect('uts_pat_a');
-  account = identityStoreAccount(new IdentityStore(app));
+  account = identityStoreAccount(new IdentityStore(app), {
+    orgs: mirrorOrgsDirectory(owner),
+    sso: mirrorSsoAuthority(owner),
+  });
 });
 afterAll(() => db.drop());
 
@@ -42,7 +46,14 @@ const reference = (hash: Buffer) => hash.toString('base64url').slice(0, 8);
 async function secondConnection() {
   const client = await db.connect('uts_app_b');
   const pid = (await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0].pid;
-  return { client, pid, account: identityStoreAccount(new IdentityStore(client)) };
+  return {
+    client,
+    pid,
+    account: identityStoreAccount(new IdentityStore(client), {
+      orgs: mirrorOrgsDirectory(owner),
+      sso: mirrorSsoAuthority(owner),
+    }),
+  };
 }
 
 /**
@@ -554,11 +565,13 @@ describe('PAT list and revoke', () => {
   });
 });
 
-/** An organization's two people, each signed in to the web BFF a minute ago. */
+/** An organization's two people, an admin and a member, each signed in to the web BFF a minute ago. */
 async function organization() {
   const orgId = randomUUID();
   const admin = await webSession();
   const member = await webSession();
+  await membership(orgId, admin.accountId, 'admin');
+  await membership(orgId, member.accountId, 'member');
   return { orgId, admin, member };
 }
 
@@ -624,11 +637,13 @@ async function insertBotKeys(
 }
 
 describe('org bot keys', () => {
-  it('lets only the web BFF create one, after a tier B gate', async () => {
+  it('lets only the web BFF create one, as an owner or admin, after a tier B gate', async () => {
     const { orgId, admin, member } = await organization();
-    // A member's own BFF session may mint for the organization its session acts in; a CLI token
-    // that names an organization is refused before any store statement.
-    expect((await account.createBotKey(botKeyInput(member, orgId).input)).outcome).toBe('created');
+    // A member's own BFF session is not enough: Web's live list must name them an owner or admin.
+    expect((await account.createBotKey(botKeyInput(member, orgId).input)).outcome).toBe(
+      'not_org_admin'
+    );
+    // A CLI token that names an organization is refused before any store statement.
     const cli = await session({ accountId: admin.accountId });
     expect((await account.createBotKey(botKeyInput(cli, orgId).input)).outcome).toBe(
       'not_org_admin'
@@ -702,7 +717,9 @@ describe('org bot keys', () => {
     const first = await db.connect('uts_app_a');
     const second = await secondConnection();
     const racing = await new IdentityStore(first).transaction(async tx => {
-      expect((await createBotKey(tx, botKeyInput(admin, orgId).input)).outcome).toBe('created');
+      expect((await createBotKey(tx, botKeyInput(admin, orgId).input, null)).outcome).toBe(
+        'created'
+      );
       const result = second.account.createBotKey(botKeyInput(admin, orgId).input);
       await waitUntilBlocked(second.pid);
       return { result };
@@ -745,6 +762,94 @@ describe('org bot keys', () => {
     expect(await lookupBotKey(new IdentityStore(patLogin), sha256(token))).toBeNull();
     const feed = await owner.query('SELECT kind FROM uts.revocations WHERE subject_id = $1', [id]);
     expect(feed.rows).toEqual([{ kind: 'bot_key' }]);
+  });
+
+  it('refuses a revoked, an expired or a blocked session when it lists', async () => {
+    const { orgId, admin } = await organization();
+    const key = await createdBotKey(admin, orgId);
+    expect(await account.listBotKeys({ ...admin, orgId })).toMatchObject({
+      outcome: 'listed',
+      botKeys: [{ id: key.id }],
+    });
+    const expired = await webSession();
+    const blocked = await webSession();
+    await membership(orgId, expired.accountId, 'admin');
+    await membership(orgId, blocked.accountId, 'admin');
+    await owner.query(
+      `UPDATE uts.browser_sessions SET idle_expires_at = now() - interval '1 minute' WHERE id = $1`,
+      [expired.browserSessionId]
+    );
+    await owner.query(
+      `UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1`,
+      [blocked.accountId]
+    );
+    expect(await account.listBotKeys({ ...expired, orgId })).toEqual({
+      outcome: 'invalid_session',
+    });
+    expect(await account.listBotKeys({ ...blocked, orgId })).toEqual({
+      outcome: 'invalid_session',
+    });
+    await owner.query(
+      `UPDATE uts.browser_sessions SET status = 'revoked', revoked_at = now(), revoke_reason = 'sign_out'
+       WHERE id = $1`,
+      [admin.browserSessionId]
+    );
+    expect(await account.listBotKeys({ ...admin, orgId })).toEqual({
+      outcome: 'invalid_session',
+    });
+  });
+
+  it('refuses a demoted admin, and a session that does not satisfy the live SSO policy', async () => {
+    const { orgId, admin } = await organization();
+    const key = await createdBotKey(admin, orgId);
+    await owner.query(
+      `UPDATE uts.org_bot_keys SET status = 'flagged', flagged_at = now() WHERE id = $1`,
+      [key.id]
+    );
+    await owner.query(
+      `UPDATE uts.org_memberships SET role = 'member' WHERE org_id = $1 AND account_id = $2`,
+      [orgId, admin.accountId]
+    );
+    expect((await account.createBotKey(botKeyInput(admin, orgId).input)).outcome).toBe(
+      'not_org_admin'
+    );
+    expect(await account.keepBotKey({ environment, ...admin, orgId, keyId: key.id })).toBe(
+      'not_org_admin'
+    );
+    await owner.query(
+      `UPDATE uts.org_memberships SET role = 'admin' WHERE org_id = $1 AND account_id = $2`,
+      [orgId, admin.accountId]
+    );
+    const connection = `conn_${randomUUID()}`;
+    const workosOrganization = `org_${randomUUID()}`;
+    await owner.query(
+      `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
+       VALUES ($1, $2, $3)`,
+      [orgId, connection, workosOrganization]
+    );
+    await owner.query(
+      `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'required', 1)`,
+      [orgId]
+    );
+    expect((await account.createBotKey(botKeyInput(admin, orgId).input)).outcome).toBe(
+      'org_sso_required'
+    );
+    expect(await account.keepBotKey({ environment, ...admin, orgId, keyId: key.id })).toBe(
+      'org_sso_required'
+    );
+    expect(await account.listBotKeys({ ...admin, orgId })).toEqual({
+      outcome: 'org_sso_required',
+    });
+    // A session the organization's identity provider signed in carries the proof the policy needs.
+    const signedIn = await webSession({
+      accountId: admin.accountId,
+      amr: ['sso'],
+      sso: { connection, organization: workosOrganization },
+    });
+    expect((await account.createBotKey(botKeyInput(signedIn, orgId).input)).outcome).toBe(
+      'created'
+    );
+    expect(await account.listBotKeys({ ...signedIn, orgId })).toMatchObject({ outcome: 'listed' });
   });
 });
 
@@ -801,17 +906,19 @@ async function webSession(
     amr?: string[];
     accountId?: string;
     kind?: 'signed_in' | 'bridged' | 'no_handle';
+    sso?: { connection: string; organization: string };
   } = {}
 ) {
   const accountId = options.accountId ?? (await insertAccount(owner));
   const kind = options.kind ?? 'signed_in';
   const result = await owner.query<{ id: string }>(
     `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at,
-       expires_at, handle_hash, handle_issued_at, handle_auth_time, handle_amr)
+       expires_at, handle_hash, handle_issued_at, handle_auth_time, handle_amr,
+       sso_connection_id, sso_organization_id)
      VALUES ($1, $2, now() - make_interval(mins => $3::integer), $4::uts.auth_method[],
        now() + interval '14 days', now() + interval '30 days', $5, CASE WHEN $6::boolean THEN now() END,
        CASE WHEN $6::boolean THEN now() - make_interval(mins => $3::integer) END,
-       CASE WHEN $6::boolean THEN $4::uts.auth_method[] END)
+       CASE WHEN $6::boolean THEN $4::uts.auth_method[] END, $7, $8)
      RETURNING id`,
     [
       accountId,
@@ -820,6 +927,8 @@ async function webSession(
       options.amr ?? (kind === 'bridged' ? ['legacy_session'] : ['oauth']),
       kind === 'no_handle' ? null : randomBytes(32),
       kind !== 'no_handle',
+      options.sso?.connection ?? null,
+      options.sso?.organization ?? null,
     ]
   );
   const sessionId = result.rows[0].id;
@@ -996,7 +1105,11 @@ describe('the web BFF’s browser session on the account statements', () => {
     const orgId = randomUUID();
     const admin = await webSession();
     const member = await webSession();
-    expect((await account.createBotKey(botKeyInput(member, orgId).input)).outcome).toBe('created');
+    await membership(orgId, admin.accountId, 'admin');
+    await membership(orgId, member.accountId, 'member');
+    expect((await account.createBotKey(botKeyInput(member, orgId).input)).outcome).toBe(
+      'not_org_admin'
+    );
     const cli = await session();
     expect((await account.createBotKey(botKeyInput(cli, orgId).input)).outcome).toBe(
       'not_org_admin'

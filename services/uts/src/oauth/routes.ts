@@ -199,12 +199,17 @@ export function oauthService(
   const scopes = options.scopes;
   const signer = options.signer ?? signerAccess(env, config);
   // The live organization authority and list, read from Web under this environment's STS scopes.
-  // Both are memoized per isolate: one answer serves every request until it expires.
-  const sso = options.ssoAuthority ?? memoizeSsoAuthority(stsSsoAuthority(env.STS, config, ctx));
+  // The hint paths take a memoized answer; the paths that show, confirm, start or complete a
+  // WorkOS flow read `liveSso` so a change on Web's side is observed at once.
+  const liveSso = options.ssoAuthority ?? stsSsoAuthority(env.STS, config, ctx);
+  const sso = memoizeSsoAuthority(liveSso);
   const orgs = options.orgsDirectory ?? stsOrgsDirectory(env.STS, config, ctx);
   const thirdParty = thirdPartyAccess(binding.connectionString, ctx, orgs, sso);
   const signInStore = signInAccess(binding.connectionString, ctx, sso);
-  const methodStore = providerSignInAccess(binding.connectionString, ctx, sso);
+  const methodStore = providerSignInAccess(binding.connectionString, ctx, sso, {
+    freshSso: liveSso,
+    orgs,
+  });
   const handoff = options.authorizationHandoff;
   const publish = feedPublisher(env, config, ctx);
   const buildSecretDeps = async (): Promise<SecretDeps> => {

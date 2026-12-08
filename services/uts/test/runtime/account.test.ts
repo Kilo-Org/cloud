@@ -777,12 +777,52 @@ describe('org bot key routes', () => {
     expect(BotKeyListSchema.parse(await response.json())).toEqual({ bot_keys: botKeys });
   });
 
+  it('refuses a create when the caller was demoted or the organization now requires SSO', async () => {
+    const demoted = fakeAccount({ createBotKey: async () => ({ outcome: 'not_org_admin' }) });
+    const refused = await call(
+      request(`/account/orgs/${ORG}/bot-keys`, {
+        method: 'POST',
+        token: await botToken(),
+        json: { name: 'deploy bot', scope: KILO_GATEWAY_INFERENCE_SCOPE },
+      }),
+      deps(demoted.access)
+    );
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toMatchObject({ error: 'access_denied' });
+    const sso = fakeAccount({ createBotKey: async () => ({ outcome: 'org_sso_required' }) });
+    const gated = await call(
+      request(`/account/orgs/${ORG}/bot-keys`, {
+        method: 'POST',
+        token: await botToken(),
+        json: { name: 'deploy bot', scope: KILO_GATEWAY_INFERENCE_SCOPE },
+      }),
+      deps(sso.access)
+    );
+    expect(gated.status).toBe(403);
+    expect(await gated.json()).toMatchObject({
+      error: 'access_denied',
+      error_description: 'the organization requires SSO and this session does not satisfy it',
+    });
+  });
+
+  it('answers 503 when the live organization check could not read Web', async () => {
+    const fake = fakeAccount({ listBotKeys: async () => ({ outcome: 'unavailable' }) });
+    const response = await call(
+      request(`/account/orgs/${ORG}/bot-keys`, { token: await botToken() }),
+      deps(fake.access)
+    );
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('2');
+  });
+
   it.each([
     ['kept', 204],
     ['not_flagged', 409],
     ['lapsed', 409],
     ['not_found', 404],
     ['not_org_admin', 403],
+    ['org_sso_required', 403],
+    ['unavailable', 503],
     ['gate_required', 401],
   ] as const)('answers a keep that is %s with %i', async (outcome, status) => {
     const fake = fakeAccount({ keepBotKey: async () => outcome });

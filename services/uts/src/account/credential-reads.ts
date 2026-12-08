@@ -12,6 +12,7 @@ import {
   revocations,
 } from '../db/schema';
 import type { AccountSession } from './store';
+import { type OrgAuthority, proofMatches } from '../sso-authority/ports';
 
 const AuthMethods = z.array(z.enum(AUTH_METHODS)).nullable();
 const now = sql`now()`;
@@ -78,9 +79,15 @@ export function accountSession(db: UtsDb, { accountId, grantId }: AccountSession
           clientId: sql<string>`'kilo-web'`.as('client_id'),
           deviceSessionId: sql<string | null>`NULL::uuid`.as('device_session_id'),
           browserSessionId: sql<string | null>`${browserSessions.id}`.as('browser_session_id'),
-          selectedSsoConnection: sql<string | null>`NULL`.as('selected_sso_connection'),
-          selectedSsoOrganization: sql<string | null>`NULL`.as('selected_sso_organization'),
-          selectedSsoActivation: sql<string | null>`NULL`.as('selected_sso_activation'),
+          selectedSsoConnection: sql<string | null>`${browserSessions.ssoConnectionId}`.as(
+            'selected_sso_connection'
+          ),
+          selectedSsoOrganization: sql<string | null>`${browserSessions.ssoOrganizationId}`.as(
+            'selected_sso_organization'
+          ),
+          selectedSsoActivation: sql<string | null>`${browserSessions.selectedSsoActivation}`.as(
+            'selected_sso_activation'
+          ),
         })
         .from(browserSessions)
         .innerJoin(accounts, eq(accounts.id, browserSessions.accountId))
@@ -131,12 +138,33 @@ export async function readPats(db: UtsDb, input: AccountSession & { orgId: strin
   return row;
 }
 
+/** What a bot-key list answered: the keys, or the caller the session or policy refused. */
+export type BotKeyRead =
+  | { outcome: 'listed'; keys: unknown }
+  | { outcome: 'invalid_session' }
+  | { outcome: 'org_sso_required' };
+
 /**
- * The live organization bot keys of the caller's organization. The BFF scope and its `org` claim
- * are the authority: the route mints only for the organization its session acts in, and UTS no
- * longer reads the membership mirror to re-check it.
+ * The live organization bot keys of the caller's organization. The caller's own session proves
+ * the request: a revoked or expired session, or a blocked account, is refused here, and an
+ * organization whose live policy requires SSO refuses a session that does not carry its proof.
+ * The caller's live organization role is checked before this statement (`account/store.ts`).
  */
-export async function readBotKeys(db: UtsDb, input: AccountSession & { orgId: string }) {
+export async function readBotKeys(
+  db: UtsDb,
+  input: AccountSession & { orgId: string },
+  authority: OrgAuthority | null
+): Promise<BotKeyRead> {
+  const [holder] = await accountSession(db, input).limit(1);
+  if (holder === undefined) return { outcome: 'invalid_session' };
+  if (
+    authority !== null &&
+    !proofMatches(authority, {
+      connection: holder.selectedSsoConnection,
+      organization: holder.selectedSsoOrganization,
+    })
+  )
+    return { outcome: 'org_sso_required' };
   const keys = orgBotKeys;
   const live = and(
     eq(keys.orgId, input.orgId),
@@ -157,5 +185,5 @@ export async function readBotKeys(db: UtsDb, input: AccountSession & { orgId: st
           then ${keys.flaggedAt} + interval '168 hours' end, 'kept_by', ${keys.keptBy}, 'kept_at', ${keys.keptAt}
       )) || jsonb_build_object('last_used_at', ${keys.lastUsedAt}) order by ${keys.createdAt} desc)
       from ${keys} where ${live}), '[]'::jsonb) as keys`);
-  return rows[0];
+  return { outcome: 'listed', keys: rows[0].keys };
 }

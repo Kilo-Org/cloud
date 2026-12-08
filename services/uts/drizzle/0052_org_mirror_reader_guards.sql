@@ -5,18 +5,37 @@ SET LOCAL ROLE uts_owner;
 -- transitional triggers below fill the new text ids on rows an old worker writes between this
 -- migration and the worker deploy, so both shapes stay valid and no flow or method loses its
 -- authority. PR 4 drops them with the mirror.
+--
+-- The method trigger also fires when the Web account mirror changes `sso_connection_id` (its
+-- import update), so a re-bound WorkOS method keeps the text id its connection names. A statement
+-- that writes a new `workos_connection_id` of its own keeps that value.
 CREATE FUNCTION uts.fill_method_workos_id() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  next_workos_connection_id text;
 BEGIN
-  IF NEW.workos_connection_id IS NULL AND NEW.sso_connection_id IS NOT NULL THEN
-    SELECT c.workos_connection_id INTO NEW.workos_connection_id
-      FROM uts.sso_connections AS c WHERE c.id = NEW.sso_connection_id;
+  IF NEW.sso_connection_id IS NULL THEN
+    RETURN NEW;
+  END IF;
+  IF TG_OP = 'UPDATE' THEN
+    IF NEW.sso_connection_id IS NOT DISTINCT FROM OLD.sso_connection_id
+      OR NEW.workos_connection_id IS DISTINCT FROM OLD.workos_connection_id THEN
+      RETURN NEW;
+    END IF;
+  ELSIF NEW.workos_connection_id IS NOT NULL THEN
+    RETURN NEW;
+  END IF;
+  SELECT connection.workos_connection_id INTO next_workos_connection_id
+    FROM uts.sso_connections AS connection
+    WHERE connection.id = NEW.sso_connection_id AND connection.status = 'active';
+  IF FOUND THEN
+    NEW.workos_connection_id := next_workos_connection_id;
   END IF;
   RETURN NEW;
 END
 $$;
 --> statement-breakpoint
-CREATE TRIGGER fill_method_workos_id BEFORE INSERT ON uts.sign_in_methods
+CREATE TRIGGER fill_method_workos_id BEFORE INSERT OR UPDATE OF sso_connection_id ON uts.sign_in_methods
   FOR EACH ROW WHEN (current_user <> 'uts_owner') EXECUTE FUNCTION uts.fill_method_workos_id();
 --> statement-breakpoint
 
@@ -24,9 +43,9 @@ CREATE FUNCTION uts.fill_flow_workos_ids() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
   IF NEW.workos_connection_id IS NULL AND NEW.sso_connection_id IS NOT NULL THEN
-    SELECT c.workos_connection_id, c.workos_organization_id, c.org_id
+    SELECT connection.workos_connection_id, connection.workos_organization_id, connection.org_id
       INTO NEW.workos_connection_id, NEW.workos_organization_id, NEW.app_organization_id
-      FROM uts.sso_connections AS c WHERE c.id = NEW.sso_connection_id;
+      FROM uts.sso_connections AS connection WHERE connection.id = NEW.sso_connection_id;
   END IF;
   RETURN NEW;
 END
@@ -36,6 +55,29 @@ CREATE TRIGGER fill_flow_workos_ids BEFORE INSERT ON uts.sign_in_flows
   FOR EACH ROW WHEN (current_user <> 'uts_owner') EXECUTE FUNCTION uts.fill_flow_workos_ids();
 --> statement-breakpoint
 REVOKE ALL ON FUNCTION uts.fill_method_workos_id(), uts.fill_flow_workos_ids() FROM PUBLIC;
+--> statement-breakpoint
+
+-- Catch-up: copy the text ids of every row written before the triggers above existed. The reads
+-- now use the text ids, so a row missed here would lose its authority.
+UPDATE uts.sign_in_methods AS method SET workos_connection_id = connection.workos_connection_id
+  FROM uts.sso_connections AS connection
+  WHERE method.sso_connection_id = connection.id AND method.workos_connection_id IS NULL;
+--> statement-breakpoint
+UPDATE uts.sign_in_flows AS flow SET workos_connection_id = connection.workos_connection_id,
+  workos_organization_id = connection.workos_organization_id, app_organization_id = connection.org_id
+  FROM uts.sso_connections AS connection
+  WHERE flow.sso_connection_id = connection.id AND flow.workos_connection_id IS NULL;
+--> statement-breakpoint
+
+-- The checks 0051 added as NOT VALID: this scan takes only SHARE UPDATE EXCLUSIVE, so reads and
+-- writes keep running while it proves every existing row.
+ALTER TABLE uts.sign_in_flows VALIDATE CONSTRAINT sign_in_flows_workos_shape;
+--> statement-breakpoint
+ALTER TABLE uts.sign_in_flows VALIDATE CONSTRAINT sign_in_flows_sso_shape;
+--> statement-breakpoint
+ALTER TABLE uts.sign_in_methods VALIDATE CONSTRAINT sign_in_methods_workos_id_check;
+--> statement-breakpoint
+ALTER TABLE uts.sign_in_methods VALIDATE CONSTRAINT sign_in_methods_sso_shape;
 --> statement-breakpoint
 
 -- The pin trigger used to overwrite a flow's activation from its `sso_connection_id`. A flow now
@@ -57,17 +99,21 @@ END
 $$;
 --> statement-breakpoint
 
--- The hold fence located the flow's organization through its `sso_connection_id`. It reads the
--- flow's own app organization now, keeping the mirror join only for a row an old worker wrote
--- before the fill trigger ran.
+-- The hold fence locates the flow's organization through its own app organization, keeping the
+-- mirror join only for a row an old worker wrote before the fill trigger ran. A WorkOS flow that
+-- names no organization at all is malformed: it is refused instead of pinning an unknown lock.
 CREATE OR REPLACE FUNCTION uts.fence_workos_callback_during_organization_hold() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   organization_id uuid := NEW.app_organization_id;
 BEGIN
+  IF organization_id IS NULL AND NEW.sso_connection_id IS NOT NULL THEN
+    SELECT connection.org_id INTO organization_id FROM uts.sso_connections AS connection
+      WHERE connection.id = NEW.sso_connection_id FOR SHARE;
+  END IF;
   IF organization_id IS NULL THEN
-    SELECT org_id INTO organization_id FROM uts.sso_connections
-      WHERE id = NEW.sso_connection_id FOR SHARE;
+    RAISE EXCEPTION 'a WorkOS flow names no organization'
+      USING ERRCODE = '23514', CONSTRAINT = 'sign_in_flows_workos_shape';
   END IF;
   IF NOT uts.organization_authority_unheld(organization_id) THEN
     RAISE EXCEPTION 'Web organization authority is being changed' USING ERRCODE = '40001';

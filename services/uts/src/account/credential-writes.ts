@@ -8,6 +8,7 @@ import { gatePasses, notices, orgBotKeys, personalAccessTokens, revocations } fr
 import { StatementFeedEntriesSchema } from '../revocation/entries';
 import { liveFeedEntries } from '../revocation/store';
 import { tierBChecks } from '../signin/gates-store';
+import { type OrgAuthority, proofMatches } from '../sso-authority/ports';
 import { lockAccount, lockOrganizationAuthorityShared } from '../subjects/authority-locks';
 import { claimDeniedAudit } from '../token/denied-audit';
 import { accountSession, lockAccountSession, type CredentialHolder } from './credential-reads';
@@ -182,7 +183,8 @@ export async function createPat(tx: UtsDb, input: CreatePatInput): Promise<Creat
 
 export async function createBotKey(
   tx: UtsDb,
-  input: CreateBotKeyInput
+  input: CreateBotKeyInput,
+  authority: OrgAuthority | null
 ): Promise<CreateBotKeyResult> {
   validateLifetime(input.lifetimeDays);
   const { accountId, orgId, name, tokenHash, lastFour, scope, lifetimeDays } = input;
@@ -194,7 +196,16 @@ export async function createBotKey(
   await lockOrganizationAuthorityShared(tx, orgId);
   await lockAccount(tx, accountId, 'key share');
   await lockAccountSession(tx, input);
-  if (!(await accountSession(tx, input).limit(1))[0]) return { outcome: 'invalid_session' };
+  const [held] = await accountSession(tx, input).limit(1);
+  if (!held) return { outcome: 'invalid_session' };
+  if (
+    authority !== null &&
+    !proofMatches(authority, {
+      connection: held.selectedSsoConnection,
+      organization: held.selectedSsoOrganization,
+    })
+  )
+    return { outcome: 'org_sso_required' };
   if (checks.length === 0) {
     await auditGateRefusal(tx, input, holder, 'bot_key_create');
     return { outcome: 'gate_required' };
@@ -288,7 +299,8 @@ export async function revokePat(tx: UtsDb, input: RevokePatInput): Promise<Revok
 
 export async function revokeBotKey(
   tx: UtsDb,
-  input: BotKeyActionInput
+  input: BotKeyActionInput,
+  authority: OrgAuthority | null
 ): Promise<RevokeBotKeyResult> {
   const [holder] = await accountSession(tx, input).limit(1);
   if (!holder) return { outcome: 'invalid_session', feedEntries: [] };
@@ -296,8 +308,16 @@ export async function revokeBotKey(
   await lockOrganizationAuthorityShared(tx, input.orgId);
   await lockAccount(tx, input.accountId, 'key share');
   await lockAccountSession(tx, input);
-  if (!(await accountSession(tx, input).limit(1))[0])
-    return { outcome: 'invalid_session', feedEntries: [] };
+  const [held] = await accountSession(tx, input).limit(1);
+  if (!held) return { outcome: 'invalid_session', feedEntries: [] };
+  if (
+    authority !== null &&
+    !proofMatches(authority, {
+      connection: held.selectedSsoConnection,
+      organization: held.selectedSsoOrganization,
+    })
+  )
+    return { outcome: 'org_sso_required', feedEntries: [] };
   const owns = and(eq(keys.id, input.keyId), eq(keys.orgId, input.orgId));
   const [revoked] = await tx
     .update(keys)
@@ -312,7 +332,11 @@ export async function revokeBotKey(
     : { outcome: 'not_found', feedEntries: [] };
 }
 
-export async function keepBotKey(tx: UtsDb, input: BotKeyActionInput): Promise<KeepBotKeyResult> {
+export async function keepBotKey(
+  tx: UtsDb,
+  input: BotKeyActionInput,
+  authority: OrgAuthority | null
+): Promise<KeepBotKeyResult> {
   const { environment, accountId, orgId, grantId, keyId } = input;
   const [holder] = await accountSession(tx, input).limit(1);
   if (!holder) return 'invalid_session';
@@ -339,7 +363,16 @@ export async function keepBotKey(tx: UtsDb, input: BotKeyActionInput): Promise<K
   const [account] = await lockAccount(tx, accountId, 'key share');
   if (account?.status !== 'active') return 'invalid_session';
   await lockAccountSession(tx, input);
-  if (!(await accountSession(tx, input).limit(1))[0]) return 'invalid_session';
+  const [held] = await accountSession(tx, input).limit(1);
+  if (!held) return 'invalid_session';
+  if (
+    authority !== null &&
+    !proofMatches(authority, {
+      connection: held.selectedSsoConnection,
+      organization: held.selectedSsoOrganization,
+    })
+  )
+    return 'org_sso_required';
   await tx
     .update(keys)
     .set({ status: 'kept', keptBy: accountId, keptAt: now })

@@ -301,7 +301,14 @@ describe('credential removal authority', () => {
       },
       'oauth',
       undefined,
-      false,
+      {
+        checkedAccountId: request.app_user_id,
+        checkedDomain: request.primary_email
+          .slice(request.primary_email.lastIndexOf('@') + 1)
+          .toLowerCase(),
+        required: false,
+      },
+      null,
       null
     );
     return result.outcome;

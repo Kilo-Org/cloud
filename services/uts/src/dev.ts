@@ -18,7 +18,6 @@ import { rotationManager } from './manager/key-set';
 import { identityStoreBinding } from './grants/binding';
 import { handleRequest, type MintOptions } from './http';
 import { signerForGrant } from './keys/signer-choice';
-import { memoizeSsoAuthority } from './sso-authority/cache';
 import { devOrgsDirectory, devSsoAuthority } from './sso-authority/dev-resolver';
 import type { AuthorizationHandoff } from './oauth/authorize';
 import { jsonResponse } from './responses';
@@ -103,8 +102,9 @@ async function handleDevTicketRedeem(
 }
 
 /**
- * The local organization authority: the identity store's own mirror, memoized like the deployed
- * STS port, so a local sign-in run works without a Web deployment.
+ * The local organization authority: the identity store's own mirror, wired like the deployed STS
+ * port. `oauthService` memoizes it for the read-only hints and keeps this raw port for the paths
+ * that must read Web's current answer.
  */
 function devAuthority(
   env: DevEnv,
@@ -113,7 +113,7 @@ function devAuthority(
   const binding = identityStoreBinding(env);
   if (binding.kind !== 'ready') return {};
   return {
-    ssoAuthority: memoizeSsoAuthority(devSsoAuthority(binding.connectionString, ctx)),
+    ssoAuthority: devSsoAuthority(binding.connectionString, ctx),
     orgsDirectory: devOrgsDirectory(binding.connectionString, ctx),
   };
 }

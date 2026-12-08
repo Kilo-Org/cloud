@@ -170,7 +170,7 @@ export function devOrgsDirectory(connectionString: string, context: WaitUntil): 
         id: row.id,
         name: `Organization ${row.id.slice(0, 8)}`,
         role: row.role,
-        ssoEnforcement: row.sso_enforcement ?? 'required',
+        ssoEnforcement: row.sso_enforcement ?? 'off',
       })),
     } satisfies UtsOrgsListResponse;
   };

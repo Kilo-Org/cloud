@@ -10,11 +10,14 @@ import {
   webauthnChallenges,
 } from '../../db/schema';
 import {
+  type SsoDecision,
   accountSignInDenied,
+  authorityUnavailable,
   bytes,
   col,
   lockAccount,
   openBrowserSession,
+  ssoDomain,
 } from '../identity-settlement';
 import type {
   AssertionInput,
@@ -225,7 +228,7 @@ async function usePasskey(tx: UtsDb, input: PasskeyUse, rpId: string, account?: 
 export async function completeSignIn(
   tx: UtsDb,
   input: SignInInput,
-  ssoRequired: boolean
+  sso: SsoDecision
 ): Promise<SignInResult> {
   const [challenge] = await tx
     .update(c)
@@ -240,7 +243,11 @@ export async function completeSignIn(
     .from(accounts)
     .where(eq(accounts.id, accountId));
   if (account?.status !== 'active') return { outcome: 'account_inactive' };
-  if (ssoRequired) {
+  // The policy was read before the account's lock. Its mailbox is the gate, so the current
+  // domain must still be the one that was checked; a change is a retry, never an admission.
+  if (sso.checkedAccountId !== accountId || ssoDomain(account.email) !== sso.checkedDomain)
+    throw authorityUnavailable();
+  if (sso.required) {
     await accountSignInDenied(tx, input.environment, accountId, 'sso_required', {
       method: 'passkey',
       passkeyId: input.passkeyId,

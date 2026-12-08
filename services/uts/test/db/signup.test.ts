@@ -279,7 +279,17 @@ describe('pending sign-ups', () => {
     // it before the first commits, so a completion without `FOR UPDATE` fails this test rather
     // than racing. The loser then finds the row consumed.
     const { first, contender } = await new IdentityStore(firstClient).transaction(async tx => {
-      const first = await completeSignUp(tx, completion(id, cookieHash, accountId), false);
+      const [{ primary_email: primaryEmail }] = (
+        await owner.query<{ primary_email: string }>(
+          'select primary_email from uts.accounts where id = $1',
+          [accountId]
+        )
+      ).rows;
+      const first = await completeSignUp(tx, completion(id, cookieHash, accountId), {
+        checkedAccountId: accountId,
+        checkedDomain: primaryEmail.slice(primaryEmail.lastIndexOf('@') + 1).toLowerCase(),
+        required: false,
+      });
       const contender = second.completeSignUp(completion(id, cookieHash, accountId));
       await waitUntilBlocked(secondPid);
       return { first, contender };

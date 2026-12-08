@@ -6291,7 +6291,7 @@
         },
         "sign_in_flows_sso_shape": {
           "name": "sign_in_flows_sso_shape",
-          "value": "((provider = 'workos'::uts.sign_in_provider) = (coalesce(workos_connection_id, sso_connection_id::text) IS NOT NULL))"
+          "value": "((provider = 'workos'::uts.sign_in_provider) = (COALESCE(workos_connection_id, (sso_connection_id)::text) IS NOT NULL))"
         },
         "sign_in_flows_workos_shape": {
           "name": "sign_in_flows_workos_shape",
@@ -6508,7 +6508,7 @@
         },
         "sign_in_methods_sso_shape": {
           "name": "sign_in_methods_sso_shape",
-          "value": "((provider = 'workos'::uts.sign_in_provider) = (coalesce(workos_connection_id, sso_connection_id::text) IS NOT NULL))"
+          "value": "((provider = 'workos'::uts.sign_in_provider) = (COALESCE(workos_connection_id, (sso_connection_id)::text) IS NOT NULL))"
         },
         "sign_in_methods_workos_id_check": {
           "name": "sign_in_methods_workos_id_check",

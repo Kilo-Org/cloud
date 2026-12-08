@@ -163,6 +163,14 @@ const invalidSession = (config: UtsConfig) =>
 const notOrgAdmin = () =>
   accountError('access_denied', 403, 'only an owner or admin of the organization can do this');
 
+/** The organization's live policy requires SSO and this session carries no matching proof. */
+const orgSsoRequired = () =>
+  accountError(
+    'access_denied',
+    403,
+    'the organization requires SSO and this session does not satisfy it'
+  );
+
 function notify(deps: AccountDeps, notice: CredentialNotice): void {
   const send = deps.notices;
   if (send === null) return;
@@ -270,6 +278,10 @@ async function createBotKey(
       return gateRequiredResponse();
     case 'not_org_admin':
       return notOrgAdmin();
+    case 'org_sso_required':
+      return orgSsoRequired();
+    case 'unavailable':
+      return dependencyUnavailable(2);
     case 'limit_reached':
       return accountError('limit_reached', 409, 'the organization holds 100 live bot keys');
     case 'rate_limited':
@@ -327,6 +339,10 @@ async function revokeResponse(result: RevokeBotKeyResult, deps: AccountDeps): Pr
       return invalidSession(deps.config);
     case 'not_org_admin':
       return notOrgAdmin();
+    case 'org_sso_required':
+      return orgSsoRequired();
+    case 'unavailable':
+      return dependencyUnavailable(2);
   }
 }
 
@@ -367,7 +383,10 @@ async function botKeyRoute(
       if (request.method !== 'GET') return methodNotAllowed('GET, POST');
       const result = await deps.account(store => store.listBotKeys(session));
       if (result.outcome !== 'listed') {
-        return result.outcome === 'invalid_session' ? invalidSession(deps.config) : notOrgAdmin();
+        if (result.outcome === 'invalid_session') return invalidSession(deps.config);
+        if (result.outcome === 'org_sso_required') return orgSsoRequired();
+        if (result.outcome === 'unavailable') return dependencyUnavailable(2);
+        return notOrgAdmin();
       }
       const body: BotKeyList = { bot_keys: result.botKeys };
       return jsonResponse(body, 200);
@@ -397,6 +416,10 @@ async function botKeyRoute(
           return invalidSession(deps.config);
         case 'not_org_admin':
           return notOrgAdmin();
+        case 'org_sso_required':
+          return orgSsoRequired();
+        case 'unavailable':
+          return dependencyUnavailable(2);
         case 'gate_required':
           return gateRequiredResponse();
       }

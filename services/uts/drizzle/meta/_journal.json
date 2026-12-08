@@ -372,13 +372,6 @@
       "when": 1796741774137,
       "tag": "0052_org_mirror_reader_guards",
       "breakpoints": true
-    },
-    {
-      "idx": 53,
-      "version": "7",
-      "when": 1796743262956,
-      "tag": "0053_sso_shape_check_text",
-      "breakpoints": true
     }
   ]
 }

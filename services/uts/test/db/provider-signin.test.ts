@@ -18,8 +18,10 @@ import {
   identityStoreProviderSignIn,
 } from '../../src/signin/providers/store';
 import { identityStoreSignIn, type NetworkContext } from '../../src/signin/store';
+import { memoizeSsoAuthority, resetSsoAuthorityCache } from '../../src/sso-authority/cache';
+import type { SsoAuthority } from '../../src/sso-authority/ports';
 import { TestDatabase, insertAccount, insertGatePass, sqlStateOf } from './harness';
-import { mirrorSsoAuthority } from './sso-stub';
+import { mirrorOrgsDirectory, mirrorSsoAuthority } from './sso-stub';
 
 /**
  * The provider, SSO and email sign-in functions (migrations 0009 and 0018) through the Worker's
@@ -38,7 +40,9 @@ beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
   app = await db.connect('uts_app_a');
-  store = identityStoreProviderSignIn(new IdentityStore(app), mirrorSsoAuthority(owner));
+  store = identityStoreProviderSignIn(new IdentityStore(app), mirrorSsoAuthority(owner), {
+    orgs: mirrorOrgsDirectory(owner),
+  });
 });
 afterAll(() => db.drop());
 
@@ -1069,6 +1073,297 @@ describe('WorkOS SSO', () => {
         clientIp: network.clientIp,
       })
     ).toEqual({ outcome: 'sso_required' });
+  });
+
+  it('records the mirror uuid beside the text ids on a started flow and a linked method', async () => {
+    const flow = await ssoFlow();
+    const flowRow = await owner.query<{ sso_connection_id: string | null }>(
+      `SELECT sso_connection_id FROM uts.sign_in_flows WHERE state_hash = $1`,
+      [sha256(flow.state)]
+    );
+    expect(flowRow.rows[0].sso_connection_id).toEqual(
+      (
+        await owner.query<{ id: string }>(
+          'SELECT id FROM uts.sso_connections WHERE workos_connection_id = $1',
+          [connection]
+        )
+      ).rows[0].id
+    );
+
+    const accountId = await insertAccount(owner);
+    const session = await browserSession(accountId);
+    const gatePassId = await insertGatePass(owner, accountId, 'method_add', session.id);
+    const linked = await startFlow('workos', {
+      intent: { kind: 'link', sessionTokenHash: sha256(session.token), gatePassId },
+      ssoDomain: domain,
+    });
+    expect(linked.result).toEqual({ outcome: 'started', workosConnectionId: connection });
+    const subject = randomUUID();
+    const email = `linked-${randomUUID()}@${domain}`;
+    expect(
+      (
+        await complete(linked.flow, {
+          subject,
+          email,
+          emailProven: true,
+          workosConnectionId: connection,
+          workosOrganizationId: workosOrg,
+        })
+      ).result
+    ).toEqual({ outcome: 'linked', returnTo: '/authorize?client_id=kilo-cli' });
+    const methodRow = await owner.query<{ sso_connection_id: string | null }>(
+      `SELECT sso_connection_id FROM uts.sign_in_methods
+       WHERE account_id = $1 AND provider_subject = $2`,
+      [accountId, subject]
+    );
+    expect(methodRow.rows[0].sso_connection_id).not.toBeNull();
+  });
+
+  it('starts and links a flow whose connection UTS never mirrored', async () => {
+    const organization = randomUUID();
+    const workosOrganization = `org_${randomUUID()}`;
+    const unmirroredConnection = `conn_${randomBytes(6).toString('hex')}`;
+    const unmirroredDomain = `${randomBytes(4).toString('hex')}.example.org`;
+    const authorityResponse = {
+      outcome: 'ok' as const,
+      appOrganizationId: organization,
+      orgName: 'Unmirrored',
+      workosOrganizationId: workosOrganization,
+      workosConnectionIds: [unmirroredConnection],
+      workosConnectionId: unmirroredConnection,
+      verifiedDomains: [unmirroredDomain],
+      enforcement: 'required' as const,
+    };
+    const authority: SsoAuthority = async () => authorityResponse;
+    const unmirrored = identityStoreProviderSignIn(new IdentityStore(app), authority, {
+      orgs: mirrorOrgsDirectory(owner),
+    });
+    const accountId = await insertAccount(owner);
+    const session = await browserSession(accountId);
+    const gatePassId = await insertGatePass(owner, accountId, 'method_add', session.id);
+    const stateHash = sha256(token());
+    const binderHash = sha256(token());
+    expect(
+      await unmirrored.startFlow({
+        environment,
+        provider: 'workos',
+        stateHash,
+        binderHash,
+        intent: { kind: 'link', sessionTokenHash: sha256(session.token), gatePassId },
+        ssoDomain: unmirroredDomain,
+        ssoConnectionId: null,
+        ssoConfirmed: null,
+        returnTo: '/signin/done',
+      })
+    ).toEqual({ outcome: 'started', workosConnectionId: unmirroredConnection });
+    expect(
+      (
+        await owner.query('SELECT sso_connection_id FROM uts.sign_in_flows WHERE state_hash = $1', [
+          stateHash,
+        ])
+      ).rows
+    ).toEqual([{ sso_connection_id: null }]);
+    const subject = randomUUID();
+    expect(
+      await unmirrored.completeFlow({
+        environment,
+        provider: 'workos',
+        stateHash,
+        binderHash,
+        identity: {
+          subject,
+          email: `member@${unmirroredDomain}`,
+          emailProven: true,
+          workosConnectionId: unmirroredConnection,
+          workosOrganizationId: workosOrganization,
+        },
+        sessionTokenHash: sha256(token()),
+        network,
+      })
+    ).toEqual({ outcome: 'linked', returnTo: '/signin/done' });
+    expect(
+      (
+        await owner.query(
+          `SELECT sso_connection_id, workos_connection_id FROM uts.sign_in_methods
+           WHERE account_id = $1 AND provider_subject = $2`,
+          [accountId, subject]
+        )
+      ).rows
+    ).toEqual([{ sso_connection_id: null, workos_connection_id: unmirroredConnection }]);
+  });
+
+  it('refreshes a method text id when the mirror rebinds its connection', async () => {
+    const accountId = await insertAccount(owner);
+    const subject = randomUUID();
+    const organization = randomUUID();
+    const [first, second] = [
+      `conn_${randomBytes(6).toString('hex')}`,
+      `conn_${randomBytes(6).toString('hex')}`,
+    ];
+    await owner.query(
+      `INSERT INTO uts.sso_connections (org_id, workos_connection_id) VALUES ($1, $2), ($1, $3)`,
+      [organization, first, second]
+    );
+    await owner.query(
+      `INSERT INTO uts.sign_in_methods
+         (account_id, provider, provider_subject, sso_connection_id, workos_connection_id)
+       VALUES ($1, 'workos', $2,
+         (SELECT id FROM uts.sso_connections WHERE workos_connection_id = $3), $3)`,
+      [accountId, subject, first]
+    );
+    const importer = await db.connect('uts_import');
+    try {
+      await importer.query('BEGIN');
+      await importer.query(
+        `INSERT INTO uts.account_import_receipts (account_id, provider, provider_subject, xid)
+         VALUES ($1, 'workos', $2, pg_current_xact_id())
+         ON CONFLICT (account_id, provider, provider_subject)
+         DO UPDATE SET xid = pg_current_xact_id()`,
+        [accountId, subject]
+      );
+      await importer.query(
+        `UPDATE uts.sign_in_methods
+         SET sso_connection_id = (SELECT id FROM uts.sso_connections WHERE workos_connection_id = $3)
+         WHERE account_id = $1 AND provider_subject = $2`,
+        [accountId, subject, second]
+      );
+      await importer.query('COMMIT');
+    } finally {
+      await importer.query('ROLLBACK').catch(() => undefined);
+      await importer.end();
+    }
+    expect(
+      (
+        await owner.query(
+          'SELECT workos_connection_id FROM uts.sign_in_methods WHERE account_id = $1 AND provider_subject = $2',
+          [accountId, subject]
+        )
+      ).rows
+    ).toEqual([{ workos_connection_id: second }]);
+  });
+
+  it('requires the verified profile organization and a live membership on an imported account', async () => {
+    const organization = randomUUID();
+    const workosOrganization = `org_${randomUUID()}`;
+    const importedConnection = `conn_${randomBytes(6).toString('hex')}`;
+    const importedDomain = `${randomBytes(4).toString('hex')}.example.org`;
+    const email = `imported-${randomUUID()}@${importedDomain}`;
+    await owner.query(
+      `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
+       VALUES ($1, $2, $3)`,
+      [organization, importedConnection, workosOrganization]
+    );
+    await owner.query(
+      `INSERT INTO uts.sso_domains (org_id, domain, status, dns_challenge_hash, verified_at)
+       VALUES ($1, $2, 'verified', $3, now())`,
+      [organization, importedDomain, randomBytes(32)]
+    );
+    await owner.query(
+      `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'required', 1)`,
+      [organization]
+    );
+    const accountId = `oauth/imported-${randomUUID()}`;
+    await owner.query(
+      `INSERT INTO uts.accounts (id, primary_email, imported_at) VALUES ($1, $2, now())`,
+      [accountId, email]
+    );
+    const subject = randomUUID();
+    await seedMethod(accountId, 'workos', subject, undefined, importedConnection);
+    await owner.query(
+      `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version)
+       VALUES ($1, $2, 'member', 1)`,
+      [organization, accountId]
+    );
+    const identity = {
+      subject,
+      email,
+      emailProven: true,
+      workosConnectionId: importedConnection,
+    };
+    const flow = async () => await startFlow('workos', { ssoDomain: importedDomain });
+    // The flow names the organization, but an imported account signs in only when the verified
+    // profile proves that organization too: another one, or none, is refused.
+    for (const profileOrganization of [`org_${randomUUID()}`, null]) {
+      const refused = await complete((await flow()).flow, {
+        ...identity,
+        workosOrganizationId: profileOrganization,
+      });
+      expect(refused.result.outcome).toBe('sso_required');
+      expect(await sessionSso(refused.sessionToken)).toBeUndefined();
+    }
+    const signedIn = await complete((await flow()).flow, {
+      ...identity,
+      workosOrganizationId: workosOrganization,
+    });
+    expect(signedIn.result).toMatchObject({ outcome: 'signed_in', signedIn: { accountId } });
+    // The identity provider still signs this person in after Web removed them.
+    await owner.query(
+      `UPDATE uts.org_memberships SET status = 'removed', removed_at = now()
+       WHERE org_id = $1 AND account_id = $2`,
+      [organization, accountId]
+    );
+    const removed = await complete((await flow()).flow, {
+      ...identity,
+      workosOrganizationId: workosOrganization,
+    });
+    expect(removed.result.outcome).toBe('sso_required');
+    expect(await sessionSso(removed.sessionToken)).toBeUndefined();
+  });
+
+  it('reads the live authority between a card and its POST, never the memoized answer', async () => {
+    resetSsoAuthorityCache();
+    const organization = randomUUID();
+    const workosOrganization = `org_${randomUUID()}`;
+    const liveConnection = `conn_${randomBytes(6).toString('hex')}`;
+    const firstDomain = `${randomBytes(4).toString('hex')}.example.org`;
+    const secondDomain = `${randomBytes(4).toString('hex')}.example.org`;
+    await owner.query(
+      `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
+       VALUES ($1, $2, $3)`,
+      [organization, liveConnection, workosOrganization]
+    );
+    await owner.query(
+      `INSERT INTO uts.sso_domains (org_id, domain, status, dns_challenge_hash, verified_at)
+       VALUES ($1, $2, 'verified', $3, now())`,
+      [organization, firstDomain, randomBytes(32)]
+    );
+    await owner.query(
+      `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'required', 1)`,
+      [organization]
+    );
+    const cached = memoizeSsoAuthority(mirrorSsoAuthority(owner));
+    const live = identityStoreProviderSignIn(new IdentityStore(app), cached, {
+      freshSso: mirrorSsoAuthority(owner),
+      orgs: mirrorOrgsDirectory(owner),
+    });
+    expect(await live.ssoConnectionCard(liveConnection)).toMatchObject({
+      organizationId: workosOrganization,
+      domains: [firstDomain],
+    });
+    await owner.query(
+      `INSERT INTO uts.sso_domains (org_id, domain, status, dns_challenge_hash, verified_at)
+       VALUES ($1, $2, 'verified', $3, now())`,
+      [organization, secondDomain, randomBytes(32)]
+    );
+    // A sync added a verified domain. The confirmation POST re-renders the card for what Web
+    // answers now, and the start refuses the stale confirmation instead of starting WorkOS.
+    expect(await live.ssoConnectionCard(liveConnection)).toMatchObject({
+      domains: [firstDomain, secondDomain].sort(),
+    });
+    const stateHash = sha256(token());
+    expect(
+      await live.startFlow({
+        environment,
+        provider: 'workos',
+        stateHash,
+        binderHash: sha256(token()),
+        intent: { kind: 'sign_in' },
+        ssoDomain: null,
+        ssoConnectionId: liveConnection,
+        ssoConfirmed: { organizationId: workosOrganization, domains: [firstDomain] },
+        returnTo: '/signin/done',
+      })
+    ).toEqual({ outcome: 'sso_changed' });
   });
 });
 

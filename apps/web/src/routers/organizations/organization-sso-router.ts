@@ -339,6 +339,17 @@ export const organizationSsoRouter = createTRPCRouter({
 
       // Release whatever domains the organization records, and audit them.
       await withWebAuthorityWriter(async tx => {
+        // Take the move's advisory lock before the organization row lock, as `linkWorkos` does, so a
+        // concurrent move and this delete can never acquire the two in opposite order.
+        if (staleBinding !== null) {
+          await lockOrganizationWorkosLink(tx, staleBinding);
+          if (await workosNamesOrganization(organizationId, staleBinding)) {
+            throw new TRPCError({
+              code: 'SERVICE_UNAVAILABLE',
+              message: 'The SSO configuration changed. Try again shortly.',
+            });
+          }
+        }
         await releaseSsoDomains(tx, organizationId, opts.ctx.user);
         if (workOSOrg) {
           await tx
@@ -351,17 +362,8 @@ export const organizationSsoRouter = createTRPCRouter({
               )
             );
         } else if (staleBinding !== null) {
-          // No provider record is left to clear the binding it set, so the local delete does it.
-          // The provider read above ran outside this transaction, so a move that settled meanwhile
-          // could have made this binding live; read it again under the same lock a move takes, by
-          // the organization the binding names.
-          await lockOrganizationWorkosLink(tx, staleBinding);
-          if (await workosNamesOrganization(organizationId, staleBinding)) {
-            throw new TRPCError({
-              code: 'SERVICE_UNAVAILABLE',
-              message: 'The SSO configuration changed. Try again shortly.',
-            });
-          }
+          // No provider record is left to clear the binding it set, and the locked read above
+          // proved WorkOS no longer names this organization, so the local delete clears it.
           await tx
             .update(organizations)
             .set({ external_org_id: null })

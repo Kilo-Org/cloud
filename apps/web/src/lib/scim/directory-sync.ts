@@ -407,6 +407,15 @@ export async function upsertDirectoryOrganization(
       ? await findWorkOsOrganization(input.workOSOrganizationId)
       : null;
   if (existing) {
+    // A binding WorkOS does not know keeps the organization from adopting any directory: the
+    // conflict is structural, so it parks instead of returning a missing directory.
+    if (existing.directoryId === null && workosOrganization === null)
+      throw new DirectorySyncConflictError(
+        'directory_organization_binding_conflict',
+        `Organization ${existing.id} carries the binding of WorkOS organization ` +
+          `${input.workOSOrganizationId}, which WorkOS does not have. An operator must resolve ` +
+          'the conflicting binding before the directory can be adopted.'
+      );
     const namedExternalId = workosOrganization?.externalId?.toLowerCase();
     if (
       namedExternalId !== undefined &&

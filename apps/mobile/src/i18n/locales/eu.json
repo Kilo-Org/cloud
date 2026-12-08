@@ -3679,7 +3679,8 @@
       "alreadyMember": "Pertsona hau dagoeneko erakunde honetako kidea da.",
       "seatsFull": "Eserleku guztiak erabiltzen ari dira ({{used}}/{{total}}). Eskatu erakundearen jabe bati eserlekuak gehitzeko kide gehiago gonbidatu aurretik.",
       "seatsFullCanInviteBilling": "Eserleku guztiak erabiltzen ari dira ({{used}}/{{total}}). Fakturazio-kudeatzaileak gonbida ditzakezu oraindik, ez baitute eserlekurik hartzen.",
-      "noSeatsAvailable": "Eserleku guztiak erabiltzen ari dira. Eskatu erakundearen jabe bati eserlekuak gehitzeko kide gehiago gonbidatu aurretik."
+      "noSeatsAvailable": "Eserleku guztiak erabiltzen ari dira. Eskatu erakundearen jabe bati eserlekuak gehitzeko kide gehiago gonbidatu aurretik.",
+      "oneTimeLinkNote": "Partekatu edo kopiatu gonbidapen-esteka hau itxi aurretik."
     },
     "invoices": {
       "downloadA11y": "Deskargatu {{number}} faktura, {{amount}}, {{date}}, {{status}}",

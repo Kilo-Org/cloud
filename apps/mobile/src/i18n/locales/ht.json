@@ -3679,7 +3679,8 @@
       "alreadyMember": "Moun sa a deja yon manm nan òganizasyon sa a.",
       "seatsFull": "Tout plas yo okipe ({{used}}/{{total}}). Mande yon pwopriyetè òganizasyon pou li ajoute plas anvan ou envite plis manm.",
       "seatsFullCanInviteBilling": "Tout plas yo okipe ({{used}}/{{total}}). Ou ka toujou envite responsab faktirasyon, paske yo pa pran okenn plas.",
-      "noSeatsAvailable": "Tout plas yo okipe. Mande yon pwopriyetè òganizasyon pou li ajoute plas anvan ou envite plis manm."
+      "noSeatsAvailable": "Tout plas yo okipe. Mande yon pwopriyetè òganizasyon pou li ajoute plas anvan ou envite plis manm.",
+      "oneTimeLinkNote": "Pataje oswa kopye lyen envitasyon sa a anvan ou fèmen."
     },
     "invoices": {
       "downloadA11y": "Telechaje fakti {{number}}, {{amount}}, {{date}}, {{status}}",

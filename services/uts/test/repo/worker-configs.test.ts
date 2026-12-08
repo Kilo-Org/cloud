@@ -1038,6 +1038,11 @@ describe('the UTS configs themselves', () => {
         IDENTITY_STORE_PAT: configs.pat,
         IDENTITY_STORE_IMPORT: IMPORT_HYPERDRIVE_CONFIG_IDS[environment],
         IDENTITY_STORE_REPLICA: configs.reader,
+        // Only production provisions the revocation login's own primary config: staging has no
+        // `uts_kid_revoker` cluster roles, so its block stays at these four entries.
+        ...(environment === 'production'
+          ? { IDENTITY_STORE_OPERATOR: '124aebc4100a4237a10ecdb44ff70264' }
+          : {}),
       });
     }
   });

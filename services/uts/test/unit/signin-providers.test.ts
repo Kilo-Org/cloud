@@ -110,6 +110,13 @@ describe('flow values', () => {
       expect(returnPathOf(value)).toBe('/device');
     }
     expect(returnPathOf('/signin/done?x=1')).toBe('/signin/done');
+    // The secret-CRUD confirmation page is NOT a sign-in return destination: recovery
+    // goes through Web (which mints the BFF handle), so it falls back like any other path.
+    const requestId = '11111111-1111-4111-8111-111111111111';
+    const nonce = 'n'.repeat(43);
+    expect(returnPathOf(`/confirm/secret-crud?request_id=${requestId}&nonce=${nonce}`)).toBe(
+      '/signin/done'
+    );
     for (const value of [
       null,
       'https://evil.example.com/authorize',

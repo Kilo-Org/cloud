@@ -3679,7 +3679,8 @@
       "alreadyMember": "See isik on juba selle organisatsiooni liige.",
       "seatsFull": "Kõik kohad on kasutusel ({{used}}/{{total}}). Palu organisatsiooni omanikul enne uute liikmete kutsumist kohti juurde lisada.",
       "seatsFullCanInviteBilling": "Kõik kohad on kasutusel ({{used}}/{{total}}). Saad endiselt kutsuda arveldushaldureid, kes kohta ei kasuta.",
-      "noSeatsAvailable": "Kõik kohad on kasutusel. Palu organisatsiooni omanikul enne uute liikmete kutsumist kohti juurde lisada."
+      "noSeatsAvailable": "Kõik kohad on kasutusel. Palu organisatsiooni omanikul enne uute liikmete kutsumist kohti juurde lisada.",
+      "oneTimeLinkNote": "Jaga või kopeeri see kutselink enne sulgemist."
     },
     "invoices": {
       "downloadA11y": "Laadi alla arve {{number}}, {{amount}}, {{date}}, {{status}}",

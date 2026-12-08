@@ -1,5 +1,5 @@
 import type { SecretCrudChallengeLookupResult } from '@kilocode/sts-contracts';
-import { UTS_SECRET_CRUD_CONFIRM_PATH } from '@kilocode/uts-contracts';
+import { UTS_SECRET_CRUD_CONFIRM_PATH, resourceOriginOf } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 import {
   handleSecretCrudConfirmPage,
@@ -29,6 +29,7 @@ function session(): BrowserSession {
     accountId: 'oauth/runtime-user',
     authTime: new Date(Date.now() - 60_000),
     amr: ['passkey'],
+    hasHandle: true,
   };
 }
 
@@ -54,6 +55,68 @@ describe('secret-crud confirmation page and start', () => {
     expect(html).toContain(NONCE);
     expect(html).not.toContain('PWN');
     expect(html).toContain('secret-crud-confirm-button');
+  });
+
+  it('renders the related-origin passkey CSP, data-rp-id, and unavailable notice', async () => {
+    const { deps } = fakeSignIn({ readSession: async () => session() });
+    deps.secretCrudChallenge = async () => CANONICAL;
+    const response = await handleSecretCrudConfirmPage(
+      new Request(`${ORIGIN}${UTS_SECRET_CRUD_CONFIRM_PATH}?${QUERY}`, {
+        headers: { Cookie: `__Host-uts_session=${COOKIE}` },
+      }),
+      deps
+    );
+    expect(response.status).toBe(200);
+    const rpId = deps.config.relyingParty.rpId;
+    expect(response.headers.get('Content-Security-Policy')).toContain(
+      `connect-src 'self' https://${rpId}/.well-known/webauthn`
+    );
+    const html = await response.text();
+    expect(html).toContain(`data-rp-id="${rpId}"`);
+    expect(html).toContain('id="passkey-unavailable"');
+  });
+
+  it('recovers to Web admin secrets when there is no handle-backed session', async () => {
+    // No session at all: recovery goes to Web's explicit re-auth sign-in (which mints
+    // the BFF handle), never to a UTS-only sign-in that would strand the operator.
+    const anonymous = fakeSignIn({});
+    const webOrigin = resourceOriginOf(anonymous.deps.config.environment, 'kilo-api');
+    const reauthUrl = `${webOrigin ?? ''}/admin/secrets?reauth_required=1`;
+    const signInUrl = `${webOrigin ?? ''}/users/sign_in?callbackPath=${encodeURIComponent('/admin/secrets')}`;
+    const anonymousResponse = await handleSecretCrudConfirmPage(
+      new Request(`${ORIGIN}${UTS_SECRET_CRUD_CONFIRM_PATH}?${QUERY}&target=%2Fevil%2FPWN`),
+      anonymous.deps
+    );
+    expect(anonymousResponse.status).toBe(200);
+    const anonymousHtml = await anonymousResponse.text();
+    expect(anonymousHtml).toContain(`href="${reauthUrl}"`);
+    expect(anonymousHtml).toContain(`href="${signInUrl}"`);
+    expect(anonymousHtml).toContain('If you are signed out of Kilo, sign in here first');
+    expect(anonymousHtml).toContain('sign in again through Kilo');
+    expect(anonymousHtml).not.toContain('secret-crud-confirm-button');
+    expect(anonymousHtml).not.toContain('PWN');
+
+    // A handle-less UTS session takes the same recovery, before any STS lookup.
+    const handleLess = fakeSignIn({
+      readSession: async () => ({ ...session(), hasHandle: false }),
+    });
+    let lookedUp = false;
+    handleLess.deps.secretCrudChallenge = async () => {
+      lookedUp = true;
+      return CANONICAL;
+    };
+    const handleLessResponse = await handleSecretCrudConfirmPage(
+      new Request(`${ORIGIN}${UTS_SECRET_CRUD_CONFIRM_PATH}?${QUERY}`, {
+        headers: { Cookie: `__Host-uts_session=${COOKIE}` },
+      }),
+      handleLess.deps
+    );
+    expect(handleLessResponse.status).toBe(200);
+    const handleLessHtml = await handleLessResponse.text();
+    expect(handleLessHtml).toContain('/admin/secrets?reauth_required=1');
+    expect(handleLessHtml).toContain('/users/sign_in?callbackPath=%2Fadmin%2Fsecrets');
+    expect(handleLessHtml).not.toContain('secret-crud-confirm-button');
+    expect(lookedUp).toBe(false);
   });
 
   it('refuses when STS has no live challenge for the nonce', async () => {

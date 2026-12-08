@@ -8,8 +8,7 @@ import { z } from 'zod';
 import { jsonResponse } from '../responses';
 import type { SignInDeps } from './deps';
 import { requestSession } from './handoff';
-import { signInChoices } from './flows';
-import { escapeHtml, page, signInPage } from './pages';
+import { escapeHtml, page, secretCrudConfirmPage } from './pages';
 import {
   AuthenticationResponseSchema,
   challengeHashOf,
@@ -123,6 +122,34 @@ function webReturnUrl(
 const INVALID_LINK =
   '<p>This confirmation link is invalid or has expired. Start the approval again from the admin page.</p>';
 
+/**
+ * Recovery goes back to the Web admin page with its re-auth flag, never to a UTS-only
+ * sign-in: only Web's auth flow mints the BFF session handle a confirmation code can
+ * be redeemed against, so signing in here would produce a handle-less session the
+ * ceremony's start rejects at once. A direct Web sign-in URL would not work either —
+ * with a live Web session the UTS start route shortcuts back without contacting UTS,
+ * because a fresh exchange needs the session-bound reauth the Web origin mints when
+ * it signs the operator out. The admin page owns that flow: `reauth_required=1` makes
+ * it surface its sign-out-and-sign-in-again control on arrival. A fully signed-out
+ * operator would only meet the admin layout's access-denied page there, so the
+ * second link goes straight to Web sign-in with the same return path.
+ */
+function webRecoveryPage(deps: SignInDeps): Response {
+  const origin = resourceOriginOf(deps.config.environment, 'kilo-api');
+  const recovery = '/admin/secrets?reauth_required=1';
+  const href = origin === null ? recovery : `${origin}${recovery}`;
+  const signIn = `/users/sign_in?callbackPath=${encodeURIComponent('/admin/secrets')}`;
+  const signInHref = origin === null ? signIn : `${origin}${signIn}`;
+  return page(
+    'Confirm secret change',
+    'message',
+    `<p>Return to the admin secrets page and sign in again through Kilo, then start this approval again.</p>
+<p><a class="button" href="${escapeHtml(href)}">Return to the admin secrets page</a></p>
+<p><a href="${escapeHtml(signInHref)}">If you are signed out of Kilo, sign in here first</a></p>`,
+    200
+  );
+}
+
 export async function handleSecretCrudConfirmPage(
   request: Request,
   deps: SignInDeps
@@ -133,8 +160,8 @@ export async function handleSecretCrudConfirmPage(
     return page('Confirm secret change', 'message', INVALID_LINK, 400);
   }
   const session = await requestSession(request, deps);
-  if (session === null) {
-    return signInPage(signInChoices(deps.methods, request, `${url.pathname}${url.search}`));
+  if (session === null || session.hasHandle !== true) {
+    return webRecoveryPage(deps);
   }
   const canonical = await canonicalOf(deps, ref);
   if (canonical === null || canonical.approverSub !== session.accountId) {
@@ -152,7 +179,7 @@ export async function handleSecretCrudConfirmPage(
 </dl>
 <div id="secret-crud-confirm" data-request-id="${escapeHtml(ref.requestId)}" data-nonce="${escapeHtml(ref.nonce)}"></div>
 <button type="button" id="secret-crud-confirm-button" data-passkey>Confirm with passkey</button>`;
-  return page('Confirm secret change', 'secret-crud-confirm', body, 200);
+  return secretCrudConfirmPage(body, deps.config.relyingParty.rpId);
 }
 
 export async function handleSecretCrudConfirmStart(

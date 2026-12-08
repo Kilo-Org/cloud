@@ -60,6 +60,7 @@ export async function readIssuerBrowserSession(
       ssoConnectionId: browserSessions.ssoConnectionId,
       ssoOrganizationId: browserSessions.ssoOrganizationId,
       refresh: sql<boolean>`${browserSessions.lastSeenAt} < now() - interval '5 minutes'`,
+      hasHandle: sql<boolean>`${browserSessions.handleHash} is not null`,
     })
     .from(browserSessions)
     .innerJoin(accounts, eq(accounts.id, browserSessions.accountId))
@@ -104,6 +105,7 @@ export async function readIssuerBrowserSession(
     accountId: live.accountId,
     authTime,
     amr: live.amr,
+    hasHandle: live.hasHandle,
     ssoConnectionId: live.ssoConnectionId,
     ssoOrganizationId: live.ssoOrganizationId,
   };

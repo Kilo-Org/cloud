@@ -3,6 +3,14 @@ import { Button } from '@/components/ui/button';
 import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
 import { formatSnapshotTime } from './snapshot-display';
 
+/**
+ * Wakeups run only for allowlisted organizations, so an organization chat keeps
+ * the five-second read and a short wakeup appears before it fires. A personal
+ * session cannot have a wakeup, so it only needs to notice page state changes.
+ */
+const ORGANIZATION_WAKEUP_REFETCH_MS = 5_000;
+const PERSONAL_WAKEUP_REFETCH_MS = 30_000;
+
 export function ChatWakeup({
   sessionId,
   organizationId,
@@ -18,7 +26,11 @@ export function ChatWakeup({
   const query = organizationId
     ? trpc.organizations.cloudAgentNext.getWakeup.queryOptions({ sessionId, organizationId })
     : trpc.cloudAgentNext.getWakeup.queryOptions({ sessionId });
-  const { data: wakeup } = useQuery({ ...query, refetchInterval: 5_000, retry: false });
+  const { data: wakeup } = useQuery({
+    ...query,
+    refetchInterval: organizationId ? ORGANIZATION_WAKEUP_REFETCH_MS : PERSONAL_WAKEUP_REFETCH_MS,
+    retry: false,
+  });
   const { data: sandbox } = useQuery({
     ...(organizationId
       ? trpc.organizations.cloudAgentNext.getSandboxStatus.queryOptions({

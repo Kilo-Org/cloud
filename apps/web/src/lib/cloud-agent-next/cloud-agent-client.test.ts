@@ -1069,6 +1069,50 @@ describe('CloudAgentNextClient sandbox selection', () => {
     ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE', message });
     expect(mutate).toHaveBeenCalledTimes(1);
   });
+
+  it('relays a retryable authorization-unavailable prepare rejection as unavailable', async () => {
+    const message = 'Authentication unavailable';
+    const error = new TRPCClientError(message, {
+      result: {
+        error: { message, code: -32003, data: { code: 'SERVICE_UNAVAILABLE', httpStatus: 503 } },
+      },
+    });
+    const mutate = jest.fn(async () => {
+      throw error;
+    });
+    mockCreateTRPCClient.mockReturnValueOnce({ prepareSession: { mutate } });
+    const client = new CloudAgentNextClient('auth-token');
+
+    await expect(
+      client
+        .prepareSession({ prompt: 'Initial prompt', mode: 'code', model: 'test/model' })
+        .catch(realCloudAgentClientModule.rethrowCloudAgentError)
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE', message });
+  });
+
+  it('keeps a non-retryable authorization rejection a raw worker error', async () => {
+    const message = 'Authentication unavailable';
+    const error = new TRPCClientError(message, {
+      result: {
+        error: {
+          message,
+          code: -32603,
+          data: { code: 'INTERNAL_SERVER_ERROR', httpStatus: 500 },
+        },
+      },
+    });
+    const mutate = jest.fn(async () => {
+      throw error;
+    });
+    mockCreateTRPCClient.mockReturnValueOnce({ prepareSession: { mutate } });
+    const client = new CloudAgentNextClient('auth-token');
+
+    await expect(
+      client
+        .prepareSession({ prompt: 'Initial prompt', mode: 'code', model: 'test/model' })
+        .catch(realCloudAgentClientModule.rethrowCloudAgentError)
+    ).rejects.toBe(error);
+  });
 });
 
 describe('CloudAgentNextClient sensitive error reporting', () => {

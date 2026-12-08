@@ -820,6 +820,7 @@ Abrupt OOM/SIGKILL failures and synthetic session failure events are not capture
 - `COMPOSE_PROJECT_NAME` - Docker Compose project for the local infrastructure; written to `dev/.env` by `dev/local/infra-env.ts` so a worktree with a port offset owns its own containers and volumes. [SERVER]
 - `KILO_POSTGRES_PORT`, `KILO_REDIS_PORT`, `KILO_REDIS_HTTP_PORT`, `KILO_GRAFANA_PORT` - Host ports for the local infrastructure containers; written to `dev/.env` by `dev/local/infra-env.ts`, read by `dev/docker-compose.yml`. Default to 5432, 6379, 8079, and 4000. [SERVER]
 - `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE` - Overrides the `localConnectionString` each `wrangler.jsonc` commits, so a worktree's workers reach that worktree's database; set on every worker command by `dev/local/services.ts`. [SERVER]
+- `STS_LOCAL_IDENTITY_ENABLED` - Local only: set to exact `true` to let a non-development process present the loopback workload identity from `STS_LOCAL_IDENTITY_FILE`; read in `packages/web-shared/src/lib/sts-local-identity.ts`. A production-mode local web server (`next build` and `next start`, which set `NODE_ENV=production`) needs it to read the local STS bundle for interactive UTS browser sessions. Development runs present the identity without it. It never applies with `VERCEL=1`, and only the loopback issuer `sts-local` serves (`http://localhost:8825`) is accepted, so no deployment can present it. See [DEVELOPMENT.md](DEVELOPMENT.md#production-mode-web-server-for-server-sentry-qa). [SERVER]
 
 ## E2E
 

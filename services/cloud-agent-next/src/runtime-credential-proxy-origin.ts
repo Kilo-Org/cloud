@@ -5,6 +5,7 @@ import {
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import {
   readCloudAgentNextSecret,
+  secretReadFailure,
   secretsSource,
   type CloudAgentNextSecretsEnv,
 } from './secrets.js';
@@ -46,21 +47,32 @@ export async function runtimeProxyOriginProof(
   outboundId: string,
   ctx?: SecretsExecutionContext
 ): Promise<string | null> {
-  const secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null);
-  if (!secret) {
-    // Egress then sends no proof, and the origin gate denies its requests; make that visible. A
-    // source that is not deployed at all is a different alert from one that is deployed and
-    // failing: `secrets-store` holds the binding, `sts` holds the service binding.
+  const read = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).then(
+    (value: string) => ({ available: true as const, value }),
+    (error: unknown) => ({ available: false as const, error })
+  );
+  if (!read.available || read.value === '') {
+    // Egress then sends no proof, and the origin gate denies its requests; make that visible.
+    // The line names the classified read failure, so a pause of the bundle object (`unavailable`,
+    // retryable) reads differently from a denied caller or a workload without the binding.
     const configured =
       secretsSource(env) === 'sts' ? env.STS !== undefined : env.NEXTAUTH_SECRET !== undefined;
+    const failure = read.available ? undefined : secretReadFailure(read.error);
+    let secretReason: string;
+    if (failure !== undefined) secretReason = failure.reason;
+    else if (!configured) secretReason = 'not_configured';
+    else if (read.available) secretReason = 'empty';
+    else secretReason = 'unclassified';
     logger
       .withFields({
         logTag: 'runtime_proxy_origin_proof_unavailable',
-        reason: configured ? 'secret_unavailable' : 'secret_not_configured',
+        secretReason,
+        retryable: failure?.retryable ?? false,
       })
       .warn('Runtime proxy origin proof unavailable');
     return null;
   }
+  const secret = read.value;
   const key = await crypto.subtle.importKey(
     'raw',
     encoder.encode(secret),

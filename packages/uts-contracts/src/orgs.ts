@@ -1,0 +1,49 @@
+import { z } from 'zod';
+import { OrgRoleSchema, SsoEnforcementSchema, UtsOrganizationNameSchema } from './subjects';
+
+/**
+ * The organizations a Web account may act in, read live by Web for UTS (Option 1). A third-party
+ * consent names the organization it is granted for, so UTS needs the list a person picks from;
+ * it holds no membership mirror and asks here.
+ */
+
+export const UTS_ORGS_LIST_SCOPE = 'web:uts-orgs.list';
+export const UTS_ORGS_LIST_PATH = '/api/internal/uts/orgs/list';
+
+/** The most organizations one answer carries; a picker beyond this lists the first names. */
+export const UTS_ORGS_LIST_MAX = 500;
+
+/** The account whose organizations the answer lists: a Web user id, which UTS passes through. */
+export const UtsOrgsListRequestSchema = z.strictObject({
+  appUserId: z.string().min(1).max(255),
+});
+export type UtsOrgsListRequest = z.output<typeof UtsOrgsListRequestSchema>;
+
+/**
+ * One organization the account effectively belongs to, with the role that membership confers and
+ * the SSO enforcement the organization's live policy imposes. `ssoEnforcement` is read from
+ * Postgres only: `off` is a policy that does not require SSO, and an unresolvable policy reports
+ * `required`, so a picker never offers a weaker sign-in than the organization demands.
+ */
+export const UtsOrgsListItemSchema = z.strictObject({
+  id: z.uuid(),
+  name: UtsOrganizationNameSchema,
+  role: OrgRoleSchema,
+  ssoEnforcement: SsoEnforcementSchema,
+});
+export type UtsOrgsListItem = z.output<typeof UtsOrgsListItemSchema>;
+
+/**
+ * The answer. `ok` carries the sorted list, which is empty for an account in no organization.
+ * `not_found` is an account that does not exist or is blocked, which is never an error. `retry`
+ * means the live read failed and the same question may succeed later.
+ */
+export const UtsOrgsListResponseSchema = z.discriminatedUnion('outcome', [
+  z.strictObject({
+    outcome: z.literal('ok'),
+    organizations: z.array(UtsOrgsListItemSchema).max(UTS_ORGS_LIST_MAX),
+  }),
+  z.strictObject({ outcome: z.literal('not_found') }),
+  z.strictObject({ outcome: z.literal('retry') }),
+]);
+export type UtsOrgsListResponse = z.output<typeof UtsOrgsListResponseSchema>;

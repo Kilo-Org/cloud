@@ -34,6 +34,8 @@ environmentGrants:
     scopes:
       - web:uts-sign-in.resolve
       - web:uts-sign-in.create
+      - web:uts-sso.resolve
+      - web:uts-orgs.list
   production:
     audiences:
       - web
@@ -43,6 +45,8 @@ environmentGrants:
       - web:bot-link.validate
       - web:uts-sign-in.resolve
       - web:uts-sign-in.create
+      - web:uts-sso.resolve
+      - web:uts-orgs.list
     secrets:
       - UTS_RUNTIME_DELEGATION_PEPPER
     aliases:

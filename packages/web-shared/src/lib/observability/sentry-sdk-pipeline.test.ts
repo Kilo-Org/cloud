@@ -604,6 +604,64 @@ describe('initServerSentry through the real SDK pipeline', () => {
     ]);
   });
 
+  test('filters a retryable Session Ingest 503 on the session messages page only', async () => {
+    const t = initTRPC.create();
+    const procedure = t.procedure.use(trpcMiddleware({ attachRpcInput: false }));
+    const routeErrors: Error[] = [];
+    jest.isolateModules(() => {
+      const { TRPCError: RouteTRPCError } = jest.requireActual<typeof TRPCServer>('@trpc/server');
+      // Another bundle's copy of the client class: the filter matches it by
+      // name, so it must not be an instance of anything this test imports.
+      const unavailable = () =>
+        Object.assign(new Error('Session Ingest is temporarily unavailable'), {
+          name: 'SessionIngestUnavailableError',
+        });
+      routeErrors.push(
+        new RouteTRPCError({ code: 'SERVICE_UNAVAILABLE', cause: unavailable() }),
+        new RouteTRPCError({
+          code: 'INTERNAL_SERVER_ERROR',
+          cause: new Error('Unexpected transcript failure'),
+        }),
+        new RouteTRPCError({ code: 'SERVICE_UNAVAILABLE', cause: unavailable() })
+      );
+    });
+    const [pageUnavailable, pageUnexpected, otherProcedureUnavailable] = routeErrors;
+    let pageError = pageUnavailable;
+    const caller = t
+      .router({
+        cliSessionsV2: t.router({
+          getSessionMessagesPage: procedure.query(() => {
+            throw pageError;
+          }),
+          getSessionMessages: procedure.query(() => {
+            throw otherProcedureUnavailable;
+          }),
+        }),
+      })
+      .createCaller({});
+
+    await expect(caller.cliSessionsV2.getSessionMessagesPage()).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    expect(await sentEvents()).toHaveLength(0);
+
+    await expect(caller.cliSessionsV2.getSessionMessages()).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    expect((await sentEvents()).map(event => event.contexts?.trpc?.procedure_path)).toEqual([
+      'cliSessionsV2.getSessionMessages',
+    ]);
+
+    pageError = pageUnexpected;
+    await expect(caller.cliSessionsV2.getSessionMessagesPage()).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+    });
+    expect((await sentEvents()).map(event => event.contexts?.trpc?.procedure_path)).toEqual([
+      'cliSessionsV2.getSessionMessages',
+      'cliSessionsV2.getSessionMessagesPage',
+    ]);
+  });
+
   test('removes bound values from formatted query errors in event text', async () => {
     const query = 'select *\nfrom items where id = $1';
     const error = new DrizzleQueryError(query, [`${FAKE_SECRET}\n${FAKE_DB_INPUT}`]);

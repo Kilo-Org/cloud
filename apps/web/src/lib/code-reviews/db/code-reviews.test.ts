@@ -2930,6 +2930,7 @@ describe('resetCodeReviewForRetry', () => {
       total_tokens_out: 340,
       total_cost_musd: 56780,
       gitlab_running_status_sha: 'commit-before-retry',
+      gitlab_running_status_attempt_id: '00000000-0000-0000-0000-0000000000a1',
     });
 
     const result = await resetCodeReviewForRetry(reviewId);
@@ -2947,6 +2948,7 @@ describe('resetCodeReviewForRetry', () => {
     expect(stored?.total_tokens_out).toBeNull();
     expect(stored?.total_cost_musd).toBeNull();
     expect(stored?.gitlab_running_status_sha).toBeNull();
+    expect(stored?.gitlab_running_status_attempt_id).toBeNull();
   });
 
   it('resets a plain cancelled review and a failed review and returns 1', async () => {
@@ -3155,30 +3157,44 @@ describe('recordGitLabRunningStatus', () => {
     return review.id;
   }
 
-  it('stores the confirmed running commit and replaces it for a new commit', async () => {
+  it('stores the confirmed running commit and attempt, and replaces them for a new commit', async () => {
     const reviewId = await insertReview();
+    const firstAttemptId = '00000000-0000-0000-0000-0000000000a1';
+    const secondAttemptId = '00000000-0000-0000-0000-0000000000b2';
 
-    await recordGitLabRunningStatus({ codeReviewId: reviewId, sha: 'commit-a' });
+    await recordGitLabRunningStatus({
+      codeReviewId: reviewId,
+      attemptId: firstAttemptId,
+      sha: 'commit-a',
+    });
 
     let stored = await db.query.cloud_agent_code_reviews.findFirst({
       where: eq(cloud_agent_code_reviews.id, reviewId),
     });
     expect(stored?.gitlab_running_status_sha).toBe('commit-a');
+    expect(stored?.gitlab_running_status_attempt_id).toBe(firstAttemptId);
 
-    await recordGitLabRunningStatus({ codeReviewId: reviewId, sha: 'commit-b' });
+    await recordGitLabRunningStatus({
+      codeReviewId: reviewId,
+      attemptId: secondAttemptId,
+      sha: 'commit-b',
+    });
 
     stored = await db.query.cloud_agent_code_reviews.findFirst({
       where: eq(cloud_agent_code_reviews.id, reviewId),
     });
     expect(stored?.gitlab_running_status_sha).toBe('commit-b');
+    expect(stored?.gitlab_running_status_attempt_id).toBe(secondAttemptId);
   });
 
   it('reports one stable event without bound parameters when the write fails', async () => {
     mockCaptureMessage.mockClear();
+    const inventedAttemptId = '00000000-0000-0000-0000-0000000000ff';
 
     await expect(
       recordGitLabRunningStatus({
         codeReviewId: 'invented-not-a-uuid',
+        attemptId: inventedAttemptId,
         sha: 'invented-sha-9c1f',
       })
     ).rejects.toThrow();
@@ -3190,6 +3206,7 @@ describe('recordGitLabRunningStatus', () => {
     const serialized = JSON.stringify(mockCaptureMessage.mock.calls);
     expect(serialized).not.toContain('invented-sha-9c1f');
     expect(serialized).not.toContain('invented-not-a-uuid');
+    expect(serialized).not.toContain(inventedAttemptId);
   });
 });
 

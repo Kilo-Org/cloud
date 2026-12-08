@@ -1,7 +1,7 @@
-import { and, eq, gt, sql } from 'drizzle-orm';
+import { and, eq, gt, isNotNull, sql } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import { browserSessions, secretCrudConfirmations } from '../db/schema';
-import { bytes } from './identity-settlement';
+import { bytes, col } from './identity-settlement';
 import { liveBrowserSession } from './passkey/store';
 
 /**
@@ -23,22 +23,41 @@ export type SecretCrudConfirmationInput = {
 
 export type CreateConfirmationResult = { outcome: 'created' } | { outcome: 'no_session' };
 
+/**
+ * Only a BFF-backed browser session can redeem a confirmation code (the mint reads the
+ * session by its handle), and completion writes the handle columns under the
+ * `browser_sessions_handle_shape` CHECK (all four handle columns null, or none). A
+ * UTS-only session without a handle is therefore refused as `no_session` at both ends
+ * of the ceremony instead of failing the constraint with a 500 after the challenge is
+ * spent.
+ */
+async function sessionHasHandle(tx: UtsDb, sessionId: string): Promise<boolean> {
+  const [row] = await tx
+    .select({ handleHash: browserSessions.handleHash })
+    .from(browserSessions)
+    .where(and(eq(browserSessions.id, sessionId), isNotNull(browserSessions.handleHash)));
+  return row !== undefined;
+}
+
 export async function createSecretCrudConfirmation(
   tx: UtsDb,
   input: SecretCrudConfirmationInput
 ): Promise<CreateConfirmationResult> {
   const live = await liveBrowserSession(tx, input.sessionTokenHash);
   if (!live) return { outcome: 'no_session' };
-  await tx.insert(secretCrudConfirmations).values({
-    accountId: live.accountId,
-    browserSessionId: live.id,
-    action: input.action,
-    requestId: input.requestId,
-    nonce: input.nonce,
-    target: input.target,
-    challengeHash: bytes(input.challengeHash),
-    expiresAt: sql`now() + interval '5 minutes'`,
-  });
+  if (!(await sessionHasHandle(tx, live.id))) return { outcome: 'no_session' };
+  // Only the app-owned columns: `id`, `status` and `created_at` keep their defaults, and
+  // no statement may name them or `consumed_at` — the app role holds INSERT on exactly
+  // these eight columns (0050), and a builder insert naming the defaulted rest fails 42501.
+  const c = secretCrudConfirmations;
+  await tx.execute(sql`
+    insert into ${c} (${col(c.accountId)}, ${col(c.browserSessionId)}, ${col(c.action)},
+      ${col(c.requestId)}, ${col(c.nonce)}, ${col(c.target)}, ${col(c.challengeHash)},
+      ${col(c.expiresAt)})
+    values (${live.accountId}, ${live.id}, ${input.action}, ${input.requestId},
+      ${input.nonce}, ${input.target}, ${bytes(input.challengeHash)},
+      now() + interval '5 minutes')
+  `);
   return { outcome: 'created' };
 }
 
@@ -58,6 +77,7 @@ export async function completeSecretCrudConfirmation(
 ): Promise<CompleteConfirmationResult> {
   const live = await liveBrowserSession(tx, input.sessionTokenHash);
   if (!live) return { outcome: 'no_session' };
+  if (!(await sessionHasHandle(tx, live.id))) return { outcome: 'no_session' };
   const [row] = await tx
     .update(secretCrudConfirmations)
     .set({ status: 'confirmed', confirmationCodeHash: bytes(input.codeHash) })
@@ -80,7 +100,7 @@ export async function completeSecretCrudConfirmation(
         then ${browserSessions.handleAmr}
         else coalesce(${browserSessions.handleAmr}, ARRAY[]::uts.auth_method[]) || ARRAY['passkey']::uts.auth_method[] end`,
     })
-    .where(eq(browserSessions.id, live.id));
+    .where(and(eq(browserSessions.id, live.id), isNotNull(browserSessions.handleHash)));
   return { outcome: 'confirmed' };
 }
 

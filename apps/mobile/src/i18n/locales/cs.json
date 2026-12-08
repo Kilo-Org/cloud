@@ -3815,7 +3815,8 @@
       "alreadyMember": "Tato osoba je již členem této organizace.",
       "seatsFull": "Všechna místa jsou obsazena ({{used}}/{{total}}). Než pozvete další členy, požádejte vlastníka organizace o přidání míst.",
       "seatsFullCanInviteBilling": "Všechna místa jsou obsazena ({{used}}/{{total}}). Stále však můžete pozvat správce fakturace, kteří žádné místo nezabírají.",
-      "noSeatsAvailable": "Všechna místa jsou obsazena. Než pozvete další členy, požádejte vlastníka organizace o přidání míst."
+      "noSeatsAvailable": "Všechna místa jsou obsazena. Než pozvete další členy, požádejte vlastníka organizace o přidání míst.",
+      "oneTimeLinkNote": "Sdílejte nebo zkopírujte tento odkaz na pozvánku před zavřením."
     },
     "invoices": {
       "downloadA11y": "Stáhnout fakturu {{number}}, {{amount}}, {{date}}, {{status}}",

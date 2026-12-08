@@ -1,14 +1,37 @@
 import { describe, it, expect } from 'vitest';
-import { classifyInitiateResponse } from './initiate-response';
+import {
+  classifyInitiateResponse,
+  INITIATE_SUCCESS_BODY_READ_FAILED,
+  InitiateSuccessBodyReadError,
+} from './initiate-response';
 
 function makeResponse(status: number, body = ''): Response {
   return new Response(body, { status });
 }
 
 describe('classifyInitiateResponse', () => {
-  it('returns ack for 200 OK', async () => {
-    const result = await classifyInitiateResponse(makeResponse(200, '{}'));
+  it('returns ack for 200 OK after consuming the success body', async () => {
+    const response = makeResponse(200, '{"result":{"data":{"status":"running"}}}');
+    const result = await classifyInitiateResponse(response);
     expect(result).toEqual({ action: 'ack' });
+    expect(response.bodyUsed).toBe(true);
+  });
+
+  it('throws a coded error when the success body cannot be read', async () => {
+    const response = new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.error(new Error('stream reset'));
+        },
+      }),
+      { status: 200 }
+    );
+
+    const classification = classifyInitiateResponse(response);
+    await expect(classification).rejects.toBeInstanceOf(InitiateSuccessBodyReadError);
+    await expect(classification).rejects.toMatchObject({
+      code: INITIATE_SUCCESS_BODY_READ_FAILED,
+    });
   });
 
   it('returns ack for 409 (execution already in progress)', async () => {

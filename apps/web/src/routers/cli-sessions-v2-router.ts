@@ -33,6 +33,10 @@ import {
   type SessionIngestCredentialUnavailableError,
 } from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
 import {
+  SESSION_INGEST_UNAVAILABLE_ERROR_NAME,
+  SESSION_MESSAGES_PAGE_PROCEDURE,
+} from '@kilocode/web-shared/lib/trpc/session-messages-page-retryable';
+import {
   cli_session_retirements,
   cli_sessions_v2,
   cloud_agent_session_runs,
@@ -2276,8 +2280,7 @@ export const cliSessionsV2Router = createTRPCRouter({
           // stable code the client can map without inferring retry semantics
           // from the worker's text — a budget expiry or a worker 503 as the
           // retryable `SERVICE_UNAVAILABLE`, a worker 401 as `UNAUTHORIZED`,
-          // anything else as `INTERNAL_SERVER_ERROR`. The client already calls
-          // `captureException`; we do not double-capture here.
+          // anything else as `INTERNAL_SERVER_ERROR`.
           if (error instanceof ServiceFetchTimeoutError) {
             console.log(
               JSON.stringify({
@@ -2287,6 +2290,24 @@ export const cliSessionsV2Router = createTRPCRouter({
                 budget: 'control_plane_upstream',
                 durationMs: Date.now() - fetchStartedAt,
                 outcome: 'timeout',
+              })
+            );
+          } else if (error instanceof SessionIngestUnavailableError) {
+            // The worker's 503 on this read is its documented retryable answer:
+            // a cold UTS key set names a retry window and the app retries
+            // instead of failing. One structured line per occurrence keeps the
+            // count, with no user, session or input value. The class and the
+            // server `beforeSend` keep the answer out of the error tracker; the
+            // generic line below would carry the session id.
+            console.log(
+              JSON.stringify({
+                type: 'session_ingest_unavailable',
+                procedure: SESSION_MESSAGES_PAGE_PROCEDURE,
+                endpoint: 'messagesPage',
+                cause: SESSION_INGEST_UNAVAILABLE_ERROR_NAME,
+                ...(error.retryAfterSeconds === null
+                  ? {}
+                  : { retryAfterSeconds: error.retryAfterSeconds }),
               })
             );
           } else {

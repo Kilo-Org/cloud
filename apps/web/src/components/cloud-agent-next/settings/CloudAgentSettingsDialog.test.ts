@@ -443,6 +443,8 @@ describe('CloudAgentSettingsDialog scope grouping', () => {
       mockUseAwsComputeAccess.mockReturnValue(true);
       renderDialog(organizationId, 'compute');
       expect(domDocument.querySelector('[data-section="aws-compute"]')).not.toBeNull();
+      expect(domDocument.querySelector('[data-section="vercel-compute"]')).toBeNull();
+      expect(domDocument.querySelector('#compute-settings-heading')?.textContent).toBe('Compute');
       expect(domDocument.querySelector('[role="tab"][data-state="active"]')?.textContent).toBe(
         'Compute'
       );
@@ -461,6 +463,7 @@ describe('CloudAgentSettingsDialog scope grouping', () => {
       renderDialog(organizationId, 'compute');
 
       expect(domDocument.querySelector('[data-section="vercel-compute"]')).not.toBeNull();
+      expect(domDocument.querySelector('[data-section="aws-compute"]')).toBeNull();
       expect(domDocument.querySelector('[role="tab"][data-state="active"]')?.textContent).toBe(
         'Compute'
       );
@@ -470,6 +473,17 @@ describe('CloudAgentSettingsDialog scope grouping', () => {
       });
     }
   );
+
+  it('shows both provider sections when both are eligible', () => {
+    mockUseCloudAgentSettings.mockReturnValue(queryResult({ data: settings(true) }));
+    mockUseAwsComputeAccess.mockReturnValue(true);
+    mockUseVercelComputeEnrollment.mockReturnValue({ isSuccess: true, data: { enrolled: true } });
+    renderDialog('org-1', 'compute');
+
+    expect(domDocument.querySelector('[data-section="vercel-compute"]')).not.toBeNull();
+    expect(domDocument.querySelector('[data-section="aws-compute"]')).not.toBeNull();
+    expect(domDocument.querySelector('#compute-settings-heading')?.textContent).toBe('Compute');
+  });
 
   it.each([
     ['not enrolled', { isSuccess: true, data: { enrolled: false } }],
@@ -485,6 +499,8 @@ describe('CloudAgentSettingsDialog scope grouping', () => {
       )
     ).toBe(false);
     expect(domDocument.querySelector('[data-section="vercel-compute"]')).toBeNull();
+    expect(domDocument.querySelector('[data-section="aws-compute"]')).toBeNull();
+    expect(domDocument.querySelector('#compute-settings-heading')).toBeNull();
     expect(section('session-defaults-heading').textContent).toContain('Default sandbox');
   });
 

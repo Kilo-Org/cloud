@@ -19,7 +19,8 @@ import { retryableServiceCredentialFailure } from '@kilocode/web-shared/lib/serv
 import {
   SESSION_MESSAGES_PAGE_PROCEDURE,
   isSessionMessagesPageTimeout,
-} from '@kilocode/web-shared/lib/trpc/session-messages-page-timeout';
+  isSessionMessagesPageUnavailable,
+} from '@kilocode/web-shared/lib/trpc/session-messages-page-retryable';
 import {
   dropTraceTransactionName,
   scrubSentryBreadcrumb,
@@ -290,10 +291,20 @@ export function initServerSentry(): void {
         return null;
       }
 
+      if (isTRPC4xxError(hint.originalException)) {
+        return null;
+      }
+
+      // The two deliberate retryable answers of the session messages page
+      // read: a control-plane budget expiry, and a worker 503 that names its
+      // retry window while a cold key set loads. The route counts both in one
+      // structured line, so the app retries them and the error tracker files
+      // no defect. An unexpected worker answer on the same procedure keeps its
+      // report.
       if (
-        isTRPC4xxError(hint.originalException) ||
-        (event.contexts?.trpc?.procedure_path === SESSION_MESSAGES_PAGE_PROCEDURE &&
-          isSessionMessagesPageTimeout(hint.originalException))
+        event.contexts?.trpc?.procedure_path === SESSION_MESSAGES_PAGE_PROCEDURE &&
+        (isSessionMessagesPageTimeout(hint.originalException) ||
+          isSessionMessagesPageUnavailable(hint.originalException))
       ) {
         return null;
       }

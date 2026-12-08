@@ -1787,19 +1787,25 @@ export async function updateCodeReviewStatus(
 
 /**
  * Records the commit whose GitLab `kilo/code-review` status GitLab confirmed
- * `running`. A repeated running callback skips its post only while this matches
- * the review's current head commit. A failed or timed-out post leaves the
- * previous value (or null), so the next callback retries instead of leaving the
- * merge request on a stale status.
+ * `running`, and the attempt that posted it. A repeated running callback skips
+ * its post only while the commit matches the review's current head and the
+ * attempt is the one handling the callback, so a delayed write from an attempt
+ * a retry replaced cannot skip the retry's post. A failed or timed-out post
+ * leaves the previous value (or null), so the next callback retries instead of
+ * leaving the merge request on a stale status.
  */
 export async function recordGitLabRunningStatus(params: {
   codeReviewId: string;
+  attemptId: string;
   sha: string;
 }): Promise<void> {
   try {
     await db
       .update(cloud_agent_code_reviews)
-      .set({ gitlab_running_status_sha: params.sha })
+      .set({
+        gitlab_running_status_sha: params.sha,
+        gitlab_running_status_attempt_id: params.attemptId,
+      })
       .where(eq(cloud_agent_code_reviews.id, params.codeReviewId));
   } catch (error) {
     // The raw Drizzle error and its bound parameters carry the review ID and
@@ -2475,6 +2481,7 @@ export async function resetCodeReviewForRetry(
         terminal_reason: null,
         check_run_id: null,
         gitlab_running_status_sha: null,
+        gitlab_running_status_attempt_id: null,
         started_at: null,
         completed_at: null,
         // Clear the prior attempt's council outcome so a retry doesn't show stale

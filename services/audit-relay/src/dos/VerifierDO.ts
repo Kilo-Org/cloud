@@ -1,10 +1,10 @@
 import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
-import { z } from 'zod';
 import type { Env } from '../env';
 import { pageArchiveHole } from '../page';
 import { archiveObjectKey, archiveSequenceOf, archiveStreamPrefix } from '../relay/archive';
 import { recheckPageCandidate, scanHoles, type HoleScanState } from '../relay/holes';
+import { legacyFloorOverride } from './legacy-floor';
 import { getRegistryDOStub } from './RegistryDO';
 import { getStreamDOStub } from './StreamDO';
 
@@ -15,28 +15,6 @@ const LAST_PAGE = 'last_hole_page';
 const SWEEP_CURSOR = 'sequence_sweep_cursor';
 const COORDINATOR_NAME = 'verifier';
 const DAY_MS = 24 * 60 * 60_000;
-
-const LegacyFloorOverridesSchema = z.record(
-  z.string().min(1),
-  z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
-);
-
-/**
- * A one-time pre-cutover boundary per stream: sequences at or below it were never archived by the
- * legacy writer, so the hourly check must not treat them as holes. The floor only ever rises; a
- * malformed override is ignored so holes keep reporting rather than disappearing.
- */
-function legacyFloorOverride(env: Env, stream: string): number {
-  const raw = env.AUDIT_LEGACY_FLOOR_OVERRIDES;
-  if (raw === undefined || raw.length === 0) return 0;
-  try {
-    const value: unknown = JSON.parse(raw);
-    const parsed = LegacyFloorOverridesSchema.safeParse(value);
-    return parsed.success ? (parsed.data[stream] ?? 0) : 0;
-  } catch {
-    return 0;
-  }
-}
 
 /**
  * Keeps post-cutover holes (and their ages) when a configured floor rises. Only ranges at or

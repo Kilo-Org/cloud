@@ -3679,7 +3679,8 @@
       "alreadyMember": "Bu şəxs artıq bu təşkilatın üzvüdür.",
       "seatsFull": "Bütün yerlər istifadədədir ({{used}}/{{total}}). Daha çox üzv dəvət etməzdən əvvəl təşkilat sahibindən yer əlavə etməsini xahiş et.",
       "seatsFullCanInviteBilling": "Bütün yerlər istifadədədir ({{used}}/{{total}}). Yer tutmayan ödəniş menecerlərini yenə də dəvət edə bilərsən.",
-      "noSeatsAvailable": "Bütün yerlər istifadədədir. Daha çox üzv dəvət etməzdən əvvəl təşkilat sahibindən yer əlavə etməsini xahiş et."
+      "noSeatsAvailable": "Bütün yerlər istifadədədir. Daha çox üzv dəvət etməzdən əvvəl təşkilat sahibindən yer əlavə etməsini xahiş et.",
+      "oneTimeLinkNote": "Bağlamazdan əvvəl bu dəvət keçidini paylaş və ya kopyala."
     },
     "invoices": {
       "downloadA11y": "{{number}} nömrəli hesab-fakturanı endir, {{amount}}, {{date}}, {{status}}",

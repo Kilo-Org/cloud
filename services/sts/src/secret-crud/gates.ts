@@ -56,7 +56,10 @@ export function checkProductionWriteTarget(
   }
   const owner = folderOwner(effective, folder);
   if (owner === undefined) return { ok: false, reason: 'folder_not_canonical_owner' };
-  return declares(owner, key) ? OK : { ok: false, reason: 'undeclared_in_production_policy' };
+  // Own-folder keys are the owner's grants and alias NAMES only: an alias target names a
+  // `/shared` canonical key, never a secret granted in this folder (as in checkZeroPolicyRefs).
+  const ownKey = owner.secrets.includes(key) || Object.hasOwn(owner.aliases ?? {}, key);
+  return ownKey ? OK : { ok: false, reason: 'undeclared_in_production_policy' };
 }
 
 /**

@@ -2,7 +2,7 @@ import type { Organization } from '@kilocode/db/schema';
 import { organization_memberships, organizations } from '@kilocode/db/schema';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
-import { and, eq, isNull, type SQL } from 'drizzle-orm';
+import { and, eq, isNull, sql, type SQL } from 'drizzle-orm';
 import type { AnyPgColumn, SelectedFields } from 'drizzle-orm/pg-core';
 import {
   activeOrganizationJoinCondition,
@@ -30,7 +30,7 @@ export type CallerRoleRow = {
   role: OrganizationRole;
   organizationId: Organization['id'];
 };
-type CallerRoleRowWithOrganization = CallerRoleRow & {
+export type CallerRoleRowWithOrganization = CallerRoleRow & {
   organization: Organization;
   membershipOrganizationId: Organization['id'];
 };
@@ -124,4 +124,19 @@ export async function loadEffectiveMembershipRowsWithOrganization(
     callerRoleWithOrganizationFields,
     fromDb
   );
+}
+
+/**
+ * Every live organization the user effectively belongs to, direct and inherited in one read: a
+ * membership row of the organization, and a role inherited from its live parent. A user can hold
+ * both in one organization, so the same organization appears once per role it confers; the caller
+ * keeps the highest-priority one.
+ */
+export async function loadEffectiveMembershipRowsForUser(
+  userId: string,
+  fromDb: MembershipReader = db
+): Promise<CallerRoleRowWithOrganization[]> {
+  // The selection takes an id filter; an unfiltered read passes the same true condition for
+  // every organization, so the direct and inherited joins stay the one shared definition.
+  return selectCallerRoleRows(userId, () => sql`true`, callerRoleWithOrganizationFields, fromDb);
 }

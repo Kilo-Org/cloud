@@ -10,8 +10,12 @@ import { decodeJwt, decodeProtectedHeader } from 'jose';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { recordDenial } from '../../src/audit/denials';
 import { SecretsBroker, serveWorkerMint } from '../../src/broker';
-import { TOKEN_SIGNER_RETRY_AFTER_SECONDS, TOKEN_SIGNER_SHARDS } from '../../src/constants';
-import type { TokenSignerDO } from '../../src/dos/TokenSignerDO';
+import {
+  TOKEN_SIGNER_RETRY_AFTER_SECONDS,
+  TOKEN_SIGNER_SHARDS,
+  TOKEN_SIGNER_SLOW_MS,
+} from '../../src/constants';
+import type { TokenSignerDO, TokenSignRequest, TokenSignResult } from '../../src/dos/TokenSignerDO';
 import { handleRequest, mintResponse } from '../../src/http';
 import { loadPolicies } from '../../src/policy/load';
 import { defaultMintAuthority, serveMint, type MintAuthority } from '../../src/tokens/mint';
@@ -263,18 +267,19 @@ describe('worker-binding mint', () => {
     async outcome => {
       const log = vi.spyOn(console, 'error').mockImplementation(() => {});
       const namespace = env.STS_TOKEN_SIGNER_DO;
-      vi.spyOn(namespace, 'getByName').mockImplementation(
-        name =>
-          ({
-            id: namespace.idFromName(name),
-            mint: async () => {
-              if (outcome === 'failed') throw new TypeError('signer RPC rejected');
-              return outcome === 'unavailable'
-                ? { status: 'unavailable' }
-                : { status: 'signed', tokens: [] };
-            },
-          }) as unknown as DurableObjectStub<TokenSignerDO>
-      );
+      const addressed: string[] = [];
+      vi.spyOn(namespace, 'getByName').mockImplementation(name => {
+        addressed.push(name);
+        return {
+          id: namespace.idFromName(name),
+          mint: async () => {
+            if (outcome === 'failed') throw new TypeError('signer RPC rejected');
+            return outcome === 'unavailable'
+              ? { status: 'unavailable' }
+              : { status: 'signed', tokens: [] };
+          },
+        } as unknown as DurableObjectStub<TokenSignerDO>;
+      });
       const result = await mint('probe', { tokens: entries(2) });
       expect(result).toEqual({
         status: 'unavailable',
@@ -283,20 +288,91 @@ describe('worker-binding mint', () => {
       const response = mintResponse(result);
       expect(response.status).toBe(503);
       expect(response.headers.get('retry-after')).toBe(String(TOKEN_SIGNER_RETRY_AFTER_SECONDS));
+      if (outcome === 'incomplete') {
+        expect(log).toHaveBeenCalledExactlyOnceWith(
+          'sts: token signer answered without a requested token',
+          {
+            stage: 'signer',
+            workload: 'probe',
+            outcome,
+            elapsedMs: expect.any(Number),
+            retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
+          }
+        );
+        return;
+      }
       expect(log).toHaveBeenCalledExactlyOnceWith(
-        outcome === 'incomplete'
-          ? 'sts: token signer answered without a requested token'
-          : 'sts: token signer call failed; no token is returned',
+        'sts: token signer call failed; no token is returned',
         {
+          event: 'sts.token_signer.call_failed',
           stage: 'signer',
           workload: 'probe',
+          shard: expect.any(Number),
           outcome,
           elapsedMs: expect.any(Number),
           retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
         }
       );
+      // The record names one of the shards, and it is the one the call addressed.
+      const [, record] = log.mock.calls[0] as [string, { shard: number }];
+      expect(addressed).toEqual([`${config.environment}:${record.shard}`]);
     }
   );
+
+  it('logs a slow signer call and no slow record for a fast successful call', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const namespace = env.STS_TOKEN_SIGNER_DO;
+    const addressed: string[] = [];
+    let delayMs = TOKEN_SIGNER_SLOW_MS + 200;
+    vi.spyOn(namespace, 'getByName').mockImplementation(name => {
+      addressed.push(name);
+      return {
+        id: namespace.idFromName(name),
+        mint: async (request: TokenSignRequest): Promise<TokenSignResult> => {
+          await new Promise(resolve => setTimeout(resolve, delayMs));
+          return {
+            status: 'signed',
+            tokens: request.request.tokens.map(({ audience, scope }) => ({
+              status: 'issued',
+              audience,
+              scope,
+              token: 'issued-token',
+              jti: 'jti',
+              expiresAt: 1_800_000_000,
+            })),
+          };
+        },
+      } as unknown as DurableObjectStub<TokenSignerDO>;
+    });
+    const result = await mint('probe', { tokens: entries(1) });
+    expect(result).toMatchObject({ status: 'ok', tokens: [{ status: 'issued' }] });
+    expect(warn).toHaveBeenCalledExactlyOnceWith('sts: token signer call was slow', {
+      event: 'sts.token_signer.call_slow',
+      stage: 'signer',
+      workload: 'probe',
+      shard: expect.any(Number),
+      elapsedMs: expect.any(Number),
+      outcome: 'signed',
+    });
+    const [, record] = warn.mock.calls[0] as [string, { shard: number; elapsedMs: number }];
+    expect(record.elapsedMs).toBeGreaterThanOrEqual(TOKEN_SIGNER_SLOW_MS);
+    expect(addressed).toEqual([`${config.environment}:${record.shard}`]);
+    // The record names no token and no claim.
+    expect(Object.keys(record).sort()).toEqual([
+      'elapsedMs',
+      'event',
+      'outcome',
+      'shard',
+      'stage',
+      'workload',
+    ]);
+
+    warn.mockClear();
+    delayMs = 0;
+    const fast = await mint('probe', { tokens: entries(1) });
+    expect(fast).toMatchObject({ status: 'ok', tokens: [{ status: 'issued' }] });
+    expect(warn).not.toHaveBeenCalled();
+  });
 
   it('refuses a binding without valid props', async () => {
     const ctx = { props: {}, waitUntil: () => undefined, passThroughOnException: () => undefined };

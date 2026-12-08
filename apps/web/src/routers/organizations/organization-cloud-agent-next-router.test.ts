@@ -2592,6 +2592,35 @@ describe('organizationCloudAgentNextRouter.prepareSession', () => {
     );
   });
 
+  it('relays a retryable authorization-unavailable prepare failure as an HTTP 503', async () => {
+    const { organizationCloudAgentNextRouter } =
+      await import('./organization-cloud-agent-next-router');
+    const message = 'Authentication unavailable';
+    mockPrepareSession.mockRejectedValueOnce(
+      new TRPCClientError(message, {
+        result: {
+          error: { code: -32003, message, data: { code: 'SERVICE_UNAVAILABLE', httpStatus: 503 } },
+        },
+      })
+    );
+
+    const response = await fetchRequestHandler({
+      endpoint: '/api/trpc',
+      req: new Request('http://localhost/api/trpc/prepareSession', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ...sandboxInput, organizationId: ORGANIZATION_ID }),
+      }),
+      router: organizationCloudAgentNextRouter,
+      createContext: async () => ({ user: { id: 'user-1', is_admin: false } as User }),
+    });
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toMatchObject({
+      error: { message, data: { code: 'SERVICE_UNAVAILABLE' } },
+    });
+  });
+
   it('forwards the GitHub connection that owns the selected repository', async () => {
     const integrationId = '123e4567-e89b-12d3-a456-426614174030';
     mockResolveGitHubIntegrationIdForRepository.mockResolvedValueOnce(integrationId);

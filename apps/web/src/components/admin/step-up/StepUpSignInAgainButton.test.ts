@@ -17,6 +17,8 @@ import {
 import {
   StepUpSignInAgainButton,
   performStepUpReauth,
+  reauthRequiredFromSearch,
+  scrubbedReauthUrl,
   stepUpReauthCallbackUrl,
 } from './StepUpSignInAgainButton';
 
@@ -29,6 +31,26 @@ describe('stepUpReauthCallbackUrl', () => {
 
   it('falls back to the admin home for an empty path', () => {
     expect(stepUpReauthCallbackUrl('')).toBe('/users/sign_in?callbackPath=%2Fadmin');
+  });
+});
+
+describe('reauth_required recovery flag', () => {
+  it('detects the flag the UTS confirmation recovery returns with', () => {
+    expect(reauthRequiredFromSearch('?reauth_required=1')).toBe(true);
+    expect(reauthRequiredFromSearch('?reauth_required=0')).toBe(false);
+    expect(reauthRequiredFromSearch('')).toBe(false);
+    expect(reauthRequiredFromSearch('?other=1')).toBe(false);
+  });
+
+  it('scrubs only the flag, keeping other parameters and the fragment', () => {
+    expect(scrubbedReauthUrl('/admin/secrets', '?reauth_required=1', '')).toBe('/admin/secrets');
+    expect(scrubbedReauthUrl('/admin/secrets', '?a=1&reauth_required=1&b=2', '#frag')).toBe(
+      '/admin/secrets?a=1&b=2#frag'
+    );
+    // The post-sign-in return still lands back on the admin secrets page.
+    expect(stepUpReauthCallbackUrl('/admin/secrets')).toBe(
+      '/users/sign_in?callbackPath=%2Fadmin%2Fsecrets'
+    );
   });
 });
 

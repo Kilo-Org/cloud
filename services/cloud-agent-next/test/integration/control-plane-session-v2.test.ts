@@ -53,6 +53,7 @@ import {
 } from '../../src/session/preparation-history.js';
 import { createPreparationProgressRecorder } from '../../src/session/preparation-progress.js';
 import { sessionDoName } from '../../src/session-identity.js';
+import { logger } from '../../src/logger.js';
 import { SESSION_CREDENTIAL_UPGRADE_REQUIRED_MESSAGE } from '../../src/sandbox-control/session-credentials.js';
 import { createFakeCredentialBroker, installFakeSandboxEnv } from './helpers/fake-credentials.js';
 import { FakeSandboxPeer } from './helpers/fake-sandbox-peer.js';
@@ -517,6 +518,7 @@ function createFakeProvider(): FakeProvider {
 }
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await reset();
 });
 
@@ -581,6 +583,27 @@ describe('SandboxSessionV2 message flow (fake sandbox peer)', () => {
     await waitFor(async () => expect(await messageStatus(stub, 'm1')).toBe('running'));
     expect(peer.deliverCalls).toHaveLength(1);
     expect(peer.deliverCalls[0]?.messages).toHaveLength(1);
+  });
+
+  it('records the alarm write with the object and the chosen instant', async () => {
+    const { sessionId, stub, peer } = await setup();
+    peer.prepareView = peer.view('preparing');
+    const scheduled = vi.spyOn(logger, 'withFields');
+
+    await stub.send(promptPayload('m1'));
+
+    const armed = await readAlarm(stub);
+    expect(armed).not.toBeNull();
+    const lines = scheduled.mock.calls
+      .map(([fields]) => fields)
+      .filter(fields => fields.diagnosticEvent === 'alarm_schedule');
+    expect(lines.length).toBeGreaterThan(0);
+    expect(lines.at(-1)).toMatchObject({
+      entrypoint: 'SandboxSession',
+      objectName: sessionId,
+      source: 'arm',
+      alarmAt: armed,
+    });
   });
 
   it('accepts a control send within the queued bound', async () => {

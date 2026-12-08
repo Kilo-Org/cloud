@@ -3683,7 +3683,8 @@
       "alreadyMember": "Diese Person ist bereits Mitglied dieser Organisation.",
       "seatsFull": "Alle Plätze sind belegt ({{used}}/{{total}}). Bitte einen Organisationsinhaber, Plätze hinzuzufügen, bevor du weitere Mitglieder einlädst.",
       "seatsFullCanInviteBilling": "Alle Plätze sind belegt ({{used}}/{{total}}). Du kannst weiterhin Abrechnungsmanager einladen, die keinen Platz belegen.",
-      "noSeatsAvailable": "Alle Plätze sind belegt. Bitte einen Organisationsinhaber, Plätze hinzuzufügen, bevor du weitere Mitglieder einlädst."
+      "noSeatsAvailable": "Alle Plätze sind belegt. Bitte einen Organisationsinhaber, Plätze hinzuzufügen, bevor du weitere Mitglieder einlädst.",
+      "oneTimeLinkNote": "Teile oder kopiere diesen Einladungslink, bevor du schließt."
     },
     "invoices": {
       "downloadA11y": "Rechnung {{number}}, {{amount}}, {{date}}, {{status}} herunterladen",

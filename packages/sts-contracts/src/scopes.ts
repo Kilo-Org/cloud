@@ -1014,6 +1014,8 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_WEB_BOT_LINK_VALIDATE.scope,
       'web:uts-sign-in.resolve',
       'web:uts-sign-in.create',
+      'web:uts-sso.resolve',
+      'web:uts-orgs.list',
       STS_WEB_CODE_REVIEW_AGENT_CALLBACK.scope,
       STS_WEB_CODE_REVIEW_STATUS_CALLBACK.scope,
       STS_WEB_MCP_CATALOG_TOKEN_MINT.scope,

@@ -1114,6 +1114,33 @@ describe('readBrowserSessionForRequest', () => {
     });
   });
 
+  test('a sign-out that completes around the read answer never reaches the cache', async () => {
+    // The sign-out is resolved a different number of microtasks after the answer in each pass, so
+    // the case where it lands between the read and its cache write is covered, not only the case
+    // where it lands before or after.
+    for (let hops = 0; hops <= 24; hops += 1) {
+      const { sessionCookie } = await signIn();
+      const delayed = gatedSetup();
+      let resolveEnd!: (outcome: { kind: 'ok'; value: null }) => void;
+      setup.client.endSession = () =>
+        new Promise<{ kind: 'ok'; value: null }>(resolve => {
+          resolveEnd = resolve;
+        });
+      const pending = readBrowserSessionForRequest(delayed.setup, sessionCookie);
+      await delayed.reached;
+      const ending = endBrowserSession(setup, sessionCookie);
+      delayed.release();
+      for (let hop = 0; hop < hops; hop += 1) await Promise.resolve();
+      for (const session of uts.sessions.values()) session.ended = true;
+      resolveEnd({ kind: 'ok', value: null });
+      await ending;
+      expect(await pending).toMatchObject({ status: 'active' });
+
+      const next = await readBrowserSessionForRequest(setup, sessionCookie);
+      expect({ hops, status: next.status }).toEqual({ hops, status: 'ended' });
+    }
+  });
+
   test('one issuer refusal writes one grace warning for every request it answers', async () => {
     const { sessionCookie } = await signIn();
     expect((await readBrowserSessionForRequest(setup, sessionCookie)).status).toBe('active');

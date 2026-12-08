@@ -91,6 +91,7 @@ import {
   readStoredInstanceUrl,
   removeStoredProjectAccessToken,
   requireGitLabProjectId,
+  retainUnrevokedProjectTokenId,
   retireProjectCredentialsForReplacedAccount,
   storedInstanceUrlChanges,
   type ProjectTokenBlocker,
@@ -121,6 +122,14 @@ import {
  */
 export function normalizeInstanceUrl(url?: string): string {
   return normalizeGitLabInstanceUrl(url || DEFAULT_GITLAB_INSTANCE_URL);
+}
+
+/**
+ * Whether a project token's expiry date (inclusive) has been reached. A token that expires today is
+ * treated as expired; one that expires tomorrow is not.
+ */
+export function isProjectAccessTokenExpired(expiresAt: string): boolean {
+  return expiresAt <= new Date().toISOString().slice(0, 10);
 }
 
 /**
@@ -1158,8 +1167,9 @@ async function provisionGitLabProjectAccessToken(
   if (storedCredential) {
     // Check if token is expiring soon (within 7 days)
     const isExpiringSoon = isProjectAccessTokenExpiringSoon(storedCredential.expiresAt, 7);
+    const isExpired = isProjectAccessTokenExpired(storedCredential.expiresAt);
 
-    if (!isExpiringSoon || unenrolledFence !== undefined) {
+    if (!isExpiringSoon || (unenrolledFence !== undefined && !isExpired)) {
       // The unenrolled fallback never performs destructive provider rotation: a still-valid
       // expiring token is read through the fenced broker, and an expired or revoked one falls
       // through to the non-destructive removal plus the fenced create below.
@@ -1236,6 +1246,23 @@ async function provisionGitLabProjectAccessToken(
       });
       createPrecondition = 'absent';
       // Don't try to rotate - fall through to create new token below
+    } else if (unenrolledFence !== undefined) {
+      // The stored token is already expired. The fallback must never release it, not even when a
+      // probe is inconclusive, and must never rotate it destructively: drop the local row and
+      // create a fenced replacement below.
+      logExceptInTest('[getOrCreateProjectAccessToken] Expired fallback token replaced', {
+        projectId,
+        tokenId: storedCredential.tokenId,
+        expiresAt: storedCredential.expiresAt,
+      });
+      assertLeaseOwned?.();
+      await deleteStoredProjectCredential({
+        integrationId: integration.id,
+        projectId: projectIdStr,
+        credential: storedCredential,
+      });
+      createPrecondition = 'absent';
+      storedCredential = null;
     } else {
       // Token is expiring soon, try to rotate it
       logExceptInTest('[getOrCreateProjectAccessToken] Token expiring soon, rotating', {
@@ -1407,6 +1434,19 @@ async function provisionGitLabProjectAccessToken(
             error: revokeError instanceof Error ? revokeError.message : String(revokeError),
           }
         );
+        // Keep the live orphan reachable for the next cleanup without touching the credential row.
+        try {
+          await retainUnrevokedProjectTokenId(integration.id, projectIdStr, newToken.id);
+        } catch (retainError) {
+          logExceptInTest(
+            '[getOrCreateProjectAccessToken] Failed to retain an unrevoked orphaned token',
+            {
+              projectId,
+              tokenId: newToken.id,
+              error: retainError instanceof Error ? retainError.message : String(retainError),
+            }
+          );
+        }
       }
       throw error;
     }

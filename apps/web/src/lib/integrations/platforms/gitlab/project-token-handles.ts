@@ -9,6 +9,10 @@ import { GitLabProjectAccessTokenCredentialRowSchema } from '@kilocode/worker-ut
 import { revokeProjectAccessToken } from './adapter';
 import { normalizeGitLabInstanceUrl } from './instance-url';
 import {
+  mutateGitLabMetadataInTransaction,
+  readGitLabMetadataInTransaction,
+} from './metadata-mutation';
+import {
   deleteStoredProjectCredential,
   deleteStoredProjectTokenMetadataEntry,
   markStoredProjectCredentialUnusable,
@@ -26,6 +30,58 @@ const LegacyStoredProjectAccessTokenSchema = z
 const GitLabProjectTokenMetadataSchema = z
   .object({ project_tokens: z.record(z.string(), z.unknown()).optional() })
   .passthrough();
+
+const GitLabUnrevokedProjectTokenIdsSchema = z
+  .object({ unrevoked_project_token_ids: z.record(z.string(), z.unknown()).optional() })
+  .passthrough();
+
+function readUnrevokedProjectTokenIdRecord(metadata: unknown): Record<string, number[]> {
+  const parsed = GitLabUnrevokedProjectTokenIdsSchema.safeParse(metadata);
+  if (!parsed.success) return {};
+  const entries = parsed.data.unrevoked_project_token_ids;
+  if (typeof entries !== 'object' || entries === null) return {};
+  const record: Record<string, number[]> = {};
+  for (const [projectId, rawIds] of Object.entries(entries)) {
+    if (!/^[1-9][0-9]*$/.test(projectId) || !Array.isArray(rawIds)) continue;
+    const ids = rawIds.filter(
+      (id): id is number => typeof id === 'number' && Number.isSafeInteger(id) && id > 0
+    );
+    if (ids.length > 0) record[projectId] = [...new Set(ids)];
+  }
+  return record;
+}
+
+/** Token ids whose compensating revocation failed, still live on the provider. */
+export function readUnrevokedProjectTokenIds(metadata: unknown, projectId: string): number[] {
+  return readUnrevokedProjectTokenIdRecord(metadata)[projectId] ?? [];
+}
+
+/**
+ * Durably records a created token whose compensating revocation failed. Only the numeric provider
+ * id lives in metadata, so a later cleanup can revoke it without a secret.
+ */
+export async function retainUnrevokedProjectTokenId(
+  integrationId: string,
+  projectId: string,
+  tokenId: number
+): Promise<void> {
+  const projectIdStr = requireGitLabProjectId(projectId);
+  await db.transaction(async tx => {
+    await mutateGitLabMetadataInTransaction(tx, integrationId, current => {
+      const record = readUnrevokedProjectTokenIdRecord(current);
+      const existing = record[projectIdStr] ?? [];
+      if (existing.includes(tokenId)) return {};
+      return {
+        set: {
+          unrevoked_project_token_ids: {
+            ...record,
+            [projectIdStr]: [...existing, tokenId],
+          },
+        },
+      };
+    });
+  });
+}
 
 /**
  * Token id named by a legacy plaintext metadata entry, or null when the entry
@@ -161,6 +217,10 @@ export async function listProjectIdsWithStoredTokens(
     }
   }
 
+  for (const projectId of Object.keys(readUnrevokedProjectTokenIdRecord(integration.metadata))) {
+    projectIds.add(projectId);
+  }
+
   const rows = await db
     .select({ projectId: platform_access_token_credentials.provider_resource_id })
     .from(platform_access_token_credentials)
@@ -197,7 +257,8 @@ export function hasStoredProjectTokenHandle(
   return (
     storedCredential !== null ||
     readLegacyProjectTokenId(integration.metadata, projectId) !== null ||
-    hasLegacyProjectTokenEntry(integration.metadata, projectId)
+    hasLegacyProjectTokenEntry(integration.metadata, projectId) ||
+    readUnrevokedProjectTokenIds(integration.metadata, projectId).length > 0
   );
 }
 
@@ -471,11 +532,22 @@ export async function removeStoredProjectAccessToken(
     );
     return { outcome: 'retained', retryable: false, reason: 'stored_handle_changed' };
   }
+  // A cleanup that starts from a caller's snapshot must still see ids another attempt appended.
+  // A single-row replacement settlement deliberately does not consume them.
+  const effectiveMetadata =
+    expectedCredential === undefined
+      ? await db.transaction(tx => readGitLabMetadataInTransaction(tx, integration.id))
+      : integration.metadata;
+  const unrevokedIds =
+    expectedCredential === undefined
+      ? readUnrevokedProjectTokenIds(effectiveMetadata, projectIdStr)
+      : [];
   const tokenIds = [
     ...new Set(
       [
         storedCredential?.tokenId,
-        readLegacyProjectTokenId(integration.metadata, projectIdStr),
+        readLegacyProjectTokenId(effectiveMetadata, projectIdStr),
+        ...unrevokedIds,
       ].filter((tokenId): tokenId is number => tokenId !== null && tokenId !== undefined)
     ),
   ];
@@ -487,7 +559,7 @@ export async function removeStoredProjectAccessToken(
     );
     return { outcome: dropped ? 'scrubbed' : 'absent' };
   }
-  const storedInstance = readStoredInstanceUrl(integration.metadata);
+  const storedInstance = readStoredInstanceUrl(effectiveMetadata);
   if (!storedInstance.ok) {
     logExceptInTest(
       '[removeStoredProjectAccessToken] Stored instance unusable; keeping stored project credential',
@@ -533,6 +605,24 @@ export async function removeStoredProjectAccessToken(
     projectId,
     tokenIds,
   });
+
+  if (unrevokedIds.length > 0) {
+    // Prune only the ids this attempt revoked. An id appended concurrently stays for the next
+    // cleanup instead of being lost with the metadata write.
+    await db.transaction(async tx => {
+      await mutateGitLabMetadataInTransaction(tx, integration.id, current => {
+        const record = readUnrevokedProjectTokenIdRecord(current);
+        const remaining = (record[projectIdStr] ?? []).filter(id => !unrevokedIds.includes(id));
+        const next = { ...record };
+        if (remaining.length === 0) delete next[projectIdStr];
+        else next[projectIdStr] = remaining;
+        if (Object.keys(next).length === 0) {
+          return { delete: ['unrevoked_project_token_ids'] };
+        }
+        return { set: { unrevoked_project_token_ids: next } };
+      });
+    });
+  }
 
   if (storedCredential) {
     try {

@@ -119,6 +119,7 @@ let removeStoredProjectAccessToken: typeof GitLabProjectTokenHandles.removeStore
 let listProjectIdsWithStoredTokens: typeof GitLabProjectTokenHandles.listProjectIdsWithStoredTokens;
 let describeSettlementFailure: typeof GitLabProjectTokenHandles.describeSettlementFailure;
 let classifyCredentialResolutionFailure: typeof GitLabProjectTokenHandles.classifyCredentialResolutionFailure;
+let settleUnrevokedProjectTokenHandlesForInstance: typeof GitLabProjectTokenHandles.settleUnrevokedProjectTokenHandlesForInstance;
 let disconnectGitLabIntegration: typeof GitLabService.disconnectGitLabIntegration;
 let settleStoredProjectTokens: typeof GitLabService.settleStoredProjectTokens;
 let isProjectAccessTokenExpired: typeof GitLabService.isProjectAccessTokenExpired;
@@ -160,6 +161,7 @@ describe('GitLab encrypted credential persistence', () => {
       listProjectIdsWithStoredTokens,
       describeSettlementFailure,
       classifyCredentialResolutionFailure,
+      settleUnrevokedProjectTokenHandlesForInstance,
     } = await import('./platforms/gitlab/project-token-handles'));
   });
 
@@ -4710,7 +4712,8 @@ describe('GitLab encrypted credential persistence', () => {
       'glpat-old-reconnect-token',
       '42',
       909,
-      oldInstance
+      oldInstance,
+      expect.any(AbortSignal)
     );
     const [cleared] = await db
       .select()
@@ -4765,6 +4768,76 @@ describe('GitLab encrypted credential persistence', () => {
       reason: 'stored_handle_changed',
     });
     expect(mockRevokeProjectAccessToken).not.toHaveBeenCalled();
+  });
+
+  it('persists confirmed retained revocations before the settlement budget aborts', async () => {
+    const user = await insertTestUser();
+    const connected = await connectWithPAT(
+      { type: 'user', id: user.id },
+      'glpat-primary-token',
+      'https://gitlab.com',
+      user.id
+    );
+    const retainedMetadata = JSON.stringify({
+      unrevoked_project_token_ids: {
+        '42': [{ tokenId: 909, instanceUrl: 'https://gitlab.com' }],
+        '43': [{ tokenId: 910, instanceUrl: 'https://gitlab.com' }],
+      },
+    });
+    await db
+      .update(platform_integrations)
+      .set({ metadata: sql`${platform_integrations.metadata} || ${retainedMetadata}::jsonb` })
+      .where(eq(platform_integrations.id, connected.integration.id));
+    const [integration] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+
+    mockRevokeProjectAccessToken.mockImplementation(
+      async (_token, _project, tokenId, _url, signal) => {
+        if (tokenId === 910) {
+          const stalled = Promise.withResolvers<void>();
+          signal?.addEventListener('abort', () => stalled.reject(new Error('aborted')), {
+            once: true,
+          });
+          await stalled.promise;
+        }
+      }
+    );
+
+    const first = await settleUnrevokedProjectTokenHandlesForInstance({
+      integrationId: integration.id,
+      instanceUrl: 'https://gitlab.com',
+      userToken: 'glpat-primary-token',
+      signal: AbortSignal.timeout(40),
+    });
+    expect(first.blockingProjectIds).toEqual(['43']);
+    const [afterFirst] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    expect(afterFirst?.metadata).toMatchObject({
+      unrevoked_project_token_ids: {
+        '43': [{ tokenId: 910, instanceUrl: 'https://gitlab.com' }],
+      },
+    });
+    expect(afterFirst?.metadata).not.toMatchObject({
+      unrevoked_project_token_ids: { '42': expect.anything() },
+    });
+
+    mockRevokeProjectAccessToken.mockImplementation(async () => undefined);
+    await expect(
+      settleUnrevokedProjectTokenHandlesForInstance({
+        integrationId: integration.id,
+        instanceUrl: 'https://gitlab.com',
+        userToken: 'glpat-primary-token',
+      })
+    ).resolves.toMatchObject({ blockingProjectIds: [] });
+    const [cleared] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    expect(cleared?.metadata).not.toHaveProperty('unrevoked_project_token_ids');
   });
 
   it('settles distinct expired fallback handles before creating a replacement', async () => {

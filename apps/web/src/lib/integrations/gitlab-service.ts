@@ -88,6 +88,7 @@ import {
   gitlabProjectTokensUnsettledMessage,
   hasStoredProjectTokenHandle,
   listProjectIdsWithStoredTokens,
+  PROJECT_TOKEN_SETTLEMENT_BUDGET_MS,
   readStoredInstanceUrl,
   removeStoredProjectAccessToken,
   requireGitLabProjectId,
@@ -489,8 +490,6 @@ const PROJECT_TOKEN_SETTLEMENT_RETRY_DELAY_MS = 250;
  * skips its second attempt: the handles it did not reach stay stored, and a
  * reconnect of the same account settles them.
  */
-const PROJECT_TOKEN_SETTLEMENT_BUDGET_MS = 20_000;
-
 function waitForSettlementRetry(): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
   setTimeout(resolve, PROJECT_TOKEN_SETTLEMENT_RETRY_DELAY_MS);
@@ -1917,6 +1916,7 @@ export async function connectWithPAT(
         integrationId: existingIntegration.id,
         instanceUrl: normalizedInstanceUrl,
         userToken: token,
+        signal: AbortSignal.timeout(PROJECT_TOKEN_SETTLEMENT_BUDGET_MS),
       });
       if (retained.blockingProjectIds.length > 0) {
         throw new TRPCError({

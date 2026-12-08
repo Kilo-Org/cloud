@@ -24,6 +24,7 @@ import {
 import {
   gitlabProjectTokensUnsettledMessage,
   listProjectIdsWithStoredTokens,
+  PROJECT_TOKEN_SETTLEMENT_BUDGET_MS,
   readStoredInstanceUrl,
   retireProjectCredentialsForReplacedAccount,
   settleUnrevokedProjectTokenHandlesForInstance,
@@ -150,6 +151,7 @@ export async function storeGitLabOAuthIntegration(
         integrationId: existing.id,
         instanceUrl: input.providerBaseUrl,
         userToken: input.accessToken,
+        signal: AbortSignal.timeout(PROJECT_TOKEN_SETTLEMENT_BUDGET_MS),
       });
       if (retained.blockingProjectIds.length > 0) {
         throw new TRPCError({

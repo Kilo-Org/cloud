@@ -22,6 +22,9 @@ import {
   type StoredProjectCredential,
 } from './project-credential-lifecycle';
 
+/** Shared wall-clock budget for provider settlement calls. */
+export const PROJECT_TOKEN_SETTLEMENT_BUDGET_MS = 20_000;
+
 /** The only field of a legacy metadata entry that can still revoke its token. */
 const LegacyStoredProjectAccessTokenSchema = z
   .object({ token_id: z.number().int().positive() })
@@ -94,7 +97,9 @@ export async function settleUnrevokedProjectTokenHandlesForInstance(input: {
   integrationId: string;
   instanceUrl: string;
   userToken: string;
+  signal?: AbortSignal;
 }): Promise<{ blockingProjectIds: string[]; metadata: PlatformIntegration['metadata'] }> {
+  const signal = input.signal ?? AbortSignal.timeout(PROJECT_TOKEN_SETTLEMENT_BUDGET_MS);
   const canonicalInstanceUrl = normalizeGitLabInstanceUrl(input.instanceUrl);
   const metadata = await db.transaction(tx =>
     readGitLabMetadataInTransaction(tx, input.integrationId)
@@ -113,17 +118,39 @@ export async function settleUnrevokedProjectTokenHandlesForInstance(input: {
     }
   }
 
-  const revokedKeys = new Set<string>();
+  let nextMetadata: PlatformIntegration['metadata'] = metadata;
   const blockingProjectIds = new Set<string>();
   for (const target of targets) {
+    if (signal.aborted) {
+      blockingProjectIds.add(target.projectId);
+      continue;
+    }
     try {
       await revokeProjectAccessToken(
         input.userToken,
         target.projectId,
         target.tokenId,
-        canonicalInstanceUrl
+        canonicalInstanceUrl,
+        signal
       );
-      revokedKeys.add(`${target.projectId}\u0000${target.tokenId}`);
+      // Persist each confirmed revocation before the next provider call can stall or abort.
+      nextMetadata = await db.transaction(async tx =>
+        mutateGitLabMetadataInTransaction(tx, input.integrationId, current => {
+          const record = readRetainedProjectTokenHandleRecord(current);
+          const remaining = (record[target.projectId] ?? []).filter(
+            handle =>
+              handle.tokenId !== target.tokenId ||
+              handle.instanceUrl !== canonicalInstanceUrl
+          );
+          const next = { ...record };
+          if (remaining.length === 0) delete next[target.projectId];
+          else next[target.projectId] = remaining;
+          if (Object.keys(next).length === 0) {
+            return { delete: ['unrevoked_project_token_ids'] };
+          }
+          return { set: { unrevoked_project_token_ids: next } };
+        })
+      );
     } catch (error) {
       blockingProjectIds.add(target.projectId);
       logExceptInTest('[settleUnrevokedProjectTokenHandlesForInstance] Revocation failed', {
@@ -133,27 +160,6 @@ export async function settleUnrevokedProjectTokenHandlesForInstance(input: {
         error: error instanceof Error ? error.message : String(error),
       });
     }
-  }
-
-  let nextMetadata: PlatformIntegration['metadata'] = metadata;
-  if (revokedKeys.size > 0) {
-    nextMetadata = await db.transaction(async tx =>
-      mutateGitLabMetadataInTransaction(tx, input.integrationId, current => {
-        const record = readRetainedProjectTokenHandleRecord(current);
-        for (const projectId of Object.keys(record)) {
-          record[projectId] = record[projectId].filter(
-            handle =>
-              handle.instanceUrl !== canonicalInstanceUrl ||
-              !revokedKeys.has(`${projectId}\u0000${handle.tokenId}`)
-          );
-          if (record[projectId].length === 0) delete record[projectId];
-        }
-        if (Object.keys(record).length === 0) {
-          return { delete: ['unrevoked_project_token_ids'] };
-        }
-        return { set: { unrevoked_project_token_ids: record } };
-      })
-    );
   }
 
   return { blockingProjectIds: [...blockingProjectIds], metadata: nextMetadata };

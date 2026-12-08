@@ -656,7 +656,11 @@ describe('UTS session-reader admission', () => {
       headers: { 'x-kilocode-organizationid': organization },
     });
     expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ scoped: claims.sub, userId: claims.sub });
+    expect(await response.json()).toEqual({
+      scoped: claims.sub,
+      userId: claims.sub,
+      hasToken: false,
+    });
     expect(admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
   });
 

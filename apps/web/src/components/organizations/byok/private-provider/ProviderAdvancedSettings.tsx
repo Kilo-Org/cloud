@@ -55,25 +55,20 @@ export function ProviderAdvancedSettings({
   form,
   visible,
   setCount,
-  credentialsTypeSelect,
   onChange,
 }: {
   form: PrivateProviderForm;
   visible: ProviderFieldVisibility;
   setCount: number;
-  /** The authentication select, when it is an advanced setting. */
-  credentialsTypeSelect?: ReactNode;
   onChange: (update: Partial<PrivateProviderForm>) => void;
 }) {
-  const hasApiSettings = visible.clientApi || visible.reasoningFormat;
   return (
     <AdvancedSection
       setCount={setCount}
       description="Every model uses these settings; a model can replace its request options."
     >
-      {credentialsTypeSelect || hasApiSettings ? (
+      {visible.clientApi || visible.reasoningFormat ? (
         <div className="grid gap-4 sm:grid-cols-2">
-          {credentialsTypeSelect}
           {visible.clientApi ? (
             <div className="space-y-2">
               <Label htmlFor="private-provider-client-api">Preferred client API</Label>
@@ -95,7 +90,10 @@ export function ProviderAdvancedSettings({
                 options={REASONING_FORMAT_OPTIONS}
                 onChange={reasoning_format => onChange({ reasoning_format })}
               />
-              <FieldHint>How Chat Completions responses carry reasoning.</FieldHint>
+              <FieldHint>
+                How Chat Completions responses carry reasoning. Mistral thinking chunks only apply
+                to models marked as reasoning.
+              </FieldHint>
             </div>
           ) : null}
         </div>
@@ -114,6 +112,20 @@ export function ProviderAdvancedSettings({
           }
         />
       ) : null}
+      {visible.maxCompletionTokens ? (
+        <CheckboxField
+          id="private-provider-max-completion-tokens"
+          label="Send max_completion_tokens instead of max_tokens"
+          checked={form.send_max_completion_tokens}
+          onChange={send_max_completion_tokens => onChange({ send_max_completion_tokens })}
+          hint={
+            <>
+              For Chat Completions requests. OpenAI&apos;s and Azure&apos;s reasoning models reject{' '}
+              <code>max_tokens</code>.
+            </>
+          }
+        />
+      ) : null}
       {visible.fullRequestUrl ? (
         <CheckboxField
           id="private-provider-disable-url-suffix"
@@ -123,8 +135,10 @@ export function ProviderAdvancedSettings({
           hint={
             <>
               For deployment URLs such as{' '}
-              <code>…/openai/deployments/gpt/chat/completions?api-version=…</code>. Needs exactly
-              one supported API.
+              <code className="wrap-anywhere">
+                …/openai/deployments/gpt/chat/completions?api-version=…
+              </code>
+              . Needs exactly one supported API.
             </>
           }
         />

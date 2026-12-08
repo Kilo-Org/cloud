@@ -234,7 +234,10 @@ function toValidDefinition(
     credentials_type: proposal.credentials_type,
     ...(definition.type === 'bedrock' && { region: 'eu-west-1' }),
     ...(definition.type === 'vertex' && { project: 'my-project', location: 'global' }),
-    ...('api_kinds' in definition && { send_prompt_cache_key: false }),
+    ...(definition.type === 'standard' && {
+      send_prompt_cache_key: false,
+      disable_url_suffix: false,
+    }),
     models: definition.models.map(({ guessed: _guessed, ...model }) => model),
   });
 }
@@ -288,14 +291,19 @@ describe('proposeByokPrivateProviderFromModelsDev', () => {
     }
   });
 
-  test('proposes an Anthropic-compatible provider with its default base URL', async () => {
+  test('proposes Messages with x-api-key credentials for the Anthropic SDK, at its default base URL', async () => {
     const proposal = await propose('anthropic');
 
     expect(proposal.placeholders).toEqual([]);
+    expect(proposal.credentials_type).toBe('x-api-key');
     expect(proposal.definition).toEqual({
-      type: 'anthropic-compatible',
+      type: 'standard',
       name: 'Anthropic',
       base_url: 'https://api.anthropic.com/v1',
+      api_kinds: ['messages'],
+      client_api: 'messages',
+      reasoning_format: 'reasoning-content',
+      send_max_completion_tokens: false,
       models: [
         {
           id: 'claude-sonnet-5',
@@ -314,12 +322,14 @@ describe('proposeByokPrivateProviderFromModelsDev', () => {
     const { definition } = await propose('openai');
 
     expect(definition).toMatchObject({
-      type: 'openai-compatible',
+      type: 'standard',
       base_url: 'https://api.openai.com/v1',
       api_kinds: ['responses', 'chat_completions'],
       client_api: 'responses',
       // OpenAI rejects OpenRouter's `reasoning` object on Chat Completions.
       reasoning_format: 'reasoning-content',
+      // OpenAI's reasoning models reject `max_tokens`.
+      send_max_completion_tokens: true,
     });
     expect(definition.models.map(({ id, internal_id }) => ({ id, internal_id }))).toEqual([
       { id: 'gpt-6', internal_id: 'gpt-6' },
@@ -365,15 +375,16 @@ describe('proposeByokPrivateProviderFromModelsDev', () => {
 
   test('strips a trailing slash from the models.dev API root and sets the reasoning format', async () => {
     expect((await propose('deepseek')).definition).toMatchObject({
-      type: 'openai-compatible',
+      type: 'standard',
       base_url: 'https://api.deepseek.com',
       api_kinds: ['chat_completions'],
       client_api: 'chat_completions',
       reasoning_format: 'reasoning-content',
+      send_max_completion_tokens: false,
     });
     const openRouter = await propose('openrouter');
     expect(openRouter.definition).toMatchObject({
-      type: 'openai-compatible',
+      type: 'standard',
       base_url: 'https://openrouter.ai/api/v1',
       api_kinds: ['chat_completions'],
       reasoning_format: 'reasoning-details',
@@ -381,16 +392,63 @@ describe('proposeByokPrivateProviderFromModelsDev', () => {
     toValidDefinition(openRouter);
   });
 
-  test('proposes a Mistral provider for the Mistral SDK', async () => {
-    const proposal = await propose('mistral');
+  test('proposes Mistral thinking for the Mistral SDK, which only reasoning models get', async () => {
+    const catalog = {
+      mistral: {
+        ...CATALOG.mistral,
+        models: {
+          ...CATALOG.mistral.models,
+          'magistral-medium': { id: 'magistral-medium', name: 'Magistral', reasoning: true },
+        },
+      },
+    };
+    const proposal = await proposeByokPrivateProviderFromModelsDev(
+      catalog,
+      'mistral',
+      noCatalogIds
+    );
+    if (!proposal) throw new Error('no proposal');
 
+    expect(proposal.credentials_type).toBe('api_key');
     expect(proposal.definition).toEqual({
-      type: 'mistral',
+      type: 'standard',
       name: 'Mistral',
       base_url: 'https://api.mistral.ai/v1',
-      models: [expect.objectContaining({ id: 'mistral-large', internal_id: 'mistral-large' })],
+      api_kinds: ['chat_completions'],
+      client_api: 'chat_completions',
+      reasoning_format: 'mistral-thinking',
+      send_max_completion_tokens: false,
+      models: [
+        expect.objectContaining({ id: 'mistral-large', internal_id: 'mistral-large' }),
+        expect.objectContaining({ id: 'magistral-medium', flags: ['reasoning'] }),
+      ],
     });
-    toValidDefinition(proposal);
+    const saved = toValidDefinition(proposal);
+    expect(getByokPrivateModelRoute(saved, modelById(saved.models, 'mistral-large'))).toMatchObject(
+      { responseTransforms: 'reasoning-content', dropsReasoning: true }
+    );
+    expect(
+      getByokPrivateModelRoute(saved, modelById(saved.models, 'magistral-medium'))
+    ).toMatchObject({ responseTransforms: 'mistral-thinking', dropsReasoning: false });
+  });
+
+  test('proposes the reasoning format of Groq', async () => {
+    const catalog = {
+      groq: {
+        name: 'Groq',
+        npm: '@ai-sdk/groq',
+        models: { 'qwen-4': { id: 'qwen-4', reasoning: true } },
+      },
+    };
+    const proposal = await proposeByokPrivateProviderFromModelsDev(catalog, 'groq', noCatalogIds);
+
+    expect(proposal?.definition).toMatchObject({
+      type: 'standard',
+      base_url: 'https://api.groq.com/openai/v1',
+      api_kinds: ['chat_completions'],
+      reasoning_format: 'reasoning',
+      send_max_completion_tokens: false,
+    });
   });
 
   test.each([
@@ -424,11 +482,13 @@ describe('proposeByokPrivateProviderFromModelsDev', () => {
       if (!proposal) throw new Error('no proposal');
 
       expect(proposal.definition).toMatchObject({
-        type: 'azure',
+        type: 'standard',
         base_url: `https://\${${resourceName}}.openai.azure.com/openai/v1`,
         api_kinds: ['responses', 'chat_completions'],
         client_api: 'responses',
         reasoning_format: 'reasoning-content',
+        // Azure's reasoning models reject `max_tokens`.
+        send_max_completion_tokens: true,
       });
       expect(proposal.definition.models.map(model => model.id)).toEqual(['gpt-6']);
       expect(proposal.credentials_type).toBe('api_key');
@@ -445,7 +505,7 @@ describe('proposeByokPrivateProviderFromModelsDev', () => {
     const { definition } = proposal;
 
     expect(definition).toMatchObject({
-      type: 'openai-compatible',
+      type: 'standard',
       base_url: 'https://ai-gateway.vercel.sh/v1',
       api_kinds: ['chat_completions', 'responses'],
       client_api: 'chat_completions',
@@ -641,13 +701,13 @@ describe('proposeByokPrivateProviderFromModelsDev', () => {
 
 describe('applyModelsDevPlaceholders', () => {
   const proposal = {
-    definition: { type: 'azure', base_url: 'https://${HOST}/v1/${REGION}/${UNSET}', models: [] },
+    definition: { type: 'standard', base_url: 'https://${HOST}/v1/${REGION}/${UNSET}', models: [] },
   };
 
   test('substitutes placeholders in the base URL', () => {
     expect(
       applyModelsDevPlaceholders(proposal, { HOST: ' api.example.com ', REGION: 'eu', UNSET: '' })
-    ).toEqual({ type: 'azure', base_url: 'https://api.example.com/v1/eu/${UNSET}', models: [] });
+    ).toEqual({ type: 'standard', base_url: 'https://api.example.com/v1/eu/${UNSET}', models: [] });
     expect(proposal.definition.base_url).toBe('https://${HOST}/v1/${REGION}/${UNSET}');
   });
 

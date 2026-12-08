@@ -45,7 +45,7 @@ export function CredentialsFields({
 }: {
   value: PrivateProviderCredentialsForm;
   onChange: (update: Partial<PrivateProviderCredentialsForm>) => void;
-  /** The type select, when it is a basic setting. */
+  /** The type select, when the provider type offers a choice. */
   typeSelect?: ReactNode;
   /** Why the credentials must be entered again, when they must. */
   notice?: ReactNode;

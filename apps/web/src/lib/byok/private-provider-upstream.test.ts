@@ -56,14 +56,16 @@ describe('fetchByokPrivateProviderModels', () => {
   const CREDENTIALS = { type: 'api_key', api_key: 'listing-secret' } as const;
   const openAiCompatible = (
     base_url: string
-  ): Extract<ByokPrivateProviderConnection, { type: 'openai-compatible' }> => ({
-    type: 'openai-compatible',
+  ): Extract<ByokPrivateProviderConnection, { type: 'standard' }> => ({
+    type: 'standard',
     credentials_type: 'api_key',
     base_url,
     api_kinds: ['chat_completions'],
     client_api: 'chat_completions',
     reasoning_format: 'reasoning-content',
     send_prompt_cache_key: false,
+    send_max_completion_tokens: false,
+    disable_url_suffix: false,
   });
 
   afterEach(() => {
@@ -273,11 +275,6 @@ describe('fetchByokPrivateProviderModels', () => {
     const urls = mockPages();
     const unlisted: ByokPrivateProviderConnection[] = [
       {
-        ...openAiCompatible('https://acme.openai.azure.com/openai/v1'),
-        type: 'azure',
-        credentials_type: 'api_key',
-      },
-      {
         type: 'vertex',
         credentials_type: 'service_account',
         project: 'my-project',
@@ -285,7 +282,6 @@ describe('fetchByokPrivateProviderModels', () => {
       },
       {
         ...openAiCompatible('https://llm.example.com/v1/chat/completions'),
-        type: 'custom',
         disable_url_suffix: true,
       },
     ];

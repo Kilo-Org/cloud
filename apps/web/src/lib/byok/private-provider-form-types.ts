@@ -60,6 +60,7 @@ export type PrivateProviderForm = {
   client_api: CustomLlmApiKind;
   reasoning_format: ByokPrivateProviderReasoningFormat;
   send_prompt_cache_key: boolean;
+  send_max_completion_tokens: boolean;
   disable_url_suffix: boolean;
   extra_headers: HeaderRow[];
   /** JSON text; empty sets none. */

@@ -180,17 +180,14 @@ const ProposedBaseUrlSchema = z.string();
  * region and Google Cloud project are empty.
  */
 export const ProposedByokPrivateProviderDefinitionSchema = z.discriminatedUnion('type', [
-  connections['openai-compatible']
-    .pick({ type: true, api_kinds: true, client_api: true, reasoning_format: true })
-    .extend({ ...proposedCommon, base_url: ProposedBaseUrlSchema }),
-  connections['anthropic-compatible']
-    .pick({ type: true })
-    .extend({ ...proposedCommon, base_url: ProposedBaseUrlSchema }),
-  connections.mistral
-    .pick({ type: true })
-    .extend({ ...proposedCommon, base_url: ProposedBaseUrlSchema }),
-  connections.azure
-    .pick({ type: true, api_kinds: true, client_api: true, reasoning_format: true })
+  connections.standard
+    .pick({
+      type: true,
+      api_kinds: true,
+      client_api: true,
+      reasoning_format: true,
+      send_max_completion_tokens: true,
+    })
     .extend({ ...proposedCommon, base_url: ProposedBaseUrlSchema }),
   connections.bedrock.pick({ type: true }).extend({ ...proposedCommon, region: z.string() }),
   connections.vertex

@@ -62,42 +62,14 @@ type Candidate = {
   family?: ByokPrivateVertexModelFamily;
 };
 
-type ApiOfSdk = Pick<
-  Extract<ProposedConnection, { type: 'openai-compatible' }>,
-  'api_kinds' | 'client_api'
->;
-
-const CHAT_COMPLETIONS: ApiOfSdk = {
-  api_kinds: ['chat_completions'],
-  client_api: 'chat_completions',
-};
-const RESPONSES: ApiOfSdk = {
-  api_kinds: ['responses', 'chat_completions'],
-  client_api: 'responses',
-};
-const VERCEL_GATEWAY: ApiOfSdk = {
-  api_kinds: ['chat_completions', 'responses'],
-  client_api: 'chat_completions',
-};
+/** The settings of a standard private provider that follow from its AI SDK package. */
+type SdkSettings = Omit<Extract<ProposedConnection, { type: 'standard' }>, 'type' | 'base_url'>;
 
 /** SDKs for the native Gemini API, which the gateway cannot proxy. */
 const NATIVE_GEMINI_SDKS: ReadonlySet<string> = new Set([
   '@ai-sdk/google',
   '@ai-sdk/google-vertex',
 ]);
-
-/** The OpenAI-style APIs an AI SDK package speaks; any other package is taken to speak Chat Completions. */
-function getSdkApis(npm: string | undefined): ApiOfSdk {
-  switch (npm) {
-    case '@ai-sdk/openai':
-    case '@ai-sdk/azure':
-      return RESPONSES;
-    case '@ai-sdk/gateway':
-      return VERCEL_GATEWAY;
-    default:
-      return CHAT_COMPLETIONS;
-  }
-}
 
 /** The documented default API roots of well-known AI SDK packages. */
 const SDK_DEFAULT_BASE_URLS: Readonly<Record<string, string>> = {
@@ -131,12 +103,14 @@ function sdkDefaultBaseUrl(npm: string | undefined, provider: ModelsDevProvider)
 /**
  * Upstreams that speak OpenRouter's reasoning shape, or another than the `reasoning_content` that
  * most OpenAI-compatible upstreams use. `reasoning-details` sends OpenRouter's `reasoning` object
- * as is, which strict upstreams such as OpenAI's and Azure's reject.
+ * as is, which strict upstreams such as OpenAI's and Azure's reject. Mistral's reasoning models
+ * need its thinking format, which the gateway applies only to models with the `reasoning` flag.
  */
 const SDK_REASONING_FORMATS: Readonly<Record<string, ByokPrivateProviderReasoningFormat>> = {
   '@openrouter/ai-sdk-provider': 'reasoning-details',
   '@ai-sdk/gateway': 'reasoning-details',
   '@ai-sdk/groq': 'reasoning',
+  '@ai-sdk/mistral': 'mistral-thinking',
 };
 
 const PROVIDER_REASONING_FORMATS: Readonly<Record<string, ByokPrivateProviderReasoningFormat>> = {
@@ -144,14 +118,44 @@ const PROVIDER_REASONING_FORMATS: Readonly<Record<string, ByokPrivateProviderRea
   groq: 'reasoning',
 };
 
+/**
+ * The APIs an AI SDK package speaks, and the API clients use. OpenAI's and Azure's reasoning models
+ * reject `max_tokens` over Chat Completions. Any other package is taken to speak Chat Completions.
+ */
+function getSdkSettings(providerId: string, npm: string | undefined): SdkSettings {
+  const reasoning_format =
+    (npm && SDK_REASONING_FORMATS[npm]) ||
+    PROVIDER_REASONING_FORMATS[providerId] ||
+    'reasoning-content';
+  const settings = (
+    api_kinds: SdkSettings['api_kinds'],
+    send_max_completion_tokens = false
+  ): SdkSettings => ({
+    api_kinds,
+    client_api: api_kinds[0],
+    reasoning_format,
+    send_max_completion_tokens,
+  });
+  switch (npm) {
+    case '@ai-sdk/anthropic':
+      return settings(['messages']);
+    case '@ai-sdk/openai':
+    case '@ai-sdk/azure':
+      return settings(['responses', 'chat_completions'], true);
+    case '@ai-sdk/gateway':
+      return settings(['chat_completions', 'responses']);
+    default:
+      return settings(['chat_completions']);
+  }
+}
+
 function stripTrailingSlashes(url: string) {
   return url.replace(/\/+$/, '');
 }
 
 /**
- * The private provider a models.dev provider becomes, by the AI SDK package it is served through:
- * Anthropic's and Mistral's become their own types, Azure's an Azure provider, and every other
- * package an OpenAI-compatible one. Null for the native Gemini API, which the gateway cannot proxy.
+ * The standard private provider a models.dev provider becomes, with the APIs and settings of the AI
+ * SDK package it is served through. Null for the native Gemini API, which the gateway cannot proxy.
  */
 function resolveGenericConnection(
   providerId: string,
@@ -159,22 +163,10 @@ function resolveGenericConnection(
 ): ProposedConnection | null {
   const { npm } = provider;
   if (npm && NATIVE_GEMINI_SDKS.has(npm)) return null;
-  const base_url = stripTrailingSlashes(provider.api ?? sdkDefaultBaseUrl(npm, provider) ?? '');
-  switch (npm) {
-    case '@ai-sdk/anthropic':
-      return { type: 'anthropic-compatible', base_url };
-    case '@ai-sdk/mistral':
-      return { type: 'mistral', base_url };
-  }
-  const reasoning_format =
-    (npm && SDK_REASONING_FORMATS[npm]) ||
-    PROVIDER_REASONING_FORMATS[providerId] ||
-    'reasoning-content';
   return {
-    type: npm === '@ai-sdk/azure' ? 'azure' : 'openai-compatible',
-    base_url,
-    ...getSdkApis(npm),
-    reasoning_format,
+    type: 'standard',
+    base_url: stripTrailingSlashes(provider.api ?? sdkDefaultBaseUrl(npm, provider) ?? ''),
+    ...getSdkSettings(providerId, npm),
   };
 }
 
@@ -295,8 +287,8 @@ function collectCandidates(
 
 /**
  * The credentials the provider's API most likely takes, one its type accepts: AWS keys for
- * Bedrock, a service account for Vertex, and the `x-api-key` header that Anthropic's API expects;
- * otherwise a Bearer key.
+ * Bedrock, a service account for Vertex, and the `x-api-key` header that Anthropic's Messages API
+ * expects; otherwise a Bearer key.
  */
 function suggestCredentialsType(
   connection: ProposedConnection
@@ -306,10 +298,8 @@ function suggestCredentialsType(
       return 'aws_bedrock';
     case 'vertex':
       return 'service_account';
-    case 'anthropic-compatible':
-      return 'x-api-key';
-    default:
-      return 'api_key';
+    case 'standard':
+      return connection.api_kinds.includes('messages') ? 'x-api-key' : 'api_key';
   }
 }
 

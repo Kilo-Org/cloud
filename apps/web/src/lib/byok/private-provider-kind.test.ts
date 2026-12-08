@@ -13,7 +13,6 @@ import {
 } from './private-provider-form';
 import {
   PRIVATE_PROVIDER_TYPE_SPECS,
-  applyPrivateProviderType,
   canImportPrivateProviderModels,
   countAdvancedProviderSettings,
   countModelOverrides,
@@ -33,18 +32,14 @@ const MODEL = { id: 'm', internal_id: 'm', context_length: 1000, max_completion_
 
 function formOf(type: PrivateProviderForm['type'], change: Partial<PrivateProviderForm> = {}) {
   return {
-    ...applyPrivateProviderType(
-      {
-        ...toPrivateProviderForm(null),
-        name: 'P',
-        base_url: 'https://api.example.com/v1',
-        region: 'us-east-1',
-        project: 'my-project',
-        location: 'global',
-        models: [toPrivateModelRow(MODEL)],
-      },
-      type
-    ),
+    ...toPrivateProviderForm(null),
+    type,
+    name: 'P',
+    base_url: 'https://api.example.com/v1',
+    region: 'us-east-1',
+    project: 'my-project',
+    location: 'global',
+    models: [toPrivateModelRow(MODEL)],
     ...change,
   };
 }
@@ -56,64 +51,33 @@ describe('PRIVATE_PROVIDER_TYPE_SPECS', () => {
         ByokPrivateProviderConnectionSchemas[type].shape.credentials_type.options
       );
     }
-    expect(PRIVATE_PROVIDER_TYPE_SPECS['anthropic-compatible'].credentialsTypes[0]).toBe(
-      'x-api-key'
-    );
+    expect(PRIVATE_PROVIDER_TYPE_SPECS.standard.credentialsTypes).toEqual([
+      'api_key',
+      'x-api-key',
+      'service_account',
+    ]);
     expect(PRIVATE_PROVIDER_TYPE_SPECS.bedrock.credentialsTypes[0]).toBe('aws_bedrock');
   });
 
   test('labels each type', () => {
     expect(
       ByokPrivateProviderTypeSchema.options.map(type => PRIVATE_PROVIDER_TYPE_SPECS[type].label)
-    ).toEqual([
-      'OpenAI-compatible',
-      'Anthropic-compatible',
-      'Mistral',
-      'Azure OpenAI or Foundry',
-      'Amazon Bedrock',
-      'Google Vertex AI',
-      'Custom',
-    ]);
+    ).toEqual(['OpenAI- or Anthropic-compatible API', 'Amazon Bedrock', 'Google Vertex AI']);
   });
 });
 
 describe('credentialsTypeForType', () => {
   test('keeps a credentials type the type takes, else takes its default', () => {
-    expect(credentialsTypeForType('openai-compatible', 'x-api-key')).toBe('x-api-key');
+    expect(credentialsTypeForType('standard', 'x-api-key')).toBe('x-api-key');
+    expect(credentialsTypeForType('standard', 'aws_bedrock')).toBe('api_key');
     expect(credentialsTypeForType('vertex', 'x-api-key')).toBe('service_account');
     expect(credentialsTypeForType('bedrock', 'api_key')).toBe('api_key');
-    expect(credentialsTypeForType('mistral', 'aws_bedrock')).toBe('api_key');
-  });
-});
-
-describe('applyPrivateProviderType', () => {
-  test('narrows the APIs to the ones the type offers, keeping the client API among them', () => {
-    const custom = formOf('custom', {
-      api_kinds: ['messages', 'responses'],
-      client_api: 'messages',
-    });
-
-    expect(applyPrivateProviderType(custom, 'azure')).toMatchObject({
-      type: 'azure',
-      api_kinds: ['responses'],
-      client_api: 'responses',
-    });
-    expect(
-      applyPrivateProviderType({ ...custom, api_kinds: ['messages'] }, 'openai-compatible')
-    ).toMatchObject({ api_kinds: ['chat_completions'], client_api: 'chat_completions' });
-  });
-
-  test("fills in Mistral's base URL when there is none", () => {
-    expect(applyPrivateProviderType(toPrivateProviderForm(null), 'mistral').base_url).toBe(
-      'https://api.mistral.ai/v1'
-    );
-    expect(formOf('mistral').base_url).toBe('https://api.example.com/v1');
   });
 });
 
 describe('withApiKinds', () => {
   test('keeps the client API one of the supported APIs', () => {
-    const form = formOf('openai-compatible', {
+    const form = formOf('standard', {
       api_kinds: ['chat_completions', 'responses'],
       client_api: 'responses',
     });
@@ -134,63 +98,71 @@ describe('getProviderFieldVisibility', () => {
         apiKinds: visible.apiKinds !== null,
         reasoningFormat: visible.reasoningFormat,
         promptCacheKey: visible.promptCacheKey,
+        maxCompletionTokens: visible.maxCompletionTokens,
         fullRequestUrl: visible.fullRequestUrl,
       })
         .filter(([, value]) => value)
         .map(([key]) => key);
     };
 
-    expect(shown('openai-compatible')).toEqual([
+    expect(shown('standard')).toEqual([
       'baseUrl',
       'apiKinds',
       'reasoningFormat',
       'promptCacheKey',
-    ]);
-    expect(shown('azure')).toEqual(['baseUrl', 'apiKinds', 'reasoningFormat', 'promptCacheKey']);
-    expect(shown('custom')).toEqual([
-      'baseUrl',
-      'apiKinds',
-      'reasoningFormat',
-      'promptCacheKey',
+      'maxCompletionTokens',
       'fullRequestUrl',
     ]);
-    expect(shown('anthropic-compatible')).toEqual(['baseUrl']);
-    expect(shown('mistral')).toEqual(['baseUrl']);
     expect(shown('bedrock')).toEqual(['region']);
     expect(shown('vertex')).toEqual(['vertexLocation']);
   });
 
-  test('offers the API choices of the type', () => {
-    expect(getProviderFieldVisibility(formOf('openai-compatible')).apiKinds).toEqual([
-      'chat_completions',
-      'responses',
-    ]);
-    expect(getProviderFieldVisibility(formOf('custom')).apiKinds).toEqual([
+  test('offers every API to a standard provider', () => {
+    expect(getProviderFieldVisibility(formOf('standard')).apiKinds).toEqual([
       'chat_completions',
       'messages',
       'responses',
     ]);
   });
 
-  test('shows the client API only with a choice, and the reasoning format only for Chat Completions', () => {
-    const one = getProviderFieldVisibility(formOf('openai-compatible'));
-    const both = getProviderFieldVisibility(
-      formOf('openai-compatible', { api_kinds: ['chat_completions', 'responses'] })
-    );
-    const responses = getProviderFieldVisibility(
-      formOf('openai-compatible', { api_kinds: ['responses'], client_api: 'responses' })
-    );
-    const messages = getProviderFieldVisibility(
-      formOf('custom', { api_kinds: ['messages'], client_api: 'messages' })
-    );
+  test('shows the settings of the chosen APIs only', () => {
+    const visibility = (change: Partial<PrivateProviderForm>) => {
+      const visible = getProviderFieldVisibility(formOf('standard', change));
+      return {
+        clientApi: visible.clientApi,
+        reasoningFormat: visible.reasoningFormat,
+        promptCacheKey: visible.promptCacheKey,
+        maxCompletionTokens: visible.maxCompletionTokens,
+      };
+    };
 
-    expect([one.clientApi, both.clientApi]).toEqual([false, true]);
-    expect([one.reasoningFormat, responses.reasoningFormat]).toEqual([true, false]);
-    expect(messages.promptCacheKey).toBe(false);
+    expect(visibility({ api_kinds: ['chat_completions'] })).toEqual({
+      clientApi: false,
+      reasoningFormat: true,
+      promptCacheKey: true,
+      maxCompletionTokens: true,
+    });
+    expect(visibility({ api_kinds: ['responses', 'messages'], client_api: 'responses' })).toEqual({
+      clientApi: true,
+      reasoningFormat: false,
+      promptCacheKey: true,
+      maxCompletionTokens: false,
+    });
+    expect(visibility({ api_kinds: ['messages'], client_api: 'messages' })).toEqual({
+      clientApi: false,
+      reasoningFormat: false,
+      promptCacheKey: false,
+      maxCompletionTokens: false,
+    });
   });
 
   test('offers a credentials type choice only where there is one', () => {
-    expect(getProviderFieldVisibility(formOf('mistral')).credentialsTypes).toBeNull();
+    expect(getProviderFieldVisibility(formOf('vertex')).credentialsTypes).toBeNull();
+    expect(getProviderFieldVisibility(formOf('standard')).credentialsTypes).toEqual([
+      'api_key',
+      'x-api-key',
+      'service_account',
+    ]);
     expect(getProviderFieldVisibility(formOf('bedrock')).credentialsTypes).toEqual([
       'aws_bedrock',
       'api_key',
@@ -198,14 +170,24 @@ describe('getProviderFieldVisibility', () => {
   });
 
   test('names the extra headers that mean something to the models', () => {
-    const anthropic = getProviderFieldVisibility(formOf('anthropic-compatible')).extraHeaderNames;
+    const anthropic = getProviderFieldVisibility(
+      formOf('standard', { api_kinds: ['messages'], client_api: 'messages' })
+    ).extraHeaderNames;
+    const bedrock = getProviderFieldVisibility(
+      formOf('bedrock', {
+        models: [toPrivateModelRow({ ...MODEL, endpoint: 'runtime-anthropic' })],
+      })
+    ).extraHeaderNames;
     const vertex = getProviderFieldVisibility(
       formOf('vertex', { models: [toPrivateModelRow({ ...MODEL, family: 'claude' })] })
     ).extraHeaderNames;
 
     expect(anthropic).toContain('anthropic-beta');
     expect(anthropic).not.toContain('openai-beta');
-    expect(anthropic).not.toContain('x-goog-user-project');
+    // A standard provider may be a Google Cloud API; Bedrock is not.
+    expect(anthropic).toContain('x-goog-user-project');
+    expect(bedrock).toContain('anthropic-beta');
+    expect(bedrock).not.toContain('x-goog-user-project');
     expect(vertex).toEqual(expect.arrayContaining(['anthropic-beta', 'x-goog-user-project']));
     expect(vertex).not.toContain('openai-beta');
   });
@@ -220,9 +202,15 @@ describe('importing models', () => {
   };
 
   test('is offered exactly where the provider can list its models', () => {
+    const azureLike = formOf('standard', {
+      base_url: 'https://acme.openai.azure.com/openai/v1?api-version=preview',
+      api_kinds: ['responses', 'chat_completions'],
+      client_api: 'responses',
+    });
     const forms = [
       ...ByokPrivateProviderTypeSchema.options.map(type => formOf(type)),
-      formOf('custom', { disable_url_suffix: true }),
+      formOf('standard', { disable_url_suffix: true }),
+      azureLike,
     ];
 
     for (const form of forms) {
@@ -234,9 +222,10 @@ describe('importing models', () => {
         canImportPrivateProviderModels(form)
       );
     }
-    expect(canImportPrivateProviderModels(formOf('azure'))).toBe(false);
+    expect(canImportPrivateProviderModels(formOf('standard'))).toBe(true);
+    expect(canImportPrivateProviderModels(azureLike)).toBe(true);
     expect(canImportPrivateProviderModels(formOf('vertex'))).toBe(false);
-    expect(canImportPrivateProviderModels(formOf('custom', { disable_url_suffix: true }))).toBe(
+    expect(canImportPrivateProviderModels(formOf('standard', { disable_url_suffix: true }))).toBe(
       false
     );
     expect(canImportPrivateProviderModels(formOf('bedrock'))).toBe(true);
@@ -260,8 +249,9 @@ describe('model defaults', () => {
   test('serves a model over the API of its type, endpoint or family', () => {
     const row = (change: object) => ({ ...toPrivateModelRow(MODEL), ...change });
 
-    expect(getModelApiKinds(row({}), formOf('anthropic-compatible'))).toEqual(['messages']);
-    expect(getModelApiKinds(row({}), formOf('mistral'))).toEqual(['chat_completions']);
+    expect(
+      getModelApiKinds(row({}), formOf('standard', { api_kinds: ['messages', 'responses'] }))
+    ).toEqual(['messages', 'responses']);
     expect(getModelApiKinds(row({ endpoint: 'mantle-openai' }), formOf('bedrock'))).toEqual([
       'responses',
     ]);
@@ -298,7 +288,7 @@ describe('getModelFieldVisibility', () => {
       endpoint: false,
       family: true,
     });
-    expect(getModelFieldVisibility(row, formOf('openai-compatible'))).toMatchObject({
+    expect(getModelFieldVisibility(row, formOf('standard'))).toMatchObject({
       endpoint: false,
       family: false,
       reasoningOptions: false,
@@ -310,32 +300,49 @@ describe('getModelFieldVisibility', () => {
     const reasoning = toPrivateModelRow({ ...MODEL, flags: ['reasoning'] });
     const mapped = { ...toPrivateModelRow(MODEL), reasoning_effort_map: [] };
 
-    expect(getModelFieldVisibility(reasoning, formOf('custom'))).toMatchObject({
+    expect(getModelFieldVisibility(reasoning, formOf('standard'))).toMatchObject({
       reasoningOptions: true,
       reasoningEffortMap: true,
     });
-    expect(getModelFieldVisibility(mapped, formOf('custom')).reasoningEffortMap).toBe(true);
+    expect(getModelFieldVisibility(mapped, formOf('standard')).reasoningEffortMap).toBe(true);
   });
 });
 
 describe('counting settings', () => {
   test('counts the advanced provider settings that apply and differ from their defaults', () => {
-    expect(countAdvancedProviderSettings(formOf('openai-compatible'))).toBe(0);
+    expect(countAdvancedProviderSettings(formOf('standard'))).toBe(0);
     expect(
       countAdvancedProviderSettings(
-        formOf('openai-compatible', {
+        formOf('standard', {
           api_kinds: ['chat_completions', 'responses'],
           client_api: 'responses',
           reasoning_format: 'reasoning',
           send_prompt_cache_key: true,
+          send_max_completion_tokens: true,
+          disable_url_suffix: true,
           extra_body: '{}',
         })
       )
-    ).toBe(4);
+    ).toBe(6);
+    expect(
+      countAdvancedProviderSettings(
+        formOf('standard', {
+          api_kinds: ['messages'],
+          client_api: 'messages',
+          reasoning_format: 'reasoning',
+          send_max_completion_tokens: true,
+        })
+      )
+    ).toBe(0);
     // Hidden settings do not count.
     expect(
       countAdvancedProviderSettings(
-        formOf('bedrock', { reasoning_format: 'reasoning', send_prompt_cache_key: true })
+        formOf('bedrock', {
+          reasoning_format: 'reasoning',
+          send_prompt_cache_key: true,
+          send_max_completion_tokens: true,
+          disable_url_suffix: true,
+        })
       )
     ).toBe(0);
   });

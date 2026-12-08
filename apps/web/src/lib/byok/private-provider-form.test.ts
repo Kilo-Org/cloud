@@ -31,7 +31,6 @@ import {
   toPrivateModelRow,
   type PrivateProviderForm,
 } from './private-provider-form';
-import { applyPrivateProviderType } from './private-provider-kind';
 
 const MODEL = {
   id: 'my-model',
@@ -40,17 +39,23 @@ const MODEL = {
   max_completion_tokens: 8000,
 };
 
-const OPENAI_COMPATIBLE = {
-  type: 'openai-compatible',
+const STANDARD = {
+  type: 'standard',
   credentials_type: 'api_key',
   name: 'Gateway',
   base_url: 'https://api.example.com/v1',
   api_kinds: ['chat_completions'],
   client_api: 'chat_completions',
+  disable_url_suffix: false,
   reasoning_format: 'reasoning-content',
   send_prompt_cache_key: false,
+  send_max_completion_tokens: false,
   models: [MODEL],
 } as const satisfies ByokPrivateProviderDefinition;
+
+function withType(form: PrivateProviderForm, type: PrivateProviderForm['type']) {
+  return { ...form, type };
+}
 
 function build(form: PrivateProviderForm, credentialsType = 'api_key' as const) {
   return buildPrivateProviderDefinition(form, credentialsType);
@@ -69,19 +74,21 @@ function filledForm(): PrivateProviderForm {
     client_api: 'responses',
     reasoning_format: 'reasoning',
     send_prompt_cache_key: true,
+    send_max_completion_tokens: true,
     disable_url_suffix: false,
     models: [toPrivateModelRow({ ...MODEL, internal_id: 'my-model' })],
   };
 }
 
 describe('toPrivateProviderForm', () => {
-  test('starts a new provider as OpenAI-compatible Chat Completions', () => {
+  test('starts a new provider as a standard Chat Completions provider', () => {
     expect(toPrivateProviderForm(null)).toMatchObject({
-      type: 'openai-compatible',
+      type: 'standard',
       api_kinds: ['chat_completions'],
       client_api: 'chat_completions',
       reasoning_format: 'reasoning-content',
       send_prompt_cache_key: false,
+      send_max_completion_tokens: false,
       disable_url_suffix: false,
     });
   });
@@ -89,33 +96,30 @@ describe('toPrivateProviderForm', () => {
   test('round-trips a stored definition of each shape', () => {
     const definitions: ByokPrivateProviderDefinition[] = [
       {
-        ...OPENAI_COMPATIBLE,
+        ...STANDARD,
         api_kinds: ['chat_completions', 'responses'],
         client_api: 'responses',
       },
-      { ...OPENAI_COMPATIBLE, type: 'azure', send_prompt_cache_key: true },
       {
-        ...OPENAI_COMPATIBLE,
-        type: 'custom',
+        ...STANDARD,
+        base_url: 'https://acme.openai.azure.com/openai/v1?api-version=preview',
+        send_prompt_cache_key: true,
+        send_max_completion_tokens: true,
+      },
+      { ...STANDARD, reasoning_format: 'mistral-thinking' },
+      {
+        ...STANDARD,
         credentials_type: 'service_account',
         api_kinds: ['messages'],
         client_api: 'messages',
-        reasoning_format: 'reasoning-details',
         disable_url_suffix: true,
       },
       {
-        type: 'anthropic-compatible',
+        ...STANDARD,
         credentials_type: 'x-api-key',
-        name: 'A',
-        base_url: 'https://a.example/v1',
-        models: [MODEL],
-      },
-      {
-        type: 'mistral',
-        credentials_type: 'api_key',
-        name: 'M',
-        base_url: 'https://api.mistral.ai/v1',
-        models: [MODEL],
+        api_kinds: ['messages', 'responses'],
+        client_api: 'messages',
+        send_prompt_cache_key: true,
       },
       {
         type: 'bedrock',
@@ -154,45 +158,32 @@ describe('buildPrivateProviderDefinition', () => {
       models: [toPrivateModelRow(MODEL)],
     };
 
-    expect(build(form)).toEqual({ success: true, data: OPENAI_COMPATIBLE });
+    expect(build(form)).toEqual({ success: true, data: STANDARD });
   });
 
   test.each(ByokPrivateProviderTypeSchema.options)(
     'saves only the connection settings of a %s provider',
     type => {
-      const form = applyPrivateProviderType(filledForm(), type);
+      const form = withType(filledForm(), type);
       const credentialsType = {
-        'openai-compatible': 'api_key',
-        'anthropic-compatible': 'x-api-key',
-        mistral: 'api_key',
-        azure: 'api_key',
+        standard: 'api_key',
         bedrock: 'aws_bedrock',
         vertex: 'service_account',
-        custom: 'api_key',
       } as const;
 
       const result = buildPrivateProviderDefinition(form, credentialsType[type]);
 
       if (!result.success) throw new Error(result.errors.join('\n'));
       const keys = {
-        'openai-compatible': [
+        standard: [
           'base_url',
           'api_kinds',
           'client_api',
-          'reasoning_format',
-          'send_prompt_cache_key',
-        ],
-        azure: ['base_url', 'api_kinds', 'client_api', 'reasoning_format', 'send_prompt_cache_key'],
-        custom: [
-          'base_url',
-          'api_kinds',
-          'client_api',
-          'reasoning_format',
-          'send_prompt_cache_key',
           'disable_url_suffix',
+          'reasoning_format',
+          'send_prompt_cache_key',
+          'send_max_completion_tokens',
         ],
-        'anthropic-compatible': ['base_url'],
-        mistral: ['base_url'],
         bedrock: ['region'],
         vertex: ['project', 'location'],
       }[type];
@@ -206,16 +197,6 @@ describe('buildPrivateProviderDefinition', () => {
     }
   );
 
-  test('keeps the settings of other types in the form, so switching back restores them', () => {
-    const form = filledForm();
-    const roundTrip = applyPrivateProviderType(
-      applyPrivateProviderType(form, 'bedrock'),
-      'openai-compatible'
-    );
-
-    expect(roundTrip).toEqual(form);
-  });
-
   test('saves the default of settings the chosen APIs do not use', () => {
     const responsesOnly = build({
       ...filledForm(),
@@ -226,18 +207,28 @@ describe('buildPrivateProviderDefinition', () => {
       api_kinds: ['responses'],
       // The client API only shows when there is a choice.
       client_api: 'responses',
-      reasoning_format: 'reasoning-details',
+      reasoning_format: 'reasoning-content',
       send_prompt_cache_key: true,
+      send_max_completion_tokens: false,
     });
 
     const messagesOnly = build({
-      ...applyPrivateProviderType(filledForm(), 'custom'),
+      ...filledForm(),
       api_kinds: ['messages'],
       client_api: 'messages',
     });
     expect(messagesOnly.success && messagesOnly.data).toMatchObject({
-      reasoning_format: 'reasoning-details',
+      reasoning_format: 'reasoning-content',
       send_prompt_cache_key: false,
+      send_max_completion_tokens: false,
+    });
+
+    const chatCompletions = build({ ...filledForm(), api_kinds: ['chat_completions'] });
+    expect(chatCompletions.success && chatCompletions.data).toMatchObject({
+      client_api: 'chat_completions',
+      reasoning_format: 'reasoning',
+      send_prompt_cache_key: true,
+      send_max_completion_tokens: true,
     });
   });
 
@@ -254,14 +245,8 @@ describe('buildPrivateProviderDefinition', () => {
     ];
     const form = { ...filledForm(), models };
 
-    const bedrock = buildPrivateProviderDefinition(
-      applyPrivateProviderType(form, 'bedrock'),
-      'aws_bedrock'
-    );
-    const vertex = buildPrivateProviderDefinition(
-      applyPrivateProviderType(form, 'vertex'),
-      'service_account'
-    );
+    const bedrock = buildPrivateProviderDefinition(withType(form, 'bedrock'), 'aws_bedrock');
+    const vertex = buildPrivateProviderDefinition(withType(form, 'vertex'), 'service_account');
 
     expect(
       bedrock.success && bedrock.data.models.map(model => 'endpoint' in model && model.endpoint)
@@ -272,10 +257,7 @@ describe('buildPrivateProviderDefinition', () => {
   });
 
   test('rejects a credentials type the provider type does not take', () => {
-    const result = buildPrivateProviderDefinition(
-      applyPrivateProviderType(filledForm(), 'vertex'),
-      'api_key'
-    );
+    const result = buildPrivateProviderDefinition(withType(filledForm(), 'vertex'), 'api_key');
 
     expect(!result.success && result.errors).toEqual([
       expect.stringMatching(/^Credentials type: /),
@@ -306,11 +288,11 @@ describe('buildPrivateProviderDefinition', () => {
 
   test('names the location settings of Bedrock and Vertex AI', () => {
     const bedrock = buildPrivateProviderDefinition(
-      { ...applyPrivateProviderType(filledForm(), 'bedrock'), region: 'nowhere' },
+      { ...withType(filledForm(), 'bedrock'), region: 'nowhere' },
       'aws_bedrock'
     );
     const vertex = buildPrivateProviderDefinition(
-      { ...applyPrivateProviderType(filledForm(), 'vertex'), project: '', location: 'mars' },
+      { ...withType(filledForm(), 'vertex'), project: '', location: 'mars' },
       'service_account'
     );
 
@@ -328,7 +310,7 @@ describe('buildPrivateProviderConnection', () => {
   test('builds the connection a model import needs, without models', () => {
     expect(
       buildPrivateProviderConnection(
-        { ...applyPrivateProviderType(filledForm(), 'bedrock'), models: [] },
+        { ...withType(filledForm(), 'bedrock'), models: [] },
         'api_key'
       )
     ).toEqual({
@@ -368,8 +350,7 @@ describe('credentials type', () => {
 
 describe('request options', () => {
   const provider = {
-    ...OPENAI_COMPATIBLE,
-    type: 'custom' as const,
+    ...STANDARD,
     base_url: 'https://x.openai.azure.com/openai/deployments/gpt/chat/completions?api-version=1',
     disable_url_suffix: false,
   };
@@ -1053,12 +1034,13 @@ describe('applyModelsDevProposal', () => {
     location: '',
   };
   const openRouter = {
-    type: 'openai-compatible' as const,
+    type: 'standard' as const,
     name: 'OpenRouter',
     base_url: 'https://openrouter.ai/api/v1',
     api_kinds: ['chat_completions' as const],
     client_api: 'chat_completions' as const,
     reasoning_format: 'reasoning-details' as const,
+    send_max_completion_tokens: false,
   };
 
   test('sets the type and settings, and adds the models with their endpoints', () => {
@@ -1097,17 +1079,36 @@ describe('applyModelsDevProposal', () => {
     );
   });
 
-  test('sets the APIs and reasoning format of an OpenAI-compatible proposal', () => {
-    const form = { ...filledForm(), models: [] };
+  test('sets the APIs and request format settings of a standard proposal', () => {
+    const form = { ...filledForm(), disable_url_suffix: true, models: [] };
 
     expect(applyModelsDevProposal(form, openRouter, [])).toMatchObject({
-      type: 'openai-compatible',
+      type: 'standard',
       base_url: 'https://openrouter.ai/api/v1',
       api_kinds: ['chat_completions'],
       client_api: 'chat_completions',
       reasoning_format: 'reasoning-details',
+      send_max_completion_tokens: false,
+      // A proposed base URL is an API root.
+      disable_url_suffix: false,
       // Not stated by the proposal.
       send_prompt_cache_key: true,
+    });
+    expect(
+      applyModelsDevProposal(
+        form,
+        {
+          ...openRouter,
+          api_kinds: ['responses', 'chat_completions'],
+          client_api: 'responses',
+          send_max_completion_tokens: true,
+        },
+        []
+      )
+    ).toMatchObject({
+      api_kinds: ['responses', 'chat_completions'],
+      client_api: 'responses',
+      send_max_completion_tokens: true,
     });
   });
 

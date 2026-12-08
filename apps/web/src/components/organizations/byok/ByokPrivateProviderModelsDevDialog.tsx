@@ -144,7 +144,7 @@ function ProviderStep({
 function ConnectionValue({ proposed, current }: { proposed: string; current: string }) {
   const value = proposed.trim() || current.trim();
   return value ? (
-    <dd className="font-mono text-xs break-all">{value}</dd>
+    <dd className="font-mono text-xs wrap-anywhere">{value}</dd>
   ) : (
     <dd className="text-muted-foreground">Not known; enter it in the form after applying</dd>
   );
@@ -195,6 +195,10 @@ function SettingsPreview({
             <>
               <dt className="text-muted-foreground">Reasoning format</dt>
               <dd>{PRIVATE_PROVIDER_REASONING_FORMAT_LABELS[definition.reasoning_format]}</dd>
+              <dt className="text-muted-foreground">Output limit field</dt>
+              <dd className="font-mono text-xs">
+                {definition.send_max_completion_tokens ? 'max_completion_tokens' : 'max_tokens'}
+              </dd>
             </>
           ) : null}
         </>

@@ -78,8 +78,8 @@ type DefinitionOf<T extends ByokPrivateProviderDefinition['type']> = Extract<
   { type: T }
 >;
 
-const DEFINITION: DefinitionOf<'openai-compatible'> = {
-  type: 'openai-compatible',
+const DEFINITION: DefinitionOf<'standard'> = {
+  type: 'standard',
   credentials_type: 'api_key',
   name: 'Internal gateway',
   base_url: 'https://llm.example.com/v1',
@@ -87,6 +87,8 @@ const DEFINITION: DefinitionOf<'openai-compatible'> = {
   client_api: 'chat_completions',
   reasoning_format: 'reasoning-details',
   send_prompt_cache_key: false,
+  send_max_completion_tokens: false,
+  disable_url_suffix: false,
   models: [
     {
       id: 'my-model',
@@ -533,9 +535,7 @@ describe('BYOK private providers', () => {
           definition,
         });
 
-      await expect(
-        update({ ...DEFINITION, type: 'azure', credentials_type: 'api_key' })
-      ).rejects.toMatchObject({
+      await expect(update({ ...BEDROCK, credentials_type: 'api_key' })).rejects.toMatchObject({
         code: 'BAD_REQUEST',
         message: 'Enter the credentials again to change the provider type',
       });
@@ -992,9 +992,13 @@ describe('BYOK private providers', () => {
       expect(proposal).toEqual({
         credentials_type: 'x-api-key',
         definition: {
-          type: 'anthropic-compatible',
+          type: 'standard',
           name: 'Anthropic',
           base_url: 'https://api.anthropic.com/v1',
+          api_kinds: ['messages'],
+          client_api: 'messages',
+          reasoning_format: 'reasoning-content',
+          send_max_completion_tokens: false,
           models: [
             {
               id: 'claude-sonnet-5',
@@ -1294,7 +1298,7 @@ describe('BYOK private providers', () => {
       expect(body).toMatchObject({
         model: 'Org/My-Model',
         messages: [{ role: 'user', content: 'Say hi' }],
-        max_completion_tokens: 256,
+        max_tokens: 256,
       });
       // Transformed like a gateway request to the private provider.
       expect(body).not.toHaveProperty('user');
@@ -1313,23 +1317,25 @@ describe('BYOK private providers', () => {
       expect(bodyOf(upstream.calls[0]).prompt_cache_key).toEqual(expect.any(String));
     });
 
-    test('sends max_completion_tokens to OpenAI-compatible providers only, as gateway requests do', async () => {
-      const custom = await createPrivateProvider({
-        ...DEFINITION,
-        type: 'custom',
-        disable_url_suffix: false,
-      });
-      const upstream = mockUpstream(() => Response.json({ choices: [] }));
-      restoreFetch = upstream.restore;
-      const caller = await createCallerForUser(owner.id);
+    test.each([
+      [false, 'max_tokens', 'max_completion_tokens'],
+      [true, 'max_completion_tokens', 'max_tokens'],
+    ] as const)(
+      'with send_max_completion_tokens %s, sends the output limit as %s, as gateway requests do',
+      async (send_max_completion_tokens, sent, omitted) => {
+        const created = await createPrivateProvider({ ...DEFINITION, send_max_completion_tokens });
+        const upstream = mockUpstream(() => Response.json({ choices: [] }));
+        restoreFetch = upstream.restore;
+        const caller = await createCallerForUser(owner.id);
 
-      await expect(
-        caller.byok.testApiKey({ organizationId: organization.id, id: custom.id })
-      ).resolves.toMatchObject({ outcome: 'ok' });
-      expect(upstream.calls).toHaveLength(1);
-      expect(bodyOf(upstream.calls[0])).toMatchObject({ max_tokens: 256 });
-      expect(bodyOf(upstream.calls[0])).not.toHaveProperty('max_completion_tokens');
-    });
+        await expect(
+          caller.byok.testApiKey({ organizationId: organization.id, id: created.id })
+        ).resolves.toMatchObject({ outcome: 'ok' });
+        expect(upstream.calls).toHaveLength(1);
+        expect(bodyOf(upstream.calls[0])).toMatchObject({ [sent]: 256 });
+        expect(bodyOf(upstream.calls[0])).not.toHaveProperty(omitted);
+      }
+    );
 
     test.each([
       ['reasoning-content', { reasoning_effort: 'low' }],
@@ -1386,10 +1392,11 @@ describe('BYOK private providers', () => {
 
     test('sends a Messages request to a chosen model', async () => {
       const created = await createPrivateProvider({
-        type: 'anthropic-compatible',
-        credentials_type: 'api_key',
+        ...DEFINITION,
         name: 'Anthropic gateway',
         base_url: 'https://llm.example.com/models',
+        api_kinds: ['messages'],
+        client_api: 'messages',
         models: [
           ...DEFINITION.models,
           {

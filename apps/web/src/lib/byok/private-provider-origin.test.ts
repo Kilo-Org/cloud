@@ -24,8 +24,8 @@ const BEDROCK: ByokPrivateProviderDefinition = {
   ],
 };
 
-const OPENAI: Extract<ByokPrivateProviderDefinition, { type: 'openai-compatible' }> = {
-  type: 'openai-compatible',
+const OPENAI: Extract<ByokPrivateProviderDefinition, { type: 'standard' }> = {
+  type: 'standard',
   credentials_type: 'api_key',
   name: 'Gateway',
   base_url: 'https://llm.example.com/v1',
@@ -33,6 +33,8 @@ const OPENAI: Extract<ByokPrivateProviderDefinition, { type: 'openai-compatible'
   client_api: 'chat_completions',
   reasoning_format: 'reasoning-content',
   send_prompt_cache_key: false,
+  send_max_completion_tokens: false,
+  disable_url_suffix: false,
   models: [model],
 };
 
@@ -105,13 +107,7 @@ describe('findPrivateProviderCredentialsChange', () => {
   });
 
   it('needs new credentials for another provider or credentials type', () => {
-    expect(
-      findPrivateProviderCredentialsChange(OPENAI, {
-        ...OPENAI,
-        type: 'azure',
-        credentials_type: 'api_key',
-      })
-    ).toBe('type');
+    expect(findPrivateProviderCredentialsChange(OPENAI, BEDROCK)).toBe('type');
     expect(
       findPrivateProviderCredentialsChange(OPENAI, { ...OPENAI, credentials_type: 'x-api-key' })
     ).toBe('credentials_type');

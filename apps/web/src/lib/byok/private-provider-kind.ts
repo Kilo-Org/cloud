@@ -1,6 +1,7 @@
 import {
   BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES,
   ByokPrivateProviderConnectionSchemas,
+  CustomLlmApiKindSchema,
   ByokPrivateProviderTypeSchema,
   type ByokPrivateBedrockEndpoint,
   type ByokPrivateProviderCredentialsType,
@@ -18,10 +19,6 @@ type PrivateProviderTypeSpec = {
   label: string;
   /** The credentials types the type takes; the first is the default. */
   credentialsTypes: readonly ByokPrivateProviderCredentialsType[];
-  /** The APIs the user chooses the supported ones from; empty when the type decides them. */
-  apiKinds: readonly CustomLlmApiKind[];
-  /** The base URL a new provider of the type starts with, where there is one obvious one. */
-  defaultBaseUrl: string | null;
 };
 
 function credentialsTypes(type: ByokPrivateProviderType) {
@@ -29,48 +26,12 @@ function credentialsTypes(type: ByokPrivateProviderType) {
 }
 
 export const PRIVATE_PROVIDER_TYPE_SPECS = {
-  'openai-compatible': {
-    label: 'OpenAI-compatible',
-    credentialsTypes: credentialsTypes('openai-compatible'),
-    apiKinds: ['chat_completions', 'responses'],
-    defaultBaseUrl: null,
+  standard: {
+    label: 'OpenAI- or Anthropic-compatible API',
+    credentialsTypes: credentialsTypes('standard'),
   },
-  'anthropic-compatible': {
-    label: 'Anthropic-compatible',
-    credentialsTypes: credentialsTypes('anthropic-compatible'),
-    apiKinds: [],
-    defaultBaseUrl: null,
-  },
-  mistral: {
-    label: 'Mistral',
-    credentialsTypes: credentialsTypes('mistral'),
-    apiKinds: [],
-    defaultBaseUrl: 'https://api.mistral.ai/v1',
-  },
-  azure: {
-    label: 'Azure OpenAI or Foundry',
-    credentialsTypes: credentialsTypes('azure'),
-    apiKinds: ['chat_completions', 'responses'],
-    defaultBaseUrl: null,
-  },
-  bedrock: {
-    label: 'Amazon Bedrock',
-    credentialsTypes: credentialsTypes('bedrock'),
-    apiKinds: [],
-    defaultBaseUrl: null,
-  },
-  vertex: {
-    label: 'Google Vertex AI',
-    credentialsTypes: credentialsTypes('vertex'),
-    apiKinds: [],
-    defaultBaseUrl: null,
-  },
-  custom: {
-    label: 'Custom',
-    credentialsTypes: credentialsTypes('custom'),
-    apiKinds: ['chat_completions', 'messages', 'responses'],
-    defaultBaseUrl: null,
-  },
+  bedrock: { label: 'Amazon Bedrock', credentialsTypes: credentialsTypes('bedrock') },
+  vertex: { label: 'Google Vertex AI', credentialsTypes: credentialsTypes('vertex') },
 } as const satisfies Record<ByokPrivateProviderType, PrivateProviderTypeSpec>;
 
 export const PRIVATE_PROVIDER_BEDROCK_ENDPOINT_LABELS = {
@@ -143,32 +104,6 @@ export function hasVertexMistralInGlobalLocation(form: PrivateProviderForm): boo
   );
 }
 
-/** The types whose connection is a base URL with a chosen set of OpenAI-style APIs. */
-function hasStandardFormat(type: ByokPrivateProviderType): boolean {
-  return type === 'openai-compatible' || type === 'azure' || type === 'custom';
-}
-
-/**
- * Switches the form to a type. Every connection setting stays, so switching back keeps it; the
- * supported APIs are narrowed to the ones the type offers, and an empty base URL takes the type's
- * default.
- */
-export function applyPrivateProviderType(
-  form: PrivateProviderForm,
-  type: ByokPrivateProviderType
-): PrivateProviderForm {
-  const spec = PRIVATE_PROVIDER_TYPE_SPECS[type];
-  const next: PrivateProviderForm = {
-    ...form,
-    type,
-    base_url: form.base_url.trim() === '' ? (spec.defaultBaseUrl ?? '') : form.base_url,
-  };
-  if (spec.apiKinds.length === 0) return next;
-  const offered: readonly CustomLlmApiKind[] = spec.apiKinds;
-  const kept = form.api_kinds.filter(apiKind => offered.includes(apiKind));
-  return withApiKinds(next, kept.length > 0 ? kept : [offered[0]]);
-}
-
 /** The credentials type of a type's form: the current one when the type takes it, else its default. */
 export function credentialsTypeForType(
   type: ByokPrivateProviderType,
@@ -194,14 +129,8 @@ export function getModelApiKinds(
   form: Pick<PrivateProviderForm, 'type' | 'api_kinds'>
 ): CustomLlmApiKind[] {
   switch (form.type) {
-    case 'openai-compatible':
-    case 'azure':
-    case 'custom':
+    case 'standard':
       return form.api_kinds;
-    case 'anthropic-compatible':
-      return ['messages'];
-    case 'mistral':
-      return ['chat_completions'];
     case 'bedrock':
       return [BEDROCK_ENDPOINT_API_KINDS[getModelBedrockEndpoint(row)]];
     case 'vertex':
@@ -209,7 +138,7 @@ export function getModelApiKinds(
   }
 }
 
-/** The extra headers that mean something to these APIs. */
+/** The extra headers that mean something to these APIs; Bedrock is no Google Cloud API. */
 export function getExtraHeaderNames(
   type: ByokPrivateProviderType,
   apiKinds: readonly CustomLlmApiKind[]
@@ -217,27 +146,25 @@ export function getExtraHeaderNames(
   return BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES.filter(name => {
     if (name.startsWith('openai-')) return apiKinds.some(apiKind => apiKind !== 'messages');
     if (name.startsWith('anthropic-')) return apiKinds.includes('messages');
-    if (name === 'x-goog-user-project') return type === 'vertex' || type === 'custom';
+    if (name === 'x-goog-user-project') return type !== 'bedrock';
     return true;
   });
 }
 
 /**
- * Whether the provider can list its models (`getByokPrivateProviderModelsUrl`): Azure lists its
- * base catalog rather than the resource's deployments, Vertex AI has no such list, and a full
- * request URL is no API root.
+ * Whether the provider can list its models, as `getByokPrivateProviderModelsUrl` decides for a
+ * complete connection: Vertex AI has no such list, and a full request URL is no API root.
  */
 export function canImportPrivateProviderModels(
   form: Pick<PrivateProviderForm, 'type' | 'disable_url_suffix'>
 ): boolean {
   switch (form.type) {
-    case 'azure':
+    case 'standard':
+      return !form.disable_url_suffix;
+    case 'bedrock':
+      return true;
     case 'vertex':
       return false;
-    case 'custom':
-      return !form.disable_url_suffix;
-    default:
-      return true;
   }
 }
 
@@ -253,29 +180,35 @@ export type ProviderFieldVisibility = {
   clientApi: boolean;
   reasoningFormat: boolean;
   promptCacheKey: boolean;
+  maxCompletionTokens: boolean;
   fullRequestUrl: boolean;
   importModels: boolean;
   reasoningEffortMap: boolean;
   extraHeaderNames: string[];
 };
 
-/** Which private provider settings apply to the form's type and settings; the others are hidden. */
+/**
+ * Which private provider settings apply to the form's type and settings; the others are hidden,
+ * and `buildPrivateProviderDefinition` saves them as their defaults.
+ */
 export function getProviderFieldVisibility(form: PrivateProviderForm): ProviderFieldVisibility {
   const spec = PRIVATE_PROVIDER_TYPE_SPECS[form.type];
-  const standard = hasStandardFormat(form.type);
+  const standard = form.type === 'standard';
+  const chatCompletions = standard && form.api_kinds.includes('chat_completions');
   const apiKinds = standard
     ? form.api_kinds
     : [...new Set(form.models.flatMap(row => getModelApiKinds(row, form)))];
   return {
-    baseUrl: form.type !== 'bedrock' && form.type !== 'vertex',
+    baseUrl: standard,
     region: form.type === 'bedrock',
     vertexLocation: form.type === 'vertex',
-    apiKinds: spec.apiKinds.length > 0 ? spec.apiKinds : null,
+    apiKinds: standard ? CustomLlmApiKindSchema.options : null,
     credentialsTypes: spec.credentialsTypes.length > 1 ? spec.credentialsTypes : null,
     clientApi: standard && form.api_kinds.length > 1,
-    reasoningFormat: standard && form.api_kinds.includes('chat_completions'),
+    reasoningFormat: chatCompletions,
     promptCacheKey: standard && sendsPromptCacheKeyOver(form.api_kinds),
-    fullRequestUrl: form.type === 'custom',
+    maxCompletionTokens: chatCompletions,
+    fullRequestUrl: standard,
     importModels: canImportPrivateProviderModels(form),
     reasoningEffortMap:
       form.reasoning_effort_map.length > 0 ||
@@ -299,6 +232,7 @@ export function countAdvancedProviderSettings(form: PrivateProviderForm): number
     visible.clientApi && form.client_api !== form.api_kinds[0],
     visible.reasoningFormat && form.reasoning_format !== DEFAULT_PRIVATE_PROVIDER_REASONING_FORMAT,
     visible.promptCacheKey && form.send_prompt_cache_key,
+    visible.maxCompletionTokens && form.send_max_completion_tokens,
     visible.fullRequestUrl && form.disable_url_suffix,
     form.extra_headers.length > 0,
     form.extra_body.trim() !== '',

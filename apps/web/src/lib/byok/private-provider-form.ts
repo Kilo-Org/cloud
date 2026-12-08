@@ -166,7 +166,7 @@ export function toPrivateProviderForm(
   definition: ByokPrivateProviderDefinition | null
 ): PrivateProviderForm {
   const empty: PrivateProviderForm = {
-    type: 'openai-compatible',
+    type: 'standard',
     name: '',
     base_url: '',
     region: '',
@@ -174,10 +174,11 @@ export function toPrivateProviderForm(
     location: 'global',
     api_kinds: ['chat_completions'],
     client_api: 'chat_completions',
-    // Most OpenAI-compatible upstreams speak `reasoning_content` and reject OpenRouter's
-    // `reasoning` object, which `reasoning-details` sends as is.
+    // Most upstreams speak `reasoning_content` and reject OpenRouter's `reasoning` object, which
+    // `reasoning-details` sends as is.
     reasoning_format: DEFAULT_PRIVATE_PROVIDER_REASONING_FORMAT,
     send_prompt_cache_key: false,
+    send_max_completion_tokens: false,
     disable_url_suffix: false,
     extra_headers: [],
     extra_body: '',
@@ -189,17 +190,19 @@ export function toPrivateProviderForm(
   return {
     ...empty,
     type: definition.type,
-    ...('base_url' in definition && { base_url: definition.base_url }),
-    ...('region' in definition && { region: definition.region }),
-    ...('project' in definition && { project: definition.project, location: definition.location }),
-    ...('api_kinds' in definition && {
+    ...(definition.type === 'standard' && {
+      base_url: definition.base_url,
       api_kinds: [...definition.api_kinds],
       client_api: definition.client_api,
       reasoning_format: definition.reasoning_format,
       send_prompt_cache_key: definition.send_prompt_cache_key,
-    }),
-    ...('disable_url_suffix' in definition && {
+      send_max_completion_tokens: definition.send_max_completion_tokens,
       disable_url_suffix: definition.disable_url_suffix,
+    }),
+    ...(definition.type === 'bedrock' && { region: definition.region }),
+    ...(definition.type === 'vertex' && {
+      project: definition.project,
+      location: definition.location,
     }),
     name: definition.name,
     extra_headers: toHeaderRows(definition.extra_headers ?? {}),
@@ -403,6 +406,7 @@ const FIELD_LABELS: Record<string, string> = {
   client_api: 'Preferred client API',
   reasoning_format: 'Reasoning format',
   send_prompt_cache_key: 'Send prompt cache key',
+  send_max_completion_tokens: 'Send max_completion_tokens instead of max_tokens',
   disable_url_suffix: 'Use the base URL as the full request URL',
   extra_headers: 'Extra headers',
   extra_body: 'Extra body fields',
@@ -467,33 +471,31 @@ export type BuildResult<T> = { success: true; data: T } | { success: false; erro
 
 /**
  * The connection settings of the form's type, and none of the others. Settings that do not apply
- * to the chosen APIs are saved as their defaults, so nothing hidden changes requests.
+ * to the chosen APIs are hidden and saved as their defaults, so nothing hidden changes requests.
  */
 function toConnection(
   form: PrivateProviderForm,
   credentialsType: ByokPrivateProviderCredentialsType
 ): Record<string, unknown> {
   const common = { type: form.type, credentials_type: credentialsType };
-  const apiKinds = form.api_kinds;
-  const standard = {
-    base_url: form.base_url.trim(),
-    api_kinds: apiKinds,
-    // The client API only shows when there is a choice.
-    client_api: apiKinds.length === 1 ? apiKinds[0] : form.client_api,
-    reasoning_format: apiKinds.includes('chat_completions')
-      ? form.reasoning_format
-      : 'reasoning-details',
-    send_prompt_cache_key: sendsPromptCacheKeyOver(apiKinds) && form.send_prompt_cache_key,
-  };
   switch (form.type) {
-    case 'openai-compatible':
-    case 'azure':
-      return { ...common, ...standard };
-    case 'custom':
-      return { ...common, ...standard, disable_url_suffix: form.disable_url_suffix };
-    case 'anthropic-compatible':
-    case 'mistral':
-      return { ...common, base_url: form.base_url.trim() };
+    case 'standard': {
+      const apiKinds = form.api_kinds;
+      const chatCompletions = apiKinds.includes('chat_completions');
+      return {
+        ...common,
+        base_url: form.base_url.trim(),
+        api_kinds: apiKinds,
+        // The client API only shows when there is a choice.
+        client_api: apiKinds.length === 1 ? apiKinds[0] : form.client_api,
+        disable_url_suffix: form.disable_url_suffix,
+        reasoning_format: chatCompletions
+          ? form.reasoning_format
+          : DEFAULT_PRIVATE_PROVIDER_REASONING_FORMAT,
+        send_prompt_cache_key: sendsPromptCacheKeyOver(apiKinds) && form.send_prompt_cache_key,
+        send_max_completion_tokens: chatCompletions && form.send_max_completion_tokens,
+      };
+    }
     case 'bedrock':
       return { ...common, region: form.region.trim() };
     case 'vertex':
@@ -843,16 +845,23 @@ export function applyModelsDevProposal(
       updateRouteSettings: true,
     }),
   };
-  if ('base_url' in definition) next.base_url = filled(definition.base_url, form.base_url);
-  if ('region' in definition) next.region = filled(definition.region, form.region);
-  if ('project' in definition) {
-    next.project = filled(definition.project, form.project);
-    next.location = filled(definition.location, form.location);
-  }
-  if ('api_kinds' in definition) {
-    next.api_kinds = [...definition.api_kinds];
-    next.client_api = definition.client_api;
-    next.reasoning_format = definition.reasoning_format;
+  switch (definition.type) {
+    case 'standard':
+      next.base_url = filled(definition.base_url, form.base_url);
+      next.api_kinds = [...definition.api_kinds];
+      next.client_api = definition.client_api;
+      next.reasoning_format = definition.reasoning_format;
+      next.send_max_completion_tokens = definition.send_max_completion_tokens;
+      // A proposed base URL is an API root.
+      next.disable_url_suffix = false;
+      break;
+    case 'bedrock':
+      next.region = filled(definition.region, form.region);
+      break;
+    case 'vertex':
+      next.project = filled(definition.project, form.project);
+      next.location = filled(definition.location, form.location);
+      break;
   }
   return next;
 }

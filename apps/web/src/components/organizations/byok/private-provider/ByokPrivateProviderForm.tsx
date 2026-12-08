@@ -33,7 +33,6 @@ import {
 } from '@/lib/byok/private-provider-form';
 import {
   PRIVATE_PROVIDER_TYPE_SPECS,
-  applyPrivateProviderType,
   countAdvancedProviderSettings,
   credentialsTypeForType,
   getProviderFieldVisibility,
@@ -151,7 +150,6 @@ export function ByokPrivateProviderForm({
     stored,
   });
   const visible = getProviderFieldVisibility(form);
-  const spec = PRIVATE_PROVIDER_TYPE_SPECS[form.type];
 
   const keyCatalogMode = editingKey?.serve_catalog_models ?? false;
   const canChangeCatalogMode = editingKey
@@ -165,7 +163,7 @@ export function ByokPrivateProviderForm({
   );
 
   const handleTypeChange = (type: ByokPrivateProviderType) => {
-    setForm(current => applyPrivateProviderType(current, type));
+    updateForm({ type });
     setCredentials(current =>
       credentialsForType(current, type, PRIVATE_PROVIDER_TYPE_SPECS[type].credentialsTypes[0])
     );
@@ -256,12 +254,7 @@ export function ByokPrivateProviderForm({
         onChange={type => setCredentials(current => ({ ...current, type }))}
       />
     ) : null;
-  // Only Custom providers commonly need another credentials type than the default.
-  const credentialsTypeIsAdvanced = form.type !== 'custom';
-  const advancedCredentialsType = credentialsTypeIsAdvanced ? credentialsTypeSelect : null;
-  const advancedSetCount =
-    countAdvancedProviderSettings(form) +
-    (advancedCredentialsType && credentials.type !== spec.credentialsTypes[0] ? 1 : 0);
+  const advancedSetCount = countAdvancedProviderSettings(form);
   const credentialsNotice = !isEditing
     ? null
     : stored === null
@@ -312,7 +305,7 @@ export function ByokPrivateProviderForm({
           <CredentialsFields
             value={credentials}
             onChange={update => setCredentials(current => ({ ...current, ...update }))}
-            typeSelect={credentialsTypeIsAdvanced ? undefined : credentialsTypeSelect}
+            typeSelect={credentialsTypeSelect}
             notice={
               credentialsNotice ? (
                 <Alert>
@@ -336,7 +329,6 @@ export function ByokPrivateProviderForm({
           form={form}
           visible={visible}
           setCount={advancedSetCount}
-          credentialsTypeSelect={advancedCredentialsType}
           onChange={updateForm}
         />
 

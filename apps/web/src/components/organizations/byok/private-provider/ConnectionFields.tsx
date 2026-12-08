@@ -33,37 +33,24 @@ const TYPE_OPTIONS = PRIVATE_PROVIDER_TYPES.map(value => ({
   label: PRIVATE_PROVIDER_TYPE_SPECS[value].label,
 }));
 
-function baseUrlPlaceholder(type: ByokPrivateProviderType): string {
-  if (type === 'azure') return 'https://my-resource.openai.azure.com/openai/v1';
-  return PRIVATE_PROVIDER_TYPE_SPECS[type].defaultBaseUrl ?? 'https://api.example.com/v1';
-}
-
-/** The APIs requests to the base URL use, in a stable order. */
-function baseUrlApiKinds(form: PrivateProviderForm): CustomLlmApiKind[] {
-  switch (form.type) {
-    case 'anthropic-compatible':
-      return ['messages'];
-    case 'mistral':
-      return ['chat_completions'];
-    default:
-      return PRIVATE_PROVIDER_API_KINDS.filter(apiKind => form.api_kinds.includes(apiKind));
-  }
-}
-
 function BaseUrlHint({ form }: { form: PrivateProviderForm }) {
-  if (form.type === 'custom' && form.disable_url_suffix) {
+  if (form.disable_url_suffix) {
     return <FieldHint>Requests go to this URL as it is.</FieldHint>;
   }
   const baseUrl = form.base_url.trim();
-  const [first, ...others] = baseUrlApiKinds(form).map(apiKind => API_PATHS[apiKind]);
-  const queryNote =
-    form.type === 'azure' ? ' A query such as ?api-version=… stays after the API path.' : '';
+  const [first, ...others] = PRIVATE_PROVIDER_API_KINDS.filter(apiKind =>
+    form.api_kinds.includes(apiKind)
+  ).map(apiKind => API_PATHS[apiKind]);
+  const queryNote = baseUrl.includes('?')
+    ? ' The query, such as ?api-version=…, stays after the API path.'
+    : '';
   if (baseUrl === '' || first === undefined) {
-    return <FieldHint>The API root, without a trailing slash.{queryNote}</FieldHint>;
+    return <FieldHint>The API root, without a trailing slash.</FieldHint>;
   }
   return (
-    <FieldHint className="break-all">
-      Requests go to <code>{appendByokPrivateProviderApiPath(baseUrl, first)}</code>
+    <FieldHint>
+      Requests go to{' '}
+      <code className="wrap-anywhere">{appendByokPrivateProviderApiPath(baseUrl, first)}</code>
       {others.length > 0 ? <> and {others.join(', ')}</> : null}.{queryNote}
     </FieldHint>
   );
@@ -84,12 +71,12 @@ function connectionHosts(connection: ByokPrivateProviderConnection): string[] {
 function HostsHint({ hosts, fallback }: { hosts: string[]; fallback: string }) {
   if (hosts.length === 0) return <FieldHint>{fallback}</FieldHint>;
   return (
-    <FieldHint className="break-all">
+    <FieldHint>
       Requests go to{' '}
       {hosts.map((host, index) => (
         <span key={host}>
           {index > 0 ? ' and ' : null}
-          <code>{host}</code>
+          <code className="wrap-anywhere">{host}</code>
         </span>
       ))}
       .
@@ -139,13 +126,13 @@ export function ConnectionFields({
       {visible.baseUrl ? (
         <div className="space-y-2">
           <Label htmlFor="private-provider-base-url">
-            {form.type === 'custom' && form.disable_url_suffix ? 'Request URL' : 'Base URL'}
+            {form.disable_url_suffix ? 'Request URL' : 'Base URL'}
           </Label>
           <Input
             id="private-provider-base-url"
             value={form.base_url}
             onChange={e => onChange({ base_url: e.target.value })}
-            placeholder={baseUrlPlaceholder(form.type)}
+            placeholder="https://api.example.com/v1"
             inputMode="url"
             autoComplete="off"
             spellCheck={false}
@@ -235,7 +222,7 @@ export function ConnectionFields({
             value={form.api_kinds}
             onChange={onApiKindsChange}
           />
-          {form.type === 'custom' && form.disable_url_suffix && form.api_kinds.length !== 1 ? (
+          {form.disable_url_suffix && form.api_kinds.length !== 1 ? (
             <FieldWarning>
               A full request URL serves one API. Select exactly one, or turn the full request URL
               off under Advanced.

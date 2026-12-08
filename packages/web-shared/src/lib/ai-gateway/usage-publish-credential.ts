@@ -31,8 +31,9 @@ export function usagePublisherAuth(
 export type PublishEnvironment = 'production' | 'staging';
 
 /**
- * Each Usage Ingest script's `workers.dev` origin (the scripts have no routes), the same fixed
- * origins its publish routes name in their challenges. STS mode sends only here.
+ * Each Usage Ingest script's `workers.dev` origin, the same fixed origins its publish routes name
+ * in their challenges and metadata. STS mode sends only here; the script also serves
+ * `usage-ingest.kiloapps.io`.
  */
 export const USAGE_INGEST_STS_ORIGINS: Readonly<Record<PublishEnvironment, string>> = {
   production: 'https://usage-ingest.engineering-e11.workers.dev',

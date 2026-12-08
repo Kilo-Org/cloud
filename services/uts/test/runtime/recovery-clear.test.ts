@@ -20,7 +20,8 @@ import { config } from './test-env';
 const TOKEN = 'Bearer uts-dev-sts:web:uts:recovery.clear';
 const STAFF = { accountId: 'staff-1', sessionId: 'staff-session-1' };
 const SUBJECT = 'oauth/quarantined-1';
-const BODY = { subject: SUBJECT, source_version: 41 };
+const OPERATION_ID = '6f1d3b1a-6a1f-4c54-9d5e-1f2a3b4c5d6e';
+const BODY = { subject: SUBJECT, source_version: 41, operation_id: OPERATION_ID };
 
 const entry: FeedEntry = {
   kind: 'unblocked_account',
@@ -66,7 +67,6 @@ function deps(
         published.push([...entries]);
         return overrides.published ?? ('published' as const);
       },
-      newOperationId: () => 'operation-1',
     },
   };
 }
@@ -147,10 +147,11 @@ describe('the credential-recovery clear route', () => {
     for (const body of [
       {},
       { subject: SUBJECT },
-      { subject: '', source_version: 1 },
-      { subject: SUBJECT, source_version: -1 },
-      { subject: SUBJECT, source_version: 1.5 },
-      { subject: SUBJECT, source_version: 1, reason: 'extra' },
+      { subject: '', source_version: 1, operation_id: OPERATION_ID },
+      { subject: SUBJECT, source_version: -1, operation_id: OPERATION_ID },
+      { subject: SUBJECT, source_version: 1.5, operation_id: OPERATION_ID },
+      { subject: SUBJECT, source_version: 1, reason: 'extra', operation_id: OPERATION_ID },
+      { subject: SUBJECT, source_version: 1, operation_id: 'not-a-uuid' },
     ]) {
       const response = await handleClearCredentialRecovery(post(TOKEN, body), route);
       expect(response.status).toBe(400);
@@ -177,9 +178,19 @@ describe('the credential-recovery clear route', () => {
       subject: SUBJECT,
     });
     expect(recorded).toEqual([
-      { subject: SUBJECT, sourceVersion: 41, operationId: 'operation-1', actor: STAFF },
+      { subject: SUBJECT, sourceVersion: 41, operationId: OPERATION_ID, actor: STAFF },
     ]);
     expect(published).toEqual([[entry]]);
+  });
+
+  it("forwards the caller's operation id, so two retries replay the same receipt", async () => {
+    const { recorded, published, route } = deps();
+    const first = await handleClearCredentialRecovery(post(TOKEN, BODY), route);
+    const retry = await handleClearCredentialRecovery(post(TOKEN, BODY), route);
+    expect(first.status).toBe(200);
+    expect(retry.status).toBe(200);
+    expect(recorded.map(call => call.operationId)).toEqual([OPERATION_ID, OPERATION_ID]);
+    expect(published).toEqual([[entry], [entry]]);
   });
 
   it('answers a clean refusal without publishing', async () => {

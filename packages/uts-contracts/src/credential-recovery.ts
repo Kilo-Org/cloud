@@ -32,25 +32,33 @@ export const UTS_RECOVERY_STAFF_TOKEN_HEADER = 'X-Uts-Staff-Authorization';
  * The clear request: the account whose quarantine the operator lifts, and the app's authority
  * version for it. The version is the identity store's floor, never a fabricated value: the write
  * raises the account's `status_version` to it and names it in the operation receipt, so a mirror
- * write that carries an older version reads as stale.
+ * write that carries an older version reads as stale. An account already past that version (a
+ * newer block committed meanwhile) refuses the clear as `stale_version` instead of overriding it.
  */
 export const ClearCredentialRecoveryRequestSchema = z.strictObject({
   subject: SubjectSchema,
   source_version: SourceVersionSchema,
+  /**
+   * The receipt key, stable across HTTP retries: the caller mints it once per operator action and
+   * sends the same one again, so a retry after a 503 answers the operation's own receipt instead
+   * of clearing twice.
+   */
+  operation_id: z.uuid(),
 });
 export type ClearCredentialRecoveryRequest = z.infer<typeof ClearCredentialRecoveryRequestSchema>;
 
 /**
  * The refusals the route answers with 409, by name: an account that needs no clear, one the store
- * does not hold, one with a prepared authority hold or an unresolved mailbox move. The block's
- * 60-second floor is a separate answer (`block_too_recent`) so an outage or a failed feed publish
- * is never reported as a wait.
+ * does not hold, one with a prepared authority hold, an unresolved mailbox move, or an authority
+ * version that moved past the caller's (`stale_version`). The block's 60-second floor is a
+ * separate answer (`block_too_recent`) so an outage or a failed feed publish is never a wait.
  */
 export const UTS_RECOVERY_CLEAR_REFUSAL_ERRORS = [
   'unknown_subject',
   'not_quarantined',
   'hold_active',
   'mailbox_pending',
+  'stale_version',
 ] as const;
 export type UtsRecoveryClearRefusal = (typeof UTS_RECOVERY_CLEAR_REFUSAL_ERRORS)[number];
 

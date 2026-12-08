@@ -1,5 +1,6 @@
+import { randomUUID } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { UTS_RECOVERY_CLEAR_SCOPE } from '@kilocode/uts-contracts';
 import {
@@ -69,6 +70,12 @@ function refusalError(error: string, httpStatus: number): TRPCError {
         code: 'PRECONDITION_FAILED',
         message: 'A mailbox move is unresolved for this account. Settle it before clearing.',
       });
+    case 'stale_version':
+      return new TRPCError({
+        code: 'CONFLICT',
+        message:
+          "The account's authority version moved past this clear, so a newer block stands. Re-read the account and retry.",
+      });
     default:
       return new TRPCError({
         code: refuseCode(httpStatus),
@@ -81,7 +88,8 @@ function refusalError(error: string, httpStatus: number): TRPCError {
  * The Web-side preconditions of one clear, read before UTS is asked. An account the Web blocks or
  * is deleting, a mirror that is hold-enrolled, deleted or holding an unconfirmed mailbox move, and
  * an in-flight credential removal each make the clear wrong: the removal especially, because it
- * would recreate `credential_recovery_required` right after the cleanup.
+ * (and an in-flight `email` write) would recreate `credential_recovery_required` right after the
+ * cleanup.
  */
 async function assertRecoveryPreconditions(userId: string): Promise<void> {
   const [user] = await db
@@ -133,7 +141,7 @@ async function assertRecoveryPreconditions(userId: string): Promise<void> {
       and(
         eq(uts_web_authority_outbox.stream, 'user'),
         eq(uts_web_authority_outbox.subject, userId),
-        eq(uts_web_authority_outbox.kind, 'credential-removal'),
+        inArray(uts_web_authority_outbox.kind, ['credential-removal', 'email']),
         isNull(uts_web_authority_outbox.dead_reason)
       )
     )
@@ -173,6 +181,8 @@ export const adminUtsRecoveryRouter = createTRPCRouter({
       z.strictObject({
         userId: z.string().min(1).max(200),
         reason: z.string().trim().min(1).max(500),
+        /** The receipt key: a caller retry passes the same id so UTS replays instead of clearing twice. */
+        operationId: z.uuid().optional(),
       })
     )
     .mutation(async ({ ctx, input }) => {
@@ -187,6 +197,7 @@ export const adminUtsRecoveryRouter = createTRPCRouter({
       const result = await utsCredentialRecoveryOperator.clearCredentialRecovery({
         subject: input.userId,
         sourceVersion,
+        operationId: input.operationId ?? randomUUID(),
         staffAccessToken,
       });
       switch (result.outcome) {

@@ -36,9 +36,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/credential-recovery-clear', () => ({
   readUtsAccountAuthorityVersion: jest.fn(),
 }));
 
-const clearCredentialRecovery = jest.mocked(
-  utsCredentialRecoveryOperator.clearCredentialRecovery
-);
+const clearCredentialRecovery = jest.mocked(utsCredentialRecoveryOperator.clearCredentialRecovery);
 const mint = jest.mocked(mintOperatorBrowserToken);
 const repairMirror = jest.mocked(clearUtsAccountRecoveryInWeb);
 const readVersion = jest.mocked(readUtsAccountAuthorityVersion);
@@ -108,9 +106,7 @@ async function insertStepUpProof(operatorId: string, sessionId: string, userId: 
 }
 
 /** A target account the operator can clear, plus a stepped-up superadmin caller. */
-async function givenOperatorAndTarget(
-  target: Partial<User> = {}
-) {
+async function givenOperatorAndTarget(target: Partial<User> = {}) {
   const subject = await insertTestUser(target);
   fixtureIds.push(subject.id);
   const operator = await insertTestUser({ is_admin: true, is_super_admin: true });
@@ -122,6 +118,7 @@ async function givenOperatorAndTarget(
 }
 
 const REASON = 'credentials re-proved with staff';
+const OPERATION_ID = '6f1d3b1a-6a1f-4c54-9d5e-1f2a3b4c5d6e';
 
 describe('admin.utsRecovery.clear', () => {
   it('refuses an independent Web block before minting or calling UTS', async () => {
@@ -131,7 +128,9 @@ describe('admin.utsRecovery.clear', () => {
           blocked_at: new Date().toISOString(),
           blocked_reason: 'abuse',
         });
-        await expect(caller.admin.utsRecovery.clear({ userId: subject.id, reason: REASON })).rejects.toMatchObject({
+        await expect(
+          caller.admin.utsRecovery.clear({ userId: subject.id, reason: REASON })
+        ).rejects.toMatchObject({
           code: 'PRECONDITION_FAILED',
         });
         expect(mint).not.toHaveBeenCalled();
@@ -146,7 +145,9 @@ describe('admin.utsRecovery.clear', () => {
         const { subject, caller } = await givenOperatorAndTarget({
           account_deletion_requested_at: new Date().toISOString(),
         });
-        await expect(caller.admin.utsRecovery.clear({ userId: subject.id, reason: REASON })).rejects.toMatchObject({
+        await expect(
+          caller.admin.utsRecovery.clear({ userId: subject.id, reason: REASON })
+        ).rejects.toMatchObject({
           code: 'PRECONDITION_FAILED',
         });
         expect(clearCredentialRecovery).not.toHaveBeenCalled();
@@ -168,7 +169,9 @@ describe('admin.utsRecovery.clear', () => {
           source_version: 5,
           ...columns,
         });
-        await expect(caller.admin.utsRecovery.clear({ userId: subject.id, reason: REASON })).rejects.toMatchObject({
+        await expect(
+          caller.admin.utsRecovery.clear({ userId: subject.id, reason: REASON })
+        ).rejects.toMatchObject({
           code: 'PRECONDITION_FAILED',
         });
         expect(clearCredentialRecovery).not.toHaveBeenCalled();
@@ -176,40 +179,63 @@ describe('admin.utsRecovery.clear', () => {
     );
   });
 
-  it('refuses while a credential removal is queued, so cleanup cannot race it', async () => {
-    await withEnforcedAdminNetwork(() =>
-      withAdminStepUpEnabled(async () => {
-        const { subject, caller } = await givenOperatorAndTarget();
-        await db.insert(uts_web_authority_outbox).values({
-          operation_id: randomUUID(),
-          stream: 'user',
-          subject: subject.id,
-          source_version: 6,
-          kind: 'credential-removal',
-          body: {},
-        });
-        await expect(caller.admin.utsRecovery.clear({ userId: subject.id, reason: REASON })).rejects.toMatchObject({
-          code: 'PRECONDITION_FAILED',
-        });
-        expect(clearCredentialRecovery).not.toHaveBeenCalled();
-      })
-    );
-  });
+  it.each(['credential-removal', 'email'] as const)(
+    'refuses while a live %s event is queued, so cleanup cannot race it',
+    async kind => {
+      await withEnforcedAdminNetwork(() =>
+        withAdminStepUpEnabled(async () => {
+          const { subject, caller } = await givenOperatorAndTarget();
+          await db.insert(uts_web_authority_outbox).values({
+            operation_id: randomUUID(),
+            stream: 'user',
+            subject: subject.id,
+            source_version: 6,
+            kind,
+            body: {},
+          });
+          await expect(
+            caller.admin.utsRecovery.clear({ userId: subject.id, reason: REASON })
+          ).rejects.toMatchObject({
+            code: 'PRECONDITION_FAILED',
+          });
+          expect(clearCredentialRecovery).not.toHaveBeenCalled();
+        })
+      );
+    }
+  );
 
-  it('clears through UTS then repairs the mirror under the returned version', async () => {
+  it("clears through UTS with the caller's operation id, then repairs the mirror", async () => {
     await withEnforcedAdminNetwork(() =>
       withAdminStepUpEnabled(async () => {
         const { subject, caller } = await givenOperatorAndTarget();
-        await expect(caller.admin.utsRecovery.clear({ userId: subject.id, reason: REASON })).resolves.toEqual({
+        await expect(
+          caller.admin.utsRecovery.clear({
+            userId: subject.id,
+            reason: REASON,
+            operationId: OPERATION_ID,
+          })
+        ).resolves.toEqual({
           outcome: 'cleared',
           sourceVersion: 42,
         });
         expect(clearCredentialRecovery).toHaveBeenCalledWith({
           subject: subject.id,
           sourceVersion: 41,
+          operationId: OPERATION_ID,
           staffAccessToken: 'staff-token',
         });
         expect(repairMirror).toHaveBeenCalledWith(subject.id);
+      })
+    );
+  });
+
+  it('mints one operation id per call when the caller sends none', async () => {
+    await withEnforcedAdminNetwork(() =>
+      withAdminStepUpEnabled(async () => {
+        const { subject, caller } = await givenOperatorAndTarget();
+        await caller.admin.utsRecovery.clear({ userId: subject.id, reason: REASON });
+        const [sent] = clearCredentialRecovery.mock.calls[0] ?? [];
+        expect(sent?.operationId).toMatch(/^[0-9a-f-]{36}$/);
       })
     );
   });
@@ -222,7 +248,9 @@ describe('admin.utsRecovery.clear', () => {
     await withEnforcedAdminNetwork(() =>
       withAdminStepUpEnabled(async () => {
         const { subject, caller } = await givenOperatorAndTarget();
-        await expect(caller.admin.utsRecovery.clear({ userId: subject.id, reason: REASON })).rejects.toMatchObject({
+        await expect(
+          caller.admin.utsRecovery.clear({ userId: subject.id, reason: REASON })
+        ).rejects.toMatchObject({
           code: 'SERVICE_UNAVAILABLE',
           message: expect.stringContaining('60 seconds'),
         });
@@ -236,12 +264,15 @@ describe('admin.utsRecovery.clear', () => {
     ['mailbox_pending', 'PRECONDITION_FAILED'],
     ['not_quarantined', 'CONFLICT'],
     ['unknown_subject', 'NOT_FOUND'],
+    ['stale_version', 'CONFLICT'],
   ] as const)('maps the %s refusal to %s', async (error, code) => {
     clearCredentialRecovery.mockResolvedValue({ outcome: 'refused', error, httpStatus: 409 });
     await withEnforcedAdminNetwork(() =>
       withAdminStepUpEnabled(async () => {
         const { subject, caller } = await givenOperatorAndTarget();
-        await expect(caller.admin.utsRecovery.clear({ userId: subject.id, reason: REASON })).rejects.toMatchObject({ code });
+        await expect(
+          caller.admin.utsRecovery.clear({ userId: subject.id, reason: REASON })
+        ).rejects.toMatchObject({ code });
         expect(repairMirror).not.toHaveBeenCalled();
       })
     );
@@ -255,7 +286,9 @@ describe('admin.utsRecovery.clear', () => {
     await withEnforcedAdminNetwork(() =>
       withAdminStepUpEnabled(async () => {
         const { subject, caller } = await givenOperatorAndTarget();
-        await expect(caller.admin.utsRecovery.clear({ userId: subject.id, reason: REASON })).rejects.toMatchObject({
+        await expect(
+          caller.admin.utsRecovery.clear({ userId: subject.id, reason: REASON })
+        ).rejects.toMatchObject({
           code: 'SERVICE_UNAVAILABLE',
           message: expect.not.stringContaining('too recent'),
         });

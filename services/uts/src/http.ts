@@ -783,7 +783,6 @@ export async function handleRequest(
           { connectionTimeoutMillis: 5_000 }
         ),
       publish: feedPublisher(env, config, ctx),
-      newOperationId: () => crypto.randomUUID(),
     });
   }
 

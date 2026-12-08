@@ -275,6 +275,23 @@ describe('the credential-recovery clear', () => {
     expect(rows[0]?.credential_recovery_required).toBe(true);
   });
 
+  it('refuses a source version older than the account fence instead of overriding it', async () => {
+    const account = await insertQuarantined();
+    const owner = await db.connectAsOwner();
+    // An access block committed after the operator read the version: the account's fence is
+    // already past the caller's value, so the clear is stale and must not lift the newer block.
+    await owner.query('UPDATE uts.accounts SET status_version = status_version + 5 WHERE id = $1', [
+      account.subject,
+    ]);
+    const outcome = await clear(account.subject, account.statusVersion + 1);
+    expect(outcome).toEqual({ status: 'refused', error: 'stale_version' });
+    const { rows } = await owner.query<{ credential_recovery_required: boolean }>(
+      'SELECT credential_recovery_required FROM uts.accounts WHERE id = $1',
+      [account.subject]
+    );
+    expect(rows[0]?.credential_recovery_required).toBe(true);
+  });
+
   it('keeps the quarantine while the app role clears the flag directly', async () => {
     const account = await insertQuarantined();
     const app = await db.connect('uts_app_a');

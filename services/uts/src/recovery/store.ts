@@ -9,7 +9,10 @@ import { StatementFeedEntriesSchema, type FeedEntry } from '../revocation/entrie
  */
 export type ClearCredentialRecoveryOutcome =
   | { status: 'cleared'; entries: FeedEntry[] }
-  | { status: 'refused'; error: 'not_quarantined' | 'unknown_subject' | 'hold_active' | 'mailbox_pending' }
+  | {
+      status: 'refused';
+      error: 'not_quarantined' | 'unknown_subject' | 'hold_active' | 'mailbox_pending' | 'stale_version';
+    }
   | { status: 'block_too_recent'; retryAfterSeconds: number };
 
 /**
@@ -17,12 +20,16 @@ export type ClearCredentialRecoveryOutcome =
  * reading a message. The routine raises every one of them itself; anything else stays a failure.
  */
 const REFUSALS: Readonly<
-  Record<string, 'not_quarantined' | 'unknown_subject' | 'hold_active' | 'mailbox_pending'>
+  Record<
+    string,
+    'not_quarantined' | 'unknown_subject' | 'hold_active' | 'mailbox_pending' | 'stale_version'
+  >
 > = {
   credential_recovery_not_required: 'not_quarantined',
   credential_recovery_no_account: 'unknown_subject',
   credential_recovery_hold_active: 'hold_active',
   credential_recovery_mailbox_pending: 'mailbox_pending',
+  credential_recovery_stale_version: 'stale_version',
 };
 
 /** The block's own 60-second floor, as `uts.clear_credential_recovery` enforces it. */

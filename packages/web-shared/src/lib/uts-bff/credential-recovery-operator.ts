@@ -37,6 +37,8 @@ export type UtsCredentialRecoveryOperator = {
   clearCredentialRecovery(input: {
     subject: string;
     sourceVersion: number;
+    /** The receipt key, stable across this call's retries; the caller mints it once. */
+    operationId: string;
     staffAccessToken: string;
   }): Promise<ClearUtsCredentialRecoveryResult>;
 };
@@ -62,6 +64,7 @@ export function createUtsCredentialRecoveryOperator({
       const request = ClearCredentialRecoveryRequestSchema.safeParse({
         subject: input.subject,
         source_version: input.sourceVersion,
+        operation_id: input.operationId,
       });
       if (!request.success) {
         return { outcome: 'refused', error: 'invalid_request', httpStatus: 400 };

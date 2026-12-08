@@ -124,9 +124,17 @@ BEGIN
       USING ERRCODE = '23514', CONSTRAINT = 'credential_recovery_mailbox_pending';
   END IF;
 
+  -- The clear must not override a newer fence: if the account's version already moved past the
+  -- caller's read (an access block committed and reached UTS after Web's precheck), this clear is
+  -- stale and is refused instead of clearing the newer block.
+  IF account.status_version > p_source_version THEN
+    RAISE EXCEPTION 'the authority version moved past this clear'
+      USING ERRCODE = '23514', CONSTRAINT = 'credential_recovery_stale_version';
+  END IF;
+
   -- The account's fence moves to the operator's version, and the receipt names exactly that
   -- version: every authority guard compares the two.
-  new_version := greatest(account.status_version, p_source_version);
+  new_version := p_source_version;
 
   INSERT INTO uts.subject_operations (operation_id, operation, target, source_version, feed_entries,
     expires_at)

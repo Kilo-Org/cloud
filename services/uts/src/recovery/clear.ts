@@ -26,8 +26,8 @@ import type { ClearCredentialRecoveryOutcome } from './store';
  * The identity store writes the receipt, the audit row, the account's `unblocked_account` feed
  * entry and the account update in one transaction; the feed then publishes the entry. A store that
  * did not confirm the write, or a publish no feed object confirmed, answers 503, never 200: a
- * repeat of the same operation finds its own receipt and answers its live entry, so a retry is
- * safe. An account that is not quarantined (or whose clear another action already made) is a clean
+ * repeat of the same operation id finds its own receipt and answers its live entry, so a retry
+ * with the caller's stable id is safe. An account that is not quarantined (or whose clear another action already made) is a clean
  * `not_quarantined` refusal; a prepared authority hold or an unresolved mailbox move is
  * `hold_active` / `mailbox_pending`; a block younger than a minute is `block_too_recent` with its
  * wait, the same rule the app's own unblock keeps, and distinct from every 503.
@@ -42,14 +42,12 @@ export type ClearRecoveryDeps = {
     | ((input: {
         subject: string;
         sourceVersion: number;
-        /** The receipt's operation id, minted once for this attempt. */
+        /** The caller's receipt key, stable across its HTTP retries. */
         operationId: string;
         actor: { accountId: string; sessionId: string };
       }) => Promise<ClearCredentialRecoveryOutcome>)
     | null;
   publish: FeedPublish;
-  /** One operation id per attempt, from the Worker's own randomness. */
-  newOperationId: () => string;
 };
 
 const retryLater = (seconds: number) =>
@@ -91,13 +89,12 @@ export async function handleClearCredentialRecovery(
     await request.json().catch(() => null)
   );
   if (!body.success) return jsonResponse({ error: 'invalid_request' }, 400);
-  const { subject, source_version: sourceVersion } = body.data;
+  const { subject, source_version: sourceVersion, operation_id: operationId } = body.data;
   if (deps.record === null) {
     logFailure('uts.recovery.clear.store_unavailable', { workload: caller.workload });
     return retryLater(5);
   }
 
-  const operationId = deps.newOperationId();
   let outcome: ClearCredentialRecoveryOutcome;
   try {
     outcome = await deps.record({

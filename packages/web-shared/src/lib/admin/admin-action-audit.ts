@@ -28,6 +28,13 @@ import type { OrganizationAccess } from '@kilocode/web-shared/lib/admin/support-
 import { loadEffectiveMembershipRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import {
+  adminActionsFeedPayload,
+  queueAdminActionsFeed,
+  type AdminActionsFeedInput,
+  type AdminActionsFeedStepUp,
+} from '@kilocode/web-shared/lib/admin/admin-actions-feed';
+import { StepUpRequiredError } from '@kilocode/web-shared/lib/admin/privileged-access';
 
 /**
  * Durable, identity-attributed record of a platform admin action.
@@ -164,9 +171,10 @@ export function setAdminActionSinkForTest(sink: AdminActionSink | null): void {
  */
 export async function recordAdminAction(
   ctx: AdminActionContext,
-  entry: AdminActionEntry
+  entry: AdminActionEntry,
+  targetIdsResolved = false
 ): Promise<boolean> {
-  return recordAdminActions(ctx, [entry]);
+  return recordAdminActions(ctx, [entry], targetIdsResolved);
 }
 
 /**
@@ -176,11 +184,12 @@ export async function recordAdminAction(
  */
 export async function recordAdminActions(
   ctx: AdminActionContext,
-  entries: readonly AdminActionEntry[]
+  entries: readonly AdminActionEntry[],
+  targetIdsResolved = false
 ): Promise<boolean> {
   if (entries.length === 0) return true;
   noteAdminAuditRecordCall();
-  return writeAdminActions(ctx, entries);
+  return writeAdminActions(ctx, entries, undefined, targetIdsResolved);
 }
 
 function storedMetadata(entry: AdminActionEntry): Record<string, unknown> | null {
@@ -205,7 +214,9 @@ function eventAttribution(ctx: AdminActionContext): AdminActionEventAttribution 
 
 async function writeAdminActions(
   ctx: AdminActionContext,
-  entries: readonly AdminActionEntry[]
+  entries: readonly AdminActionEntry[],
+  stepUpOverride?: AdminActionsFeedStepUp | null,
+  targetIdsResolved = false
 ): Promise<boolean> {
   if (entries.length === 0) return true;
 
@@ -240,6 +251,14 @@ async function writeAdminActions(
   const attribution = eventAttribution(ctx);
   if (entries.length === 1) {
     emit(entryEvent(attribution, entries[0], insertedIds[0] ?? null));
+    emitAdminActionsFeed(
+      ctx,
+      attribution,
+      entries,
+      insertedIds.length === 1,
+      stepUpOverride,
+      targetIdsResolved
+    );
     return insertedIds.length === 1;
   }
 
@@ -257,6 +276,14 @@ async function writeAdminActions(
       else groups.set(key, [index]);
     }
     for (const indexes of groups.values()) {
+      emitAdminActionsFeed(
+        ctx,
+        attribution,
+        indexes.map(index => entries[index]),
+        stored,
+        stepUpOverride,
+        targetIdsResolved
+      );
       const lineEntries = stored ? indexes.length : UNSTORED_LINE_ENTRIES;
       for (let offset = 0; offset < indexes.length; offset += lineEntries) {
         const listed = indexes.slice(offset, offset + lineEntries).map(index => entries[index]);
@@ -265,6 +292,87 @@ async function writeAdminActions(
     }
   }
   return insertedIds.length === entries.length;
+}
+
+/**
+ * The step-up verdict a refusal measured: the guard's refusal code names why no
+ * proof authorized the request, so the feed reports a refused step-up instead of
+ * "not applicable". The class comes from the refusal itself; there is no
+ * verification time because no proof was accepted.
+ */
+function refusedStepUp(error: unknown): AdminActionsFeedStepUp | null {
+  if (!(error instanceof Error)) return null;
+  const cause = error.cause;
+  if (!(cause instanceof StepUpRequiredError)) return null;
+  const status: AdminActionsFeedStepUp['status'] =
+    cause.code === 'MFA_EXPIRED'
+      ? 'expired'
+      : cause.code === 'NOT_ENROLLED'
+        ? 'not_enrolled'
+        : cause.code === 'SESSION_UNBOUND'
+          ? 'session_unbound'
+          : 'required';
+  return { status, verifiedAt: null, actionClass: cause.actionClass };
+}
+
+/**
+ * The step-up verdict to report: the state the guard measured, its verification
+ * time when the state carries one, and the action class the decision covered.
+ * Never the proof's session binding.
+ */
+function feedStepUp(ctx: AdminActionContext): AdminActionsFeedStepUp | null {
+  const state = ctx.adminStepUpState;
+  if (state === undefined) return null;
+  return {
+    status: state.status,
+    verifiedAt: 'verifiedAt' in state ? state.verifiedAt : null,
+    actionClass: ctx.adminStepUpDecision?.actionClass ?? null,
+  };
+}
+
+/** One stable code for the group, `null` when the group's failures differ. */
+function feedErrorCode(entries: readonly AdminActionEntry[]): string | null {
+  const codes = entries.flatMap(entry => (entry.outcome === 'failure' ? [entry.errorCode] : []));
+  return codes.length > 0 && codes.every(code => code === codes[0]) ? codes[0] : null;
+}
+
+/**
+ * Posts one recorded entry group to the admin-actions feed. The payload is
+ * built from attribution and ids only: the entry's `message` and `metadata`
+ * are operator or customer text and never leave the audit stream.
+ */
+function emitAdminActionsFeed(
+  ctx: AdminActionContext,
+  attribution: AdminActionEventAttribution,
+  entries: readonly AdminActionEntry[],
+  persisted: boolean,
+  stepUpOverride?: AdminActionsFeedStepUp | null,
+  targetIdsResolved = false
+): void {
+  const [first] = entries;
+  const firstType = first.target?.type ?? null;
+  const sharedType = entries.every(entry => (entry.target?.type ?? null) === firstType);
+  const input: AdminActionsFeedInput = {
+    actor: {
+      id: attribution.kiloUserId,
+      tier: attribution.adminTier,
+      authVia: attribution.authVia,
+      tokenSource: attribution.tokenSource,
+    },
+    action: first.action,
+    outcome: first.outcome ?? 'success',
+    errorCode: feedErrorCode(entries),
+    targetType: sharedType ? firstType : null,
+    targetIds: entries.map(entry => entry.target?.id ?? null),
+    targetIdsResolved,
+    persisted,
+    networkDecision: ctx.networkDecision ?? null,
+    stepUp: stepUpOverride === undefined ? feedStepUp(ctx) : stepUpOverride,
+    // The route is the declared tRPC path or the REST template the handler
+    // named; the request pathname is never forwarded to a shared channel.
+    route: ctx.auditRouteTemplate ?? ctx.trpcPath ?? null,
+  };
+  queueAdminActionsFeed(adminActionsFeedPayload(input));
 }
 
 function entryEvent(
@@ -438,19 +546,24 @@ export async function runElevatedOrganizationWrite<TResult>(
     const effectiveHeldRoles = heldRoles !== undefined ? heldRoles : lateRoles;
     if (effectiveHeldRoles !== undefined && outcome) {
       if (heldRoles === undefined) noteAdminAuditRecordCall();
-      await writeAdminActions(ctx, [
-        {
-          ...outcome,
-          action: write.action,
-          target: organizationActionTarget(write.organizationId),
-          message: write.message,
-          metadata: {
-            ...write.metadata,
-            ...state.metadata,
-            heldRoles: effectiveHeldRoles,
+      await writeAdminActions(
+        ctx,
+        [
+          {
+            ...outcome,
+            action: write.action,
+            target: organizationActionTarget(write.organizationId),
+            message: write.message,
+            metadata: {
+              ...write.metadata,
+              ...state.metadata,
+              heldRoles: effectiveHeldRoles,
+            },
           },
-        },
-      ]);
+        ],
+        undefined,
+        true
+      );
     }
   }
 }
@@ -529,19 +642,24 @@ export async function runOrganizationMutationAudit<TResult extends OrganizationM
     throw error;
   } finally {
     if (state.recordCalls === 0 && outcome) {
-      await writeAdminActions(ctx, [
-        {
-          ...outcome,
-          action: 'organization.elevated_write',
-          target: organizationActionTarget(audit.organizationId),
-          message: `${audit.path} (staff-elevated organization write)`,
-          metadata: {
-            path: audit.path,
-            accessKind: audit.access.kind,
-            ...(audit.access.kind === 'support' ? { grantId: audit.access.grantId } : {}),
+      await writeAdminActions(
+        ctx,
+        [
+          {
+            ...outcome,
+            action: 'organization.elevated_write',
+            target: organizationActionTarget(audit.organizationId),
+            message: `${audit.path} (staff-elevated organization write)`,
+            metadata: {
+              path: audit.path,
+              accessKind: audit.access.kind,
+              ...(audit.access.kind === 'support' ? { grantId: audit.access.grantId } : {}),
+            },
           },
-        },
-      ]);
+        ],
+        undefined,
+        true
+      );
     }
   }
 }
@@ -666,7 +784,7 @@ export type AdminAuditActor = AdminActionContext['user'] & { is_admin: boolean }
 type AdminAuditScopeState = {
   /** The actions the scope's spec declares; the first is the default failure action. */
   actions: readonly [AdminActionAuditAction, ...AdminActionAuditAction[]];
-  target: { kind: 'unset' } | { kind: 'set'; target: AdminActionTarget | null };
+  target: { kind: 'unset' } | { kind: 'set'; target: AdminActionTarget | null; resolved: boolean };
   metadata: Record<string, unknown>;
   recordCalls: number;
   actor: AdminAuditActor | null;
@@ -680,9 +798,12 @@ type AdminAuditScopeState = {
 const adminAuditScope = new AsyncLocalStorage<AdminAuditScopeState>();
 
 /** Overrides the spec target for the rows the enclosing audit scope records. */
-export function setAdminAuditTarget(target: AdminActionTarget | null): void {
+export function setAdminAuditTarget(
+  target: AdminActionTarget | null,
+  targetIdsResolved = false
+): void {
   const state = adminAuditScope.getStore();
-  if (state) state.target = { kind: 'set', target };
+  if (state) state.target = { kind: 'set', target, resolved: targetIdsResolved };
 }
 
 /**
@@ -816,11 +937,16 @@ export async function runAdminAuditScope<TResult>(
   try {
     result = await adminAuditScope.run(state, params.run);
   } catch (error) {
-    await recordScopeFailure(params, state, {
-      outcome: 'failure',
-      errorCode: adminAuditErrorCode(error),
-      inputRejected: isAdminAuditInputRejection(error),
-    });
+    await recordScopeFailure(
+      params,
+      state,
+      {
+        outcome: 'failure',
+        errorCode: adminAuditErrorCode(error),
+        inputRejected: isAdminAuditInputRejection(error),
+      },
+      error
+    );
     throw error;
   }
 
@@ -832,14 +958,20 @@ export async function runAdminAuditScope<TResult>(
     if (ctx === null) {
       reportAdminAuditGap(`${params.route} succeeded without naming its admin actor`);
     } else {
-      await writeAdminActions(ctx, [
-        {
-          action: spec.action,
-          target: await scopeTarget(params, state),
-          message: params.route,
-          metadata: scopeMetadata(state),
-        },
-      ]);
+      const targetFromHandler = state.target.kind === 'set' && state.target.resolved;
+      await writeAdminActions(
+        ctx,
+        [
+          {
+            action: spec.action,
+            target: await scopeTarget(params, state),
+            message: params.route,
+            metadata: scopeMetadata(state),
+          },
+        ],
+        undefined,
+        targetFromHandler
+      );
     }
   } else if (state.recordCalls === 0) {
     reportAdminAuditGap(`${params.route} succeeded without recording ${spec.actions.join(', ')}`);
@@ -850,22 +982,32 @@ export async function runAdminAuditScope<TResult>(
 async function recordScopeFailure<TResult>(
   params: AdminAuditRun<TResult>,
   state: AdminAuditScopeState,
-  failure: Extract<AdminAuditOutcome, { outcome: 'failure' }>
+  failure: Extract<AdminAuditOutcome, { outcome: 'failure' }>,
+  error?: unknown
 ): Promise<void> {
   const ctx = params.context(state.actor);
   if (ctx === null) return;
   const inputParsed =
     !failure.inputRejected && (!params.reportsInputParsing || state.inputParsingStarted);
-  await writeAdminActions(ctx, [
-    {
-      action: state.failureAction ?? state.actions[0],
-      outcome: 'failure',
-      errorCode: failure.errorCode,
-      target: state.target.kind === 'set' || inputParsed ? await scopeTarget(params, state) : null,
-      message: `${params.route} failed`,
-      metadata: scopeMetadata(state),
-    },
-  ]);
+  // A thrown step-up refusal names the measured refusal; a failure the handler
+  // itself reported keeps whatever step-up the admitted context carries.
+  const stepUp = error === undefined ? undefined : refusedStepUp(error);
+  await writeAdminActions(
+    ctx,
+    [
+      {
+        action: state.failureAction ?? state.actions[0],
+        outcome: 'failure',
+        errorCode: failure.errorCode,
+        target:
+          state.target.kind === 'set' || inputParsed ? await scopeTarget(params, state) : null,
+        message: `${params.route} failed`,
+        metadata: scopeMetadata(state),
+      },
+    ],
+    stepUp,
+    state.target.kind === 'set' && state.target.resolved
+  );
 }
 
 async function scopeTarget<TResult>(
@@ -930,7 +1072,8 @@ const AUDITED_ADMIN_ROUTE = Symbol.for('kilocode.auditedAdminRoute');
  */
 export function auditedAdminRoute<TArgs extends [Request, ...unknown[]]>(
   spec: AdminAuditSpec,
-  handler: (...args: TArgs) => Promise<Response>
+  handler: (...args: TArgs) => Promise<Response>,
+  routeTemplate?: string
 ): (...args: TArgs) => Promise<Response> {
   const wrapped = (...args: TArgs): Promise<Response> => {
     const [request, routeContext] = args;
@@ -941,7 +1084,11 @@ export function auditedAdminRoute<TArgs extends [Request, ...unknown[]]>(
       context: actor =>
         actor === null
           ? null
-          : { ...adminActionContextFromHeaders(actor, request.headers), auditRoute: route },
+          : {
+              ...adminActionContextFromHeaders(actor, request.headers),
+              auditRoute: route,
+              auditRouteTemplate: routeTemplate,
+            },
       input: () => routeParams(routeContext),
       reportsInputParsing: false,
       run: () => handler(...args),

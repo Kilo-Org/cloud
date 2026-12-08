@@ -122,6 +122,7 @@ const WEB_PRODUCTION_SECRETS = [
   'CLOUD_AGENT_DISPATCH_HEALTH_SECRET',
   'CODE_REVIEW_HEALTH_SECRET',
   'UPTIME_PROBE_SECRET',
+  'ADMIN_ACTIONS_FEED_SLACK_WEBHOOK_URL',
   'AI_GATEWAY_PROVIDER_API_KEY',
   'ANACONDA_CLIENT_SECRET',
   'APPLE_IAP_PRIVATE_KEY',
@@ -1676,6 +1677,7 @@ secrets: [APP_TWO_SECRET]
     const auditRelay = policyIndex.get('production', 'audit-relay');
     expect([...(auditRelay?.secrets ?? [])].sort()).toEqual([
       'AUDIT_RELAY_AXIOM_TOKEN',
+      'INFISICAL_EU_AUDIT_READ_TOKEN',
       'O11Y_SLACK_WEBHOOK_PAGE',
     ]);
     expect(policyIndex.get('staging', 'o11y')?.secrets).toEqual([
@@ -1684,6 +1686,7 @@ secrets: [APP_TWO_SECRET]
     ]);
     expect(policyIndex.get('staging', 'audit-relay')?.secrets).toEqual([
       'AUDIT_RELAY_AXIOM_TOKEN',
+      'INFISICAL_EU_AUDIT_READ_TOKEN',
       'AUDIT_RELAY_SLACK_WEBHOOK_PAGE',
     ]);
     expect(policyIndex.has('audit-relay')).toBe(true);

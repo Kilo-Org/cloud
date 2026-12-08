@@ -1,5 +1,6 @@
 /** Names the Web production target enrolls; every other target keeps its environment values. */
 export const WEB_PRODUCTION_SECRET_NAMES = [
+  'ADMIN_ACTIONS_FEED_SLACK_WEBHOOK_URL',
   'AI_GATEWAY_PROVIDER_API_KEY',
   'ANACONDA_CLIENT_SECRET',
   'APPLE_IAP_PRIVATE_KEY',

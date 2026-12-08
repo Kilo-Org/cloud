@@ -4,6 +4,8 @@ import { captureException } from '@sentry/nextjs';
 import { headers } from 'next/headers';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type {
+  AdminStepUpDecision,
+  AdminStepUpState,
   PrivilegedActionClass,
   PrivilegedCredentialKind,
 } from '@kilocode/web-shared/lib/admin/privileged-access';
@@ -440,11 +442,31 @@ export type AdminAuditContext = {
    */
   auditRoute?: string;
   /**
+   * The static route template a REST handler declares for shared channels (for
+   * example `/admin/api/users/[id]/reset`). The feed uses it instead of the
+   * concrete request pathname, which can carry a user id.
+   */
+  auditRouteTemplate?: string;
+  /**
    * Actual request method for a REST caller. Takes precedence over the
    * `x-http-method` derivation.
    */
   auditMethod?: string;
   delegatedWorkload?: boolean;
+  /**
+   * The step-up verdict the admin guard measured for this request, and the
+   * decision it covered. Absent for a context built outside the tRPC admin
+   * guard (a REST route that named no proof), and for a `bootstrap`/`resolver`
+   * admission that ran no proof check. The Slack admin-actions feed reports
+   * the status and verification time only.
+   */
+  adminStepUpState?: AdminStepUpState;
+  adminStepUpDecision?: AdminStepUpDecision;
+  /**
+   * The network allowlist verdict that admitted the request. Set by the tRPC
+   * admin guard once every network check passed; absent elsewhere.
+   */
+  networkDecision?: 'allowed' | 'denied';
 };
 
 /** Membership observation carried by an elevation event. */

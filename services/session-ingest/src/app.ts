@@ -18,6 +18,7 @@ import {
   kiloJwtAuthMiddleware,
   rejectUnscopedUtsBearer,
   rejectUtsBearerOnInvalidation,
+  selectUtsDiffRoute,
   selectUtsActiveSessionsRoute,
   selectRuntimeIngestRoute,
   selectUtsCliRoute,
@@ -163,13 +164,10 @@ app.on('POST', '/api/session/:sessionId/ingest', selectUtsUserRoute('ingest'));
 app.on('GET', '/api/user/cli', selectUtsCliRoute());
 app.on(
   'GET',
-  [
-    '/api/session/:sessionId/export',
-    '/api/session/:sessionId/diff',
-    '/api/session/:sessionId/messages',
-  ],
+  ['/api/session/:sessionId/export', '/api/session/:sessionId/messages'],
   selectUtsUserRoute('read')
 );
+app.on('GET', '/api/session/:sessionId/diff', selectUtsUserRoute('read'), selectUtsDiffRoute());
 app.on(
   'POST',
   ['/api/session/:sessionId/share', '/api/session/:sessionId/unshare'],

@@ -131,8 +131,11 @@ export type UserBearerDecision =
   | { kind: 'legacy' }
   /** A verified UTS user token; `claims` are the verified claims (`iat`, `exp`, `sid`, ...). */
   | { kind: 'uts'; caller: UtsUserCaller; claims: UtsAccessTokenClaims }
-  /** The answer to send: status, headers (`WWW-Authenticate`, `Retry-After`) and body. */
-  | { kind: 'refused'; response: Response; reason: string };
+  /**
+   * The answer to send: status, headers (`WWW-Authenticate`, `Retry-After`) and body. `code` is
+   * the public error code the body carries; `reason` is the gate's own, more specific reason.
+   */
+  | { kind: 'refused'; response: Response; reason: string; code: string };
 
 export type UtsUserGateConfig<Route extends string> = {
   /** The Worker's audience: the part before the colon of each route scope. */
@@ -191,6 +194,7 @@ function refused(status: number, error: string, reason: string): UserBearerDecis
   return {
     kind: 'refused',
     reason,
+    code: error,
     response: Response.json({ error }, { status, headers: NO_STORE }),
   };
 }
@@ -214,6 +218,7 @@ function challenged(
   return {
     kind: 'refused',
     reason,
+    code: error,
     response: Response.json(
       insufficientScope === undefined ? { error } : { error, scope: insufficientScope },
       {
@@ -305,7 +310,12 @@ export function createUtsUserGate<Route extends string>(
       { waitUntil }
     );
     if (!result.ok) {
-      return { kind: 'refused', reason: result.reason, response: failureResponse(result) };
+      return {
+        kind: 'refused',
+        reason: result.reason,
+        code: result.error ?? 'unknown',
+        response: failureResponse(result),
+      };
     }
     // The verifier has no STS issuer and no PAT port, so a success is a UTS user access token;
     // the checks below hold the route's caller contract even if that changes.

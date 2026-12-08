@@ -3116,6 +3116,13 @@
       "when": 1796665556630,
       "tag": "0444_cli_sessions_v2_live_roster_fence_search_path",
       "breakpoints": true
+    },
+    {
+      "idx": 445,
+      "version": "7",
+      "when": 1796683709163,
+      "tag": "0445_cli_session_ingest_scope_revision",
+      "breakpoints": true
     }
   ]
 }

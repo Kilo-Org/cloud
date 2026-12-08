@@ -345,7 +345,7 @@ export async function signMinted(
     return oauthError(
       'invalid_grant',
       400,
-      'the grant names no organization, or another role, for its scopes'
+      'the organization binding or role does not match the granted scopes'
     );
   }
   if (accountOnlyRefusal(minted.scopes, minted.orgId, deps.scopes) !== null) {

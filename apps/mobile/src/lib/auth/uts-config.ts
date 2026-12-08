@@ -39,6 +39,12 @@ export const LATENCY_INGEST_SCOPE = 'latency-ingest:telemetry.write';
  * grant bound to that organization, which this sign-in does not request.
  */
 export const SESSION_SYNC_SCOPE = 'session-sync:grants.exchange';
+/**
+ * The change view of a personal session: the cumulative diff only, never the transcript. The
+ * grant is asked for it at sign-in, so a session that predates it keeps what it consented to and
+ * the app re-authorizes before it can read a diff.
+ */
+export const SESSION_INGEST_DIFF_SCOPE = 'session-ingest:sessions.diff';
 
 /**
  * Every narrow scope the tRPC link routes, plus the three service scopes the app reads outside
@@ -52,6 +58,7 @@ export const MOBILE_SCOPES: readonly string[] = [
     EXA_SCOPE,
     GATEWAY_SCOPE,
     SESSION_SYNC_SCOPE,
+    SESSION_INGEST_DIFF_SCOPE,
     LATENCY_INGEST_SCOPE,
     KILO_MCP_CATALOG_INVOKE_SCOPE,
   ]),

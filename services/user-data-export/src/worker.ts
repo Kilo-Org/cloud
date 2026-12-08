@@ -166,6 +166,8 @@ export type ExportEnv = UserDataExportSecretsEnv & {
   WORKER_ENV?: string;
   /** The UTS feed Worker's `FeedReader` entrypoint; absent until that Worker is deployed. */
   UTS_FEED?: UtsFeedBinding;
+  /** Keys the privacy-safe client network hash in the unauthorized log; absent omits the hash. */
+  CLIENT_GEO_HASH_KEY?: string;
 } & WebInternalAuthEnv &
   InternalReceiverEnv;
 

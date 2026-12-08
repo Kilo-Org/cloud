@@ -333,6 +333,33 @@ describe('create card post', () => {
     expect(create).not.toHaveBeenCalled();
   });
 
+  it('gives the create check geo from the request and keeps the refusal off the address', async () => {
+    const row = pending();
+    let captured: unknown;
+    const { methods } = methodsWith(
+      { readSignUp: async () => row },
+      {
+        create: async () => ({ outcome: 'retry' }),
+        turnstile: async (_token, _ip, _action, geo) => {
+          captured = geo;
+          return 'refused';
+        },
+      }
+    );
+    methods.clientGeoHashKey = 'geo-test-key';
+    const request = postRequest(
+      { id: row.id, [TURNSTILE_RESPONSE_FIELD]: 'forged' },
+      cookieFor(row.id)
+    );
+    Object.defineProperty(request, 'cf', { value: { asn: 64512, country: 'US' } });
+    const response = await handleSignUpRequest(request, '/signin/create', methods);
+    expect(response?.status).toBe(400);
+    expect(captured).toMatchObject({ cfAsn: 64512, cfCountry: 'US' });
+    expect((captured as { clientIpHash?: string }).clientIpHash).toMatch(/^[0-9a-f]{16}$/);
+    expect(JSON.stringify(captured)).not.toContain('203.0.113.9');
+    expect(JSON.stringify(captured)).not.toContain('forged');
+  });
+
   it('runs the email create without a second Turnstile check', async () => {
     const row = pending({
       provider: 'email',

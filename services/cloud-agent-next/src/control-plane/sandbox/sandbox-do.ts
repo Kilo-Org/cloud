@@ -119,6 +119,7 @@ import {
   type NativeBillingStopRequest,
 } from '../../shared/control-plane-protocol.js';
 import { stubRetryForDeadline, withCallScope, withTimeout } from '@kilocode/worker-utils';
+import { logRuntimeProxyReceipt } from '../../runtime-credential-proxy-receipt.js';
 import {
   clearNativeBillingAdmissionDeadline,
   storedNativeBillingAdmissionDeadlineAt,
@@ -2977,6 +2978,25 @@ export class SandboxControlV2 extends DurableObject<Env> {
     originProof?: string;
     purpose?: 'presence-runner';
   }): Promise<ControlRuntimeCredentialProxyFenceScope | null> {
+    // A receipt records the fence decision, never the handle, the origin proof or the grant.
+    // `sessionId` travels only once the request's identity fields are validated: an invalid
+    // request's raw input is never published, not even as an opaque id.
+    const startedAt = Date.now();
+    const receipt = async (
+      outcome: 'allowed' | 'denied' | 'error',
+      decision: 'fence_returned' | 'fence_denied' | 'invalid_request' | 'fence_error',
+      sessionId?: string
+    ): Promise<void> => {
+      await logRuntimeProxyReceipt({
+        operation: 'getRuntimeCredentialProxyFence',
+        outcome,
+        caller: input.purpose === 'presence-runner' ? 'presence-runner' : 'session-control-plane',
+        decision,
+        ...(sessionId === undefined ? {} : { sessionId }),
+        sandboxId: this.sandboxId,
+        startedAt,
+      });
+    };
     await this.initialized;
     if (
       typeof input.ownerId !== 'string' ||
@@ -2984,60 +3004,71 @@ export class SandboxControlV2 extends DurableObject<Env> {
       typeof input.kiloSessionId !== 'string' ||
       typeof input.directory !== 'string'
     ) {
+      await receipt('denied', 'invalid_request');
       return null;
     }
-    return this.enqueue(async () => {
-      const state = await this.readAllocation();
-      const currentFence = this.runtimeProxyFenceFor(state);
-      if (currentFence === null) return null;
-      const origin = await this.admitRuntimeProxyOrigin(currentFence.allocationId, input);
-      if (origin === null) {
-        return null;
-      }
-      const fence = { ...currentFence, ...origin };
-      const owner = await this.requireOwner();
-      if (owner === null || owner !== input.ownerId) return null;
-      const route = await readRoute(this.db, input.sessionId);
-      if (route?.state === 'failed') return null;
-      const grant = route?.grant ?? null;
-      const provisioned =
-        grant !== null &&
-        grant.userId === input.ownerId &&
-        grant.directory === input.directory &&
-        grant.expiresAt > Date.now() &&
-        grant.members.some(
-          member =>
-            member.sessionId === input.sessionId && member.kiloSessionId === input.kiloSessionId
-        );
-      if (!provisioned || route === null) return null;
-      if (
-        route.spec.kiloSessionId !== input.kiloSessionId ||
-        route.spec.directory !== input.directory
-      ) {
-        return null;
-      }
-      if (typeof input.handle !== 'string' || input.handle.length === 0) return fence;
-      const match = await lookupAcceptedHandle(this.ctx.storage, input.handle, fence);
-      if (match === undefined) return fence;
-      // `provisioned` already checked the route grant's directory and the caller's
-      // membership; tying it to the accepted entry makes the canonical view grant
-      // the caller's own grant, so a handle accepted under another scope cannot
-      // attach that scope's view.
-      if (scopeGrantId(grant) !== match.scopeGrantId) {
-        return {
-          ...fence,
-          scopeViewUnavailable: 'scope_mismatch',
-        };
-      }
-      const scopeGrant = readScopeGrant(this.db, match.scopeGrantId);
-      if (scopeGrant === null) {
-        return {
-          ...fence,
-          scopeViewUnavailable: 'missing_canonical_grant',
-        };
-      }
-      return { ...fence, scopeView: readScopeGrantView(this.db, scopeGrant) };
-    });
+    try {
+      const fence = await this.enqueue<ControlRuntimeCredentialProxyFenceScope | null>(async () => {
+        const state = await this.readAllocation();
+        const currentFence = this.runtimeProxyFenceFor(state);
+        if (currentFence === null) return null;
+        const origin = await this.admitRuntimeProxyOrigin(currentFence.allocationId, input);
+        if (origin === null) {
+          return null;
+        }
+        const fence = { ...currentFence, ...origin };
+        const owner = await this.requireOwner();
+        if (owner === null || owner !== input.ownerId) return null;
+        const route = await readRoute(this.db, input.sessionId);
+        if (route?.state === 'failed') return null;
+        const grant = route?.grant ?? null;
+        const provisioned =
+          grant !== null &&
+          grant.userId === input.ownerId &&
+          grant.directory === input.directory &&
+          grant.expiresAt > Date.now() &&
+          grant.members.some(
+            member =>
+              member.sessionId === input.sessionId && member.kiloSessionId === input.kiloSessionId
+          );
+        if (!provisioned || route === null) return null;
+        if (
+          route.spec.kiloSessionId !== input.kiloSessionId ||
+          route.spec.directory !== input.directory
+        ) {
+          return null;
+        }
+        if (typeof input.handle !== 'string' || input.handle.length === 0) return fence;
+        const match = await lookupAcceptedHandle(this.ctx.storage, input.handle, fence);
+        if (match === undefined) return fence;
+        // `provisioned` already checked the route grant's directory and the caller's
+        // membership; tying it to the accepted entry makes the canonical view grant
+        // the caller's own grant, so a handle accepted under another scope cannot
+        // attach that scope's view.
+        if (scopeGrantId(grant) !== match.scopeGrantId) {
+          return {
+            ...fence,
+            scopeViewUnavailable: 'scope_mismatch',
+          };
+        }
+        const scopeGrant = readScopeGrant(this.db, match.scopeGrantId);
+        if (scopeGrant === null) {
+          return {
+            ...fence,
+            scopeViewUnavailable: 'missing_canonical_grant',
+          };
+        }
+        return { ...fence, scopeView: readScopeGrantView(this.db, scopeGrant) };
+      });
+      // Only an allowed fence has passed ownership and route verification, so only it may name
+      // the session; a denial or error must not correlate to an unverified request.
+      if (fence === null) await receipt('denied', 'fence_denied');
+      else await receipt('allowed', 'fence_returned', input.sessionId);
+      return fence;
+    } catch (error) {
+      await receipt('error', 'fence_error');
+      throw error;
+    }
   }
 
   /** Binds a verified runtime credential proxy handle to the route's grant. */

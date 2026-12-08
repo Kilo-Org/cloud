@@ -2584,14 +2584,19 @@ test('the STS Worker deploys before every Worker that reads its secret bundle', 
     actions: 'read',
     'id-token': 'write',
   });
+  // Attribution reads the checkout the job actually deployed (`source_sha`), not the event SHA.
+  const source = first.steps.find(step => step.id === 'source');
+  assert.equal(source.run, 'echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"');
+  assert.equal(source['working-directory'], 'services/sts');
   const deploys = first.steps.filter(step => step.uses?.startsWith('cloudflare/wrangler-action@'));
   assert.equal(deploys.length, 2);
   for (const step of deploys) {
     assert.equal(step.with.workingDirectory, 'services/sts');
     assert.equal(
       step.with.command,
-      "deploy ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}"
+      "deploy ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }} --var STS_BUILD_GIT_SHA:${{ steps.source.outputs.sha }}"
     );
+    assert.doesNotMatch(step.with.command, /github[.]sha/);
   }
 
   // Every dependent path waits for the ordered deployment, and a failed prerequisite keeps a

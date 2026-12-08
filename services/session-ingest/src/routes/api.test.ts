@@ -36,6 +36,7 @@ vi.mock('../ingest/metadata', () => ({
 
 vi.mock('../services/session-access', () => ({
   resolveAccessibleKiloSession: vi.fn(),
+  provePersonalDiffUpload: vi.fn(async () => undefined),
 }));
 
 const { TEST_STAGING_MAX_BYTES } = vi.hoisted(() => ({ TEST_STAGING_MAX_BYTES: 8 * 1024 * 1024 }));

@@ -70,7 +70,7 @@ import {
   type SessionEventExecutionContext,
 } from '../session-events';
 import { handleDirectIngestRequest } from '../ingest/direct-ingest';
-import { resolveAccessibleKiloSession } from '../services/session-access';
+import { isPersonalDiffSession, resolveAccessibleKiloSession } from '../services/session-access';
 import {
   applyReportedSessionTitle,
   reportSessionTitleSchema,
@@ -1222,19 +1222,33 @@ api.get('/session/:sessionId/diff', async c => {
 
   const kiloUserId = c.get('user_id');
   const personalOnly = c.get('userBearer') === 'uts';
-  const session = await resolveAccessibleKiloSession(c.env, {
-    kiloUserId,
-    kiloSessionId: parsed.data,
-    ...(personalOnly && { personalOnly }),
-  });
+  const managedDiff = personalOnly && c.get('utsRoute') === 'diff';
+  if (managedDiff) c.header('cache-control', 'no-store');
+  const session = managedDiff
+    ? await isPersonalDiffSession(c.env, kiloUserId, parsed.data)
+    : await resolveAccessibleKiloSession(c.env, {
+        kiloUserId,
+        kiloSessionId: parsed.data,
+        ...(personalOnly && { personalOnly }),
+      });
   if (!session) {
     return c.json({ success: false, error: 'session_not_found' }, 404);
   }
-
-  const rawDiff: unknown = await getSessionIngestDO(c.env, {
-    kiloUserId,
-    sessionId: parsed.data,
-  }).readSessionDiff();
+  const rawDiff: unknown = managedDiff
+    ? await getSessionIngestDO(c.env, {
+        kiloUserId,
+        sessionId: parsed.data,
+      }).readPersonalSessionDiff()
+    : await getSessionIngestDO(c.env, {
+        kiloUserId,
+        sessionId: parsed.data,
+      }).readSessionDiff();
+  if (
+    managedDiff &&
+    (rawDiff === null || !(await isPersonalDiffSession(c.env, kiloUserId, parsed.data)))
+  ) {
+    return c.json({ success: false, error: 'session_not_found' }, 404);
+  }
   const read = sessionDiffReadSchema.safeParse(rawDiff);
   const diff: SessionDiffRead = read.success ? read.data : { kind: 'invalid_data' };
   console.log({

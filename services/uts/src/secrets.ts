@@ -30,6 +30,7 @@ export const UTS_SECRET_NAMES = [
   'UTS_TURNSTILE_SECRET_KEY',
   'ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY',
   'UTS_RUNTIME_DELEGATION_PEPPER',
+  'CLIENT_GEO_HASH_KEY',
 ] as const;
 
 export type UtsSecretName = (typeof UTS_SECRET_NAMES)[number];

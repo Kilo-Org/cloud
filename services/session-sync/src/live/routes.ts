@@ -6,8 +6,10 @@ import {
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { z } from 'zod';
+import { clientGeoContext } from '@kilocode/worker-utils/client-geo';
 
 import { authorizeSyncCredential, authorizeUtsAccount, type Principal } from '../auth';
+import { clientGeoHashKey } from '../secrets';
 import { authorizeCloudAgentPresenceRunner } from '../cloud-agent-upload';
 import { getSessionSyncDOStub } from '../dos/SessionSyncDO';
 import { getTenantStub } from '../dos/SessionSyncTenantDO';
@@ -198,16 +200,24 @@ live.post('/presence/ticket', async c => {
       c.req.raw,
       c.env,
       token,
-      parsed.data.role
+      parsed.data.role,
+      honoExecutionCtx(c)
     );
     if (runner instanceof Response) return runner;
     const denied = await rateLimit(c.env.USER_REQUEST_LIMITER, runner.principal.userID);
     if (denied) {
-      console.warn({
-        event: 'cloud_agent_presence_runner_denied',
-        code: 'rate_limited',
-        status: 429,
-      });
+      // The limiter already decided: schedule the line instead of waiting for a cold bundle.
+      const ctx = honoExecutionCtx(c);
+      const log = (async () => {
+        console.warn({
+          event: 'cloud_agent_presence_runner_denied',
+          code: 'rate_limited',
+          status: 429,
+          ...(await clientGeoContext(c.req.raw, { hashKey: await clientGeoHashKey(c.env) })),
+        });
+      })();
+      if (ctx !== undefined) ctx.waitUntil(log);
+      else void log;
       return denied;
     }
     return json(await mintCloudAgentRunnerTicket(c.env, runner, honoExecutionCtx(c)));

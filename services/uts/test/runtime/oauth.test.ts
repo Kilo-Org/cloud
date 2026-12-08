@@ -470,6 +470,34 @@ describe('token endpoint: refresh_token', () => {
     }
   });
 
+  it('never signs the personal mobile diff for an organization-bound refresh', async () => {
+    const scope = 'session-ingest:sessions.diff';
+    const org = crypto.randomUUID();
+    const grant = await firstParty();
+    const grants = fakeGrants({
+      refreshFirstParty: async () => ({
+        outcome: 'issued',
+        ...minted({ scopes: [scope], orgId: org, orgRole: 'owner' }),
+      }),
+    });
+    const sign = vi.fn(async () => ({ status: 'unavailable' as const }));
+    const response = await call(
+      formRequest(
+        '/token',
+        {
+          grant_type: 'refresh_token',
+          refresh_token: grant.token,
+          client_id: 'kilo-mobile',
+          scope,
+        },
+        { DPoP: await dpopProof(grant.key) }
+      ),
+      oauthDeps(grants.access, { sign })
+    );
+    expect(await errorOf(response)).toBe('invalid_grant');
+    expect(sign).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['kilo-cli', 'user-data-export:exports.dispatch'],
     ['kilo-cli', 'gateway:unknown.read'],
@@ -1188,6 +1216,27 @@ describe('authorization endpoint', () => {
       )
     );
     expect(redirectOf(broken).searchParams.get('error')).toBe('server_error');
+  });
+
+  it('does not store a mobile diff code if the approval selects an organization', async () => {
+    const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: 'owner' }) });
+    const response = await call(
+      authorizeUrl({
+        ...base,
+        client_id: 'kilo-mobile',
+        redirect_uri: 'com.kilocode.kiloapp:/oauth/callback',
+        scope: 'session-ingest:sessions.diff',
+      }),
+      oauthDeps(grants.access, {
+        handoff: async (request, pending) => {
+          const decision = await approve(request, pending);
+          if (decision.status !== 'approved') return decision;
+          return { ...decision, approval: { ...decision.approval, orgId: crypto.randomUUID() } };
+        },
+      })
+    );
+    expect(redirectOf(response).searchParams.get('error')).toBe('invalid_scope');
+    expect(grants.calls).toEqual([]);
   });
 
   it('refuses an organization scope without an organization or with a role outside its roles', async () => {

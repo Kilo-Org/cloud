@@ -9,6 +9,7 @@ import {
   type WorkloadName,
 } from '@kilocode/sts-contracts';
 import type { PolicySnapshotEntry } from '../policy/load';
+import type { BuildAttribution } from '../env';
 import type { KeyRevocation, KeyRingChange } from '../tokens/key-ring';
 import type { GithubRun } from '../identity/verify';
 import type { GithubAppTokenCaller, GithubHttpCaller } from '../dos/common';
@@ -319,6 +320,8 @@ export function policyChangedEvent(input: {
   current: PolicySnapshotEntry[];
   previousAliases: readonly string[] | null;
   currentAliases: readonly string[];
+  /** The Worker version and deploy tag that recomputed the policy, when the platform names them. */
+  attribution?: BuildAttribution;
 }): AuditEvent {
   const workloads = diff(
     new Set(input.previous.map(entry => entry.workload)),
@@ -370,6 +373,14 @@ export function policyChangedEvent(input: {
       audiencesTruncated: audiences.truncated,
       scopesTruncated: scopes.truncated,
       dynamicTruncated,
+      attributionSource: input.attribution?.attributionSource ?? 'unspecified',
+      ...(input.attribution?.scriptVersionId === undefined
+        ? {}
+        : { scriptVersionId: input.attribution.scriptVersionId }),
+      ...(input.attribution?.gitSha === undefined ? {} : { gitSha: input.attribution.gitSha }),
+      ...(input.attribution?.buildTag === undefined
+        ? {}
+        : { buildTag: input.attribution.buildTag }),
     },
   });
 }

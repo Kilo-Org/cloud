@@ -16,6 +16,7 @@ import {
 export const BINDINGS = {
   INTERNAL_API_SECRET: 'INTERNAL_API_SECRET',
   NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
+  CLIENT_GEO_HASH_KEY: 'CLIENT_GEO_HASH_KEY',
   R2_ACCESS_KEY_ID: 'R2_ACCESS_KEY_ID',
   R2_SECRET_ACCESS_KEY: 'R2_SECRET_ACCESS_KEY',
 } as const;
@@ -24,6 +25,8 @@ export type UserDataExportSecretName = keyof typeof BINDINGS;
 
 export type UserDataExportSecretsEnv = {
   STS?: BundleBinding;
+  /** A local or staging binding; production reads the same name over `STS`. */
+  CLIENT_GEO_HASH_KEY?: string;
 };
 
 /**
@@ -38,4 +41,24 @@ export async function readUserDataExportSecret(
   const binding = env.STS;
   if (binding === undefined) throw new Error('the STS service binding is missing');
   return workerSecretsFor(binding).get(name, ctx);
+}
+
+/**
+ * The key of the privacy-safe client network hash, read only where a line is about to be written.
+ * Absent (unprovisioned, or no STS bundle locally) yields `undefined`, so the log omits
+ * `clientIpHash` instead of falling back to a publicly enumerable digest; a failed read never
+ * fails the request it describes.
+ */
+export async function clientGeoHashKey(
+  env: UserDataExportSecretsEnv,
+  ctx?: SecretsExecutionContext
+): Promise<string | undefined> {
+  if (env.CLIENT_GEO_HASH_KEY !== undefined && env.CLIENT_GEO_HASH_KEY.length > 0) {
+    return env.CLIENT_GEO_HASH_KEY;
+  }
+  try {
+    return await readUserDataExportSecret(env, 'CLIENT_GEO_HASH_KEY', ctx);
+  } catch {
+    return undefined;
+  }
 }

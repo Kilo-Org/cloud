@@ -25,6 +25,7 @@ describe('validateAndParseIngestPayload', () => {
       ok: true,
       items,
       dataArray: 'present',
+      uniqueDataArray: true,
       validItemCount: 2,
       skippedItemCount: 0,
       totalValidItemBytes:
@@ -66,6 +67,7 @@ describe('validateAndParseIngestPayload', () => {
       ok: true,
       items: [],
       dataArray,
+      uniqueDataArray: dataArray === 'present',
       validItemCount: 0,
       skippedItemCount: 0,
       totalValidItemBytes: 0,

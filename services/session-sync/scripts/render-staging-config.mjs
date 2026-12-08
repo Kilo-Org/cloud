@@ -143,6 +143,11 @@ try {
         store_id: manifest.secretsStoreID,
         secret_name: 'session-sync-staging-internal',
       },
+      {
+        binding: 'CLIENT_GEO_HASH_KEY',
+        store_id: manifest.secretsStoreID,
+        secret_name: 'session-sync-staging-client-geo',
+      },
     ],
   };
   mkdirSync(dirname(targetPath), { recursive: true });

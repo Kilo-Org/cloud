@@ -40,6 +40,7 @@ import type { CliRelayGrant } from '../dos/cli-relay-grant';
 import {
   checkUtsSession,
   developmentUserGate,
+  SESSION_INGEST_DIFF_SCOPE,
   userBearerEnv,
   userGate,
   type SessionIngestUserRoute,
@@ -159,6 +160,40 @@ export function selectUtsUserRoute(route: NonNullable<SessionIngestUserRoute>) {
       return next();
     }
     if (c.req.raw.method === method) c.set('utsRoute', route);
+    return next();
+  });
+}
+
+/**
+ * The unverified `scope` of a presented bearer. It only picks which route's checks a token
+ * meets: the gate verifies the token itself, and a token naming any other scope keeps the route
+ * the path registered first.
+ */
+function presentedScope(token: string): string | null {
+  try {
+    const { scope } = decodeJwt(token);
+    return typeof scope === 'string' ? scope : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The diff path serves two credentials: the native app's `session-ingest:sessions.diff` alone,
+ * and any read credential that reached the diff before that scope existed. The route follows the
+ * scope the presented bearer names, so an existing CLI or Web read token keeps the access it has
+ * and the app's token still cannot reach the export or the message pages.
+ */
+export function selectUtsDiffRoute() {
+  return createMiddleware<KiloJwtAuthEnv>((c, next) => {
+    const token = extractBearerToken(c.req.header('Authorization'));
+    if (
+      c.req.raw.method === 'GET' &&
+      token !== null &&
+      presentedScope(token) === SESSION_INGEST_DIFF_SCOPE
+    ) {
+      c.set('utsRoute', 'diff');
+    }
     return next();
   });
 }

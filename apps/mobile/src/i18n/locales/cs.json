@@ -4033,7 +4033,9 @@
     "retryableAdmission": "Toto zařízení se nepodařilo ověřit. Zkus to znovu.",
     "couldNotOpenBrowser": "Prohlížeč se nepodařilo otevřít. Zkus to znovu.",
     "signInTimedOut": "Vypršel časový limit pro přihlášení. Zkus to znovu.",
-    "tooManySignInAttempts": "Proběhlo příliš mnoho pokusů o přihlášení. Chvíli počkej a zkus to znovu."
+    "tooManySignInAttempts": "Proběhlo příliš mnoho pokusů o přihlášení. Chvíli počkej a zkus to znovu.",
+    "emailLinkSent": "Poslali jsme ti přihlašovací odkaz na e-mail. Otevři ho a přihlas se, nebo použij „$t(login.moreSignInOptions)“.",
+    "emailCodesStopped": "Přihlašovací kódy jsou pro tento e-mail dočasně nedostupné. Použij přihlašovací odkaz ve své schránce nebo „$t(login.moreSignInOptions)“."
   },
   "models": {
     "auto": {

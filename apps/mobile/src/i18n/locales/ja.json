@@ -3830,7 +3830,9 @@
     "retryableAdmission": "このデバイスを確認できませんでした。もう一度お試しください。",
     "couldNotOpenBrowser": "ブラウザーを開けませんでした。もう一度お試しください。",
     "signInTimedOut": "サインインがタイムアウトしました。もう一度お試しください。",
-    "tooManySignInAttempts": "サインインの試行回数が多すぎます。しばらく待ってから、もう一度お試しください。"
+    "tooManySignInAttempts": "サインインの試行回数が多すぎます。しばらく待ってから、もう一度お試しください。",
+    "emailLinkSent": "サインインリンクをメールで送信しました。リンクを開いてサインインするか、「$t(login.moreSignInOptions)」をご利用ください。",
+    "emailCodesStopped": "このメールアドレスでは、サインインコードを一時的にご利用いただけません。受信トレイのサインインリンク、または「$t(login.moreSignInOptions)」をご利用ください。"
   },
   "models": {
     "auto": {

@@ -175,6 +175,18 @@ export const exemptOnlyStore: AttestationAccess = work =>
       throw new Error('unexpected attestation settle');
     },
     exempt: async () => undefined,
+    appAttestKey: async () => {
+      throw new Error('unexpected appAttestKey');
+    },
+    registerAppAttestKey: async () => {
+      throw new Error('unexpected registerAppAttestKey');
+    },
+    advanceAppAttestKey: async () => {
+      throw new Error('unexpected advanceAppAttestKey');
+    },
+    countEmailStartPlayDecode: async () => {
+      throw new Error('unexpected countEmailStartPlayDecode');
+    },
   });
 
 /**

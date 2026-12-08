@@ -3893,7 +3893,9 @@
     "retryableAdmission": "Le divayisi ayikwazanga ukuqinisekiswa. Zama futhi.",
     "couldNotOpenBrowser": "Asikwazanga ukuvula isiphequluli. Sicela uzame futhi.",
     "signInTimedOut": "Ukungena kuphelelwe yisikhathi. Sicela uzame futhi.",
-    "tooManySignInAttempts": "Imizamo eminingi kakhulu yokungena. Sicela ulinde bese uzama futhi."
+    "tooManySignInAttempts": "Imizamo eminingi kakhulu yokungena. Sicela ulinde bese uzama futhi.",
+    "emailLinkSent": "Sithumele isixhumanisi sokungena ku-imeyili yakho. Sivule ukuze ungene, noma usebenzise '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Amakhodi okungena awatholakali okwesikhashana kule imeyili. Sebenzisa isixhumanisi sokungena esikubhokisini lakho lokungenayo noma '$t(login.moreSignInOptions)'."
   },
   "models": {
     "auto": {

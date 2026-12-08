@@ -4103,7 +4103,9 @@
     "retryableAdmission": "Níorbh fhéidir an gléas seo a fhíorú. Bain triail eile as.",
     "couldNotOpenBrowser": "Níorbh fhéidir an brabhsálaí a oscailt. Bain triail as arís le do thoil.",
     "signInTimedOut": "Chuaigh an síniú isteach thar am. Bain triail as arís le do thoil.",
-    "tooManySignInAttempts": "An iomarca iarrachtaí sínithe isteach. Fan agus bain triail as arís le do thoil."
+    "tooManySignInAttempts": "An iomarca iarrachtaí sínithe isteach. Fan agus bain triail as arís le do thoil.",
+    "emailLinkSent": "Sheolamar nasc sínithe isteach chuig do ríomhphost. Oscail é chun síniú isteach, nó úsáid '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Níl cóid sínithe isteach ar fáil go sealadach don ríomhphost seo. Úsáid an nasc sínithe isteach i do bhosca isteach nó '$t(login.moreSignInOptions)'."
   },
   "models": {
     "auto": {

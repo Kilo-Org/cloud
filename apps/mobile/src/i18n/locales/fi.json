@@ -3893,7 +3893,9 @@
     "retryableAdmission": "Laitetta ei voitu vahvistaa. Yritä uudelleen.",
     "couldNotOpenBrowser": "Selaimen avaaminen epäonnistui. Yritä uudelleen.",
     "signInTimedOut": "Kirjautuminen aikakatkaistiin. Yritä uudelleen.",
-    "tooManySignInAttempts": "Liian monta kirjautumisyritystä. Odota hetki ja yritä uudelleen."
+    "tooManySignInAttempts": "Liian monta kirjautumisyritystä. Odota hetki ja yritä uudelleen.",
+    "emailLinkSent": "Lähetimme kirjautumislinkin sähköpostiisi. Avaa se kirjautuaksesi sisään tai valitse ”$t(login.moreSignInOptions)”.",
+    "emailCodesStopped": "Kirjautumiskoodit eivät ole tilapäisesti käytettävissä tälle sähköpostille. Käytä saapuneissa olevaa kirjautumislinkkiä tai valitse ”$t(login.moreSignInOptions)”."
   },
   "models": {
     "auto": {

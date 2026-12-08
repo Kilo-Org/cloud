@@ -25,6 +25,17 @@ import {
   type UtsPublicJwk,
 } from './jwks';
 import { AuthorizationServerMetadataSchema } from './metadata';
+import {
+  emailStartAttestationChallengeInput,
+  UTS_EMAIL_START_ATTESTATION_CHALLENGE_LABEL,
+} from './attestation';
+import {
+  UTS_NATIVE_CHALLENGE_METHODS,
+  UTS_NATIVE_EMAIL_CHALLENGE_LIFETIME_SECONDS,
+  UTS_NATIVE_SIGNIN_ERRORS,
+  UtsNativeChallengeResponseSchema,
+  UtsNativeEmailStartRequestSchema,
+} from './native-signin';
 import { BFF_ATTRIBUTION_RESOURCE_SCOPES, bffAttributionResourceScopes } from './scopes';
 import {
   GATEWAY_CI_BOTS,
@@ -1144,5 +1155,73 @@ describe('the first-party clients', () => {
       deviceGrant: true,
       attestation: 'none',
     });
+  });
+});
+
+describe('the native email start', () => {
+  it('keeps its attestation challenge in a domain of its own', () => {
+    expect(UTS_EMAIL_START_ATTESTATION_CHALLENGE_LABEL).toBe(
+      'kilo-uts-email-start-attestation-v1:'
+    );
+    const challenge = 'A'.repeat(43);
+    expect(emailStartAttestationChallengeInput(challenge)).toBe(
+      `${UTS_EMAIL_START_ATTESTATION_CHALLENGE_LABEL}${challenge}`
+    );
+    // A proof over a code can never be this proof: the hashed inputs differ by their label alone.
+    expect(emailStartAttestationChallengeInput(challenge)).not.toBe(
+      `kilo-uts-attestation-v1:${challenge}`
+    );
+  });
+
+  it('issues an email challenge beside the platform and passkey ones', () => {
+    expect(UTS_NATIVE_CHALLENGE_METHODS).toContain('email');
+    expect(UTS_NATIVE_EMAIL_CHALLENGE_LIFETIME_SECONDS).toBe(300);
+    const parsed = UtsNativeChallengeResponseSchema.parse({
+      method: 'email',
+      challenge_id: 'B'.repeat(43),
+      challenge: 'C'.repeat(43),
+      expires_in: UTS_NATIVE_EMAIL_CHALLENGE_LIFETIME_SECONDS,
+    });
+    expect(parsed.method).toBe('email');
+  });
+
+  it('requires the challenge pair, and one key id only for App Attest', () => {
+    const start = {
+      client_id: 'kilo-mobile',
+      email: 'user@example.com',
+      challenge_id: 'B'.repeat(43),
+      challenge: 'C'.repeat(43),
+    };
+    expect(UtsNativeEmailStartRequestSchema.safeParse(start).success).toBe(true);
+    expect(
+      UtsNativeEmailStartRequestSchema.safeParse({
+        ...start,
+        attestation: { type: 'play_integrity', proof: 'token' },
+      }).success
+    ).toBe(true);
+    expect(
+      UtsNativeEmailStartRequestSchema.safeParse({
+        ...start,
+        attestation: { type: 'play_integrity', proof: 'token', key_id: 'key' },
+      }).success
+    ).toBe(false);
+    expect(
+      UtsNativeEmailStartRequestSchema.safeParse({
+        ...start,
+        attestation: { type: 'app_attest_assertion', proof: 'assertion' },
+      }).success
+    ).toBe(false);
+    expect(
+      UtsNativeEmailStartRequestSchema.safeParse({
+        ...start,
+        attestation: { type: 'app_attest_assertion', proof: 'assertion', key_id: 'key' },
+      }).success
+    ).toBe(true);
+    const { challenge_id: _challengeId, ...withoutChallenge } = start;
+    expect(UtsNativeEmailStartRequestSchema.safeParse(withoutChallenge).success).toBe(false);
+  });
+
+  it('names attestation_required as a native refusal the app can act on', () => {
+    expect(UTS_NATIVE_SIGNIN_ERRORS).toContain('attestation_required');
   });
 });

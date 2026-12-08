@@ -16,7 +16,7 @@ import {
 import { Platform } from 'react-native';
 import { z } from 'zod';
 
-import { addUtsAttestation } from './uts-attestation';
+import { addUtsAttestation, buildEmailStartAttestation } from './uts-attestation';
 import { MOBILE_UTS_REDIRECT, mobileUtsConfig, PROFILE_SCOPE } from './uts-config';
 import { createWidgetSigner } from './uts-login';
 import { deleteUtsWidgetKey } from './uts-widget-key';
@@ -72,25 +72,59 @@ async function postJson<T>(path: string, body: unknown, parse: (value: unknown) 
 }
 
 /**
- * `POST /signin/native/email/start`: send the six-digit sign-in code to an address. `withCode`
- * false means codes are stopped for the address and only the emailed link carries the sign-in, so
- * the caller must not open the code form.
+ * `POST /signin/native/email/start`: send the six-digit sign-in code to an address. The start
+ * consumes a single-use `email` challenge and, where the issuer verifies devices, carries the
+ * device proof over it; an unknown App Attest key answers `attestation_required`, so one fresh
+ * challenge and a new key are the retry. `withCode` false means codes are stopped for the address
+ * and only the emailed link carries the sign-in, so the caller must not open the code form.
  */
 export async function startNativeEmailSignIn(email: string): Promise<{ withCode: boolean }> {
-  const started = await postJson(
-    UTS_NATIVE_EMAIL_START_PATH,
-    { client_id: KILO_MOBILE_CLIENT_ID, email },
-    value => UtsNativeEmailStartResponseSchema.parse(value)
-  );
-  return { withCode: started.with_code };
+  const state = { asserted: false };
+  const start = async (replaceAppleKey: boolean) => {
+    const challenge = await requestNativeChallenge('email');
+    if (challenge.method !== 'email') {
+      throw new MobileUtsError('invalid_request');
+    }
+    const attestation = await buildEmailStartAttestation(challenge.challenge, replaceAppleKey);
+    state.asserted = attestation?.kind === 'assertion';
+    const started = await postJson(
+      UTS_NATIVE_EMAIL_START_PATH,
+      {
+        client_id: KILO_MOBILE_CLIENT_ID,
+        email,
+        challenge_id: challenge.challenge_id,
+        challenge: challenge.challenge,
+        ...(attestation === null ? {} : { attestation: attestation.attestation }),
+      },
+      value => UtsNativeEmailStartResponseSchema.parse(value)
+    );
+    return started;
+  };
+  try {
+    const first = await start(false);
+    return { withCode: first.with_code };
+  } catch (error) {
+    if (
+      !(error instanceof MobileUtsError) ||
+      error.code !== 'attestation_required' ||
+      !state.asserted
+    ) {
+      throw error;
+    }
+    // The issuer consumed the first challenge before it refused the stored key, exactly as the
+    // code exchange's retry: a fresh challenge and a newly attested key, once.
+    const retried = await start(true);
+    return { withCode: retried.with_code };
+  }
 }
 
 /**
- * `POST /signin/native/challenge`: the nonce Apple or Google embeds in its ID token, or the
- * WebAuthn options the passkey authenticator answers.
+ * `POST /signin/native/challenge`: the nonce Apple or Google embeds in its ID token, the WebAuthn
+ * options the passkey authenticator answers, or the single-use challenge the email start proves
+ * the device over.
  */
 export function requestNativeChallenge(
-  method: 'apple' | 'google' | 'passkey'
+  method: 'apple' | 'google' | 'passkey' | 'email'
 ): Promise<UtsNativeChallengeResponse> {
   return postJson(
     UTS_NATIVE_SIGNIN_CHALLENGE_PATH,

@@ -3893,7 +3893,9 @@
     "retryableAdmission": "Tókst ekki að staðfesta þetta tæki. Reyndu aftur.",
     "couldNotOpenBrowser": "Ekki tókst að opna vafrann. Reyndu aftur.",
     "signInTimedOut": "Innskráning tók of langan tíma. Reyndu aftur.",
-    "tooManySignInAttempts": "Of margar innskráningartilraunir. Bíddu og reyndu aftur."
+    "tooManySignInAttempts": "Of margar innskráningartilraunir. Bíddu og reyndu aftur.",
+    "emailLinkSent": "Við sendum þér innskráningartengil í tölvupósti. Opnaðu hann til að skrá þig inn, eða notaðu „$t(login.moreSignInOptions)“.",
+    "emailCodesStopped": "Innskráningarkóðar eru tímabundið ótiltækir fyrir þetta netfang. Notaðu innskráningartengilinn í pósthólfinu þínu eða „$t(login.moreSignInOptions)“."
   },
   "models": {
     "auto": {

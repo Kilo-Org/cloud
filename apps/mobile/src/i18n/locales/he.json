@@ -3963,7 +3963,9 @@
     "retryableAdmission": "לא ניתן היה לאמת את המכשיר הזה. נסה שוב.",
     "couldNotOpenBrowser": "לא ניתן היה לפתוח את הדפדפן. נסה שוב.",
     "signInTimedOut": "תם הזמן שהוקצב להתחברות. נסה שוב.",
-    "tooManySignInAttempts": "יותר מדי ניסיונות התחברות. המתן ונסה שוב."
+    "tooManySignInAttempts": "יותר מדי ניסיונות התחברות. המתן ונסה שוב.",
+    "emailLinkSent": "שלחנו לך קישור התחברות לכתובת האימייל שלך. פתח אותו כדי להתחבר, או השתמש ב-'$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "קודי ההתחברות אינם זמינים באופן זמני עבור כתובת אימייל זו. השתמש בקישור ההתחברות שבתיבת הדואר שלך או ב-'$t(login.moreSignInOptions)'."
   },
   "models": {
     "auto": {

@@ -4033,7 +4033,9 @@
     "retryableAdmission": "Nie udało się zweryfikować tego urządzenia. Spróbuj ponownie.",
     "couldNotOpenBrowser": "Nie udało się otworzyć przeglądarki. Spróbuj ponownie.",
     "signInTimedOut": "Upłynął limit czasu logowania. Spróbuj ponownie.",
-    "tooManySignInAttempts": "Zbyt wiele prób logowania. Poczekaj i spróbuj ponownie."
+    "tooManySignInAttempts": "Zbyt wiele prób logowania. Poczekaj i spróbuj ponownie.",
+    "emailLinkSent": "Wysłaliśmy link do logowania na Twój adres e-mail. Otwórz go, aby się zalogować, lub użyj opcji „$t(login.moreSignInOptions)”.",
+    "emailCodesStopped": "Kody logowania są tymczasowo niedostępne dla tego adresu e-mail. Użyj linku do logowania w swojej skrzynce odbiorczej lub opcji „$t(login.moreSignInOptions)”."
   },
   "models": {
     "auto": {

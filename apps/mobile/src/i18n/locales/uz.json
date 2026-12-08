@@ -3893,7 +3893,9 @@
     "retryableAdmission": "Bu qurilmani tekshirib boʻlmadi. Qayta urinib koʻring.",
     "couldNotOpenBrowser": "Brauzerni ochib bo'lmadi. Iltimos, qayta urinib ko'ring.",
     "signInTimedOut": "Kirish uchun ajratilgan vaqt tugadi. Qayta urinib ko'ring.",
-    "tooManySignInAttempts": "Kirish urinishlari juda ko'p. Iltimos, kuting va qayta urinib ko'ring."
+    "tooManySignInAttempts": "Kirish urinishlari juda ko'p. Iltimos, kuting va qayta urinib ko'ring.",
+    "emailLinkSent": "Elektron pochtangizga kirish havolasini yubordik. Kirish uchun uni oching yoki '$t(login.moreSignInOptions)' dan foydalaning.",
+    "emailCodesStopped": "Bu elektron pochta uchun kirish kodlari vaqtincha mavjud emas. Pochtangizdagi kirish havolasidan yoki '$t(login.moreSignInOptions)' dan foydalaning."
   },
   "models": {
     "auto": {

@@ -3893,7 +3893,9 @@
     "retryableAdmission": "Nuk u arrit të verifikohej kjo pajisje. Provo përsëri.",
     "couldNotOpenBrowser": "Nuk u arrit të hapej shfletuesi. Provo përsëri.",
     "signInTimedOut": "Koha për të hyrë ka mbaruar. Provo përsëri.",
-    "tooManySignInAttempts": "Ke bërë shumë përpjekje për të hyrë. Prit pak dhe provo përsëri."
+    "tooManySignInAttempts": "Ke bërë shumë përpjekje për të hyrë. Prit pak dhe provo përsëri.",
+    "emailLinkSent": "Të dërguam një lidhje hyrjeje në emailin tënd. Hape për të hyrë, ose përdor '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Kodet e hyrjes janë përkohësisht të padisponueshme për këtë email. Përdor lidhjen e hyrjes në kutinë tënde të emailit ose '$t(login.moreSignInOptions)'."
   },
   "models": {
     "auto": {

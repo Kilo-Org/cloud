@@ -4033,7 +4033,9 @@
     "retryableAdmission": "Não foi possível verificar este dispositivo. Tenta novamente.",
     "couldNotOpenBrowser": "Não foi possível abrir o navegador. Tenta novamente.",
     "signInTimedOut": "O tempo para iniciar sessão esgotou-se. Tenta novamente.",
-    "tooManySignInAttempts": "Demasiadas tentativas de início de sessão. Aguarda um momento e tenta novamente."
+    "tooManySignInAttempts": "Demasiadas tentativas de início de sessão. Aguarda um momento e tenta novamente.",
+    "emailLinkSent": "Enviamos um link de início de sessão para o teu email. Abre-o para iniciares sessão ou usa '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Os códigos de início de sessão estão temporariamente indisponíveis para este email. Usa o link de início de sessão na tua caixa de entrada ou '$t(login.moreSignInOptions)'."
   },
   "models": {
     "auto": {

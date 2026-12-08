@@ -147,14 +147,20 @@ export type StartEmailInput = {
   /** The SHA-256 of the starting browser's binder cookie, which the link checks. */
   binderHash: Uint8Array;
   returnTo: string;
+  /** The connecting address; its network may start at most 30 emails an hour. */
+  clientIp: string | null;
 };
 
 /**
+ * `rate_limited`: the starting network used its 30 starts of the hour (migration
+ * `network_email_sign_in_starts`), so nothing was stored and nothing may be mailed;
+ * `retryAfterSeconds` is the seconds its window has left.
  * `send_limited`: codes are stopped for the address and its 5 link-only emails of the hour are
  * spent (migration 0020); nothing was stored, so nothing may be mailed.
  */
 export type StartEmailResult =
   | { outcome: 'stored'; withCode: boolean; expiresAt: Date }
+  | { outcome: 'rate_limited'; retryAfterSeconds: number }
   | { outcome: 'sso_required' | 'send_limited' };
 
 export type RedeemedEmail = {

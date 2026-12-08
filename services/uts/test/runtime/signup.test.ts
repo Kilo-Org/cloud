@@ -248,6 +248,65 @@ describe('create card post', () => {
     expect(cookies).toContain(`${signUpCookieName(row.id)}=; Path=/; Max-Age=0`);
   });
 
+  it('keeps the sign-in hint for a failure way back and drops it only on the signed-in redirect', async () => {
+    const hinted = '/authorize?client_id=kilo-mobile&sso=true&domain=acme.com';
+    const row = pending({ returnTo: hinted });
+    const createCard = {
+      create: async () => ({ outcome: 'ready' as const, accountId: 'web-account-1' }),
+      turnstile: async () => 'passed' as const,
+    };
+
+    // A refused completion's way back keeps the hint, so the hinted form shows again.
+    const refused = await handleSignUpRequest(
+      postRequest({ id: row.id }, cookieFor(row.id)),
+      '/signin/create',
+      methodsWith(
+        {
+          readSignUp: async () => row,
+          completeSignUp: async () => ({ outcome: 'sso_required' as const }),
+        },
+        createCard
+      ).methods
+    );
+    expect(refused?.status).toBe(403);
+    const html = (await refused?.text()) ?? '';
+    const href = /<a href="([^"]+)" class="back-link">Back<\/a>/.exec(html)?.[1] ?? '';
+    const back = new URL(href.replaceAll('&amp;', '&'), ISSUER);
+    expect(back.pathname).toBe('/authorize');
+    expect(back.searchParams.get('sso')).toBe('true');
+    expect(back.searchParams.get('domain')).toBe('acme.com');
+
+    // The account exists and is signed in, so the create card's hint is spent.
+    const signed = await handleSignUpRequest(
+      postRequest({ id: row.id }, cookieFor(row.id)),
+      '/signin/create',
+      methodsWith(
+        {
+          readSignUp: async () => row,
+          completeSignUp: async () => ({
+            outcome: 'signed_in' as const,
+            signedIn: {
+              sessionId: 's-1',
+              accountId: 'web-account-1',
+              accountCreated: true,
+              methodLinked: false,
+            },
+            returnTo: hinted,
+            provider: 'google' as const,
+            method: 'oauth' as const,
+          }),
+        },
+        createCard
+      ).methods
+    );
+    expect(signed?.status).toBe(303);
+    const location = new URL(signed?.headers.get('Location') ?? '/', ISSUER);
+    expect(location.pathname).toBe('/authorize');
+    expect(location.searchParams.get('client_id')).toBe('kilo-mobile');
+    expect(location.searchParams.has('sso')).toBe(false);
+    expect(location.searchParams.has('domain')).toBe(false);
+  });
+
   it('keeps the row and answers 503 when Web cannot create yet', async () => {
     const row = pending();
     const { methods, calls } = methodsWith(

@@ -3893,7 +3893,9 @@
     "retryableAdmission": "Không thể xác minh thiết bị này. Hãy thử lại.",
     "couldNotOpenBrowser": "Không thể mở trình duyệt. Vui lòng thử lại.",
     "signInTimedOut": "Đã hết thời gian chờ đăng nhập. Vui lòng thử lại.",
-    "tooManySignInAttempts": "Bạn đã thử đăng nhập quá nhiều lần. Vui lòng đợi một lát rồi thử lại."
+    "tooManySignInAttempts": "Bạn đã thử đăng nhập quá nhiều lần. Vui lòng đợi một lát rồi thử lại.",
+    "emailLinkSent": "Chúng tôi đã gửi liên kết đăng nhập đến email của bạn. Mở liên kết để đăng nhập, hoặc dùng '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Mã đăng nhập tạm thời không khả dụng cho email này. Hãy dùng liên kết đăng nhập trong hộp thư của bạn hoặc '$t(login.moreSignInOptions)'."
   },
   "models": {
     "auto": {

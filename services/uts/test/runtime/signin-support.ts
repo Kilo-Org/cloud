@@ -33,6 +33,26 @@ export function fakeSignIn(implementation: Partial<SignInStore> = {}) {
     cliOrgPreflight: recorded('cliOrgPreflight', calls, implementation.cliOrgPreflight),
     endSession: recorded('endSession', calls, implementation.endSession),
     createChallenge: recorded('createChallenge', calls, implementation.createChallenge),
+    createEmailChallenge: recorded(
+      'createEmailChallenge',
+      calls,
+      implementation.createEmailChallenge
+    ),
+    consumeEmailChallenge: recorded(
+      'consumeEmailChallenge',
+      calls,
+      implementation.consumeEmailChallenge
+    ),
+    countEmailNetworkStart: recorded(
+      'countEmailNetworkStart',
+      calls,
+      implementation.countEmailNetworkStart
+    ),
+    countEmailStartAttestationAttempt: recorded(
+      'countEmailStartAttestationAttempt',
+      calls,
+      implementation.countEmailStartAttestationAttempt
+    ),
     readAssertion: recorded('readAssertion', calls, implementation.readAssertion),
     completeSignIn: recorded('completeSignIn', calls, implementation.completeSignIn),
     completeStepUp: recorded('completeStepUp', calls, implementation.completeStepUp),

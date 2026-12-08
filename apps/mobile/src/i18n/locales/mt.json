@@ -4103,7 +4103,9 @@
     "retryableAdmission": "Dan l-apparat ma setax jiġi vverifikat. Erġa' pprova.",
     "couldNotOpenBrowser": "Ma setax jinfetaħ il-brawżer. Erġa' pprova.",
     "signInTimedOut": "Il-ħin biex tidħol skada. Erġa' pprova.",
-    "tooManySignInAttempts": "Wisq tentattivi ta' dħul. Jekk jogħġbok stenna u erġa' pprova."
+    "tooManySignInAttempts": "Wisq tentattivi ta' dħul. Jekk jogħġbok stenna u erġa' pprova.",
+    "emailLinkSent": "Bgħatna link ta' dħul lill-email tiegħek. Iftaħha biex tidħol, jew uża '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Il-kodiċi tad-dħul mhumiex disponibbli b'mod temporanju għal dan l-email. Uża l-link tad-dħul fl-inbox tiegħek jew '$t(login.moreSignInOptions)'."
   },
   "models": {
     "auto": {

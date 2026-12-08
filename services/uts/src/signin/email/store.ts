@@ -16,6 +16,7 @@ import {
   accountOfEmail,
   countEmailCodeFailure,
   countEmailNetworkFailure,
+  countEmailNetworkStart,
   emailNetworkAtLimit,
   exhaustSignInCodes,
 } from '../rate-store';
@@ -39,6 +40,14 @@ export async function startEmail(tx: UtsDb, input: StartEmailInput): Promise<Sta
     input.binderHash,
     input.returnTo
   );
+  // Every start charges its network's durable 30 an hour (migration
+  // `network_email_sign_in_starts`): a capped network writes no limit row, stops no codes and
+  // mails nothing. The native endpoint counts this only after the device proof passed, so a
+  // failed proof never spends a send.
+  const counted = await countEmailNetworkStart(tx, input.clientIp);
+  if (!counted.allowed) {
+    return { outcome: 'rate_limited', retryAfterSeconds: counted.retryAfterSeconds };
+  }
   if (await ssoRequired(tx, input.email)) return { outcome: 'sso_required' };
 
   const hash = bytes(input.emailHash);
@@ -155,10 +164,14 @@ export async function verifyEmailCode(
       .update(c)
       .set({ attempts, status: entriesLeft === 0 ? 'exhausted' : 'pending' })
       .where(eq(c.id, row.id));
-    await countEmailCodeFailure(tx, input.environment, hash, proof.email);
+    const stoppedNow = await countEmailCodeFailure(tx, input.environment, hash, proof.email);
     const holder = await accountOfEmail(tx, proof.email);
     if (holder) {
-      const reason = entriesLeft === 0 ? 'code_locked' : 'wrong_code';
+      const reason = stoppedNow
+        ? 'codes_stopped'
+        : entriesLeft === 0
+          ? 'code_locked'
+          : 'wrong_code';
       await writeSignInAudit(
         tx,
         input.environment,
@@ -171,6 +184,9 @@ export async function verifyEmailCode(
         { method: 'email_code', reason, entriesLeft }
       );
     }
+    // The entry that activates the mailbox stop answers the stop itself, so the app offers the
+    // emailed link or another method on the same attempt.
+    if (stoppedNow) return { outcome: 'codes_stopped' };
     return entriesLeft === 0
       ? { outcome: 'code_locked', returnTo: proof.returnTo }
       : { outcome: 'invalid_code', entriesLeft, returnTo: proof.returnTo };

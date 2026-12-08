@@ -4007,7 +4007,9 @@
     "retryableAdmission": "We could not verify this device. Please try again.",
     "couldNotOpenBrowser": "Could not open browser. Please try again.",
     "signInTimedOut": "Sign-in timed out. Please try again.",
-    "tooManySignInAttempts": "Too many sign-in attempts. Please wait and try again."
+    "tooManySignInAttempts": "Too many sign-in attempts. Please wait and try again.",
+    "emailLinkSent": "We sent a sign-in link to your email. Open it to sign in, or use '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Sign-in codes are temporarily unavailable for this email. Use the sign-in link in your inbox or '$t(login.moreSignInOptions)'."
   },
   "models": {
     "auto": {

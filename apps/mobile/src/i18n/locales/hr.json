@@ -3963,7 +3963,9 @@
     "retryableAdmission": "Ovaj uređaj nije moguće potvrditi. Pokušaj ponovno.",
     "couldNotOpenBrowser": "Nije moguće otvoriti preglednik. Pokušaj ponovno.",
     "signInTimedOut": "Vrijeme za prijavu je isteklo. Pokušaj ponovno.",
-    "tooManySignInAttempts": "Previše pokušaja prijave. Pričekaj i pokušaj ponovno."
+    "tooManySignInAttempts": "Previše pokušaja prijave. Pričekaj i pokušaj ponovno.",
+    "emailLinkSent": "Poslali smo poveznicu za prijavu na tvoju e-poštu. Otvori ju za prijavu ili odaberi „$t(login.moreSignInOptions)”.",
+    "emailCodesStopped": "Kodovi za prijavu privremeno nisu dostupni za ovu e-poštu. Upotrijebi poveznicu za prijavu u svom pretincu ili odaberi „$t(login.moreSignInOptions)”."
   },
   "models": {
     "auto": {

@@ -4173,7 +4173,9 @@
     "retryableAdmission": "Methwyd gwirio'r ddyfais hon. Rhowch gynnig arall arni.",
     "couldNotOpenBrowser": "Ni lwyddwyd i agor y porwr. Rhowch gynnig eto.",
     "signInTimedOut": "Daeth yr amser ar gyfer mewngofnodi i ben. Rhowch gynnig eto.",
-    "tooManySignInAttempts": "Rydych wedi ceisio mewngofnodi gormod o weithiau. Arhoswch a rhowch gynnig eto."
+    "tooManySignInAttempts": "Rydych wedi ceisio mewngofnodi gormod o weithiau. Arhoswch a rhowch gynnig eto.",
+    "emailLinkSent": "Rydym wedi anfon dolen fewngofnodi i'ch e-bost. Agorwch hi i fewngofnodi, neu defnyddiwch '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Nid yw codau mewngofnodi ar gael dros dro ar gyfer yr e-bost hwn. Defnyddiwch y ddolen fewngofnodi yn eich mewnflwch neu '$t(login.moreSignInOptions)'."
   },
   "models": {
     "auto": {

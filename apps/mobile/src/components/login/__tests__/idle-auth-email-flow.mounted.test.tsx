@@ -272,13 +272,13 @@ describe('IdleAuth email sign-in', () => {
     });
   });
 
-  it('names the browser sign-in page when codes are stopped for the address', async () => {
+  it('offers the emailed link when codes are stopped for the address', async () => {
     adapters.startEmail.mockResolvedValueOnce({ withCode: false });
     const { renderer } = await mount();
 
     await submit(renderer, 'stopped@example.com');
 
-    expect(field(renderer.root).props.error).toBe(i18n.t('authErrors.signupStepUp'));
+    expect(field(renderer.root).props.error).toBe(i18n.t('authErrors.emailLinkSent'));
     expect(findAll(renderer.root, 'EmailOtpForm')).toHaveLength(0);
     act(() => {
       renderer.unmount();
@@ -326,7 +326,7 @@ describe('IdleAuth email sign-in', () => {
     });
   });
 
-  it('keeps a generic verify refusal inline until the person edits the code', async () => {
+  it('keeps a rejected-code refusal inline until the person edits the code', async () => {
     const renderer = await mountCodeStep();
     adapters.complete.mockRejectedValueOnce(new MobileUtsError('invalid_code'));
 
@@ -337,13 +337,16 @@ describe('IdleAuth email sign-in', () => {
       await Promise.resolve();
     });
 
-    expect(codeStep(renderer.root).props.error).toBe(i18n.t('login.couldNotCompleteSignIn'));
-    expect(codeStep(renderer.root).props.recovery).toBeUndefined();
+    expect(codeStep(renderer.root).props.error).toBe(i18n.t('authErrors.invalidCode'));
+    // The copy names the resend and the other sign-in methods, so both controls render.
+    expect(codeStep(renderer.root).props.recovery).toBe('options');
 
     act(() => {
       (codeStep(renderer.root).props.onCodeChange as () => void)();
     });
+    // A wrong code is not a dead end: editing it retires the refusal and its control.
     expect(codeStep(renderer.root).props.error).toBeUndefined();
+    expect(codeStep(renderer.root).props.recovery).toBeUndefined();
     act(() => {
       renderer.unmount();
     });

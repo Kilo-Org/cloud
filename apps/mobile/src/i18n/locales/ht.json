@@ -3893,7 +3893,9 @@
     "retryableAdmission": "Pa t kapab verifye aparèy sa a. Eseye ankò.",
     "couldNotOpenBrowser": "Pa t ka louvri navigatè a. Tanpri eseye ankò.",
     "signInTimedOut": "Tan pou konekte a fini. Tanpri eseye ankò.",
-    "tooManySignInAttempts": "Twòp tantativ koneksyon. Tanpri tann epi eseye ankò."
+    "tooManySignInAttempts": "Twòp tantativ koneksyon. Tanpri tann epi eseye ankò.",
+    "emailLinkSent": "Nou voye yon lyen koneksyon nan imèl ou. Louvri l pou w konekte, oswa itilize '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Kòd koneksyon yo pa disponib tanporèman pou imèl sa a. Itilize lyen koneksyon ki nan bwat resepsyon ou oswa '$t(login.moreSignInOptions)'."
   },
   "models": {
     "auto": {

@@ -4033,7 +4033,9 @@
     "retryableAdmission": "Te naprave ni bilo mogoče preveriti. Poskusi znova.",
     "couldNotOpenBrowser": "Brskalnika ni bilo mogoče odpreti. Poskusi znova.",
     "signInTimedOut": "Čas za prijavo je potekel. Poskusi znova.",
-    "tooManySignInAttempts": "Preveč poskusov prijave. Počakaj in poskusi znova."
+    "tooManySignInAttempts": "Preveč poskusov prijave. Počakaj in poskusi znova.",
+    "emailLinkSent": "Na tvoj e-poštni naslov smo poslali povezavo za prijavo. Odpri jo za prijavo ali uporabi »$t(login.moreSignInOptions)«.",
+    "emailCodesStopped": "Kode za prijavo so za ta e-poštni naslov začasno nedosegljive. Uporabi povezavo za prijavo v svojem nabiralniku ali »$t(login.moreSignInOptions)«."
   },
   "models": {
     "auto": {

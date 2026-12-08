@@ -3833,7 +3833,9 @@
     "retryableAdmission": "Tidak dapat memverifikasi perangkat ini. Coba lagi.",
     "couldNotOpenBrowser": "Tidak dapat membuka peramban. Coba lagi.",
     "signInTimedOut": "Waktu untuk masuk telah habis. Coba lagi.",
-    "tooManySignInAttempts": "Terlalu banyak percobaan masuk. Tunggu sebentar dan coba lagi."
+    "tooManySignInAttempts": "Terlalu banyak percobaan masuk. Tunggu sebentar dan coba lagi.",
+    "emailLinkSent": "Kami telah mengirim tautan masuk ke emailmu. Buka tautan tersebut untuk masuk, atau gunakan '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Kode masuk sementara tidak tersedia untuk email ini. Gunakan tautan masuk di kotak masukmu atau '$t(login.moreSignInOptions)'."
   },
   "models": {
     "auto": {

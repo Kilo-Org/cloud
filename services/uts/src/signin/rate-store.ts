@@ -19,7 +19,10 @@ import {
   browserSessions,
   emailCodeLimits,
   emailCodes,
+  emailStartPlayDecodeBudget,
   networkEmailCodeFailures,
+  networkEmailSignInStarts,
+  networkEmailStartAttestations,
   networkUserCodeFailures,
   refreshGrants,
   thirdPartyGrantFamilies,
@@ -32,6 +35,12 @@ const hourAgo = sql<string>`now() - interval '1 hour'`;
 const dayAgo = sql<string>`now() - interval '1 day'`;
 const accountCodeLimit = 10;
 const networkCodeLimit = 30;
+const networkStartLimit = 30;
+/**
+ * The unauthenticated email start's Play Integrity decodes a day, project-wide: half of Google's
+ * default 10,000, so the start can never spend the quota `POST /token`'s own decodes need.
+ */
+const EMAIL_START_PLAY_DAILY_BUDGET = 5000;
 
 export function clientNetwork(clientIp: string | null, v4Mask = 24) {
   const ip = sql`${clientIp}::inet`;
@@ -149,6 +158,98 @@ export async function checkUserCode<Row>(
   return row === undefined ? { outcome: 'unknown_code' } : { outcome: 'found', row };
 }
 
+/** A network's start count: allowed, or the seconds until its window ends. */
+export type EmailNetworkStartCount =
+  | { allowed: true }
+  | { allowed: false; retryAfterSeconds: number };
+
+/**
+ * Counts one email start of the address's network; refused once the network has started 30 this
+ * hour already, with the seconds its window has left. A request without a connecting address
+ * names no network and counts nothing.
+ */
+export async function countEmailNetworkStart(
+  tx: UtsDb,
+  clientIp: string | null
+): Promise<EmailNetworkStartCount> {
+  if (clientIp === null) return { allowed: true };
+  const network = networkEmailSignInStarts;
+  const expired = lte(network.windowStartedAt, hourAgo);
+  const rows = await tx
+    .insert(network)
+    .values({ clientNetwork: clientNetwork(clientIp), starts: 1, windowStartedAt: now })
+    .onConflictDoUpdate({
+      target: network.clientNetwork,
+      set: {
+        starts: sql`case when ${expired} then 1 else ${network.starts} + 1 end`,
+        windowStartedAt: nextWindow(expired, network.windowStartedAt),
+      },
+      setWhere: sql`${expired} or ${network.starts} < ${networkStartLimit}`,
+    })
+    .returning({ starts: network.starts });
+  if (rows.length !== 0) return { allowed: true };
+  const [window] = await tx
+    .select({
+      retryAfter: sql<number>`greatest(1, ceil(extract(epoch from ${network.windowStartedAt} + interval '1 hour' - now())))::int`,
+    })
+    .from(network)
+    .where(eq(network.clientNetwork, clientNetwork(clientIp)));
+  return { allowed: false, retryAfterSeconds: window?.retryAfter ?? 3600 };
+}
+
+/**
+ * Counts one device-proof attempt of the native email start's network; refused once the network
+ * has attempted 30 this hour already, with the seconds its window has left. Kept apart from
+ * `countEmailNetworkStart` so a proof that fails never spends a send a verified start shares.
+ */
+export async function countEmailStartAttestationAttempt(
+  tx: UtsDb,
+  clientIp: string | null
+): Promise<EmailNetworkStartCount> {
+  if (clientIp === null) return { allowed: true };
+  const network = networkEmailStartAttestations;
+  const expired = lte(network.windowStartedAt, hourAgo);
+  const rows = await tx
+    .insert(network)
+    .values({ clientNetwork: clientNetwork(clientIp), attempts: 1, windowStartedAt: now })
+    .onConflictDoUpdate({
+      target: network.clientNetwork,
+      set: {
+        attempts: sql`case when ${expired} then 1 else ${network.attempts} + 1 end`,
+        windowStartedAt: nextWindow(expired, network.windowStartedAt),
+      },
+      setWhere: sql`${expired} or ${network.attempts} < ${networkStartLimit}`,
+    })
+    .returning({ attempts: network.attempts });
+  if (rows.length !== 0) return { allowed: true };
+  const [window] = await tx
+    .select({
+      retryAfter: sql<number>`greatest(1, ceil(extract(epoch from ${network.windowStartedAt} + interval '1 hour' - now())))::int`,
+    })
+    .from(network)
+    .where(eq(network.clientNetwork, clientNetwork(clientIp)));
+  return { allowed: false, retryAfterSeconds: window?.retryAfter ?? 3600 };
+}
+
+/**
+ * Counts one Play Integrity decode of the unauthenticated native email start against the
+ * project-wide daily budget; false once the day's 5000 are spent, whatever isolate asks. The
+ * budget day is the database's UTC date, so every isolate shares one count.
+ */
+export async function countEmailStartPlayDecode(tx: UtsDb): Promise<boolean> {
+  const budget = emailStartPlayDecodeBudget;
+  const rows = await tx
+    .insert(budget)
+    .values({ budgetDay: sql`(now() at time zone 'utc')::date`, decodes: 1 })
+    .onConflictDoUpdate({
+      target: budget.budgetDay,
+      set: { decodes: sql`${budget.decodes} + 1` },
+      setWhere: sql`${budget.decodes} < ${EMAIL_START_PLAY_DAILY_BUDGET}`,
+    })
+    .returning({ decodes: budget.decodes });
+  return rows.length !== 0;
+}
+
 export async function emailNetworkAtLimit(tx: UtsDb, clientIp: string) {
   const network = networkEmailCodeFailures;
   const limited = exists(
@@ -199,6 +300,10 @@ export function exhaustSignInCodes(tx: UtsDb, emailHash: Buffer) {
     );
 }
 
+/**
+ * Counts one wrong code entry of the address; true when this entry activated the mailbox stop (the
+ * day's 20th failure), so the caller answers `codes_stopped` on that same entry.
+ */
 export async function countEmailCodeFailure(
   tx: UtsDb,
   environment: string,
@@ -216,7 +321,7 @@ export async function countEmailCodeFailure(
     })
     .where(address)
     .returning({ failures: limits.failuresInDay });
-  if (!count || count.failures < 20) return;
+  if (!count || count.failures < 20) return false;
 
   const stopped = await tx
     .update(limits)
@@ -226,8 +331,9 @@ export async function countEmailCodeFailure(
     })
     .where(and(address, or(eq(limits.status, 'open'), lte(limits.stoppedUntil, now))))
     .returning({ purpose: limits.purpose });
-  if (stopped.length === 0) return;
+  if (stopped.length === 0) return false;
   await exhaustSignInCodes(tx, emailHash);
   const holder = await accountOfEmail(tx, email);
   if (holder) await writeCodeStopNotice(tx, environment, holder.id, 'failed_entries');
+  return true;
 }

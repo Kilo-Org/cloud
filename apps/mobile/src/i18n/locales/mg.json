@@ -3893,7 +3893,9 @@
     "retryableAdmission": "Tsy afaka nanamarina ity fitaovana ity. Andramo indray.",
     "couldNotOpenBrowser": "Tsy voasokatra ny mpitety tranonkala. Andramo indray azafady.",
     "signInTimedOut": "Tapitra ny fotoana nomena hidirana. Andramo indray azafady.",
-    "tooManySignInAttempts": "Betsaka loatra ny andrana fidirana. Miandrasa kely ary andramo indray azafady."
+    "tooManySignInAttempts": "Betsaka loatra ny andrana fidirana. Miandrasa kely ary andramo indray azafady.",
+    "emailLinkSent": "Nandefa rohy fidirana tamin'ny mailakao izahay. Sokafy io hidirana, na ampiasao ny '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Tsy mandeha vetivety ny kaody fidirana ho an'ity mailaka ity. Ampiasao ny rohy fidirana ao amin'ny boatinao na ny '$t(login.moreSignInOptions)'."
   },
   "models": {
     "auto": {

@@ -3893,7 +3893,9 @@
     "retryableAdmission": "Imeshindikana kuthibitisha kifaa hiki. Jaribu tena.",
     "couldNotOpenBrowser": "Imeshindikana kufungua kivinjari. Tafadhali jaribu tena.",
     "signInTimedOut": "Muda wa kusubiri kuingia umeisha. Tafadhali jaribu tena.",
-    "tooManySignInAttempts": "Majaribio ya kuingia ni mengi mno. Tafadhali subiri kisha ujaribu tena."
+    "tooManySignInAttempts": "Majaribio ya kuingia ni mengi mno. Tafadhali subiri kisha ujaribu tena.",
+    "emailLinkSent": "Tumekutumia kiungo cha kuingia kwenye barua pepe yako. Kifungue ili uingie, au tumia '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Misimbo ya kuingia haipatikani kwa muda kwa barua pepe hii. Tumia kiungo cha kuingia kilicho kwenye kikasha chako au '$t(login.moreSignInOptions)'."
   },
   "models": {
     "auto": {

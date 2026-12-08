@@ -18,6 +18,7 @@ import {
   returnPathOf,
   signedInRedirect,
   signUpRedirect,
+  completedReturnPath,
   rateLimitedPage,
   upstreamFailurePage,
 } from '../flows';
@@ -288,7 +289,9 @@ export async function handleEmailRequest(
     const code = newCode();
     const { emailHash, codeHash } = await emailHashes(hashKey, email, code);
     let stored;
-    // Only the device page's sign-in returns with the tab's code.
+    // Only the device page's sign-in returns with the tab's code. The stored target keeps the
+    // sign-in hint: a failure page's way back shows the hinted form again, and only a completed
+    // sign-in drops it (`completedReturnPath` on the `signed_in` redirect).
     const storedReturnTo = await emailReturnPath(hashKey, returnTo, form.get('device_code'));
     try {
       stored = await methods.store(async store =>
@@ -300,10 +303,15 @@ export async function handleEmailRequest(
           codeHash,
           binderHash: await sha256(binder),
           returnTo: storedReturnTo,
+          clientIp: network.clientIp,
         })
       );
     } catch (error) {
       return unavailablePage(classifyFailure(error, 'email_start') === 'retryable', returnTo);
+    }
+    if (stored.outcome === 'rate_limited') {
+      await logSignInOutcome(request, 'email', null, stored.outcome, methods.clientGeoHashKey);
+      return rateLimitedPage(stored.retryAfterSeconds, returnTo);
     }
     if (stored.outcome !== 'stored') {
       await logSignInOutcome(request, 'email', null, stored.outcome, methods.clientGeoHashKey);
@@ -368,7 +376,14 @@ export async function handleEmailRequest(
     }
     if (result.outcome === 'signed_in') {
       const back = await openReturnPath(hashKey, result.returnTo);
-      return signedInRedirect(sessionToken, back.returnTo, 'email', back.cookies);
+      // The sign-in is complete, so the hinted request is spent: the old browser session's
+      // confirmation must not follow this redirect.
+      return signedInRedirect(
+        sessionToken,
+        completedReturnPath(back.returnTo),
+        'email',
+        back.cookies
+      );
     }
     if (result.outcome === 'account_missing')
       return refusalPage('link_required', plainReturnPath(result.returnTo));
@@ -452,7 +467,7 @@ export async function handleEmailRequest(
   }
   if (result.outcome === 'signed_in') {
     const back = await openReturnPath(hashKey, result.returnTo);
-    return signedInRedirect(sessionToken, back.returnTo, 'email', [
+    return signedInRedirect(sessionToken, completedReturnPath(back.returnTo), 'email', [
       `${emailCookieName(linkHash)}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`,
       ...back.cookies,
     ]);

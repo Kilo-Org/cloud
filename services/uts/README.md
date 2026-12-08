@@ -997,7 +997,7 @@ organization a request names against the subject itself.
   session-bound, no account change), `kilo-api:profile.read` (access tokens only), the CLI's Kilo API
   route scopes
   (`kilo-api:notifications.read`, `organizations.read`, `auto-routing.read`; session-bound
-  `organizations.write` for organization members, `auto-routing.write`, `sessions.write`,
+  `organizations.write`, `auto-routing.write`, `sessions.write`,
   `shell-security.analyze`, `feedback.write`, `credits.redeem`; no generic write scope), and the
   phase 4 service scopes of session ingest, cloud agent, data export, the git token service,
   ai-attribution (org owners and members), session sync, notifications, events and chat. The
@@ -1128,7 +1128,10 @@ DPoP proof and its App Attest or Play Integrity proof, exactly as after a browse
 grant table, the revocation feed and the audit trail are therefore the same as for every other
 UTS grant, and the organization pending-interactions read stays a browser sign-in's grant (it
 needs the selected WorkOS connection the app cannot prove). Its contract is
-`packages/uts-contracts/src/native-signin.ts`.
+`packages/uts-contracts/src/native-signin.ts`. The native passkey route accepts the assertion's
+origin from `WEBAUTHN_ORIGINS`, the registered `WEBAUTHN_ANDROID_ORIGINS`, and
+`https://<WEBAUTHN_RP_ID>`, the origin iOS reports for a passkey held under the app host; a browser
+ceremony accepts only `WEBAUTHN_ORIGINS`.
 
 Every provider callback makes one SQL statement, after the provider calls. A flow's `state` and
 binder are 32 random bytes each; the identity store keeps only their SHA-256, and the binder lives

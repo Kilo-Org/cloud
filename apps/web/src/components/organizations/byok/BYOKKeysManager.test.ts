@@ -285,6 +285,15 @@ describe('BYOK key priorities', () => {
     expect(toast.error).toHaveBeenCalledWith('Failed to save key priority: Permission denied');
   });
 
+  it('lists a private provider whose saved settings do not read, with its actions', async () => {
+    mockByokPrivateProvidersEnabled = true;
+    const container = await mount('test-org', ['anthropic', 'private-a1b2c3d4e5']);
+    expect(container.textContent).toContain('Private provider');
+    const label = 'private-a1b2c3d4e5 private provider';
+    expect(container.querySelector(`button[aria-label="Update ${label}"]`)).not.toBeNull();
+    expect(container.querySelector(`button[aria-label="Delete ${label}"]`)).not.toBeNull();
+  });
+
   it.each([
     [true, true],
     [false, false],

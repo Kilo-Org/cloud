@@ -705,11 +705,16 @@ describe('organizations.requestLogs trpc router', () => {
       const otherOrgProvider = 'private-f6g7h8i9j0';
       const deletedProvider = 'private-k1l2m3n4o5';
       const privateProvider = (name: string) => ({
+        type: 'standard' as const,
+        credentials_type: 'api_key' as const,
         name,
         base_url: 'https://llm.example.com/v1',
         api_kinds: ['chat_completions' as const],
-        client_provider: 'openrouter' as const,
+        client_api: 'chat_completions' as const,
         reasoning_format: 'reasoning-content' as const,
+        send_prompt_cache_key: false,
+        send_max_completion_tokens: false,
+        disable_url_suffix: false,
         models: [{ id: 'm', internal_id: 'm', context_length: 1, max_completion_tokens: 1 }],
       });
       await db.insert(byok_api_keys).values([

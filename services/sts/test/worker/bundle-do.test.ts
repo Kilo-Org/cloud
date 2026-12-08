@@ -1141,3 +1141,68 @@ describe('bundle audit relay', () => {
     expect(afterSecond).toBe(1);
   });
 });
+
+describe('secret-crud producer stamps', () => {
+  const HOUR_MS = 60 * 60 * 1000;
+
+  function seedWatermark(stub: DurableObjectStub<BundleDO>, relayedSeq: number) {
+    return runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(
+        'INSERT INTO audit_watermark (id, relayed_seq) VALUES (1, ?)',
+        relayedSeq
+      );
+    });
+  }
+
+  it('stamps producer_silent_since once for a pre-rollout producer whose rows all pruned', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    await seedWatermark(stub, 50);
+    const before = Date.now();
+    const first = await stub.secretCrudDeliveryTail('ANY_KEY', 0);
+    const after = Date.now();
+    expect(first.producerHighSeq).toBe(50);
+    expect(first.unrelayedCount).toBe(0);
+    expect(first.producerLastEventAt).toBeNull();
+    expect(first.producerSilentSince).toBeGreaterThanOrEqual(before);
+    expect(first.producerSilentSince).toBeLessThanOrEqual(after);
+    const second = await stub.secretCrudDeliveryTail('ANY_KEY', 0);
+    expect(second.producerSilentSince).toBe(first.producerSilentSince);
+  });
+
+  it('backfills producer_last_event_at from the newest retained audit row', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    await seedWatermark(stub, 50);
+    const lastDeliveryAt = Date.now() - 721 * HOUR_MS;
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(
+        'INSERT INTO audit_event (event, created_at) VALUES (?, ?)',
+        JSON.stringify({ type: 'test.event', data: { attributes: {} } }),
+        lastDeliveryAt
+      );
+    });
+    const tail = await stub.secretCrudDeliveryTail('ANY_KEY', 0);
+    expect(tail.producerHighSeq).toBe(50);
+    expect(tail.producerLastEventAt).toBe(lastDeliveryAt);
+    expect(tail.producerSilentSince).toBeNull();
+    // The backfill persists: even with the row gone the stamp survives.
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec('DELETE FROM audit_event');
+    });
+    const again = await stub.secretCrudDeliveryTail('ANY_KEY', 0);
+    expect(again.producerLastEventAt).toBe(lastDeliveryAt);
+    expect(again.producerSilentSince).toBeNull();
+  });
+
+  it('a fresh delivery stamps producer_last_event_at and clears producer_silent_since', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.kv.put('producer_silent_since', Date.now() - HOUR_MS);
+    });
+    await putBundle(stub, await workloadBundle({ O11Y_SLACK_WEBHOOK_PAGE: { version: 1 } }));
+    const before = Date.now();
+    expect(await read(stub)).toMatchObject({ status: 'ok' });
+    const tail = await stub.secretCrudDeliveryTail('ANY_KEY', 0);
+    expect(tail.producerLastEventAt).toBeGreaterThanOrEqual(before);
+    expect(tail.producerSilentSince).toBeNull();
+  });
+});

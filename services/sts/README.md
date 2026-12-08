@@ -3027,7 +3027,15 @@ STS is the only side that talks to Infisical EU and the only side that decides i
   requests per (folder, key), persisting `executing` before any Infisical call.
   Pre-existing direct-era streams carry a one-time rollout baseline in the relay
   registry: their custody counts stay pending for 720 h after first sighting, then
-  self-heal once every in-window batch carries a contiguous Axiom ack. Create/Update re-checks that the key is declared in the effective
+  self-heal once every in-window batch carries a contiguous Axiom ack. Each BundleDO
+  likewise stamps `producer_last_event_at` on every delivery (never pruned with its
+  audit rows): a workload idle past 720 h with nothing unrelayed proves its own
+  silence to the delete gate. A workload retired before that stamp existed backfills
+  it from its newest retained audit row on first tail read; with every row already
+  pruned it instead stamps a one-time `producer_silent_since` (cleared by any new
+  delivery), and only after a matching 720 h warm-up — 720 consecutive stamp-free
+  hours since rollout — does the gate accept its silence, failing closed until then.
+  Create/Update re-checks that the key is declared in the effective
   production policy of the folder's canonical owner (`/workloads/<w>`, `/shared`, `/ci/<w>`)
   and compares the candidate's blind hash against `/shared` in memory
   (`duplicate_of_shared` unless acknowledged). `/ci/minting` is hard-blocked in code on every

@@ -674,6 +674,7 @@ describe('secret-crud serve flow', () => {
         scannedAll: true,
         producerHighSeq: 0,
         producerLastEventAt: null,
+        producerSilentSince: null,
         scannedFromSeq: 1,
         scannedMaxSeq: 0,
       }),
@@ -1066,6 +1067,7 @@ describe('secret-crud serve flow', () => {
         scannedAll: true,
         producerHighSeq: 0,
         producerLastEventAt: null,
+        producerSilentSince: null,
         scannedFromSeq: 1,
         scannedMaxSeq: 0,
       };
@@ -1103,6 +1105,7 @@ describe('secret-crud serve flow', () => {
         scannedAll: true,
         producerHighSeq: 0,
         producerLastEventAt: null,
+        producerSilentSince: null,
         scannedFromSeq: 1,
         scannedMaxSeq: 0,
       };
@@ -1152,6 +1155,7 @@ describe('secret-crud serve flow', () => {
       scannedAll: true,
       producerHighSeq: 50,
       producerLastEventAt: NOW - 721 * 60 * 60 * 1000,
+      producerSilentSince: null,
       scannedFromSeq: 51,
       scannedMaxSeq: 50,
     });
@@ -1181,6 +1185,7 @@ describe('secret-crud serve flow', () => {
       scannedAll: true,
       producerHighSeq: 50,
       producerLastEventAt: NOW - 60_000,
+      producerSilentSince: null,
       scannedFromSeq: 51,
       scannedMaxSeq: 50,
     });
@@ -1195,6 +1200,57 @@ describe('secret-crud serve flow', () => {
           d
         )
       ).resolves.toEqual({ status: 'refused', reason: 'axiom_unavailable' });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('a pre-rollout retired workload self-heals after its 720h silent-since warm-up', async () => {
+    const d = deps(
+      [
+        entry('/shared', 'PREROLLOUT_KEY', 'stale-value'),
+        entry('/shared', 'PREROLLOUT_KEY_2', 'stale-value'),
+      ],
+      {
+        knownWorkloads: ['gone-app'],
+      }
+    );
+    d.axiomToken = 't';
+    // Neither a producer stamp nor Axiom seq: the first tail read has just stamped
+    // producer_silent_since, so the warm-up has barely started — fail closed.
+    let silentSince: number | null = NOW;
+    d.deliveryTail = async () => ({
+      deliveriesNamingKey: 0,
+      unrelayed: 0,
+      unrelayedCount: 0,
+      scannedAll: true,
+      producerHighSeq: 50,
+      producerLastEventAt: null,
+      producerSilentSince: silentSince,
+      scannedFromSeq: 51,
+      scannedMaxSeq: 50,
+    });
+    stubAxiomOk();
+    try {
+      const firstId = await approvedDelete(d, '/shared', 'PREROLLOUT_KEY');
+      await expect(
+        serveSecretCrud(
+          STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+          { requestId: firstId },
+          staff('requester-delete'),
+          d
+        )
+      ).resolves.toEqual({ status: 'refused', reason: 'axiom_unavailable' });
+      // 720 consecutive stamp-free hours later the same silence proves itself.
+      silentSince = NOW - 720 * 60 * 60 * 1000;
+      const secondId = await approvedDelete(d, '/shared', 'PREROLLOUT_KEY_2');
+      const result = await serveSecretCrud(
+        STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+        { requestId: secondId },
+        staff('requester-delete'),
+        d
+      );
+      expect(result.status).toBe('ok');
     } finally {
       vi.unstubAllGlobals();
     }

@@ -143,6 +143,17 @@ export class AuditLog {
     };
   }
 
+  /** Newest retained row's append time, or null when the log holds no row at all. */
+  lastEventAt(): number | null {
+    const newest = this.db
+      .select({ createdAt: auditEvent.createdAt })
+      .from(auditEvent)
+      .orderBy(desc(auditEvent.createdAt))
+      .limit(1)
+      .get();
+    return newest?.createdAt ?? null;
+  }
+
   hasUnrelayed(): boolean {
     return (
       this.db

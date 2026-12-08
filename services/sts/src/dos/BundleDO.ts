@@ -109,12 +109,30 @@ export class BundleDO extends DurableObject<Env> {
   /** The secret-CRUD delete gate's local tail for this workload's delivery stream. */
   secretCrudDeliveryTail(key: string, sinceMs: number) {
     const tail = this.#audit.deliveryTail(key, sinceMs);
+    const kv = this.ctx.storage.kv;
+    // Stamped on every delivery append and never pruned with the audit rows, so an
+    // idle workload can prove its own silence across the whole 720 h proof window.
+    let producerLastEventAt = kv.get<number>('producer_last_event_at') ?? null;
+    let producerSilentSince = kv.get<number>('producer_silent_since') ?? null;
+    if (tail.producerHighSeq > 0 && producerLastEventAt === null) {
+      // Pre-rollout producer with no stamp yet. A retained audit row still carries the
+      // authoritative last-delivery time: backfill the stamp from it. With no row left
+      // (all pruned before rollout) and nothing unrelayed, start the self-healing
+      // silent-since clock instead: 720 consecutive stamp-free hours prove silence.
+      const lastEventAt = this.#audit.lastEventAt();
+      if (lastEventAt !== null) {
+        kv.put('producer_last_event_at', lastEventAt);
+        producerLastEventAt = lastEventAt;
+      } else if (tail.unrelayed === 0 && producerSilentSince === null) {
+        producerSilentSince = Date.now();
+        kv.put('producer_silent_since', producerSilentSince);
+      }
+    }
     return {
       ...tail,
       unrelayedCount: tail.unrelayed,
-      // Stamped on every delivery append and never pruned with the audit rows, so an
-      // idle workload can prove its own silence across the whole 720 h proof window.
-      producerLastEventAt: this.ctx.storage.kv.get<number>('producer_last_event_at') ?? null,
+      producerLastEventAt,
+      producerSilentSince,
     };
   }
 
@@ -228,6 +246,7 @@ export class BundleDO extends DurableObject<Env> {
         })
       );
       this.ctx.storage.kv.put('producer_last_event_at', Date.now());
+      this.ctx.storage.kv.delete('producer_silent_since');
     } catch (error) {
       console.error('sts: delivery audit append failed; the read is refused', {
         workload: target.workload,

@@ -310,6 +310,7 @@ exports[`privileged inventory covers discovered tRPC procedures the guarded proc
   "admin.requestLoggingOptIns.list query [admin] -> trpc.admin.requestLoggingOptIns",
   "admin.salesDemo.create mutation [admin] -> trpc.admin.salesDemo",
   "admin.salesDemo.reset mutation [admin] -> trpc.admin.salesDemo",
+  "admin.secrets.approvalChallenge mutation [admin,superadmin] -> trpc.admin.secrets",
   "admin.secrets.approve mutation [admin,superadmin] -> trpc.admin.secrets",
   "admin.secrets.devDelete mutation [admin] -> trpc.admin.secrets",
   "admin.secrets.devExport mutation [admin] -> trpc.admin.secrets",

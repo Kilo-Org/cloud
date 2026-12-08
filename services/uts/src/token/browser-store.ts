@@ -1,12 +1,16 @@
 import { randomUUID } from 'node:crypto';
-import { isPersonalRuntimeControlScope, type UtsOrgRole } from '@kilocode/uts-contracts';
-import { and, eq, sql } from 'drizzle-orm';
+import {
+  STS_SECRET_CRUD_APPROVE_SCOPE,
+  isPersonalRuntimeControlScope,
+  type UtsOrgRole,
+} from '@kilocode/uts-contracts';
+import { and, eq, gt, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { writeAuditEvent } from '../audit/write';
 import { acceptClientAssertion, byteaParameter, liveWebSession } from '../bff/session-queries';
 import type { MintInput, MintResult } from '../bff/store';
 import type { UtsDb } from '../db/client';
-import { browserSessions, orgMemberships } from '../db/schema';
+import { browserSessions, orgMemberships, secretCrudConfirmations } from '../db/schema';
 import { roleAllowsScopes } from '../grants/refresh-queries';
 import { browserSessionSatisfiesOrgSso, lockSelectedOrgAuthority } from '../subjects/selected-sso';
 import { accessTokenLifetimeSeconds } from './mint';
@@ -90,7 +94,42 @@ export async function mintBrowserToken(tx: UtsDb, input: MintInput): Promise<Min
   }
   const scopes = [scope];
   if (!roleAllowsScopes(scopes, orgRole)) return { outcome: 'org_denied' };
-  if (input.stepUp && !fresh_passkey) return { outcome: 'step_up_required' };
+  let decisionBinding:
+    | { action: 'secret_crud_approve' | 'secret_crud_reject'; request_id: string; nonce: string }
+    | undefined;
+  if (scope === STS_SECRET_CRUD_APPROVE_SCOPE) {
+    // The binding comes exclusively from the consumed UTS-origin confirmation record:
+    // the caller presents only the single-use code, never the binding fields.
+    if (input.confirmationCodeHash === undefined) return { outcome: 'step_up_required' };
+    const [confirmation] = await tx
+      .update(secretCrudConfirmations)
+      .set({ status: 'redeemed', consumedAt: sql`now()` })
+      .where(
+        and(
+          eq(
+            secretCrudConfirmations.confirmationCodeHash,
+            byteaParameter(input.confirmationCodeHash)
+          ),
+          eq(secretCrudConfirmations.accountId, live.accountId),
+          eq(secretCrudConfirmations.browserSessionId, live.id),
+          eq(secretCrudConfirmations.status, 'confirmed'),
+          gt(secretCrudConfirmations.expiresAt, sql`now()`)
+        )
+      )
+      .returning({
+        action: secretCrudConfirmations.action,
+        requestId: secretCrudConfirmations.requestId,
+        nonce: secretCrudConfirmations.nonce,
+      });
+    if (!confirmation) return { outcome: 'step_up_required' };
+    decisionBinding = {
+      action: confirmation.action as 'secret_crud_approve' | 'secret_crud_reject',
+      request_id: confirmation.requestId,
+      nonce: confirmation.nonce,
+    };
+  } else if (input.stepUp && !fresh_passkey) {
+    return { outcome: 'step_up_required' };
+  }
   if (touch) {
     const [touched] = await tx
       .update(session)
@@ -151,5 +190,6 @@ export async function mintBrowserToken(tx: UtsDb, input: MintInput): Promise<Min
     amr: live.handleAmr,
     tokenIds: [tokenId],
     scopes,
+    ...(decisionBinding === undefined ? {} : { decisionBinding }),
   };
 }

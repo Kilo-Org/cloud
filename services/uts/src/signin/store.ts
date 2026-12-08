@@ -19,6 +19,14 @@ import {
   registerPasskey,
 } from './passkey/store';
 import {
+  completeSecretCrudConfirmation,
+  createSecretCrudConfirmation,
+  readSecretCrudConfirmation,
+  type CompleteConfirmationResult,
+  type CreateConfirmationResult,
+  type SecretCrudConfirmationInput,
+} from './secret-crud-confirm-store';
+import {
   type EmailNetworkStartCount,
   countEmailNetworkStart,
   countEmailStartAttestationAttempt,
@@ -296,6 +304,18 @@ export type SignInStore = {
   readAssertion(input: AssertionInput): Promise<AssertionRead>;
   completeSignIn(input: SignInInput): Promise<SignInResult>;
   completeStepUp(input: StepUpInput): Promise<StepUpResult>;
+  createSecretCrudConfirmation(
+    input: SecretCrudConfirmationInput
+  ): Promise<CreateConfirmationResult>;
+  readSecretCrudConfirmation(input: {
+    sessionTokenHash: Uint8Array;
+    challengeHash: Uint8Array;
+  }): Promise<{ id: string } | null>;
+  completeSecretCrudConfirmation(input: {
+    sessionTokenHash: Uint8Array;
+    challengeHash: Uint8Array;
+    codeHash: Uint8Array;
+  }): Promise<CompleteConfirmationResult>;
   recordPasskeyFailure(
     environment: UtsEnvironment,
     passkeyId: string,
@@ -359,6 +379,12 @@ export function identityStoreSignIn(store: IdentityStore): SignInStore {
     readAssertion: input => store.drizzle(db => readAssertion(db, input)),
     completeSignIn: input => store.transaction(tx => completeSignIn(tx, input)),
     completeStepUp: input => store.transaction(tx => completeStepUp(tx, input)),
+    createSecretCrudConfirmation: input =>
+      store.transaction(tx => createSecretCrudConfirmation(tx, input)),
+    readSecretCrudConfirmation: input =>
+      store.transaction(tx => readSecretCrudConfirmation(tx, input)),
+    completeSecretCrudConfirmation: input =>
+      store.transaction(tx => completeSecretCrudConfirmation(tx, input)),
     recordPasskeyFailure: (environment, id, ceremony, reason) =>
       store.transaction(tx => recordPasskeyFailure(tx, environment, id, ceremony, reason)),
     registerPasskey: input => store.transaction(tx => registerPasskey(tx, input)),

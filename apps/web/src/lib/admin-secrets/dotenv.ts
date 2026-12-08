@@ -11,8 +11,11 @@ export function dotenvLine(key: string, value: string): string | null {
     return `${key}='${value}'`;
   }
   if (/\r(?!\n)/.test(value)) return null;
+  // dotenv keeps backslashes literal inside double quotes (it expands only \n and \r),
+  // so a value that needs double quotes and contains a backslash cannot round-trip.
+  if (value.includes('\\')) return null;
   // dotenv's double-quoted form expands only \n and \r and keeps every other character
-  // (including interior quotes) literal, so only backslashes and line breaks are escaped.
-  const escaped = value.replaceAll('\\', '\\\\').replace(/\r\n/g, '\\r\\n').replace(/\n/g, '\\n');
+  // (including interior quotes) literal, so only line breaks are escaped.
+  const escaped = value.replace(/\r\n/g, '\\r\\n').replace(/\n/g, '\\n');
   return `${key}="${escaped}"`;
 }

@@ -26,6 +26,7 @@ const SIGN_IN_RETENTION_TABLES = [
   'email_start_play_decode_budget',
   'webauthn_challenges',
   'step_ups',
+  'secret_crud_confirmations',
   'device_codes',
   'sign_in_pending_signups',
 ];
@@ -74,6 +75,7 @@ const APP_SELECT_TABLES = [
   'sso_domains',
   'org_sso_policies',
   'org_memberships',
+  'secret_crud_confirmations',
 ];
 
 const CLIENT_METADATA_COLUMNS = [
@@ -234,6 +236,7 @@ const UPDATE_COLUMN: Partial<Record<string, string>> = {
   webauthn_challenges: 'challenge_hash',
   passkey_credentials: 'name',
   step_ups: 'purpose',
+  secret_crud_confirmations: 'nonce',
   sign_in_methods: 'provider',
   sign_in_pending_signups: 'email',
   email_codes: 'email_hash',
@@ -968,6 +971,7 @@ describe('relation privileges', () => {
         email_codes: ['status', 'attempts', 'consumed_at'],
         sign_in_methods: ['last_used_at'],
         webauthn_challenges: ['status', 'consumed_at'],
+        secret_crud_confirmations: ['status', 'confirmation_code_hash', 'consumed_at'],
         gate_passes: ['status', 'consumed_at'],
         passkey_credentials: [
           'sign_count',
@@ -1060,6 +1064,16 @@ describe('relation privileges', () => {
           'browser_session_id',
           'purpose',
           'passkey_credential_id',
+          'challenge_hash',
+          'expires_at',
+        ],
+        secret_crud_confirmations: [
+          'account_id',
+          'browser_session_id',
+          'action',
+          'request_id',
+          'nonce',
+          'target',
           'challenge_hash',
           'expires_at',
         ],
@@ -1558,6 +1572,7 @@ describe('functions', () => {
       'uts.guard_runtime_attestation()',
       'uts.guard_runtime_handle_expiry()',
       'uts.guard_runtime_handle_rebinding()',
+      'uts.guard_secret_crud_confirmation()',
       'uts.guard_sidebar_end()',
       'uts.guard_sign_in_failure_window()',
       'uts.guard_sign_in_flow_method_proof()',

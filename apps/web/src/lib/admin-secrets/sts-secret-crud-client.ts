@@ -9,6 +9,29 @@ import {
   type SecretCrudResult,
 } from '@kilocode/sts-contracts';
 import { browserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { UTS_ENDPOINTS, UTS_SECRET_CRUD_CONFIRM_PATH } from '@kilocode/uts-contracts';
+
+/**
+ * The UTS-origin confirmation URL for one approval decision: the operator's browser
+ * leaves the web origin, confirms with a passkey on the UTS origin, and returns to
+ * `/admin/secrets` with the single-use confirmation code.
+ */
+export function utsConfirmUrl(binding: {
+  action: 'secret_crud_approve' | 'secret_crud_reject';
+  requestId: string;
+  nonce: string;
+  target: string;
+}): string {
+  const issuer =
+    localStsIssuer() === null ? UTS_ENDPOINTS.production.issuer : UTS_ENDPOINTS.development.issuer;
+  const query = new URLSearchParams({
+    action: binding.action,
+    request_id: binding.requestId,
+    nonce: binding.nonce,
+    target: binding.target,
+  });
+  return `${issuer}${UTS_SECRET_CRUD_CONFIRM_PATH}?${query.toString()}`;
+}
 import {
   localStsIssuer,
   stsServiceToken,
@@ -46,14 +69,7 @@ export class StsStaffStepUpRequiredError extends Error {
   }
 }
 
-async function utsStaffToken(
-  approval: boolean,
-  decisionBinding?: {
-    action: 'secret_crud_approve' | 'secret_crud_reject';
-    requestId: string;
-    nonce: string;
-  }
-): Promise<string> {
+async function utsStaffToken(approval: boolean, confirmationCode?: string): Promise<string> {
   const auth = await getUserFromAuth({ adminOnly: true });
   const handle = auth.utsBrowserSession?.handle;
   if (handle === undefined) throw new StsStaffStepUpRequiredError();
@@ -63,7 +79,7 @@ async function utsStaffToken(
   // fresh passkey ceremony on the session, so the token STS receives is issuer-gated.
   const minted = await setup.client.mintAccountToken(handle, {
     scope: approval ? STS_SECRET_CRUD_APPROVE.scope : STS_SECRET_CRUD.scope,
-    ...(decisionBinding === undefined ? {} : { decisionBinding }),
+    ...(confirmationCode === undefined ? {} : { confirmationCode }),
   });
   if (minted.kind === 'invalid_session') throw new StsStaffStepUpRequiredError();
   if (minted.kind === 'failed' && minted.error === 'insufficient_user_authentication') {
@@ -84,11 +100,7 @@ export async function callStsSecretCrud(
   body: Record<string, unknown>,
   options: {
     approval?: boolean;
-    decisionBinding?: {
-      action: 'secret_crud_approve' | 'secret_crud_reject';
-      requestId: string;
-      nonce: string;
-    };
+    confirmationCode?: string;
     timeoutMs?: number;
   } = {}
 ): Promise<SecretCrudResult> {
@@ -101,7 +113,7 @@ export async function callStsSecretCrud(
       localIssuer === null
         ? await stsServiceToken('production', STS_SECRET_CRUD)
         : await stsServiceTokenFrom(localIssuer, STS_SECRET_CRUD);
-    staffToken = await utsStaffToken(options.approval === true, options.decisionBinding);
+    staffToken = await utsStaffToken(options.approval === true, options.confirmationCode);
   } catch (error) {
     if (error instanceof StsSecretCrudError || error instanceof StsStaffStepUpRequiredError) {
       throw error;

@@ -18,6 +18,11 @@ export const UTS_DEVICE_SIGN_OUT_PATH = '/device/sign-out';
 /** The passkey pages' JSON calls: ceremony options, then the authenticator's response. */
 export const UTS_PASSKEY_OPTIONS_PATH = '/signin/passkey/options';
 export const UTS_PASSKEY_VERIFY_PATH = '/signin/passkey/verify';
+/** The secret-CRUD approval confirmation page and its JSON calls (STS Step 14). */
+export const UTS_SECRET_CRUD_CONFIRM_PATH = '/confirm/secret-crud';
+export const UTS_SECRET_CRUD_CONFIRM_START_PATH = '/confirm/secret-crud/start';
+export const UTS_SECRET_CRUD_CONFIRM_FINISH_PATH = '/confirm/secret-crud/finish';
+
 /** The page where a signed-in user adds a passkey. */
 export const UTS_PASSKEYS_PAGE_PATH = '/signin/passkeys';
 /**

@@ -10,6 +10,9 @@ import {
   UTS_PASSKEY_VERIFY_PATH,
   UTS_PASSKEYS_PAGE_PATH,
   UTS_REVOKE_PATH,
+  UTS_SECRET_CRUD_CONFIRM_FINISH_PATH,
+  UTS_SECRET_CRUD_CONFIRM_PATH,
+  UTS_SECRET_CRUD_CONFIRM_START_PATH,
   UTS_SIGNED_IN_PATH,
   UTS_SIGNIN_SCRIPT_PATH,
   UTS_TOKEN_PATH,
@@ -54,6 +57,11 @@ import { anonymousWriteRetryAfter } from '../signin/limits';
 import { handleNativeSignInRequest } from '../signin/native/routes';
 import { messagePage, passkeysPage, signInPage, unavailablePage } from '../signin/pages';
 import { handlePasskeyOptions, handlePasskeyVerify } from '../signin/passkey/ceremonies';
+import {
+  handleSecretCrudConfirmFinish,
+  handleSecretCrudConfirmPage,
+  handleSecretCrudConfirmStart,
+} from '../signin/secret-crud-confirm';
 import { logMisconfigured, signInConfigFor } from '../signin/providers/config';
 import { handleProviderRequest } from '../signin/providers/routes';
 import { providerSignInAccess } from '../signin/providers/store';
@@ -380,6 +388,7 @@ function servedDevice(device: DeviceService): ServedDevice | 'unavailable' | nul
 function readsSecrets(pathname: string): boolean {
   return (
     pathname.startsWith('/signin/') ||
+    pathname.startsWith('/confirm/') ||
     pathname === UTS_AUTHORIZE_PATH ||
     pathname === UTS_DEVICE_AUTHORIZATION_PATH ||
     pathname === UTS_DEVICE_VERIFICATION_PATH ||
@@ -447,6 +456,12 @@ export async function handleOAuthRequest(
       return await handlePasskeyVerify(request, signIn);
     case UTS_PASSKEYS_PAGE_PATH:
       return await handlePasskeysPage(request, signIn);
+    case UTS_SECRET_CRUD_CONFIRM_PATH:
+      return await handleSecretCrudConfirmPage(request, signIn);
+    case UTS_SECRET_CRUD_CONFIRM_START_PATH:
+      return await handleSecretCrudConfirmStart(request, signIn);
+    case UTS_SECRET_CRUD_CONFIRM_FINISH_PATH:
+      return await handleSecretCrudConfirmFinish(request, signIn);
     case UTS_APPS_PAGE_PATH:
       return await handleAppsPage(request, {
         config: deps.config,

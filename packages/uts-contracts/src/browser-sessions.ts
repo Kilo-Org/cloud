@@ -40,6 +40,9 @@ export type BrowserSessionTicket = z.infer<typeof BrowserSessionTicketSchema>;
 
 export const UTS_BROWSER_SESSION_DEADLINE_PARAM = 'include_session_deadline';
 
+/** The single-use secret-CRUD confirmation code a browser-session mint redeems. */
+export const UTS_BROWSER_CONFIRMATION_CODE_PARAM = 'confirmation_code';
+
 /** An effective membership in the organization named by the form's `org` field. */
 export const UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM = 'inherited_membership';
 export const BrowserInheritedMembershipSchema = z.strictObject({

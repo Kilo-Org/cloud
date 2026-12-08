@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, type CSSProperties } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import AdminPage from '@/app/admin/components/AdminPage';
@@ -355,6 +355,39 @@ function ProdTab({ onChanged }: { onChanged: () => void }) {
   const approve = useMutation(
     trpc.admin.secrets.approve.mutationOptions(onDone('Approval recorded'))
   );
+  const approvalChallenge = useMutation(
+    trpc.admin.secrets.approvalChallenge.mutationOptions({
+      onSuccess: (data, variables) => {
+        sessionStorage.setItem(`secret-crud-nonce:${variables.requestId}`, data.approvalNonce);
+        window.location.assign(data.confirmUrl);
+      },
+      onError: error => {
+        if (errorMessage(error) === 'uts_step_up_required') setStepUpNeeded(true);
+        toast.error(errorMessage(error));
+      },
+    })
+  );
+  const returningRef = useRef(false);
+  useEffect(() => {
+    if (returningRef.current) return;
+    const params = new URLSearchParams(window.location.search);
+    const confirmCode = params.get('confirm_code');
+    const requestId = params.get('request_id');
+    const decision = params.get('decision');
+    if (confirmCode === null || requestId === null || decision === null) return;
+    returningRef.current = true;
+    const nonce = sessionStorage.getItem(`secret-crud-nonce:${requestId}`);
+    window.history.replaceState(null, '', window.location.pathname);
+    if (nonce === null) {
+      toast.error('Approval nonce missing in this browser tab; start the approval again');
+      return;
+    }
+    sessionStorage.removeItem(`secret-crud-nonce:${requestId}`);
+    const input = { requestId, approvalNonce: nonce, confirmationCode: confirmCode };
+    if (decision === 'approve') approve.mutate(input);
+    else if (decision === 'reject') reject.mutate(input);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const reject = useMutation(trpc.admin.secrets.reject.mutationOptions(onDone('Request rejected')));
   const executeDelete = useMutation(
     trpc.admin.secrets.executeDelete.mutationOptions({
@@ -545,13 +578,28 @@ function ProdTab({ onChanged }: { onChanged: () => void }) {
             </span>
             {request.status === 'pending_approvals' ? (
               <>
-                <Button size="sm" onClick={() => approve.mutate({ requestId: request.id })}>
+                <Button
+                  size="sm"
+                  onClick={() =>
+                    approvalChallenge.mutate({
+                      requestId: request.id,
+                      decision: 'approve',
+                      target: `${request.folder}/${request.key}`,
+                    })
+                  }
+                >
                   Approve (super-admin)
                 </Button>
                 <Button
                   size="sm"
                   variant="destructive"
-                  onClick={() => reject.mutate({ requestId: request.id })}
+                  onClick={() =>
+                    approvalChallenge.mutate({
+                      requestId: request.id,
+                      decision: 'reject',
+                      target: `${request.folder}/${request.key}`,
+                    })
+                  }
                 >
                   Reject
                 </Button>

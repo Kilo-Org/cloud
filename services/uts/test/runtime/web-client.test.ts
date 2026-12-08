@@ -1600,3 +1600,66 @@ describe('personal runtime control mint', () => {
     }
   );
 });
+describe('secret-crud approve mint', () => {
+  const path = '/account/browser-sessions/token';
+  const scope = 'sts:secret-crud.approve';
+  const requestId = '11111111-1111-4111-8111-111111111111';
+  const nonce = 'n'.repeat(43);
+  const binding = { action: 'secret_crud_approve', request_id: requestId, nonce } as const;
+  const resource = resourceOriginOf(config.environment, 'sts');
+
+  async function mintApprove(fields: Record<string, string>) {
+    if (!resource) throw new Error('test environment needs an STS resource');
+    const sessions = fakeSessions({
+      mint: async () => ({
+        outcome: 'issued',
+        ...minted([scope], { amr: ['passkey'] }),
+        sessionId: SESSION_ID,
+        sessionDeadline: new Date(Date.now() + 300_000),
+        decisionBinding: binding,
+      }),
+    });
+    const response = await call(
+      formRequest(path, {
+        ...(await assertionFields(`${ISSUER}${path}`)),
+        session_handle: randomCredential(),
+        scope,
+        include_session_deadline: 'true',
+        resource,
+        ...fields,
+      }),
+      webDeps(sessions, { scopes: utsScopeEntry })
+    );
+    return { response, calls: sessions.calls };
+  }
+
+  it('signs the consumed confirmation binding into the approval token', async () => {
+    const code = randomCredential();
+    const { response, calls } = await mintApprove({ confirmation_code: code });
+    expect(response.status).toBe(200);
+    const { access_token } = BrowserSessionTokenSchema.parse(await response.json());
+    expect(decodeJwt(access_token)).toMatchObject({
+      scope,
+      aud: 'sts',
+      decision_binding: binding,
+    });
+    const input = calls[0].input as { confirmationCodeHash?: Uint8Array };
+    expect(input.confirmationCodeHash).toBeInstanceOf(Uint8Array);
+    expect(input.confirmationCodeHash).not.toEqual(new TextEncoder().encode(code));
+  });
+
+  it('refuses a mint without a confirmation code before touching the browser session', async () => {
+    const { response, calls } = await mintApprove({});
+    expect(await errorOf(response)).toBe('invalid_request');
+    expect(calls).toEqual([]);
+  });
+
+  it('refuses a caller-supplied decision binding outright', async () => {
+    const { response, calls } = await mintApprove({
+      confirmation_code: randomCredential(),
+      decision_binding: JSON.stringify(binding),
+    });
+    expect(await errorOf(response)).toBe('invalid_request');
+    expect(calls).toEqual([]);
+  });
+});

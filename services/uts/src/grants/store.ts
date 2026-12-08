@@ -108,6 +108,12 @@ export type Minted = {
   /** The widget grant's issuer revision and deadline, for a statement that returns them. */
   grantRevision?: number;
   grantExpiresAt?: Date;
+  /** The signed secret-CRUD approval binding, from the consumed confirmation record only. */
+  decisionBinding?: {
+    action: 'secret_crud_approve' | 'secret_crud_reject';
+    request_id: string;
+    nonce: string;
+  };
 };
 
 type SelectionFailure = 'invalid_grant' | 'invalid_scope' | 'invalid_target';

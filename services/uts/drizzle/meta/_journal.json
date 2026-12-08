@@ -337,6 +337,20 @@
       "when": 1796689374168,
       "tag": "0047_network_email_sign_in_starts_access",
       "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1796704737579,
+      "tag": "0048_secret_crud_confirmations",
+      "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "7",
+      "when": 1796704739263,
+      "tag": "0049_secret_crud_confirmations_access",
+      "breakpoints": true
     }
   ]
 }

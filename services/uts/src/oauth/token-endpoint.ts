@@ -333,11 +333,6 @@ export async function signMinted(
     deadlineSeconds: number;
     ended: () => Response;
     cloudSession?: string;
-    decisionBinding?: {
-      action: 'secret_crud_approve' | 'secret_crud_reject';
-      request_id: string;
-      nonce: string;
-    };
   }
 ): Promise<SignedMint | Response> {
   const clientId = client.clientId;
@@ -380,9 +375,6 @@ export async function signMinted(
   );
   if (browserSession?.cloudSession !== undefined) {
     claims[0].cloud_session = browserSession.cloudSession;
-  }
-  if (browserSession?.decisionBinding !== undefined) {
-    claims[0].decision_binding = browserSession.decisionBinding;
   }
   const signed = await deps.sign(grantId, claims);
   if (signed.status === 'unavailable') return temporarilyUnavailable();

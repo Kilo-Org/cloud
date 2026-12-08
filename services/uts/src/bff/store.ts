@@ -78,6 +78,8 @@ export type MintInput = HandleInput & {
   stepUp: boolean;
   orgId: string | null;
   inheritedMembership?: BrowserInheritedMembership;
+  /** SHA-256 of the single-use secret-CRUD confirmation code (approve scope only). */
+  confirmationCodeHash?: Uint8Array;
 };
 /** `org_denied`: the subject cannot act in the named organization for this scope (design 5.8). */
 export type MintResult =

@@ -4,6 +4,8 @@ import {
   UTS_EMAIL_LINK_PATH,
   UTS_PASSKEY_OPTIONS_PATH,
   UTS_PASSKEY_VERIFY_PATH,
+  UTS_SECRET_CRUD_CONFIRM_FINISH_PATH,
+  UTS_SECRET_CRUD_CONFIRM_START_PATH,
   UTS_SIGNIN_SCRIPT_PATH,
 } from '@kilocode/uts-contracts';
 import { createHash } from 'node:crypto';
@@ -36,6 +38,8 @@ const SCRIPT = `'use strict';
   const DECISION = ${JSON.stringify(UTS_DEVICE_DECISION_PATH)};
   const DEVICE = ${JSON.stringify(UTS_DEVICE_VERIFICATION_PATH)};
   const EMAIL_LINK = ${JSON.stringify(UTS_EMAIL_LINK_PATH)};
+  const CONFIRM_START = ${JSON.stringify(UTS_SECRET_CRUD_CONFIRM_START_PATH)};
+  const CONFIRM_FINISH = ${JSON.stringify(UTS_SECRET_CRUD_CONFIRM_FINISH_PATH)};
   const CREDENTIAL = new RegExp(${JSON.stringify(RANDOM_CREDENTIAL.source)});
   const TRANSPORTS = ['ble', 'hybrid', 'internal', 'nfc', 'usb', 'smart-card', 'cable'];
   const PAGE = document.body.dataset.page;
@@ -637,6 +641,32 @@ const SCRIPT = `'use strict';
     // then loads again, filled with the new code.
     window.addEventListener('hashchange', () => {
       if (takeDeviceFragment()) window.location.assign(DEVICE);
+    });
+  }
+  if (PAGE === 'secret-crud-confirm') {
+    on('secret-crud-confirm-button', async () => {
+      const box = document.getElementById('secret-crud-confirm');
+      const binding = {
+        action: box.dataset.action,
+        requestId: box.dataset.requestId,
+        nonce: box.dataset.nonce,
+        target: box.dataset.target,
+      };
+      await requireSupport();
+      status('Confirm with your passkey.');
+      const started = await post(CONFIRM_START, binding);
+      if (!started.ok) throw failure(started.data);
+      const publicKey = started.data.options;
+      const credential = await webauthn(() => navigator.credentials.get({
+        publicKey: {
+          ...publicKey,
+          challenge: toBytes(publicKey.challenge),
+          allowCredentials: (publicKey.allowCredentials || []).map(item => ({ ...item, id: toBytes(item.id) })),
+        },
+      }));
+      const finished = await post(CONFIRM_FINISH, { ...binding, response: assertionJson(credential) });
+      if (!finished.ok) throw failure(finished.data);
+      window.location.assign(finished.data.redirect_to);
     });
   }
   if (PAGE === 'device-approval' || PAGE === 'device-retry' || PAGE === 'device-message') {

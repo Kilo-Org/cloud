@@ -210,6 +210,22 @@ export const StepUpRowSchema = z.strictObject({
   challenge_hash: sha256.nullable(),
 });
 
+export const SecretCrudConfirmationRowSchema = z.strictObject({
+  id: uuid,
+  account_id: z.string(),
+  browser_session_id: uuid,
+  action: z.enum(['secret_crud_approve', 'secret_crud_reject']),
+  request_id: uuid,
+  nonce: z.string(),
+  target: z.string(),
+  challenge_hash: sha256,
+  confirmation_code_hash: sha256.nullable(),
+  status: z.enum(['pending', 'confirmed', 'redeemed']),
+  created_at: timestamp,
+  expires_at: timestamp,
+  consumed_at: timestamp.nullable(),
+});
+
 export const RefreshGrantRowSchema = z.strictObject({
   id: uuid,
   account_id: z.string(),
@@ -767,6 +783,7 @@ export const IDENTITY_STORE_TABLES = {
   device_sessions: DeviceSessionRowSchema,
   gate_passes: GatePassRowSchema,
   step_ups: StepUpRowSchema,
+  secret_crud_confirmations: SecretCrudConfirmationRowSchema,
   refresh_grants: RefreshGrantRowSchema,
   runtime_delegation_pepper_generations: z.strictObject({
     environment: z.enum(['production', 'development']),

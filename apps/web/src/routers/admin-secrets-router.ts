@@ -32,6 +32,7 @@ import {
   StsSecretCrudError,
   StsStaffStepUpRequiredError,
   callStsSecretCrud,
+  utsConfirmUrl,
 } from '@/lib/admin-secrets/sts-secret-crud-client';
 
 /**
@@ -46,15 +47,7 @@ import {
 async function call(
   path: SecretCrudPath,
   body: Record<string, unknown>,
-  options?: {
-    approval?: boolean;
-    decisionBinding?: {
-      action: 'secret_crud_approve' | 'secret_crud_reject';
-      requestId: string;
-      nonce: string;
-    };
-    timeoutMs?: number;
-  }
+  options?: { approval?: boolean; confirmationCode?: string; timeoutMs?: number }
 ): Promise<SecretCrudResult> {
   try {
     return await callStsSecretCrud(path, body, options);
@@ -83,30 +76,19 @@ async function call(
 }
 
 /**
- * One approval decision = one STS-issued single-use challenge for this exact request,
- * then the decision carrying its nonce. A captured approval call cannot be replayed
- * onto another request: STS consumes the nonce and the staff token's `jti` atomically.
+ * One approval decision = one STS-issued single-use challenge, confirmed by the operator
+ * on the UTS origin with a live passkey ceremony, then this decision call carrying the
+ * redeemed confirmation. STS consumes the nonce and the staff token's `jti` atomically,
+ * and the token's `decision_binding` claim comes from the UTS confirmation record alone.
  */
 async function approveOrReject(
   path: typeof STS_SECRET_CRUD_APPROVE_PATH | typeof STS_SECRET_CRUD_REJECT_PATH,
-  input: { requestId: string }
+  input: { requestId: string; approvalNonce: string; confirmationCode: string }
 ): Promise<SecretCrudResult> {
-  const challenge = await call(STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH, input);
-  if (challenge.status !== 'ok' || challenge.approvalNonce === undefined) {
-    throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'unavailable' });
-  }
   return call(
     path,
-    { ...input, approvalNonce: challenge.approvalNonce },
-    {
-      approval: true,
-      decisionBinding: {
-        action:
-          path === STS_SECRET_CRUD_APPROVE_PATH ? 'secret_crud_approve' : 'secret_crud_reject',
-        requestId: input.requestId,
-        nonce: challenge.approvalNonce,
-      },
-    }
+    { requestId: input.requestId, approvalNonce: input.approvalNonce },
+    { approval: true, confirmationCode: input.confirmationCode }
   );
 }
 
@@ -172,9 +154,47 @@ export const adminSecretsRouter = createTRPCRouter({
       };
     }),
 
+  approvalChallenge: superadminProcedure
+    .meta({
+      adminAudit: {
+        kind: 'exempt',
+        reason: 'issues the STS approval challenge nonce; the decision itself is audited',
+      },
+    })
+    .input(
+      z.strictObject({
+        requestId: z.uuid(),
+        decision: z.enum(['approve', 'reject']),
+        target: z.string().min(1).max(300),
+      })
+    )
+    .mutation(async ({ input }) => {
+      const result = await call(STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH, {
+        requestId: input.requestId,
+      });
+      if (result.status !== 'ok' || result.approvalNonce === undefined) {
+        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'unavailable' });
+      }
+      return {
+        approvalNonce: result.approvalNonce,
+        confirmUrl: utsConfirmUrl({
+          action: input.decision === 'approve' ? 'secret_crud_approve' : 'secret_crud_reject',
+          requestId: input.requestId,
+          nonce: result.approvalNonce,
+          target: input.target,
+        }),
+      };
+    }),
+
   approve: superadminProcedure
     .meta({ adminAudit: { kind: 'handler', actions: ['secret_change.approved'] } })
-    .input(RequestIdInput)
+    .input(
+      z.strictObject({
+        requestId: z.uuid(),
+        approvalNonce: z.string().min(32).max(128),
+        confirmationCode: z.string().min(20).max(255),
+      })
+    )
     .mutation(async ({ input, ctx }) => {
       const result = await approveOrReject(STS_SECRET_CRUD_APPROVE_PATH, input);
       if (result.status !== 'ok' || result.request === undefined) {
@@ -197,7 +217,13 @@ export const adminSecretsRouter = createTRPCRouter({
 
   reject: superadminProcedure
     .meta({ adminAudit: { kind: 'handler', actions: ['secret_change.rejected'] } })
-    .input(RequestIdInput)
+    .input(
+      z.strictObject({
+        requestId: z.uuid(),
+        approvalNonce: z.string().min(32).max(128),
+        confirmationCode: z.string().min(20).max(255),
+      })
+    )
     .mutation(async ({ input, ctx }) => {
       const result = await approveOrReject(STS_SECRET_CRUD_REJECT_PATH, input);
       if (result.status !== 'ok' || result.request === undefined) {

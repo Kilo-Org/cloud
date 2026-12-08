@@ -118,10 +118,14 @@ function cacheAvailable() {
 
 let fetchMock: jest.Mock;
 
-function jsonResponse(data: unknown, status = 200): Response {
+function jsonResponse(
+  data: unknown,
+  status = 200,
+  headers: Record<string, string> = {}
+): Response {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...headers },
   });
 }
 
@@ -416,6 +420,13 @@ describe('fetchBitbucketWorkspaceAccessToken — release contract', () => {
       mockIntegrationRows = [
         { metadata: { displayName: 'Acme' }, createdByUserId: 'someone-else' },
       ];
+      fetchMock.mockImplementation(async () =>
+        jsonResponse(
+          { status: 'available', token: 'at-mock-token', workspace: WORKSPACE },
+          200,
+          { 'x-kilo-unenrolled-fenced': '1' }
+        )
+      );
 
       await expect(fetchBitbucketWorkspaceAccessToken(releaseInput)).resolves.toMatchObject({
         status: 'available',
@@ -434,6 +445,16 @@ describe('fetchBitbucketWorkspaceAccessToken — release contract', () => {
       );
       expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe('Bearer pinned-caller-token');
       expect(fetchMock.mock.calls[0][1].headers['x-test-uts']).toBeUndefined();
+    });
+
+    it('refuses an unfenced fallback answer from an older worker', async () => {
+      mockIntegrationRows = [
+        { metadata: { displayName: 'Acme' }, createdByUserId: 'someone-else' },
+      ];
+
+      await expect(fetchBitbucketWorkspaceAccessToken(releaseInput)).resolves.toEqual({
+        status: 'temporarily_unavailable',
+      });
     });
 
     it('refuses an unenrolled workspace when the fallback switch is off', async () => {

@@ -395,6 +395,7 @@ async function callBitbucketCodeReviewTokenService<Result>(
   // caller token plus the Ed25519 web user assertion, with no UTS bearer.
   if (resolution.kind === 'revoked' || resolution.kind === 'refused') return AUTHORIZATION_REQUIRED;
   let utsBearer: string | undefined;
+  let unenrolledFallback = false;
   if (resolution.kind === 'bound') {
     const minted = await mintGitForgeToken({
       grantId: resolution.grantId,
@@ -412,6 +413,7 @@ async function callBitbucketCodeReviewTokenService<Result>(
       platform: 'bitbucket_code_review',
       resourceId: options.workspace.integrationId,
     });
+    unenrolledFallback = true;
   }
 
   let response: Response;
@@ -439,6 +441,11 @@ async function callBitbucketCodeReviewTokenService<Result>(
   }
   if (response.status === 401 || response.status === 403) return AUTHORIZATION_REQUIRED;
   if (!response.ok || response.redirected) return TEMPORARILY_UNAVAILABLE;
+  // An older worker released the fallback before the fence existed: never accept that credential.
+  if (unenrolledFallback && response.headers.get('x-kilo-unenrolled-fenced') !== '1') {
+    await response.body?.cancel().catch(() => undefined);
+    return TEMPORARILY_UNAVAILABLE;
+  }
 
   try {
     const parsed = options.resultSchema.safeParse(

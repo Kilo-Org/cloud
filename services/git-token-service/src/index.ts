@@ -2086,6 +2086,12 @@ export default {
       // credential, then answers only when the requested workspace identity
       // matches the integration the token belongs to.
       const requested = parsed.data;
+      // Every STS answer from this path carries the fence marker so a Web client never accepts a
+      // credential an older, unenrolled-unaware worker released.
+      const fencedHeaders =
+        admission.kind === 'uts'
+          ? privateNoStoreHeaders
+          : { ...privateNoStoreHeaders, 'x-kilo-unenrolled-fenced': '1' };
       try {
         const authorizationService = new BitbucketWorkspaceAccessTokenAuthorizationService(
           env,
@@ -2096,14 +2102,16 @@ export default {
           await authorizationService.getAuthorization({
             userId: authorization.kiloUserId,
             orgId: authorization.organizationId,
+            // Only the HTTP token release is the unenrolled fallback; internal service callers
+            // pass no workspace workflow and must keep releasing grant-bearing workspaces.
             ...(admission.kind === 'uts'
               ? { workflow: { ...requested, grantId: admission.grantId } }
-              : {}),
+              : { requireUnenrolled: true }),
           });
         if (workspaceAuthorization.status !== 'available') {
           return Response.json(
             { status: workspaceAuthorization.status },
-            { headers: privateNoStoreHeaders }
+            { headers: fencedHeaders }
           );
         }
         if (
@@ -2113,7 +2121,7 @@ export default {
         ) {
           return Response.json(
             { status: 'reconnect_required' },
-            { headers: privateNoStoreHeaders }
+            { headers: fencedHeaders }
           );
         }
         if (admission.kind === 'uts' && admission.expiresAt <= Math.floor(Date.now() / 1000)) {
@@ -2131,12 +2139,12 @@ export default {
               slug: workspaceAuthorization.workspace.slug,
             },
           },
-          { headers: privateNoStoreHeaders }
+          { headers: fencedHeaders }
         );
       } catch {
         return Response.json(
           { status: 'temporarily_unavailable' },
-          { headers: privateNoStoreHeaders }
+          { headers: fencedHeaders }
         );
       }
     }
@@ -2168,6 +2176,8 @@ export default {
           { status: 401, headers: { 'Cache-Control': 'no-store' } }
         );
       }
+      const unenrolledFallback =
+        request.headers.get('x-kilo-gitlab-unenrolled-fallback') === '1';
       try {
         const result = await handleGitLabCredentialBrokerRequest(
           env,
@@ -2180,10 +2190,15 @@ export default {
           admission.kind === 'uts' ? (admission.grantId ?? undefined) : undefined,
           {
             includeIdentity: request.headers.get('x-kilo-include-credential-identity') === '1',
-            unenrolledFallback: request.headers.get('x-kilo-gitlab-unenrolled-fallback') === '1',
+            unenrolledFallback,
           }
         );
-        return Response.json(result, { headers: { 'Cache-Control': 'no-store' } });
+        return Response.json(result, {
+          headers: {
+            'Cache-Control': 'no-store',
+            ...(unenrolledFallback ? { 'x-kilo-unenrolled-fenced': '1' } : {}),
+          },
+        });
       } catch {
         return Response.json(
           { status: 'temporarily_unavailable' },
@@ -2238,6 +2253,11 @@ export default {
           ? Response.json({ error: 'grant_inactive' }, { status: 403 })
           : null;
 
+      const success = (body: unknown): Response =>
+        admission.kind === 'uts'
+          ? Response.json(body)
+          : Response.json(body, { headers: { 'x-kilo-unenrolled-fenced': '1' } });
+
       try {
         switch (path) {
           case BITBUCKET_CODE_REVIEW_PULL_REQUEST_PATH: {
@@ -2247,7 +2267,7 @@ export default {
             }
             return (
               (await inactiveGrant(parsed.data, parsed.data)) ??
-              Response.json(await service.getPullRequest({ owner, ...parsed.data }))
+              success(await service.getPullRequest({ owner, ...parsed.data }))
             );
           }
           case BITBUCKET_CODE_REVIEW_SUMMARY_PATH: {
@@ -2257,7 +2277,7 @@ export default {
             }
             return (
               (await inactiveGrant(parsed.data, parsed.data)) ??
-              Response.json(await service.getCodeReviewSummary({ owner, ...parsed.data }))
+              success(await service.getCodeReviewSummary({ owner, ...parsed.data }))
             );
           }
           case BITBUCKET_CODE_REVIEW_WEBHOOK_ENSURE_PATH: {
@@ -2267,7 +2287,7 @@ export default {
             }
             return (
               (await inactiveGrant(parsed.data)) ??
-              Response.json(await service.ensureWorkspaceWebhook({ owner, ...parsed.data }))
+              success(await service.ensureWorkspaceWebhook({ owner, ...parsed.data }))
             );
           }
           case BITBUCKET_CODE_REVIEW_WEBHOOK_DELETE_PATH: {
@@ -2277,7 +2297,7 @@ export default {
             }
             return (
               (await inactiveGrant(parsed.data)) ??
-              Response.json(await service.deleteWorkspaceWebhooks({ owner, ...parsed.data }))
+              success(await service.deleteWorkspaceWebhooks({ owner, ...parsed.data }))
             );
           }
           default:
@@ -2319,6 +2339,11 @@ export default {
                 grantId: admission.grantId,
               })
             : await service.getUserAccessToken(authorization.kiloUserId, parsed.data);
+        // The Web client accepts an STS release only when this worker fenced it.
+        const fencedHeaders =
+          admission.kind === 'uts'
+            ? { 'Cache-Control': 'no-store' }
+            : { 'Cache-Control': 'no-store', 'x-kilo-unenrolled-fenced': '1' };
         if (result === 'grant_not_bound') {
           return Response.json(
             { error: 'grant_not_bound' },
@@ -2331,9 +2356,9 @@ export default {
           env.GITHUB_USER_TOKEN_SOURCE_METADATA_ENABLED !== 'true'
         ) {
           const { credentialSource: _source, refreshSupported: _refresh, ...legacy } = result;
-          return Response.json(legacy, { headers: { 'Cache-Control': 'no-store' } });
+          return Response.json(legacy, { headers: fencedHeaders });
         }
-        return Response.json(result, { headers: { 'Cache-Control': 'no-store' } });
+        return Response.json(result, { headers: fencedHeaders });
       } catch (error) {
         if (error instanceof Error && error.message === 'temporarily_unavailable') {
           return Response.json(

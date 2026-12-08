@@ -121,6 +121,7 @@ async function callTokenService(
   // never downgrade the connection to the legacy assertion.
   if (resolution.kind === 'refused') return { status: 'disconnected', reason: 'not_connected' };
   let utsBearer: string | undefined;
+  let unenrolledFallback = false;
   if (resolution.kind === 'bound') {
     const mint = await mintGitForgeToken({
       grantId: resolution.grantId,
@@ -140,6 +141,7 @@ async function callTokenService(
       platform: 'github',
       resourceId: resolution.authorizationId,
     });
+    unenrolledFallback = true;
   }
   let response: Response;
   try {
@@ -181,6 +183,11 @@ async function callTokenService(
     return { status: 'temporarily_unavailable' };
   }
   if (!response.ok) {
+    return { status: 'temporarily_unavailable' };
+  }
+  // An older worker released the fallback before the fence existed: never accept that credential.
+  if (unenrolledFallback && response.headers.get('x-kilo-unenrolled-fenced') !== '1') {
+    await response.body?.cancel().catch(() => undefined);
     return { status: 'temporarily_unavailable' };
   }
   let json: unknown;

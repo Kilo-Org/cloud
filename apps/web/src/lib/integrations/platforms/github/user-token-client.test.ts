@@ -96,13 +96,16 @@ type FetchHandler = (input: RequestInfo | URL, init?: RequestInit) => Promise<Re
 
 let fetchMock: jest.Mock<ReturnType<FetchHandler>, Parameters<FetchHandler>>;
 
-function makeConnectedResponse(overrides: {
-  token?: string;
-  expiresAtEpochMs?: number;
-  githubLogin?: string;
-  authorizationId?: string;
-  credentialVersion?: number;
-}): Response {
+function makeConnectedResponse(
+  overrides: {
+    token?: string;
+    expiresAtEpochMs?: number;
+    githubLogin?: string;
+    authorizationId?: string;
+    credentialVersion?: number;
+  },
+  fenced = false
+): Response {
   return new Response(
     JSON.stringify({
       connected: true,
@@ -112,7 +115,13 @@ function makeConnectedResponse(overrides: {
       authorizationId: overrides.authorizationId ?? 'auth-1',
       credentialVersion: overrides.credentialVersion ?? 1,
     }),
-    { status: 200, headers: { 'content-type': 'application/json' } }
+    {
+      status: 200,
+      headers: {
+        'content-type': 'application/json',
+        ...(fenced ? { 'x-kilo-unenrolled-fenced': '1' } : {}),
+      },
+    }
   );
 }
 
@@ -161,7 +170,7 @@ describe('getGitHubUserAccessToken', () => {
 
   it('sends the STS and Ed25519 assertion for an unenrolled connection', async () => {
     mockResolveGrant.mockResolvedValue({ kind: 'unenrolled', authorizationId: 'auth-live' });
-    fetchMock.mockResolvedValueOnce(makeConnectedResponse({ token: 'ghs_xyz' }));
+    fetchMock.mockResolvedValueOnce(makeConnectedResponse({ token: 'ghs_xyz' }, true));
 
     const result = await getGitHubUserAccessToken('kilo-user-1', { op: 'fetch' });
 
@@ -179,6 +188,15 @@ describe('getGitHubUserAccessToken', () => {
       expect.any(String),
       undefined
     );
+  });
+
+  it('refuses an unfenced fallback answer from an older worker', async () => {
+    mockResolveGrant.mockResolvedValue({ kind: 'unenrolled', authorizationId: 'auth-live' });
+    fetchMock.mockResolvedValueOnce(makeConnectedResponse({ token: 'ghs_xyz' }));
+
+    await expect(getGitHubUserAccessToken('kilo-user-1', { op: 'fetch' })).resolves.toEqual({
+      status: 'temporarily_unavailable',
+    });
   });
 
   it('refuses an unenrolled connection when the fallback switch is off', async () => {

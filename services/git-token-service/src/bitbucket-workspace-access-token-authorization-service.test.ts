@@ -347,23 +347,40 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService', () => {
     }
   });
 
-  it('refuses the STS fallback for a row that carries grant metadata', async () => {
+  it('refuses the HTTP release fallback for a row that carries grant metadata', async () => {
     for (const stored of [
       candidate({ hasWorkflowGrantMetadata: true, workflowGrantId: randomUUID() }),
       candidate({ hasWorkflowGrantMetadata: true }),
     ]) {
       const store = new StatefulAuthorizationStore(stored);
       await expect(
-        service(store).getAuthorization({ userId: 'member-1', orgId: organizationId })
+        service(store).getAuthorization({
+          userId: 'member-1',
+          orgId: organizationId,
+          requireUnenrolled: true,
+        })
       ).resolves.toEqual({ status: 'reconnect_required' });
       expect(store.used).toEqual([]);
     }
   });
 
-  it('releases a never-enrolled row to the STS caller', async () => {
-    const store = new StatefulAuthorizationStore(candidate({ hasWorkflowGrantMetadata: false }));
+  it('keeps releasing a grant-bearing workspace for internal callers', async () => {
+    const store = new StatefulAuthorizationStore(
+      candidate({ hasWorkflowGrantMetadata: true, workflowGrantId: randomUUID() })
+    );
     await expect(
       service(store).getAuthorization({ userId: 'member-1', orgId: organizationId })
+    ).resolves.toMatchObject({ status: 'available', integrationId });
+  });
+
+  it('releases a never-enrolled row to the HTTP fallback caller', async () => {
+    const store = new StatefulAuthorizationStore(candidate({ hasWorkflowGrantMetadata: false }));
+    await expect(
+      service(store).getAuthorization({
+        userId: 'member-1',
+        orgId: organizationId,
+        requireUnenrolled: true,
+      })
     ).resolves.toMatchObject({ status: 'available', integrationId });
   });
 

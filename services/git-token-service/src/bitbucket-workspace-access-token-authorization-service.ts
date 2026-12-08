@@ -437,6 +437,8 @@ export class BitbucketWorkspaceAccessTokenAuthorizationService {
   async getAuthorization(input: {
     userId: string;
     orgId?: string;
+    /** HTTP token release only: refuse a row that carries any grant metadata (tombstone included). */
+    requireUnenrolled?: boolean;
     workflow?: {
       grantId: string | null;
       integrationId: string;
@@ -460,9 +462,15 @@ export class BitbucketWorkspaceAccessTokenAuthorizationService {
     }
     if (!candidate) return { status: 'not_connected' };
     const workflow = input.workflow;
-    if (workflow === undefined && candidate.hasWorkflowGrantMetadata) {
-      // STS fallback: a row that carries a grant, a null tombstone or a partial binding was
-      // enrolled (or retired) and is never released without its workflow token.
+    if (
+      input.requireUnenrolled === true &&
+      (candidate.workflowGrantId !== null ||
+        candidate.workflowGrantSubjectId !== null ||
+        candidate.hasWorkflowGrantMetadata)
+    ) {
+      // HTTP token release only: a row that carries a grant, a null tombstone or a partial
+      // binding was enrolled (or retired) and is never released without its workflow token.
+      // Internal service callers omit the option and keep releasing grant-bearing workspaces.
       return { status: 'reconnect_required' };
     }
     if (

@@ -1013,6 +1013,41 @@ describe('GitHubUserAuthorizationService.getUserAccessToken', () => {
     expect(database.updates).toHaveLength(0);
   });
 
+  it('refuses the STS release when a reconnect binds a grant during the refresh', async () => {
+    const row = makeRow();
+    row.connection_generation = 'generation_refresh';
+    row.access_token_expires_at = new Date(Date.now() - 1000).toISOString();
+    database.rows = [row];
+    const refreshedRow = {
+      ...makeRow(activePublicKey, 'active', {
+        access: 'refreshed-access',
+        refresh: 'refreshed-refresh',
+      }),
+      connection_generation: 'generation_refresh',
+      credential_version: 2,
+      access_token_expires_at: new Date(Date.now() + 3600 * 1000).toISOString(),
+      refresh_token_expires_at: new Date(Date.now() + 7200 * 1000).toISOString(),
+    };
+    database.updatedRow = refreshedRow;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        // A reconnect commits while the provider exchange is in flight.
+        database.grantRows = [{ id: 'grant_during_refresh' }];
+        return Response.json({
+          access_token: 'refreshed-access',
+          expires_in: 3600,
+          refresh_token: 'refreshed-refresh',
+          refresh_token_expires_in: 7200,
+        });
+      })
+    );
+
+    const result = await makeService().getUserAccessToken('user_1', { op: 'fetch' });
+
+    expect(result).toBe('grant_not_bound');
+  });
+
   it('returns revoked when the existing row is already revoked', async () => {
     database.rows = [{ ...makeRow(), revoked_at: new Date().toISOString() }];
     vi.stubGlobal('fetch', vi.fn());

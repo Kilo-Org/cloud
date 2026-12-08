@@ -128,9 +128,9 @@ describe('fetchGitLabCredential', () => {
 
   it('claims the unenrolled fallback in a header for a project read', async () => {
     jest.mocked(gitLabForgeBearer).mockResolvedValueOnce({ kind: 'unenrolled' });
-    const fetchMock = jest
-      .spyOn(global, 'fetch')
-      .mockResolvedValueOnce(jsonResponse({ status: 'not_connected' }));
+    const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValueOnce(
+      jsonResponse({ status: 'not_connected' }, { headers: { 'x-kilo-unenrolled-fenced': '1' } })
+    );
 
     await fetchGitLabCredential(
       { userId: 'user-1' },
@@ -144,6 +144,24 @@ describe('fetchGitLabCredential', () => {
     expect(
       new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get('x-kilo-gitlab-unenrolled-fallback')
     ).toBe('1');
+  });
+
+  it('refuses an unfenced fallback answer from an older worker', async () => {
+    jest.mocked(gitLabForgeBearer).mockResolvedValueOnce({ kind: 'unenrolled' });
+    jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValueOnce(jsonResponse({ status: 'not_connected' }));
+
+    await expect(
+      fetchGitLabCredential(
+        { userId: 'user-1' },
+        {
+          credential: 'project-exact',
+          integrationId: '22222222-2222-4222-8222-222222222222',
+          projectId: '42',
+        }
+      )
+    ).resolves.toEqual({ status: 'temporarily_unavailable' });
   });
 
   it('fails closed when service configuration is unavailable', async () => {

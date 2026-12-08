@@ -45,6 +45,16 @@ export type GitLabCredentialFence = {
   credentialId: string;
   credentialVersion: number;
   workflow?: { binding: GitLabForgeGrantBinding; ciphertext: string };
+  /**
+   * Set on an unenrolled STS fallback release: the final last-use update must still see no grant
+   * key on the integration and an enabled reviewer selecting the project. An enrollment or
+   * deselection that lands after the initial read updates zero rows, so no credential is released.
+   */
+  unenrolledFallback?: {
+    projectId: string;
+    ownerUserId: string | null;
+    ownerOrgId: string | null;
+  };
 };
 
 export type GitLabCredentialStore = {
@@ -242,6 +252,15 @@ export class GitLabCredentialService {
         credentialId: credential.id,
         credentialVersion: credential.credential_version,
         ...(grant && { workflow: { binding: grant, ciphertext: credential.token_encrypted } }),
+        ...(workflowGrantId === undefined && options.unenrolledFallback === true
+          ? {
+              unenrolledFallback: {
+                projectId: selector.projectId,
+                ownerUserId: parent.ownedByUserId,
+                ownerOrgId: parent.ownedByOrganizationId,
+              },
+            }
+          : {}),
       };
       try {
         if (!(await this.store.markUsed(fence, new Date().toISOString()))) {

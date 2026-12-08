@@ -139,6 +139,12 @@ const operations = [
 let fetchSpy: jest.SpyInstance;
 let tokens = 0;
 
+function fenced(response: Response): Response {
+  const headers = new Headers(response.headers);
+  headers.set('x-kilo-unenrolled-fenced', '1');
+  return new Response(response.body, { status: response.status, headers });
+}
+
 beforeEach(() => {
   tokens = 0;
   mockAuth.mockResolvedValue({ headers: { 'x-fixture': 'auth' }, redirect: 'error' });
@@ -202,7 +208,7 @@ it.each(operations)(
   'sends $path with the STS and Ed25519 assertion for an unenrolled connection',
   async operation => {
     mockResolveGrant.mockResolvedValue({ kind: 'unenrolled' });
-    fetchSpy.mockImplementation(async () => operation.response());
+    fetchSpy.mockImplementation(async () => fenced(operation.response()));
 
     await expect(operation.call()).resolves.toEqual(operation.expected);
 
@@ -219,6 +225,19 @@ it.each(operations)(
       undefined
     );
     expect(fetchSpy).toHaveBeenCalledTimes(1);
+  }
+);
+
+it.each(operations)(
+  'refuses an unfenced $path fallback answer from an older worker',
+  async operation => {
+    mockResolveGrant.mockResolvedValue({ kind: 'unenrolled' });
+    fetchSpy.mockImplementation(async () => operation.response());
+
+    await expect(operation.call()).resolves.toEqual({
+      success: false,
+      reason: 'temporarily_unavailable',
+    });
   }
 );
 

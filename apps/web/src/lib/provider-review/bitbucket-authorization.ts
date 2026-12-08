@@ -382,6 +382,7 @@ export async function fetchBitbucketWorkspaceAccessToken(input: {
   });
 
   let response: Response;
+  let unenrolledFallback = false;
   try {
     // A refused grant state ends the release without falling back. A connection that never
     // enrolled keeps the Web STS caller token plus the Ed25519 web user assertion.
@@ -399,6 +400,8 @@ export async function fetchBitbucketWorkspaceAccessToken(input: {
       if (minted.kind === 'refused') return { status: 'reconnect_required' };
       if (minted.kind !== 'ok') return { status: 'temporarily_unavailable' };
       utsBearer = minted.token;
+    } else {
+      unenrolledFallback = true;
     }
     const { headers } = await gitTokenServiceAuth(
       BITBUCKET_WORKSPACE_ACCESS_TOKEN_RELEASE_PATH,
@@ -425,6 +428,11 @@ export async function fetchBitbucketWorkspaceAccessToken(input: {
     return { status: 'temporarily_unavailable' };
   }
   if (!response.ok || response.redirected) return { status: 'temporarily_unavailable' };
+  // An older worker released the fallback before the fence existed: never accept that credential.
+  if (unenrolledFallback && response.headers.get('x-kilo-unenrolled-fenced') !== '1') {
+    await response.body?.cancel().catch(() => undefined);
+    return { status: 'temporarily_unavailable' };
+  }
 
   try {
     const parsed = BitbucketWorkspaceAccessTokenReleaseResultSchema.safeParse(

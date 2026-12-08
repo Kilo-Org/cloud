@@ -155,6 +155,15 @@ export async function fetchGitLabCredential(
   if (utsBearer !== undefined && (response.status === 401 || response.status === 403)) {
     return { status: 'reconnect_required' };
   }
+  // An older worker released the fallback before the fence existed: never accept that credential.
+  if (
+    unenrolledFallback &&
+    response.ok &&
+    response.headers.get('x-kilo-unenrolled-fenced') !== '1'
+  ) {
+    await response.body?.cancel().catch(() => undefined);
+    return { status: 'temporarily_unavailable' };
+  }
   if (!response.ok || response.redirected) return { status: 'temporarily_unavailable' };
 
   try {

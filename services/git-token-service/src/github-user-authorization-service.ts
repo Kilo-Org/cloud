@@ -326,6 +326,21 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
       if (!reloaded || reloaded.revoked_at) {
         return { connected: false, reason: 'not_connected' };
       }
+      if (grantId === undefined && reloaded.connection_generation !== null) {
+        // A reconnect may commit while the refresh is in flight. Recheck the reloaded generation
+        // so an enrollment that bounded it meanwhile refuses instead of releasing its token.
+        const [boundAfterRefresh] = await db
+          .select({ id: user_github_forge_grants.grant_id })
+          .from(user_github_forge_grants)
+          .where(
+            and(
+              eq(user_github_forge_grants.authorization_id, reloaded.id),
+              eq(user_github_forge_grants.connection_generation, reloaded.connection_generation)
+            )
+          )
+          .limit(1);
+        if (boundAfterRefresh) return 'grant_not_bound';
+      }
       return this.toConnectedResult(reloaded);
     }
 

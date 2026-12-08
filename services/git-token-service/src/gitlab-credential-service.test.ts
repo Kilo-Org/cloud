@@ -14,6 +14,7 @@ import { describe, expect, it } from 'vitest';
 import { GitLabCredentialCrypto } from './gitlab-credential-crypto.js';
 import {
   GitLabCredentialService,
+  type GitLabCredentialFence,
   type GitLabCredentialStore,
 } from './gitlab-credential-service.js';
 
@@ -463,7 +464,10 @@ describe('GitLabCredentialService workflow grant reads', () => {
     projects: { '42': projectSource },
   };
 
-  function serviceFor(parent: Partial<Parameters<typeof parentWith>[0]> = {}) {
+  function serviceFor(
+    parent: Partial<Parameters<typeof parentWith>[0]> = {},
+    markUsed: (fence: GitLabCredentialFence) => Promise<boolean> = async () => true
+  ) {
     const fixture = encryptedProjectTokenFixture();
     const store: GitLabCredentialStore = {
       findCredential: async () => ({
@@ -492,7 +496,7 @@ describe('GitLabCredentialService workflow grant reads', () => {
         },
       }),
       hasProjectCredentialCandidates: async () => true,
-      markUsed: async () => true,
+      markUsed,
     };
     return new GitLabCredentialService(store, fixture.crypto);
   }
@@ -613,15 +617,35 @@ describe('GitLabCredentialService workflow grant reads', () => {
   });
 
   it('releases the project credential for a never-enrolled integration', async () => {
-    const service = serviceFor({
-      forgeGrant: null,
-      hasForgeGrantKey: false,
-      projectSelected: true,
-    });
+    const fences: GitLabCredentialFence[] = [];
+    const service = serviceFor(
+      { forgeGrant: null, hasForgeGrantKey: false, projectSelected: true },
+      async fence => {
+        fences.push(fence);
+        return true;
+      }
+    );
     await expect(
       service.getCredential({ userId: 'user-1' }, project, undefined, {
         unenrolledFallback: true,
       })
     ).resolves.toMatchObject({ status: 'available', token: 'glpat-project-secret' });
+    expect(fences[0]?.unenrolledFallback).toEqual({
+      projectId: '42',
+      ownerUserId: 'user-1',
+      ownerOrgId: null,
+    });
+  });
+
+  it('refuses when an enrollment or deselection commits before the last-use fence', async () => {
+    const service = serviceFor(
+      { forgeGrant: null, hasForgeGrantKey: false, projectSelected: true },
+      async () => false
+    );
+    await expect(
+      service.getCredential({ userId: 'user-1' }, project, undefined, {
+        unenrolledFallback: true,
+      })
+    ).resolves.toEqual({ status: 'reconnect_required' });
   });
 });

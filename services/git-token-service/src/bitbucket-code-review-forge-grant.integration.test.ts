@@ -630,6 +630,19 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
     expect((await send(DELETE, await workflowToken(DELETE, grant))).status).toBe(200);
   });
 
+  it('releases provider tokens for a grant-bearing workspace through internal callers', async () => {
+    await database.db
+      .update(platform_integrations)
+      .set({ metadata: { displayName: 'Acme', workflowGrantId: randomUUID() } })
+      .where(eq(platform_integrations.id, integrationId));
+    const grant = randomUUID();
+    await bind(grant);
+
+    // Code Reviewer calls the workspace authorization without a workspace workflow; the HTTP
+    // release fence must not reach that internal caller.
+    expect((await send(PULL_REQUEST, await workflowToken(PULL_REQUEST, grant))).status).toBe(200);
+  });
+
   it.each([PULL_REQUEST, PULL_REQUEST_SUMMARY, ENSURE, DELETE] as const)(
     'refuses an already-issued %s bearer once a refreshed head lists its grant',
     async path => {

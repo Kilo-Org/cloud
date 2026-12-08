@@ -2215,9 +2215,10 @@ describe('MCP catalog token mint grants of the shipped policies', () => {
 });
 
 describe('Bouncer Watch credentials', () => {
-  it('grants only the Watch Worker its production bot mint scopes and replica URL, with no dynamic grant', () => {
+  it('grants only the Watch Worker its production bot mint scopes and replica URL, with no alias or dynamic grant', () => {
     const mintScopes = ['uts:bot-token.mint', 'web:bot-token.watch.mint'];
-    expect(policyIndex.get('production', 'bouncer-watch')).toMatchObject({
+    const production = policyIndex.get('production', 'bouncer-watch');
+    expect(production).toMatchObject({
       audiences: ['uts', 'web'],
       scopes: mintScopes,
       identity: { kind: 'worker-binding' },
@@ -2227,9 +2228,10 @@ describe('Bouncer Watch credentials', () => {
         'BOUNCER_WATCH_SLACK_BOT_TOKEN',
         'BOUNCER_WATCH_SLACK_FISHY_WEBHOOK_URL',
       ],
-      aliases: { BOUNCER_WATCH_REPLICA_URL: 'POSTGRES_REPLICA_EU_URL' },
       dynamic: [],
     });
+    // The column-scoped reporting login's own row: no alias to the Web runtime replica URL.
+    expect(production?.aliases).toBeUndefined();
     expect(policyIndex.get('staging', 'bouncer-watch')).toBeNull();
     const productionHolders: Readonly<Record<string, readonly string[]>> = {
       'uts:bot-token.mint': [

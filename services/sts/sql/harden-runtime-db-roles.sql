@@ -89,9 +89,9 @@
 --
 -- Set the reporting login's password interactively, never in this file or on argv: open `psql` as
 -- `postgres` and run `\password kilocode_bouncer_readonly`.
--- Store its replica URL as `BOUNCER_WATCH_REPLICA_URL` in Infisical `/workloads/bouncer-watch`, then
--- drop the `POSTGRES_REPLICA_EU_URL` alias from services/sts/policy/bouncer-watch.yaml. That alias
--- currently hands bouncer-watch the Web runtime credential on the EU read replica.
+-- Store its replica URL as `BOUNCER_WATCH_REPLICA_URL` in Infisical `/workloads/bouncer-watch`.
+-- services/sts/policy/bouncer-watch.yaml carries no `POSTGRES_REPLICA_EU_URL` alias, so the watcher
+-- reads that dedicated secret instead of the Web runtime credential on the EU read replica.
 --
 -- PROVE the strip from the runtime login's own connection after Stage 2. The expected answer is
 -- `permission denied for schema public`; the probe runs in a transaction that always rolls back, so

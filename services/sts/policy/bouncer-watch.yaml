@@ -14,7 +14,3 @@ audiences:
 scopes:
   - uts:bot-token.mint
   - web:bot-token.watch.mint
-environmentGrants:
-  production:
-    aliases:
-      BOUNCER_WATCH_REPLICA_URL: POSTGRES_REPLICA_EU_URL

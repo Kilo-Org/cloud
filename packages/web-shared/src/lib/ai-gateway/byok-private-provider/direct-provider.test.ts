@@ -57,10 +57,10 @@ type DefinitionOf<T extends ByokPrivateProviderDefinition['type']> = Extract<
 
 const MODEL_SIZE = { context_length: 1000, max_completion_tokens: 100 };
 
-/** A custom provider, which has every standard setting and none of the type-specific behavior. */
-function definition(overrides: Partial<DefinitionOf<'custom'>> = {}): DefinitionOf<'custom'> {
+/** A standard provider that serves Chat Completions and Messages, with the plain settings. */
+function definition(overrides: Partial<DefinitionOf<'standard'>> = {}): DefinitionOf<'standard'> {
   return {
-    type: 'custom',
+    type: 'standard',
     credentials_type: 'api_key',
     name: 'Acme',
     base_url: 'https://llm.acme.example/v1',
@@ -69,62 +69,50 @@ function definition(overrides: Partial<DefinitionOf<'custom'>> = {}): Definition
     reasoning_format: 'reasoning-content',
     send_prompt_cache_key: false,
     disable_url_suffix: false,
+    send_max_completion_tokens: false,
     models: [{ id: 'acme/coder', internal_id: 'Acme Coder/v2', ...MODEL_SIZE }],
     ...overrides,
   };
 }
 
-function openAiDefinition(
-  overrides: Partial<DefinitionOf<'openai-compatible'>> = {}
-): DefinitionOf<'openai-compatible'> {
-  return {
-    type: 'openai-compatible',
-    credentials_type: 'api_key',
-    name: 'Acme',
-    base_url: 'https://llm.acme.example/v1',
-    api_kinds: ['chat_completions'],
-    client_api: 'chat_completions',
-    reasoning_format: 'reasoning-content',
-    send_prompt_cache_key: false,
-    models: [{ id: 'acme/coder', internal_id: 'Acme Coder/v2', ...MODEL_SIZE }],
-    ...overrides,
-  };
+function chatDefinition(
+  overrides: Partial<DefinitionOf<'standard'>> = {}
+): DefinitionOf<'standard'> {
+  return definition({ api_kinds: ['chat_completions'], ...overrides });
 }
 
-function azureDefinition(overrides: Partial<DefinitionOf<'azure'>> = {}): DefinitionOf<'azure'> {
-  return {
-    ...openAiDefinition(),
-    type: 'azure',
-    credentials_type: 'api_key',
+function azureDefinition(
+  overrides: Partial<DefinitionOf<'standard'>> = {}
+): DefinitionOf<'standard'> {
+  return chatDefinition({
     base_url: 'https://acme.openai.azure.com/openai/v1',
+    send_max_completion_tokens: true,
     ...overrides,
-  };
+  });
 }
 
 function anthropicDefinition(
-  overrides: Partial<DefinitionOf<'anthropic-compatible'>> = {}
-): DefinitionOf<'anthropic-compatible'> {
-  return {
-    type: 'anthropic-compatible',
+  overrides: Partial<DefinitionOf<'standard'>> = {}
+): DefinitionOf<'standard'> {
+  return definition({
     credentials_type: 'x-api-key',
-    name: 'Acme',
     base_url: 'https://llm.acme.example/anthropic',
-    models: [{ id: 'acme/coder', internal_id: 'Acme Coder/v2', ...MODEL_SIZE }],
+    api_kinds: ['messages'],
+    client_api: 'messages',
+    reasoning_format: 'reasoning-details',
     ...overrides,
-  };
+  });
 }
 
 function mistralDefinition(
-  overrides: Partial<DefinitionOf<'mistral'>> = {}
-): DefinitionOf<'mistral'> {
-  return {
-    type: 'mistral',
-    credentials_type: 'api_key',
-    name: 'Acme',
+  overrides: Partial<DefinitionOf<'standard'>> = {}
+): DefinitionOf<'standard'> {
+  return chatDefinition({
     base_url: 'https://api.mistral.ai/v1',
+    reasoning_format: 'mistral-thinking',
     models: [{ id: 'acme/coder', internal_id: 'mistral-small-latest', ...MODEL_SIZE }],
     ...overrides,
-  };
+  });
 }
 
 function bedrockDefinition(
@@ -280,7 +268,7 @@ describe('createByokPrivateProviderDirectProvider', () => {
   });
 
   it('uses the client API of the private provider', async () => {
-    const privateProvider = openAiDefinition({
+    const privateProvider = chatDefinition({
       api_kinds: ['chat_completions', 'responses'],
       client_api: 'responses',
       reasoning_format: 'reasoning-details',
@@ -294,7 +282,7 @@ describe('createByokPrivateProviderDirectProvider', () => {
     });
   });
 
-  it('serves every model of an Anthropic-compatible provider over Messages', async () => {
+  it('serves every model of a Messages-only standard provider over Messages', async () => {
     const privateProvider = anthropicDefinition();
     const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
     const model = await modelOf(privateProvider);
@@ -312,7 +300,7 @@ describe('createByokPrivateProviderDirectProvider', () => {
     });
   });
 
-  it('serves Mistral models over Chat Completions, with thinking only for reasoning models', async () => {
+  it('applies the mistral-thinking format to reasoning models only', async () => {
     const privateProvider = mistralDefinition({
       models: [
         { id: 'small', internal_id: 'mistral-small-latest', ...MODEL_SIZE },
@@ -330,7 +318,7 @@ describe('createByokPrivateProviderDirectProvider', () => {
     });
   });
 
-  it('drops the reasoning a client asks a Mistral model without the reasoning flag for', async () => {
+  it('drops the reasoning a client asks a model without the reasoning flag for under mistral-thinking', async () => {
     // Mistral then answers with thinking chunks that only the thinking format maps.
     const privateProvider = mistralDefinition({
       models: [{ id: 'small', internal_id: 'mistral-small-latest', ...MODEL_SIZE }],
@@ -344,7 +332,26 @@ describe('createByokPrivateProviderDirectProvider', () => {
     expect(body).not.toHaveProperty('reasoning_effort');
   });
 
-  it('maps the effort Mistral thinking defaults to through the reasoning effort map', async () => {
+  it.each([
+    ['a reasoning model under mistral-thinking', 'mistral-thinking', ['reasoning']],
+    ['a model without the reasoning flag under reasoning-content', 'reasoning-content', []],
+  ] as const)(
+    'keeps the reasoning a client asks %s for',
+    async (_name, reasoning_format, flags) => {
+      const privateProvider = chatDefinition({
+        reasoning_format,
+        models: [{ id: 'm', internal_id: 'upstream/m', flags: [...flags], ...MODEL_SIZE }],
+      });
+      const request = chatRequest();
+      Object.assign(request.body, { reasoning: { effort: 'high' } });
+
+      const { body } = await transform(privateProvider, request, 'm');
+
+      expect(body.reasoning).toBeDefined();
+    }
+  );
+
+  it('maps the effort mistral-thinking defaults to through the reasoning effort map', async () => {
     const privateProvider = mistralDefinition({
       reasoning_effort_map: { high: 'medium' },
       models: [
@@ -420,7 +427,7 @@ describe('createByokPrivateProviderDirectProvider', () => {
 
     it('refuses AWS access keys for a connection that is not Amazon Bedrock', async () => {
       await expect(
-        resolveByokPrivateProviderUpstreamAuth(AWS_KEYS, { type: 'custom' })
+        resolveByokPrivateProviderUpstreamAuth(AWS_KEYS, { type: 'standard' })
       ).rejects.toThrow('AWS access keys need an Amazon Bedrock region');
       await expect(
         resolveByokPrivateProviderUpstreamAuth(AWS_KEYS, { type: 'bedrock' })
@@ -440,7 +447,7 @@ describe('createByokPrivateProviderDirectProvider', () => {
     it.each([
       ['an x-api-key for an api_key definition', definition(), { type: 'x-api-key', api_key: 'k' }],
       ['an api_key for an x-api-key definition', anthropicDefinition(), API_KEY],
-      ['AWS access keys for a custom definition', definition(), AWS_KEYS],
+      ['AWS access keys for a standard definition', definition(), AWS_KEYS],
       ['an API key for a Bedrock definition of AWS keys', bedrockDefinition(), API_KEY],
       ['an API key for a Vertex AI definition', vertexDefinition(), API_KEY],
       ['a service account for an api_key definition', definition(), SERVICE_ACCOUNT],
@@ -470,7 +477,7 @@ describe('createByokPrivateProviderDirectProvider', () => {
       expect.any(String)
     );
     expect(
-      (await send(openAiDefinition({ send_prompt_cache_key: true }))).body.prompt_cache_key
+      (await send(chatDefinition({ send_prompt_cache_key: true }))).body.prompt_cache_key
     ).toEqual(expect.any(String));
     for (const privateProvider of [mistralDefinition(), anthropicDefinition()]) {
       expect((await send(privateProvider)).body).not.toHaveProperty('prompt_cache_key');
@@ -766,7 +773,7 @@ describe('private provider request URLs', () => {
     });
   });
 
-  it('uses the base URL as the full request URL of a custom provider that turns the API path off', async () => {
+  it('uses the base URL as the full request URL of a standard provider that turns the API path off', async () => {
     const base_url =
       'https://acme.openai.azure.com/openai/deployments/gpt/chat/completions?api-version=2025-04-01';
     const upstream = await resolve(
@@ -783,7 +790,7 @@ describe('private provider request URLs', () => {
 
   it('does not use the base URL of another type as a full request URL', async () => {
     const upstream = await resolve(
-      openAiDefinition({ base_url: 'https://llm.acme.example/v1' }),
+      chatDefinition({ base_url: 'https://llm.acme.example/v1' }),
       API_KEY
     );
 
@@ -1006,16 +1013,14 @@ describe('max_tokens of Chat Completions requests to a private provider', () => 
 
   function withInternalId(
     internalId: string
-  ): Record<'openai-compatible' | 'azure' | 'custom' | 'mistral' | 'bedrock' | 'vertex', Case> {
+  ): Record<'standard' | 'renaming' | 'bedrock' | 'vertex', Case> {
     const model = { id: MODEL_ID, internal_id: internalId, ...MODEL_SIZE };
     return {
-      'openai-compatible': {
-        privateProvider: openAiDefinition({ models: [model] }),
+      standard: { privateProvider: definition({ models: [model] }), credentials: API_KEY },
+      renaming: {
+        privateProvider: definition({ send_max_completion_tokens: true, models: [model] }),
         credentials: API_KEY,
       },
-      azure: { privateProvider: azureDefinition({ models: [model] }), credentials: API_KEY },
-      custom: { privateProvider: definition({ models: [model] }), credentials: API_KEY },
-      mistral: { privateProvider: mistralDefinition({ models: [model] }), credentials: API_KEY },
       bedrock: {
         privateProvider: bedrockDefinition({ models: [{ ...model, endpoint: 'mantle-chat' }] }),
         credentials: AWS_KEYS,
@@ -1051,21 +1056,18 @@ describe('max_tokens of Chat Completions requests to a private provider', () => 
   }
 
   // OpenAI and Azure reject `max_tokens` for reasoning models: "Use 'max_completion_tokens' instead".
-  // Their provider types decide this, whatever the model is called.
-  it.each(['openai-compatible', 'azure'] as const)(
-    'sends max_tokens of a %s provider as max_completion_tokens, whatever the model id',
-    async type => {
-      for (const internalId of ['gpt-5.4-nano', 'openai/gpt-oss-120b', 'Acme Coder/v2']) {
-        const body = await chatBody(withInternalId(internalId)[type], { max_tokens: 256 });
+  // The provider's send_max_completion_tokens decides this, whatever the model is called.
+  it('sends max_tokens as max_completion_tokens when the provider says so, whatever the model id', async () => {
+    for (const internalId of ['gpt-5.4-nano', 'openai/gpt-oss-120b', 'Acme Coder/v2']) {
+      const body = await chatBody(withInternalId(internalId).renaming, { max_tokens: 256 });
 
-        expect(body).toMatchObject({ max_completion_tokens: 256 });
-        expect(body).not.toHaveProperty('max_tokens');
-      }
+      expect(body).toMatchObject({ max_completion_tokens: 256 });
+      expect(body).not.toHaveProperty('max_tokens');
     }
-  );
+  });
 
   it('keeps a max_completion_tokens the client set', async () => {
-    const body = await chatBody(withInternalId('gpt-5.4-nano')['openai-compatible'], {
+    const body = await chatBody(withInternalId('gpt-5.4-nano').renaming, {
       max_tokens: 256,
       max_completion_tokens: 64,
     });
@@ -1075,8 +1077,8 @@ describe('max_tokens of Chat Completions requests to a private provider', () => 
   });
 
   // Open-weight servers and Mistral's API take max_tokens, even for models named like OpenAI's.
-  it.each(['custom', 'mistral', 'bedrock', 'vertex'] as const)(
-    'keeps max_tokens of a %s provider, even for an OpenAI model id',
+  it.each(['standard', 'bedrock', 'vertex'] as const)(
+    'keeps max_tokens of a %s provider that does not rename it, even for an OpenAI model id',
     async type => {
       for (const internalId of ['gpt-5.4-nano', 'openai/gpt-6.2-sol', 'Acme Coder/v2']) {
         const body = await chatBody(withInternalId(internalId)[type], { max_tokens: 256 });
@@ -1088,7 +1090,10 @@ describe('max_tokens of Chat Completions requests to a private provider', () => 
   );
 
   it('leaves the max_tokens of Messages requests alone', async () => {
-    const { body } = await transform(openAiDefinition(), messagesRequest());
+    const { body } = await transform(
+      chatDefinition({ send_max_completion_tokens: true }),
+      messagesRequest()
+    );
 
     expect(body).toMatchObject({ max_tokens: 16 });
     expect(body).not.toHaveProperty('max_completion_tokens');

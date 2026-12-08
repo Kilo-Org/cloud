@@ -1,5 +1,6 @@
 // Client components import this module, so it must not import server-only code.
 import {
+  BYOK_PRIVATE_PROVIDER_REASONING_ENABLING_FORMATS,
   ReasoningDetailsTransform,
   type ByokPrivateModel,
   type ByokPrivateProviderConnection,
@@ -40,14 +41,12 @@ export type ByokPrivateModelRoute = {
   upstreamModelId: string;
   responseTransforms: ProviderResponseTransforms | null;
   sendPromptCacheKey: boolean;
-  /**
-   * Chat Completions requests send `max_completion_tokens` instead of `max_tokens`, which OpenAI's
-   * and Azure's reasoning models reject.
-   */
+  /** Chat Completions requests send `max_completion_tokens` instead of `max_tokens`. */
   renameMaxTokens: boolean;
   /**
-   * Chat Completions requests drop the reasoning a client asks for. Mistral answers it with
-   * thinking chunks that only the Mistral thinking format, which its reasoning models use, maps.
+   * Chat Completions requests drop the reasoning a client asks for: the model has no `reasoning`
+   * flag, and the provider's reasoning format turns reasoning on, which such models reject or
+   * answer in a shape only that format maps.
    */
   dropsReasoning: boolean;
   extraHeaders: Record<string, string> | undefined;
@@ -105,39 +104,24 @@ function getRouteConnection(
     upstreamModelId: model.internal_id,
   });
   switch (definition.type) {
-    case 'openai-compatible':
-    case 'azure':
-    case 'custom':
+    case 'standard': {
+      const enablesReasoning = BYOK_PRIVATE_PROVIDER_REASONING_ENABLING_FORMATS.has(
+        definition.reasoning_format
+      );
+      const skipsReasoning = enablesReasoning && model.flags?.includes('reasoning') !== true;
       return {
         baseUrl: definition.base_url,
-        requestFormat:
-          definition.type === 'custom' && definition.disable_url_suffix ? 'full-url' : 'standard',
+        requestFormat: definition.disable_url_suffix ? 'full-url' : 'standard',
         apiKinds: definition.api_kinds,
         clientApiKind: definition.client_api,
         upstreamModelId: model.internal_id,
-        responseTransforms: toResponseTransforms(definition.reasoning_format),
+        // Models without reasoning get the common `reasoning_content` handling instead.
+        responseTransforms: skipsReasoning
+          ? ReasoningDetailsTransform.ReasoningContent
+          : toResponseTransforms(definition.reasoning_format),
         sendPromptCacheKey: definition.send_prompt_cache_key,
-        renameMaxTokens: definition.type !== 'custom',
-        dropsReasoning: false,
-      };
-    case 'anthropic-compatible':
-      return {
-        ...fixed('messages'),
-        baseUrl: definition.base_url,
-        requestFormat: 'standard',
-        responseTransforms: null,
-      };
-    case 'mistral': {
-      // The thinking format turns reasoning on, which Mistral's other models reject.
-      const reasoning = model.flags?.includes('reasoning') === true;
-      return {
-        ...fixed('chat_completions'),
-        baseUrl: definition.base_url,
-        requestFormat: 'standard',
-        responseTransforms: reasoning
-          ? ReasoningDetailsTransform.MistralThinking
-          : ReasoningDetailsTransform.ReasoningContent,
-        dropsReasoning: !reasoning,
+        renameMaxTokens: definition.send_max_completion_tokens,
+        dropsReasoning: skipsReasoning,
       };
     }
     case 'bedrock': {
@@ -231,7 +215,7 @@ export function getByokPrivateProviderBaseUrls(
         getVertexLocationBaseUrl(connection.project, connection.location),
         getVertexOpenApiBaseUrl(connection.project, connection.location),
       ];
-    default:
+    case 'standard':
       return [connection.base_url];
   }
 }
@@ -244,25 +228,19 @@ export function getByokPrivateModelBaseUrls(definition: ByokPrivateProviderDefin
 }
 
 /**
- * Where `GET …/models` lists the models requests can use, or null for provider types without such
- * a list: Azure lists its base catalog rather than the resource's deployments, Vertex AI has none,
- * and a full request URL is no API root.
+ * Where `GET …/models` lists the provider's models, or null where there is no such list: Vertex AI
+ * has none, and a full request URL is no API root.
  */
 export function getByokPrivateProviderModelsUrl(
   connection: ByokPrivateProviderConnection
 ): string | null {
   switch (connection.type) {
-    case 'openai-compatible':
-    case 'anthropic-compatible':
-    case 'mistral':
-      return appendByokPrivateProviderApiPath(connection.base_url, '/models');
-    case 'custom':
+    case 'standard':
       return connection.disable_url_suffix
         ? null
         : appendByokPrivateProviderApiPath(connection.base_url, '/models');
     case 'bedrock':
       return `${AWS_BEDROCK_ENDPOINTS['mantle-chat'].url(connection.region)}/models`;
-    case 'azure':
     case 'vertex':
       return null;
   }

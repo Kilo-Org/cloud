@@ -326,7 +326,7 @@ describe('parseByokSettings', () => {
 
 describe('readByokPrivateProviderDefinition', () => {
   const definition: ByokPrivateProviderDefinition = {
-    type: 'openai-compatible',
+    type: 'standard',
     credentials_type: 'api_key',
     name: 'Acme',
     base_url: 'https://llm.acme.example/v1',
@@ -334,6 +334,8 @@ describe('readByokPrivateProviderDefinition', () => {
     client_api: 'chat_completions',
     reasoning_format: 'reasoning-details',
     send_prompt_cache_key: false,
+    disable_url_suffix: false,
+    send_max_completion_tokens: false,
     models: [
       { id: 'acme/coder', internal_id: 'coder', context_length: 10, max_completion_tokens: 5 },
     ],
@@ -450,7 +452,7 @@ describe('enabledStoredByokKeys', () => {
 
   test('keeps the definition of a private provider key, which catalog lookups need', () => {
     const privateProvider = {
-      type: 'openai-compatible' as const,
+      type: 'standard' as const,
       credentials_type: 'api_key' as const,
       name: 'Acme',
       base_url: 'https://llm.acme.example/v1',
@@ -458,6 +460,8 @@ describe('enabledStoredByokKeys', () => {
       client_api: 'chat_completions' as const,
       reasoning_format: 'reasoning-details' as const,
       send_prompt_cache_key: false,
+      disable_url_suffix: false,
+      send_max_completion_tokens: false,
       models: [
         { id: 'acme/coder', internal_id: 'coder', context_length: 1, max_completion_tokens: 1 },
       ],

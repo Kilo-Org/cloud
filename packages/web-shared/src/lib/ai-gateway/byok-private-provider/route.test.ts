@@ -18,68 +18,21 @@ type DefinitionOf<T extends ByokPrivateProviderDefinition['type']> = Extract<
 >;
 
 const SIZE = { context_length: 1000, max_completion_tokens: 100 };
-const standardFields: Pick<
-  DefinitionOf<'openai-compatible'>,
-  'base_url' | 'api_kinds' | 'client_api' | 'reasoning_format' | 'send_prompt_cache_key'
-> = {
-  base_url: 'https://llm.acme.example/v1',
-  api_kinds: ['chat_completions', 'responses'],
-  client_api: 'responses',
-  reasoning_format: 'reasoning-content',
-  send_prompt_cache_key: true,
-};
-
-function openAi(overrides: Partial<DefinitionOf<'openai-compatible'>> = {}) {
+function standard(overrides: Partial<DefinitionOf<'standard'>> = {}) {
   return {
-    type: 'openai-compatible',
+    type: 'standard',
     credentials_type: 'api_key',
     name: 'Acme',
-    ...standardFields,
+    base_url: 'https://llm.acme.example/v1',
+    api_kinds: ['chat_completions', 'responses'],
+    client_api: 'responses',
+    disable_url_suffix: false,
+    reasoning_format: 'reasoning-content',
+    send_prompt_cache_key: true,
+    send_max_completion_tokens: false,
     models: [{ id: 'm', internal_id: 'upstream/m', ...SIZE }],
     ...overrides,
-  } satisfies DefinitionOf<'openai-compatible'>;
-}
-
-function azure(overrides: Partial<DefinitionOf<'azure'>> = {}) {
-  return {
-    ...openAi(),
-    type: 'azure',
-    credentials_type: 'api_key',
-    base_url: 'https://acme.openai.azure.com/openai/v1?api-version=preview',
-    reasoning_format: 'reasoning-details',
-    ...overrides,
-  } satisfies DefinitionOf<'azure'>;
-}
-
-function custom(overrides: Partial<DefinitionOf<'custom'>> = {}) {
-  return {
-    ...openAi(),
-    type: 'custom',
-    disable_url_suffix: false,
-    ...overrides,
-  } satisfies DefinitionOf<'custom'>;
-}
-
-function anthropic(overrides: Partial<DefinitionOf<'anthropic-compatible'>> = {}) {
-  return {
-    type: 'anthropic-compatible',
-    credentials_type: 'x-api-key',
-    name: 'Acme',
-    base_url: 'https://llm.acme.example/anthropic',
-    models: [{ id: 'm', internal_id: 'claude-x', ...SIZE }],
-    ...overrides,
-  } satisfies DefinitionOf<'anthropic-compatible'>;
-}
-
-function mistral(overrides: Partial<DefinitionOf<'mistral'>> = {}) {
-  return {
-    type: 'mistral',
-    credentials_type: 'api_key',
-    name: 'Acme',
-    base_url: 'https://api.mistral.ai/v1',
-    models: [{ id: 'm', internal_id: 'mistral-small-latest', ...SIZE }],
-    ...overrides,
-  } satisfies DefinitionOf<'mistral'>;
+  } satisfies DefinitionOf<'standard'>;
 }
 
 function bedrock(models: DefinitionOf<'bedrock'>['models']): DefinitionOf<'bedrock'> {
@@ -114,48 +67,59 @@ function routeOf(definition: ByokPrivateProviderDefinition, index = 0) {
 }
 
 describe('getByokPrivateModelRoute', () => {
-  describe('providers on the standard request format', () => {
-    it('routes an OpenAI-compatible provider to its base URL with its settings', () => {
-      expect(routeOf(openAi())).toMatchObject({
+  describe('standard providers', () => {
+    it('routes a provider to its base URL with its settings', () => {
+      expect(routeOf(standard())).toMatchObject({
         baseUrl: 'https://llm.acme.example/v1',
         requestFormat: 'standard',
         apiKinds: ['chat_completions', 'responses'],
         clientApiKind: 'responses',
         upstreamModelId: 'upstream/m',
-        responseTransforms: 'reasoning-content',
-        sendPromptCacheKey: true,
-        renameMaxTokens: true,
-      });
-    });
-
-    it('routes an Azure provider like an OpenAI-compatible one', () => {
-      expect(routeOf(azure())).toMatchObject({
-        baseUrl: 'https://acme.openai.azure.com/openai/v1?api-version=preview',
-        requestFormat: 'standard',
-        apiKinds: ['chat_completions', 'responses'],
-        clientApiKind: 'responses',
-        upstreamModelId: 'upstream/m',
-        responseTransforms: null,
-        renameMaxTokens: true,
-      });
-    });
-
-    it('routes a custom provider with every setting, and without renaming max_tokens', () => {
-      expect(routeOf(custom())).toMatchObject({
-        baseUrl: 'https://llm.acme.example/v1',
-        requestFormat: 'standard',
-        apiKinds: ['chat_completions', 'responses'],
-        clientApiKind: 'responses',
         responseTransforms: 'reasoning-content',
         sendPromptCacheKey: true,
         renameMaxTokens: false,
+        dropsReasoning: false,
       });
     });
 
-    it('sends a custom provider that turns the API path off to its full request URL', () => {
-      expect(routeOf(custom({ disable_url_suffix: true, api_kinds: ['responses'] }))).toMatchObject(
-        { requestFormat: 'full-url', baseUrl: 'https://llm.acme.example/v1' }
+    it.each([true, false])(
+      'renames max_tokens exactly when send_max_completion_tokens is %s, whatever the model id',
+      send_max_completion_tokens => {
+        const definition = standard({
+          send_max_completion_tokens,
+          models: [
+            { id: 'a', internal_id: 'gpt-5.4-nano', ...SIZE },
+            { id: 'b', internal_id: 'mistral-small-latest', ...SIZE },
+            { id: 'c', internal_id: 'claude-x', ...SIZE },
+          ],
+        });
+
+        for (const index of [0, 1, 2]) {
+          expect(routeOf(definition, index).renameMaxTokens).toBe(send_max_completion_tokens);
+        }
+      }
+    );
+
+    it.each([true, false])('passes send_prompt_cache_key %s on', send_prompt_cache_key => {
+      expect(routeOf(standard({ send_prompt_cache_key })).sendPromptCacheKey).toBe(
+        send_prompt_cache_key
       );
+    });
+
+    it('serves Messages and Chat Completions from one provider', () => {
+      expect(
+        routeOf(standard({ api_kinds: ['messages', 'chat_completions'], client_api: 'messages' }))
+      ).toMatchObject({
+        requestFormat: 'standard',
+        apiKinds: ['messages', 'chat_completions'],
+        clientApiKind: 'messages',
+      });
+    });
+
+    it('sends a provider that turns the API path off to its full request URL', () => {
+      expect(
+        routeOf(standard({ disable_url_suffix: true, api_kinds: ['responses'] }))
+      ).toMatchObject({ requestFormat: 'full-url', baseUrl: 'https://llm.acme.example/v1' });
     });
 
     it.each([
@@ -164,38 +128,15 @@ describe('getByokPrivateModelRoute', () => {
       ['reasoning', 'reasoning'],
       ['gemini-thought', 'gemini-thought'],
     ] as const)('maps the reasoning format %s to the transform %s', (format, transform) => {
-      expect(routeOf(openAi({ reasoning_format: format })).responseTransforms).toBe(transform);
+      const route = routeOf(standard({ reasoning_format: format }));
+
+      expect(route.responseTransforms).toBe(transform);
+      expect(route.dropsReasoning).toBe(false);
     });
 
-    it('routes an Anthropic-compatible provider over Messages without a prompt cache key', () => {
-      expect(routeOf(anthropic())).toEqual(
-        expect.objectContaining({
-          baseUrl: 'https://llm.acme.example/anthropic',
-          requestFormat: 'standard',
-          apiKinds: ['messages'],
-          clientApiKind: 'messages',
-          upstreamModelId: 'claude-x',
-          responseTransforms: null,
-          sendPromptCacheKey: false,
-          renameMaxTokens: false,
-        })
-      );
-    });
-
-    it('routes a Mistral provider over Chat Completions', () => {
-      expect(routeOf(mistral())).toMatchObject({
-        baseUrl: 'https://api.mistral.ai/v1',
-        requestFormat: 'standard',
-        apiKinds: ['chat_completions'],
-        clientApiKind: 'chat_completions',
-        upstreamModelId: 'mistral-small-latest',
-        sendPromptCacheKey: false,
-        renameMaxTokens: false,
-      });
-    });
-
-    it('turns Mistral thinking on for reasoning models only', () => {
-      const definition = mistral({
+    describe('mistral-thinking', () => {
+      const definition = standard({
+        reasoning_format: 'mistral-thinking',
         models: [
           { id: 'plain', internal_id: 'mistral-small-latest', ...SIZE },
           { id: 'thinking', internal_id: 'magistral-medium', flags: ['reasoning'], ...SIZE },
@@ -203,9 +144,29 @@ describe('getByokPrivateModelRoute', () => {
         ],
       });
 
-      expect(routeOf(definition, 0).responseTransforms).toBe('reasoning-content');
-      expect(routeOf(definition, 1).responseTransforms).toBe('mistral-thinking');
-      expect(routeOf(definition, 2).responseTransforms).toBe('reasoning-content');
+      it('applies to models with the reasoning flag', () => {
+        expect(routeOf(definition, 1)).toMatchObject({
+          responseTransforms: 'mistral-thinking',
+          dropsReasoning: false,
+        });
+      });
+
+      it('gives the other models reasoning-content and drops the reasoning they are asked for', () => {
+        expect(routeOf(definition, 0)).toMatchObject({
+          responseTransforms: 'reasoning-content',
+          dropsReasoning: true,
+        });
+        expect(routeOf(definition, 2)).toMatchObject({
+          responseTransforms: 'reasoning-content',
+          dropsReasoning: true,
+        });
+      });
+
+      it('is independent of the other settings', () => {
+        const route = routeOf({ ...definition, send_max_completion_tokens: true }, 0);
+
+        expect(route).toMatchObject({ renameMaxTokens: true, dropsReasoning: true });
+      });
     });
   });
 
@@ -404,7 +365,7 @@ describe('getByokPrivateModelRoute', () => {
     });
 
     it("takes the provider's options for a model without its own", () => {
-      const definition = custom({
+      const definition = standard({
         extra_headers: { 'x-title': 'provider' },
         extra_body: { temperature: 0.2 },
         remove_from_body: ['stream_options'],
@@ -421,7 +382,7 @@ describe('getByokPrivateModelRoute', () => {
     });
 
     it("replaces the provider's options with the model's", () => {
-      const definition = custom({
+      const definition = standard({
         extra_headers: { 'x-title': 'provider' },
         extra_body: { temperature: 0.2 },
         remove_from_body: ['stream_options'],
@@ -444,11 +405,10 @@ describe('getByokPrivateModelRoute', () => {
       });
     });
 
-    it('applies the options of every provider type', () => {
+    it('applies the options of every protocol type', () => {
       const extra_body = { temperature: 0.2 };
 
-      expect(routeOf(anthropic({ extra_body })).extraBody).toEqual(extra_body);
-      expect(routeOf(mistral({ extra_body })).extraBody).toEqual(extra_body);
+      expect(routeOf(standard({ extra_body })).extraBody).toEqual(extra_body);
       expect(
         routeOf({
           ...bedrock([{ id: 'm', internal_id: 'zai.glm-5', endpoint: 'mantle-chat', ...SIZE }]),
@@ -468,7 +428,7 @@ describe('getByokPrivateProviderBaseUrls', () => {
   it('lists the one base URL of a provider on the standard request format', () => {
     expect(
       getByokPrivateProviderBaseUrls(
-        openAi({
+        standard({
           models: [
             { id: 'a', internal_id: 'a', ...SIZE },
             { id: 'b', internal_id: 'b', ...SIZE },
@@ -508,13 +468,27 @@ describe('getByokPrivateProviderModelsUrl', () => {
     ByokPrivateProviderConnectionSchema.parse(definition);
 
   it.each([
-    [openAi(), 'https://llm.acme.example/v1/models'],
-    [anthropic(), 'https://llm.acme.example/anthropic/models'],
-    [mistral(), 'https://api.mistral.ai/v1/models'],
-    [custom(), 'https://llm.acme.example/v1/models'],
+    [standard(), 'https://llm.acme.example/v1/models'],
     [
-      custom({ base_url: 'https://llm.acme.example/v1?x=1' }),
+      standard({ base_url: 'https://llm.acme.example/v1?x=1' }),
       'https://llm.acme.example/v1/models?x=1',
+    ],
+    [
+      standard({
+        base_url: 'https://acme.openai.azure.com/openai/v1?api-version=preview',
+        api_kinds: ['chat_completions', 'responses'],
+        send_max_completion_tokens: true,
+      }),
+      'https://acme.openai.azure.com/openai/v1/models?api-version=preview',
+    ],
+    [
+      standard({
+        base_url: 'https://llm.acme.example/anthropic',
+        api_kinds: ['messages'],
+        client_api: 'messages',
+        credentials_type: 'x-api-key',
+      }),
+      'https://llm.acme.example/anthropic/models',
     ],
     [
       bedrock([{ id: 'a', internal_id: 'zai.glm-5', endpoint: 'mantle-chat', ...SIZE }]),
@@ -525,14 +499,13 @@ describe('getByokPrivateProviderModelsUrl', () => {
   });
 
   it.each([
-    ['an Azure provider', azure()],
     [
       'a Vertex AI provider',
       vertex([{ id: 'a', internal_id: 'gemini-3', family: 'gemini', ...SIZE }]),
     ],
     [
-      'a custom provider with a full request URL',
-      custom({ disable_url_suffix: true, api_kinds: ['responses'] }),
+      'a standard provider with a full request URL',
+      standard({ disable_url_suffix: true, api_kinds: ['responses'] }),
     ],
   ])('has no models URL for %s', (_name, definition) => {
     expect(getByokPrivateProviderModelsUrl(connection(definition))).toBeNull();

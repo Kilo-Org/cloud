@@ -232,7 +232,7 @@ function createProvider(
     },
     transformRequest({ model, request, extraHeaders, directByokModel }) {
       const { route } = served(directByokModel);
-      // The provider type decides this, not the model id. Before the request options, so they can
+      // The provider's send_max_completion_tokens decides this, not the model id. Before the request options, so they can
       // still remove or set either field.
       if (route.renameMaxTokens && request.kind === 'chat_completions') {
         replaceMaxTokensWithMaxCompletionTokens(request.body);

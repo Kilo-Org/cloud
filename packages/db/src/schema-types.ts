@@ -3749,25 +3749,14 @@ export const ByokPrivateProviderBaseUrlSchema = z
   .refine(url => !/[{}]/.test(url), 'must not contain { or }');
 
 /**
- * The kind of upstream a private provider is. It decides which connection settings it stores, how
- * the gateway builds request URLs and bodies, and which credentials it takes.
- * - `openai-compatible`, `anthropic-compatible`: a base URL that serves OpenAI's Chat Completions
- *   or Responses API, or Anthropic's Messages API.
- * - `mistral`: Mistral's API, whose reasoning models need the Mistral thinking format.
- * - `azure`: an Azure OpenAI or Foundry resource's v1 endpoint, which serves every deployment.
+ * How a private provider's requests are built. The type follows the upstream's protocol, not its
+ * vendor: vendor differences are explicit settings.
+ * - `standard`: a base URL that serves OpenAI's Chat Completions or Responses API or Anthropic's
+ *   Messages API, such as OpenAI, Anthropic, Mistral, Azure OpenAI's v1 endpoint or a gateway.
  * - `bedrock`: Amazon Bedrock in one region; each model picks the Bedrock endpoint it is served by.
  * - `vertex`: Google Vertex AI in one project and location; each model picks its model family.
- * - `custom`: any other upstream, with every standard setting available.
  */
-export const ByokPrivateProviderTypeSchema = z.enum([
-  'openai-compatible',
-  'anthropic-compatible',
-  'mistral',
-  'azure',
-  'bedrock',
-  'vertex',
-  'custom',
-]);
+export const ByokPrivateProviderTypeSchema = z.enum(['standard', 'bedrock', 'vertex']);
 
 export type ByokPrivateProviderType = z.infer<typeof ByokPrivateProviderTypeSchema>;
 
@@ -3892,27 +3881,6 @@ function modelsSchema<T extends z.ZodType>(model: T) {
   return z.array(model).min(1).max(BYOK_PRIVATE_PROVIDER_MAX_MODELS);
 }
 
-/** The APIs OpenAI-compatible upstreams speak; Anthropic Messages has its own provider type. */
-const OpenAiApiKindSchema = CustomLlmApiKindSchema.extract(['chat_completions', 'responses']);
-
-/**
- * The settings of private providers on the standard request format: requests go to the base URL
- * plus `/chat/completions`, `/messages` or `/responses`, with the upstream model id as `model`.
- * - `client_api`: the API clients use; one of `api_kinds`.
- * - `reasoning_format`: how the upstream returns reasoning over Chat Completions.
- * - `send_prompt_cache_key`: whether Chat Completions and Responses requests keep the
- *   `prompt_cache_key` the gateway sets. Some upstreams reject the field.
- */
-function standardFormatFields<T extends z.ZodType<CustomLlmApiKind>>(apiKind: T) {
-  return {
-    base_url: ByokPrivateProviderBaseUrlSchema,
-    api_kinds: z.array(apiKind).min(1),
-    client_api: apiKind,
-    reasoning_format: ByokPrivateProviderReasoningFormatSchema,
-    send_prompt_cache_key: z.boolean(),
-  };
-}
-
 const ByokPrivateProviderCommonFields = {
   name: z.string().trim().min(1).max(BYOK_PRIVATE_PROVIDER_NAME_MAX_LENGTH),
   /** Request headers for every model; see `BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES`. */
@@ -3931,25 +3899,39 @@ const ByokPrivateProviderCommonFields = {
  * the configuration can show it; it is not secret.
  */
 export const ByokPrivateProviderConnectionSchemas = {
-  'openai-compatible': z.object({
-    type: z.literal('openai-compatible'),
-    credentials_type: z.enum(['api_key', 'x-api-key']),
-    ...standardFormatFields(OpenAiApiKindSchema),
-  }),
-  'anthropic-compatible': z.object({
-    type: z.literal('anthropic-compatible'),
-    credentials_type: z.enum(['x-api-key', 'api_key']),
+  /**
+   * Requests go to the base URL plus `/chat/completions`, `/messages` or `/responses`, with the
+   * upstream model id as `model`, or to the base URL itself with `disable_url_suffix`.
+   */
+  standard: z.object({
+    type: z.literal('standard'),
+    credentials_type: z.enum(['api_key', 'x-api-key', 'service_account']),
     base_url: ByokPrivateProviderBaseUrlSchema,
-  }),
-  mistral: z.object({
-    type: z.literal('mistral'),
-    credentials_type: z.enum(['api_key']),
-    base_url: ByokPrivateProviderBaseUrlSchema,
-  }),
-  azure: z.object({
-    type: z.literal('azure'),
-    credentials_type: z.enum(['api_key']),
-    ...standardFormatFields(OpenAiApiKindSchema),
+    /** The APIs the upstream serves. */
+    api_kinds: z.array(CustomLlmApiKindSchema).min(1),
+    /** The API clients use; one of `api_kinds`. */
+    client_api: CustomLlmApiKindSchema,
+    /**
+     * Sends requests to the base URL itself instead of appending the API path, for full request
+     * URLs. The provider then supports one API.
+     */
+    disable_url_suffix: z.boolean(),
+    /**
+     * How the upstream returns reasoning over Chat Completions. A format that turns reasoning on,
+     * such as `mistral-thinking`, applies only to models with the `reasoning` flag
+     * (`BYOK_PRIVATE_PROVIDER_REASONING_ENABLING_FORMATS`).
+     */
+    reasoning_format: ByokPrivateProviderReasoningFormatSchema,
+    /**
+     * Whether Chat Completions and Responses requests keep the `prompt_cache_key` the gateway
+     * sets. Some upstreams reject the field.
+     */
+    send_prompt_cache_key: z.boolean(),
+    /**
+     * Whether Chat Completions requests send their output limit as `max_completion_tokens` instead
+     * of `max_tokens`, which OpenAI's and Azure's reasoning models reject.
+     */
+    send_max_completion_tokens: z.boolean(),
   }),
   bedrock: z.object({
     type: z.literal('bedrock'),
@@ -3962,46 +3944,28 @@ export const ByokPrivateProviderConnectionSchemas = {
     project: ByokPrivateGcpProjectSchema,
     location: ByokPrivateVertexLocationSchema,
   }),
-  custom: z.object({
-    type: z.literal('custom'),
-    credentials_type: z.enum(['api_key', 'x-api-key', 'service_account']),
-    ...standardFormatFields(CustomLlmApiKindSchema),
-    /**
-     * Sends requests to the base URL itself instead of appending `/chat/completions`, `/messages`
-     * or `/responses`, for full request URLs. The provider then supports one API.
-     */
-    disable_url_suffix: z.boolean(),
-  }),
 } as const satisfies Record<ByokPrivateProviderType, z.ZodObject>;
 
 const connections = ByokPrivateProviderConnectionSchemas;
 
 export const ByokPrivateProviderConnectionSchema = z.discriminatedUnion('type', [
-  connections['openai-compatible'],
-  connections['anthropic-compatible'],
-  connections.mistral,
-  connections.azure,
+  connections.standard,
   connections.bedrock,
   connections.vertex,
-  connections.custom,
 ]);
 
 export type ByokPrivateProviderConnection = z.infer<typeof ByokPrivateProviderConnectionSchema>;
 
+/**
+ * The reasoning formats whose request transform turns reasoning on, which models without
+ * reasoning reject. Requests for models without the `reasoning` flag skip them and carry no
+ * reasoning parameters.
+ */
+export const BYOK_PRIVATE_PROVIDER_REASONING_ENABLING_FORMATS: ReadonlySet<ByokPrivateProviderReasoningFormat> =
+  new Set([ReasoningDetailsTransform.MistralThinking]);
+
 const ByokPrivateProviderDefinitionUnionSchema = z.discriminatedUnion('type', [
-  connections['openai-compatible'].extend({
-    ...ByokPrivateProviderCommonFields,
-    models: modelsSchema(ByokPrivateModelBaseSchema),
-  }),
-  connections['anthropic-compatible'].extend({
-    ...ByokPrivateProviderCommonFields,
-    models: modelsSchema(ByokPrivateModelBaseSchema),
-  }),
-  connections.mistral.extend({
-    ...ByokPrivateProviderCommonFields,
-    models: modelsSchema(ByokPrivateModelBaseSchema),
-  }),
-  connections.azure.extend({
+  connections.standard.extend({
     ...ByokPrivateProviderCommonFields,
     models: modelsSchema(ByokPrivateModelBaseSchema),
   }),
@@ -4012,10 +3976,6 @@ const ByokPrivateProviderDefinitionUnionSchema = z.discriminatedUnion('type', [
   connections.vertex.extend({
     ...ByokPrivateProviderCommonFields,
     models: modelsSchema(ByokPrivateVertexModelSchema),
-  }),
-  connections.custom.extend({
-    ...ByokPrivateProviderCommonFields,
-    models: modelsSchema(ByokPrivateModelBaseSchema),
   }),
 ]);
 
@@ -4053,7 +4013,7 @@ export const ByokPrivateProviderDefinitionSchema =
         });
       }
     }
-    if ('api_kinds' in definition) {
+    if (definition.type === 'standard') {
       const apiKinds: readonly CustomLlmApiKind[] = definition.api_kinds;
       if (new Set(apiKinds).size !== apiKinds.length) {
         ctx.addIssue({ code: 'custom', path: ['api_kinds'], message: 'Duplicate supported API' });
@@ -4065,9 +4025,7 @@ export const ByokPrivateProviderDefinitionSchema =
           message: `The supported APIs must include ${definition.client_api}, the API clients use`,
         });
       }
-    }
-    if (definition.type === 'custom' && definition.disable_url_suffix) {
-      if (definition.api_kinds.length !== 1) {
+      if (definition.disable_url_suffix && apiKinds.length !== 1) {
         ctx.addIssue({
           code: 'custom',
           path: ['api_kinds'],

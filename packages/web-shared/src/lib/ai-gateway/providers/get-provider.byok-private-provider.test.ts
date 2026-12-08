@@ -100,17 +100,19 @@ type DefinitionOf<T extends ByokPrivateProviderDefinition['type']> = Extract<
 >;
 
 function privateProvider(
-  overrides: Partial<DefinitionOf<'openai-compatible'>> = {}
-): DefinitionOf<'openai-compatible'> {
+  overrides: Partial<DefinitionOf<'standard'>> = {}
+): DefinitionOf<'standard'> {
   return {
-    type: 'openai-compatible',
+    type: 'standard',
     credentials_type: 'api_key',
     name: 'Acme',
     base_url: 'https://llm.acme.example/v1',
     api_kinds: ['chat_completions'],
     client_api: 'chat_completions',
+    disable_url_suffix: false,
     reasoning_format: 'reasoning-details',
     send_prompt_cache_key: false,
+    send_max_completion_tokens: false,
     models: [
       {
         id: 'acme/coder',
@@ -124,18 +126,11 @@ function privateProvider(
   };
 }
 
-/** A custom provider, the only one besides Vertex AI that authenticates with a service account. */
+/** A standard provider, one of two that authenticate with a service account (Vertex AI the other). */
 function serviceAccountProvider(
-  overrides: Partial<DefinitionOf<'custom'>> = {}
-): DefinitionOf<'custom'> {
-  const { type: _type, ...base } = privateProvider();
-  return {
-    ...base,
-    type: 'custom',
-    credentials_type: 'service_account',
-    disable_url_suffix: false,
-    ...overrides,
-  };
+  overrides: Partial<DefinitionOf<'standard'>> = {}
+): DefinitionOf<'standard'> {
+  return privateProvider({ credentials_type: 'service_account', ...overrides });
 }
 
 function request(model: string, apiKind: GatewayChatApiKind = 'chat_completions'): GatewayRequest {
@@ -343,6 +338,32 @@ describe('getProvider for a private provider model id', () => {
             reasoning_format: 'reasoning-details',
             models: privateProvider().models,
           } as unknown as ByokPrivateProviderDefinition,
+        },
+      ],
+      model: `${PRIVATE_PROVIDER_ID}/acme/coder`,
+      reason: 'no-key',
+    },
+    {
+      name: 'a stored definition of a removed provider type',
+      keys: [
+        {
+          providerId: PRIVATE_PROVIDER_ID,
+          privateProvider: {
+            ...privateProvider(),
+            type: 'openai-compatible',
+          } as unknown as ByokPrivateProviderDefinition,
+        },
+      ],
+      model: `${PRIVATE_PROVIDER_ID}/acme/coder`,
+      reason: 'no-key',
+    },
+    {
+      name: 'a stored standard definition without send_max_completion_tokens',
+      keys: [
+        {
+          providerId: PRIVATE_PROVIDER_ID,
+          privateProvider: (({ send_max_completion_tokens: _unset, ...rest }) =>
+            rest as unknown as ByokPrivateProviderDefinition)(privateProvider()),
         },
       ],
       model: `${PRIVATE_PROVIDER_ID}/acme/coder`,
@@ -582,7 +603,6 @@ describe('getProvider for a private provider model id', () => {
             remove_from_body: ['stream_options'],
             reasoning_effort_map: { xhigh: 'high' },
           }),
-          type: 'custom',
           base_url: url,
           disable_url_suffix: true,
         },
@@ -625,7 +645,7 @@ describe('getProvider for a private provider model id', () => {
     expect(extraHeaders).toEqual({ 'openai-project': 'proj-1' });
   });
 
-  test('renames max_tokens for an OpenAI-compatible provider only', async () => {
+  test('renames max_tokens only for a provider that sends max_completion_tokens', async () => {
     const user = await insertTestUser();
     const served = async (privateProviders: ByokPrivateProviderDefinition) => {
       const organizationId = await organizationWithKeys(user, [
@@ -648,10 +668,12 @@ describe('getProvider for a private provider model id', () => {
       return body;
     };
 
-    expect(await served(privateProvider())).toMatchObject({ max_completion_tokens: 16 });
-    expect(
-      await served({ ...privateProvider(), type: 'custom', disable_url_suffix: false })
-    ).toMatchObject({ max_tokens: 16 });
+    expect(await served(privateProvider({ send_max_completion_tokens: true }))).toMatchObject({
+      max_completion_tokens: 16,
+    });
+    expect(await served(privateProvider({ send_max_completion_tokens: false }))).toMatchObject({
+      max_tokens: 16,
+    });
   });
 });
 

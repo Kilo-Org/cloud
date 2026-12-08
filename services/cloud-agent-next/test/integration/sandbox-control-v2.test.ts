@@ -105,6 +105,8 @@ type FakeProviderOptions = {
   gateCreate?: boolean;
   gateLaunch?: boolean;
   gateStop?: boolean;
+  /** Expose the connected-sandbox renewal the sandbox heartbeat prefers. */
+  connectedLease?: boolean;
 };
 
 type FakeProvider = {
@@ -117,6 +119,8 @@ type FakeProvider = {
   stopResults: StopResult[];
   leaseCalls: number[];
   leaseRefs: string[];
+  renewalCalls: number[];
+  renewalRefs: string[];
   createGates: Array<(value: { providerRef: string }) => void>;
   launchGates: Array<(error?: unknown) => void>;
   stopGates: Array<(result: StopResult) => void>;
@@ -133,6 +137,8 @@ function createFakeProvider(options: FakeProviderOptions = {}): FakeProvider {
     stopResults: [],
     leaseCalls: [],
     leaseRefs: [],
+    renewalCalls: [],
+    renewalRefs: [],
     createGates: [],
     launchGates: [],
     stopGates: [],
@@ -178,6 +184,14 @@ function createFakeProvider(options: FakeProviderOptions = {}): FakeProvider {
       provider.leaseCalls.push(ms);
       provider.leaseRefs.push(ref);
     },
+    ...(options.connectedLease
+      ? {
+          async renewConnectedLease(ref: string, ms: number) {
+            provider.renewalCalls.push(ms);
+            provider.renewalRefs.push(ref);
+          },
+        }
+      : {}),
     async applyContainedCredentials() {},
     async logs() {
       return '';
@@ -2171,6 +2185,23 @@ describe('SandboxControlV2 allocation lifecycle', () => {
 
     expect(provider.leaseCalls).toHaveLength(1);
     expect((await readState(stub)).lastActivityAt).toBe(activityBefore);
+  });
+
+  it('renews an active heartbeat through the connected lease when the provider offers it', async () => {
+    const provider = createFakeProvider({ connectedLease: true });
+    const stub = await startAllocation(provider);
+    await awaitLaunch(provider);
+    const { wrapper } = await connectAndHello(provider, stub);
+    const ref = (await readState(stub)).providerRef;
+    expect(ref).not.toBeNull();
+
+    wrapper.heartbeat(true);
+    await waitFor(() => expect(provider.renewalCalls).toEqual([TIMERS.providerLeaseMs]));
+
+    expect(provider.renewalRefs).toEqual([ref]);
+    // The heartbeat renewal must not fall back to the strict launch lease.
+    expect(provider.leaseCalls).toEqual([]);
+    expect((await readState(stub)).kind).toBe('connected');
   });
 
   it('logs a failed lease renewal without disconnecting the allocation', async () => {

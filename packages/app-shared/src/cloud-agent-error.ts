@@ -29,6 +29,22 @@ export const UNCONFIRMED_SESSION_REGISTRATION_MESSAGE =
   'Session registration could not be confirmed.';
 
 /**
+ * The Worker's answer for a Cloud Agent session it could not authorize because the
+ * secret that seals the runtime authorization could not be read from the secret store.
+ * The read is retryable, so the Worker answers SERVICE_UNAVAILABLE and the caller may
+ * send the prepare again. The message names no secret.
+ */
+export const SESSION_AUTHORIZATION_UNAVAILABLE_MESSAGE = 'Authentication unavailable';
+
+/** Whether a Worker answer is the retryable authorization-unavailable prepare failure. */
+export function isRetryableSessionAuthorizationUnavailable(
+  code: string | undefined,
+  message: string
+): boolean {
+  return code === 'SERVICE_UNAVAILABLE' && message === SESSION_AUTHORIZATION_UNAVAILABLE_MESSAGE;
+}
+
+/**
  * The worker's client error code for an Agent board or background activity read
  * whose wrapper socket stayed lost after the single replay. The read answers a
  * retryable 503, both readers retry with backoff, and the worker logs the loss

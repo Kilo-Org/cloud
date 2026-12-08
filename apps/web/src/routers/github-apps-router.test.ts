@@ -223,14 +223,19 @@ type AuthorizationStatus = {
   connected: boolean;
   revoked: boolean;
   grantBound: boolean;
+  reconnectRequired: boolean;
+  signingKeyVersion: number;
+  signingKeyEnabled: boolean;
+  signingKey: { publicKey: string; updatedAt: string | null } | null;
+  commitEmail: string | null;
 };
 
-const mockGetGitHubUserAuthorizationStatus = jest.fn<
-  (kiloUserId: string) => Promise<AuthorizationStatus>
->();
-const mockCreateGitHubUserAuthorizationState = jest.fn<
-  (userId: string, expected: unknown) => Promise<{ state: string; codeChallenge: string }>
->();
+const mockGetGitHubUserAuthorizationStatus =
+  jest.fn<(kiloUserId: string) => Promise<AuthorizationStatus>>();
+const mockCreateGitHubUserAuthorizationState =
+  jest.fn<
+    (userId: string, expected: unknown) => Promise<{ state: string; codeChallenge: string }>
+  >();
 
 jest.mock('@/lib/integrations/platforms/github/user-authorization', () => ({
   getGitHubUserAuthorizationStatus: (kiloUserId: string) =>

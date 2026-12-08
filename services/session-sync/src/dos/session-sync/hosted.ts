@@ -215,6 +215,17 @@ export type MetadataResult = {
 };
 
 /**
+ * The exact binding an authorized deletion journal entry must still match. The caller has already
+ * proved ownership; this proves the deletion still targets the session it was authorized for.
+ */
+export function requireJournalBinding(meta: Meta, cloudAgentSessionId: string): void {
+  requireHosted(meta);
+  if (meta.cloud_agent_session_id === null || meta.cloud_agent_session_id !== cloudAgentSessionId) {
+    raise('source_conflict', 'The authorized deletion does not match this session');
+  }
+}
+
+/**
  * Hosted metadata authority: a rename, a status transition and an activity mark. `title` takes
  * precedence over the CLI's auto-generated entity title and `null`/empty clears it again. Only a
  * status transition or a rename emits a notification; an activity-only mark is silent.

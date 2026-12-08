@@ -98,14 +98,16 @@ export const receipts = sqliteTable(
 );
 
 /**
- * One admitted upload attempt per hash. Verified rows can satisfy references.
+ * One row per upload attempt. A hash has at most one live (ready or unreferenced) row, while a
+ * fenced attempt keeps its own cleanup row until its window ends: the replacement producer's
+ * attempt has a different R2 key, so both rows can name the same hash.
  * Each attempt has its own R2 key; unfinished attempts and unreferenced blobs
  * retain their deadline until cleanup deletes the object and releases the row.
  */
 export const blobs = sqliteTable(
   'blobs',
   {
-    hash: text('hash').primaryKey(),
+    hash: text('hash').notNull(),
     attempt: text('attempt').notNull(),
     /** The producer lease epoch that reserved this attempt; a later epoch fences it. */
     producer_epoch: integer('producer_epoch').notNull().default(0),
@@ -115,6 +117,7 @@ export const blobs = sqliteTable(
     created_at: integer('created_at').notNull(),
   },
   table => [
+    primaryKey({ columns: [table.hash, table.attempt] }),
     index('blobs_cleanup_idx')
       .on(table.deadline, table.hash)
       .where(sql`${table.state} <> 'ready'`),

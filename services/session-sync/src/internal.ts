@@ -314,17 +314,27 @@ export function createInternalRoutes(
     if (!request.success) {
       return refuse('delete', { code: 'invalid_request', message: 'Invalid delete body' });
     }
-    const denied = await accessRefusal(
-      'delete',
-      c,
-      request.data.principal.userID,
-      request.data.principal.tenant
-    );
-    if (denied !== null) return denied;
+    // A journal deletion was authorized before this request, so a membership that ended since
+    // then must not deadlock it; the session object proves the exact binding instead.
+    const journal = request.data.cleanup?.mode === 'authorized_journal';
+    if (!journal) {
+      const denied = await accessRefusal(
+        'delete',
+        c,
+        request.data.principal.userID,
+        request.data.principal.tenant
+      );
+      if (denied !== null) return denied;
+    }
     const result = await getSessionSyncDOStub(c.env, {
       tenant: request.data.principal.tenant,
       sessionID: sessionID.value,
     }).deleteHostedSession({ sessionID: sessionID.value, request: request.data });
+    if (journal && result.ok) {
+      console.info(
+        JSON.stringify({ event: 'session_sync_hosted_delete_authorized', route: 'delete' })
+      );
+    }
     return respond('delete', result);
   });
 
@@ -403,11 +413,21 @@ export function createInternalRoutes(
         : { cloudAgentSessionId: request.data.cloudAgentSessionId }),
     });
     if (!result.ok) return refuse('lookup', result.error);
-    // The lookup can resolve a session from any tenant the user created; an organization result
-    // without live membership is reported as absent, without a refusal event for a successful read.
+    // The lookup can resolve a session from any tenant the user created. A confirmed missing
+    // membership is reported as absent; an unavailable membership query is retryable, so a caller
+    // never mistakes an outage for a session that does not exist.
     const summary = result.value;
-    if (summary !== null && (await accessAllowed(c, userID.value, summary.tenant)) !== true) {
-      return jsonResponse(null, { status: 200, headers: { 'cache-control': 'no-store' } });
+    if (summary !== null) {
+      const allowed = await accessAllowed(c, userID.value, summary.tenant);
+      if (allowed === null) {
+        return refuse('lookup', {
+          code: 'tenant_unavailable',
+          message: 'Organization access is temporarily unavailable',
+        });
+      }
+      if (allowed === false) {
+        return jsonResponse(null, { status: 200, headers: { 'cache-control': 'no-store' } });
+      }
     }
     return jsonResponse(summary, { status: 200, headers: { 'cache-control': 'no-store' } });
   });

@@ -109,6 +109,31 @@ describe('Session Sync internal client', () => {
     ]);
   });
 
+  it('passes the authorized journal cleanup binding to the delete route unchanged', async () => {
+    let body: unknown;
+    const internal = createSessionSyncInternalClient({
+      origin: ORIGIN,
+      token: 'service-token',
+      fetch: (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        body = JSON.parse(init?.body as string);
+        return Response.json({ session: { ...binding, deleted: true } });
+      }) as unknown as typeof fetch,
+    });
+
+    await expect(
+      internal.deleteHostedSession('ses_1', {
+        version: 1,
+        principal,
+        cleanup: { mode: 'authorized_journal', cloudAgentSessionId: 'cloud-1' },
+      })
+    ).resolves.toMatchObject({ ok: true, value: { session: { deleted: true } } });
+    expect(body).toEqual({
+      version: 1,
+      principal,
+      cleanup: { mode: 'authorized_journal', cloudAgentSessionId: 'cloud-1' },
+    });
+  });
+
   it('reads summaries, a list page and a nullable lookup', async () => {
     const responses = [
       Response.json({ summaries: [summary] }),

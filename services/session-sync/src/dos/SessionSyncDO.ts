@@ -199,6 +199,8 @@ export class SessionSyncDO extends DurableObject<Env> {
   private summaryActivityAt = 0;
   /** When the alarm must deliver a coalesced or failed summary, persisted across hibernation. */
   private summaryDueAt: number | undefined;
+  /** Counts recorded intents, so an in-flight delivery clears only the intent it covers. */
+  private summaryIntent = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -433,10 +435,9 @@ export class SessionSyncDO extends DurableObject<Env> {
           getTenantStub(this.env, tenant).release(input)
         );
         if (!released.ok) return released;
-        const forgotten = await this.tenantCall(() =>
-          getTenantStub(this.env, { type: 'user', id: meta.creator_id }).forgetCreatedSession(input)
-        );
-        if (!forgotten.ok) return forgotten;
+        // The creator index keeps the tombstoned row (title-free, hidden from every read) until
+        // account erasure removes it: that row is what stops a delayed live delivery, whose
+        // snapshot predates the delete, from recreating a visible entry.
         session.update(this.db, { tenant_lease: -1 });
         await this.clearLeaseReconcile();
       } else if (
@@ -940,6 +941,7 @@ export class SessionSyncDO extends DurableObject<Env> {
     const { principal, sessionID } = parsed.value;
     // A session this object does not hold has nothing to erase.
     if (!this.hasStoredSchema()) return ok(null);
+    let tombstoned: session.Meta | undefined;
     const erased = await this.serial(async () => {
       const meta = session.load(this.db);
       if (!meta) {
@@ -953,10 +955,16 @@ export class SessionSyncDO extends DurableObject<Env> {
       }
       if (meta.creator_id !== principal.userID) return ok(null);
       const result = this.tx(() => erase.tombstone(this.db, principal, sessionID, Date.now()));
-      if (result.ok) this.notify(principal.userID, result.value.notification);
+      if (result.ok) {
+        tombstoned = result.value.meta;
+        this.notify(principal.userID, result.value.notification);
+      }
       return result.ok ? ok(null) : result;
     });
     if (!erased.ok) return erased;
+    // The creator index must hide the session before its admission is released. A personal
+    // tenant that is already erasing refuses the write, which needs no retry.
+    if (tombstoned !== undefined) await this.pushSummaryNow(tombstoned);
     const finished = await this.finishDeletion();
     if (!finished.ok) return finished;
     return ok(null);
@@ -1106,6 +1114,7 @@ export class SessionSyncDO extends DurableObject<Env> {
   /**
    * Brokered hosted deletion. It tombstones and fences the lease, emits the deletion, then releases
    * the relay, tenant admission and R2 content. A repeated call reports the existing tombstone.
+   * An authorized journal entry must still match the session's exact Cloud Agent binding.
    */
   async deleteHostedSession(input: unknown): Promise<Result<HostedSessionResponse>> {
     const parsed = parse(deleteHostedInput, input);
@@ -1114,7 +1123,8 @@ export class SessionSyncDO extends DurableObject<Env> {
     const principal = request.principal;
     const missing = this.missingSession();
     if (missing) return missing;
-    const erased = await this.tombstone(principal, sessionID, 'hosted');
+    const journal = request.cleanup?.mode === 'authorized_journal' ? request.cleanup : undefined;
+    const erased = await this.tombstone(principal, sessionID, 'hosted', journal);
     if (!erased.ok) return erased;
     if (erased.value.created) await this.pushSummaryNow(erased.value.meta);
     const finished = await this.finishDeletion();
@@ -1161,16 +1171,16 @@ export class SessionSyncDO extends DurableObject<Env> {
   private async tombstone(
     principal: Principal,
     sessionID: string,
-    kind: 'local' | 'hosted'
+    kind: erase.TombstoneKind,
+    journal?: { cloudAgentSessionId: string }
   ): Promise<Result<erase.Tombstone>> {
     const erased = await this.serial(async () =>
       this.tx(() => {
-        const meta = session.load(this.db);
-        if (meta) {
-          if (kind === 'local') session.requireLocal(meta);
-          else session.requireHosted(meta);
+        if (journal !== undefined) {
+          const meta = session.visible(this.db, principal, sessionID);
+          hosted.requireJournalBinding(meta, journal.cloudAgentSessionId);
         }
-        return erase.tombstone(this.db, principal, sessionID, Date.now());
+        return erase.tombstone(this.db, principal, sessionID, Date.now(), kind);
       })
     );
     if (erased.ok) this.notify(principal.userID, erased.value.notification);
@@ -1230,22 +1240,38 @@ export class SessionSyncDO extends DurableObject<Env> {
   }
 
   /** Records that the index is behind, with the earliest time a retry may run. */
-  private async markSummaryDue(at: number): Promise<void> {
+  private async deferSummary(at: number): Promise<void> {
+    // Every recorded intent counts, even when an earlier due time already covers it: a delivery
+    // that is already waiting on the tenant cannot clear a mutation that arrived after it.
+    this.summaryIntent++;
     if (this.summaryDueAt !== undefined && this.summaryDueAt <= at) return;
     this.summaryDueAt = at;
     await this.ctx.storage.put('summaryDueAt', at);
     await this.scheduleSweep();
   }
 
-  private async clearSummaryDue(): Promise<void> {
-    if (this.summaryDueAt === undefined) return;
+  /**
+   * Moves the wakeup to a future retry. A failed alarm delivery must never keep its expired
+   * deadline, or the sweep schedules the next alarm almost immediately.
+   */
+  private async retrySummary(at: number): Promise<void> {
+    this.summaryIntent++;
+    this.summaryDueAt = at;
+    await this.ctx.storage.put('summaryDueAt', at);
+    await this.scheduleSweep();
+  }
+
+  /** Clears the due time only when no newer intent was recorded during the delivery. */
+  private async clearSummaryDue(intent: number): Promise<void> {
+    if (this.summaryDueAt === undefined || this.summaryIntent !== intent) return;
     this.summaryDueAt = undefined;
     await this.ctx.storage.delete('summaryDueAt');
   }
 
   /**
    * Delivers one summary and never throws: a tenant outage cannot reject a committed session
-   * write. The caller awaits it so a later summary cannot overtake an earlier one.
+   * write. The caller awaits it so a later summary cannot overtake an earlier one. A refused
+   * write for an erased account is final: the index no longer exists, so nothing retries it.
    */
   private async deliverSummary(
     meta: session.Meta,
@@ -1258,6 +1284,7 @@ export class SessionSyncDO extends DurableObject<Env> {
         id: meta.creator_id,
       }).upsertSessionSummary(this.summaryPayload(meta, status, deletedAt));
       if (result.ok) return true;
+      if (result.error.code === 'session_deleted') return true;
       this.logSummaryFailure(result.error.code);
       return false;
     } catch {
@@ -1278,13 +1305,15 @@ export class SessionSyncDO extends DurableObject<Env> {
   ): Promise<void> {
     const now = Date.now();
     if (options.force !== true && now - this.summaryActivityAt < SUMMARY_ACTIVITY_MS) {
-      await this.markSummaryDue(now + SUMMARY_ACTIVITY_MS);
+      await this.deferSummary(now + SUMMARY_ACTIVITY_MS);
       return;
     }
     this.summaryActivityAt = now;
+    // Only an intent recorded before this delivery started is covered by its snapshot.
+    const intent = this.summaryIntent;
     const delivered = await this.deliverSummary(meta, status, options.deletedAt ?? null);
-    if (delivered) await this.clearSummaryDue();
-    else await this.markSummaryDue(now + SUMMARY_RETRY_MS);
+    if (delivered) await this.clearSummaryDue(intent);
+    else await this.retrySummary(now + SUMMARY_RETRY_MS);
   }
 
   private async pushSummary(meta: session.Meta, status: SessionStatus | null): Promise<void> {
@@ -1314,9 +1343,10 @@ export class SessionSyncDO extends DurableObject<Env> {
   /** Delivers a summary the throttle or a failed call deferred, without a new mutation. */
   private async deliverPendingSummary(): Promise<void> {
     if (this.summaryDueAt === undefined || Date.now() < this.summaryDueAt) return;
+    const intent = this.summaryIntent;
     const meta = session.load(this.db);
     if (!meta) {
-      await this.clearSummaryDue();
+      await this.clearSummaryDue(intent);
       return;
     }
     const delivered = await this.deliverSummary(
@@ -1324,8 +1354,8 @@ export class SessionSyncDO extends DurableObject<Env> {
       meta.deleted_at === null ? session.readStatus(this.db) : null,
       meta.deleted_at
     );
-    if (delivered) await this.clearSummaryDue();
-    else await this.markSummaryDue(Date.now() + SUMMARY_RETRY_MS);
+    if (delivered) await this.clearSummaryDue(intent);
+    else await this.retrySummary(Date.now() + SUMMARY_RETRY_MS);
   }
 
   /** A used relay's sync tombstone is its purge intent; persist acknowledgement after cleanup. */

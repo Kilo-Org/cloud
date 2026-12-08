@@ -13,8 +13,8 @@ import { blobs, session } from '../../src/db/sqlite-schema';
 import { usage } from '../../src/db/tenant-sqlite-schema';
 import { getSessionSyncDOStub, RETENTION_MS } from '../../src/dos/SessionSyncDO';
 import { getTenantStub } from '../../src/dos/SessionSyncTenantDO';
-import type { Principal } from '../../src/protocol';
-import { batch, member, newSessionID, personal, sha256, testEnv } from '../helpers';
+import { errorBodySchema, type Principal } from '../../src/protocol';
+import { batch, client, member, newSessionID, personal, sha256, testEnv } from '../helpers';
 import {
   eraseStsConfig,
   serviceAuthorization,
@@ -770,6 +770,80 @@ describe('compare-and-set producer lease', () => {
     expect(await testEnv.SESSION_SYNC_R2.head(key)).toBeNull();
   });
 
+  it('lets the replacement producer retry a fenced hash and removes only the old key', async () => {
+    const principal = personal(`hosted-pending-replace-${crypto.randomUUID()}`);
+    const { sessionID, stub, sourceID } = await precreated(principal);
+    await stub.register(
+      { principal, sessionID, request: { version: 1, sourceID } },
+      producer(ALLOCATION_A, 1)
+    );
+    const bytes = new TextEncoder().encode('replacement upload content');
+    const blob = { hash: await sha256(bytes), bytes: bytes.byteLength };
+    const first = await stub.beginBlob({ principal, sessionID, blob }, producer(ALLOCATION_A, 1));
+    if (!first.ok || first.value.status !== 'upload') throw new Error('Expected an upload');
+    expect((await meta(stub))?.blob_bytes).toBe(bytes.byteLength);
+
+    expect(
+      await stub.advanceProducerLease({
+        sessionID,
+        request: {
+          version: 1,
+          principal,
+          expectedEpoch: 1,
+          transitionId: crypto.randomUUID(),
+          nextAllocationID: ALLOCATION_B,
+        },
+      })
+    ).toMatchObject({ ok: true, value: { producerEpoch: 2 } });
+
+    // The replacement producer retries the same content before the fenced attempt's deadline.
+    // The old attempt keeps its own cleanup record and key; it no longer owns the hash.
+    const second = await stub.beginBlob({ principal, sessionID, blob }, producer(ALLOCATION_B, 2));
+    if (!second.ok || second.value.status !== 'upload') {
+      throw new Error(`Expected a replacement upload, got ${JSON.stringify(second)}`);
+    }
+    const firstUpload = first.value;
+    const secondUpload = second.value;
+    expect(secondUpload.attempt).not.toBe(firstUpload.attempt);
+    expect(secondUpload.key).not.toBe(firstUpload.key);
+    expect((await meta(stub))?.blob_bytes).toBe(bytes.byteLength);
+
+    await testEnv.SESSION_SYNC_R2.put(secondUpload.key, bytes);
+    expect(
+      await stub.commitBlob(
+        { principal, sessionID, blob, attempt: secondUpload.attempt },
+        producer(ALLOCATION_B, 2)
+      )
+    ).toMatchObject({ ok: true, value: { created: true } });
+    // A late PUT of the fenced attempt's own key still has a record to clean up.
+    await testEnv.SESSION_SYNC_R2.put(firstUpload.key, bytes);
+
+    await runInDurableObject(stub, async instance => {
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(firstUpload.deadline + 61_000);
+      try {
+        await instance.alarm();
+      } finally {
+        clock.mockRestore();
+      }
+    });
+    await runInDurableObject(stub, (_instance, state) => {
+      expect(drizzle(state.storage).select().from(blobs).all()).toEqual([
+        expect.objectContaining({
+          attempt: secondUpload.attempt,
+          state: 'unreferenced',
+          bytes: bytes.byteLength,
+        }),
+      ]);
+    });
+    expect(await testEnv.SESSION_SYNC_R2.head(firstUpload.key)).toBeNull();
+    expect(await testEnv.SESSION_SYNC_R2.head(secondUpload.key)).not.toBeNull();
+    expect(await stub.locateBlob({ principal, sessionID, hash: blob.hash })).toMatchObject({
+      ok: true,
+      value: { key: secondUpload.key, bytes: bytes.byteLength },
+    });
+    expect((await meta(stub))?.blob_bytes).toBe(bytes.byteLength);
+  });
+
   it('re-acknowledges a verified blob after a lease advance without deleting it', async () => {
     const principal = personal(`hosted-verified-replay-${crypto.randomUUID()}`);
     const { sessionID, stub, sourceID } = await precreated(principal);
@@ -884,6 +958,73 @@ describe('hosted retention and deletion', () => {
       }
       expect(db.select().from(session).get()?.deleted_at).toBeNull();
     });
+  });
+
+  it('deletes an authorized journal entry after organization membership ends', async () => {
+    const organizationID = crypto.randomUUID();
+    const owner = member(`journal-owner-${crypto.randomUUID()}`, organizationID);
+    const fixture = await precreated(owner, { cloudAgentSessionId: 'cloud-journal' });
+    const journal = {
+      version: 1 as const,
+      principal: owner,
+      cleanup: { mode: 'authorized_journal' as const, cloudAgentSessionId: 'cloud-journal' },
+    };
+
+    expect(
+      await fixture.stub.deleteHostedSession({ sessionID: fixture.sessionID, request: journal })
+    ).toMatchObject({ ok: true, value: { session: { deleted: true } } });
+    // A repeated journal entry reports the same tombstone.
+    expect(
+      await fixture.stub.deleteHostedSession({ sessionID: fixture.sessionID, request: journal })
+    ).toMatchObject({ ok: true, value: { session: { deleted: true } } });
+  });
+
+  it('fails an authorized journal delete that does not match the session binding', async () => {
+    const organizationID = crypto.randomUUID();
+    const owner = member(`journal-denied-${crypto.randomUUID()}`, organizationID);
+    const other = member(`journal-other-${crypto.randomUUID()}`, organizationID);
+    const fixture = await precreated(owner, { cloudAgentSessionId: 'cloud-journal' });
+    const journal = (principal: Principal, cloudAgentSessionId: string) => ({
+      version: 1 as const,
+      principal,
+      cleanup: { mode: 'authorized_journal' as const, cloudAgentSessionId },
+    });
+
+    expect(
+      await fixture.stub.deleteHostedSession({
+        sessionID: fixture.sessionID,
+        request: journal(owner, 'cloud-other'),
+      })
+    ).toMatchObject({ ok: false, error: { code: 'source_conflict' } });
+    expect(
+      await fixture.stub.deleteHostedSession({
+        sessionID: fixture.sessionID,
+        request: journal(other, 'cloud-journal'),
+      })
+    ).toMatchObject({ ok: false, error: { code: 'creator_mismatch' } });
+
+    const localID = newSessionID();
+    const local = getSessionSyncDOStub(testEnv, { tenant: owner.tenant, sessionID: localID });
+    await local.register({
+      principal: owner,
+      sessionID: localID,
+      request: { version: 1, sourceID: crypto.randomUUID() },
+    });
+    expect(
+      await local.deleteHostedSession({
+        sessionID: localID,
+        request: journal(owner, 'cloud-journal'),
+      })
+    ).toMatchObject({ ok: false, error: { code: 'session_type_conflict' } });
+
+    // A hosted session without a Cloud Agent binding cannot serve an authorized journal delete.
+    const unbound = await precreated(owner);
+    expect(
+      await unbound.stub.deleteHostedSession({
+        sessionID: unbound.sessionID,
+        request: journal(owner, 'cloud-journal'),
+      })
+    ).toMatchObject({ ok: false, error: { code: 'source_conflict' } });
   });
 
   it('tombstones a hosted session on explicit delete and account erasure only', async () => {
@@ -1218,6 +1359,55 @@ describe('session type boundaries', () => {
     expect(await local.deleteSession({ principal, sessionID: localID })).toMatchObject({
       ok: true,
       value: { deleted: true },
+    });
+  });
+
+  it('answers a non-owner with the same ownership refusal on either delete path', async () => {
+    const organizationID = crypto.randomUUID();
+    const owner = member(`delete-owner-${crypto.randomUUID()}`, organizationID);
+    const other = member(`delete-other-${crypto.randomUUID()}`, organizationID);
+    const hostedFixture = await precreated(owner);
+
+    const localID = newSessionID();
+    const local = getSessionSyncDOStub(testEnv, { tenant: owner.tenant, sessionID: localID });
+    expect(
+      await local.register({
+        principal: owner,
+        sessionID: localID,
+        request: { version: 1, sourceID: crypto.randomUUID() },
+      })
+    ).toMatchObject({ ok: true });
+
+    // The public CLI route owns local sessions only. For a non-owner it must answer the ownership
+    // refusal, never disclose that the session is hosted.
+    const denied = await client(other).remove(hostedFixture.sessionID);
+    expect(denied.status).toBe(403);
+    expect(errorBodySchema.parse(await denied.json()).error.code).toBe('creator_mismatch');
+
+    // The broker route owns hosted sessions only, with the same ownership-first answer.
+    expect(
+      await local.deleteHostedSession({
+        sessionID: localID,
+        request: { version: 1, principal: other },
+      })
+    ).toMatchObject({ ok: false, error: { code: 'creator_mismatch' } });
+    expect(
+      await hostedFixture.stub.deleteSession({
+        principal: other,
+        sessionID: hostedFixture.sessionID,
+      })
+    ).toMatchObject({ ok: false, error: { code: 'creator_mismatch' } });
+
+    // Neither refusal changed the session type or deleted anything.
+    expect(
+      await hostedFixture.stub.getState({
+        principal: owner,
+        sessionID: hostedFixture.sessionID,
+      })
+    ).toMatchObject({ ok: true, value: { deleted: false } });
+    expect(await local.getState({ principal: owner, sessionID: localID })).toMatchObject({
+      ok: true,
+      value: { deleted: false },
     });
   });
 });

@@ -185,8 +185,8 @@ export class SessionSyncTenantDO extends DurableObject<Env> {
   /**
    * Replaces one created session's summary columns. A stale delivery cannot regress a newer
    * summary: a live update applies only when its `updated_at` is at least the stored value, and a
-   * tombstoned row never becomes live again. A delete only updates an existing row, so a repeated
-   * delete after cleanup removed the index entry cannot recreate a hidden row.
+   * tombstoned row never becomes live again. Only account erasure removes a row, so a deleted
+   * session's tombstone survives a delayed live delivery whose snapshot predates the delete.
    */
   async upsertSessionSummary(input: unknown): Promise<Result<null>> {
     const parsed = summaryUpsertInputSchema.safeParse(input);

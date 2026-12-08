@@ -36,8 +36,9 @@ export function key(meta: Meta, hash: string, attempt: string): string {
 }
 
 /**
- * Admits exactly one upload per hash. A second caller cannot refresh another
- * attempt's deadline, abort it, or PUT to its physical object key.
+ * Admits exactly one live upload per hash while a fenced attempt may still keep its own cleanup
+ * row. A second caller cannot refresh another attempt's deadline, abort it, or PUT to its physical
+ * object key.
  */
 export function begin(
   db: Db,
@@ -48,20 +49,45 @@ export function begin(
   producer?: HostedProducer
 ): Begin {
   const meta = writable(db, principal, sessionID, producer, 'beginBlob');
-  const row = db.select().from(blobs).where(eq(blobs.hash, ref.hash)).get();
-  if (row) {
-    if (row.bytes !== ref.bytes) {
+  const rows = db.select().from(blobs).where(eq(blobs.hash, ref.hash)).all();
+  const live = rows.find(row => row.state === 'ready' || row.state === 'unreferenced');
+  if (live) {
+    if (live.bytes !== ref.bytes) {
       raise('blob_hash_mismatch', 'The size differs from the stored blob with this hash', {
-        bytes: row.bytes,
+        bytes: live.bytes,
       });
     }
-    if (row.state === 'ready') return { status: 'ready' };
-    if (row.state === 'unreferenced') {
-      db.update(blobs)
-        .set({ deadline: now + LIMITS.unreferencedMs })
-        .where(eq(blobs.hash, ref.hash))
-        .run();
-      return { status: 'ready' };
+    if (live.state === 'ready') return { status: 'ready' };
+    db.update(blobs)
+      .set({ deadline: now + LIMITS.unreferencedMs })
+      .where(and(eq(blobs.hash, ref.hash), eq(blobs.attempt, live.attempt)))
+      .run();
+    return { status: 'ready' };
+  }
+  const pending = rows.find(row => row.state === 'pending');
+  if (pending) {
+    if (pending.bytes !== ref.bytes) {
+      raise('blob_hash_mismatch', 'The size differs from the stored blob with this hash', {
+        bytes: pending.bytes,
+      });
+    }
+    raise(
+      'upload_in_progress',
+      'Another upload or cleanup owns this hash; retry after its deadline',
+      { retryAt: Math.max(now, pending.deadline) + SWEEP_MARGIN_MS }
+    );
+  }
+  // A cleaning row the current producer epoch owned still holds the hash until its cleanup ends.
+  // A row fenced by a replaced epoch owns only its own R2 key, so a replacement producer can
+  // upload the same content again under a new attempt key.
+  const cleaning = rows.find(
+    row => row.state === 'cleaning' && row.producer_epoch >= meta.producer_epoch
+  );
+  if (cleaning) {
+    if (cleaning.bytes !== ref.bytes) {
+      raise('blob_hash_mismatch', 'The size differs from the stored blob with this hash', {
+        bytes: cleaning.bytes,
+      });
     }
     raise(
       'upload_in_progress',
@@ -69,9 +95,9 @@ export function begin(
       {
         // Cleanup can claim the row only after its deadline plus the margin.
         retryAt:
-          row.state === 'cleaning' && row.deadline <= now
-            ? Math.max(now + 5000, row.deadline + SWEEP_MARGIN_MS)
-            : Math.max(now, row.deadline) + SWEEP_MARGIN_MS,
+          cleaning.deadline <= now
+            ? Math.max(now + 5000, cleaning.deadline + SWEEP_MARGIN_MS)
+            : Math.max(now, cleaning.deadline) + SWEEP_MARGIN_MS,
       }
     );
   }
@@ -132,8 +158,12 @@ export function commit(
   producer?: HostedProducer
 ): BlobAck {
   const meta = live(db, principal, sessionID);
-  const row = db.select().from(blobs).where(eq(blobs.hash, ref.hash)).get();
-  if (!row || row.attempt !== attempt) {
+  const row = db
+    .select()
+    .from(blobs)
+    .where(and(eq(blobs.hash, ref.hash), eq(blobs.attempt, attempt)))
+    .get();
+  if (!row) {
     raise('upload_timeout', 'The upload attempt no longer owns its reservation', {
       hash: ref.hash,
     });

@@ -14,11 +14,15 @@ import { batch, newSessionID, personal, testEnv } from '../helpers';
 
 type Migrations = typeof sessionMigrations;
 
-/** The journal entries before this change's migration, with their own SQL. */
-function beforeLatest(journal: Migrations['journal'], migrations: Migrations) {
-  const latest = journal.entries.at(-1)?.idx ?? 0;
+/**
+ * The journal entries before the named migration, with their own SQL. Pinning the tag keeps a
+ * baseline test on the schema it was written for when later migrations are added.
+ */
+function migrationsBefore(journal: Migrations['journal'], migrations: Migrations, tag: string) {
+  const index = journal.entries.findIndex(entry => entry.tag === tag);
+  if (index < 0) throw new Error(`Unknown migration tag ${tag}`);
   return {
-    journal: { entries: journal.entries.slice(0, latest) },
+    journal: { entries: journal.entries.slice(0, index) },
     migrations: migrations.migrations,
   };
 }
@@ -38,7 +42,11 @@ describe('SessionSyncDO migration', () => {
 
     const result = await runInDurableObject(stub, async (instance, state) => {
       const db = drizzle(state.storage);
-      const journal = beforeLatest(sessionMigrations.journal, sessionMigrations);
+      const journal = migrationsBefore(
+        sessionMigrations.journal,
+        sessionMigrations,
+        '0006_strong_excalibur'
+      );
       await migrate(db, journal);
       db.run(sql`
         INSERT INTO session (
@@ -104,7 +112,11 @@ describe('SessionSyncTenantDO migration', () => {
       }
       db.run(sql`DROP TABLE IF EXISTS __drizzle_migrations`);
 
-      const journal = beforeLatest(tenantMigrations.journal, tenantMigrations);
+      const journal = migrationsBefore(
+        tenantMigrations.journal,
+        tenantMigrations,
+        '0003_high_frank_castle'
+      );
       await migrate(db, journal);
       expect(columns(db, 'created_sessions')).not.toContain('last_activity_at');
       db.run(sql`
@@ -147,6 +159,47 @@ describe('SessionSyncTenantDO migration', () => {
   });
 });
 
+describe('SessionSyncDO blob attempt upgrade', () => {
+  it('keeps an existing attempt row when the blob key becomes per attempt', async () => {
+    const principal = personal(`migrate-blob-${crypto.randomUUID()}`);
+    const sessionID = newSessionID();
+    const stub = getSessionSyncDOStub(testEnv, { tenant: principal.tenant, sessionID });
+    const hash = 'a'.repeat(64);
+
+    const result = await runInDurableObject(stub, async (_instance, state) => {
+      const db = drizzle(state.storage);
+      await migrate(
+        db,
+        migrationsBefore(sessionMigrations.journal, sessionMigrations, '0007_lonely_nemesis')
+      );
+      db.run(sql`
+        INSERT INTO blobs (hash, attempt, producer_epoch, bytes, state, deadline, created_at)
+        VALUES (${hash}, 'attempt-old', 1, 12, 'ready', 500, 100)
+      `);
+
+      await migrate(db, sessionMigrations);
+
+      expect(
+        db.get<{ attempt: string; bytes: number; producer_epoch: number; state: string }>(
+          sql`SELECT attempt, bytes, producer_epoch, state FROM blobs WHERE hash = ${hash}`
+        )
+      ).toMatchObject({ attempt: 'attempt-old', bytes: 12, producer_epoch: 1, state: 'ready' });
+      // Two attempts of the same hash can coexist, so a fenced attempt keeps its cleanup row
+      // while the replacement producer uploads the same content under a new key.
+      db.run(sql`
+        INSERT INTO blobs (hash, attempt, producer_epoch, bytes, state, deadline, created_at)
+        VALUES (${hash}, 'attempt-new', 2, 12, 'pending', 900, 200)
+      `);
+      expect(
+        db.get<{ count: number }>(sql`SELECT COUNT(*) AS count FROM blobs WHERE hash = ${hash}`)
+          ?.count
+      ).toBe(2);
+      return true;
+    });
+    expect(result).toBe(true);
+  });
+});
+
 describe('SessionSyncDO receipt tail upgrade', () => {
   it('initializes the run counter from the retained tail and keeps the bound after a write', async () => {
     const principal = personal(`migrate-tail-${crypto.randomUUID()}`);
@@ -156,7 +209,10 @@ describe('SessionSyncDO receipt tail upgrade', () => {
 
     const result = await runInDurableObject(stub, async (instance, state) => {
       const db = drizzle(state.storage);
-      await migrate(db, beforeLatest(sessionMigrations.journal, sessionMigrations));
+      await migrate(
+        db,
+        migrationsBefore(sessionMigrations.journal, sessionMigrations, '0006_strong_excalibur')
+      );
       db.run(sql`
         INSERT INTO session (
           key, session_id, tenant_type, tenant_id, creator_id, source_id, position, revision,

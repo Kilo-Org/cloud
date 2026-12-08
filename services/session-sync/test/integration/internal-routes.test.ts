@@ -150,6 +150,83 @@ describe('internal organization membership', () => {
     await expect(lookup.json()).resolves.toBeNull();
   });
 
+  it('skips the live membership check only for an authorized journal delete', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const organizationID = crypto.randomUUID();
+    const owner = member(`journal-route-${crypto.randomUUID()}`, organizationID);
+    const sessionID = newSessionID();
+    await getSessionSyncDOStub(testEnv, {
+      tenant: owner.tenant,
+      sessionID,
+    }).precreateHostedSession({
+      sessionID,
+      request: { version: 1, principal: owner, cloudAgentSessionId: 'cloud-journal' },
+    });
+    const check = vi.fn(async () => false);
+    const app = appFor(check);
+
+    // The default authority still refuses a membership that ended.
+    expect(
+      (
+        await call(
+          app,
+          'DELETE',
+          `/internal/sessions/${sessionID}`,
+          { version: 1, principal: owner },
+          await lifecycleHeaders()
+        )
+      ).status
+    ).toBe(403);
+    expect(check).toHaveBeenCalledTimes(1);
+
+    // The authorized journal entry proves the binding instead of a live membership.
+    const deleted = await call(
+      app,
+      'DELETE',
+      `/internal/sessions/${sessionID}`,
+      {
+        version: 1,
+        principal: owner,
+        cleanup: { mode: 'authorized_journal', cloudAgentSessionId: 'cloud-journal' },
+      },
+      await lifecycleHeaders()
+    );
+    expect(deleted.status).toBe(200);
+    await expect(deleted.json()).resolves.toMatchObject({ session: { deleted: true } });
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(
+      info.mock.calls
+        .map(args => String(args[0]))
+        .some(line => line.includes('session_sync_hosted_delete_authorized'))
+    ).toBe(true);
+
+    // A mismatched binding still fails closed.
+    const otherID = newSessionID();
+    await getSessionSyncDOStub(testEnv, {
+      tenant: owner.tenant,
+      sessionID: otherID,
+    }).precreateHostedSession({
+      sessionID: otherID,
+      request: { version: 1, principal: owner, cloudAgentSessionId: 'cloud-journal' },
+    });
+    expect(
+      (
+        await call(
+          app,
+          'DELETE',
+          `/internal/sessions/${otherID}`,
+          {
+            version: 1,
+            principal: owner,
+            cleanup: { mode: 'authorized_journal', cloudAgentSessionId: 'cloud-other' },
+          },
+          await lifecycleHeaders()
+        )
+      ).status
+    ).toBe(409);
+  });
+
   it('fails closed with a retryable error when the membership query is unavailable', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const organizationID = crypto.randomUUID();
@@ -166,6 +243,64 @@ describe('internal organization membership', () => {
     );
     expect(response.status).toBe(503);
     expect(response.headers.get('retry-after')).toBe('60');
+  });
+
+  it('reports an unavailable membership query on lookup as retryable, not absent', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const organizationID = crypto.randomUUID();
+    const memberPrincipal = member(`lookup-outage-${crypto.randomUUID()}`, organizationID);
+    const sessionID = newSessionID();
+    await getSessionSyncDOStub(testEnv, {
+      tenant: memberPrincipal.tenant,
+      sessionID,
+    }).precreateHostedSession({
+      sessionID,
+      request: { version: 1, principal: memberPrincipal, title: 'Org task' },
+    });
+
+    const app = appFor(async () => {
+      throw new Error('database unavailable');
+    });
+    const lookup = await call(
+      app,
+      'POST',
+      `/internal/users/${encodeURIComponent(memberPrincipal.userID)}/sessions/lookup`,
+      { version: 1, sessionID },
+      await summariesHeaders()
+    );
+    expect(lookup.status).toBe(503);
+    expect(lookup.headers.get('retry-after')).toBe('60');
+  });
+
+  it('answers a non-owner with the ownership refusal on the hosted delete route', async () => {
+    const organizationID = crypto.randomUUID();
+    const owner = member(`route-owner-${crypto.randomUUID()}`, organizationID);
+    const other = member(`route-other-${crypto.randomUUID()}`, organizationID);
+    const sessionID = newSessionID();
+    const stub = getSessionSyncDOStub(testEnv, { tenant: owner.tenant, sessionID });
+    await stub.register({
+      principal: owner,
+      sessionID,
+      request: { version: 1, sourceID: crypto.randomUUID() },
+    });
+
+    // A local session on the broker route must answer the ownership refusal, not the session type.
+    const app = appFor(async () => true);
+    const response = await call(
+      app,
+      'DELETE',
+      `/internal/sessions/${sessionID}`,
+      { version: 1, principal: other },
+      await lifecycleHeaders()
+    );
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({
+      error: { code: 'creator_mismatch' },
+    });
+    expect(await stub.getState({ principal: owner, sessionID })).toMatchObject({
+      ok: true,
+      value: { deleted: false },
+    });
   });
 });
 

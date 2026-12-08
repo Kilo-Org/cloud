@@ -99,9 +99,25 @@ export const hostedMetadataRequestSchema = z.strictObject({
 });
 export type HostedMetadataRequest = z.infer<typeof hostedMetadataRequestSchema>;
 
+/**
+ * Why the broker deletes a hosted session. `live` (the default) requires a live organization
+ * membership. `authorized_journal` serves a deletion that was authorized earlier, for example a
+ * worktree-deletion journal entry or an organization-member-removal cleanup: the membership may
+ * have ended since then, so the session object proves the exact binding instead.
+ */
+export const hostedDeleteCleanupSchema = z.discriminatedUnion('mode', [
+  z.strictObject({ mode: z.literal('live') }),
+  z.strictObject({
+    mode: z.literal('authorized_journal'),
+    cloudAgentSessionId: z.string().min(1).max(256),
+  }),
+]);
+export type HostedDeleteCleanup = z.infer<typeof hostedDeleteCleanupSchema>;
+
 export const hostedDeleteRequestSchema = z.strictObject({
   version: z.literal(1),
   principal: sessionSyncPrincipalSchema,
+  cleanup: hostedDeleteCleanupSchema.optional(),
 });
 export type HostedDeleteRequest = z.infer<typeof hostedDeleteRequestSchema>;
 

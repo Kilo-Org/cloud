@@ -10,7 +10,12 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { app } from '../../src/app';
 import { session } from '../../src/db/sqlite-schema';
 import { createdSessions } from '../../src/db/tenant-sqlite-schema';
-import { getSessionSyncDOStub, RETENTION_MS, SUMMARY_RETRY_MS } from '../../src/dos/SessionSyncDO';
+import {
+  getSessionSyncDOStub,
+  RETENTION_MS,
+  SUMMARY_ACTIVITY_MS,
+  SUMMARY_RETRY_MS,
+} from '../../src/dos/SessionSyncDO';
 import { getTenantStub } from '../../src/dos/SessionSyncTenantDO';
 import type { Env } from '../../src/env';
 import type { Principal } from '../../src/protocol';
@@ -638,7 +643,156 @@ describe('summary delivery guarantees', () => {
     });
   });
 
-  it('removes the title from both stores and never recreates a removed index row', async () => {
+  it('keeps a newer pending activity when an older delivery succeeds', async () => {
+    const principal = personal(`summary-race-${crypto.randomUUID()}`);
+    const fixture = await hosted(principal, 'Race title');
+    const stub = getSessionSyncDOStub(testEnv, {
+      tenant: principal.tenant,
+      sessionID: fixture.sessionID,
+    });
+    const tenantStub = getTenantStub(testEnv, { type: 'user', id: principal.userID });
+    const sourceID = crypto.randomUUID();
+    await stub.register(
+      { principal, sessionID: fixture.sessionID, request: { version: 1, sourceID } },
+      { allocationID: ALLOCATION, producerEpoch: 1 }
+    );
+
+    const outcome = await runInDurableObject(stub, async (instance, state) => {
+      const exposed = instance as unknown as { env: Env };
+      const namespace = exposed.env.SESSION_SYNC_TENANT_DO;
+      let release!: () => void;
+      const held = new Promise<void>(resolve => (release = resolve));
+      let entered!: () => void;
+      const started = new Promise<void>(resolve => (entered = resolve));
+      let hold = true;
+      exposed.env = {
+        ...exposed.env,
+        SESSION_SYNC_TENANT_DO: {
+          idFromName: namespace.idFromName.bind(namespace),
+          get: (id: DurableObjectId) => ({
+            reserve: (input: unknown) => namespace.get(id).reserve(input),
+            release: (input: unknown) => namespace.get(id).release(input),
+            trackCreatedSession: (input: unknown) => namespace.get(id).trackCreatedSession(input),
+            forgetCreatedSession: (input: unknown) => namespace.get(id).forgetCreatedSession(input),
+            upsertSessionSummary: async (input: unknown) => {
+              if (hold) {
+                hold = false;
+                entered();
+                await held;
+              }
+              return namespace.get(id).upsertSessionSummary(input);
+            },
+          }),
+        } as unknown as Env['SESSION_SYNC_TENANT_DO'],
+      };
+
+      const producer = { allocationID: ALLOCATION, producerEpoch: 1 };
+      // The first activity publish waits on the tenant RPC.
+      const firstPublish = instance.applyBatch(
+        {
+          principal,
+          sessionID: fixture.sessionID,
+          body: JSON.stringify(
+            batch(sourceID, 0, 1, [{ op: 'put', kind: 'message', id: 'm1', value: 'one' }])
+          ),
+        },
+        producer
+      );
+      await started;
+      // A newer activity lands inside the coalescing window and only records a due time.
+      const second = await instance.applyBatch(
+        {
+          principal,
+          sessionID: fixture.sessionID,
+          body: JSON.stringify(
+            batch(sourceID, 1, 2, [{ op: 'put', kind: 'message', id: 'm2', value: 'two' }])
+          ),
+        },
+        producer
+      );
+      release();
+      const first = await firstPublish;
+      return { first, second, due: await state.storage.get<number>('summaryDueAt') };
+    });
+    expect(outcome.first).toMatchObject({ ok: true });
+    const second = outcome.second;
+    if (!second.ok) throw new Error(second.error.code);
+    const finalActivityAt = second.value.committedAt;
+
+    // The older successful delivery must not clear the newer intent.
+    const due = outcome.due;
+    if (due === undefined) throw new Error('Expected a recorded summary retry');
+    expect(due).toBeGreaterThanOrEqual(finalActivityAt + SUMMARY_ACTIVITY_MS);
+
+    await runInDurableObject(stub, async instance => {
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(due);
+      try {
+        await instance.alarm();
+      } finally {
+        clock.mockRestore();
+      }
+    });
+    expect(await tenantStub.lookupSession({ sessionID: fixture.sessionID })).toMatchObject({
+      ok: true,
+      value: { lastActivityAt: finalActivityAt },
+    });
+  });
+
+  it('moves a failed alarm delivery to a future deadline', async () => {
+    const principal = personal(`summary-backoff-${crypto.randomUUID()}`);
+    const fixture = await hosted(principal, 'Backoff title');
+    const stub = getSessionSyncDOStub(testEnv, {
+      tenant: principal.tenant,
+      sessionID: fixture.sessionID,
+    });
+    await runInDurableObject(stub, instance => {
+      const exposed = instance as unknown as { env: Env };
+      const namespace = exposed.env.SESSION_SYNC_TENANT_DO;
+      exposed.env = {
+        ...exposed.env,
+        SESSION_SYNC_TENANT_DO: {
+          idFromName: namespace.idFromName.bind(namespace),
+          get: () => ({
+            upsertSessionSummary: async () => ({
+              ok: false,
+              error: { code: 'tenant_unavailable', message: 'Synthetic summary failure' },
+            }),
+          }),
+        } as unknown as Env['SESSION_SYNC_TENANT_DO'],
+      };
+    });
+
+    // A forced rename fails once and records a retry in the future.
+    expect(
+      await stub.updateHostedMetadata({
+        sessionID: fixture.sessionID,
+        request: { version: 1, principal, title: 'Renamed' },
+      })
+    ).toMatchObject({ ok: true });
+    const due = await runInDurableObject(stub, (_instance, state) =>
+      state.storage.get<number>('summaryDueAt')
+    );
+    if (due === undefined) throw new Error('Expected a recorded retry');
+
+    // The alarm retry fails again; its expired deadline must move to a future retry.
+    const retryAt = due + 1;
+    const next = await runInDurableObject(stub, async (instance, state) => {
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(retryAt);
+      try {
+        await instance.alarm();
+      } finally {
+        clock.mockRestore();
+      }
+      return {
+        due: await state.storage.get<number>('summaryDueAt'),
+        alarm: await state.storage.getAlarm(),
+      };
+    });
+    expect(next.due).toBe(retryAt + SUMMARY_RETRY_MS);
+    expect(next.alarm).toBe(retryAt + SUMMARY_RETRY_MS);
+  });
+
+  it('removes the title from both stores and never revives a deleted index entry', async () => {
     const principal = personal(`summary-title-scrub-${crypto.randomUUID()}`);
     const fixture = await hosted(principal, 'Secret title');
     const tenantStub = getTenantStub(testEnv, { type: 'user', id: principal.userID });
@@ -662,7 +816,41 @@ describe('summary delivery guarantees', () => {
       value: null,
     });
 
-    // A repeated delete must not insert a new hidden index row.
+    // The index keeps the title-free tombstone. That row is the durable record which stops a
+    // delayed live delivery, whose snapshot predates the delete, from recreating an entry.
+    await runInDurableObject(tenantStub, (_instance, state) => {
+      expect(
+        drizzle(state.storage)
+          .select()
+          .from(createdSessions)
+          .where(eq(createdSessions.session_id, fixture.sessionID))
+          .get()
+      ).toMatchObject({ title: null, deleted_at: expect.any(Number) });
+    });
+
+    // A titled live summary delivered after the delete cannot revive the entry.
+    expect(
+      await tenantStub.upsertSessionSummary({
+        principal,
+        sessionID: fixture.sessionID,
+        summary: summaryFields('Secret title', Date.now(), null),
+      })
+    ).toMatchObject({ ok: true });
+    expect(await tenantStub.lookupSession({ sessionID: fixture.sessionID })).toEqual({
+      ok: true,
+      value: null,
+    });
+    await runInDurableObject(tenantStub, (_instance, state) => {
+      expect(
+        drizzle(state.storage)
+          .select()
+          .from(createdSessions)
+          .where(eq(createdSessions.session_id, fixture.sessionID))
+          .get()
+      ).toMatchObject({ title: null, deleted_at: expect.any(Number) });
+    });
+
+    // A repeated delete must not insert a second hidden index row.
     expect(
       await stub.deleteHostedSession({
         sessionID: fixture.sessionID,
@@ -675,8 +863,8 @@ describe('summary delivery guarantees', () => {
           .select()
           .from(createdSessions)
           .where(eq(createdSessions.session_id, fixture.sessionID))
-          .get()
-      ).toBeUndefined();
+          .all()
+      ).toHaveLength(1);
     });
 
     // A tombstoned index row also carries no title.

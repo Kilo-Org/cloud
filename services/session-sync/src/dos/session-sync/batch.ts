@@ -1,4 +1,4 @@
-import { asc, and, eq } from 'drizzle-orm';
+import { asc, and, eq, inArray } from 'drizzle-orm';
 
 import { blobs, entities, receipts } from '../../db/sqlite-schema';
 import { LIMITS, utf8Bytes, type BatchRequest, type Principal, type Receipt } from '../../protocol';
@@ -77,8 +77,14 @@ export function apply(
       'value' | 'blob_hash' | 'blob_bytes' | 'inline_bytes'
     >;
     if ('blob' in change) {
-      const blob = db.select().from(blobs).where(eq(blobs.hash, change.blob.hash)).get();
-      if (!blob || (blob.state !== 'ready' && blob.state !== 'unreferenced')) {
+      const blob = db
+        .select()
+        .from(blobs)
+        .where(
+          and(eq(blobs.hash, change.blob.hash), inArray(blobs.state, ['ready', 'unreferenced']))
+        )
+        .get();
+      if (!blob) {
         raise('blob_missing', 'Upload the blob before referencing it', { hash: change.blob.hash });
       }
       if (blob.bytes !== change.blob.bytes) {
@@ -120,7 +126,7 @@ export function apply(
         state: referenced ? 'ready' : 'unreferenced',
         deadline: now,
       })
-      .where(eq(blobs.hash, hash))
+      .where(and(eq(blobs.hash, hash), inArray(blobs.state, ['ready', 'unreferenced'])))
       .run();
   }
 

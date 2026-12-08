@@ -293,6 +293,126 @@ Event Service ticket. It also checks that the local stack refuses a hosted issue
 the old test bearer and the raw-signing route. Run the smoke test on an isolated
 machine with outbound network access blocked.
 
+#### Production-mode web server for server Sentry QA
+
+`next dev` returns from `initServerSentry` before it registers `beforeSend`, so the
+server Sentry policy can only be exercised by a production-mode server
+(`next build` and `next start`). The same local stack then serves the interactive
+UTS browser session when the server opts in with `STS_LOCAL_IDENTITY_ENABLED=true`:
+the flag lets a non-development process present the loopback workload identity in
+`.wrangler/dev-auth`, and it never applies with `VERCEL` set or for another issuer.
+Point `NEXT_PUBLIC_SENTRY_DSN` at a local envelope sink to read the envelopes that
+`beforeSend` keeps; a dropped event sends none.
+
+1. Start the local stack with the UTS browser sign-in selected on the development
+   server. The development server otherwise signs in through the retired NextAuth
+   path, which does not create the interactive UTS session. The UTS browser cookies
+   belong to `localhost` and work on every `localhost` port later:
+
+   ```bash
+   printf 'UTS_BROWSER_SESSIONS=on\nEMAIL_SIGNUPS_ENABLED=true\n' >> apps/web/.env.development.local
+   pnpm dev:start
+   ```
+
+   `EMAIL_SIGNUPS_ENABLED=true` is needed only for a new address; local email
+   sign-up is off by default.
+
+   Open `http://localhost:<web port>/users/sign_in?uts=1&callbackPath=/` and sign
+   in at the local UTS. A new address gets the create card, which makes the local
+   account. The local UTS records the sign-in email instead of sending it; read the
+   newest message with its link and code:
+
+   ```bash
+   curl -H "Authorization: Bearer $(cat .wrangler/dev-auth/uts.fixture-handoff)" \
+     'http://localhost:8800/__dev/mail?to=<address>'
+   ```
+
+   After the redirect, `GET /api/auth/uts/session` on the development server answers
+   `{"status":"signed_in","family":"uts",...}`.
+
+   The local UTS resolves the Web sign-in at `http://localhost:3000`. A worktree
+   whose web port is different needs that loopback origin; forward it while the
+   development stack signs in, for example `127.0.0.1:3000` to the reported web
+   port.
+
+2. Start an envelope sink in another terminal. It answers every Sentry request and
+   prints the envelope body:
+
+   ```js
+   // sentry-envelope-sink.mjs
+   import { createServer } from 'node:http';
+
+   createServer((request, response) => {
+     const chunks = [];
+     request.on('data', chunk => chunks.push(chunk));
+     request.on('end', () => {
+       console.log(`--- ${request.method} ${request.url}\n${Buffer.concat(chunks).toString('utf8')}`);
+       response.writeHead(200, { 'content-type': 'application/json' });
+       response.end('{"id":"local-envelope"}');
+     });
+   }).listen(9000, '127.0.0.1');
+   ```
+
+   ```bash
+   node sentry-envelope-sink.mjs
+   ```
+
+3. Stop the development stack, then build with the sink's DSN. Next inlines
+   `NEXT_PUBLIC_SENTRY_DSN` at build time, so the build must carry it. A production
+   build also needs a non-empty `NEXT_PUBLIC_POSTHOG_KEY`, because the PostHog
+   client is constructed outside development, and the two client service URLs from
+   `apps/web/.env.development.local`, which development loads but a production
+   build does not. Copy those two values from the file; the example below shows a
+   zero-offset stack:
+
+   ```bash
+   pnpm dev:stop
+   NEXT_PUBLIC_SENTRY_DSN=http://local@127.0.0.1:9000/1 \
+     NEXT_PUBLIC_POSTHOG_KEY=phc_local_qa_build \
+     NEXT_PUBLIC_KILO_CHAT_URL=http://localhost:8808 \
+     NEXT_PUBLIC_EVENT_SERVICE_URL=ws://localhost:8809 \
+     pnpm --filter web build
+   ```
+
+4. Start only the identity stack and the app's infrastructure, then the production
+   server. `pnpm dev:start` created the `.env.local` symlink in `apps/web` that
+   `next start` loads. Keep the PostHog placeholder, which the server also reads
+   when it builds that client:
+
+   ```bash
+   KILO_PORT_OFFSET=auto pnpm dev:start local-auth postgres redis redis-http
+   cd apps/web
+   env STS_URL=http://localhost:8825 \
+     UTS_BROWSER_SESSIONS=on \
+     STS_LOCAL_IDENTITY_ENABLED=true \
+     STS_LOCAL_IDENTITY_FILE=../../.wrangler/dev-auth/web.identity \
+     STS_LOCAL_WORKLOAD=web \
+     NEXT_PUBLIC_POSTHOG_KEY=phc_local_qa_build \
+     APP_URL_OVERRIDE=http://localhost:3001 \
+     pnpm exec next start -p 3001
+   ```
+
+   `APP_URL_OVERRIDE` names this local origin. Without it a production process
+   takes the hosted app URL, selects the `__Host-` cookie names, and refuses the
+   development server's unprefixed browser cookies.
+
+5. Send the cookies from step 1 to the production server and read the session:
+
+   ```bash
+   curl -s -b '<cookie header from the development browser>' \
+     http://localhost:3001/api/auth/uts/session
+   ```
+
+   The answer is `{"status":"signed_in","family":"uts",...}`. Without the flag the
+   same request answers 503 `{"status":"unavailable"}` before any UTS or STS
+   request, and the STS and UTS logs receive none.
+
+6. Exercise the flow and read the sink. An event kept by `beforeSend` prints its
+   envelope; a dropped event prints nothing.
+
+Restore the development server with `pnpm dev:stop` and `pnpm dev:start` when the
+production server is no longer needed.
+
 To stop all services:
 
 ```bash

@@ -38,6 +38,16 @@ const STEP_LABEL_KEYS = {
 } satisfies Record<string, string>;
 
 /**
+ * The GitHub installation-token denial: the control plane's sentence, and the
+ * catalog key it resolves to. A first send can fail with it before a
+ * preparation row exists, so the failed-message footer names the same copy.
+ */
+const GITHUB_CREDENTIAL_DENIAL_TEXT =
+  'GitHub did not issue a repository credential. Try again shortly';
+export const GITHUB_CREDENTIAL_DENIAL_KEY =
+  'agentChat.preparation.errorGithubInstallationTokenRejected';
+
+/**
  * The control plane's own English sentences, keyed without their trailing
  * ellipsis or period: the same phase detail arrives both ways (`Cloning
  * repository...` from the wrapper, `Cloning repository` from the route step).
@@ -73,8 +83,7 @@ const MESSAGE_KEYS = {
   'Importing session': 'agentChat.newSession.importingSession',
   'Warm workspace reused': 'agentChat.preparation.detailWarmWorkspaceReused',
   'Session restore incomplete': 'agentChat.preparation.stepRestoreIncomplete',
-  'GitHub did not issue a repository credential. Try again shortly':
-    'agentChat.preparation.errorGithubInstallationTokenRejected',
+  [GITHUB_CREDENTIAL_DENIAL_TEXT]: GITHUB_CREDENTIAL_DENIAL_KEY,
   'Preparation did not complete': 'agentChat.preparation.errorPreparationDidNotComplete',
 } satisfies Record<string, string>;
 
@@ -87,7 +96,7 @@ const ERROR_KEYS = {
   preparation_timeout: 'agentChat.preparation.errorPreparationTimeout',
   workspace_setup_failed: 'agentChat.preparation.errorWorkspaceSetupFailed',
   credential_upgrade_required: 'agentChat.preparation.errorCredentialUpgradeRequired',
-  github_installation_token_rejected: 'agentChat.preparation.errorGithubInstallationTokenRejected',
+  github_installation_token_rejected: GITHUB_CREDENTIAL_DENIAL_KEY,
   // No copy of its own yet: a new key needs all 87 catalogs. It reads like a workspace failure.
   repository_access_failed: 'agentChat.preparation.errorWorkspaceSetupFailed',
   agent_unavailable: 'agentChat.preparation.errorAgentUnavailable',
@@ -158,6 +167,24 @@ function lookup<V>(dictionary: Readonly<Record<string, V>>, key: string): V | un
   return Object.hasOwn(dictionary, key)
     ? (dictionary as Readonly<Record<string, V | undefined>>)[key]
     : undefined;
+}
+
+/**
+ * Whether a preparation failure value is the GitHub installation-token denial:
+ * its reason code, or the control plane's sentence with or without its full
+ * stop. A first send can fail with the sentence before a preparation row
+ * exists, and the failed-message footer names the same copy.
+ */
+export function isGithubCredentialDenial(value: string | undefined): boolean {
+  const trimmed = value?.trim() ?? '';
+  if (trimmed.length === 0) {
+    return false;
+  }
+  const text = trimmed.replace(/[.…]+$/u, '');
+  return (
+    lookup(ERROR_KEYS, text) === GITHUB_CREDENTIAL_DENIAL_KEY ||
+    lookup(MESSAGE_KEYS, text) === GITHUB_CREDENTIAL_DENIAL_KEY
+  );
 }
 
 function localizedNumber(value: string): string {

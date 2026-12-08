@@ -154,6 +154,47 @@ describe('selectMessageFailure', () => {
       expect(result?.canCopy).toBe(true);
     });
 
+    it('names a GitHub credential denial on a first send, before any preparation row exists', () => {
+      const copy = 'GitHub did not issue a repository credential. Try again shortly.';
+      for (const error of [copy, copy.replace(/\.$/u, '')]) {
+        const result = selectMessageFailure({
+          info: userInfo(),
+          deliveryState: { status: 'failed', error, reason: 'execution' },
+        });
+        expect(result?.detailKey, error).toBe(
+          'agentChat.preparation.errorGithubInstallationTokenRejected'
+        );
+        expect(result?.detail, error).toBe(copy);
+        // The denial is transient, so the failed turn keeps both actions.
+        expect(result?.canRetry, error).toBe(true);
+        expect(result?.canCopy, error).toBe(true);
+      }
+    });
+
+    it('keeps the generic run-failure line for another execution error', () => {
+      const result = selectMessageFailure({
+        info: userInfo(),
+        deliveryState: { status: 'failed', error: 'The sandbox was lost', reason: 'execution' },
+      });
+      expect(result?.detailKey).toBe('agentChat.messageFailure.deliveryExecution');
+      expect(result?.detail).toBe('The agent could not run this message.');
+    });
+
+    it('leaves the denial to a failed preparation row that already states it', () => {
+      const result = selectMessageFailure({
+        info: userInfo(),
+        deliveryState: {
+          status: 'failed',
+          error: 'GitHub did not issue a repository credential. Try again shortly.',
+          reason: 'execution',
+        },
+        preparationStatesGithubCredentialDenial: true,
+      });
+      expect(result?.detailKey).toBe('agentChat.messageFailure.deliveryExecution');
+      expect(result?.detail).toBe('The agent could not run this message.');
+      expect(result?.canRetry).toBe(true);
+    });
+
     it('states the balance that refused the send, with Add credits and no Retry', () => {
       const result = selectMessageFailure({
         info: userInfo(),

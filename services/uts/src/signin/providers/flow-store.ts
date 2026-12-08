@@ -229,11 +229,11 @@ export async function startFlow(
   // preflight answered only for its own start check, never into this row.
   await tx.execute(sql`
     insert into ${f} (${col(f.stateHash)}, ${col(f.provider)}, ${col(f.binderHash)}, ${col(f.intent)},
-      ${col(f.linkSessionId)}, ${col(f.gatePassId)}, ${col(f.ssoConnectionId)},
+      ${col(f.linkSessionId)}, ${col(f.gatePassId)},
       ${col(f.workosConnectionId)}, ${col(f.workosOrganizationId)}, ${col(f.appOrganizationId)},
       ${col(f.selectedSsoActivation)}, ${col(f.returnTo)}, ${col(f.expiresAt)})
     values (${bytes(input.stateHash)}, ${input.provider}, ${bytes(input.binderHash)}, ${input.intent.kind},
-      ${sessionId}, ${gatePassId}, ${null}, ${connection?.workosConnectionId ?? null},
+      ${sessionId}, ${gatePassId}, ${connection?.workosConnectionId ?? null},
       ${connection?.workosOrganizationId ?? null}, ${connection?.appOrganizationId ?? null},
       ${null}, ${input.returnTo}, now() + interval '10 minutes')
   `);

@@ -138,6 +138,8 @@ describe('the attribution UTS arm', () => {
       credential: 'uts',
       kiloUserId: USER_ID,
       organizationId: ORGANIZATION_ID,
+      amr: undefined,
+      interactive: true,
     });
     expect(claims === undefined ? [] : 'apiTokenPepper' in claims).toBe(false);
   });
@@ -296,6 +298,41 @@ describe('the attribution UTS arm', () => {
     );
 
     expect(status).toBe(403);
+    expect(calls).toBe(0);
+  });
+
+  it('refuses a caller whose organization requires SSO without caching the answer', async () => {
+    const fixture = await createUtsFixture();
+    const { response, status, calls } = await call(
+      fixture,
+      'identityRead',
+      await readToken(fixture),
+      async () => ({ admitted: false, refusal: 'sso_required' })
+    );
+
+    expect(status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({
+      success: false,
+      error: 'sso_required',
+    });
+    expect(calls).toBe(0);
+  });
+
+  it('answers a retryable, uncached 503 while the account check is unavailable', async () => {
+    const fixture = await createUtsFixture();
+    const { response, status, calls } = await call(
+      fixture,
+      'identityRead',
+      await readToken(fixture),
+      async () => {
+        throw new Error('account check unavailable');
+      }
+    );
+
+    expect(status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('5');
+    expect(response.headers.get('cache-control')).toBe('no-store');
     expect(calls).toBe(0);
   });
 });

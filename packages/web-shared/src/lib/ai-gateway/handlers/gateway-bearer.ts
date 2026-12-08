@@ -7,6 +7,7 @@ import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token'
 import { ORGANIZATION_BOT_ID } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
+import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import { ipAddress } from '@vercel/functions';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
@@ -35,9 +36,20 @@ type RefusedAuth = {
 
 export type GatewayBearer =
   | { kind: 'legacy' }
-  | { kind: 'uts'; subject: string; boundOrganizationId?: string }
+  | {
+      kind: 'uts';
+      subject: string;
+      boundOrganizationId?: string;
+      /** Present on an interactive user token: the organization's live SSO policy decides it. */
+      interactiveSso?: { amr: readonly string[] | undefined };
+    }
   | { kind: 'uts-org-bot'; organizationId: string }
-  | { kind: 'uts-cimd'; subject: string; organizationId: string | null }
+  | {
+      kind: 'uts-cimd';
+      subject: string;
+      organizationId: string | null;
+      interactiveSso?: { amr: readonly string[] | undefined };
+    }
   | { kind: 'uts-watch'; subject: string; organizationId: string }
   | { kind: 'uts-ci-bot'; subject: string; organizationId: string }
   | ({ kind: 'uts-bot' } & GatewayBotLink)
@@ -144,7 +156,8 @@ async function getGatewayUtsAccount(
   subject: string,
   organizationId: string | undefined,
   botRefusal?: { error: string; reason: string },
-  organizationService = false
+  organizationService = false,
+  interactiveSso?: { amr: readonly string[] | undefined }
 ) {
   try {
     const user = await findUserById(subject, readDb);
@@ -176,6 +189,17 @@ async function getGatewayUtsAccount(
         !(await hasEffectiveOrganizationAccess(readDb, { kiloUserId: subject, organizationId }))
       ) {
         return refuse({ status: 403, error: 'org_mismatch', reason: 'organization_membership' });
+      }
+      // An interactive user token answers to the organization's live SSO policy; a workload or
+      // bot token carries no `interactiveSso` and keeps its grant-based admission.
+      if (
+        interactiveSso !== undefined &&
+        !(await admitsInteractiveOrganizationCredential(readDb, {
+          organizationId,
+          amr: interactiveSso.amr,
+        }))
+      ) {
+        return refuse({ status: 403, error: 'access_denied', reason: 'sso_required' });
       }
     }
     return {
@@ -320,7 +344,13 @@ async function authorizePresentedBearer(
     if (requested !== null && requested.toLowerCase() !== organizationId) {
       return refuse({ status: 403, error: 'org_mismatch', reason: 'org_in_token' });
     }
-    return getGatewayUtsAccount(bearer.subject, organizationId);
+    return getGatewayUtsAccount(
+      bearer.subject,
+      organizationId,
+      undefined,
+      false,
+      bearer.interactiveSso
+    );
   }
   if (bearer.kind === 'uts-org-bot') {
     const requested = headers.get(ORGANIZATION_ID_HEADER);
@@ -335,7 +365,13 @@ async function authorizePresentedBearer(
     if (bound !== undefined && requested?.toLowerCase() !== bound) {
       return refuse({ status: 403, error: 'org_mismatch', reason: 'org_in_token' });
     }
-    return getGatewayUtsAccount(bearer.subject, bound ?? requested);
+    return getGatewayUtsAccount(
+      bearer.subject,
+      bound ?? requested,
+      undefined,
+      false,
+      bearer.interactiveSso
+    );
   }
   const auth = await getUserFromAuth({ ...LEGACY_AUTH, requestHeaders: headers });
   if (!auth.user) {

@@ -40,6 +40,9 @@ export type HonoContext = {
     token_pepper: string | null | undefined;
     // Which credential admitted the request: the legacy Kilo JWT, or a verified UTS token.
     credential_kind: 'legacy' | 'uts';
+    // The verified UTS grant's sign-in record and whether it is an interactive user token.
+    uts_amr?: readonly string[] | undefined;
+    uts_interactive?: boolean;
     // The UTS contract of the route, named before the bearer middleware runs. A route without one
     // is served by the legacy credential only.
     uts_route?: AttributionUserRoute;

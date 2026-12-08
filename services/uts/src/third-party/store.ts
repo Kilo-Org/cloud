@@ -7,19 +7,16 @@ import { and, desc, eq, gt, isNotNull, sql } from 'drizzle-orm';
 import {
   IdentityStoreError,
   type IdentityStore,
+  type UtsDb,
   type WaitUntil,
   withIdentityStore,
 } from '../db/client';
-import {
-  accounts,
-  browserSessions,
-  orgMemberships,
-  thirdPartyClients,
-  thirdPartyConsents,
-} from '../db/schema';
+import { accounts, browserSessions, thirdPartyClients, thirdPartyConsents } from '../db/schema';
 import type { FeedEntry } from '../revocation/entries';
+import type { OrgsDirectory, SsoAuthority } from '../sso-authority/ports';
+import { orgsListOf } from '../sso-authority/ports';
 import { selectedOrgSsoFromBrowser } from '../subjects/selected-sso';
-import { grantConsent, withdrawConsent } from './consent-store';
+import { consentOrgAllowed, grantConsent, withdrawConsent } from './consent-store';
 import type { ClientMetadata } from './metadata';
 
 /** A cached third-party client that may authorize. */
@@ -104,11 +101,15 @@ export type ThirdPartyStore = {
   saveClient(input: SaveClientInput): Promise<CachedClient>;
   /** Moves the cache time of a document its host revalidated with `304`. */
   extendClient(clientId: string, cacheSeconds: number): Promise<void>;
-  /** Active memberships and the most recent active organization consent for this client. */
+  /**
+   * The account's organizations, each with its name, and the most recent active organization
+   * consent for this client. The list is the live Web answer; `retry` throws a retryable store
+   * error so the page shows its try-again state.
+   */
   consentOrganizations(
     accountId: string,
     clientId: string
-  ): Promise<{ id: string; lastConsented: boolean }[]>;
+  ): Promise<{ id: string; name: string; lastConsented: boolean }[]>;
   /** The active consent of the account that covers every scope, or null. */
   findConsent(input: FindConsentInput): Promise<string | null>;
   grantConsent(input: GrantConsentInput): Promise<GrantConsentResult>;
@@ -173,8 +174,27 @@ function cachedClient(
   };
 }
 
+/** The live proof a session carries, read before the grant's transaction. */
+async function sessionProofOf(db: UtsDb, tokenHash: Uint8Array) {
+  const [session] = await db
+    .select({
+      accountId: browserSessions.accountId,
+      ssoConnectionId: browserSessions.ssoConnectionId,
+      ssoOrganizationId: browserSessions.ssoOrganizationId,
+    })
+    .from(browserSessions)
+    .where(
+      and(sql`${browserSessions.tokenHash} = ${tokenHash}`, eq(browserSessions.status, 'active'))
+    );
+  return session;
+}
+
 /** Every third-party statement over one identity-store connection. */
-export function identityStoreThirdParty(store: IdentityStore): ThirdPartyStore {
+export function identityStoreThirdParty(
+  store: IdentityStore,
+  orgs: OrgsDirectory | null,
+  sso: SsoAuthority | null
+): ThirdPartyStore {
   return {
     async readClient(clientId) {
       return store.drizzle(async db => {
@@ -282,8 +302,18 @@ export function identityStoreThirdParty(store: IdentityStore): ThirdPartyStore {
     },
 
     async consentOrganizations(accountId, clientId) {
-      return store.drizzle(db => {
-        const lastOrganization = db
+      const unavailable = () =>
+        new IdentityStoreError('retryable', {
+          sqlState: '40001',
+          constraint: undefined,
+          table: undefined,
+          systemCode: undefined,
+        });
+      if (orgs === null) throw unavailable();
+      const listed = orgsListOf(await orgs({ appUserId: accountId }));
+      if (listed.kind !== 'ok') throw unavailable();
+      const lastOrganization = await store.drizzle(db =>
+        db
           .select({ id: thirdPartyConsents.orgId })
           .from(thirdPartyConsents)
           .where(
@@ -295,19 +325,28 @@ export function identityStoreThirdParty(store: IdentityStore): ThirdPartyStore {
             )
           )
           .orderBy(desc(thirdPartyConsents.grantedAt), desc(thirdPartyConsents.id))
-          .limit(1);
-        return db
-          .select({
-            id: orgMemberships.orgId,
-            lastConsented: sql<boolean>`coalesce(${orgMemberships.orgId} = (${lastOrganization}), false)`,
-          })
-          .from(orgMemberships)
-          .where(and(eq(orgMemberships.accountId, accountId), eq(orgMemberships.status, 'active')))
-          .orderBy(orgMemberships.orgId);
-      });
+          .limit(1)
+          .then(rows => rows[0]?.id ?? null)
+      );
+      return listed.organizations.map(organization => ({
+        id: organization.id,
+        name: organization.name,
+        lastConsented: organization.id === lastOrganization,
+      }));
     },
 
-    grantConsent: input => store.transaction(tx => grantConsent(tx, input)),
+    grantConsent: async input => {
+      const session = await store.drizzle(db => sessionProofOf(db, input.sessionTokenHash));
+      const orgAllowed = await consentOrgAllowed(orgs, sso, {
+        orgId: input.orgId,
+        accountId: session?.accountId ?? null,
+        proof: {
+          ssoConnectionId: session?.ssoConnectionId ?? null,
+          ssoOrganizationId: session?.ssoOrganizationId ?? null,
+        },
+      });
+      return await store.transaction(tx => grantConsent(tx, input, orgAllowed));
+    },
 
     async listConsents(sessionTokenHash) {
       return store.drizzle(async db => {
@@ -364,7 +403,14 @@ export function identityStoreThirdParty(store: IdentityStore): ThirdPartyStore {
 }
 
 /** Each call opens one identity-store connection for its work and closes it in the background. */
-export function thirdPartyAccess(connectionString: string, context: WaitUntil): ThirdPartyAccess {
+export function thirdPartyAccess(
+  connectionString: string,
+  context: WaitUntil,
+  orgs: OrgsDirectory | null,
+  sso: SsoAuthority | null
+): ThirdPartyAccess {
   return work =>
-    withIdentityStore(connectionString, context, store => work(identityStoreThirdParty(store)));
+    withIdentityStore(connectionString, context, store =>
+      work(identityStoreThirdParty(store, orgs, sso))
+    );
 }

@@ -358,6 +358,34 @@
       "when": 1796709413413,
       "tag": "0050_secret_crud_confirmations_access",
       "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "7",
+      "when": 1796747312479,
+      "tag": "0051_org_mirror_reader_columns",
+      "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "7",
+      "when": 1796747340618,
+      "tag": "0052_org_mirror_reader_triggers",
+      "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "7",
+      "when": 1796748169510,
+      "tag": "0053_org_mirror_reader_backfill_flows",
+      "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1796748171539,
+      "tag": "0054_org_mirror_reader_backfill_methods",
+      "breakpoints": true
     }
   ]
 }

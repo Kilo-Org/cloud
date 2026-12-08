@@ -50,7 +50,8 @@ import { webClientKeys } from './bff/client-auth';
 import { type HandleWindows } from './bff/limits';
 import { webClientUnavailable } from './bff/responses';
 import { type AccountDeps, handleAccountRequest } from './account/routes';
-import { identityStoreAccount } from './account/store';
+import { type AccountPorts, identityStoreAccount } from './account/store';
+import { stsOrgsDirectory, stsSsoAuthority } from './sso-authority/sts';
 import { withIdentityStore } from './db/client';
 import { patLookupsInFlight, readConfig, type Env, type UtsConfig } from './env';
 import { identityStoreBinding, operatorStoreBinding } from './grants/binding';
@@ -89,6 +90,7 @@ import { handleInternalRequest } from './subjects/routes';
 import { selectedOrganizationMcpCurrent } from './subjects/selected-organization-mcp';
 import { selectedOrganizationMobileCurrent } from './subjects/selected-organization';
 import type { ServiceTokenVerifier } from './subjects/service-tokens';
+import type { OrgsDirectory, SsoAuthority } from './sso-authority/ports';
 import type { MetadataFetcher } from './third-party/metadata';
 import { type SignerAccess, signerAccess } from './token/mint';
 import { WORKTREE_GRANT_PATH } from '@kilocode/worker-utils/worktree-runtime-grant';
@@ -157,6 +159,13 @@ export type MintOptions = {
   metadataFetcher: MetadataFetcher;
   stsCallers: StsCallerVerifier | null;
   recordMintCompletion?: RecordMintCompletion;
+  /**
+   * The live organization SSO authority and organization list. Absent uses this environment's STS
+   * scopes (`stsSsoAuthority`, `stsOrgsDirectory`); the development entry passes its own
+   * mirror-backed ports so a local run works without Web.
+   */
+  ssoAuthority?: SsoAuthority;
+  orgsDirectory?: OrgsDirectory;
 };
 
 /** The deployed options; the STS checks need the request's context (`deployedStsCallers`). */
@@ -304,10 +313,17 @@ function accountDeps(
   env: Env,
   ctx: ExecutionContext,
   config: UtsConfig,
-  secrets: () => Promise<UtsSecrets>
+  secrets: () => Promise<UtsSecrets>,
+  mint: MintOptions
 ): AccountDeps | null {
   const binding = identityStoreBinding(env);
   if (binding.kind === 'unprovisioned') return null;
+  // A bot-key action is fenced on Web's live organization list and SSO policy, never on a
+  // memoized answer or the organization mirror.
+  const ports: AccountPorts = {
+    orgs: mint.orgsDirectory ?? stsOrgsDirectory(env.STS, config, ctx),
+    sso: mint.ssoAuthority ?? stsSsoAuthority(env.STS, config, ctx),
+  };
   const notices: CredentialNotices = async notice => {
     const email = noticeEmailTransport(await mailSettingsFor(env, secrets, config), platformFetch);
     if (email === null) return;
@@ -320,7 +336,9 @@ function accountDeps(
   return {
     config,
     account: work =>
-      withIdentityStore(binding.connectionString, ctx, store => work(identityStoreAccount(store))),
+      withIdentityStore(binding.connectionString, ctx, store =>
+        work(identityStoreAccount(store, ports))
+      ),
     keys: shardAccessTokenKeys(env, config),
     notices,
     publish: feedPublisher(env, config, ctx),
@@ -534,7 +552,7 @@ export async function handleRequest(
       { 'Cache-Control': device === 'unavailable' ? 'no-store' : 'public, max-age=300' }
     );
   }
-  const account = accountDeps(env, ctx, config, secrets);
+  const account = accountDeps(env, ctx, config, secrets, mint);
   if (pathname === UTS_PROTECTED_RESOURCE_METADATA_PATH && account !== null) {
     if (request.method !== 'GET') {
       return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });

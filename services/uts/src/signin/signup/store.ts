@@ -4,7 +4,13 @@ import { z } from 'zod';
 import type { UtsDb } from '../../db/client';
 import { signInPendingSignups } from '../../db/schema';
 import { randomCredential, sha256 } from '../../token/credentials';
-import { bytes, col, dbInputError, signInWithMethod } from '../identity-settlement';
+import {
+  type SsoDecision,
+  bytes,
+  col,
+  dbInputError,
+  signInWithMethod,
+} from '../identity-settlement';
 import type {
   BeginSignUpInput,
   CompleteSignUpInput,
@@ -107,7 +113,8 @@ export async function readSignUp(
  */
 export async function completeSignUp(
   tx: UtsDb,
-  input: CompleteSignUpInput
+  input: CompleteSignUpInput,
+  sso: SsoDecision
 ): Promise<CompleteSignUpResult> {
   const [row] = await tx
     .select({
@@ -137,9 +144,18 @@ export async function completeSignUp(
       network: input.network,
       sessionTokenHash: input.sessionTokenHash,
     },
-    { provider: row.provider, subject: row.subject, email: row.email, connectionId: null },
+    {
+      provider: row.provider,
+      subject: row.subject,
+      email: row.email,
+      connectionId: null,
+      workosOrganizationId: null,
+    },
     method,
-    input.expectedAccount
+    input.expectedAccount,
+    sso,
+    null,
+    null
   );
   if (settled.outcome !== 'signed_in') return { outcome: settled.outcome };
   await tx

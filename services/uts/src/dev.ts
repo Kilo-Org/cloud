@@ -16,8 +16,9 @@ import { readConfig, type Env, type UtsConfig } from './env';
 import { rotationSecretName } from './manager/client';
 import { rotationManager } from './manager/key-set';
 import { identityStoreBinding } from './grants/binding';
-import { handleRequest } from './http';
+import { handleRequest, type MintOptions } from './http';
 import { signerForGrant } from './keys/signer-choice';
+import { devOrgsDirectory, devSsoAuthority } from './sso-authority/dev-resolver';
 import type { AuthorizationHandoff } from './oauth/authorize';
 import { jsonResponse } from './responses';
 import { developmentScopes } from './scopes/development-fixtures';
@@ -98,6 +99,23 @@ async function handleDevTicketRedeem(
     body.data.resource
   );
   return jsonResponse(result, result.status === 'redeemed' ? 200 : 400);
+}
+
+/**
+ * The local organization authority: the identity store's own mirror, wired like the deployed STS
+ * port. `oauthService` memoizes it for the read-only hints and keeps this raw port for the paths
+ * that must read Web's current answer.
+ */
+function devAuthority(
+  env: DevEnv,
+  ctx: ExecutionContext
+): Pick<MintOptions, 'ssoAuthority' | 'orgsDirectory'> {
+  const binding = identityStoreBinding(env);
+  if (binding.kind !== 'ready') return {};
+  return {
+    ssoAuthority: devSsoAuthority(binding.connectionString, ctx),
+    orgsDirectory: devOrgsDirectory(binding.connectionString, ctx),
+  };
 }
 
 /** The synthetic account the development hand-off signs in. */
@@ -334,6 +352,7 @@ export async function handleDevRequest(
       serviceTokens: developmentServiceTokens,
       botTokenCallers: developmentServiceTokens,
       stsCallers,
+      ...devAuthority(env, ctx),
       metadataFetcher: devMetadataFetcher(env) ?? ((url, init) => fetch(url, init)),
       runtimeDelegationCallers: async (authorization, scope) => {
         const bearer = authorization?.match(/^Bearer (\S+)$/)?.[1];

@@ -21,10 +21,12 @@ import {
 } from '../../src/grants/store';
 import { refreshThirdParty } from '../../src/grants/third-party-refresh';
 import { identityStoreSignIn, type SignInStore } from '../../src/signin/store';
+import { devOrgsDirectory } from '../../src/sso-authority/dev-resolver';
 import { selectedOrganizationMcpCurrent } from '../../src/subjects/selected-organization-mcp';
 import { withdrawConsent } from '../../src/third-party/consent-store';
 import { type ThirdPartyStore, identityStoreThirdParty } from '../../src/third-party/store';
 import { TestDatabase, insertAccount, insertGatePass, waitForLockWaiters } from './harness';
+import { mirrorOrgsDirectory, mirrorSsoAuthority } from './sso-stub';
 
 /**
  * Third-party clients, consent and the broker exchange (migration 0012) through the Worker's own
@@ -45,8 +47,12 @@ beforeAll(async () => {
   app = await db.connect('uts_app_a');
   const store = new IdentityStore(app);
   grants = identityStoreGrants(store);
-  thirdParty = identityStoreThirdParty(store);
-  signIn = identityStoreSignIn(store);
+  thirdParty = identityStoreThirdParty(
+    store,
+    mirrorOrgsDirectory(owner),
+    mirrorSsoAuthority(owner)
+  );
+  signIn = identityStoreSignIn(store, mirrorSsoAuthority(owner));
 });
 afterAll(() => db.drop());
 
@@ -413,8 +419,8 @@ it('reads the latest consent for the same account and client as the organization
   ).toMatchObject({ outcome: 'granted' });
   expect(await thirdParty.consentOrganizations(accountId, clientId)).toEqual(
     expect.arrayContaining([
-      { id: older, lastConsented: false },
-      { id: latest, lastConsented: true },
+      { id: older, name: expect.any(String), lastConsented: false },
+      { id: latest, name: expect.any(String), lastConsented: true },
     ])
   );
 });
@@ -732,7 +738,73 @@ describe('consent', () => {
     expect(await thirdParty.grantConsent({ ...base, orgId: randomUUID() })).toEqual({
       outcome: 'org_denied',
     });
+    // The picker's list is live, so an organization it does not carry writes no consent row.
+    expect(
+      (
+        await owner.query('SELECT 1 FROM uts.third_party_consents WHERE account_id = $1', [
+          accountId,
+        ])
+      ).rowCount
+    ).toBe(0);
     expect(await auditRows(accountId)).toEqual([]);
+  });
+
+  it('refuses an organization whose SSO the session proved only for another organization', async () => {
+    const accountId = await insertAccount(owner);
+    const clientId = await client();
+    const session = await browserSession(accountId);
+    const org = async (enforcement: 'required' | 'optional') => {
+      const orgId = randomUUID();
+      const connection = `conn_${randomUUID()}`;
+      const workosOrganization = `org_${randomUUID()}`;
+      const activation = await owner.query<{ activation: string }>(
+        `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
+         VALUES ($1, $2, $3) RETURNING selected_sso_activation::text AS activation`,
+        [orgId, connection, workosOrganization]
+      );
+      await owner.query(
+        `INSERT INTO uts.org_memberships (account_id, org_id, role, event_version)
+         VALUES ($1, $2, 'member', 1)`,
+        [accountId, orgId]
+      );
+      await owner.query(
+        `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, $2, 1)`,
+        [orgId, enforcement]
+      );
+      return {
+        orgId,
+        connection,
+        workosOrganization,
+        activation: activation.rows[0].activation,
+      };
+    };
+    const orgA = await org('required');
+    const orgB = await org('required');
+    // The browser session signed in through Org A's identity provider, and nothing else.
+    await owner.query(`UPDATE uts.browser_sessions SET amr = '{sso}' WHERE token_hash = $1`, [
+      session,
+    ]);
+    await owner.query(
+      `UPDATE uts.browser_sessions
+       SET sso_connection_id = $2, sso_organization_id = $3, selected_sso_activation = $4
+       WHERE token_hash = $1`,
+      [session, orgA.connection, orgA.workosOrganization, orgA.activation]
+    );
+    const input = { environment, sessionTokenHash: session, clientId, scopes: [SCOPE] };
+    expect(await thirdParty.grantConsent({ ...input, orgId: orgB.orgId })).toEqual({
+      outcome: 'org_denied',
+    });
+    expect(
+      (
+        await owner.query('SELECT 1 FROM uts.third_party_consents WHERE account_id = $1', [
+          accountId,
+        ])
+      ).rowCount
+    ).toBe(0);
+    // The organization the session itself proved admits the consent.
+    expect(await thirdParty.grantConsent({ ...input, orgId: orgA.orgId })).toMatchObject({
+      outcome: 'granted',
+    });
   });
 
   it('lists the account consents for its session only, and nothing without a session', async () => {
@@ -1329,5 +1401,30 @@ describe('selected organization MCP delegation', () => {
         resources: null,
       })
     ).resolves.toMatchObject({ outcome: 'invalid_grant' });
+  });
+});
+
+describe('the development organization directory', () => {
+  it('labels an organization with no policy row as off', async () => {
+    const accountId = await insertAccount(owner);
+    const offOrg = randomUUID();
+    const requiredOrg = randomUUID();
+    await owner.query(
+      `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version)
+       VALUES ($1, $2, 'member', 1), ($3, $2, 'admin', 1)`,
+      [offOrg, accountId, requiredOrg]
+    );
+    await owner.query(
+      `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version)
+       VALUES ($1, 'required', 1)`,
+      [requiredOrg]
+    );
+    const list = await devOrgsDirectory(db.url('uts_app_a'), {
+      waitUntil: promise => void promise,
+    })({ appUserId: accountId });
+    if (list.outcome !== 'ok') throw new Error(`expected a list, got ${list.outcome}`);
+    const enforcement = new Map(list.organizations.map(row => [row.id, row.ssoEnforcement]));
+    expect(enforcement.get(offOrg)).toBe('off');
+    expect(enforcement.get(requiredOrg)).toBe('required');
   });
 });

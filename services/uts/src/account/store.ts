@@ -8,6 +8,13 @@ import {
 import { z } from 'zod';
 import type { IdentityStore } from '../db/client';
 import type { FeedEntry } from '../revocation/entries';
+import {
+  type OrgAuthority,
+  type OrgsDirectory,
+  type SsoAuthority,
+  orgAuthorityOf,
+  orgMembershipOf,
+} from '../sso-authority/ports';
 import { readBotKeys, readPats } from './credential-reads';
 import { createBotKey, createPat, keepBotKey, revokeBotKey, revokePat } from './credential-writes';
 
@@ -77,17 +84,19 @@ export type CreateBotKeyResult =
         | 'invalid_session'
         | 'gate_required'
         | 'not_org_admin'
+        | 'org_sso_required'
+        | 'unavailable'
         | 'limit_reached'
         | 'rate_limited';
     };
 
 export type ListBotKeysResult =
   | { outcome: 'listed'; botKeys: BotKeySummary[] }
-  | { outcome: 'invalid_session' | 'not_org_admin' };
+  | { outcome: 'invalid_session' | 'not_org_admin' | 'org_sso_required' | 'unavailable' };
 
 export type BotKeyActionInput = OrgSession & { environment: UtsEnvironment; keyId: string };
 export type RevokeBotKeyResult = {
-  outcome: RevokeOutcome | 'not_org_admin';
+  outcome: RevokeOutcome | 'not_org_admin' | 'org_sso_required' | 'unavailable';
   feedEntries: FeedEntry[];
 };
 export type KeepBotKeyResult =
@@ -97,6 +106,10 @@ export type KeepBotKeyResult =
   | 'not_found'
   | 'invalid_session'
   | 'not_org_admin'
+  /** The organization's live policy requires SSO and this session carries no matching proof. */
+  | 'org_sso_required'
+  /** The live organization list or authority could not be read: the client retries. */
+  | 'unavailable'
   /** Keeping a key passes the tier B gate, as a create does. */
   | 'gate_required';
 
@@ -154,7 +167,45 @@ const BotKeyJsonSchema = z
 const PatListSchema = z.array(PatJsonSchema);
 const BotKeyListSchema = z.array(BotKeyJsonSchema);
 
-export function identityStoreAccount(store: IdentityStore): AccountStore {
+/** The live authorities a bot-key action is fenced on: Web's organization list and SSO policy. */
+export type AccountPorts = {
+  orgs: OrgsDirectory;
+  sso: SsoAuthority;
+};
+
+/** What the live organization check admitted: the policy's authority when SSO is required. */
+type Admission =
+  | { kind: 'allowed'; sso: OrgAuthority | null }
+  | { kind: 'not_org_admin' | 'org_sso_required' | 'unavailable' };
+
+/**
+ * Whether the caller may act for `orgId` now: Web's live organization list must name an active
+ * owner or admin membership, and an organization whose policy requires SSO must serve an
+ * authority the session's own WorkOS proof can match. Read before the transaction, so a demotion
+ * or a policy change between the BFF's check and this request is refused, and a list that failed
+ * is a retry rather than a guess. No organization mirror is read.
+ */
+async function botKeyAdmission(
+  ports: AccountPorts,
+  accountId: string,
+  orgId: string
+): Promise<Admission> {
+  const membership = await orgMembershipOf(ports.orgs, accountId, orgId);
+  if (membership.kind === 'unavailable') return { kind: 'unavailable' };
+  if (membership.kind !== 'ok') return { kind: 'not_org_admin' };
+  const { organization } = membership;
+  if (organization.role !== 'owner' && organization.role !== 'admin')
+    return { kind: 'not_org_admin' };
+  if (organization.ssoEnforcement !== 'required') return { kind: 'allowed', sso: null };
+  const authority = orgAuthorityOf(
+    await ports.sso({ kind: 'organization', appOrganizationId: orgId })
+  );
+  if (authority.kind === 'unavailable') return { kind: 'unavailable' };
+  if (authority.kind !== 'ok') return { kind: 'org_sso_required' };
+  return { kind: 'allowed', sso: authority };
+}
+
+export function identityStoreAccount(store: IdentityStore, ports: AccountPorts): AccountStore {
   return {
     createPat: input => store.transaction(tx => createPat(tx, input)),
 
@@ -166,17 +217,32 @@ export function identityStoreAccount(store: IdentityStore): AccountStore {
     },
 
     revokePat: input => store.transaction(tx => revokePat(tx, input)),
-    createBotKey: input => store.transaction(tx => createBotKey(tx, input)),
 
-    async listBotKeys(session) {
-      const row = await store.transaction(tx => readBotKeys(tx, session));
-      if (row === undefined) return { outcome: 'invalid_session' };
-      return row.keys === null
-        ? { outcome: 'not_org_admin' }
-        : { outcome: 'listed', botKeys: BotKeyListSchema.parse(row.keys) };
+    async createBotKey(input) {
+      const admission = await botKeyAdmission(ports, input.accountId, input.orgId);
+      if (admission.kind !== 'allowed') return { outcome: admission.kind };
+      return store.transaction(tx => createBotKey(tx, input, admission.sso));
     },
 
-    revokeBotKey: input => store.transaction(tx => revokeBotKey(tx, input)),
-    keepBotKey: input => store.transaction(tx => keepBotKey(tx, input)),
+    async listBotKeys(session) {
+      const admission = await botKeyAdmission(ports, session.accountId, session.orgId);
+      if (admission.kind !== 'allowed') return { outcome: admission.kind };
+      const row = await store.transaction(tx => readBotKeys(tx, session, admission.sso));
+      return row.outcome === 'listed'
+        ? { outcome: 'listed', botKeys: BotKeyListSchema.parse(row.keys) }
+        : row;
+    },
+
+    async revokeBotKey(input) {
+      const admission = await botKeyAdmission(ports, input.accountId, input.orgId);
+      if (admission.kind !== 'allowed') return { outcome: admission.kind, feedEntries: [] };
+      return store.transaction(tx => revokeBotKey(tx, input, admission.sso));
+    },
+
+    async keepBotKey(input) {
+      const admission = await botKeyAdmission(ports, input.accountId, input.orgId);
+      if (admission.kind !== 'allowed') return admission.kind;
+      return store.transaction(tx => keepBotKey(tx, input, admission.sso));
+    },
   };
 }

@@ -3,6 +3,8 @@ import type {
   AccountImportRequest,
   CredentialRemovalRequest,
   SubjectOperation,
+  UtsSsoResolveRequest,
+  UtsSsoResolveResponse,
 } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -24,6 +26,7 @@ import {
   insertGatePass,
   sqlStateOf,
 } from './harness';
+import { mirrorOrgsDirectory, mirrorSsoAuthority } from './sso-stub';
 
 /**
  * Identity import, authority sync and subject operations (migration 0014) through the Worker's own
@@ -43,10 +46,12 @@ beforeAll(async () => {
   owner = await db.connectAsOwner();
   app = await db.connect('uts_app_a');
   const store = new IdentityStore(app);
-  subjects = identityStoreSubjects(store);
+  subjects = identityStoreSubjects(store, undefined, undefined, false, {
+    sso: mirrorSsoAuthority(owner),
+  });
   const importer = identityStoreSubjects(new IdentityStore(await db.connect('uts_import')));
   subjects.importAccount = importer.importAccount;
-  signIn = identityStoreSignIn(store);
+  signIn = identityStoreSignIn(store, mirrorSsoAuthority(owner));
   grants = identityStoreGrants(store);
 });
 afterAll(() => db.drop());
@@ -296,8 +301,19 @@ describe('credential removal authority', () => {
         subject: credential.provider_subject,
         email: request.primary_email,
         connectionId: null,
+        workosOrganizationId: null,
       },
-      'oauth'
+      'oauth',
+      undefined,
+      {
+        checkedAccountId: request.app_user_id,
+        checkedDomain: request.primary_email
+          .slice(request.primary_email.lastIndexOf('@') + 1)
+          .toLowerCase(),
+        required: false,
+      },
+      null,
+      null
     );
     return result.outcome;
   }
@@ -656,6 +672,252 @@ describe('credential removal authority', () => {
         }
       }
     }
+  });
+
+  it('counts a mirrored WorkOS method that stores only its WorkOS connection id', async () => {
+    const org = randomUUID();
+    const workosOrg = `org_${randomUUID()}`;
+    const connection = `conn_${randomUUID()}`;
+    const domain = `textonly-${randomUUID()}.example.com`;
+    await syncSso(org, workosOrg, [connection], 1, [domain]);
+    const google = identity('google');
+    const email = `person-${randomUUID()}@${domain}`;
+    const request = importRequest({
+      primary_email: email,
+      source_version: 9,
+      verified_identities: [
+        imported(google),
+        {
+          ...imported(identity('workos')),
+          workos_connection_id: connection,
+          verified_email: email,
+        },
+      ],
+      sso_authority: {
+        app_organization_id: org,
+        workos_organization_id: workosOrg,
+        workos_connection_id: connection,
+        role: 'member',
+      },
+    });
+    expect(await importAccount(request)).toEqual({ outcome: 'imported' });
+    // The worker writes the WorkOS id, so a re-linked method may keep no mirror uuid.
+    await owner.query(
+      `UPDATE uts.sign_in_methods SET sso_connection_id = NULL
+       WHERE account_id = $1 AND provider = 'workos'`,
+      [request.app_user_id]
+    );
+    expect(await removal(request.app_user_id, google, 10)).toMatchObject({ outcome: 'applied' });
+    expect(await accountRow(request.app_user_id)).toMatchObject({ status: 'active' });
+  });
+
+  it('never asks the live authority about an inactive mirrored WorkOS connection', async () => {
+    const org = randomUUID();
+    const workosOrg = `org_${randomUUID()}`;
+    const connection = `conn_${randomUUID()}`;
+    await owner.query(
+      `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
+       VALUES ($1, $2, $3)`,
+      [org, connection, workosOrg]
+    );
+    const google = identity('google');
+    const email = `${randomBytes(5).toString('hex')}@example.com`;
+    const request = importRequest({
+      primary_email: email,
+      source_version: 9,
+      verified_identities: [
+        imported(google),
+        {
+          ...imported(identity('workos')),
+          workos_connection_id: connection,
+          verified_email: email,
+        },
+      ],
+      sso_authority: {
+        app_organization_id: org,
+        workos_organization_id: workosOrg,
+        workos_connection_id: connection,
+        role: 'member',
+      },
+    });
+    expect(await importAccount(request)).toEqual({ outcome: 'imported' });
+    await owner.query(
+      `UPDATE uts.sso_connections SET status = 'inactive' WHERE workos_connection_id = $1`,
+      [connection]
+    );
+    const asked: UtsSsoResolveRequest[] = [];
+    const mirrorOnly = identityStoreSubjects(new IdentityStore(app), undefined, undefined, false, {
+      sso: async input => {
+        asked.push(input);
+        return { outcome: 'retry' };
+      },
+    });
+    // The mirror knows the connection and says it is not active, so the live list may not revive it.
+    expect(
+      await mirrorOnly.syncCredentialRemoval({
+        environment,
+        workload,
+        request: {
+          operation_id: randomUUID(),
+          subject: request.app_user_id,
+          credential: google,
+          source_version: 10,
+          actor,
+          assurance: { kind: 'not_attested' },
+        },
+      })
+    ).toMatchObject({ outcome: 'refused', error: 'credential_recovery_required' });
+    expect(asked).toEqual([]);
+    expect(await accountRow(request.app_user_id)).toMatchObject({ status: 'blocked' });
+  });
+
+  it('counts an unmirrored WorkOS method only when the live authority serves its mailbox domain', async () => {
+    const authorityStore = (
+      answer: (
+        input: UtsSsoResolveRequest
+      ) => UtsSsoResolveResponse | Promise<UtsSsoResolveResponse>
+    ) => {
+      const asked: UtsSsoResolveRequest[] = [];
+      return {
+        asked,
+        store: identityStoreSubjects(new IdentityStore(app), undefined, undefined, false, {
+          sso: async input => {
+            asked.push(input);
+            return await answer(input);
+          },
+        }),
+      };
+    };
+    const serving = (connection: string, domains: string[]): UtsSsoResolveResponse => ({
+      outcome: 'ok',
+      appOrganizationId: randomUUID(),
+      orgName: 'Organization fixture',
+      workosOrganizationId: `org_${randomUUID()}`,
+      workosConnectionIds: [connection],
+      workosConnectionId: connection,
+      verifiedDomains: domains,
+      enforcement: 'off',
+    });
+    const removeWith = (
+      store: SubjectStore,
+      subject: string,
+      credential: CredentialRemovalRequest['credential'],
+      source_version: number
+    ) =>
+      store.syncCredentialRemoval({
+        environment,
+        workload,
+        request: {
+          operation_id: randomUUID(),
+          subject,
+          credential,
+          source_version,
+          actor,
+          assurance: { kind: 'not_attested' },
+        },
+      });
+    const unmirroredAccount = async (connection: string, withPasskey = false) => {
+      const google = identity('google');
+      const key = passkey();
+      const request = importRequest({
+        primary_email: `${randomBytes(5).toString('hex')}@example.com`,
+        source_version: 9,
+        verified_identities: [imported(google)],
+        ...(withPasskey ? { passkeys: [key] } : {}),
+      });
+      expect(await importAccount(request)).toEqual({ outcome: 'imported' });
+      await owner.query(
+        `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, workos_connection_id)
+         VALUES ($1, 'workos', $2, $3)`,
+        [request.app_user_id, randomUUID(), connection]
+      );
+      return { subject: request.app_user_id, google, key };
+    };
+
+    // An organization that does not require SSO still serves its active connection by its own id.
+    const served = `conn_${randomUUID()}`;
+    const kept = await unmirroredAccount(served);
+    const off = authorityStore(() => serving(served, ['example.com']));
+    expect(await removeWith(off.store, kept.subject, kept.google, 10)).toMatchObject({
+      outcome: 'applied',
+    });
+    expect(off.asked).toEqual([{ kind: 'connection', workosConnectionId: served }]);
+    expect(await accountRow(kept.subject)).toMatchObject({ status: 'active' });
+
+    // A connection whose verified set does not name the mailbox's domain proves nothing about it.
+    const other = await unmirroredAccount(served);
+    const mismatch = authorityStore(() => serving(served, ['other.example']));
+    expect(await removeWith(mismatch.store, other.subject, other.google, 10)).toMatchObject({
+      outcome: 'refused',
+      error: 'credential_recovery_required',
+    });
+    expect(await accountRow(other.subject)).toMatchObject({ status: 'blocked' });
+
+    // A failed read never decides when a local method already keeps the account usable.
+    const local = await unmirroredAccount(served, true);
+    const retried = authorityStore(() => ({ outcome: 'retry' }));
+    expect(await removeWith(retried.store, local.subject, local.google, 10)).toMatchObject({
+      outcome: 'applied',
+    });
+    expect(await accountRow(local.subject)).toMatchObject({ status: 'active' });
+
+    // Without a local method the same failed read is a retry, never a guess in either direction.
+    const alone = await unmirroredAccount(served);
+    const unavailable = authorityStore(() => ({ outcome: 'retry' }));
+    await expect(
+      removeWith(unavailable.store, alone.subject, alone.google, 10)
+    ).rejects.toMatchObject({ sqlState: '40001' });
+  });
+
+  it('keeps an unmirrored WorkOS method for the domain it was linked for', async () => {
+    const google = identity('google');
+    const request = importRequest({
+      primary_email: `${randomBytes(5).toString('hex')}@personal.example`,
+      source_version: 9,
+      verified_identities: [imported(google)],
+    });
+    expect(await importAccount(request)).toEqual({ outcome: 'imported' });
+    const connection = `conn_${randomUUID()}`;
+    await owner.query(
+      `INSERT INTO uts.sign_in_methods
+         (account_id, provider, provider_subject, verified_email, workos_connection_id)
+       VALUES ($1, 'workos', $2, $3, $4)`,
+      [request.app_user_id, randomUUID(), 'member@corp.example', connection]
+    );
+    const asked: UtsSsoResolveRequest[] = [];
+    const store = identityStoreSubjects(new IdentityStore(app), undefined, undefined, false, {
+      sso: async input => {
+        asked.push(input);
+        return {
+          outcome: 'ok',
+          appOrganizationId: randomUUID(),
+          orgName: 'Organization fixture',
+          workosOrganizationId: `org_${randomUUID()}`,
+          workosConnectionIds: [connection],
+          workosConnectionId: connection,
+          verifiedDomains: ['corp.example'],
+          enforcement: 'off',
+        };
+      },
+    });
+    // The mailbox moved to personal.example, but the method's own address still names the
+    // organization's verified domain, so the connection keeps its authority.
+    expect(
+      await store.syncCredentialRemoval({
+        environment,
+        workload,
+        request: {
+          operation_id: randomUUID(),
+          subject: request.app_user_id,
+          credential: google,
+          source_version: 10,
+          actor,
+          assurance: { kind: 'not_attested' },
+        },
+      })
+    ).toMatchObject({ outcome: 'applied' });
+    expect(asked).toEqual([{ kind: 'connection', workosConnectionId: connection }]);
+    expect(await accountRow(request.app_user_id)).toMatchObject({ status: 'active' });
   });
 
   it.each([false, true])(
@@ -1453,11 +1715,13 @@ describe('uts.apply_subject_operation', () => {
       [accountId]
     );
     expect(flagged.rows).toEqual([{ status: 'flagged' }]);
+    // UTS reads no membership mirror, so it no longer addresses a bot_key_flagged notice to the
+    // organization's admins; the flag and its audit event are the effect PR 2 keeps.
     const notices = await owner.query(
       "SELECT 1 FROM uts.notices WHERE account_id = $1 AND kind = 'bot_key_flagged'",
       [adminId]
     );
-    expect(notices.rowCount).toBe(1);
+    expect(notices.rowCount).toBe(0);
     expect((await auditTypes(accountId)).map(row => row.event_type).slice(-2)).toEqual([
       'ai.kilo.uts.bot_key.flagged',
       'ai.kilo.uts.subject.revoked',
@@ -1839,7 +2103,7 @@ describe('SSO domain sync (migration 0015)', () => {
 
   /** `POST /signin/sso/start` through the Worker's own start statement, as the app login. */
   async function ssoStart(domain: string) {
-    const provider = identityStoreProviderSignIn(new IdentityStore(app));
+    const provider = identityStoreProviderSignIn(new IdentityStore(app), mirrorSsoAuthority(owner));
     return await provider.startFlow({
       environment,
       stateHash: createHash('sha256').update(randomUUID()).digest(),
@@ -2216,14 +2480,19 @@ describe('round-2 review fixes', () => {
       expect((await exchangeCode()).outcome).toBe('invalid_grant');
       // GET /authorize finds no consent to approve with, so the user consents again.
       expect(
-        await identityStoreThirdParty(new IdentityStore(app)).findConsent({
+        await identityStoreThirdParty(
+          new IdentityStore(app),
+          mirrorOrgsDirectory(owner),
+          mirrorSsoAuthority(owner)
+        ).findConsent({
           accountId,
           clientId,
           orgId: null,
           scopes: ['uts:probe.read'],
         })
       ).toBeNull();
-      // The organization's key stays the organization's: flagged, with a notice to its admins.
+      // The organization's key stays the organization's: flagged, with no notice, because UTS
+      // no longer reads which accounts administer the organization.
       const keys = await owner.query<{ status: string }>(
         'SELECT status::text FROM uts.org_bot_keys WHERE created_by = $1',
         [accountId]
@@ -2233,7 +2502,7 @@ describe('round-2 review fixes', () => {
         "SELECT 1 FROM uts.notices WHERE account_id = $1 AND kind = 'bot_key_flagged'",
         [adminId]
       );
-      expect(notices.rowCount).toBe(1);
+      expect(notices.rowCount).toBe(0);
       const audit = await owner.query<{ event_type: string; data: Record<string, unknown> }>(
         `SELECT event_type, event #> '{data,attributes}' AS data FROM uts.audit_events
          WHERE account_id = $1 ORDER BY id`,

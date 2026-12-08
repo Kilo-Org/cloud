@@ -1,28 +1,15 @@
+import { KILO_WEB_CLIENT_ID } from '@kilocode/uts-contracts';
 import { and, count, eq, gt, inArray, ne, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { auditClientId, writeAuditEvent } from '../audit/write';
 import { byteaParameter } from '../bff/session-queries';
 import { IdentityStoreError, type UtsDb } from '../db/client';
-import {
-  gatePasses,
-  notices,
-  orgBotKeys,
-  orgMemberships,
-  personalAccessTokens,
-  revocations,
-} from '../db/schema';
+import { gatePasses, notices, orgBotKeys, personalAccessTokens, revocations } from '../db/schema';
 import { StatementFeedEntriesSchema } from '../revocation/entries';
 import { liveFeedEntries } from '../revocation/store';
 import { tierBChecks } from '../signin/gates-store';
-import {
-  lockAccount,
-  lockMembership,
-  lockOrganizationAuthorityShared,
-} from '../subjects/authority-locks';
-import {
-  browserSessionSatisfiesOrgSso,
-  selectedOrgAuthorityIsCurrent,
-} from '../subjects/selected-sso';
+import { type OrgAuthority, proofMatches } from '../sso-authority/ports';
+import { lockAccount, lockOrganizationAuthorityShared } from '../subjects/authority-locks';
 import { claimDeniedAudit } from '../token/denied-audit';
 import { accountSession, lockAccountSession, type CredentialHolder } from './credential-reads';
 import type {
@@ -42,7 +29,6 @@ const now = sql`now()`;
 const botLapse = sql`now() - interval '168 hours'`;
 const pats = personalAccessTokens;
 const keys = orgBotKeys;
-const member = orgMemberships;
 const CreatedRow = z.object({ id: z.uuid(), createdAt: z.string(), expiresAt: z.string() });
 type Holder = CredentialHolder;
 type Action = 'pat_create' | 'bot_key_create' | 'bot_key_keep';
@@ -59,68 +45,14 @@ function validateLifetime(days: number) {
   }
 }
 
-const adminRoles = ['owner', 'admin'] as const;
-
 /**
- * Whether the caller's session admits the account to the organization, under the organization's
- * authority lock. A browser session needs the target organization's own SSO proof when its policy
- * requires SSO; a device session needs the grant's current proof of that same organization. The
- * caller has checked membership.
+ * Whether the caller may act for an organization. Only the web BFF mints or changes an
+ * organization credential: it checks the person's effective membership against Web's own records,
+ * which UTS no longer mirrors. A CLI or mobile token that names an organization is refused here,
+ * so no client can reach an organization action without the BFF's check.
  */
-async function sessionSatisfiesOrgSso(
-  tx: UtsDb,
-  accountId: string,
-  orgId: string,
-  holder: Holder
-): Promise<boolean> {
-  if (holder.browserSessionId !== null) {
-    return await browserSessionSatisfiesOrgSso(tx, holder.browserSessionId, accountId, orgId);
-  }
-  return await selectedOrgAuthorityIsCurrent(tx, accountId, orgId, {
-    connection: holder.selectedSsoConnection,
-    organization: holder.selectedSsoOrganization,
-    activation: holder.selectedSsoActivation,
-  });
-}
-
-async function hasOrgRole(
-  tx: UtsDb,
-  accountId: string,
-  orgId: string,
-  holder: Holder,
-  requireAdmin: boolean
-) {
-  const [membership] = await tx
-    .select({ status: member.status, role: member.role })
-    .from(member)
-    .where(and(eq(member.orgId, orgId), eq(member.accountId, accountId)));
-  if (membership === undefined || membership.status !== 'active') return false;
-  if (requireAdmin && !adminRoles.some(role => role === membership.role)) return false;
-  return await sessionSatisfiesOrgSso(tx, accountId, orgId, holder);
-}
-
-async function lockMember(
-  tx: UtsDb,
-  accountId: string,
-  orgId: string,
-  admin: boolean,
-  holder?: Holder
-) {
-  const [membership] = await lockMembership(
-    tx,
-    orgId,
-    accountId,
-    'share',
-    and(eq(member.status, 'active'), admin ? inArray(member.role, adminRoles) : undefined)
-  );
-  if (
-    !membership ||
-    membership.status !== 'active' ||
-    (admin && !adminRoles.some(role => role === membership.role))
-  )
-    return false;
-  if (holder === undefined) return true;
-  return await sessionSatisfiesOrgSso(tx, accountId, orgId, holder);
+function bffOrgAuthority(holder: Holder): boolean {
+  return holder.clientId === KILO_WEB_CLIENT_ID;
 }
 
 async function auditGateRefusal(
@@ -217,15 +149,12 @@ export async function createPat(tx: UtsDb, input: CreatePatInput): Promise<Creat
   const { accountId, orgId, name, tokenHash, lastFour, scope, lifetimeDays } = input;
   const [holder] = await accountSession(tx, input).limit(1);
   if (!holder) return { outcome: 'invalid_session' };
-  if (orgId !== null && !(await hasOrgRole(tx, accountId, orgId, holder, false)))
-    return { outcome: 'org_denied' };
+  if (orgId !== null && !bffOrgAuthority(holder)) return { outcome: 'org_denied' };
   const checks = await tierBChecks(tx, accountId, holder.browserSessionId, holder.deviceSessionId);
   if (!checks) return { outcome: 'invalid_session' };
   if (orgId !== null) await lockOrganizationAuthorityShared(tx, orgId);
   const [account] = await lockAccount(tx, accountId, 'no key update');
   if (account?.status !== 'active') return { outcome: 'invalid_session' };
-  if (orgId !== null && !(await lockMember(tx, accountId, orgId, false, holder)))
-    return { outcome: 'org_denied' };
   await lockAccountSession(tx, input);
   if (!(await accountSession(tx, input).limit(1))[0]) return { outcome: 'invalid_session' };
   if (checks.length === 0) {
@@ -254,20 +183,29 @@ export async function createPat(tx: UtsDb, input: CreatePatInput): Promise<Creat
 
 export async function createBotKey(
   tx: UtsDb,
-  input: CreateBotKeyInput
+  input: CreateBotKeyInput,
+  authority: OrgAuthority | null
 ): Promise<CreateBotKeyResult> {
   validateLifetime(input.lifetimeDays);
   const { accountId, orgId, name, tokenHash, lastFour, scope, lifetimeDays } = input;
   const [holder] = await accountSession(tx, input).limit(1);
   if (!holder) return { outcome: 'invalid_session' };
-  if (!(await hasOrgRole(tx, accountId, orgId, holder, true))) return { outcome: 'not_org_admin' };
+  if (!bffOrgAuthority(holder)) return { outcome: 'not_org_admin' };
   const checks = await tierBChecks(tx, accountId, holder.browserSessionId, holder.deviceSessionId);
   if (!checks) return { outcome: 'invalid_session' };
   await lockOrganizationAuthorityShared(tx, orgId);
   await lockAccount(tx, accountId, 'key share');
-  if (!(await lockMember(tx, accountId, orgId, true, holder))) return { outcome: 'not_org_admin' };
   await lockAccountSession(tx, input);
-  if (!(await accountSession(tx, input).limit(1))[0]) return { outcome: 'invalid_session' };
+  const [held] = await accountSession(tx, input).limit(1);
+  if (!held) return { outcome: 'invalid_session' };
+  if (
+    authority !== null &&
+    !proofMatches(authority, {
+      connection: held.selectedSsoConnection,
+      organization: held.selectedSsoOrganization,
+    })
+  )
+    return { outcome: 'org_sso_required' };
   if (checks.length === 0) {
     await auditGateRefusal(tx, input, holder, 'bot_key_create');
     return { outcome: 'gate_required' };
@@ -361,19 +299,25 @@ export async function revokePat(tx: UtsDb, input: RevokePatInput): Promise<Revok
 
 export async function revokeBotKey(
   tx: UtsDb,
-  input: BotKeyActionInput
+  input: BotKeyActionInput,
+  authority: OrgAuthority | null
 ): Promise<RevokeBotKeyResult> {
   const [holder] = await accountSession(tx, input).limit(1);
   if (!holder) return { outcome: 'invalid_session', feedEntries: [] };
-  if (!(await hasOrgRole(tx, input.accountId, input.orgId, holder, true)))
-    return { outcome: 'not_org_admin', feedEntries: [] };
+  if (!bffOrgAuthority(holder)) return { outcome: 'not_org_admin', feedEntries: [] };
   await lockOrganizationAuthorityShared(tx, input.orgId);
   await lockAccount(tx, input.accountId, 'key share');
-  if (!(await lockMember(tx, input.accountId, input.orgId, true, holder)))
-    return { outcome: 'not_org_admin', feedEntries: [] };
   await lockAccountSession(tx, input);
-  if (!(await accountSession(tx, input).limit(1))[0])
-    return { outcome: 'invalid_session', feedEntries: [] };
+  const [held] = await accountSession(tx, input).limit(1);
+  if (!held) return { outcome: 'invalid_session', feedEntries: [] };
+  if (
+    authority !== null &&
+    !proofMatches(authority, {
+      connection: held.selectedSsoConnection,
+      organization: held.selectedSsoOrganization,
+    })
+  )
+    return { outcome: 'org_sso_required', feedEntries: [] };
   const owns = and(eq(keys.id, input.keyId), eq(keys.orgId, input.orgId));
   const [revoked] = await tx
     .update(keys)
@@ -388,11 +332,15 @@ export async function revokeBotKey(
     : { outcome: 'not_found', feedEntries: [] };
 }
 
-export async function keepBotKey(tx: UtsDb, input: BotKeyActionInput): Promise<KeepBotKeyResult> {
+export async function keepBotKey(
+  tx: UtsDb,
+  input: BotKeyActionInput,
+  authority: OrgAuthority | null
+): Promise<KeepBotKeyResult> {
   const { environment, accountId, orgId, grantId, keyId } = input;
   const [holder] = await accountSession(tx, input).limit(1);
   if (!holder) return 'invalid_session';
-  if (!(await hasOrgRole(tx, accountId, orgId, holder, true))) return 'not_org_admin';
+  if (!bffOrgAuthority(holder)) return 'not_org_admin';
   const checks = await tierBChecks(tx, accountId, holder.browserSessionId, holder.deviceSessionId);
   if (!checks?.length) {
     await auditGateRefusal(tx, input, holder, 'bot_key_keep');
@@ -414,9 +362,17 @@ export async function keepBotKey(tx: UtsDb, input: BotKeyActionInput): Promise<K
   await lockOrganizationAuthorityShared(tx, orgId);
   const [account] = await lockAccount(tx, accountId, 'key share');
   if (account?.status !== 'active') return 'invalid_session';
-  if (!(await lockMember(tx, accountId, orgId, true, holder))) return 'not_org_admin';
   await lockAccountSession(tx, input);
-  if (!(await accountSession(tx, input).limit(1))[0]) return 'invalid_session';
+  const [held] = await accountSession(tx, input).limit(1);
+  if (!held) return 'invalid_session';
+  if (
+    authority !== null &&
+    !proofMatches(authority, {
+      connection: held.selectedSsoConnection,
+      organization: held.selectedSsoOrganization,
+    })
+  )
+    return 'org_sso_required';
   await tx
     .update(keys)
     .set({ status: 'kept', keptBy: accountId, keptAt: now })

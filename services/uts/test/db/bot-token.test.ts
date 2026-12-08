@@ -85,7 +85,7 @@ function input(accountId: string, overrides: Partial<BotTokenInput> = {}): BotTo
 }
 
 describe('uts.mint_bot_token', () => {
-  it('ensures one direct CI membership and refuses a blocked account or changed role', async () => {
+  it('ensures the CI bot account without a membership, and refuses another workload or payer', async () => {
     const org = KILO_CI_BOT_PAYER_ORGANIZATION_ID;
     const id = gatewayCiBotAccountId('ci-kilocode-docs-sync');
     if (id === undefined) throw new Error('registered CI bot');
@@ -96,8 +96,8 @@ describe('uts.mint_bot_token', () => {
         'development',
         'ci-kilocode-docs-sync'
       );
-    expect(await ensure()).toMatchObject({ outcome: 'ensured' });
-    expect(await ensure()).toMatchObject({ outcome: 'ensured' });
+    expect(await ensure()).toMatchObject({ outcome: 'ensured', membershipCreated: false });
+    expect(await ensure()).toMatchObject({ outcome: 'ensured', membershipCreated: false });
     const ciInput = input(id, {
       orgId: org,
       workload: 'ci-kilocode-docs-sync',
@@ -111,16 +111,16 @@ describe('uts.mint_bot_token', () => {
     expect((await store.mint({ ...ciInput, orgId: randomUUID() })).outcome).toBe(
       'membership_denied'
     );
-    await owner.query('UPDATE uts.org_memberships SET role = $1 WHERE account_id = $2', [
-      'owner',
-      id,
-    ]);
-    expect(await ensure()).toBeNull();
-    expect((await store.mint(ciInput)).outcome).toBe('membership_denied');
-    await owner.query('UPDATE uts.org_memberships SET role = $1 WHERE account_id = $2', [
-      'member',
-      id,
-    ]);
+    // UTS reads no membership for a bot token: the workload and the payer organization are its
+    // whole authority, so the mint and the ensure do not change with a mirrored role.
+    await owner.query(
+      `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version)
+       VALUES ($1, $2, 'owner', 1)`,
+      [org, id]
+    );
+    expect(await ensure()).toMatchObject({ outcome: 'ensured', membershipCreated: false });
+    expect((await store.mint(ciInput)).outcome).toBe('issued');
+    await owner.query('DELETE FROM uts.org_memberships WHERE account_id = $1', [id]);
     await owner.query(
       "UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1",
       [id]
@@ -146,13 +146,14 @@ describe('uts.mint_bot_token', () => {
         attributes: {
           grantType: 'bot_token',
           org: ORG,
-          orgRole: role,
           scopes: ['kilo-gateway:inference'],
           audiences: ['kilo-gateway'],
           tokenRefs: [result.tokenId],
           tokenLifetimeSeconds: ['3600'],
         },
       });
+      // UTS holds no role for the account: the audit event carries no `orgRole` at all.
+      expect(row.event.data.attributes).not.toHaveProperty('orgRole');
     }
   });
 
@@ -161,24 +162,20 @@ describe('uts.mint_bot_token', () => {
     ['auto-routing-benchmark', KILO_API_AUDIENCE, KILO_API_BENCHMARK_CATALOG_SCOPE],
     ['bouncer-watch', KILO_API_AUDIENCE, KILO_API_WATCH_CATALOG_SCOPE],
   ])(
-    'mints the %s catalog scope only for owners and members',
+    'mints the %s catalog scope for any active account, with no mirrored role',
     async (workload, audience, scope) => {
       for (const role of ['owner', 'member', 'admin', 'billing_manager']) {
         const accountId = await insertBot(role);
         const result = await store.mint(
           input(accountId, { workload, scope, lifetimeSeconds: 600 })
         );
-        if (role === 'owner' || role === 'member') {
-          expect(result.outcome).toBe('issued');
-          const [row] = await auditRows(accountId);
-          expect(row.event.data.attributes).toMatchObject({
-            orgRole: role,
-            scopes: [scope],
-            audiences: [audience],
-          });
-        } else {
-          expect(result).toEqual({ outcome: 'membership_denied' });
-        }
+        expect(result.outcome).toBe('issued');
+        const [row] = await auditRows(accountId);
+        expect(row.event.data.attributes).toMatchObject({
+          scopes: [scope],
+          audiences: [audience],
+        });
+        expect(row.event.data.attributes).not.toHaveProperty('orgRole');
       }
     }
   );
@@ -211,7 +208,7 @@ describe('uts.mint_bot_token', () => {
     }
   });
 
-  it('refuses a bot outside the organization, a removed member, and an admin or billing manager', async () => {
+  it('mints for every active account its workload names, with no membership read', async () => {
     const outsider = await insertBot(null);
     const removed = await insertBot('member');
     await owner.query(
@@ -220,22 +217,25 @@ describe('uts.mint_bot_token', () => {
     );
     const admin = await insertBot('admin');
     const billing = await insertBot('billing_manager');
-    const elsewhere = await insertBot('member');
-    for (const [accountId, orgId] of [
-      [outsider, ORG],
-      [removed, ORG],
-      [admin, ORG],
-      [billing, ORG],
-      [elsewhere, randomUUID()],
-    ]) {
-      expect(await store.mint(input(accountId, { orgId }))).toEqual({
-        outcome: 'membership_denied',
-      });
+    for (const accountId of [outsider, removed, admin, billing]) {
+      expect((await store.mint(input(accountId))).outcome).toBe('issued');
       const rows = await auditRows(accountId);
-      expect(rows.map(row => [row.type, row.event.data.outcomeDetail])).toEqual([
-        ['ai.kilo.uts.bot_token.denied', 'membership_denied'],
-      ]);
+      expect(rows.map(row => row.type)).toEqual(['ai.kilo.uts.bot_token.issued']);
     }
+    // Only the CI payer's own job may mint as a CI account, and only for the payer organization.
+    const ci = gatewayCiBotAccountId('ci-kilo-bench-eval');
+    if (ci === undefined) throw new Error('registered CI bot');
+    await owner.query(
+      'INSERT INTO uts.accounts (id, primary_email) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING',
+      [ci, `${randomBytes(4).toString('hex')}-internal-bot@example.com`]
+    );
+    const ciInput = input(ci, { orgId: KILO_CI_BOT_PAYER_ORGANIZATION_ID, lifetimeSeconds: 600 });
+    expect((await store.mint({ ...ciInput, workload: 'ci-handbook-weekly-digest' })).outcome).toBe(
+      'membership_denied'
+    );
+    expect((await store.mint({ ...ciInput, orgId: randomUUID() })).outcome).toBe(
+      'membership_denied'
+    );
   });
 
   it('blocking the bot account puts it on the feed past its longest token, and refuses new mints', async () => {

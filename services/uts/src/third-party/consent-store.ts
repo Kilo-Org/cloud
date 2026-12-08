@@ -1,13 +1,12 @@
 import { KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE } from '@kilocode/uts-contracts';
 import { and, eq, exists, gt, isNull, sql } from 'drizzle-orm';
 import { auditClientId, writeAuditEvent } from '../audit/write';
-import type { UtsDb } from '../db/client';
+import { IdentityStoreError, type UtsDb } from '../db/client';
 import {
   accounts,
   browserSessions,
   gatePasses,
   notices,
-  orgMemberships,
   stepUps,
   thirdPartyClients,
   thirdPartyConsents,
@@ -16,6 +15,8 @@ import {
 import { endGrant } from '../grants/end';
 import { feedEntriesOfTransaction } from '../revocation/store';
 import { lockAccount } from '../subjects/authority-locks';
+import type { OrgsDirectory, SsoAuthority } from '../sso-authority/ports';
+import { orgMembershipOf, proofMatches, ssoAuthorityForOrganization } from '../sso-authority/ports';
 import { selectedOrgSsoFromBrowser } from '../subjects/selected-sso';
 import { claimDeniedAudit } from '../token/denied-audit';
 import type {
@@ -46,9 +47,56 @@ async function readSession(tx: UtsDb, tokenHash: Uint8Array) {
   return session;
 }
 
+/**
+ * The live proof a browser session carries for an organization, read before the grant's
+ * transaction so the organization's authority can be resolved outside it.
+ */
+export type SessionProof = {
+  ssoConnectionId: string | null;
+  ssoOrganizationId: string | null;
+};
+
+/**
+ * A failed live read on the consent path: the page shows its try-again state instead of granting
+ * or refusing on a guess.
+ */
+function consentAuthorityUnavailable() {
+  return new IdentityStoreError('retryable', {
+    sqlState: '40001',
+    constraint: undefined,
+    table: undefined,
+    systemCode: undefined,
+  });
+}
+
+/**
+ * Whether the account may grant a consent for `orgId`: the organization is in its live Web list,
+ * and a policy that requires SSO is satisfied by the session's own WorkOS proof. The caller reads
+ * the session before its transaction; a read that failed throws retryable instead of granting.
+ */
+export async function consentOrgAllowed(
+  orgs: OrgsDirectory | null,
+  sso: SsoAuthority | null,
+  input: { orgId: string | null; accountId: string | null; proof: SessionProof }
+): Promise<boolean> {
+  if (input.orgId === null) return true;
+  if (input.accountId === null || orgs === null || sso === null) return false;
+  const membership = await orgMembershipOf(orgs, input.accountId, input.orgId);
+  if (membership.kind === 'unavailable') throw consentAuthorityUnavailable();
+  if (membership.kind !== 'ok') return false;
+  if (membership.organization.ssoEnforcement !== 'required') return true;
+  const authority = await ssoAuthorityForOrganization(sso, input.orgId);
+  if (authority.kind === 'unavailable') throw consentAuthorityUnavailable();
+  return proofMatches(authority, {
+    connection: input.proof.ssoConnectionId,
+    organization: input.proof.ssoOrganizationId,
+  });
+}
+
 export async function grantConsent(
   tx: UtsDb,
-  input: GrantConsentInput
+  input: GrantConsentInput,
+  orgAllowed: boolean
 ): Promise<GrantConsentResult> {
   const { clientId, orgId, scopes, environment } = input;
   const session = await readSession(tx, input.sessionTokenHash);
@@ -59,19 +107,7 @@ export async function grantConsent(
     .where(and(eq(thirdPartyClients.clientId, clientId), eq(thirdPartyClients.status, 'active')));
   if (!client) return { outcome: 'unknown_client' };
   await lockAccount(tx, session.accountId, 'no key update');
-  if (orgId !== null) {
-    const [member] = await tx
-      .select({ account: orgMemberships.accountId })
-      .from(orgMemberships)
-      .where(
-        and(
-          eq(orgMemberships.orgId, orgId),
-          eq(orgMemberships.accountId, session.accountId),
-          eq(orgMemberships.status, 'active')
-        )
-      );
-    if (!member) return { outcome: 'org_denied' };
-  }
+  if (orgId !== null && !orgAllowed) return { outcome: 'org_denied' };
   let selectedSso = null;
   if (scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)) {
     if (orgId === null || scopes.length !== 1) return { outcome: 'org_denied' };

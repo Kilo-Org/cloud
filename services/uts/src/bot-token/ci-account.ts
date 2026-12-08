@@ -10,8 +10,8 @@ import { jsonResponse } from '../responses';
 import type { ServiceTokenVerifier } from '../subjects/service-tokens';
 import { writeAuditEvent } from '../audit/write';
 import { type UtsDb, type WaitUntil, withIdentityStore } from '../db/client';
-import { accounts, orgMemberships } from '../db/schema';
-import { lockAccount, lockMembership, lockSubject } from '../subjects/authority-locks';
+import { accounts } from '../db/schema';
+import { lockAccount, lockSubject } from '../subjects/authority-locks';
 import { botAccountRevoked } from './revocation';
 
 type InternalBotEnsure = (bot: EnsurableInternalBot) => Promise<InternalBotAccountResponse | null>;
@@ -75,7 +75,6 @@ export function ensureInternalBotAccount(
     store.transaction(async tx => {
       const { ensured, accountCreated, membershipCreated } = await provisionBot(
         tx,
-        orgId,
         accountId,
         primaryEmail
       );
@@ -89,14 +88,14 @@ export function ensureInternalBotAccount(
         outcome: ensured ? 'success' : 'denied',
         accountId,
         actor: { kind: 'workload', id: 'web' },
-        attributes: { bot, org: orgId, orgRole: 'member', accountCreated, membershipCreated },
+        attributes: { bot, org: orgId, accountCreated, membershipCreated },
       });
       return ensured ? { outcome: 'ensured', accountCreated, membershipCreated } : null;
     })
   );
 }
 
-async function provisionBot(tx: UtsDb, orgId: string, accountId: string, primaryEmail: string) {
+async function provisionBot(tx: UtsDb, accountId: string, primaryEmail: string) {
   await lockSubject(tx, accountId);
   const {
     rows: [state],
@@ -119,17 +118,5 @@ async function provisionBot(tx: UtsDb, orgId: string, accountId: string, primary
   if (account?.status !== 'active' || account.email !== primaryEmail) {
     return { ensured: false, accountCreated, membershipCreated: false };
   }
-  const [membership] = await lockMembership(tx, orgId, accountId, 'update');
-  if (membership !== undefined) {
-    return {
-      ensured: membership.status === 'active' && membership.role === 'member',
-      accountCreated,
-      membershipCreated: false,
-    };
-  }
-  await tx.execute(sql`
-    insert into ${orgMemberships} (org_id, account_id, role, event_version)
-    values (${orgId}, ${accountId}, 'member', 0)
-  `);
-  return { ensured: true, accountCreated, membershipCreated: true };
+  return { ensured: true, accountCreated, membershipCreated: false };
 }

@@ -379,7 +379,7 @@ it('allows device authorization only for declared clients when enabled and discl
   };
   const grantId = crypto.randomUUID();
   const deviceCodeId = crypto.randomUUID();
-  const organizations: { id: string; lastConsented: boolean }[] = [];
+  const organizations: { id: string; name: string; lastConsented: boolean }[] = [];
   const signIn = fakeSignIn({
     createDeviceCode: async () => ({
       outcome: 'created',
@@ -494,7 +494,7 @@ it('allows device authorization only for declared clients when enabled and discl
     (await handleDeviceDecision(decision(html, { deviceCodeId: crypto.randomUUID() }), deps)).status
   ).toBe(404);
   const added = crypto.randomUUID();
-  organizations.push({ id: added, lastConsented: true });
+  organizations.push({ id: added, name: 'Acme <Org> & Co', lastConsented: true });
   expect((await handleDeviceDecision(decision(html, { organization: added }), deps)).status).toBe(
     404
   );
@@ -695,7 +695,7 @@ describe('the consent screen', () => {
   it('hides the organization picker without memberships and preselects the last consent otherwise', async () => {
     const prior = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
     const alternate = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
-    const handoffFor = (ids: { id: string; lastConsented: boolean }[]) => {
+    const handoffFor = (ids: { id: string; name: string; lastConsented: boolean }[]) => {
       const store = fakeStore({
         findConsent: async () => null,
         consentOrganizations: async () => ids,
@@ -713,14 +713,16 @@ describe('the consent screen', () => {
     if (without.status !== 'interaction') throw new Error('expected the consent page');
     expect(await without.response.text()).not.toContain('id="consent-organization"');
     const handoff = handoffFor([
-      { id: alternate, lastConsented: false },
-      { id: prior, lastConsented: true },
+      { id: alternate, name: 'Alternate Org', lastConsented: false },
+      { id: prior, name: 'Prior <Org> & Co', lastConsented: true },
     ]);
     const result = await handoff(new Request(authorizeUrl), pending, session);
     if (result.status !== 'interaction') throw new Error('expected the consent page');
     const html = await result.response.text();
-    expect(html).toContain('<option value="' + prior + '" selected>');
-    expect(html).toContain('<option value="' + alternate + '">');
+    expect(html).toContain(
+      '<option value="' + prior + '" selected>Prior &lt;Org&gt; &amp; Co</option>'
+    );
+    expect(html).toContain('<option value="' + alternate + '">Alternate Org</option>');
     expect(
       await handoff(
         consentPost({

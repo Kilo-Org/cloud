@@ -137,24 +137,32 @@ function DetailsSkeleton() {
   );
 }
 
+/** `organizationId` is null for the signed-in user's personal request logs. */
 export function RequestLogDetailsSheet({
   organizationId,
   row,
   onOpenChange,
 }: {
-  organizationId: string;
+  organizationId: string | null;
   row: RequestLogRow | null;
   onOpenChange: (open: boolean) => void;
 }) {
   const trpc = useTRPC();
-  const detailsQuery = useQuery({
+  const usageId = row?.id ?? '';
+  const organizationDetailsQuery = useQuery({
     ...trpc.organizations.requestLogs.getDetails.queryOptions({
-      organizationId,
-      usageId: row?.id ?? '',
+      organizationId: organizationId ?? '',
+      usageId,
     }),
-    enabled: row !== null,
+    enabled: row !== null && organizationId !== null,
     staleTime: Infinity,
   });
+  const personalDetailsQuery = useQuery({
+    ...trpc.requestLogs.getDetails.queryOptions({ usageId }),
+    enabled: row !== null && organizationId === null,
+    staleTime: Infinity,
+  });
+  const detailsQuery = organizationId === null ? personalDetailsQuery : organizationDetailsQuery;
 
   return (
     <RequestSheetFrame
@@ -164,7 +172,8 @@ export function RequestLogDetailsSheet({
           title: row.model ?? 'Request',
           description: (
             <>
-              {formatRequestTime(row.created_at)} · {userLabel(row.user)}
+              {formatRequestTime(row.created_at)}
+              {organizationId !== null && <> · {userLabel(row.user)}</>}
             </>
           ),
           body: (

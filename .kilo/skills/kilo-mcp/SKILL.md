@@ -146,6 +146,7 @@ exist as an org-scoped mirror under `organizations`, for example
 - `personalReviewAgent`
 - `platformIntegrations`
 - `providerReview`
+- `requestLogs`
 - `reviewMemory`
 - `securityAgent`
 - `securityAuditLog`

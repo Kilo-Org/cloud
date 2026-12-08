@@ -38084,6 +38084,108 @@
     ],
     "searchBlob": "providerReview.unresolveThread Reopen a previously resolved review comment thread on a pull request or merge request. providerreview unresolvethread platform organizationid projectpath mriid instancehint discussionid operationkey workspace reposlug prid threadid platform organizationId projectPath mrIid instanceHint discussionId operationKey workspace repoSlug prId threadId"
   },
+  "requestLogs.getDetails": {
+    "path": "requestLogs.getDetails",
+    "kind": "query",
+    "summary": "Get full details for one of your personal request log entries, including model, provider, status code, finish reason, streaming, session, editor, mode, region, and how the request was routed.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "usageId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "usageId"
+      ]
+    },
+    "tags": [
+      "requestlogs",
+      "getdetails",
+      "usageid"
+    ],
+    "searchBlob": "requestLogs.getDetails Get full details for one of your personal request log entries, including model, provider, status code, finish reason, streaming, session, editor, mode, region, and how the request was routed. requestlogs getdetails usageid usageId"
+  },
+  "requestLogs.list": {
+    "path": "requestLogs.list",
+    "kind": "query",
+    "summary": "List your own recent personal API or AI requests, made outside any organization, with model, provider, cost, token counts, errors, latency, and project, newest first.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "startTime": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+        },
+        "modelPrefix": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "autoModel": {
+          "type": "string",
+          "enum": [
+            "kilo-auto/efficient",
+            "kilo-auto/frontier"
+          ]
+        },
+        "taskType": {
+          "type": "string",
+          "enum": [
+            "implementation",
+            "debugging",
+            "refactoring",
+            "planning_design",
+            "investigation",
+            "agentic_execution"
+          ]
+        },
+        "subtask": {
+          "type": "string",
+          "enum": [
+            "feature_development",
+            "code_generation",
+            "test_creation",
+            "bug_fixing",
+            "test_repair",
+            "root_cause_analysis",
+            "code_cleanup",
+            "architecture_improvement",
+            "migration",
+            "architecture_design",
+            "technical_planning",
+            "system_design",
+            "repo_exploration",
+            "codebase_understanding",
+            "external_research",
+            "tool_usage",
+            "terminal_operations",
+            "multi_step_execution"
+          ]
+        }
+      }
+    },
+    "tags": [
+      "requestlogs",
+      "list",
+      "starttime",
+      "modelprefix",
+      "projectid",
+      "automodel",
+      "tasktype",
+      "subtask"
+    ],
+    "searchBlob": "requestLogs.list List your own recent personal API or AI requests, made outside any organization, with model, provider, cost, token counts, errors, latency, and project, newest first. requestlogs list starttime modelprefix projectid automodel tasktype subtask startTime modelPrefix projectId autoModel taskType subtask"
+  },
   "reviewMemory.approveAndOpenChangeRequest": {
     "path": "reviewMemory.approveAndOpenChangeRequest",
     "kind": "mutation",

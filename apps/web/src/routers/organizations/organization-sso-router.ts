@@ -34,7 +34,8 @@ import { successResult } from '@kilocode/web-shared/lib/maybe-result';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { lockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
-import { lookupSso } from '@/lib/organizations/workos-authority';
+import { lockOrganizationWorkosLink, WORKOS_LINK_BUDGET } from '@/lib/organizations/link-workos';
+import { isWorkosNotFound, lookupSso } from '@/lib/organizations/workos-authority';
 import {
   WorkOsOrganizationLinkError,
   linkWorkOsOrganization,
@@ -70,6 +71,24 @@ async function getWorkOsOrganizationByExternalId(externalId: string) {
     }
     throw e;
   }
+}
+
+/**
+ * Whether WorkOS still maps this recorded organization back to the app organization. `undefined`
+ * would mean WorkOS cannot answer, which throws: a binding is only cleared on a proof.
+ */
+async function workosNamesOrganization(
+  organizationId: string,
+  workosOrganizationId: string
+): Promise<boolean> {
+  const workos = await getWorkOsClient(WORKOS_LINK_BUDGET);
+  const organization = await workos.organizations
+    .getOrganization(workosOrganizationId)
+    .catch((error: unknown) => {
+      if (isWorkosNotFound(error)) return null;
+      throw error;
+    });
+  return organization?.externalId?.toLowerCase() === organizationId;
 }
 
 async function hasWorkOsConnections(organizationId: string) {
@@ -333,6 +352,16 @@ export const organizationSsoRouter = createTRPCRouter({
             );
         } else if (staleBinding !== null) {
           // No provider record is left to clear the binding it set, so the local delete does it.
+          // The provider read above ran outside this transaction, so a move that settled meanwhile
+          // could have made this binding live; read it again under the same lock a move takes, by
+          // the organization the binding names.
+          await lockOrganizationWorkosLink(tx, staleBinding);
+          if (await workosNamesOrganization(organizationId, staleBinding)) {
+            throw new TRPCError({
+              code: 'SERVICE_UNAVAILABLE',
+              message: 'The SSO configuration changed. Try again shortly.',
+            });
+          }
           await tx
             .update(organizations)
             .set({ external_org_id: null })

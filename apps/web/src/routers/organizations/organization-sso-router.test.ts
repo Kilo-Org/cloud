@@ -1,6 +1,7 @@
 jest.mock('@workos-inc/node', () => {
   const mockWorkOSInstance = {
     organizations: {
+      getOrganization: jest.fn(),
       getOrganizationByExternalId: jest.fn(),
       createOrganization: jest.fn(),
       deleteOrganization: jest.fn(),
@@ -50,6 +51,7 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 const { mockWorkOSInstance } = jest.requireMock('@workos-inc/node') as {
   mockWorkOSInstance: {
     organizations: {
+      getOrganization: jest.Mock;
       getOrganizationByExternalId: jest.Mock;
       createOrganization: jest.Mock;
       deleteOrganization: jest.Mock;
@@ -61,6 +63,7 @@ const { mockWorkOSInstance } = jest.requireMock('@workos-inc/node') as {
   };
 };
 
+const getOrganization = mockWorkOSInstance.organizations.getOrganization;
 const getOrganizationByExternalId = mockWorkOSInstance.organizations.getOrganizationByExternalId;
 const createWorkOSOrganization = mockWorkOSInstance.organizations.createOrganization;
 const deleteOrganization = mockWorkOSInstance.organizations.deleteOrganization;
@@ -528,8 +531,12 @@ describe('organization SSO router', () => {
 
     beforeEach(() => {
       getOrganizationByExternalId.mockReset();
+      getOrganization.mockReset();
       deleteOrganization.mockReset();
       getOrganizationByExternalId.mockResolvedValue(null);
+      getOrganization.mockRejectedValue(
+        Object.assign(new Error('WorkOS organization not found'), { status: 404 })
+      );
       deleteOrganization.mockResolvedValue({});
     });
 
@@ -716,6 +723,48 @@ describe('organization SSO router', () => {
       await expect(readAdminActions(target.id)).resolves.toEqual([
         { action: 'organization.sso.config.delete', metadata: null },
       ]);
+    });
+
+    test('keeps the binding when the provider still maps it to this organization', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const workosOrgId = `workos_org_${crypto.randomUUID()}`;
+      const target = await createSsoOrganization('Racy Binding Organization', null);
+      await db
+        .update(organizations)
+        .set({ external_org_id: workosOrgId })
+        .where(eq(organizations.id, target.id));
+      // The unlocked read above missed a provider record a concurrent move created meanwhile.
+      getOrganization.mockResolvedValue({ id: workosOrgId, externalId: target.id });
+
+      await expect(
+        caller.organizations.sso.deleteConfig({ organizationId: target.id })
+      ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+
+      expect(getOrganization).toHaveBeenCalledWith(workosOrgId);
+      const [kept] = await db
+        .select({ external_org_id: organizations.external_org_id })
+        .from(organizations)
+        .where(eq(organizations.id, target.id));
+      expect(kept?.external_org_id).toBe(workosOrgId);
+    });
+
+    test('clears the binding when the provider names another organization', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const workosOrgId = `workos_org_${crypto.randomUUID()}`;
+      const target = await createSsoOrganization('Rebound Binding Organization', null);
+      await db
+        .update(organizations)
+        .set({ external_org_id: workosOrgId })
+        .where(eq(organizations.id, target.id));
+      getOrganization.mockResolvedValue({ id: workosOrgId, externalId: crypto.randomUUID() });
+
+      await caller.organizations.sso.deleteConfig({ organizationId: target.id });
+
+      const [cleared] = await db
+        .select({ external_org_id: organizations.external_org_id })
+        .from(organizations)
+        .where(eq(organizations.id, target.id));
+      expect(cleared?.external_org_id).toBeNull();
     });
 
     test('keeps a stale binding that a directory still uses', async () => {

@@ -614,6 +614,39 @@ describe('upsertDirectoryOrganization', () => {
     }
   );
 
+  test('does not adopt an organization whose binding WorkOS maps to another one', async () => {
+    const stale = await createOrganization(`Stale binding ${suffix}`, null);
+    trackOrganization(stale.id);
+    await db
+      .update(organizations)
+      .set({ external_org_id: workOSOrganizationId })
+      .where(eq(organizations.id, stale.id));
+    const named = await createOrganization(`WorkOS named ${suffix}`, null);
+    trackOrganization(named.id);
+    getWorkOsOrganization.mockResolvedValue({ id: workOSOrganizationId, externalId: named.id });
+
+    const failure = await upsertDirectoryOrganization(directoryId, {
+      workOSOrganizationId,
+      name: `Directory ${suffix}`,
+    }).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(DirectorySyncConflictError);
+    expect((failure as DirectorySyncConflictError).code).toBe(
+      'directory_organization_binding_conflict'
+    );
+    const [row] = await db
+      .select({ directory_id: organizations.directory_id })
+      .from(organizations)
+      .where(eq(organizations.id, stale.id));
+    expect(row.directory_id).toBeNull();
+    await expect(
+      db
+        .select({ id: organizations.id })
+        .from(organizations)
+        .where(eq(organizations.directory_id, directoryId))
+    ).resolves.toEqual([]);
+  });
+
   test('captures the event domain as the SSO domain, and re-audits nothing on replay', async () => {
     const domain = `integrator-${suffix}.okta.com`;
     const upsert = async () =>

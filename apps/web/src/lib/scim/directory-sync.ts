@@ -305,9 +305,9 @@ async function adoptUnboundRoot(
  */
 async function adoptDirectoryOrganization(
   directoryId: string,
-  workOsOrganizationId: string
+  workOsOrganizationId: string,
+  workosOrganization: Awaited<ReturnType<typeof findWorkOsOrganization>>
 ): Promise<{ id: string } | null> {
-  const workosOrganization = await findWorkOsOrganization(workOsOrganizationId);
   if (!workosOrganization) return null;
 
   const externalId = workosOrganization.externalId;
@@ -399,12 +399,36 @@ export async function upsertDirectoryOrganization(
     .limit(1);
 
   const existing = byExternalId.at(0);
+  // WorkOS names the organization its WorkOS organization belongs to, so read it once before a
+  // first-time adoption trusts a local binding: a stale or backfilled `external_org_id` must never
+  // adopt another organization's directory. Adoption needs the same read, so it takes this one.
+  const workosOrganization =
+    existing === undefined || existing.directoryId === null
+      ? await findWorkOsOrganization(input.workOSOrganizationId)
+      : null;
   if (existing) {
+    const namedExternalId = workosOrganization?.externalId?.toLowerCase();
+    if (
+      namedExternalId !== undefined &&
+      isValidUUID(namedExternalId) &&
+      namedExternalId !== existing.id
+    ) {
+      throw new DirectorySyncConflictError(
+        'directory_organization_binding_conflict',
+        `Organization ${existing.id} carries the binding of WorkOS organization ` +
+          `${input.workOSOrganizationId}, which names organization ${namedExternalId}. An ` +
+          'operator must resolve the conflicting binding before the directory can be adopted.'
+      );
+    }
     await captureDirectoryDomain(existing, directoryId, input.capturedDomains);
     return { id: existing.id, created: false };
   }
 
-  const adopted = await adoptDirectoryOrganization(directoryId, input.workOSOrganizationId);
+  const adopted = await adoptDirectoryOrganization(
+    directoryId,
+    input.workOSOrganizationId,
+    workosOrganization
+  );
   if (adopted) {
     await captureDirectoryDomain(
       { id: adopted.id, directoryId, externalId: input.workOSOrganizationId },

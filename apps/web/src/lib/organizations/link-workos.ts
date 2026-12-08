@@ -7,7 +7,7 @@ import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-aut
 
 const ORGANIZATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** The provider calls run inside the move's transaction, so each one gets a short budget. */
-const WORKOS_BUDGET = { timeout: 5_000, maxRetries: 0 } as const;
+export const WORKOS_LINK_BUDGET = { timeout: 5_000, maxRetries: 0 } as const;
 
 export type LinkWorkosRefusal =
   | 'previous_org_requires_sso'
@@ -68,11 +68,17 @@ async function lockOrganizationRow(
 }
 
 /**
- * One move at a time per WorkOS organization: two runs A→B and B→A must not interleave between the
- * provider read and the provider write.
+ * One operation at a time per WorkOS organization. Two runs A→B and B→A must not interleave
+ * between the provider read and the provider write, and a local delete that must prove the
+ * provider no longer names its organization takes the same lock.
  */
-function lockWorkosMove(tx: DrizzleTransaction, workosOrgId: string) {
-  return tx.execute(
+export async function lockOrganizationWorkosLink(
+  tx: DrizzleTransaction,
+  workosOrgId: string
+): Promise<void> {
+  // A provider call inside these locks must never pin them for the SDK's default budget.
+  await tx.execute(sql`SET LOCAL lock_timeout = '5s'`);
+  await tx.execute(
     sql`SELECT pg_advisory_xact_lock(hashtextextended(${`link-workos:${workosOrgId}`}, 0))`
   );
 }
@@ -121,12 +127,10 @@ export async function linkWorkos(organizationId: string, workosOrgId: string) {
   const target = await getOrganizationById(organizationId);
   if (!target) return null;
   const targetId = target.id.toLowerCase();
-  const workos = await getWorkOsClient(WORKOS_BUDGET);
+  const workos = await getWorkOsClient(WORKOS_LINK_BUDGET);
 
   const previousExternalId = await withWebAuthorityWriter(async tx => {
-    // A provider call inside these locks must never pin them for the SDK's default budget.
-    await tx.execute(sql`SET LOCAL lock_timeout = '5s'`);
-    await lockWorkosMove(tx, workosOrgId);
+    await lockOrganizationWorkosLink(tx, workosOrgId);
     const observed = (await workos.organizations.getOrganization(workosOrgId)).externalId;
     const observedId = observed === null ? null : observed.toLowerCase();
     // WorkOS can name a subject that is not one of our organizations. It owns no binding here, so

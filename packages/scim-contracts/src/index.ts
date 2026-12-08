@@ -163,6 +163,13 @@ export type DirectorySyncConflictCode =
    */
   | 'directory_organization_ambiguous'
   /**
+   * Directory activation: a live organization carries the WorkOS
+   * organization's binding while WorkOS maps that organization to a different
+   * organization. Terminal — adopting either one would attach another tenant's
+   * directory, and only an operator can resolve which binding is real.
+   */
+  | 'directory_organization_binding_conflict'
+  /**
    * Group upsert or administrative bind: the sub-organization is already bound
    * to a different directory. Terminal — moving it would put one tenant's
    * members under another tenant's root, so an operator must unbind first.
@@ -219,6 +226,7 @@ export const TERMINAL_CONFLICT_CODES: Record<DirectorySyncConflictCode, boolean>
   sub_organization_not_found: false,
   directory_group_already_bound: true,
   directory_organization_ambiguous: true,
+  directory_organization_binding_conflict: true,
   sub_organization_bound_to_other_directory: true,
   user_not_found: false,
   user_provisioning_failed: false,

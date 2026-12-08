@@ -1181,6 +1181,12 @@ function cloudflareDeployProblems(
         );
       }
     }
+    const tags = Object.values(entry.scriptTags);
+    if (new Set(tags).size !== tags.length) {
+      problems.push(
+        `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: scriptTags maps two Workers to one script tag`
+      );
+    }
     if (Object.keys(entry.scriptTags).length > 0) {
       if (
         !entry.permissionGroups.some(

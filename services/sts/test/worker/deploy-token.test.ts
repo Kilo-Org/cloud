@@ -38,6 +38,7 @@ import {
   MINTING_FOLDER,
   type CloudflareDeployPins,
 } from '../../src/constants';
+import { deployTokenGrantForRpc } from '../../src/deploy-tokens/serve';
 import {
   DeployTokenDO,
   deployTokenPolicies,
@@ -150,19 +151,29 @@ const authority: MintAuthority = {
       ])
         .replace('maxActive: 2', 'maxActive: 1')
         .replace('maxPerHour: 4', 'maxPerHour: 2\n    maxPerRun: 3'),
-      // Maps both of its Workers to a script tag, so a mint may name one.
+      // Maps both of its Workers to a script tag, so a mint may name one. Its groups are declared
+      // zone-first to prove the legacy audit keeps the YAML order rather than regrouping.
       'ci-deploy-scripted.yaml': deployPolicy(
         'ci-deploy-scripted',
         'acme/scripted',
         SCRIPTED_WORKFLOW,
         ['324', '654']
-      ).replace(
-        '    intendedScripts: [bouncer, bouncer-watch]',
-        `    intendedScripts: [bouncer, bouncer-watch]
+      )
+        .replace(
+          `      - { id: '${SCRIPTS_GROUP}', name: Workers Scripts Write, scope: account }
+      - { id: '${CONTAINERS_GROUP}', name: Containers Write, scope: account }
+      - { id: '${ROUTES_GROUP}', name: Workers Routes Write, scope: zone }`,
+          `      - { id: '${ROUTES_GROUP}', name: Workers Routes Write, scope: zone }
+      - { id: '${SCRIPTS_GROUP}', name: Workers Scripts Write, scope: account }
+      - { id: '${CONTAINERS_GROUP}', name: Containers Write, scope: account }`
+        )
+        .replace(
+          '    intendedScripts: [bouncer, bouncer-watch]',
+          `    intendedScripts: [bouncer, bouncer-watch]
     scriptTags:
       bouncer: '${SCRIPT_TAG}'
       bouncer-watch: '${OTHER_SCRIPT_TAG}'`
-      ),
+        ),
       'ci-bouncer-lint.yaml': `
 workload: ci-bouncer-lint
 environments: [staging]
@@ -661,6 +672,20 @@ async function windowCheckOf(
   );
 }
 
+/** A minted row's effective window intent, as the alarm reads it. */
+async function intendedScriptsOf(tokenId: string): Promise<string[]> {
+  return await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) => {
+    const row = state.storage.sql
+      .exec<{ intended_scripts: string }>(
+        `SELECT intended_scripts FROM deploy_token WHERE token_id = '${tokenId}'`
+      )
+      .toArray()
+      .at(0);
+    if (row === undefined) throw new Error('no deploy token row');
+    return JSON.parse(row.intended_scripts) as string[];
+  });
+}
+
 /** The deploy-token object's stored credential hold, or undefined when none runs. */
 async function credentialHold(): Promise<{ until: number; hold_ms: number } | undefined> {
   return await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) =>
@@ -918,6 +943,61 @@ describe('mint', () => {
     expect(cloudflare.tokens.size).toBe(0);
     expect((await tokenEvents()).map(event => [event.type, event.data.attributes.cause])).toEqual([
       ['ai.kilo.sts.deploy_token.revoked', 'grant_mismatch'],
+    ]);
+  });
+
+  it('leaves scriptTags out of an unscoped mint RPC and keeps them for a scoped one', () => {
+    const scripted = authority.policies.get('staging', 'ci-deploy-scripted')?.dynamic[0];
+    if (scripted?.grant !== 'cloudflare-deploy') throw new Error('no scripted grant');
+    const unscoped = deployTokenGrantForRpc(scripted, undefined);
+    expect(Object.hasOwn(unscoped, 'scriptTags')).toBe(false);
+    expect(unscoped).toMatchObject({
+      grant: 'cloudflare-deploy',
+      permissionSet: scripted.permissionSet,
+      permissionGroups: scripted.permissionGroups,
+    });
+    // A scoped mint needs the tags for the object to resolve the Worker.
+    expect(deployTokenGrantForRpc(scripted, 'bouncer').scriptTags).toEqual(scripted.scriptTags);
+  });
+
+  it('refuses an inherited object key as a Worker name, with no Cloudflare call', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { status, result } = await mint(scriptedClaims(), '{"script":"constructor"}');
+    expect(status).toBe(403);
+    expect(result).toEqual({ status: 'denied', reason: 'script_not_allowed' });
+    expect(cloudflare.calls).toEqual([]);
+  });
+
+  it('answers a permanent script refusal before a Cloudflare rate hold', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    cloudflare.setCreateStatus(429);
+    expect((await mint()).result).toMatchObject({ status: 'unavailable' });
+    const calls = cloudflare.calls.length;
+    cloudflare.setCreateStatus(200);
+    const { status, result } = await mint(JOB_CLAIMS, '{"script":"bouncer"}');
+    expect(status).toBe(403);
+    expect(result).toEqual({ status: 'denied', reason: 'script_not_allowed' });
+    expect(cloudflare.calls).toHaveLength(calls);
+  });
+
+  it('stores only the named Worker as a scoped window intent, and the full list unscoped', async () => {
+    installFakes(github);
+    const scoped = issued((await mint(scriptedClaims(), '{"script":"bouncer"}')).result);
+    expect(await intendedScriptsOf(scoped.tokenId)).toEqual(['bouncer']);
+    const unscoped = issued((await mint(scriptedClaims('8002'), '{}')).result);
+    expect(await intendedScriptsOf(unscoped.tokenId)).toEqual(['bouncer', 'bouncer-watch']);
+  });
+
+  it('keeps the YAML permission-group order in an unscoped mint audit row', async () => {
+    installFakes(github);
+    expect((await mint(scriptedClaims(), '{}')).status).toBe(200);
+    const [minted] = await deployTokenEvents('minted');
+    expect(minted.data.attributes.permissionGroups).toEqual([
+      ROUTES_GROUP,
+      SCRIPTS_GROUP,
+      CONTAINERS_GROUP,
     ]);
   });
 
@@ -2546,6 +2626,17 @@ dynamic:${value.grant}
     expect(() => load(policyFile({ grant: mapped.replace("      x: '", "      y: '") }))).toThrow(
       'which intendedScripts does not list'
     );
+  });
+
+  it('refuses two Workers mapped to one script tag', () => {
+    const mapped = base.grant.replace(
+      '    intendedScripts: [x]',
+      `    intendedScripts: [x, y]
+    scriptTags:
+      x: '${SCRIPT_TAG}'
+      y: '${SCRIPT_TAG}'`
+    );
+    expect(() => load(policyFile({ grant: mapped }))).toThrow('maps two Workers to one script tag');
   });
 
   it('refuses a malformed script tag, and a mapping without the account-wide script group', () => {

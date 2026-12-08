@@ -21,7 +21,7 @@ import {
   sandboxAllocationSchema,
   type SandboxAllocation,
   type SandboxAllocationInput,
-} from './sandbox-allocation.js';
+} from './sandbox-allocation';
 import {
   GetEgressAuditResponseSchema,
   type GetEgressAuditInput,

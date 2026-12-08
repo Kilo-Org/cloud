@@ -808,14 +808,16 @@ describe('bounded DEK cache', () => {
     expect(mock.calls.filter(call => call.operation === 'decrypt')).toHaveLength(2);
   });
 
-  test('re-unwraps after the TTL', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
+  test('re-unwraps after the TTL on the injected monotonic clock', async () => {
+    let clock = 1_000;
     const mock = createKmsMock();
     const { raw } = await sampleEnvelope(mock);
-    const decrypt = decrypter(mock, { dekCache: { ttlMs: 1_000, maxEntries: 10 } });
+    const decrypt = decrypter(mock, {
+      dekCache: { ttlMs: 1_000, maxEntries: 10, now: () => clock },
+    });
 
     await decrypt.decrypt(raw, AAD);
-    vi.setSystemTime(Date.now() + 1_001);
+    clock += 1_001;
     await decrypt.decrypt(raw, AAD);
 
     expect(mock.calls.filter(call => call.operation === 'decrypt')).toHaveLength(2);

@@ -168,6 +168,8 @@ export type GcpKmsCommonOptions = {
 export type GcpKmsDekCacheOptions = {
   ttlMs: number;
   maxEntries: number;
+  /** Test seam; production uses the monotonic `performance.now()`. */
+  now?: () => number;
 };
 
 export type GcpKmsDecrypterOptions = GcpKmsCommonOptions & {
@@ -189,6 +191,7 @@ const commonOptionsSchema = z.object({
 const dekCacheOptionsSchema = z.object({
   ttlMs: z.number().int().positive(),
   maxEntries: z.number().int().positive().max(10_000),
+  now: z.custom<() => number>(value => typeof value === 'function').optional(),
 });
 
 const encryptResponseSchema = z.object({
@@ -507,6 +510,7 @@ function createDekCache(options: GcpKmsDekCacheOptions): DekCache {
   }
   assertTimerUnrefSupport();
   const { ttlMs, maxEntries } = parsed.data;
+  const now = parsed.data.now ?? (() => performance.now());
   const entries = new Map<string, { dek: Uint8Array<ArrayBuffer>; expiresAt: number }>();
   let expiryTimer: ReturnType<typeof setTimeout> | undefined;
   let expiryDeadline: number | undefined;
@@ -519,7 +523,7 @@ function createDekCache(options: GcpKmsDekCacheOptions): DekCache {
   }
 
   function armTimer(deadline: number): void {
-    const delay = Math.min(Math.max(0, deadline - Date.now()), 2_147_483_647);
+    const delay = Math.min(Math.max(0, deadline - now()), 2_147_483_647);
     const timer = setTimeout(sweep, delay);
     const unref: unknown =
       typeof timer === 'object' && timer !== null ? Reflect.get(timer, 'unref') : undefined;
@@ -562,9 +566,9 @@ function createDekCache(options: GcpKmsDekCacheOptions): DekCache {
   function sweep(): void {
     expiryTimer = undefined;
     expiryDeadline = undefined;
-    const now = Date.now();
+    const current = now();
     for (const [key, entry] of entries) {
-      if (entry.expiresAt <= now) drop(key);
+      if (entry.expiresAt <= current) drop(key);
     }
     ensureTimer();
   }
@@ -573,7 +577,7 @@ function createDekCache(options: GcpKmsDekCacheOptions): DekCache {
     get(key) {
       const entry = entries.get(key);
       if (!entry) return undefined;
-      if (entry.expiresAt <= Date.now()) {
+      if (entry.expiresAt <= now()) {
         drop(key);
         ensureTimer();
         return undefined;
@@ -589,7 +593,7 @@ function createDekCache(options: GcpKmsDekCacheOptions): DekCache {
         const oldest = entries.keys().next();
         if (!oldest.done) drop(oldest.value);
       }
-      entries.set(key, { dek: dek.slice(), expiresAt: Date.now() + ttlMs });
+      entries.set(key, { dek: dek.slice(), expiresAt: now() + ttlMs });
       ensureTimer();
     },
   };

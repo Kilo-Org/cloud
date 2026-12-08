@@ -116,15 +116,16 @@ rotation period, and an `ENABLED` primary version. Every binding is re-read from
 the key policy with an exact role/member match, and forbidden roles are rejected.
 The script then checks the full 3 principals x 4 keys x 2 operations matrix
 through the Cloud KMS REST `:testIamPermissions` endpoint, as each principal,
-which catches project-level inherited roles that a key policy cannot show. The
-impersonated bearer token reaches `curl` on stdin (`--config -`), so it never
-appears in process argv or an xtrace. Newly granted allows are retried for
-`IAM_PROPAGATION_TIMEOUT_SECONDS`; remaining time caps both each probe's
-`--max-time` and each sleep, and a probe that is still denied exits 20 as "IAM
-has not converged", while a token/API/JSON error fails immediately.
-`VERIFY_EFFECTIVE_IAM=0` skips the matrix only after a manual verification; the
-script prints the exact matrix. `MODE=verify-only` runs every validation without
-creating keys or bindings.
+which catches project-level inherited roles that a key policy cannot show. Each
+service account's impersonated bearer token is minted once before the
+propagation clock starts and reaches `curl` on stdin (`--disable --config -`),
+so the token never appears in process argv, an xtrace, or a loaded `~/.curlrc`.
+Newly granted allows are retried for `IAM_PROPAGATION_TIMEOUT_SECONDS`; remaining
+time caps both each probe's `--max-time` and each sleep, and a probe that is
+still denied exits 20 as "IAM has not converged", while a token/API/JSON error
+fails immediately. `VERIFY_EFFECTIVE_IAM=0` skips the matrix only after a manual
+verification; the script prints the exact matrix. `MODE=verify-only` runs every
+validation without creating keys or bindings.
 
 Verify with:
 
@@ -252,7 +253,9 @@ The optional DEK cache (`dekCache: { ttlMs, maxEntries }`) is off by default. It
 key is the full `(kmsKeyVersionName, wrappedDek, sha256(AAD))` identity, so a
 different AAD or version always forces a fresh unwrap. Entries are wiped on
 expiry and eviction; one `unref()`ed `setTimeout` is armed for the earliest
-expiry and rescheduled when an earlier entry is stored. The cache **requires** a
+expiry and rescheduled when an earlier entry is stored. The cache clock is the
+monotonic `performance.now()` (with an optional injected `now` for tests), so a
+backward wall-clock jump cannot extend a DEK's life. The cache **requires** a
 runtime whose `setTimeout` supports `unref()`; on Cloudflare Workers the
 decrypter refuses `dekCache` rather than retaining a raw DEK without a timer.
 Keep the cache off there, or create a request-scoped decrypter without it.

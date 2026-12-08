@@ -44,6 +44,10 @@ SERVICE_ACCOUNT_PATTERN='^[^@[:space:]]+@[^@[:space:]]+\.iam\.gserviceaccount\.c
 
 KEYS=(scm-oauth slack-oauth byoc-credentials cloud-agent-env)
 
+WEB_TOKEN=""
+GIT_TOKEN_SERVICE_TOKEN=""
+CLOUD_AGENT_NEXT_TOKEN=""
+
 fail() {
   printf 'error: %s\n' "$*" >&2
   exit 1
@@ -96,8 +100,8 @@ case "$MODE" in
   *) fail "MODE must be provision or verify-only" ;;
 esac
 
-[[ "$IAM_PROPAGATION_TIMEOUT_SECONDS" =~ ^[0-9]+$ ]] ||
-  fail "IAM_PROPAGATION_TIMEOUT_SECONDS must be a non-negative integer"
+[[ "$IAM_PROPAGATION_TIMEOUT_SECONDS" =~ ^(0|[1-9][0-9]*)$ ]] ||
+  fail "IAM_PROPAGATION_TIMEOUT_SECONDS must be a non-negative decimal integer"
 [ "$IAM_PROPAGATION_TIMEOUT_SECONDS" -le 600 ] ||
   fail "IAM_PROPAGATION_TIMEOUT_SECONDS must be at most 600"
 
@@ -300,20 +304,42 @@ bind_key() {
     --quiet
 }
 
+# Mint one impersonated token per service account before any propagation clock
+# starts. Tokens live about 60 minutes, so the whole matrix reuses them.
+mint_kms_tokens() {
+  local member token
+  for member in "$WEB_SA_EMAIL" "$GIT_TOKEN_SERVICE_SA_EMAIL" "$CLOUD_AGENT_NEXT_SA_EMAIL"; do
+    { set +x; } 2>/dev/null
+    if ! token="$(gcloud auth print-access-token \
+      --impersonate-service-account="$member" 2>/dev/null)"; then
+      fail "cannot mint an impersonated Cloud KMS token for serviceAccount:$member"
+    fi
+    case "$token" in
+      *[[:space:]\"]*) fail "impersonated Cloud KMS token for serviceAccount:$member is not usable" ;;
+    esac
+    case "$member" in
+      "$WEB_SA_EMAIL") WEB_TOKEN="$token" ;;
+      "$GIT_TOKEN_SERVICE_SA_EMAIL") GIT_TOKEN_SERVICE_TOKEN="$token" ;;
+      "$CLOUD_AGENT_NEXT_SA_EMAIL") CLOUD_AGENT_NEXT_TOKEN="$token" ;;
+    esac
+  done
+}
+
+token_for() {
+  case "$1" in
+    "$WEB_SA_EMAIL") printf '%s' "$WEB_TOKEN" ;;
+    "$GIT_TOKEN_SERVICE_SA_EMAIL") printf '%s' "$GIT_TOKEN_SERVICE_TOKEN" ;;
+    "$CLOUD_AGENT_NEXT_SA_EMAIL") printf '%s' "$CLOUD_AGENT_NEXT_TOKEN" ;;
+  esac
+}
+
 # Cloud KMS REST :testIamPermissions as the principal itself. This sees
 # project-level inherited roles that a key policy cannot show.
 # Exit codes: 0 granted, 10 denied, 11 token, 12 transport/API, 13/14 JSON.
 kms_permission_probe() {
-  local key="$1" member="$2" permission="$3" max_time="$4"
-  local token url payload response curl_config
+  local key="$1" token="$2" permission="$3" max_time="$4"
+  local url payload response curl_config
   { set +x; } 2>/dev/null
-  if ! token="$(gcloud auth print-access-token \
-    --impersonate-service-account="$member" 2>/dev/null)"; then
-    return 11
-  fi
-  case "$token" in
-    *[[:space:]\"]*) return 11 ;;
-  esac
   if ! payload="$(python3 -c '
 import json
 import sys
@@ -323,11 +349,12 @@ print(json.dumps({"permissions": [sys.argv[1]]}))
   fi
   url="https://cloudkms.googleapis.com/v1/projects/${PROJECT}/locations/${LOCATION}/keyRings/${KEYRING}/cryptoKeys/${key}:testIamPermissions"
   # Keep the bearer token out of argv and out of xtrace: headers come from
-  # curl's config stdin.
+  # curl's config stdin. --disable must come first so ~/.curlrc (trace, TLS
+  # overrides) is never loaded.
   curl_config="header = \"Authorization: Bearer $token\"
 header = \"Content-Type: application/json\"
 header = \"Accept: application/json\""
-  if ! response="$(printf '%s\n' "$curl_config" | curl -fsS --config - \
+  if ! response="$(printf '%s\n' "$curl_config" | curl --disable -fsS --config - \
     --max-time "$max_time" -X POST "$url" --data "$payload" 2>/dev/null)"; then
     return 12
   fi
@@ -354,6 +381,9 @@ sys.exit(0 if sys.argv[1] in permitted else 10)
 # remaining time. Probe errors always fail with their own message.
 assert_effective_permission() {
   local key="$1" member="$2" permission="$3" expectation="$4"
+  local token
+  token="$(token_for "$member")"
+  [ -n "$token" ] || fail "no impersonated Cloud KMS token is available for serviceAccount:$member"
   local deadline=$((SECONDS + IAM_PROPAGATION_TIMEOUT_SECONDS))
   local delay=1 attempts=0
   while :; do
@@ -367,7 +397,7 @@ assert_effective_permission() {
     attempts=$((attempts + 1))
 
     local code=0
-    kms_permission_probe "$key" "$member" "$permission" "$max_time" || code=$?
+    kms_permission_probe "$key" "$token" "$permission" "$max_time" || code=$?
     case "$code" in
       0)
         [ "$expectation" = "allowed" ] ||
@@ -426,6 +456,7 @@ check_direct_bindings() {
 
 check_effective_matrix() {
   local key
+  mint_kms_tokens
   for key in "${KEYS[@]}"; do
     assert_effective_permission "$key" "$WEB_SA_EMAIL" "$ENCRYPT_PERMISSION" allowed
     assert_effective_permission "$key" "$WEB_SA_EMAIL" "$DECRYPT_PERMISSION" denied

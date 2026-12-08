@@ -41,6 +41,7 @@ import {
   extractFraudAndProjectHeaders,
   extractReasoningSetting,
   paidModelAuthRequiredResponse,
+  modelDataConsentBotRefusedResponse,
   modelDataConsentRequiredResponse,
   unknownModelResponse,
   lastUserPromptText,
@@ -478,7 +479,9 @@ export async function handleLlmProxyRequest(
   // the lookup overlaps provider selection.
   const dataConsentPromise =
     customLlm && requiresCustomLlmDataConsent(customLlm.definition) && caller.kind === 'signed-in'
-      ? getCustomLlmDataConsentDate(readDb, caller.user.user_numeric_id, customLlm.public_id)
+      ? isOrganizationBot(caller.botId)
+        ? Promise.resolve(null)
+        : getCustomLlmDataConsentDate(readDb, caller.user.user_numeric_id, customLlm.public_id)
       : null;
   // An earlier refusal may return without awaiting it.
   void dataConsentPromise?.catch(() => {});
@@ -563,7 +566,10 @@ export async function handleLlmProxyRequest(
   });
   if (!providerPolicy.ok) return providerPolicy.response;
   // After every model and provider policy, so a user is only sent to accept terms of a model
-  // they may use. An organization bot key has no person of its own and uses the owner's consent.
+  // they may use.
+  if (dataConsentPromise && customLlm && isOrganizationBot(botId)) {
+    return modelDataConsentBotRefusedResponse(customLlm.definition.display_name);
+  }
   if (dataConsentPromise && (await dataConsentPromise) === null && customLlm) {
     return modelDataConsentRequiredResponse({
       modelId: customLlm.public_id,

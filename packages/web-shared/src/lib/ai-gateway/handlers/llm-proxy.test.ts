@@ -8338,6 +8338,29 @@ describe('custom LLM requests', () => {
     expect(mockedUpstreamRequest).not.toHaveBeenCalled();
   });
 
+  it('refuses an organization bot key for a model that requires data consent', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: 'owner-1', user_numeric_id: 7, google_user_email: 'owner@example.com' } as User,
+      authFailedResponse: null,
+      organizationId: '11111111-1111-4111-8111-111111111111',
+      botId: 'organization-bot-key',
+    } as AuthResult);
+    mockedGetCustomLlmDataConsentDate.mockResolvedValue('2026-12-01 10:00:00+00');
+    mockCustomLlm(consentRequiredCustomLlm('acme/public-model-free'));
+
+    const response = await handleLlmProxyRequest(
+      makeRequest(makeBody('acme/public-model-free')) as never
+    );
+
+    expect(response.status).toBe(400);
+    expect(response.headers.get('x-should-retry')).toBe('false');
+    await expect(response.json()).resolves.toMatchObject({
+      error_type: 'model_data_consent_required',
+    });
+    expect(mockedGetCustomLlmDataConsentDate).not.toHaveBeenCalled();
+    expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+  });
+
   it('applies provider policy before asking for data consent', async () => {
     mockedIsFreeModelRateLimited.mockResolvedValue(false);
     mockCustomLlm(consentRequiredCustomLlm('acme/public-model-free'));

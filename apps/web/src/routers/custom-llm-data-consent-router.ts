@@ -3,6 +3,7 @@ import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { custom_llm_data_consents } from '@kilocode/db/schema';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { isBrowserSessionCredential } from '@kilocode/web-shared/lib/admin/privileged-access';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   findCustomLlm,
@@ -10,12 +11,18 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import { getCustomLlmDataConsentDate } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/data-consent';
 
-// Browser-only: no UTS scope, so a consent is always given on the consent page itself.
 export const customLlmDataConsentRouter = createTRPCRouter({
   accept: baseProcedure
-    .input(z.object({ modelId: z.string().min(1).max(200) }))
+    .input(z.object({ modelId: z.string().min(1).max(1000) }))
     .output(z.object({ consentedAt: z.string() }))
     .mutation(async ({ ctx, input }) => {
+      // A consent is given by a person on the consent page, never by a client holding a token.
+      if (ctx.authViaToken || !isBrowserSessionCredential(ctx.credential)) {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Accept the data terms of a model from the Kilo web app.',
+        });
+      }
       const customLlm = await findCustomLlm(input.modelId);
       if (!customLlm || !requiresCustomLlmDataConsent(customLlm.definition)) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Model not found' });

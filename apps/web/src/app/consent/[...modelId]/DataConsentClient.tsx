@@ -63,10 +63,10 @@ function Terms({
       <section className="space-y-1">
         <h2 className="font-medium">Your consent cannot be withdrawn</h2>
         <p className="text-muted-foreground">
-          Kilo sends your requests to the provider without your name, email address, or other
-          account details. Because the provider cannot link the data it stores to you, this consent
-          cannot be withdrawn and stored data cannot be deleted on request. You can stop using{' '}
-          {displayName} at any time.
+          Kilo sends your requests to the provider with a pseudonymous identifier instead of your
+          name, email address, or other account details. Because the provider cannot tell who you
+          are, this consent cannot be withdrawn and the data it stores cannot be deleted on your
+          request. You can stop using {displayName} at any time.
         </p>
       </section>
       <section className="space-y-1">
@@ -135,7 +135,10 @@ export function DataConsentClient({
                   onCheckedChange={setAgreed}
                   disabled={accept.isPending}
                 />
-                <label htmlFor="accept-data-terms" className="text-sm leading-5 pointer-coarse:py-2">
+                <label
+                  htmlFor="accept-data-terms"
+                  className="text-sm leading-5 pointer-coarse:py-2"
+                >
                   I have read and accept these terms for {userEmail}, and I understand that this
                   consent cannot be withdrawn.
                 </label>

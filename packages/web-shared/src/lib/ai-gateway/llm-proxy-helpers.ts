@@ -886,6 +886,19 @@ export function modelDataConsentRequiredResponse(params: {
   );
 }
 
+/** An organization bot key proves the organization, not a person who could accept the terms. */
+export function modelDataConsentBotRefusedResponse(displayName: string) {
+  const message = `${displayName} is only available to users who accepted its data terms themselves, so organization bot keys cannot use it.`;
+  return NextResponse.json(
+    {
+      error: { message },
+      error_type: ProxyErrorType.model_data_consent_required,
+      message,
+    },
+    { status: 400, headers: DO_NOT_RETRY_HEADERS }
+  );
+}
+
 export function gatewayAccountRateLimitResponse() {
   return NextResponse.json(
     {

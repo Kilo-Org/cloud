@@ -1,4 +1,4 @@
-import { createCallerForUser } from '@/routers/test-utils';
+import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { custom_llm_data_consents } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
@@ -53,7 +53,7 @@ describe('customLlmDataConsent', () => {
   });
 
   it('stores one consent row and returns when it was given', async () => {
-    const caller = await createCallerForUser(testUser.id);
+    const caller = await createSessionCallerForUser(testUser.id);
     const result = await caller.customLlmDataConsent.accept({ modelId: CONSENT_MODEL_ID });
 
     const rows = await consentRows(testUser.user_numeric_id);
@@ -63,7 +63,7 @@ describe('customLlmDataConsent', () => {
   });
 
   it('is idempotent and keeps the original consent date', async () => {
-    const caller = await createCallerForUser(testUser.id);
+    const caller = await createSessionCallerForUser(testUser.id);
     const first = await caller.customLlmDataConsent.accept({ modelId: CONSENT_MODEL_ID });
     const second = await caller.customLlmDataConsent.accept({ modelId: CONSENT_MODEL_ID });
 
@@ -72,7 +72,7 @@ describe('customLlmDataConsent', () => {
   });
 
   it('matches the model id case-insensitively and stores the actual public id', async () => {
-    const caller = await createCallerForUser(testUser.id);
+    const caller = await createSessionCallerForUser(testUser.id);
     await caller.customLlmDataConsent.accept({ modelId: CONSENT_MODEL_ID.toLowerCase() });
     await caller.customLlmDataConsent.accept({ modelId: CONSENT_MODEL_ID.toUpperCase() });
 
@@ -81,7 +81,7 @@ describe('customLlmDataConsent', () => {
   });
 
   it('rejects a public model that does not require data consent', async () => {
-    const caller = await createCallerForUser(testUser.id);
+    const caller = await createSessionCallerForUser(testUser.id);
     await expect(caller.customLlmDataConsent.accept({ modelId: OPEN_MODEL_ID })).rejects.toThrow(
       expect.objectContaining({ code: 'NOT_FOUND' })
     );
@@ -89,10 +89,19 @@ describe('customLlmDataConsent', () => {
   });
 
   it('rejects an unknown model id', async () => {
-    const caller = await createCallerForUser(testUser.id);
+    const caller = await createSessionCallerForUser(testUser.id);
     await expect(
       caller.customLlmDataConsent.accept({ modelId: 'acme/does-not-exist' })
     ).rejects.toThrow(expect.objectContaining({ code: 'NOT_FOUND' }));
+    expect(await consentRows(testUser.user_numeric_id)).toHaveLength(0);
+  });
+
+  it('refuses a consent from an API token', async () => {
+    const caller = await createCallerForUser(testUser.id);
+
+    await expect(
+      caller.customLlmDataConsent.accept({ modelId: CONSENT_MODEL_ID })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(await consentRows(testUser.user_numeric_id)).toHaveLength(0);
   });
 });

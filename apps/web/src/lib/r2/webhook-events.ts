@@ -3,7 +3,7 @@ import 'server-only';
 import { DeleteObjectsCommand, PutObjectCommand } from '@aws-sdk/client-s3';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { createR2ClientReader } from '@kilocode/web-shared/lib/r2/create-client-reader';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { readServerSecrets } from '@kilocode/web-shared/lib/server-secret';
 
 /** DeleteObjects accepts at most this many keys per request. */
 const DELETE_OBJECTS_MAX_KEYS = 1000;
@@ -34,11 +34,14 @@ export function webhookEventObjectKey({
 }
 
 async function webhookEventsCredentials() {
-  const accessKeyId = getEnvVariable('R2_WEBHOOK_EVENTS_ACCESS_KEY_ID');
+  // One read, so a rotation never pairs an old key ID with a new secret.
+  const [accessKeyId, secretAccessKey] = await readServerSecrets([
+    'R2_WEBHOOK_EVENTS_ACCESS_KEY_ID',
+    'R2_WEBHOOK_EVENTS_SECRET_ACCESS_KEY',
+  ]);
   if (!accessKeyId) {
     throw new Error('R2_WEBHOOK_EVENTS_ACCESS_KEY_ID environment variable is required');
   }
-  const secretAccessKey = await readServerSecret('R2_WEBHOOK_EVENTS_SECRET_ACCESS_KEY');
   if (!secretAccessKey) {
     throw new Error('R2_WEBHOOK_EVENTS_SECRET_ACCESS_KEY environment variable is required');
   }

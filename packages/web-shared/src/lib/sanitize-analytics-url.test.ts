@@ -44,6 +44,35 @@ describe('sanitizeAnalyticsUrl', () => {
     );
   });
 
+  it('never leaks a fragment confirm_code through a sign-in return path', () => {
+    const callbackPath = '/admin/secrets#confirm_code=secret123&request_id=req_1';
+    const sanitized = sanitizeAnalyticsUrl(
+      'https://app.kilo.ai',
+      '/users/sign_in',
+      new URLSearchParams({ callbackPath }).toString()
+    );
+    expect(sanitized).not.toContain('secret123');
+    expect(sanitized).not.toContain('confirm_code');
+    expect(decodeURIComponent(sanitized)).toContain('/admin/secrets#request_id=req_1');
+  });
+
+  it('never leaks a fragment confirm_code from a full URL value', () => {
+    for (const value of [
+      'https://app.kilo.ai/admin/secrets#confirm_code=secret123&request_id=req_1',
+      '/admin/secrets#confirm_code=secret123&request_id=req_1',
+      'vscode://kilocode.kilo-code/admin/secrets#confirm_code=secret123&request_id=req_1',
+    ]) {
+      const sanitized = String(sanitizeAnalyticsUrlValue(value));
+      expect(sanitized).not.toContain('secret123');
+      expect(sanitized).not.toContain('confirm_code');
+    }
+    expect(
+      sanitizeAnalyticsUrlValue(
+        'vscode://kilocode.kilo-code/admin/secrets#confirm_code=secret123&request_id=req_1'
+      )
+    ).toBe('vscode://kilocode.kilo-code/admin/secrets#request_id=req_1');
+  });
+
   it('keeps a sign-in return path that has no query', () => {
     expect(
       sanitizeAnalyticsUrl('https://app.kilo.ai', '/users/sign_in', 'callbackPath=%2Fcloud')

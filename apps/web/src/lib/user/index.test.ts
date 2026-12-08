@@ -153,6 +153,7 @@ import {
   bouncer_credit_event_outbox,
   webhook_events_v2,
   bouncer_usage_event_outbox,
+  custom_llm_data_consents,
   external_side_effect_outbox,
   user_data_exports,
   user_data_export_parts,
@@ -202,6 +203,11 @@ import { authAuditEmailHash } from '@/lib/auth/auth-audit';
 import { recordSignInContext } from '@/lib/auth/sign-in-context';
 import { generateOpenRouterDownstreamSafetyIdentifier } from '@kilocode/web-shared/lib/ai-gateway/providerHash';
 import { testByokEnvelope } from '@kilocode/web-shared/tests/helpers/byok-kms.helper';
+import {
+  deleteCustomLlmForTest,
+  insertCustomLlmForTest,
+  publicCustomLlmDefinition,
+} from '@kilocode/web-shared/tests/helpers/custom-llm.helper';
 import { sealedOpenAiChatGptConnectionColumns } from '@kilocode/web-shared/tests/helpers/openai-chatgpt-connection.helper';
 import { createTestPaymentMethod } from '@kilocode/web-shared/tests/helpers/payment-method.helper';
 import {
@@ -6356,6 +6362,45 @@ describe('User', () => {
         .from(bouncer_usage_event_outbox)
         .where(eq(bouncer_usage_event_outbox.user_id, user2.id));
       expect(remainingForOtherUser).toHaveLength(1);
+    });
+
+    it('deletes the custom LLM data consents for the deleted user', async () => {
+      const user1 = await insertTestUser();
+      const user2 = await insertTestUser();
+      const modelId = `acme/consent-${randomUUID()}`;
+
+      await insertCustomLlmForTest(
+        modelId,
+        publicCustomLlmDefinition(['acme'], {
+          public: {
+            inference_providers: ['acme'],
+            description: 'A public custom LLM',
+            require_data_consent: true,
+          },
+        })
+      );
+      try {
+        await db.insert(custom_llm_data_consents).values([
+          { user_numeric_id: user1.user_numeric_id, model_id: modelId },
+          { user_numeric_id: user2.user_numeric_id, model_id: modelId },
+        ]);
+
+        await softDeleteUser(user1.id);
+
+        const remainingForDeletedUser = await db
+          .select()
+          .from(custom_llm_data_consents)
+          .where(eq(custom_llm_data_consents.user_numeric_id, user1.user_numeric_id));
+        expect(remainingForDeletedUser).toHaveLength(0);
+
+        const remainingForOtherUser = await db
+          .select()
+          .from(custom_llm_data_consents)
+          .where(eq(custom_llm_data_consents.user_numeric_id, user2.user_numeric_id));
+        expect(remainingForOtherUser).toHaveLength(1);
+      } finally {
+        await deleteCustomLlmForTest(modelId);
+      }
     });
 
     describe('UTS import erasure', () => {

@@ -12,37 +12,45 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { API_KIND_LABELS } from '@/lib/api-kind-labels';
 import {
-  PRIVATE_PROVIDER_REASONING_FORMAT_LABELS,
-  privateProviderClientProviderLabel,
+  ByokPrivateBedrockEndpointSchema,
+  ByokPrivateVertexModelFamilySchema,
+} from '@kilocode/db/schema-types';
+import {
   setPrivateModelFlag,
   type PrivateModelRow,
   type PrivateProviderForm,
 } from '@/lib/byok/private-provider-form';
 import {
+  PRIVATE_PROVIDER_BEDROCK_ENDPOINT_LABELS,
+  PRIVATE_PROVIDER_VERTEX_FAMILY_LABELS,
   countModelOverrides,
-  getModelApiKinds,
+  getModelBedrockEndpoint,
   getModelFieldVisibility,
-  withModelApiKinds,
-  type PrivateProviderKind,
+  getModelVertexFamily,
 } from '@/lib/byok/private-provider-kind';
-import { requestFormatCopy } from './ConnectionFields';
 import {
   AdvancedSection,
-  ApiKindCheckboxes,
   BooleanOverrideSelect,
   CodeTextarea,
   EffortMapEditor,
   EXTRA_BODY_PLACEHOLDER,
   FieldHint,
   HeaderRowsEditor,
-  InheritableSelect,
+  OptionSelect,
   REMOVE_FROM_BODY_PLACEHOLDER,
   ReasoningOptionsField,
-  clientProviderOptions,
 } from './fields';
-import { REASONING_FORMAT_OPTIONS } from './ProviderAdvancedSettings';
+
+const BEDROCK_ENDPOINT_OPTIONS = ByokPrivateBedrockEndpointSchema.options.map(value => ({
+  value,
+  label: PRIVATE_PROVIDER_BEDROCK_ENDPOINT_LABELS[value],
+}));
+
+const VERTEX_FAMILY_OPTIONS = ByokPrivateVertexModelFamilySchema.options.map(value => ({
+  value,
+  label: PRIVATE_PROVIDER_VERTEX_FAMILY_LABELS[value],
+}));
 
 /** An override that replaces the private provider's setting while its checkbox is on. */
 function ReplaceField({
@@ -70,21 +78,17 @@ function ReplaceField({
 function ModelOverrides({
   row,
   form,
-  kind,
   keyCatalogMode,
   canChangeCatalogMode,
   onChange,
 }: {
   row: PrivateModelRow;
   form: PrivateProviderForm;
-  kind: PrivateProviderKind;
   keyCatalogMode: boolean;
   canChangeCatalogMode: boolean;
   onChange: (update: Partial<PrivateModelRow>) => void;
 }) {
-  const visible = getModelFieldVisibility(row, form, kind);
-  const apiKinds = getModelApiKinds(row, form);
-  const formatCopy = requestFormatCopy(kind);
+  const visible = getModelFieldVisibility(row, form);
   const idPrefix = `private-model-${row.rowKey}`;
   const showCatalogMode = canChangeCatalogMode || row.serve_catalog_models !== null;
   const catalogLabel = (on: boolean) => (on ? 'Kilo catalog ID only' : 'private-…/<model ID> only');
@@ -93,138 +97,28 @@ function ModelOverrides({
     <AdvancedSection
       label="Overrides"
       setCount={countModelOverrides(row)}
-      description="Settings that differ from the private provider's for this model."
+      description="Settings that replace the private provider's for this model."
     >
-      <div className="grid gap-4 sm:grid-cols-2">
-        {visible.requestFormats ? (
-          <div className="space-y-2">
-            <Label htmlFor={`${idPrefix}-request-format`}>{formatCopy.modelLabel}</Label>
-            <InheritableSelect
-              id={`${idPrefix}-request-format`}
-              value={row.request_format}
-              options={visible.requestFormats.map(value => ({
-                value,
-                label: formatCopy.labels[value],
-              }))}
-              inheritLabel={`Inherit (${formatCopy.labels[form.request_format]})`}
-              onChange={request_format => onChange({ request_format })}
+      {showCatalogMode ? (
+        <div className="space-y-2 sm:w-1/2 sm:pr-2">
+          <Label htmlFor={`${idPrefix}-catalog`}>Served as</Label>
+          {canChangeCatalogMode ? (
+            <BooleanOverrideSelect
+              id={`${idPrefix}-catalog`}
+              value={row.serve_catalog_models}
+              inheritedValue={keyCatalogMode}
+              onLabel={catalogLabel(true)}
+              offLabel={catalogLabel(false)}
+              onChange={serve_catalog_models => onChange({ serve_catalog_models })}
             />
-          </div>
-        ) : null}
-        <div className="space-y-2 sm:col-span-2">
-          <Label htmlFor={`${idPrefix}-base-url`}>Base URL</Label>
-          <Input
-            id={`${idPrefix}-base-url`}
-            value={row.base_url}
-            onChange={e => onChange({ base_url: e.target.value })}
-            placeholder={form.base_url.trim() || 'Private provider base URL'}
-            inputMode="url"
-            className="font-mono text-xs"
-          />
-          <FieldHint>
-            Empty uses the private provider's. The saved credentials go here too.
-          </FieldHint>
+          ) : (
+            <p id={`${idPrefix}-catalog`} className="text-sm">
+              {catalogLabel(row.serve_catalog_models ?? keyCatalogMode)}
+              <span className="text-muted-foreground"> · set by an owner or admin</span>
+            </p>
+          )}
         </div>
-        {visible.apiKinds ? (
-          <div className="space-y-2 sm:col-span-2">
-            <label className="flex items-center gap-2 text-sm">
-              <Checkbox
-                checked={row.api_kinds !== null}
-                onCheckedChange={checked =>
-                  onChange(withModelApiKinds(row, form, checked ? form.api_kinds : null))
-                }
-              />
-              Replace supported APIs
-            </label>
-            {row.api_kinds ? (
-              <div className="pl-6">
-                <ApiKindCheckboxes
-                  idPrefix={`${idPrefix}-api`}
-                  options={visible.apiKinds}
-                  value={row.api_kinds}
-                  onChange={api_kinds => onChange(withModelApiKinds(row, form, api_kinds))}
-                />
-              </div>
-            ) : null}
-          </div>
-        ) : null}
-        {visible.clientProvider ? (
-          <div className="space-y-2">
-            <Label htmlFor={`${idPrefix}-client`}>Preferred client API</Label>
-            <InheritableSelect
-              id={`${idPrefix}-client`}
-              value={row.client_provider}
-              options={clientProviderOptions(apiKinds)}
-              inheritLabel={`Inherit (${privateProviderClientProviderLabel(form.client_provider)})`}
-              onChange={client_provider => onChange({ client_provider })}
-            />
-          </div>
-        ) : null}
-        {visible.reasoningFormat ? (
-          <div className="space-y-2">
-            <Label htmlFor={`${idPrefix}-reasoning`}>Reasoning format</Label>
-            <InheritableSelect
-              id={`${idPrefix}-reasoning`}
-              value={row.reasoning_format}
-              options={REASONING_FORMAT_OPTIONS}
-              inheritLabel={`Inherit (${PRIVATE_PROVIDER_REASONING_FORMAT_LABELS[form.reasoning_format]})`}
-              onChange={reasoning_format => onChange({ reasoning_format })}
-            />
-          </div>
-        ) : null}
-        {visible.promptCacheKey ? (
-          <div className="space-y-2">
-            <Label htmlFor={`${idPrefix}-prompt-cache-key`}>Prompt cache key</Label>
-            <BooleanOverrideSelect
-              id={`${idPrefix}-prompt-cache-key`}
-              value={row.send_prompt_cache_key}
-              inheritedValue={form.send_prompt_cache_key}
-              onLabel="Send"
-              offLabel="Do not send"
-              onChange={send_prompt_cache_key => onChange({ send_prompt_cache_key })}
-            />
-          </div>
-        ) : null}
-        {visible.fullRequestUrl ? (
-          <div className="space-y-2">
-            <Label htmlFor={`${idPrefix}-full-url`}>Base URL as full request URL</Label>
-            <BooleanOverrideSelect
-              id={`${idPrefix}-full-url`}
-              value={row.disable_url_suffix}
-              inheritedValue={form.disable_url_suffix}
-              onLabel="On"
-              offLabel="Off"
-              onChange={disable_url_suffix => onChange({ disable_url_suffix })}
-            />
-            {apiKinds.length !== 1 ? (
-              <FieldHint>
-                Needs exactly one supported API ({apiKinds.map(k => API_KIND_LABELS[k]).join(', ')}{' '}
-                now).
-              </FieldHint>
-            ) : null}
-          </div>
-        ) : null}
-        {showCatalogMode ? (
-          <div className="space-y-2">
-            <Label htmlFor={`${idPrefix}-catalog`}>Served as</Label>
-            {canChangeCatalogMode ? (
-              <BooleanOverrideSelect
-                id={`${idPrefix}-catalog`}
-                value={row.serve_catalog_models}
-                inheritedValue={keyCatalogMode}
-                onLabel={catalogLabel(true)}
-                offLabel={catalogLabel(false)}
-                onChange={serve_catalog_models => onChange({ serve_catalog_models })}
-              />
-            ) : (
-              <p id={`${idPrefix}-catalog`} className="text-sm">
-                {catalogLabel(row.serve_catalog_models ?? keyCatalogMode)}
-                <span className="text-muted-foreground"> · set by an owner or admin</span>
-              </p>
-            )}
-          </div>
-        ) : null}
-      </div>
+      ) : null}
       <ReplaceField
         label="extra headers"
         overridden={row.extra_headers !== null}
@@ -283,7 +177,6 @@ export function ModelEditorDialog({
   initialRow,
   isNew,
   form,
-  kind,
   keyCatalogMode,
   canChangeCatalogMode,
   onSave,
@@ -292,7 +185,6 @@ export function ModelEditorDialog({
   initialRow: PrivateModelRow;
   isNew: boolean;
   form: PrivateProviderForm;
-  kind: PrivateProviderKind;
   keyCatalogMode: boolean;
   canChangeCatalogMode: boolean;
   onSave: (row: PrivateModelRow) => void;
@@ -301,9 +193,11 @@ export function ModelEditorDialog({
   const [row, setRow] = useState(initialRow);
   const update = (change: Partial<PrivateModelRow>) =>
     setRow(current => ({ ...current, ...change }));
-  const visible = getModelFieldVisibility(row, form, kind);
+  const visible = getModelFieldVisibility(row, form);
   const idPrefix = `private-model-${row.rowKey}`;
-  const save = () => onSave({ ...row, internal_id: row.internal_id.trim() || row.id.trim() });
+  // An empty upstream id saves as the model id, which also picks the suggested endpoint or family.
+  const savedRow = { ...row, internal_id: row.internal_id.trim() || row.id.trim() };
+  const save = () => onSave(savedRow);
 
   return (
     <Dialog open onOpenChange={open => !open && onClose()}>
@@ -365,6 +259,34 @@ export function ModelEditorDialog({
                 className="tabular-nums"
               />
             </div>
+            {visible.endpoint ? (
+              <div className="space-y-2">
+                <Label htmlFor={`${idPrefix}-endpoint`}>Endpoint</Label>
+                <OptionSelect
+                  id={`${idPrefix}-endpoint`}
+                  value={getModelBedrockEndpoint(savedRow)}
+                  options={BEDROCK_ENDPOINT_OPTIONS}
+                  onChange={endpoint => update({ endpoint })}
+                />
+                {row.endpoint === null ? (
+                  <FieldHint>Suggested from the upstream model ID.</FieldHint>
+                ) : null}
+              </div>
+            ) : null}
+            {visible.family ? (
+              <div className="space-y-2">
+                <Label htmlFor={`${idPrefix}-family`}>Model family</Label>
+                <OptionSelect
+                  id={`${idPrefix}-family`}
+                  value={getModelVertexFamily(savedRow)}
+                  options={VERTEX_FAMILY_OPTIONS}
+                  onChange={family => update({ family })}
+                />
+                {row.family === null ? (
+                  <FieldHint>Suggested from the upstream model ID.</FieldHint>
+                ) : null}
+              </div>
+            ) : null}
           </div>
           <div className="flex flex-wrap gap-x-6 gap-y-2">
             <label className="flex items-center gap-2 text-sm">
@@ -396,7 +318,6 @@ export function ModelEditorDialog({
           <ModelOverrides
             row={row}
             form={form}
-            kind={kind}
             keyCatalogMode={keyCatalogMode}
             canChangeCatalogMode={canChangeCatalogMode}
             onChange={update}

@@ -35,6 +35,8 @@
     "GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS": "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"kilo-web-gts-20261204\",\"x\":\"dVPEPvd9LF2ErDlvlOzcOll6icVmYXl-wAbTY47wYbs\"}]}",
     // Production admits only STS service tokens; the switch governs non-production deployments.
     "INTERNAL_CREDENTIAL_ACCEPT": "sts-only",
+    "GITHUB_EGRESS_ORIGIN": "https://ghe.kiloapps.io",
+    "GITHUB_EGRESS_ORG_IDS": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
     "STS_ENVIRONMENT": "production",
     "STS_RESOURCE_ORIGIN": "https://git-token-service.kilosessions.ai",
     "WORKER_ENV": "production",

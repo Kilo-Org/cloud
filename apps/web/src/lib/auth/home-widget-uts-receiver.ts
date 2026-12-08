@@ -5,6 +5,7 @@ import {
   KILO_API_HOME_WIDGET_SCOPE,
   KILO_MOBILE_CLIENT_ID,
   UtsAccessTokenClaimsSchema,
+  amrSatisfiesSso,
 } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
@@ -103,7 +104,7 @@ export async function authenticateUtsHomeWidget(
     const sso = await resolveEffectiveOrganizationSsoPolicy(organizationId);
     if (
       sso.status === 'misconfigured' ||
-      (sso.status === 'required' && !parsed.data.amr?.includes('sso'))
+      (sso.status === 'required' && !amrSatisfiesSso(parsed.data.amr))
     ) {
       throw new TRPCError({ code: 'UNAUTHORIZED' });
     }

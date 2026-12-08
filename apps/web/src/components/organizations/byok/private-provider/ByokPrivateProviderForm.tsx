@@ -6,7 +6,7 @@ import { Info, Library } from 'lucide-react';
 import { toast } from 'sonner';
 import type {
   ByokPrivateProviderDefinition,
-  ByokPrivateProviderRequestFormat,
+  ByokPrivateProviderType,
   CustomLlmApiKind,
 } from '@kilocode/db/schema-types';
 import { useTRPC } from '@/lib/trpc/utils';
@@ -16,28 +16,33 @@ import { DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/co
 import {
   EMPTY_PRIVATE_PROVIDER_CREDENTIALS_FORM,
   applyModelsDevProposal,
+  buildPrivateProviderConnection,
   buildPrivateProviderCredentials,
   buildPrivateProviderDefinition,
   getCatalogModeModelIds,
   getImportCapacity,
+  getPrivateProviderCredentialsType,
   mergeImportedModels,
   suggestCredentialsType,
   toPrivateModelRow,
+  toPrivateProviderCredentialsForm,
   toPrivateProviderForm,
   type PrivateModelRow,
+  type PrivateProviderCredentialsForm,
   type PrivateProviderForm,
 } from '@/lib/byok/private-provider-form';
 import {
-  PRIVATE_PROVIDER_KIND_SPECS,
-  applyPrivateProviderKind,
+  PRIVATE_PROVIDER_TYPE_SPECS,
   countAdvancedProviderSettings,
-  credentialsTypeForKind,
+  credentialsTypeForType,
   getProviderFieldVisibility,
-  inferPrivateProviderKind,
   withApiKinds,
-  type PrivateProviderKind,
 } from '@/lib/byok/private-provider-kind';
-import { findPrivateProviderOriginChanges } from '@/lib/byok/private-provider-origin';
+import {
+  PRIVATE_PROVIDER_CREDENTIALS_CHANGE_MESSAGES,
+  findPrivateProviderCredentialsChange,
+  type PrivateProviderCredentialsChange,
+} from '@/lib/byok/private-provider-origin';
 import type { ImportedByokPrivateModel } from '@/lib/byok/types';
 import { ByokPrivateProviderImportDialog } from '../ByokPrivateProviderImportDialog';
 import { ByokPrivateProviderModelsDevDialog } from '../ByokPrivateProviderModelsDevDialog';
@@ -63,6 +68,42 @@ function initialForm(definition: ByokPrivateProviderDefinition | null): PrivateP
   return definition ? form : { ...form, models: [] };
 }
 
+function initialCredentials(
+  definition: ByokPrivateProviderDefinition | null,
+  type: ByokPrivateProviderType
+): PrivateProviderCredentialsForm {
+  // Replacing saved credentials starts with their type.
+  if (definition) return toPrivateProviderCredentialsForm(definition);
+  return {
+    ...EMPTY_PRIVATE_PROVIDER_CREDENTIALS_FORM,
+    type: credentialsTypeForType(type, EMPTY_PRIVATE_PROVIDER_CREDENTIALS_FORM.type),
+  };
+}
+
+/** Untouched credentials take the suggested type; typed ones keep theirs where the type takes it. */
+function credentialsForType(
+  credentials: PrivateProviderCredentialsForm,
+  type: ByokPrivateProviderType,
+  suggested: PrivateProviderCredentialsForm['type']
+): PrivateProviderCredentialsForm {
+  const next = suggestCredentialsType(credentials, suggested);
+  return { ...next, type: credentialsTypeForType(type, next.type) };
+}
+
+/**
+ * Why the form cannot keep the credentials saved with `stored`, or null when it can. A connection
+ * that does not build yet, such as one with an empty base URL, does not save either, so it is
+ * checked once it does.
+ */
+function findCredentialsChange(
+  stored: ByokPrivateProviderDefinition,
+  form: PrivateProviderForm
+): PrivateProviderCredentialsChange | null {
+  if (form.type !== stored.type) return 'type';
+  const connection = buildPrivateProviderConnection(form, stored.credentials_type);
+  return connection.success ? findPrivateProviderCredentialsChange(stored, connection.data) : null;
+}
+
 export function ByokPrivateProviderForm({
   organizationId,
   editingKey,
@@ -78,12 +119,10 @@ export function ByokPrivateProviderForm({
 }) {
   const trpc = useTRPC();
   const isEditing = editingKey !== null;
-  const [form, setForm] = useState(() => initialForm(editingKey?.private_provider ?? null));
-  const [kind, setKind] = useState<PrivateProviderKind>(() => inferPrivateProviderKind(form));
-  const [credentials, setCredentials] = useState(() => ({
-    ...EMPTY_PRIVATE_PROVIDER_CREDENTIALS_FORM,
-    type: credentialsTypeForKind(kind, EMPTY_PRIVATE_PROVIDER_CREDENTIALS_FORM.type),
-  }));
+  // Null for a new private provider, and for a key whose saved configuration no longer reads.
+  const stored = editingKey?.private_provider ?? null;
+  const [form, setForm] = useState(() => initialForm(stored));
+  const [credentials, setCredentials] = useState(() => initialCredentials(stored, form.type));
   const [replacingCredentials, setReplacingCredentials] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
   const [importedModels, setImportedModels] = useState<{
@@ -101,15 +140,16 @@ export function ByokPrivateProviderForm({
 
   const updateForm = (update: Partial<PrivateProviderForm>) =>
     setForm(current => ({ ...current, ...update }));
-  // Saved credentials only go to the host they were saved for.
-  const savesTo = (next: PrivateProviderForm) =>
-    !!editingKey?.private_provider &&
-    findPrivateProviderOriginChanges(editingKey.private_provider, next).length === 0;
-  const hostChanged = isEditing && !savesTo(form);
-  // Saved credentials are kept only when the user has not asked to replace them.
-  const keepsSavedCredentials = isEditing && !hostChanged && !replacingCredentials;
-  const visible = getProviderFieldVisibility(form, kind);
-  const spec = PRIVATE_PROVIDER_KIND_SPECS[kind];
+  const credentialsChange = stored ? findCredentialsChange(stored, form) : null;
+  const canKeepSavedCredentials = stored !== null && credentialsChange === null;
+  // Saved credentials are kept only when they can be and the user has not asked to replace them.
+  const keepsSavedCredentials = canKeepSavedCredentials && !replacingCredentials;
+  const credentialsType = getPrivateProviderCredentialsType({
+    credentials,
+    keepSaved: keepsSavedCredentials,
+    stored,
+  });
+  const visible = getProviderFieldVisibility(form);
 
   const keyCatalogMode = editingKey?.serve_catalog_models ?? false;
   const canChangeCatalogMode = editingKey
@@ -122,20 +162,12 @@ export function ByokPrivateProviderForm({
     catalogModeModelIds.length > 0
   );
 
-  const handleKindChange = (next: PrivateProviderKind) => {
-    setKind(next);
-    setForm(current => applyPrivateProviderKind(current, next));
-    // Untouched credentials take the kind's default type; typed ones keep theirs where it fits.
-    setCredentials(current => {
-      const suggested = suggestCredentialsType(
-        current,
-        PRIVATE_PROVIDER_KIND_SPECS[next].credentialsTypes[0]
-      );
-      return { ...suggested, type: credentialsTypeForKind(next, suggested.type) };
-    });
+  const handleTypeChange = (type: ByokPrivateProviderType) => {
+    updateForm({ type });
+    setCredentials(current =>
+      credentialsForType(current, type, PRIVATE_PROVIDER_TYPE_SPECS[type].credentialsTypes[0])
+    );
   };
-  const handleRequestFormatChange = (format: ByokPrivateProviderRequestFormat) =>
-    setForm(current => applyPrivateProviderKind(current, kind, format));
   const handleApiKindsChange = (apiKinds: CustomLlmApiKind[]) =>
     setForm(current => withApiKinds(current, apiKinds));
 
@@ -166,18 +198,20 @@ export function ByokPrivateProviderForm({
   );
   const isSaving = createMutation.isPending || updateMutation.isPending;
 
+  const connection = buildPrivateProviderConnection(form, credentialsType);
   const handleImport = () => {
     const builtCredentials = buildPrivateProviderCredentials(credentials, {
       keepSaved: keepsSavedCredentials,
     });
-    if (!builtCredentials.success) {
-      setErrors(builtCredentials.errors);
-      return;
-    }
-    setErrors([]);
+    const nextErrors = [
+      ...(connection.success ? [] : connection.errors),
+      ...(builtCredentials.success ? [] : builtCredentials.errors),
+    ];
+    setErrors(nextErrors);
+    if (!connection.success || !builtCredentials.success) return;
     listModelsMutation.mutate({
       organizationId,
-      base_url: form.base_url.trim(),
+      connection: connection.data,
       ...(builtCredentials.data
         ? { credentials: builtCredentials.data }
         : editingKey && { id: editingKey.id }),
@@ -185,7 +219,7 @@ export function ByokPrivateProviderForm({
   };
 
   const handleSave = () => {
-    const definition = buildPrivateProviderDefinition(form);
+    const definition = buildPrivateProviderDefinition(form, credentialsType);
     const builtCredentials = buildPrivateProviderCredentials(credentials, {
       keepSaved: keepsSavedCredentials,
     });
@@ -220,10 +254,14 @@ export function ByokPrivateProviderForm({
         onChange={type => setCredentials(current => ({ ...current, type }))}
       />
     ) : null;
-  const advancedCredentialsType = visible.credentialsTypeIsAdvanced ? credentialsTypeSelect : null;
-  const advancedSetCount =
-    countAdvancedProviderSettings(form, kind) +
-    (advancedCredentialsType && credentials.type !== spec.credentialsTypes[0] ? 1 : 0);
+  const advancedSetCount = countAdvancedProviderSettings(form);
+  const credentialsNotice = !isEditing
+    ? null
+    : stored === null
+      ? 'The saved settings of this private provider could not be read. Enter them and the credentials again.'
+      : credentialsChange
+        ? `${PRIVATE_PROVIDER_CREDENTIALS_CHANGE_MESSAGES[credentialsChange]}.`
+        : null;
 
   return (
     <>
@@ -248,22 +286,18 @@ export function ByokPrivateProviderForm({
           </div>
           <ConnectionFields
             form={form}
-            kind={kind}
             visible={visible}
-            onKindChange={handleKindChange}
-            onRequestFormatChange={handleRequestFormatChange}
+            onTypeChange={handleTypeChange}
             onChange={updateForm}
             onApiKindsChange={handleApiKindsChange}
           />
         </section>
 
-        {keepsSavedCredentials ? (
+        {keepsSavedCredentials && stored ? (
           <SavedCredentials
+            type={stored.credentials_type}
             onReplace={() => {
-              setCredentials({
-                ...EMPTY_PRIVATE_PROVIDER_CREDENTIALS_FORM,
-                type: spec.credentialsTypes[0],
-              });
+              setCredentials(toPrivateProviderCredentialsForm(stored));
               setReplacingCredentials(true);
             }}
           />
@@ -271,22 +305,19 @@ export function ByokPrivateProviderForm({
           <CredentialsFields
             value={credentials}
             onChange={update => setCredentials(current => ({ ...current, ...update }))}
-            typeSelect={visible.credentialsTypeIsAdvanced ? undefined : credentialsTypeSelect}
+            typeSelect={credentialsTypeSelect}
             notice={
-              isEditing && hostChanged ? (
+              credentialsNotice ? (
                 <Alert>
                   <Info className="size-4" />
-                  <AlertDescription>
-                    The base URL points to another host than the saved credentials were saved for.
-                    Enter them again; saved credentials are never sent to another host.
-                  </AlertDescription>
+                  <AlertDescription>{credentialsNotice}</AlertDescription>
                 </Alert>
               ) : undefined
             }
             onKeepSaved={
-              isEditing && !hostChanged
+              canKeepSavedCredentials
                 ? () => {
-                    setCredentials(EMPTY_PRIVATE_PROVIDER_CREDENTIALS_FORM);
+                    setCredentials(toPrivateProviderCredentialsForm(stored));
                     setReplacingCredentials(false);
                   }
                 : undefined
@@ -298,18 +329,18 @@ export function ByokPrivateProviderForm({
           form={form}
           visible={visible}
           setCount={advancedSetCount}
-          credentialsTypeSelect={advancedCredentialsType}
           onChange={updateForm}
         />
 
         <ModelList
           rows={form.models}
+          type={form.type}
           keyCatalogMode={keyCatalogMode}
           catalogModelIds={catalogModelIds}
           sources={{
-            onImport: visible.importFromModels ? handleImport : null,
+            onImport: visible.importModels ? handleImport : null,
             importPending: listModelsMutation.isPending,
-            importBlocker: form.base_url.trim() ? null : 'Enter the base URL first.',
+            importBlocker: connection.success ? null : connection.errors.join('\n'),
             onModelsDev: () => setModelsDevOpen(true),
             onAdd: () => setEditingModel({ row: toPrivateModelRow(), isNew: true }),
           }}
@@ -360,7 +391,6 @@ export function ByokPrivateProviderForm({
           initialRow={editingModel.row}
           isNew={editingModel.isNew}
           form={form}
-          kind={kind}
           keyCatalogMode={keyCatalogMode}
           canChangeCatalogMode={canChangeCatalogMode}
           onClose={() => setEditingModel(null)}
@@ -385,19 +415,15 @@ export function ByokPrivateProviderForm({
           capacity={getImportCapacity(form.models)}
           onClose={() => setModelsDevOpen(false)}
           onApply={({ definition, models, removeUnlistedFrom, credentials_type }) => {
-            const nextForm = applyModelsDevProposal(form, definition, models, {
-              ...(removeUnlistedFrom && { removeUnlistedFrom }),
-            });
-            const nextKind = inferPrivateProviderKind(nextForm, credentials_type);
-            setForm(nextForm);
-            setKind(nextKind);
-            // Saved credentials that stay in use are not shown; anything the user typed stays.
-            if (!(isEditing && savesTo(nextForm) && !replacingCredentials)) {
-              setCredentials(current => {
-                const suggested = suggestCredentialsType(current, credentials_type);
-                return { ...suggested, type: credentialsTypeForKind(nextKind, suggested.type) };
-              });
-            }
+            setForm(current =>
+              applyModelsDevProposal(current, definition, models, {
+                ...(removeUnlistedFrom && { removeUnlistedFrom }),
+              })
+            );
+            // Hidden while saved credentials stay in use; anything the user typed stays.
+            setCredentials(current =>
+              credentialsForType(current, definition.type, credentials_type)
+            );
             setModelsDevOpen(false);
           }}
         />

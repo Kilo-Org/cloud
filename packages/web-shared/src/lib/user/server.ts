@@ -34,6 +34,7 @@ import { liveDeviceSessionCondition } from '@kilocode/db/device-session-conditio
 import { requestOrganizationId } from '@kilocode/worker-utils/account-access';
 import { isKiloUserCredentialPepperCurrent } from '@kilocode/worker-utils/kilo-token-pepper';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
+import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
 import type { FailureResult } from '@kilocode/web-shared/lib/maybe-result';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
@@ -108,6 +109,7 @@ import {
   KILO_API_MCP_CALL_SCOPE,
   KILO_API_MCP_READ_SCOPE,
   UTS_TOKEN_EXCHANGE_ACTOR,
+  isInteractiveUserUtsGrant,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { isBenchmarkBotGrant } from '@kilocode/web-shared/lib/user/benchmark-bot-grant';
@@ -1750,6 +1752,7 @@ async function resolveKiloApiBearer(
   // global MCP resolvers do not recheck organization access, so their membership is read from
   // the primary and a committed removal takes effect on the next request.
   let result: GetAuthResponse;
+  const accountDb = mcpDelegation && organizationId !== null ? db : readDb;
   try {
     const user = await findUserById(subject, readDb);
     if ((uts.benchmarkBotOnly || benchmarkGrant) && user && !user.is_bot) {
@@ -1764,9 +1767,24 @@ async function resolveKiloApiBearer(
         mcpDelegation || organizationMembership === 'replica'
           ? (organizationId ?? undefined)
           : undefined,
-      fromDb: mcpDelegation && organizationId !== null ? db : readDb,
+      fromDb: accountDb,
       anonymousTelemetry: true,
     });
+    // An interactive user token acting for an organization answers to that organization's live
+    // SSO policy. A workload, bot or delegated token keeps its grant-based admission. The read
+    // shares the membership check's connection, so its failure reaches the retryable 503 below.
+    if (
+      result.user &&
+      organizationId !== null &&
+      actor === null &&
+      isInteractiveUserUtsGrant(claims) &&
+      !(await admitsInteractiveOrganizationCredential(accountDb, {
+        organizationId,
+        amr: claims.amr,
+      }))
+    ) {
+      return bearerGateRefusal(403, 'sso_required', { error: 'access_denied' }, {});
+    }
   } catch (error) {
     const failure = findDatabaseQueryError(error);
     if (failure === null) throw error;

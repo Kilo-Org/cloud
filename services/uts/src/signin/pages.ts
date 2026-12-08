@@ -167,6 +167,30 @@ export function page(
   return render(title, pageName, body, status, null, false, clientOrigin);
 }
 
+/**
+ * The secret-CRUD approval confirmation page: it runs a passkey ceremony, so it renders
+ * with the relying-party id — `https://<rpId>/.well-known/webauthn` in `connect-src`,
+ * `data-rp-id` on the body, and the passkey-unavailable notice — exactly as the other
+ * ceremony pages do. On the UTS origin in production the rpId is the app host
+ * (related-origin WebAuthn), so omitting it breaks the ceremony there.
+ */
+export function secretCrudConfirmPage(body: string, rpId: string): Response {
+  return render(
+    'Confirm secret change',
+    'secret-crud-confirm',
+    body,
+    200,
+    {
+      rpId,
+      unavailable:
+        'This browser cannot use a Kilo passkey on this page. Update the browser or use another one to confirm this change.',
+    },
+    false,
+    null,
+    'Confirming with a passkey needs JavaScript.'
+  );
+}
+
 /** One provider tile of the sign-in page. */
 export type ProviderTile = { provider: UtsOAuthProvider; name: string };
 

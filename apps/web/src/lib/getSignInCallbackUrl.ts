@@ -19,6 +19,12 @@ export function isValidCallbackPath(path: string): boolean {
   if (path === '/api/auth/pending-link/complete') {
     return true;
   }
+  // The one admin destination a sign-in may return to: Web's step-up re-auth and the
+  // UTS secret-CRUD confirmation recovery both land the operator back on the admin
+  // secrets page. Exact path only — no other /admin/* path is a sign-in destination.
+  if (path === '/admin/secrets') {
+    return true;
+  }
   if (isAppShellHandoffStartCallback(path)) {
     return true;
   }
@@ -33,6 +39,8 @@ export function isValidCallbackPath(path: string): boolean {
     path === '/subscriptions/kilo-pass' ||
     path.startsWith('/subscriptions/kilo-pass/') ||
     path.startsWith('/integrations/') ||
+    // Custom LLM data consent; the page validates the model id.
+    path.startsWith('/consent/') ||
     // Admin-managed URL bonus campaigns. Stricter shape enforcement
     // (slug format, prefix-match guard) happens in
     // `isCreditCampaignCallback`; this check only decides whether the

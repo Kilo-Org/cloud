@@ -1,5 +1,6 @@
 import { trpcServer } from '@hono/trpc-server';
 import type * as DbClientModule from '@kilocode/db/client';
+import type * as OrganizationSsoModule from '@kilocode/worker-utils/organization-sso';
 import type * as UserTokenAuthModule from '@kilocode/worker-utils/kilo-token-auth';
 import type * as SessionAccessModule from '@kilocode/worker-utils/cloud-agent-session-access';
 import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
@@ -32,6 +33,12 @@ const { enqueue, initiate, answer } = vi.hoisted(() => ({
 vi.mock('@kilocode/db/client', async importOriginal => ({
   ...(await importOriginal<typeof DbClientModule>()),
   getWorkerDb: vi.fn(),
+}));
+// The write path answers the live organization SSO policy from the real database; this suite
+// fixes its answer so the write flow stays the subject. SSO itself has its own tests.
+vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
+  ...(await importOriginal<typeof OrganizationSsoModule>()),
+  admitsInteractiveOrganizationCredential: vi.fn(async () => true),
 }));
 vi.mock('@kilocode/worker-utils/kilo-token-auth', async importOriginal => ({
   ...(await importOriginal<typeof UserTokenAuthModule>()),

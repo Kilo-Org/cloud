@@ -95,12 +95,21 @@ function imageInputStated(entry: JsonObject): boolean | undefined {
   return stated ? false : undefined;
 }
 
+/** Whether the entry says the model reasons, as Mistral's `capabilities.reasoning` does. */
+function reasoningStated(entry: JsonObject): boolean | undefined {
+  const reasoning = field(entry, 'capabilities', 'reasoning');
+  return typeof reasoning === 'boolean' ? reasoning : undefined;
+}
+
 function isChatModel(entry: JsonObject, id: string): boolean {
   const types = [entry.type, entry.model_type].flatMap(type =>
     typeof type === 'string' ? [type.toLowerCase()] : []
   );
   if (types.some(type => NON_CHAT_MODEL_TYPES.has(type))) return false;
-  const chatCapability = field(entry, 'capabilities', 'completion_chat');
+  // Mistral's and Azure's names for it.
+  const chatCapability =
+    field(entry, 'capabilities', 'completion_chat') ??
+    field(entry, 'capabilities', 'chat_completion');
   if (typeof chatCapability === 'boolean') return chatCapability;
   if (types.some(type => CHAT_MODEL_TYPES.has(type))) return true;
   const lowerId = id.toLowerCase();
@@ -143,7 +152,7 @@ function toRawModel(entry: JsonObject, internalId: string): RawModel {
     input_modalities: imageInputStated(entry) === true ? ['text', 'image'] : ['text'],
     // As for OpenAI-compatible direct BYOK providers: `/models` rarely says, and the flag only
     // offers reasoning efforts that the model's family supports.
-    flags: ['reasoning'],
+    flags: reasoningStated(entry) === false ? [] : ['reasoning'],
   };
 }
 
@@ -151,8 +160,8 @@ function toRawModel(entry: JsonObject, internalId: string): RawModel {
  * Reads the models of an OpenAI-compatible `GET /models` response (`{ data: [...] }` or a bare
  * array) into private provider models. Entries without an id and models that cannot chat are skipped;
  * missing names and limits get the direct BYOK defaults, which the user can correct before saving.
- * `guessed` names the values the entry did not state: the reasoning flag always, the vision flag
- * when the entry says nothing about image input, and a missing name or limit.
+ * `guessed` names the values the entry did not state: the reasoning and vision flags when the
+ * entry says nothing about them, and a missing name or limit.
  */
 export function parseByokPrivateProviderModelsResponse(
   response: unknown
@@ -182,7 +191,7 @@ export function parseByokPrivateProviderModelsResponse(
       ...(raw.context_length === undefined ? (['context_length'] as const) : []),
       ...(raw.max_completion_tokens === undefined ? (['max_completion_tokens'] as const) : []),
       ...(imageInputStated(entry) === undefined ? (['vision'] as const) : []),
-      'reasoning',
+      ...(reasoningStated(entry) === undefined ? (['reasoning'] as const) : []),
     ];
     const name = model.name.trim().slice(0, BYOK_PRIVATE_MODEL_NAME_MAX_LENGTH);
 

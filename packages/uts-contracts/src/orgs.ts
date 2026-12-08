@@ -15,9 +15,8 @@ export const UTS_ORGS_LIST_MAX = 500;
 
 /**
  * The account whose organizations the answer lists: a Web user id, which UTS passes through.
- * `appOrganizationId` names one organization a check authorizes, so Web answers only its
- * membership and the cap on a picker's list never truncates away the organization being checked;
- * a picker omits it and reads the whole list.
+ * `appOrganizationId` narrows the answer to that one organization, which is read by its own key
+ * rather than from the capped list, so a membership check never depends on a picker's page size.
  */
 export const UtsOrgsListRequestSchema = z.strictObject({
   appUserId: z.string().min(1).max(255),

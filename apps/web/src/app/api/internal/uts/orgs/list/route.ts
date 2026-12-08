@@ -10,7 +10,10 @@ import {
   type UtsOrgsListResponse,
 } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { loadEffectiveMembershipRowsForUser } from '@kilocode/web-shared/lib/organizations/effective-membership';
+import {
+  loadEffectiveMembershipRowsForUser,
+  loadEffectiveMembershipRowsWithOrganization,
+} from '@kilocode/web-shared/lib/organizations/effective-membership';
 import {
   resolveEffectiveOrganizationSsoPolicies,
   type EffectiveOrganizationSsoPolicy,
@@ -33,12 +36,57 @@ function byNameAndId(a: UtsOrgsListItem, b: UtsOrgsListItem): number {
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
 
-async function listOrganizations(appUserId: string): Promise<UtsOrgsListResponse> {
+/**
+ * The answer for one named organization: read by its own key, so a membership check stays one
+ * lookup at any organization count and no picker page size can hide it. A person who is not in
+ * that organization, even one in others, gets an empty list — never another organization's entry.
+ */
+async function describeOrganization(
+  appUserId: string,
+  organizationId: string
+): Promise<UtsOrgsListResponse> {
+  // A direct row and a role inherited from a live parent can both answer one organization; it
+  // keeps the higher-priority role, exactly as the full list does.
+  const rows = await loadEffectiveMembershipRowsWithOrganization(appUserId, organizationId);
+  const [first] = rows;
+  if (first === undefined) return { outcome: 'ok', organizations: [] };
+  const role = rows.reduce(
+    (best, row) =>
+      ORGANIZATION_ROLE_PRIORITY.indexOf(row.role) < ORGANIZATION_ROLE_PRIORITY.indexOf(best)
+        ? row.role
+        : best,
+    first.role
+  );
+  const policies = await resolveEffectiveOrganizationSsoPolicies([organizationId]);
+  const policy = policies.get(organizationId);
+  // The same reading of a policy the full list uses: only `not_required` is `off`, and an
+  // unresolvable policy reports `required`, so a check never offers a weaker sign-in.
+  return {
+    outcome: 'ok',
+    organizations: [
+      {
+        id: organizationId,
+        name: utsOrganizationDisplayName(first.organization.name, organizationId),
+        role,
+        ssoEnforcement: policy?.status === 'not_required' ? 'off' : 'required',
+      },
+    ],
+  };
+}
+
+async function listOrganizations(
+  appUserId: string,
+  appOrganizationId?: string
+): Promise<UtsOrgsListResponse> {
   const user = await db.query.kilocode_users.findFirst({
     where: eq(users.id, appUserId),
     columns: { blocked_at: true, blocked_reason: true },
   });
   if (!user || isBlockedAccount(user)) return { outcome: 'not_found' };
+  // A named organization is answered on its own, before the capped list this route otherwise builds.
+  if (appOrganizationId !== undefined) {
+    return describeOrganization(appUserId, appOrganizationId.toLowerCase());
+  }
 
   // One read of the effective memberships: a direct row, and the role a live parent organization
   // confers. An organization can answer both, so the higher-priority role is the one it keeps.
@@ -99,7 +147,10 @@ export async function POST(request: Request): Promise<Response> {
   const parsed = UtsOrgsListRequestSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return Response.json({ error: 'invalid_request' }, { status: 400, headers });
   try {
-    return Response.json(await listOrganizations(parsed.data.appUserId), { headers });
+    return Response.json(
+      await listOrganizations(parsed.data.appUserId, parsed.data.appOrganizationId),
+      { headers }
+    );
   } catch {
     return Response.json({ outcome: 'retry' }, { status: 503, headers });
   }

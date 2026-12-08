@@ -1,4 +1,5 @@
 import { eq, and, sql } from 'drizzle-orm';
+import { randomUUID } from 'node:crypto';
 import {
   kilocode_users,
   organization_memberships,
@@ -246,6 +247,38 @@ it('does not let completion of a claimed copy erase a newer committed marker', a
     await expect(
       settleUtsImport(lease, next, { status: 'completed', reason: 'imported' }, 0)
     ).resolves.toBe('completed');
+  } finally {
+    await releaseUtsImportDrain(lease);
+    await db.delete(drainState).where(eq(drainState.singleton, true));
+  }
+});
+
+it('claims a pending copy despite a dead non-membership effect but waits for a live one', async () => {
+  const { id } = await insertTestUser();
+  await withWebAuthorityWriter(tx => advanceUserAuthorityVersion(tx, id));
+  const [effect] = await db
+    .insert(authorityOutbox)
+    .values({
+      operation_id: randomUUID(),
+      stream: 'user',
+      subject: id,
+      source_version: 999_999,
+      kind: 'revoke',
+      body: { actor: 'system:fixture', reason: 'access_block' },
+    })
+    .returning({ operation_id: authorityOutbox.operation_id });
+  const lease = await acquireUtsImportDrain();
+  if (!lease) throw new Error('Expected to own the import lease');
+  try {
+    await expect(claimUtsImportBatch(lease, { mode: 'canary', userId: id }, 1)).resolves.toEqual(
+      []
+    );
+    await db
+      .update(authorityOutbox)
+      .set({ dead_reason: 'invalid_event' })
+      .where(eq(authorityOutbox.operation_id, effect.operation_id));
+    const [claim] = await claimUtsImportBatch(lease, { mode: 'canary', userId: id }, 1);
+    expect(claim).toMatchObject({ userId: id });
   } finally {
     await releaseUtsImportDrain(lease);
     await db.delete(drainState).where(eq(drainState.singleton, true));

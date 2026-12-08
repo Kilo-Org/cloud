@@ -49,7 +49,7 @@
     // comma separated. Empty refuses every staff mint and every removal: the break-glass route is
     // armed only by a reviewed deploy that names its operators. The web workload's STS token alone
     // can never remove a key; the operator's own stepped-up browser session must approve too.
-    "UTS_STAFF_ACCOUNT_IDS": "",
+    "UTS_STAFF_ACCOUNT_IDS": "bdec2a94-2beb-4486-906e-cae1e1c15bec,ce12ef3d-ae95-4d77-b4f0-23735f0a0591,60451e07-3108-4946-9194-a77a601d0048",
     // Login rotation stays off. Its STS bundle policy exists (services/sts/policy/
     // uts-login-rotation.yaml), but production and staging pin no origin yet (ORIGIN_PINS,
     // src/rotation/config.ts), so the job would only report misconfigured; the README's other

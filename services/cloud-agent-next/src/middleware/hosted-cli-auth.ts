@@ -2,7 +2,10 @@ import type { Context } from 'hono';
 import { decodeJwt, decodeProtectedHeader } from 'jose';
 import { z } from 'zod';
 import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
+import { isInteractiveUserUtsGrant } from '@kilocode/uts-contracts';
 import { extractBearerToken } from '@kilocode/worker-utils';
+import { getWorkerDb } from '@kilocode/db/client';
+import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
@@ -243,6 +246,27 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
     if (!account || account.blocked) {
       logAuthFailure(route.label, 'account_unavailable');
       return refusal(401, 'Invalid or expired token');
+    }
+    // An interactive user token acting for an organization answers to that organization's live
+    // SSO policy. The hosted CLI's personal operations carry no organization and are unaffected.
+    if (org !== null && isInteractiveUserUtsGrant(decision.claims)) {
+      let admitted: boolean;
+      try {
+        admitted = await admitsInteractiveOrganizationCredential(
+          getWorkerDb(c.env.HYPERDRIVE.connectionString, { statement_timeout: 2_000 }),
+          { organizationId: org, amr: decision.claims.amr }
+        );
+      } catch {
+        logAuthFailure(route.label, 'sso_policy_unavailable');
+        return refusal(
+          503,
+          'Hosted authentication is temporarily unavailable; retry the operation'
+        );
+      }
+      if (!admitted) {
+        logRefusal(route.label, 'sso_required');
+        return refusal(403, 'Credential does not permit this hosted operation');
+      }
     }
 
     // This compatibility credential stays behind the Worker boundary. Its audience is also the

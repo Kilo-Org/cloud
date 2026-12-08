@@ -1,12 +1,14 @@
 import { describe, expect, test } from '@jest/globals';
 import {
   BYOK_PRIVATE_PROVIDER_MAX_MODELS,
+  ByokPrivateProviderTypeSchema,
   type ByokPrivateProviderDefinition,
 } from '@kilocode/db/schema-types';
 import {
   EMPTY_PRIVATE_PROVIDER_CREDENTIALS_FORM,
   addToImportSelection,
   applyModelsDevProposal,
+  buildPrivateProviderConnection,
   buildPrivateProviderCredentials,
   buildPrivateProviderDefinition,
   countNewModels,
@@ -14,19 +16,20 @@ import {
   findUnlistedRows,
   getCatalogModeModelIds,
   getImportCapacity,
+  getPrivateProviderCredentialsType,
   isPrivateModelInCatalogMode,
   getReasoningOptionEfforts,
   hasReasoningOptionChoice,
   mergeImportedModels,
   removalLeavesNoModel,
-  settingsForRequestFormat,
   setReasoningOptionEffort,
   setReasoningToggleOption,
   suggestCredentialsType,
-  sendsPromptCacheKeyOver,
   setPrivateModelFlag,
+  toPrivateProviderCredentialsForm,
   toPrivateProviderForm,
   toPrivateModelRow,
+  type PrivateProviderForm,
 } from './private-provider-form';
 
 const MODEL = {
@@ -36,56 +39,117 @@ const MODEL = {
   max_completion_tokens: 8000,
 };
 
-describe('sendsPromptCacheKeyOver', () => {
-  test('applies to Chat Completions and Responses only', () => {
-    expect(sendsPromptCacheKeyOver(['messages', 'responses'])).toBe(true);
-    expect(sendsPromptCacheKeyOver(['chat_completions'])).toBe(true);
-    expect(sendsPromptCacheKeyOver(['messages'])).toBe(false);
+const STANDARD = {
+  type: 'standard',
+  credentials_type: 'api_key',
+  name: 'Gateway',
+  base_url: 'https://api.example.com/v1',
+  api_kinds: ['chat_completions'],
+  client_api: 'chat_completions',
+  disable_url_suffix: false,
+  reasoning_format: 'reasoning-content',
+  send_prompt_cache_key: false,
+  send_max_completion_tokens: false,
+  models: [MODEL],
+} as const satisfies ByokPrivateProviderDefinition;
+
+function withType(form: PrivateProviderForm, type: PrivateProviderForm['type']) {
+  return { ...form, type };
+}
+
+function build(form: PrivateProviderForm, credentialsType = 'api_key' as const) {
+  return buildPrivateProviderDefinition(form, credentialsType);
+}
+
+/** A form with every connection setting of every type filled in. */
+function filledForm(): PrivateProviderForm {
+  return {
+    ...toPrivateProviderForm(null),
+    name: 'Provider',
+    base_url: 'https://api.example.com/v1',
+    region: 'eu-west-1',
+    project: 'my-project',
+    location: 'us-central1',
+    api_kinds: ['chat_completions', 'responses'],
+    client_api: 'responses',
+    reasoning_format: 'reasoning',
+    send_prompt_cache_key: true,
+    send_max_completion_tokens: true,
+    disable_url_suffix: false,
+    models: [toPrivateModelRow({ ...MODEL, internal_id: 'my-model' })],
+  };
+}
+
+describe('toPrivateProviderForm', () => {
+  test('starts a new provider as a standard Chat Completions provider', () => {
+    expect(toPrivateProviderForm(null)).toMatchObject({
+      type: 'standard',
+      api_kinds: ['chat_completions'],
+      client_api: 'chat_completions',
+      reasoning_format: 'reasoning-content',
+      send_prompt_cache_key: false,
+      send_max_completion_tokens: false,
+      disable_url_suffix: false,
+    });
+  });
+
+  test('round-trips a stored definition of each shape', () => {
+    const definitions: ByokPrivateProviderDefinition[] = [
+      {
+        ...STANDARD,
+        api_kinds: ['chat_completions', 'responses'],
+        client_api: 'responses',
+      },
+      {
+        ...STANDARD,
+        base_url: 'https://acme.openai.azure.com/openai/v1?api-version=preview',
+        send_prompt_cache_key: true,
+        send_max_completion_tokens: true,
+      },
+      { ...STANDARD, reasoning_format: 'mistral-thinking' },
+      {
+        ...STANDARD,
+        credentials_type: 'service_account',
+        api_kinds: ['messages'],
+        client_api: 'messages',
+        disable_url_suffix: true,
+      },
+      {
+        ...STANDARD,
+        credentials_type: 'x-api-key',
+        api_kinds: ['messages', 'responses'],
+        client_api: 'messages',
+        send_prompt_cache_key: true,
+      },
+      {
+        type: 'bedrock',
+        credentials_type: 'aws_bedrock',
+        name: 'B',
+        region: 'us-east-1',
+        models: [{ ...MODEL, endpoint: 'runtime-responses' }],
+      },
+      {
+        type: 'vertex',
+        credentials_type: 'service_account',
+        name: 'V',
+        project: 'my-project',
+        location: 'global',
+        models: [{ ...MODEL, internal_id: 'my-model', family: 'other-responses' }],
+      },
+    ];
+
+    for (const definition of definitions) {
+      expect(
+        buildPrivateProviderDefinition(
+          toPrivateProviderForm(definition),
+          definition.credentials_type
+        )
+      ).toEqual({ success: true, data: definition });
+    }
   });
 });
 
 describe('buildPrivateProviderDefinition', () => {
-  const VERTEX_PROVIDER = {
-    ...toPrivateProviderForm(null),
-    name: 'Vertex',
-    base_url: 'https://aiplatform.googleapis.com/v1/projects/p/locations/global',
-    request_format: 'vertex-anthropic' as const,
-    api_kinds: ['messages' as const],
-    client_provider: 'anthropic' as const,
-    reasoning_format: 'reasoning-content' as const,
-    send_prompt_cache_key: true,
-  };
-
-  test('keeps Chat Completions defaults a standard model inherits under a Vertex format', () => {
-    const definition = buildPrivateProviderDefinition({
-      ...VERTEX_PROVIDER,
-      models: [
-        toPrivateModelRow({
-          ...MODEL,
-          internal_id: 'my-model',
-          request_format: 'standard',
-          api_kinds: ['chat_completions'],
-          client_provider: 'openrouter',
-        }),
-      ],
-    });
-    expect(definition.success && definition.data).toMatchObject({
-      reasoning_format: 'reasoning-content',
-      send_prompt_cache_key: true,
-    });
-  });
-
-  test('drops Chat Completions defaults no model of a Vertex format can use', () => {
-    const definition = buildPrivateProviderDefinition({
-      ...VERTEX_PROVIDER,
-      models: [toPrivateModelRow({ ...MODEL, internal_id: 'my-model' })],
-    });
-    expect(definition.success && definition.data).toMatchObject({
-      reasoning_format: 'reasoning-details',
-    });
-    expect(definition.success && definition.data.send_prompt_cache_key).toBeUndefined();
-  });
-
   test('builds a definition and leaves unset overrides out', () => {
     const form = {
       ...toPrivateProviderForm(null),
@@ -94,178 +158,110 @@ describe('buildPrivateProviderDefinition', () => {
       models: [toPrivateModelRow(MODEL)],
     };
 
-    expect(buildPrivateProviderDefinition(form)).toEqual({
-      success: true,
-      data: {
-        name: 'Gateway',
-        base_url: 'https://api.example.com/v1',
-        api_kinds: ['chat_completions'],
-        client_provider: 'openrouter',
-        // A new provider does not send OpenRouter's `reasoning` object, which most upstreams reject.
-        reasoning_format: 'reasoning-content',
-        models: [MODEL],
-      },
-    });
+    expect(build(form)).toEqual({ success: true, data: STANDARD });
   });
 
-  test('round-trips a stored definition with model overrides', () => {
-    const definition = {
-      name: 'Gateway',
-      base_url: 'https://api.example.com/v1',
-      api_kinds: ['chat_completions' as const, 'messages' as const],
-      client_provider: 'anthropic' as const,
-      reasoning_format: 'reasoning-content' as const,
-      send_prompt_cache_key: true,
-      models: [
-        {
-          ...MODEL,
-          name: 'Mine',
-          flags: ['vision' as const, 'recommended' as const],
-          api_kinds: ['chat_completions' as const],
-          client_provider: 'openrouter' as const,
-          send_prompt_cache_key: false,
-        },
-        {
-          ...MODEL,
-          id: 'other-host',
-          base_url: 'https://other.example.com/anthropic/v1',
-          serve_catalog_models: false,
-        },
-        { ...MODEL, id: 'openai/gpt-5-nano', serve_catalog_models: true },
-      ],
-    };
+  test.each(ByokPrivateProviderTypeSchema.options)(
+    'saves only the connection settings of a %s provider',
+    type => {
+      const form = withType(filledForm(), type);
+      const credentialsType = {
+        standard: 'api_key',
+        bedrock: 'aws_bedrock',
+        vertex: 'service_account',
+      } as const;
 
-    expect(buildPrivateProviderDefinition(toPrivateProviderForm(definition))).toEqual({
-      success: true,
-      data: definition,
-    });
-  });
+      const result = buildPrivateProviderDefinition(form, credentialsType[type]);
 
-  test('leaves request_format out of a definition without one', () => {
-    const definition = {
-      name: 'Gateway',
-      base_url: 'https://api.example.com/v1',
-      api_kinds: ['chat_completions' as const],
-      client_provider: 'openrouter' as const,
-      reasoning_format: 'reasoning-details' as const,
-      models: [MODEL],
-    };
-
-    const form = toPrivateProviderForm(definition);
-    const result = buildPrivateProviderDefinition(form);
-
-    expect(form.request_format).toBe('standard');
-    expect(result).toEqual({ success: true, data: definition });
-    expect(result.success && Object.keys(result.data)).not.toContain('request_format');
-    expect(result.success && Object.keys(result.data.models[0])).not.toContain('request_format');
-  });
-
-  test('round-trips provider-level and per-model request formats', () => {
-    const definition = {
-      name: 'Vertex',
-      base_url: 'https://aiplatform.googleapis.com/v1/projects/p/locations/global',
-      request_format: 'vertex-anthropic' as const,
-      api_kinds: ['messages' as const],
-      client_provider: 'anthropic' as const,
-      reasoning_format: 'reasoning-details' as const,
-      models: [
-        { ...MODEL, id: 'claude', internal_id: 'claude-sonnet-4-5@20250929' },
-        {
-          ...MODEL,
-          id: 'mistral',
-          internal_id: 'mistral-medium-3',
-          base_url:
-            'https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1',
-          request_format: 'vertex-mistral' as const,
-          api_kinds: ['chat_completions' as const],
-          client_provider: 'openrouter' as const,
-        },
-      ],
-    };
-
-    const form = toPrivateProviderForm(definition);
-
-    expect(form.request_format).toBe('vertex-anthropic');
-    expect(form.models.map(row => row.request_format)).toEqual([null, 'vertex-mistral']);
-    expect(buildPrivateProviderDefinition(form)).toEqual({ success: true, data: definition });
-  });
-
-  test('saves the APIs a Vertex AI format decides and none of the settings it does not use', () => {
-    const form = {
-      ...toPrivateProviderForm(null),
-      name: 'Vertex',
-      base_url: 'https://aiplatform.googleapis.com/v1/projects/p/locations/global',
-      send_prompt_cache_key: true,
-      models: [
-        {
-          ...toPrivateModelRow({ ...MODEL, internal_id: 'claude-sonnet-4-5@20250929' }),
-          request_format: 'vertex-anthropic' as const,
-          // Hidden for a Vertex AI format, kept for when the model leaves it.
-          api_kinds: ['responses' as const],
-          client_provider: 'openai' as const,
-          reasoning_format: 'reasoning-content' as const,
-          send_prompt_cache_key: true,
-          disable_url_suffix: true,
-        },
-      ],
-    };
-
-    const result = buildPrivateProviderDefinition(form);
-
-    expect(result.success && result.data.models[0]).toEqual({
-      ...MODEL,
-      internal_id: 'claude-sonnet-4-5@20250929',
-      request_format: 'vertex-anthropic',
-      api_kinds: ['messages'],
-      client_provider: 'anthropic',
-    });
-    expect(form.models[0].api_kinds).toEqual(['responses']);
-    expect(
-      buildPrivateProviderDefinition({
-        ...form,
-        models: [{ ...form.models[0], request_format: null }],
-      })
-    ).toMatchObject({
-      success: true,
-      data: {
-        models: [
-          {
-            api_kinds: ['responses'],
-            client_provider: 'openai',
-            reasoning_format: 'reasoning-content',
-            send_prompt_cache_key: true,
-          },
+      if (!result.success) throw new Error(result.errors.join('\n'));
+      const keys = {
+        standard: [
+          'base_url',
+          'api_kinds',
+          'client_api',
+          'disable_url_suffix',
+          'reasoning_format',
+          'send_prompt_cache_key',
+          'send_max_completion_tokens',
         ],
-      },
+        bedrock: ['region'],
+        vertex: ['project', 'location'],
+      }[type];
+      expect(Object.keys(result.data).sort()).toEqual(
+        ['type', 'credentials_type', 'name', 'models', ...keys].sort()
+      );
+      expect(result.data.credentials_type).toBe(credentialsType[type]);
+      const [model] = result.data.models;
+      expect('endpoint' in model).toBe(type === 'bedrock');
+      expect('family' in model).toBe(type === 'vertex');
+    }
+  );
+
+  test('saves the default of settings the chosen APIs do not use', () => {
+    const responsesOnly = build({
+      ...filledForm(),
+      api_kinds: ['responses'],
+      client_api: 'chat_completions',
+    });
+    expect(responsesOnly.success && responsesOnly.data).toMatchObject({
+      api_kinds: ['responses'],
+      // The client API only shows when there is a choice.
+      client_api: 'responses',
+      reasoning_format: 'reasoning-content',
+      send_prompt_cache_key: true,
+      send_max_completion_tokens: false,
+    });
+
+    const messagesOnly = build({
+      ...filledForm(),
+      api_kinds: ['messages'],
+      client_api: 'messages',
+    });
+    expect(messagesOnly.success && messagesOnly.data).toMatchObject({
+      reasoning_format: 'reasoning-content',
+      send_prompt_cache_key: false,
+      send_max_completion_tokens: false,
+    });
+
+    const chatCompletions = build({ ...filledForm(), api_kinds: ['chat_completions'] });
+    expect(chatCompletions.success && chatCompletions.data).toMatchObject({
+      client_api: 'chat_completions',
+      reasoning_format: 'reasoning',
+      send_prompt_cache_key: true,
+      send_max_completion_tokens: true,
     });
   });
 
-  test('saves the APIs of a provider-level Vertex AI format, without a prompt cache key', () => {
-    const form = {
-      ...toPrivateProviderForm(null),
-      name: 'Vertex',
-      base_url: 'https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1',
-      request_format: 'vertex-mistral' as const,
-      api_kinds: ['chat_completions' as const, 'messages' as const],
-      reasoning_format: 'gemini-thought' as const,
-      send_prompt_cache_key: true,
-      models: [toPrivateModelRow({ ...MODEL, internal_id: 'mistral-medium-3' })],
-    };
+  test('saves the endpoint or family the upstream id suggests when the model has none', () => {
+    const models = [
+      toPrivateModelRow({
+        ...MODEL,
+        id: 'claude',
+        internal_id: 'global.anthropic.claude-sonnet-5',
+      }),
+      toPrivateModelRow({ ...MODEL, id: 'gemini', internal_id: 'gemini-3-pro' }),
+      toPrivateModelRow({ ...MODEL, id: 'codestral', internal_id: 'codestral-2' }),
+      toPrivateModelRow({ ...MODEL, id: 'glm', internal_id: 'zai-org/glm-5-maas' }),
+    ];
+    const form = { ...filledForm(), models };
 
-    const result = buildPrivateProviderDefinition(form);
+    const bedrock = buildPrivateProviderDefinition(withType(form, 'bedrock'), 'aws_bedrock');
+    const vertex = buildPrivateProviderDefinition(withType(form, 'vertex'), 'service_account');
 
-    expect(result).toEqual({
-      success: true,
-      data: {
-        name: 'Vertex',
-        base_url: form.base_url,
-        request_format: 'vertex-mistral',
-        api_kinds: ['chat_completions'],
-        client_provider: 'openrouter',
-        reasoning_format: 'reasoning-details',
-        models: [{ ...MODEL, internal_id: 'mistral-medium-3' }],
-      },
-    });
+    expect(
+      bedrock.success && bedrock.data.models.map(model => 'endpoint' in model && model.endpoint)
+    ).toEqual(['runtime-anthropic', 'mantle-chat', 'mantle-chat', 'mantle-chat']);
+    expect(
+      vertex.success && vertex.data.models.map(model => 'family' in model && model.family)
+    ).toEqual(['claude', 'gemini', 'mistral', 'other']);
+  });
+
+  test('rejects a credentials type the provider type does not take', () => {
+    const result = buildPrivateProviderDefinition(withType(filledForm(), 'vertex'), 'api_key');
+
+    expect(!result.success && result.errors).toEqual([
+      expect.stringMatching(/^Credentials type: /),
+    ]);
   });
 
   test('names the model and field of each problem', () => {
@@ -276,7 +272,7 @@ describe('buildPrivateProviderDefinition', () => {
       models: [toPrivateModelRow({ ...MODEL, id: 'Bad ID' }), toPrivateModelRow()],
     };
 
-    const result = buildPrivateProviderDefinition(form);
+    const result = build(form);
 
     expect(result.success).toBe(false);
     if (result.success) return;
@@ -289,23 +285,74 @@ describe('buildPrivateProviderDefinition', () => {
       ])
     );
   });
+
+  test('names the location settings of Bedrock and Vertex AI', () => {
+    const bedrock = buildPrivateProviderDefinition(
+      { ...withType(filledForm(), 'bedrock'), region: 'nowhere' },
+      'aws_bedrock'
+    );
+    const vertex = buildPrivateProviderDefinition(
+      { ...withType(filledForm(), 'vertex'), project: '', location: 'mars' },
+      'service_account'
+    );
+
+    expect(!bedrock.success && bedrock.errors).toEqual([
+      'AWS region: must be an AWS region such as us-east-1',
+    ]);
+    expect(!vertex.success && vertex.errors).toEqual([
+      'Google Cloud project: must be a Google Cloud project ID such as my-project',
+      'Vertex AI location: must be global or a region such as us-central1',
+    ]);
+  });
 });
 
-test('treats a row whose only change is a request format as touched', () => {
-  const imported = [{ ...MODEL, id: 'imported', internal_id: 'Imported' }];
+describe('buildPrivateProviderConnection', () => {
+  test('builds the connection a model import needs, without models', () => {
+    expect(
+      buildPrivateProviderConnection(
+        { ...withType(filledForm(), 'bedrock'), models: [] },
+        'api_key'
+      )
+    ).toEqual({
+      success: true,
+      data: { type: 'bedrock', credentials_type: 'api_key', region: 'eu-west-1' },
+    });
+    expect(
+      buildPrivateProviderConnection({ ...toPrivateProviderForm(null), base_url: 'x' }, 'api_key')
+        .success
+    ).toBe(false);
+  });
+});
 
-  expect(
-    mergeImportedModels([{ ...toPrivateModelRow(), request_format: 'vertex-mistral' }], imported)
-  ).toHaveLength(2);
+describe('credentials type', () => {
+  test('a stored definition preselects its credentials type for replacing them', () => {
+    expect(toPrivateProviderCredentialsForm({ credentials_type: 'x-api-key' }).type).toBe(
+      'x-api-key'
+    );
+    expect(toPrivateProviderCredentialsForm(null)).toEqual(EMPTY_PRIVATE_PROVIDER_CREDENTIALS_FORM);
+  });
+
+  test('is saved from the entered credentials, or from the stored definition when they are kept', () => {
+    const credentials = { ...EMPTY_PRIVATE_PROVIDER_CREDENTIALS_FORM, type: 'x-api-key' as const };
+    const stored = { credentials_type: 'api_key' as const };
+
+    expect(getPrivateProviderCredentialsType({ credentials, keepSaved: false, stored })).toBe(
+      'x-api-key'
+    );
+    expect(getPrivateProviderCredentialsType({ credentials, keepSaved: true, stored })).toBe(
+      'api_key'
+    );
+    expect(getPrivateProviderCredentialsType({ credentials, keepSaved: true, stored: null })).toBe(
+      'x-api-key'
+    );
+  });
 });
 
 describe('request options', () => {
   const provider = {
-    name: 'Gateway',
+    ...STANDARD,
     base_url: 'https://x.openai.azure.com/openai/deployments/gpt/chat/completions?api-version=1',
-    api_kinds: ['chat_completions' as const],
-    client_provider: 'openrouter' as const,
-    reasoning_format: 'reasoning-content' as const,
+    disable_url_suffix: false,
   };
   const reasoningModel = { ...MODEL, flags: ['reasoning' as const] };
 
@@ -313,13 +360,13 @@ describe('request options', () => {
     return toPrivateProviderForm({ ...provider, models: [MODEL], ...definition } as never);
   }
 
-  test('an old definition without request options builds to exactly itself', () => {
+  test('a definition without request options builds to exactly itself', () => {
     const definition = {
       ...provider,
       models: [{ ...MODEL, name: 'Mine', flags: ['vision' as const] }],
     };
 
-    const result = buildPrivateProviderDefinition(toPrivateProviderForm(definition));
+    const result = build(toPrivateProviderForm(definition));
 
     expect(result).toEqual({ success: true, data: definition });
     expect(result.success && Object.keys(result.data).sort()).toEqual(
@@ -352,14 +399,13 @@ describe('request options', () => {
       remove_from_body: 'tools.*.function.strict\nstream_options',
     });
     expect(form.models[0]).toMatchObject({
-      disable_url_suffix: null,
       extra_headers: null,
       extra_body: null,
       remove_from_body: null,
       reasoning_effort_map: null,
       reasoning_options: null,
     });
-    expect(buildPrivateProviderDefinition(form)).toEqual({ success: true, data: definition });
+    expect(build(form)).toEqual({ success: true, data: definition });
   });
 
   test('round-trips model-level request options, including overrides that clear the provider', () => {
@@ -373,7 +419,6 @@ describe('request options', () => {
       models: [
         {
           ...reasoningModel,
-          disable_url_suffix: false,
           extra_headers: { 'openai-beta': 'assistants=v2' },
           extra_body: { top_p: 0.5 },
           remove_from_body: ['tools.*.function.strict'],
@@ -394,7 +439,7 @@ describe('request options', () => {
       ],
     };
 
-    expect(buildPrivateProviderDefinition(toPrivateProviderForm(definition))).toEqual({
+    expect(build(toPrivateProviderForm(definition))).toEqual({
       success: true,
       data: definition,
     });
@@ -412,7 +457,7 @@ describe('request options', () => {
       extra_body: '  ',
     };
 
-    const result = buildPrivateProviderDefinition(form);
+    const result = build(form);
 
     expect(result.success && result.data).toMatchObject({
       extra_headers: { 'x-title': 'Kilo' },
@@ -428,7 +473,7 @@ describe('request options', () => {
       models: [{ ...toPrivateModelRow(MODEL), reasoning_options: [{ type: 'toggle' as const }] }],
     };
 
-    const result = buildPrivateProviderDefinition(form);
+    const result = build(form);
 
     expect(result.success && result.data.models[0]).not.toHaveProperty('reasoning_options');
   });
@@ -436,7 +481,7 @@ describe('request options', () => {
   test('requires a choice in explicit reasoning options', () => {
     const row = { ...toPrivateModelRow(reasoningModel), reasoning_options: [] };
 
-    const result = buildPrivateProviderDefinition({ ...formFor({}), models: [row] });
+    const result = build({ ...formFor({}), models: [row] });
 
     expect(result).toEqual({
       success: false,
@@ -447,8 +492,8 @@ describe('request options', () => {
   });
 
   test('reports extra body that is not a JSON object, labelled with its field', () => {
-    const invalid = buildPrivateProviderDefinition({ ...formFor({}), extra_body: '{"a": ' });
-    const array = buildPrivateProviderDefinition({
+    const invalid = build({ ...formFor({}), extra_body: '{"a": ' });
+    const array = build({
       ...formFor({}),
       models: [{ ...toPrivateModelRow(MODEL), extra_body: '[1]' }],
     });
@@ -466,7 +511,7 @@ describe('request options', () => {
   });
 
   test('reports incomplete and duplicate rows', () => {
-    const result = buildPrivateProviderDefinition({
+    const result = build({
       ...formFor({}),
       extra_headers: [
         { name: 'x-title', value: '' },
@@ -492,8 +537,8 @@ describe('request options', () => {
 
   test('gives readable errors for a disallowed header, at both levels', () => {
     const headers = [{ name: 'Authorization', value: 'Bearer x' }];
-    const provider = buildPrivateProviderDefinition({ ...formFor({}), extra_headers: headers });
-    const model = buildPrivateProviderDefinition({
+    const provider = build({ ...formFor({}), extra_headers: headers });
+    const model = build({
       ...formFor({}),
       models: [{ ...toPrivateModelRow(MODEL), extra_headers: headers }],
     });
@@ -511,7 +556,7 @@ describe('request options', () => {
   });
 
   test('gives readable errors for reserved body fields and body paths', () => {
-    const result = buildPrivateProviderDefinition({
+    const result = build({
       ...formFor({}),
       extra_body: '{"user": "x"}',
       remove_from_body: 'ok\na..b',
@@ -526,7 +571,7 @@ describe('request options', () => {
   });
 
   test('explains that a full request URL needs exactly one supported API', () => {
-    const result = buildPrivateProviderDefinition({
+    const result = build({
       ...formFor({}),
       api_kinds: ['chat_completions', 'messages'],
       disable_url_suffix: true,
@@ -537,10 +582,12 @@ describe('request options', () => {
     ]);
   });
 
-  test('treats a row with only a request option as touched', () => {
+  test('treats a row with only a request option, catalog mode, endpoint or family as touched', () => {
     const imported = [{ ...MODEL, id: 'imported', internal_id: 'Imported' }];
     const changes = [
-      { disable_url_suffix: true },
+      { serve_catalog_models: true },
+      { endpoint: 'mantle-openai' as const },
+      { family: 'claude' as const },
       { extra_headers: [] },
       { extra_body: '' },
       { remove_from_body: '' },
@@ -553,6 +600,7 @@ describe('request options', () => {
         2
       );
     }
+    expect(mergeImportedModels([toPrivateModelRow()], imported)).toHaveLength(1);
   });
 
   test('edits reasoning options', () => {
@@ -581,46 +629,6 @@ describe('request options', () => {
   });
 });
 
-test('treats a row whose only change is a model base URL or catalog mode as touched', () => {
-  const imported = [{ ...MODEL, id: 'imported', internal_id: 'Imported' }];
-
-  expect(
-    mergeImportedModels([{ ...toPrivateModelRow(), base_url: 'https://x.example/v1' }], imported)
-  ).toHaveLength(2);
-  expect(
-    mergeImportedModels([{ ...toPrivateModelRow(), serve_catalog_models: true }], imported)
-  ).toHaveLength(2);
-  expect(mergeImportedModels([toPrivateModelRow()], imported)).toHaveLength(1);
-});
-
-describe('settingsForRequestFormat', () => {
-  test('gives the APIs a Vertex AI format needs and nothing for standard', () => {
-    expect(settingsForRequestFormat('standard')).toBeNull();
-    expect(settingsForRequestFormat('vertex-anthropic')).toEqual({
-      api_kinds: ['messages'],
-      client_provider: 'anthropic',
-    });
-    expect(settingsForRequestFormat('vertex-mistral')).toEqual({
-      api_kinds: ['chat_completions'],
-      client_provider: 'openrouter',
-    });
-  });
-
-  test('keeps a form valid when its request format is chosen', () => {
-    const base = {
-      ...toPrivateProviderForm(null),
-      name: 'Vertex',
-      base_url: 'https://aiplatform.googleapis.com/v1/projects/p/locations/global',
-      models: [toPrivateModelRow({ ...MODEL, internal_id: 'claude-sonnet-4-5@20250929' })],
-    };
-
-    for (const format of ['vertex-anthropic', 'vertex-mistral'] as const) {
-      const form = { ...base, request_format: format, ...settingsForRequestFormat(format) };
-      expect(buildPrivateProviderDefinition(form).success).toBe(true);
-    }
-  });
-});
-
 describe('setPrivateModelFlag', () => {
   test('sets and clears one flag and keeps the others', () => {
     expect(setPrivateModelFlag(['recommended'], 'reasoning', true)).toEqual([
@@ -643,7 +651,7 @@ describe('setPrivateModelFlag', () => {
       models: [{ ...row, flags: setPrivateModelFlag(row.flags, 'reasoning', true) }],
     };
 
-    const result = buildPrivateProviderDefinition(form);
+    const result = build(form);
 
     expect(result.success && result.data.models).toEqual([{ ...MODEL, flags: ['reasoning'] }]);
   });
@@ -667,7 +675,7 @@ describe('buildPrivateProviderCredentials', () => {
     }
   });
 
-  test('builds x-api-key and AWS credentials', () => {
+  test('builds x-api-key and AWS credentials, which have no region', () => {
     expect(
       buildPrivateProviderCredentials(
         { ...EMPTY_PRIVATE_PROVIDER_CREDENTIALS_FORM, type: 'x-api-key', api_key: ' secret ' },
@@ -676,7 +684,21 @@ describe('buildPrivateProviderCredentials', () => {
     ).toEqual({ success: true, data: { type: 'x-api-key', api_key: 'secret' } });
     expect(
       buildPrivateProviderCredentials(
-        { ...EMPTY_PRIVATE_PROVIDER_CREDENTIALS_FORM, type: 'aws_bedrock', region: 'us-east-1' },
+        {
+          ...EMPTY_PRIVATE_PROVIDER_CREDENTIALS_FORM,
+          type: 'aws_bedrock',
+          access_key_id: ' AKIAEXAMPLE ',
+          secret_access_key: 'secret',
+        },
+        { keepSaved: false }
+      )
+    ).toEqual({
+      success: true,
+      data: { type: 'aws_bedrock', access_key_id: 'AKIAEXAMPLE', secret_access_key: 'secret' },
+    });
+    expect(
+      buildPrivateProviderCredentials(
+        { ...EMPTY_PRIVATE_PROVIDER_CREDENTIALS_FORM, type: 'aws_bedrock', access_key_id: 'x' },
         { keepSaved: false }
       ).success
     ).toBe(false);
@@ -718,10 +740,8 @@ describe('mergeImportedModels', () => {
     ['a context window', { context_length: '1000' }],
     ['max output tokens', { max_completion_tokens: '100' }],
     ['a flag', { flags: ['vision' as const] }],
-    ['an API override', { api_kinds: ['messages' as const] }],
-    ['a client API override', { client_provider: 'anthropic' as const }],
-    ['a reasoning format override', { reasoning_format: 'reasoning' as const }],
-    ['a prompt cache key override', { send_prompt_cache_key: false }],
+    ['a Bedrock endpoint', { endpoint: 'runtime-anthropic' as const }],
+    ['a Vertex AI family', { family: 'gemini' as const }],
   ])('keeps a draft row without an id that has %s', (_label, change) => {
     const draft = { ...toPrivateModelRow(), ...change };
 
@@ -756,13 +776,10 @@ describe('updating models with an import', () => {
     name: 'Old name',
     flags: ['recommended' as const, 'vision' as const],
     serve_catalog_models: true,
-    send_prompt_cache_key: true,
-    base_url: 'https://own.example.com/v1',
-    api_kinds: ['messages' as const],
-    client_provider: 'anthropic' as const,
+    endpoint: 'runtime-openai' as const,
   };
 
-  test('takes the imported values and keeps the id, flags it does not set, and route settings', () => {
+  test('takes the imported values and keeps the id, flags it does not set, and endpoint', () => {
     const existing = [toPrivateModelRow(stored)];
 
     const [row] = mergeImportedModels(existing, [
@@ -773,8 +790,7 @@ describe('updating models with an import', () => {
         context_length: 200000,
         max_completion_tokens: 16000,
         flags: ['reasoning'],
-        base_url: 'https://ignored.example.com/v1',
-        api_kinds: ['responses'],
+        endpoint: 'mantle-chat',
       },
     ]);
 
@@ -786,10 +802,7 @@ describe('updating models with an import', () => {
       context_length: '200000',
       max_completion_tokens: '16000',
       serve_catalog_models: true,
-      send_prompt_cache_key: true,
-      base_url: 'https://own.example.com/v1',
-      api_kinds: ['messages'],
-      client_provider: 'anthropic',
+      endpoint: 'runtime-openai',
     });
     expect([...row.flags].sort()).toEqual(['reasoning', 'recommended']);
   });
@@ -846,17 +859,9 @@ describe('updating models with an import', () => {
       models: [toPrivateModelRow(stored)],
     };
 
-    const applied = applyModelsDevProposal(
-      form,
-      {
-        name: 'P',
-        base_url: 'https://p.example.com/v1',
-        api_kinds: ['chat_completions'],
-        client_provider: 'openrouter',
-        reasoning_format: 'reasoning-details',
-      },
-      [{ ...MODEL, context_length: 1, max_completion_tokens: 1, guessed: ['context_length'] }]
-    );
+    const applied = applyModelsDevProposal(form, { type: 'bedrock', name: 'P', region: '' }, [
+      { ...MODEL, context_length: 1, max_completion_tokens: 1, guessed: ['context_length'] },
+    ]);
 
     expect(applied.models[0]).toMatchObject({
       context_length: '100000',
@@ -1021,214 +1026,113 @@ describe('catalog mode of a model', () => {
 });
 
 describe('applyModelsDevProposal', () => {
-  const proposal = {
-    name: 'Amazon Bedrock',
-    base_url: 'https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1',
-    api_kinds: ['chat_completions' as const, 'messages' as const],
-    client_provider: 'anthropic' as const,
-    reasoning_format: 'reasoning-content' as const,
+  const bedrock = { type: 'bedrock' as const, name: 'Amazon Bedrock', region: '' };
+  const vertex = {
+    type: 'vertex' as const,
+    name: 'Vertex',
+    project: '',
+    location: '',
+  };
+  const openRouter = {
+    type: 'standard' as const,
+    name: 'OpenRouter',
+    base_url: 'https://openrouter.ai/api/v1',
+    api_kinds: ['chat_completions' as const],
+    client_api: 'chat_completions' as const,
+    reasoning_format: 'reasoning-details' as const,
+    send_max_completion_tokens: false,
   };
 
-  test('sets the settings and adds the models, with their overrides', () => {
-    const form = toPrivateProviderForm(null);
+  test('keeps a full request URL together with its mode when the proposal has no base URL', () => {
+    const form = {
+      ...toPrivateProviderForm(null),
+      base_url: 'https://api.example.com/completion',
+      disable_url_suffix: true,
+    };
 
-    const applied = applyModelsDevProposal(form, proposal, [
-      {
-        ...MODEL,
-        base_url: 'https://bedrock-mantle.us-east-1.api.aws/v1',
-        api_kinds: ['responses'],
-        client_provider: 'openai',
-      },
-    ]);
-
-    expect(applied).toMatchObject({
-      name: 'Amazon Bedrock',
-      base_url: proposal.base_url,
-      api_kinds: ['chat_completions', 'messages'],
-      client_provider: 'anthropic',
-      reasoning_format: 'reasoning-content',
+    expect(applyModelsDevProposal(form, { ...openRouter, base_url: '' }, [])).toMatchObject({
+      base_url: 'https://api.example.com/completion',
+      disable_url_suffix: true,
     });
-    expect(applied.models).toHaveLength(1);
-    expect(applied.models[0]).toMatchObject({
-      id: 'my-model',
-      base_url: 'https://bedrock-mantle.us-east-1.api.aws/v1',
-      api_kinds: ['responses'],
-      client_provider: 'openai',
+    expect(applyModelsDevProposal(form, openRouter, [])).toMatchObject({
+      base_url: 'https://openrouter.ai/api/v1',
+      disable_url_suffix: false,
     });
   });
 
-  test('carries the request format of the proposal and its models', () => {
+  test('sets the type and settings, and adds the models with their endpoints', () => {
     const applied = applyModelsDevProposal(
-      toPrivateProviderForm(null),
-      { ...proposal, request_format: 'vertex-anthropic', api_kinds: ['messages'] },
-      [
-        {
-          ...MODEL,
-          request_format: 'vertex-mistral',
-          api_kinds: ['chat_completions'],
-          client_provider: 'openrouter',
-        },
-      ]
+      { ...toPrivateProviderForm(null), region: 'eu-west-1' },
+      bedrock,
+      [{ ...MODEL, endpoint: 'mantle-openai' }]
     );
 
-    expect(applied.request_format).toBe('vertex-anthropic');
-    expect(applied.models[0]).toMatchObject({ request_format: 'vertex-mistral' });
-    expect(applyModelsDevProposal(applied, proposal, []).request_format).toBe('standard');
+    expect(applied).toMatchObject({ type: 'bedrock', name: 'Amazon Bedrock', region: 'eu-west-1' });
+    expect(applied.models).toHaveLength(1);
+    expect(applied.models[0]).toMatchObject({ id: 'my-model', endpoint: 'mantle-openai' });
+    const result = buildPrivateProviderDefinition(applied, 'aws_bedrock');
+    expect(result.success && result.data.models[0]).toMatchObject({ endpoint: 'mantle-openai' });
   });
 
-  test('pins the request format of the models that follow the provider', () => {
-    const stored = toPrivateProviderForm({
-      name: 'Vertex',
-      base_url: 'https://aiplatform.googleapis.com/v1/projects/p/locations/global',
-      request_format: 'vertex-anthropic',
-      api_kinds: ['messages'],
-      client_provider: 'anthropic',
+  test('keeps the location values the proposal leaves empty, such as a region the user entered', () => {
+    const form = {
+      ...toPrivateProviderForm(null),
+      project: 'my-project',
+      location: 'us-central1',
+      base_url: 'https://gateway.example.com/v1',
+    };
+
+    expect(applyModelsDevProposal(form, vertex, [])).toMatchObject({
+      type: 'vertex',
+      project: 'my-project',
+      location: 'us-central1',
+      base_url: 'https://gateway.example.com/v1',
+    });
+    expect(applyModelsDevProposal(form, { ...vertex, location: 'europe-west4' }, [])).toMatchObject(
+      { location: 'europe-west4' }
+    );
+    expect(applyModelsDevProposal(form, { ...openRouter, base_url: '' }, []).base_url).toBe(
+      'https://gateway.example.com/v1'
+    );
+  });
+
+  test('sets the APIs and request format settings of a standard proposal', () => {
+    const form = { ...filledForm(), disable_url_suffix: true, models: [] };
+
+    expect(applyModelsDevProposal(form, openRouter, [])).toMatchObject({
+      type: 'standard',
+      base_url: 'https://openrouter.ai/api/v1',
+      api_kinds: ['chat_completions'],
+      client_api: 'chat_completions',
       reasoning_format: 'reasoning-details',
-      models: [
-        { ...MODEL, id: 'plain', internal_id: 'claude-sonnet-4-5@20250929' },
+      send_max_completion_tokens: false,
+      // A proposed base URL is an API root.
+      disable_url_suffix: false,
+      // Not stated by the proposal.
+      send_prompt_cache_key: true,
+    });
+    expect(
+      applyModelsDevProposal(
+        form,
         {
-          ...MODEL,
-          id: 'own',
-          internal_id: 'mistral-medium-3',
-          request_format: 'vertex-mistral',
-          api_kinds: ['chat_completions'],
-          client_provider: 'openrouter',
+          ...openRouter,
+          api_kinds: ['responses', 'chat_completions'],
+          client_api: 'responses',
+          send_max_completion_tokens: true,
         },
-      ],
+        []
+      )
+    ).toMatchObject({
+      api_kinds: ['responses', 'chat_completions'],
+      client_api: 'responses',
+      send_max_completion_tokens: true,
     });
-
-    const applied = applyModelsDevProposal(stored, proposal, []);
-
-    expect(applied.request_format).toBe('standard');
-    expect(applied.models[0]).toMatchObject({ request_format: 'vertex-anthropic' });
-    expect(applied.models[1]).toMatchObject({ request_format: 'vertex-mistral' });
-  });
-
-  test('does not pin a request format that does not change', () => {
-    const stored = toPrivateProviderForm({
-      name: 'Gateway',
-      base_url: proposal.base_url,
-      api_kinds: proposal.api_kinds,
-      client_provider: proposal.client_provider,
-      reasoning_format: proposal.reasoning_format,
-      models: [{ ...MODEL, id: 'plain', internal_id: 'plain' }],
-    });
-
-    expect(applyModelsDevProposal(stored, proposal, []).models[0].request_format).toBeNull();
   });
 
   test('keeps the name the user entered', () => {
     const form = { ...toPrivateProviderForm(null), name: 'Our Bedrock' };
 
-    expect(applyModelsDevProposal(form, proposal, []).name).toBe('Our Bedrock');
-  });
-
-  test('keeps the base URL when the proposal has none', () => {
-    const form = { ...toPrivateProviderForm(null), base_url: 'https://gateway.example.com/v1' };
-
-    const applied = applyModelsDevProposal(form, { ...proposal, base_url: '' }, []);
-
-    expect(applied.base_url).toBe('https://gateway.example.com/v1');
-    expect(applied.client_provider).toBe('anthropic');
-  });
-
-  test('keeps the settings of the models already in the form as overrides', () => {
-    const stored = toPrivateProviderForm({
-      name: 'Gateway',
-      base_url: 'https://gateway.example.com/v1',
-      api_kinds: ['responses'],
-      client_provider: 'openai',
-      reasoning_format: 'reasoning',
-      models: [
-        { ...MODEL, id: 'plain', internal_id: 'plain' },
-        {
-          ...MODEL,
-          id: 'own',
-          internal_id: 'own',
-          base_url: 'https://other.example.com/v1',
-          api_kinds: ['messages'],
-          client_provider: 'anthropic',
-          reasoning_format: 'reasoning-details',
-        },
-      ],
-    });
-
-    const applied = applyModelsDevProposal(stored, proposal, [
-      { ...MODEL, id: 'new', internal_id: 'new' },
-    ]);
-
-    expect(applied.base_url).toBe(proposal.base_url);
-    const [plain, own, added] = applied.models;
-    expect(plain).toMatchObject({
-      base_url: 'https://gateway.example.com/v1',
-      api_kinds: ['responses'],
-      client_provider: 'openai',
-      reasoning_format: 'reasoning',
-    });
-    expect(own).toMatchObject({
-      base_url: 'https://other.example.com/v1',
-      api_kinds: ['messages'],
-      client_provider: 'anthropic',
-      reasoning_format: 'reasoning-details',
-    });
-    expect(added).toMatchObject({ id: 'new', base_url: '', api_kinds: null });
-  });
-
-  test('pins only the settings that change', () => {
-    const stored = toPrivateProviderForm({
-      name: 'Gateway',
-      base_url: proposal.base_url,
-      api_kinds: ['messages', 'chat_completions'],
-      client_provider: 'anthropic',
-      reasoning_format: 'reasoning',
-      models: [{ ...MODEL, id: 'plain', internal_id: 'plain' }],
-    });
-
-    const [plain] = applyModelsDevProposal(stored, proposal, []).models;
-
-    expect(plain).toMatchObject({
-      base_url: '',
-      api_kinds: null,
-      client_provider: null,
-      reasoning_format: 'reasoning',
-    });
-  });
-
-  test('keeps the base URL of an existing model when the proposal has none', () => {
-    const stored = {
-      ...toPrivateProviderForm(null),
-      base_url: 'https://gateway.example.com/v1',
-      models: [toPrivateModelRow(MODEL)],
-    };
-
-    const [row] = applyModelsDevProposal(stored, { ...proposal, base_url: '' }, []).models;
-
-    expect(row.base_url).toBe('');
-  });
-
-  test('resets the full request URL setting and pins it on the models that followed it', () => {
-    const stored = toPrivateProviderForm({
-      name: 'Gateway',
-      base_url: 'https://x.openai.azure.com/openai/deployments/gpt/chat/completions',
-      api_kinds: ['chat_completions'],
-      client_provider: 'openrouter',
-      reasoning_format: 'reasoning-content',
-      disable_url_suffix: true,
-      models: [
-        { ...MODEL, id: 'plain', internal_id: 'plain' },
-        { ...MODEL, id: 'own', internal_id: 'own', disable_url_suffix: false },
-      ],
-    });
-    const form = { ...stored, models: [...stored.models, toPrivateModelRow()] };
-
-    const applied = applyModelsDevProposal(
-      form,
-      { ...proposal, api_kinds: ['chat_completions'] },
-      []
-    );
-
-    expect(applied.disable_url_suffix).toBe(false);
-    expect(applied.models.map(row => row.disable_url_suffix)).toEqual([true, false]);
+    expect(applyModelsDevProposal(form, bedrock, []).name).toBe('Our Bedrock');
   });
 
   test('keeps the request options of the provider', () => {
@@ -1240,7 +1144,7 @@ describe('applyModelsDevProposal', () => {
       reasoning_effort_map: [{ from: 'max' as const, to: 'high' as const }],
     };
 
-    const applied = applyModelsDevProposal(form, proposal, []);
+    const applied = applyModelsDevProposal(form, bedrock, []);
 
     expect(applied).toMatchObject({
       extra_headers: form.extra_headers,
@@ -1250,107 +1154,44 @@ describe('applyModelsDevProposal', () => {
     });
   });
 
-  test('does not pin the full request URL setting when it stays off', () => {
-    const stored = { ...toPrivateProviderForm(null), models: [toPrivateModelRow(MODEL)] };
-
-    const [row] = applyModelsDevProposal(stored, proposal, []).models;
-
-    expect(row.disable_url_suffix).toBeNull();
-  });
-
   test('does not make empty rows count as models', () => {
-    const form = { ...toPrivateProviderForm(null), base_url: 'https://gateway.example.com/v1' };
-
-    const applied = applyModelsDevProposal(form, proposal, []);
-
-    expect(applied.models).toEqual([]);
+    expect(applyModelsDevProposal(toPrivateProviderForm(null), bedrock, []).models).toEqual([]);
   });
 
   describe('refreshing a provider', () => {
     const stored = () =>
       toPrivateProviderForm({
-        name: 'Gateway',
-        base_url: 'https://gateway.example.com/v1',
-        api_kinds: ['responses'],
-        client_provider: 'openai',
-        reasoning_format: 'reasoning',
+        type: 'vertex',
+        credentials_type: 'service_account',
+        name: 'Vertex',
+        project: 'my-project',
+        location: 'global',
         models: [
-          { ...MODEL, id: 'plain', internal_id: 'plain', name: 'Plain' },
-          {
-            ...MODEL,
-            id: 'selected',
-            internal_id: 'selected',
-            base_url: 'https://old.example.com/v1',
-            api_kinds: ['messages'],
-            reasoning_format: 'reasoning-details',
-            send_prompt_cache_key: false,
-          },
-          { ...MODEL, id: 'gone', internal_id: 'gone' },
+          { ...MODEL, id: 'plain', internal_id: 'plain', name: 'Plain', family: 'other' },
+          { ...MODEL, id: 'selected', internal_id: 'selected', family: 'other' },
+          { ...MODEL, id: 'gone', internal_id: 'gone', family: 'gemini' },
         ],
       });
 
-    test('gives a selected model the proposal route settings and does not pin it', () => {
-      const applied = applyModelsDevProposal(stored(), proposal, [
-        {
-          ...MODEL,
-          id: 'selected',
-          internal_id: 'selected',
-          context_length: 7,
-          base_url: 'https://new.example.com/v1',
-          request_format: 'vertex-mistral',
-          api_kinds: ['chat_completions'],
-          client_provider: 'openrouter',
-        },
+    test('gives a selected model the family of the proposal and keeps the others', () => {
+      const applied = applyModelsDevProposal(stored(), vertex, [
+        { ...MODEL, id: 'selected', internal_id: 'selected', context_length: 7, family: 'claude' },
       ]);
 
-      const [, selected] = applied.models;
-      expect(selected).toMatchObject({
-        id: 'selected',
-        context_length: '7',
-        base_url: 'https://new.example.com/v1',
-        request_format: 'vertex-mistral',
-        api_kinds: ['chat_completions'],
-        client_provider: 'openrouter',
-        reasoning_format: null,
-        send_prompt_cache_key: false,
-      });
-    });
-
-    test('clears overrides the proposal does not set instead of pinning the old settings', () => {
-      const applied = applyModelsDevProposal(stored(), proposal, [
-        { ...MODEL, id: 'selected', internal_id: 'selected' },
+      expect(applied.models.map(row => [row.id, row.family, row.context_length])).toEqual([
+        ['plain', 'other', '100000'],
+        ['selected', 'claude', '7'],
+        ['gone', 'gemini', '100000'],
       ]);
-
-      expect(applied.models[1]).toMatchObject({
-        base_url: '',
-        request_format: null,
-        api_kinds: null,
-        client_provider: null,
-        reasoning_format: null,
-      });
-    });
-
-    test('pins the models that are not selected', () => {
-      const applied = applyModelsDevProposal(stored(), proposal, [
-        { ...MODEL, id: 'selected', internal_id: 'selected' },
-      ]);
-
-      expect(applied.models[0]).toMatchObject({
-        id: 'plain',
-        base_url: 'https://gateway.example.com/v1',
-        api_kinds: ['responses'],
-        client_provider: 'openai',
-        reasoning_format: 'reasoning',
-      });
     });
 
     test('removes the models the proposal no longer lists on request', () => {
       const applied = applyModelsDevProposal(
         stored(),
-        proposal,
+        vertex,
         [
-          { ...MODEL, id: 'selected', internal_id: 'selected' },
-          { ...MODEL, id: 'new', internal_id: 'new' },
+          { ...MODEL, id: 'selected', internal_id: 'selected', family: 'other' },
+          { ...MODEL, id: 'new', internal_id: 'new', family: 'other' },
         ],
         { removeUnlistedFrom: new Set(['selected', 'new', 'unselected']) }
       );
@@ -1365,7 +1206,7 @@ describe('applyModelsDevProposal', () => {
       models: [toPrivateModelRow(MODEL), toPrivateModelRow()],
     };
 
-    const applied = applyModelsDevProposal(form, proposal, [
+    const applied = applyModelsDevProposal(form, openRouter, [
       { ...MODEL },
       { ...MODEL, id: 'other', internal_id: 'Other' },
     ]);
@@ -1384,7 +1225,7 @@ describe('suggestCredentialsType', () => {
 
   test.each([
     ['an API key', { api_key: 'sk-test' }],
-    ['an AWS region', { type: 'aws_bedrock' as const, region: 'us-east-1' }],
+    ['an AWS access key', { type: 'aws_bedrock' as const, access_key_id: 'AKIAEXAMPLE' }],
     ['a service account key', { type: 'service_account' as const, service_account_json: '{}' }],
   ])('keeps credentials with %s', (_label, input) => {
     const credentials = { ...EMPTY_PRIVATE_PROVIDER_CREDENTIALS_FORM, ...input };

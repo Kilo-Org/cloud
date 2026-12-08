@@ -42,6 +42,8 @@ export type BrowserSession = {
   accountId: string;
   authTime: Date;
   amr: AuthMethod[];
+  /** Whether the session carries a BFF handle (only handle-backed sessions can redeem codes). */
+  hasHandle?: boolean;
   /** The WorkOS connection the session signed in through; the issuer's own read supplies it. */
   ssoConnectionId?: string | null;
   ssoOrganizationId?: string | null;

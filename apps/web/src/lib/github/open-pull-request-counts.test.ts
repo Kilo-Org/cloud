@@ -39,6 +39,34 @@ function orgMembersResponse(logins: string[]): Response {
   return mockGithubJsonResponse(logins.map(login => ({ login })));
 }
 
+function rejectingBodyResponse(status: number): Response {
+  return new Response(
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.error(new Error('synthetic-body-stream-failure'));
+      },
+    }),
+    { status }
+  );
+}
+
+async function capturePullCountFailureWarning(response: Response): Promise<unknown> {
+  const { getKilocodeRepoOpenPullRequestCounts } = await importModule();
+  const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  const fetchMock = jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(response);
+  try {
+    await expect(getKilocodeRepoOpenPullRequestCounts({ ttlMs: 0 })).rejects.toHaveProperty(
+      'message',
+      'GitHub list pulls failed: 403'
+    );
+    const lastCall = warnSpy.mock.calls[warnSpy.mock.calls.length - 1];
+    return lastCall?.[1];
+  } finally {
+    fetchMock.mockRestore();
+    warnSpy.mockRestore();
+  }
+}
+
 it('rejects a malformed selected admin token before the GitHub request', async () => {
   const originalReader = globalThis.__kilocodeServerSecretRead;
   const fetchSpy = jest.spyOn(globalThis, 'fetch');
@@ -75,6 +103,180 @@ it('uses the current legacy admin token for each uncached request', async () => 
     ).toEqual(['Bearer test-token', `Bearer ${nextToken}`]);
   } finally {
     fetchMock.mockRestore();
+  }
+});
+
+it('sends the kilo-cloud-web User-Agent on each admin stats request', async () => {
+  const { getKilocodeRepoOpenPullRequestCounts } = await importModule();
+  const fetchMock = jest
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation(async () => Response.json([]));
+  try {
+    await getKilocodeRepoOpenPullRequestCounts({ ttlMs: 0 });
+    expect(fetchMock.mock.calls.length).toBeGreaterThan(0);
+    expect(
+      fetchMock.mock.calls.map(([, init]) => new Headers(init?.headers).get('User-Agent'))
+    ).toEqual(fetchMock.mock.calls.map(() => 'kilo-cloud-web'));
+  } finally {
+    fetchMock.mockRestore();
+  }
+});
+
+it('logs the classified GitHub error reason and request id on a non-2xx response', async () => {
+  const details = await capturePullCountFailureWarning(
+    new Response(JSON.stringify({ message: 'API rate limit exceeded for installation ID 42' }), {
+      status: 403,
+      headers: { 'x-github-request-id': 'C0DE:1234:5678:9ABC:6789ABCD' },
+    })
+  );
+  expect(details).toEqual(
+    expect.objectContaining({
+      status: 403,
+      operation: 'list pulls',
+      githubErrorReason: 'rate_limit_exceeded',
+      requestId: 'C0DE:1234:5678:9ABC:6789ABCD',
+    })
+  );
+});
+
+it.each([
+  [
+    'resource not accessible by integration',
+    'Resource not accessible by integration',
+    'resource_not_accessible_by_integration',
+  ],
+  [
+    'ip allow list',
+    'Your request was blocked because the organization has an IP allow list enabled.',
+    'ip_allow_list',
+  ],
+  [
+    'user-agent',
+    'Request forbidden by administrative rules. Please make sure your request has a User-Agent header.',
+    'user_agent_required',
+  ],
+  ['rate limit', 'API rate limit exceeded for installation ID 42.', 'rate_limit_exceeded'],
+] as const)(
+  'classifies a known GitHub 403 (%s) into a safe reason',
+  async (_case, message, githubErrorReason) => {
+    const details = await capturePullCountFailureWarning(
+      Response.json({ message }, { status: 403 })
+    );
+    expect(details).toEqual(
+      expect.objectContaining({
+        status: 403,
+        operation: 'list pulls',
+        githubErrorReason,
+      })
+    );
+  }
+);
+
+it('logs an unrecognized GitHub error without any response text', async () => {
+  const details = await capturePullCountFailureWarning(
+    new Response(JSON.stringify({ message: 'Token ghs_echoed_secret_123 cannot be used' }), {
+      status: 403,
+      headers: { 'x-github-request-id': 'DEAD:1234:5678' },
+    })
+  );
+  expect(details).toEqual(
+    expect.objectContaining({
+      status: 403,
+      operation: 'list pulls',
+      githubErrorReason: 'unrecognized_error',
+      requestId: 'DEAD:1234:5678',
+    })
+  );
+  const serialized = JSON.stringify(details);
+  expect(serialized).not.toContain('ghs_echoed_secret_123');
+  expect(serialized).not.toContain('Token');
+});
+
+it('reads at most 512 bytes of an oversized error body', async () => {
+  const details = await capturePullCountFailureWarning(
+    new Response(`${'x'.repeat(600)} API rate limit exceeded`, { status: 403 })
+  );
+  expect(details).toEqual(
+    expect.objectContaining({
+      status: 403,
+      operation: 'list pulls',
+      githubErrorReason: 'unrecognized_error',
+    })
+  );
+  expect(JSON.stringify(details)).not.toContain('xxxx');
+});
+
+it('preserves the HTTP error when the error body stream rejects', async () => {
+  const details = await capturePullCountFailureWarning(rejectingBodyResponse(403));
+  expect(details).toEqual(
+    expect.objectContaining({
+      status: 403,
+      operation: 'list pulls',
+      githubErrorReason: 'body_read_failed',
+    })
+  );
+});
+
+it('rejects a bare token x-github-request-id as null', async () => {
+  const details = await capturePullCountFailureWarning(
+    new Response(JSON.stringify({ message: 'Resource not accessible by integration' }), {
+      status: 403,
+      headers: { 'x-github-request-id': 'ghs_synthetic_test_token_123' },
+    })
+  );
+  expect(details).toEqual(
+    expect.objectContaining({
+      status: 403,
+      operation: 'list pulls',
+      githubErrorReason: 'resource_not_accessible_by_integration',
+      requestId: null,
+    })
+  );
+  expect(JSON.stringify(details)).not.toContain('ghs_synthetic_test_token_123');
+});
+
+it('logs body_read_failed when the error body is already locked', async () => {
+  const locked = new Response('locked', { status: 403 });
+  if (!locked.body) throw new Error('expected a response body');
+  locked.body.getReader();
+  const details = await capturePullCountFailureWarning(locked);
+  expect(details).toEqual(
+    expect.objectContaining({
+      status: 403,
+      operation: 'list pulls',
+      githubErrorReason: 'body_read_failed',
+    })
+  );
+});
+
+it('logs body_read_timeout when the error body stream stalls', async () => {
+  jest.useFakeTimers();
+  const { getKilocodeRepoOpenPullRequestCounts } = await importModule();
+  const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  const stalledBody = new ReadableStream<Uint8Array>({ start() {} });
+  const fetchMock = jest
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(new Response(stalledBody, { status: 403 }));
+  try {
+    const pending = getKilocodeRepoOpenPullRequestCounts({ ttlMs: 0 }).then(
+      () => undefined,
+      (error: unknown) => error
+    );
+    await jest.advanceTimersByTimeAsync(500);
+    const error = await pending;
+    expect(error).toHaveProperty('message', 'GitHub list pulls failed: 403');
+    expect(warnSpy).toHaveBeenCalledWith(
+      'GitHub admin request failed',
+      expect.objectContaining({
+        status: 403,
+        operation: 'list pulls',
+        githubErrorReason: 'body_read_timeout',
+      })
+    );
+  } finally {
+    fetchMock.mockRestore();
+    warnSpy.mockRestore();
+    jest.useRealTimers();
   }
 });
 

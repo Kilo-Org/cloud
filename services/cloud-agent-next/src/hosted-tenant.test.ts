@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { trpcServer } from '@hono/trpc-server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as WorkerUtils from '@kilocode/worker-utils';
+import type * as OrganizationSso from '@kilocode/worker-utils/organization-sso';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
 import type * as CloudAgentProfile from '@kilocode/cloud-agent-profile';
@@ -15,6 +16,12 @@ vi.mock('@kilocode/worker-utils/kilo-token-auth', () => ({ findKiloUserPepper: v
 vi.mock('@kilocode/worker-utils', async importOriginal => ({
   ...(await importOriginal<typeof WorkerUtils>()),
   hasOrganizationAccess: vi.fn(async () => true),
+}));
+// The hosted CLI answers the live organization SSO policy from the real database; this suite
+// fixes its answer so the tenant isolation stays the subject. SSO itself has its own tests.
+vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
+  ...(await importOriginal<typeof OrganizationSso>()),
+  admitsInteractiveOrganizationCredential: vi.fn(async () => true),
 }));
 vi.mock('@kilocode/cloud-agent-profile', async importOriginal => ({
   ...(await importOriginal<typeof CloudAgentProfile>()),

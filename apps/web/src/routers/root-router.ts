@@ -60,6 +60,7 @@ import { customRouterBenchmarksRouter } from '@/routers/custom-router-benchmarks
 import { agentBriefingRouter } from '@/routers/agent-briefing-router';
 import { personalVercelComputeRouter } from '@/routers/organizations/organization-vercel-compute-router';
 import { computeBillingRouter } from '@/routers/compute-billing-router';
+import { customLlmDataConsentRouter } from '@/routers/custom-llm-data-consent-router';
 export const rootRouter = createTRPCRouter({
   vercelCompute: personalVercelComputeRouter,
   awsCompute: personalAwsComputeRouter,
@@ -123,6 +124,7 @@ export const rootRouter = createTRPCRouter({
   customRouterBenchmarks: customRouterBenchmarksRouter,
   agentBriefing: agentBriefingRouter,
   computeBilling: computeBillingRouter,
+  customLlmDataConsent: customLlmDataConsentRouter,
 });
 // export type definition of API
 export type RootRouter = typeof rootRouter;

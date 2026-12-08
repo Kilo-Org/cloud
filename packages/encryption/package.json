@@ -6,6 +6,9 @@
   "exports": {
     ".": "./src/index.ts"
   },
+  "dependencies": {
+    "zod": "catalog:"
+  },
   "scripts": {
     "test": "vitest run",
     "test:watch": "vitest",

@@ -918,6 +918,7 @@ export class SessionSyncDO extends DurableObject<Env> {
     if (missing) return missing;
     const erased = await this.tombstone(principal, sessionID);
     if (!erased.ok) return erased;
+    await this.pushSummaryNow(erased.value.meta);
     const finished = await this.finishDeletion();
     if (!finished.ok) return finished;
     return { ...ok(erased.value.state), r2Ms: finished.value };
@@ -1046,7 +1047,7 @@ export class SessionSyncDO extends DurableObject<Env> {
       if (advanced.value.changed) await this.scheduleSweep();
       return ok({
         producerEpoch: advanced.value.epoch,
-        allocationID: request.nextAllocationID,
+        allocationID: advanced.value.allocationID,
       });
     });
   }
@@ -1121,6 +1122,7 @@ export class SessionSyncDO extends DurableObject<Env> {
           );
           if (!erased.ok) throw new Error(erased.error.message);
           this.notify(meta.creator_id, erased.value.notification);
+          await this.pushSummaryNow(erased.value.meta);
         }
       });
       const purged = await this.purgeRelay();

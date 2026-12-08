@@ -55,9 +55,9 @@ const summary = {
 
 describe('Session Sync internal client', () => {
   it('precreates with the token, contract body and trailing-slash-free path', async () => {
-    const { fetch, internal } = client(Response.json({ created: true, session: binding }));
+    const { fetch, api } = client(Response.json({ created: true, session: binding }));
     await expect(
-      internal.precreateHostedSession('ses_1', {
+      api.precreateHostedSession('ses_1', {
         version: 1,
         principal,
         allocationID: 'alloc-1',
@@ -134,6 +134,25 @@ describe('Session Sync internal client', () => {
     ).resolves.toEqual({ ok: true, value: null });
   });
 
+  it('accepts a 200-summary page whose long titles exceed the old 64 KiB bound', async () => {
+    const longTitle = 'x'.repeat(1024);
+    const summaries = Array.from({ length: 200 }, (_, index) => ({
+      ...summary,
+      sessionID: `ses_${index}`,
+      title: longTitle,
+    }));
+    const { api } = client(Response.json({ summaries }));
+    const result = await api.getSessionSummaries('user-1', {
+      version: 1,
+      tenant: principal.tenant,
+      sessionIds: ['ses_1'],
+    });
+    expect(result).toMatchObject({ ok: true });
+    if (!result.ok) throw new Error(result.code);
+    expect(result.value.summaries).toHaveLength(200);
+    expect(result.value.summaries[0]?.title).toHaveLength(1024);
+  });
+
   it('returns a typed refusal for a scope, epoch or transport failure', async () => {
     const refusalClient = client(
       Response.json(
@@ -174,9 +193,9 @@ describe('Session Sync internal client', () => {
   });
 
   it('rejects a success body that does not match the contract', async () => {
-    const { internal } = client(Response.json({ summaries: 'not-an-array' }));
+    const { api } = client(Response.json({ summaries: 'not-an-array' }));
     await expect(
-      internal.getSessionSummaries('user-1', {
+      api.getSessionSummaries('user-1', {
         version: 1,
         tenant: principal.tenant,
         sessionIds: ['ses_1'],

@@ -133,22 +133,29 @@ export function commit(
 ): BlobAck {
   const meta = writable(db, principal, sessionID, producer, 'commitBlob');
   const row = db.select().from(blobs).where(eq(blobs.hash, ref.hash)).get();
-  if (!row || row.attempt !== attempt || row.state === 'cleaning') {
+  if (!row || row.attempt !== attempt) {
     raise('upload_timeout', 'The upload attempt no longer owns its reservation', {
       hash: ref.hash,
     });
   }
-  // A lease transition while this attempt was in R2 fences it: the epoch that reserved the
-  // attempt is not the committed epoch any more.
+  // An already-verified blob stays readable regardless of the producer: acknowledging it again
+  // must never delete the object the session references.
+  if (row.state === 'ready' || row.state === 'unreferenced')
+    return { version: 1, hash: ref.hash, bytes: ref.bytes, created: false };
+  // A lease transition while this attempt was in R2 fences it, even when the transition already
+  // marked the attempt for cleanup: the epoch that reserved it is not the committed epoch.
   if (row.producer_epoch !== meta.producer_epoch) {
     logHostedRefusal('commitBlob', 'epoch_mismatch');
     raise('producer_fenced', 'The upload started under an older producer lease', {
       hash: ref.hash,
     });
   }
+  if (row.state === 'cleaning') {
+    raise('upload_timeout', 'The upload attempt no longer owns its reservation', {
+      hash: ref.hash,
+    });
+  }
   if (row.bytes !== ref.bytes) raise('blob_hash_mismatch', 'The upload size does not match');
-  if (row.state === 'ready' || row.state === 'unreferenced')
-    return { version: 1, hash: ref.hash, bytes: ref.bytes, created: false };
   if (row.deadline + SWEEP_MARGIN_MS <= now) {
     raise('upload_timeout', 'The upload reservation expired; upload the blob again', {
       hash: ref.hash,

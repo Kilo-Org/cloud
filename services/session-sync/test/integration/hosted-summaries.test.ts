@@ -1,9 +1,18 @@
-import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
+import {
+  createExecutionContext,
+  runInDurableObject,
+  waitOnExecutionContext,
+} from 'cloudflare:test';
+import { eq, inArray } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { app } from '../../src/app';
-import { getSessionSyncDOStub } from '../../src/dos/SessionSyncDO';
+import { session } from '../../src/db/sqlite-schema';
+import { createdSessions } from '../../src/db/tenant-sqlite-schema';
+import { getSessionSyncDOStub, RETENTION_MS } from '../../src/dos/SessionSyncDO';
 import { getTenantStub } from '../../src/dos/SessionSyncTenantDO';
+import type { Env } from '../../src/env';
 import type { Principal } from '../../src/protocol';
 import { newSessionID, personal, testEnv } from '../helpers';
 import {
@@ -27,6 +36,19 @@ afterEach(() => {
 });
 
 type Fixture = { sessionID: string; cloudAgentSessionId?: string; title: string };
+
+function summaryFields(title: string, updatedAt: number, deletedAt: number | null) {
+  return {
+    title,
+    status: null,
+    statusUpdatedAt: null,
+    updatedAt,
+    lastActivityAt: updatedAt,
+    cloudAgentSessionId: null,
+    createdOnPlatform: null,
+    deletedAt,
+  };
+}
 
 async function hosted(
   principal: Principal,
@@ -77,6 +99,30 @@ async function local(principal: Principal): Promise<Fixture> {
   });
   if (!registered.ok) throw new Error(registered.error.code);
   return { sessionID, title: '' };
+}
+
+/**
+ * Makes the tenant release fail so the creator index row survives a deletion. The tombstoned
+ * summary then proves the object wrote it before asking the tenant to release anything.
+ */
+async function failTenantRelease(stub: ReturnType<typeof getSessionSyncDOStub>) {
+  await runInDurableObject(stub, instance => {
+    const exposed = instance as unknown as { env: Env };
+    const namespace = exposed.env.SESSION_SYNC_TENANT_DO;
+    exposed.env = {
+      ...exposed.env,
+      SESSION_SYNC_TENANT_DO: {
+        idFromName: namespace.idFromName.bind(namespace),
+        get: (id: DurableObjectId) => ({
+          release: async () => ({
+            ok: false,
+            error: { code: 'tenant_unavailable', message: 'Synthetic release failure' },
+          }),
+          upsertSessionSummary: (input: unknown) => namespace.get(id).upsertSessionSummary(input),
+        }),
+      } as unknown as Env['SESSION_SYNC_TENANT_DO'],
+    };
+  });
 }
 
 describe('SessionSyncTenantDO summary index', () => {
@@ -178,6 +224,164 @@ describe('SessionSyncTenantDO summary index', () => {
 
     const invalid = await stub.listSessionSummaries({ tenant, cursor: 'not-a-cursor' });
     expect(invalid).toMatchObject({ ok: false, error: { code: 'invalid_request' } });
+  });
+
+  it('reads 200 named sessions across chunks without exceeding the bind limit', async () => {
+    const principal = personal(`summary-chunk-${crypto.randomUUID()}`);
+    const fixtures = [
+      await hosted(principal, 'Chunk zero'),
+      await hosted(principal, 'Chunk middle'),
+      await hosted(principal, 'Chunk last'),
+    ];
+    const tenant = { type: 'user' as const, id: principal.userID };
+    const stub = getTenantStub(testEnv, { type: 'user', id: principal.userID });
+    const ids = Array.from({ length: 200 }, () => newSessionID());
+    ids[0] = fixtures[0].sessionID;
+    ids[95] = fixtures[1].sessionID;
+    ids[199] = fixtures[2].sessionID;
+
+    const result = await stub.getSessionSummaries({ tenant, sessionIds: ids });
+    expect(result).toMatchObject({ ok: true });
+    if (!result.ok) throw new Error(result.error.code);
+    expect(result.value.summaries.map(summary => summary.sessionID)).toEqual([
+      fixtures[0].sessionID,
+      fixtures[1].sessionID,
+      fixtures[2].sessionID,
+    ]);
+  });
+
+  it('keeps an old waiting session in an active/recent list and drops an old idle one', async () => {
+    const principal = personal(`summary-active-${crypto.randomUUID()}`);
+    const waiting = await hosted(principal, 'Waiting task', { status: 'question' });
+    const idle = await hosted(principal, 'Idle task', { status: 'idle' });
+    const tenant = { type: 'user' as const, id: principal.userID };
+    const stub = getTenantStub(testEnv, { type: 'user', id: principal.userID });
+    const old = Date.now() - 60 * 60 * 1000;
+    await runInDurableObject(stub, (_instance, state) => {
+      drizzle(state.storage)
+        .update(createdSessions)
+        .set({ last_activity_at: old })
+        .where(inArray(createdSessions.session_id, [waiting.sessionID, idle.sessionID]))
+        .run();
+    });
+
+    const recent = await stub.listSessionSummaries({
+      tenant,
+      activeOrRecentSince: Date.now() - 60_000,
+    });
+    expect(recent).toMatchObject({ ok: true });
+    if (!recent.ok) throw new Error(recent.error.code);
+    const ids = recent.value.summaries.map(summary => summary.sessionID);
+    expect(ids).toContain(waiting.sessionID);
+    expect(ids).not.toContain(idle.sessionID);
+  });
+
+  it('never lets a later non-delete update resurrect a tombstoned summary', async () => {
+    const principal = personal(`summary-tombstone-${crypto.randomUUID()}`);
+    const sessionID = newSessionID();
+    const stub = getTenantStub(testEnv, { type: 'user', id: principal.userID });
+
+    expect(
+      await stub.upsertSessionSummary({
+        principal,
+        sessionID,
+        summary: summaryFields('Live', 1000, null),
+      })
+    ).toMatchObject({ ok: true });
+    expect(
+      await stub.upsertSessionSummary({
+        principal,
+        sessionID,
+        summary: summaryFields('Live', 2000, 2000),
+      })
+    ).toMatchObject({ ok: true });
+    expect(
+      await stub.upsertSessionSummary({
+        principal,
+        sessionID,
+        summary: summaryFields('Resurrected', 9999, null),
+      })
+    ).toMatchObject({ ok: true });
+
+    await runInDurableObject(stub, (_instance, state) => {
+      const row = drizzle(state.storage)
+        .select()
+        .from(createdSessions)
+        .where(eq(createdSessions.session_id, sessionID))
+        .get();
+      expect(row).toMatchObject({ title: 'Live', deleted_at: 2000 });
+    });
+    expect(await stub.lookupSession({ sessionID })).toEqual({ ok: true, value: null });
+  });
+
+  it('hides a tombstoned created session from the creator list', async () => {
+    const principal = personal(`summary-hidden-${crypto.randomUUID()}`);
+    const fixture = await hosted(principal, 'Hidden task');
+    const stub = getTenantStub(testEnv, { type: 'user', id: principal.userID });
+    await runInDurableObject(stub, (_instance, state) => {
+      drizzle(state.storage)
+        .update(createdSessions)
+        .set({ deleted_at: 5000 })
+        .where(eq(createdSessions.session_id, fixture.sessionID))
+        .run();
+    });
+    const listed = await stub.listCreatedSessions({ limit: 20 });
+    expect(listed).toMatchObject({ ok: true });
+    if (!listed.ok) throw new Error(listed.error.code);
+    expect(listed.value.items.some(item => item.sessionID === fixture.sessionID)).toBe(false);
+  });
+
+  it('tombstones the summary before a CLI delete releases the creator index', async () => {
+    const principal = personal(`summary-cli-delete-${crypto.randomUUID()}`);
+    const fixture = await local(principal);
+    const tenantStub = getTenantStub(testEnv, { type: 'user', id: principal.userID });
+    const stub = getSessionSyncDOStub(testEnv, {
+      tenant: principal.tenant,
+      sessionID: fixture.sessionID,
+    });
+    await failTenantRelease(stub);
+    expect(await stub.deleteSession({ principal, sessionID: fixture.sessionID })).toMatchObject({
+      ok: false,
+      error: { code: 'tenant_unavailable' },
+    });
+    await runInDurableObject(tenantStub, (_instance, state) => {
+      const row = drizzle(state.storage)
+        .select()
+        .from(createdSessions)
+        .where(eq(createdSessions.session_id, fixture.sessionID))
+        .get();
+      expect(row?.deleted_at).not.toBeNull();
+    });
+    expect(await tenantStub.lookupSession({ sessionID: fixture.sessionID })).toEqual({
+      ok: true,
+      value: null,
+    });
+  });
+
+  it('tombstones the summary when the idle retention alarm expires a session', async () => {
+    const principal = personal(`summary-retention-${crypto.randomUUID()}`);
+    const fixture = await local(principal);
+    const tenantStub = getTenantStub(testEnv, { type: 'user', id: principal.userID });
+    const stub = getSessionSyncDOStub(testEnv, {
+      tenant: principal.tenant,
+      sessionID: fixture.sessionID,
+    });
+    await failTenantRelease(stub);
+    await runInDurableObject(stub, async (instance, state) => {
+      const row = drizzle(state.storage).select().from(session).get();
+      if (!row) throw new Error('Missing session');
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(row.last_write_at + RETENTION_MS);
+      try {
+        await instance.alarm();
+      } finally {
+        clock.mockRestore();
+      }
+      expect(drizzle(state.storage).select().from(session).get()?.deleted_at).not.toBeNull();
+    });
+    expect(await tenantStub.lookupSession({ sessionID: fixture.sessionID })).toEqual({
+      ok: true,
+      value: null,
+    });
   });
 
   it('looks up by session ID or Cloud Agent session ID and forgets a deleted session', async () => {

@@ -55,7 +55,11 @@ type Schema<T> = {
   safeParse(value: unknown): { success: true; data: T } | { success: false };
 };
 
-const MAX_RESPONSE_BYTES = 64 * 1024;
+/**
+ * A full 200-summary page with 1024-character titles is about 220 KiB, so the response bound
+ * covers the largest contract-valid body instead of truncating it.
+ */
+const MAX_RESPONSE_BYTES = 512 * 1024;
 const DEFAULT_TIMEOUT_MS = 15_000;
 
 function trimOrigin(origin: string): string {

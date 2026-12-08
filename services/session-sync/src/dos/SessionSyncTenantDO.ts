@@ -57,6 +57,10 @@ const lookupInputSchema = z
   });
 
 const LIST_DEFAULT_LIMIT = 50;
+/** Statuses that keep a waiting session visible in an active/recent list. */
+const ACTIVE_SESSION_STATUSES = ['busy', 'question', 'permission', 'retry'] as const;
+/** 90 IDs plus the two tenant binds stay below the DO SQLite 100-parameter cap. */
+const SUMMARY_QUERY_CHUNK = 90;
 const cursorTupleSchema = z.tuple([z.number().int().nonnegative(), z.string().max(2048)]);
 
 function encodeCursor(activityAt: number, target: string): string {
@@ -219,7 +223,7 @@ export class SessionSyncTenantDO extends DurableObject<Env> {
           created_on_platform: values.created_on_platform,
           deleted_at: values.deleted_at,
         },
-        where: sql`excluded.updated_at >= ${createdSessions.updated_at}`,
+        where: sql`${createdSessions.deleted_at} IS NULL AND (excluded.deleted_at IS NOT NULL OR excluded.updated_at >= ${createdSessions.updated_at})`,
       })
       .run();
     return ok(null);
@@ -246,15 +250,18 @@ export class SessionSyncTenantDO extends DurableObject<Env> {
       .select()
       .from(createdSessions)
       .where(
-        before
-          ? or(
-              lt(createdSessions.created_at, before.createdAt),
-              and(
-                eq(createdSessions.created_at, before.createdAt),
-                lt(createdSessions.target, before.target)
+        and(
+          isNull(createdSessions.deleted_at),
+          before === undefined
+            ? undefined
+            : or(
+                lt(createdSessions.created_at, before.createdAt),
+                and(
+                  eq(createdSessions.created_at, before.createdAt),
+                  lt(createdSessions.target, before.target)
+                )
               )
-            )
-          : undefined
+        )
       )
       .orderBy(desc(createdSessions.created_at), desc(createdSessions.target))
       .limit(limit + 1)
@@ -272,25 +279,34 @@ export class SessionSyncTenantDO extends DurableObject<Env> {
     });
   }
 
-  /** One batched summary read; the input order is preserved and unknown IDs are omitted. */
+  /**
+   * One batched summary read; the input order is preserved and unknown IDs are omitted. The
+   * queries are chunked because Cloudflare DO SQLite caps a statement at 100 bound parameters.
+   */
   async getSessionSummaries(input: unknown): Promise<Result<{ summaries: SessionSummary[] }>> {
     const parsed = summariesInputSchema.safeParse(input);
     if (!parsed.success) return fail('invalid_request', 'Invalid session summary lookup');
     if (this.db.select().from(userErasure).get()) return ok({ summaries: [] });
     const { tenant, sessionIds } = parsed.data;
     const ids = [...new Set(sessionIds)];
-    const rows = this.db
-      .select()
-      .from(createdSessions)
-      .where(
-        and(
-          eq(createdSessions.tenant_type, tenant.type),
-          eq(createdSessions.tenant_id, tenant.id),
-          inArray(createdSessions.session_id, ids),
-          isNull(createdSessions.deleted_at)
-        )
-      )
-      .all();
+    const rows: Array<typeof createdSessions.$inferSelect> = [];
+    for (let index = 0; index < ids.length; index += SUMMARY_QUERY_CHUNK) {
+      const chunk = ids.slice(index, index + SUMMARY_QUERY_CHUNK);
+      rows.push(
+        ...this.db
+          .select()
+          .from(createdSessions)
+          .where(
+            and(
+              eq(createdSessions.tenant_type, tenant.type),
+              eq(createdSessions.tenant_id, tenant.id),
+              inArray(createdSessions.session_id, chunk),
+              isNull(createdSessions.deleted_at)
+            )
+          )
+          .all()
+      );
+    }
     const byID = new Map(rows.map(row => [row.session_id, row]));
     return ok({
       summaries: ids.flatMap(id => {
@@ -321,7 +337,13 @@ export class SessionSyncTenantDO extends DurableObject<Env> {
       isNull(createdSessions.deleted_at),
     ];
     if (query.activeOrRecentSince !== undefined) {
-      conditions.push(gte(createdSessions.last_activity_at, query.activeOrRecentSince));
+      // An active waiting session stays visible even when its last activity is older than the
+      // cutoff; an old idle session drops out.
+      const activeOrRecent = or(
+        gte(createdSessions.last_activity_at, query.activeOrRecentSince),
+        inArray(createdSessions.status, [...ACTIVE_SESSION_STATUSES])
+      );
+      if (activeOrRecent !== undefined) conditions.push(activeOrRecent);
     }
     if (query.search !== undefined) {
       conditions.push(

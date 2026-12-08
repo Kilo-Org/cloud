@@ -3,11 +3,12 @@ import type {
   HostedPrecreateRequest,
   SessionSyncRetentionPolicy,
 } from '@kilocode/worker-utils/session-sync-internal-contract';
-import { isNotNull } from 'drizzle-orm';
+import { and, eq, isNotNull, lt } from 'drizzle-orm';
 
-import { receipts, session as sessionTable, sessionRoles } from '../../db/sqlite-schema';
+import { blobs, receipts, session as sessionTable, sessionRoles } from '../../db/sqlite-schema';
 import type { SessionNotification } from '../../notifications/protocol';
 import type { Principal } from '../../protocol';
+import { SWEEP_MARGIN_MS } from './blob';
 import { snapshot, setHostedStatus } from './notifications';
 import {
   isHosted,
@@ -100,11 +101,21 @@ export function advanceLease(
   sessionID: string,
   request: { expectedEpoch: number; transitionId: string; nextAllocationID: string },
   now: number
-): { epoch: number; changed: boolean } {
+): { epoch: number; allocationID: string; changed: boolean } {
   const meta = visible(db, principal, sessionID);
   if (meta.deleted_at !== null) raise('session_deleted', 'The session was deleted from the cloud');
   if (meta.last_transition_id === request.transitionId) {
-    return { epoch: meta.producer_epoch, changed: false };
+    // A transition id is bound to the allocation it installed: replaying it with another
+    // allocation is a conflict, never a silent success.
+    if (meta.hosted_allocation_id !== request.nextAllocationID) {
+      logHostedRefusal('advanceLease', 'allocation_mismatch');
+      raise('source_conflict', 'The transition was committed with another allocation');
+    }
+    return {
+      epoch: meta.producer_epoch,
+      allocationID: meta.hosted_allocation_id,
+      changed: false,
+    };
   }
   if (!isHosted(meta)) {
     logHostedRefusal('advanceLease', 'allocation_mismatch');
@@ -114,11 +125,17 @@ export function advanceLease(
     logHostedRefusal('advanceLease', 'epoch_mismatch');
     raise('epoch_conflict', 'The producer epoch changed', { epoch: meta.producer_epoch });
   }
+  const nextEpoch = meta.producer_epoch + 1;
+  // A fenced upload must not keep its 15-minute pending lock against the new producer.
+  db.update(blobs)
+    .set({ state: 'cleaning', deadline: now - SWEEP_MARGIN_MS })
+    .where(and(eq(blobs.state, 'pending'), lt(blobs.producer_epoch, nextEpoch)))
+    .run();
   // The replacement producer starts a new capture position space; the transcript and the
   // monotonic revision survive, but the previous run's receipts cannot be predecessors.
   db.delete(receipts).where(isNotNull(receipts.batch_id)).run();
   update(db, {
-    producer_epoch: meta.producer_epoch + 1,
+    producer_epoch: nextEpoch,
     hosted_allocation_id: request.nextAllocationID,
     last_transition_id: request.transitionId,
     source_id: null,
@@ -127,7 +144,7 @@ export function advanceLease(
     updated_at: now,
     last_activity_at: now,
   });
-  return { epoch: meta.producer_epoch + 1, changed: true };
+  return { epoch: nextEpoch, allocationID: request.nextAllocationID, changed: true };
 }
 
 export type MetadataResult = {

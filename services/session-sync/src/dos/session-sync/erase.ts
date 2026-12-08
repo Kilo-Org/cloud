@@ -3,7 +3,7 @@ import { inArray, isNotNull } from 'drizzle-orm';
 import { blobs, entities, receipts, sessionStatus } from '../../db/sqlite-schema';
 import type { SessionNotification } from '../../notifications/protocol';
 import type { Principal, SessionState } from '../../protocol';
-import { isHosted, toState, update, visible, type Db, type Meta } from './session';
+import { isHosted, load, toState, update, visible, type Db, type Meta } from './session';
 import { SWEEP_MARGIN_MS } from './blob';
 import { snapshot } from './notifications';
 
@@ -50,7 +50,10 @@ export function tombstone(db: Db, principal: Principal, sessionID: string, now: 
       : {}),
   });
 
-  const deleted = { ...meta, deleted_at: now };
+  // The returned row is the persisted tombstone, including the fence fields and `updated_at`,
+  // because callers derive the compact summary from it.
+  const deleted = load(db);
+  if (!deleted) throw new Error('The tombstoned session row is missing');
   return {
     state: toState(db, deleted),
     meta: deleted,

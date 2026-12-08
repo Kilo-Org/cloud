@@ -9,7 +9,7 @@ import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { app } from '../../src/app';
-import { session } from '../../src/db/sqlite-schema';
+import { blobs, session } from '../../src/db/sqlite-schema';
 import { usage } from '../../src/db/tenant-sqlite-schema';
 import { getSessionSyncDOStub, RETENTION_MS } from '../../src/dos/SessionSyncDO';
 import { getTenantStub } from '../../src/dos/SessionSyncTenantDO';
@@ -274,8 +274,15 @@ describe('compare-and-set producer lease', () => {
     // A lost reply replays the committed epoch without a second increment.
     expect(await stub.advanceProducerLease({ sessionID, request: transition })).toMatchObject({
       ok: true,
-      value: { producerEpoch: 2 },
+      value: { producerEpoch: 2, allocationID: ALLOCATION_B },
     });
+    // The persisted transition id is bound to its allocation.
+    expect(
+      await stub.advanceProducerLease({
+        sessionID,
+        request: { ...transition, nextAllocationID: ALLOCATION_A },
+      })
+    ).toMatchObject({ ok: false, error: { code: 'source_conflict' } });
     expect(
       await stub.advanceProducerLease({
         sessionID,
@@ -372,6 +379,49 @@ describe('compare-and-set producer lease', () => {
     expect(await stub.getState({ principal, sessionID })).toMatchObject({
       ok: true,
       value: { position: 5, lastReceipt: { through: 5 } },
+    });
+  });
+
+  it('clears an old-epoch pending upload so it cannot hold the new producer', async () => {
+    const principal = personal(`hosted-pending-fence-${crypto.randomUUID()}`);
+    const { sessionID, stub, sourceID } = await precreated(principal);
+    await stub.register(
+      { principal, sessionID, request: { version: 1, sourceID } },
+      producer(ALLOCATION_A, 1)
+    );
+    const bytes = new TextEncoder().encode('synthetic pending upload');
+    const blob = { hash: await sha256(bytes), bytes: bytes.byteLength };
+    const begun = await stub.beginBlob({ principal, sessionID, blob }, producer(ALLOCATION_A, 1));
+    if (!begun.ok || begun.value.status !== 'upload') throw new Error('Expected an upload');
+
+    expect(
+      await stub.advanceProducerLease({
+        sessionID,
+        request: {
+          version: 1,
+          principal,
+          expectedEpoch: 1,
+          transitionId: crypto.randomUUID(),
+          nextAllocationID: ALLOCATION_B,
+        },
+      })
+    ).toMatchObject({ ok: true, value: { producerEpoch: 2 } });
+
+    await runInDurableObject(stub, (_instance, state) => {
+      const row = drizzle(state.storage)
+        .select()
+        .from(blobs)
+        .where(eq(blobs.hash, blob.hash))
+        .get();
+      expect(row).toMatchObject({ state: 'cleaning', producer_epoch: 1 });
+      expect(row?.deadline).toBeLessThanOrEqual(Date.now());
+    });
+    // The scheduled sweep claims the fenced attempt instead of leaving a pending lock.
+    await runDurableObjectAlarm(stub);
+    await runInDurableObject(stub, (_instance, state) => {
+      expect(
+        drizzle(state.storage).select().from(blobs).where(eq(blobs.hash, blob.hash)).get()
+      ).toBeUndefined();
     });
   });
 

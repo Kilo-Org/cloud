@@ -15,11 +15,11 @@ set -euo pipefail
 # Optional:
 #   KILO_KMS_LOCATION (default europe-west3)
 #   KILO_KMS_KEYRING (default kilo-envelopes)
+#   MODE=provision (default) or verify-only (no key/binding writes)
 #   GIT_TOKEN_SERVICE_REFRESH_WRITES=1 grants the SCM encrypter prerequisite
-#   VERIFY_EFFECTIVE_IAM=0 skips the impersonated permission check after
-#     manually verifying project-level IAM (a key policy cannot see inherited
-#     roles); see the warning the script prints.
-#   DRY_RUN=1 prints the plan and makes no gcloud call.
+#   VERIFY_EFFECTIVE_IAM=0 skips the impersonated permission matrix
+#   IAM_PROPAGATION_TIMEOUT_SECONDS=60 bounds the post-grant convergence wait
+#   DRY_RUN=1 prints the plan and makes no gcloud/curl call.
 #
 # The keys serve only Kilo-owned envelope encryption. Customer BYOK stays in AWS
 # KMS and must never be added to this keyring (`Q24`).
@@ -37,6 +37,9 @@ GIT_TOKEN_SERVICE_SA_EMAIL="${GIT_TOKEN_SERVICE_SA_EMAIL:-}"
 CLOUD_AGENT_NEXT_SA_EMAIL="${CLOUD_AGENT_NEXT_SA_EMAIL:-}"
 GIT_TOKEN_SERVICE_REFRESH_WRITES="${GIT_TOKEN_SERVICE_REFRESH_WRITES:-0}"
 VERIFY_EFFECTIVE_IAM="${VERIFY_EFFECTIVE_IAM:-1}"
+MODE="${MODE:-provision}"
+IAM_PROPAGATION_TIMEOUT_SECONDS="${IAM_PROPAGATION_TIMEOUT_SECONDS:-60}"
+IAM_PROPAGATION_MAX_ATTEMPTS=6
 
 SERVICE_ACCOUNT_PATTERN='^[^@[:space:]]+@[^@[:space:]]+\.iam\.gserviceaccount\.com$'
 
@@ -45,6 +48,11 @@ KEYS=(scm-oauth slack-oauth byoc-credentials cloud-agent-env)
 fail() {
   printf 'error: %s\n' "$*" >&2
   exit 1
+}
+
+fail_convergence() {
+  printf 'error: %s\n' "$*" >&2
+  exit 20
 }
 
 require_service_account() {
@@ -84,6 +92,16 @@ case "$VERIFY_EFFECTIVE_IAM" in
   *) fail "VERIFY_EFFECTIVE_IAM must be 0 or 1" ;;
 esac
 
+case "$MODE" in
+  provision | verify-only) ;;
+  *) fail "MODE must be provision or verify-only" ;;
+esac
+
+[[ "$IAM_PROPAGATION_TIMEOUT_SECONDS" =~ ^[0-9]+$ ]] ||
+  fail "IAM_PROPAGATION_TIMEOUT_SECONDS must be a non-negative integer"
+[ "$IAM_PROPAGATION_TIMEOUT_SECONDS" -le 600 ] ||
+  fail "IAM_PROPAGATION_TIMEOUT_SECONDS must be at most 600"
+
 next_rotation_time() {
   local value
   if value="$(date -u -v+90d '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null)"; then
@@ -95,7 +113,11 @@ next_rotation_time() {
 
 print_plan() {
   local next_rotation="$1"
-  echo "DRY_RUN: no gcloud call will be made"
+  echo "DRY_RUN: no gcloud or curl call will be made"
+  if [ "$MODE" = "verify-only" ]; then
+    echo "MODE=verify-only: would validate existing keys, direct bindings, and effective IAM"
+    return 0
+  fi
   echo "gcloud kms keyrings create $KEYRING --project=$PROJECT --location=$LOCATION --quiet"
   local key
   for key in "${KEYS[@]}"; do
@@ -111,9 +133,9 @@ print_plan() {
     echo "gcloud kms keys add-iam-policy-binding scm-oauth --project=$PROJECT --location=$LOCATION --keyring=$KEYRING --member=serviceAccount:$GIT_TOKEN_SERVICE_SA_EMAIL --role=roles/cloudkms.cryptoKeyEncrypter --quiet"
   fi
   if [ "$VERIFY_EFFECTIVE_IAM" = "1" ]; then
-    echo "Then verify effective allow/deny with gcloud kms keys test-iam-permissions --impersonate-service-account"
+    echo "Then POST :testIamPermissions for 3 principals x 4 keys x 2 operations, with bounded IAM propagation retry (${IAM_PROPAGATION_TIMEOUT_SECONDS}s)"
   else
-    echo "VERIFY_EFFECTIVE_IAM=0: effective permission checks are skipped"
+    echo "VERIFY_EFFECTIVE_IAM=0: effective permission matrix is skipped"
   fi
   echo "Then validate purpose, protection level, rotation schedule, primary version, and direct bindings."
 }
@@ -125,8 +147,10 @@ if [ "${DRY_RUN:-0}" = "1" ]; then
   exit 0
 fi
 
-command -v python3 >/dev/null 2>&1 ||
-  fail "python3 is required to parse Cloud KMS IAM policy JSON"
+for tool in curl python3 gcloud; do
+  command -v "$tool" >/dev/null 2>&1 ||
+    fail "$tool is required before any resource is written"
+done
 
 keyring_exists() {
   gcloud kms keyrings describe "$KEYRING" \
@@ -184,10 +208,6 @@ assert_key_config() {
     fail "$key has no usable primary CryptoKeyVersion (state ${primary:-none})"
 }
 
-kms_key_flags() {
-  printf '%s\n' "--project=$PROJECT" "--location=$LOCATION" "--keyring=$KEYRING"
-}
-
 # Match one role and one member inside the same binding object of the key's
 # effective policy JSON. A flattened listing cannot prove that pairing.
 binding_present() {
@@ -231,92 +251,120 @@ bind_key() {
     --member="serviceAccount:$member" \
     --role="$role" \
     --quiet
-  assert_binding "$key" "$role" "$member"
 }
 
-# Ask Cloud KMS, as the principal itself, whether one operation is allowed.
-# This catches project-level inherited roles that a key policy does not show.
-assert_effective_permission() {
-  local key="$1" member="$2" permission="$3" expectation="$4" result
-  if ! result="$(gcloud kms keys test-iam-permissions "$key" \
-    --project="$PROJECT" --location="$LOCATION" --keyring="$KEYRING" \
-    --permissions="$permission" \
-    --impersonate-service-account="$member" \
-    --format=json 2>/dev/null)"; then
-    fail "cannot test effective $permission as serviceAccount:$member on $key; grant the operator iam.serviceAccounts.getAccessToken or set VERIFY_EFFECTIVE_IAM=0 after manually checking project-level IAM"
+# Cloud KMS REST :testIamPermissions as the principal itself. This sees
+# project-level inherited roles that a key policy cannot show.
+# Exit codes: 0 granted, 10 denied, 11 token, 12 transport/API, 13/14 JSON.
+kms_permission_probe() {
+  local key="$1" member="$2" permission="$3" token url payload response
+  if ! token="$(gcloud auth print-access-token \
+    --impersonate-service-account="$member" 2>/dev/null)"; then
+    return 11
   fi
-
-  if printf '%s' "$result" | python3 -c '
+  if ! payload="$(python3 -c '
+import json
+import sys
+print(json.dumps({"permissions": [sys.argv[1]]}))
+' "$permission" 2>/dev/null)"; then
+    return 13
+  fi
+  url="https://cloudkms.googleapis.com/v1/projects/${PROJECT}/locations/${LOCATION}/keyRings/${KEYRING}/cryptoKeys/${key}:testIamPermissions"
+  if ! response="$(curl -fsS --max-time 20 -X POST "$url" \
+    -H "Authorization: Bearer $token" \
+    -H "Content-Type: application/json" \
+    -H "Accept: application/json" \
+    --data "$payload" 2>/dev/null)"; then
+    return 12
+  fi
+  printf '%s' "$response" | python3 -c '
 import json
 import sys
 
-permitted = set(json.load(sys.stdin).get("permissions") or [])
-sys.exit(0 if sys.argv[1] in permitted else 1)
-' "$permission"; then
-    printf '  allowed: %s %s %s\n' "$permission" "$key" "$member"
+try:
+    body = json.load(sys.stdin)
+except Exception:
+    sys.exit(13)
+permitted = body.get("permissions")
+if not isinstance(permitted, list) or not all(isinstance(item, str) for item in permitted):
+    sys.exit(14)
+sys.exit(0 if sys.argv[1] in permitted else 10)
+' "$permission"
+}
+
+# Newly granted IAM can take time to appear at the API. Retry only an expected
+# allow; a denial after the bound exits 20 as "has not converged". Probe errors
+# (token, transport, JSON, schema) always fail with their own message.
+assert_effective_permission() {
+  local key="$1" member="$2" permission="$3" expectation="$4"
+  local deadline=$((SECONDS + IAM_PROPAGATION_TIMEOUT_SECONDS))
+  local attempt=1 delay=1 code
+  while :; do
+    code=0
+    kms_permission_probe "$key" "$member" "$permission" || code=$?
+    case "$code" in
+      0)
+        [ "$expectation" = "allowed" ] ||
+          fail "$member is allowed forbidden $permission on $key"
+        printf '  allowed: %s %s %s\n' "$permission" "$key" "$member"
+        return 0
+        ;;
+      10)
+        if [ "$expectation" = "denied" ]; then
+          printf '  denied:  %s %s %s\n' "$permission" "$key" "$member"
+          return 0
+        fi
+        if [ "$attempt" -ge "$IAM_PROPAGATION_MAX_ATTEMPTS" ] ||
+          [ "$SECONDS" -ge "$deadline" ]; then
+          fail_convergence "$member is not yet allowed $permission on $key; IAM has not converged within ${IAM_PROPAGATION_TIMEOUT_SECONDS}s (attempt $attempt)"
+        fi
+        printf '  waiting: %s %s %s (attempt %s)\n' "$permission" "$key" "$member" "$attempt"
+        sleep "$delay"
+        attempt=$((attempt + 1))
+        if [ "$delay" -lt 8 ]; then delay=$((delay * 2)); fi
+        ;;
+      *)
+        fail "effective IAM probe for $member on $key failed (exit $code); check gcloud auth print-access-token impersonation and Cloud KMS API access"
+        ;;
+    esac
+  done
+}
+
+check_direct_bindings() {
+  local key
+  for key in "${KEYS[@]}"; do
+    assert_binding "$key" roles/cloudkms.cryptoKeyEncrypter "$WEB_SA_EMAIL"
+    assert_no_binding "$key" roles/cloudkms.cryptoKeyDecrypter "$WEB_SA_EMAIL"
+  done
+  assert_binding scm-oauth roles/cloudkms.cryptoKeyDecrypter "$GIT_TOKEN_SERVICE_SA_EMAIL"
+  assert_binding byoc-credentials roles/cloudkms.cryptoKeyDecrypter "$CLOUD_AGENT_NEXT_SA_EMAIL"
+  assert_binding cloud-agent-env roles/cloudkms.cryptoKeyDecrypter "$CLOUD_AGENT_NEXT_SA_EMAIL"
+  assert_no_binding byoc-credentials roles/cloudkms.cryptoKeyEncrypter "$CLOUD_AGENT_NEXT_SA_EMAIL"
+  assert_no_binding cloud-agent-env roles/cloudkms.cryptoKeyEncrypter "$CLOUD_AGENT_NEXT_SA_EMAIL"
+  if [ "$GIT_TOKEN_SERVICE_REFRESH_WRITES" = "1" ]; then
+    assert_binding scm-oauth roles/cloudkms.cryptoKeyEncrypter "$GIT_TOKEN_SERVICE_SA_EMAIL"
   else
-    printf '  denied:  %s %s %s\n' "$permission" "$key" "$member"
-    [ "$expectation" = "denied" ] && return 0
-    fail "$member is not allowed $permission on $key"
+    assert_no_binding scm-oauth roles/cloudkms.cryptoKeyEncrypter "$GIT_TOKEN_SERVICE_SA_EMAIL"
   fi
-  [ "$expectation" = "allowed" ] ||
-    fail "$member is allowed forbidden $permission on $key"
 }
 
-print_effective_iam_guidance() {
-  cat <<EOF
-WARNING: effective IAM was not checked. A key policy cannot see project-level
-inherited roles. Verify all of the following by impersonation before rollout:
-  WEB (all keys): $ENCRYPT_PERMISSION allowed, $DECRYPT_PERMISSION denied
-  GIT TOKEN SERVICE (scm-oauth): $DECRYPT_PERMISSION allowed,
-    $ENCRYPT_PERMISSION $([ "$GIT_TOKEN_SERVICE_REFRESH_WRITES" = "1" ] && echo allowed || echo denied)
-  CLOUD AGENT NEXT (byoc-credentials, cloud-agent-env): $DECRYPT_PERMISSION allowed,
-    $ENCRYPT_PERMISSION denied
-Example:
-  gcloud kms keys test-iam-permissions <key> --permissions=$DECRYPT_PERMISSION \\
-    --impersonate-service-account=<service-account> $(kms_key_flags | tr '\n' ' ')
-EOF
-}
-
-ensure_keyring
-for key in "${KEYS[@]}"; do
-  ensure_key "$key"
-done
-
-for key in "${KEYS[@]}"; do
-  assert_key_config "$key"
-done
-
-# The web deployment is encrypt-only on every key: it may write new credentials
-# but cannot read existing SCM, BYOC, or agent-environment rows. A reviewed
-# Slack decrypter exception would make the forbidden check below fail, which is
-# intentional: change this script in the same reviewed change.
-for key in "${KEYS[@]}"; do
-  bind_key "$key" roles/cloudkms.cryptoKeyEncrypter "$WEB_SA_EMAIL"
-  assert_no_binding "$key" roles/cloudkms.cryptoKeyDecrypter "$WEB_SA_EMAIL"
-done
-
-# Decrypt-only principals: each Worker gets exactly the keys its requests read.
-# slack-oauth has no decrypter yet: the Slack client still runs in apps/web.
-bind_key scm-oauth roles/cloudkms.cryptoKeyDecrypter "$GIT_TOKEN_SERVICE_SA_EMAIL"
-bind_key byoc-credentials roles/cloudkms.cryptoKeyDecrypter "$CLOUD_AGENT_NEXT_SA_EMAIL"
-bind_key cloud-agent-env roles/cloudkms.cryptoKeyDecrypter "$CLOUD_AGENT_NEXT_SA_EMAIL"
-
-assert_no_binding byoc-credentials roles/cloudkms.cryptoKeyEncrypter "$CLOUD_AGENT_NEXT_SA_EMAIL"
-assert_no_binding cloud-agent-env roles/cloudkms.cryptoKeyEncrypter "$CLOUD_AGENT_NEXT_SA_EMAIL"
-
-# git-token-service refreshes rotated SCM tokens in place, so switching either
-# SCM table requires its write authority or a write-through path in web.
-if [ "$GIT_TOKEN_SERVICE_REFRESH_WRITES" = "1" ]; then
-  bind_key scm-oauth roles/cloudkms.cryptoKeyEncrypter "$GIT_TOKEN_SERVICE_SA_EMAIL"
-else
-  assert_no_binding scm-oauth roles/cloudkms.cryptoKeyEncrypter "$GIT_TOKEN_SERVICE_SA_EMAIL"
-fi
-
-if [ "$VERIFY_EFFECTIVE_IAM" = "1" ]; then
+check_effective_matrix() {
+  local key
   for key in "${KEYS[@]}"; do
     assert_effective_permission "$key" "$WEB_SA_EMAIL" "$ENCRYPT_PERMISSION" allowed
     assert_effective_permission "$key" "$WEB_SA_EMAIL" "$DECRYPT_PERMISSION" denied
+  done
+  for key in scm-oauth slack-oauth; do
+    assert_effective_permission "$key" "$CLOUD_AGENT_NEXT_SA_EMAIL" "$ENCRYPT_PERMISSION" denied
+    assert_effective_permission "$key" "$CLOUD_AGENT_NEXT_SA_EMAIL" "$DECRYPT_PERMISSION" denied
+  done
+  for key in byoc-credentials cloud-agent-env; do
+    assert_effective_permission "$key" "$CLOUD_AGENT_NEXT_SA_EMAIL" "$ENCRYPT_PERMISSION" denied
+    assert_effective_permission "$key" "$CLOUD_AGENT_NEXT_SA_EMAIL" "$DECRYPT_PERMISSION" allowed
+  done
+  for key in slack-oauth byoc-credentials cloud-agent-env; do
+    assert_effective_permission "$key" "$GIT_TOKEN_SERVICE_SA_EMAIL" "$ENCRYPT_PERMISSION" denied
+    assert_effective_permission "$key" "$GIT_TOKEN_SERVICE_SA_EMAIL" "$DECRYPT_PERMISSION" denied
   done
   assert_effective_permission scm-oauth "$GIT_TOKEN_SERVICE_SA_EMAIL" "$DECRYPT_PERMISSION" allowed
   if [ "$GIT_TOKEN_SERVICE_REFRESH_WRITES" = "1" ]; then
@@ -324,10 +372,59 @@ if [ "$VERIFY_EFFECTIVE_IAM" = "1" ]; then
   else
     assert_effective_permission scm-oauth "$GIT_TOKEN_SERVICE_SA_EMAIL" "$ENCRYPT_PERMISSION" denied
   fi
-  assert_effective_permission byoc-credentials "$CLOUD_AGENT_NEXT_SA_EMAIL" "$DECRYPT_PERMISSION" allowed
-  assert_effective_permission byoc-credentials "$CLOUD_AGENT_NEXT_SA_EMAIL" "$ENCRYPT_PERMISSION" denied
-  assert_effective_permission cloud-agent-env "$CLOUD_AGENT_NEXT_SA_EMAIL" "$DECRYPT_PERMISSION" allowed
-  assert_effective_permission cloud-agent-env "$CLOUD_AGENT_NEXT_SA_EMAIL" "$ENCRYPT_PERMISSION" denied
+}
+
+print_effective_iam_guidance() {
+  cat <<EOF
+WARNING: effective IAM was not checked. A key policy cannot see project-level
+inherited roles. Verify the full 3x4x2 matrix by impersonation before rollout:
+  WEB (all keys): $ENCRYPT_PERMISSION allowed, $DECRYPT_PERMISSION denied
+  GIT TOKEN SERVICE (scm-oauth): $DECRYPT_PERMISSION allowed,
+    $ENCRYPT_PERMISSION $([ "$GIT_TOKEN_SERVICE_REFRESH_WRITES" = "1" ] && echo allowed || echo denied)
+  GIT TOKEN SERVICE (other keys): both denied
+  CLOUD AGENT NEXT (byoc-credentials, cloud-agent-env): $DECRYPT_PERMISSION allowed,
+    $ENCRYPT_PERMISSION denied
+  CLOUD AGENT NEXT (SCM keys): both denied
+Run MODE=verify-only with VERIFY_EFFECTIVE_IAM=1 once the operator can impersonate.
+EOF
+}
+
+if [ "$MODE" = "provision" ]; then
+  ensure_keyring
+  for key in "${KEYS[@]}"; do
+    ensure_key "$key"
+  done
+else
+  for key in "${KEYS[@]}"; do
+    key_exists "$key" || fail "$key is missing in MODE=verify-only"
+  done
+fi
+
+for key in "${KEYS[@]}"; do
+  assert_key_config "$key"
+done
+
+if [ "$MODE" = "provision" ]; then
+  # The web deployment is encrypt-only on every key: it may write new
+  # credentials but cannot read existing SCM, BYOC, or agent-environment rows.
+  # A reviewed Slack decrypter exception must change this script in the same
+  # reviewed change; the matrix below deliberately fails until then.
+  for key in "${KEYS[@]}"; do
+    bind_key "$key" roles/cloudkms.cryptoKeyEncrypter "$WEB_SA_EMAIL"
+  done
+  bind_key scm-oauth roles/cloudkms.cryptoKeyDecrypter "$GIT_TOKEN_SERVICE_SA_EMAIL"
+  bind_key byoc-credentials roles/cloudkms.cryptoKeyDecrypter "$CLOUD_AGENT_NEXT_SA_EMAIL"
+  bind_key cloud-agent-env roles/cloudkms.cryptoKeyDecrypter "$CLOUD_AGENT_NEXT_SA_EMAIL"
+  # git-token-service refreshes rotated SCM tokens in place.
+  if [ "$GIT_TOKEN_SERVICE_REFRESH_WRITES" = "1" ]; then
+    bind_key scm-oauth roles/cloudkms.cryptoKeyEncrypter "$GIT_TOKEN_SERVICE_SA_EMAIL"
+  fi
+fi
+
+check_direct_bindings
+
+if [ "$VERIFY_EFFECTIVE_IAM" = "1" ]; then
+  check_effective_matrix
 else
   print_effective_iam_guidance
 fi

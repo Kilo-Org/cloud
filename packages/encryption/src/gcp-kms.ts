@@ -216,15 +216,17 @@ function aadBytes(aad: string): Uint8Array<ArrayBuffer> {
     throw new GcpKmsConfigurationError('AAD must be a non-empty string');
   }
   assertWellFormed(aad, 'AAD');
-  const bytes = new TextEncoder().encode(aad);
-  if (bytes.length > AAD_MAX_BYTES) {
+  const encoded = new TextEncoder().encode(aad);
+  if (encoded.length > AAD_MAX_BYTES) {
     throw new GcpKmsConfigurationError('AAD exceeds the 64 KiB Cloud KMS limit');
   }
+  const bytes = new Uint8Array(new ArrayBuffer(encoded.length));
+  bytes.set(encoded);
   return bytes;
 }
 
 async function aadFingerprint(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
-  const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
   return encodeBase64(new Uint8Array(digest));
 }
 
@@ -420,7 +422,7 @@ function createKmsTransport(options: GcpKmsCommonOptions): KmsTransport {
 }
 
 async function importAesKey(dek: Uint8Array<ArrayBuffer>, usage: 'encrypt' | 'decrypt') {
-  return globalThis.crypto.subtle.importKey('raw', dek, { name: 'AES-GCM' }, false, [usage]);
+  return crypto.subtle.importKey('raw', dek, { name: 'AES-GCM' }, false, [usage]);
 }
 
 async function sealPayload(
@@ -431,7 +433,7 @@ async function sealPayload(
 ): Promise<{ ciphertext: string; tag: string }> {
   const key = await importAesKey(dek, 'encrypt');
   const sealed = new Uint8Array(
-    await globalThis.crypto.subtle.encrypt(
+    await crypto.subtle.encrypt(
       { name: 'AES-GCM', iv, additionalData: aad, tagLength: GCP_KMS_TAG_BYTES * 8 },
       key,
       new TextEncoder().encode(plaintext)
@@ -459,7 +461,7 @@ async function openPayload(
   let plaintext: Uint8Array<ArrayBuffer>;
   try {
     plaintext = new Uint8Array(
-      await globalThis.crypto.subtle.decrypt(
+      await crypto.subtle.decrypt(
         { name: 'AES-GCM', iv, additionalData: aad, tagLength: GCP_KMS_TAG_BYTES * 8 },
         key,
         sealed
@@ -485,6 +487,18 @@ function cacheKeyOf(versionName: string, wrappedDek: string, aadSha256: string):
   return `${versionName}\n${wrappedDek}\n${aadSha256}`;
 }
 
+function assertTimerUnrefSupport(): void {
+  const probe = setInterval(() => undefined, 2 ** 30);
+  const unref: unknown =
+    typeof probe === 'object' && probe !== null ? Reflect.get(probe, 'unref') : undefined;
+  clearInterval(probe);
+  if (typeof unref !== 'function') {
+    throw new GcpKmsConfigurationError(
+      'DEK cache requires setInterval(...).unref(); keep dekCache disabled on this runtime'
+    );
+  }
+}
+
 function createDekCache(options: GcpKmsDekCacheOptions): DekCache {
   const parsed = dekCacheOptionsSchema.safeParse(options);
   if (!parsed.success) {
@@ -492,10 +506,10 @@ function createDekCache(options: GcpKmsDekCacheOptions): DekCache {
       `Invalid DEK cache options: ${describeIssues(parsed.error)}`
     );
   }
+  assertTimerUnrefSupport();
   const { ttlMs, maxEntries } = parsed.data;
   const entries = new Map<string, { dek: Uint8Array<ArrayBuffer>; expiresAt: number }>();
   let sweepTimer: ReturnType<typeof setInterval> | undefined;
-  let unrefSupported: boolean | undefined;
 
   function cancelSweepIfEmpty(): void {
     if (entries.size > 0 || sweepTimer === undefined) return;
@@ -519,22 +533,20 @@ function createDekCache(options: GcpKmsDekCacheOptions): DekCache {
   }
 
   /**
-   * Start the sweep only while the cache holds an entry. A runtime without
-   * `unref` (Cloudflare Workers) gets no cross-request timer at all; entries
-   * still expire lazily on access and are wiped by TTL.
+   * Start the sweep only while the cache holds an entry. Construction already
+   * proved `unref` support, so a long-lived isolate cannot retain a DEK past
+   * its TTL without an active, unref'ed timer.
    */
   function scheduleSweep(): void {
-    if (sweepTimer !== undefined || entries.size === 0 || unrefSupported === false) return;
+    if (sweepTimer !== undefined || entries.size === 0) return;
     const timer = setInterval(sweep, Math.min(ttlMs, DEK_CACHE_SWEEP_MAX_MS));
     const unref: unknown =
       typeof timer === 'object' && timer !== null ? Reflect.get(timer, 'unref') : undefined;
     if (typeof unref !== 'function') {
-      unrefSupported = false;
       clearInterval(timer);
-      return;
+      throw new GcpKmsConfigurationError('DEK cache timer lost unref support');
     }
     Reflect.apply(unref, timer, []);
-    unrefSupported = true;
     sweepTimer = timer;
   }
 
@@ -578,8 +590,8 @@ export function createGcpKmsEncrypter(options: GcpKmsCommonOptions): GcpKmsEncry
       }
       assertWellFormed(plaintext, 'Plaintext');
       const boundAad = aadBytes(aad);
-      const dek = globalThis.crypto.getRandomValues(new Uint8Array(DEK_BYTES));
-      const iv = globalThis.crypto.getRandomValues(new Uint8Array(GCP_KMS_IV_BYTES));
+      const dek = crypto.getRandomValues(new Uint8Array(DEK_BYTES));
+      const iv = crypto.getRandomValues(new Uint8Array(GCP_KMS_IV_BYTES));
 
       try {
         const sealed = await sealPayload(dek, iv, boundAad, plaintext);

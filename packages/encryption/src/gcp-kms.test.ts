@@ -833,6 +833,23 @@ describe('bounded DEK cache', () => {
 
     expect(mock.calls.filter(call => call.operation === 'decrypt')).toHaveLength(3);
   });
+
+  test('refuses a DEK cache when the runtime timer cannot unref', () => {
+    const mock = createKmsMock();
+    vi.stubGlobal('setInterval', () => 42 as unknown as ReturnType<typeof setInterval>);
+    try {
+      expect(() =>
+        createGcpKmsDecrypter({
+          keyName: KEY_NAME,
+          getAccessToken: tokenSource(),
+          fetch: mock.fetch,
+          dekCache: { ttlMs: 1_000, maxEntries: 1 },
+        })
+      ).toThrow(GcpKmsConfigurationError);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe('dual-read and envelope classification', () => {

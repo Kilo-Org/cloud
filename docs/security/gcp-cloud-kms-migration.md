@@ -98,9 +98,12 @@ principals must be distinct. `DRY_RUN=1` prints the full plan and makes zero
 | `GIT_TOKEN_SERVICE_SA_EMAIL` | `git-token-service` service account |
 | `CLOUD_AGENT_NEXT_SA_EMAIL` | `cloud-agent-next` service account |
 | `GIT_TOKEN_SERVICE_REFRESH_WRITES` | Optional, `1` grants the SCM encrypter prerequisite |
+| `MODE` | Optional, `provision` (default) or `verify-only` |
+| `VERIFY_EFFECTIVE_IAM` | Optional, `0` skips the effective permission matrix |
+| `IAM_PROPAGATION_TIMEOUT_SECONDS` | Optional, default `60`; bounds the post-grant wait |
 | `KILO_KMS_LOCATION` | Optional, default `europe-west3` |
 | `KILO_KMS_KEYRING` | Optional, default `kilo-envelopes` |
-| `DRY_RUN=1` | Print the plan offline, with no `gcloud` call |
+| `DRY_RUN=1` | Print the plan offline, with no `gcloud` or `curl` call |
 
 Each CryptoKey is created with `--purpose=encryption --rotation-period=90d`
 (software protection, Google symmetric encryption). Automatic rotation keeps old
@@ -111,11 +114,14 @@ branches reject the same inputs. A reused key is validated before any IAM
 binding: `ENCRYPT_DECRYPT` purpose, `SOFTWARE` protection, a `7776000s` (90-day)
 rotation period, and an `ENABLED` primary version. Every binding is re-read from
 the key policy with an exact role/member match, and forbidden roles are rejected.
-The script then asks Cloud KMS, as each principal, whether every required and
-forbidden operation is allowed (`gcloud kms keys test-iam-permissions
---impersonate-service-account`), which catches project-level inherited roles that
-a key policy cannot show. `VERIFY_EFFECTIVE_IAM=0` skips that check only after a
-manual verification; the script prints the exact commands.
+The script then checks the full 3 principals x 4 keys x 2 operations matrix
+through the Cloud KMS REST `:testIamPermissions` endpoint, as each principal,
+which catches project-level inherited roles that a key policy cannot show. Newly
+granted allows are retried for `IAM_PROPAGATION_TIMEOUT_SECONDS`; a probe that is
+still denied exits 20 as "IAM has not converged", while a token/API/JSON error
+fails immediately. `VERIFY_EFFECTIVE_IAM=0` skips the matrix only after a manual
+verification; the script prints the exact matrix. `MODE=verify-only` runs every
+validation without creating keys or bindings.
 
 Verify with:
 
@@ -154,12 +160,15 @@ Never ship the KMS writer and the KMS reader in the same deploy. Deploy order:
 6. **Contract:** after the agreed quiet period with zero legacy rows and a
    visible audit trail, remove the RSA private key from each migrated reader's
    configuration, then delete the retired key material. Do **not** destroy
-   `AGENT_ENV_VARS_PRIVATE_KEY` after Wave 2: `apps/web/src/lib/kiloclaw/encryption.ts`
-   encrypts KiloClaw secrets with the same public key, and
-   `services/kiloclaw/src/gateway/env.ts` decrypts them with the same private
-   key. Retire only the migrated readers' access to the shared keypair until
-   KiloClaw migrates. Removing keys before every row and leaf is re-wrapped
-   makes those rows unreadable permanently.
+   `AGENT_ENV_VARS_PRIVATE_KEY` after Wave 2. Three transports share it today:
+   `apps/web/src/lib/kiloclaw/encryption.ts` encrypts KiloClaw secrets and
+   `services/kiloclaw/src/gateway/env.ts` decrypts them; and
+   `apps/web/src/lib/byoc/aws-connection.ts` seals `put_secret` payloads with the
+   shared public key while `services/cloud-agent-next/src/byoc/aws-ec2-setup.ts`
+   decrypts them with the shared private key. Migrate both transports, or keep
+   their key binding, before removing `cloud-agent-next`'s access. Retire only
+   the migrated readers' access to the shared keypair. Removing keys before every
+   row and leaf is re-wrapped makes those rows unreadable permanently.
 
 ### Audit-log gate
 
@@ -239,9 +248,12 @@ smaller batch and the same conditional update.
 The optional DEK cache (`dekCache: { ttlMs, maxEntries }`) is off by default. Its
 key is the full `(kmsKeyVersionName, wrappedDek, sha256(AAD))` identity, so a
 different AAD or version always forces a fresh unwrap. Entries are wiped on
-expiry and eviction, a sweep timer is `unref()`ed where the runtime supports it,
-and each caller receives its own DEK copy. Enable it only for a read-heavy path
-that repeats the same row.
+expiry and eviction; the sweep timer runs only while the cache is non-empty and
+is `unref()`ed. The cache **requires** a runtime whose `setInterval` supports
+`unref()`; on Cloudflare Workers the decrypter refuses `dekCache` rather than
+retaining a raw DEK without a sweep. Keep the cache off there, or create a
+request-scoped decrypter without it. Enable it only for a read-heavy path that
+repeats the same row on a runtime with unref support.
 
 ## 6. Validation of every storage shape (retirement gate)
 
@@ -254,16 +266,20 @@ fails decryption). The gate must:
 1. Parse the column according to its writer: raw serialized envelope string,
    keyed envelope object, `{ "network": <envelope> }` wrapper, or a
    `{ "aws": <ref> }` SSM reference.
-2. Validate a `{ "aws": ... }` value against `awsNetworkSecretRefSchema` and
+2. Filter to rows that actually carry a secret: `is_secret = true` on
+   `cloud_agent_environment_vars` and `agent_environment_profile_vars`. Count
+   plaintext `is_secret = false` rows separately; they are not envelopes and are
+   not blockers.
+3. Validate a `{ "aws": ... }` value against `awsNetworkSecretRefSchema` and
    count it as a valid SSM reference, **not** as a blocker. EC2 network secrets
    are not envelopes and must not fail the gate.
-3. For MCP jsonb, walk `environment` and `headers` and inspect each value that
+4. For MCP jsonb, walk `environment` and `headers` and inspect each value that
    is not a plain string.
-4. For every envelope leaf, run the real description (strict Zod shape, then
-   decrypt with the row's AAD). Block retirement on any `legacy-rsa` leaf, any
-   `unknown` leaf, and any shape that validates but cannot unwrap. An
+5. For every secret envelope leaf, run the real description (strict Zod shape,
+   then decrypt with the row's AAD). Block retirement on any `legacy-rsa` leaf,
+   any `unknown` leaf, and any shape that validates but cannot unwrap. An
    unrecognized shape is not "already migrated".
-5. Record the count per table, per shape, and per leaf path, so a later writer
+6. Record the count per table, per shape, and per leaf path, so a later writer
    cannot reintroduce a legacy envelope unnoticed.
 
 ## 7. Tests

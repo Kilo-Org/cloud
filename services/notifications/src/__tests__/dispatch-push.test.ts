@@ -783,11 +783,13 @@ describe('NotificationChannelDO.dispatchPush', () => {
     const stub = getDO('user-alarm-setup-fail');
 
     const result = await runInDurableObject(stub, async (instance, state) => {
+      // Mark legacy migration complete so the injected setAlarm failure lands on
+      // the push bookkeeping path rather than the empty-source migration marker.
+      await state.storage.put('meta:migrated_v1', { state: 'done' });
       const originalSetAlarm = state.storage.setAlarm.bind(state.storage);
       vi.spyOn(state.storage, 'setAlarm')
         .mockRejectedValueOnce(new Error('alarm unavailable'))
         .mockImplementation(originalSetAlarm);
-
       return instance.dispatchPush(
         baseInput({
           userId: 'user-alarm-setup-fail',

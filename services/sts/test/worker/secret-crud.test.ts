@@ -255,7 +255,10 @@ describe('UTS staff token verification', () => {
     expect(approverRefusal(noPasskey, ['admin-1'], nowSeconds)).toBe('step_up_stale');
 
     await expect(
-      verifyStaffTokenWith(`${token}x`, { issuer: 'https://uts.test', resolveJwks: async () => jwks })
+      verifyStaffTokenWith(`${token}x`, {
+        issuer: 'https://uts.test',
+        resolveJwks: async () => jwks,
+      })
     ).resolves.toEqual({ ok: false, kind: 'rejected' });
   });
 });

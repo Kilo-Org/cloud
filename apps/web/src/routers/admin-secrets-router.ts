@@ -36,7 +36,10 @@ import { StsSecretCrudError, callStsSecretCrud } from '@/lib/admin-secrets/sts-s
  * Audit rows carry structured codes and ids only, never values or slot tokens.
  */
 
-async function call(path: SecretCrudPath, body: Record<string, unknown>): Promise<SecretCrudResult> {
+async function call(
+  path: SecretCrudPath,
+  body: Record<string, unknown>
+): Promise<SecretCrudResult> {
   try {
     return await callStsSecretCrud(path, body);
   } catch (error) {
@@ -67,9 +70,7 @@ export const adminSecretsRouter = createTRPCRouter({
   }),
 
   validate: adminProcedure
-    .input(
-      TargetInput.extend({ operation: SecretChangeOperationSchema })
-    )
+    .input(TargetInput.extend({ operation: SecretChangeOperationSchema }))
     .query(async ({ input }) => {
       await call(STS_SECRET_CRUD_VALIDATE_CREATE_PATH, { environment: 'production', ...input });
       return { ok: true as const };
@@ -160,7 +161,8 @@ export const adminSecretsRouter = createTRPCRouter({
     .meta({
       adminAudit: {
         kind: 'exempt',
-        reason: 'opens the requester-bound blind-write slot; the write itself is audited on execute',
+        reason:
+          'opens the requester-bound blind-write slot; the write itself is audited on execute',
       },
     })
     .input(RequestIdInput)
@@ -178,7 +180,10 @@ export const adminSecretsRouter = createTRPCRouter({
       z.strictObject({
         requestId: z.uuid(),
         slotToken: z.string().min(32).max(128),
-        value: z.string().min(1).max(32 * 1024),
+        value: z
+          .string()
+          .min(1)
+          .max(32 * 1024),
         acknowledgeDuplicateOfShared: z.boolean(),
       })
     )
@@ -250,7 +255,10 @@ export const adminSecretsRouter = createTRPCRouter({
     .input(
       TargetInput.extend({
         operation: z.enum(['create', 'update']),
-        value: z.string().min(1).max(32 * 1024),
+        value: z
+          .string()
+          .min(1)
+          .max(32 * 1024),
       })
     )
     .mutation(async ({ input, ctx }) => {

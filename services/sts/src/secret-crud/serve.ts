@@ -54,13 +54,24 @@ import type { SecretChangeRow } from './state';
 
 export type SecretCrudLedger = Pick<
   DurableObjectStub<SecretCrudDO>,
-  'submit' | 'list' | 'approve' | 'reject' | 'openSlot' | 'consumeSlot' | 'target' | 'markExecuted' | 'markFailed'
+  | 'submit'
+  | 'list'
+  | 'approve'
+  | 'reject'
+  | 'openSlot'
+  | 'consumeSlot'
+  | 'target'
+  | 'markExecuted'
+  | 'markFailed'
 >;
 
 export type SecretCrudDeps = {
   /** The CRUD manager identity config, or null when not provisioned (all routes 503). */
   crud: ManagerConfig | null;
-  client: Pick<InfisicalClient, 'readAllForCrud' | 'writeSecretForCrud' | 'deleteSecretForCrud'> | null;
+  client: Pick<
+    InfisicalClient,
+    'readAllForCrud' | 'writeSecretForCrud' | 'deleteSecretForCrud'
+  > | null;
   ledger: SecretCrudLedger;
   policies: readonly Policy[];
   superAdmins: readonly string[];
@@ -76,10 +87,7 @@ function refused(reason: SecretCrudRefusalReason): SecretCrudResult {
   return { status: 'refused', reason };
 }
 
-async function readAll(
-  deps: SecretCrudDeps,
-  environmentSlug: string
-): Promise<FolderRead | null> {
+async function readAll(deps: SecretCrudDeps, environmentSlug: string): Promise<FolderRead | null> {
   if (deps.client === null) return null;
   const read = await deps.client.readAllForCrud(environmentSlug);
   return read.status === 'fresh' ? read : null;

@@ -73,7 +73,11 @@ export default function AdminSecretsPage() {
             PRODUCTION
           </Button>
         </div>
-        {tab === 'dev' ? <DevTab onChanged={invalidateAll} /> : <ProdTab onChanged={invalidateAll} />}
+        {tab === 'dev' ? (
+          <DevTab onChanged={invalidateAll} />
+        ) : (
+          <ProdTab onChanged={invalidateAll} />
+        )}
       </div>
     </AdminPage>
   );
@@ -126,8 +130,18 @@ function DevTab({ onChanged }: { onChanged: () => void }) {
           write.mutate({ folder, key, value, operation: exists ? 'update' : 'create' });
         }}
       >
-        <Input value={folder} onChange={e => setFolder(e.target.value)} placeholder="/workloads/web" aria-label="Folder" />
-        <Input value={key} onChange={e => setKey(e.target.value)} placeholder="MY_SECRET" aria-label="Key" />
+        <Input
+          value={folder}
+          onChange={e => setFolder(e.target.value)}
+          placeholder="/workloads/web"
+          aria-label="Folder"
+        />
+        <Input
+          value={key}
+          onChange={e => setKey(e.target.value)}
+          placeholder="MY_SECRET"
+          aria-label="Key"
+        />
         <Input
           value={value}
           onChange={e => setValue(e.target.value)}
@@ -142,7 +156,9 @@ function DevTab({ onChanged }: { onChanged: () => void }) {
       </form>
 
       {list.isLoading ? <p>Loading dev secrets…</p> : null}
-      {list.isError ? <p className="text-red-700">Failed to load: {errorMessage(list.error)}</p> : null}
+      {list.isError ? (
+        <p className="text-red-700">Failed to load: {errorMessage(list.error)}</p>
+      ) : null}
       {!list.isLoading && secrets.length === 0 ? <p>No dev secrets yet.</p> : null}
       {secrets.length > 0 ? (
         <table className="w-full text-left text-sm">
@@ -163,7 +179,11 @@ function DevTab({ onChanged }: { onChanged: () => void }) {
                 <td>{secret.version}</td>
                 <td>{secret.updatedAt ?? '—'}</td>
                 <td className="flex gap-2 py-1">
-                  <Button size="sm" variant="outline" onClick={() => read.mutate({ folder: secret.folder, key: secret.key })}>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => read.mutate({ folder: secret.folder, key: secret.key })}
+                  >
                     Reveal
                   </Button>
                   <Button
@@ -190,8 +210,12 @@ function DevTab({ onChanged }: { onChanged: () => void }) {
       {secrets.length > 0 ? (
         <div>
           <h3 className="font-semibold">.env.local export (dev only)</h3>
-          <pre className="rounded-md border p-3 font-mono text-xs whitespace-pre-wrap">{envSnippet}</pre>
-          <p className="text-xs">Keys only above; reveal a value to copy it into your local file.</p>
+          <pre className="rounded-md border p-3 font-mono text-xs whitespace-pre-wrap">
+            {envSnippet}
+          </pre>
+          <p className="text-xs">
+            Keys only above; reveal a value to copy it into your local file.
+          </p>
         </div>
       ) : null}
     </div>
@@ -217,12 +241,18 @@ function ProdTab({ onChanged }: { onChanged: () => void }) {
       toast.success(message);
       onChanged();
     },
-    onError: (error: Error) => toast.error(errorMessage(error)),
+    onError: (error: { message: string }) => toast.error(errorMessage(error)),
   });
-  const submit = useMutation(trpc.admin.secrets.submitRequest.mutationOptions(onDone('Request submitted (0/2 approvals)')));
-  const approve = useMutation(trpc.admin.secrets.approve.mutationOptions(onDone('Approval recorded')));
+  const submit = useMutation(
+    trpc.admin.secrets.submitRequest.mutationOptions(onDone('Request submitted (0/2 approvals)'))
+  );
+  const approve = useMutation(
+    trpc.admin.secrets.approve.mutationOptions(onDone('Approval recorded'))
+  );
   const reject = useMutation(trpc.admin.secrets.reject.mutationOptions(onDone('Request rejected')));
-  const executeDelete = useMutation(trpc.admin.secrets.executeDelete.mutationOptions(onDone('Delete executed')));
+  const executeDelete = useMutation(
+    trpc.admin.secrets.executeDelete.mutationOptions(onDone('Delete executed'))
+  );
   const openSlot = useMutation(
     trpc.admin.secrets.openSlot.mutationOptions({
       onSuccess: (data, variables) => {
@@ -259,7 +289,9 @@ function ProdTab({ onChanged }: { onChanged: () => void }) {
       <section>
         <h3 className="font-semibold">Production inventory (metadata only — no reveal)</h3>
         {list.isLoading ? <p>Loading production metadata…</p> : null}
-        {list.isError ? <p className="text-red-700">Failed to load: {errorMessage(list.error)}</p> : null}
+        {list.isError ? (
+          <p className="text-red-700">Failed to load: {errorMessage(list.error)}</p>
+        ) : null}
         {secrets.length > 0 ? (
           <table className="w-full text-left text-sm">
             <thead>
@@ -293,21 +325,46 @@ function ProdTab({ onChanged }: { onChanged: () => void }) {
             submit.mutate({ folder, key, operation, reasonCode, ticketRef });
           }}
         >
-          <Input value={folder} onChange={e => setFolder(e.target.value)} aria-label="Folder" placeholder="/workloads/web" />
-          <Input value={key} onChange={e => setKey(e.target.value)} aria-label="Key" placeholder="MY_SECRET" />
-          <select value={operation} onChange={e => setOperation(e.target.value as typeof operation)} aria-label="Operation" className="rounded-md border px-2 py-2">
+          <Input
+            value={folder}
+            onChange={e => setFolder(e.target.value)}
+            aria-label="Folder"
+            placeholder="/workloads/web"
+          />
+          <Input
+            value={key}
+            onChange={e => setKey(e.target.value)}
+            aria-label="Key"
+            placeholder="MY_SECRET"
+          />
+          <select
+            value={operation}
+            onChange={e => setOperation(e.target.value as typeof operation)}
+            aria-label="Operation"
+            className="rounded-md border px-2 py-2"
+          >
             <option value="create">Create</option>
             <option value="update">Update</option>
             <option value="delete">Delete</option>
           </select>
-          <select value={reasonCode} onChange={e => setReasonCode(e.target.value as typeof reasonCode)} aria-label="Reason code" className="rounded-md border px-2 py-2">
+          <select
+            value={reasonCode}
+            onChange={e => setReasonCode(e.target.value as typeof reasonCode)}
+            aria-label="Reason code"
+            className="rounded-md border px-2 py-2"
+          >
             {REASON_CODES.map(code => (
               <option key={code} value={code}>
                 {code}
               </option>
             ))}
           </select>
-          <Input value={ticketRef} onChange={e => setTicketRef(e.target.value)} aria-label="Ticket or PR reference" placeholder="PR#1234" />
+          <Input
+            value={ticketRef}
+            onChange={e => setTicketRef(e.target.value)}
+            aria-label="Ticket or PR reference"
+            placeholder="PR#1234"
+          />
           <Button type="submit" disabled={submit.isPending || key === '' || ticketRef === ''}>
             Submit for 2 super-admin approvals
           </Button>
@@ -334,7 +391,11 @@ function ProdTab({ onChanged }: { onChanged: () => void }) {
                 <Button size="sm" onClick={() => approve.mutate({ requestId: request.id })}>
                   Approve (super-admin)
                 </Button>
-                <Button size="sm" variant="destructive" onClick={() => reject.mutate({ requestId: request.id })}>
+                <Button
+                  size="sm"
+                  variant="destructive"
+                  onClick={() => reject.mutate({ requestId: request.id })}
+                >
                   Reject
                 </Button>
               </>
@@ -345,7 +406,11 @@ function ProdTab({ onChanged }: { onChanged: () => void }) {
               </Button>
             ) : null}
             {request.status === 'approved_awaiting_write' && request.operation === 'delete' ? (
-              <Button size="sm" variant="destructive" onClick={() => executeDelete.mutate({ requestId: request.id })}>
+              <Button
+                size="sm"
+                variant="destructive"
+                onClick={() => executeDelete.mutate({ requestId: request.id })}
+              >
                 Execute delete
               </Button>
             ) : null}
@@ -364,7 +429,9 @@ function ProdTab({ onChanged }: { onChanged: () => void }) {
               });
             }}
           >
-            <strong>Blind write — value is sent once to STS and never stored or shown again.</strong>
+            <strong>
+              Blind write — value is sent once to STS and never stored or shown again.
+            </strong>
             <Input
               value={blindValue}
               onChange={e => setBlindValue(e.target.value)}
@@ -374,7 +441,11 @@ function ProdTab({ onChanged }: { onChanged: () => void }) {
               aria-label="Secret value"
             />
             <label className="flex gap-2 text-sm">
-              <input type="checkbox" checked={ackDuplicate} onChange={e => setAckDuplicate(e.target.checked)} />
+              <input
+                type="checkbox"
+                checked={ackDuplicate}
+                onChange={e => setAckDuplicate(e.target.checked)}
+              />
               Proceed even if a /shared secret already holds the same value
             </label>
             <Button type="submit" disabled={blindValue === '' || executeWrite.isPending}>

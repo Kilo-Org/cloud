@@ -63,11 +63,7 @@ let jwksCache: { environment: string; jwks: JwksResolver; expiresAt: number } | 
 
 async function utsJwks(environment: 'production' | 'staging'): Promise<JwksResolver> {
   const now = Date.now();
-  if (
-    jwksCache !== null &&
-    jwksCache.environment === environment &&
-    jwksCache.expiresAt > now
-  ) {
+  if (jwksCache !== null && jwksCache.environment === environment && jwksCache.expiresAt > now) {
     return jwksCache.jwks;
   }
   const source = httpJwksSource(UTS_ENDPOINTS[environment].feedOrigin);
@@ -88,22 +84,24 @@ export async function verifyStaffTokenWith(
   }
 ): Promise<StaffVerifyResult> {
   let payload: JWTPayload;
+  let jwks: JwksResolver;
   try {
-    const jwks = await params.resolveJwks();
+    jwks = await params.resolveJwks();
+  } catch {
+    // The key set could not be fetched: retryable, unlike a bad token.
+    return { ok: false, kind: 'unavailable' };
+  }
+  try {
     const verified = await jwtVerify(token, jwks, {
       issuer: params.issuer,
       audience: STS_SECRET_CRUD.audience,
       algorithms: ['EdDSA'],
       clockTolerance: 60,
-      currentDate:
-        params.nowSeconds === undefined ? undefined : new Date(params.nowSeconds * 1000),
+      currentDate: params.nowSeconds === undefined ? undefined : new Date(params.nowSeconds * 1000),
     });
     payload = verified.payload;
-  } catch (error) {
-    // A key-set fetch failure is retryable; a bad token is not. jose names its own errors.
-    const name = error instanceof Error ? error.name : '';
-    const kind = name.startsWith('JOSE') || name.startsWith('JWT') ? 'rejected' : 'unavailable';
-    return { ok: false, kind };
+  } catch {
+    return { ok: false, kind: 'rejected' };
   }
   const claims = StaffClaimsSchema.safeParse(payload);
   if (!claims.success) return { ok: false, kind: 'rejected' };

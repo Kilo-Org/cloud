@@ -171,7 +171,10 @@ export const EnvVarsSchema = z.object({
    * or absent: every secret-crud route answers `503 not_configured`, so deploys stay safe
    * before the identity is provisioned. Its Infisical role must deny `/ci/minting`.
    */
-  CRUD_MANAGER_IDENTITY_ID: z.union([z.literal(''), z.string().min(1)]).optional().default(''),
+  CRUD_MANAGER_IDENTITY_ID: z
+    .union([z.literal(''), z.string().min(1)])
+    .optional()
+    .default(''),
   /**
    * UTS subjects allowed to approve production secret changes (comma list). Empty: nobody can
    * approve (fail closed) until the allowlist is provisioned.

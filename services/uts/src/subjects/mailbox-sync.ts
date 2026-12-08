@@ -19,13 +19,13 @@ import {
 import { endGrant } from '../grants/end';
 import { feedEntriesOfTransaction } from '../revocation/store';
 import type { FeedEntry } from '../revocation/entries';
-import type { SsoAuthority } from '../sso-authority/ports';
 import { lockSsoDomain, lockSubject } from './authority-locks';
 import {
   containCredentialRecovery,
   lockMailboxes,
   mailboxDomain,
   remainingMethods,
+  type UnmirroredWorkos,
 } from './credential-authority';
 import {
   authorityEffectDigest,
@@ -129,14 +129,9 @@ function auditEmail(
   });
 }
 
-async function settleEmailRemoval(
-  tx: UtsDb,
-  input: EmailSyncInput,
-  ssoAuthority: SsoAuthority | null
-) {
+async function settleEmailRemoval(tx: UtsDb, input: EmailSyncInput, unmirrored: UnmirroredWorkos) {
   const { subject, primaryEmail } = input;
-  const recoveryRequired = !(await remainingMethods(tx, subject, primaryEmail, ssoAuthority))
-    .usable;
+  const recoveryRequired = !(await remainingMethods(tx, subject, primaryEmail, unmirrored)).usable;
   let counts = {
     endedEmailSessions: 0 as number | null,
     endedEmailDeviceGrants: 0,
@@ -184,7 +179,7 @@ function settledMailbox(
 export async function syncPrimaryEmail(
   tx: UtsDb,
   request: EmailSyncInput,
-  ssoAuthority: SsoAuthority | null = null
+  unmirrored: UnmirroredWorkos = new Map()
 ): Promise<SyncRow> {
   const { subject, primaryEmail: email, actor, sourceVersion: version, workload } = request;
   const operationId = request.operationId.toLowerCase();
@@ -262,7 +257,7 @@ export async function syncPrimaryEmail(
       .limit(1);
     if (reserved) return emailTaken;
     if (effect.kind === 'held') await restoreHeldAccount(tx, subject, effect.intentId);
-    const applied = await syncMailboxRows(tx, input, unconfirmed, ssoAuthority);
+    const applied = await syncMailboxRows(tx, input, unconfirmed, unmirrored);
     if (applied.outcome === 'retry_later') {
       if (effect.kind === 'held')
         await settleAuthorityEffect(tx, {
@@ -291,7 +286,7 @@ async function syncMailboxRows(
   tx: UtsDb,
   input: EmailSyncInput,
   unconfirmed: boolean,
-  ssoAuthority: SsoAuthority | null
+  unmirrored: UnmirroredWorkos
 ): Promise<SyncRow> {
   const { subject, primaryEmail: email, sourceVersion: version, operationId, actor } = input;
   const versionString = String(version);
@@ -372,7 +367,7 @@ async function syncMailboxRows(
       removedEmailMethods: removed.rowCount,
     });
     if (removed.rowCount !== 0) {
-      const settlement = await settleEmailRemoval(tx, input, ssoAuthority);
+      const settlement = await settleEmailRemoval(tx, input, unmirrored);
       feedEntries = settlement.feedEntries;
       if (settlement.recoveryRequired) outcome = 'refused';
     }
@@ -391,9 +386,9 @@ async function syncMailboxRows(
         // If neither an old nor destination email method was removed, still verify a usable method.
         const unusable =
           removed.rowCount === 0 &&
-          !(await remainingMethods(tx, subject, email, ssoAuthority)).usable;
+          !(await remainingMethods(tx, subject, email, unmirrored)).usable;
         if (unusable || removed.rowCount !== 0) {
-          const settlement = await settleEmailRemoval(tx, input, ssoAuthority);
+          const settlement = await settleEmailRemoval(tx, input, unmirrored);
           feedEntries = settlement.feedEntries;
           if (settlement.recoveryRequired) outcome = 'refused';
         }

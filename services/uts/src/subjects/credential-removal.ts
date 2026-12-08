@@ -12,7 +12,6 @@ import {
   subjectTombstones,
 } from '../db/schema';
 import { feedEntriesOfTransaction } from '../revocation/store';
-import type { SsoAuthority } from '../sso-authority/ports';
 import { lockAccount, lockSubject } from './authority-locks';
 import {
   containCredentialRecovery,
@@ -21,6 +20,7 @@ import {
   lockCredentialMailbox,
   passkeyRef,
   remainingMethods,
+  type UnmirroredWorkos,
 } from './credential-authority';
 import {
   beginAuthorityEffect,
@@ -40,7 +40,7 @@ export async function syncCredentialRemoval(
   tx: UtsDb,
   input: CredentialRemovalInput,
   mirroredLegacyRef?: Buffer,
-  ssoAuthority: SsoAuthority | null = null
+  unmirrored: UnmirroredWorkos = new Map()
 ): Promise<SyncRow> {
   const { request, workload, environment } = input;
   const { subject, actor, credential, source_version: version } = request;
@@ -155,7 +155,7 @@ export async function syncCredentialRemoval(
         }
       }
     }
-    const methods = await remainingMethods(tx, subject, account.email, ssoAuthority);
+    const methods = await remainingMethods(tx, subject, account.email, unmirrored);
     if (method === 'passkey' && !methods.passkey) strongestClassLost = 'passkey';
     else if (method === 'workos' && (methods.ssoRequired || !methods.passkey) && !methods.sso)
       strongestClassLost = 'sso';

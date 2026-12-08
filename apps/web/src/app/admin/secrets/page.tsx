@@ -9,7 +9,11 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useTRPC } from '@/lib/trpc/utils';
 import { dotenvLine } from '@/lib/admin-secrets/dotenv';
-import { StepUpSignInAgainButton } from '@/components/admin/step-up/StepUpSignInAgainButton';
+import {
+  StepUpSignInAgainButton,
+  reauthRequiredFromSearch,
+  scrubbedReauthUrl,
+} from '@/components/admin/step-up/StepUpSignInAgainButton';
 
 type EnvTab = 'dev' | 'production';
 
@@ -37,6 +41,7 @@ export default function AdminSecretsPage() {
   const queryClient = useQueryClient();
   const [tab, setTab] = useState<EnvTab>('dev');
   const [slots, setSlots] = useState<OpenSlots>({});
+  const [reauthRequired, setReauthRequired] = useState(false);
   const openSlotEntries = Object.entries(slots).filter(([, slot]) => slot.expiresAt > Date.now());
 
   const invalidateAll = () => {
@@ -90,6 +95,22 @@ export default function AdminSecretsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // The UTS confirmation page returns here with `reauth_required=1` when this
+  // browser has no handle-backed UTS session to confirm with: scrub the flag,
+  // land on PRODUCTION, and surface the sign-in-again control at once. Its
+  // sign-out (revoking every browser session) is what lets the following
+  // sign-in run a fresh UTS exchange instead of the live-session shortcut.
+  useEffect(() => {
+    if (!reauthRequiredFromSearch(window.location.search)) return;
+    window.history.replaceState(
+      null,
+      '',
+      scrubbedReauthUrl(window.location.pathname, window.location.search, window.location.hash)
+    );
+    setTab('production');
+    setReauthRequired(true);
+  }, []);
+
   // An open blind-write slot exists only in this page's memory: leaving loses it.
   useEffect(() => {
     if (openSlotEntries.length === 0) return;
@@ -123,6 +144,20 @@ export default function AdminSecretsPage() {
             ? '— isolated dev environment. Self-serve CRUD is immediate and never touches production.'
             : '— metadata only. Every change needs 2 distinct super-admin approvals; values are blind-written and can never be read here.'}
         </div>
+        {reauthRequired ? (
+          <div
+            className="flex flex-col gap-2 rounded-md border border-amber-600 bg-amber-50 px-4 py-3 text-amber-900"
+            role="alert"
+          >
+            <strong>Sign in again to confirm production secret changes</strong>
+            <p className="text-sm">
+              Your sign-in on the confirmation origin is missing or cannot be used for approvals.
+              Sign out and sign in again through Kilo — this revokes every browser session for your
+              account — then return here and retry the approval.
+            </p>
+            <StepUpSignInAgainButton />
+          </div>
+        ) : null}
         <div className="flex gap-2">
           <Button
             variant={tab === 'dev' ? 'default' : 'outline'}

@@ -123,25 +123,25 @@ const INVALID_LINK =
   '<p>This confirmation link is invalid or has expired. Start the approval again from the admin page.</p>';
 
 /**
- * Recovery goes back to Web's explicit re-authentication sign-in, never to a UTS-only
+ * Recovery goes back to the Web admin page with its re-auth flag, never to a UTS-only
  * sign-in: only Web's auth flow mints the BFF session handle a confirmation code can
  * be redeemed against, so signing in here would produce a handle-less session the
- * ceremony's start rejects at once. The URL is Web's step-up re-auth callback
- * (`stepUpReauthCallbackUrl('/admin/secrets')`) plus its `?uts=1` reauth opt-in,
- * which skips the sign-in page's already-signed-in shortcut — so an operator whose
- * Web session is alive while this origin's session is missing or handle-less still
- * runs a fresh Web -> UTS OAuth exchange that establishes a real BFF handle, then
- * restarts the approval from the admin page.
+ * ceremony's start rejects at once. A direct Web sign-in URL would not work either —
+ * with a live Web session the UTS start route shortcuts back without contacting UTS,
+ * because a fresh exchange needs the session-bound reauth the Web origin mints when
+ * it signs the operator out. The admin page owns that flow: `reauth_required=1` makes
+ * it surface its sign-out-and-sign-in-again control on arrival (and a signed-out
+ * visitor gets the admin sign-in surface first).
  */
 function webRecoveryPage(deps: SignInDeps): Response {
   const origin = resourceOriginOf(deps.config.environment, 'kilo-api');
-  const signIn = `/users/sign_in?uts=1&callbackPath=${encodeURIComponent('/admin/secrets')}`;
-  const href = origin === null ? signIn : `${origin}${signIn}`;
+  const recovery = '/admin/secrets?reauth_required=1';
+  const href = origin === null ? recovery : `${origin}${recovery}`;
   return page(
     'Confirm secret change',
     'message',
-    `<p>Sign in through Kilo first, then start this approval again from the admin page.</p>
-<p><a class="button" href="${escapeHtml(href)}">Sign in again through Kilo</a></p>`,
+    `<p>Return to the admin secrets page and sign in again through Kilo (sign in on Kilo first if you are signed out), then start this approval again.</p>
+<p><a class="button" href="${escapeHtml(href)}">Return to the admin secrets page</a></p>`,
     200
   );
 }

@@ -135,6 +135,7 @@ function makeRow(
     refresh: 'refresh-token',
   }
 ) {
+  const connectionGeneration: string | null = null;
   return {
     id: 'authorization_1',
     kilo_user_id: 'user_1',
@@ -156,6 +157,7 @@ function makeRow(
       aad('refresh')
     ),
     refresh_token_expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+    connection_generation: connectionGeneration,
     credential_version: 1,
     revoked_at: null,
     revocation_reason: null,

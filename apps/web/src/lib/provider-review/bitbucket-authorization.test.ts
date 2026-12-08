@@ -118,11 +118,7 @@ function cacheAvailable() {
 
 let fetchMock: jest.Mock;
 
-function jsonResponse(
-  data: unknown,
-  status = 200,
-  headers: Record<string, string> = {}
-): Response {
+function jsonResponse(data: unknown, status = 200, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(data), {
     status,
     headers: { 'content-type': 'application/json', ...headers },
@@ -421,11 +417,9 @@ describe('fetchBitbucketWorkspaceAccessToken — release contract', () => {
         { metadata: { displayName: 'Acme' }, createdByUserId: 'someone-else' },
       ];
       fetchMock.mockImplementation(async () =>
-        jsonResponse(
-          { status: 'available', token: 'at-mock-token', workspace: WORKSPACE },
-          200,
-          { 'x-kilo-unenrolled-fenced': '1' }
-        )
+        jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE }, 200, {
+          'x-kilo-unenrolled-fenced': '1',
+        })
       );
 
       await expect(fetchBitbucketWorkspaceAccessToken(releaseInput)).resolves.toMatchObject({

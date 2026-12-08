@@ -128,9 +128,11 @@ describe('fetchGitLabCredential', () => {
 
   it('claims the unenrolled fallback in a header for a project read', async () => {
     jest.mocked(gitLabForgeBearer).mockResolvedValueOnce({ kind: 'unenrolled' });
-    const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValueOnce(
-      jsonResponse({ status: 'not_connected' }, { headers: { 'x-kilo-unenrolled-fenced': '1' } })
-    );
+    const fetchMock = jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValueOnce(
+        jsonResponse({ status: 'not_connected' }, { headers: { 'x-kilo-unenrolled-fenced': '1' } })
+      );
 
     await fetchGitLabCredential(
       { userId: 'user-1' },
@@ -148,9 +150,7 @@ describe('fetchGitLabCredential', () => {
 
   it('refuses an unfenced fallback answer from an older worker', async () => {
     jest.mocked(gitLabForgeBearer).mockResolvedValueOnce({ kind: 'unenrolled' });
-    jest
-      .spyOn(global, 'fetch')
-      .mockResolvedValueOnce(jsonResponse({ status: 'not_connected' }));
+    jest.spyOn(global, 'fetch').mockResolvedValueOnce(jsonResponse({ status: 'not_connected' }));
 
     await expect(
       fetchGitLabCredential(

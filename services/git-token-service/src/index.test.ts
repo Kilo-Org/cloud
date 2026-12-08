@@ -403,6 +403,7 @@ describe('Bitbucket workspace access-token release HTTP authorization', () => {
     expect(serviceMocks.getBitbucketWorkspaceAuthorization).toHaveBeenCalledWith({
       userId: 'member-1',
       orgId: organizationId,
+      requireUnenrolled: true,
     });
   });
 

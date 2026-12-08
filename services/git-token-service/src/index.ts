@@ -2119,10 +2119,7 @@ export default {
           workspaceAuthorization.workspace.uuid !== requested.workspaceUuid ||
           workspaceAuthorization.workspace.slug !== requested.workspaceSlug
         ) {
-          return Response.json(
-            { status: 'reconnect_required' },
-            { headers: fencedHeaders }
-          );
+          return Response.json({ status: 'reconnect_required' }, { headers: fencedHeaders });
         }
         if (admission.kind === 'uts' && admission.expiresAt <= Math.floor(Date.now() / 1000)) {
           return Response.json(
@@ -2142,10 +2139,7 @@ export default {
           { headers: fencedHeaders }
         );
       } catch {
-        return Response.json(
-          { status: 'temporarily_unavailable' },
-          { headers: fencedHeaders }
-        );
+        return Response.json({ status: 'temporarily_unavailable' }, { headers: fencedHeaders });
       }
     }
 
@@ -2176,8 +2170,7 @@ export default {
           { status: 401, headers: { 'Cache-Control': 'no-store' } }
         );
       }
-      const unenrolledFallback =
-        request.headers.get('x-kilo-gitlab-unenrolled-fallback') === '1';
+      const unenrolledFallback = request.headers.get('x-kilo-gitlab-unenrolled-fallback') === '1';
       try {
         const result = await handleGitLabCredentialBrokerRequest(
           env,
@@ -2340,10 +2333,10 @@ export default {
               })
             : await service.getUserAccessToken(authorization.kiloUserId, parsed.data);
         // The Web client accepts an STS release only when this worker fenced it.
-        const fencedHeaders =
-          admission.kind === 'uts'
-            ? { 'Cache-Control': 'no-store' }
-            : { 'Cache-Control': 'no-store', 'x-kilo-unenrolled-fenced': '1' };
+        const fencedHeaders: Record<string, string> = {
+          'Cache-Control': 'no-store',
+          ...(admission.kind === 'uts' ? {} : { 'x-kilo-unenrolled-fenced': '1' }),
+        };
         if (result === 'grant_not_bound') {
           return Response.json(
             { error: 'grant_not_bound' },

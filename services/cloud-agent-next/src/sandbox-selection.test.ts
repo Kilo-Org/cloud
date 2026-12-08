@@ -654,22 +654,41 @@ describe('Vercel runtime upgrade gate', () => {
     expect(readiness.vercelUnavailableReason).not.toBe(VERCEL_RUNTIME_UPGRADE_REASON);
   });
 
-  it('logs an unexpected review lookup failure and keeps the default fallback', async () => {
+  it('does not log a missing Vercel enrollment as an unexpected review lookup failure', async () => {
+    const withFields = vi.spyOn(logger, 'withFields');
+    try {
+      fetchByocVercelEnrollmentMock.mockRejectedValue(new ByocCredentialMissingError(owner.orgId));
+      await expect(resolveVercelSelectionReadiness(byocEnv, owner, 'review')).resolves.toEqual({
+        vercelUnavailableReason: 'Vercel compute setup is not ready',
+      });
+      expect(withFields).not.toHaveBeenCalled();
+    } finally {
+      withFields.mockRestore();
+    }
+  });
+
+  it('logs a generic review lookup failure once and keeps the default fallback', async () => {
     const withFields = vi.spyOn(logger, 'withFields');
     try {
       fetchByocVercelEnrollmentMock.mockRejectedValue(new Error('credential service unavailable'));
       await expect(resolveVercelSelectionReadiness(byocEnv, owner, 'review')).resolves.toEqual({
         vercelUnavailableReason: 'Vercel compute setup is not ready',
       });
+      expect(withFields).toHaveBeenCalledTimes(1);
       expect(withFields).toHaveBeenCalledWith(
         expect.objectContaining({
           logTag: 'vercel_selection_readiness_lookup_failed',
           orgId: owner.orgId,
         })
       );
+    } finally {
+      withFields.mockRestore();
+    }
+  });
 
-      // A general offer keeps the same fallback without the review event.
-      withFields.mockClear();
+  it('does not log a general offer readiness failure', async () => {
+    const withFields = vi.spyOn(logger, 'withFields');
+    try {
       fetchByocVercelEnrollmentMock.mockRejectedValue(new Error('credential service unavailable'));
       await expect(resolveVercelSelectionReadiness(byocEnv, owner)).resolves.toEqual({
         vercelUnavailableReason: 'Vercel compute setup is not ready',

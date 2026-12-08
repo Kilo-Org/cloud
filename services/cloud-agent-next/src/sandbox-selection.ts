@@ -2,6 +2,7 @@ import { enrolledByocVercelOwner } from './byoc/vercel-owner.js';
 import { enrolledByocOwner } from './byoc/owner.js';
 import { fetchAwsByocConnection } from './byoc/aws-credential-resolver.js';
 import {
+  ByocCredentialMissingError,
   fetchByocVercelEnrollment,
   fetchByocVercelEnrollmentForUser,
   type ByocVercelEnrollment,
@@ -310,8 +311,9 @@ export async function resolveVercelSelectionReadiness(
         : await fetchByocVercelEnrollmentForUser(env, byocOwner.userId, ctx);
   } catch (error) {
     // A review hides a Vercel allocation either way, but an unexpected lookup
-    // failure must be distinguishable from an enrollment that is not ready.
-    if (capability === 'review') {
+    // failure must be distinguishable from an enrollment that is not ready. A
+    // missing credential is the expected "not enrolled" answer, not a failure.
+    if (capability === 'review' && !(error instanceof ByocCredentialMissingError)) {
       logger
         .withFields({
           logTag: 'vercel_selection_readiness_lookup_failed',

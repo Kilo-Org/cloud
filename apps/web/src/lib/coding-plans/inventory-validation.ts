@@ -108,16 +108,13 @@ async function validateBytePlusCodingPlanCredential(
     return { valid: false };
   }
 
+  const model = UserByokTestModels[byteplusCoding.id];
   let output: Awaited<ReturnType<typeof generateText>>;
   try {
     output = await generateText({
       model: (
-        await createAiSdkProvider(
-          byteplusCoding,
-          providerApiKeyHeaderValue(apiKey, 'raw'),
-          'bytedance-seed-code'
-        )
-      )('bytedance-seed-code'),
+        await createAiSdkProvider(byteplusCoding, providerApiKeyHeaderValue(apiKey, 'raw'), model)
+      )(model),
       prompt: 'Say hi',
       maxOutputTokens: 1,
     });

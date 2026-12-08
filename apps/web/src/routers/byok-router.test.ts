@@ -1916,7 +1916,7 @@ describe('BYOK Router', () => {
           id: 'gen-1',
           object: 'chat.completion',
           created: 0,
-          model: 'openai/gpt-5-nano',
+          model: 'openai/gpt-5.4-nano',
           choices: [
             { index: 0, message: { role: 'assistant', content: 'hi' }, finish_reason: 'stop' },
           ],
@@ -2016,9 +2016,9 @@ describe('BYOK Router', () => {
         await expect(caller.byok.testApiKey({ id: key.id })).resolves.toEqual({
           outcome: 'ok',
           provider: 'openrouter',
-          model: 'openai/gpt-5-nano',
+          model: 'openai/gpt-5.4-nano',
           success: true,
-          message: 'API key test success. Provider: openrouter. Model: openai/gpt-5-nano.',
+          message: 'API key test success. Provider: openrouter. Model: openai/gpt-5.4-nano.',
         });
 
         const upstreamCalls = fetchSpy.mock.calls.filter(([input]) =>
@@ -2028,7 +2028,7 @@ describe('BYOK Router', () => {
         const [url, init] = upstreamCalls[0];
         expect(String(url)).toBe('https://openrouter.ai/api/v1/chat/completions');
         expect(new Headers(init?.headers).get('authorization')).toBe('Bearer user-openrouter-key');
-        expect(JSON.parse(String(init?.body))).toMatchObject({ model: 'openai/gpt-5-nano' });
+        expect(JSON.parse(String(init?.body))).toMatchObject({ model: 'openai/gpt-5.4-nano' });
       } finally {
         fetchSpy.mockRestore();
       }

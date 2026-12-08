@@ -265,7 +265,7 @@ Plain variables, set in `vars` in `wrangler.jsonc`.
 | `NOTEBOOK_CLOUD_PUBLIC_ORIGIN` | The Worker's public origin. Links, the MCP metadata and browser origin checks all use it |
 | `PAGES_KILO_APP_URL` | The Kilo web app that signs people in. Setting it turns on Kilo sign-in and turns API keys off |
 | `PAGES_KILO_AUDIENCE` | The name the web app holds this deployment under. Sign-in fails unless it is an audience in the web app's `pages-auth-clients.ts` |
-| `PAGES_KILO_SCOPED_EXCHANGE` | `true` makes browser sign-in and the agent-token exchange mint a `web:pages-auth.exchange` token at STS and send the browser challenge |
+| `PAGES_KILO_SCOPED_EXCHANGE` | `true` makes browser sign-in (with browser challenge/verifier) and agent-token exchange (`{ token, audience }`) mint a `web:pages-auth.exchange` token at STS |
 | `PAGES_KILO_SCOPED_DIRECTORY` | `true` makes organization member search and member resolution mint a `web:pages-auth.organization-members.read` token instead of presenting the shared deployment secret |
 | `PAGES_DEFAULT_PAGE_QUOTA` | How many active Pages one account may hold |
 | `PAGES_CATALOG_INDEX` | Epoch label of the D1 catalog index |

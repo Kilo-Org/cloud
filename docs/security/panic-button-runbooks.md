@@ -64,7 +64,7 @@ live, the route removes the key from its signer object at once, writes the revoc
 must hold the staff scope `uts:keys.revoke-kid` (audience `uts`), which is minted after a passkey
 step-up and held only by a browser session of the admin console. No static secret can call it.
 
-1. Use the guarded Web `@admin` mutation shipped in PR #14255: `admin.revokeUtsSigningKey` on the
+1. Use the guarded Web `@admin` mutation shipped in PR #14255: `admin.signingKeys.revoke` on the
    signing-keys router. The operator signs into `/admin` and completes the passkey step-up; the
    mutation performs the dual-credential UTS call for you. The two credentials it presents are:
 

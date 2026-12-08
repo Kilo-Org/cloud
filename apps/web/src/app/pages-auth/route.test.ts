@@ -140,10 +140,7 @@ describe('GET /pages-auth', () => {
     ['no parameters', ''],
     ['no state', `?audience=${PAGES_DEV}`],
     ['no audience', `?state=${STATE}`],
-    [
-      'no challenge',
-      `?${new URLSearchParams({ audience: PAGES_DEV, state: STATE }).toString()}`,
-    ],
+    ['no challenge', `?${new URLSearchParams({ audience: PAGES_DEV, state: STATE }).toString()}`],
     ['an audience that is not a deployment', queryOf('kilo-api', STATE)],
     ['an origin instead of an audience', queryOf('https://pages-dev.kiloapps.io', STATE)],
     ['a different case', queryOf('PAGES-DEV', STATE)],

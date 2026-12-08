@@ -28,14 +28,14 @@ source.json → the same archive, read by the same code
 ../pages-output/wrangler.jsonc → wrangler deploy (nteract-pages-outputs)
 ```
 
-| File | Holds |
-|---|---|
-| `source.json` | The release tag and the sha256 of its archive, for this Worker and the output shell |
-| `wrangler.jsonc` | What deploys: the Worker's name, route, bindings, migrations, cron triggers and variables |
-| `scripts/build.mjs` | Downloads the pinned archive, checks it, and fills `dist/` |
-| `scripts/pin.mjs` | Moves the pin to a release, after checking its attestation |
-| `scripts/pinned.mjs` | Reads `source.json`, downloads the archive and checks it; both builds call it |
-| `scripts/package.mjs` | The checks on the archive and its configuration |
+| File                  | Holds                                                                                     |
+| --------------------- | ----------------------------------------------------------------------------------------- |
+| `source.json`         | The release tag and the sha256 of its archive, for this Worker and the output shell       |
+| `wrangler.jsonc`      | What deploys: the Worker's name, route, bindings, migrations, cron triggers and variables |
+| `scripts/build.mjs`   | Downloads the pinned archive, checks it, and fills `dist/`                                |
+| `scripts/pin.mjs`     | Moves the pin to a release, after checking its attestation                                |
+| `scripts/pinned.mjs`  | Reads `source.json`, downloads the archive and checks it; both builds call it             |
+| `scripts/package.mjs` | The checks on the archive and its configuration                                           |
 
 A Pages package ships a deployment-neutral `wrangler.json`: the fields the code
 fixes (Durable Object classes, migrations, cron triggers, asset handling,
@@ -60,15 +60,15 @@ quoted when printed, so they cannot write workflow commands into the job log.
 
 ## Environments
 
-| | Dev |
-|---|---|
-| Worker | `pages-dev` |
-| Address | `https://pages-dev.kiloapps.io` |
-| D1, auth and catalog | `pages-dev-auth` |
-| D1, usage | `pages-dev-usage` |
-| R2 | `pages-dev-assets` |
-| Durable Objects | `Page`, `Catalog`, `PageRecords`, `Space` (SQLite classes) |
-| Cron triggers | `5 0 * * *`, `35 * * * *` |
+|                      | Dev                                                        |
+| -------------------- | ---------------------------------------------------------- |
+| Worker               | `pages-dev`                                                |
+| Address              | `https://pages-dev.kiloapps.io`                            |
+| D1, auth and catalog | `pages-dev-auth`                                           |
+| D1, usage            | `pages-dev-usage`                                          |
+| R2                   | `pages-dev-assets`                                         |
+| Durable Objects      | `Page`, `Catalog`, `PageRecords`, `Space` (SQLite classes) |
+| Cron triggers        | `5 0 * * *`, `35 * * * *`                                  |
 
 The address is public and anyone with a Kilo account can sign in. People keep
 real work on `pages-dev`. A deploy may change its code, but never reset, delete
@@ -115,10 +115,10 @@ The Worker is its own OAuth server for `/mcp`. A person signs in with their
 Kilo account and approves a consent page. The client gets a Pages token, never
 a Kilo one.
 
-| Client | Admitted by |
-|---|---|
+| Client                                                                                                            | Admitted by                                                                                                                   |
+| ----------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
 | Any client with a valid public HTTPS client ID metadata document (Claude, Claude Code, ChatGPT, Codex and others) | The metadata document. Known client names are display labels; an unfamiliar client is named by its host on the consent screen |
-| Kilo CLI | Its fixed client id, `pages-kilo` |
+| Kilo CLI                                                                                                          | Its fixed client id, `pages-kilo`                                                                                             |
 
 Every metadata client still needs valid metadata, a listed callback, PKCE S256,
 sign-in and consent. The Worker fetches the document through Cloudflare's
@@ -133,13 +133,13 @@ requests" in nteract's `apps/pages/DEPLOYMENT.md` for the boundary.
 
 ## API Endpoints
 
-| Endpoint | Method | Auth | Description |
-|---|---|---|---|
-| `/health` | GET | None | Health check. Reports the build id as `build` |
-| `/api/auth/login` | GET | None | Starts sign-in through the Kilo web app |
-| `/mcp` | POST | Pages OAuth token | MCP server |
-| `/api/tools` | POST | Signed in | The same tools over HTTP |
-| `/connect`, `/llms.txt` | GET | None | How to connect an agent |
+| Endpoint                | Method | Auth              | Description                                   |
+| ----------------------- | ------ | ----------------- | --------------------------------------------- |
+| `/health`               | GET    | None              | Health check. Reports the build id as `build` |
+| `/api/auth/login`       | GET    | None              | Starts sign-in through the Kilo web app       |
+| `/mcp`                  | POST   | Pages OAuth token | MCP server                                    |
+| `/api/tools`            | POST   | Signed in         | The same tools over HTTP                      |
+| `/connect`, `/llms.txt` | GET    | None              | How to connect an agent                       |
 
 "HTTP and MCP tools" in the Pages source's `REFERENCE.md` describes the tools.
 
@@ -233,10 +233,10 @@ A rollback changes code only:
 
 No secret is in this repository.
 
-| Secret | Where it is set | Description |
-|---|---|---|
-| `CLOUDFLARE_API_TOKEN` | Repository secret, read by `deploy-workers.yml` | Publishes the Worker |
-| `NOTEBOOK_CLOUD_APP_SESSION_KEYS` | Infisical `/workloads/pages-dev`, read over the Worker's `STS` binding | Session keyring |
+| Secret                                                | Where it is set                                                                                              | Description           |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ | --------------------- |
+| `CLOUDFLARE_API_TOKEN`                                | Repository secret, read by `deploy-workers.yml`                                                              | Publishes the Worker  |
+| `NOTEBOOK_CLOUD_APP_SESSION_KEYS`                     | Infisical `/workloads/pages-dev`, read over the Worker's `STS` binding                                       | Session keyring       |
 | `PAGES_SLACK_BOT_TOKEN`, `PAGES_SLACK_SIGNING_SECRET` | Staged STS grant: Infisical `/workloads/pages-dev`, read over the same binding once the pin below reads them | Slack app credentials |
 
 The Worker binds `sts` at `SecretsBroker` with `props.caller` `pages-dev`, and
@@ -260,18 +260,18 @@ until a valid keyring returns.
 
 Plain variables, set in `vars` in `wrangler.jsonc`.
 
-| Variable | Description |
-|---|---|
-| `NOTEBOOK_CLOUD_PUBLIC_ORIGIN` | The Worker's public origin. Links, the MCP metadata and browser origin checks all use it |
-| `PAGES_KILO_APP_URL` | The Kilo web app that signs people in. Setting it turns on Kilo sign-in and turns API keys off |
-| `PAGES_KILO_AUDIENCE` | The name the web app holds this deployment under. Sign-in fails unless it is an audience in the web app's `pages-auth-clients.ts` |
-| `PAGES_KILO_SCOPED_EXCHANGE` | `true` makes browser sign-in (with browser challenge/verifier) and agent-token exchange (`{ token, audience }`) mint a `web:pages-auth.exchange` token at STS |
-| `PAGES_KILO_SCOPED_DIRECTORY` | `true` makes organization member search and member resolution mint a `web:pages-auth.organization-members.read` token instead of presenting the shared deployment secret |
-| `PAGES_DEFAULT_PAGE_QUOTA` | How many active Pages one account may hold |
-| `PAGES_CATALOG_INDEX` | Epoch label of the D1 catalog index |
-| `PAGES_SOCIAL_CARD` | Key of the link-preview card in the `pages-dev-assets` bucket, `brand/social-card-<12 hex>.png`. Pages serves it at `/social-card.png?v=<12 hex>` in the tags of `/`, `/connect`, every app route and Page links with no published preview. Without it, Pages serves the card in its package |
-| `NOTEBOOK_CLOUD_OIDC_FLOW` | `server`. Structural: the package names it, and the build checks it |
-| `PAGES_OAUTH_METADATA_EGRESS` | `public-https`. Structural: the package names it, and the build checks it. Tells Pages the Worker fetches client metadata as public Internet traffic, which the `global_fetch_strictly_public` compatibility flag provides. Without it, new metadata authorizations get a 503 |
-| `PAGES_SEARCH_INDEX` | Body-text search epoch label. `false` turns search off. Each account's index lives in its `Catalog` object's SQLite storage. Turning search back on, or deploying again after a rollback, needs a label this deployment has not used, so every index re-checks its Pages |
-| `PAGES_COMMENT_INBOX` | Per-account comment inbox behind `/inbox`. `false` turns it off. Each account's inbox lives in its `Catalog` object's SQLite storage and fills as Page hosts load or their comments change. A Page deleted while it is off still leaves the inboxes it reached |
-| `NOTEBOOK_CLOUD_ANACONDA_API_KEY_*` | Not read while `PAGES_KILO_APP_URL` is set |
+| Variable                            | Description                                                                                                                                                                                                                                                                                  |
+| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `NOTEBOOK_CLOUD_PUBLIC_ORIGIN`      | The Worker's public origin. Links, the MCP metadata and browser origin checks all use it                                                                                                                                                                                                     |
+| `PAGES_KILO_APP_URL`                | The Kilo web app that signs people in. Setting it turns on Kilo sign-in and turns API keys off                                                                                                                                                                                               |
+| `PAGES_KILO_AUDIENCE`               | The name the web app holds this deployment under. Sign-in fails unless it is an audience in the web app's `pages-auth-clients.ts`                                                                                                                                                            |
+| `PAGES_KILO_SCOPED_EXCHANGE`        | `true` makes browser sign-in (with browser challenge/verifier) and agent-token exchange (`{ token, audience }`) mint a `web:pages-auth.exchange` token at STS                                                                                                                                |
+| `PAGES_KILO_SCOPED_DIRECTORY`       | `true` makes organization member search and member resolution mint a `web:pages-auth.organization-members.read` token instead of presenting the shared deployment secret                                                                                                                     |
+| `PAGES_DEFAULT_PAGE_QUOTA`          | How many active Pages one account may hold                                                                                                                                                                                                                                                   |
+| `PAGES_CATALOG_INDEX`               | Epoch label of the D1 catalog index                                                                                                                                                                                                                                                          |
+| `PAGES_SOCIAL_CARD`                 | Key of the link-preview card in the `pages-dev-assets` bucket, `brand/social-card-<12 hex>.png`. Pages serves it at `/social-card.png?v=<12 hex>` in the tags of `/`, `/connect`, every app route and Page links with no published preview. Without it, Pages serves the card in its package |
+| `NOTEBOOK_CLOUD_OIDC_FLOW`          | `server`. Structural: the package names it, and the build checks it                                                                                                                                                                                                                          |
+| `PAGES_OAUTH_METADATA_EGRESS`       | `public-https`. Structural: the package names it, and the build checks it. Tells Pages the Worker fetches client metadata as public Internet traffic, which the `global_fetch_strictly_public` compatibility flag provides. Without it, new metadata authorizations get a 503                |
+| `PAGES_SEARCH_INDEX`                | Body-text search epoch label. `false` turns search off. Each account's index lives in its `Catalog` object's SQLite storage. Turning search back on, or deploying again after a rollback, needs a label this deployment has not used, so every index re-checks its Pages                     |
+| `PAGES_COMMENT_INBOX`               | Per-account comment inbox behind `/inbox`. `false` turns it off. Each account's inbox lives in its `Catalog` object's SQLite storage and fills as Page hosts load or their comments change. A Page deleted while it is off still leaves the inboxes it reached                               |
+| `NOTEBOOK_CLOUD_ANACONDA_API_KEY_*` | Not read while `PAGES_KILO_APP_URL` is set                                                                                                                                                                                                                                                   |

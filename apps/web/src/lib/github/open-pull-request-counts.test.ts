@@ -126,7 +126,7 @@ it('logs the classified GitHub error reason and request id on a non-2xx response
   const details = await capturePullCountFailureWarning(
     new Response(JSON.stringify({ message: 'API rate limit exceeded for installation ID 42' }), {
       status: 403,
-      headers: { 'x-github-request-id': 'ABCD:1234:5678' },
+      headers: { 'x-github-request-id': 'C0DE:1234:5678:9ABC:6789ABCD' },
     })
   );
   expect(details).toEqual(
@@ -134,7 +134,7 @@ it('logs the classified GitHub error reason and request id on a non-2xx response
       status: 403,
       operation: 'list pulls',
       githubErrorReason: 'rate_limit_exceeded',
-      requestId: 'ABCD:1234:5678',
+      requestId: 'C0DE:1234:5678:9ABC:6789ABCD',
     })
   );
 });
@@ -176,7 +176,7 @@ it('logs an unrecognized GitHub error without any response text', async () => {
   const details = await capturePullCountFailureWarning(
     new Response(JSON.stringify({ message: 'Token ghs_echoed_secret_123 cannot be used' }), {
       status: 403,
-      headers: { 'x-github-request-id': 'SECRET:1' },
+      headers: { 'x-github-request-id': 'DEAD:1234:5678' },
     })
   );
   expect(details).toEqual(
@@ -184,7 +184,7 @@ it('logs an unrecognized GitHub error without any response text', async () => {
       status: 403,
       operation: 'list pulls',
       githubErrorReason: 'unrecognized_error',
-      requestId: 'SECRET:1',
+      requestId: 'DEAD:1234:5678',
     })
   );
   const serialized = JSON.stringify(details);
@@ -217,11 +217,11 @@ it('preserves the HTTP error when the error body stream rejects', async () => {
   );
 });
 
-it('drops a malformed x-github-request-id instead of logging it', async () => {
+it('rejects a bare token x-github-request-id as null', async () => {
   const details = await capturePullCountFailureWarning(
     new Response(JSON.stringify({ message: 'Resource not accessible by integration' }), {
       status: 403,
-      headers: { 'x-github-request-id': 'Bearer synthetic-request-id-secret' },
+      headers: { 'x-github-request-id': 'ghs_synthetic_test_token_123' },
     })
   );
   expect(details).toEqual(
@@ -232,7 +232,7 @@ it('drops a malformed x-github-request-id instead of logging it', async () => {
       requestId: null,
     })
   );
-  expect(JSON.stringify(details)).not.toContain('synthetic-request-id-secret');
+  expect(JSON.stringify(details)).not.toContain('ghs_synthetic_test_token_123');
 });
 
 it('logs body_read_failed when the error body is already locked', async () => {

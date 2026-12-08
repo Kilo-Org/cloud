@@ -34,7 +34,7 @@ const GITHUB_ERROR_REASON_MATCHERS: readonly (readonly [string, GitHubErrorReaso
 ];
 
 const BODY_READ_TIMED_OUT = Symbol('body_read_timeout');
-const GITHUB_REQUEST_ID_PATTERN = /^[A-Za-z0-9:_-]{1,64}$/;
+const GITHUB_REQUEST_ID_PATTERN = /^[0-9A-Fa-f]{1,16}(?::[0-9A-Fa-f]{1,16}){2,7}$/;
 
 function readGitHubRequestId(response: Response): string | null {
   const requestId = response.headers.get('x-github-request-id');

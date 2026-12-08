@@ -339,7 +339,7 @@ describe('contributor champions service', () => {
     mockedFetchWithBackoff.mockResolvedValueOnce(
       new Response(JSON.stringify({ message: 'Bad credentials\u0007' }), {
         status: 403,
-        headers: { 'x-github-request-id': 'EFGH:9876' },
+        headers: { 'x-github-request-id': 'ABCD:1234:5678' },
       })
     );
     try {
@@ -353,7 +353,7 @@ describe('contributor champions service', () => {
           status: 403,
           operation: 'search PRs',
           githubErrorReason: 'bad_credentials',
-          requestId: 'EFGH:9876',
+          requestId: 'ABCD:1234:5678',
         })
       );
     } finally {

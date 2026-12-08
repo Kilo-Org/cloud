@@ -737,26 +737,6 @@ export const uts_web_authority_intents = web_uts_authority_schema.table(
   ]
 );
 
-export const uts_web_organization_authority_intents = web_uts_authority_schema.table(
-  'uts_web_organization_authority_intents',
-  {
-    organization_id: uuid().primaryKey(),
-    intent_id: uuid().notNull().unique(),
-    phase: text({
-      enum: ['reserved', 'prepared', 'external_pending', 'committed', 'aborted'],
-    }).notNull(),
-    request: jsonb().$type<Record<string, unknown>>().notNull(),
-    batch_digest: text(),
-    lease_id: uuid().notNull(),
-    due_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
-  },
-  table => [
-    index('uts_web_org_authority_intents_due_idx')
-      .on(table.due_at, table.organization_id)
-      .where(sql`${table.phase} <> 'external_pending'`),
-  ]
-);
-
 /**
  * Durable control-plane state for an asynchronous user data export. Export
  * content is stored externally; this table intentionally stores only its

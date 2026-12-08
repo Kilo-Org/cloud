@@ -21,7 +21,10 @@ import { handleInternalRequest } from '../../src/subjects/routes';
 import type { SubjectDeps } from '../../src/subjects/operations';
 import { identityStoreSubjects } from '../../src/subjects/store';
 import { TestDatabase } from './harness';
-import { mirrorSsoAuthority } from './sso-stub';
+import { AuthorityFixture } from './sso-stub';
+
+/** The in-memory organization authority each store in this file reads. */
+const authorityFixture = new AuthorityFixture();
 
 let database: TestDatabase;
 beforeAll(async () => {
@@ -97,7 +100,7 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
     subjects: work =>
       work(
         identityStoreSubjects(identityStore, continuity, undefined, false, {
-          sso: mirrorSsoAuthority(owner),
+          sso: authorityFixture.sso,
         })
       ),
     publish: async () => {

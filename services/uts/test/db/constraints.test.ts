@@ -666,24 +666,6 @@ describe('revocations', () => {
   });
 });
 
-describe('org membership replica', () => {
-  it('keep a removed membership with its removal time', async () => {
-    const orgId = crypto.randomUUID();
-    expect(
-      await rejects(
-        `INSERT INTO uts.org_memberships (org_id, account_id, role, status, event_version)
-         VALUES ($1, $2, 'member', 'removed', 3)`,
-        [orgId, accountId]
-      )
-    ).toBe(CHECK_VIOLATION);
-    await writer.query(
-      `INSERT INTO uts.org_memberships (org_id, account_id, role, status, removed_at, event_version)
-       VALUES ($1, $2, 'member', 'removed', now(), 3)`,
-      [orgId, accountId]
-    );
-  });
-});
-
 describe('gate pass binding', () => {
   function insertPat(holder: string, gatePassId: string) {
     return writer.query(

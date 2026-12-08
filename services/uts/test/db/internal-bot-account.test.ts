@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { AuditEventSchema } from '@kilocode/sts-contracts';
 import {
   BOUNCER_WATCH_BOT,
@@ -66,15 +65,6 @@ async function ensure(bot: EnsurableInternalBot) {
   return response;
 }
 
-async function memberships(accountId: string) {
-  return (
-    await owner.query(
-      'SELECT org_id, role, status FROM uts.org_memberships WHERE account_id = $1 ORDER BY org_id',
-      [accountId]
-    )
-  ).rows;
-}
-
 async function auditTypes(accountId: string) {
   const rows = await owner.query(
     'SELECT event_type, event FROM uts.audit_events WHERE account_id = $1 ORDER BY id',
@@ -88,7 +78,6 @@ async function auditTypes(accountId: string) {
 
 async function reset() {
   for (const { userId } of BOTS) {
-    await owner.query('DELETE FROM uts.org_memberships WHERE account_id = $1', [userId]);
     await owner.query('DELETE FROM uts.subject_tombstones WHERE subject = $1', [userId]);
     await owner.query('DELETE FROM uts.revocations WHERE subject_id = $1', [userId]);
     await owner.query('DELETE FROM uts.accounts WHERE id = $1', [userId]);
@@ -99,7 +88,6 @@ describe('uts.ensure_internal_bot_account', () => {
   beforeEach(reset);
 
   it.each(BOTS)('creates $bot once and retries safely', async bot => {
-    expect(await memberships(bot.userId)).toEqual([]);
     expect(await auditTypes(bot.userId)).toEqual([]);
     const first = await ensure(bot.bot);
     expect(first.status).toBe(200);
@@ -115,29 +103,24 @@ describe('uts.ensure_internal_bot_account', () => {
       accountCreated: false,
       membershipCreated: false,
     });
-    // The account is the whole effect: no membership row is written or read.
-    expect(await memberships(bot.userId)).toEqual([]);
     expect(await auditTypes(bot.userId)).toEqual([
       'ai.kilo.uts.internal_bot_account.ensured',
       'ai.kilo.uts.internal_bot_account.ensured',
     ]);
   });
 
-  it('leaves an existing membership untouched and writes none of its own', async () => {
-    const other = randomUUID();
+  it('leaves an existing account untouched and reports no membership change', async () => {
     await owner.query('INSERT INTO uts.accounts (id, primary_email) VALUES ($1, $2)', [
       BENCHMARK.userId,
       'benchmark-internal-bot@kilocode.internal',
     ]);
-    await owner.query(
-      'INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, $3, 1)',
-      [other, BENCHMARK.userId, 'owner']
-    );
-    expect((await ensure(BENCHMARK.bot)).status).toBe(200);
-    expect(await memberships(BENCHMARK.userId)).toEqual([
-      { org_id: other, role: 'owner', status: 'active' },
-    ]);
-    expect(await memberships(WATCH.userId)).toEqual([]);
+    const response = await ensure(BENCHMARK.bot);
+    expect(response.status).toBe(200);
+    expect(InternalBotAccountResponseSchema.parse(await response.json())).toEqual({
+      outcome: 'ensured',
+      accountCreated: false,
+      membershipCreated: false,
+    });
   });
 
   it.each([
@@ -177,24 +160,16 @@ describe('uts.ensure_internal_bot_account', () => {
     expect(
       (await owner.query('SELECT id FROM uts.accounts WHERE id = $1', [BENCHMARK.userId])).rows
     ).toEqual([]);
-    expect(await memberships(BENCHMARK.userId)).toEqual([]);
   });
 });
 
 describe('reserved bot identities', () => {
-  it('restrict provisioning to the fixed identities and their matching membership', async () => {
+  it('restrict provisioning to the fixed identities', async () => {
     const app = await db.connect('uts_app_a');
-    const kilo = KILO_CI_BOT_PAYER_ORGANIZATION_ID;
     const ciBot = GATEWAY_CI_BOTS['ci-handbook-kilo-review'];
     const bot = ciBot.accountId;
     const ensure = (id: string, email: string) =>
       app.query('insert into uts.accounts (id, primary_email) values ($1,$2)', [id, email]);
-    const membership = (orgId: string, role: string, eventVersion: number) =>
-      app.query(
-        `insert into uts.org_memberships (org_id,account_id,role,event_version)
-        values ($1,$2,$3,$4)`,
-        [orgId, bot, role, eventVersion]
-      );
     // The same app role registers ordinary accounts through the sign-in flow.
     await expect(ensure('ordinary-account', 'ordinary@example.test')).resolves.toMatchObject({
       rowCount: 1,
@@ -213,9 +188,5 @@ describe('reserved bot identities', () => {
     ).rejects.toMatchObject({ code: '42501' });
     await expect(ensure(bot, 'wrong@example.test')).rejects.toMatchObject({ code: '42501' });
     await expect(ensure(bot, ciBot.email)).resolves.toMatchObject({ rowCount: 1 });
-    await expect(membership(randomUUID(), 'member', 0)).rejects.toMatchObject({ code: '42501' });
-    await expect(membership(kilo, 'owner', 0)).rejects.toMatchObject({ code: '42501' });
-    await expect(membership(kilo, 'member', 1)).rejects.toMatchObject({ code: '42501' });
-    await expect(membership(kilo, 'member', 0)).resolves.toMatchObject({ rowCount: 1 });
   });
 });

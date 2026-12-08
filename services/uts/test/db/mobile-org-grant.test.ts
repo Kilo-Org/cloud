@@ -12,7 +12,10 @@ import type {
 } from '../../src/grants/store';
 import { identityStoreGrants } from '../../src/grants/store';
 import { TestDatabase, insertAccount } from './harness';
-import { mirrorAuthorityPorts } from './sso-stub';
+import { AuthorityFixture } from './sso-stub';
+
+/** The in-memory organization authority each store in this file reads. */
+const authorityFixture = new AuthorityFixture();
 
 /**
  * The mobile app's organization-bound grant (UTR-5F-1): `kilo-mobile` names one organization and
@@ -41,7 +44,7 @@ beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
   app = await db.connect('uts_app_a');
-  grants = identityStoreGrants(new IdentityStore(app), mirrorAuthorityPorts(owner));
+  grants = identityStoreGrants(new IdentityStore(app), authorityFixture.ports);
   attestations = identityStoreAttestations(new IdentityStore(app));
 });
 afterAll(() => db.drop());
@@ -126,11 +129,7 @@ describe('mobile organization-bound grant', () => {
   it('issues, exchanges and refreshes with the organization and its narrow scopes', async () => {
     const accountId = await insertAccount(owner);
     const orgId = randomUUID();
-    await owner.query(
-      `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version)
-       VALUES ($1, $2, 'member', 1)`,
-      [orgId, accountId]
-    );
+    authorityFixture.member(accountId, orgId, 'member');
     const fixture = await issueCode(accountId, orgId);
     const { code, refresh } = exchange(fixture);
 
@@ -153,46 +152,27 @@ describe('mobile organization-bound grant', () => {
   it('stops when the membership ends', async () => {
     const accountId = await insertAccount(owner);
     const orgId = randomUUID();
-    await owner.query(
-      `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version)
-       VALUES ($1, $2, 'member', 1)`,
-      [orgId, accountId]
-    );
+    authorityFixture.member(accountId, orgId, 'member');
     const { code, refresh } = exchange(await issueCode(accountId, orgId));
     await grants.exchangeCode(code);
-    await owner.query(
-      `UPDATE uts.org_memberships SET status = 'removed', removed_at = now() WHERE org_id = $1`,
-      [orgId]
-    );
+    authorityFixture.removeOrganizationMembers(orgId);
     expect(await grants.refreshFirstParty(refresh)).toEqual({ outcome: 'invalid_grant' });
   });
 
   it('stops when the organization requires SSO the grant did not use', async () => {
     const accountId = await insertAccount(owner);
     const orgId = randomUUID();
-    await owner.query(
-      `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version)
-       VALUES ($1, $2, 'member', 1)`,
-      [orgId, accountId]
-    );
+    authorityFixture.member(accountId, orgId, 'member');
     const { code, refresh } = exchange(await issueCode(accountId, orgId));
     await grants.exchangeCode(code);
-    await owner.query(
-      `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version)
-       VALUES ($1, 'required', 1)`,
-      [orgId]
-    );
+    authorityFixture.policy(orgId, 'required');
     expect(await grants.refreshFirstParty(refresh)).toEqual({ outcome: 'invalid_grant' });
   });
 
   it('keeps the selected-organization pending read a browser sign-in grant', async () => {
     const accountId = await insertAccount(owner);
     const orgId = randomUUID();
-    await owner.query(
-      `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version)
-       VALUES ($1, $2, 'member', 1)`,
-      [orgId, accountId]
-    );
+    authorityFixture.member(accountId, orgId, 'member');
     const scopes = [KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE];
     const code = token();
     const result = await grants.issueCode({

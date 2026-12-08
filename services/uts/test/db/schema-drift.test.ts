@@ -47,7 +47,6 @@ const SAMPLE_OVERRIDES: Record<string, unknown> = {
   'credential_removal_fences.legacy_class': 'passkey',
   'authority_holds.state': 'prepared',
   'web_authority_readiness.environment': 'development',
-  'web_organization_authority_holds.state': 'prepared',
   'refresh_grants.audit_environment': 'development',
   'runtime_delegation_pepper_generations.environment': 'development',
   'runtime_delegations.actor': 'cloud-agent-next',

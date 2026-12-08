@@ -173,8 +173,8 @@ cutover. The exact paths:
 
 | Secret | Production readers |
 |---|---|
-| `NEXTAUTH_SECRET` | `authMiddleware` verifies the user's HS256 Kilo JWT, then the account's `api_token_pepper` against Postgres (`src/auth/middleware.ts:23`); `access-gateway` verifies the same family for instance access (`src/routes/access-gateway.ts:335,433`); `buildEnvVars` passes the signer to every Fly machine's env (`src/durable-objects/kiloclaw-instance/config.ts:100,146`); `validateRequiredEnv` refuses to serve without it (`src/index.ts:128`). |
-| `INTERNAL_API_SECRET` | `internalApiMiddleware` compares `x-internal-api-key` on `/api/platform/*` (`src/auth/middleware.ts:120-133`); the controller check-in and scheduled action notices send it to the backend (`src/routes/controller.ts:453`, `src/scheduled/scheduled-action-notices.ts:258,438,449`); inbound callers are `gmail-push`, `kiloclaw-billing` and `kiloclaw-inbound-email`, each of which is granted the same value over STS. |
+| `NEXTAUTH_SECRET` | `authMiddleware` verifies the user's HS256 Kilo JWT, then the account's `api_token_pepper` against Postgres (`src/auth/middleware.ts:23`); `access-gateway` verifies the same family for instance access (`src/routes/access-gateway.ts:335,433`); `validateRequiredEnv` refuses to serve without it (`src/index.ts:128`). It is also the signer for every per-user `KILOCODE_API_KEY`: `mintFreshApiKey` signs a Kilo token for the machine (`src/durable-objects/kiloclaw-instance/config.ts:91-124`), `buildUserEnvVars` mints at startup and on every config rebuild (`config.ts:131-190`), `gateway/env.ts:178-180` injects it as `KILOCODE_API_KEY`, and the reconciler mints a fresh key when one approaches expiry (`reconcile.ts:282-303`). |
+| `INTERNAL_API_SECRET` | `internalApiMiddleware` compares `x-internal-api-key` on `/api/platform/*` (`src/auth/middleware.ts:120-133`); the controller check-in and scheduled action notices send it to the backend (`src/routes/controller.ts:453`, `src/scheduled/scheduled-action-notices.ts:258,438,449`). Inbound senders are `gmail-push` (`status` and `gmail-oidc-email` lookups), `kiloclaw-billing` (`billing-side-effects` and machine requests), `kiloclaw-inbound-email` (`inbound-email`), and Web's `KiloClawInternalClient` (`apps/web/src/lib/kiloclaw/kiloclaw-internal-client.ts:134-166`), which calls `/api/platform/*` with the same header. Each sender is a live production caller. |
 
 Cutover, in the order that keeps every caller working:
 
@@ -184,22 +184,37 @@ Cutover, in the order that keeps every caller working:
    it. That keeps the JWT contract while removing the plain copy from the Worker's own bindings;
    the value still lives in `/shared` and is rotated once for every legacy verifier.
    The end state is UTS access tokens (`@kilocode/verify` / `@kilocode/worker-uts-auth`), which
-   removes the signer from `kiloclaw` entirely; `access-gateway` and `authMiddleware` change to the
-   UTS gate in that step.
+   removes the signer from `kiloclaw` entirely. That step must also replace the **machine API-key
+   mint**, not only request auth: `mintFreshApiKey` has no UTS alternative today, so startup and
+   the reconciler refresh keep signing with `NEXTAUTH_SECRET` until they mint from UTS (or the
+   machine identity is cut over). Do not delete the signer while any of `config.ts`, `env.ts` or
+   `reconcile.ts` still calls it.
 2. `INTERNAL_API_SECRET` track: replace the raw `x-internal-api-key` compare with
    `createInternalServiceReceiver` (STS service tokens, one scope per route family) and move the
-   outbound backend calls to STS service tokens. The three inbound callers already run STS
+   outbound backend calls to STS service tokens. All four inbound senders already run STS
    workloads, so they mint the token instead of sending the shared key. Only then does `kiloclaw`
    stop reading the shared internal key; a plain copy of it is not a de-privileging step, because
    the value would still be the core secret.
-3. Deploy with both credential families accepted (`INTERNAL_CREDENTIAL_ACCEPT` pinned off in
-   production, as the other receivers do), prove one `/api/platform/*` call per caller and the STS
-   proof route, then remove the plain `wrangler secret put` values and the reads.
-4. `validateRequiredEnv` checks the STS binding instead of the plain variable at that point, and
-   rotating either core value in `/shared` no longer requires touching `kiloclaw`.
+3. Dual admission has to be explicit. `internalCredentialAcceptance` reads every accept mode but
+   `disabled` as `sts-only` when the receiver is built with `production: true`, so setting
+   `INTERNAL_CREDENTIAL_ACCEPT=legacy-and-sts` on the production deployment does NOT create a dual
+   window. For the cutover release, build the receiver without the production pin (or with a
+   temporary `KILOCLAW_PLATFORM_DUAL_ACCEPT=1` that bypasses it), deploy it, and prove every
+   sender's call and the STS proof route; then redeploy with the production pin and `sts-only`.
+   Remove the temporary switch in the same PR that removes the legacy compare.
+4. `validateRequiredEnv` (`src/index.ts:126-138`) and the platform branch of `requireEnvVars`
+   (`src/index.ts:327-353`) must check the STS binding instead of the plain variables at that
+   point, and rotating either core value in `/shared` no longer requires touching `kiloclaw`.
+
+Until then, a missing value answers `503` with `Retry-After: 5` and
+`{ "error": "Configuration error" }` from `requireEnvVars`: for a platform route the check names
+`INTERNAL_API_SECRET`, `HYPERDRIVE`, `NEXTAUTH_SECRET` and `GATEWAY_TOKEN_SECRET`; for a protected
+user route it runs `validateRequiredEnv` (`NEXTAUTH_SECRET`, `GATEWAY_TOKEN_SECRET`,
+`KILOCLAW_INSTANCE_HOST_SUFFIX`, `KILOCLAW_INSTANCE_URL_SCHEME`). A missing value is never a `500`
+and never a `401`.
 
 Do not delete the plain bindings or the reads before the replacement is live: every path above is a
-production path, and a missing value answers 500 to every user request.
+production path.
 
 ### Optional
 

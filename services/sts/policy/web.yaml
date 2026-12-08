@@ -87,7 +87,11 @@ scopes:
 # `apps/web/src/lib/integrations/platforms/github/app-selector.ts` (`getGitHubAppCredentials`,
 # `getGitHubAppWebhookSecret`; every `adapter.ts` call, the connect callbacks, the link route and the
 # admin installation lookup) and `apps/web/src/lib/bot/github-adapter.ts` (`getGitHubAdapter`, the
-# GitHub bot platform). Removing them requires the App-JWT and installation-token mint to move to
+# GitHub bot platform). Two callers are not signing anything and must switch to a credential-free
+# config lookup before the keys can go: `app/api/integrations/github/connection/callback/route.ts:69-76`
+# reads `getGitHubAppCredentials(...).appId` and `app/github/link/route.ts:91-95` reads its
+# `clientId`, but the helper reads the private key unconditionally, so both block the removal
+# without needing it. Removing the keys requires the App-JWT and installation-token mint to move to
 # `git-token-service` first (it already holds both keys), with `apps/web` calling that service for
 # each token; until then `git-token-service` is the only *added* holder, not the replacement.
 # BOT_TOKEN_MINT_SECRET is not granted: a Vercel production deployment answers

@@ -748,7 +748,7 @@ Workloads with a policy, all over `worker-binding`:
 | `user-data-export` | production | `services/user-data-export/wrangler.jsonc`; production reads the STS bundle only |
 | `kilo-ops` | production | `services/kilo-ops/wrangler.jsonc`; production reads the STS bundle only; the `dev` block keeps the `SECRETS_SOURCE` selector |
 | `cloud-agent-next` | production | `services/cloud-agent-next/wrangler.jsonc`; production reads the STS bundle only; the Worker's plain secret and `_PROD` Secrets Store binding stay retained for the non-production arms. A `SESSION_INGEST_CALLER_AUTH=legacy` rollback must restore and deploy the `INTERNAL_API_SECRET` grant first, because the scoped proxy reads it over STS |
-| `pages-dev` | production | `services/pages/wrangler.jsonc`; reads its four secrets from the bundle only, over the `STS` binding |
+| `pages-dev` | production | `services/pages/wrangler.jsonc`; reads its three secrets from the bundle only, over the `STS` binding |
 
 A Worker's workload is its top-level config `name`, because STS authorizes on `props.caller` and the
 config check requires that to be the top-level name; its own secrets live in `/workloads/<name>`.

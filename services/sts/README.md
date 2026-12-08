@@ -1966,7 +1966,8 @@ Rules the loader enforces (`src/policy/schema.ts`):
   CREATE and default ACLs — including anything inherited from PUBLIC, and fails closed on a missing
   or excess grant. A grant held directly by the login reports its own `REVOKE`; one inherited from
   PUBLIC (a platform or managed extension such as `pg_net`, whose grants Supabase owns) reports the
-  ACL source and asks for a platform/role-specific fix instead of a global `REVOKE ... FROM PUBLIC`.
+  ACL source and escalates to the platform owner instead of a global `REVOKE ... FROM PUBLIC` (a
+  PUBLIC grant applies to every role, so a dedicated role cannot avoid it).
   Existing roles are
   never altered on `SUPERUSER`/`CREATEDB`/`CREATEROLE`/`REPLICATION`/`BYPASSRLS` (PG 15 needs a
   superuser for those options even when false); the script verifies them and prints the corrective

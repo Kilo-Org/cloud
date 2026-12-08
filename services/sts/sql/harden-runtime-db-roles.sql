@@ -557,7 +557,7 @@ ORDER BY r.rolname;
             v_readonly, v_priv, v_schema, v_priv, v_schema, v_readonly);
         ELSE
           RAISE EXCEPTION '%', format(
-            'reporting role %I has %s on schema %I inherited from PUBLIC (a platform or managed extension such as pg_net). Do not revoke it from PUBLIC: that affects every consumer and may fail on a platform-owned schema. The ACL source is PUBLIC; use a platform/role-specific fix (grant this login a dedicated role without that schema, or ask the platform owner to remove the PUBLIC grant).',
+            'reporting role %I has %s on schema %I inherited from PUBLIC (a platform or managed extension such as pg_net). Do not revoke it from PUBLIC: a PUBLIC grant applies to every role, so revoking it affects every consumer, and it may fail on a platform-owned schema. The ACL source is PUBLIC; fail closed here and escalate to the platform owner to remove the PUBLIC grant on this schema (or confirm the extension can be disabled).',
             v_readonly, v_priv, v_schema);
         END IF;
       END IF;
@@ -587,7 +587,7 @@ ORDER BY r.rolname;
             v_readonly, v_relname, v_relname, v_readonly);
         ELSE
           RAISE EXCEPTION '%', format(
-            'reporting role %I can execute SECURITY DEFINER routine %s through the default PUBLIC EXECUTE (a platform or managed extension). Do not revoke it from PUBLIC: that affects every consumer and may fail on a platform-owned routine. The ACL source is PUBLIC; use a platform/role-specific fix (grant this login a dedicated role without the routine, or ask the platform owner to remove the PUBLIC grant).',
+            'reporting role %I can execute SECURITY DEFINER routine %s through the default PUBLIC EXECUTE (a platform or managed extension). Do not revoke it from PUBLIC: a PUBLIC grant applies to every role, so revoking it affects every consumer, and it may fail on a platform-owned routine. The ACL source is PUBLIC; fail closed here and escalate to the platform owner to remove the PUBLIC grant on this routine (or confirm the extension can be disabled).',
             v_readonly, v_relname);
         END IF;
       END IF;

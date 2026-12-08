@@ -17,16 +17,23 @@ import {
   pendingQueueFullAdmissionFailure,
   projectAdmissionToPublicAck,
   throwAdmissionError,
-  type QueueMessageContext,
 } from './queue-message.js';
 
 export type PreparedInitialAdmissionInput = {
   cloudAgentSessionId: string;
 };
 
+type PreparedAdmissionContext = {
+  env: Env;
+  userId: string;
+  botId?: string;
+  executionCtx?: SecretsExecutionContext;
+  replayBudget: DOReplayBudget;
+};
+
 export async function replayPreparedInitialMessageIfAlreadyAdmitted(
   input: PreparedInitialAdmissionInput,
-  ctx: Pick<QueueMessageContext, 'env' | 'userId'> & { replayBudget: DOReplayBudget }
+  ctx: PreparedAdmissionContext
 ): Promise<QueueAckResponse | undefined> {
   const sessionId = input.cloudAgentSessionId as SessionId;
   const metadata = await fetchSessionMetadata(ctx.env, ctx.userId, sessionId, ctx.replayBudget);
@@ -55,10 +62,10 @@ export async function replayPreparedInitialMessageIfAlreadyAdmitted(
 
 export async function admitPreparedInitialMessage(
   input: PreparedInitialAdmissionInput,
-  ctx: { env: Env; userId: string; botId?: string; executionCtx?: SecretsExecutionContext }
+  ctx: PreparedAdmissionContext
 ): Promise<QueueAckResponse> {
   const sessionId = input.cloudAgentSessionId as SessionId;
-  const metadata = await fetchSessionMetadata(ctx.env, ctx.userId, sessionId);
+  const metadata = await fetchSessionMetadata(ctx.env, ctx.userId, sessionId, ctx.replayBudget);
   if (!metadata) {
     throwAdmissionError({ success: false, code: 'NOT_FOUND', error: 'Session not found' });
   }

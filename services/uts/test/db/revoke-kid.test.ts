@@ -1,23 +1,29 @@
-import { randomUUID } from 'node:crypto';
 import { tokenKid } from '@kilocode/uts-contracts';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
 import { KID_REVOCATION_MIN_LIFETIME_MS, recordKidRevocation } from '../../src/keys/revoke-store';
-import { TestDatabase, insertAccount, randomHash, sqlStateOf } from './harness';
+import { TestDatabase, insertAccount, randomHash } from './harness';
 
 /** The emergency key removal's write (design 5.7): the live `kid` row, its audit row, the
- * 24-hour tombstone floor, and the read-back a repeated removal gets. */
+ * 24-hour tombstone floor, and the read-back a repeated removal gets. The write runs on the
+ * operator role (`uts_owner`), the only role 0028 authorizes for `kid` revocations. */
 
 const KID = tokenKid(7, 'A'.repeat(43));
 
 let db: TestDatabase;
-let store: IdentityStore;
+/** The app login's store: it must never be able to record a `kid` revocation. */
+let appStore: IdentityStore;
+/** The operator role's store (`uts_owner` via SET ROLE), as `IDENTITY_STORE_OPERATOR` serves. */
+let operatorStore: IdentityStore;
 /** The approving operator: a real account holding a live, freshly stepped-up browser session. */
 let staff: { accountId: string; sessionId: string };
+/** The first removal's signer receipt time, reused verbatim by its retry. */
+let firstRemovedAt: number;
 
 beforeAll(async () => {
   db = await TestDatabase.create();
-  store = new IdentityStore(await db.connect('uts_app_a'));
+  appStore = new IdentityStore(await db.connect('uts_app_a'));
+  operatorStore = new IdentityStore(await db.connectAsOwner());
   const owner = await db.connectAsOwner();
   const accountId = await insertAccount(owner);
   const {
@@ -43,25 +49,41 @@ type Row = {
   feed_expires_at: Date;
 };
 
-const record = (revokeUntil: number, removedAt = Date.now()) =>
+const recordOn = (store: IdentityStore, kid: string, revokeUntil: number, removedAt: number) =>
   store.transaction(tx =>
     recordKidRevocation(tx, {
       environment: 'development',
-      kid: KID,
-      removal: { kid: KID, signer: 7, removedAt, revokeUntil },
+      kid,
+      removal: { kid, signer: 7, removedAt, revokeUntil },
       ...staff,
     })
   );
 
+const record = (revokeUntil: number, removedAt: number) =>
+  recordOn(operatorStore, KID, revokeUntil, removedAt);
+
+/** The SQLSTATE a rejected write carries, unwrapped from the driver's error chain. */
+async function rejectionSqlState(work: () => Promise<unknown>): Promise<string> {
+  try {
+    await work();
+  } catch (error) {
+    for (let current: unknown = error; current instanceof Error; current = current.cause) {
+      if ('code' in current && typeof current.code === 'string') return current.code;
+    }
+    throw error;
+  }
+  throw new Error('expected the write to fail');
+}
+
 describe('the kid revocation write', () => {
   it('writes one live kid entry floored at the verifier key-set hold, and its audit row', async () => {
-    const removedAt = Date.now();
-    const entries = await record(removedAt + 70 * 60_000, removedAt);
+    firstRemovedAt = Date.now();
+    const entries = await record(firstRemovedAt + 70 * 60_000, firstRemovedAt);
     const [entry] = entries;
     if (entry === undefined) throw new Error('the write returned no entry');
     expect(entry).toMatchObject({ kind: 'kid', id: KID, revokedBefore: null });
     // The removal's own window is 70 minutes; the tombstone keeps the kid revoked for a day.
-    expect(entry.expiresAt).toBeGreaterThanOrEqual(removedAt + KID_REVOCATION_MIN_LIFETIME_MS);
+    expect(entry.expiresAt).toBeGreaterThanOrEqual(firstRemovedAt + KID_REVOCATION_MIN_LIFETIME_MS);
 
     const owner = await db.connectAsOwner();
     const { rows } = await owner.query<Row>(
@@ -91,14 +113,15 @@ describe('the kid revocation write', () => {
     });
   });
 
-  it('returns the live row on a repeat without moving revoked_at, and keeps a later window', async () => {
+  it('returns the live row on an exact retry without moving revoked_at or the window', async () => {
     const owner = await db.connectAsOwner();
     const first = await owner.query<Row>(
       `SELECT revoked_at, feed_expires_at FROM uts.revocations
         WHERE kind = 'kid' AND subject_id = $1`,
       [KID]
     );
-    const repeat = await record(Date.now() + 60 * 60_000);
+    // The retry carries the signer's original receipt verbatim: same removedAt, same window.
+    const repeat = await record(firstRemovedAt + 70 * 60_000, firstRemovedAt);
     expect(repeat).toHaveLength(1);
     expect(repeat[0]?.id).toBe(KID);
     const after = await owner.query<Row>(
@@ -108,44 +131,36 @@ describe('the kid revocation write', () => {
     );
     expect(after.rows).toHaveLength(1);
     expect(after.rows[0]?.revoked_at.getTime()).toBe(first.rows[0]?.revoked_at.getTime());
-    // A repeat never shortens the window; it may only move it later.
-    expect(after.rows[0]?.feed_expires_at.getTime()).toBeGreaterThanOrEqual(
-      first.rows[0]?.feed_expires_at.getTime() ?? 0
-    );
+    expect(after.rows[0]?.feed_expires_at.getTime()).toBe(first.rows[0]?.feed_expires_at.getTime());
+  });
 
-    // A removal window past the floor wins over the floor.
+  it('keeps a genuinely later expiry over the floor', async () => {
     const far = Date.now() + 3 * 24 * 60 * 60_000;
-    const entries = await record(far);
+    const entries = await record(far, firstRemovedAt);
     expect(entries[0]?.expiresAt).toBeGreaterThanOrEqual(far);
   });
 
-  it('refuses an operator with no live stepped-up session, and one mismatched to it, with 42501', async () => {
-    // The app login itself calls the routine: the SQL boundary, not the caller's word, must
-    // refuse a forged attribution before anything is written.
-    const app = await db.connect('uts_app_a');
-    const forgedKid = tokenKid(8, 'B'.repeat(43));
-    const callAs = (accountId: string, sessionId: string) =>
-      app.query(
-        `SELECT kind, id, revoked_before, revoked_at, expires_at
-           FROM uts.revoke_signing_key('development', $1, now() + interval '1 day', $2, 8, 0, $3)`,
-        [forgedKid, accountId, sessionId]
-      );
-    // No such account or session at all.
+  it('refuses the write on the app role with 42501 and writes nothing', async () => {
+    // 0028's guard, intact: `uts_app` pointed at the same write the route performs on the
+    // operator connection is refused by the trigger before anything is recorded.
+    const appKid = tokenKid(8, 'B'.repeat(43));
+    const removedAt = Date.now();
     await expect(
-      sqlStateOf(() => callAs(`oauth/forged-${randomUUID()}`, randomUUID()))
+      rejectionSqlState(() => recordOn(appStore, appKid, removedAt + 70 * 60_000, removedAt))
     ).resolves.toBe('42501');
-    // The staff session exists, but it is not this account's session.
-    await expect(
-      sqlStateOf(() => callAs(`oauth/forged-${randomUUID()}`, staff.sessionId))
-    ).resolves.toBe('42501');
-    // The staff account exists, but the named session is not its live stepped-up one.
-    await expect(sqlStateOf(() => callAs(staff.accountId, randomUUID()))).resolves.toBe('42501');
 
     const owner = await db.connectAsOwner();
     const { rows } = await owner.query(
       `SELECT subject_id FROM uts.revocations WHERE kind = 'kid' AND subject_id = $1`,
-      [forgedKid]
+      [appKid]
     );
     expect(rows).toHaveLength(0);
+    const audit = await owner.query(
+      `SELECT event_id FROM uts.audit_events
+        WHERE event_type = 'ai.kilo.uts.kid.revoked'
+          AND event #>> '{data,attributes,kid}' = $1`,
+      [appKid]
+    );
+    expect(audit.rows).toHaveLength(0);
   });
 });

@@ -1,6 +1,7 @@
 import { UTS_SIGNER_KEYS_HOLD_MS } from '@kilocode/uts-contracts';
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import { and, eq, notExists, sql } from 'drizzle-orm';
+import { writeAuditEvent } from '../audit/write';
 import { subjectNotRevoked } from '../bff/session-queries';
 import type { IdentityStore, UtsDb } from '../db/client';
 import { accounts, browserSessions, revocations } from '../db/schema';
@@ -61,12 +62,18 @@ export async function readStaffStepUp(
 }
 
 /**
- * Records one emergency key removal (design 5.7) through `uts.revoke_signing_key`, the one definer
- * routine the app role may use for a `kid` row: the trigger `uts.revocations_guard_operator_key`
- * refuses a direct write, so the function inserts or extends the entry and writes the audit row
- * that names the approving operator and staff session in one statement. The write is idempotent:
- * a repeat inside the existing window changes nothing and still returns the live row, and the
- * expiry is floored at `KID_REVOCATION_MIN_LIFETIME_MS` after `removedAt`.
+ * Records one emergency key removal (design 5.7): inserts or extends the `kid` revocation entry
+ * and writes the audit row that names the approving operator and staff session, in the caller's
+ * one transaction. The write is idempotent: a repeat inside the existing window changes nothing
+ * and still returns the live row, and the expiry is floored at `KID_REVOCATION_MIN_LIFETIME_MS`
+ * after `removedAt`.
+ *
+ * This must run on the operator connection (`IDENTITY_STORE_OPERATOR`, login `uts_owner`): the
+ * trigger `uts.revocations_guard_operator_key` (0028) refuses every `kid` write from any other
+ * role with SQLSTATE 42501, the app login included — deliberately, because `uts_app` can write
+ * `browser_sessions` and must never be able to manufacture its own operator evidence. There is
+ * no definer-routine shortcut around that guard; the route fails closed while the operator
+ * binding is unprovisioned instead.
  */
 export async function recordKidRevocation(
   tx: UtsDb,
@@ -80,21 +87,44 @@ export async function recordKidRevocation(
     sessionId: string;
   }
 ): Promise<FeedEntry[]> {
+  if (input.accountId.length < 1 || input.accountId.length > 255) {
+    throw new Error('an operator account is required');
+  }
   const expiresAt = Math.max(
     input.removal.revokeUntil,
     input.removal.removedAt + KID_REVOCATION_MIN_LIFETIME_MS
   );
+  // A repeat inside the window changes nothing; the select below still returns the live row.
+  await tx.execute(sql`
+    INSERT INTO uts.revocations (kind, subject_id, feed_expires_at)
+    VALUES ('kid', ${input.kid}, ${new Date(expiresAt).toISOString()}::timestamptz)
+    ON CONFLICT ON CONSTRAINT revocations_kind_subject_key DO UPDATE
+      SET feed_expires_at = excluded.feed_expires_at
+      WHERE uts.revocations.feed_expires_at < excluded.feed_expires_at
+  `);
+  await writeAuditEvent(tx, {
+    environment: input.environment,
+    type: 'ai.kilo.uts.kid.revoked',
+    classUid: 6003,
+    activityId: 4,
+    outcome: 'success',
+    accountId: input.accountId,
+    attributes: {
+      kid: input.kid,
+      signer: input.removal.signer,
+      revokeUntil: input.removal.revokeUntil,
+      requestingWorkload: 'web',
+      staffSessionId: input.sessionId,
+    },
+  });
   const { rows } = await tx.execute(sql`
-    select kind, id, revoked_before, revoked_at, expires_at
-    from uts.revoke_signing_key(
-      ${input.environment},
-      ${input.kid},
-      ${new Date(expiresAt).toISOString()}::timestamptz,
-      ${input.accountId},
-      ${input.removal.signer},
-      ${input.removal.revokeUntil}::double precision,
-      ${input.sessionId}
-    )
+    SELECT 'kid'::text AS kind,
+           subject_id AS id,
+           revoked_before,
+           floor(extract(epoch FROM revoked_at) * 1000)::double precision AS revoked_at,
+           floor(extract(epoch FROM feed_expires_at) * 1000)::double precision AS expires_at
+      FROM uts.revocations
+     WHERE kind = 'kid' AND subject_id = ${input.kid}
   `);
   return StatementFeedEntriesSchema.parse(rows);
 }

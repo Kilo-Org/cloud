@@ -34,7 +34,9 @@ test('sends both credentials and only the kid, and answers the confirmed removal
     [UTS_KEYS_STAFF_TOKEN_HEADER]: 'Bearer staff-uts-token',
     'content-type': 'application/json',
   });
-  expect(JSON.parse(String(call?.init.body))).toEqual({ kid: KID });
+  const body: unknown = call?.init.body;
+  if (typeof body !== 'string') throw new Error('expected a JSON string body');
+  expect(JSON.parse(body)).toEqual({ kid: KID });
 });
 
 test('answers a 403 refusal with its exact error code', async () => {

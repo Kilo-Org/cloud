@@ -53,7 +53,7 @@ import { type AccountDeps, handleAccountRequest } from './account/routes';
 import { identityStoreAccount } from './account/store';
 import { withIdentityStore } from './db/client';
 import { patLookupsInFlight, readConfig, type Env, type UtsConfig } from './env';
-import { identityStoreBinding } from './grants/binding';
+import { identityStoreBinding, operatorStoreBinding } from './grants/binding';
 import { authorizationServerMetadata } from './metadata/authorization-server';
 import { protectedResourceMetadata } from './metadata/protected-resource';
 import { type HandoffChoice, handleOAuthRequest, oauthService } from './oauth/routes';
@@ -686,6 +686,13 @@ export async function handleRequest(
   if (pathname === UTS_KEYS_REVOKE_KID_PATH) {
     const binding = identityStoreBinding(env);
     if (binding.kind !== 'ready') return temporarilyUnavailable();
+    // The write needs the operator role (`uts_owner`, the only role 0028 authorizes for `kid`
+    // revocations) on its dedicated binding. Until an environment provisions it, the route
+    // fails closed before the signer removes anything, and never falls back to the app login.
+    const operatorBinding = operatorStoreBinding(env);
+    if (operatorBinding.kind !== 'ready') {
+      return jsonResponse({ error: 'operator_store_unconfigured' }, 503, { 'Retry-After': '5' });
+    }
     const staffKeys = shardAccessTokenKeys(env, config);
     return await handleRevokeKid(request, {
       callers: mint.serviceTokens,
@@ -745,7 +752,7 @@ export async function handleRequest(
       },
       record: (kid, removal, staff) =>
         withIdentityStore(
-          binding.connectionString,
+          operatorBinding.connectionString,
           ctx,
           store =>
             store.transaction(tx =>

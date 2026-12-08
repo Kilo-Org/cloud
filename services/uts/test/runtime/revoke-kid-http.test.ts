@@ -35,6 +35,14 @@ describe('the revoke-kid route dispatch', () => {
     expect(sibling.status).toBe(404);
   });
 
+  it('fails closed with operator_store_unconfigured while the operator binding is absent', async () => {
+    const unprovisioned = { ...env, IDENTITY_STORE_OPERATOR: undefined };
+    const response = await handleRequest(request(), unprovisioned, createExecutionContext());
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).not.toBeNull();
+    expect(await response.json()).toEqual({ error: 'operator_store_unconfigured' });
+  });
+
   it('reaches the staff admission through the development entry', async () => {
     const noStaff = await handleDevRequest(
       request({

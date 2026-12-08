@@ -127,6 +127,8 @@ function data(overrides: Record<string, unknown> = {}) {
     instructions: mutation({ isSuccess: true, data: launch }),
     validate: mutation(),
     discard: mutation(),
+    updateInstructions: mutation(),
+    disconnect: mutation(),
     ...overrides,
   };
 }

@@ -84,6 +84,11 @@ dynamic:
       - 'ops.kiloapps.io/*'
       - '*.cloud-agent.kiloapps.ai/*'
       - '*.kiloclaw.ai/*'
+    # 1 hour: all 12 mint sites revoke in an `if: always()` step, normally 2-30 s after the mint,
+    # but two paths legitimately hold this token longer. The cloud-agent-next runtime token polls
+    # up to 40 minutes for the exact-SHA handoff (TEMPORARY_CREDENTIAL_POLL_MS), and
+    # auto-routing-benchmark drains up to 20 minutes and rolls out up to 15. A shorter TTL would
+    # fail those deploys; a token whose revoke never ran expires within the hour.
     ttlSeconds: 3600
     maxActive: 2
     maxPerHour: 12

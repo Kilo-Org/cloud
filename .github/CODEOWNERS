@@ -2,5 +2,11 @@
 /packages/db/src/migrations/                @Kilo-Org/cloud-codeowners
 /.github/                                   @Kilo-Org/cloud-codeowners
 /services/sts/                              @Kilo-Org/cloud-codeowners
+/services/uts/                              @Kilo-Org/cloud-codeowners
 /packages/sts-contracts/                    @Kilo-Org/cloud-codeowners
-/.github/CODEOWNERS                         @Kilo-Org/cloud-codeowners
+/packages/uts-contracts/                    @Kilo-Org/cloud-codeowners
+/packages/verify/                           @Kilo-Org/cloud-codeowners
+# A Worker config binds STS and other Workers through caller props, so every one is reviewed.
+**/wrangler*.jsonc                         @Kilo-Org/cloud-codeowners
+**/wrangler*.json                          @Kilo-Org/cloud-codeowners
+**/wrangler*.toml                          @Kilo-Org/cloud-codeowners

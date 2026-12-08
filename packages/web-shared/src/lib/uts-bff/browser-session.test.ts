@@ -978,6 +978,31 @@ describe('readBrowserSessionForRequest', () => {
     });
   });
 
+  test('the rate-limit grace cannot extend a cached read past its maximum age', async () => {
+    const maxAge = BROWSER_SESSION_READ_REUSE_MS + BROWSER_SESSION_READ_RATE_LIMIT_GRACE_MS;
+    const { sessionCookie } = await signIn();
+    expect((await readBrowserSessionForRequest(setup, sessionCookie)).status).toBe('active');
+    const readAt = clock;
+
+    // A grace serve at the end of the maximum age moves `usedAt` to almost that age.
+    clock = readAt + maxAge - 1;
+    uts.failNext(READ_PATH, 429, { error: 'slow_down' }, { 'Retry-After': '20' });
+    expect(await readBrowserSessionForRequest(setup, sessionCookie)).toMatchObject({
+      status: 'active',
+      session: { subject: SUBJECT },
+    });
+
+    // The reuse window has not expired, but the read is older than the maximum age.
+    clock = readAt + maxAge + 1;
+    uts.failNext(READ_PATH, 429, { error: 'slow_down' }, { 'Retry-After': '20' });
+    expect(await readBrowserSessionForRequest(setup, sessionCookie)).toEqual({
+      status: 'unavailable',
+      reason: 'rate_limited',
+      retryAfterSeconds: 20,
+    });
+    expect(readCalls()).toBe(3);
+  });
+
   test('a genuine issuer outage is never answered from the cache', async () => {
     const { sessionCookie } = await signIn();
     expect((await readBrowserSessionForRequest(setup, sessionCookie)).status).toBe('active');

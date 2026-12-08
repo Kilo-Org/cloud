@@ -913,16 +913,17 @@ export async function readBrowserSessionForRequest(
   const { handle, binding } = stored.cookie;
   const key = sessionReadKey(setup, handle);
   const now = Date.now();
-  const cached = sessionReadCache.get(key);
+  let cached = sessionReadCache.get(key);
   if (
     cached !== undefined &&
-    now - cached.usedAt < BROWSER_SESSION_READ_REUSE_MS &&
-    sessionIsLive(cached.session, now)
+    (now - cached.readAt > BROWSER_SESSION_READ_MAX_AGE_MS || !sessionIsLive(cached.session, now))
   ) {
-    return { status: 'active', handle, binding, session: cached.session };
-  }
-  if (cached !== undefined && !sessionIsLive(cached.session, now)) {
+    // The grace path moves `usedAt`, so the reuse window alone does not bound how long it answers.
     sessionReadCache.delete(key);
+    cached = undefined;
+  }
+  if (cached !== undefined && now - cached.usedAt < BROWSER_SESSION_READ_REUSE_MS) {
+    return { status: 'active', handle, binding, session: cached.session };
   }
 
   const read = await sharedIssuerSessionRead(setup, key, handle);

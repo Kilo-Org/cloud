@@ -15,13 +15,14 @@ import {
   RETENTION_MS,
   SUMMARY_ACTIVITY_MS,
   SUMMARY_RETRY_MS,
+  type SessionSyncDO,
 } from '../../src/dos/SessionSyncDO';
 import { getTenantStub } from '../../src/dos/SessionSyncTenantDO';
 import * as eraseOps from '../../src/dos/session-sync/erase';
 import * as sessionOps from '../../src/dos/session-sync/session';
 import type { Env } from '../../src/env';
-import type { Principal } from '../../src/protocol';
-import { batch, newSessionID, personal, testEnv } from '../helpers';
+import type { Principal, Tenant } from '../../src/protocol';
+import { batch, member, newSessionID, personal, testEnv } from '../helpers';
 import {
   eraseStsConfig,
   serviceAuthorization,
@@ -973,10 +974,9 @@ describe('deletion index recovery', () => {
     );
   }
 
-  async function tenantSessions(principal: Principal) {
-    return runInDurableObject(
-      getTenantStub(testEnv, { type: 'user', id: principal.userID }),
-      (_instance, state) => drizzle(state.storage).select().from(usage).where(eq(usage.id, 1)).get()
+  async function tenantSessions(tenant: Tenant) {
+    return runInDurableObject(getTenantStub(testEnv, tenant), (_instance, state) =>
+      drizzle(state.storage).select().from(usage).where(eq(usage.id, 1)).get()
     );
   }
 
@@ -1033,7 +1033,7 @@ describe('deletion index recovery', () => {
         expect(row?.tenant_lease).toBeGreaterThanOrEqual(0);
       });
       expect((await indexRow(principal, fixture.sessionID))?.title).toBe('Recovered title');
-      expect(await tenantSessions(principal)).toMatchObject({ sessions: 1 });
+      expect(await tenantSessions(principal.tenant)).toMatchObject({ sessions: 1 });
 
       if (recovery === 'the alarm') {
         await runInDurableObject(stub, async instance => {
@@ -1052,7 +1052,7 @@ describe('deletion index recovery', () => {
         title: null,
         deleted_at: expect.any(Number),
       });
-      expect(await tenantSessions(principal)).toMatchObject({ sessions: 0 });
+      expect(await tenantSessions(principal.tenant)).toMatchObject({ sessions: 0 });
       await runInDurableObject(stub, (_instance, state) => {
         expect(drizzle(state.storage).select().from(session).get()?.tenant_lease).toBe(-1);
       });
@@ -1090,7 +1090,7 @@ describe('deletion index recovery', () => {
     });
     await failTenantSummary(hostedStub);
     await failTenantSummary(localStub);
-    expect(await tenantSessions(principal)).toMatchObject({ sessions: 2 });
+    expect(await tenantSessions(principal.tenant)).toMatchObject({ sessions: 2 });
 
     expect(
       await hostedStub.deleteHostedSession({
@@ -1114,6 +1114,137 @@ describe('deletion index recovery', () => {
         expect(row?.tenant_lease).toBeGreaterThanOrEqual(0);
       });
     }
-    expect(await tenantSessions(principal)).toMatchObject({ sessions: 2 });
+    expect(await tenantSessions(principal.tenant)).toMatchObject({ sessions: 2 });
+  });
+
+  /** Stops a delete right after its tombstone commit: no index push and no finish sweep. */
+  async function stopAfterTombstone(
+    stub: ReturnType<typeof getSessionSyncDOStub>,
+    run: (instance: SessionSyncDO) => Promise<unknown>
+  ): Promise<unknown> {
+    return runInDurableObject(stub, async instance => {
+      const exposed = instance as unknown as {
+        pushSummaryNow: (meta: unknown) => Promise<void>;
+        finishDeletion: () => Promise<unknown>;
+      };
+      const pushSummaryNow = exposed.pushSummaryNow;
+      const finishDeletion = exposed.finishDeletion;
+      exposed.pushSummaryNow = async () => {};
+      exposed.finishDeletion = async () => ({
+        ok: false,
+        error: { code: 'tenant_unavailable', message: 'Synthetic stop before the sweep' },
+      });
+      try {
+        return await run(instance);
+      } finally {
+        exposed.pushSummaryNow = pushSummaryNow;
+        exposed.finishDeletion = finishDeletion;
+      }
+    });
+  }
+
+  it.each(['the hosted delete step', 'eraseForUser'] as const)(
+    'arms a recovery alarm before a quiet hosted tombstone commits (%s)',
+    async entry => {
+      const principal = personal(`summary-quiet-${crypto.randomUUID()}`);
+      const fixture = await hosted(principal, 'Quiet title');
+      const stub = getSessionSyncDOStub(testEnv, {
+        tenant: principal.tenant,
+        sessionID: fixture.sessionID,
+      });
+
+      // A quiet hosted_explicit session has no alarm to wake it before the delete: the
+      // registration alarm has already fired and nothing else scheduled one.
+      await runInDurableObject(stub, (_instance, state) => state.storage.deleteAlarm());
+      expect(
+        await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm())
+      ).toBeNull();
+
+      // The delete stops after its SQLite tombstone commits and before the finish sweep.
+      expect(
+        await stopAfterTombstone(stub, instance =>
+          entry === 'the hosted delete step'
+            ? instance.deleteHostedSession({
+                sessionID: fixture.sessionID,
+                request: { version: 1, principal },
+              })
+            : instance.eraseForUser({ principal, sessionID: fixture.sessionID })
+        )
+      ).toMatchObject({ ok: false, error: { code: 'tenant_unavailable' } });
+
+      // The recovery alarm is armed; the index still shows the title and the quota is held.
+      expect(
+        await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm())
+      ).not.toBeNull();
+      expect(await indexRow(principal, fixture.sessionID)).toMatchObject({ title: 'Quiet title' });
+      expect(await tenantSessions(principal.tenant)).toMatchObject({ sessions: 1 });
+
+      // The armed alarm finishes the deletion without a caller retry.
+      await runInDurableObject(stub, async instance => {
+        await instance.alarm();
+      });
+
+      expect(await indexRow(principal, fixture.sessionID)).toMatchObject({
+        title: null,
+        deleted_at: expect.any(Number),
+      });
+      expect(await tenantSessions(principal.tenant)).toMatchObject({ sessions: 0 });
+    }
+  );
+
+  it('does not arm or tombstone for a refused delete, and a spare alarm is harmless', async () => {
+    const organizationID = crypto.randomUUID();
+    const owner = member(`quiet-owner-${crypto.randomUUID()}`, organizationID);
+    const other = member(`quiet-other-${crypto.randomUUID()}`, organizationID);
+    const fixture = await hosted(owner, 'Guarded title');
+    const stub = getSessionSyncDOStub(testEnv, {
+      tenant: owner.tenant,
+      sessionID: fixture.sessionID,
+    });
+
+    // The registration alarm has already fired and nothing else scheduled one.
+    await runInDurableObject(stub, (_instance, state) => state.storage.deleteAlarm());
+    expect(
+      await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm())
+    ).toBeNull();
+    // A non-owner is refused before any recovery work.
+    expect(
+      await stub.deleteHostedSession({
+        sessionID: fixture.sessionID,
+        request: { version: 1, principal: other },
+      })
+    ).toMatchObject({ ok: false, error: { code: 'creator_mismatch' } });
+    // A journal entry that does not match the binding is refused the same way.
+    expect(
+      await stub.deleteHostedSession({
+        sessionID: fixture.sessionID,
+        request: {
+          version: 1,
+          principal: owner,
+          cleanup: { mode: 'authorized_journal', cloudAgentSessionId: 'cloud-other' },
+        },
+      })
+    ).toMatchObject({ ok: false, error: { code: 'source_conflict' } });
+    expect(
+      await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm())
+    ).toBeNull();
+
+    // An alarm that fires while the session is live only runs the normal maintenance work.
+    await runInDurableObject(stub, async (instance, state) => {
+      await state.storage.setAlarm(Date.now() + 1_000);
+      await instance.alarm();
+    });
+    expect(
+      await runInDurableObject(
+        stub,
+        (_instance, state) => drizzle(state.storage).select().from(session).get()?.deleted_at
+      )
+    ).toBeNull();
+    expect(
+      await getTenantStub(testEnv, { type: 'user', id: owner.userID }).lookupSession({
+        sessionID: fixture.sessionID,
+      })
+    ).toMatchObject({ ok: true, value: { title: 'Guarded title' } });
+    expect(await tenantSessions(owner.tenant)).toMatchObject({ sessions: 1 });
   });
 });

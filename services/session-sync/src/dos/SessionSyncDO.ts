@@ -957,6 +957,16 @@ export class SessionSyncDO extends DurableObject<Env> {
         );
       }
       if (meta.creator_id !== principal.userID) return ok(null);
+      if (meta.deleted_at === null) {
+        // A new tombstone needs the wakeup before it commits, so a stop in between still finishes
+        // the deletion. Prove the same ownership the tombstone applies first.
+        const authorized = this.tx(() => {
+          session.visible(this.db, principal, sessionID);
+          return true;
+        });
+        if (!authorized.ok) return authorized;
+        await this.armDeletionRecovery();
+      }
       const result = this.tx(() => erase.tombstone(this.db, principal, sessionID, Date.now()));
       if (result.ok) {
         tombstoned = result.value.meta;
@@ -1170,6 +1180,21 @@ export class SessionSyncDO extends DurableObject<Env> {
     }
   }
 
+  /**
+   * Arms the alarm that finishes a deletion whose tombstone is about to commit. A quiet
+   * hosted_explicit session has no retention deadline, so without this alarm a stop between the
+   * tombstone commit and the first sweep would leave its creator-index row and tenant admission
+   * behind. An earlier alarm is never delayed.
+   */
+  private async armDeletionRecovery(): Promise<void> {
+    const now = Date.now();
+    const due = now + PURGE_RETRY_MS;
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null || current <= now || current > due) {
+      await this.ctx.storage.setAlarm(due);
+    }
+  }
+
   /** Records the tombstone and announces it once; a repeated call reports the same state. */
   private async tombstone(
     principal: Principal,
@@ -1177,15 +1202,23 @@ export class SessionSyncDO extends DurableObject<Env> {
     kind: erase.TombstoneKind,
     journal?: { cloudAgentSessionId: string }
   ): Promise<Result<erase.Tombstone>> {
-    const erased = await this.serial(async () =>
-      this.tx(() => {
-        if (journal !== undefined) {
-          const meta = session.visible(this.db, principal, sessionID);
-          hosted.requireJournalBinding(meta, journal.cloudAgentSessionId);
-        }
-        return erase.tombstone(this.db, principal, sessionID, Date.now(), kind);
-      })
-    );
+    const erased = await this.serial(async () => {
+      // Prove the deletion is authorized before arming anything, so a refused delete leaves no
+      // wakeup behind. The alarm must precede the commit: a stop right after it would otherwise
+      // leave a quiet hosted session with nothing to finish the deletion.
+      const authorized = this.tx(() => {
+        const meta = session.load(this.db);
+        if (meta === undefined || meta.deleted_at !== null) return false;
+        session.visible(this.db, principal, sessionID);
+        if (kind === 'local') session.requireLocal(meta);
+        else session.requireHosted(meta);
+        if (journal !== undefined) hosted.requireJournalBinding(meta, journal.cloudAgentSessionId);
+        return true;
+      });
+      if (!authorized.ok) return authorized;
+      if (authorized.value) await this.armDeletionRecovery();
+      return this.tx(() => erase.tombstone(this.db, principal, sessionID, Date.now(), kind));
+    });
     if (erased.ok) this.notify(principal.userID, erased.value.notification);
     return erased;
   }

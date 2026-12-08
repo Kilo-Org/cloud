@@ -10,8 +10,7 @@ type AwsConnectStepProps = {
   accountId: string;
   enrolled: boolean;
   checking: boolean;
-  stackDetected: boolean;
-  stackDetectedBefore: boolean;
+  waitingReason: string | null;
   checkFailed: boolean;
   pollExpired: boolean;
   errorMessage?: string;
@@ -29,8 +28,7 @@ export function AwsConnectStep({
   accountId,
   enrolled,
   checking,
-  stackDetected,
-  stackDetectedBefore,
+  waitingReason,
   checkFailed,
   pollExpired,
   errorMessage,
@@ -39,40 +37,41 @@ export function AwsConnectStep({
   onReopenLaunch,
   onDiscard,
 }: AwsConnectStepProps) {
-  const hero = connectHero({ enrolled, checking, stackDetected, checkFailed, pollExpired });
-  const announcedProgress = connectProgress({ enrolled, stackDetected, checkFailed, pollExpired });
+  const stackInProgress = waitingReason === 'stack_in_progress';
+  const hero = connectHero({ enrolled, checking, stackInProgress, checkFailed, pollExpired });
+  const announcedProgress = connectProgress({
+    enrolled,
+    stackInProgress,
+    checkFailed,
+    pollExpired,
+  });
   const stackRow: TimelineState = !enrolled
     ? 'todo'
-    : stackDetected || stackDetectedBefore
-      ? 'done'
-      : checkFailed || pollExpired
-        ? 'failed'
-        : 'running';
-  const provisioningRow: TimelineState = !enrolled
-    ? 'todo'
-    : (checkFailed || pollExpired) && stackDetectedBefore
+    : checkFailed || pollExpired
       ? 'failed'
-      : stackDetected
-        ? 'running'
-        : 'todo';
+      : 'running';
+  const provisioningRow: TimelineState =
+    stackInProgress && !checkFailed && !pollExpired ? 'running' : 'todo';
   const tlsRow: TimelineState = enrolled && checking ? 'running' : 'todo';
   const stackLabel =
-    stackRow === 'done'
-      ? 'CloudFormation stack detected'
-      : stackRow === 'failed'
-        ? checkFailed
-          ? 'CloudFormation stack not confirmed'
-          : 'CloudFormation stack not found'
+    stackRow === 'failed'
+      ? 'CloudFormation stack not confirmed'
+      : stackInProgress
+        ? 'Creating the CloudFormation stack'
         : 'Waiting for CloudFormation stack';
   const stackMeta = !enrolled
     ? 'Not checked'
-    : stackRow === 'done'
-      ? 'Detected'
-      : stackRow === 'failed'
-        ? checkFailed
-          ? 'Not confirmed'
-          : 'Not found'
+    : stackRow === 'failed'
+      ? 'Not confirmed'
+      : stackInProgress
+        ? 'In progress'
         : 'Checking every 15s';
+  const provisioningMeta =
+    provisioningRow === 'running'
+      ? 'In progress'
+      : checkFailed || pollExpired
+        ? 'Not verified'
+        : '~4 min';
 
   return (
     <div className="space-y-4">
@@ -133,7 +132,7 @@ export function AwsConnectStep({
         <TimelineRow
           state={provisioningRow}
           label="Provisioning VPC, IAM roles & stack proxy"
-          meta={provisioningRow === 'failed' ? 'Did not pass' : '~4 min'}
+          meta={provisioningMeta}
         />
         <TimelineRow
           state={tlsRow}
@@ -169,13 +168,13 @@ export function AwsConnectStep({
 function connectHero({
   enrolled,
   checking,
-  stackDetected,
+  stackInProgress,
   checkFailed,
   pollExpired,
 }: {
   enrolled: boolean;
   checking: boolean;
-  stackDetected: boolean;
+  stackInProgress: boolean;
   checkFailed: boolean;
   pollExpired: boolean;
 }): { title: string; description: string; tone: 'busy' | 'failed' | 'idle' } {
@@ -207,11 +206,11 @@ function connectHero({
       tone: 'busy',
     };
   }
-  if (stackDetected) {
+  if (stackInProgress) {
     return {
       title: 'AWS is creating your stack',
       description:
-        'Stack detected. This usually takes about 4 minutes. You can close settings and come back later.',
+        'This usually takes about 4 minutes. You can close settings and come back later.',
       tone: 'busy',
     };
   }
@@ -224,23 +223,24 @@ function connectHero({
 
 /**
  * The announced progress excludes the transient "checking" state, so the live region changes only
- * when polling confirms a new phase and stays quiet on each 15-second poll.
+ * when polling confirms a new phase and stays quiet on each 15-second poll. The caller passes the
+ * last observed waiting reason, so the message survives a poll that clears the validate data.
  */
 function connectProgress({
   enrolled,
-  stackDetected,
+  stackInProgress,
   checkFailed,
   pollExpired,
 }: {
   enrolled: boolean;
-  stackDetected: boolean;
+  stackInProgress: boolean;
   checkFailed: boolean;
   pollExpired: boolean;
 }): string {
   if (!enrolled) return 'Setup saved in Kilo';
   if (pollExpired) return 'Kilo stopped checking';
   if (checkFailed) return 'Connection check did not pass';
-  if (stackDetected) return 'AWS is creating your stack';
+  if (stackInProgress) return 'AWS is creating your stack';
   return 'Waiting for stack launch in AWS';
 }
 

@@ -129,14 +129,16 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
   const waitingReason = data.validate.data?.state === 'waiting' ? data.validate.data.reason : null;
   const stackDetected = waitingReason === 'stack_in_progress';
   const checkFailed = data.validate.isError;
-  // A failed check loses the waiting data, so remember that this draft's stack was seen: the
-  // Connect timeline must not claim detection it never confirmed.
+  // A new poll clears the previous validate data. Remember the last waiting reason for this draft,
+  // so the Connect timeline and its live region keep the last observed phase while a poll is pending.
   const draftGeneration = draft?.generation ?? null;
-  const [detectedGeneration, setDetectedGeneration] = useState<string | null>(null);
+  const [observed, setObserved] = useState<{ generation: string; reason: string } | null>(null);
   useEffect(() => {
-    if (stackDetected && draftGeneration) setDetectedGeneration(draftGeneration);
-  }, [stackDetected, draftGeneration]);
-  const stackDetectedBefore = draftGeneration !== null && detectedGeneration === draftGeneration;
+    if (waitingReason && draftGeneration)
+      setObserved({ generation: draftGeneration, reason: waitingReason });
+  }, [waitingReason, draftGeneration]);
+  const lastWaitingReason =
+    waitingReason ?? (observed?.generation === draftGeneration ? observed.reason : null);
 
   // A failed or expired check is only actionable on Connect. Open it as soon as it happens.
   useEffect(() => {
@@ -338,8 +340,7 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
                     accountId={draft.accountId}
                     enrolled={enrolled}
                     checking={data.validate.isPending}
-                    stackDetected={stackDetected}
-                    stackDetectedBefore={stackDetectedBefore}
+                    waitingReason={lastWaitingReason}
                     checkFailed={checkFailed}
                     pollExpired={pollUntil === null}
                     errorMessage={validateError?.message}

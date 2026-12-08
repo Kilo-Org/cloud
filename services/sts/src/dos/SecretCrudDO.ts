@@ -750,7 +750,18 @@ export class SecretCrudDO extends DurableObject<Env> {
     const row = await this.#load(params.requestId, params.now);
     if (row === null) return;
     const result = applyReleaseDeleteClaim(row, params.attemptId, params.now);
-    if (result.ok) this.#save(result.row);
+    if (!result.ok) return;
+    await this.#commitAudit(
+      [
+        this.#rowRecord(
+          'production_delete_claim_released',
+          result.row.requesterSub,
+          result.row,
+          'success'
+        ),
+      ],
+      () => this.#save(result.row)
+    );
   }
 
   async releaseExecution(params: { requestId: string; now: number }): Promise<CrudDoResult> {

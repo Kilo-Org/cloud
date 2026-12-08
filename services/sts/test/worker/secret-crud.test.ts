@@ -41,7 +41,12 @@ import {
   sha256Hex,
   valueReferencesSecret,
 } from '../../src/secret-crud/gates';
-import { serveSecretCrud, type SecretCrudDeps } from '../../src/secret-crud/serve';
+import {
+  secretCrudAttemptedAction,
+  secretCrudTargetEnvironment,
+  serveSecretCrud,
+  type SecretCrudDeps,
+} from '../../src/secret-crud/serve';
 import {
   approverRefusal,
   verifyStaffTokenWith,
@@ -1587,6 +1592,20 @@ describe('secret-crud serve flow', () => {
     const after = await d.ledger.target({ requestId, now: currentNow });
     expect(after?.status).toBe('approved_awaiting_write');
     expect(after?.claimAttemptId).toBeNull();
+    const rows = await runInDurableObject(getSecretCrudStub(env, config), (_instance, state) =>
+      state.storage.sql
+        .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
+        .toArray()
+    );
+    const types = rows
+      .map(
+        row =>
+          JSON.parse(row.event) as { type: string; data: { attributes: Record<string, unknown> } }
+      )
+      .filter(row => row.data.attributes.requestId === requestId)
+      .map(row => row.type);
+    expect(types).toContain('ai.kilo.sts.secret_crud.production_delete_claimed');
+    expect(types).toContain('ai.kilo.sts.secret_crud.production_delete_claim_released');
   });
 
   it('a stale caller clock cannot claim an approval the ledger clock sees as expired', async () => {
@@ -1981,6 +2000,30 @@ secrets: [AUDIT_MAIN_KEY, AUDIT_REJECT_KEY, AUDIT_SELF_KEY]
     expect(malformedRows[0].data.attributes).not.toHaveProperty('folder');
     expect(malformedRows[0].data.attributes).not.toHaveProperty('ticketRef');
     expect(malformedRows[0].data.attributes).not.toHaveProperty('requestId');
+
+    // Route-derived audit naming (shared with the HTTP boundary): dev routes record
+    // the dev environment, never a hardcoded production.
+    expect(secretCrudTargetEnvironment(STS_SECRET_CRUD_DEV_READ_PATH)).toBe('dev');
+    expect(secretCrudTargetEnvironment(STS_SECRET_CRUD_DEV_WRITE_PATH)).toBe('dev');
+    expect(secretCrudTargetEnvironment(STS_SECRET_CRUD_SUBMIT_REQUEST_PATH)).toBe('production');
+    expect(secretCrudAttemptedAction(STS_SECRET_CRUD_DEV_WRITE_PATH)).toBe('dev_write');
+    const devMarker = (await readAudit()).length;
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_DEV_WRITE_PATH,
+        { environment: 'dev', folder: 'not-a-folder', key: 'DEV_FAIL_KEY', value: 1 },
+        staff('requester-serve'),
+        d
+      )
+    ).resolves.toEqual({ status: 'invalid_request' });
+    const devRows = (await readAudit()).slice(devMarker);
+    expect(devRows).toHaveLength(1);
+    expect(devRows[0].data.attributes).toMatchObject({
+      targetEnvironment: 'dev',
+      attemptedAction: 'dev_write',
+      refusalReason: 'invalid_request',
+    });
+    expect(devRows[0].data.attributes).not.toHaveProperty('folder');
 
     const audit = await readAudit();
     const serialized = JSON.stringify(audit);

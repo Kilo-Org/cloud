@@ -202,6 +202,22 @@ const ATTEMPTED_ACTIONS: Record<SecretCrudPath, string> = {
   [STS_SECRET_CRUD_DEV_EXPORT_PATH]: 'dev_export',
 };
 
+/** The audit action name a refusal of `path` records (shared with the HTTP boundary). */
+export function secretCrudAttemptedAction(path: SecretCrudPath): string {
+  return ATTEMPTED_ACTIONS[path];
+}
+
+/** The Infisical environment a route targets: dev routes audit as `dev`, the rest production. */
+export function secretCrudTargetEnvironment(path: SecretCrudPath): 'dev' | 'production' {
+  return path === STS_SECRET_CRUD_DEV_LIST_PATH ||
+    path === STS_SECRET_CRUD_DEV_READ_PATH ||
+    path === STS_SECRET_CRUD_DEV_WRITE_PATH ||
+    path === STS_SECRET_CRUD_DEV_DELETE_PATH ||
+    path === STS_SECRET_CRUD_DEV_EXPORT_PATH
+    ? 'dev'
+    : 'production';
+}
+
 /** Dev and metadata routes audit every outcome here; production transitions audit in the DO. */
 const SERVE_AUDITED_ACTIONS = new Map<SecretCrudPath, SecretCrudAuditRecord['action']>([
   [STS_SECRET_CRUD_DEV_READ_PATH, 'dev_read'],
@@ -305,12 +321,7 @@ async function auditServeOutcome(
             ? 'denied'
             : 'failure',
     attemptedAction: ATTEMPTED_ACTIONS[path],
-    targetEnvironment:
-      auditedAction === 'metadata_listed'
-        ? 'production'
-        : auditedAction === undefined
-          ? 'production'
-          : 'dev',
+    targetEnvironment: secretCrudTargetEnvironment(path),
   };
   const validated = validatedBody(path, body);
   const pick = (

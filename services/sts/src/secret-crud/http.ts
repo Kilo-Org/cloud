@@ -15,7 +15,7 @@ import { InfisicalClient } from '../infisical/client';
 import { signManagerAssertion } from '../infisical/sign-manager-assertion';
 import type { PolicyIndex } from '../policy/load';
 import type { TokenJwk } from '../tokens/key-ring';
-import { serveSecretCrud } from './serve';
+import { secretCrudAttemptedAction, secretCrudTargetEnvironment, serveSecretCrud } from './serve';
 import { verifyUtsStaffToken } from './staff-token';
 
 /**
@@ -131,8 +131,8 @@ export async function handleSecretCrudRequest(params: {
       action: 'denied',
       actorSub: staffResult.staff.sub,
       outcome: 'denied',
-      attemptedAction: pathname,
-      targetEnvironment: 'production',
+      attemptedAction: secretCrudAttemptedAction(pathname),
+      targetEnvironment: secretCrudTargetEnvironment(pathname),
       refusalReason: 'invalid_request',
     });
   if (params.bodyText === null) {

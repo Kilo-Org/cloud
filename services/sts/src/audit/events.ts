@@ -1002,6 +1002,7 @@ export const SECRET_CRUD_AUDIT_ACTIONS = [
   'slot_opened',
   'production_write_claimed',
   'production_delete_claimed',
+  'production_delete_claim_released',
   'executed',
   'failed',
   'expired',

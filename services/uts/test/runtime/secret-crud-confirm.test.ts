@@ -1,5 +1,5 @@
 import type { SecretCrudChallengeLookupResult } from '@kilocode/sts-contracts';
-import { UTS_SECRET_CRUD_CONFIRM_PATH } from '@kilocode/uts-contracts';
+import { UTS_SECRET_CRUD_CONFIRM_PATH, resourceOriginOf } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 import {
   handleSecretCrudConfirmPage,
@@ -77,16 +77,18 @@ describe('secret-crud confirmation page and start', () => {
   });
 
   it('recovers to Web admin secrets when there is no handle-backed session', async () => {
-    // No session at all: recovery goes to Web (which mints the BFF handle), never to
-    // a UTS-only sign-in that would strand the operator without one.
+    // No session at all: recovery goes to Web's explicit re-auth sign-in (which mints
+    // the BFF handle), never to a UTS-only sign-in that would strand the operator.
     const anonymous = fakeSignIn({});
+    const webOrigin = resourceOriginOf(anonymous.deps.config.environment, 'kilo-api');
+    const reauthUrl = `${webOrigin ?? ''}/users/sign_in?uts=1&callbackPath=${encodeURIComponent('/admin/secrets')}`;
     const anonymousResponse = await handleSecretCrudConfirmPage(
       new Request(`${ORIGIN}${UTS_SECRET_CRUD_CONFIRM_PATH}?${QUERY}&target=%2Fevil%2FPWN`),
       anonymous.deps
     );
     expect(anonymousResponse.status).toBe(200);
     const anonymousHtml = await anonymousResponse.text();
-    expect(anonymousHtml).toContain('/admin/secrets');
+    expect(anonymousHtml).toContain(`href="${reauthUrl.replaceAll('&', '&amp;')}"`);
     expect(anonymousHtml).toContain('Sign in through Kilo first');
     expect(anonymousHtml).not.toContain('secret-crud-confirm-button');
     expect(anonymousHtml).not.toContain('PWN');
@@ -108,7 +110,7 @@ describe('secret-crud confirmation page and start', () => {
     );
     expect(handleLessResponse.status).toBe(200);
     const handleLessHtml = await handleLessResponse.text();
-    expect(handleLessHtml).toContain('/admin/secrets');
+    expect(handleLessHtml).toContain('/users/sign_in?uts=1&amp;callbackPath=%2Fadmin%2Fsecrets');
     expect(handleLessHtml).not.toContain('secret-crud-confirm-button');
     expect(lookedUp).toBe(false);
   });

@@ -123,19 +123,25 @@ const INVALID_LINK =
   '<p>This confirmation link is invalid or has expired. Start the approval again from the admin page.</p>';
 
 /**
- * Recovery goes back to Web, never to a UTS-only sign-in: only Web's auth flow mints
- * the BFF session handle a confirmation code can be redeemed against, so signing in
- * here would produce a handle-less session the ceremony's start rejects at once. The
- * operator restarts the approval from the admin page instead.
+ * Recovery goes back to Web's explicit re-authentication sign-in, never to a UTS-only
+ * sign-in: only Web's auth flow mints the BFF session handle a confirmation code can
+ * be redeemed against, so signing in here would produce a handle-less session the
+ * ceremony's start rejects at once. The URL is Web's step-up re-auth callback
+ * (`stepUpReauthCallbackUrl('/admin/secrets')`) plus its `?uts=1` reauth opt-in,
+ * which skips the sign-in page's already-signed-in shortcut — so an operator whose
+ * Web session is alive while this origin's session is missing or handle-less still
+ * runs a fresh Web -> UTS OAuth exchange that establishes a real BFF handle, then
+ * restarts the approval from the admin page.
  */
 function webRecoveryPage(deps: SignInDeps): Response {
   const origin = resourceOriginOf(deps.config.environment, 'kilo-api');
-  const href = origin === null ? '/admin/secrets' : `${origin}/admin/secrets`;
+  const signIn = `/users/sign_in?uts=1&callbackPath=${encodeURIComponent('/admin/secrets')}`;
+  const href = origin === null ? signIn : `${origin}${signIn}`;
   return page(
     'Confirm secret change',
     'message',
     `<p>Sign in through Kilo first, then start this approval again from the admin page.</p>
-<p><a class="button" href="${escapeHtml(href)}">Return to the admin secrets page</a></p>`,
+<p><a class="button" href="${escapeHtml(href)}">Sign in again through Kilo</a></p>`,
     200
   );
 }

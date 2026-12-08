@@ -48,7 +48,7 @@ function deps(
 ) {
   const recorded: Recorded[] = [];
   const published: FeedEntry[][] = [];
-  const outcome = overrides.outcome ?? { status: 'cleared', entries: [entry] };
+  const outcome = overrides.outcome ?? { status: 'cleared', entries: [entry], replayed: false };
   return {
     recorded,
     published,
@@ -176,6 +176,7 @@ describe('the credential-recovery clear route', () => {
     expect(response.status).toBe(200);
     expect(ClearCredentialRecoveryAnswerSchema.parse(await response.json())).toEqual({
       subject: SUBJECT,
+      replayed: false,
     });
     expect(recorded).toEqual([
       { subject: SUBJECT, sourceVersion: 41, operationId: OPERATION_ID, actor: STAFF },
@@ -183,12 +184,22 @@ describe('the credential-recovery clear route', () => {
     expect(published).toEqual([[entry]]);
   });
 
-  it("forwards the caller's operation id, so two retries replay the same receipt", async () => {
+  it("forwards the caller's operation id and reports the repeat as a replay", async () => {
     const { recorded, published, route } = deps();
-    const first = await handleClearCredentialRecovery(post(TOKEN, BODY), route);
-    const retry = await handleClearCredentialRecovery(post(TOKEN, BODY), route);
+    let calls = 0;
+    const flipping = {
+      ...route,
+      record: async (input: Recorded): Promise<ClearCredentialRecoveryOutcome> => {
+        recorded.push(input);
+        return { status: 'cleared', entries: [entry], replayed: ++calls > 1 };
+      },
+    };
+    const first = await handleClearCredentialRecovery(post(TOKEN, BODY), flipping);
+    const retry = await handleClearCredentialRecovery(post(TOKEN, BODY), flipping);
     expect(first.status).toBe(200);
     expect(retry.status).toBe(200);
+    expect(await first.json()).toEqual({ subject: SUBJECT, replayed: false });
+    expect(await retry.json()).toEqual({ subject: SUBJECT, replayed: true });
     expect(recorded.map(call => call.operationId)).toEqual([OPERATION_ID, OPERATION_ID]);
     expect(published).toEqual([[entry], [entry]]);
   });

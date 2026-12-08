@@ -569,39 +569,6 @@ async function deliverAuthorityBatch(
         counts[await settleMailboxConflict(row, leaseId, retryDelay)]++;
         return;
       }
-      if (result.state === 'dead' && result.reason === 'credential_recovery_required') {
-        // A clear that committed after this operation was claimed already advanced the subject's
-        // version past it: recreating the dead row would re-quarantine a repaired mirror, so the
-        // superseded operation is dropped instead of persisted.
-        const [authority] = await db
-          .select({ version: uts_web_authority_versions.source_version })
-          .from(uts_web_authority_versions)
-          .where(
-            and(
-              eq(uts_web_authority_versions.stream, 'user'),
-              eq(uts_web_authority_versions.subject, row.subject)
-            )
-          );
-        if (authority !== undefined && authority.version > row.source_version) {
-          const dropped = await db
-            .delete(uts_web_authority_outbox)
-            .where(
-              and(
-                eq(uts_web_authority_outbox.operation_id, row.operation_id),
-                eq(uts_web_authority_outbox.lease_id, leaseId)
-              )
-            );
-          counts.expired++;
-          if (dropped.rowCount === 1) {
-            console.warn('[uts-web-authority] operation superseded by a recovery clear', {
-              operationId: row.operation_id,
-              kind: knownKind(row.kind) ? row.kind : 'unknown',
-              attempts: row.attempts,
-            });
-          }
-          return;
-        }
-      }
       const where = and(
         eq(uts_web_authority_outbox.operation_id, row.operation_id),
         eq(uts_web_authority_outbox.lease_id, leaseId)

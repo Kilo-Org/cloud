@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { randomUUID } from 'node:crypto';
 import { eq, inArray } from 'drizzle-orm';
 import {
+  kilocode_users,
   uts_account_import_outbox,
   uts_web_authority_outbox,
   uts_web_authority_versions,
@@ -132,8 +133,10 @@ describe('clearUtsAccountRecoveryInWeb', () => {
       },
     ]);
 
-    const conflictedVersion = await clearUtsAccountRecoveryInWeb(conflicted.id);
-    const refusedVersion = await clearUtsAccountRecoveryInWeb(refused.id);
+    const conflictedVersion = await clearUtsAccountRecoveryInWeb(conflicted.id, {
+      replayed: false,
+    });
+    const refusedVersion = await clearUtsAccountRecoveryInWeb(refused.id, { replayed: false });
 
     expect(conflictedVersion).toBeGreaterThan(7);
     expect(refusedVersion).toBeGreaterThan(11);
@@ -192,6 +195,60 @@ describe('clearUtsAccountRecoveryInWeb', () => {
     ]);
   });
 
+  it('resets a claimed import in flight on a first clear', async () => {
+    const subject = await insertTestUser(`${randomUUID()}@example.com`);
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'user',
+      subject: subject.id,
+      source_version: 21,
+    });
+    await db.insert(uts_account_import_outbox).values({
+      subject_key: randomUUID(),
+      user_id: subject.id,
+      source_version: 21,
+      status: 'pending',
+      attempts: 1,
+      claim_id: randomUUID(),
+      available_at: new Date('2099-01-01T00:00:00Z'),
+    });
+    const version = await clearUtsAccountRecoveryInWeb(subject.id, { replayed: false });
+    expect(version).toBeGreaterThan(21);
+    const [row] = await db
+      .select()
+      .from(uts_account_import_outbox)
+      .where(eq(uts_account_import_outbox.user_id, subject.id));
+    expect(row).toMatchObject({
+      status: 'pending',
+      attempts: 0,
+      last_outcome: null,
+      claim_id: null,
+      signaled_during_claim: false,
+      source_version: version,
+    });
+    expect(row?.available_at.getTime()).toBeLessThanOrEqual(Date.now());
+  });
+
+  it('re-enforces a Web access block that committed while UTS was clearing', async () => {
+    const subject = await insertTestUser(`${randomUUID()}@example.com`);
+    await db
+      .update(kilocode_users)
+      .set({ blocked_at: new Date().toISOString(), blocked_reason: 'abuse' })
+      .where(eq(kilocode_users.id, subject.id));
+    const version = await clearUtsAccountRecoveryInWeb(subject.id, { replayed: false });
+    const queued = await db
+      .select()
+      .from(uts_web_authority_outbox)
+      .where(eq(uts_web_authority_outbox.subject, subject.id));
+    expect(queued).toEqual([
+      expect.objectContaining({
+        kind: 'revoke',
+        dead_reason: null,
+        body: { actor: 'system:credential-recovery-clear', reason: 'access_block' },
+      }),
+    ]);
+    expect(queued[0]?.source_version).toBe(version);
+  });
+
   it('is a no-op on replay: no version bump and no rescheduled import', async () => {
     const subject = await insertTestUser(`${randomUUID()}@example.com`);
     await db.insert(uts_web_authority_versions).values({
@@ -207,12 +264,12 @@ describe('clearUtsAccountRecoveryInWeb', () => {
       attempts: 3,
       last_outcome: 'conflict',
     });
-    const first = await clearUtsAccountRecoveryInWeb(subject.id);
+    const first = await clearUtsAccountRecoveryInWeb(subject.id, { replayed: false });
     const [repaired] = await db
       .select()
       .from(uts_account_import_outbox)
       .where(eq(uts_account_import_outbox.user_id, subject.id));
-    const replay = await clearUtsAccountRecoveryInWeb(subject.id);
+    const replay = await clearUtsAccountRecoveryInWeb(subject.id, { replayed: true });
     expect(replay).toBe(first);
     expect(
       await db

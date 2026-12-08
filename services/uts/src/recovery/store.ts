@@ -8,7 +8,7 @@ import { StatementFeedEntriesSchema, type FeedEntry } from '../revocation/entrie
  * found), a clean refusal, or the wake-up an operator waits out.
  */
 export type ClearCredentialRecoveryOutcome =
-  | { status: 'cleared'; entries: FeedEntry[] }
+  | { status: 'cleared'; entries: FeedEntry[]; replayed: boolean }
   | {
       status: 'refused';
       error:
@@ -35,6 +35,16 @@ const REFUSALS: Readonly<
   credential_recovery_hold_active: 'hold_active',
   credential_recovery_mailbox_pending: 'mailbox_pending',
   credential_recovery_stale_version: 'stale_version',
+};
+
+/** One row the routine answers: a feed entry, or the replay marker that carries the flag alone. */
+type StatementRow = {
+  kind: string;
+  id: string | null;
+  revoked_before: string | null;
+  revoked_at: number | null;
+  expires_at: number | null;
+  replayed: boolean;
 };
 
 /** The block's own 60-second floor, as `uts.clear_credential_recovery` enforces it. */
@@ -66,11 +76,11 @@ export async function clearCredentialRecovery(
     sessionId: string;
   }
 ): Promise<ClearCredentialRecoveryOutcome> {
-  let rows: unknown[];
+  let rows: StatementRow[];
   try {
     ({ rows } = await store.transaction(tx =>
-      tx.execute(sql`
-        select kind, id, revoked_before, revoked_at, expires_at
+      tx.execute<StatementRow>(sql`
+        select kind, id, revoked_before, revoked_at, expires_at, replayed
         from uts.clear_credential_recovery(
           ${input.environment},
           ${input.subject},
@@ -90,5 +100,10 @@ export async function clearCredentialRecovery(
     }
     throw error;
   }
-  return { status: 'cleared', entries: StatementFeedEntriesSchema.parse(rows) };
+  // A replay with no live feed entry answers one marker row with a null id; the flag is the
+  // answer, and only the real entry rows are parsed as feed entries.
+  const entries = StatementFeedEntriesSchema.parse(
+    rows.filter(row => row.id !== null).map(({ replayed: _replayed, ...entry }) => entry)
+  );
+  return { status: 'cleared', entries, replayed: rows[0]?.replayed === true };
 }

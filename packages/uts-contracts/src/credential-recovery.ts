@@ -84,5 +84,10 @@ export type ClearCredentialRecoveryRefusal = z.infer<typeof ClearCredentialRecov
  */
 export const ClearCredentialRecoveryAnswerSchema = z.strictObject({
   subject: SubjectSchema,
+  /**
+   * Whether this call answered the receipt an earlier call committed (`true`) or performed the
+   * clear now (`false`). The Web repair advances the mirror only for a first clear.
+   */
+  replayed: z.boolean(),
 });
 export type ClearCredentialRecoveryAnswer = z.infer<typeof ClearCredentialRecoveryAnswerSchema>;

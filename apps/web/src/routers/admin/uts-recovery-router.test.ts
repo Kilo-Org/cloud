@@ -44,7 +44,7 @@ beforeEach(() => {
   repairMirror.mockResolvedValue(42);
   clearCredentialRecovery.mockResolvedValue({
     outcome: 'cleared',
-    answer: { subject: 'unused' },
+    answer: { subject: 'unused', replayed: false },
   });
 });
 
@@ -242,13 +242,33 @@ describe('admin.utsRecovery.clear', () => {
             operationId: OPERATION_ID,
             staffAccessToken: 'staff-token',
           });
-          expect(repairMirror).toHaveBeenCalledWith(subject.id);
+          expect(repairMirror).toHaveBeenCalledWith(subject.id, { replayed: false });
         })
       );
     } finally {
       if (previousCopy === undefined) delete process.env.UTS_WEB_ACCOUNT_COPY;
       else process.env.UTS_WEB_ACCOUNT_COPY = previousCopy;
     }
+  });
+
+  it('repairs the mirror as a replay when UTS answers the receipt of an earlier clear', async () => {
+    clearCredentialRecovery.mockResolvedValue({
+      outcome: 'cleared',
+      answer: { subject: 'unused', replayed: true },
+    });
+    await withEnforcedAdminNetwork(() =>
+      withAdminStepUpEnabled(async () => {
+        const { subject, caller } = await givenOperatorAndTarget();
+        await expect(
+          caller.admin.utsRecovery.clear({
+            userId: subject.id,
+            reason: REASON,
+            operationId: OPERATION_ID,
+          })
+        ).resolves.toEqual({ outcome: 'cleared', sourceVersion: 42 });
+        expect(repairMirror).toHaveBeenCalledWith(subject.id, { replayed: true });
+      })
+    );
   });
 
   it('maps the block floor to SERVICE_UNAVAILABLE with the wait', async () => {

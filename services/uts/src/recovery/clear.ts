@@ -143,7 +143,10 @@ export async function handleClearCredentialRecovery(
           published,
         })
       );
-      return jsonResponse(ClearCredentialRecoveryAnswerSchema.parse({ subject }), 200);
+      return jsonResponse(
+        ClearCredentialRecoveryAnswerSchema.parse({ subject, replayed: outcome.replayed }),
+        200
+      );
     }
   }
 }

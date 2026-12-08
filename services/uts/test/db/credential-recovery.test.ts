@@ -68,6 +68,7 @@ describe('the credential-recovery clear', () => {
     const outcome = await clear(account.subject, sourceVersion);
     expect(outcome.status).toBe('cleared');
     if (outcome.status !== 'cleared') return;
+    expect(outcome.replayed).toBe(false);
     const [entry] = outcome.entries;
     if (entry === undefined) throw new Error('the clear returned no entry');
     expect(entry).toMatchObject({ kind: 'unblocked_account', id: account.subject });
@@ -160,6 +161,8 @@ describe('the credential-recovery clear', () => {
     const operationId = randomUUID();
     const first = await clear(account.subject, account.statusVersion + 1, operationId);
     expect(first.status).toBe('cleared');
+    if (first.status !== 'cleared') return;
+    expect(first.replayed).toBe(false);
     const owner = await db.connectAsOwner();
     const { rows: versions } = await owner.query<{ status_version: string }>(
       'SELECT status_version FROM uts.accounts WHERE id = $1',
@@ -168,6 +171,7 @@ describe('the credential-recovery clear', () => {
     const repeat = await clear(account.subject, account.statusVersion + 1, operationId);
     expect(repeat.status).toBe('cleared');
     if (first.status !== 'cleared' || repeat.status !== 'cleared') return;
+    expect(repeat.replayed).toBe(true);
     expect(repeat.entries).toEqual(first.entries);
     // One receipt: the repeat answered the entry the first clear published.
     const receipts = await owner.query(

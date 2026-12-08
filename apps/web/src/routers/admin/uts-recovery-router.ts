@@ -203,7 +203,9 @@ export const adminUtsRecoveryRouter = createTRPCRouter({
       });
       switch (result.outcome) {
         case 'cleared': {
-          const sourceVersion = await clearUtsAccountRecoveryInWeb(input.userId);
+          const sourceVersion = await clearUtsAccountRecoveryInWeb(input.userId, {
+            replayed: result.answer.replayed,
+          });
           return { outcome: 'cleared' as const, sourceVersion };
         }
         case 'refused':

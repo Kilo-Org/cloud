@@ -759,50 +759,6 @@ describe('Web lifecycle authority outbox', () => {
     await expect(db.select().from(uts_web_authority_outbox)).resolves.toEqual([]);
   });
 
-  it('keeps a credential-recovery dead letter while no clear advanced past it', async () => {
-    legacyAuthority();
-    const user = await insertTestUser();
-    await withWebAuthorityWriter(tx =>
-      enqueueUserAuthority(tx, user.id, {
-        kind: 'unblock',
-        body: { actor, reason: 'access_unblock' },
-      })
-    );
-    const send = async () => ({
-      state: 'dead' as const,
-      reason: 'credential_recovery_required' as const,
-    });
-    await expect(drainWebAuthority({ lookupSso, send })).resolves.toMatchObject({
-      dead: 1,
-      expired: 0,
-    });
-    expect(await queuedFor(user.id)).toEqual([
-      expect.objectContaining({ dead_reason: 'credential_recovery_required' }),
-    ]);
-  });
-
-  it('drops a late credential-recovery dead letter once a clear advanced the version', async () => {
-    legacyAuthority();
-    const user = await insertTestUser();
-    await withWebAuthorityWriter(tx =>
-      enqueueUserAuthority(tx, user.id, {
-        kind: 'unblock',
-        body: { actor, reason: 'access_unblock' },
-      })
-    );
-    // The staff clear repaired the mirror and moved the fence past the claimed event.
-    await withWebAuthorityWriter(tx => advanceUserAuthorityVersion(tx, user.id));
-    const send = async () => ({
-      state: 'dead' as const,
-      reason: 'credential_recovery_required' as const,
-    });
-    await expect(drainWebAuthority({ lookupSso, send })).resolves.toMatchObject({
-      dead: 0,
-      expired: 1,
-    });
-    expect(await queuedFor(user.id)).toEqual([]);
-  });
-
   it('closes parent policy and both membership scopes when the parent is deleted', async () => {
     process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
     const user = await insertTestUser();

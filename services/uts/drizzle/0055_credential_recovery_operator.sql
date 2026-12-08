@@ -39,7 +39,8 @@ CREATE FUNCTION uts.clear_credential_recovery(
   id text,
   revoked_before timestamptz,
   revoked_at double precision,
-  expires_at double precision
+  expires_at double precision,
+  replayed boolean
 )
 LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
@@ -95,10 +96,17 @@ BEGIN
                r.subject_id,
                r.revoked_before,
                floor(extract(epoch FROM r.revoked_at) * 1000)::double precision,
-               floor(extract(epoch FROM r.feed_expires_at) * 1000)::double precision
+               floor(extract(epoch FROM r.feed_expires_at) * 1000)::double precision,
+               true
           FROM uts.revocations AS r
          WHERE r.kind = 'unblocked_account' AND r.subject_id = p_subject
            AND r.revoked_at > now() - interval '20 minutes';
+      IF NOT FOUND THEN
+        -- The receipt still proves the replay even after its feed entry expired: answer the flag
+        -- alone, which the caller reads before it parses any feed entry.
+        RETURN QUERY SELECT 'unblocked_account'::text, NULL::text, NULL::timestamptz,
+          NULL::double precision, NULL::double precision, true;
+      END IF;
       RETURN;
     END IF;
     RAISE EXCEPTION 'credential recovery is not required'
@@ -212,7 +220,8 @@ BEGIN
            r.subject_id,
            r.revoked_before,
            floor(extract(epoch FROM r.revoked_at) * 1000)::double precision,
-           floor(extract(epoch FROM r.feed_expires_at) * 1000)::double precision
+           floor(extract(epoch FROM r.feed_expires_at) * 1000)::double precision,
+           false
       FROM uts.revocations AS r
      WHERE r.kind = 'unblocked_account' AND r.subject_id = p_subject;
 END

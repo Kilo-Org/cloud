@@ -235,6 +235,14 @@ export type ProviderAdapter = {
   ): Promise<ProviderObservation>;
   stop(ref: string | null, intent?: ProviderAllocationIntent | null): Promise<StopResult>;
   ensureLeaseAtLeast(ref: string, ms: number): Promise<void>;
+  /**
+   * Renew the lease of a connected sandbox on every wrapper heartbeat. A
+   * provider whose lease cannot be applied on this instance (a restarted object
+   * without its container) reports and continues; the wrapper heartbeat owns
+   * liveness. Providers whose renewal is the strict `ensureLeaseAtLeast` omit
+   * this, and the caller falls back to it.
+   */
+  renewConnectedLease?(ref: string, ms: number): Promise<void>;
   logs(ref: string): Promise<string>;
   /** A retained workspace supplies its own disk, so snapshot selection is skipped on a wake. */
   readonly retainedWorkspace?: {

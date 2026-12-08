@@ -8368,8 +8368,17 @@ export class SandboxControlV2 extends DurableObject<Env> {
   private async runLease(): Promise<void> {
     const state = await this.readAllocation();
     if (state.kind !== 'connected' || state.providerRef === null) return;
+    const provider = this.provider;
+    const ref = state.providerRef;
+    const leaseMs = this.sandboxTimers().providerLeaseMs;
+    // The connected wrapper proves the sandbox alive. A provider that cannot
+    // apply the renewal on this object instance reports it instead of failing;
+    // providers without that path renew strictly.
+    const renewal = provider.renewConnectedLease
+      ? provider.renewConnectedLease(ref, leaseMs)
+      : provider.ensureLeaseAtLeast(ref, leaseMs);
     await withTimeout(
-      this.provider.ensureLeaseAtLeast(state.providerRef, this.sandboxTimers().providerLeaseMs),
+      renewal,
       this.sandboxTimers().providerStopAttemptMs,
       'Sandbox lease renewal timed out'
     ).catch(error => {

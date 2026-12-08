@@ -1,9 +1,13 @@
-import { SELF } from 'cloudflare:test';
+import { SELF, runInDurableObject } from 'cloudflare:test';
 import {
   SECRET_CRUD_PATHS,
   STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
   STS_SECRET_CRUD_APPROVE_PATH,
+  STS_SECRET_CRUD_DEV_DELETE_PATH,
+  STS_SECRET_CRUD_DEV_EXPORT_PATH,
+  STS_SECRET_CRUD_DEV_READ_PATH,
   STS_SECRET_CRUD_DEV_WRITE_PATH,
+  STS_SECRET_CRUD_REJECT_PATH,
   STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
   STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
   STS_SECRET_CRUD_LIST_METADATA_PATH,
@@ -19,9 +23,13 @@ import { getSecretCrudStub } from '../../src/dos/stubs';
 import type { CrudEntry, ManagerEntry } from '../../src/infisical/client';
 import { loadPolicies } from '../../src/policy/load';
 import {
+  axiomMaxSeqApl,
   checkAxiomZeroReads,
+  deleteGateApl,
   readsFromAxiomResponse,
   relaySignalsApl,
+  relaySweepApl,
+  watermarkApl,
   watermarkFromAxiomResponse,
 } from '../../src/secret-crud/axiom';
 import {
@@ -44,6 +52,7 @@ import {
   applyClaimDelete,
   applyConsumeSlot,
   applyOpenSlot,
+  applyReject,
   applyReleaseDeleteClaim,
   applyReleaseExecution,
   type SecretChangeRow,
@@ -104,6 +113,7 @@ function baseRow(overrides: Partial<SecretChangeRow> = {}): SecretChangeRow {
     approver1At: null,
     approver2Sub: null,
     approver2At: null,
+    rejectedBySub: null,
     claimAttemptId: null,
     slotTokenHash: null,
     slotOpenCount: 0,
@@ -274,6 +284,36 @@ environmentGrants:
     ).toEqual({ ok: false, reason: 'reference_not_allowed' });
   });
 
+  it('a /shared alias target cannot be written into a workload folder that does not declare it', () => {
+    const aliasPolicies = loadPolicies({
+      'alias-app.yaml': `
+workload: alias-app
+environments: [production]
+identity:
+  kind: fly-oidc
+  org: acme
+  orgId: '1111'
+  app: alias-app
+  appId: '3333'
+secrets: [ALIASED_KEY]
+environmentGrants:
+  production:
+    aliases: { ALIASED_KEY: SHARED_ONLY_KEY }
+`,
+    }).forEnvironment('production');
+    // SHARED_ONLY_KEY is only an alias TARGET: writable at /shared, never as an own-folder key.
+    expect(
+      checkProductionWriteTarget(aliasPolicies, '/workloads/alias-app', 'SHARED_ONLY_KEY')
+    ).toEqual({ ok: false, reason: 'undeclared_in_production_policy' });
+    expect(checkProductionWriteTarget(aliasPolicies, '/shared', 'SHARED_ONLY_KEY')).toEqual({
+      ok: true,
+    });
+    // The alias NAME stays an own-folder key.
+    expect(
+      checkProductionWriteTarget(aliasPolicies, '/workloads/alias-app', 'ALIASED_KEY')
+    ).toEqual({ ok: true });
+  });
+
   it('production values are literals only', () => {
     const base = { folder: '/workloads/fly-app', key: 'APP_SECRET' };
     expect(checkProductionValue(policies, { ...base, value: 'plain-value' })).toEqual({
@@ -420,6 +460,17 @@ describe('secret-crud approval state machine', () => {
     expect(released.row.status).toBe('approved_awaiting_write');
     expect(released.row.claimAttemptId).toBeNull();
   });
+
+  it('a rejection records the rejecting super-admin', () => {
+    const rejected = applyReject(baseRow(), 'admin-2', now);
+    if (!rejected.ok) throw new Error('reject refused');
+    expect(rejected.row.status).toBe('rejected');
+    expect(rejected.row.rejectedBySub).toBe('admin-2');
+    expect(applyReject(baseRow(), 'requester', now)).toEqual({
+      ok: false,
+      reason: 'self_approval',
+    });
+  });
 });
 
 describe('axiom delete gate', () => {
@@ -428,6 +479,25 @@ describe('axiom delete gate', () => {
     expect(apl).toContain('audit_relay.batch_delivery_dropped');
     expect(apl).toContain('audit_relay.dead_letter_axiom_owed');
     expect(apl).not.toContain('audit_relay.batch_delivery_failed');
+  });
+
+  it('parameterizes dataset and relay script by deployment and matches array elements exactly', () => {
+    const prod = deleteGateApl('/shared', 'SHARED_KEY', 'production');
+    expect(prod).toContain(`['kilo-audit']`);
+    expect(prod).toContain(`source == 'kilo:sts:production'`);
+    expect(prod).toContain('mv-expand named');
+    expect(prod).toContain(`tostring(named) startswith 'SHARED_KEY:'`);
+    expect(prod).toContain(`tostring(named) == 'ref:/shared/SHARED_KEY'`);
+    expect(prod).not.toContain(`contains '"SHARED_KEY:'`);
+
+    const staging = deleteGateApl('/shared', 'SHARED_KEY', 'staging');
+    expect(staging).toContain(`['kilo-audit-staging']`);
+    expect(staging).toContain(`source == 'kilo:sts:staging'`);
+    expect(relaySignalsApl('staging')).toContain(`ScriptName == 'audit-relay-staging'`);
+    expect(relaySignalsApl('production')).toContain(`ScriptName == 'audit-relay'`);
+    expect(relaySweepApl('staging')).toContain(`ScriptName == 'audit-relay-staging'`);
+    expect(watermarkApl('staging')).toContain(`['kilo-audit-staging']`);
+    expect(axiomMaxSeqApl('staging')).toContain(`['kilo-audit-staging']`);
   });
 
   const NOW = Date.parse('2026-12-08T12:00:00.000Z');
@@ -1620,5 +1690,287 @@ describe('secret-crud serve flow', () => {
     const paths: SecretCrudPath[] = [...SECRET_CRUD_PATHS];
     expect(paths).toContain('/v1/internal/secret-crud/dev-export');
     expect(paths).toContain('/v1/internal/secret-crud/requests/approval-challenge');
+  });
+
+  it('emits tamper-evident audit events for transitions, dev ops, and denials, with no secret values', async () => {
+    type AuditRow = {
+      type: string;
+      data: {
+        outcome: string;
+        actor: { kind: string; id: string };
+        attributes: Record<string, unknown>;
+      };
+    };
+    const readAudit = async (): Promise<AuditRow[]> => {
+      const stub = getSecretCrudStub(env, config);
+      const rows = await runInDurableObject(stub, (_instance, state) =>
+        state.storage.sql
+          .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
+          .toArray()
+      );
+      return rows.map(row => JSON.parse(row.event) as AuditRow);
+    };
+
+    const entries: CrudEntry[] = [entry('/workloads/audit-app', 'AUDIT_MAIN_KEY', 'old-value')];
+    const d = deps(entries);
+    // A workload no other test touches, so no earlier pending request can collide.
+    d.policies = loadPolicies({
+      'audit-app.yaml': `
+workload: audit-app
+environments: [production]
+identity:
+  kind: fly-oidc
+  org: acme
+  orgId: '1111'
+  app: audit-app
+  appId: '4444'
+secrets: [AUDIT_MAIN_KEY, AUDIT_REJECT_KEY, AUDIT_SELF_KEY]
+`,
+    }).forEnvironment('production');
+    const secretValue = 'audit-must-never-carry-this-value';
+
+    // A full approved blind write: created, approved twice, slot opened, executed.
+    const submitted = await serveSecretCrud(
+      STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+      {
+        environment: 'production',
+        folder: '/workloads/audit-app',
+        key: 'AUDIT_MAIN_KEY',
+        operation: 'update',
+        reasonCode: 'key_rotation',
+        ticketRef: 'PR#14259',
+      },
+      staff('requester-serve'),
+      d
+    );
+    if (submitted.status !== 'ok' || submitted.request === undefined) {
+      throw new Error('audit submit failed');
+    }
+    const requestId = submitted.request.id;
+    expect(submitted.request.rejectedBySub).toBeNull();
+    await approveVia(d, 'admin-1', requestId);
+    await approveVia(d, 'admin-2', requestId);
+    const slot = await serveSecretCrud(
+      STS_SECRET_CRUD_OPEN_SLOT_PATH,
+      { requestId },
+      staff('requester-serve'),
+      d
+    );
+    if (slot.status !== 'ok' || slot.slotToken === undefined) throw new Error('audit slot failed');
+    const written = await serveSecretCrud(
+      STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
+      {
+        requestId,
+        slotToken: slot.slotToken,
+        value: secretValue,
+        acknowledgeDuplicateOfShared: false,
+      },
+      staff('requester-serve'),
+      d
+    );
+    expect(written.status).toBe('ok');
+
+    // A rejection records who rejected, on the row and in the stream.
+    const rejectedSubmit = await serveSecretCrud(
+      STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+      {
+        environment: 'production',
+        folder: '/workloads/audit-app',
+        key: 'AUDIT_REJECT_KEY',
+        operation: 'update',
+        reasonCode: 'config_fix',
+        ticketRef: 'PR#14259',
+      },
+      staff('requester-serve'),
+      d
+    );
+    if (rejectedSubmit.status !== 'ok' || rejectedSubmit.request === undefined) {
+      throw new Error('audit reject submit failed');
+    }
+    const rejectedId = rejectedSubmit.request.id;
+    const rejecter = staff('admin-1', 'sts:secret-crud.approve');
+    const challenge = await serveSecretCrud(
+      STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
+      { requestId: rejectedId, decision: 'reject' },
+      rejecter,
+      d
+    );
+    if (challenge.status !== 'ok' || challenge.approvalNonce === undefined) {
+      throw new Error('audit reject challenge failed');
+    }
+    const rejected = await serveSecretCrud(
+      STS_SECRET_CRUD_REJECT_PATH,
+      { requestId: rejectedId, approvalNonce: challenge.approvalNonce },
+      {
+        ...rejecter,
+        decisionBinding: {
+          action: 'secret_crud_reject',
+          request_id: rejectedId,
+          nonce: challenge.approvalNonce,
+        },
+      },
+      d
+    );
+    if (rejected.status !== 'ok' || rejected.request === undefined) {
+      throw new Error('audit reject failed');
+    }
+    expect(rejected.request.rejectedBySub).toBe('admin-1');
+    expect(rejected.request.status).toBe('rejected');
+
+    // Denials: a non-staff caller, a minting-folder dev write, and a self-approval.
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_DEV_READ_PATH,
+        { environment: 'dev', folder: '/workloads/audit-app', key: 'AUDIT_MAIN_KEY' },
+        staff('not-staff-actor'),
+        d
+      )
+    ).resolves.toEqual({ status: 'refused', reason: 'not_staff' });
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_DEV_WRITE_PATH,
+        {
+          environment: 'dev',
+          folder: '/ci/minting',
+          key: 'MINTING_KEY',
+          value: 'x',
+          operation: 'create',
+        },
+        staff('requester-serve'),
+        d
+      )
+    ).resolves.toEqual({ status: 'refused', reason: 'minting_folder_blocked' });
+    const selfSubmit = await serveSecretCrud(
+      STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+      {
+        environment: 'production',
+        folder: '/workloads/audit-app',
+        key: 'AUDIT_SELF_KEY',
+        operation: 'update',
+        reasonCode: 'config_fix',
+        ticketRef: 'PR#14259',
+      },
+      staff('admin-1'),
+      d
+    );
+    if (selfSubmit.status !== 'ok' || selfSubmit.request === undefined) {
+      throw new Error('audit self submit failed');
+    }
+    const selfId = selfSubmit.request.id;
+    await expect(approveVia(d, 'admin-1', selfId)).resolves.toEqual({
+      status: 'refused',
+      reason: 'self_approval',
+    });
+
+    // Every dev operation.
+    const devKey = 'DEV_AUDIT_KEY';
+    await serveSecretCrud(
+      STS_SECRET_CRUD_DEV_WRITE_PATH,
+      {
+        environment: 'dev',
+        folder: '/workloads/audit-app',
+        key: devKey,
+        value: secretValue,
+        operation: 'create',
+      },
+      staff('requester-serve'),
+      d
+    );
+    entries.push(entry('/workloads/audit-app', devKey, secretValue));
+    await serveSecretCrud(
+      STS_SECRET_CRUD_DEV_READ_PATH,
+      { environment: 'dev', folder: '/workloads/audit-app', key: devKey },
+      staff('requester-serve'),
+      d
+    );
+    await serveSecretCrud(
+      STS_SECRET_CRUD_DEV_EXPORT_PATH,
+      { environment: 'dev', folder: '/workloads/audit-app' },
+      staff('requester-serve'),
+      d
+    );
+    await serveSecretCrud(
+      STS_SECRET_CRUD_DEV_DELETE_PATH,
+      { environment: 'dev', folder: '/workloads/audit-app', key: devKey },
+      staff('requester-serve'),
+      d
+    );
+
+    const audit = await readAudit();
+    const serialized = JSON.stringify(audit);
+    expect(serialized).not.toContain(secretValue);
+    expect(serialized).not.toContain(slot.slotToken);
+    expect(serialized).not.toContain('slotToken');
+
+    const forRequest = (id: string) =>
+      audit.filter(row => row.data.attributes.requestId === id).map(row => row.type);
+    expect(forRequest(requestId)).toEqual(
+      expect.arrayContaining([
+        'ai.kilo.sts.secret_crud.request_created',
+        'ai.kilo.sts.secret_crud.approved',
+        'ai.kilo.sts.secret_crud.slot_opened',
+        'ai.kilo.sts.secret_crud.executed',
+      ])
+    );
+    const created = audit.find(
+      row =>
+        row.type === 'ai.kilo.sts.secret_crud.request_created' &&
+        row.data.attributes.requestId === requestId
+    );
+    expect(created?.data.actor).toEqual({ kind: 'user', id: 'requester-serve' });
+    expect(created?.data.attributes).toMatchObject({
+      actorSub: 'requester-serve',
+      operation: 'update',
+      targetEnvironment: 'production',
+      folder: '/workloads/audit-app',
+      key: 'AUDIT_MAIN_KEY',
+      reasonCode: 'key_rotation',
+      ticketRef: 'PR#14259',
+    });
+    const rejectedEvent = audit.find(
+      row =>
+        row.type === 'ai.kilo.sts.secret_crud.rejected' &&
+        row.data.attributes.requestId === rejectedId
+    );
+    expect(rejectedEvent?.data.attributes).toMatchObject({
+      actorSub: 'admin-1',
+      rejectedBySub: 'admin-1',
+      status: 'rejected',
+    });
+
+    const denied = audit.filter(row => row.type === 'ai.kilo.sts.secret_crud.denied');
+    // A non-staff dev read is a denied dev_read; a ledger refusal is a denied record.
+    expect(
+      audit.some(
+        row =>
+          row.type === 'ai.kilo.sts.secret_crud.dev_read' &&
+          row.data.outcome === 'denied' &&
+          row.data.attributes.refusalReason === 'not_staff' &&
+          row.data.attributes.actorSub === 'not-staff-actor'
+      )
+    ).toBe(true);
+    expect(
+      denied.some(
+        row =>
+          row.data.attributes.refusalReason === 'self_approval' &&
+          row.data.attributes.requestId === selfId
+      )
+    ).toBe(true);
+    const devEvents = audit.filter(row => row.data.attributes.key === devKey).map(row => row.type);
+    expect(devEvents).toEqual(
+      expect.arrayContaining([
+        'ai.kilo.sts.secret_crud.dev_write',
+        'ai.kilo.sts.secret_crud.dev_read',
+        'ai.kilo.sts.secret_crud.dev_delete',
+      ])
+    );
+    expect(audit.some(row => row.type === 'ai.kilo.sts.secret_crud.dev_export')).toBe(true);
+    expect(
+      audit.some(
+        row =>
+          row.type === 'ai.kilo.sts.secret_crud.dev_write' &&
+          row.data.attributes.refusalReason === 'minting_folder_blocked'
+      )
+    ).toBe(true);
   });
 });

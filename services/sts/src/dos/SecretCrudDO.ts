@@ -7,7 +7,15 @@ import {
   type SecretCrudChallengeLookupResult,
   type SecretCrudRefusalReason,
 } from '@kilocode/sts-contracts';
-import type { Env } from '../env';
+import {
+  secretCrudEvent,
+  type SecretCrudAuditAction,
+  type SecretCrudAuditRecord,
+} from '../audit/events';
+import { AuditLog, scheduleAlarmAt } from '../audit/log';
+import { RELAY_DELAY_MS } from '../constants';
+import { readConfig, type Env, type StsConfig } from '../env';
+import { errorName } from './common';
 import {
   applyApproval,
   applyClaimDelete,
@@ -46,6 +54,7 @@ type StoredRow = {
   approver1_at: number | null;
   approver2_sub: string | null;
   approver2_at: number | null;
+  rejected_by_sub: string | null;
   claim_attempt_id: string | null;
   slot_token_hash: string | null;
   slot_open_count: number;
@@ -83,6 +92,7 @@ function fromStored(row: StoredRow): SecretChangeRow {
     approver1At: row.approver1_at,
     approver2Sub: row.approver2_sub,
     approver2At: row.approver2_at,
+    rejectedBySub: row.rejected_by_sub ?? null,
     claimAttemptId: row.claim_attempt_id,
     slotTokenHash: row.slot_token_hash,
     slotOpenCount: row.slot_open_count,
@@ -107,8 +117,13 @@ function parseCursor(cursor: string | undefined): { createdAt: number; id: strin
 }
 
 export class SecretCrudDO extends DurableObject<Env> {
+  readonly #config: StsConfig;
+  readonly #audit: AuditLog;
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    this.#config = readConfig(env);
+    this.#audit = new AuditLog(ctx.storage, env.AUDIT_QUEUE);
     void ctx.blockConcurrencyWhile(async () => {
       ctx.storage.sql.exec(`
         CREATE TABLE IF NOT EXISTS secret_change_requests (
@@ -124,6 +139,7 @@ export class SecretCrudDO extends DurableObject<Env> {
           approver1_at INTEGER,
           approver2_sub TEXT,
           approver2_at INTEGER,
+          rejected_by_sub TEXT,
           claim_attempt_id TEXT,
           slot_token_hash TEXT,
           slot_open_count INTEGER NOT NULL DEFAULT 0,
@@ -149,6 +165,19 @@ export class SecretCrudDO extends DurableObject<Env> {
           jti TEXT PRIMARY KEY,
           used_at INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS audit_event (
+          seq INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+          event TEXT NOT NULL,
+          created_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS audit_watermark (
+          id INTEGER PRIMARY KEY NOT NULL,
+          relayed_seq INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS audit_prune (
+          id INTEGER PRIMARY KEY NOT NULL,
+          pruned_at INTEGER NOT NULL
+        );
 
       `);
       // Any object created before the decision was recorded with the challenge gains it
@@ -162,6 +191,11 @@ export class SecretCrudDO extends DurableObject<Env> {
       }
       try {
         ctx.storage.sql.exec(`ALTER TABLE secret_change_requests ADD COLUMN claim_attempt_id TEXT`);
+      } catch {
+        // The column already exists.
+      }
+      try {
+        ctx.storage.sql.exec(`ALTER TABLE secret_change_requests ADD COLUMN rejected_by_sub TEXT`);
       } catch {
         // The column already exists.
       }
@@ -179,14 +213,14 @@ export class SecretCrudDO extends DurableObject<Env> {
     this.ctx.storage.sql.exec(
       `INSERT INTO secret_change_requests (
          id, operation, folder, key, reason_code, ticket_ref, requester_sub, status,
-         approver1_sub, approver1_at, approver2_sub, approver2_at, claim_attempt_id, slot_token_hash,
+         approver1_sub, approver1_at, approver2_sub, approver2_at, rejected_by_sub, claim_attempt_id, slot_token_hash,
          slot_open_count, slot_expires_at, slot_consumed_at, infisical_version,
          failure_code, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          status = excluded.status, approver1_sub = excluded.approver1_sub,
          approver1_at = excluded.approver1_at, approver2_sub = excluded.approver2_sub,
-         approver2_at = excluded.approver2_at, claim_attempt_id = excluded.claim_attempt_id, slot_token_hash = excluded.slot_token_hash,
+         approver2_at = excluded.approver2_at, rejected_by_sub = excluded.rejected_by_sub, claim_attempt_id = excluded.claim_attempt_id, slot_token_hash = excluded.slot_token_hash,
          slot_open_count = excluded.slot_open_count,
          slot_expires_at = excluded.slot_expires_at, slot_consumed_at = excluded.slot_consumed_at,
          infisical_version = excluded.infisical_version, failure_code = excluded.failure_code,
@@ -203,6 +237,7 @@ export class SecretCrudDO extends DurableObject<Env> {
       row.approver1At,
       row.approver2Sub,
       row.approver2At,
+      row.rejectedBySub,
       row.claimAttemptId,
       row.slotTokenHash,
       row.slotOpenCount,
@@ -215,16 +250,109 @@ export class SecretCrudDO extends DurableObject<Env> {
     );
   }
 
-  /** Loads a row with lazy expiry applied and persisted, so no caller sees a stale slot. */
-  #load(id: string, now: number): SecretChangeRow | null {
+  /** This deployment's one secret-CRUD audit stream, relayed to WORM R2 + kilo-audit. */
+  get #stream(): string {
+    return `sts:${this.#config.environment}:secret-crud`;
+  }
+
+  /** The audit record one ledger row's transition emits: names and subjects, never a value. */
+  #rowRecord(
+    action: SecretCrudAuditAction,
+    actorSub: string,
+    row: SecretChangeRow,
+    outcome: SecretCrudAuditRecord['outcome'],
+    extra: Partial<SecretCrudAuditRecord> = {}
+  ): SecretCrudAuditRecord {
+    return {
+      action,
+      actorSub,
+      outcome,
+      requestId: row.id,
+      operation: row.operation,
+      targetEnvironment: 'production',
+      folder: row.folder,
+      key: row.key,
+      reasonCode: row.reasonCode,
+      ticketRef: row.ticketRef,
+      status: row.status,
+      ...(row.rejectedBySub === null ? {} : { rejectedBySub: row.rejectedBySub }),
+      ...extra,
+    };
+  }
+
+  /**
+   * Commits audit rows with the state change they describe: the events are validated
+   * first (a non-relayable event fails the call before anything mutates), then the
+   * mutation and the audit inserts run in one synchronous turn, and the relay alarm is
+   * armed. An audit failure therefore fails the operation closed, never after it.
+   */
+  async #commitAudit(
+    records: readonly SecretCrudAuditRecord[],
+    mutate?: () => void
+  ): Promise<void> {
+    const commit = await this.#audit.prepareAppend(
+      this.#stream,
+      records.map(record => secretCrudEvent(this.#config.environment, record))
+    );
+    mutate?.();
+    commit();
+    try {
+      await scheduleAlarmAt(this.ctx.storage, Date.now() + RELAY_DELAY_MS);
+    } catch (error) {
+      // The rows are committed; the next append or alarm relays them.
+      console.warn('sts: secret-crud relay alarm could not be set', { reason: errorName(error) });
+    }
+  }
+
+  /**
+   * One Worker-side secret-CRUD record (a dev operation, a metadata listing, or a
+   * refusal the Worker decided before reaching this ledger). The record type carries no
+   * value field, so nothing a caller passes can put a secret into the stream.
+   */
+  async recordAudit(record: SecretCrudAuditRecord): Promise<void> {
+    await this.#commitAudit([record]);
+  }
+
+  /** Relays the audit stream to AUDIT_QUEUE and prunes rows past retention. */
+  async alarm(): Promise<void> {
+    let relayFailed = false;
+    try {
+      await this.#audit.relay(this.#stream);
+    } catch (error) {
+      relayFailed = true;
+      console.warn('sts: secret-crud audit relay failed; rows stay for the next alarm', {
+        reason: errorName(error),
+      });
+    }
+    const now = Date.now();
+    this.#audit.pruneIfDue(now);
+    await scheduleAlarmAt(this.ctx.storage, this.#audit.nextAlarmAt(now, relayFailed));
+  }
+
+  /**
+   * Loads a row with lazy expiry applied, persisted, and audited, so no caller sees a
+   * stale slot and no expiry or interrupted execution leaves the stream silently.
+   */
+  async #load(id: string, now: number): Promise<SecretChangeRow | null> {
     const row = this.#get(id);
     if (row === null) return null;
     const current = expireIfStale(row, now);
-    if (current !== row) this.#save(current);
+    if (current !== row) {
+      const action = current.status === 'expired' ? 'expired' : 'failed';
+      await this.#commitAudit(
+        [
+          this.#rowRecord(action, `sts:${this.#config.environment}`, current, 'failure', {
+            actorKind: 'system',
+            ...(current.failureCode === null ? {} : { refusalReason: current.failureCode }),
+          }),
+        ],
+        () => this.#save(current)
+      );
+    }
     return current;
   }
 
-  submit(params: {
+  async submit(params: {
     id: string;
     operation: SecretChangeOperation;
     folder: string;
@@ -233,7 +361,7 @@ export class SecretCrudDO extends DurableObject<Env> {
     ticketRef: string;
     requesterSub: string;
     now: number;
-  }): CrudDoResult {
+  }): Promise<CrudDoResult> {
     const pending = this.ctx.storage.sql
       .exec<StoredRow>(
         `SELECT * FROM secret_change_requests
@@ -259,6 +387,7 @@ export class SecretCrudDO extends DurableObject<Env> {
       approver1At: null,
       approver2Sub: null,
       approver2At: null,
+      rejectedBySub: null,
       claimAttemptId: null,
       slotTokenHash: null,
       slotOpenCount: 0,
@@ -269,7 +398,10 @@ export class SecretCrudDO extends DurableObject<Env> {
       createdAt: params.now,
       updatedAt: params.now,
     };
-    this.#save(row);
+    await this.#commitAudit(
+      [this.#rowRecord('request_created', params.requesterSub, row, 'success')],
+      () => this.#save(row)
+    );
     return { ok: true, request: toView(row) };
   }
 
@@ -279,25 +411,60 @@ export class SecretCrudDO extends DurableObject<Env> {
    * spends slots on dead rows; `activeHasMore`/`activeCursor` say when more active rows
    * remain past this page instead of dropping them silently.
    */
-  list(params: { now: number; limit: number; activeCursor?: string }): {
+  async list(params: { now: number; limit: number; activeCursor?: string }): Promise<{
     requests: SecretChangeRequestView[];
     activeHasMore: boolean;
     activeCursor: string | null;
-  } {
-    this.ctx.storage.sql.exec(
-      `UPDATE secret_change_requests SET status = 'expired', slot_token_hash = NULL, updated_at = ?
-       WHERE status = 'approved_awaiting_write' AND slot_expires_at IS NOT NULL AND slot_expires_at <= ?`,
-      params.now,
-      params.now
-    );
-    this.ctx.storage.sql.exec(
-      `UPDATE secret_change_requests SET status = 'failed', slot_token_hash = NULL,
-         failure_code = 'execution_interrupted', updated_at = ?
-       WHERE status = 'executing' AND slot_expires_at IS NOT NULL AND slot_expires_at + ? <= ?`,
-      params.now,
-      15 * 60 * 1000,
-      params.now
-    );
+  }> {
+    // The rows the bulk expiry below is about to transition, read first so each one
+    // lands in the audit stream with the state change that settles it.
+    const expiring = this.ctx.storage.sql
+      .exec<StoredRow>(
+        `SELECT * FROM secret_change_requests
+         WHERE (status = 'approved_awaiting_write' AND slot_expires_at IS NOT NULL AND slot_expires_at <= ?)
+            OR (status = 'executing' AND slot_expires_at IS NOT NULL AND slot_expires_at + ? <= ?)`,
+        params.now,
+        15 * 60 * 1000,
+        params.now
+      )
+      .toArray()
+      .map(fromStored)
+      .map(row => expireIfStale(row, params.now));
+    const expire = () => {
+      this.ctx.storage.sql.exec(
+        `UPDATE secret_change_requests SET status = 'expired', slot_token_hash = NULL, updated_at = ?
+         WHERE status = 'approved_awaiting_write' AND slot_expires_at IS NOT NULL AND slot_expires_at <= ?`,
+        params.now,
+        params.now
+      );
+      this.ctx.storage.sql.exec(
+        `UPDATE secret_change_requests SET status = 'failed', slot_token_hash = NULL,
+           failure_code = 'execution_interrupted', updated_at = ?
+         WHERE status = 'executing' AND slot_expires_at IS NOT NULL AND slot_expires_at + ? <= ?`,
+        params.now,
+        15 * 60 * 1000,
+        params.now
+      );
+    };
+    if (expiring.length > 0) {
+      await this.#commitAudit(
+        expiring.map(row =>
+          this.#rowRecord(
+            row.status === 'expired' ? 'expired' : 'failed',
+            `sts:${this.#config.environment}`,
+            row,
+            'failure',
+            {
+              actorKind: 'system',
+              ...(row.failureCode === null ? {} : { refusalReason: row.failureCode }),
+            }
+          )
+        ),
+        expire
+      );
+    } else {
+      expire();
+    }
     const read = (sql: string, ...args: (string | number)[]) =>
       this.ctx.storage.sql
         .exec<StoredRow>(sql, ...args)
@@ -325,11 +492,11 @@ export class SecretCrudDO extends DurableObject<Env> {
             params.limit
           )
         : [];
+    // The bulk expiry above already settled (and audited) every stale row in storage;
+    // expireIfStale here is only a view-level re-check of the rows just read.
     const byId = new Map<string, SecretChangeRow>();
     for (const row of [...active, ...history]) {
-      const current = expireIfStale(row, params.now);
-      if (current !== row) this.#save(current);
-      byId.set(current.id, current);
+      byId.set(row.id, expireIfStale(row, params.now));
     }
     return {
       requests: [...byId.values()]
@@ -348,14 +515,14 @@ export class SecretCrudDO extends DurableObject<Env> {
    * must present back on approve/reject, so one approval action can never be replayed onto
    * another request. Only its hash is stored; re-issuing invalidates the previous nonce.
    */
-  issueChallenge(params: {
+  async issueChallenge(params: {
     requestId: string;
     approverSub: string;
     decision: 'approve' | 'reject';
     nonceHash: string;
     now: number;
-  }): CrudDoResult {
-    const row = this.#load(params.requestId, params.now);
+  }): Promise<CrudDoResult> {
+    const row = await this.#load(params.requestId, params.now);
     if (row === null) return { ok: false, reason: 'not_found' };
     if (row.status !== 'pending_approvals') return { ok: false, reason: 'request_not_pending' };
     this.ctx.storage.sql.exec(
@@ -378,12 +545,12 @@ export class SecretCrudDO extends DurableObject<Env> {
    * page (via the broker, caller `uts` only). The nonce hash identifies the challenge and
    * its approver; every other field comes from this ledger, never from the caller.
    */
-  challengeView(params: {
+  async challengeView(params: {
     requestId: string;
     nonceHash: string;
     now: number;
-  }): SecretCrudChallengeLookupResult {
-    const row = this.#load(params.requestId, params.now);
+  }): Promise<SecretCrudChallengeLookupResult> {
+    const row = await this.#load(params.requestId, params.now);
     if (row === null || row.status !== 'pending_approvals') return null;
     const challenges = this.ctx.storage.sql
       .exec<ChallengeRow>(
@@ -455,61 +622,71 @@ export class SecretCrudDO extends DurableObject<Env> {
     return null;
   }
 
-  approve(params: {
+  async approve(params: {
     requestId: string;
     approverSub: string;
     nonceHash: string;
     staffJti: string;
     now: number;
-  }): CrudDoResult {
-    const row = this.#load(params.requestId, params.now);
+  }): Promise<CrudDoResult> {
+    const row = await this.#load(params.requestId, params.now);
     if (row === null) return { ok: false, reason: 'not_found' };
     const refusal = this.#consumeChallenge({ ...params, decision: 'approve' });
     if (refusal !== null) return { ok: false, reason: refusal };
     const result = applyApproval(row, params.approverSub, params.now);
     if (!result.ok) return result;
-    this.#save(result.row);
+    await this.#commitAudit(
+      [this.#rowRecord('approved', params.approverSub, result.row, 'success')],
+      () => this.#save(result.row)
+    );
     return { ok: true, request: toView(result.row), fullyApproved: result.fullyApproved };
   }
 
-  reject(params: {
+  async reject(params: {
     requestId: string;
     approverSub: string;
     nonceHash: string;
     staffJti: string;
     now: number;
-  }): CrudDoResult {
-    const row = this.#load(params.requestId, params.now);
+  }): Promise<CrudDoResult> {
+    const row = await this.#load(params.requestId, params.now);
     if (row === null) return { ok: false, reason: 'not_found' };
     const refusal = this.#consumeChallenge({ ...params, decision: 'reject' });
     if (refusal !== null) return { ok: false, reason: refusal };
     const result = applyReject(row, params.approverSub, params.now);
     if (!result.ok) return result;
-    this.#save(result.row);
+    await this.#commitAudit(
+      [this.#rowRecord('rejected', params.approverSub, result.row, 'success')],
+      () => this.#save(result.row)
+    );
     return { ok: true, request: toView(result.row) };
   }
 
-  openSlot(params: {
+  async openSlot(params: {
     requestId: string;
     requesterSub: string;
     slotTokenHash: string;
     now: number;
-  }): CrudDoResult {
-    const row = this.#load(params.requestId, params.now);
+  }): Promise<CrudDoResult> {
+    const row = await this.#load(params.requestId, params.now);
     if (row === null) return { ok: false, reason: 'not_found' };
     const result = applyOpenSlot(row, params.requesterSub, params.slotTokenHash, params.now);
     if (!result.ok) return result;
-    this.#save(result.row);
+    // The slot token (and its hash) never enters the record: the opening alone is named.
+    await this.#commitAudit(
+      [this.#rowRecord('slot_opened', params.requesterSub, result.row, 'success')],
+      () => this.#save(result.row)
+    );
     return { ok: true, request: toView(result.row) };
   }
 
-  consumeSlot(params: {
+  async consumeSlot(params: {
     requestId: string;
     requesterSub: string;
     slotTokenHash: string;
     now: number;
-  }): CrudDoResult {
-    const row = this.#load(params.requestId, params.now);
+  }): Promise<CrudDoResult> {
+    const row = await this.#load(params.requestId, params.now);
     if (row === null) return { ok: false, reason: 'not_found' };
     const result = applyConsumeSlot(row, params.requesterSub, params.slotTokenHash, params.now);
     if (!result.ok) return result;
@@ -517,19 +694,19 @@ export class SecretCrudDO extends DurableObject<Env> {
     return { ok: true, request: toView(result.row) };
   }
 
-  claimDelete(params: {
+  async claimDelete(params: {
     requestId: string;
     requesterSub: string;
     attemptId: string;
     deadlineMs: number;
     now: number;
-  }): CrudDoResult | { ok: false; deadlineExceeded: true } {
+  }): Promise<CrudDoResult | { ok: false; deadlineExceeded: true }> {
     // ONE authoritative ledger timestamp for the deadline, the approval/slot expiry
     // check and the transition: a stale caller-supplied `now` can never claim an
     // approval this object's own clock already sees as expired.
     const now = Date.now();
     if (now >= params.deadlineMs) return { ok: false, deadlineExceeded: true };
-    const row = this.#load(params.requestId, now);
+    const row = await this.#load(params.requestId, now);
     if (row === null) return { ok: false, reason: 'not_found' };
     const result = applyClaimDelete(row, params.requesterSub, now, params.attemptId);
     if (!result.ok) return result;
@@ -541,15 +718,19 @@ export class SecretCrudDO extends DurableObject<Env> {
    * Releases a delete claim whose execution never started (its claim call timed out
    * after this object committed `executing`): only the owning attempt may release it.
    */
-  releaseDeleteClaim(params: { requestId: string; attemptId: string; now: number }): void {
-    const row = this.#load(params.requestId, params.now);
+  async releaseDeleteClaim(params: {
+    requestId: string;
+    attemptId: string;
+    now: number;
+  }): Promise<void> {
+    const row = await this.#load(params.requestId, params.now);
     if (row === null) return;
     const result = applyReleaseDeleteClaim(row, params.attemptId, params.now);
     if (result.ok) this.#save(result.row);
   }
 
-  releaseExecution(params: { requestId: string; now: number }): CrudDoResult {
-    const row = this.#load(params.requestId, params.now);
+  async releaseExecution(params: { requestId: string; now: number }): Promise<CrudDoResult> {
+    const row = await this.#load(params.requestId, params.now);
     if (row === null) return { ok: false, reason: 'not_found' };
     const result = applyReleaseExecution(row, params.now);
     if (!result.ok) return result;
@@ -558,30 +739,43 @@ export class SecretCrudDO extends DurableObject<Env> {
   }
 
   /** The target of an awaiting-write request, for the Worker's execute paths. */
-  target(params: { requestId: string; now: number }): SecretChangeRow | null {
+  async target(params: { requestId: string; now: number }): Promise<SecretChangeRow | null> {
     return this.#load(params.requestId, params.now);
   }
 
-  markExecuted(params: {
+  async markExecuted(params: {
     requestId: string;
     infisicalVersion: number | null;
     now: number;
-  }): CrudDoResult {
-    const row = this.#load(params.requestId, params.now);
+  }): Promise<CrudDoResult> {
+    const row = await this.#load(params.requestId, params.now);
     if (row === null) return { ok: false, reason: 'not_found' };
     if (row.status !== 'executing') {
       return { ok: false, reason: 'request_not_awaiting_write' };
     }
     const next = applyExecuted(row, params, params.now);
-    this.#save(next);
+    await this.#commitAudit([this.#rowRecord('executed', row.requesterSub, next, 'success')], () =>
+      this.#save(next)
+    );
     return { ok: true, request: toView(next) };
   }
 
-  markFailed(params: { requestId: string; failureCode: string; now: number }): CrudDoResult {
-    const row = this.#load(params.requestId, params.now);
+  async markFailed(params: {
+    requestId: string;
+    failureCode: string;
+    now: number;
+  }): Promise<CrudDoResult> {
+    const row = await this.#load(params.requestId, params.now);
     if (row === null) return { ok: false, reason: 'not_found' };
     const next = applyFailed(row, params.failureCode, params.now);
-    this.#save(next);
+    await this.#commitAudit(
+      [
+        this.#rowRecord('failed', row.requesterSub, next, 'failure', {
+          refusalReason: params.failureCode,
+        }),
+      ],
+      () => this.#save(next)
+    );
     return { ok: true, request: toView(next) };
   }
 }

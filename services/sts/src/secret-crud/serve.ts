@@ -51,6 +51,7 @@ import {
   valueReferencesSecret,
 } from './gates';
 import { approverRefusal, type StaffIdentity } from './staff-token';
+import type { SecretCrudAuditRecord } from '../audit/events';
 
 /**
  * Every secret-CRUD route's business logic (Step 14). The HTTP layer has already verified the
@@ -75,6 +76,7 @@ export type SecretCrudLedger = Pick<
   | 'target'
   | 'markExecuted'
   | 'markFailed'
+  | 'recordAudit'
 >;
 
 export type SecretCrudDeps = {
@@ -179,7 +181,131 @@ function randomToken(): string {
   return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
 }
 
+/** The audit name a denied record gives the route it refused. */
+const ATTEMPTED_ACTIONS: Record<SecretCrudPath, string> = {
+  [STS_SECRET_CRUD_LIST_METADATA_PATH]: 'list_metadata',
+  [STS_SECRET_CRUD_VALIDATE_CREATE_PATH]: 'validate_create',
+  [STS_SECRET_CRUD_SUBMIT_REQUEST_PATH]: 'submit_request',
+  [STS_SECRET_CRUD_LIST_REQUESTS_PATH]: 'list_requests',
+  [STS_SECRET_CRUD_APPROVE_PATH]: 'approve',
+  [STS_SECRET_CRUD_REJECT_PATH]: 'reject',
+  [STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH]: 'approval_challenge',
+  [STS_SECRET_CRUD_OPEN_SLOT_PATH]: 'open_slot',
+  [STS_SECRET_CRUD_EXECUTE_WRITE_PATH]: 'execute_write',
+  [STS_SECRET_CRUD_EXECUTE_DELETE_PATH]: 'execute_delete',
+  [STS_SECRET_CRUD_DEV_LIST_PATH]: 'dev_list',
+  [STS_SECRET_CRUD_DEV_READ_PATH]: 'dev_read',
+  [STS_SECRET_CRUD_DEV_WRITE_PATH]: 'dev_write',
+  [STS_SECRET_CRUD_DEV_DELETE_PATH]: 'dev_delete',
+  [STS_SECRET_CRUD_DEV_EXPORT_PATH]: 'dev_export',
+};
+
+/** Dev and metadata routes audit every outcome here; production transitions audit in the DO. */
+const SERVE_AUDITED_ACTIONS = new Map<SecretCrudPath, SecretCrudAuditRecord['action']>([
+  [STS_SECRET_CRUD_DEV_READ_PATH, 'dev_read'],
+  [STS_SECRET_CRUD_DEV_EXPORT_PATH, 'dev_export'],
+  [STS_SECRET_CRUD_DEV_WRITE_PATH, 'dev_write'],
+  [STS_SECRET_CRUD_DEV_DELETE_PATH, 'dev_delete'],
+  [STS_SECRET_CRUD_DEV_LIST_PATH, 'dev_list'],
+  [STS_SECRET_CRUD_LIST_METADATA_PATH, 'metadata_listed'],
+]);
+
+/** One allowlisted string field of an untrusted request body; values are never read here. */
+function bodyField(body: unknown, name: string): string | undefined {
+  if (typeof body !== 'object' || body === null) return undefined;
+  const value = (body as Record<string, unknown>)[name];
+  return typeof value === 'string' ? value : undefined;
+}
+
+/**
+ * The Worker-side half of the tamper-evident stream: every dev operation and metadata
+ * listing, and every refusal this layer or the ledger produced, lands in SecretCrudDO's
+ * AUDIT_QUEUE stream under the cryptographic staff subject. Production transitions the
+ * ledger commits are audited inside the object with the state change itself, so an ok
+ * production result is never double-counted here. A record the object refuses to store
+ * fails the call closed: no dev value leaves and no refusal answers unaudited.
+ */
+async function auditServeOutcome(
+  path: SecretCrudPath,
+  body: unknown,
+  staff: StaffIdentity,
+  deps: SecretCrudDeps,
+  result: SecretCrudResult
+): Promise<void> {
+  if (result.status === 'not_configured') return;
+  const auditedAction = SERVE_AUDITED_ACTIONS.get(path);
+  const base: SecretCrudAuditRecord = {
+    action: auditedAction ?? 'denied',
+    actorSub: staff.sub,
+    outcome:
+      result.status === 'ok' ? 'success' : result.status === 'refused' ? 'denied' : 'failure',
+    attemptedAction: ATTEMPTED_ACTIONS[path],
+    targetEnvironment:
+      auditedAction === 'metadata_listed'
+        ? 'production'
+        : auditedAction === undefined
+          ? 'production'
+          : 'dev',
+  };
+  const pick = (
+    name: 'requestId' | 'folder' | 'key' | 'operation' | 'reasonCode' | 'ticketRef'
+  ) => {
+    const value = bodyField(body, name);
+    if (value !== undefined) base[name] = value;
+  };
+  pick('requestId');
+  pick('folder');
+  pick('key');
+  pick('operation');
+  pick('reasonCode');
+  pick('ticketRef');
+  if (result.status === 'ok' && result.request !== undefined) {
+    base.requestId = result.request.id;
+    base.folder = result.request.folder;
+    base.key = result.request.key;
+    base.operation = result.request.operation;
+    base.reasonCode = result.request.reasonCode;
+    base.ticketRef = result.request.ticketRef;
+    base.status = result.request.status;
+  }
+  if (auditedAction === undefined) {
+    // Production routes: only refusals (and malformed calls) audit at this layer.
+    if (result.status !== 'refused' && result.status !== 'invalid_request') return;
+    base.refusalReason = result.status === 'refused' ? result.reason : 'invalid_request';
+    if (base.requestId !== undefined && base.folder === undefined) {
+      const target = await deps.ledger.target({
+        requestId: base.requestId,
+        now: (deps.now ?? Date.now)(),
+      });
+      if (target !== null) {
+        base.folder = target.folder;
+        base.key = target.key;
+        base.operation = target.operation;
+        base.reasonCode = target.reasonCode;
+        base.ticketRef = target.ticketRef;
+        base.status = target.status;
+      }
+    }
+  } else if (result.status === 'refused') {
+    base.refusalReason = result.reason;
+  } else if (result.status !== 'ok') {
+    base.refusalReason = result.status;
+  }
+  await deps.ledger.recordAudit(base);
+}
+
 export async function serveSecretCrud(
+  path: SecretCrudPath,
+  body: unknown,
+  staff: StaffIdentity,
+  deps: SecretCrudDeps
+): Promise<SecretCrudResult> {
+  const result = await serveSecretCrudRoutes(path, body, staff, deps);
+  await auditServeOutcome(path, body, staff, deps, result);
+  return result;
+}
+
+async function serveSecretCrudRoutes(
   path: SecretCrudPath,
   body: unknown,
   staff: StaffIdentity,

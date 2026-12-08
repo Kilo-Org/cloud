@@ -108,7 +108,7 @@ export default function AdminSecretsPage() {
         </BreadcrumbItem>
       }
     >
-      <div className="flex w-full flex-col gap-y-4">
+      <div className="ph-no-capture flex w-full flex-col gap-y-4" data-ph-no-capture>
         <h2 className="text-2xl font-bold">Secrets</h2>
         <div
           className={
@@ -183,7 +183,7 @@ function MaskedSecretTextarea(props: {
   const [show, setShow] = useState(false);
   const masked = !(props.allowReveal === true && show);
   return (
-    <div className="flex flex-col gap-1">
+    <div className="ph-no-capture flex flex-col gap-1" data-ph-no-capture>
       <textarea
         value={props.value}
         onChange={e => props.onChange(e.target.value)}
@@ -346,7 +346,7 @@ function DevTab({ onChanged }: { onChanged: () => void }) {
         </table>
       ) : null}
       {revealed !== null ? (
-        <div className="rounded-md border p-3">
+        <div className="ph-no-capture rounded-md border p-3" data-ph-no-capture>
           <p className="font-mono break-all">{revealed}</p>
           <Button size="sm" variant="outline" onClick={() => setRevealed(null)}>
             Hide
@@ -382,7 +382,10 @@ function DevTab({ onChanged }: { onChanged: () => void }) {
             </Button>
           </div>
           {exported !== null ? (
-            <pre className="rounded-md border p-3 font-mono text-xs whitespace-pre-wrap">
+            <pre
+              className="ph-no-capture rounded-md border p-3 font-mono text-xs whitespace-pre-wrap"
+              data-ph-no-capture
+            >
               {exported}
             </pre>
           ) : null}
@@ -725,7 +728,8 @@ function ProdTab({
         ) : null}
         {slotToken !== null && slotRequestId !== null ? (
           <form
-            className="flex flex-col gap-2 rounded-md border border-red-600 p-3"
+            className="ph-no-capture flex flex-col gap-2 rounded-md border border-red-600 p-3"
+            data-ph-no-capture
             onSubmit={event => {
               event.preventDefault();
               executeWrite.mutate({

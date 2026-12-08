@@ -37,14 +37,26 @@ const TabularSchema = z.looseObject({
 
 const FRESH_WATERMARK_MS = 15 * 60 * 1000;
 
-export function deleteGateApl(folder: string, key: string): string {
+/** Each STS deployment's own audit dataset: production unqualified, staging suffixed. */
+export function auditDataset(stsEnvironment: string): string {
+  return stsEnvironment === 'production' ? 'kilo-audit' : `kilo-audit-${stsEnvironment}`;
+}
+
+/** Each environment's audit-relay Worker script name, suffixed like its dataset. */
+export function relayScriptName(stsEnvironment: string): string {
+  return stsEnvironment === 'production' ? 'audit-relay' : `audit-relay-${stsEnvironment}`;
+}
+
+export function deleteGateApl(folder: string, key: string, stsEnvironment: string): string {
   return [
-    `['kilo-audit']`,
+    `['${auditDataset(stsEnvironment)}']`,
     `| where _time > ago(720h)`,
+    `| where source == 'kilo:sts:${stsEnvironment}'`,
     `| where type == 'ai.kilo.sts.bundle.delivered'`,
-    `| where tostring(column_ifexists('data.attributes.secrets', '')) contains '"${key}:'`,
-    ` or tostring(column_ifexists('data.attributes.sources', '')) contains 'ref:/shared/${key}"'`,
-    `| summarize reads = count()`,
+    `| extend named = array_concat(column_ifexists('data.attributes.secrets', dynamic([])), column_ifexists('data.attributes.sources', dynamic([])))`,
+    `| mv-expand named`,
+    `| where tostring(named) startswith '${key}:' or tostring(named) == 'ref:/shared/${key}'`,
+    `| summarize reads = dcount(id)`,
   ].join(' ');
 }
 
@@ -59,7 +71,7 @@ export function relaySignalsApl(stsEnvironment: string): string {
   return [
     `['cloudflare-logpush']`,
     `| where _time > ago(720h)`,
-    `| where ScriptName == 'audit-relay'`,
+    `| where ScriptName == '${relayScriptName(stsEnvironment)}'`,
     `| project Logs`,
     `| mv-expand Logs`,
     `| extend event = parse_json(tostring(Logs.Message[0]))`,
@@ -77,11 +89,11 @@ export function relaySignalsApl(stsEnvironment: string): string {
  * per-stream objects at sweep time. A missing field is not a zero (`toint` of an absent
  * key is null), so a sweep that could not read custody never reads as clean.
  */
-export function relaySweepApl(): string {
+export function relaySweepApl(stsEnvironment: string): string {
   return [
     `['cloudflare-logpush']`,
     `| where _time > ago(2h)`,
-    `| where ScriptName == 'audit-relay'`,
+    `| where ScriptName == '${relayScriptName(stsEnvironment)}'`,
     `| project Logs`,
     `| mv-expand Logs`,
     `| extend event = parse_json(tostring(Logs.Message[0]))`,
@@ -102,7 +114,7 @@ export function relaySweepApl(): string {
  */
 export function axiomMaxSeqApl(stsEnvironment: string): string {
   return [
-    `['kilo-audit']`,
+    `['${auditDataset(stsEnvironment)}']`,
     `| where source == 'kilo:sts:${stsEnvironment}'`,
     `| where type == 'ai.kilo.sts.bundle.delivered'`,
     `| summarize axiom_max_seq = max(toint(column_ifexists('seq', 0))) by workload = tostring(column_ifexists('data.attributes.workload', ''))`,
@@ -111,7 +123,7 @@ export function axiomMaxSeqApl(stsEnvironment: string): string {
 
 export function watermarkApl(stsEnvironment: string): string {
   return [
-    `['kilo-audit']`,
+    `['${auditDataset(stsEnvironment)}']`,
     `| where source == 'kilo:sts:${stsEnvironment}'`,
     `| where type == 'ai.kilo.sts.bundle.delivered'`,
     `| summarize latest = max(_time)`,
@@ -237,7 +249,7 @@ export async function checkAxiomZeroReads(params: {
       aplQuery(
         params.endpoint,
         params.token,
-        deleteGateApl(params.folder, params.key),
+        deleteGateApl(params.folder, params.key, params.stsEnvironment),
         window,
         fetcher,
         params.deadlineMs
@@ -258,7 +270,14 @@ export async function checkAxiomZeroReads(params: {
         fetcher,
         params.deadlineMs
       ),
-      aplQuery(params.endpoint, params.token, relaySweepApl(), window, fetcher, params.deadlineMs),
+      aplQuery(
+        params.endpoint,
+        params.token,
+        relaySweepApl(params.stsEnvironment),
+        window,
+        fetcher,
+        params.deadlineMs
+      ),
       (params.workloads?.length ?? 0) > 0
         ? aplQuery(
             params.endpoint,

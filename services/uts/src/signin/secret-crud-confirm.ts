@@ -3,13 +3,13 @@ import {
   type SecretCrudChallengeLookupRequest,
   type SecretCrudChallengeLookupResult,
 } from '@kilocode/sts-contracts';
-import { resourceOriginOf } from '@kilocode/uts-contracts';
+import { UTS_SECRET_CRUD_CONFIRM_PATH, resourceOriginOf } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { jsonResponse } from '../responses';
 import type { SignInDeps } from './deps';
 import { requestSession } from './handoff';
 import { signInChoices } from './flows';
-import { escapeHtml, page, signInPage } from './pages';
+import { escapeHtml, page, secretCrudConfirmPage, signInPage } from './pages';
 import {
   AuthenticationResponseSchema,
   challengeHashOf,
@@ -134,7 +134,13 @@ export async function handleSecretCrudConfirmPage(
   }
   const session = await requestSession(request, deps);
   if (session === null) {
-    return signInPage(signInChoices(deps.methods, request, `${url.pathname}${url.search}`));
+    // The canonical confirmation URL rebuilt from the validated ref alone, so a
+    // non-passkey sign-in returns to this page (never a caller-supplied query).
+    const returnTo = `${UTS_SECRET_CRUD_CONFIRM_PATH}?${new URLSearchParams({
+      request_id: ref.requestId,
+      nonce: ref.nonce,
+    }).toString()}`;
+    return signInPage(signInChoices(deps.methods, request, returnTo));
   }
   const canonical = await canonicalOf(deps, ref);
   if (canonical === null || canonical.approverSub !== session.accountId) {
@@ -152,7 +158,7 @@ export async function handleSecretCrudConfirmPage(
 </dl>
 <div id="secret-crud-confirm" data-request-id="${escapeHtml(ref.requestId)}" data-nonce="${escapeHtml(ref.nonce)}"></div>
 <button type="button" id="secret-crud-confirm-button" data-passkey>Confirm with passkey</button>`;
-  return page('Confirm secret change', 'secret-crud-confirm', body, 200);
+  return secretCrudConfirmPage(body, deps.config.relyingParty.rpId);
 }
 
 export async function handleSecretCrudConfirmStart(

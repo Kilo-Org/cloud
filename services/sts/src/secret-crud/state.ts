@@ -33,6 +33,8 @@ export type SecretChangeRow = {
   approver1At: number | null;
   approver2Sub: string | null;
   approver2At: number | null;
+  /** The super-admin who rejected the request; approvers alone cannot name a rejection. */
+  rejectedBySub: string | null;
   /** The delete-claim attempt that owns `executing`; only it may release a timed-out claim. */
   claimAttemptId: string | null;
   slotTokenHash: string | null;
@@ -108,7 +110,16 @@ export function applyReject(input: SecretChangeRow, approverSub: string, now: nu
   const row = expireIfStale(input, now);
   if (row.status !== 'pending_approvals') return refused('request_not_pending');
   if (approverSub === row.requesterSub) return refused('self_approval');
-  return { ok: true, row: { ...row, status: 'rejected', slotTokenHash: null, updatedAt: now } };
+  return {
+    ok: true,
+    row: {
+      ...row,
+      status: 'rejected',
+      rejectedBySub: approverSub,
+      slotTokenHash: null,
+      updatedAt: now,
+    },
+  };
 }
 
 /**
@@ -264,6 +275,7 @@ export function toView(row: SecretChangeRow): SecretChangeRequestView {
     status: row.status,
     approver1Sub: row.approver1Sub,
     approver2Sub: row.approver2Sub,
+    rejectedBySub: row.rejectedBySub,
     approvals: (row.approver1Sub === null ? 0 : 1) + (row.approver2Sub === null ? 0 : 1),
     slotExpiresAt: row.slotExpiresAt === null ? null : new Date(row.slotExpiresAt).toISOString(),
     infisicalVersion: row.infisicalVersion,

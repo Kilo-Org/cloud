@@ -56,6 +56,37 @@ describe('secret-crud confirmation page and start', () => {
     expect(html).toContain('secret-crud-confirm-button');
   });
 
+  it('renders the related-origin passkey CSP, data-rp-id, and unavailable notice', async () => {
+    const { deps } = fakeSignIn({ readSession: async () => session() });
+    deps.secretCrudChallenge = async () => CANONICAL;
+    const response = await handleSecretCrudConfirmPage(
+      new Request(`${ORIGIN}${UTS_SECRET_CRUD_CONFIRM_PATH}?${QUERY}`, {
+        headers: { Cookie: `__Host-uts_session=${COOKIE}` },
+      }),
+      deps
+    );
+    expect(response.status).toBe(200);
+    const rpId = deps.config.relyingParty.rpId;
+    expect(response.headers.get('Content-Security-Policy')).toContain(
+      `connect-src 'self' https://${rpId}/.well-known/webauthn`
+    );
+    const html = await response.text();
+    expect(html).toContain(`data-rp-id="${rpId}"`);
+    expect(html).toContain('id="passkey-unavailable"');
+  });
+
+  it('returns a non-passkey sign-in to the canonical confirmation URL', async () => {
+    const { deps } = fakeSignIn({});
+    const response = await handleSecretCrudConfirmPage(
+      new Request(`${ORIGIN}${UTS_SECRET_CRUD_CONFIRM_PATH}?${QUERY}&target=%2Fevil%2FPWN`),
+      deps
+    );
+    expect(response.status).toBe(200);
+    const html = await response.text();
+    expect(html).toContain(`/confirm/secret-crud?request_id=${REQUEST_ID}&amp;nonce=${NONCE}`);
+    expect(html).not.toContain('PWN');
+  });
+
   it('refuses when STS has no live challenge for the nonce', async () => {
     const { deps } = fakeSignIn({ readSession: async () => session() });
     deps.secretCrudChallenge = async () => null;

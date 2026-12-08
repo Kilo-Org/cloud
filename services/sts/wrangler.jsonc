@@ -62,6 +62,8 @@
     "CRUD_MANAGER_IDENTITY_ID": "",
     "SECRET_CRUD_SUPER_ADMINS": "",
     "SECRET_CRUD_STAFF": "",
+    // The delete gate queries kilo-audit + cloudflare-logpush, which live in Axiom US.
+    "AXIOM_EDGE_URL": "https://api.axiom.co/v1/query/_apl",
     // Durable Objects hold secret material, so production and staging pin them to the EU.
     "DO_JURISDICTION": "eu",
     // Emergency removal of a service-token signing key: comma list of kids (README runbook).
@@ -143,6 +145,7 @@
         "TOKEN_SIGNING_KIDS_REVOKED": "",
         "GITHUB_APP_RELAY_URL": "",
         "CF_DEPLOY_ACCOUNT_ID": "e115e769bcdd4c3d66af59d3332cb394",
+        "AXIOM_EDGE_URL": "https://api.axiom.co/v1/query/_apl",
         "DB_MIGRATION_LEASE_TARGETS": "{\"app\":{\"mode\":\"hyperdrive\",\"binding\":\"DB_MIGRATION_LEASE_APP\",\"clientHost\":\"db.xrcpuwfztrhiazsslhuu.supabase.co\",\"clientPort\":5432,\"clientDatabase\":\"postgres\",\"sslMode\":\"verify-full\"},\"uts\":{\"mode\":\"hyperdrive\",\"binding\":\"DB_MIGRATION_LEASE_UTS\",\"clientHost\":\"db.oqjbuiwoyfjesqqvumif.supabase.co\",\"clientPort\":5432,\"clientDatabase\":\"postgres\",\"sslMode\":\"verify-full\"}}",
       },
       "queues": {

@@ -1,4 +1,4 @@
-import { and, eq, gt, sql } from 'drizzle-orm';
+import { and, eq, gt, isNotNull, sql } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import { browserSessions, secretCrudConfirmations } from '../db/schema';
 import { bytes } from './identity-settlement';
@@ -23,12 +23,29 @@ export type SecretCrudConfirmationInput = {
 
 export type CreateConfirmationResult = { outcome: 'created' } | { outcome: 'no_session' };
 
+/**
+ * Only a BFF-backed browser session can redeem a confirmation code (the mint reads the
+ * session by its handle), and completion writes the handle columns under the
+ * `browser_sessions_handle_shape` CHECK (all four handle columns null, or none). A
+ * UTS-only session without a handle is therefore refused as `no_session` at both ends
+ * of the ceremony instead of failing the constraint with a 500 after the challenge is
+ * spent.
+ */
+async function sessionHasHandle(tx: UtsDb, sessionId: string): Promise<boolean> {
+  const [row] = await tx
+    .select({ handleHash: browserSessions.handleHash })
+    .from(browserSessions)
+    .where(and(eq(browserSessions.id, sessionId), isNotNull(browserSessions.handleHash)));
+  return row !== undefined;
+}
+
 export async function createSecretCrudConfirmation(
   tx: UtsDb,
   input: SecretCrudConfirmationInput
 ): Promise<CreateConfirmationResult> {
   const live = await liveBrowserSession(tx, input.sessionTokenHash);
   if (!live) return { outcome: 'no_session' };
+  if (!(await sessionHasHandle(tx, live.id))) return { outcome: 'no_session' };
   await tx.insert(secretCrudConfirmations).values({
     accountId: live.accountId,
     browserSessionId: live.id,
@@ -58,6 +75,7 @@ export async function completeSecretCrudConfirmation(
 ): Promise<CompleteConfirmationResult> {
   const live = await liveBrowserSession(tx, input.sessionTokenHash);
   if (!live) return { outcome: 'no_session' };
+  if (!(await sessionHasHandle(tx, live.id))) return { outcome: 'no_session' };
   const [row] = await tx
     .update(secretCrudConfirmations)
     .set({ status: 'confirmed', confirmationCodeHash: bytes(input.codeHash) })
@@ -80,7 +98,7 @@ export async function completeSecretCrudConfirmation(
         then ${browserSessions.handleAmr}
         else coalesce(${browserSessions.handleAmr}, ARRAY[]::uts.auth_method[]) || ARRAY['passkey']::uts.auth_method[] end`,
     })
-    .where(eq(browserSessions.id, live.id));
+    .where(and(eq(browserSessions.id, live.id), isNotNull(browserSessions.handleHash)));
   return { outcome: 'confirmed' };
 }
 

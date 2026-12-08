@@ -206,8 +206,11 @@ export const EnvVarsSchema = z.object({
     ),
   /** Axiom query token for the delete gate's 30-day zero-read proof; empty fails deletes closed. */
   AXIOM_QUERY_TOKEN: z.string().optional().default(''),
-  /** Supported Axiom edge query endpoint (the legacy `_apl` API path retires 2026-12-31). */
-  AXIOM_EDGE_URL: z.url().optional().default('https://api.eu.axiom.co/v1/query/_apl'),
+  /**
+   * Supported Axiom edge query endpoint (the legacy `_apl` API path retires 2026-12-31).
+   * US: `kilo-audit` and `cloudflare-logpush` live on api.axiom.co (audit-relay's AXIOM_URL).
+   */
+  AXIOM_EDGE_URL: z.url().optional().default('https://api.axiom.co/v1/query/_apl'),
   DO_JURISDICTION: z.enum(['eu', 'none']),
   TOKEN_SIGNING_KIDS_REVOKED: RevokedKidsSchema,
   /**

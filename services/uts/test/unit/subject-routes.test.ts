@@ -274,6 +274,7 @@ describe('admission', () => {
       operationBody({ reason: 'sign_out', actor: 'user:user-1' }),
       operationBody({ reason: 'apple_consent_revoked', actor: 'system:apple-notification' }),
       operationBody({ reason: 'workos_relink', actor: 'admin:staff-1' }),
+      operationBody({ reason: 'staff_signout', actor: 'admin:staff-1' }),
     ]) {
       expect({
         reason: allowed.reason,
@@ -281,8 +282,9 @@ describe('admission', () => {
       }).toMatchObject({ reason: allowed.reason, status: 200 });
     }
     for (const refused of [
-      operationBody({ reason: 'staff_signout', actor: 'admin:staff-1' }),
       operationBody({ reason: 'scim_mailbox_move', actor: 'system:scim' }),
+      operationBody({ reason: 'staff_signout', actor: 'user:user-1' }),
+      operationBody({ reason: 'staff_signout', actor: 'system:web' }),
       operationBody({ reason: 'sign_out', actor: 'user:user-2' }),
       operationBody({ reason: 'sign_out', actor: 'admin:staff-1' }),
       operationBody({ reason: 'sign_out', actor: 'system:web' }),
@@ -296,6 +298,17 @@ describe('admission', () => {
       });
       expect(routeDeps.published).toEqual([]);
     }
+    // An empty administrator id never reaches the guard: the actor shape rejects it first.
+    const emptyAdmin = deps();
+    expect(
+      (
+        await call(
+          post(path, operationBody({ reason: 'staff_signout', actor: 'admin:' }), scope),
+          emptyAdmin
+        )
+      ).status
+    ).toBe(400);
+    expect(emptyAdmin.published).toEqual([]);
   });
 
   it('answers a refused workload with a bare 403 and logs the scope and the workload', async () => {

@@ -11,7 +11,7 @@ import {
   type SecretCrudPath,
 } from '@kilocode/sts-contracts';
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from 'jose';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { FolderCopySchema } from '../../src/bundle/resolve';
 import { getSecretCrudStub } from '../../src/dos/stubs';
 import type { CrudEntry, ManagerEntry } from '../../src/infisical/client';
@@ -26,7 +26,8 @@ import {
   checkProductionWriteTarget,
   checkZeroPolicyRefs,
   duplicateOfShared,
-  referencedByInfisicalValue,
+  readerWorkloads,
+  valueReferencesSecret,
 } from '../../src/secret-crud/gates';
 import { serveSecretCrud, type SecretCrudDeps } from '../../src/secret-crud/serve';
 import {
@@ -66,6 +67,23 @@ const entry = (path: string, name: string, value: string): CrudEntry => ({
   value,
   updatedAt: '2026-12-01T00:00:00.000Z',
 });
+
+/** The single-environment bulk form of the reference grammar, for the grammar pins below. */
+const referencedByInfisicalValue = (
+  entries: readonly ManagerEntry[],
+  folder: string,
+  key: string,
+  environmentSlug: string
+): boolean =>
+  entries.some(candidate =>
+    valueReferencesSecret({
+      entryEnvironmentSlug: environmentSlug,
+      entry: candidate,
+      targetEnvironmentSlug: environmentSlug,
+      targetFolder: folder,
+      targetKey: key,
+    })
+  );
 
 function baseRow(overrides: Partial<SecretChangeRow> = {}): SecretChangeRow {
   return {
@@ -168,6 +186,56 @@ describe('secret-crud production gates', () => {
     expect(
       referencedByInfisicalValue(dotWorkloads, '/workloads/fly-app', 'APP_SECRET', 'staging')
     ).toBe(false);
+  });
+
+  it('cross-environment references count only in the env-qualified form', () => {
+    const target = {
+      targetEnvironmentSlug: 'production',
+      targetFolder: '/shared',
+      targetKey: 'SHARED_KEY',
+    };
+    // A dev secret expanding the production target blocks the production delete.
+    expect(
+      valueReferencesSecret({
+        entryEnvironmentSlug: 'dev',
+        entry: entry('/workloads/web', 'ALIAS', '${production.shared.SHARED_KEY}'),
+        ...target,
+      })
+    ).toBe(true);
+    // A bare name in dev names dev's own secret, not the production one.
+    expect(
+      valueReferencesSecret({
+        entryEnvironmentSlug: 'dev',
+        entry: entry('/workloads/web', 'ALIAS', '${SHARED_KEY}'),
+        ...target,
+      })
+    ).toBe(false);
+    expect(
+      valueReferencesSecret({
+        entryEnvironmentSlug: 'production',
+        entry: entry('/workloads/web', 'ALIAS', '${SHARED_KEY}'),
+        ...target,
+      })
+    ).toBe(true);
+    // The target's own value never counts as a reference to itself.
+    expect(
+      valueReferencesSecret({
+        entryEnvironmentSlug: 'production',
+        entry: entry('/shared', 'SHARED_KEY', '${SHARED_KEY}'),
+        ...target,
+      })
+    ).toBe(false);
+  });
+
+  it('the delete tail always covers the canonical owner and historical shared readers', () => {
+    // fly-app no longer declaring a key must not drop its own delivery tail.
+    expect(readerWorkloads(policies, '/workloads/fly-app')).toEqual(['fly-app']);
+    expect(readerWorkloads(policies, '/workloads/ghost')).toEqual(['ghost']);
+    // /shared: current production workloads plus historically filled ones, deduped.
+    expect(readerWorkloads(policies, '/shared', ['gone-app', 'fly-app']).sort()).toEqual([
+      'fly-app',
+      'gone-app',
+    ]);
   });
 
   it('a local-only alias key refuses a plain value, accepts only its approved reference', () => {
@@ -514,7 +582,10 @@ describe('secret-crud serve flow', () => {
     amr: ['passkey'],
   });
 
-  function deps(entries: CrudEntry[], opts: { hidden?: number } = {}): SecretCrudDeps {
+  function deps(
+    entries: CrudEntry[],
+    opts: { hidden?: number; imported?: boolean; knownWorkloads?: string[] | null } = {}
+  ): SecretCrudDeps {
     const folderRead = async (folder: string) =>
       ({
         status: 'fresh',
@@ -530,8 +601,13 @@ describe('secret-crud serve flow', () => {
         login: { issuer: 'i', audience: 'a', subject: 's' },
       },
       client: {
-        readAllForCrud: async () =>
-          ({ status: 'fresh', entries: [...entries], hidden: opts.hidden ?? 0 }) as const,
+        scanForDelete: async params =>
+          ({
+            status: 'fresh',
+            referenced: entries.some(e => params.isReference('production', e)),
+            imported: opts.imported ?? false,
+            hidden: opts.hidden ?? 0,
+          }) as const,
         readFolderForCrud: async (_env: string, folder: string) => folderRead(folder),
         listMetadataForCrud: async () =>
           ({
@@ -549,9 +625,9 @@ describe('secret-crud serve flow', () => {
           return { status: 'ok', version: 9 } as const;
         },
         deleteSecretForCrud: async () => ({ status: 'ok', version: 1 }) as const,
-        listAllImportsForCrud: async () => ({ status: 'fresh', imports: [] }) as const,
       },
       deliveryTail: async () => ({ deliveriesNamingKey: 0, unrelayed: 0, scannedAll: true }),
+      knownWorkloads: async () => opts.knownWorkloads ?? [],
       ledger: getSecretCrudStub(env, config),
       policies,
       superAdmins: ['admin-1', 'admin-2'],
@@ -858,6 +934,128 @@ describe('secret-crud serve flow', () => {
         d
       )
     ).resolves.toEqual({ status: 'refused', reason: 'axiom_unavailable' });
+  });
+
+  /** Answers both Axiom queries of the delete gate with zero reads and a fresh watermark. */
+  function stubAxiomOk(): void {
+    const tabular = (field: string, value: unknown) =>
+      JSON.stringify({
+        status: { isPartial: false },
+        tables: [{ name: '0', fields: [{ name: field }], columns: [[value]] }],
+      });
+    vi.stubGlobal('fetch', async (_url: string, init?: RequestInit) => {
+      const parsedBody: unknown = JSON.parse(typeof init?.body === 'string' ? init.body : '{}');
+      const apl =
+        typeof parsedBody === 'object' && parsedBody !== null && 'apl' in parsedBody
+          ? String(parsedBody.apl)
+          : '';
+      return new Response(
+        apl.includes('summarize reads')
+          ? tabular('reads', 0)
+          : tabular('latest', new Date(NOW - 60_000).toISOString()),
+        { status: 200 }
+      );
+    });
+  }
+
+  async function approvedDelete(d: SecretCrudDeps, folder: string, key: string): Promise<string> {
+    const submitted = await serveSecretCrud(
+      STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+      {
+        environment: 'production',
+        operation: 'delete',
+        folder,
+        key,
+        reasonCode: 'decommission',
+        ticketRef: 'PR#8',
+      },
+      staff('requester-delete'),
+      d
+    );
+    if (submitted.status !== 'ok' || submitted.request === undefined) {
+      throw new Error(`delete submit failed: ${JSON.stringify(submitted)}`);
+    }
+    await approveVia(d, 'admin-1', submitted.request.id);
+    await approveVia(d, 'admin-2', submitted.request.id);
+    return submitted.request.id;
+  }
+
+  it('delete scans, proves the 24h local tail of the canonical owner, then executes', async () => {
+    const d = deps([entry('/workloads/fly-app', 'UNDECLARED_KEY', 'stale-value')]);
+    d.axiomToken = 't';
+    const tails: Array<{ workload: string; sinceMs: number }> = [];
+    d.deliveryTail = async (workload, _key, sinceMs) => {
+      tails.push({ workload, sinceMs });
+      return { deliveriesNamingKey: 0, unrelayed: 0, scannedAll: true };
+    };
+    stubAxiomOk();
+    try {
+      const requestId = await approvedDelete(d, '/workloads/fly-app', 'UNDECLARED_KEY');
+      const result = await serveSecretCrud(
+        STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+        { requestId },
+        staff('requester-delete'),
+        d
+      );
+      expect(result.status).toBe('ok');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    // fly-app no longer declares the key, yet its own tail is still proven — over the
+    // fixed 24 h local window, not Axiom's aggregate watermark.
+    expect(tails).toEqual([{ workload: 'fly-app', sinceMs: NOW - 24 * 60 * 60 * 1000 }]);
+  });
+
+  it('a /shared delete also proves tails of workloads whose policies were removed', async () => {
+    const d = deps([entry('/shared', 'ORPHAN_KEY', 'stale-value')], {
+      knownWorkloads: ['gone-app'],
+    });
+    d.axiomToken = 't';
+    const tailed: string[] = [];
+    d.deliveryTail = async workload => {
+      tailed.push(workload);
+      return { deliveriesNamingKey: 0, unrelayed: 0, scannedAll: true };
+    };
+    stubAxiomOk();
+    try {
+      const requestId = await approvedDelete(d, '/shared', 'ORPHAN_KEY');
+      const result = await serveSecretCrud(
+        STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+        { requestId },
+        staff('requester-delete'),
+        d
+      );
+      expect(result.status).toBe('ok');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(tailed.sort()).toEqual(['fly-app', 'gone-app']);
+  });
+
+  it('delete refuses when a scanned value still references the key', async () => {
+    const entries = [
+      entry('/templates', 'TPL', '${production.workloads.fly-app.UNDECLARED_KEY}'),
+      entry('/workloads/fly-app', 'UNDECLARED_KEY', 'stale-value'),
+    ];
+    const d = deps(entries);
+    const requestId = await approvedDelete(d, '/workloads/fly-app', 'UNDECLARED_KEY');
+    await expect(
+      serveSecretCrud(STS_SECRET_CRUD_EXECUTE_DELETE_PATH, { requestId }, staff('requester-delete'), d)
+    ).resolves.toEqual({ status: 'refused', reason: 'still_referenced_in_policy' });
+  });
+
+  it('delete refuses when another folder imports the target folder', async () => {
+    const d = deps([entry('/shared', 'ORPHAN_KEY', 'stale-value')], { imported: true });
+    d.axiomToken = 't';
+    stubAxiomOk();
+    try {
+      const requestId = await approvedDelete(d, '/shared', 'ORPHAN_KEY');
+      await expect(
+        serveSecretCrud(STS_SECRET_CRUD_EXECUTE_DELETE_PATH, { requestId }, staff('requester-delete'), d)
+      ).resolves.toEqual({ status: 'refused', reason: 'imported_by_folder' });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('answers not_configured when the CRUD identity is unset', async () => {

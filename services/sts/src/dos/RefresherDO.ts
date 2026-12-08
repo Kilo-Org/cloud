@@ -59,6 +59,8 @@ type RefresherDatabase = DrizzleSqliteDODatabase<typeof schema>;
 const SEAL_KEY_NAME = 'refresher-seal-key';
 const MANAGER_GENERATION_KEY = 'manager-generation';
 const FILL_ID_PREFIX = 'manager-fill:';
+/** Historical workload index: one key per workload ever built or pushed a bundle for. */
+const KNOWN_WORKLOAD_PREFIX = 'manager-known-workload:';
 const POLICY_ALIASES_KEY = 'policy-aliases-v1';
 const PolicyAliasesSchema = z.strictObject({ hash: z.string(), aliases: z.array(z.string()) });
 type RefresherState = typeof schema.refresherState.$inferSelect;
@@ -212,6 +214,27 @@ export class RefresherDO extends DurableObject<Env> {
   }
 
   /**
+   * Every workload this object has ever claimed a bundle fill for, including workloads
+   * whose policies were since removed: the fill-id keys are never deleted, so they double
+   * as the historical workload index the secret-CRUD `/shared` delete gate scans.
+   */
+  async knownWorkloads(): Promise<string[]> {
+    const workloads = new Set<string>();
+    for (const [key] of this.ctx.storage.kv.list({ prefix: FILL_ID_PREFIX })) {
+      workloads.add(key.slice(FILL_ID_PREFIX.length));
+    }
+    for (const [key] of this.ctx.storage.kv.list({ prefix: KNOWN_WORKLOAD_PREFIX })) {
+      workloads.add(key.slice(KNOWN_WORKLOAD_PREFIX.length));
+    }
+    return [...workloads];
+  }
+
+  /** Records `workload` in the historical index; the key is never deleted. */
+  #noteKnownWorkload(workload: string): void {
+    this.ctx.storage.kv.put(`${KNOWN_WORKLOAD_PREFIX}${workload}`, 1);
+  }
+
+  /**
    * Builds one bundle for an empty bundle object. A manager copy from the current cadence is used
    * as is; otherwise this reads the manager, unless a backoff is running or, for a CI bundle, the
    * other folders are current and `/ci` failed within the last refresh interval: a refused `/ci`
@@ -220,6 +243,7 @@ export class RefresherDO extends DurableObject<Env> {
   async #buildBundle(workload: string, fillId: number): Promise<VersionedFillResult> {
     const policy = this.#policies.get(this.#config.environment, workload);
     if (policy === null) return { status: 'no_policy' };
+    this.#noteKnownWorkload(workload);
     const now = Date.now();
     const stored = await this.#storedView();
     const state = this.#state(now);
@@ -578,6 +602,7 @@ export class RefresherDO extends DurableObject<Env> {
     const deadlineAt = Date.now() + BUNDLE_OBJECT_DEADLINE_MS;
     await Promise.all(
       this.#policies.forEnvironment(this.#config.environment).map(async policy => {
+        this.#noteKnownWorkload(policy.workload);
         const bundle = await this.#bundleFor(policy, view, false);
         // A CI policy before the first `/ci` read that succeeded: its object keeps what it has.
         if (bundle === null) return;

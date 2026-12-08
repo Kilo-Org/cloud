@@ -72,9 +72,12 @@ export class AuditLog {
 
   /**
    * The local delivery tail for the secret-CRUD delete gate: deliveries naming `key`
-   * among rows Axiom may not hold yet (every unrelayed row, plus relayed rows newer than
-   * `sinceMs`). Bounded: past the row cap the scan reports `scannedAll: false` so the
-   * caller fails closed instead of trusting a partial tail.
+   * among every row past the relay watermark (unrelayed, any age) PLUS every row —
+   * relayed or not — newer than `sinceMs`. The caller passes a fixed local safety
+   * window (24 h), never an Axiom-derived watermark: queue acceptance only proves the
+   * relay accepted a batch, not that Axiom has ingested it, and the aggregate Axiom
+   * watermark is over other workloads' streams anyway. Bounded: past the row cap the
+   * scan reports `scannedAll: false` so the caller fails closed.
    */
   deliveryTail(
     key: string,

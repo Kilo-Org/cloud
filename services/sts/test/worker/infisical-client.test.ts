@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ManagerConfig } from '../../src/env';
-import { InfisicalClient } from '../../src/infisical/client';
+import { InfisicalClient, type CrudEntry } from '../../src/infisical/client';
+import { valueReferencesSecret } from '../../src/secret-crud/gates';
 import { stubOfflineNetwork } from './manager';
 
 const ACCESS_TOKEN = 'manager-access-token';
@@ -87,5 +88,156 @@ describe('InfisicalClient redirects', () => {
     expect(folder?.redirect).toBe('manual');
     expect(folder?.authorization).toBe(`Bearer ${ACCESS_TOKEN}`);
     expect(calls.every(call => call.url.origin === 'https://manager.sts-test.invalid')).toBe(true);
+  });
+});
+
+describe('InfisicalClient delete scan', () => {
+  afterEach(stubOfflineNetwork);
+
+  const TARGET = {
+    targetEnvironmentSlug: 'production',
+    targetFolder: '/shared',
+    targetKey: 'TARGET_KEY',
+  } as const;
+  const isReference = (environmentSlug: string, entry: CrudEntry) =>
+    valueReferencesSecret({
+      entryEnvironmentSlug: environmentSlug,
+      entry,
+      targetEnvironmentSlug: TARGET.targetEnvironmentSlug,
+      targetFolder: TARGET.targetFolder,
+      targetKey: TARGET.targetKey,
+    });
+
+  type Row = { secretKey: string; secretValue: string; secretValueHidden?: boolean };
+  type FakeImport = { importPath: string; slug: string; projectId: string };
+  type Shape = {
+    folders: Record<string, Record<string, string[]>>;
+    secrets?: Record<string, Record<string, Row[]>>;
+    imports?: Record<string, Record<string, FakeImport[]>>;
+    failAt?: 'folders404' | 'foldersEmpty' | 'importsEmpty' | 'secrets404';
+  };
+  const baseShape = (): Shape => ({
+    folders: {
+      production: { '/': ['shared', 'ci'], '/shared': [], '/ci': ['minting'] },
+      dev: { '/': ['workloads'], '/workloads': ['web'], '/workloads/web': [] },
+    },
+    secrets: {
+      production: { '/shared': [{ secretKey: 'TARGET_KEY', secretValue: 'v' }] },
+      dev: { '/workloads/web': [] },
+    },
+  });
+
+  function scanWith(shape: Shape) {
+    const calls = standInStep(call => {
+      const env = call.url.searchParams.get('environment') ?? '';
+      const path = call.url.searchParams.get('path') ?? call.url.searchParams.get('secretPath') ?? '';
+      if (call.url.pathname === '/api/v1/projects/project-1') {
+        return Response.json({
+          project: { environments: Object.keys(shape.folders).map(slug => ({ slug })) },
+        });
+      }
+      if (call.url.pathname === '/api/v1/folders') {
+        if (shape.failAt === 'folders404' && path === '/workloads') {
+          return Response.json({ error: 'NotFound' }, { status: 404 });
+        }
+        if (shape.failAt === 'foldersEmpty') return Response.json({});
+        const names = shape.folders[env]?.[path] ?? [];
+        return Response.json({ folders: names.map(name => ({ name })) });
+      }
+      if (call.url.pathname === '/api/v4/secrets') {
+        if (shape.failAt === 'secrets404') {
+          return Response.json({ error: 'SecretPathNotFound' }, { status: 404 });
+        }
+        const rows = (shape.secrets?.[env]?.[path] ?? []).map((row, index) => ({
+          id: `${env}:${path}:${index}`,
+          version: 1,
+          type: 'shared',
+          secretPath: path,
+          secretValueHidden: false,
+          updatedAt: '2026-12-01T00:00:00.000Z',
+          ...row,
+        }));
+        return Response.json({ secrets: rows });
+      }
+      if (call.url.pathname === '/api/v1/secret-imports') {
+        if (shape.failAt === 'importsEmpty') return Response.json({});
+        const entries = (shape.imports?.[env]?.[path] ?? []).map(entry => ({
+          importPath: entry.importPath,
+          importEnv: { slug: entry.slug, projectId: entry.projectId },
+        }));
+        return Response.json({ secretImports: entries });
+      }
+      return Response.json({ error: 'unexpected' }, { status: 500 });
+    });
+    const client = new InfisicalClient(CONFIG, async () => 'login-jwt');
+    return { calls, scan: client.scanForDelete({ ...TARGET, isReference, deadlineMs: Date.now() + 25_000 }) };
+  }
+
+  it('finds cross-environment references and imports, and never reads /ci/minting', async () => {
+    const shape = baseShape();
+    shape.secrets = {
+      production: { '/shared': [{ secretKey: 'TARGET_KEY', secretValue: 'v' }] },
+      dev: {
+        '/workloads/web': [{ secretKey: 'ALIAS', secretValue: '${production.shared.TARGET_KEY}' }],
+      },
+    };
+    shape.imports = {
+      dev: {
+        '/workloads/web': [{ importPath: '/shared/', slug: 'production', projectId: 'project-1' }],
+      },
+    };
+    const { calls, scan } = scanWith(shape);
+    await expect(scan).resolves.toEqual({
+      status: 'fresh',
+      referenced: true,
+      imported: true,
+      hidden: 0,
+    });
+    expect(calls.some(call => call.url.search.includes('minting'))).toBe(false);
+  });
+
+  it('an import from another project does not block the delete', async () => {
+    const shape = baseShape();
+    shape.imports = {
+      dev: {
+        '/workloads/web': [{ importPath: '/shared', slug: 'production', projectId: 'other' }],
+      },
+    };
+    const { scan } = scanWith(shape);
+    await expect(scan).resolves.toEqual({
+      status: 'fresh',
+      referenced: false,
+      imported: false,
+      hidden: 0,
+    });
+  });
+
+  it('counts hidden values instead of scanning them as empty', async () => {
+    const shape = baseShape();
+    shape.secrets = {
+      production: {
+        '/shared': [{ secretKey: 'OTHER', secretValue: '', secretValueHidden: true }],
+      },
+    };
+    const { scan } = scanWith(shape);
+    await expect(scan).resolves.toMatchObject({ status: 'fresh', hidden: 1 });
+  });
+
+  it.each(['folders404', 'foldersEmpty', 'importsEmpty', 'secrets404'] as const)(
+    'fails closed on %s',
+    async failAt => {
+      const shape = baseShape();
+      shape.failAt = failAt;
+      const { scan } = scanWith(shape);
+      await expect(scan).resolves.toMatchObject({ status: 'unreachable' });
+    }
+  );
+
+  it('fails closed when the shared deadline has already passed', async () => {
+    standInStep(() => Response.json({}));
+    const client = new InfisicalClient(CONFIG, async () => 'login-jwt');
+    await expect(
+      client.scanForDelete({ ...TARGET, isReference, deadlineMs: Date.now() - 1 })
+    ).resolves.toEqual({ status: 'unreachable', detail: 'manager operation deadline exceeded' });
   });
 });

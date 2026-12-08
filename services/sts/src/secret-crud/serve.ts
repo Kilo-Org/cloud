@@ -47,8 +47,8 @@ import {
   duplicateOfShared,
   gateForOperation,
   readerWorkloads,
-  referencedByInfisicalValue,
   sha256Hex,
+  valueReferencesSecret,
 } from './gates';
 import { approverRefusal, type StaffIdentity } from './staff-token';
 
@@ -81,10 +81,9 @@ export type SecretCrudDeps = {
   crud: ManagerConfig | null;
   client: Pick<
     InfisicalClient,
-    | 'readAllForCrud'
+    | 'scanForDelete'
     | 'readFolderForCrud'
     | 'listMetadataForCrud'
-    | 'listAllImportsForCrud'
     | 'writeSecretForCrud'
     | 'deleteSecretForCrud'
   > | null;
@@ -98,6 +97,12 @@ export type SecretCrudDeps = {
     key: string,
     sinceMs: number
   ) => Promise<{ deliveriesNamingKey: number; unrelayed: number; scannedAll: boolean } | null>;
+  /**
+   * Every workload this deployment has ever filled a bundle for (the refresher's fill
+   * index), so a `/shared` delete also proves the tails of workloads whose policies were
+   * removed. Null refuses the delete.
+   */
+  knownWorkloads: () => Promise<string[] | null>;
   policies: readonly Policy[];
   superAdmins: readonly string[];
   /** Staff allowlist (`SECRET_CRUD_STAFF`); super-admins are staff too. Fail closed when empty. */
@@ -110,6 +115,14 @@ export type SecretCrudDeps = {
 };
 
 const DEV_ENVIRONMENT_SLUG = 'dev';
+/** The delete scan's whole Infisical budget; the BFF allows the delete route 35 s end to end. */
+const DELETE_SCAN_DEADLINE_MS = 25_000;
+/**
+ * How far back the local BundleDO tail reaches regardless of Axiom's watermark: queue
+ * acceptance is not Axiom ingestion, so relayed rows inside this window are re-scanned
+ * locally instead of trusting that Axiom already holds them.
+ */
+const LOCAL_DELIVERY_TAIL_WINDOW_MS = 24 * 60 * 60 * 1000;
 const UNAVAILABLE: SecretCrudResult = { status: 'unavailable', retryAfterSeconds: 30 };
 const INVALID: SecretCrudResult = { status: 'invalid_request' };
 
@@ -387,8 +400,22 @@ export async function serveSecretCrud(
         };
         const refs = checkZeroPolicyRefs(deps.policies, target.folder, target.key);
         if (!refs.ok) return release(refused(refs.reason));
-        const read = await client.readAllForCrud(prodSlug);
-        if (read.status !== 'fresh') {
+        // One streamed pass over every Infisical environment under a single deadline:
+        // references and imports pointing at the target can sit outside production.
+        const scan = await client.scanForDelete({
+          targetEnvironmentSlug: prodSlug,
+          targetFolder: target.folder,
+          deadlineMs: now() + DELETE_SCAN_DEADLINE_MS,
+          isReference: (environmentSlug, entry) =>
+            valueReferencesSecret({
+              entryEnvironmentSlug: environmentSlug,
+              entry,
+              targetEnvironmentSlug: prodSlug,
+              targetFolder: target.folder,
+              targetKey: target.key,
+            }),
+        });
+        if (scan.status !== 'fresh') {
           await deps.ledger.markFailed({
             requestId: parsed.data.requestId,
             failureCode: 'infisical_unavailable',
@@ -396,10 +423,8 @@ export async function serveSecretCrud(
           });
           return UNAVAILABLE;
         }
-        if (read.hidden > 0) return release(refused('incomplete_visibility'));
-        if (referencedByInfisicalValue(read.entries, target.folder, target.key, prodSlug)) {
-          return release(refused('still_referenced_in_policy'));
-        }
+        if (scan.hidden > 0) return release(refused('incomplete_visibility'));
+        if (scan.referenced) return release(refused('still_referenced_in_policy'));
         const axiom = await checkAxiomZeroReads({
           endpoint: deps.axiomEdgeUrl,
           token: deps.axiomToken,
@@ -409,15 +434,16 @@ export async function serveSecretCrud(
           now: now(),
         });
         if (!axiom.ok) return release(refused(axiom.reason));
-        const imports = await client.listAllImportsForCrud(prodSlug, read.folders ?? []);
-        if (imports.status !== 'fresh') return release(UNAVAILABLE);
-        if (imports.imports.some(entry => entry.importPath.replace(/\/+$/, '') === target.folder)) {
-          return release(refused('imported_by_folder'));
-        }
-        // Per-workload local tail: Axiom covers relayed history; each reader workload's own
-        // BundleDO audit stream covers what the relay/Axiom may not hold yet.
-        const tailSinceMs = axiom.watermarkMs - 60_000;
-        for (const workload of readerWorkloads(deps.policies, target.folder, target.key)) {
+        if (scan.imported) return release(refused('imported_by_folder'));
+        // Per-workload local tail: Axiom proves the relayed 720 h history; each reader
+        // workload's own BundleDO audit stream re-proves everything unrelayed plus the
+        // last 24 h of relayed rows, because queue acceptance is not Axiom ingestion and
+        // the aggregate Axiom watermark says nothing about this workload's rows. A
+        // `/shared` delete also covers workloads whose policies were since removed.
+        const historical = target.folder === '/shared' ? await deps.knownWorkloads() : [];
+        if (historical === null) return release(refused('axiom_unavailable'));
+        const tailSinceMs = now() - LOCAL_DELIVERY_TAIL_WINDOW_MS;
+        for (const workload of readerWorkloads(deps.policies, target.folder, historical)) {
           const tail = await deps.deliveryTail(workload, target.key, tailSinceMs);
           if (tail === null || !tail.scannedAll) return release(refused('axiom_unavailable'));
           if (tail.deliveriesNamingKey > 0) return release(refused('recent_reads_in_axiom'));

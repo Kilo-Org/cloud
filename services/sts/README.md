@@ -2891,22 +2891,30 @@ STS is the only side that talks to Infisical EU and the only side that decides i
   that exact (request, approver) pair and the staff token's `jti`, so an approval cannot be
   replayed onto another request. The decision token itself carries a UTS-signed
   `decision_binding` claim (`{action, request_id, nonce}`) under the step-up-gated
-  `sts:secret-crud.approve` scope, which STS checks against that same challenge. Bound
-  trust assumption, exactly: UTS signs the binding the authenticated `kilo-web` BFF
-  presents at the per-session mint — the passkey ceremony itself gates the mint (a fresh
-  passkey `auth_time` on the session), it does not display the binding to the approver.
-  So a compromised BFF could only bind a decision the approver could legitimately make,
-  only inside that approver's fresh-passkey window, and only once per STS-issued nonce
-  and token `jti`; it can never forge the approver, the freshness, or a second use. The second approval opens a single-use blind-write slot of
+  `sts:secret-crud.approve` scope, which STS checks against that same challenge. The
+  binding is established on the UTS origin, outside the web app entirely: the approver
+  follows the challenge link to UTS's own confirmation page, which displays the exact
+  decision, request and target and runs a fresh WebAuthn passkey ceremony against a
+  stored single-use confirmation record (`uts.secret_crud_confirmations`), then returns
+  a one-time confirmation code. Only redeeming that code at the browser-session mint
+  produces the approve-scope token, and its binding is copied from the consumed record —
+  a caller-supplied binding at the mint is refused outright. A compromised BFF therefore
+  cannot choose or alter the decision an approver confirms. The second approval opens a single-use blind-write slot of
   15 minutes, bound to the requester; only the slot token's SHA-256 is stored, and claiming
   the slot (or a delete) moves the row to `executing` before any Infisical call. The
   requester pastes the value once in the admin page; it transits the BFF in memory, is
   written to Infisical here, and only the new Infisical version is kept — no hash of the
   value is stored or returned. There is no production
   value-read route anywhere. A delete executes only after re-verifying zero references in the
-  live compiled production policies and Infisical `${...}` values, plus a server-side Axiom
+  live compiled production policies; a streamed scan of every Infisical environment in
+  the project (env-qualified and same-environment `${...}` value references plus folder
+  imports of the target, under one shared 25 s deadline, plaintext held for at most one
+  folder batch at a time); a server-side Axiom
   query proving zero deliveries of the key in 720 h (`AXIOM_QUERY_TOKEN`; absent or unreachable
-  fails deletes closed). Create/Update re-checks that the key is declared in the effective
+  fails deletes closed); and each reader workload's local BundleDO delivery tail — every
+  unrelayed row plus the last 24 h of relayed rows, never skipped on Axiom's aggregate
+  watermark — with the canonical folder owner always included and, for `/shared`, every
+  historically filled workload included. Create/Update re-checks that the key is declared in the effective
   production policy of the folder's canonical owner (`/workloads/<w>`, `/shared`, `/ci/<w>`)
   and compares the candidate's blind hash against `/shared` in memory
   (`duplicate_of_shared` unless acknowledged). `/ci/minting` is hard-blocked in code on every

@@ -86,35 +86,47 @@ export function checkZeroPolicyRefs(
 }
 
 /**
- * Delete gate, Infisical half: no other secret value references this key in any form the
- * bundle resolver or Infisical itself expands — the resolver's whole-value
- * `${<envSlug>.shared.KEY}` form, plus bare `${KEY}` and path forms. Any mention counts:
- * deletion must be safe even where a reference would currently be refused at serve time.
+ * Whether one stored secret value references the delete target in any form the bundle
+ * resolver or Infisical itself expands. The env-qualified form
+ * `${<targetEnv>.<folder>.<key>}` counts from an entry in ANY environment (a cross-env
+ * reference into the target). The bare forms (`${<key>}`, `${<folder>/<key>}`) name a
+ * secret of the entry's own environment, so they count only when the entry sits in the
+ * target environment. Any mention counts: deletion must be safe even where a reference
+ * would currently be refused at serve time.
  */
-export function referencedByInfisicalValue(
-  entries: readonly ManagerEntry[],
-  folder: string,
-  key: string,
-  environmentSlug: string
-): boolean {
-  const slashNeedles = [`\${${key}}`, `\${${folder}/${key}}`, `\${${folder}.${key}}`];
-  for (const entry of entries) {
-    if (entry.path === folder && entry.name === key) continue;
-    if (!entry.value.includes('${')) continue;
-    if (slashNeedles.some(needle => entry.value.includes(needle))) return true;
-    for (const match of entry.value.matchAll(/\$\{([^}]*)\}/g)) {
-      const token = match[1];
-      if (token === key) return true;
-      if (!token.startsWith(`${environmentSlug}.`)) continue;
-      const segments = token.slice(environmentSlug.length + 1).split('.');
-      if (segments.length < 2) continue;
-      const referencedKey = segments[segments.length - 1];
-      const referencedFolder = `/${segments.slice(0, -1).join('/')}`;
-      if (referencedKey === key && referencedFolder === folder) return true;
-    }
+export function valueReferencesSecret(params: {
+  entryEnvironmentSlug: string;
+  entry: ManagerEntry;
+  targetEnvironmentSlug: string;
+  targetFolder: string;
+  targetKey: string;
+}): boolean {
+  const { entryEnvironmentSlug, entry, targetEnvironmentSlug, targetFolder, targetKey } = params;
+  if (
+    entryEnvironmentSlug === targetEnvironmentSlug &&
+    entry.path === targetFolder &&
+    entry.name === targetKey
+  ) {
+    return false;
+  }
+  if (!entry.value.includes('${')) return false;
+  if (entryEnvironmentSlug === targetEnvironmentSlug) {
+    const needles = [`\${${targetKey}}`, `\${${targetFolder}/${targetKey}}`, `\${${targetFolder}.${targetKey}}`];
+    if (needles.some(needle => entry.value.includes(needle))) return true;
+  }
+  for (const match of entry.value.matchAll(/\$\{([^}]*)\}/g)) {
+    const token = match[1];
+    if (entryEnvironmentSlug === targetEnvironmentSlug && token === targetKey) return true;
+    if (!token.startsWith(`${targetEnvironmentSlug}.`)) continue;
+    const segments = token.slice(targetEnvironmentSlug.length + 1).split('.');
+    if (segments.length < 2) continue;
+    const referencedKey = segments[segments.length - 1];
+    const referencedFolder = `/${segments.slice(0, -1).join('/')}`;
+    if (referencedKey === targetKey && referencedFolder === targetFolder) return true;
   }
   return false;
 }
+
 
 /**
  * Production write-value validation against the bundle resolver's reference rules
@@ -177,16 +189,24 @@ export async function duplicateOfShared(
   return null;
 }
 
-/** Every workload whose effective production policy can read `(folder, key)` today. */
+/**
+ * Every workload whose BundleDO delivery tail a delete of `(folder, key)` must prove
+ * quiet. The canonical owner is ALWAYS included for an own-folder target, even after its
+ * policy stopped declaring the key — yesterday's bundles are exactly what the tail must
+ * cover. For `/shared`, every effective production workload plus every historically
+ * filled workload (policies since removed), so a removed policy's tail is never skipped.
+ */
 export function readerWorkloads(
   policies: readonly Policy[],
   folder: string,
-  key: string
+  historicalWorkloads: readonly string[] = []
 ): string[] {
   const effective = productionPolicies(policies);
-  if (folder === '/shared') return effective.map(policy => policy.workload);
+  if (folder === '/shared') {
+    return [...new Set([...effective.map(policy => policy.workload), ...historicalWorkloads])];
+  }
   const owner = folderOwner(effective, folder);
-  if (owner !== undefined) return declares(owner, key) ? [owner.workload] : [];
+  if (owner !== undefined) return [owner.workload];
   // No current owner: the folder segment is still the only workload that could have read it.
   const segment = folder.split('/').filter(Boolean)[1];
   return segment === undefined ? [] : [segment];

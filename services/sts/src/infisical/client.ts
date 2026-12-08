@@ -49,21 +49,45 @@ export type FolderRead =
 export type CrudEntry = ManagerEntry & { updatedAt: string | null };
 
 export type CrudFolderRead =
-  | { status: 'fresh'; entries: CrudEntry[]; hidden: number; folders?: string[] }
+  | { status: 'fresh'; entries: CrudEntry[]; hidden: number }
   | { status: 'unreachable'; detail: string };
 
-export type CrudImportsRead =
-  | { status: 'fresh'; imports: { folder: string; importPath: string }[] }
+export type CrudEnvironmentsRead =
+  | { status: 'fresh'; environments: string[] }
+  | { status: 'unreachable'; detail: string };
+
+/**
+ * The delete gate's streamed cross-environment scan result. `referenced` is the caller's
+ * per-entry predicate verdict; `imported` is true when any folder, in any environment,
+ * imports secrets from `(targetEnvironment, targetFolder)` of this project.
+ */
+export type CrudDeleteScanRead =
+  | { status: 'fresh'; referenced: boolean; imported: boolean; hidden: number }
   | { status: 'unreachable'; detail: string };
 
 const FolderListResponseSchema = z.looseObject({
   folders: z.array(z.looseObject({ name: z.string().min(1) })),
 });
 
-const SecretImportsResponseSchema = z.looseObject({
-  secretImports: z.array(z.looseObject({ importPath: z.string() })).optional(),
-  imports: z.array(z.looseObject({ importPath: z.string() })).optional(),
+const ProjectResponseSchema = z.looseObject({
+  project: z.looseObject({
+    environments: z.array(z.looseObject({ slug: z.string().min(1) })),
+  }),
 });
+
+const SecretImportsResponseSchema = z.looseObject({
+  secretImports: z.array(
+    z.looseObject({
+      importPath: z.string(),
+      importEnv: z.looseObject({
+        slug: z.string().min(1),
+        projectId: z.string().min(1),
+      }),
+    })
+  ),
+});
+
+type SecretImport = { importPath: string; importEnvSlug: string; importProjectId: string };
 
 const CRUD_MAX_FOLDERS = 512;
 const CRUD_MAX_FOLDER_DEPTH = 20;
@@ -181,7 +205,19 @@ function unreachableFor(response: Response, action: string): ManagerUnreachableE
   );
 }
 
-async function managerFetch(input: URL | string, init: RequestInit): Promise<Response> {
+/**
+ * One manager request. Without `deadlineMs` it is bounded by `MANAGER_FETCH_TIMEOUT_MS`;
+ * with one, by whichever comes first, and an already-passed deadline fails without a fetch.
+ */
+async function managerFetch(
+  input: URL | string,
+  init: RequestInit,
+  deadlineMs?: number
+): Promise<Response> {
+  const remainingMs = deadlineMs === undefined ? Number.POSITIVE_INFINITY : deadlineMs - Date.now();
+  if (remainingMs <= 0) {
+    throw new ManagerUnreachableError('manager operation deadline exceeded', null);
+  }
   try {
     // Workerd rejects `redirect: 'error'` ("Invalid redirect value") before sending. `manual` is the
     // strongest mode it has: a redirect arrives as a 3xx answer, which every caller refuses as a
@@ -189,9 +225,10 @@ async function managerFetch(input: URL | string, init: RequestInit): Promise<Res
     return await fetch(input, {
       ...init,
       redirect: 'manual',
-      signal: AbortSignal.timeout(MANAGER_FETCH_TIMEOUT_MS),
+      signal: AbortSignal.timeout(Math.min(MANAGER_FETCH_TIMEOUT_MS, remainingMs)),
     });
   } catch (error) {
+    if (error instanceof ManagerUnreachableError) throw error;
     const timedOut = error instanceof Error && error.name === 'TimeoutError';
     throw new ManagerUnreachableError(
       timedOut ? 'manager request timed out' : 'manager request failed',
@@ -297,78 +334,140 @@ export class InfisicalClient {
   }
 
   /**
-   * Reads the full in-scope CRUD inventory of one environment: every folder from `/`
-   * recursively (templates outside the canonical roots included), with `/ci/minting`
-   * filtered out as on every non-minting read. A denied or truncated enumeration surfaces
-   * as `unreachable`/`hidden`, never a partial success. CRUD-only path: capped bodies,
-   * `updatedAt` projection, and no contact with the snapshot entry shape `performRead` seals.
+   * Every environment slug of the CRUD project (`GET /api/v1/projects/{id}`). The delete
+   * scan refuses to run without this list: a reference or import pointing INTO the target
+   * can sit in any environment, so an environment the scan cannot name is one it cannot
+   * clear.
    */
-  async readAllForCrud(environmentSlug: string): Promise<CrudFolderRead> {
-    const folders = await this.enumerateFolders(environmentSlug);
-    if (folders.status !== 'fresh') return folders;
-    const entries: CrudEntry[] = [];
-    let hidden = 0;
-    for (let at = 0; at < folders.folders.length; at += CRUD_FOLDER_CONCURRENCY) {
-      const batch = folders.folders.slice(at, at + CRUD_FOLDER_CONCURRENCY);
-      const reads = await Promise.all(
-        batch.map(folder => this.performCrudRead(folder, false, environmentSlug, true))
+  async listProjectEnvironmentsForCrud(deadlineMs?: number): Promise<CrudEnvironmentsRead> {
+    try {
+      const token = await this.login();
+      const response = await managerFetch(
+        `${this.config.baseUrl}/api/v1/projects/${encodeURIComponent(this.config.projectId)}`,
+        { headers: { authorization: `Bearer ${token}` } },
+        deadlineMs
       );
-      for (const read of reads) {
-        if (read.status !== 'fresh') return read;
-        entries.push(...read.entries);
-        hidden += read.hidden;
+      if (response.status === 401 || response.status === 403) this.token = null;
+      if (!response.ok) {
+        return {
+          status: 'unreachable',
+          detail: `manager project read failed with status ${response.status}`,
+        };
       }
+      const parsed = ProjectResponseSchema.safeParse(
+        await readCappedJson(response, CRUD_METADATA_MAX_BYTES)
+      );
+      if (!parsed.success) {
+        return { status: 'unreachable', detail: 'manager project read response did not match' };
+      }
+      const environments = [...new Set(parsed.data.project.environments.map(env => env.slug))];
+      if (environments.length === 0) {
+        return { status: 'unreachable', detail: 'manager project lists no environments' };
+      }
+      return { status: 'fresh', environments };
+    } catch (error) {
+      if (error instanceof ManagerUnreachableError) {
+        return { status: 'unreachable', detail: error.detail };
+      }
+      throw error;
     }
-    return { status: 'fresh', entries, hidden, folders: folders.folders };
   }
 
   /**
-   * Every folder import across the enumerated non-minting folders. Any folder whose
-   * imports cannot be listed fails the whole read closed.
+   * The delete gate's Infisical scan, streamed: EVERY project environment is enumerated
+   * and read folder-batch by folder-batch under one shared `deadlineMs`; each batch is
+   * judged by `isReference` (and its imports against the target) and its plaintext dropped
+   * before the next batch is fetched, so the values of at most one batch are ever held.
+   * Any unreadable environment, folder or import list — including a folder that vanishes
+   * mid-scan — fails the whole scan closed. `/ci/minting` is never enumerated or read.
    */
-  async listAllImportsForCrud(
-    environmentSlug: string,
-    folders: readonly string[]
-  ): Promise<CrudImportsRead> {
-    const imports: { folder: string; importPath: string }[] = [];
-    for (let at = 0; at < folders.length; at += CRUD_FOLDER_CONCURRENCY) {
-      const batch = folders.slice(at, at + CRUD_FOLDER_CONCURRENCY);
-      const reads = await Promise.all(
-        batch.map(async folder => ({
-          folder,
-          read: await this.listImports(environmentSlug, folder),
-        }))
-      );
-      for (const { folder, read } of reads) {
-        if (read === null) {
-          return { status: 'unreachable', detail: 'manager secret-imports read failed' };
+  async scanForDelete(params: {
+    targetEnvironmentSlug: string;
+    targetFolder: string;
+    isReference: (environmentSlug: string, entry: CrudEntry) => boolean;
+    deadlineMs: number;
+  }): Promise<CrudDeleteScanRead> {
+    const environments = await this.listProjectEnvironmentsForCrud(params.deadlineMs);
+    if (environments.status !== 'fresh') return environments;
+    if (!environments.environments.includes(params.targetEnvironmentSlug)) {
+      return {
+        status: 'unreachable',
+        detail: 'manager project does not list the target environment',
+      };
+    }
+    let referenced = false;
+    let imported = false;
+    let hidden = 0;
+    for (const environmentSlug of environments.environments) {
+      const folders = await this.enumerateFolders(environmentSlug, params.deadlineMs);
+      if (folders.status !== 'fresh') return folders;
+      for (let at = 0; at < folders.folders.length; at += CRUD_FOLDER_CONCURRENCY) {
+        const batch = folders.folders.slice(at, at + CRUD_FOLDER_CONCURRENCY);
+        const results = await Promise.all(
+          batch.map(async folder => ({
+            read: await this.performCrudRead({
+              folder,
+              recursive: false,
+              environmentSlug,
+              viewValues: true,
+              deadlineMs: params.deadlineMs,
+              missingFolder: 'fail',
+            }),
+            imports: await this.listImports(environmentSlug, folder, params.deadlineMs),
+          }))
+        );
+        for (const { read, imports } of results) {
+          if (read.status !== 'fresh') return read;
+          if (imports === null) {
+            return { status: 'unreachable', detail: 'manager secret-imports read failed' };
+          }
+          hidden += read.hidden;
+          for (const entry of read.entries) {
+            if (params.isReference(environmentSlug, entry)) referenced = true;
+          }
+          for (const entry of imports) {
+            if (
+              entry.importEnvSlug === params.targetEnvironmentSlug &&
+              entry.importProjectId === this.config.projectId &&
+              entry.importPath.replace(/(.)\/+$/, '$1') === params.targetFolder
+            ) {
+              imported = true;
+            }
+          }
         }
-        for (const importPath of read) imports.push({ folder, importPath });
+        // `results` (the only batch whose plaintext is in memory) goes out of scope here.
       }
     }
-    return { status: 'fresh', imports };
+    return { status: 'fresh', referenced, imported, hidden };
   }
 
-  private async listImports(environmentSlug: string, folder: string): Promise<string[] | null> {
+  private async listImports(
+    environmentSlug: string,
+    folder: string,
+    deadlineMs?: number
+  ): Promise<SecretImport[] | null> {
     try {
       const token = await this.login();
       const url = new URL(`${this.config.baseUrl}/api/v1/secret-imports`);
       url.searchParams.set('workspaceId', this.config.projectId);
       url.searchParams.set('environment', environmentSlug);
       url.searchParams.set('path', folder);
-      const response = await managerFetch(url, {
-        headers: { authorization: `Bearer ${token}` },
-      });
-      if (response.status === 404) return [];
+      const response = await managerFetch(
+        url,
+        { headers: { authorization: `Bearer ${token}` } },
+        deadlineMs
+      );
       if (response.status === 401 || response.status === 403) this.token = null;
       if (!response.ok) return null;
       const parsed = SecretImportsResponseSchema.safeParse(
         await readCappedJson(response, CRUD_METADATA_MAX_BYTES)
       );
       if (!parsed.success) return null;
-      return [...(parsed.data.secretImports ?? []), ...(parsed.data.imports ?? [])].map(
-        entry => entry.importPath
-      );
+      return parsed.data.secretImports.map(entry => ({
+        importPath: entry.importPath,
+        importEnvSlug: entry.importEnv.slug,
+        importProjectId: entry.importEnv.projectId,
+      }));
     } catch {
       return null;
     }
@@ -380,46 +479,63 @@ export class InfisicalClient {
    * beyond the manager's own ceiling, an oversized tree, or any listing failure refuses.
    */
   private async enumerateFolders(
-    environmentSlug: string
+    environmentSlug: string,
+    deadlineMs?: number
   ): Promise<{ status: 'fresh'; folders: string[] } | { status: 'unreachable'; detail: string }> {
-    const folders: string[] = [];
-    const queue: string[] = ['/'];
-    const seen = new Set<string>(queue);
-    while (queue.length > 0) {
-      const folder = queue.shift() as string;
-      folders.push(folder);
-      if (folders.length > CRUD_MAX_FOLDERS) {
-        return { status: 'unreachable', detail: 'manager folder tree too large' };
-      }
-      const children = await this.listSubfolders(environmentSlug, folder);
-      if (children === null) {
-        return { status: 'unreachable', detail: 'manager folder list failed' };
-      }
-      for (const name of children) {
-        const child = folder === '/' ? `/${name}` : `${folder}/${name}`;
-        if (child === MINTING_FOLDER || child.startsWith(`${MINTING_FOLDER}/`)) continue;
-        if (seen.has(child)) continue;
-        if (child.split('/').filter(Boolean).length > CRUD_MAX_FOLDER_DEPTH) {
-          return { status: 'unreachable', detail: 'manager folder tree too deep' };
+    const folders: string[] = ['/'];
+    const seen = new Set<string>(folders);
+    let frontier: string[] = ['/'];
+    while (frontier.length > 0) {
+      const next: string[] = [];
+      for (let at = 0; at < frontier.length; at += CRUD_FOLDER_CONCURRENCY) {
+        const batch = frontier.slice(at, at + CRUD_FOLDER_CONCURRENCY);
+        const listings = await Promise.all(
+          batch.map(async folder => ({
+            folder,
+            children: await this.listSubfolders(environmentSlug, folder, deadlineMs),
+          }))
+        );
+        for (const { folder, children } of listings) {
+          if (children === null) {
+            return { status: 'unreachable', detail: 'manager folder list failed' };
+          }
+          for (const name of children) {
+            const child = folder === '/' ? `/${name}` : `${folder}/${name}`;
+            if (child === MINTING_FOLDER || child.startsWith(`${MINTING_FOLDER}/`)) continue;
+            if (seen.has(child)) continue;
+            if (child.split('/').filter(Boolean).length > CRUD_MAX_FOLDER_DEPTH) {
+              return { status: 'unreachable', detail: 'manager folder tree too deep' };
+            }
+            seen.add(child);
+            folders.push(child);
+            if (folders.length > CRUD_MAX_FOLDERS) {
+              return { status: 'unreachable', detail: 'manager folder tree too large' };
+            }
+            next.push(child);
+          }
         }
-        seen.add(child);
-        queue.push(child);
       }
+      frontier = next;
     }
     return { status: 'fresh', folders };
   }
 
-  private async listSubfolders(environmentSlug: string, folder: string): Promise<string[] | null> {
+  private async listSubfolders(
+    environmentSlug: string,
+    folder: string,
+    deadlineMs?: number
+  ): Promise<string[] | null> {
     try {
       const token = await this.login();
       const url = new URL(`${this.config.baseUrl}/api/v1/folders`);
       url.searchParams.set('workspaceId', this.config.projectId);
       url.searchParams.set('environment', environmentSlug);
       url.searchParams.set('path', folder);
-      const response = await managerFetch(url, {
-        headers: { authorization: `Bearer ${token}` },
-      });
-      if (response.status === 404) return [];
+      const response = await managerFetch(
+        url,
+        { headers: { authorization: `Bearer ${token}` } },
+        deadlineMs
+      );
       if (response.status === 401 || response.status === 403) this.token = null;
       if (!response.ok) return null;
       const parsed = FolderListResponseSchema.safeParse(
@@ -433,7 +549,7 @@ export class InfisicalClient {
 
   /** Reads one folder's own rows (no recursion) for a single-target CRUD route. */
   async readFolderForCrud(environmentSlug: string, folder: string): Promise<CrudFolderRead> {
-    return this.performCrudRead(folder, false, environmentSlug, true);
+    return this.performCrudRead({ folder, recursive: false, environmentSlug, viewValues: true });
   }
 
   /** Metadata-only inventory: values are never fetched (`viewSecretValue=false`). */
@@ -445,7 +561,9 @@ export class InfisicalClient {
     for (let at = 0; at < folders.folders.length; at += CRUD_FOLDER_CONCURRENCY) {
       const batch = folders.folders.slice(at, at + CRUD_FOLDER_CONCURRENCY);
       const reads = await Promise.all(
-        batch.map(folder => this.performCrudRead(folder, false, environmentSlug, false))
+        batch.map(folder =>
+          this.performCrudRead({ folder, recursive: false, environmentSlug, viewValues: false })
+        )
       );
       for (const read of reads) {
         if (read.status !== 'fresh') return read;
@@ -463,12 +581,20 @@ export class InfisicalClient {
     return { status: 'fresh', secrets, hidden };
   }
 
-  private async performCrudRead(
-    folder: string,
-    recursive: boolean,
-    environmentSlug: string,
-    viewValues: boolean
-  ): Promise<CrudFolderRead> {
+  private async performCrudRead(params: {
+    folder: string;
+    recursive: boolean;
+    environmentSlug: string;
+    viewValues: boolean;
+    deadlineMs?: number;
+    /**
+     * `empty` (single-target reads): a validated `SecretPathNotFound` 404 is an empty
+     * folder. `fail` (the delete scan): the folder was just enumerated, so any 404 means
+     * it vanished mid-scan and the scan must not be trusted.
+     */
+    missingFolder?: 'empty' | 'fail';
+  }): Promise<CrudFolderRead> {
+    const { folder, recursive, environmentSlug, viewValues } = params;
     try {
       const token = await this.login();
       const url = new URL(`${this.config.baseUrl}/api/v4/secrets`);
@@ -479,15 +605,19 @@ export class InfisicalClient {
       url.searchParams.set('expandSecretReferences', 'false');
       url.searchParams.set('includeImports', 'false');
       url.searchParams.set('viewSecretValue', String(viewValues));
-      const response = await managerFetch(url, {
-        headers: { authorization: `Bearer ${token}` },
-      });
+      const response = await managerFetch(
+        url,
+        { headers: { authorization: `Bearer ${token}` } },
+        params.deadlineMs
+      );
       const limit = viewValues ? CRUD_READ_MAX_BYTES : CRUD_METADATA_MAX_BYTES;
-      if (response.status === 404) {
+      if (response.status === 404 && params.missingFolder !== 'fail') {
         const body = NotFoundSchema.safeParse(await readCappedJson(response, limit));
         if (body.success && body.data.error === 'SecretPathNotFound') {
           return { status: 'fresh', entries: [], hidden: 0 };
         }
+      }
+      if (response.status === 404) {
         throw new ManagerUnreachableError('manager crud read failed with status 404', null);
       }
       if (response.status === 401 || response.status === 403) this.token = null;

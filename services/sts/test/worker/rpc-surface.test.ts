@@ -52,6 +52,7 @@ const surfaces: Record<string, Surface> = {
       'alarm',
       'buildBundleV2',
       'ensureStarted',
+      'knownWorkloads',
       'refreshAll',
       'requestWebhookRefresh',
       'webhookSecret',

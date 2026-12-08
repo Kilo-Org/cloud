@@ -44,9 +44,11 @@ export type ReviewComputeSectionProps = {
 };
 
 /**
- * The allocations an organization can pick for code reviews: offered by Cloud
- * Agent sandbox selection and runnable by a provider that ships the code-review
- * publishing tools. Unavailable offers stay in the list so their reason shows.
+ * The allocations an organization can pick for code reviews: the customer's
+ * own compute (BYOC) offered by Cloud Agent sandbox selection and runnable by a
+ * provider that ships the code-review publishing tools. Kilo-hosted container
+ * sizes are not review choices; "Kilo default" covers the dedicated review
+ * container. Unavailable offers stay in the list so their reason shows.
  */
 export function reviewComputeChoices(
   capabilities: SandboxSelectionCapabilities | undefined
@@ -54,9 +56,12 @@ export function reviewComputeChoices(
   if (!capabilities?.enabled) return [];
   return capabilities.options.flatMap(option => {
     const allocation = getSandboxAllocation(option.allocation);
+    // Reviews run on the dedicated Kilo review container or the customer's own
+    // BYOC compute. Kilo-hosted container sizes are not a review choice.
     if (
       allocation === undefined ||
       !isSelectableSandboxAllocation(allocation) ||
+      getSandboxAllocationProvider(allocation) === 'cloudflare-containers' ||
       !providerSupports(getSandboxAllocationProvider(allocation), 'scmCliTools')
     ) {
       return [];

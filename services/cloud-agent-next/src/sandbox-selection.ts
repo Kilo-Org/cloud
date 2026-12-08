@@ -102,12 +102,20 @@ export async function assertVercelRuntimeSupports(
   if (reason) throw new TRPCError({ code: 'BAD_REQUEST', message: reason });
 }
 
+export const KILO_HOSTED_REVIEW_ALLOCATION_MESSAGE =
+  'Kilo-hosted container sizes are not available for code reviews. Choose Kilo default or a BYOC allocation.';
+
 export function sandboxAllocationProviderCapabilityReason(
   allocation: SandboxAllocation,
   capability: SandboxAllocationCapability | undefined
 ): string | undefined {
   if (capability === undefined) return undefined;
   const provider = getSandboxAllocationProvider(allocation);
+  // A review runs on the dedicated Kilo review container or the customer's own
+  // BYOC compute. Kilo-hosted container sizes are not a review choice.
+  if (capability === 'review' && provider === 'cloudflare-containers') {
+    return KILO_HOSTED_REVIEW_ALLOCATION_MESSAGE;
+  }
   if (providerSupports(provider, 'scmCliTools')) return undefined;
   const { label } = PROVIDER_DESCRIPTORS[provider];
   return capability === 'review'

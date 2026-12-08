@@ -4,7 +4,6 @@ import { useQuery } from '@tanstack/react-query';
 import { Server } from 'lucide-react';
 import {
   getSandboxAllocation,
-  type CloudflareContainersInstance,
   type SandboxSelectionCapabilities,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -12,16 +11,11 @@ import {
   formatSandboxCapacity,
   formatSandboxProviderName,
 } from '@/components/cloud-agent-next/sandbox-selection';
-import {
-  formatHourlyRate,
-  formatComputePrice,
-  kiloContainersInstance,
-} from '@/lib/cloud-agent/compute-price';
+import { formatHourlyRate } from '@/lib/cloud-agent/compute-price';
 import { useTRPC } from '@/lib/trpc/utils';
 
 export type ReviewComputeNoticeKind =
   | { kind: 'default' }
-  | { kind: 'kilo-container'; label: string; instance: CloudflareContainersInstance }
   | { kind: 'byoc'; label: string }
   | { kind: 'fallback'; reason?: string };
 
@@ -44,9 +38,10 @@ export function reviewComputeNoticeKind(
   if (option === undefined || reason !== undefined) {
     return { kind: 'fallback', ...(reason === undefined ? {} : { reason }) };
   }
-  const label = `${formatSandboxProviderName(option.allocation.provider)} · ${formatSandboxCapacity(option.allocation)}`;
-  const instance = kiloContainersInstance(option.allocation);
-  return instance ? { kind: 'kilo-container', label, instance } : { kind: 'byoc', label };
+  return {
+    kind: 'byoc',
+    label: `${formatSandboxProviderName(option.allocation.provider)} · ${formatSandboxCapacity(option.allocation)}`,
+  };
 }
 
 export function CodeReviewComputeNotice({
@@ -73,11 +68,6 @@ export function CodeReviewComputeNotice({
     ...trpc.computeBilling.codeReviewRate.queryOptions({ organizationId }),
     enabled: kind?.kind === 'default',
   });
-  const containerRates = useQuery(
-    trpc.computeBilling.rates.queryOptions(undefined, {
-      enabled: kind?.kind === 'kilo-container',
-    })
-  );
 
   // A selected allocation is described only after its offer is known; showing
   // the fallback copy while the offers load or after a failed refresh would
@@ -108,26 +98,6 @@ export function CodeReviewComputeNotice({
           <p>
             Each code review runs on {kind.label}. Your cloud provider bills that compute to your
             account; Kilo credits cover model usage only.
-          </p>
-        </AlertDescription>
-      </Alert>
-    );
-  }
-
-  if (kind.kind === 'kilo-container') {
-    if (containerRates.isPending) return null;
-    const rate = containerRates.data?.find(candidate => candidate.instance === kind.instance);
-    return (
-      <Alert>
-        <Server aria-hidden="true" />
-        <AlertTitle className="line-clamp-none">Code reviews use Cloud Agent compute</AlertTitle>
-        <AlertDescription>
-          <p>Each code review runs on {kind.label}.</p>
-          <p>
-            Compute price:{' '}
-            <span className="font-medium">{formatComputePrice(rate?.hourlyUsd)}</span>. Compute is
-            charged according to this account&apos;s compute billing mode, separately from model
-            usage.
           </p>
         </AlertDescription>
       </Alert>

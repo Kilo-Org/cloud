@@ -375,7 +375,7 @@ describe('organization review agent router: patchReviewConfig', () => {
     await caller.organizations.reviewAgent.patchReviewConfig({
       organizationId: organization.id,
       platform: 'github',
-      sandboxAllocation: 'cloudflare-containers-standard-3',
+      sandboxAllocation: 'vercel-small',
     });
 
     expect(mockLoadSandboxCapabilities).toHaveBeenCalledWith(
@@ -384,18 +384,15 @@ describe('organization review agent router: patchReviewConfig', () => {
       'github',
       'review'
     );
-    expect(mockAssertReviewAllocationOffered).toHaveBeenCalledWith(
-      capabilities,
-      'cloudflare-containers-standard-3'
-    );
+    expect(mockAssertReviewAllocationOffered).toHaveBeenCalledWith(capabilities, 'vercel-small');
     expect(
       await caller.organizations.reviewAgent.getReviewConfig({
         organizationId: organization.id,
         platform: 'github',
       })
-    ).toMatchObject({ sandboxAllocation: 'cloudflare-containers-standard-3' });
+    ).toMatchObject({ sandboxAllocation: 'vercel-small' });
     expect((await getAgentConfig(organization.id, 'code_review', 'github'))?.config).toMatchObject({
-      sandbox_allocation: 'cloudflare-containers-standard-3',
+      sandbox_allocation: 'vercel-small',
     });
   });
 
@@ -405,7 +402,7 @@ describe('organization review agent router: patchReviewConfig', () => {
     await caller.organizations.reviewAgent.patchReviewConfig({
       organizationId: organization.id,
       platform: 'github',
-      sandboxAllocation: 'cloudflare-containers-standard-3',
+      sandboxAllocation: 'vercel-small',
     });
 
     await caller.organizations.reviewAgent.patchReviewConfig({
@@ -431,7 +428,7 @@ describe('organization review agent router: patchReviewConfig', () => {
     await caller.organizations.reviewAgent.patchReviewConfig({
       organizationId: organization.id,
       platform: 'github',
-      sandboxAllocation: 'cloudflare-containers-standard-4',
+      sandboxAllocation: 'vercel-large',
     });
 
     await caller.organizations.reviewAgent.saveReviewConfig({
@@ -450,7 +447,7 @@ describe('organization review agent router: patchReviewConfig', () => {
         organizationId: organization.id,
         platform: 'github',
       })
-    ).toMatchObject({ sandboxAllocation: 'cloudflare-containers-standard-4' });
+    ).toMatchObject({ sandboxAllocation: 'vercel-large' });
   });
 
   it('refuses a compute allocation the live offers reject', async () => {
@@ -2346,7 +2343,7 @@ describe('organization review agent router: source branch exclusions', () => {
       organizationId: organization.id,
       ...baseBitbucketSave,
       selectedRepositoryIds: [BITBUCKET_REPO, secondRepo],
-      sandboxAllocation: 'cloudflare-containers-standard-3',
+      sandboxAllocation: 'vercel-small',
     });
 
     expect(mockLoadSandboxCapabilities).toHaveBeenCalledWith(
@@ -2357,7 +2354,7 @@ describe('organization review agent router: source branch exclusions', () => {
     );
     expect((await getAgentConfig(organization.id, 'code_review', 'bitbucket'))?.config).toEqual(
       expect.objectContaining({
-        sandbox_allocation: 'cloudflare-containers-standard-3',
+        sandbox_allocation: 'vercel-small',
         selected_repository_ids: [BITBUCKET_REPO, secondRepo],
       })
     );
@@ -2367,7 +2364,7 @@ describe('organization review agent router: source branch exclusions', () => {
         platform: 'bitbucket',
       })
     ).toMatchObject({
-      sandboxAllocation: 'cloudflare-containers-standard-3',
+      sandboxAllocation: 'vercel-small',
       selectedRepositoryIds: [BITBUCKET_REPO, secondRepo],
     });
   });

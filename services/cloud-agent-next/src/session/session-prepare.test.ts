@@ -9636,6 +9636,49 @@ describe('code-review compute allocation', () => {
     generateSessionIdMock.mockReturnValue(WORKSPACE_SESSION_ID);
     const doStub = makeDoStub();
     const ctx = trustedContext(doStub);
+    Object.assign(ctx.env, { BYOC_VERCEL_IDS: ORG_ID });
+    fetchByocVercelEnrollmentMock.mockResolvedValue({
+      organizationId: ORG_ID,
+      credentialId: 'f47ac10b-58cc-4372-a567-0e02b2c3d4a1',
+      setupStatus: 'ready',
+      runtimeDigest: await vercelRuntimeBaseDigest(),
+    });
+    getPgDbMock.mockReturnValue(
+      makeDb([[{ id: 'member' }], [], [{ email: 'test@example.com' }], [{ id: 'member' }]])
+    );
+    admitOperationMock.mockResolvedValue({
+      admission: 'admitted',
+      row: makeLedgerRow({ organization_id: ORG_ID }),
+    });
+
+    await createSessionWithLedger(
+      makeRequest({
+        runtime: { sandboxAllocation: 'vercel-small' },
+        options: {
+          operationKey: OPERATION_KEY,
+          createdOnPlatform: 'code-review',
+          kilocodeOrganizationId: ORG_ID,
+        },
+      }),
+      ctx,
+      { ...CREATE_OPTIONS, billingOrigin: 'code-review' }
+    );
+
+    expect(createdMetadata(doStub)?.workspace).toMatchObject({
+      sandboxAllocation: 'vercel-small',
+      sandboxKind: 'isolated',
+      sandboxProvider: 'vercel',
+    });
+    expect(createdMetadata(doStub)?.identity).toMatchObject({
+      createdOnPlatform: 'code-review',
+      billingOrigin: 'code-review',
+    });
+  });
+
+  it('runs a code review on the default when the saved allocation is a Kilo-hosted container size', async () => {
+    generateSessionIdMock.mockReturnValue(WORKSPACE_SESSION_ID);
+    const doStub = makeDoStub();
+    const ctx = trustedContext(doStub);
     Object.assign(ctx.env, { SANDBOX_SELECTION_IDS: ORG_ID });
     getPgDbMock.mockReturnValue(
       makeDb([[{ id: 'member' }], [], [{ email: 'test@example.com' }], [{ id: 'member' }]])
@@ -9650,15 +9693,19 @@ describe('code-review compute allocation', () => {
       billingOrigin: 'code-review',
     });
 
+    expect(logging.entries).toContainEqual({
+      level: 'warn',
+      message: 'Code review compute allocation is unavailable; using the default',
+      fields: expect.objectContaining({
+        orgId: ORG_ID,
+        sandboxAllocation: 'cloudflare-containers-standard-3',
+      }),
+    });
     expect(createdMetadata(doStub)?.workspace).toMatchObject({
-      sandboxAllocation: 'cloudflare-containers-standard-3',
-      sandboxKind: 'isolated',
+      sandboxKind: 'code-review',
       sandboxProvider: 'cloudflare-containers',
     });
-    expect(createdMetadata(doStub)?.identity).toMatchObject({
-      createdOnPlatform: 'code-review',
-      billingOrigin: 'code-review',
-    });
+    expect(createdMetadata(doStub)?.workspace?.sandboxAllocation).toBeUndefined();
   });
 
   it('runs a code review on the default when the saved allocation is unavailable', async () => {

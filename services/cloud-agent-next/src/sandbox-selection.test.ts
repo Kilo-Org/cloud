@@ -7,6 +7,7 @@ import {
   sandboxAllocationSchema,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import {
+  KILO_HOSTED_REVIEW_ALLOCATION_MESSAGE,
   VERCEL_RUNTIME_UPGRADE_REASON,
   assertSandboxAllocationAvailable,
   assertVercelRuntimeSupports,
@@ -751,14 +752,26 @@ describe('review offer eligibility', () => {
     expect((await getSandboxSelectionCapabilities(env, admin)).enabled).toBe(true);
   });
 
-  it('grants a review from the organization allowlist entry', async () => {
+  it('does not offer Kilo-hosted container sizes for a review', async () => {
     const env = { ...configured, SANDBOX_SELECTION_IDS: orgId } as Env;
 
     const capabilities = await getSandboxSelectionCapabilities(env, admin, {
       capability: 'review',
     });
 
-    expect(availableOptions(capabilities)).toEqual([
+    for (const allocation of [
+      'cloudflare-containers-standard-3',
+      'cloudflare-containers-standard-4',
+    ] as const) {
+      const option = capabilities.options.find(
+        candidate => getSandboxAllocation(candidate.allocation) === allocation
+      );
+      expect(option?.unavailableReason).toBe(KILO_HOSTED_REVIEW_ALLOCATION_MESSAGE);
+      expect(isSandboxAllocationAvailable(capabilities, allocation)).toBe(false);
+    }
+
+    // The same organization keeps both container sizes for general Cloud Agent work.
+    expect(availableOptions(await getSandboxSelectionCapabilities(env, admin))).toEqual([
       getSandboxAllocationRequest('cloudflare-containers-standard-3'),
       getSandboxAllocationRequest('cloudflare-containers-standard-4'),
     ]);
@@ -976,12 +989,14 @@ describe('sandbox selection API', () => {
     );
     expect(reviewVercel?.unavailableReason).toBe(VERCEL_RUNTIME_UPGRADE_REASON);
     expect(isSandboxAllocationAvailable(review, 'vercel-small')).toBe(false);
-    expect(isSandboxAllocationAvailable(review, 'cloudflare-containers-standard-3')).toBe(true);
+    // A Kilo-hosted container size is not a review choice either.
+    expect(isSandboxAllocationAvailable(review, 'cloudflare-containers-standard-3')).toBe(false);
 
-    // The general Cloud Agent offer keeps the static launch check.
+    // The general Cloud Agent offer keeps the static launch check and both choices.
     const general = await caller(env).getSandboxSelectionOptions({
       kilocodeOrganizationId: organizationId,
     });
     expect(isSandboxAllocationAvailable(general, 'vercel-small')).toBe(true);
+    expect(isSandboxAllocationAvailable(general, 'cloudflare-containers-standard-3')).toBe(true);
   });
 });

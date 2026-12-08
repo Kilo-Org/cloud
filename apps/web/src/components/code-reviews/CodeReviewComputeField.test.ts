@@ -22,12 +22,20 @@ const capabilities = {
 };
 
 describe('reviewComputeChoices', () => {
-  it('lists offered allocations and keeps an unavailable reason', () => {
+  it('lists offered BYOC allocations and keeps an unavailable reason', () => {
     expect(reviewComputeChoices(capabilities).map(choice => choice.allocation)).toEqual([
-      'cloudflare-containers-standard-3',
       'vercel-small',
     ]);
-    expect(reviewComputeChoices(capabilities)[1].unavailableReason).toContain('Vercel BYOC');
+    expect(reviewComputeChoices(capabilities)[0].unavailableReason).toContain('Vercel BYOC');
+  });
+
+  it('does not offer Kilo-hosted container sizes for reviews', () => {
+    expect(
+      reviewComputeChoices({
+        enabled: true,
+        options: [{ allocation: getSandboxAllocationRequest('cloudflare-containers-standard-3') }],
+      })
+    ).toEqual([]);
   });
 
   it('offers nothing when sandbox selection is disabled', () => {
@@ -72,7 +80,10 @@ describe('ReviewComputeSection', () => {
   it('renders for an eligible organization', () => {
     const html = renderToStaticMarkup(
       createElement(ReviewComputeSection, {
-        choices: reviewComputeChoices(capabilities),
+        choices: reviewComputeChoices({
+          enabled: true,
+          options: [{ allocation: getSandboxAllocationRequest('vercel-small') }],
+        }),
         savedAllocation: null,
         value: null,
         onChange,

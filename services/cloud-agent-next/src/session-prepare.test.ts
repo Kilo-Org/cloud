@@ -448,7 +448,7 @@ describe('sandbox selection Worker API', () => {
     }
   );
 
-  it('accepts a code-review allocation from the verified code-review workload', async () => {
+  it('admits a code-review prepare from the verified code-review workload', async () => {
     const signer = await testSigner();
     stubKeySet(signer);
     try {
@@ -472,6 +472,9 @@ describe('sandbox selection Worker API', () => {
       });
       generateSessionIdMock.mockReturnValue('workspace_12345678-1234-1234-1234-123456789abc');
 
+      // The Kilo-hosted size is not a review choice, so the prepare is admitted
+      // and the review registers on the dedicated default. A BYOC choice is
+      // covered by the ledger tests.
       await appRouter.createCaller(ctx).prepareSession({
         ...prepareInput,
         sandboxAllocation: 'cloudflare-containers-standard-3',
@@ -483,11 +486,14 @@ describe('sandbox selection Worker API', () => {
           metadata: expect.objectContaining({
             identity: expect.objectContaining({ createdOnPlatform: 'code-review' }),
             workspace: expect.objectContaining({
-              sandboxAllocation: 'cloudflare-containers-standard-3',
+              sandboxKind: 'code-review',
+              sandboxProvider: 'cloudflare-containers',
             }),
           }),
         })
       );
+      const registered = doStub.registerSessionFromMetadata.mock.calls.at(-1)?.[0]?.metadata;
+      expect(registered?.workspace?.sandboxAllocation).toBeUndefined();
     } finally {
       vi.unstubAllGlobals();
     }

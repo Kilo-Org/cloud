@@ -264,8 +264,24 @@ describe('assertReviewAllocationOffered', () => {
 
   it('accepts an allocation the owner is offered', () => {
     expect(() =>
-      assertReviewAllocationOffered(capabilities, 'cloudflare-containers-standard-3', 'github')
+      assertReviewAllocationOffered(capabilities, 'vercel-small', 'github')
     ).not.toThrow();
+  });
+
+  it('refuses a Kilo-hosted size the review offers mark unavailable', () => {
+    const hosted = {
+      enabled: true,
+      options: [
+        {
+          allocation: getSandboxAllocationRequest('cloudflare-containers-standard-3'),
+          unavailableReason: 'Kilo-hosted container sizes are not available for code reviews.',
+        },
+      ],
+    };
+
+    expect(() =>
+      assertReviewAllocationOffered(hosted, 'cloudflare-containers-standard-3', 'github')
+    ).toThrow('Kilo-hosted container sizes');
   });
 
   it('refuses an allocation the owner is no longer offered', () => {

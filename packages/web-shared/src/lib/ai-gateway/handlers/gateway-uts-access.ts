@@ -10,6 +10,7 @@ import {
   gatewayCiBotAccountId,
   gatewayCiBotMaxLifetimeSeconds,
   isGatewayCiBotWorkload,
+  isInteractiveUserUtsGrant,
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_WEB_CLIENT_ID,
@@ -393,7 +394,7 @@ export async function decideGatewayUtsAccess(
       kind: 'uts-cimd',
       subject,
       organizationId: org,
-      interactiveSso: { amr: claims.amr },
+      ...(isInteractiveUserUtsGrant(claims) ? { interactiveSso: { amr: claims.amr } } : {}),
     } as const;
   }
   if (actor === null && org !== null) {
@@ -403,6 +404,9 @@ export async function decideGatewayUtsAccess(
     kind: 'uts',
     subject,
     ...(org === null ? {} : { boundOrganizationId: org }),
-    interactiveSso: { amr: claims.amr },
+    // Only a person acting in their own session answers to the organization's live SSO policy.
+    // A renewable runtime delegation carries `actor` and reaches this branch without `amr`; it
+    // keeps its grant-based admission and must not be read as an interactive user token.
+    ...(isInteractiveUserUtsGrant(claims) ? { interactiveSso: { amr: claims.amr } } : {}),
   } as const;
 }

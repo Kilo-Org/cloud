@@ -2446,12 +2446,33 @@ describe('custom router user bearer acceptance', () => {
       utsEnv()
     );
     expect(res.status).toBe(403);
+    expect(res.headers.get('cache-control')).toBe('no-store');
     expect(await errorResponse(res)).toEqual({
       error: { code: 'forbidden', message: 'Access denied' },
     });
     expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
       organizationId: ORG_ID,
       amr: undefined,
+    });
+    expect(findServingCustomRouter).not.toHaveBeenCalled();
+  });
+
+  it('answers a retryable 503 when the organization SSO read fails', async () => {
+    admitsInteractiveOrganizationCredential.mockRejectedValue(new Error('policy read failed'));
+    const res = await post(
+      CUSTOM_ROUTER_DECIDE_PATH,
+      decideBody({ model: 'kilo-auto/custom/org/team' }),
+      {
+        authorization: `Bearer ${await utsToken({ org: ORG_ID })}`,
+        'X-KiloCode-OrganizationId': ORG_ID,
+      },
+      utsEnv()
+    );
+    expect(res.status).toBe(503);
+    expect(res.headers.get('retry-after')).toBe('5');
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(await errorResponse(res)).toEqual({
+      error: { code: 'internal_error', message: 'Account checks are temporarily unavailable' },
     });
     expect(findServingCustomRouter).not.toHaveBeenCalled();
   });

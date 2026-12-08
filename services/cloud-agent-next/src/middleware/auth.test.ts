@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { WORKTREE_CHAT_SCOPE } from '@kilocode/worker-utils/worktree-runtime-grant';
+import { KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE } from '@kilocode/uts-contracts';
 import { verifyKiloTokenForPolicy } from '@kilocode/worker-utils/kilo-token-policy';
 import {
   createUtsFixture,
@@ -14,6 +15,7 @@ import {
 } from '@kilocode/worker-uts-auth/testing';
 import type * as ValidateKiloTokenModule from '../validate-kilo-token.js';
 import type * as OrganizationSsoModule from '@kilocode/worker-utils/organization-sso';
+import type * as InternalServiceAuthModule from '../internal-service-auth.js';
 import type { HonoContext } from '../hono-context.js';
 import type { Env } from '../types.js';
 import { hostedCliAuth } from './hosted-cli-auth.js';
@@ -37,6 +39,12 @@ const admitsInteractiveOrganizationCredential = vi.hoisted(() => vi.fn());
 vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
   ...(await importOriginal<typeof OrganizationSsoModule>()),
   admitsInteractiveOrganizationCredential,
+}));
+
+const verifyServiceToken = vi.hoisted(() => vi.fn(async () => ({ ok: true })));
+vi.mock('../internal-service-auth.js', async importOriginal => ({
+  ...(await importOriginal<typeof InternalServiceAuthModule>()),
+  verifyServiceToken,
 }));
 
 vi.mock('../logger.js', () => {
@@ -854,6 +862,7 @@ describe('UTS session-reader admission', () => {
       headers: { 'x-kilocode-organizationid': organization },
     });
     expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
     expect(await response.json()).toMatchObject({
       error: { message: 'Session access denied' },
     });
@@ -875,6 +884,65 @@ describe('UTS session-reader admission', () => {
       organization,
       hasToken: false,
     });
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: organization,
+      amr: ['sso'],
+    });
+  });
+
+  it('returns an uncached retryable 503 when the live SSO policy read fails', async () => {
+    const organization = '11111111-1111-4111-8111-111111111111';
+    admitsInteractiveOrganizationCredential.mockRejectedValue(new Error('policy read failed'));
+    const { response } = await request(await mint({ org: organization }), {
+      headers: { 'x-kilocode-organizationid': organization },
+    });
+    expect(response.status).toBe(503);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+  });
+
+  it('applies the live SSO policy to a mobile organization pending-interactions read', async () => {
+    const organization = '11111111-1111-4111-8111-111111111111';
+    const path = '/trpc/getPendingInteractions';
+    const token = await mint({
+      aud: 'kilo-api',
+      scope: KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+      client_id: 'kilo-mobile',
+      org: organization,
+    });
+    const headers = { 'x-kilocode-organizationid': organization };
+
+    admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    const refused = await request(token, { path, headers });
+    expect(refused.response.status).toBe(403);
+    expect(refused.response.headers.get('cache-control')).toBe('no-store');
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: organization,
+      amr: undefined,
+    });
+
+    admitsInteractiveOrganizationCredential.mockRejectedValue(new Error('policy read failed'));
+    const unavailable = await request(token, { path, headers });
+    expect(unavailable.response.status).toBe(503);
+    expect(unavailable.response.headers.get('cache-control')).toBe('no-store');
+
+    admitsInteractiveOrganizationCredential.mockResolvedValue(true);
+    expect((await request(token, { path, headers })).response.status).toBe(200);
+  });
+
+  it('admits a mobile organization pending-interactions read that signed in through SSO', async () => {
+    const organization = '11111111-1111-4111-8111-111111111111';
+    const token = await mint({
+      aud: 'kilo-api',
+      scope: KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+      client_id: 'kilo-mobile',
+      org: organization,
+      amr: ['sso'],
+    });
+    const { response } = await request(token, {
+      path: '/trpc/getPendingInteractions',
+      headers: { 'x-kilocode-organizationid': organization },
+    });
+    expect(response.status).toBe(200);
     expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
       organizationId: organization,
       amr: ['sso'],
@@ -1418,6 +1486,26 @@ describe('UTS kilo-api forwarded-grant admission', () => {
     expect(await noHeader.json()).toMatchObject({ organization });
   });
 
+  it('answers the live SSO policy for the organization a personal grant selects', async () => {
+    const organization = '22222222-2222-4222-8222-222222222222';
+    const token = await mint();
+    const headers = { 'x-kilocode-organizationid': organization };
+
+    admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    const refused = await request(token, { headers });
+    expect(refused.status).toBe(403);
+    expect(refused.headers.get('cache-control')).toBe('no-store');
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: organization,
+      amr: undefined,
+    });
+
+    admitsInteractiveOrganizationCredential.mockRejectedValue(new Error('policy read failed'));
+    const unavailable = await request(token, { headers });
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.headers.get('cache-control')).toBe('no-store');
+  });
+
   it('refuses a blocked account after the gate', async () => {
     vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: true });
     expect((await request(await mint())).status).toBe(401);
@@ -1779,5 +1867,36 @@ describe('UTS worktree-chat browser admission', () => {
     // A UTS credential is never retried through the legacy verifier once this deployment
     // accepts UTS; it is refused as an unadmitted route.
     expect(validateKiloToken).not.toHaveBeenCalled();
+  });
+
+  it('refuses an organization launch the live SSO policy does not admit', async () => {
+    admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    const { response, body } = await request(await mint({ org: organization }), {
+      headers: { 'x-kilocode-organizationid': organization },
+    });
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(body.admission).toBeUndefined();
+  });
+
+  it('admits an organization launch that signed in through SSO', async () => {
+    const { response } = await request(await mint({ org: organization, amr: ['sso'] }), {
+      headers: { 'x-kilocode-organizationid': organization },
+    });
+    expect(response.status).toBe(200);
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: organization,
+      amr: ['sso'],
+    });
+  });
+
+  it('returns an uncached retryable 503 when the live SSO read fails', async () => {
+    admitsInteractiveOrganizationCredential.mockRejectedValue(new Error('policy read failed'));
+    const { response, body } = await request(await mint({ org: organization }), {
+      headers: { 'x-kilocode-organizationid': organization },
+    });
+    expect(response.status).toBe(503);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(body.admission).toBeUndefined();
   });
 });

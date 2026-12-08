@@ -288,6 +288,7 @@ export function createIdentityMiddleware(
       });
       return c.json({ success: false, error: 'Account checks are temporarily unavailable' }, 503, {
         'retry-after': String(ACCOUNT_CHECK_RETRY_AFTER_SECONDS),
+        'cache-control': 'no-store',
       });
     }
 
@@ -297,7 +298,9 @@ export function createIdentityMiddleware(
         return c.json({ success: false, error: 'Invalid or expired token' }, 401);
       }
       if (verdict.refusal === 'sso_required') {
-        return c.json({ success: false, error: 'sso_required' }, 403);
+        return c.json({ success: false, error: 'sso_required' }, 403, {
+          'cache-control': 'no-store',
+        });
       }
       return c.json({ success: false, error: 'Access denied' }, 403);
     }

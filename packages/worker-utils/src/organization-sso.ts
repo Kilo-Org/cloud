@@ -96,8 +96,10 @@ export async function findEffectiveOrganizationSsoStatus(
   db: OrganizationSsoDb,
   organizationId: string
 ): Promise<'required' | 'not_required' | 'misconfigured'> {
-  const input = await loadOrganizationSsoInput(db, organizationId);
-  return decideOrganizationSsoPolicy(input, organizationId).status;
+  // The same organization may arrive in either UUID case; the rows and the lookup are canonical.
+  const canonicalOrganizationId = organizationId.toLowerCase();
+  const input = await loadOrganizationSsoInput(db, canonicalOrganizationId);
+  return decideOrganizationSsoPolicy(input, canonicalOrganizationId).status;
 }
 
 /**

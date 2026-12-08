@@ -13,6 +13,7 @@ import {
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   isInteractiveUserUtsGrant,
   orgPendingInteractionsGrant,
+  type UtsAccessTokenClaims,
 } from '@kilocode/uts-contracts';
 import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
 import { UTS_AUTOMATION_REQUEST_HEADER } from '@kilocode/uts-contracts';
@@ -383,6 +384,38 @@ function sessionReaderRefusal(refusal: Response, procedure: string | undefined):
   return response;
 }
 
+/** A fixed SSO refusal that no cache may keep: the answer depends on the live policy. */
+function ssoRefusal(status: number, message: string, procedure: string | undefined): Response {
+  const response = buildTrpcErrorResponse(status, message, procedure);
+  response.headers.set('cache-control', 'no-store');
+  return response;
+}
+
+/**
+ * The live organization SSO decision for an interactive user credential: 403 when the policy
+ * refuses it, 503 when the policy cannot be read. Returns null when the credential is not an
+ * interactive user token acting for an organization, or the policy admits it. A workload or
+ * delegated grant carries its own admission and is never sent here.
+ */
+async function organizationSsoRefusal(
+  c: Context<HonoContext>,
+  organizationId: string | null,
+  claims: UtsAccessTokenClaims,
+  procedure: string | undefined
+): Promise<Response | null> {
+  if (organizationId === null || !isInteractiveUserUtsGrant(claims)) return null;
+  let admitted: boolean;
+  try {
+    admitted = await admitsInteractiveOrganizationCredential(
+      getWorkerDb(c.env.HYPERDRIVE.connectionString, { statement_timeout: 2_000 }),
+      { organizationId, amr: claims.amr }
+    );
+  } catch {
+    return ssoRefusal(503, 'Authentication is temporarily unavailable', procedure);
+  }
+  return admitted ? null : ssoRefusal(403, 'Session access denied', procedure);
+}
+
 export const authMiddleware = createMiddleware<HonoContext>(
   async (c: Context<HonoContext>, next: Next) => {
     const authHeader = c.req.header('authorization');
@@ -559,6 +592,15 @@ export const authMiddleware = createMiddleware<HonoContext>(
             procedureName ?? undefined
           );
         }
+        // A browser launch on an organization's session answers to that organization's live
+        // SSO policy before any admission is sealed. A personal launch names no organization.
+        const ssoRefused = await organizationSsoRefusal(
+          c,
+          org,
+          decision.claims,
+          procedureName ?? undefined
+        );
+        if (ssoRefused !== null) return ssoRefused;
         // The verified account, its pepper and the proved organization travel only as this
         // in-process admission. No bearer exists for another procedure to accept, and the handler
         // seals the destination runtime authority from the admission directly.
@@ -630,6 +672,15 @@ export const authMiddleware = createMiddleware<HonoContext>(
               'getPendingInteractions'
             );
           }
+          // An interactive mobile grant answers to the organization's live SSO policy; the
+          // exchanged MCP delegation keeps its grant-based admission.
+          const ssoRefused = await organizationSsoRefusal(
+            c,
+            requestOrg,
+            decision.claims,
+            'getPendingInteractions'
+          );
+          if (ssoRefused !== null) return ssoRefused;
           c.set('userId', userId);
           c.set('utsSessionReaderUserId', userId);
           c.set('utsOrgPendingInteractionsOrganizationId', requestOrg);
@@ -853,30 +904,19 @@ export const authMiddleware = createMiddleware<HonoContext>(
             );
           }
           // An interactive user token acting for an organization answers to that organization's
-          // live SSO policy. Personal routes, and the runtime and bot grants admitted before this
-          // block, are unaffected.
-          if (org !== null && isInteractiveUserUtsGrant(decision.claims)) {
-            let admitted: boolean;
-            try {
-              admitted = await admitsInteractiveOrganizationCredential(
-                getWorkerDb(c.env.HYPERDRIVE.connectionString, { statement_timeout: 2_000 }),
-                { organizationId: org, amr: decision.claims.amr }
-              );
-            } catch {
-              return buildTrpcErrorResponse(
-                503,
-                'Authentication is temporarily unavailable',
-                procedureName ?? undefined
-              );
-            }
-            if (!admitted) {
-              return buildTrpcErrorResponse(
-                403,
-                'Session access denied',
-                procedureName ?? undefined
-              );
-            }
-          }
+          // live SSO policy. The effective tenant is the one the handler acts for: the token's
+          // organization, or the request's organization a forwarded `kilo-api` grant selects.
+          // Personal routes, and the runtime and bot grants admitted before this block, are
+          // unaffected.
+          const effectiveOrganization =
+            kiloApiBaseRoute === 'sessions.prepare' ? org : (org ?? requestOrg ?? null);
+          const ssoRefused = await organizationSsoRefusal(
+            c,
+            effectiveOrganization,
+            decision.claims,
+            procedureName ?? undefined
+          );
+          if (ssoRefused !== null) return ssoRefused;
           if (offersRead) {
             if (org === null) {
               return buildTrpcErrorResponse(

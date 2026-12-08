@@ -98,7 +98,11 @@ describe('gateway interactive organization SSO', () => {
     });
   });
 
-  test('does not consult the policy for a workload token', async () => {
+  test('admits a cloud-agent-next delegation for an SSO-required organization', async () => {
+    // The shape `decideGatewayUtsAccess` returns for a renewable runtime delegation: it carries an
+    // actor and no `amr`, so the bearer is not an interactive user token and never consults SSO.
+    admits.mockResolvedValue(false);
+
     const auth = await getGatewayUserFromAuth(organizationHeaders(), {
       kind: 'uts',
       subject: SUBJECT,
@@ -106,6 +110,7 @@ describe('gateway interactive organization SSO', () => {
     });
 
     expect(auth.user?.id).toBe(SUBJECT);
+    expect(auth.authFailedResponse).toBeNull();
     expect(admits).not.toHaveBeenCalled();
   });
 });

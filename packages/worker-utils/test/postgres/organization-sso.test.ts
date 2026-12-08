@@ -76,6 +76,38 @@ describe('findEffectiveOrganizationSsoStatus', () => {
     );
   });
 
+  it('reports the same policy for either UUID case spelling', async () => {
+    const organization = await createOrganization({ name: 'Worker Canonical SSO Organization' }, [
+      domain(),
+    ]);
+
+    await expect(findEffectiveOrganizationSsoStatus(client.db, organization.id)).resolves.toBe(
+      'required'
+    );
+    await expect(
+      findEffectiveOrganizationSsoStatus(client.db, organization.id.toUpperCase())
+    ).resolves.toBe('required');
+  });
+
+  it('reads the same SSO policy for an uppercase organization id', async () => {
+    const organization = await createOrganization({ name: 'Worker Uppercase SSO Organization' }, [
+      domain(),
+    ]);
+
+    await expect(
+      admitsInteractiveOrganizationCredential(client.db, {
+        organizationId: organization.id.toUpperCase(),
+        amr: ['sso'],
+      })
+    ).resolves.toBe(true);
+    await expect(
+      admitsInteractiveOrganizationCredential(client.db, {
+        organizationId: organization.id.toUpperCase(),
+        amr: undefined,
+      })
+    ).resolves.toBe(false);
+  });
+
   it('reports a requirement inherited from a live direct parent', async () => {
     const parent = await createOrganization({ name: 'Worker Parent Organization' }, [domain()]);
     const child = await createOrganization({

@@ -87,6 +87,12 @@ jest.mock('@kilocode/web-shared/lib/sts-secret-transport', () => ({
       mockReadSecret(...args),
 }));
 jest.mock('cloudflare:workers', () => ({ WorkerEntrypoint: class {} }), { virtual: true });
+// The receiver answers the live organization SSO policy from the real database; this wire test
+// fixes its answer and supplies the binding the receiver checks. SSO itself has its own tests.
+jest.mock('@kilocode/worker-utils/organization-sso', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@kilocode/worker-utils/organization-sso'),
+  admitsInteractiveOrganizationCredential: jest.fn(async () => true),
+}));
 jest.mock('./integrations/platforms/bitbucket/workspace-access-token-repository-cache', () => ({}));
 jest.mock('../../../../services/git-token-service/src/github-user-authorization-service', () => ({
   GitHubUserAuthorizationService: class {
@@ -140,6 +146,7 @@ jest.mock('../../../../services/git-token-service/src/bitbucket-code-review-serv
 
 type FixtureEnv = {
   NEXTAUTH_SECRET: { get: () => Promise<string> };
+  HYPERDRIVE: { connectionString: string };
   GIT_TOKEN_DEV_SECRET_BINDINGS?: string;
   INTERNAL_CREDENTIAL_ACCEPT?: string;
   STS_ENVIRONMENT?: string;
@@ -192,6 +199,7 @@ async function fixture(mode: 'legacy-and-sts' | 'sts-only' | undefined) {
   const env: FixtureEnv = {
     // The raw dev profile reads the legacy secret binding; production reads only STS.
     WORKER_ENV: 'development',
+    HYPERDRIVE: { connectionString: 'postgres://fixture' },
     GIT_TOKEN_DEV_SECRET_BINDINGS: 'true',
     NEXTAUTH_SECRET: { get: nextAuthGet },
     INTERNAL_CREDENTIAL_ACCEPT: mode,

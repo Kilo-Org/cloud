@@ -97,6 +97,62 @@ describe('the Gateway interactive token decision', () => {
   });
 });
 
+describe('the Gateway runtime delegation decision', () => {
+  async function decideGatewayToken(claims: Record<string, unknown>) {
+    const config = utsEnvironmentTransportFor('development', STS_ISSUERS.staging);
+    expect(config.status).toBe('configured');
+    if (config.status !== 'configured') return null;
+
+    const fixture = await createUtsFixture([]);
+    const transport = fixture.transport({ list: emptyRevocationList(), available: true });
+    const verifier = createVerifier({
+      audience: KILO_GATEWAY_AUDIENCE,
+      environment: 'development',
+      resourceMetadataUrl: `${UTS_FIXTURE_RESOURCE}/.well-known/oauth-protected-resource`,
+      uts: {
+        issuer: transport.issuer,
+        jwks: transport.jwks,
+        revocation: transport.revocation,
+        bootstrap: transport.bootstrap,
+        scopeRegistry: config.transport.scopeRegistry,
+      },
+    });
+    const token = await fixture.token({
+      aud: KILO_GATEWAY_AUDIENCE,
+      scope: KILO_GATEWAY_INFERENCE_SCOPE,
+      client_id: 'kilo-web',
+      ...claims,
+    });
+    const result = await verifier.verify(
+      `Bearer ${token}`,
+      { issuer: 'uts', scope: KILO_GATEWAY_INFERENCE_SCOPE },
+      { waitUntil: promise => void promise.catch(() => {}) }
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return null;
+    return await decideGatewayUtsAccess(result, KILO_GATEWAY_INFERENCE_SCOPE);
+  }
+
+  test('omits the organization SSO check for a cloud-agent-next renewable delegation', async () => {
+    const subject = crypto.randomUUID();
+    const organization = '11111111-1111-4111-8111-111111111111';
+    const decision = await decideGatewayToken({
+      sub: subject,
+      org: organization,
+      act: { sub: 'cloud-agent-next' },
+    });
+
+    expect(decision).toEqual({ kind: 'uts', subject, boundOrganizationId: organization });
+  });
+
+  test('keeps the organization SSO check for an interactive token without amr', async () => {
+    const subject = crypto.randomUUID();
+    const decision = await decideGatewayToken({ sub: subject });
+
+    expect(decision).toEqual({ kind: 'uts', subject, interactiveSso: { amr: undefined } });
+  });
+});
+
 describe('the Gateway org bot key decision', () => {
   const ORG = '11111111-1111-4111-8111-111111111111';
   const OTHER = '22222222-2222-4222-8222-222222222222';

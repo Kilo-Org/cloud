@@ -32,9 +32,8 @@ export const SHARED_SECRET_NAMES: readonly string[] = [
   // One value for the Vercel community dashboard and its own GitHub cron job
   // (community-contributions-dashboard and ci-community-dashboard-cron).
   'COMMUNITY_CONTRIBUTIONS_CRON_SECRET',
-  // The EU read replica of the Kilo database: Web and AI Gateway read it, and bouncer-watch's
-  // `BOUNCER_WATCH_REPLICA_URL` alias approves the same `/shared` row (services/sts/policy/
-  // bouncer-watch.yaml).
+  // The EU read replica of the Kilo database, which Web and AI Gateway read. bouncer-watch reads
+  // its own column-scoped login's URL instead (services/sts/policy/bouncer-watch.yaml).
   'POSTGRES_REPLICA_EU_URL',
 ];
 

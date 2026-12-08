@@ -1974,8 +1974,9 @@ Rules the loader enforces (`src/policy/schema.ts`):
   never altered on `SUPERUSER`/`CREATEDB`/`CREATEROLE`/`REPLICATION`/`BYPASSRLS` (PG 15 needs a
   superuser for those options even when false); the script verifies them and prints the corrective
   superuser `ALTER` (e.g. `ALTER ROLE x NOSUPERUSER NOINHERIT`) when they are wrong. This login
-  replaces bouncer-watch's `POSTGRES_REPLICA_EU_URL` alias, which hands the external watcher the Web
-  runtime credential. Stage 1 changes no runtime privilege.
+  replaces bouncer-watch's `POSTGRES_REPLICA_EU_URL` alias, which handed the external watcher the
+  Web runtime credential. The policy approves no alias: the watcher reads `BOUNCER_WATCH_REPLICA_URL`
+  from its own `/workloads/bouncer-watch` folder. Stage 1 changes no runtime privilege.
 - **Stage 2** (`-v apply_runtime_strip=true -v runtime_ddl_relocated=true`) grants each runtime
   login direct DML, sequence and function privileges in `public`, `web_uts_import`,
   `web_uts_authority` and `web_desktop_auth`, plus `SELECT` on the owner-owned

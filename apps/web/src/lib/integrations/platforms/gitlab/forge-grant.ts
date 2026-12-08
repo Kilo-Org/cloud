@@ -18,9 +18,18 @@ import {
   readGitLabForgeGrantBinding,
   type GitLabForgeGrantBinding,
 } from '@kilocode/worker-utils/gitlab-credential';
-import type { AgentConfigOwner } from '@/lib/agent-config/db/agent-configs';
+import {
+  gitLabReviewProjectSelected,
+  type AgentConfigOwner,
+} from '@/lib/agent-config/db/agent-configs';
 import { getUnblockedBotUserForOrg } from '@/lib/bot-users/bot-user-service';
-import { createGitForgeGrant, mintGitForgeToken } from '../git-forge-grants';
+import {
+  createGitForgeGrant,
+  hasForgeGrantMetadataKey,
+  isUnenrolledGitForgeFallbackEnabled,
+  logUnenrolledGitForgeFallback,
+  mintGitForgeToken,
+} from '../git-forge-grants';
 
 /** The actor a GitLab credential or forge-grant request is resolved for. */
 export type GitLabCredentialActor = {
@@ -35,6 +44,52 @@ const selectionSchema = z.looseObject({
     .array(z.looseObject({ id: z.number().int().positive() }))
     .catch([]),
 });
+
+/**
+ * The stored allowlist entries the numeric admission predicate cannot match: schema-types accepts
+ * decimal strings too, so a string entry is compared per entry and never by dropping the list.
+ */
+const storedStringSelectionSchema = z.looseObject({
+  selected_repository_ids: z.array(z.union([z.number(), z.string()])).optional(),
+  manually_added_repositories: z
+    .array(z.looseObject({ id: z.union([z.number(), z.string()]) }))
+    .optional(),
+});
+
+/**
+ * Whether the stored config lists `projectId`, with the same admission rule as the GitLab webhook
+ * (`gitLabReviewProjectSelected`): the union of selected and manually added repositories. The
+ * legacy `repository_selection_mode: 'all'` never authorizes a project; there is no allowlist to
+ * fall back to.
+ */
+export function configAllowsGitLabProject(
+  config: unknown,
+  projectSelected: boolean,
+  projectId: number
+): boolean {
+  if (projectSelected) return true;
+  const selection = storedStringSelectionSchema.safeParse(config);
+  if (!selection.success) return false;
+  return [
+    ...(selection.data.selected_repository_ids ?? []),
+    ...(selection.data.manually_added_repositories ?? []).map(repository => repository.id),
+  ].some(id => typeof id === 'string' && /^[1-9][0-9]*$/.test(id) && Number(id) === projectId);
+}
+
+/**
+ * The metadata patch that retires an integration's binding when its credential is replaced or the
+ * integration is suspended. An integration that once carried the binding key keeps a null
+ * tombstone, so it can never return to the unenrolled fallback; one that never carried it stays
+ * key-absent and is unaffected by the cutover.
+ */
+export function retireGitLabForgeGrantMetadata(metadata: unknown): {
+  set?: Record<string, unknown>;
+  delete: string[];
+} {
+  return hasForgeGrantMetadataKey(metadata, GITLAB_FORGE_GRANT_METADATA_KEY)
+    ? { set: { [GITLAB_FORGE_GRANT_METADATA_KEY]: null }, delete: [] }
+    : { delete: [GITLAB_FORGE_GRANT_METADATA_KEY] };
+}
 
 type GitLabForgeGrantEnrollment =
   | 'off'
@@ -267,16 +322,27 @@ export async function enrollGitLabForgeGrant(
   return 'enrolled';
 }
 
+/** The runtime answer of a GitLab project credential gate. */
+export type GitLabForgeGrantBearer =
+  | { kind: 'token'; token: string; actor: GitLabCredentialActor }
+  | { kind: 'unenrolled' }
+  | { kind: 'refused' }
+  | { kind: 'unavailable' };
+
 export async function gitLabForgeBearer(
   actor: GitLabCredentialActor,
   integrationId: string,
   projectId: string
-) {
+): Promise<GitLabForgeGrantBearer> {
   const organizationId = actor.organizationId ?? null;
+  const projectIdNumber = /^[1-9][0-9]*$/.test(projectId) ? Number(projectId) : Number.NaN;
+  if (!Number.isSafeInteger(projectIdNumber)) return { kind: 'refused' } as const;
   const [integration] = await db
     .select({
       account: platform_integrations.platform_account_id,
       metadata: platform_integrations.metadata,
+      config: agent_configs.config,
+      projectSelected: gitLabReviewProjectSelected(projectIdNumber),
       configId: agent_configs.id,
       configRevision: agent_configs.config_revision,
     })
@@ -303,6 +369,19 @@ export async function gitLabForgeBearer(
       )
     );
   if (!integration) return { kind: 'refused' } as const;
+  // A connection that never carried a binding cannot have revoked one, so it keeps the
+  // pre-enrolment STS + Ed25519 assertion for the projects its live config authorizes. Any
+  // binding value — malformed, mismatched or revoked — stays on the strict UTS answer.
+  if (!hasForgeGrantMetadataKey(integration.metadata, GITLAB_FORGE_GRANT_METADATA_KEY)) {
+    if (
+      !isUnenrolledGitForgeFallbackEnabled() ||
+      !configAllowsGitLabProject(integration.config, integration.projectSelected, projectIdNumber)
+    ) {
+      return { kind: 'refused' } as const;
+    }
+    logUnenrolledGitForgeFallback({ platform: 'gitlab', resourceId: integrationId });
+    return { kind: 'unenrolled' } as const;
+  }
   const binding = readGitLabForgeGrantBinding(integration.metadata);
   if (
     !binding ||

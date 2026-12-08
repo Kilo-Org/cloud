@@ -3,12 +3,19 @@ import 'server-only';
 import { z } from 'zod';
 import { BITBUCKET_CODE_REVIEW_SCOPES } from '@kilocode/uts-contracts';
 import { BITBUCKET_MAX_REPOSITORY_ITEMS } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
+import { toUnenrolledGitTokenPath } from '@kilocode/worker-utils/git-token-assertion';
 import type { GitTokenRoute } from '@kilocode/worker-utils/git-token-assertion';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
 import { gitTokenServiceAuth } from '../git-token-service-auth';
-import { mintGitForgeToken } from '../git-forge-grants';
 import {
-  liveBitbucketCodeReviewGrant,
+  isUnenrolledGitForgeFallbackEnabled,
+  logUnenrolledGitForgeFallback,
+  mintGitForgeToken,
+} from '../git-forge-grants';
+import {
+  resolveBitbucketCodeReviewGrant,
+  type BitbucketCodeReviewGrantRepository,
+  type BitbucketCodeReviewGrantResolution,
   type BitbucketCodeReviewWorkspaceIdentity,
 } from './code-review-grant';
 import {
@@ -314,6 +321,8 @@ type TokenServiceCallOptions<Result> = {
   actorUserId: string;
   organizationId: string;
   workspace: BitbucketCodeReviewWorkspaceIdentity;
+  /** The repository the operation is scoped to; omitted for webhook ensure/delete. */
+  repository?: BitbucketCodeReviewGrantRepository;
   path: GitTokenRoute;
   /** The one scope this operation mints under the UTS issuer. */
   scope: (typeof BITBUCKET_CODE_REVIEW_SCOPES)[keyof typeof BITBUCKET_CODE_REVIEW_SCOPES];
@@ -364,9 +373,9 @@ async function readBoundedTokenServiceJson(response: Response, maxBytes: number)
 
 /**
  * One Code Reviewer operation. Under the UTS issuer each call mints a fresh token for its own
- * scope from the organization's live grant and acts as the grant's subject; a missing grant or a
- * refusal by UTS or the service is final (`authorization_required`), never retried on the legacy
- * token.
+ * scope from the organization's live grant and acts as the grant's subject; a refused mint, a
+ * revoked grant or a service refusal is final (`authorization_required`), never retried on the
+ * legacy token. A connection that never enrolled keeps the STS + Ed25519 web user assertion.
  */
 async function callBitbucketCodeReviewTokenService<Result>(
   options: TokenServiceCallOptions<Result>
@@ -377,23 +386,36 @@ async function callBitbucketCodeReviewTokenService<Result>(
     return TEMPORARILY_UNAVAILABLE;
   }
 
-  let grant;
+  let resolution: BitbucketCodeReviewGrantResolution;
   try {
-    grant = await liveBitbucketCodeReviewGrant(options);
+    resolution = await resolveBitbucketCodeReviewGrant(options);
   } catch {
     return TEMPORARILY_UNAVAILABLE;
   }
-  if (!grant) return AUTHORIZATION_REQUIRED;
-  const minted = await mintGitForgeToken({
-    grantId: grant.grantId,
-    scope: options.scope,
-    userId: options.actorUserId,
-    org: options.organizationId,
-    destination: GIT_TOKEN_SERVICE_API_URL,
-  });
-  if (minted.kind === 'refused') return AUTHORIZATION_REQUIRED;
-  if (minted.kind === 'unavailable') return TEMPORARILY_UNAVAILABLE;
-  const utsBearer: string = minted.token;
+  // A revoked or refused grant state is final. A connection that never enrolled keeps the Web STS
+  // caller token plus the Ed25519 web user assertion, with no UTS bearer.
+  if (resolution.kind === 'revoked' || resolution.kind === 'refused') return AUTHORIZATION_REQUIRED;
+  let utsBearer: string | undefined;
+  let unenrolledFallback = false;
+  if (resolution.kind === 'bound') {
+    const minted = await mintGitForgeToken({
+      grantId: resolution.grantId,
+      scope: options.scope,
+      userId: options.actorUserId,
+      org: options.organizationId,
+      destination: GIT_TOKEN_SERVICE_API_URL,
+    });
+    if (minted.kind === 'refused') return AUTHORIZATION_REQUIRED;
+    if (minted.kind === 'unavailable') return TEMPORARILY_UNAVAILABLE;
+    utsBearer = minted.token;
+  } else {
+    if (!isUnenrolledGitForgeFallbackEnabled()) return AUTHORIZATION_REQUIRED;
+    logUnenrolledGitForgeFallback({
+      platform: 'bitbucket_code_review',
+      resourceId: options.workspace.integrationId,
+    });
+    unenrolledFallback = true;
+  }
 
   let response: Response;
   try {
@@ -402,19 +424,25 @@ async function callBitbucketCodeReviewTokenService<Result>(
       options.actorUserId,
       options.organizationId,
       requestBody,
-      utsBearer
+      utsBearer,
+      { unenrolledFallback }
     );
-    response = await fetch(`${GIT_TOKEN_SERVICE_API_URL}${options.path}`, {
-      method: 'POST',
-      headers: {
-        Accept: 'application/json',
-        ...headers,
-        'Content-Type': 'application/json',
-      },
-      body: requestBody,
-      redirect: redirect ?? 'manual',
-      signal: AbortSignal.timeout(30_000),
-    });
+    response = await fetch(
+      `${GIT_TOKEN_SERVICE_API_URL}${
+        unenrolledFallback ? toUnenrolledGitTokenPath(options.path) : options.path
+      }`,
+      {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          ...headers,
+          'Content-Type': 'application/json',
+        },
+        body: requestBody,
+        redirect: redirect ?? 'manual',
+        signal: AbortSignal.timeout(30_000),
+      }
+    );
   } catch {
     return TEMPORARILY_UNAVAILABLE;
   }
@@ -442,6 +470,7 @@ export async function fetchBitbucketPullRequestFromTokenService(params: {
     actorUserId: params.botUserId,
     organizationId: params.organizationId,
     workspace: params.workspace,
+    repository: params.repository,
     path: '/internal/bitbucket/code-review/pull-request',
     scope: BITBUCKET_CODE_REVIEW_SCOPES.pullRequest,
     requestBody: { ...params.workspace, ...params.repository, pullRequestId: params.pullRequestId },
@@ -468,6 +497,7 @@ export async function fetchBitbucketCodeReviewSummaryFromTokenService(params: {
     actorUserId: params.botUserId,
     organizationId: params.organizationId,
     workspace: params.workspace,
+    repository: params.repository,
     path: '/internal/bitbucket/code-review/pull-request-summary',
     scope: BITBUCKET_CODE_REVIEW_SCOPES.pullRequest,
     requestBody: { ...params.workspace, ...params.repository, pullRequestId: params.pullRequestId },

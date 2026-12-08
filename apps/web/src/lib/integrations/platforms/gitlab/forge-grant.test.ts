@@ -7,12 +7,15 @@ import {
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { eq } from 'drizzle-orm';
+import { readGitLabForgeGrantBinding } from '@kilocode/worker-utils/gitlab-credential';
 import type { createGitForgeGrant, mintGitForgeToken } from '../git-forge-grants';
+import { hasForgeGrantMetadataKey } from '../git-forge-grants';
 import { upsertAgentConfigForOwner as upsertAgentConfig } from '@/lib/agent-config/db/agent-configs';
 import type {
   enrollGitLabForgeGrant as EnrollGitLabForgeGrant,
   gitLabForgeBearer as GitLabForgeBearer,
 } from './forge-grant';
+import { retireGitLabForgeGrantMetadata } from './forge-grant';
 
 let enrollGitLabForgeGrant: typeof EnrollGitLabForgeGrant;
 let gitLabForgeBearer: typeof GitLabForgeBearer;
@@ -20,10 +23,12 @@ let mockCreateGitForgeGrant: jest.MockedFunction<typeof createGitForgeGrant>;
 let mockMintGitForgeToken: jest.MockedFunction<typeof mintGitForgeToken>;
 let fetchSpy: jest.SpyInstance;
 jest.mock('../git-forge-grants', () => ({
+  ...jest.requireActual('../git-forge-grants'),
   createGitForgeGrant: jest.fn(),
   mintGitForgeToken: jest.fn(),
 }));
 jest.mock('next/headers', () => ({ headers: () => Promise.resolve(new Headers()) }));
+jest.mock('@/lib/internal-api-auth', () => ({ webStsDeployment: jest.fn() }));
 
 beforeAll(async () => {
   fetchSpy = jest.spyOn(globalThis, 'fetch');
@@ -100,9 +105,12 @@ function binding(ownerId: string, configId: string, credentialId: string, grant:
 }
 
 const oldSelector = process.env.GITLAB_CREDENTIAL_TOKEN_ISSUER;
+const oldUnenrolledFallback = process.env.UTS_FORGE_GRANT_UNENROLLED_FALLBACK;
 afterEach(() => {
   if (oldSelector === undefined) delete process.env.GITLAB_CREDENTIAL_TOKEN_ISSUER;
   else process.env.GITLAB_CREDENTIAL_TOKEN_ISSUER = oldSelector;
+  if (oldUnenrolledFallback === undefined) delete process.env.UTS_FORGE_GRANT_UNENROLLED_FALLBACK;
+  else process.env.UTS_FORGE_GRANT_UNENROLLED_FALLBACK = oldUnenrolledFallback;
   mockCreateGitForgeGrant.mockReset();
   mockMintGitForgeToken.mockReset();
   fetchSpy.mockClear();
@@ -446,4 +454,161 @@ it('releases the newer selection’s credential when a settings-only write prese
     token: 'uts-forge-token',
     actor: { userId: owner.id },
   });
+});
+
+it('falls back to the STS assertion for an unenrolled connection’s selected project', async () => {
+  const { owner, integrationId } = await selectedProject();
+
+  await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '42')).resolves.toEqual({
+    kind: 'unenrolled',
+  });
+  expect(mockMintGitForgeToken).not.toHaveBeenCalled();
+});
+
+it('refuses an unenrolled connection’s unselected project', async () => {
+  const { owner, integrationId } = await selectedProject();
+
+  await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '43')).resolves.toEqual({
+    kind: 'refused',
+  });
+});
+
+it('refuses every unenrolled project when the fallback switch is off', async () => {
+  const { owner, integrationId } = await selectedProject();
+  process.env.UTS_FORGE_GRANT_UNENROLLED_FALLBACK = 'off';
+
+  await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '42')).resolves.toEqual({
+    kind: 'refused',
+  });
+});
+
+it('refuses an unlisted project even in the legacy all-repositories mode', async () => {
+  const { owner, configId, integrationId } = await selectedProject();
+  await db
+    .update(agent_configs)
+    .set({ config: { repository_selection_mode: 'all' } })
+    .where(eq(agent_configs.id, configId));
+
+  await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '99')).resolves.toEqual({
+    kind: 'refused',
+  });
+});
+
+it('authorizes an allowlisted project when the selection mode is omitted', async () => {
+  const { owner, configId, integrationId } = await selectedProject();
+  await db
+    .update(agent_configs)
+    .set({ config: { selected_repository_ids: [42] } })
+    .where(eq(agent_configs.id, configId));
+
+  await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '42')).resolves.toEqual({
+    kind: 'unenrolled',
+  });
+});
+
+it('keeps a valid numeric id beside an invalid sibling entry', async () => {
+  const { owner, configId, integrationId } = await selectedProject();
+  await db
+    .update(agent_configs)
+    .set({
+      config: { repository_selection_mode: 'selected', selected_repository_ids: [42, ''] },
+    })
+    .where(eq(agent_configs.id, configId));
+
+  await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '42')).resolves.toEqual({
+    kind: 'unenrolled',
+  });
+});
+
+it('authorizes a stored decimal-string project id for an unenrolled connection', async () => {
+  const { owner, configId, integrationId } = await selectedProject();
+  await db
+    .update(agent_configs)
+    .set({
+      config: {
+        repository_selection_mode: 'selected',
+        selected_repository_ids: ['42'],
+        manually_added_repositories: [{ id: '43' }],
+      },
+    })
+    .where(eq(agent_configs.id, configId));
+
+  await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '42')).resolves.toEqual({
+    kind: 'unenrolled',
+  });
+  await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '43')).resolves.toEqual({
+    kind: 'unenrolled',
+  });
+});
+
+it('refuses a bound connection whose grant mint is refused', async () => {
+  const { owner, configId, integrationId, credentialId } = await selectedProject();
+  await db
+    .update(platform_integrations)
+    .set({
+      metadata: {
+        gitlab_instance_url: providerBase,
+        uts_forge_grant: binding(owner.id, configId, credentialId, grantId),
+      },
+    })
+    .where(eq(platform_integrations.id, integrationId));
+  mockMintGitForgeToken.mockResolvedValue({ kind: 'refused' });
+
+  await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '42')).resolves.toEqual({
+    kind: 'refused',
+  });
+});
+
+it('refuses a malformed binding instead of treating the connection as unenrolled', async () => {
+  const { owner, integrationId } = await selectedProject();
+  await db
+    .update(platform_integrations)
+    .set({
+      metadata: {
+        gitlab_instance_url: providerBase,
+        uts_forge_grant: { grant_id: 'not-a-grant' },
+      },
+    })
+    .where(eq(platform_integrations.id, integrationId));
+
+  await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '42')).resolves.toEqual({
+    kind: 'refused',
+  });
+  expect(mockMintGitForgeToken).not.toHaveBeenCalled();
+});
+
+it('tombstones a binding that a credential replacement or suspension retires', () => {
+  const enrolled = { gitlab_instance_url: providerBase, uts_forge_grant: { grant_id: grantId } };
+
+  expect(retireGitLabForgeGrantMetadata(enrolled)).toEqual({
+    set: { uts_forge_grant: null },
+    delete: [],
+  });
+  expect(retireGitLabForgeGrantMetadata({ gitlab_instance_url: providerBase })).toEqual({
+    delete: ['uts_forge_grant'],
+  });
+  expect(hasForgeGrantMetadataKey({ uts_forge_grant: null }, 'uts_forge_grant')).toBe(true);
+  expect(readGitLabForgeGrantBinding({ uts_forge_grant: null })).toBeNull();
+});
+
+it('refuses the fallback for an enrolled integration after its binding is tombstoned', async () => {
+  const { owner, configId, integrationId, credentialId } = await selectedProject();
+  await db
+    .update(platform_integrations)
+    .set({
+      metadata: {
+        gitlab_instance_url: providerBase,
+        uts_forge_grant: binding(owner.id, configId, credentialId, grantId),
+      },
+    })
+    .where(eq(platform_integrations.id, integrationId));
+  await db
+    .update(platform_integrations)
+    .set({ metadata: { gitlab_instance_url: providerBase, uts_forge_grant: null } })
+    .where(eq(platform_integrations.id, integrationId));
+
+  await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '42')).resolves.toEqual({
+    kind: 'refused',
+  });
+  expect(mockMintGitForgeToken).not.toHaveBeenCalled();
 });

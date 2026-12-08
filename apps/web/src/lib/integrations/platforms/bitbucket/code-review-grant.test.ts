@@ -19,6 +19,7 @@ import {
 import {
   enrollBitbucketCodeReviewGrant,
   liveBitbucketCodeReviewGrant,
+  resolveBitbucketCodeReviewGrant,
   revokeBitbucketCodeReviewGrants,
 } from './code-review-grant';
 import { deleteBitbucketWorkspaceWebhooksFromTokenService } from './token-service-client';
@@ -34,6 +35,9 @@ jest.mock('../git-forge-grants', () => ({
   createGitForgeGrant: (...args: unknown[]) => mockCreateGrant(...args),
   endBitbucketCodeReviewWorkflowGrant: (...args: unknown[]) => mockEndGrant(...args),
   mintGitForgeToken: (...args: unknown[]) => mockMint(...args),
+  isUnenrolledGitForgeFallbackEnabled: () =>
+    process.env.UTS_FORGE_GRANT_UNENROLLED_FALLBACK !== 'off',
+  logUnenrolledGitForgeFallback: () => {},
 }));
 
 const SCOPES = [
@@ -248,3 +252,70 @@ it.each(['disable', 'disconnect'] as const)(
     }
   }
 );
+
+describe('resolveBitbucketCodeReviewGrant', () => {
+  const repositoryUuid = 'c3f4c0f2-8c0b-4f7e-9d8f-2a6e1e0b5d11';
+  const repository = { repositoryUuid, repositoryFullName: 'acme/widgets' };
+
+  it('refuses an integration that carries a grant row for another workspace', async () => {
+    const { manager, organization, workspace } = await setup();
+    await db.insert(bitbucket_code_review_grants).values({
+      grant_id: crypto.randomUUID(),
+      organization_id: organization.id,
+      platform_integration_id: workspace.integrationId,
+      workspace_uuid: crypto.randomUUID(),
+      kilo_user_id: manager.id,
+    });
+
+    await expect(
+      resolveBitbucketCodeReviewGrant({ organizationId: organization.id, workspace })
+    ).resolves.toEqual({ kind: 'revoked' });
+  });
+
+  it('admits an unenrolled integration only with the repository selected', async () => {
+    const { manager, organization, workspace } = await setup();
+    await db
+      .update(platform_integrations)
+      .set({
+        repositories: [
+          {
+            id: repositoryUuid,
+            name: 'widgets',
+            full_name: repository.repositoryFullName,
+            private: true,
+          },
+        ],
+      })
+      .where(eq(platform_integrations.id, workspace.integrationId));
+    const input = { organizationId: organization.id, workspace, repository };
+
+    // A repository read needs the enabled reviewer's selection; webhook ensure/delete (no
+    // repository) only needs the live integration, so disabling still deletes its webhook.
+    await expect(resolveBitbucketCodeReviewGrant(input)).resolves.toEqual({ kind: 'refused' });
+    await expect(
+      resolveBitbucketCodeReviewGrant({ organizationId: organization.id, workspace })
+    ).resolves.toEqual({ kind: 'unenrolled' });
+
+    await db.insert(agent_configs).values({
+      owned_by_organization_id: organization.id,
+      agent_type: 'code_review',
+      platform: 'bitbucket',
+      created_by: manager.id,
+      is_enabled: true,
+      config: { repository_selection_mode: 'selected', selected_repository_ids: [repositoryUuid] },
+    });
+    await expect(resolveBitbucketCodeReviewGrant(input)).resolves.toEqual({ kind: 'unenrolled' });
+  });
+
+  it('refuses an unenrolled read whose repository is not in the integration cache', async () => {
+    const { organization, workspace } = await setup();
+
+    await expect(
+      resolveBitbucketCodeReviewGrant({
+        organizationId: organization.id,
+        workspace,
+        repository,
+      })
+    ).resolves.toEqual({ kind: 'refused' });
+  });
+});

@@ -35,6 +35,8 @@ import {
 import {
   GIT_TOKEN_LEGACY_AUDIENCES,
   GIT_TOKEN_REQUEST_MAX_BYTES,
+  UNENROLLED_GIT_TOKEN_ROUTES,
+  UNENROLLED_GIT_TOKEN_ROUTE_PREFIX,
   type GitAssertionActor,
   type GitTokenRoute,
 } from '@kilocode/worker-utils/git-token-assertion';
@@ -136,7 +138,10 @@ import {
   BitbucketPullRequestRequestSchema,
   BitbucketWorkspaceTargetSchema,
 } from './bitbucket-code-review-service.js';
-import { isLiveBitbucketCodeReviewGrant } from './bitbucket-code-review-grant.js';
+import {
+  isLiveBitbucketCodeReviewGrant,
+  isUnenrolledBitbucketCodeReviewAllowed,
+} from './bitbucket-code-review-grant.js';
 import {
   BitbucketWorkspaceAccessTokenAuthorizationService,
   type BitbucketWorkspaceAccessTokenAuthorizationResult,
@@ -2073,17 +2078,28 @@ export class GitCommitSigningRPCEntrypoint extends WorkerEntrypoint<CloudflareEn
 
 export default {
   async fetch(request: Request, env: ServiceHttpEnv, ctx?: ExecutionContext): Promise<Response> {
-    const path = new URL(request.url).pathname;
+    const requestPath = new URL(request.url).pathname;
     if (
-      path === RESOURCE_METADATA_PATH &&
+      requestPath === RESOURCE_METADATA_PATH &&
       (request.method === 'GET' || request.method === 'HEAD')
     ) {
       return gitBrowserResourceMetadata(env);
     }
-    if (request.method === 'GET' && path === gitServiceReceiver.metadataPath) {
+    if (request.method === 'GET' && requestPath === gitServiceReceiver.metadataPath) {
       return gitServiceResourceMetadata(env) ?? new Response(null, { status: 404 });
     }
+    // The runtime fallback twin of a route: an old worker has no prefix handling, so it answers
+    // 404 before admission and before any database read or provider mutation.
+    const isUnenrolledFallbackRoute = requestPath.startsWith(
+      `${UNENROLLED_GIT_TOKEN_ROUTE_PREFIX}/`
+    );
+    const path = isUnenrolledFallbackRoute
+      ? `/internal/${requestPath.slice(UNENROLLED_GIT_TOKEN_ROUTE_PREFIX.length + 1)}`
+      : requestPath;
     if (!isGitTokenRoute(path)) return new Response(null, { status: 404 });
+    if (isUnenrolledFallbackRoute && UNENROLLED_GIT_TOKEN_ROUTES[path] !== true) {
+      return new Response(null, { status: 404 });
+    }
     const isGitLabCredentialBroker = path === GITLAB_CREDENTIAL_BROKER_PATH;
     // Credential-bearing endpoints must never be cached, including on their
     // shared early-return error paths (405/401/503). The GitHub user-access
@@ -2104,12 +2120,20 @@ export default {
       return new Response(null, { status: 405, headers: privateNoStoreHeaders });
     }
 
-    const admission = await admitGitAssertion(request, env, path, ctx);
+    const admission = await admitGitAssertion(request, env, path, ctx, {
+      unenrolledFallback: isUnenrolledFallbackRoute,
+    });
     if (admission.kind === 'refused') {
       if (path === BITBUCKET_WORKSPACE_ACCESS_TOKEN_PATH) {
         admission.response.headers.set('Cache-Control', 'no-store');
       }
       return admission.response;
+    }
+    if (isUnenrolledFallbackRoute && admission.kind !== 'sts') {
+      return Response.json(
+        { error: 'unauthorized' },
+        { status: 403, headers: privateNoStoreHeaders }
+      );
     }
     let authorization: GitAssertionActor;
     if (admission.kind === 'sts' || admission.kind === 'uts') {
@@ -2220,9 +2244,11 @@ export default {
           await authorizationService.getAuthorization({
             userId: authorization.kiloUserId,
             orgId: authorization.organizationId,
+            // Only the HTTP token release is the unenrolled fallback; internal service callers
+            // pass no workspace workflow and must keep releasing grant-bearing workspaces.
             ...(admission.kind === 'uts'
               ? { workflow: { ...requested, grantId: admission.grantId } }
-              : {}),
+              : { requireUnenrolled: true }),
           });
         if (workspaceAuthorization.status !== 'available') {
           return Response.json(
@@ -2292,6 +2318,7 @@ export default {
           { status: 401, headers: { 'Cache-Control': 'no-store' } }
         );
       }
+      const unenrolledFallback = isUnenrolledFallbackRoute;
       try {
         const result = await handleGitLabCredentialBrokerRequest(
           env,
@@ -2302,7 +2329,10 @@ export default {
           parsed.data,
           ctx,
           admission.kind === 'uts' ? (admission.grantId ?? undefined) : undefined,
-          { includeIdentity: request.headers.get('x-kilo-include-credential-identity') === '1' }
+          {
+            includeIdentity: request.headers.get('x-kilo-include-credential-identity') === '1',
+            unenrolledFallback,
+          }
         );
         return Response.json(result, { headers: { 'Cache-Control': 'no-store' } });
       } catch {
@@ -2329,22 +2359,33 @@ export default {
       };
       const service = new BitbucketCodeReviewService(env, {}, ctx);
       // A UTS token acts only through the live Code Reviewer grant stored for the integration and
-      // workspace the request names; the check runs before any provider request.
+      // workspace the request names; the legacy STS caller is admitted only while the integration
+      // has never carried a grant (and, for a repository read, still admits the repository). The
+      // check runs before any provider request.
       const inactiveGrant = async (
         target: { integrationId: string; workspaceUuid: string; workspaceSlug: string },
         repository?: { repositoryUuid: string; repositoryFullName: string }
       ) =>
-        admission.kind === 'uts' &&
-        (admission.grantId === null ||
-          !(await isLiveBitbucketCodeReviewGrant(env, {
-            grantId: admission.grantId,
-            organizationId: owner.orgId,
-            kiloUserId: owner.userId,
-            integrationId: target.integrationId,
-            workspaceUuid: target.workspaceUuid,
-            workspaceSlug: target.workspaceSlug,
-            ...(repository === undefined ? {} : { repository }),
-          })))
+        (
+          admission.kind === 'uts'
+            ? admission.grantId === null ||
+              !(await isLiveBitbucketCodeReviewGrant(env, {
+                grantId: admission.grantId,
+                organizationId: owner.orgId,
+                kiloUserId: owner.userId,
+                integrationId: target.integrationId,
+                workspaceUuid: target.workspaceUuid,
+                workspaceSlug: target.workspaceSlug,
+                ...(repository === undefined ? {} : { repository }),
+              }))
+            : !(await isUnenrolledBitbucketCodeReviewAllowed(env, {
+                organizationId: owner.orgId,
+                integrationId: target.integrationId,
+                workspaceUuid: target.workspaceUuid,
+                workspaceSlug: target.workspaceSlug,
+                ...(repository === undefined ? {} : { repository }),
+              }))
+        )
           ? Response.json({ error: 'grant_inactive' }, { status: 403 })
           : null;
 

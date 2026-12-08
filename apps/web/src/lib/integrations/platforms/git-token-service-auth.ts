@@ -34,7 +34,8 @@ export async function gitTokenServiceAuth(
   kiloUserId: string,
   organizationId?: string,
   body?: string,
-  utsBearer?: string
+  utsBearer?: string,
+  options: { unenrolledFallback?: boolean } = {}
 ): Promise<{ headers: Record<string, string>; redirect?: 'error' }> {
   // Confirmed Vercel production always resolves `sts`, whatever the switch says, and a production
   // token goes to the service's own origin only.
@@ -81,7 +82,11 @@ export async function gitTokenServiceAuth(
     headers[GIT_TOKEN_USER_ASSERTION_HEADER] = await signGitUserAssertion(
       key,
       { kiloUserId, organizationId },
-      { route: path, environment: sender.environment === 'development' ? 'staging' : 'production' },
+      {
+        route: path,
+        environment: sender.environment === 'development' ? 'staging' : 'production',
+        ...(options.unenrolledFallback ? { fallback: 'unenrolled' as const } : {}),
+      },
       new TextEncoder().encode(body ?? '')
     );
   } catch {

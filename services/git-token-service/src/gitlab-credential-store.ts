@@ -10,6 +10,7 @@ import {
 import { and, eq, exists, isNull, sql } from 'drizzle-orm';
 import {
   GITLAB_FORGE_GRANT_METADATA_KEY,
+  hasGitLabForgeGrantKey,
   readGitLabForgeGrantBinding,
 } from '@kilocode/worker-utils/gitlab-credential';
 import {
@@ -81,20 +82,54 @@ export class DrizzleGitLabCredentialStore implements GitLabCredentialStore {
         .limit(1);
     }
 
+    const organizationId = input.actor.orgId;
+    let projectSelected: boolean | undefined;
+    if (input.workflowGrantId === undefined && input.selector.credential === 'project-exact') {
+      const projectId = Number(input.selector.projectId);
+      projectSelected = false;
+      if (Number.isSafeInteger(projectId)) {
+        const [config] = await db
+          .select({
+            selected: sql<boolean>`COALESCE(
+              (${agent_configs.config} -> 'selected_repository_ids') @> jsonb_build_array(${projectId}::numeric)
+              OR (${agent_configs.config} -> 'selected_repository_ids') @> jsonb_build_array(${projectId}::text)
+              OR (${agent_configs.config} -> 'manually_added_repositories') @> jsonb_build_array(jsonb_build_object('id', ${projectId}::numeric))
+              OR (${agent_configs.config} -> 'manually_added_repositories') @> jsonb_build_array(jsonb_build_object('id', ${projectId}::text)),
+              false
+            )`,
+          })
+          .from(agent_configs)
+          .where(
+            and(
+              organizationId === undefined
+                ? eq(agent_configs.owned_by_user_id, input.actor.userId)
+                : eq(agent_configs.owned_by_organization_id, organizationId),
+              eq(agent_configs.agent_type, 'code_review'),
+              eq(agent_configs.platform, 'gitlab'),
+              eq(agent_configs.is_enabled, true)
+            )
+          )
+          .limit(1);
+        projectSelected = config?.selected === true;
+      }
+    }
+
     return {
       parent: {
         integrationId: integration.integrationId,
         platform: 'gitlab',
         integrationType: integration.integrationType,
         integrationStatus: 'active',
-        ownedByUserId: input.actor.orgId ? null : input.actor.userId,
-        ownedByOrganizationId: input.actor.orgId ?? null,
+        ownedByUserId: organizationId ? null : input.actor.userId,
+        ownedByOrganizationId: organizationId ?? null,
         providerBaseUrl,
         providerSubjectId: integration.accountId,
         providerSubjectLogin: integration.accountLogin,
         ...(input.workflowGrantId !== undefined && {
           forgeGrant: readGitLabForgeGrantBinding(integration.metadata),
         }),
+        hasForgeGrantKey: hasGitLabForgeGrantKey(integration.metadata),
+        ...(projectSelected === undefined ? {} : { projectSelected }),
       },
       credential,
     };
@@ -184,6 +219,52 @@ export class DrizzleGitLabCredentialStore implements GitLabCredentialStore {
           )
         );
       }
+    }
+    const unenrolled = fence.unenrolledFallback;
+    if (unenrolled) {
+      const projectId = Number(unenrolled.projectId);
+      const selected = Number.isSafeInteger(projectId)
+        ? sql<boolean>`(
+            (${agent_configs.config} -> 'selected_repository_ids') @> jsonb_build_array(${projectId}::numeric)
+            OR (${agent_configs.config} -> 'selected_repository_ids') @> jsonb_build_array(${projectId}::text)
+            OR (${agent_configs.config} -> 'manually_added_repositories') @> jsonb_build_array(jsonb_build_object('id', ${projectId}::numeric))
+            OR (${agent_configs.config} -> 'manually_added_repositories') @> jsonb_build_array(jsonb_build_object('id', ${projectId}::text))
+          )`
+        : sql`FALSE`;
+      conditions.push(
+        exists(
+          db
+            .select({ id: platform_integrations.id })
+            .from(platform_integrations)
+            .where(
+              and(
+                eq(platform_integrations.id, fence.integrationId),
+                eq(platform_integrations.platform, 'gitlab'),
+                eq(platform_integrations.integration_status, 'active'),
+                sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${GITLAB_FORGE_GRANT_METADATA_KEY})`,
+                unenrolled.ownerOrgId === null
+                  ? eq(platform_integrations.owned_by_user_id, unenrolled.ownerUserId ?? '')
+                  : eq(platform_integrations.owned_by_organization_id, unenrolled.ownerOrgId)
+              )
+            )
+        ),
+        exists(
+          db
+            .select({ id: agent_configs.id })
+            .from(agent_configs)
+            .where(
+              and(
+                eq(agent_configs.agent_type, 'code_review'),
+                eq(agent_configs.platform, 'gitlab'),
+                eq(agent_configs.is_enabled, true),
+                unenrolled.ownerOrgId === null
+                  ? eq(agent_configs.owned_by_user_id, unenrolled.ownerUserId ?? '')
+                  : eq(agent_configs.owned_by_organization_id, unenrolled.ownerOrgId),
+                selected
+              )
+            )
+        )
+      );
     }
     const updated = await db
       .update(platform_access_token_credentials)

@@ -387,22 +387,34 @@ describe.skipIf(!databaseUrl)(
       ).toBe(403);
     });
 
-    it('keeps the web assertion release beside the UTS workflow token', async () => {
+    it('keeps the web assertion release only for a never-enrolled connection', async () => {
       expect((await release(await workflowToken(connector, grantId))).status).toBe(200);
 
       const key = await readGitAssertionSigningKey(
         JSON.stringify({ ...webKey.privateJwk, kid: 'fixture-web-key' })
       );
-      const body = { integrationId, workspaceUuid: workspace.uuid, workspaceSlug: workspace.slug };
-      const sign = () =>
+      const signFor = (body: object) =>
         signGitUserAssertion(
           key,
           { kiloUserId: member, organizationId },
           { route: RELEASE_PATH, environment: 'staging' },
           Uint8Array.from(encoder.encode(JSON.stringify(body)))
         );
-      // Any member's signed assertion releases as today.
-      expect((await release(await sign(), body)).body).toMatchObject({ status: 'available' });
+      const enrolledBody = {
+        integrationId,
+        workspaceUuid: workspace.uuid,
+        workspaceSlug: workspace.slug,
+      };
+      // The enrolled row no longer admits the legacy assertion.
+      expect((await release(await signFor(enrolledBody), enrolledBody)).body).toEqual({
+        status: 'reconnect_required',
+      });
+
+      await connect(undefined);
+      const body = { integrationId, workspaceUuid: workspace.uuid, workspaceSlug: workspace.slug };
+      expect((await release(await signFor(body), body)).body).toMatchObject({
+        status: 'available',
+      });
     });
 
     it('runs the whole release lifecycle on one stack: drift, replacement, revocation', async () => {
@@ -417,11 +429,9 @@ describe.skipIf(!databaseUrl)(
         Uint8Array.from(encoder.encode(JSON.stringify(body)))
       );
 
-      // The legacy assertion and the workflow token both release the exact fixture.
+      // The enrolled row refuses the legacy assertion; the workflow token releases the fixture.
       expect((await release(legacyAssertion, body)).body).toEqual({
-        status: 'available',
-        token: credential,
-        workspace,
+        status: 'reconnect_required',
       });
       expect((await release(await workflowToken(connector, grantId), body)).body).toEqual({
         status: 'available',

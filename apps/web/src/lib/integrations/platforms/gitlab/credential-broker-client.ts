@@ -1,6 +1,7 @@
 import 'server-only';
 
 import { z } from 'zod';
+import { toUnenrolledGitTokenPath } from '@kilocode/worker-utils/git-token-assertion';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
 import { gitTokenServiceAuth } from '../git-token-service-auth';
 import { gitLabForgeBearer, type GitLabCredentialActor } from './forge-grant';
@@ -105,6 +106,7 @@ export async function fetchGitLabCredential(
 
   let response: Response;
   let utsBearer: string | undefined;
+  let unenrolledFallback = false;
   try {
     let sender = actor;
     if (purpose === 'runtime' && parsedSelector.data.credential === 'project-exact') {
@@ -115,30 +117,41 @@ export async function fetchGitLabCredential(
       );
       if (bearer.kind === 'refused') return { status: 'reconnect_required' };
       if (bearer.kind === 'unavailable') return { status: 'temporarily_unavailable' };
-      sender = bearer.actor;
-      utsBearer = bearer.token;
+      // An unenrolled connection keeps the caller as the sender and sends no UTS bearer, so the
+      // call rides the Web STS caller token plus the Ed25519 web user assertion. The header lets
+      // the receiver fence that fallback; an older receiver ignores it.
+      if (bearer.kind === 'token') {
+        sender = bearer.actor;
+        utsBearer = bearer.token;
+      } else {
+        unenrolledFallback = true;
+      }
     }
     const { headers } = await gitTokenServiceAuth(
       path,
       sender.userId,
       sender.organizationId,
       body,
-      utsBearer
+      utsBearer,
+      { unenrolledFallback }
     );
-    response = await fetch(`${GIT_TOKEN_SERVICE_API_URL}${path}`, {
-      method: 'POST',
-      headers: {
-        Accept: 'application/json',
-        ...headers,
-        'Content-Type': 'application/json',
-        // Older receivers omit the identity fields; ask for them so the caller can bind the
-        // exact released credential.
-        'x-kilo-include-credential-identity': '1',
-      },
-      body,
-      redirect: 'error',
-      signal: AbortSignal.timeout(GITLAB_CREDENTIAL_REQUEST_TIMEOUT_MS),
-    });
+    response = await fetch(
+      `${GIT_TOKEN_SERVICE_API_URL}${unenrolledFallback ? toUnenrolledGitTokenPath(path) : path}`,
+      {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          ...headers,
+          'Content-Type': 'application/json',
+          // Older receivers omit the identity fields; ask for them so the caller can bind the
+          // exact released credential.
+          'x-kilo-include-credential-identity': '1',
+        },
+        body,
+        redirect: 'error',
+        signal: AbortSignal.timeout(GITLAB_CREDENTIAL_REQUEST_TIMEOUT_MS),
+      }
+    );
   } catch {
     return { status: 'temporarily_unavailable' };
   }
@@ -146,6 +159,7 @@ export async function fetchGitLabCredential(
   if (utsBearer !== undefined && (response.status === 401 || response.status === 403)) {
     return { status: 'reconnect_required' };
   }
+  // An older worker answers the prefixed fallback route with 404 before admitting or dispatching.
   if (!response.ok || response.redirected) return { status: 'temporarily_unavailable' };
 
   try {

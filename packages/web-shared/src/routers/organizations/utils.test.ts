@@ -82,6 +82,7 @@ describe('organization access kilo_admin_elevation telemetry', () => {
       user,
       authViaToken: false,
       credential: 'session',
+      webSessionId: 'test-web-session',
       tokenSource: null,
       ip: '203.0.113.7',
       trpcPath: 'organizations.getSettings',
@@ -213,7 +214,12 @@ describe('organization access kilo_admin_elevation telemetry', () => {
     const organization = await orgOwnedByAnotherUser();
     const restCtx: OrganizationAccessContext = {
       user: admin,
-      restAuth: { user: admin, authFailedResponse: null, credential: 'session' },
+      restAuth: {
+        user: admin,
+        authFailedResponse: null,
+        credential: 'session',
+        webSessionId: 'test-web-session',
+      },
       auditSurface: 'rest',
       auditMethod: 'GET',
       headersList: new Headers(),
@@ -240,7 +246,12 @@ describe('organization access kilo_admin_elevation telemetry', () => {
       where: eq(organizations.id, organization.id),
     });
     const restCtx = organizationRestAccessContext(
-      { user: admin, authFailedResponse: null, credential: 'session' },
+      {
+        user: admin,
+        authFailedResponse: null,
+        credential: 'session',
+        webSessionId: 'test-web-session',
+      },
       { headers: new Headers(), method: 'GET' }
     );
 
@@ -2560,6 +2571,7 @@ describe('organization builders staff elevation audit', () => {
       user,
       authViaToken: false,
       credential: 'session',
+      webSessionId: 'test-web-session',
       tokenSource: null,
       ip: '203.0.113.7',
       trpcPath: 'organizations.ping',

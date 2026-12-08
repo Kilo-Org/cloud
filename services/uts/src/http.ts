@@ -13,6 +13,8 @@ import {
   UTS_BITBUCKET_WORKSPACE_ACCESS_TOKEN_GRANT_REVOKE_PATH,
   UTS_INTERNAL_BOT_ACCOUNT_PATH,
   UTS_BOT_KEY_LOOKUP_PATH,
+  UTS_KEYS_REVOKE_KID_PATH,
+  UTS_KEYS_REVOKE_KID_SCOPE,
   UTS_PAT_LOOKUP_PATH,
   UTS_ORGANIZATION_AUTHORITY_HOLD_PATH,
   UTS_RUNTIME_DELEGATION_PATHS,
@@ -29,9 +31,13 @@ import {
   UTS_SANDBOX_TOKEN_PATH,
   UTS_WORKFLOW_GRANTS_PATH,
   UTS_WORKFLOW_TOKENS_PATH,
+  signerOfTokenKid,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
-import { shardAccessTokenKeys } from './account/bearer';
+import { bearerTokenKid, checkAccountBearer, shardAccessTokenKeys } from './account/bearer';
+import { getSignerStub } from './dos/stubs';
+import { handleRevokeKid } from './keys/revoke-kid';
+import { readStaffStepUp, recordKidRevocation } from './keys/revoke-store';
 import {
   handleAccountCheckRequest,
   primaryAccountEmailCheck,
@@ -47,7 +53,7 @@ import { type AccountDeps, handleAccountRequest } from './account/routes';
 import { identityStoreAccount } from './account/store';
 import { withIdentityStore } from './db/client';
 import { patLookupsInFlight, readConfig, type Env, type UtsConfig } from './env';
-import { identityStoreBinding } from './grants/binding';
+import { identityStoreBinding, operatorStoreBinding } from './grants/binding';
 import { authorizationServerMetadata } from './metadata/authorization-server';
 import { protectedResourceMetadata } from './metadata/protected-resource';
 import { type HandoffChoice, handleOAuthRequest, oauthService } from './oauth/routes';
@@ -677,6 +683,93 @@ export async function handleRequest(
       validateLink: workGrantLinkValidator(env.STS, config, ctx),
     });
   }
+  if (pathname === UTS_KEYS_REVOKE_KID_PATH) {
+    const binding = identityStoreBinding(env);
+    if (binding.kind !== 'ready') return temporarilyUnavailable();
+    // The write needs the operator capability (`uts_kid_revoker`, 0048) on its dedicated
+    // binding. Until an environment provisions it, the route
+    // fails closed before the signer removes anything, and never falls back to the app login.
+    const operatorBinding = operatorStoreBinding(env);
+    if (operatorBinding.kind !== 'ready') {
+      return jsonResponse({ error: 'operator_store_unconfigured' }, 503, { 'Retry-After': '5' });
+    }
+    const staffKeys = shardAccessTokenKeys(env, config);
+    return await handleRevokeKid(request, {
+      callers: mint.serviceTokens,
+      staff: async authorization => {
+        const check = await checkAccountBearer(
+          authorization,
+          UTS_KEYS_REVOKE_KID_SCOPE,
+          config,
+          staffKeys,
+          Math.floor(Date.now() / 1000)
+        );
+        if (check.status === 'missing') return { status: 'missing' };
+        if (check.status === 'unavailable') return { status: 'unavailable' };
+        if (check.status !== 'ok') return { status: 'invalid' };
+        if (!config.staffAccountIds?.has(check.caller.accountId)) return { status: 'not_staff' };
+        const kid = bearerTokenKid(authorization);
+        if (kid === null) return { status: 'invalid' };
+        let stepUp;
+        try {
+          stepUp = await withIdentityStore(
+            binding.connectionString,
+            ctx,
+            store => readStaffStepUp(store, check.caller.grantId, kid),
+            { connectionTimeoutMillis: 5_000 }
+          );
+        } catch {
+          return { status: 'unavailable' };
+        }
+        if (stepUp === null || stepUp.accountId !== check.caller.accountId) {
+          return { status: 'invalid' };
+        }
+        return {
+          status: 'ok',
+          accountId: check.caller.accountId,
+          sessionId: check.caller.grantId,
+        };
+      },
+      removeKid: async kid => {
+        const signer = signerOfTokenKid(kid);
+        if (signer === null) return { status: 'unknown_kid' };
+        // A signer object that never answers must not hold the emergency route open: after
+        // 5 seconds the race rejects, `handleRevokeKid` logs it and answers its retryable 503,
+        // and a retry is safe because `removeKid` answers the same removal receipt. A late
+        // rejection of the abandoned call is observed here so it can never surface unhandled.
+        const removal = getSignerStub(env, config, signer).removeKid(kid);
+        void removal.catch(() => undefined);
+        const deadline = Promise.withResolvers<never>();
+        const timer = setTimeout(
+          () => deadline.reject(new Error('signer removeKid timed out')),
+          5_000
+        );
+        try {
+          return await Promise.race([removal, deadline.promise]);
+        } finally {
+          clearTimeout(timer);
+        }
+      },
+      record: (kid, removal, staff) =>
+        withIdentityStore(
+          operatorBinding.connectionString,
+          ctx,
+          store =>
+            store.transaction(tx =>
+              recordKidRevocation(tx, {
+                environment: config.environment,
+                kid,
+                removal,
+                accountId: staff.accountId,
+                sessionId: staff.sessionId,
+              })
+            ),
+          { connectionTimeoutMillis: 5_000 }
+        ),
+      publish: feedPublisher(env, config, ctx),
+    });
+  }
+
   if (pathname === UTS_WORK_GRANT_REVOKE_PATH) {
     const binding = identityStoreBinding(env);
     if (binding.kind !== 'ready') return temporarilyUnavailable();

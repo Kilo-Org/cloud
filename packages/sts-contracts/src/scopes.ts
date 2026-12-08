@@ -877,6 +877,16 @@ export const STS_UTS_GRANTS_LIVE_READ = {
   scope: 'uts:grants.live.read',
 } as const;
 
+/**
+ * The web admin console removes one UTS signing key
+ * (`POST /internal/keys/revoke-kid`, design 5.7) after a passkey step-up. Only the production
+ * `web` workload is granted it; UTS checks the workload, the scope and the environment again.
+ */
+export const STS_UTS_KEYS_REVOKE_KID = {
+  audience: 'uts',
+  scope: 'uts:keys.revoke-kid',
+} as const;
+
 /** Hash-only PAT lookup on the UTS issuer; workload grants are separate. */
 export const STS_UTS_PAT_LOOKUP = { audience: 'uts', scope: 'uts:pats.lookup' } as const;
 /** Hash-only org bot key lookup on the UTS issuer; workload grants are separate. */
@@ -1033,6 +1043,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       'uts:bot-token.mint',
       'uts:ci-bot-account.provision',
       'uts:workflow-token.mint',
+      STS_UTS_KEYS_REVOKE_KID.scope,
       'uts:work-grant.revoke',
       'uts:work-grant.derive',
       'uts:work-grant.runtime',

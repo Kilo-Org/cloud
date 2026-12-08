@@ -93,8 +93,8 @@ Each object:
   entry with the key change and keeps it until `revokeUntil`, so a repeated call for the same `kid`
   (after a lost answer, or an alarm write that failed behind a stored removal) answers the same
   entry and changes nothing. The feed carries such an entry as kind `kid` in `uts.revocations`
-  ("Revocation feed" below). No route calls `removeKid` yet: it stays unreachable until the
-  operator route exists, which writes that entry, audits and alerts on each removal;
+  ("Revocation feed" below). `POST /internal/keys/revoke-kid` calls it on a stepped-up staff
+  request and writes that entry (Revocation feed, "Emergency key removal");
 - logs each rotation and removal as `uts.signer.key_event` (`SignerKeyEvent`, public `kid`s only),
   the event the UTS audit pipeline will carry (design 8.3).
 
@@ -195,7 +195,33 @@ family, session and sandbox grant → `revoked_sids`; PAT and bot key → `revok
 it removes the account's `blocked_account` entry unless that block is newer, and keeps an older
 copy of the block out while it lasts (`mergeEntry`, migration 0014). A PAT entry stays 15 minutes;
 a grant or family entry 20 minutes. The feed objects' public keys reach the key set through the
-key-set shards, beside the signers'. The feed Worker reads heads and lists through the `FeedReads`
+key-set shards, beside the signers'.
+
+**Emergency key removal.** `POST /internal/keys/revoke-kid` (`src/keys/revoke-kid.ts`) removes one
+signing key. Two credentials are required, so neither side alone can remove a production key: an
+STS token for `uts:keys.revoke-kid` from the `web` workload in production alone, and the approving
+operator's own UTS access token for the same scope in `X-Uts-Staff-Authorization`. The scope is
+behind a passkey step-up, held only from a live browser session, never by a grant, PAT or
+third-party client (`UTS_SCOPE_REGISTRY`), and minted only for an account on
+`UTS_STAFF_ACCOUNT_IDS` (an empty list mints it for no one). The route checks the account against
+that list and re-reads its browser session: it must be active and signed in with a passkey within
+10 minutes. The route parses `{kid}`
+(`UtsTokenKidSchema`) and resolves the signer from it, then calls `removeKid` first: a
+`misconfigured` signer answers 500 and an unknown `kid` 404, both without a write. It then records
+the `kid` revocation row and the `ai.kilo.uts.kid.revoked` audit row (the operator's account and
+staff session) in one transaction (`src/keys/revoke-store.ts`) on the operator binding
+(`IDENTITY_STORE_OPERATOR`, logins `uts_kid_revoker_a`/`_b` — the 0048 capability role holding
+EXECUTE on the one `uts_owner`-owned routine that writes a `kid` revocation under 0028's guard
+(roles provisioned by `scripts/provision-kid-revoker-roles.sql`, never by a migration);
+while it is unbound the route answers 503 `operator_store_unconfigured` before the
+signer removes anything) and publishes the entry. The row's
+expiry is floored at 24 hours plus the head skew, the window a verifier may hold a key set, so a
+verifier with a stale key set cannot accept the compromised key again. A signer that cannot be
+called, a failed store write, or a publish no feed object confirmed answers 503, never 200.
+Because `removeKid` is idempotent, a retry answers the same removal, and an existing row only ever
+moves its expiry later. The route logs `uts.keys.revoke_kid` on each removal,
+`uts.keys.revoke_kid.unpublished` when the immediate publish did not confirm, and
+`uts.keys.revoke_kid.record_failed`/`signer_failed` when a step failed. The feed Worker reads heads and lists through the `FeedReads`
 entrypoint, which answers only the feed Worker's `props.caller` and gives each object call 800 ms.
 Without an `IDENTITY_STORE` binding (staging and production today) no backfill runs, so the objects
 sign no head and the feed answers `unavailable`.
@@ -561,10 +587,14 @@ Design 5.9. A third-party client id is the HTTPS URL of its Client ID Metadata D
   consent and confirm pages show the whole redirect URI, and `/authorize` checks a cached URI
   against the same rule again. A blocked client is never served and keeps its
   status through a refresh. Each isolate runs one fetch per client id at a time, and after a
-  failure it waits 60 seconds before it fetches that id again. Every fetch also counts against the
-  requesting network's anonymous-write allowance (10 a minute per network per isolate, its own
-  window, `src/signin/limits.ts`); past it `/authorize` answers `429 temporarily_unavailable` with
-  `Retry-After`, and a cached client costs nothing. The minute cron deletes an active client that
+  failure it waits 60 seconds before it fetches that id again, doubling per consecutive failure up
+  to an hour (`FAILED_FETCH_PAUSE_MS`, `FAILED_FETCH_MAX_PAUSE_MS`). Every fetch also draws on the
+  isolate's outbound budget: 120 a minute across every client id and address
+  (`CLIENT_METADATA_FETCH_BUDGET`), so rotating source addresses cannot turn UTS into an outbound
+  beacon. A fetch also counts against the requesting network's anonymous-write allowance (10 a
+  minute per network per isolate, its own window, `src/signin/limits.ts`). Past either limit
+  `/authorize` answers `429 temporarily_unavailable` with `Retry-After`, and a cached client costs
+  nothing. The minute cron deletes an active client that
   no consent names one day after its cache time ended (`uts.maintain_third_party_client_rows`,
   migration 0021). Only `uts.save_third_party_client` and `uts.extend_third_party_client` write a
   client; the app login has no DML on the table. A Worker cannot see the address a name resolves
@@ -2016,6 +2046,7 @@ secrets have no Worker secret (Production sign-in providers).
 | `IDENTITY_STORE` | Hyperdrive binding | The identity store's primary config (design 5.2); unset, no OAuth or sign-in endpoint is served |
 | `IDENTITY_STORE_PAT` | Hyperdrive binding | The PAT lookup config (logins `uts_pat_a`, `uts_pat_b`); unset, no PAT lookup is served |
 | `IDENTITY_STORE_IMPORT` | Hyperdrive binding | Separate primary config using `uts_import`, exclusively for account import; absent, import fails closed. Production prerequisite: provision that login's password and bind its distinct Hyperdrive config before enabling copy. |
+| `IDENTITY_STORE_OPERATOR` | Hyperdrive binding | Separate primary config using `uts_kid_revoker_a`/`_b`, exclusively for the emergency signing-key revocation write; absent, that route fails closed with 503 `operator_store_unconfigured`. Production prerequisite: run `scripts/provision-kid-revoker-roles.sql` once per cluster (an admin holding CREATEROLE; the migration workflow's lease cannot create roles) and bind its distinct Hyperdrive config before enabling key removal. |
 | `IDENTITY_STORE_REPLICA` | Hyperdrive binding | The read-replica config (logins `uts_reader_a`, `uts_reader_b`) for the account views |
 | `WEBAUTHN_RP_ID` | var | The relying-party id: the app host whose passkeys users hold in production (`app.kilo.ai`); the issuer host in staging (`uts-staging.kiloapps.io`), which keeps its own passkeys |
 | `WEBAUTHN_ORIGINS` | var | The issuer origin; in production the app host must list it in `/.well-known/webauthn` (WebAuthn related origins, design 5.14) before its passkeys work here |

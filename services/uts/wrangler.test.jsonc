@@ -48,6 +48,11 @@
       "id": "uts-test-identity-store-pat",
       "localConnectionString": "postgres://uts_pat_a:unused@127.0.0.1:1/uts",
     },
+    {
+      "binding": "IDENTITY_STORE_OPERATOR",
+      "id": "uts-test-identity-store-operator",
+      "localConnectionString": "postgres://uts_kid_revoker_a:unused@127.0.0.1:1/uts",
+    },
   ],
   // The mint Worker's SignerKeys and FeedReads entrypoints as the development feed Worker binds
   // them, and as callers they refuse; the default entrypoint with the feed Worker's props, which

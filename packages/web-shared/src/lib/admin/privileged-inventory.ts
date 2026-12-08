@@ -129,6 +129,7 @@ const adminAreaPolicies: Record<string, AdminAreaPolicy> = {
   userDeletionQueue: { read: 'platform_read', write: 'sensitive_write', target: 'user' },
   users: sensitiveWrite,
   utsAccount: sensitiveWrite,
+  signingKeys: { read: 'platform_read', write: 'sensitive_write', target: 'none' },
   vercelModelIdOverrides: platform,
   webhookTriggers: platform,
 };
@@ -1486,6 +1487,7 @@ export const TARGET_ID_FIELD_BY_ADMIN_PROCEDURE: Record<string, string | null> =
   'admin.users.deleteNote': 'note_id',
   'admin.utsAccount.importAccount': 'userId',
   'admin.utsAccount.retireUtsOnlyAccount': 'userId',
+  'admin.signingKeys.revoke': 'kid',
   'admin.internalBotUsers.create': 'organizationId',
   'admin.internalBotUsers.provisionCiBots': null,
   'admin.internalBotUsers.ensureInternalBot': 'bot',
@@ -1523,6 +1525,7 @@ const TARGET_KIND_BY_INPUT_FIELD: Record<string, PrivilegedTargetKind> = {
   organizationId: 'organization',
   note_id: 'none',
   bot: 'none',
+  kid: 'none',
 };
 
 /**

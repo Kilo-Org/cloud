@@ -114,6 +114,10 @@ export const BITBUCKET_REPOSITORIES_READ_SCOPE =
 const ACCOUNT_MINT_SCOPES: ReadonlySet<string> = new Set([
   'uts:pats.manage',
   'uts:bot-keys.manage',
+  // The emergency signing-key removal's operator token: a staff scope behind a passkey step-up
+  // that the admin console mints from the operator's own browser session and forwards to UTS
+  // beside the `web` STS caller (`X-Uts-Staff-Authorization`).
+  'uts:keys.revoke-kid',
   'kilo-api:organizations.mcp-guardrails.write',
   'kilo-chat:chat.use',
   'event-service:events.subscribe',

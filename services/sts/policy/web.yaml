@@ -221,6 +221,10 @@ environmentGrants:
       - uts:work-grant.revoke
       - uts:grants.live.read
       - uts:workflow-token.mint
+      # The emergency signing-key removal (`POST /internal/keys/revoke-kid`): a staff action, minted
+      # only after the admin console's passkey step-up, and admitted by UTS for this workload in
+      # production alone.
+      - uts:keys.revoke-kid
       - uts:browser-sessions.end
       # The D206 Web authority lifecycle writer and its readiness check: one
       # authority sync token for the outbox and holds, plus the subject-operation

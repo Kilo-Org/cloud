@@ -110,8 +110,12 @@ function refused(refusal: StaffRefusal): StaffAdmissionResult {
  * own id. The network, browser-session and pepper checks do not depend on
  * `ADMIN_STEP_UP_ENABLED`; only the proof does.
  *
- * A legacy browser session without a `webSessionId` is admitted here; a
- * `request` proof then refuses it with `SESSION_UNBOUND` while step-up is on.
+ * A browser session without a web-session id is refused with `SESSION_UNBOUND`
+ * before any action or resolver proof: it can never bind one, so it never holds
+ * staff authority, whatever the step-up switch says. A `bootstrap` proof is the
+ * exception: `stepUp.getStatus` and `POST /api/auth/step-up` exist to report or
+ * mint the proof, so they read the session's state and answer `sessionBound:
+ * false` rather than refusing an unbound session in a loop.
  *
  * Returns a refusal for a policy verdict. Throws only for an unexpected failure
  * (a database error, or an operation that cannot name a proof binding).
@@ -151,7 +155,26 @@ export async function admitStaff(request: StaffAdmissionRequest): Promise<StaffA
   }
 
   const { proof } = request;
-  if (proof.kind !== 'request') {
+  // The bootstrap proof exists to report or mint a proof, so it never refuses a session: an
+  // unbound legacy session is told `sessionBound: false` instead of looping on a refusal.
+  if (proof.kind === 'bootstrap') {
+    return { ok: true, admission: { user: current, stepUp: ADMIN_STEP_UP_ABSENT, decision: null } };
+  }
+  // A legacy browser session carries no web-session id, so no step-up proof can bind it. It is
+  // refused before any action or resolver proof, whichever proof kind the route names; a
+  // resolver route's own guard could only refuse it the same way.
+  if (!request.webSessionId) {
+    return refused({
+      kind: 'step_up',
+      cause: stepUpRequirement({
+        code: 'SESSION_UNBOUND',
+        actionClass: request.actionClass,
+        operation: null,
+      }),
+      message: 'MFA is required for this action',
+    });
+  }
+  if (proof.kind === 'resolver') {
     return { ok: true, admission: { user: current, stepUp: ADMIN_STEP_UP_ABSENT, decision: null } };
   }
 

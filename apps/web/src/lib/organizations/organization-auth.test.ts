@@ -45,7 +45,12 @@ function enableSupportAccess(enabled: boolean) {
 
 /** A browser-session sign-in; the staff admission refuses any other credential. */
 function sessionAuth(user: User): typeof getUserFromAuth {
-  return async () => ({ user, authFailedResponse: null, credential: 'session' });
+  return async () => ({
+    user,
+    authFailedResponse: null,
+    credential: 'session',
+    webSessionId: 'test-web-session',
+  });
 }
 
 describe('getAuthorizedOrgContext', () => {
@@ -293,7 +298,11 @@ describe('getAuthorizedOrgContext', () => {
 
       const result = await withAdminStepUpEnabled(() =>
         getAuthorizedOrgContext(testOrganizationId, undefined, {
-          getUserFromAuthOverride: sessionAuth(adminUser),
+          getUserFromAuthOverride: async () => ({
+            user: adminUser,
+            authFailedResponse: null,
+            credential: 'session',
+          }),
           surface: 'server-component',
         })
       );

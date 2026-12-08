@@ -13,6 +13,8 @@ export const LOGIN_ROLES = [
   'uts_app_a',
   'uts_app_b',
   'uts_import',
+  'uts_kid_revoker_a',
+  'uts_kid_revoker_b',
   'uts_pat_a',
   'uts_pat_b',
   'uts_reader_a',

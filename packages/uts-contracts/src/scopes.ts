@@ -1,6 +1,7 @@
 import type { UtsEnvironment } from './environment';
 import { UTS_ACCESS_TOKEN_LIFETIME_SECONDS, audienceOfScope } from './token';
 import { UTS_RUNTIME_DELEGATION_ACTOR, UTS_TOKEN_EXCHANGE_ACTOR } from './exchange';
+import { UTS_KEYS_REVOKE_KID_SCOPE, UTS_KEYS_STAFF_LIST } from './key-revocation';
 import {
   SESSION_INGEST_RUNTIME_TOKEN_MAX_LIFETIME_SECONDS,
   SESSION_INGEST_RUNTIME_WRITE_SCOPE,
@@ -397,7 +398,8 @@ const ACCOUNT_API = {
 /**
  * A first-party scope of a Kilo service that no PAT carries and no delegated token carries: any
  * user unless `orgRoles` limits it to the members of the bound organization, no step-up, not
- * privileged, 10 minutes unless `lifetimeSeconds` says less.
+ * privileged, 10 minutes unless `lifetimeSeconds` says less. A `staffList` names the people who
+ * may hold it instead of a user class; a privileged scope always needs a passkey step-up.
  */
 function firstPartyScope(
   audience: string,
@@ -408,6 +410,9 @@ function firstPartyScope(
     orgRoles?: 'any' | readonly UtsOrgRole[];
     delegatesTo?: readonly string[];
     accountOnly?: boolean;
+    staffList?: string;
+    stepUp?: boolean;
+    privileged?: boolean;
   }
 ): UtsScopeEntry {
   return {
@@ -415,13 +420,15 @@ function firstPartyScope(
     maxLifetimeSeconds: options.lifetimeSeconds ?? UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
     allowedClients,
     subjects:
-      options.orgRoles === undefined
-        ? { kind: 'any_user' }
-        : { kind: 'org_member', roles: options.orgRoles },
+      options.staffList !== undefined
+        ? { kind: 'staff', list: options.staffList }
+        : options.orgRoles === undefined
+          ? { kind: 'any_user' }
+          : { kind: 'org_member', roles: options.orgRoles },
     thirdPartySafe: false,
-    stepUp: false,
+    stepUp: options.stepUp ?? false,
     patEligible: false,
-    privileged: false,
+    privileged: options.privileged ?? false,
     requiresSession: options.requiresSession,
     requiresOrgClaim: options.orgRoles !== undefined,
     ...(options.accountOnly === true ? { accountOnly: true } : {}),
@@ -502,6 +509,16 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   }),
   [UTS_BROWSER_SESSION_READ_SCOPE]: firstPartyScope(UTS_ACCOUNT_AUDIENCE, [BFF], {
     requiresSession: true,
+  }),
+  // The emergency signing-key removal (design 5.7): a staff action behind a passkey step-up,
+  // minted only from a live web browser session, and never held by a grant, a PAT or a third
+  // party. `POST /internal/keys/revoke-kid` admits it for the `web` workload alone.
+  [UTS_KEYS_REVOKE_KID_SCOPE]: firstPartyScope(UTS_ACCOUNT_AUDIENCE, [BFF], {
+    requiresSession: true,
+    lifetimeSeconds: 300,
+    staffList: UTS_KEYS_STAFF_LIST,
+    stepUp: true,
+    privileged: true,
   }),
   [KILO_API_PROFILE_READ_SCOPE]: {
     audience: KILO_API_AUDIENCE,

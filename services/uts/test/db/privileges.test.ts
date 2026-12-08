@@ -370,7 +370,7 @@ describe('role attributes', () => {
     );
     expect(roles.rows).toEqual(
       [
-        ...['uts_app', 'uts_owner', 'uts_pat', 'uts_reader'].map(rolname => ({
+        ...['uts_app', 'uts_kid_revoker', 'uts_owner', 'uts_pat', 'uts_reader'].map(rolname => ({
           rolname,
           rolcanlogin: false,
           elevated: false,
@@ -869,6 +869,7 @@ describe('schemas', () => {
     expect(result.rows).toEqual([
       { schema: 'uts', grantee: 'uts_app', privilege: 'USAGE' },
       { schema: 'uts', grantee: 'uts_import', privilege: 'USAGE' },
+      { schema: 'uts', grantee: 'uts_kid_revoker', privilege: 'USAGE' },
       { schema: 'uts', grantee: 'uts_pat', privilege: 'USAGE' },
       { schema: 'uts_read', grantee: 'uts_reader', privilege: 'USAGE' },
     ]);
@@ -1460,6 +1461,7 @@ describe('functions', () => {
       { routine: 'lookup_bot_key', grantee: 'uts_pat' },
       { routine: 'lookup_pat', grantee: 'uts_pat' },
       { routine: 'maintain_audit_partitions', grantee: 'uts_app' },
+      { routine: 'revoke_signing_key', grantee: 'uts_kid_revoker' },
     ]);
   });
 
@@ -1600,6 +1602,7 @@ describe('functions', () => {
       'uts.require_inputs(text,boolean)',
       'uts.require_live_device_code_for_token_rotation()',
       'uts.require_refresh_rotation_tombstone()',
+      'uts.revoke_signing_key(text,text,timestamp with time zone,text,integer,double precision,text)',
       'uts.rotate_selected_sso_activation()',
       'uts.stamp_attestation_counter()',
       'uts.stamp_revocation()',

@@ -1,3 +1,4 @@
+import { desc, sql } from 'drizzle-orm';
 import { index, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 
 export const leases = sqliteTable('leases', {
@@ -11,7 +12,11 @@ export const usage = sqliteTable('usage', {
   bytes: integer('bytes').notNull(),
 });
 
-/** The personal tenant also indexes sessions its user creates in any tenant. */
+/**
+ * The personal tenant also indexes sessions its user creates in any tenant. The summary columns
+ * serve one-round-trip hydration, tenant-scoped listing and search; only the session object writes
+ * them, and only on create, rename, status, a coalesced activity bump or delete.
+ */
 export const createdSessions = sqliteTable(
   'created_sessions',
   {
@@ -20,8 +25,30 @@ export const createdSessions = sqliteTable(
     tenant_id: text('tenant_id').notNull(),
     session_id: text('session_id').notNull(),
     created_at: integer('created_at').notNull().default(0),
+    title: text('title'),
+    status: text('status'),
+    status_updated_at: integer('status_updated_at'),
+    updated_at: integer('updated_at').notNull().default(0),
+    last_activity_at: integer('last_activity_at').notNull().default(0),
+    cloud_agent_session_id: text('cloud_agent_session_id'),
+    created_on_platform: text('created_on_platform'),
+    deleted_at: integer('deleted_at'),
   },
-  table => [index('created_sessions_newest').on(table.created_at, table.target)]
+  table => [
+    index('created_sessions_newest').on(table.created_at, table.target),
+    index('created_sessions_activity').on(
+      table.tenant_type,
+      table.tenant_id,
+      desc(table.last_activity_at),
+      desc(table.target)
+    ),
+    index('created_sessions_cloud_agent')
+      .on(table.cloud_agent_session_id)
+      .where(sql`${table.cloud_agent_session_id} IS NOT NULL`),
+    index('created_sessions_active')
+      .on(table.tenant_type, table.tenant_id, table.status)
+      .where(sql`${table.status} IN ('busy', 'question', 'permission', 'retry')`),
+  ]
 );
 
 /** Permanent admission fence; content cleanup is alarm-driven. */

@@ -1,0 +1,148 @@
+import { runInDurableObject } from 'cloudflare:test';
+import { sql } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/durable-sqlite';
+import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
+import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
+import { describe, expect, it } from 'vitest';
+
+import sessionMigrations from '../../drizzle/migrations';
+import tenantMigrations from '../../drizzle-tenant/migrations';
+import { getSessionSyncDOStub } from '../../src/dos/SessionSyncDO';
+import { migrationsCurrent } from '../../src/dos/migrations';
+import { getTenantStub } from '../../src/dos/SessionSyncTenantDO';
+import { newSessionID, personal, testEnv } from '../helpers';
+
+type Migrations = typeof sessionMigrations;
+
+/** The journal entries before this change's migration, with their own SQL. */
+function beforeLatest(journal: Migrations['journal'], migrations: Migrations) {
+  const latest = journal.entries.at(-1)?.idx ?? 0;
+  return {
+    journal: { entries: journal.entries.slice(0, latest) },
+    migrations: migrations.migrations,
+  };
+}
+
+function columns(db: DrizzleSqliteDODatabase, table: string): string[] {
+  return db
+    .all<{ name: string }>(sql`SELECT name FROM pragma_table_info(${table})`)
+    .map(row => row.name);
+}
+
+describe('SessionSyncDO migration', () => {
+  it('upgrades an existing session row to the hosted lease columns', async () => {
+    const principal = personal(`migrate-${crypto.randomUUID()}`);
+    const sessionID = newSessionID();
+    const stub = getSessionSyncDOStub(testEnv, { tenant: principal.tenant, sessionID });
+    const sourceID = crypto.randomUUID();
+
+    const result = await runInDurableObject(stub, async (instance, state) => {
+      const db = drizzle(state.storage);
+      const journal = beforeLatest(sessionMigrations.journal, sessionMigrations);
+      await migrate(db, journal);
+      db.run(sql`
+        INSERT INTO session (
+          key, session_id, tenant_type, tenant_id, creator_id, source_id, position, revision,
+          batches, entity_count, inline_bytes, blob_bytes, tenant_lease, created_at, updated_at,
+          last_write_at, deleted_at
+        ) VALUES (
+          1, ${sessionID}, 'user', ${principal.userID}, ${principal.userID}, ${sourceID}, 7, 3,
+          2, 1, 12, 0, 0, 100, 200, 200, NULL
+        )
+      `);
+      db.run(sql`
+        INSERT INTO session_roles (principal_id, role) VALUES (${principal.userID}, 'owner')
+      `);
+      expect(columns(db, 'session')).not.toContain('producer_epoch');
+
+      await migrate(db, sessionMigrations);
+
+      expect(migrationsCurrent(db, sessionMigrations.journal.entries.at(-1)?.when ?? 0)).toBe(true);
+      expect(columns(db, 'session')).toEqual(
+        expect.arrayContaining([
+          'producer_epoch',
+          'hosted_allocation_id',
+          'last_transition_id',
+          'retention_policy',
+          'cloud_agent_session_id',
+          'created_on_platform',
+          'title_override',
+          'last_activity_at',
+        ])
+      );
+      expect(columns(db, 'blobs')).toContain('producer_epoch');
+
+      const migrated = await instance.getState({ principal, sessionID });
+      expect(migrated).toMatchObject({
+        ok: true,
+        value: { sourceID, position: 7, revision: 3, deleted: false },
+      });
+      // The migrated row is a local idle session and keeps registering without an allocation.
+      expect(
+        await instance.register({
+          principal,
+          sessionID,
+          request: { version: 1, sourceID },
+        })
+      ).toMatchObject({ ok: true, value: { created: false, state: { sourceID } } });
+      return true;
+    });
+    expect(result).toBe(true);
+  });
+});
+
+describe('SessionSyncTenantDO migration', () => {
+  it('adds the summary columns and indexes over an existing creator index', async () => {
+    const principal = personal(`migrate-tenant-${crypto.randomUUID()}`);
+    const target = JSON.stringify([principal.tenant.type, principal.tenant.id, 'ses_old']);
+    const stub = getTenantStub(testEnv, principal.tenant);
+
+    const result = await runInDurableObject(stub, async (_instance, state) => {
+      const db = drizzle(state.storage);
+      for (const table of ['created_sessions', 'leases', 'usage', 'user_erasure']) {
+        db.run(sql.raw(`DROP TABLE IF EXISTS ${table}`));
+      }
+      db.run(sql`DROP TABLE IF EXISTS __drizzle_migrations`);
+
+      const journal = beforeLatest(tenantMigrations.journal, tenantMigrations);
+      await migrate(db, journal);
+      expect(columns(db, 'created_sessions')).not.toContain('last_activity_at');
+      db.run(sql`
+        INSERT INTO created_sessions (target, tenant_type, tenant_id, session_id, created_at)
+        VALUES (${target}, 'user', ${principal.userID}, 'ses_old', 42)
+      `);
+
+      await migrate(db, tenantMigrations);
+
+      expect(columns(db, 'created_sessions')).toEqual(
+        expect.arrayContaining([
+          'title',
+          'status',
+          'status_updated_at',
+          'updated_at',
+          'last_activity_at',
+          'cloud_agent_session_id',
+          'created_on_platform',
+          'deleted_at',
+        ])
+      );
+      const indexes = db.all<{ name: string }>(
+        sql`SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'created_sessions'`
+      );
+      expect(indexes.map(index => index.name)).toEqual(
+        expect.arrayContaining([
+          'created_sessions_newest',
+          'created_sessions_activity',
+          'created_sessions_cloud_agent',
+          'created_sessions_active',
+        ])
+      );
+      const row = db.get<{ session_id: string; created_at: number; updated_at: number }>(
+        sql`SELECT session_id, created_at, updated_at FROM created_sessions WHERE target = ${target}`
+      );
+      expect(row).toMatchObject({ session_id: 'ses_old', created_at: 42, updated_at: 0 });
+      return true;
+    });
+    expect(result).toBe(true);
+  });
+});

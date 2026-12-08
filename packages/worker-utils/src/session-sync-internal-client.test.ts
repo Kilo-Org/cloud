@@ -1,0 +1,186 @@
+import { describe, expect, it, vi } from 'vitest';
+
+import {
+  createSessionSyncInternalClient,
+  type SessionSyncInternalClientConfig,
+} from './session-sync-internal-client';
+
+const ORIGIN = 'https://session-sync.example';
+
+function client(
+  response: Response | (() => Response),
+  config: Partial<SessionSyncInternalClientConfig> = {}
+) {
+  const fetch = vi.fn(async () => (typeof response === 'function' ? response() : response));
+  return {
+    fetch,
+    api: createSessionSyncInternalClient({
+      origin: `${ORIGIN}/`,
+      token: 'service-token',
+      fetch: fetch as unknown as typeof fetch,
+      ...config,
+    }),
+  };
+}
+
+const principal = { userID: 'user-1', tenant: { type: 'user' as const, id: 'user-1' } };
+
+const binding = {
+  sessionID: 'ses_1',
+  tenant: principal.tenant,
+  creatorID: 'user-1',
+  producerEpoch: 1,
+  hostedAllocationID: 'alloc-1',
+  sourceID: null,
+  retentionPolicy: 'hosted_explicit',
+  cloudAgentSessionId: null,
+  createdOnPlatform: null,
+  title: null,
+  deleted: false,
+  deletedAt: null,
+};
+
+const summary = {
+  sessionID: 'ses_1',
+  tenant: principal.tenant,
+  title: 'Title',
+  status: null,
+  statusUpdatedAt: null,
+  createdAt: 1,
+  updatedAt: 2,
+  lastActivityAt: 3,
+  cloudAgentSessionId: null,
+  createdOnPlatform: null,
+};
+
+describe('Session Sync internal client', () => {
+  it('precreates with the token, contract body and trailing-slash-free path', async () => {
+    const { fetch, internal } = client(Response.json({ created: true, session: binding }));
+    await expect(
+      internal.precreateHostedSession('ses_1', {
+        version: 1,
+        principal,
+        allocationID: 'alloc-1',
+      })
+    ).resolves.toMatchObject({ ok: true, value: { created: true } });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe(`${ORIGIN}/internal/sessions/ses_1/precreate`);
+    expect(init.method).toBe('POST');
+    expect(init.redirect).toBe('error');
+    expect(new Headers(init.headers).get('authorization')).toBe('Bearer service-token');
+    expect(init.body).toBe(JSON.stringify({ version: 1, principal, allocationID: 'alloc-1' }));
+  });
+
+  it('maps each lifecycle route to its method and path', async () => {
+    const calls: Array<{ url: string; method: string }> = [];
+    const internal = createSessionSyncInternalClient({
+      origin: ORIGIN,
+      token: 'service-token',
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        calls.push({ url, method: init?.method ?? 'GET' });
+        if (url.endsWith('/advance-lease')) {
+          return Response.json({ producerEpoch: 2, allocationID: 'alloc-2' });
+        }
+        if (init?.method === 'DELETE')
+          return Response.json({ session: { ...binding, deleted: true } });
+        return Response.json({ session: binding });
+      }) as unknown as typeof fetch,
+    });
+
+    await internal.advanceProducerLease('ses_1', {
+      version: 1,
+      principal,
+      expectedEpoch: 1,
+      transitionId: crypto.randomUUID(),
+      nextAllocationID: 'alloc-2',
+    });
+    await internal.updateHostedMetadata('ses_1', { version: 1, principal, title: 'Renamed' });
+    await internal.deleteHostedSession('ses_1', { version: 1, principal });
+
+    expect(calls).toEqual([
+      { url: `${ORIGIN}/internal/sessions/ses_1/advance-lease`, method: 'POST' },
+      { url: `${ORIGIN}/internal/sessions/ses_1/metadata`, method: 'PATCH' },
+      { url: `${ORIGIN}/internal/sessions/ses_1`, method: 'DELETE' },
+    ]);
+  });
+
+  it('reads summaries, a list page and a nullable lookup', async () => {
+    const responses = [
+      Response.json({ summaries: [summary] }),
+      Response.json({ summaries: [summary], nextCursor: null }),
+      Response.json(null),
+    ];
+    const internal = createSessionSyncInternalClient({
+      origin: ORIGIN,
+      token: 'service-token',
+      fetch: (async () => responses.shift() ?? Response.json(null)) as unknown as typeof fetch,
+    });
+
+    await expect(
+      internal.getSessionSummaries('user-1', {
+        version: 1,
+        tenant: principal.tenant,
+        sessionIds: ['ses_1'],
+      })
+    ).resolves.toMatchObject({ ok: true, value: { summaries: [{ sessionID: 'ses_1' }] } });
+    await expect(
+      internal.listSessionSummaries('user-1', { version: 1, tenant: principal.tenant })
+    ).resolves.toMatchObject({ ok: true, value: { nextCursor: null } });
+    await expect(
+      internal.lookupSession('user-1', { version: 1, sessionID: 'ses_1' })
+    ).resolves.toEqual({ ok: true, value: null });
+  });
+
+  it('returns a typed refusal for a scope, epoch or transport failure', async () => {
+    const refusalClient = client(
+      Response.json(
+        {
+          error: { code: 'epoch_conflict', message: 'The producer epoch changed', epoch: 2 },
+        },
+        { status: 409 }
+      )
+    );
+    await expect(
+      refusalClient.api.advanceProducerLease('ses_1', {
+        version: 1,
+        principal,
+        expectedEpoch: 1,
+        transitionId: crypto.randomUUID(),
+        nextAllocationID: 'alloc-2',
+      })
+    ).resolves.toEqual({
+      ok: false,
+      status: 409,
+      code: 'epoch_conflict',
+      message: 'The producer epoch changed',
+    });
+
+    const failed = createSessionSyncInternalClient({
+      origin: ORIGIN,
+      token: 'service-token',
+      fetch: (async () => {
+        throw new Error('connection refused at https://internal.example');
+      }) as unknown as typeof fetch,
+    });
+    await expect(failed.deleteHostedSession('ses_1', { version: 1, principal })).resolves.toEqual({
+      ok: false,
+      status: null,
+      code: 'transport_error',
+      message: 'The Session Sync request did not complete',
+    });
+  });
+
+  it('rejects a success body that does not match the contract', async () => {
+    const { internal } = client(Response.json({ summaries: 'not-an-array' }));
+    await expect(
+      internal.getSessionSummaries('user-1', {
+        version: 1,
+        tenant: principal.tenant,
+        sessionIds: ['ses_1'],
+      })
+    ).resolves.toMatchObject({ ok: false, code: 'invalid_response' });
+  });
+});

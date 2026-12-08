@@ -360,7 +360,8 @@ export const liveStateSchema = z.strictObject({
   tenant: tenantSchema,
   deleted: z.literal(false),
   creatorID: z.string(),
-  sourceID: uuidSchema,
+  /** Null before the first authenticated runner binds its capture lineage. */
+  sourceID: uuidSchema.nullable(),
   position: positionSchema,
   revision: revisionSchema,
   batches: z.number().int().min(0),
@@ -432,6 +433,8 @@ export const ERROR_STATUS = {
   session_not_found: 404,
   blob_not_found: 404,
   source_conflict: 409,
+  epoch_conflict: 409,
+  producer_fenced: 409,
   batch_conflict: 409,
   batch_superseded: 409,
   position_conflict: 409,

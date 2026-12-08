@@ -1,8 +1,20 @@
 import { and, asc, count, eq, inArray, lte, ne } from 'drizzle-orm';
 
+import type { HostedProducer } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { blobs } from '../../db/sqlite-schema';
 import { LIMITS, type BlobAck, type BlobRef, type Principal } from '../../protocol';
-import { live, load, raise, update, visible, writable, type Db, type Meta } from './session';
+import {
+  assertHostedProducer,
+  live,
+  load,
+  logHostedRefusal,
+  raise,
+  update,
+  visible,
+  writable,
+  type Db,
+  type Meta,
+} from './session';
 
 /** Includes the last R2 write and clock skew between the Worker and object. */
 export const SWEEP_MARGIN_MS = 60_000;
@@ -32,9 +44,10 @@ export function begin(
   principal: Principal,
   sessionID: string,
   ref: BlobRef,
-  now: number
+  now: number,
+  producer?: HostedProducer
 ): Begin {
-  const meta = writable(db, principal, sessionID);
+  const meta = writable(db, principal, sessionID, producer, 'beginBlob');
   const row = db.select().from(blobs).where(eq(blobs.hash, ref.hash)).get();
   if (row) {
     if (row.bytes !== ref.bytes) {
@@ -76,6 +89,7 @@ export function begin(
     .values({
       hash: ref.hash,
       attempt,
+      producer_epoch: meta.producer_epoch,
       bytes: ref.bytes,
       state: 'pending',
       deadline,
@@ -96,9 +110,11 @@ export function abort(
   principal: Principal,
   sessionID: string,
   hash: string,
-  attempt: string
+  attempt: string,
+  producer?: HostedProducer
 ): void {
-  visible(db, principal, sessionID);
+  const meta = visible(db, principal, sessionID);
+  assertHostedProducer(meta, producer, 'abortBlob');
   db.update(blobs)
     .set({ state: 'cleaning' })
     .where(and(eq(blobs.hash, hash), eq(blobs.attempt, attempt), eq(blobs.state, 'pending')))
@@ -112,12 +128,21 @@ export function commit(
   sessionID: string,
   ref: BlobRef,
   attempt: string,
-  now: number
+  now: number,
+  producer?: HostedProducer
 ): BlobAck {
-  writable(db, principal, sessionID);
+  const meta = writable(db, principal, sessionID, producer, 'commitBlob');
   const row = db.select().from(blobs).where(eq(blobs.hash, ref.hash)).get();
   if (!row || row.attempt !== attempt || row.state === 'cleaning') {
     raise('upload_timeout', 'The upload attempt no longer owns its reservation', {
+      hash: ref.hash,
+    });
+  }
+  // A lease transition while this attempt was in R2 fences it: the epoch that reserved the
+  // attempt is not the committed epoch any more.
+  if (row.producer_epoch !== meta.producer_epoch) {
+    logHostedRefusal('commitBlob', 'epoch_mismatch');
+    raise('producer_fenced', 'The upload started under an older producer lease', {
       hash: ref.hash,
     });
   }
@@ -133,7 +158,7 @@ export function commit(
     .set({ state: 'unreferenced', deadline: now + LIMITS.unreferencedMs })
     .where(and(eq(blobs.hash, ref.hash), eq(blobs.attempt, attempt)))
     .run();
-  update(db, { last_write_at: now });
+  update(db, { last_write_at: now, last_activity_at: now });
   return { version: 1, hash: ref.hash, bytes: ref.bytes, created: true };
 }
 

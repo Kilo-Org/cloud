@@ -3,6 +3,7 @@ import { asc, and, eq } from 'drizzle-orm';
 import { blobs, entities, receipts } from '../../db/sqlite-schema';
 import { LIMITS, utf8Bytes, type BatchRequest, type Principal, type Receipt } from '../../protocol';
 import { raise, toReceipt, update, writable, type Db, type Meta, type ReceiptRow } from './session';
+import type { HostedProducer } from '@kilocode/worker-utils/cloud-agent-session-sync';
 type BatchWork = { pruneMs: number; pruneAttempts: number; pruneError?: unknown };
 
 /**
@@ -22,9 +23,10 @@ export function apply(
   batch: BatchRequest,
   digest: string,
   now: number,
-  work?: BatchWork
+  work?: BatchWork,
+  producer?: HostedProducer
 ): { receipt: Receipt; meta?: Meta } {
-  const meta = writable(db, principal, sessionID);
+  const meta = writable(db, principal, sessionID, producer, 'applyBatch');
   if (meta.source_id !== batch.sourceID) {
     raise('source_conflict', 'The session is bound to another source');
   }
@@ -126,10 +128,12 @@ export function apply(
     position: batch.through,
     revision,
     batches: meta.batches + 1,
+    run_batches: meta.run_batches + 1,
     entity_count: entityCount,
     inline_bytes: inlineBytes,
     updated_at: now,
     last_write_at: now,
+    last_activity_at: now,
   };
   update(db, updated);
 
@@ -143,11 +147,15 @@ export function apply(
     committed_at: now,
   };
   db.insert(receipts).values(receipt).run();
-  prune(db, meta.batches + 1, work);
+  prune(db, meta.run_batches + 1, work);
   return { receipt: toReceipt(sessionID, receipt), meta: { ...meta, ...updated } };
 }
 
-/** One accepted batch inserts one receipt; positions strictly order that tail. */
+/**
+ * One accepted batch inserts one receipt; positions strictly order that tail. The per-run batch
+ * count decides pruning, because a producer transition clears the tail without resetting the
+ * lifetime count. Reading the row count instead would scan the whole tail on every accepted batch.
+ */
 function prune(db: Db, accepted: number, work?: BatchWork): void {
   if (accepted <= LIMITS.receipts) return;
   const started = work ? performance.now() : 0;

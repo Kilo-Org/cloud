@@ -1,0 +1,196 @@
+import type {
+  HostedMetadataRequest,
+  HostedPrecreateRequest,
+  SessionSyncRetentionPolicy,
+} from '@kilocode/worker-utils/session-sync-internal-contract';
+import { isNotNull } from 'drizzle-orm';
+
+import { receipts, session as sessionTable, sessionRoles } from '../../db/sqlite-schema';
+import type { SessionNotification } from '../../notifications/protocol';
+import type { Principal } from '../../protocol';
+import { snapshot, setHostedStatus } from './notifications';
+import {
+  isHosted,
+  KEY,
+  load,
+  logHostedRefusal,
+  raise,
+  update,
+  visible,
+  type Db,
+  type Meta,
+} from './session';
+
+export const HOSTED_RETENTION: SessionSyncRetentionPolicy = 'hosted_explicit';
+
+export function boundedTitle(title: string): string {
+  return title.slice(0, 1024).replace(/[\uD800-\uDBFF]$/, '');
+}
+
+/**
+ * Creates the hosted session row before any sandbox exists. Admission and the creator index are
+ * the caller's (SessionSyncDO's) responsibility; this function owns only the persisted shape:
+ * `source_id` stays null until the authenticated runner binds it, and the allocation, when
+ * supplied, becomes the first lease owner at epoch 1.
+ */
+export function precreate(
+  db: Db,
+  principal: Principal,
+  sessionID: string,
+  request: HostedPrecreateRequest,
+  now: number
+): Meta {
+  const row: typeof sessionTable.$inferInsert = {
+    key: KEY,
+    session_id: sessionID,
+    tenant_type: principal.tenant.type,
+    tenant_id: principal.tenant.id,
+    creator_id: principal.userID,
+    source_id: null,
+    producer_epoch: request.allocationID === undefined ? 0 : 1,
+    hosted_allocation_id: request.allocationID ?? null,
+    last_transition_id: null,
+    run_batches: 0,
+    retention_policy: request.retentionPolicy ?? HOSTED_RETENTION,
+    cloud_agent_session_id: request.cloudAgentSessionId ?? null,
+    created_on_platform: request.createdOnPlatform ?? null,
+    title_override: request.title === undefined ? null : boundedTitle(request.title),
+    last_activity_at: now,
+    position: 0,
+    revision: 0,
+    batches: 0,
+    entity_count: 0,
+    inline_bytes: 0,
+    blob_bytes: 0,
+    tenant_lease: 0,
+    created_at: now,
+    updated_at: now,
+    last_write_at: now,
+    deleted_at: null,
+  };
+  db.insert(sessionTable).values(row).run();
+  db.insert(sessionRoles).values({ principal_id: principal.userID, role: 'owner' }).run();
+  const created = load(db);
+  if (!created) throw new Error('The precreated session row is missing');
+  return created;
+}
+
+/** Whether an existing row is the identical precreate binding, rather than a conflict. */
+export function samePrecreate(meta: Meta, principal: Principal, request: HostedPrecreateRequest) {
+  return (
+    meta.creator_id === principal.userID &&
+    meta.retention_policy === (request.retentionPolicy ?? HOSTED_RETENTION) &&
+    meta.tenant_type === principal.tenant.type &&
+    meta.tenant_id === principal.tenant.id &&
+    meta.cloud_agent_session_id === (request.cloudAgentSessionId ?? null) &&
+    meta.hosted_allocation_id === (request.allocationID ?? null)
+  );
+}
+
+/**
+ * The compare-and-set producer transition. A real transition advances the epoch, installs the next
+ * allocation and clears the source slot, so only that allocation can adopt the new lease. The
+ * replacement producer starts a new capture position space (position 0, empty receipt tail) while
+ * the transcript entities and the monotonic revision survive. A replay of the persisted transition
+ * id returns the committed epoch without touching state.
+ */
+export function advanceLease(
+  db: Db,
+  principal: Principal,
+  sessionID: string,
+  request: { expectedEpoch: number; transitionId: string; nextAllocationID: string },
+  now: number
+): { epoch: number; changed: boolean } {
+  const meta = visible(db, principal, sessionID);
+  if (meta.deleted_at !== null) raise('session_deleted', 'The session was deleted from the cloud');
+  if (meta.last_transition_id === request.transitionId) {
+    return { epoch: meta.producer_epoch, changed: false };
+  }
+  if (!isHosted(meta)) {
+    logHostedRefusal('advanceLease', 'allocation_mismatch');
+    raise('source_conflict', 'A local session has no hosted producer lease');
+  }
+  if (meta.producer_epoch !== request.expectedEpoch) {
+    logHostedRefusal('advanceLease', 'epoch_mismatch');
+    raise('epoch_conflict', 'The producer epoch changed', { epoch: meta.producer_epoch });
+  }
+  // The replacement producer starts a new capture position space; the transcript and the
+  // monotonic revision survive, but the previous run's receipts cannot be predecessors.
+  db.delete(receipts).where(isNotNull(receipts.batch_id)).run();
+  update(db, {
+    producer_epoch: meta.producer_epoch + 1,
+    hosted_allocation_id: request.nextAllocationID,
+    last_transition_id: request.transitionId,
+    source_id: null,
+    position: 0,
+    run_batches: 0,
+    updated_at: now,
+    last_activity_at: now,
+  });
+  return { epoch: meta.producer_epoch + 1, changed: true };
+}
+
+export type MetadataResult = {
+  meta: Meta;
+  changed: boolean;
+  titleChanged: boolean;
+  statusChanged: boolean;
+  activityChanged: boolean;
+  notification?: SessionNotification;
+};
+
+/**
+ * Hosted metadata authority: a rename, a status transition and an activity mark. `title` takes
+ * precedence over the CLI's auto-generated entity title and `null`/empty clears it again. Only a
+ * status transition or a rename emits a notification; an activity-only mark is silent.
+ */
+export function updateMetadata(
+  db: Db,
+  principal: Principal,
+  sessionID: string,
+  request: HostedMetadataRequest,
+  now: number
+): MetadataResult {
+  const meta = visible(db, principal, sessionID);
+  if (meta.deleted_at !== null) raise('session_deleted', 'The session was deleted from the cloud');
+
+  const values: Partial<Meta> = {};
+  let titleChanged = false;
+  if (request.title !== undefined) {
+    const next =
+      request.title === null || request.title.trim() === '' ? null : boundedTitle(request.title);
+    if (next !== meta.title_override) {
+      values.title_override = next;
+      titleChanged = true;
+    }
+  }
+
+  const statusChanged =
+    request.status === undefined ? false : setHostedStatus(db, meta, request.status, now).changed;
+
+  const activityAt =
+    request.activityAt === undefined ? undefined : Math.min(request.activityAt, now);
+  const activityChanged = activityAt !== undefined && activityAt > (meta.last_activity_at ?? 0);
+  if (activityChanged) values.last_activity_at = activityAt;
+
+  if (!titleChanged && !statusChanged && !activityChanged) {
+    return { meta, changed: false, titleChanged, statusChanged, activityChanged };
+  }
+  values.updated_at = now;
+  update(db, values);
+  const next = load(db);
+  if (!next) throw new Error('The updated session row is missing');
+  const type = statusChanged
+    ? ('session.status.updated' as const)
+    : titleChanged
+      ? ('session.updated' as const)
+      : undefined;
+  return {
+    meta: next,
+    changed: true,
+    titleChanged,
+    statusChanged,
+    activityChanged,
+    notification: type === undefined ? undefined : snapshot(db, type, now, next),
+  };
+}

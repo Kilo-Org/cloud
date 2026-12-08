@@ -1,4 +1,9 @@
-import { STS_ISSUERS, STS_SESSION_SYNC_INTERNAL_CALL } from '@kilocode/sts-contracts';
+import {
+  STS_ISSUERS,
+  STS_SESSION_SYNC_HOSTED_LIFECYCLE_WRITE,
+  STS_SESSION_SYNC_INTERNAL_CALL,
+  STS_SESSION_SYNC_SUMMARIES_READ,
+} from '@kilocode/sts-contracts';
 import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
 import { describe, expect, it } from 'vitest';
 
@@ -66,7 +71,11 @@ describe('protected-resource metadata', () => {
       resource: 'http://localhost:8817/internal',
       authorization_servers: [STS_ISSUERS.staging],
       bearer_methods_supported: ['header'],
-      scopes_supported: [STS_SESSION_SYNC_INTERNAL_CALL.scope],
+      scopes_supported: [
+        STS_SESSION_SYNC_INTERNAL_CALL.scope,
+        STS_SESSION_SYNC_HOSTED_LIFECYCLE_WRITE.scope,
+        STS_SESSION_SYNC_SUMMARIES_READ.scope,
+      ],
     });
   });
 

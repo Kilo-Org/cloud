@@ -5,6 +5,10 @@ import { index, integer, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlit
  * Producer binding, committed position, and usage counters. The object holds at
  * most one row (`key` = 1). A row with `deleted_at` set is the permanent
  * tombstone; no code path removes this row.
+ *
+ * A hosted session is authoritative only through its authenticated producer
+ * lease: `producer_epoch` and `hosted_allocation_id` fence every write, and a
+ * null `source_id` is a bindable slot, never an authorization.
  */
 export const session = sqliteTable('session', {
   key: integer('key').primaryKey(),
@@ -12,7 +16,25 @@ export const session = sqliteTable('session', {
   tenant_type: text('tenant_type', { enum: ['user', 'organization'] }).notNull(),
   tenant_id: text('tenant_id').notNull(),
   creator_id: text('creator_id').notNull(),
-  source_id: text('source_id').notNull(),
+  /** Null before the first authenticated runner binds its capture lineage. */
+  source_id: text('source_id'),
+  /** Monotone write-lease fence; the precreated state is epoch 0. */
+  producer_epoch: integer('producer_epoch').notNull().default(0),
+  /** The hosted allocation that currently owns the lease; null for a local session. */
+  hosted_allocation_id: text('hosted_allocation_id'),
+  /** Last committed compare-and-set transition, so a lost reply replays idempotently. */
+  last_transition_id: text('last_transition_id'),
+  /** Accepted batches since the last producer transition; the receipt tail's true size. */
+  run_batches: integer('run_batches').notNull().default(0),
+  /** `idle_90d` auto-expires; `hosted_explicit` waits for an explicit hosted deletion. */
+  retention_policy: text('retention_policy', { enum: ['idle_90d', 'hosted_explicit'] })
+    .notNull()
+    .default('idle_90d'),
+  cloud_agent_session_id: text('cloud_agent_session_id'),
+  created_on_platform: text('created_on_platform'),
+  /** A user rename; it takes precedence over the CLI's auto-generated session title. */
+  title_override: text('title_override'),
+  last_activity_at: integer('last_activity_at'),
   position: integer('position').notNull(),
   revision: integer('revision').notNull(),
   batches: integer('batches').notNull(),
@@ -85,6 +107,8 @@ export const blobs = sqliteTable(
   {
     hash: text('hash').primaryKey(),
     attempt: text('attempt').notNull(),
+    /** The producer lease epoch that reserved this attempt; a later epoch fences it. */
+    producer_epoch: integer('producer_epoch').notNull().default(0),
     bytes: integer('bytes').notNull(),
     state: text('state', { enum: ['pending', 'unreferenced', 'ready', 'cleaning'] }).notNull(),
     deadline: integer('deadline').notNull(),

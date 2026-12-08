@@ -3,21 +3,23 @@ import { inArray, isNotNull } from 'drizzle-orm';
 import { blobs, entities, receipts, sessionStatus } from '../../db/sqlite-schema';
 import type { SessionNotification } from '../../notifications/protocol';
 import type { Principal, SessionState } from '../../protocol';
-import { toState, update, visible, type Db, type Meta } from './session';
+import { isHosted, toState, update, visible, type Db, type Meta } from './session';
 import { SWEEP_MARGIN_MS } from './blob';
 import { snapshot } from './notifications';
+
+export type Tombstone = {
+  state: SessionState;
+  meta: Meta;
+  created: boolean;
+  notification?: SessionNotification;
+};
 
 /**
  * Records the permanent tombstone and removes portable content. Ready blob
  * rows become immediate cleanup claims; unfinished attempts keep their deadline.
  * Only completed R2 cleanup removes blob rows. Repeated deletion is idempotent.
  */
-export function tombstone(
-  db: Db,
-  principal: Principal,
-  sessionID: string,
-  now: number
-): { state: SessionState; meta: Meta; created: boolean; notification?: SessionNotification } {
+export function tombstone(db: Db, principal: Principal, sessionID: string, now: number): Tombstone {
   const meta = visible(db, principal, sessionID);
   if (meta.deleted_at !== null) return { state: toState(db, meta), meta, created: false };
 
@@ -37,6 +39,15 @@ export function tombstone(
     blob_bytes: 0,
     updated_at: now,
     deleted_at: now,
+    // A hosted tombstone fences the producer lease immediately: an in-flight runtime cannot
+    // acknowledge a write, or adopt the now-empty source slot, after deletion.
+    ...(isHosted(meta)
+      ? {
+          source_id: null,
+          hosted_allocation_id: null,
+          producer_epoch: meta.producer_epoch + 1,
+        }
+      : {}),
   });
 
   const deleted = { ...meta, deleted_at: now };

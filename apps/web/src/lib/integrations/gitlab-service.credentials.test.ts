@@ -85,9 +85,8 @@ jest.mock('@/lib/integrations/platforms/git-forge-grants', () => ({
   ...jest.requireActual<typeof GitForgeGrantsModule>(
     '@/lib/integrations/platforms/git-forge-grants'
   ),
-  createGitForgeGrant: (
-    ...args: Parameters<typeof GitForgeGrantsModule.createGitForgeGrant>
-  ) => mockCreateGitForgeGrant(...args),
+  createGitForgeGrant: (...args: Parameters<typeof GitForgeGrantsModule.createGitForgeGrant>) =>
+    mockCreateGitForgeGrant(...args),
 }));
 
 jest.mock('@/lib/integrations/platforms/gitlab/forge-grant', () => ({

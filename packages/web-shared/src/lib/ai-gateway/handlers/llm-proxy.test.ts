@@ -160,6 +160,7 @@ import {
   isCustomLlm,
   type CustomLlm,
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
+import { getCustomLlmDataConsentDate } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/data-consent';
 import { after, NextRequest, NextResponse } from 'next/server';
 import { handleLlmProxyRequest } from './llm-proxy';
 import {
@@ -294,6 +295,13 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog', (
   ) as Record<string, unknown>),
   findCustomLlm: jest.fn(async () => null),
   isCustomLlm: jest.fn(async () => false),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-llm/data-consent', () => ({
+  ...(jest.requireActual('@kilocode/web-shared/lib/ai-gateway/custom-llm/data-consent') as Record<
+    string,
+    unknown
+  >),
+  getCustomLlmDataConsentDate: jest.fn(async () => null),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/unavailable-models', () => ({
   ...(jest.requireActual('@kilocode/web-shared/lib/ai-gateway/unavailable-models') as Record<
@@ -602,6 +610,7 @@ const mockedDecide = jest.mocked(decide);
 const mockedIsNonTrialEnterpriseOrganization = jest.mocked(isNonTrialEnterpriseOrganization);
 const mockedGetProviderSlugsForModel = jest.mocked(getProviderSlugsForModel);
 const mockedFindCustomLlm = jest.mocked(findCustomLlm);
+const mockedGetCustomLlmDataConsentDate = jest.mocked(getCustomLlmDataConsentDate);
 const mockedGetRuntimeOrganizationFeatures = jest.mocked(getRuntimeOrganizationFeatures);
 function mockCustomLlm(customLlm: CustomLlm) {
   mockedFindCustomLlm.mockResolvedValue(customLlm);
@@ -674,6 +683,7 @@ function setUserAuth() {
   mockedGetUserFromAuth.mockResolvedValue({
     user: {
       id: 'user-123',
+      user_numeric_id: 42,
       google_user_email: 'test@example.com',
       microdollars_used: 0,
     } as User,
@@ -8252,7 +8262,7 @@ describe('custom LLM requests', () => {
     );
   });
 
-  function authenticatedCustomLlm(publicId: string): CustomLlm {
+  function consentRequiredCustomLlm(publicId: string): CustomLlm {
     const base = customLlm(publicId, true);
     return {
       ...base,
@@ -8261,16 +8271,16 @@ describe('custom LLM requests', () => {
         public: {
           inference_providers: ['acme'],
           description: 'Public model',
-          require_authentication: true,
+          require_data_consent: true,
         },
       },
     };
   }
 
-  it('requires an anonymous caller to sign in for a free public custom LLM that requires authentication', async () => {
+  it('requires an anonymous caller to sign in for a free public custom LLM that requires data consent', async () => {
     setAnonymousAuth();
     mockedIsFreeModelRateLimited.mockClear();
-    mockCustomLlm(authenticatedCustomLlm('acme/public-model-free'));
+    mockCustomLlm(consentRequiredCustomLlm('acme/public-model-free'));
 
     const response = await handleLlmProxyRequest(
       makeRequest(makeBody('acme/public-model-free')) as never
@@ -8285,10 +8295,11 @@ describe('custom LLM requests', () => {
     expect(mockedUpstreamRequest).not.toHaveBeenCalled();
   });
 
-  it('serves a free public custom LLM that requires authentication to a signed-in caller under free model rate limits', async () => {
+  it('serves a free public custom LLM that requires data consent to a consenting caller under free model rate limits', async () => {
     mockedIsFreeModelRateLimited.mockResolvedValue(false);
     mockedIsFreeModelRateLimited.mockClear();
-    mockCustomLlm(authenticatedCustomLlm('acme/public-model-free'));
+    mockedGetCustomLlmDataConsentDate.mockResolvedValueOnce('2026-12-01 10:00:00+00');
+    mockCustomLlm(consentRequiredCustomLlm('acme/public-model-free'));
 
     const response = await handleLlmProxyRequest(
       makeRequest(makeBody('acme/public-model-free')) as never
@@ -8297,6 +8308,58 @@ describe('custom LLM requests', () => {
     expect(response.status).toBe(200);
     expect(mockedIsFreeModelRateLimited).toHaveBeenCalled();
     expect(mockedGetProvider).toHaveBeenCalled();
+    expect(mockedGetCustomLlmDataConsentDate).toHaveBeenCalledWith(
+      expect.anything(),
+      42,
+      'acme/public-model-free'
+    );
+  });
+
+  it('refuses a caller who has not consented with a non-retryable error that links to the consent page', async () => {
+    mockedIsFreeModelRateLimited.mockResolvedValue(false);
+    mockCustomLlm(consentRequiredCustomLlm('acme/public-model-free'));
+
+    const response = await handleLlmProxyRequest(
+      makeRequest(makeBody('acme/public-model-free')) as never
+    );
+
+    expect(response.status).toBe(400);
+    expect(response.headers.get('x-should-retry')).toBe('false');
+    const consentUrl = 'http://localhost:3000/consent/acme/public-model-free';
+    await expect(response.json()).resolves.toEqual({
+      error: {
+        code: 'MODEL_DATA_CONSENT_REQUIRED',
+        message: expect.stringContaining(` ${consentUrl} `),
+        metadata: { modelId: 'acme/public-model-free', consentUrl },
+      },
+      error_type: 'model_data_consent_required',
+      message: expect.stringContaining(consentUrl),
+    });
+    expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+  });
+
+  it('applies provider policy before asking for data consent', async () => {
+    mockedIsFreeModelRateLimited.mockResolvedValue(false);
+    mockCustomLlm(consentRequiredCustomLlm('acme/public-model-free'));
+    mockedGetProvider.mockResolvedValueOnce({ kind: 'custom-llm-unavailable' });
+
+    const response = await handleLlmProxyRequest(
+      makeRequest(makeBody('acme/public-model-free')) as never
+    );
+
+    expect(response.status).toBe(404);
+    expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+  });
+
+  it('does not look up data consent for a public custom LLM that does not require it', async () => {
+    mockCustomLlm(customLlm('acme/public-model-free', true));
+
+    const response = await handleLlmProxyRequest(
+      makeRequest(makeBody('acme/public-model-free')) as never
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockedGetCustomLlmDataConsentDate).not.toHaveBeenCalled();
   });
 
   it('requires an anonymous caller to sign in for an unpriced public custom LLM without a free id', async () => {

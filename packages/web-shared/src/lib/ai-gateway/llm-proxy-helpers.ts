@@ -859,6 +859,33 @@ export function paidModelAuthRequiredResponse() {
 // honor this header.
 const DO_NOT_RETRY_HEADERS = { 'x-should-retry': 'false' };
 
+export const MODEL_DATA_CONSENT_REQUIRED = 'MODEL_DATA_CONSENT_REQUIRED';
+
+/**
+ * Status 400 and `x-should-retry: false` keep Kilo clients from retrying, and unlike 401 or 403
+ * they do not offer to sign in again. Current clients only show `error.message`, so it carries the
+ * link; `metadata` is for clients that render the consent as an action.
+ */
+export function modelDataConsentRequiredResponse(params: {
+  modelId: string;
+  displayName: string;
+  consentUrl: string;
+}) {
+  const message = `${params.displayName} requires you to accept its data terms before you can use it. Review and accept them at ${params.consentUrl} and then send your message again.`;
+  return NextResponse.json(
+    {
+      error: {
+        code: MODEL_DATA_CONSENT_REQUIRED,
+        message,
+        metadata: { modelId: params.modelId, consentUrl: params.consentUrl },
+      },
+      error_type: ProxyErrorType.model_data_consent_required,
+      message,
+    },
+    { status: 400, headers: DO_NOT_RETRY_HEADERS }
+  );
+}
+
 export function gatewayAccountRateLimitResponse() {
   return NextResponse.json(
     {

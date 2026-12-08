@@ -90,7 +90,7 @@ describe('isAutoFreeEligibleModelId', () => {
         public: {
           inference_providers: ['acme'],
           description: 'A public custom LLM',
-          require_authentication: true,
+          require_data_consent: true,
         },
       }),
       false,

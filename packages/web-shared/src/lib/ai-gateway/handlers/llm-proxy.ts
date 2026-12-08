@@ -29,13 +29,19 @@ import {
   allowsAnonymousCustomLlm,
   findCustomLlm,
   isPublicCustomLlm,
+  requiresCustomLlmDataConsent,
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
+import {
+  customLlmDataConsentUrl,
+  getCustomLlmDataConsentDate,
+} from '@kilocode/web-shared/lib/ai-gateway/custom-llm/data-consent';
 import { requestCountryCode } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/country-deny-list';
 import {
   invalidPathResponse,
   extractFraudAndProjectHeaders,
   extractReasoningSetting,
   paidModelAuthRequiredResponse,
+  modelDataConsentRequiredResponse,
   unknownModelResponse,
   lastUserPromptText,
   requestedLogprobs,
@@ -468,6 +474,14 @@ export async function handleLlmProxyRequest(
     return withGatewayOAuthChallenge(request, paidModelAuthRequiredResponse());
   }
   const { user } = caller;
+  // Anonymous callers were refused above, since such a model never allows them. Started here so
+  // the lookup overlaps provider selection.
+  const dataConsentPromise =
+    customLlm && requiresCustomLlmDataConsent(customLlm.definition) && caller.kind === 'signed-in'
+      ? getCustomLlmDataConsentDate(readDb, caller.user.user_numeric_id, customLlm.public_id)
+      : null;
+  // An earlier refusal may return without awaiting it.
+  void dataConsentPromise?.catch(() => {});
   const organizationId = caller.kind === 'signed-in' ? caller.organizationId : undefined;
   const botId = caller.kind === 'signed-in' ? caller.botId : undefined;
   // Every personal accounting field names the request's principal, never the funding member.
@@ -548,6 +562,15 @@ export async function handleLlmProxyRequest(
     loadStoredByokKeys,
   });
   if (!providerPolicy.ok) return providerPolicy.response;
+  // After every model and provider policy, so a user is only sent to accept terms of a model
+  // they may use. An organization bot key has no person of its own and uses the owner's consent.
+  if (dataConsentPromise && (await dataConsentPromise) === null && customLlm) {
+    return modelDataConsentRequiredResponse({
+      modelId: customLlm.public_id,
+      displayName: customLlm.definition.display_name,
+      consentUrl: customLlmDataConsentUrl(customLlm.public_id),
+    });
+  }
   const { route, failoverRoutes, isNonTrialEnterprise, dataRegion } = providerPolicy;
 
   console.debug(`Routing request to ${route.provider.type}`, {

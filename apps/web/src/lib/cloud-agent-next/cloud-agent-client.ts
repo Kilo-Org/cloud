@@ -728,6 +728,31 @@ function normalizeCloudAgentProtocolError(error: unknown): unknown {
 }
 
 /**
+ * The retryable answer for a Cloud Agent procedure whose sender could not mint its service
+ * credential. The mint fails before the Worker is asked, so a retry is safe. The warning below
+ * keeps the failed request countable per endpoint with its closed reason, without opening an
+ * issue for a known transient outage. The cause is kept so the server Sentry filter can
+ * recognise the failure, and a refused sender configuration stays an ordinary error.
+ */
+function credentialUnavailableError(
+  normalizedError: unknown,
+  endpoint: 'prepareSession' | 'initiateFromPreparedSession'
+): TRPCError | undefined {
+  const credentialFailure = retryableServiceCredentialFailure(normalizedError);
+  if (credentialFailure === undefined) return undefined;
+  console.warn('[cloud-agent] Could not mint the service credential', {
+    event: 'cloud_agent_dispatch_credential_unavailable',
+    endpoint,
+    reason: credentialFailure.reason,
+  });
+  return new TRPCError({
+    code: 'SERVICE_UNAVAILABLE',
+    message: 'Cloud Agent is temporarily unavailable. Try again.',
+    cause: normalizedError,
+  });
+}
+
+/**
  * Minimal TRPC client interface for cloud-agent-next API
  * Note: This uses only V2 procedures (WebSocket streaming)
  */
@@ -1569,6 +1594,8 @@ export class CloudAgentNextClient {
     } catch (error) {
       const normalizedError = normalizeCloudAgentProtocolError(error);
       preserveBillingFailure(normalizedError);
+      const credentialError = credentialUnavailableError(normalizedError, 'prepareSession');
+      if (credentialError !== undefined) throw credentialError;
       if (
         normalizedError instanceof TRPCClientError &&
         readCloudAgentErrorFields(normalizedError).code === 'SERVICE_UNAVAILABLE' &&
@@ -1636,6 +1663,11 @@ export class CloudAgentNextClient {
     } catch (error) {
       const normalizedError = normalizeCloudAgentProtocolError(error);
       preserveBillingFailure(normalizedError);
+      const credentialError = credentialUnavailableError(
+        normalizedError,
+        'initiateFromPreparedSession'
+      );
+      if (credentialError !== undefined) throw credentialError;
 
       if (isInsufficientCreditsError(normalizedError)) {
         throw new InsufficientCreditsError();

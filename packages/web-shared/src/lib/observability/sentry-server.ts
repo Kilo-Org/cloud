@@ -41,14 +41,18 @@ type DrizzleQueryError = Error & {
 const GENERIC_ERROR_TYPE_NAMES = new Set(['Error', 'error']);
 
 /**
- * The web tRPC procedures that dispatch a Cloud Agent message. A credential mint that fails
- * transiently here never reaches the Worker, so its retryable answer is not a defect: the sender
- * already logs the closed reason. A refused sender configuration does not match and keeps its
- * report.
+ * The web tRPC procedures that dispatch a Cloud Agent turn. A credential mint that fails
+ * transiently here never reaches the Worker, so its retryable answer is not a defect: the
+ * procedure answers a retryable error and the sender already logs the closed reason. A refused
+ * sender configuration does not match and keeps its report.
  */
-const CLOUD_AGENT_SEND_PROCEDURES: ReadonlySet<string> = new Set([
+const CLOUD_AGENT_DISPATCH_PROCEDURES: ReadonlySet<string> = new Set([
   'cloudAgentNext.sendMessage',
   'organizations.cloudAgentNext.sendMessage',
+  'cloudAgentNext.prepareSession',
+  'organizations.cloudAgentNext.prepareSession',
+  'cloudAgentNext.initiateFromPreparedSession',
+  'organizations.cloudAgentNext.initiateFromPreparedSession',
 ]);
 
 function isDrizzleQueryError(error: unknown): error is DrizzleQueryError {
@@ -263,14 +267,15 @@ export function initServerSentry(): void {
         return null;
       }
 
-      // A send whose service credential could not be minted never reached the
-      // Worker: the sender logged the closed reason and the app answers with a
-      // retryable error. During an STS stall every retry otherwise becomes an
-      // unhandled issue even though the request is expected to succeed later.
-      const sendProcedure = event.contexts?.trpc?.procedure_path;
+      // A dispatch whose service credential could not be minted never reached
+      // the Worker: the client logged the closed reason and the procedure
+      // answers with a retryable error. During an STS stall every retry
+      // otherwise becomes an unhandled issue even though the request is
+      // expected to succeed later.
+      const dispatchProcedure = event.contexts?.trpc?.procedure_path;
       if (
-        typeof sendProcedure === 'string' &&
-        CLOUD_AGENT_SEND_PROCEDURES.has(sendProcedure) &&
+        typeof dispatchProcedure === 'string' &&
+        CLOUD_AGENT_DISPATCH_PROCEDURES.has(dispatchProcedure) &&
         retryableServiceCredentialFailure(hint.originalException) !== undefined
       ) {
         return null;

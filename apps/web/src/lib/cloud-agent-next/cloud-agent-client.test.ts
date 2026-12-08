@@ -1255,7 +1255,7 @@ describe('CloudAgentNextClient prepareSession model validation', () => {
   });
 });
 
-describe('CloudAgentNextClient send credential failures', () => {
+describe('CloudAgentNextClient dispatch credential failures', () => {
   const input = {
     cloudAgentSessionId: 'workspace_12345678-1234-4234-9234-123456789abc',
     messageId: 'msg_12345678901212345678901234',
@@ -1332,21 +1332,75 @@ describe('CloudAgentNextClient send credential failures', () => {
     expect(thrown).toBe(error);
   });
 
-  it('still captures and rethrows a temporarily unavailable prepare credential', async () => {
-    const error = credentialError('unavailable');
+  const prepareInput = {
+    prompt: 'fixture prompt',
+    mode: 'code',
+    model: 'kilo/test-model',
+  } satisfies PrepareSessionInput;
+
+  const initiateInput = {
+    cloudAgentSessionId: 'workspace_12345678-1234-4234-9234-123456789abc',
+  };
+
+  function rejectProcedure(
+    procedure: 'prepareSession' | 'initiateFromKilocodeSessionV2',
+    error: Error
+  ): void {
     const mutate = jest.fn(async () => {
       throw error;
     });
-    mockCreateTRPCClient.mockReturnValueOnce({ prepareSession: { mutate } });
+    mockCreateTRPCClient.mockReturnValueOnce({ [procedure]: { mutate } });
+  }
 
-    await expect(
-      new CloudAgentNextClient('auth-token').prepareSession({
-        prompt: 'fixture prompt',
-        mode: 'code',
-        model: 'kilo/test-model',
-      })
-    ).rejects.toBe(error);
+  async function expectRetryableCredentialAnswer(
+    call: () => Promise<unknown>,
+    procedure: 'prepareSession' | 'initiateFromKilocodeSessionV2',
+    endpoint: 'prepareSession' | 'initiateFromPreparedSession'
+  ): Promise<void> {
+    const error = credentialError('unavailable');
+    rejectProcedure(procedure, error);
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await expect(call()).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Cloud Agent is temporarily unavailable. Try again.',
+        cause: error,
+      });
 
+      expect(mockCaptureException).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith('[cloud-agent] Could not mint the service credential', {
+        event: 'cloud_agent_dispatch_credential_unavailable',
+        endpoint,
+        reason: 'unavailable',
+      });
+    } finally {
+      warn.mockRestore();
+    }
+  }
+
+  it('answers an unavailable prepare credential as retryable without reporting it', async () => {
+    await expectRetryableCredentialAnswer(
+      () => new CloudAgentNextClient('auth-token').prepareSession(prepareInput),
+      'prepareSession',
+      'prepareSession'
+    );
+  });
+
+  it('answers an unavailable initiation credential as retryable without reporting it', async () => {
+    await expectRetryableCredentialAnswer(
+      () => new CloudAgentNextClient('auth-token').initiateFromPreparedSession(initiateInput),
+      'initiateFromKilocodeSessionV2',
+      'initiateFromPreparedSession'
+    );
+  });
+
+  it('still captures and rethrows a refused prepare credential', async () => {
+    const error = credentialError('refused');
+    rejectProcedure('prepareSession', error);
+
+    await expect(new CloudAgentNextClient('auth-token').prepareSession(prepareInput)).rejects.toBe(
+      error
+    );
     expect(mockCaptureException).toHaveBeenCalledWith(error, {
       tags: { source: 'cloud-agent-next-client', endpoint: 'prepareSession' },
       extra: {
@@ -1358,6 +1412,19 @@ describe('CloudAgentNextClient send credential failures', () => {
         model: 'kilo/test-model',
         mode: 'code',
       },
+    });
+  });
+
+  it('still captures and rethrows a refused initiation credential', async () => {
+    const error = credentialError('refused');
+    rejectProcedure('initiateFromKilocodeSessionV2', error);
+
+    await expect(
+      new CloudAgentNextClient('auth-token').initiateFromPreparedSession(initiateInput)
+    ).rejects.toBe(error);
+    expect(mockCaptureException).toHaveBeenCalledWith(error, {
+      tags: { source: 'cloud-agent-next-client', endpoint: 'initiateFromPreparedSession' },
+      extra: { cloudAgentSessionId: initiateInput.cloudAgentSessionId },
     });
   });
 

@@ -3,7 +3,15 @@
   "Description": "Kilo sandboxes on private EC2 VMs. All egress leaves through one stack proxy from a static IP.",
   "Metadata": {
     "KiloProvider": "aws-ec2",
-    "KiloTemplateVersion": 1
+    "KiloTemplateVersion": 2
+  },
+  "Mappings": {
+    "KiloRelease": {
+      "us-east-1": {
+        "HostAmiId": "ami-0123456789abcdef0",
+        "ProxyAmiId": "ami-0123456789abcdef0"
+      }
+    }
   },
   "Parameters": {
     "KiloRoleArn": {
@@ -20,8 +28,27 @@
       "AllowedPattern": "[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}"
     },
     "HostAmiId": {
-      "Type": "AWS::EC2::Image::Id",
-      "Description": "Approved x86-64 Kilo image with the stack proxy and the sandbox launcher."
+      "Type": "String",
+      "Default": "",
+      "Description": "Optional sandbox host AMI override. Leave empty to use the template's published Kilo release AMI.",
+      "AllowedPattern": "(ami-[a-f0-9]{8,17})?"
+    },
+    "ProxyAmiId": {
+      "Type": "String",
+      "Default": "",
+      "Description": "Optional stack proxy AMI override. Leave empty to use the template's published Kilo proxy AMI.",
+      "AllowedPattern": "(ami-[a-f0-9]{8,17})?"
+    },
+    "ProxyRelease": {
+      "Type": "String",
+      "Default": "baked",
+      "Description": "Proxy runtime release: 'baked' to run the AMI image copy, or a signed Kilo release manifest JSON."
+    },
+    "ProxyInstanceType": {
+      "Type": "String",
+      "Default": "t3.small",
+      "AllowedValues": ["t3.small", "t3.medium", "t3.large", "m7i.large"],
+      "Description": "EC2 instance type for the stack egress proxy."
     },
     "KiloOrigin": {
       "Type": "String",
@@ -331,47 +358,37 @@
         }
       }
     },
-    "ProxyInterface": {
-      "Type": "AWS::EC2::NetworkInterface",
+    "ProxyAddressReservation": {
+      "Type": "AWS::EC2::SubnetCidrReservation",
       "Properties": {
-        "Description": "Kilo stack proxy",
         "SubnetId": {
           "Ref": "PublicSubnet"
         },
-        "PrivateIpAddress": "10.84.0.10",
-        "GroupSet": [
-          {
-            "Ref": "ProxySecurityGroup"
-          }
-        ],
-        "SourceDestCheck": true
+        "Cidr": "10.84.0.10/32",
+        "ReservationType": "explicit",
+        "Description": "Reserved private IPv4 address claimed by the active Kilo stack proxy."
       }
     },
     "EgressAddress": {
       "Type": "AWS::EC2::EIP",
       "Condition": "CreateEgressAddress",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
       "DependsOn": "GatewayAttachment",
       "Properties": {
         "Domain": "vpc"
       }
     },
-    "EgressAssociation": {
-      "Type": "AWS::EC2::EIPAssociation",
-      "DependsOn": "GatewayAttachment",
+    "ProxyReleaseParameter": {
+      "Type": "AWS::SSM::Parameter",
       "Properties": {
-        "AllocationId": {
-          "Fn::If": [
-            "CreateEgressAddress",
-            {
-              "Fn::GetAtt": ["EgressAddress", "AllocationId"]
-            },
-            {
-              "Ref": "EgressAllocationId"
-            }
-          ]
+        "Name": {
+          "Fn::Sub": "/kilo/${InstallationId}/proxy-release"
         },
-        "NetworkInterfaceId": {
-          "Ref": "ProxyInterface"
+        "Type": "String",
+        "Description": "Active stack proxy release ('baked' or a signed Kilo release manifest).",
+        "Value": {
+          "Ref": "ProxyRelease"
         }
       }
     },
@@ -531,6 +548,14 @@
                   }
                 },
                 {
+                  "Sid": "ReadProxyRelease",
+                  "Effect": "Allow",
+                  "Action": "ssm:GetParameter",
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/kilo/${InstallationId}/proxy-release"
+                  }
+                },
+                {
                   "Sid": "ReadSandboxSecrets",
                   "Effect": "Allow",
                   "Action": "ssm:GetParameter",
@@ -551,6 +576,80 @@
                         "Fn::Sub": "ssm.${AWS::Region}.amazonaws.com"
                       }
                     }
+                  }
+                },
+                {
+                  "Sid": "DescribeProxyNetworking",
+                  "Effect": "Allow",
+                  "Action": ["ec2:DescribeAddresses", "ec2:DescribeNetworkInterfaces"],
+                  "Resource": "*",
+                  "Condition": {
+                    "StringEquals": {
+                      "aws:RequestedRegion": {
+                        "Ref": "AWS::Region"
+                      }
+                    }
+                  }
+                },
+                {
+                  "Sid": "ClaimProxyAddress",
+                  "Effect": "Allow",
+                  "Action": ["ec2:AssignPrivateIpAddresses", "ec2:UnassignPrivateIpAddresses"],
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:network-interface/*"
+                  },
+                  "Condition": {
+                    "StringEquals": {
+                      "ec2:Subnet": {
+                        "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:subnet/${PublicSubnet}"
+                      }
+                    }
+                  }
+                },
+                {
+                  "Sid": "AssociateStackEgressIpAddress",
+                  "Effect": "Allow",
+                  "Action": "ec2:AssociateAddress",
+                  "Resource": {
+                    "Fn::Sub": [
+                      "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:elastic-ip/${ResolvedEgressAllocationId}",
+                      {
+                        "ResolvedEgressAllocationId": {
+                          "Fn::If": [
+                            "CreateEgressAddress",
+                            {
+                              "Fn::GetAtt": ["EgressAddress", "AllocationId"]
+                            },
+                            {
+                              "Ref": "EgressAllocationId"
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                },
+                {
+                  "Sid": "AssociateStackEgressIpInterface",
+                  "Effect": "Allow",
+                  "Action": "ec2:AssociateAddress",
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:network-interface/*"
+                  },
+                  "Condition": {
+                    "StringEquals": {
+                      "ec2:Subnet": {
+                        "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:subnet/${PublicSubnet}"
+                      }
+                    }
+                  }
+                },
+                {
+                  "Sid": "SignalProxyReady",
+                  "Effect": "Allow",
+                  "Action": "cloudformation:SignalResource",
+                  "Resource": {
+                    "Ref": "AWS::StackId"
                   }
                 }
               ]
@@ -585,17 +684,40 @@
     },
     "ProxyInstance": {
       "Type": "AWS::EC2::Instance",
+      "CreationPolicy": {
+        "ResourceSignal": {
+          "Count": 1,
+          "Timeout": "PT10M"
+        }
+      },
       "DependsOn": [
-        "EgressAssociation",
+        "ProxyAddressReservation",
+        "ProxyReleaseParameter",
         "InternetRoute",
         "PublicRoutesAssociation",
         "DhcpOptionsAssociation"
       ],
       "Properties": {
         "ImageId": {
-          "Ref": "HostAmiId"
+          "Fn::If": [
+            "UseDefaultProxyAmi",
+            {
+              "Fn::FindInMap": [
+                "KiloRelease",
+                {
+                  "Ref": "AWS::Region"
+                },
+                "ProxyAmiId"
+              ]
+            },
+            {
+              "Ref": "ProxyAmiId"
+            }
+          ]
         },
-        "InstanceType": "t3.small",
+        "InstanceType": {
+          "Ref": "ProxyInstanceType"
+        },
         "LaunchTemplate": {
           "LaunchTemplateId": {
             "Ref": "ProxyLaunchTemplate"
@@ -610,9 +732,16 @@
         "NetworkInterfaces": [
           {
             "DeviceIndex": "0",
-            "NetworkInterfaceId": {
-              "Ref": "ProxyInterface"
-            }
+            "SubnetId": {
+              "Ref": "PublicSubnet"
+            },
+            "GroupSet": [
+              {
+                "Ref": "ProxySecurityGroup"
+              }
+            ],
+            "AssociatePublicIpAddress": true,
+            "DeleteOnTermination": true
           }
         ],
         "BlockDeviceMappings": [
@@ -628,7 +757,22 @@
         ],
         "UserData": {
           "Fn::Base64": {
-            "Fn::Sub": "#kilo-proxy-env v1\nKILO_ORIGIN=${KiloOrigin}\nKILO_INSTALLATION_ID=${InstallationId}\nKILO_PROXY_ADDRESS=10.84.0.10\nKILO_LAUNCH_BUCKET=${Artifacts}\nKILO_KMS_KEY_ARN=${StackKey.Arn}\n"
+            "Fn::Sub": [
+              "#kilo-proxy-env v2\nKILO_ORIGIN=${KiloOrigin}\nKILO_INSTALLATION_ID=${InstallationId}\nKILO_PROXY_ADDRESS=10.84.0.10\nKILO_LAUNCH_BUCKET=${Artifacts}\nKILO_KMS_KEY_ARN=${StackKey.Arn}\nKILO_EGRESS_ALLOCATION_ID=${ResolvedEgressAllocationId}\nKILO_PROXY_RELEASE_PARAM=/kilo/${InstallationId}/proxy-release\nKILO_STACK_NAME=${AWS::StackName}\nKILO_PROXY_RESOURCE_ID=ProxyInstance\nKILO_PUBLIC_SUBNET_ID=${PublicSubnet}\n",
+              {
+                "ResolvedEgressAllocationId": {
+                  "Fn::If": [
+                    "CreateEgressAddress",
+                    {
+                      "Fn::GetAtt": ["EgressAddress", "AllocationId"]
+                    },
+                    {
+                      "Ref": "EgressAllocationId"
+                    }
+                  ]
+                }
+              }
+            ]
           }
         },
         "Tags": [
@@ -641,13 +785,53 @@
         ]
       }
     },
+    "ProxyRecoveryAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "AlarmDescription": "Recover the Kilo stack proxy in place after an EC2 host hardware failure.",
+        "Namespace": "AWS/EC2",
+        "MetricName": "StatusCheckFailed_System",
+        "Statistic": "Minimum",
+        "Period": 60,
+        "EvaluationPeriods": 2,
+        "Threshold": 1,
+        "ComparisonOperator": "GreaterThanOrEqualToThreshold",
+        "Dimensions": [
+          {
+            "Name": "InstanceId",
+            "Value": {
+              "Ref": "ProxyInstance"
+            }
+          }
+        ],
+        "AlarmActions": [
+          {
+            "Fn::Sub": "arn:${AWS::Partition}:automate:${AWS::Region}:ec2:recover"
+          }
+        ]
+      }
+    },
     "HostLaunchTemplate": {
       "Type": "AWS::EC2::LaunchTemplate",
-      "DependsOn": ["ArtifactPolicy", "ProxyInstance", "PrivateRoutesAssociation"],
+      "DependsOn": ["ArtifactPolicy", "PrivateRoutesAssociation"],
       "Properties": {
         "LaunchTemplateData": {
           "ImageId": {
-            "Ref": "HostAmiId"
+            "Fn::If": [
+              "UseDefaultHostAmi",
+              {
+                "Fn::FindInMap": [
+                  "KiloRelease",
+                  {
+                    "Ref": "AWS::Region"
+                  },
+                  "HostAmiId"
+                ]
+              },
+              {
+                "Ref": "HostAmiId"
+              }
+            ]
           },
           "InstanceType": "m7i.large",
           "MetadataOptions": {
@@ -763,7 +947,28 @@
                   "Action": "ec2:RunInstances",
                   "Resource": [
                     {
-                      "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}::image/${HostAmiId}"
+                      "Fn::Sub": [
+                        "arn:${AWS::Partition}:ec2:${AWS::Region}::image/${ResolvedHostAmiId}",
+                        {
+                          "ResolvedHostAmiId": {
+                            "Fn::If": [
+                              "UseDefaultHostAmi",
+                              {
+                                "Fn::FindInMap": [
+                                  "KiloRelease",
+                                  {
+                                    "Ref": "AWS::Region"
+                                  },
+                                  "HostAmiId"
+                                ]
+                              },
+                              {
+                                "Ref": "HostAmiId"
+                              }
+                            ]
+                          }
+                        }
+                      ]
                     },
                     {
                       "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:subnet/${PrivateSubnet}"
@@ -1097,7 +1302,7 @@
       "Value": "aws-ec2"
     },
     "TemplateVersion": {
-      "Value": "1"
+      "Value": "2"
     },
     "SandboxTierSupport": {
       "Description": "Sandbox instance size tiers this stack's launch permissions allow.",
@@ -1130,7 +1335,45 @@
     },
     "HostAmiId": {
       "Value": {
-        "Ref": "HostAmiId"
+        "Fn::If": [
+          "UseDefaultHostAmi",
+          {
+            "Fn::FindInMap": [
+              "KiloRelease",
+              {
+                "Ref": "AWS::Region"
+              },
+              "HostAmiId"
+            ]
+          },
+          {
+            "Ref": "HostAmiId"
+          }
+        ]
+      }
+    },
+    "ProxyAmiId": {
+      "Value": {
+        "Fn::If": [
+          "UseDefaultProxyAmi",
+          {
+            "Fn::FindInMap": [
+              "KiloRelease",
+              {
+                "Ref": "AWS::Region"
+              },
+              "ProxyAmiId"
+            ]
+          },
+          {
+            "Ref": "ProxyAmiId"
+          }
+        ]
+      }
+    },
+    "ProxyReleaseParameter": {
+      "Value": {
+        "Ref": "ProxyReleaseParameter"
       }
     },
     "LaunchTemplateId": {
@@ -1175,6 +1418,22 @@
       "Fn::Equals": [
         {
           "Ref": "EgressAllocationId"
+        },
+        ""
+      ]
+    },
+    "UseDefaultHostAmi": {
+      "Fn::Equals": [
+        {
+          "Ref": "HostAmiId"
+        },
+        ""
+      ]
+    },
+    "UseDefaultProxyAmi": {
+      "Fn::Equals": [
+        {
+          "Ref": "ProxyAmiId"
         },
         ""
       ]

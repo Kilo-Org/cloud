@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { createHash, generateKeyPairSync } from 'node:crypto';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { encryptKeyedEnvelope, parseKeyedEnvelope } from '@kilocode/encryption';
+import { awsEc2SetupEnvelope, type AwsEc2SetupIntent } from '@kilocode/worker-utils/aws-onboarding';
 import type { AwsStack } from '@kilocode/worker-utils/aws-cloudformation';
 import type { AwsEc2ByocConfiguration } from '@kilocode/worker-utils/aws-ec2';
 import type { Env } from '../types.js';
@@ -9,6 +12,8 @@ import {
   awsEc2SetupEnrollment,
   awsEc2SetupValidation,
   awsEc2StackVerificationFailure,
+  buildAwsEc2ChangeSetCommand,
+  createAwsEc2SetupService,
 } from './aws-ec2-setup.js';
 import { assertAwsEc2Stack } from './aws-ec2-stack.js';
 import { AwsSetupError, ByocAwsProviderError } from './aws-errors.js';
@@ -90,7 +95,30 @@ it('derives the controller role ARN that the template creates', () => {
   ).toBe('arn:aws:iam::123456789012:role/kilo-controller-00000000-0000-4000-8000-000000000000');
 });
 
-describe('AWS setup outage reporting', () => {
+it('builds a Change Set update command using UsePreviousValue=true without exposing ExternalId', () => {
+  const cmd = buildAwsEc2ChangeSetCommand({
+    region: 'us-east-1',
+    stackName: 'kilo-77bf6226b2b44513bc34b72d160563da',
+    templateUrl: 'https://kilo-releases.s3.us-east-1.amazonaws.com/v2/template.ec2.json',
+    stackParameters: {
+      KiloRoleArn: 'arn:aws:iam::111111111111:role/kilo',
+      ExternalId: '****',
+      InstallationId: '00000000-0000-4000-8000-000000000001',
+      KiloOrigin: 'https://worker.example.com',
+      EgressAllocationId: '',
+      HostAmiId: 'ami-0123456789abcdef0',
+    },
+    latestTemplateVersion: 2,
+    latestHostAmiId: 'ami-fedcba98765432100',
+  });
+  expect(cmd).toContain('aws cloudformation create-change-set');
+  expect(cmd).toContain('ParameterKey=ExternalId,UsePreviousValue=true');
+  expect(cmd).toContain('ParameterKey=EgressAllocationId,UsePreviousValue=true');
+  expect(cmd).toContain('ParameterKey=HostAmiId,ParameterValue=');
+  expect(cmd).not.toContain('****');
+});
+
+describe('awsEc2StackVerificationFailure', () => {
   it('reports an unapproved image as a setup outage before the stack is read', () => {
     expect(() =>
       assertAwsEc2ApprovedImage(byocConfiguration, 'ami-0123456789abcdef0')
@@ -224,5 +252,141 @@ describe('awsEc2SetupEnrollment over the STS bundle', () => {
         owner
       )
     ).resolves.toEqual({ enrolled: true, available: false });
+  });
+});
+
+describe('fresh v2 stack DO pre-configuration before CREATE_COMPLETE', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function sealedSetupFixture() {
+    const { publicKey, privateKey } = generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+    const templateBody = JSON.stringify({ AWSTemplateFormatVersion: '2010-09-09' });
+    const sha256 = createHash('sha256').update(templateBody).digest('hex');
+    const credentialId = crypto.randomUUID();
+    const generation = crypto.randomUUID();
+    const accountId = '123456789012';
+    const owner = { userId: 'owner-1' };
+    const binding = { owner, credentialId, generation };
+    const kiloRoleArn = 'arn:aws:iam::999999999999:role/kilo';
+    const intent: AwsEc2SetupIntent = {
+      format: 1,
+      provider: 'aws-ec2',
+      accountId,
+      stackName: `kilo-${credentialId.replaceAll('-', '').toLowerCase()}`,
+      externalId: 'a'.repeat(64),
+      kiloRoleArn,
+      installation: generation,
+      release: {
+        format: 1,
+        templateVersion: 2,
+        imageId: 'ami-0123456789abcdef0',
+        template: { bucket: 'kilo-releases', key: `${sha256}/template.json`, sha256 },
+        customerAccounts: [accountId],
+      },
+    };
+    const purpose = awsEc2SetupEnvelope(binding);
+    const envelope = parseKeyedEnvelope(
+      encryptKeyedEnvelope(
+        JSON.stringify(intent),
+        purpose.scheme,
+        { keyId: purpose.keyId, publicKeyPem: publicKey },
+        purpose.aad
+      ),
+      purpose.scheme
+    );
+    const configure = vi.fn(async () => {});
+    const disconnect = vi.fn(async () => {});
+    const getByName = vi.fn(() => ({ configure, disconnect }));
+    const env = {
+      BYOC_AWS_IDS: owner.userId,
+      WORKER_URL: 'https://worker.example.com',
+      AWS_BYOC_KILO_ROLE_ARN: kiloRoleArn,
+      AWS_BYOC_CREDENTIALS: JSON.stringify({
+        accessKeyId: 'TESTBOOTSTRAP00001',
+        secretAccessKey: 'bootstrap-secret',
+      }),
+      AWS_EC2_HOST_AMI_IDS: 'ami-0123456789abcdef0',
+      AGENT_ENV_VARS_PRIVATE_KEY: privateKey,
+      AWS_STACK_PROXY: { getByName },
+    } as unknown as Env;
+    return { binding, envelope, intent, templateBody, env, getByName, configure, disconnect };
+  }
+
+  it('configures AwsStackProxy from the trusted setup intent during instructions and CREATE_IN_PROGRESS validate, and disconnects on stack failure', async () => {
+    const f = sealedSetupFixture();
+    let stackStatus: 'missing' | 'CREATE_IN_PROGRESS' | 'ROLLBACK_COMPLETE' = 'CREATE_IN_PROGRESS';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.includes('kilo-releases.s3.us-east-1.amazonaws.com')) {
+          return new Response(f.templateBody, { status: 200 });
+        }
+        if (url.includes('sts.us-east-1.amazonaws.com')) {
+          const bodyText =
+            typeof init?.body === 'string'
+              ? init.body
+              : input instanceof Request
+                ? await input.clone().text()
+                : '';
+          if (
+            bodyText.includes('kilo-controller-') &&
+            (stackStatus === 'missing' || !bodyText.includes(`ExternalId=${f.intent.externalId}`))
+          ) {
+            return new Response(
+              '<ErrorResponse><Error><Code>AccessDenied</Code></Error></ErrorResponse>',
+              { status: 403 }
+            );
+          }
+          return new Response(
+            `<AssumeRoleResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><AssumeRoleResult><Credentials><AccessKeyId>ASIA0000000000000000</AccessKeyId><SecretAccessKey>secret</SecretAccessKey><SessionToken>token</SessionToken><Expiration>2099-01-01T00:00:00Z</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>`,
+            { status: 200 }
+          );
+        }
+        if (url.includes('cloudformation.us-east-1.amazonaws.com')) {
+          return new Response(
+            `<DescribeStacksResponse xmlns="http://cloudformation.amazonaws.com/doc/2010-05-15/"><DescribeStacksResult><Stacks><member><StackId>arn:aws:cloudformation:us-east-1:${f.intent.accountId}:stack/${f.intent.stackName}/1234</StackId><StackName>${f.intent.stackName}</StackName><StackStatus>${stackStatus}</StackStatus></member></Stacks></DescribeStacksResult></DescribeStacksResponse>`,
+            { status: 200 }
+          );
+        }
+        throw new Error(`Unexpected fetch URL: ${url}`);
+      })
+    );
+
+    const service = createAwsEc2SetupService(f.env);
+
+    // instructions() must configure the DO before handing the CloudFormation launch URL to the user.
+    const launch = await service.instructions(f.binding, f.envelope);
+    expect(launch.templateVersion).toBe(2);
+    expect(f.getByName).toHaveBeenCalledWith(f.intent.installation);
+    expect(f.configure).toHaveBeenCalledWith({
+      region: 'us-east-1',
+      accountId: f.intent.accountId,
+    });
+
+    // validate() must also configure the DO before returning early on CREATE_IN_PROGRESS.
+    f.configure.mockClear();
+    await expect(service.validate(f.binding, f.envelope)).resolves.toEqual({
+      state: 'waiting',
+      reason: 'stack_in_progress',
+    });
+    expect(f.configure).toHaveBeenCalledWith({
+      region: 'us-east-1',
+      accountId: f.intent.accountId,
+    });
+    expect(f.disconnect).not.toHaveBeenCalled();
+
+    // A rolled-back draft stack must disconnect/clear the pre-configured DO.
+    stackStatus = 'ROLLBACK_COMPLETE';
+    await expect(service.validate(f.binding, f.envelope)).rejects.toMatchObject({
+      code: 'byoc_aws_stack_failed',
+    });
+    expect(f.disconnect).toHaveBeenCalledTimes(1);
   });
 });

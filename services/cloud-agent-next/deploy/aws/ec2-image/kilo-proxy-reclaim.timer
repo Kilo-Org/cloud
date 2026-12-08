@@ -1,0 +1,12 @@
+[Unit]
+Description=Check Kilo stack proxy ownership every 15s (zero AWS calls when healthy)
+ConditionPathExists=/etc/kilo/proxy.env
+
+[Timer]
+OnBootSec=45s
+OnUnitActiveSec=15s
+AccuracySec=2s
+Unit=kilo-proxy-reclaim.service
+
+[Install]
+WantedBy=timers.target

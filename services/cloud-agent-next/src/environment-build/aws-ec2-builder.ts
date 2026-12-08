@@ -176,8 +176,8 @@ export function createAwsEc2BuilderLifecycle(
         throw new BuilderStateInvalidError();
       const { configuration, controller } = bind(allocation, state, assertActive, policy);
       try {
-        const config = await configuration();
-        await (await runtime(config)).verifyLaunch();
+        const stored = await configuration();
+        const { config } = await (await runtime(stored)).verifyLaunch();
         const deadlineAt = Math.min(launch.deadlineAt, now() + 5 * 60_000);
         const command = await downloadedStartup({
           env,

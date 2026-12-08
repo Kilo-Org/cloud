@@ -12,6 +12,7 @@ import {
   type AwsStackProxyMessage,
   type AwsStackProxyWorkerMessage,
 } from '@kilocode/worker-utils/aws-stack-proxy';
+import type { AwsProxyStatus } from '@kilocode/worker-utils/aws-onboarding-api';
 import {
   AwsStackProxyProofError,
   verifyAwsStackProxyProof,
@@ -32,16 +33,38 @@ const stackSchema = z
   .strict();
 export type AwsStackProxyStack = z.infer<typeof stackSchema>;
 const revocationSchema = z.object({ requestedAt: z.number().int().nonnegative() });
+const activeLinkSchema = z
+  .object({
+    seq: z.number().int().positive(),
+    instanceId: z.string().min(1),
+    protocolVersion: z.number().int().positive(),
+    proxyVersion: z.string().min(1).optional(),
+    generation: z.uuid().optional(),
+    connectedAt: z.number().int().nonnegative(),
+  })
+  .strict();
+type ActiveLink = z.infer<typeof activeLinkSchema>;
 
 /** Socket attachments are the only per-link state that survives hibernation. */
 type Link =
   | { phase: 'challenge'; seq: number; nonce: string }
   | { phase: 'proving'; seq: number }
-  | { phase: 'ready'; seq: number; instanceId: string; snapshotAt: number; acknowledged: boolean };
+  | {
+      phase: 'ready';
+      seq: number;
+      instanceId: string;
+      protocolVersion: number;
+      proxyVersion?: string;
+      generation?: string;
+      snapshotAt: number;
+      acknowledged: boolean;
+    };
 
 const KEYS = {
   stack: 'stack',
   freshSentAt: 'fresh-sent-at',
+  linkSeq: 'link-seq',
+  activeLink: 'active-link',
   grant: (address: string) => `grant:${address}`,
   revocation: (address: string, allocationId: string) => `revocation:${address}/${allocationId}`,
 };
@@ -62,7 +85,7 @@ function nonce() {
  */
 export class AwsStackProxy extends DurableObject<Env> {
   private grants: Map<string, AwsStackProxyGrant> | undefined;
-
+  private activeLinkCache: ActiveLink | null | undefined;
   async fetch(request: Request): Promise<Response> {
     const installationId = awsStackProxyInstallationIdSchema.safeParse(this.ctx.id.name);
     if (!installationId.success) return new Response('Not found', { status: 404 });
@@ -75,7 +98,7 @@ export class AwsStackProxy extends DurableObject<Env> {
     const unproven = links.filter(socket => this.link(socket)?.phase !== 'ready');
     for (const socket of unproven.slice(0, Math.max(0, unproven.length - MAX_UNPROVEN_LINKS + 1)))
       socket.close(CLOSE.unavailable, 'too many links');
-    const seq = Math.max(0, ...links.map(socket => this.link(socket)?.seq ?? 0)) + 1;
+    const seq = await this.allocateSeq(links);
     const pair = new WebSocketPair();
     this.ctx.acceptWebSocket(pair[1], [LINK_TAG]);
     const link: Link = { phase: 'challenge', seq, nonce: nonce() };
@@ -97,8 +120,10 @@ export class AwsStackProxy extends DurableObject<Env> {
       return socket.close(CLOSE.protocol, 'protocol error');
     }
     if (link.phase === 'challenge' && message.type === 'proof')
-      return this.prove(socket, link, message.proof);
+      return this.prove(socket, link, message);
     if (link.phase !== 'ready') return socket.close(CLOSE.protocol, 'protocol error');
+    const active = await this.loadActiveLink();
+    if (!active || active.seq !== link.seq) return socket.close(CLOSE.replaced, 'replaced');
     switch (message.type) {
       case 'heartbeat':
         return this.heartbeat(socket, link);
@@ -127,9 +152,33 @@ export class AwsStackProxy extends DurableObject<Env> {
     const current = stackSchema.optional().parse(await this.ctx.storage.get(KEYS.stack));
     if (current && JSON.stringify(current) === JSON.stringify(next)) return;
     await this.ctx.storage.put(KEYS.stack, next);
+    await this.ctx.storage.delete(KEYS.activeLink);
+    this.activeLinkCache = null;
     // A link proven against another account must prove itself again.
     for (const socket of this.ctx.getWebSockets(LINK_TAG))
       socket.close(CLOSE.unauthorized, 'stack changed');
+  }
+
+  /** Disconnects the stack proxy and clears stack authority so the old VM cannot reconnect. */
+  async disconnect(): Promise<void> {
+    await this.ctx.storage.delete([KEYS.stack, KEYS.activeLink, KEYS.freshSentAt]);
+    this.activeLinkCache = null;
+    for (const socket of this.ctx.getWebSockets(LINK_TAG))
+      socket.close(CLOSE.unauthorized, 'stack disconnected');
+  }
+
+  /** Current live proxy link status for stack verification and settings display. */
+  async status(): Promise<AwsProxyStatus> {
+    const active = await this.loadActiveLink();
+    const ready = active ? this.readyLink(active.seq) : undefined;
+    if (!active || !ready) return { connected: false };
+    return {
+      connected: true,
+      instanceId: active.instanceId,
+      protocolVersion: active.protocolVersion,
+      ...(active.proxyVersion ? { proxyVersion: active.proxyVersion } : {}),
+      connectedAt: active.connectedAt,
+    };
   }
 
   /** Gives a sandbox address egress. A newer allocation on the address replaces the older one. */
@@ -141,7 +190,8 @@ export class AwsStackProxy extends DurableObject<Env> {
       throw new Error('AWS stack proxy grant limit reached');
     await this.ctx.storage.put(KEYS.grant(grant.address), grant);
     grants.set(grant.address, grant);
-    const ready = this.readyLink();
+    const active = await this.loadActiveLink();
+    const ready = active ? this.readyLink(active.seq) : undefined;
     if (ready) this.send(ready, { type: 'grant', grant });
   }
 
@@ -172,7 +222,8 @@ export class AwsStackProxy extends DurableObject<Env> {
       return 'revoked';
     }
     // The proxy answers every revoke, so repeating one recovers a message the link lost.
-    const ready = this.readyLink();
+    const active = await this.loadActiveLink();
+    const ready = active ? this.readyLink(active.seq) : undefined;
     if (ready) this.send(ready, { type: 'revoke', address, allocationId });
     return 'pending';
   }
@@ -180,7 +231,7 @@ export class AwsStackProxy extends DurableObject<Env> {
   private async prove(
     socket: WebSocket,
     link: Extract<Link, { phase: 'challenge' }>,
-    proof: unknown
+    message: Extract<AwsStackProxyMessage, { type: 'proof' }>
   ) {
     // A nonce is good for one proof, whatever its outcome.
     socket.serializeAttachment({ phase: 'proving', seq: link.seq } satisfies Link);
@@ -189,7 +240,7 @@ export class AwsStackProxy extends DurableObject<Env> {
     let instanceId: string;
     try {
       ({ instanceId } = await verifyAwsStackProxyProof({
-        proof,
+        proof: message.proof,
         nonce: link.nonce,
         region: stack.data.region,
         accountId: stack.data.accountId,
@@ -204,14 +255,33 @@ export class AwsStackProxy extends DurableObject<Env> {
       );
     }
     if (socket.readyState !== WebSocket.OPEN) return;
+    // Fence by monotonic link sequence: a slower older handshake can never displace a newer proxy.
+    const current = await this.loadActiveLink();
+    if (current && link.seq <= current.seq) return socket.close(CLOSE.replaced, 'replaced');
+    // Re-check stack authority in case disconnect() or configure() ran during STS verification.
+    if (!stackSchema.safeParse(await this.ctx.storage.get(KEYS.stack)).success)
+      return socket.close(CLOSE.unauthorized, 'stack changed');
     for (const other of this.ctx.getWebSockets(LINK_TAG))
       if (other !== socket && this.link(other)?.phase === 'ready')
         other.close(CLOSE.replaced, 'replaced');
     const snapshotAt = Date.now();
+    const nextActive: ActiveLink = {
+      seq: link.seq,
+      instanceId,
+      protocolVersion: message.protocolVersion,
+      ...(message.proxyVersion ? { proxyVersion: message.proxyVersion } : {}),
+      ...(message.generation ? { generation: message.generation } : {}),
+      connectedAt: snapshotAt,
+    };
+    await this.ctx.storage.put(KEYS.activeLink, nextActive);
+    this.activeLinkCache = nextActive;
     socket.serializeAttachment({
       phase: 'ready',
       seq: link.seq,
       instanceId,
+      protocolVersion: message.protocolVersion,
+      ...(message.proxyVersion ? { proxyVersion: message.proxyVersion } : {}),
+      ...(message.generation ? { generation: message.generation } : {}),
       snapshotAt,
       acknowledged: false,
     } satisfies Link);
@@ -261,10 +331,33 @@ export class AwsStackProxy extends DurableObject<Env> {
     return grants;
   }
 
-  private readyLink() {
-    return this.ctx
-      .getWebSockets(LINK_TAG)
-      .find(socket => socket.readyState === WebSocket.OPEN && this.link(socket)?.phase === 'ready');
+  private async allocateSeq(links: readonly WebSocket[]): Promise<number> {
+    const stored = z
+      .number()
+      .int()
+      .nonnegative()
+      .catch(0)
+      .parse(await this.ctx.storage.get(KEYS.linkSeq));
+    const liveMax = Math.max(0, ...links.map(socket => this.link(socket)?.seq ?? 0));
+    const next = Math.max(stored, liveMax) + 1;
+    await this.ctx.storage.put(KEYS.linkSeq, next);
+    return next;
+  }
+
+  private async loadActiveLink(): Promise<ActiveLink | null> {
+    if (this.activeLinkCache !== undefined) return this.activeLinkCache;
+    const parsed = activeLinkSchema.safeParse(await this.ctx.storage.get(KEYS.activeLink));
+    this.activeLinkCache = parsed.success ? parsed.data : null;
+    return this.activeLinkCache;
+  }
+
+  private readyLink(activeSeq: number) {
+    return this.ctx.getWebSockets(LINK_TAG).find(socket => {
+      const link = this.link(socket);
+      return (
+        socket.readyState === WebSocket.OPEN && link?.phase === 'ready' && link.seq === activeSeq
+      );
+    });
   }
 
   private link(socket: WebSocket): Link | undefined {

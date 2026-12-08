@@ -38,7 +38,7 @@ test('sandboxes have no route, AWS DNS or AWS identity, only the stack proxy', (
   });
 
   const sandbox = resources.HostLaunchTemplate.Properties.LaunchTemplateData;
-  assert.deepEqual(sandbox.ImageId, { Ref: 'HostAmiId' });
+  assert.deepEqual(sandbox.ImageId, template.Outputs.HostAmiId.Value);
   assert.equal(sandbox.InstanceType, 'm7i.large');
   assert.equal(sandbox.IamInstanceProfile, undefined);
   assert.equal(sandbox.UserData, undefined);
@@ -96,42 +96,77 @@ test('the stack permits only the approved sandbox size tiers', () => {
   assert.equal(template.Outputs.SandboxTierSupport.Value, '1');
 });
 
-test('the stack proxy owns the static egress address and learns its configuration at boot', () => {
-  const port = resources.ProxyInterface.Properties;
-  assert.equal(port.PrivateIpAddress, PROXY_ADDRESS);
-  assert.deepEqual(port.SubnetId, { Ref: 'PublicSubnet' });
-  assert.equal(resources.EgressAddress.Condition, 'CreateEgressAddress');
-  assert.deepEqual(resources.EgressAssociation.Properties, {
-    AllocationId: template.Outputs.EgressAllocationId.Value,
-    NetworkInterfaceId: { Ref: 'ProxyInterface' },
+test('the stack proxy claims 10.84.0.10 and the retained Elastic IP via Option B boot fencing', () => {
+  assert.equal(template.Metadata.KiloTemplateVersion, 2);
+  assert.equal(template.Outputs.TemplateVersion.Value, '2');
+  assert.equal(resources.ProxyInterface, undefined);
+  assert.equal(resources.EgressAssociation, undefined);
+  assert.deepEqual(resources.ProxyAddressReservation.Properties, {
+    SubnetId: { Ref: 'PublicSubnet' },
+    Cidr: `${PROXY_ADDRESS}/32`,
+    ReservationType: 'explicit',
+    Description: 'Reserved private IPv4 address claimed by the active Kilo stack proxy.',
   });
+  assert.equal(resources.EgressAddress.Condition, 'CreateEgressAddress');
+  assert.equal(resources.EgressAddress.DeletionPolicy, 'Retain');
+  assert.equal(resources.EgressAddress.UpdateReplacePolicy, 'Retain');
   assert.equal(template.Parameters.EgressAllocationId.Default, '');
+  assert.equal(template.Parameters.HostAmiId.Default, '');
+  assert.equal(template.Parameters.ProxyAmiId.Default, '');
+  assert.equal(template.Parameters.ProxyRelease.Default, 'baked');
+  assert.equal(template.Parameters.ProxyInstanceType.Default, 't3.small');
 
   const instance = resources.ProxyInstance.Properties;
-  assert.deepEqual(instance.ImageId, { Ref: 'HostAmiId' });
+  assert.deepEqual(resources.ProxyInstance.CreationPolicy, {
+    ResourceSignal: { Count: 1, Timeout: 'PT10M' },
+  });
+  assert.deepEqual(instance.ImageId, template.Outputs.ProxyAmiId.Value);
+  assert.deepEqual(instance.InstanceType, { Ref: 'ProxyInstanceType' });
   assert.deepEqual(instance.NetworkInterfaces, [
-    { DeviceIndex: '0', NetworkInterfaceId: { Ref: 'ProxyInterface' } },
+    {
+      DeviceIndex: '0',
+      SubnetId: { Ref: 'PublicSubnet' },
+      GroupSet: [{ Ref: 'ProxySecurityGroup' }],
+      AssociatePublicIpAddress: true,
+      DeleteOnTermination: true,
+    },
   ]);
+  // ProxyInstance must never carry KiloInstallation so ControllerRole cannot stop/terminate it.
+  assert.ok(!instance.Tags.some(tag => tag.Key === 'KiloInstallation'));
+  assert.ok(!resources.HostLaunchTemplate.DependsOn.includes('ProxyInstance'));
+  assert.equal(resources.ProxyRecoveryAlarm.Type, 'AWS::CloudWatch::Alarm');
+  assert.equal(resources.ProxyRecoveryAlarm.Properties.MetricName, 'StatusCheckFailed_System');
+
   const metadata = resources.ProxyLaunchTemplate.Properties.LaunchTemplateData.MetadataOptions;
   assert.equal(metadata.HttpTokens, 'required');
   assert.equal(metadata.HttpPutResponseHopLimit, 1);
   // The image has cloud-init off. kilo-role writes this env file to /etc/kilo/proxy.env, and
   // kilo-role.test.mjs runs it on this user data.
+  const [userDataTemplate, userDataVars] = instance.UserData['Fn::Base64']['Fn::Sub'];
   assert.equal(
-    instance.UserData['Fn::Base64']['Fn::Sub'],
+    userDataTemplate,
     [
-      '#kilo-proxy-env v1',
+      '#kilo-proxy-env v2',
       'KILO_ORIGIN=${KiloOrigin}',
       'KILO_INSTALLATION_ID=${InstallationId}',
       `KILO_PROXY_ADDRESS=${PROXY_ADDRESS}`,
       'KILO_LAUNCH_BUCKET=${Artifacts}',
       'KILO_KMS_KEY_ARN=${StackKey.Arn}',
+      'KILO_EGRESS_ALLOCATION_ID=${ResolvedEgressAllocationId}',
+      'KILO_PROXY_RELEASE_PARAM=/kilo/${InstallationId}/proxy-release',
+      'KILO_STACK_NAME=${AWS::StackName}',
+      'KILO_PROXY_RESOURCE_ID=ProxyInstance',
+      'KILO_PUBLIC_SUBNET_ID=${PublicSubnet}',
       '',
     ].join('\n')
   );
+  assert.deepEqual(
+    userDataVars.ResolvedEgressAllocationId,
+    template.Outputs.EgressAllocationId.Value
+  );
 });
 
-test('the proxy role reads launch documents and secrets, and keeps only its own CA', () => {
+test('the proxy role reads launch documents, secrets, release param, and claims only its stack IP and EIP', () => {
   const role = resources.ProxyRole.Properties;
   // Keep in sync with awsStackProxyRoleName in packages/worker-utils/src/aws-stack-proxy.ts.
   assert.deepEqual(role.RoleName, { 'Fn::Sub': 'kilo-proxy-${InstallationId}' });
@@ -140,10 +175,18 @@ test('the proxy role reads launch documents and secrets, and keeps only its own 
   ]);
   assert.equal(role.ManagedPolicyArns, undefined);
   assert.deepEqual(actions(proxy).sort(), [
+    'cloudformation:SignalResource',
+    'ec2:AssignPrivateIpAddresses',
+    'ec2:AssociateAddress',
+    'ec2:AssociateAddress',
+    'ec2:DescribeAddresses',
+    'ec2:DescribeNetworkInterfaces',
+    'ec2:UnassignPrivateIpAddresses',
     'kms:Decrypt',
     'kms:Encrypt',
     's3:GetObject',
     's3:PutObject',
+    'ssm:GetParameter',
     'ssm:GetParameter',
     'ssm:GetParameter',
     'ssm:PutParameter',
@@ -159,9 +202,26 @@ test('the proxy role reads launch documents and secrets, and keeps only its own 
     /:parameter\/kilo\/\$\{InstallationId\}\/proxy-ca$/
   );
   assert.match(
+    proxy.ReadProxyRelease.Resource['Fn::Sub'],
+    /:parameter\/kilo\/\$\{InstallationId\}\/proxy-release$/
+  );
+  assert.match(
     proxy.ReadSandboxSecrets.Resource['Fn::Sub'],
     /:parameter\/kilo\/\$\{InstallationId\}\/secrets\/\*$/
   );
+  assert.deepEqual(proxy.ClaimProxyAddress.Condition.StringEquals, {
+    'ec2:Subnet': {
+      'Fn::Sub':
+        'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:subnet/${PublicSubnet}',
+    },
+  });
+  assert.deepEqual(proxy.AssociateStackEgressIpInterface.Condition.StringEquals, {
+    'ec2:Subnet': {
+      'Fn::Sub':
+        'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:subnet/${PublicSubnet}',
+    },
+  });
+  assert.deepEqual(proxy.SignalProxyReady.Resource, { Ref: 'AWS::StackId' });
   assert.deepEqual(proxy.UseStackKeyThroughSsm.Condition, {
     StringEquals: { 'kms:ViaService': { 'Fn::Sub': 'ssm.${AWS::Region}.amazonaws.com' } },
   });

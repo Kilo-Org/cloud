@@ -1,0 +1,12 @@
+[Unit]
+Description=Poll signed Kilo stack proxy release parameter every 60s
+ConditionPathExists=/etc/kilo/proxy.env
+
+[Timer]
+OnBootSec=60s
+OnUnitActiveSec=60s
+AccuracySec=5s
+Unit=kilo-proxy-updater.service
+
+[Install]
+WantedBy=timers.target

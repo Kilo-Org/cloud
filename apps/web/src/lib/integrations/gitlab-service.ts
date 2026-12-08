@@ -28,6 +28,7 @@ import {
 import {
   enrollGitLabForgeGrant,
   gitLabForgeBearer,
+  retireGitLabForgeGrantMetadata,
 } from '@/lib/integrations/platforms/gitlab/forge-grant';
 import {
   fetchGitLabProjects,
@@ -843,16 +844,20 @@ export async function disconnectGitLabIntegration(owner: Owner, actingUserId: st
   const credential = await resolveSettlementCredential(integration, actor);
 
   const updatedMetadata = await db.transaction(async tx => {
-    const nextMetadata = await mutateGitLabMetadataInTransaction(tx, integration.id, {
-      delete: [
-        'access_token',
-        'refresh_token',
-        'token_expires_at',
-        'client_id',
-        'client_secret',
-        'auth_type',
-        GITLAB_FORGE_GRANT_METADATA_KEY,
-      ],
+    const nextMetadata = await mutateGitLabMetadataInTransaction(tx, integration.id, current => {
+      const retirement = retireGitLabForgeGrantMetadata(current);
+      return {
+        ...(retirement.set ? { set: retirement.set } : {}),
+        delete: [
+          'access_token',
+          'refresh_token',
+          'token_expires_at',
+          'client_id',
+          'client_secret',
+          'auth_type',
+          ...retirement.delete,
+        ],
+      };
     });
     await tx
       .update(platform_integrations)
@@ -1852,6 +1857,7 @@ export async function connectWithPAT(
         credentialVersion,
       });
 
+      const retirement = retireGitLabForgeGrantMetadata(existingMetadata);
       await mutateGitLabMetadataInTransaction(tx, existingIntegration.id, {
         set: {
           gitlab_instance_url: normalizedInstanceUrl,
@@ -1860,6 +1866,7 @@ export async function connectWithPAT(
             ? randomBytes(32).toString('hex')
             : (readOptionalMetadataString(existingMetadata, 'webhook_secret') ??
               randomBytes(32).toString('hex')),
+          ...(retirement.set ?? {}),
         },
         delete: [
           'access_token',
@@ -1867,7 +1874,7 @@ export async function connectWithPAT(
           'token_expires_at',
           'client_id',
           'client_secret',
-          GITLAB_FORGE_GRANT_METADATA_KEY,
+          ...retirement.delete,
           ...(isInstanceChange ? ['configured_webhooks', 'project_tokens'] : []),
         ],
       });

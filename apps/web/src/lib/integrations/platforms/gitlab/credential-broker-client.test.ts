@@ -2,6 +2,7 @@ import {
   fetchGitLabCredential,
   GitLabCredentialBrokerResultSchema,
 } from './credential-broker-client';
+import { gitLabForgeBearer } from './forge-grant';
 
 const mockConfig = { apiUrl: 'https://git-token-service.example.com' };
 const mockGenerateBoundedInternalServiceToken = jest.fn(
@@ -123,6 +124,26 @@ describe('fetchGitLabCredential', () => {
       integrationId: '22222222-2222-4222-8222-222222222222',
       projectId: '42',
     });
+  });
+
+  it('claims the unenrolled fallback in a header for a project read', async () => {
+    jest.mocked(gitLabForgeBearer).mockResolvedValueOnce({ kind: 'unenrolled' });
+    const fetchMock = jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValueOnce(jsonResponse({ status: 'not_connected' }));
+
+    await fetchGitLabCredential(
+      { userId: 'user-1' },
+      {
+        credential: 'project-exact',
+        integrationId: '22222222-2222-4222-8222-222222222222',
+        projectId: '42',
+      }
+    );
+
+    expect(
+      new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get('x-kilo-gitlab-unenrolled-fallback')
+    ).toBe('1');
   });
 
   it('fails closed when service configuration is unavailable', async () => {

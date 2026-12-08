@@ -449,6 +449,23 @@ describe('fetchBitbucketWorkspaceAccessToken — release contract', () => {
       expect(mockLogFallback).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ['non-object metadata', 'not-a-metadata-object'],
+      ['array metadata', [{ displayName: 'Acme' }]],
+      ['a null grant tombstone', { displayName: 'Acme', workflowGrantId: null }],
+      ['a subject-only partial binding', { displayName: 'Acme', workflowGrantSubjectId: 'user_1' }],
+    ])('refuses %s instead of falling back', async (_, metadata) => {
+      mockIntegrationRows = [{ metadata, createdByUserId: 'user_1' }];
+
+      await expect(fetchBitbucketWorkspaceAccessToken(releaseInput)).resolves.toEqual({
+        status: 'reconnect_required',
+      });
+      expect(mockMintGitForgeToken).not.toHaveBeenCalled();
+      expect(mockGitTokenServiceAuth).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(mockLogFallback).not.toHaveBeenCalled();
+    });
+
     it('refuses a bound workspace for a non-connector without a consent subject', async () => {
       mockIntegrationRows = [
         {

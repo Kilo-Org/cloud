@@ -27,6 +27,11 @@ jest.mock('@/lib/integrations/platforms/git-forge-grants', () => ({
   mintGitForgeToken: jest.fn(async () => ({ kind: 'ok', token: 'uts-bounded-proof' })),
   isUnenrolledGitForgeFallbackEnabled: () => true,
   logUnenrolledGitForgeFallback: () => {},
+  hasForgeGrantMetadataKey: (metadata: unknown, key: string) =>
+    typeof metadata === 'object' &&
+    metadata !== null &&
+    !Array.isArray(metadata) &&
+    Object.hasOwn(metadata, key),
 }));
 
 jest.mock('@/lib/integrations/platforms/bitbucket/code-review-grant', () => ({

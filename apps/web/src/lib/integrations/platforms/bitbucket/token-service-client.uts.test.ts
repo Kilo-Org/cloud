@@ -38,20 +38,37 @@ const workspace = {
 const bot = 'bot-code-review-fixture';
 const grantId = '44444444-4444-4444-8444-444444444444';
 const callbackUrl = `https://app.example.test/api/webhooks/bitbucket/${workspace.integrationId}`;
+const repository = {
+  repositoryUuid: '55555555-5555-4555-8555-555555555555',
+  repositoryFullName: 'acme/repo',
+};
+const pullRequest = {
+  id: 7,
+  state: 'OPEN' as const,
+  draft: false,
+  updatedOn: '2026-01-02T03:04:05.000Z',
+  title: 'Fixture pull request',
+  author: {
+    uuid: '66666666-6666-4666-8666-666666666666',
+    displayName: 'Fixture Author',
+  },
+  source: { ...repository, branch: 'feature/fixture', sha: 'a'.repeat(40) },
+  destination: { ...repository, branch: 'main', sha: 'b'.repeat(40) },
+  url: 'https://bitbucket.org/acme/repo/pull-requests/7',
+};
 
 const operations = [
   {
     path: '/internal/bitbucket/code-review/pull-request',
     scope: 'git-token-service:bitbucket.code-review.pull-request',
+    response: () => Response.json({ success: true, pullRequest }),
+    expected: { success: true, pullRequest },
     call: () =>
       fetchBitbucketPullRequestFromTokenService({
         botUserId: bot,
         organizationId,
         workspace,
-        repository: {
-          repositoryUuid: '55555555-5555-4555-8555-555555555555',
-          repositoryFullName: 'acme/repo',
-        },
+        repository,
         pullRequestId: 7,
       }),
   },
@@ -60,21 +77,41 @@ const operations = [
     // The summary read is the same purpose-bound pull-request read, so it
     // reuses the existing grant scope instead of asking for a new consent.
     scope: 'git-token-service:bitbucket.code-review.pull-request',
+    response: () => Response.json({ success: true, summary: null }),
+    expected: { success: true, summary: null },
     call: () =>
       fetchBitbucketCodeReviewSummaryFromTokenService({
         botUserId: bot,
         organizationId,
         workspace,
-        repository: {
-          repositoryUuid: '55555555-5555-4555-8555-555555555555',
-          repositoryFullName: 'acme/repo',
-        },
+        repository,
         pullRequestId: 7,
       }),
   },
   {
     path: '/internal/bitbucket/code-review/webhooks/ensure',
     scope: 'git-token-service:bitbucket.code-review.webhooks.ensure',
+    response: () =>
+      Response.json({
+        success: true,
+        webhook: {
+          uuid: '77777777-7777-4777-8777-777777777777',
+          callbackUrl,
+          active: true,
+          events: ['pullrequest:created'],
+          secretSet: true,
+        },
+      }),
+    expected: {
+      success: true,
+      webhook: {
+        uuid: '77777777-7777-4777-8777-777777777777',
+        callbackUrl,
+        active: true,
+        events: ['pullrequest:created'],
+        secretSet: true,
+      },
+    },
     call: () =>
       ensureBitbucketWorkspaceWebhookFromTokenService({
         managerUserId: bot,
@@ -87,6 +124,8 @@ const operations = [
   {
     path: '/internal/bitbucket/code-review/webhooks/delete',
     scope: 'git-token-service:bitbucket.code-review.webhooks.delete',
+    response: () => Response.json({ success: true }),
+    expected: { success: true },
     call: () =>
       deleteBitbucketWorkspaceWebhooksFromTokenService({
         managerUserId: bot,
@@ -163,8 +202,9 @@ it.each(operations)(
   'sends $path with the STS and Ed25519 assertion for an unenrolled connection',
   async operation => {
     mockResolveGrant.mockResolvedValue({ kind: 'unenrolled' });
+    fetchSpy.mockImplementation(async () => operation.response());
 
-    await operation.call();
+    await expect(operation.call()).resolves.toEqual(operation.expected);
 
     expect(mockMint).not.toHaveBeenCalled();
     expect(mockLogFallback).toHaveBeenCalledWith({

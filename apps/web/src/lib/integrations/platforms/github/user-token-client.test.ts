@@ -66,16 +66,18 @@ jest.mock('../git-forge-grants', () => ({
   logUnenrolledGitForgeFallback: (...args: unknown[]) => mockLogFallback(...args),
 }));
 
+const mockGitTokenServiceAuth = jest.fn();
 jest.mock('../git-token-service-auth', () => ({
-  gitTokenServiceAuth: jest.fn(
-    async (_path: string, userId: string, _org?: string, _body?: string, utsBearer?: string) => ({
+  gitTokenServiceAuth: (...args: unknown[]) => {
+    mockGitTokenServiceAuth(...args);
+    return Promise.resolve({
       headers: {
-        Authorization: `Bearer sts-${userId}`,
-        ...(utsBearer === undefined ? {} : { 'x-kilo-git-user-assertion': utsBearer }),
+        Authorization: `Bearer sts-${String(args[1])}`,
+        ...(args[4] === undefined ? {} : { 'x-kilo-git-user-assertion': args[4] }),
       },
       redirect: 'error',
-    })
-  ),
+    });
+  },
 }));
 
 jest.mock('@/lib/auth/kilo-token-signing', () => {
@@ -170,6 +172,13 @@ describe('getGitHubUserAccessToken', () => {
     const headers = (init?.headers ?? {}) as Record<string, string>;
     expect(headers['x-kilo-git-user-assertion']).toBeUndefined();
     expect(headers.Authorization).toBe('Bearer sts-kilo-user-1');
+    expect(mockGitTokenServiceAuth).toHaveBeenCalledWith(
+      '/internal/github-user-authorizations/token',
+      'kilo-user-1',
+      undefined,
+      expect.any(String),
+      undefined
+    );
   });
 
   it('refuses an unenrolled connection when the fallback switch is off', async () => {
@@ -191,6 +200,18 @@ describe('getGitHubUserAccessToken', () => {
       status: 'disconnected',
       reason: 'revoked',
     });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mockLogFallback).not.toHaveBeenCalled();
+  });
+
+  it('refuses a binding from another environment without falling back', async () => {
+    mockResolveGrant.mockResolvedValue({ kind: 'refused' });
+
+    await expect(getGitHubUserAccessToken('kilo-user-1', { op: 'fetch' })).resolves.toEqual({
+      status: 'disconnected',
+      reason: 'not_connected',
+    });
+    expect(mockMintGitForgeToken).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
     expect(mockLogFallback).not.toHaveBeenCalled();
   });

@@ -105,6 +105,7 @@ export async function fetchGitLabCredential(
 
   let response: Response;
   let utsBearer: string | undefined;
+  let unenrolledFallback = false;
   try {
     let sender = actor;
     if (purpose === 'runtime' && parsedSelector.data.credential === 'project-exact') {
@@ -116,10 +117,13 @@ export async function fetchGitLabCredential(
       if (bearer.kind === 'refused') return { status: 'reconnect_required' };
       if (bearer.kind === 'unavailable') return { status: 'temporarily_unavailable' };
       // An unenrolled connection keeps the caller as the sender and sends no UTS bearer, so the
-      // call rides the Web STS caller token plus the Ed25519 web user assertion.
+      // call rides the Web STS caller token plus the Ed25519 web user assertion. The header lets
+      // the receiver fence that fallback; an older receiver ignores it.
       if (bearer.kind === 'token') {
         sender = bearer.actor;
         utsBearer = bearer.token;
+      } else {
+        unenrolledFallback = true;
       }
     }
     const { headers } = await gitTokenServiceAuth(
@@ -138,6 +142,7 @@ export async function fetchGitLabCredential(
         // Older receivers omit the identity fields; ask for them so the caller can bind the
         // exact released credential.
         'x-kilo-include-credential-identity': '1',
+        ...(unenrolledFallback ? { 'x-kilo-gitlab-unenrolled-fallback': '1' } : {}),
       },
       body,
       redirect: 'error',

@@ -70,10 +70,16 @@ it('reports the binding for the live generation and environment', async () => {
   await expect(resolveGitHubForgeGrant(user.id)).resolves.toEqual({ kind: 'bound', grantId });
 });
 
-it('ignores a grant bound to another generation or environment', async () => {
+it('refuses a grant bound to another environment', async () => {
   const { user, generation, authorizationId } = await liveAuthorization();
-  await bindGrant(authorizationId, randomUUID(), 'development');
   await bindGrant(authorizationId, generation, 'production');
+
+  await expect(resolveGitHubForgeGrant(user.id)).resolves.toEqual({ kind: 'refused' });
+});
+
+it('ignores a grant bound to another generation', async () => {
+  const { user, authorizationId } = await liveAuthorization();
+  await bindGrant(authorizationId, randomUUID(), 'development');
 
   await expect(resolveGitHubForgeGrant(user.id)).resolves.toEqual({
     kind: 'unenrolled',

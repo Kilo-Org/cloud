@@ -10,7 +10,7 @@ import {
   platform_integrations,
   platform_oauth_credentials,
 } from '@kilocode/db/schema';
-import { GITLAB_FORGE_GRANT_METADATA_KEY } from '@kilocode/worker-utils/gitlab-credential';
+import { retireGitLabForgeGrantMetadata } from './forge-grant';
 import {
   fenceInstallationWorkGrants,
   removedWorkGrantRepositories,
@@ -198,6 +198,7 @@ export async function storeGitLabOAuthIntegration(
         }
       }
 
+      const retirement = retireGitLabForgeGrantMetadata(currentMetadata);
       await mutateGitLabMetadataInTransaction(tx, integrationId, {
         set: {
           webhook_secret: changedInstance
@@ -210,13 +211,14 @@ export async function storeGitLabOAuthIntegration(
           ...(input.oauthClientId && input.oauthClientSecret
             ? { client_id: input.oauthClientId }
             : {}),
+          ...(retirement.set ?? {}),
         },
         delete: [
           'access_token',
           'refresh_token',
           'token_expires_at',
           'client_secret',
-          GITLAB_FORGE_GRANT_METADATA_KEY,
+          ...retirement.delete,
           ...(isDefaultGitLabInstanceUrl(input.providerBaseUrl) ? ['gitlab_instance_url'] : []),
           ...(input.oauthClientId && input.oauthClientSecret ? [] : ['client_id']),
           ...(changedInstance ? ['configured_webhooks', 'project_tokens'] : []),

@@ -13,6 +13,7 @@ import {
 } from '../git-forge-grants';
 import {
   resolveBitbucketCodeReviewGrant,
+  type BitbucketCodeReviewGrantRepository,
   type BitbucketCodeReviewGrantResolution,
   type BitbucketCodeReviewWorkspaceIdentity,
 } from './code-review-grant';
@@ -319,6 +320,8 @@ type TokenServiceCallOptions<Result> = {
   actorUserId: string;
   organizationId: string;
   workspace: BitbucketCodeReviewWorkspaceIdentity;
+  /** The repository the operation is scoped to; omitted for webhook ensure/delete. */
+  repository?: BitbucketCodeReviewGrantRepository;
   path: GitTokenRoute;
   /** The one scope this operation mints under the UTS issuer. */
   scope: (typeof BITBUCKET_CODE_REVIEW_SCOPES)[keyof typeof BITBUCKET_CODE_REVIEW_SCOPES];
@@ -388,9 +391,9 @@ async function callBitbucketCodeReviewTokenService<Result>(
   } catch {
     return TEMPORARILY_UNAVAILABLE;
   }
-  // A revoked grant is final. A connection that never enrolled keeps the Web STS caller token
-  // plus the Ed25519 web user assertion, with no UTS bearer.
-  if (resolution.kind === 'revoked') return AUTHORIZATION_REQUIRED;
+  // A revoked or refused grant state is final. A connection that never enrolled keeps the Web STS
+  // caller token plus the Ed25519 web user assertion, with no UTS bearer.
+  if (resolution.kind === 'revoked' || resolution.kind === 'refused') return AUTHORIZATION_REQUIRED;
   let utsBearer: string | undefined;
   if (resolution.kind === 'bound') {
     const minted = await mintGitForgeToken({
@@ -458,6 +461,7 @@ export async function fetchBitbucketPullRequestFromTokenService(params: {
     actorUserId: params.botUserId,
     organizationId: params.organizationId,
     workspace: params.workspace,
+    repository: params.repository,
     path: '/internal/bitbucket/code-review/pull-request',
     scope: BITBUCKET_CODE_REVIEW_SCOPES.pullRequest,
     requestBody: { ...params.workspace, ...params.repository, pullRequestId: params.pullRequestId },
@@ -484,6 +488,7 @@ export async function fetchBitbucketCodeReviewSummaryFromTokenService(params: {
     actorUserId: params.botUserId,
     organizationId: params.organizationId,
     workspace: params.workspace,
+    repository: params.repository,
     path: '/internal/bitbucket/code-review/pull-request-summary',
     scope: BITBUCKET_CODE_REVIEW_SCOPES.pullRequest,
     requestBody: { ...params.workspace, ...params.repository, pullRequestId: params.pullRequestId },

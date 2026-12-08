@@ -247,6 +247,25 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
         ? { connected: false, reason: 'not_connected' }
         : 'grant_not_bound';
     }
+    if (grantId === undefined) {
+      // STS fallback: the credential is released only while the connection carries no grant
+      // binding for its live generation. An enrollment, reconnect or replacement that lands
+      // between the Web read and this dispatch closes the fallback here.
+      const [bound] = await db
+        .select({ id: user_github_forge_grants.grant_id })
+        .from(user_github_forge_grants)
+        .where(
+          and(
+            eq(user_github_forge_grants.authorization_id, authorization.id),
+            eq(
+              user_github_forge_grants.connection_generation,
+              authorization.connection_generation
+            )
+          )
+        )
+        .limit(1);
+      if (bound) return 'grant_not_bound';
+    }
     if (
       authorization.revoked_at ||
       isExpiredProvidedToken(authorization.credential_source, authorization.access_token_expires_at)

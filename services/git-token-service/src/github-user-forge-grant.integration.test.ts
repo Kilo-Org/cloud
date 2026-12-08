@@ -7,7 +7,7 @@ import {
   user_github_app_tokens,
   user_github_forge_grants,
 } from '@kilocode/db/schema';
-import { eq, inArray, sql } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import { encryptKeyedEnvelope } from '@kilocode/encryption';
 import { STS_GIT_TOKEN_SERVICE_ROUTES, STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
@@ -416,7 +416,7 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
     expect((await release(token)).body).toEqual({ connected: false, reason: 'revoked' });
   });
 
-  it('runs no binding SQL off the UTS arm and keeps the web assertion release', async () => {
+  it('releases to the web assertion only while the generation carries no grant', async () => {
     const key = await readGitAssertionSigningKey(
       JSON.stringify({ ...webKey.privateJwk, kid: 'fixture-web-key' })
     );
@@ -427,21 +427,17 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
       { route: TOKEN_PATH, environment: 'staging' },
       bytes
     );
-    // With the binding table gone, only a path that never reads it can still answer.
-    await database.db.execute(
-      sql`ALTER TABLE user_github_forge_grants RENAME TO user_github_forge_grants_hidden`
-    );
-    try {
-      expect(await release(assertion)).toMatchObject({
-        status: 200,
-        body: { connected: true, token: credential },
-      });
-      expect((await release(await workflowToken(owner, randomUUID()))).status).toBe(503);
-    } finally {
-      await database.db.execute(
-        sql`ALTER TABLE user_github_forge_grants_hidden RENAME TO user_github_forge_grants`
-      );
-    }
+    expect(await release(assertion)).toMatchObject({
+      status: 200,
+      body: { connected: true, token: credential },
+    });
+
+    // An enrollment against the same live generation closes the legacy arm at the receiver.
+    await bind(owner, randomUUID());
+    expect(await release(assertion)).toEqual({
+      status: 403,
+      body: { error: 'grant_not_bound' },
+    });
   });
 
   it('refuses an already-issued bearer once a refreshed head lists its grant', async () => {

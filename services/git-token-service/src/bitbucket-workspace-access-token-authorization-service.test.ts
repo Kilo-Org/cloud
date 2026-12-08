@@ -1,5 +1,5 @@
 import { testSts } from './sts-test-fixture';
-import { generateKeyPairSync } from 'node:crypto';
+import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { getWorkerDb } from '@kilocode/db/client';
 import { encryptKeyedEnvelope } from '@kilocode/encryption';
 import {
@@ -75,6 +75,7 @@ function candidate(
     createdByUserId: 'member-1',
     workflowGrantId: null,
     workflowGrantSubjectId: null,
+    hasWorkflowGrantMetadata: false,
     tokenEncrypted,
     providerCredentialType: BITBUCKET_WORKSPACE_ACCESS_TOKEN_PROVIDER_CREDENTIAL_TYPE,
     providerScopes: ['account', 'pullrequest', 'repository', 'repository:write', 'webhook'],
@@ -344,6 +345,26 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService', () => {
       });
       expect(store.used).toEqual([]);
     }
+  });
+
+  it('refuses the STS fallback for a row that carries grant metadata', async () => {
+    for (const stored of [
+      candidate({ hasWorkflowGrantMetadata: true, workflowGrantId: randomUUID() }),
+      candidate({ hasWorkflowGrantMetadata: true }),
+    ]) {
+      const store = new StatefulAuthorizationStore(stored);
+      await expect(
+        service(store).getAuthorization({ userId: 'member-1', orgId: organizationId })
+      ).resolves.toEqual({ status: 'reconnect_required' });
+      expect(store.used).toEqual([]);
+    }
+  });
+
+  it('releases a never-enrolled row to the STS caller', async () => {
+    const store = new StatefulAuthorizationStore(candidate({ hasWorkflowGrantMetadata: false }));
+    await expect(
+      service(store).getAuthorization({ userId: 'member-1', orgId: organizationId })
+    ).resolves.toMatchObject({ status: 'available', integrationId });
   });
 
   it('treats missing and failed key resolution as temporary without invalidation', async () => {

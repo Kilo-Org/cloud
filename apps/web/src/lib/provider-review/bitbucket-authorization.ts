@@ -269,7 +269,11 @@ async function resolveWorkspaceGrant(input: {
     )
     .limit(1);
   if (!row) return { kind: 'refused' };
-  if (!hasForgeGrantMetadataKey(row.metadata, 'workflowGrantId')) {
+  const parsed = BitbucketWorkspaceAccessTokenMetadataSchema.safeParse(row.metadata);
+  if (!parsed.success) return { kind: 'refused' };
+  const hasGrantId = hasForgeGrantMetadataKey(row.metadata, 'workflowGrantId');
+  const hasSubject = hasForgeGrantMetadataKey(row.metadata, 'workflowGrantSubjectId');
+  if (!hasGrantId && !hasSubject) {
     if (!isUnenrolledGitForgeFallbackEnabled()) return { kind: 'refused' };
     logUnenrolledGitForgeFallback({
       platform: 'bitbucket_workspace',
@@ -277,8 +281,8 @@ async function resolveWorkspaceGrant(input: {
     });
     return { kind: 'unenrolled' };
   }
-  const parsed = BitbucketWorkspaceAccessTokenMetadataSchema.safeParse(row.metadata);
-  if (!parsed.success || parsed.data.workflowGrantId === undefined) return { kind: 'refused' };
+  // A partial binding — a subject or a null tombstone without a grant — is never unenrolled.
+  if (!hasGrantId || parsed.data.workflowGrantId === undefined) return { kind: 'refused' };
   // The connector's own token, or a manager's replacement recorded with its consent subject.
   if (row.createdByUserId !== input.userId && parsed.data.workflowGrantSubjectId !== input.userId) {
     return { kind: 'refused' };

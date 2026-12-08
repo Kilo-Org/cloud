@@ -500,6 +500,8 @@ describe('GitLabCredentialService workflow grant reads', () => {
   function parentWith(overrides: {
     forgeGrant?: GitLabForgeGrantBinding | null;
     providerSubjectId?: string | null;
+    hasForgeGrantKey?: boolean;
+    projectSelected?: boolean;
   }) {
     return {
       integrationId: 'integration-1',
@@ -582,5 +584,44 @@ describe('GitLabCredentialService workflow grant reads', () => {
     await expect(
       serviceFor({ forgeGrant: null }).getCredential({ userId: 'user-1' }, project)
     ).resolves.toMatchObject({ status: 'available' });
+  });
+
+  it('refuses the claimed unenrolled fallback once the integration carries a grant key', async () => {
+    for (const hasForgeGrantKey of [true, undefined]) {
+      await expect(
+        serviceFor({ forgeGrant: null, hasForgeGrantKey }).getCredential(
+          { userId: 'user-1' },
+          project,
+          undefined,
+          { unenrolledFallback: true }
+        )
+      ).resolves.toEqual({ status: 'reconnect_required' });
+    }
+  });
+
+  it('refuses the project fallback for a project the enabled reviewer does not select', async () => {
+    const service = serviceFor({
+      forgeGrant: null,
+      hasForgeGrantKey: false,
+      projectSelected: false,
+    });
+    await expect(
+      service.getCredential({ userId: 'user-1' }, project, undefined, {
+        unenrolledFallback: true,
+      })
+    ).resolves.toEqual({ status: 'reconnect_required' });
+  });
+
+  it('releases the project credential for a never-enrolled integration', async () => {
+    const service = serviceFor({
+      forgeGrant: null,
+      hasForgeGrantKey: false,
+      projectSelected: true,
+    });
+    await expect(
+      service.getCredential({ userId: 'user-1' }, project, undefined, {
+        unenrolledFallback: true,
+      })
+    ).resolves.toMatchObject({ status: 'available', token: 'glpat-project-secret' });
   });
 });

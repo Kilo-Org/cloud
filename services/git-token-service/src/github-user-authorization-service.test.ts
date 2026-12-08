@@ -2,10 +2,15 @@ import { testSts } from './sts-test-fixture';
 import { generateKeyPairSync } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { encryptKeyedEnvelope } from '@kilocode/encryption';
-import { kilocode_users, oauth_refresh_exchange_leases } from '@kilocode/db/schema';
+import {
+  kilocode_users,
+  oauth_refresh_exchange_leases,
+  user_github_forge_grants,
+} from '@kilocode/db/schema';
 
 const database = vi.hoisted(() => ({
   rows: [] as Array<Record<string, unknown>>,
+  grantRows: [] as Array<Record<string, unknown>>,
   updates: [] as Array<Record<string, unknown>>,
   updatedRow: undefined as Record<string, unknown> | undefined,
   // Test seam: lets a test store a newer credential generation, so a
@@ -43,6 +48,7 @@ vi.mock('@kilocode/db/client', () => ({
             limit: async () => {
               if (table === kilocode_users)
                 return [{ blockedReason: null, deletionRequestedAt: null }];
+              if (table === user_github_forge_grants) return database.grantRows;
               if (database.selectSequence && database.selectSequence.length > 0) {
                 return [database.selectSequence.shift()].filter(Boolean);
               }
@@ -940,6 +946,7 @@ describe('GitHubUserAuthorizationService disconnect', () => {
 describe('GitHubUserAuthorizationService.getUserAccessToken', () => {
   beforeEach(() => {
     database.rows = [makeRow()];
+    database.grantRows = [];
     database.updates = [];
     database.updatedRow = undefined;
     database.deleted = false;
@@ -991,6 +998,17 @@ describe('GitHubUserAuthorizationService.getUserAccessToken', () => {
     const result = await makeService().getUserAccessToken('user_1', { op: 'fetch' });
 
     expect(result).toEqual({ connected: false, reason: 'not_connected' });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(database.updates).toHaveLength(0);
+  });
+
+  it('refuses the STS release when the live generation carries a grant row', async () => {
+    vi.stubGlobal('fetch', vi.fn());
+    database.grantRows = [{ id: 'grant_1' }];
+
+    const result = await makeService().getUserAccessToken('user_1', { op: 'fetch' });
+
+    expect(result).toBe('grant_not_bound');
     expect(fetch).not.toHaveBeenCalled();
     expect(database.updates).toHaveLength(0);
   });

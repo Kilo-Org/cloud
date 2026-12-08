@@ -117,6 +117,10 @@ async function callTokenService(
   if (resolution === undefined) return { status: 'temporarily_unavailable' };
   if (resolution.kind === 'not_connected')
     return { status: 'disconnected', reason: 'not_connected' };
+  // A binding that names another environment is final: this deployment cannot mint it and must
+  // never downgrade the connection to the legacy assertion.
+  if (resolution.kind === 'refused')
+    return { status: 'disconnected', reason: 'not_connected' };
   let utsBearer: string | undefined;
   if (resolution.kind === 'bound') {
     const mint = await mintGitForgeToken({

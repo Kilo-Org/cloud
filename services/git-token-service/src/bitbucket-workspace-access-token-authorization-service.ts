@@ -51,6 +51,8 @@ export type BitbucketWorkspaceAccessTokenAuthorizationCandidate = {
   /** The `git-forge` workflow grant stored on the row at connect, when there is one. */
   workflowGrantId: string | null;
   workflowGrantSubjectId: string | null;
+  /** Whether the metadata carries any grant field, including a null tombstone or partial one. */
+  hasWorkflowGrantMetadata: boolean;
   tokenEncrypted: string;
   providerCredentialType: string;
   providerScopes: string[];
@@ -360,6 +362,12 @@ class DrizzleBitbucketWorkspaceAccessTokenAuthorizationStore implements Bitbucke
       workflowGrantSubjectId:
         WorkflowGrantMetadataSchema.safeParse(candidate.metadata).data?.workflowGrantSubjectId ??
         null,
+      hasWorkflowGrantMetadata:
+        typeof candidate.metadata === 'object' &&
+        candidate.metadata !== null &&
+        !Array.isArray(candidate.metadata) &&
+        (Object.hasOwn(candidate.metadata, 'workflowGrantId') ||
+          Object.hasOwn(candidate.metadata, 'workflowGrantSubjectId')),
       tokenEncrypted: credential.data.token_encrypted,
       providerCredentialType: credential.data.provider_credential_type,
       providerScopes: credential.data.provider_scopes,
@@ -452,6 +460,11 @@ export class BitbucketWorkspaceAccessTokenAuthorizationService {
     }
     if (!candidate) return { status: 'not_connected' };
     const workflow = input.workflow;
+    if (workflow === undefined && candidate.hasWorkflowGrantMetadata) {
+      // STS fallback: a row that carries a grant, a null tombstone or a partial binding was
+      // enrolled (or retired) and is never released without its workflow token.
+      return { status: 'reconnect_required' };
+    }
     if (
       workflow &&
       (workflow.grantId === null ||

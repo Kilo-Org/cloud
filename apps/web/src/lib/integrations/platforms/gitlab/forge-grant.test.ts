@@ -7,12 +7,15 @@ import {
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { eq } from 'drizzle-orm';
+import { readGitLabForgeGrantBinding } from '@kilocode/worker-utils/gitlab-credential';
 import type { createGitForgeGrant, mintGitForgeToken } from '../git-forge-grants';
+import { hasForgeGrantMetadataKey } from '../git-forge-grants';
 import { upsertAgentConfigForOwner as upsertAgentConfig } from '@/lib/agent-config/db/agent-configs';
 import type {
   enrollGitLabForgeGrant as EnrollGitLabForgeGrant,
   gitLabForgeBearer as GitLabForgeBearer,
 } from './forge-grant';
+import { retireGitLabForgeGrantMetadata } from './forge-grant';
 
 let enrollGitLabForgeGrant: typeof EnrollGitLabForgeGrant;
 let gitLabForgeBearer: typeof GitLabForgeBearer;
@@ -479,7 +482,7 @@ it('refuses every unenrolled project when the fallback switch is off', async () 
   });
 });
 
-it('authorizes any project for an unenrolled connection in all-repositories mode', async () => {
+it('refuses an unlisted project even in the legacy all-repositories mode', async () => {
   const { owner, configId, integrationId } = await selectedProject();
   await db
     .update(agent_configs)
@@ -487,6 +490,32 @@ it('authorizes any project for an unenrolled connection in all-repositories mode
     .where(eq(agent_configs.id, configId));
 
   await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '99')).resolves.toEqual({
+    kind: 'refused',
+  });
+});
+
+it('authorizes an allowlisted project when the selection mode is omitted', async () => {
+  const { owner, configId, integrationId } = await selectedProject();
+  await db
+    .update(agent_configs)
+    .set({ config: { selected_repository_ids: [42] } })
+    .where(eq(agent_configs.id, configId));
+
+  await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '42')).resolves.toEqual({
+    kind: 'unenrolled',
+  });
+});
+
+it('keeps a valid numeric id beside an invalid sibling entry', async () => {
+  const { owner, configId, integrationId } = await selectedProject();
+  await db
+    .update(agent_configs)
+    .set({
+      config: { repository_selection_mode: 'selected', selected_repository_ids: [42, ''] },
+    })
+    .where(eq(agent_configs.id, configId));
+
+  await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '42')).resolves.toEqual({
     kind: 'unenrolled',
   });
 });
@@ -540,6 +569,42 @@ it('refuses a malformed binding instead of treating the connection as unenrolled
         uts_forge_grant: { grant_id: 'not-a-grant' },
       },
     })
+    .where(eq(platform_integrations.id, integrationId));
+
+  await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '42')).resolves.toEqual({
+    kind: 'refused',
+  });
+  expect(mockMintGitForgeToken).not.toHaveBeenCalled();
+});
+
+it('tombstones a binding that a credential replacement or suspension retires', () => {
+  const enrolled = { gitlab_instance_url: providerBase, uts_forge_grant: { grant_id: grantId } };
+
+  expect(retireGitLabForgeGrantMetadata(enrolled)).toEqual({
+    set: { uts_forge_grant: null },
+    delete: [],
+  });
+  expect(retireGitLabForgeGrantMetadata({ gitlab_instance_url: providerBase })).toEqual({
+    delete: ['uts_forge_grant'],
+  });
+  expect(hasForgeGrantMetadataKey({ uts_forge_grant: null }, 'uts_forge_grant')).toBe(true);
+  expect(readGitLabForgeGrantBinding({ uts_forge_grant: null })).toBeNull();
+});
+
+it('refuses the fallback for an enrolled integration after its binding is tombstoned', async () => {
+  const { owner, configId, integrationId, credentialId } = await selectedProject();
+  await db
+    .update(platform_integrations)
+    .set({
+      metadata: {
+        gitlab_instance_url: providerBase,
+        uts_forge_grant: binding(owner.id, configId, credentialId, grantId),
+      },
+    })
+    .where(eq(platform_integrations.id, integrationId));
+  await db
+    .update(platform_integrations)
+    .set({ metadata: { gitlab_instance_url: providerBase, uts_forge_grant: null } })
     .where(eq(platform_integrations.id, integrationId));
 
   await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '42')).resolves.toEqual({

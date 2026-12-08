@@ -600,7 +600,7 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
     expect(provider.filter(call => call.method === 'DELETE')).toEqual([]);
   });
 
-  it('keeps the web assertion path without the grant table, beside the UTS grant', async () => {
+  it('keeps the web assertion path only for a never-enrolled integration', async () => {
     const key = await readGitAssertionSigningKey(
       JSON.stringify({ ...webKey.privateJwk, kid: 'fixture-web-key' })
     );
@@ -613,29 +613,21 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
         Uint8Array.from(encoder.encode(body))
       );
     };
+
+    // Never enrolled: the legacy assertion still deletes the webhook.
+    expect(await send(DELETE, await assertion())).toEqual({
+      status: 200,
+      body: { success: true },
+    });
+
+    // A concurrent enrollment closes the receiver's fallback before Web can learn of it.
     const grant = randomUUID();
     await bind(grant);
-
-    // Both paths answer while the grant table exists.
+    expect(await send(DELETE, await assertion())).toEqual({
+      status: 403,
+      body: { error: 'grant_inactive' },
+    });
     expect((await send(DELETE, await workflowToken(DELETE, grant))).status).toBe(200);
-    // Only a path that never reads the grant table can answer while it is gone.
-    await database.db.execute(
-      sql`ALTER TABLE bitbucket_code_review_grants RENAME TO bitbucket_code_review_grants_hidden`
-    );
-    try {
-      expect(await send(DELETE, await assertion())).toEqual({
-        status: 200,
-        body: { success: true },
-      });
-      expect((await send(DELETE, await workflowToken(DELETE, grant))).body).toEqual({
-        success: false,
-        reason: 'temporarily_unavailable',
-      });
-    } finally {
-      await database.db.execute(
-        sql`ALTER TABLE bitbucket_code_review_grants_hidden RENAME TO bitbucket_code_review_grants`
-      );
-    }
   });
 
   it.each([PULL_REQUEST, PULL_REQUEST_SUMMARY, ENSURE, DELETE] as const)(

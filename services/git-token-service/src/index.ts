@@ -132,7 +132,10 @@ import {
   BitbucketPullRequestRequestSchema,
   BitbucketWorkspaceTargetSchema,
 } from './bitbucket-code-review-service.js';
-import { isLiveBitbucketCodeReviewGrant } from './bitbucket-code-review-grant.js';
+import {
+  isLiveBitbucketCodeReviewGrant,
+  isUnenrolledBitbucketCodeReviewAllowed,
+} from './bitbucket-code-review-grant.js';
 import {
   BitbucketWorkspaceAccessTokenAuthorizationService,
   type BitbucketWorkspaceAccessTokenAuthorizationResult,
@@ -2175,7 +2178,10 @@ export default {
           parsed.data,
           ctx,
           admission.kind === 'uts' ? (admission.grantId ?? undefined) : undefined,
-          { includeIdentity: request.headers.get('x-kilo-include-credential-identity') === '1' }
+          {
+            includeIdentity: request.headers.get('x-kilo-include-credential-identity') === '1',
+            unenrolledFallback: request.headers.get('x-kilo-gitlab-unenrolled-fallback') === '1',
+          }
         );
         return Response.json(result, { headers: { 'Cache-Control': 'no-store' } });
       } catch {
@@ -2202,22 +2208,31 @@ export default {
       };
       const service = new BitbucketCodeReviewService(env, {}, ctx);
       // A UTS token acts only through the live Code Reviewer grant stored for the integration and
-      // workspace the request names; the check runs before any provider request.
+      // workspace the request names; the legacy STS caller is admitted only while the integration
+      // has never carried a grant (and, for a repository read, still admits the repository). The
+      // check runs before any provider request.
       const inactiveGrant = async (
         target: { integrationId: string; workspaceUuid: string; workspaceSlug: string },
         repository?: { repositoryUuid: string; repositoryFullName: string }
       ) =>
-        admission.kind === 'uts' &&
-        (admission.grantId === null ||
-          !(await isLiveBitbucketCodeReviewGrant(env, {
-            grantId: admission.grantId,
-            organizationId: owner.orgId,
-            kiloUserId: owner.userId,
-            integrationId: target.integrationId,
-            workspaceUuid: target.workspaceUuid,
-            workspaceSlug: target.workspaceSlug,
-            ...(repository === undefined ? {} : { repository }),
-          })))
+        (admission.kind === 'uts'
+          ? admission.grantId === null ||
+            !(await isLiveBitbucketCodeReviewGrant(env, {
+              grantId: admission.grantId,
+              organizationId: owner.orgId,
+              kiloUserId: owner.userId,
+              integrationId: target.integrationId,
+              workspaceUuid: target.workspaceUuid,
+              workspaceSlug: target.workspaceSlug,
+              ...(repository === undefined ? {} : { repository }),
+            }))
+          : !(await isUnenrolledBitbucketCodeReviewAllowed(env, {
+              organizationId: owner.orgId,
+              integrationId: target.integrationId,
+              workspaceUuid: target.workspaceUuid,
+              workspaceSlug: target.workspaceSlug,
+              ...(repository === undefined ? {} : { repository }),
+            })))
           ? Response.json({ error: 'grant_inactive' }, { status: 403 })
           : null;
 

@@ -13,7 +13,6 @@ import {
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   isInteractiveUserUtsGrant,
   orgPendingInteractionsGrant,
-  type UtsAccessTokenClaims,
 } from '@kilocode/uts-contracts';
 import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
 import { UTS_AUTOMATION_REQUEST_HEADER } from '@kilocode/uts-contracts';
@@ -21,6 +20,7 @@ import {
   createUtsUserGate,
   userBearerFamily,
   type UserBearerEnv,
+  type UtsAccessTokenClaims,
   type UtsUserRoute,
 } from '@kilocode/worker-uts-auth';
 import type { HonoContext } from '../hono-context.js';

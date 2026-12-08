@@ -410,6 +410,7 @@ exports[`privileged inventory covers discovered tRPC procedures the guarded proc
   "admin.utsAccount.checkAccount mutation [admin] -> trpc.admin.utsAccount.checkAccount",
   "admin.utsAccount.importAccount mutation [admin] -> trpc.admin.utsAccount",
   "admin.utsAccount.retireUtsOnlyAccount mutation [admin] -> trpc.admin.utsAccount",
+  "admin.utsRecovery.clear mutation [admin] -> trpc.admin.utsRecovery",
   "admin.vercelModelIdOverrides.list query [admin] -> trpc.admin.vercelModelIdOverrides",
   "admin.webhookTriggers.get query [admin] -> trpc.admin.webhookTriggers",
   "admin.webhookTriggers.getRequestLogs query [admin,session_viewer] -> trpc.admin.webhookTriggers",

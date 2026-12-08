@@ -85,8 +85,10 @@ function sink(logs: unknown[], options: { axiomFails?: boolean } = {}) {
 async function resetCursor(): Promise<void> {
   await getRegistryDOStub(env).writeInfisicalAuditCursor({
     hourlyThrough: null,
+    hourlyScannedThrough: null,
     hourlyAnchor: null,
     dailyThrough: null,
+    dailyScannedThrough: null,
     dailyAnchor: null,
     axiomDigests: {},
     dailyProgress: null,
@@ -352,9 +354,11 @@ describe('runInfisicalAuditExport', () => {
   it('records an unexportable hour as a durable gap and keeps later hours moving', async () => {
     const registry = getRegistryDOStub(env);
     await registry.writeInfisicalAuditCursor({
-      hourlyThrough: '2026-12-08T08:00:00.000Z',
-      hourlyAnchor: '2026-12-08T08:00:00.000Z',
+      hourlyThrough: '2026-12-10T08:00:00.000Z',
+      hourlyScannedThrough: '2026-12-10T08:00:00.000Z',
+      hourlyAnchor: '2026-12-10T08:00:00.000Z',
       dailyThrough: null,
+      dailyScannedThrough: null,
       dailyAnchor: null,
       axiomDigests: {},
       dailyProgress: null,
@@ -365,7 +369,7 @@ describe('runInfisicalAuditExport', () => {
 
     // 2000 events inside the 09:10 minute: the 56.25 s leaf is still a full
     // page, which is a permanent size failure at the floor.
-    const START = Date.parse('2026-12-08T09:10:00.000Z');
+    const START = Date.parse('2026-12-10T09:10:00.000Z');
     const fixture = Array.from({ length: 2000 }, (_, index) =>
       rawLog(
         `44444444-4444-4444-8444-${String(index).padStart(12, '0')}`,
@@ -391,16 +395,18 @@ describe('runInfisicalAuditExport', () => {
 
     const result = await runInfisicalAuditExport(
       testEnv(TOKEN),
-      new Date('2026-12-08T12:10:00.000Z'),
+      new Date('2026-12-10T12:10:00.000Z'),
       impl
     );
-    expect(result).toMatchObject({ status: 'ok', hours: 2 });
+    expect(result).toMatchObject({ status: 'incomplete', hours: 2, gaps: 1 });
     const cursor = await registry.readInfisicalAuditCursor();
-    expect(cursor.hourlyGaps).toContain('2026-12-08T09:00:00.000Z');
-    expect(cursor.hourlyThrough).toBe('2026-12-08T11:00:00.000Z');
+    expect(cursor.hourlyGaps).toContain('2026-12-10T09:00:00.000Z');
+    // Delivery stays behind the gap; the scan cursor advances past it.
+    expect(cursor.hourlyThrough).toBe('2026-12-10T08:00:00.000Z');
+    expect(cursor.hourlyScannedThrough).toBe('2026-12-10T11:00:00.000Z');
     const hourly = await listObjectKeys(INFISICAL_AUDIT_EXPORT_PREFIXES.hourly);
-    expect(hourly.some(key => key.includes('/2026-12-08T10-'))).toBe(true);
-    expect(hourly.some(key => key.includes('/2026-12-08T11-'))).toBe(true);
-    expect(hourly.some(key => key.includes('/2026-12-08T09-'))).toBe(false);
+    expect(hourly.some(key => key.includes('/2026-12-10T10-'))).toBe(true);
+    expect(hourly.some(key => key.includes('/2026-12-10T11-'))).toBe(true);
+    expect(hourly.some(key => key.includes('/2026-12-10T09-'))).toBe(false);
   });
 });

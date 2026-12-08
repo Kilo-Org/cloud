@@ -4,12 +4,16 @@ import type { Env } from '../env';
 
 /** How far the scheduled Infisical audit exporter has written, as ISO window starts. */
 export type InfisicalAuditCursor = {
-  /** Last hourly window fully delivered. */
+  /** Last hourly window fully delivered (contiguous R2 + Axiom receipt). */
   hourlyThrough: string | null;
+  /** Last hourly window scanned, which may be past an undelivered gap. */
+  hourlyScannedThrough: string | null;
   /** The first hourly window ever attempted; persisted before delivery. */
   hourlyAnchor: string | null;
-  /** Last daily window fully delivered. */
+  /** Last daily window fully delivered (a manifest with no gaps). */
   dailyThrough: string | null;
+  /** Last daily window scanned, which may be past an incomplete day. */
+  dailyScannedThrough: string | null;
   /** The first daily window ever attempted; persisted before delivery. */
   dailyAnchor: string | null;
   /** The last Axiom-delivered digest per archive key, so reconciliation never re-posts. */
@@ -53,8 +57,10 @@ export class RegistryDO extends DurableObject<Env> {
     if (stored === null || typeof stored !== 'object') {
       return {
         hourlyThrough: null,
+        hourlyScannedThrough: null,
         hourlyAnchor: null,
         dailyThrough: null,
+        dailyScannedThrough: null,
         dailyAnchor: null,
         axiomDigests: {},
         dailyProgress: null,
@@ -95,8 +101,10 @@ export class RegistryDO extends DurableObject<Env> {
     };
     const value = stored as {
       hourlyThrough?: unknown;
+      hourlyScannedThrough?: unknown;
       hourlyAnchor?: unknown;
       dailyThrough?: unknown;
+      dailyScannedThrough?: unknown;
       dailyAnchor?: unknown;
       axiomDigests?: unknown;
       dailyProgress?: unknown;
@@ -136,10 +144,15 @@ export class RegistryDO extends DurableObject<Env> {
             digest: (pending as { digest: string }).digest,
           }
         : null;
+    const hourlyThrough = iso(value.hourlyThrough);
+    const dailyThrough = iso(value.dailyThrough);
     return {
-      hourlyThrough: iso(value.hourlyThrough),
+      hourlyThrough,
+      // An older checkpoint predates the scan cursor: it mirrors the delivered one.
+      hourlyScannedThrough: iso(value.hourlyScannedThrough) ?? hourlyThrough,
       hourlyAnchor: iso(value.hourlyAnchor),
-      dailyThrough: iso(value.dailyThrough),
+      dailyThrough,
+      dailyScannedThrough: iso(value.dailyScannedThrough) ?? dailyThrough,
       dailyAnchor: iso(value.dailyAnchor),
       axiomDigests: digests,
       dailyProgress,

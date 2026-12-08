@@ -1078,19 +1078,36 @@ describe('readBrowserSessionForRequest', () => {
     });
   });
 
-  test('a sign-out during a pending read is not undone by its answer', async () => {
+  test('a sign-out after the issuer answer is ready is not undone by that answer', async () => {
     const { sessionCookie } = await signIn();
     const delayed = gatedSetup();
     const pending = readBrowserSessionForRequest(delayed.setup, sessionCookie);
     await delayed.reached;
+    const issuerAnswers = uts.calls.filter(call => call.path === READ_PATH).length;
 
-    // The sign-out ends the issuer session and clears the entry while the read is in flight.
+    // The sign-out ends the issuer session and clears the entry while the active answer is ready.
     expect(await endBrowserSession(setup, sessionCookie)).toMatchObject({ kind: 'ended' });
     delayed.release();
     // The request that was already in flight keeps its answer.
     expect(await pending).toMatchObject({ status: 'active' });
 
-    // A later request is not served from the answer that the end invalidated.
+    // The answer never reaches the cache: a later request is not served from it.
+    expect(uts.calls.filter(call => call.path === READ_PATH)).toHaveLength(issuerAnswers);
+    expect(await readBrowserSessionForRequest(setup, sessionCookie)).toEqual({
+      status: 'ended',
+      wellFormedHandle: true,
+    });
+  });
+
+  test('a fresh read that finds the session ended drops the cached answer', async () => {
+    const { sessionCookie } = await signIn();
+    expect((await readBrowserSessionForRequest(setup, sessionCookie)).status).toBe('active');
+    for (const session of uts.sessions.values()) session.ended = true;
+
+    // Credential issuance and staff step-up read the issuer, which reports the session ended.
+    expect(await readBrowserSession(setup, sessionCookie)).toMatchObject({ status: 'ended' });
+
+    // An ordinary request must not use the answer that check discredited.
     expect(await readBrowserSessionForRequest(setup, sessionCookie)).toEqual({
       status: 'ended',
       wellFormedHandle: true,

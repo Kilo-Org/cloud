@@ -750,4 +750,7 @@ test('credential issuance and staff step-up ask the issuer inside the reuse wind
   // ...but minting a credential and minting a staff proof read the issuer again.
   expect((await getUserFromSessionForCredentialIssuance()).user).toBeNull();
   expect(await getUserFromSessionForStepUp()).toMatchObject({ user: null });
+
+  // The fresh check discredited the cached answer, so ordinary requests stop accepting it too.
+  expect((await getUserFromAuth({ adminOnly: false })).user).toBeNull();
 });

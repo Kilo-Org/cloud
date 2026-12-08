@@ -831,7 +831,11 @@ export async function readBrowserSession(
       session: read.session,
     };
   }
-  if (read.status === 'ended') return { status: 'ended', wellFormedHandle: true };
+  if (read.status === 'ended') {
+    // This read is authoritative: a cached answer for the handle must not outlive it.
+    invalidateSessionRead(sessionReadKey(setup, stored.cookie.handle));
+    return { status: 'ended', wellFormedHandle: true };
+  }
   return read;
 }
 
@@ -960,16 +964,26 @@ async function sharedIssuerSessionRead(
   setup: BrowserSessionSetup,
   key: string,
   handle: string
-): Promise<{ read: IssuerSessionRead; valid: boolean }> {
+): Promise<IssuerSessionRead> {
   const pending = sessionReadLoads.get(key);
-  if (pending !== undefined) return { read: await pending.promise, valid: !pending.invalidated };
+  if (pending !== undefined) return pending.promise;
+  // The promise starts below with the entry in scope, so an invalidation is seen before the cache
+  // write, and the entry stays pending until that write finishes. There is no gap in which a
+  // sign-out can complete and the answer still restore the entry afterwards.
   const entry: PendingSessionRead = {
-    promise: readIssuerSessionWithGrace(setup, key, handle),
+    promise: Promise.resolve({ status: 'ended' }),
     invalidated: false,
   };
+  entry.promise = (async () => {
+    const read = await readIssuerSessionWithGrace(setup, key, handle);
+    if (read.status === 'active' && read.fromCache !== true && !entry.invalidated) {
+      rememberSessionRead(key, read.session, Date.now());
+    }
+    return read;
+  })();
   sessionReadLoads.set(key, entry);
   try {
-    return { read: await entry.promise, valid: !entry.invalidated };
+    return await entry.promise;
   } finally {
     if (sessionReadLoads.get(key) === entry) sessionReadLoads.delete(key);
   }
@@ -1007,15 +1021,12 @@ export async function readBrowserSessionForRequest(
     return { status: 'active', handle, binding, session: cached.session };
   }
 
-  const { read, valid } = await sharedIssuerSessionRead(setup, key, handle);
+  const read = await sharedIssuerSessionRead(setup, key, handle);
   if (read.status === 'active') {
-    // A grace answer carries the entry it served; a read invalidated by an end or touch here
-    // still answers this request but never restores the entry.
-    if (read.fromCache !== true && valid) rememberSessionRead(key, read.session, now);
     return { status: 'active', handle, binding, session: read.session };
   }
   if (read.status === 'ended') {
-    sessionReadCache.delete(key);
+    invalidateSessionRead(key);
     return { status: 'ended', wellFormedHandle: true };
   }
   return read;

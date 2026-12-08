@@ -393,6 +393,12 @@ describe('failures', () => {
     const error = await settleError(tokens.get(WEB));
     expect(error).toMatchObject({ reason: 'unavailable' });
     expect(error.retryAfterSeconds).toBeGreaterThanOrEqual(9);
+    // A binding answer has no HTTP status, so the cause names none.
+    expect(error.cause).toMatchObject({
+      name: 'ServiceTokenTransportError',
+      status: undefined,
+      retryAfterSeconds: 10,
+    });
 
     const again = await settleError(tokens.get(WEB));
     expect(again.reason).toBe('unavailable');

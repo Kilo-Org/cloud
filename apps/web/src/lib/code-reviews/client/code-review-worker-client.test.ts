@@ -352,12 +352,14 @@ describe('code review worker client, sts', () => {
             errorName: 'ServiceTokenError',
             reason: 'denied',
             deniedReason: 'unknown_scope',
+            code: 'denied',
           }
         : kind === 'unavailable'
           ? {
               variable: 'code review worker sender',
               errorName: 'ServiceTokenError',
               reason: 'unavailable',
+              code: 'upstream_unavailable',
             }
           : { variable: 'code review worker sender', errorName: 'Error' }
     );

@@ -206,7 +206,7 @@ describe('webInternalSenderCredential', () => {
       audience: 'web',
       scope: 'web:usage.region-handoff.record',
       reason: 'token_unavailable',
-      failure: { errorName: 'TimeoutError' },
+      failure: { errorName: 'TimeoutError', code: 'timeout' },
     });
   });
 
@@ -325,6 +325,7 @@ describe('webInternalSenderCredential', () => {
       reason: 'token_unavailable',
       failure: {
         errorName: 'ServiceTokenError',
+        code: 'denied',
         reason: 'denied',
         deniedReason: 'audience_not_allowed',
       },

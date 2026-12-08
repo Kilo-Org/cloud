@@ -97,11 +97,16 @@ export function stsIssuerOfDeployment(runtime: VercelRuntime, stsUrl: string): s
 /**
  * Rethrows a bundle failure without its `cause`: a malformed STS response can attach the response
  * text there, and callers log the error (`cloud-agent-pending-uploads.ts`). The reason keeps the
- * retryability a caller decides on, and `secretName` only names the failing read in the message.
+ * retryability a caller decides on, the code and retry delay keep the producer's classification,
+ * and `secretName` only names the failing read in the message.
  */
 function rethrowWithoutCause(error: unknown, secretName?: string): never {
   if (error instanceof SecretUnavailableError && error.cause !== undefined) {
-    throw new SecretUnavailableError(error.reason, secretName === undefined ? {} : { secretName });
+    throw new SecretUnavailableError(error.reason, {
+      ...(secretName === undefined ? {} : { secretName }),
+      code: error.code,
+      retryAfterSeconds: error.retryAfterSeconds,
+    });
   }
   throw error;
 }

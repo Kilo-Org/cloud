@@ -1,5 +1,9 @@
-export { ServiceTokenError } from './errors';
-export type { ServiceTokenDeniedReason, ServiceTokenErrorDetail } from './errors';
+export { ServiceTokenError, ServiceTokenTransportError } from './errors';
+export type {
+  ServiceTokenDeniedReason,
+  ServiceTokenErrorDetail,
+  ServiceTokenFailureCode,
+} from './errors';
 export {
   createWorkerServiceTokens,
   workerServiceTokensFor,
@@ -14,7 +18,7 @@ export {
   MINT_BATCH_WINDOW_MS,
   createServiceTokens,
 } from './client';
-export type { MintTransport, ServiceTokensOptions } from './client';
+export type { MintAnswer, MintTransport, ServiceTokensOptions } from './client';
 export type {
   ServiceTokenReadOptions,
   ServiceTokenRequest,

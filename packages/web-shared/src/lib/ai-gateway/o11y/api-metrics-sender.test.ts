@@ -408,7 +408,12 @@ describe('api metrics sender, sts', () => {
     expect(consoleError).toHaveBeenCalledTimes(1);
     expect(consoleError).toHaveBeenCalledWith(
       'o11y api metrics: no STS token; dropping metrics until one is held',
-      { errorName: 'ServiceTokenError', reason: 'unavailable', droppedBefore: 0 }
+      {
+        errorName: 'ServiceTokenError',
+        code: 'upstream_unavailable',
+        reason: 'unavailable',
+        droppedBefore: 0,
+      }
     );
 
     mockTokenGet.mockResolvedValue(TOKEN);
@@ -462,9 +467,18 @@ describe('api metrics sender, sts', () => {
       expect(mockFetch).not.toHaveBeenCalled();
       const expected =
         kind === 'denied'
-          ? { errorName: 'ServiceTokenError', reason: 'denied', deniedReason: 'scope_not_allowed' }
+          ? {
+              errorName: 'ServiceTokenError',
+              code: 'denied',
+              reason: 'denied',
+              deniedReason: 'scope_not_allowed',
+            }
           : kind === 'unavailable'
-            ? { errorName: 'ServiceTokenError', reason: 'unavailable' }
+            ? {
+                errorName: 'ServiceTokenError',
+                code: 'upstream_unavailable',
+                reason: 'unavailable',
+              }
             : { errorName: 'Error' };
       expect(consoleError).toHaveBeenCalledWith(
         'o11y api metrics: no STS token; dropping metrics until one is held',

@@ -5,7 +5,7 @@ import {
   type AuditEvent,
   type AuditRelayStore,
 } from '@kilocode/sts-contracts';
-import { and, asc, between, eq, gt, lt, or } from 'drizzle-orm';
+import { and, asc, between, count, desc, eq, gt, lt, or } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import {
   AUDIT_RETENTION_MS,
@@ -82,8 +82,24 @@ export class AuditLog {
   deliveryTail(
     key: string,
     sinceMs: number
-  ): { deliveriesNamingKey: number; unrelayed: number; scannedAll: boolean } {
+  ): {
+    deliveriesNamingKey: number;
+    unrelayed: number;
+    scannedAll: boolean;
+    /** Highest sequence this producer ever emitted (0 when it never has). */
+    producerHighSeq: number;
+    /** The contiguous scanned suffix: every retained row in [scannedFromSeq, scannedMaxSeq] was scanned. */
+    scannedFromSeq: number;
+    scannedMaxSeq: number;
+  } {
     const watermark = this.watermark();
+    const newest = this.db
+      .select({ seq: auditEvent.seq })
+      .from(auditEvent)
+      .orderBy(desc(auditEvent.seq))
+      .limit(1)
+      .get();
+    const producerHighSeq = Math.max(watermark, newest?.seq ?? 0);
     const rows = this.db
       .select({ seq: auditEvent.seq, event: auditEvent.event })
       .from(auditEvent)
@@ -91,6 +107,19 @@ export class AuditLog {
       .orderBy(asc(auditEvent.seq))
       .limit(5_001)
       .all();
+    const scannedFromSeq = rows.length > 0 ? rows[0].seq : watermark + 1;
+    const scannedMaxSeq = rows.length > 0 ? rows[rows.length - 1].seq : watermark;
+    // The scanned set must be the whole retained suffix it claims: a retained row inside
+    // the range that the scan skipped (clock regression across the 24 h edge) fails closed.
+    let contiguous = true;
+    if (rows.length > 0 && rows.length <= 5_000) {
+      const retained = this.db
+        .select({ n: count() })
+        .from(auditEvent)
+        .where(between(auditEvent.seq, scannedFromSeq, scannedMaxSeq))
+        .get();
+      contiguous = retained !== undefined && retained.n === rows.length;
+    }
     let deliveriesNamingKey = 0;
     let unrelayed = 0;
     for (const row of rows) {
@@ -104,7 +133,14 @@ export class AuditLog {
         (Array.isArray(sources) && sources.some(source => source === `ref:/shared/${key}`));
       if (namesKey) deliveriesNamingKey += 1;
     }
-    return { deliveriesNamingKey, unrelayed, scannedAll: rows.length <= 5_000 };
+    return {
+      deliveriesNamingKey,
+      unrelayed,
+      scannedAll: rows.length <= 5_000 && contiguous,
+      producerHighSeq,
+      scannedFromSeq,
+      scannedMaxSeq,
+    };
   }
 
   hasUnrelayed(): boolean {

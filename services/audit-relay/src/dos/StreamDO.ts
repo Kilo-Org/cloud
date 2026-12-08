@@ -517,7 +517,7 @@ export class StreamDO extends DurableObject<Env> {
     try {
       // Axiom only: the range is already archived in its legacy chain object, and no new R2
       // object is written for it.
-      await deliverAxiom(this.env, batch.events);
+      await deliverAxiom(this.env, batch);
       await noteAxiomAcked(this.env, batch.stream, batch.fromSeq, batch.toSeq);
       await this.ctx.storage.delete(key);
       console.log(

@@ -14,7 +14,13 @@ import { z } from 'zod';
  * folder a canonical path, so interpolating them into APL is safe.
  */
 export type AxiomDeleteGateResult =
-  | { ok: true; reads: 0; watermarkMs: number }
+  | {
+      ok: true;
+      reads: 0;
+      watermarkMs: number;
+      /** Highest stamped producer sequence per workload in Axiom (0 when none landed yet). */
+      axiomMaxSeqByWorkload: Record<string, number>;
+    }
   | { ok: false; reason: 'recent_reads_in_axiom'; reads: number }
   | { ok: false; reason: 'axiom_unavailable' };
 
@@ -57,7 +63,7 @@ export function relaySignalsApl(stsEnvironment: string): string {
     `| project Logs`,
     `| mv-expand Logs`,
     `| extend event = parse_json(tostring(Logs.Message[0]))`,
-    `| where tostring(event.event) in ('audit_relay.dead_letter_axiom_owed', 'audit_relay.sequence_hole', 'audit_relay.hole_check_failed')`,
+    `| where tostring(event.event) in ('audit_relay.dead_letter_axiom_owed', 'audit_relay.sequence_hole', 'audit_relay.hole_check_failed', 'audit_relay.batch_delivery_failed')`,
     `| where tostring(event.stream) startswith 'sts:${stsEnvironment}:bundle:'`,
     `| summarize signals = count()`,
   ].join(' ');
@@ -83,6 +89,21 @@ export function relaySweepApl(): string {
     `| top 1 by _time desc`,
     `| extend clean = toint(event.failures) == 0 and toint(event.hot_copy_parked) == 0 and toint(event.dead_letter_axiom_owed) == 0 and toint(event.direct_axiom_pending) == 0 and toint(event.incomplete_scans) == 0 and toint(event.sequence_holes) == 0`,
     `| summarize fresh_clean_sweeps = countif(clean)`,
+  ].join(' ');
+}
+
+/**
+ * Highest producer sequence per workload that Axiom has ingested, from the `seq` the
+ * relay stamps on its Axiom copies. Together with each BundleDO's local scanned suffix
+ * this proves no producer suffix (or pruned prefix) fell between the local log and Axiom.
+ */
+export function axiomMaxSeqApl(stsEnvironment: string): string {
+  return [
+    `['kilo-audit']`,
+    `| where _time > ago(720h)`,
+    `| where source == 'kilo:sts:${stsEnvironment}'`,
+    `| where type == 'ai.kilo.sts.bundle.delivered'`,
+    `| summarize axiom_max_seq = max(toint(column_ifexists('seq', 0))) by workload = tostring(column_ifexists('data.attributes.workload', ''))`,
   ].join(' ');
 }
 
@@ -136,6 +157,21 @@ export function signalsFromAxiomResponse(body: unknown): number | null {
   return typeof signals === 'number' && Number.isFinite(signals) && signals >= 0 ? signals : null;
 }
 
+/** Per-workload max stamped sequence rows, or null when the answer is not that shape. */
+export function axiomMaxSeqFromAxiomResponse(body: unknown): Record<string, number> | null {
+  const rows = tabularRows(body);
+  if (rows === null) return null;
+  const byWorkload: Record<string, number> = {};
+  for (const row of rows) {
+    const workload = row.workload;
+    const maxSeq = row.axiom_max_seq;
+    if (typeof workload !== 'string' || workload.length === 0) continue;
+    if (typeof maxSeq !== 'number' || !Number.isFinite(maxSeq) || maxSeq < 0) return null;
+    byWorkload[workload] = maxSeq;
+  }
+  return byWorkload;
+}
+
 /** The latest ingested audit event time in epoch ms, or null when not provable. */
 export function watermarkFromAxiomResponse(body: unknown): number | null {
   const rows = tabularRows(body);
@@ -175,6 +211,8 @@ export async function checkAxiomZeroReads(params: {
   folder: string;
   key: string;
   stsEnvironment: string;
+  /** Reader workloads whose Axiom sequence coverage the caller will verify per workload. */
+  workloads?: readonly string[];
   fetcher?: typeof fetch;
   now?: number;
   /** The delete gate's shared end-to-end deadline; every query here obeys what remains of it. */
@@ -191,8 +229,9 @@ export async function checkAxiomZeroReads(params: {
   let watermark: number | null;
   let signals: number | null;
   let freshCleanSweeps: number | null;
+  let axiomMaxSeqByWorkload: Record<string, number> | null;
   try {
-    const [readsBody, watermarkBody, signalsBody, sweepBody] = await Promise.all([
+    const [readsBody, watermarkBody, signalsBody, sweepBody, maxSeqBody] = await Promise.all([
       aplQuery(
         params.endpoint,
         params.token,
@@ -218,15 +257,32 @@ export async function checkAxiomZeroReads(params: {
         params.deadlineMs
       ),
       aplQuery(params.endpoint, params.token, relaySweepApl(), window, fetcher, params.deadlineMs),
+      (params.workloads?.length ?? 0) > 0
+        ? aplQuery(
+            params.endpoint,
+            params.token,
+            axiomMaxSeqApl(params.stsEnvironment),
+            window,
+            fetcher,
+            params.deadlineMs
+          )
+        : Promise.resolve(null),
     ]);
     reads = readsFromAxiomResponse(readsBody);
     watermark = watermarkFromAxiomResponse(watermarkBody);
     signals = signalsFromAxiomResponse(signalsBody);
     freshCleanSweeps = freshCleanSweepsFromAxiomResponse(sweepBody);
+    axiomMaxSeqByWorkload = maxSeqBody === null ? {} : axiomMaxSeqFromAxiomResponse(maxSeqBody);
   } catch {
     return { ok: false, reason: 'axiom_unavailable' };
   }
-  if (reads === null || watermark === null || signals === null || freshCleanSweeps === null) {
+  if (
+    reads === null ||
+    watermark === null ||
+    signals === null ||
+    freshCleanSweeps === null ||
+    axiomMaxSeqByWorkload === null
+  ) {
     return { ok: false, reason: 'axiom_unavailable' };
   }
   if (now - watermark > FRESH_WATERMARK_MS) return { ok: false, reason: 'axiom_unavailable' };
@@ -239,5 +295,5 @@ export async function checkAxiomZeroReads(params: {
   // a failed check, or any retained STS-bundle custody (legacy parked rows included)
   // means the archive side is unverified, so the delete stays closed.
   if (freshCleanSweeps !== 1) return { ok: false, reason: 'axiom_unavailable' };
-  return { ok: true, reads: 0, watermarkMs: watermark };
+  return { ok: true, reads: 0, watermarkMs: watermark, axiomMaxSeqByWorkload };
 }

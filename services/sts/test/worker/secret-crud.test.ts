@@ -492,7 +492,12 @@ describe('axiom delete gate', () => {
         fetcher: fetcherFor(0, NOW - 60_000) as never,
         now: NOW,
       })
-    ).resolves.toEqual({ ok: true, reads: 0, watermarkMs: NOW - 60_000 });
+    ).resolves.toEqual({
+      ok: true,
+      reads: 0,
+      watermarkMs: NOW - 60_000,
+      axiomMaxSeqByWorkload: {},
+    });
     await expect(
       checkAxiomZeroReads({
         endpoint: 'https://axiom.test/v1/query/_apl',
@@ -664,7 +669,14 @@ describe('secret-crud serve flow', () => {
         },
         deleteSecretForCrud: async () => ({ status: 'ok', version: 1 }) as const,
       },
-      deliveryTail: async () => ({ deliveriesNamingKey: 0, unrelayed: 0, scannedAll: true }),
+      deliveryTail: async () => ({
+        deliveriesNamingKey: 0,
+        unrelayed: 0,
+        scannedAll: true,
+        producerHighSeq: 0,
+        scannedFromSeq: 1,
+        scannedMaxSeq: 0,
+      }),
       knownWorkloads: async () =>
         opts.knownWorkloads === null
           ? null
@@ -1031,7 +1043,14 @@ describe('secret-crud serve flow', () => {
     const tails: Array<{ workload: string; sinceMs: number }> = [];
     d.deliveryTail = async (workload, _key, sinceMs) => {
       tails.push({ workload, sinceMs });
-      return { deliveriesNamingKey: 0, unrelayed: 0, scannedAll: true };
+      return {
+        deliveriesNamingKey: 0,
+        unrelayed: 0,
+        scannedAll: true,
+        producerHighSeq: 0,
+        scannedFromSeq: 1,
+        scannedMaxSeq: 0,
+      };
     };
     stubAxiomOk();
     try {
@@ -1059,7 +1078,14 @@ describe('secret-crud serve flow', () => {
     const tailed: string[] = [];
     d.deliveryTail = async workload => {
       tailed.push(workload);
-      return { deliveriesNamingKey: 0, unrelayed: 0, scannedAll: true };
+      return {
+        deliveriesNamingKey: 0,
+        unrelayed: 0,
+        scannedAll: true,
+        producerHighSeq: 0,
+        scannedFromSeq: 1,
+        scannedMaxSeq: 0,
+      };
     };
     stubAxiomOk();
     try {
@@ -1270,7 +1296,7 @@ describe('secret-crud serve flow', () => {
       environment: 'dev' as const,
       folder: '/workloads/web',
       key: 'DEV_FENCE_KEY',
-      value: '${production.workloads.fly-app.FENCE_KEY}',
+      value: 'plain-value',
       operation: 'create' as const,
     };
     await expect(
@@ -1367,7 +1393,20 @@ describe('secret-crud serve flow', () => {
         staff('requester-delete'),
         d
       )
-    ).resolves.toEqual({ status: 'refused', reason: 'write_in_progress' });
+    ).resolves.toEqual({ status: 'refused', reason: 'unresolved_write_pending' });
+    // Even after the claim TTL expires, the persisted unresolved write blocks the delete.
+    currentNow += 61_000;
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+        { requestId },
+        staff('requester-delete'),
+        d
+      )
+    ).resolves.toEqual({ status: 'refused', reason: 'unresolved_write_pending' });
+    // Infisical metadata now proves the write landed (version beyond versionBefore):
+    // reconciliation clears the row and the delete proceeds to its Axiom gate.
+    entries.push(entry('/workloads/web', 'DEV_FENCE3_KEY', 'landed'));
     currentNow += 61_000;
     await expect(
       serveSecretCrud(
@@ -1377,6 +1416,24 @@ describe('secret-crud serve flow', () => {
         d
       )
     ).resolves.toEqual({ status: 'refused', reason: 'axiom_unavailable' });
+  });
+
+  it('dev writes reject reference syntax before any Infisical call', async () => {
+    const d = deps([]);
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_DEV_WRITE_PATH,
+        {
+          environment: 'dev',
+          folder: '/workloads/web',
+          key: 'DEV_REF_KEY',
+          value: '${production.shared.SOME_KEY}',
+          operation: 'create',
+        },
+        staff('requester-serve'),
+        d
+      )
+    ).resolves.toEqual({ status: 'refused', reason: 'reference_not_allowed' });
   });
 
   it('answers not_configured when the CRUD identity is unset', async () => {

@@ -103,7 +103,7 @@ describe('InfisicalClient write outcomes and login deadlines', () => {
       operation: 'update',
     });
 
-  it('marks a timed-out mutation uncertain and an HTTP error confirmed', async () => {
+  it('marks timed-out and 5xx mutations uncertain, and a 4xx confirmed', async () => {
     standInStep(() => {
       throw new DOMException('timed out', 'TimeoutError');
     });
@@ -113,7 +113,14 @@ describe('InfisicalClient write outcomes and login deadlines', () => {
       uncertain: true,
     });
 
-    standInStep(() => new Response(null, { status: 500 }));
+    standInStep(() => new Response(null, { status: 504 }));
+    const gatewayTimeout = new InfisicalClient(CONFIG, async () => 'login-jwt');
+    await expect(write(gatewayTimeout)).resolves.toMatchObject({
+      status: 'unreachable',
+      uncertain: true,
+    });
+
+    standInStep(() => new Response(null, { status: 400 }));
     const answered = new InfisicalClient(CONFIG, async () => 'login-jwt');
     await expect(write(answered)).resolves.toMatchObject({
       status: 'unreachable',

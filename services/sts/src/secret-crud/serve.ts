@@ -73,6 +73,9 @@ export type SecretCrudLedger = Pick<
   | 'releaseExecution'
   | 'acquireWriteClaim'
   | 'releaseWriteClaim'
+  | 'recordUnresolvedWrite'
+  | 'listUnresolvedWrites'
+  | 'clearUnresolvedWrite'
   | 'acquireDeleteFence'
   | 'releaseDeleteFence'
   | 'target'
@@ -100,7 +103,14 @@ export type SecretCrudDeps = {
     workload: string,
     key: string,
     sinceMs: number
-  ) => Promise<{ deliveriesNamingKey: number; unrelayed: number; scannedAll: boolean } | null>;
+  ) => Promise<{
+    deliveriesNamingKey: number;
+    unrelayed: number;
+    scannedAll: boolean;
+    producerHighSeq: number;
+    scannedFromSeq: number;
+    scannedMaxSeq: number;
+  } | null>;
   /**
    * Every workload this deployment has ever filled a bundle for (the refresher's
    * historical index) and when that index started, so a `/shared` delete also proves the
@@ -387,6 +397,11 @@ export async function serveSecretCrud(
               duplicateOfShared: true,
             });
           }
+          const before = await client.readFolderForCrud(prodSlug, target.folder);
+          if (before.status !== 'fresh') return fail(UNAVAILABLE);
+          const versionBefore =
+            before.entries.find(entry => entry.path === target.folder && entry.name === target.key)
+              ?.version ?? null;
           const written = await client.writeSecretForCrud({
             environmentSlug: prodSlug,
             folder: target.folder,
@@ -399,7 +414,17 @@ export async function serveSecretCrud(
             return fail(refused(written.status === 'conflict' ? 'already_exists' : 'not_found'));
           }
           if (written.status !== 'ok') {
-            if (written.uncertain === true) holdWriteClaim = true;
+            if (written.uncertain === true) {
+              holdWriteClaim = true;
+              await deps.ledger.recordUnresolvedWrite({
+                writeId,
+                environment: prodSlug,
+                folder: target.folder,
+                key: target.key,
+                versionBefore,
+                now: now(),
+              });
+            }
             // Outcome unknown: never retry blindly. The requester files a fresh request.
             await deps.ledger.markFailed({
               requestId: parsed.data.requestId,
@@ -446,6 +471,32 @@ export async function serveSecretCrud(
       if (!claimed.ok) return refused(claimed.reason);
       // One deadline for the whole gate: scan, Axiom, every local tail and the DELETE.
       const deadlineMs = now() + DELETE_GATE_DEADLINE_MS;
+      // Reconcile uncertain writes against live Infisical metadata (no plaintext): a
+      // version advance proves the write landed and clears it; anything unproven keeps
+      // every delete refused, however old — unresolved writes never auto-expire.
+      const unresolved = await withDeadline(deps.ledger.listUnresolvedWrites(), deadlineMs, now);
+      if (unresolved.length > 0) {
+        const environments = [...new Set(unresolved.map(row => row.environment))];
+        let remaining = unresolved.length;
+        for (const environment of environments) {
+          const metadata = await client.listMetadataForCrud(environment);
+          if (metadata.status !== 'fresh') break;
+          for (const row of unresolved) {
+            if (row.environment !== environment) continue;
+            const current = metadata.secrets.find(
+              secret => secret.folder === row.folder && secret.key === row.key
+            );
+            if (current !== undefined && current.version > (row.versionBefore ?? 0)) {
+              await deps.ledger.clearUnresolvedWrite({ writeId: row.writeId });
+              remaining -= 1;
+            }
+          }
+        }
+        if (remaining > 0) {
+          await deps.ledger.releaseExecution({ requestId: parsed.data.requestId, now: now() });
+          return refused('unresolved_write_pending');
+        }
+      }
       // Fence out reference-creating writes for the whole scan+mutation window: a write
       // landing mid-scan could create the very reference the scan just cleared.
       const fenced = await deps.ledger.acquireDeleteFence({
@@ -490,22 +541,7 @@ export async function serveSecretCrud(
         }
         if (scan.hidden > 0) return release(refused('incomplete_visibility'));
         if (scan.referenced) return release(refused('still_referenced_in_policy'));
-        const axiom = await checkAxiomZeroReads({
-          endpoint: deps.axiomEdgeUrl,
-          token: deps.axiomToken,
-          folder: target.folder,
-          key: target.key,
-          stsEnvironment: deps.stsEnvironment,
-          now: now(),
-          deadlineMs,
-        });
-        if (!axiom.ok) return release(refused(axiom.reason));
-        if (scan.imported) return release(refused('imported_by_folder'));
-        // Per-workload local tail: Axiom proves the relayed 720 h history; each reader
-        // workload's own BundleDO audit stream re-proves everything unrelayed plus the
-        // last 24 h of relayed rows, because queue acceptance is not Axiom ingestion and
-        // the aggregate Axiom watermark says nothing about this workload's rows. A
-        // `/shared` delete also covers workloads whose policies were since removed.
+        // Reader workloads first: the Axiom check also proves each one's sequence coverage.
         let historical: string[] = [];
         if (target.folder === '/shared') {
           const known = await withDeadline(deps.knownWorkloads(), deadlineMs, now);
@@ -517,8 +553,29 @@ export async function serveSecretCrud(
           }
           historical = known.workloads;
         }
-        const tailSinceMs = now() - LOCAL_DELIVERY_TAIL_WINDOW_MS;
         const tailWorkloads = readerWorkloads(deps.policies, target.folder, historical);
+        const axiom = await checkAxiomZeroReads({
+          endpoint: deps.axiomEdgeUrl,
+          token: deps.axiomToken,
+          folder: target.folder,
+          key: target.key,
+          stsEnvironment: deps.stsEnvironment,
+          workloads: tailWorkloads,
+          now: now(),
+          deadlineMs,
+        });
+        if (!axiom.ok) return release(refused(axiom.reason));
+        if (scan.imported) return release(refused('imported_by_folder'));
+        // Per-workload local tail: Axiom proves the relayed 720 h history; each reader
+        // workload's own BundleDO audit stream re-proves everything unrelayed plus the
+        // last 24 h of relayed rows, because queue acceptance is not Axiom ingestion and
+        // the aggregate Axiom watermark says nothing about this workload's rows. A
+        // `/shared` delete also covers workloads whose policies were since removed.
+        // Sequence coverage must be gap-free per workload: Axiom's highest ingested
+        // sequence and the locally scanned suffix together reach the producer's highest
+        // emitted sequence, and Axiom reaches at least the suffix's first sequence - 1,
+        // so neither a dropped final batch nor a pruned prefix can slip between them.
+        const tailSinceMs = now() - LOCAL_DELIVERY_TAIL_WINDOW_MS;
         for (let at = 0; at < tailWorkloads.length; at += DELETE_TAIL_CONCURRENCY) {
           if (now() > deadlineMs) return release(refused('axiom_unavailable'));
           const wave = tailWorkloads.slice(at, at + DELETE_TAIL_CONCURRENCY);
@@ -527,9 +584,16 @@ export async function serveSecretCrud(
             deadlineMs,
             now
           );
-          for (const tail of tails) {
+          for (const [index, tail] of tails.entries()) {
             if (tail === null || !tail.scannedAll) return release(refused('axiom_unavailable'));
             if (tail.deliveriesNamingKey > 0) return release(refused('recent_reads_in_axiom'));
+            if (tail.producerHighSeq > 0) {
+              const axiomMaxSeq = axiom.axiomMaxSeqByWorkload[wave[index]] ?? 0;
+              const covered =
+                axiomMaxSeq >= tail.scannedFromSeq - 1 &&
+                Math.max(axiomMaxSeq, tail.scannedMaxSeq) >= tail.producerHighSeq;
+              if (!covered) return release(refused('axiom_unavailable'));
+            }
           }
         }
         const deleted = await client.deleteSecretForCrud({
@@ -606,12 +670,20 @@ export async function serveSecretCrud(
       const parsed = SecretCrudDevWriteRequestSchema.safeParse(body);
       if (!parsed.success) return INVALID;
       if (isMintingFolder(parsed.data.folder)) return refused('minting_folder_blocked');
+      // Dev values are literals: CRUD never creates a new Infisical reference.
+      if (parsed.data.value.includes('${')) return refused('reference_not_allowed');
       const writeId = crypto.randomUUID();
       if (!(await deps.ledger.acquireWriteClaim({ writeId, now: now() }))) {
         return refused('delete_in_progress');
       }
       let holdWriteClaim = false;
       try {
+        const before = await client.readFolderForCrud(DEV_ENVIRONMENT_SLUG, parsed.data.folder);
+        if (before.status !== 'fresh') return UNAVAILABLE;
+        const versionBefore =
+          before.entries.find(
+            entry => entry.path === parsed.data.folder && entry.name === parsed.data.key
+          )?.version ?? null;
         const written = await client.writeSecretForCrud({
           environmentSlug: DEV_ENVIRONMENT_SLUG,
           folder: parsed.data.folder,
@@ -622,7 +694,17 @@ export async function serveSecretCrud(
         if (written.status === 'conflict') return refused('already_exists');
         if (written.status === 'not_found') return refused('not_found');
         if (written.status !== 'ok') {
-          if (written.uncertain === true) holdWriteClaim = true;
+          if (written.uncertain === true) {
+            holdWriteClaim = true;
+            await deps.ledger.recordUnresolvedWrite({
+              writeId,
+              environment: DEV_ENVIRONMENT_SLUG,
+              folder: parsed.data.folder,
+              key: parsed.data.key,
+              versionBefore,
+              now: now(),
+            });
+          }
           return UNAVAILABLE;
         }
         return { status: 'ok', version: written.version };

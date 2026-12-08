@@ -92,8 +92,11 @@ export class RegistryDO extends DurableObject<Env> {
    * Records that Axiom has ingested `stream`'s batch `[fromSeq, toSeq]` (called only
    * after its HTTP 200). The contiguous watermark advances only across gap-free ranges;
    * out-of-order acks wait in `ahead` (capped — overflow simply cannot advance the
-   * watermark, which custody reads as pending). The first note for a stream bootstraps
-   * the watermark at that batch: earlier history is legacy-era custody, counted apart.
+   * watermark, which custody reads as pending). The watermark seeds at the stream's
+   * verified legacy floor (0 for direct-era streams) and only ever advances across
+   * gap-free ranges: a first ack for [10, 12] on a floor-0 stream leaves `through` at
+   * 0 (custody stays pending) until [1, 9] is acked. It never seeds from the acked
+   * batch itself.
    */
   async noteAxiomAcked(stream: string, fromSeq: number, toSeq: number): Promise<void> {
     if (
@@ -106,7 +109,7 @@ export class RegistryDO extends DurableObject<Env> {
     }
     const key = `axiom_acked:${stream}`;
     const current = (await this.ctx.storage.get<AxiomAckState>(key)) ?? {
-      through: fromSeq - 1,
+      through: await this.legacyFloor(stream),
       ahead: [],
     };
     if (toSeq <= current.through) return;
@@ -190,7 +193,7 @@ export class RegistryDO extends DurableObject<Env> {
         if (
           ackedThrough === undefined
             ? holes.highSeq > holes.legacyFloor
-            : ackedThrough < holes.highSeq
+            : ackedThrough < holes.highSeq || (acked?.ahead.length ?? 0) > 0
         ) {
           directAxiomPending += 1;
         }

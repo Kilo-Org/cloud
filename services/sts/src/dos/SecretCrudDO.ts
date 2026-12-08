@@ -158,6 +158,14 @@ export class SecretCrudDO extends DurableObject<Env> {
           write_id TEXT PRIMARY KEY,
           expires_at INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS unresolved_writes (
+          write_id TEXT PRIMARY KEY,
+          environment TEXT NOT NULL,
+          folder TEXT NOT NULL,
+          key TEXT NOT NULL,
+          version_before INTEGER,
+          created_at INTEGER NOT NULL
+        );
       `);
       // Any object created before the decision was recorded with the challenge gains it
       // here; SQLite has no ADD COLUMN IF NOT EXISTS, so a duplicate add is expected once.
@@ -592,6 +600,66 @@ export class SecretCrudDO extends DurableObject<Env> {
 
   releaseWriteClaim(params: { writeId: string }): void {
     this.ctx.storage.sql.exec('DELETE FROM active_writes WHERE write_id = ?', params.writeId);
+  }
+
+  /**
+   * Writes whose Infisical outcome is uncertain (transport failure after send): they may
+   * still commit, so they never auto-expire. A delete reconciles each against live
+   * Infisical metadata before it may fence; only a proven version advance clears one.
+   */
+  recordUnresolvedWrite(params: {
+    writeId: string;
+    environment: string;
+    folder: string;
+    key: string;
+    versionBefore: number | null;
+    now: number;
+  }): void {
+    this.ctx.storage.sql.exec(
+      `INSERT INTO unresolved_writes (write_id, environment, folder, key, version_before, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(write_id) DO NOTHING`,
+      params.writeId,
+      params.environment,
+      params.folder,
+      params.key,
+      params.versionBefore,
+      params.now
+    );
+  }
+
+  listUnresolvedWrites(): {
+    writeId: string;
+    environment: string;
+    folder: string;
+    key: string;
+    versionBefore: number | null;
+    createdAt: number;
+  }[] {
+    return this.ctx.storage.sql
+      .exec<{
+        write_id: string;
+        environment: string;
+        folder: string;
+        key: string;
+        version_before: number | null;
+        created_at: number;
+      }>(
+        'SELECT write_id, environment, folder, key, version_before, created_at FROM unresolved_writes ORDER BY created_at ASC'
+      )
+      .toArray()
+      .map(row => ({
+        writeId: row.write_id,
+        environment: row.environment,
+        folder: row.folder,
+        key: row.key,
+        versionBefore: row.version_before,
+        createdAt: row.created_at,
+      }));
+  }
+
+  clearUnresolvedWrite(params: { writeId: string }): void {
+    this.ctx.storage.sql.exec('DELETE FROM unresolved_writes WHERE write_id = ?', params.writeId);
   }
 
   releaseDeleteFence(params: { requestId: string }): void {

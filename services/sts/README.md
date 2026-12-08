@@ -3013,8 +3013,9 @@ STS is the only side that talks to Infisical EU and the only side that decides i
   the history may exist only in the R2 archive, so the delete fails closed until an
   operator verifies the archive); a fresh (≤2 h) `audit_relay.hole_sweep` whose registry
   custody counts for `sts:<env>:bundle:*` streams are all zero (parked manual-resend
-  records including legacy `hot_copy_parked` rows, Axiom-owed custody rows, unresolved
-  sequence holes — no fresh clean sweep, no delete); and each reader workload's local BundleDO delivery tail — every
+  records including legacy `hot_copy_parked` rows, Axiom-owed custody rows, direct
+  batches whose contiguous Axiom-ack watermark trails the archived head, incomplete
+  archive scans, unresolved sequence holes — no fresh clean sweep, no delete); and each reader workload's local BundleDO delivery tail — every
   unrelayed row plus the last 24 h of relayed rows, never skipped on Axiom's aggregate
   watermark — with the canonical folder owner always included and, for `/shared`, every
   historically filled workload included (the refresher's workload index must first have

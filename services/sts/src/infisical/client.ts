@@ -232,9 +232,13 @@ function retryAfterMs(response: Response): number | null {
 
 /** Status-only detail: no response body is kept, because a body can echo request data. */
 function unreachableFor(response: Response, action: string): ManagerUnreachableError {
+  // A 5xx means the request reached the manager (or its gateway) and may have been
+  // applied before the failure: for a mutation that outcome is uncertain. Only a 2xx
+  // or 4xx answer (or a pre-send failure) confirms the mutation did not land.
   return new ManagerUnreachableError(
     `manager ${action} failed with status ${response.status}`,
-    response.status === 429 ? retryAfterMs(response) : null
+    response.status === 429 ? retryAfterMs(response) : null,
+    response.status >= 500
   );
 }
 

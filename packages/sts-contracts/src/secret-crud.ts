@@ -257,6 +257,8 @@ export const SECRET_CRUD_REFUSAL_REASONS = [
   'already_executing',
   'delete_in_progress',
   'write_in_progress',
+  'unresolved_write_pending',
+  'reference_not_allowed',
   'historical_index_warming_up',
   'slot_expired',
   'slot_consumed',

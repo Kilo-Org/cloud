@@ -73,6 +73,19 @@ it('a direct batch in R2 without an Axiom ack fails custody until acked', async 
   expect(after.directAxiomPending).toBe(before.directAxiomPending - 1);
 });
 
+it('an out-of-order first ack never seeds the watermark from its own range', async () => {
+  const stream = uniqueStream('custody-ack-order');
+  const registry = getRegistryDOStub(env);
+  const readAck = () =>
+    runInDurableObject(registry, async (_instance, state) =>
+      state.storage.get<{ through: number; ahead: [number, number][] }>(`axiom_acked:${stream}`)
+    );
+  await registry.noteAxiomAcked(stream, 10, 12);
+  await expect(readAck()).resolves.toMatchObject({ through: 0, ahead: [[10, 12]] });
+  await registry.noteAxiomAcked(stream, 1, 9);
+  await expect(readAck()).resolves.toMatchObject({ through: 12, ahead: [] });
+});
+
 it('deliverBatch notes the Axiom ack only after ingestion succeeds', async () => {
   const stream = uniqueStream('custody-deliver-ack');
   vi.stubGlobal('fetch', recordingFetch(axiomOk).impl);

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+set +a
 
 # Provision the GCP Cloud KMS CryptoKeys that wrap Kilo's Postgres envelope DEKs.
 #
@@ -47,6 +48,7 @@ KEYS=(scm-oauth slack-oauth byoc-credentials cloud-agent-env)
 # Never inherit a caller's exported value: a pre-set variable could carry an
 # impersonated bearer token into every child gcloud/curl/python3 environment.
 unset WEB_TOKEN GIT_TOKEN_SERVICE_TOKEN CLOUD_AGENT_NEXT_TOKEN
+unset token curl_config
 declare +x WEB_TOKEN=""
 declare +x GIT_TOKEN_SERVICE_TOKEN=""
 declare +x CLOUD_AGENT_NEXT_TOKEN=""
@@ -340,8 +342,11 @@ token_for() {
 # project-level inherited roles that a key policy cannot show.
 # Exit codes: 0 granted, 10 denied, 11 token, 12 transport/API, 13/14 JSON.
 kms_permission_probe() {
-  local key="$1" token="$2" permission="$3" max_time="$4"
-  local url payload response curl_config
+  local key="$1" permission="$3" max_time="$4"
+  local +x token=""
+  local +x curl_config=""
+  local url payload response
+  token="$2"
   { set +x; } 2>/dev/null
   if ! payload="$(python3 -c '
 import json
@@ -384,7 +389,7 @@ sys.exit(0 if sys.argv[1] in permitted else 10)
 # remaining time. Probe errors always fail with their own message.
 assert_effective_permission() {
   local key="$1" member="$2" permission="$3" expectation="$4"
-  local token
+  local +x token=""
   token="$(token_for "$member")"
   [ -n "$token" ] || fail "no impersonated Cloud KMS token is available for serviceAccount:$member"
   local deadline=$((SECONDS + IAM_PROPAGATION_TIMEOUT_SECONDS))

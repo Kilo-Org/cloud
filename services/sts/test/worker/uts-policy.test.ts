@@ -110,8 +110,15 @@ describe('the uts policy', () => {
               'web:bot-link.validate',
               'web:uts-sign-in.resolve',
               'web:uts-sign-in.create',
+              'web:uts-sso.resolve',
+              'web:uts-orgs.list',
             ]
-          : ['web:uts-sign-in.resolve', 'web:uts-sign-in.create'],
+          : [
+              'web:uts-sign-in.resolve',
+              'web:uts-sign-in.create',
+              'web:uts-sso.resolve',
+              'web:uts-orgs.list',
+            ],
         dynamic: [],
         environmentGrants: {},
         ...(production ? { aliases: UTS_ALIASES } : {}),

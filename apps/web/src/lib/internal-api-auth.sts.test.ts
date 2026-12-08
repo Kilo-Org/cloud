@@ -1182,6 +1182,8 @@ describe('the /api/internal protected-resource metadata', () => {
         'web:cloud-agent-automation.authorize',
         'web:uts-sign-in.create',
         'web:uts-sign-in.resolve',
+        'web:uts-sso.resolve',
+        'web:uts-orgs.list',
         'web:security-analysis.principal.resolve',
       ]),
       bearer_methods_supported: ['header'],

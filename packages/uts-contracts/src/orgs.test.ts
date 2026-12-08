@@ -1,0 +1,87 @@
+import { describe, expect, it } from 'vitest';
+import {
+  UTS_ORGS_LIST_MAX,
+  UTS_ORGS_LIST_PATH,
+  UTS_ORGS_LIST_SCOPE,
+  UtsOrgsListItemSchema,
+  UtsOrgsListRequestSchema,
+  UtsOrgsListResponseSchema,
+} from './orgs';
+
+const item = {
+  id: '3d594650-3436-4d3f-9c1d-0f7b6f9a1f2e',
+  name: 'Acme',
+  role: 'admin' as const,
+  ssoEnforcement: 'required' as const,
+};
+
+describe('the organizations list contract', () => {
+  it('names the list scope and path UTS calls', () => {
+    expect(UTS_ORGS_LIST_SCOPE).toBe('web:uts-orgs.list');
+    expect(UTS_ORGS_LIST_PATH).toBe('/api/internal/uts/orgs/list');
+  });
+
+  it('carries at most five hundred organizations', () => {
+    expect(UTS_ORGS_LIST_MAX).toBe(500);
+  });
+
+  it('asks about one account id', () => {
+    expect(UtsOrgsListRequestSchema.parse({ appUserId: 'oauth/user-1' })).toEqual({
+      appUserId: 'oauth/user-1',
+    });
+  });
+
+  it.each([
+    ['an empty account id', { appUserId: '' }],
+    ['a missing account id', {}],
+    ['an unknown field', { appUserId: 'user-1', appOrganizationId: item.id }],
+  ])('refuses %s', (_label, body) => {
+    expect(UtsOrgsListRequestSchema.safeParse(body).success).toBe(false);
+  });
+
+  it('accepts one membership with each SSO enforcement', () => {
+    for (const ssoEnforcement of ['off', 'optional', 'required'] as const) {
+      expect(UtsOrgsListItemSchema.parse({ ...item, ssoEnforcement })).toMatchObject({
+        ssoEnforcement,
+      });
+    }
+    for (const role of ['owner', 'admin', 'member', 'billing_manager'] as const) {
+      expect(UtsOrgsListItemSchema.parse({ ...item, role }).role).toBe(role);
+    }
+  });
+
+  it.each([
+    ['an unknown role', { ...item, role: 'superadmin' }],
+    ['an unknown enforcement', { ...item, ssoEnforcement: 'always' }],
+    ['a non-uuid id', { ...item, id: 'acme' }],
+    ['an empty name', { ...item, name: '' }],
+    ['an unknown field', { ...item, domain: 'acme.example' }],
+  ])('refuses an item with %s', (_label, value) => {
+    expect(UtsOrgsListItemSchema.safeParse(value).success).toBe(false);
+  });
+
+  it('accepts the three answers, an empty list included', () => {
+    expect(UtsOrgsListResponseSchema.parse({ outcome: 'ok', organizations: [item] })).toEqual({
+      outcome: 'ok',
+      organizations: [item],
+    });
+    expect(UtsOrgsListResponseSchema.parse({ outcome: 'ok', organizations: [] })).toEqual({
+      outcome: 'ok',
+      organizations: [],
+    });
+    expect(UtsOrgsListResponseSchema.parse({ outcome: 'not_found' })).toEqual({
+      outcome: 'not_found',
+    });
+    expect(UtsOrgsListResponseSchema.parse({ outcome: 'retry' })).toEqual({ outcome: 'retry' });
+  });
+
+  it('refuses an unknown outcome and a list over the limit', () => {
+    expect(UtsOrgsListResponseSchema.safeParse({ outcome: 'empty' }).success).toBe(false);
+    expect(
+      UtsOrgsListResponseSchema.safeParse({
+        outcome: 'ok',
+        organizations: Array.from({ length: UTS_ORGS_LIST_MAX + 1 }, () => item),
+      }).success
+    ).toBe(false);
+  });
+});

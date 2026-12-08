@@ -4,13 +4,17 @@ import { getWorkOsClient } from '@/lib/workos';
 
 export type WorkosAuthority = { id: string; connectionIds: string[]; verifiedDomains: string[] };
 
+/** The SDK's 404: the provider holds no such object, which is an answer, not a failure. */
+export function isWorkosNotFound(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'status' in error && error.status === 404;
+}
+
 export async function lookupSso(appOrganizationId: string): Promise<WorkosAuthority | null> {
   const workos = await getWorkOsClient();
   const organization = await workos.organizations
     .getOrganizationByExternalId(appOrganizationId)
     .catch((error: unknown) => {
-      if (typeof error === 'object' && error !== null && 'status' in error && error.status === 404)
-        return null;
+      if (isWorkosNotFound(error)) return null;
       throw error;
     });
   if (!organization) return null;

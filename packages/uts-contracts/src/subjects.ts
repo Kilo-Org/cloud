@@ -455,6 +455,13 @@ export const SsoDomainSchema = z
   );
 
 /**
+ * How an organization holds its members to SSO: `off` is no SSO setup, `optional` is a hosted
+ * connection a member may use, and `required` refuses every other sign-in method.
+ */
+export const SsoEnforcementSchema = z.enum(['off', 'optional', 'required']);
+export type SsoEnforcement = z.output<typeof SsoEnforcementSchema>;
+
+/**
  * An organization's SSO setup: the WorkOS organization whose `externalId` is this app
  * organization, its connections (a connection left out becomes inactive), its verified domains
  * (the set replaces the organization's domains; a domain left out is deleted), and the SSO policy.
@@ -474,7 +481,7 @@ export const SsoOrganizationSyncRequestSchema = z.strictObject({
     .array(SsoDomainSchema)
     .max(100)
     .refine(domains => new Set(domains).size === domains.length, 'each domain once'),
-  enforcement: z.enum(['off', 'optional', 'required']),
+  enforcement: SsoEnforcementSchema,
 });
 
 /** The path segment of each authority sync: `POST /internal/authority/<kind>`. */

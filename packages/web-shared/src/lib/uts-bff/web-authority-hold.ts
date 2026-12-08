@@ -108,7 +108,7 @@ export function createWebAuthorityHoldTransport({
   issuer: string;
   mint: (scope: WebAuthorityScope) => Promise<string>;
 }): WebAuthorityHoldTransport {
-  const send = createWebAuthoritySender({ issuer, mint }, { replayHeldEffects: true });
+  const send = createWebAuthoritySender({ issuer, mint });
   const check = createUtsImportReadiness(issuer, ({ scope }) => mint(scope));
   async function post<Answer extends { outcome: string }>(
     action: AuthorityHoldAction | 'cancel',

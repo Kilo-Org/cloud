@@ -56,6 +56,20 @@ it('does not log provider or URL details when an HTTP retry exhausts its budget'
   }
 });
 
+it('uses the supplied transport instead of the global fetch', async () => {
+  const transport = jest.fn(async () => new Response(null, { status: 200 }));
+  const directFetch = jest.spyOn(globalThis, 'fetch');
+
+  await expect(
+    fetchWithBackoff('https://provider.example.test', undefined, {
+      fetch: transport,
+      maxDelayMs: 0,
+    })
+  ).resolves.toHaveProperty('status', 200);
+  expect(directFetch).not.toHaveBeenCalled();
+  expect(transport).toHaveBeenCalledTimes(1);
+});
+
 it('still retries eligible HTTP responses and returns the final upstream status', async () => {
   const fetch = jest
     .spyOn(globalThis, 'fetch')

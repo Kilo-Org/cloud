@@ -139,8 +139,7 @@ export async function settleUnrevokedProjectTokenHandlesForInstance(input: {
           const record = readRetainedProjectTokenHandleRecord(current);
           const remaining = (record[target.projectId] ?? []).filter(
             handle =>
-              handle.tokenId !== target.tokenId ||
-              handle.instanceUrl !== canonicalInstanceUrl
+              handle.tokenId !== target.tokenId || handle.instanceUrl !== canonicalInstanceUrl
           );
           const next = { ...record };
           if (remaining.length === 0) delete next[target.projectId];

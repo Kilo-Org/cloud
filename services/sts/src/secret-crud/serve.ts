@@ -1,5 +1,6 @@
 import {
   STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
+  STS_SECRET_CRUD_APPROVE,
   STS_SECRET_CRUD_APPROVE_PATH,
   STS_SECRET_CRUD_DEV_DELETE_PATH,
   STS_SECRET_CRUD_DEV_EXPORT_PATH,
@@ -24,6 +25,7 @@ import {
   SecretCrudExecuteDeleteRequestSchema,
   SecretCrudExecuteWriteRequestSchema,
   SecretCrudListMetadataRequestSchema,
+  SecretCrudListRequestsRequestSchema,
   SecretCrudOpenSlotRequestSchema,
   SecretCrudRejectRequestSchema,
   SecretCrudSubmitRequestSchema,
@@ -90,6 +92,9 @@ export type SecretCrudDeps = {
   /** Staff allowlist (`SECRET_CRUD_STAFF`); super-admins are staff too. Fail closed when empty. */
   staff: readonly string[];
   axiomToken: string | null;
+  axiomEdgeUrl: string;
+  /** This STS deployment's environment, for the audit-stream watermark's producer source. */
+  stsEnvironment: string;
   now?: () => number;
 };
 
@@ -168,13 +173,27 @@ export async function serveSecretCrud(
     }
 
     case STS_SECRET_CRUD_LIST_REQUESTS_PATH: {
-      const requests = await deps.ledger.list({ now: now(), limit: 200 });
-      return { status: 'ok', requests };
+      const parsed = SecretCrudListRequestsRequestSchema.safeParse(body);
+      if (!parsed.success) return INVALID;
+      const listed = await deps.ledger.list({
+        now: now(),
+        limit: 200,
+        ...(parsed.data.activeCursor === undefined
+          ? {}
+          : { activeCursor: parsed.data.activeCursor }),
+      });
+      return {
+        status: 'ok',
+        requests: listed.requests,
+        activeHasMore: listed.activeHasMore,
+        activeCursor: listed.activeCursor,
+      };
     }
 
     case STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH: {
       const parsed = SecretCrudApprovalChallengeRequestSchema.safeParse(body);
       if (!parsed.success) return INVALID;
+      if (staff.scope !== STS_SECRET_CRUD_APPROVE.scope) return refused('step_up_stale');
       const refusal = approverRefusal(staff, deps.superAdmins, Math.floor(now() / 1000));
       if (refusal !== null) return refused(refusal);
       const approvalNonce = randomToken();
@@ -196,6 +215,7 @@ export async function serveSecretCrud(
           : SecretCrudRejectRequestSchema;
       const parsed = schema.safeParse(body);
       if (!parsed.success) return INVALID;
+      if (staff.scope !== STS_SECRET_CRUD_APPROVE.scope) return refused('step_up_stale');
       const refusal = approverRefusal(staff, deps.superAdmins, Math.floor(now() / 1000));
       if (refusal !== null) return refused(refusal);
       const decision = {
@@ -238,27 +258,9 @@ export async function serveSecretCrud(
       const target = await deps.ledger.target({ requestId: parsed.data.requestId, now: now() });
       if (target === null) return refused('not_found');
       if (target.operation === 'delete') return refused('operation_mismatch');
-      // Re-run every gate at write time, before claiming: policy may have changed since
-      // approval, and a gate refusal must not burn the slot.
-      const gate = checkProductionWriteTarget(deps.policies, target.folder, target.key);
-      if (!gate.ok) return refused(gate.reason);
-      const shared = await client.readFolderForCrud(prodSlug, '/shared');
-      if (shared.status !== 'fresh') return UNAVAILABLE;
-      const valueCheck = checkProductionValue(deps.policies, shared.entries, {
-        folder: target.folder,
-        key: target.key,
-        value: parsed.data.value,
-        environmentSlug: prodSlug,
-      });
-      if (!valueCheck.ok) return refused(valueCheck.reason);
-      if (shared.hidden > 0 && !parsed.data.acknowledgeDuplicateOfShared) {
-        return refused('incomplete_visibility');
-      }
-      const duplicate = await duplicateOfShared(shared.entries, parsed.data.value);
-      if (duplicate !== null && !parsed.data.acknowledgeDuplicateOfShared) {
-        return { status: 'refused', reason: 'duplicate_of_shared', duplicateOfShared: duplicate };
-      }
-      // Atomic claim BEFORE the Infisical call: no second slot or execution can start now.
+      // Authorize and reserve FIRST: requester identity, approval state and the slot token
+      // are all validated by the atomic claim before any production value is compared, so
+      // this route can never serve as an unapproved value-equality oracle.
       const consumed = await deps.ledger.consumeSlot({
         requestId: parsed.data.requestId,
         requesterSub: staff.sub,
@@ -266,39 +268,76 @@ export async function serveSecretCrud(
         now: now(),
       });
       if (!consumed.ok) return refused(consumed.reason);
-      const written = await client.writeSecretForCrud({
-        environmentSlug: prodSlug,
-        folder: target.folder,
-        key: target.key,
-        value: parsed.data.value,
-        operation: target.operation === 'create' ? 'create' : 'update',
-      });
-      if (written.status === 'conflict' || written.status === 'not_found') {
-        // Infisical confirmed nothing was written: the claim may be released for a retry.
+      const release = async (result: SecretCrudResult): Promise<SecretCrudResult> => {
         await deps.ledger.releaseExecution({ requestId: parsed.data.requestId, now: now() });
-        return refused(written.status === 'conflict' ? 'already_exists' : 'not_found');
-      }
-      if (written.status !== 'ok') {
-        // Outcome unknown: never retry blindly. The requester files a fresh request.
+        return result;
+      };
+      try {
+        // Re-run every gate at write time: policy may have changed since approval.
+        const gate = checkProductionWriteTarget(deps.policies, target.folder, target.key);
+        if (!gate.ok) return release(refused(gate.reason));
+        const shared = await client.readFolderForCrud(prodSlug, '/shared');
+        if (shared.status !== 'fresh') return release(UNAVAILABLE);
+        const valueCheck = checkProductionValue(deps.policies, shared.entries, {
+          folder: target.folder,
+          key: target.key,
+          value: parsed.data.value,
+          environmentSlug: prodSlug,
+        });
+        if (!valueCheck.ok) return release(refused(valueCheck.reason));
+        if (shared.hidden > 0 && !parsed.data.acknowledgeDuplicateOfShared) {
+          return release(refused('incomplete_visibility'));
+        }
+        const duplicate = await duplicateOfShared(shared.entries, parsed.data.value);
+        if (duplicate !== null && !parsed.data.acknowledgeDuplicateOfShared) {
+          // Boolean only: the matching key's name never leaves STS.
+          return release({
+            status: 'refused',
+            reason: 'duplicate_of_shared',
+            duplicateOfShared: true,
+          });
+        }
+        const written = await client.writeSecretForCrud({
+          environmentSlug: prodSlug,
+          folder: target.folder,
+          key: target.key,
+          value: parsed.data.value,
+          operation: target.operation === 'create' ? 'create' : 'update',
+        });
+        if (written.status === 'conflict' || written.status === 'not_found') {
+          // Infisical confirmed nothing was written: the claim may be released for a retry.
+          return release(refused(written.status === 'conflict' ? 'already_exists' : 'not_found'));
+        }
+        if (written.status !== 'ok') {
+          // Outcome unknown: never retry blindly. The requester files a fresh request.
+          await deps.ledger.markFailed({
+            requestId: parsed.data.requestId,
+            failureCode: 'infisical_unavailable',
+            now: now(),
+          });
+          return UNAVAILABLE;
+        }
+        const done = await deps.ledger.markExecuted({
+          requestId: parsed.data.requestId,
+          infisicalVersion: written.version,
+          now: now(),
+        });
+        if (!done.ok) return refused(done.reason);
+        return {
+          status: 'ok',
+          request: done.request,
+          version: written.version,
+          duplicateOfShared: duplicate !== null,
+        };
+      } catch {
+        // Every post-claim error settles the row: uncertain outcomes fail, never hang.
         await deps.ledger.markFailed({
           requestId: parsed.data.requestId,
-          failureCode: 'infisical_unavailable',
+          failureCode: 'execution_error',
           now: now(),
         });
         return UNAVAILABLE;
       }
-      const done = await deps.ledger.markExecuted({
-        requestId: parsed.data.requestId,
-        infisicalVersion: written.version,
-        now: now(),
-      });
-      if (!done.ok) return refused(done.reason);
-      return {
-        status: 'ok',
-        request: done.request,
-        version: written.version,
-        duplicateOfShared: duplicate,
-      };
     }
 
     case STS_SECRET_CRUD_EXECUTE_DELETE_PATH: {
@@ -311,6 +350,7 @@ export async function serveSecretCrud(
         now: now(),
       });
       if (!claimed.ok) return refused(claimed.reason);
+      try {
       const target = await deps.ledger.target({ requestId: parsed.data.requestId, now: now() });
       if (target === null) return refused('not_found');
       const release = async (result: SecretCrudResult): Promise<SecretCrudResult> => {
@@ -333,9 +373,11 @@ export async function serveSecretCrud(
         return release(refused('still_referenced_in_policy'));
       }
       const axiom = await checkAxiomZeroReads({
+        endpoint: deps.axiomEdgeUrl,
         token: deps.axiomToken,
         folder: target.folder,
         key: target.key,
+        stsEnvironment: deps.stsEnvironment,
         now: now(),
       });
       if (!axiom.ok) return release(refused(axiom.reason));
@@ -361,6 +403,14 @@ export async function serveSecretCrud(
       });
       if (!done.ok) return refused(done.reason);
       return { status: 'ok', request: done.request };
+      } catch {
+        await deps.ledger.markFailed({
+          requestId: parsed.data.requestId,
+          failureCode: 'execution_error',
+          now: now(),
+        });
+        return UNAVAILABLE;
+      }
     }
 
     case STS_SECRET_CRUD_DEV_LIST_PATH: {

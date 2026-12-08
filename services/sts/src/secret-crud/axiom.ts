@@ -3,13 +3,14 @@ import { z } from 'zod';
 /**
  * The delete gate's Axiom half (Step 14, S5): server-side APL over the `kilo-audit` dataset
  * proving zero `ai.kilo.sts.bundle.delivered` reads naming this key in the past 30 days
- * (720 h), through the documented tabular endpoint the repo's other APL client uses
- * (`services/auto-routing-benchmark/scripts/scoreboard-prod.ts`). A delivery names a key in
+ * (720 h), through the supported Axiom edge query endpoint (`AXIOM_EDGE_URL`, tabular
+ * format — the legacy `/v1/datasets/_apl` path retires 2026-12-31 and rejects
+ * query-budgeted tokens). A delivery names a key in
  * `data.attributes.secrets` (`NAME:version` rows) or, for an aliased `/shared` row, in
  * `data.attributes.sources` (`ref:/shared/NAME`); both are matched. Fail closed throughout:
- * no token, an unreachable Axiom, a partial result, an unparsable answer, or an audit
- * watermark older than 15 minutes (the relay is lagging or down, so "zero reads" proves
- * nothing) all refuse the delete. The key is a validated SCREAMING_SNAKE_CASE name and the
+ * no token, an unreachable Axiom, a partial result, an unparsable answer, or the STS delivery stream's own
+ * watermark (its latest `bundle.delivered` event) older than 15 minutes — the relay is
+ * lagging or down, so "zero reads" proves nothing — all refuse the delete. The key is a validated SCREAMING_SNAKE_CASE name and the
  * folder a canonical path, so interpolating them into APL is safe.
  */
 export type AxiomDeleteGateResult =
@@ -41,8 +42,13 @@ export function deleteGateApl(folder: string, key: string): string {
   ].join(' ');
 }
 
-export function watermarkApl(): string {
-  return `['kilo-audit'] | summarize latest = max(_time)`;
+export function watermarkApl(stsEnvironment: string): string {
+  return [
+    `['kilo-audit']`,
+    `| where source == 'kilo:sts:${stsEnvironment}'`,
+    `| where type == 'ai.kilo.sts.bundle.delivered'`,
+    `| summarize latest = max(_time)`,
+  ].join(' ');
 }
 
 /** Rows of the single non-totals table, or null when the answer is not that exact shape. */
@@ -81,12 +87,13 @@ export function watermarkFromAxiomResponse(body: unknown): number | null {
 }
 
 async function aplQuery(
+  endpoint: string,
   token: string,
   apl: string,
   window: { start: string; end: string },
   fetcher: typeof fetch
 ): Promise<unknown> {
-  const response = await fetcher('https://api.axiom.co/v1/datasets/_apl?format=tabular', {
+  const response = await fetcher(`${endpoint}?format=tabular`, {
     method: 'POST',
     headers: {
       authorization: `Bearer ${token}`,
@@ -100,9 +107,11 @@ async function aplQuery(
 }
 
 export async function checkAxiomZeroReads(params: {
+  endpoint: string;
   token: string | null;
   folder: string;
   key: string;
+  stsEnvironment: string;
   fetcher?: typeof fetch;
   now?: number;
 }): Promise<AxiomDeleteGateResult> {
@@ -117,8 +126,8 @@ export async function checkAxiomZeroReads(params: {
   let watermark: number | null;
   try {
     const [readsBody, watermarkBody] = await Promise.all([
-      aplQuery(params.token, deleteGateApl(params.folder, params.key), window, fetcher),
-      aplQuery(params.token, watermarkApl(), window, fetcher),
+      aplQuery(params.endpoint, params.token, deleteGateApl(params.folder, params.key), window, fetcher),
+      aplQuery(params.endpoint, params.token, watermarkApl(params.stsEnvironment), window, fetcher),
     ]);
     reads = readsFromAxiomResponse(readsBody);
     watermark = watermarkFromAxiomResponse(watermarkBody);

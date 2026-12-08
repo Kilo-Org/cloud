@@ -93,7 +93,8 @@ const CrudWriteResponseSchema = z.looseObject({
 
 const CRUD_READ_MAX_BYTES = 8 * 1024 * 1024;
 const CRUD_METADATA_MAX_BYTES = 4 * 1024 * 1024;
-const CRUD_MUTATION_MAX_BYTES = 64 * 1024;
+/** A mutation answer can echo the written 32 KiB value at worst-case JSON escaping plus envelope. */
+const CRUD_MUTATION_MAX_BYTES = 256 * 1024;
 
 /** Reads a JSON body only up to `limit` bytes; null on overflow or invalid JSON (never partial). */
 async function readCappedJson(response: Response, limit: number): Promise<unknown> {
@@ -108,15 +109,21 @@ async function readCappedJson(response: Response, limit: number): Promise<unknow
   if (reader === undefined) return null;
   const chunks: Uint8Array[] = [];
   let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > limit) {
-      await reader.cancel();
-      return null;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > limit) {
+        await reader.cancel().catch(() => undefined);
+        return null;
+      }
+      chunks.push(value);
     }
-    chunks.push(value);
+  } catch {
+    // A mid-body disconnect is a transport failure, never a parsed answer: callers settle
+    // their execution claim from this typed error instead of hanging.
+    throw new ManagerUnreachableError('manager response stream failed', null);
   }
   const bytes = new Uint8Array(size);
   let offset = 0;
@@ -273,26 +280,14 @@ export class InfisicalClient {
   }
 
   /**
-   * Reads the full in-scope CRUD inventory of one environment: every root (`/workloads`,
-   * `/shared`, `/ci`, recursively) plus top-level `/` entries. `/ci/minting` is dropped here
-   * as on every non-minting read. CRUD-only path: capped bodies, `updatedAt` projection, and
-   * no contact with the snapshot entry shape `performRead` seals.
+   * Reads the full in-scope CRUD inventory of one environment: every folder from `/`
+   * recursively (templates outside the canonical roots included), with `/ci/minting`
+   * filtered out as on every non-minting read. A denied or truncated enumeration surfaces
+   * as `unreachable`/`hidden`, never a partial success. CRUD-only path: capped bodies,
+   * `updatedAt` projection, and no contact with the snapshot entry shape `performRead` seals.
    */
   async readAllForCrud(environmentSlug: string): Promise<CrudFolderRead> {
-    const entries: CrudEntry[] = [];
-    let hidden = 0;
-    for (const [folder, recursive] of [
-      ['/workloads', true],
-      ['/shared', true],
-      ['/ci', true],
-      ['/', false],
-    ] as const) {
-      const read = await this.performCrudRead(folder, recursive, environmentSlug, true);
-      if (read.status !== 'fresh') return read;
-      entries.push(...read.entries);
-      hidden += read.hidden;
-    }
-    return { status: 'fresh', entries, hidden };
+    return this.performCrudRead('/', true, environmentSlug, true);
   }
 
   /** Reads one folder's own rows (no recursion) for a single-target CRUD route. */
@@ -302,27 +297,18 @@ export class InfisicalClient {
 
   /** Metadata-only inventory: values are never fetched (`viewSecretValue=false`). */
   async listMetadataForCrud(environmentSlug: string): Promise<CrudMetadataRead> {
-    const secrets: CrudMetadata[] = [];
-    let hidden = 0;
-    for (const [folder, recursive] of [
-      ['/workloads', true],
-      ['/shared', true],
-      ['/ci', true],
-      ['/', false],
-    ] as const) {
-      const read = await this.performCrudRead(folder, recursive, environmentSlug, false);
-      if (read.status !== 'fresh') return read;
-      hidden += read.hidden;
-      for (const entry of read.entries) {
-        secrets.push({
-          folder: entry.path,
-          key: entry.name,
-          version: entry.version,
-          updatedAt: entry.updatedAt,
-        });
-      }
-    }
-    return { status: 'fresh', secrets, hidden };
+    const read = await this.performCrudRead('/', true, environmentSlug, false);
+    if (read.status !== 'fresh') return read;
+    return {
+      status: 'fresh',
+      secrets: read.entries.map(entry => ({
+        folder: entry.path,
+        key: entry.name,
+        version: entry.version,
+        updatedAt: entry.updatedAt,
+      })),
+      hidden: read.hidden,
+    };
   }
 
   private async performCrudRead(
@@ -367,6 +353,12 @@ export class InfisicalClient {
         if (secret.secretValueHidden === true) {
           hidden += 1;
           if (viewValues) continue;
+        }
+        if (viewValues && secret.secretValue === undefined) {
+          // Asked for plaintext and got none without a hidden marker: visibility is
+          // incomplete, never an empty-string secret.
+          hidden += 1;
+          continue;
         }
         entries.push({
           path,

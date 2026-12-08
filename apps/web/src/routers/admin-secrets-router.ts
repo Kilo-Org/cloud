@@ -45,10 +45,11 @@ import {
 
 async function call(
   path: SecretCrudPath,
-  body: Record<string, unknown>
+  body: Record<string, unknown>,
+  options?: { approval?: boolean; timeoutMs?: number }
 ): Promise<SecretCrudResult> {
   try {
-    return await callStsSecretCrud(path, body);
+    return await callStsSecretCrud(path, body, options);
   } catch (error) {
     if (error instanceof StsStaffStepUpRequiredError) {
       throw new TRPCError({ code: 'FORBIDDEN', message: 'uts_step_up_required' });
@@ -82,11 +83,11 @@ async function approveOrReject(
   path: typeof STS_SECRET_CRUD_APPROVE_PATH | typeof STS_SECRET_CRUD_REJECT_PATH,
   input: { requestId: string }
 ): Promise<SecretCrudResult> {
-  const challenge = await call(STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH, input);
+  const challenge = await call(STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH, input, { approval: true });
   if (challenge.status !== 'ok' || challenge.approvalNonce === undefined) {
     throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'unavailable' });
   }
-  return call(path, { ...input, approvalNonce: challenge.approvalNonce });
+  return call(path, { ...input, approvalNonce: challenge.approvalNonce }, { approval: true });
 }
 
 const TargetInput = z.strictObject({ folder: SecretFolderSchema, key: SecretKeySchema });
@@ -237,7 +238,8 @@ export const adminSecretsRouter = createTRPCRouter({
     .meta({ adminAudit: { kind: 'handler', actions: ['secret_change.executed'] } })
     .input(RequestIdInput)
     .mutation(async ({ input, ctx }) => {
-      const result = await call(STS_SECRET_CRUD_EXECUTE_DELETE_PATH, input);
+      // STS bounds the whole delete (inventory read + Axiom + Infisical) well inside this.
+      const result = await call(STS_SECRET_CRUD_EXECUTE_DELETE_PATH, input, { timeoutMs: 35_000 });
       if (result.status !== 'ok' || result.request === undefined) {
         throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'unavailable' });
       }

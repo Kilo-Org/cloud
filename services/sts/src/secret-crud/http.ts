@@ -139,6 +139,8 @@ export async function handleSecretCrudRequest(params: {
     superAdmins: config.secretCrudSuperAdmins,
     staff: config.secretCrudStaff,
     axiomToken: config.axiomQueryToken,
+    axiomEdgeUrl: config.axiomEdgeUrl,
+    stsEnvironment: config.environment,
   });
   return json(result);
 }

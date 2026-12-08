@@ -2,6 +2,7 @@ import 'server-only';
 import {
   STS_ISSUERS,
   STS_SECRET_CRUD,
+  STS_SECRET_CRUD_APPROVE,
   SecretCrudResultSchema,
   UTS_STAFF_AUTHORIZATION_HEADER,
   type SecretCrudPath,
@@ -45,13 +46,17 @@ export class StsStaffStepUpRequiredError extends Error {
   }
 }
 
-async function utsStaffToken(): Promise<string> {
+async function utsStaffToken(approval: boolean): Promise<string> {
   const auth = await getUserFromAuth({ adminOnly: true });
   const handle = auth.utsBrowserSession?.handle;
   if (handle === undefined) throw new StsStaffStepUpRequiredError();
   const setup = browserSessionSetup(undefined, undefined, 'existing');
   if (setup === null) throw new StsSecretCrudError({ status: 'not_configured' });
-  const minted = await setup.client.mintAccountToken(handle, { scope: STS_SECRET_CRUD.scope });
+  // Approval decisions mint the step-up-gated scope: UTS itself refuses it without a
+  // fresh passkey ceremony on the session, so the token STS receives is issuer-gated.
+  const minted = await setup.client.mintAccountToken(handle, {
+    scope: approval ? STS_SECRET_CRUD_APPROVE.scope : STS_SECRET_CRUD.scope,
+  });
   if (minted.kind === 'invalid_session') throw new StsStaffStepUpRequiredError();
   if (minted.kind !== 'ok') {
     throw new StsSecretCrudError(
@@ -65,7 +70,8 @@ async function utsStaffToken(): Promise<string> {
 
 export async function callStsSecretCrud(
   path: SecretCrudPath,
-  body: Record<string, unknown>
+  body: Record<string, unknown>,
+  options: { approval?: boolean; timeoutMs?: number } = {}
 ): Promise<SecretCrudResult> {
   const localIssuer = localStsIssuer();
   const issuer = localIssuer ?? STS_ISSUERS.production;
@@ -76,7 +82,7 @@ export async function callStsSecretCrud(
       localIssuer === null
         ? await stsServiceToken('production', STS_SECRET_CRUD)
         : await stsServiceTokenFrom(localIssuer, STS_SECRET_CRUD);
-    staffToken = await utsStaffToken();
+    staffToken = await utsStaffToken(options.approval === true);
   } catch (error) {
     if (error instanceof StsSecretCrudError || error instanceof StsStaffStepUpRequiredError) {
       throw error;
@@ -94,7 +100,7 @@ export async function callStsSecretCrud(
         'content-type': 'application/json',
       },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.timeout(options.timeoutMs ?? 20_000),
     });
   } catch {
     throw new StsSecretCrudError({ status: 'unavailable', retryAfterSeconds: 30 });

@@ -19,6 +19,14 @@ import { z } from 'zod';
 
 export const STS_SECRET_CRUD = { audience: 'sts', scope: 'sts:secret-crud' } as const;
 
+/**
+ * The UTS-issued staff scope for approval decisions: registered in `@kilocode/uts-contracts`
+ * with `stepUp: true`, so UTS itself refuses the mint without a fresh passkey ceremony on
+ * the staff browser session. STS requires this scope (not the base scope) on
+ * challenge/approve/reject, on top of its own nonce + spent-`jti` binding.
+ */
+export const STS_SECRET_CRUD_APPROVE = { audience: 'sts', scope: 'sts:secret-crud.approve' } as const;
+
 /** Header carrying the staff member's UTS access token (`Bearer <token>`). */
 export const UTS_STAFF_AUTHORIZATION_HEADER = 'x-uts-staff-authorization';
 
@@ -175,7 +183,9 @@ export const SecretCrudSubmitRequestSchema = z.strictObject({
   reasonCode: SecretChangeReasonCodeSchema,
   ticketRef: TicketRefSchema,
 });
-export const SecretCrudListRequestsRequestSchema = z.strictObject({});
+export const SecretCrudListRequestsRequestSchema = z.strictObject({
+  activeCursor: z.string().min(1).max(200).optional(),
+});
 export const SecretCrudApprovalChallengeRequestSchema = z.strictObject({
   requestId: z.uuid(),
 });
@@ -259,15 +269,17 @@ export const SecretCrudResultSchema = z.discriminatedUnion('status', [
     entries: z.array(z.strictObject({ key: z.string(), value: z.string() })).optional(),
     slotToken: z.string().optional(),
     approvalNonce: z.string().optional(),
+    activeHasMore: z.boolean().optional(),
+    activeCursor: z.string().nullable().optional(),
     version: z.number().int().nonnegative().optional(),
-    duplicateOfShared: z.string().nullable().optional(),
+    duplicateOfShared: z.boolean().optional(),
     /** True when this second approval fully approved the request. */
     fullyApproved: z.boolean().optional(),
   }),
   z.strictObject({
     status: z.literal('refused'),
     reason: z.enum(SECRET_CRUD_REFUSAL_REASONS),
-    duplicateOfShared: z.string().nullable().optional(),
+    duplicateOfShared: z.boolean().optional(),
   }),
   z.strictObject({ status: z.literal('not_configured') }),
   z.strictObject({ status: z.literal('identity_rejected') }),

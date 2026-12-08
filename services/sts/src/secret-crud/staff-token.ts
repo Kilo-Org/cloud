@@ -1,4 +1,8 @@
-import { APPROVER_STEP_UP_MAX_AGE_SECONDS, STS_SECRET_CRUD } from '@kilocode/sts-contracts';
+import {
+  APPROVER_STEP_UP_MAX_AGE_SECONDS,
+  STS_SECRET_CRUD,
+  STS_SECRET_CRUD_APPROVE,
+} from '@kilocode/sts-contracts';
 import { httpJwksSource } from '@kilocode/verify';
 import { createLocalJWKSet, jwtVerify, type JWTPayload, type JWTVerifyGetKey } from 'jose';
 import { z } from 'zod';
@@ -40,7 +44,7 @@ const PASSKEY_AMR: Record<string, true> = {
 const StaffClaimsSchema = z.looseObject({
   sub: z.string().min(1),
   aud: z.literal(STS_SECRET_CRUD.audience),
-  scope: z.literal(STS_SECRET_CRUD.scope),
+  scope: z.enum([STS_SECRET_CRUD.scope, STS_SECRET_CRUD_APPROVE.scope]),
   client_id: z.literal('kilo-web'),
   sid: z.string().min(1),
   jti: z.string().min(1),
@@ -51,6 +55,7 @@ const StaffClaimsSchema = z.looseObject({
 export type StaffIdentity = {
   sub: string;
   jti: string;
+  scope: string;
   authTimeSeconds: number;
   amr: readonly string[];
 };
@@ -112,6 +117,7 @@ export async function verifyStaffTokenWith(
     staff: {
       sub: claims.data.sub,
       jti: claims.data.jti,
+      scope: claims.data.scope,
       authTimeSeconds: claims.data.auth_time,
       amr: claims.data.amr,
     },

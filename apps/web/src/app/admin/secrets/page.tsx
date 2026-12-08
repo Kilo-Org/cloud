@@ -8,6 +8,7 @@ import { BreadcrumbItem, BreadcrumbPage } from '@/components/ui/breadcrumb';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useTRPC } from '@/lib/trpc/utils';
+import { dotenvLine } from '@/lib/admin-secrets/dotenv';
 
 type EnvTab = 'dev' | 'production';
 
@@ -120,18 +121,6 @@ function MaskedSecretTextarea(props: {
   );
 }
 
-/** One dotenv-safe `KEY=value` line: bare when safe, double-quoted with escapes otherwise. */
-function dotenvLine(key: string, value: string): string {
-  if (/^[A-Za-z0-9_./:@%+-]*$/.test(value)) return `${key}=${value}`;
-  const escaped = value
-    .replaceAll('\\', '\\\\')
-    .replaceAll('"', '\\"')
-    .replaceAll('$', '\\$')
-    .replaceAll('`', '\\`')
-    .replace(/\r\n|\r|\n/g, '\\n');
-  return `${key}="${escaped}"`;
-}
-
 function DevTab({ onChanged }: { onChanged: () => void }) {
   const trpc = useTRPC();
   const [folder, setFolder] = useState('/workloads/web');
@@ -170,9 +159,22 @@ function DevTab({ onChanged }: { onChanged: () => void }) {
 
   const exportSecrets = useMutation(
     trpc.admin.secrets.devExport.mutationOptions({
-      onSuccess: data =>
-        setExported(data.entries.map(entry => dotenvLine(entry.key, entry.value)).join('\n')),
-      onError: error => toast.error(errorMessage(error)),
+      onSuccess: data => {
+        const lines: string[] = [];
+        const skipped: string[] = [];
+        for (const entry of data.entries) {
+          const line = dotenvLine(entry.key, entry.value);
+          if (line === null) skipped.push(entry.key);
+          else lines.push(line);
+        }
+        setExported(
+          [...lines, ...skipped.map(k => `# SKIPPED (unrepresentable value): ${k}`)].join('\n')
+        );
+      },
+      onError: error => {
+        toast.error(`${errorMessage(error)} — request state refreshed; do not retry blindly`);
+        onChanged();
+      },
     })
   );
 
@@ -342,7 +344,13 @@ function ProdTab({ onChanged }: { onChanged: () => void }) {
   );
   const reject = useMutation(trpc.admin.secrets.reject.mutationOptions(onDone('Request rejected')));
   const executeDelete = useMutation(
-    trpc.admin.secrets.executeDelete.mutationOptions(onDone('Delete executed'))
+    trpc.admin.secrets.executeDelete.mutationOptions({
+      ...onDone('Delete executed'),
+      onError: error => {
+        toast.error(`${errorMessage(error)} — request state refreshed; do not retry blindly`);
+        onChanged();
+      },
+    })
   );
   const openSlot = useMutation(
     trpc.admin.secrets.openSlot.mutationOptions({
@@ -369,10 +377,16 @@ function ProdTab({ onChanged }: { onChanged: () => void }) {
   const secrets = list.data?.secrets ?? [];
   const allRequests = requests.data?.requests ?? [];
   const pending = allRequests.filter(
-    r => r.status === 'pending_approvals' || r.status === 'approved_awaiting_write'
+    r =>
+      r.status === 'pending_approvals' ||
+      r.status === 'approved_awaiting_write' ||
+      r.status === 'executing'
   );
   const history = allRequests.filter(
-    r => r.status !== 'pending_approvals' && r.status !== 'approved_awaiting_write'
+    r =>
+      r.status !== 'pending_approvals' &&
+      r.status !== 'approved_awaiting_write' &&
+      r.status !== 'executing'
   );
 
   return (

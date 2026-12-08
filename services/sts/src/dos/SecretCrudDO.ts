@@ -89,6 +89,15 @@ function fromStored(row: StoredRow): SecretChangeRow {
 
 const ACTIVE_STATUSES = `('pending_approvals', 'approved_awaiting_write', 'executing')`;
 
+function parseCursor(cursor: string | undefined): { createdAt: number; id: string } | null {
+  if (cursor === undefined) return null;
+  const split = cursor.indexOf(':');
+  if (split <= 0) return null;
+  const createdAt = Number(cursor.slice(0, split));
+  const id = cursor.slice(split + 1);
+  return Number.isFinite(createdAt) && id.length > 0 ? { createdAt, id } : null;
+}
+
 export class SecretCrudDO extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -235,29 +244,66 @@ export class SecretCrudDO extends DurableObject<Env> {
   }
 
   /**
-   * Active rows are always returned in full, beside the latest history page, so an old
-   * pending request can never fall out of the approval queue behind newer history.
+   * Active rows page separately from history so an old pending request can never fall out
+   * of the approval queue. Stale rows are expired in SQL BEFORE paging, so the page never
+   * spends slots on dead rows; `activeHasMore`/`activeCursor` say when more active rows
+   * remain past this page instead of dropping them silently.
    */
-  list(params: { now: number; limit: number }): SecretChangeRequestView[] {
+  list(params: {
+    now: number;
+    limit: number;
+    activeCursor?: string;
+  }): { requests: SecretChangeRequestView[]; activeHasMore: boolean; activeCursor: string | null } {
+    this.ctx.storage.sql.exec(
+      `UPDATE secret_change_requests SET status = 'expired', slot_token_hash = NULL, updated_at = ?
+       WHERE status = 'approved_awaiting_write' AND slot_expires_at IS NOT NULL AND slot_expires_at <= ?`,
+      params.now,
+      params.now
+    );
+    this.ctx.storage.sql.exec(
+      `UPDATE secret_change_requests SET status = 'failed', slot_token_hash = NULL,
+         failure_code = 'execution_interrupted', updated_at = ?
+       WHERE status = 'executing' AND slot_expires_at IS NOT NULL AND slot_expires_at + ? <= ?`,
+      params.now,
+      15 * 60 * 1000,
+      params.now
+    );
     const read = (sql: string, ...args: (string | number)[]) =>
-      this.ctx.storage.sql
-        .exec<StoredRow>(sql, ...args)
-        .toArray()
-        .map(fromStored);
-    const active = read(
-      `SELECT * FROM secret_change_requests WHERE status IN ${ACTIVE_STATUSES} ORDER BY created_at DESC LIMIT 500`
+      this.ctx.storage.sql.exec<StoredRow>(sql, ...args).toArray().map(fromStored);
+    const cursor = parseCursor(params.activeCursor);
+    const activePage = read(
+      cursor === null
+        ? `SELECT * FROM secret_change_requests WHERE status IN ${ACTIVE_STATUSES}
+           ORDER BY created_at DESC, id DESC LIMIT ?`
+        : `SELECT * FROM secret_change_requests WHERE status IN ${ACTIVE_STATUSES}
+             AND (created_at < ? OR (created_at = ? AND id < ?))
+           ORDER BY created_at DESC, id DESC LIMIT ?`,
+      ...(cursor === null ? [params.limit + 1] : [cursor.createdAt, cursor.createdAt, cursor.id, params.limit + 1])
     );
-    const history = read(
-      `SELECT * FROM secret_change_requests WHERE status NOT IN ${ACTIVE_STATUSES} ORDER BY created_at DESC LIMIT ?`,
-      params.limit
-    );
+    const activeHasMore = activePage.length > params.limit;
+    const active = activeHasMore ? activePage.slice(0, params.limit) : activePage;
+    const lastActive = active[active.length - 1];
+    const history =
+      params.activeCursor === undefined
+        ? read(
+            `SELECT * FROM secret_change_requests WHERE status NOT IN ${ACTIVE_STATUSES} ORDER BY created_at DESC LIMIT ?`,
+            params.limit
+          )
+        : [];
     const byId = new Map<string, SecretChangeRow>();
     for (const row of [...active, ...history]) {
       const current = expireIfStale(row, params.now);
       if (current !== row) this.#save(current);
       byId.set(current.id, current);
     }
-    return [...byId.values()].sort((a, b) => b.createdAt - a.createdAt).map(toView);
+    return {
+      requests: [...byId.values()]
+        .sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id))
+        .map(toView),
+      activeHasMore,
+      activeCursor:
+        activeHasMore && lastActive !== undefined ? `${lastActive.createdAt}:${lastActive.id}` : null,
+    };
   }
 
   /**

@@ -97,19 +97,23 @@ export function referencedByInfisicalValue(
   key: string,
   environmentSlug: string
 ): boolean {
-  const needles = [
-    `\${${environmentSlug}.shared.${key}}`,
-    `.shared.${key}}`,
-    `\${${key}}`,
-    `\${${folder}/${key}}`,
-    `\${${folder}.${key}}`,
-  ];
-  return entries.some(
-    entry =>
-      !(entry.path === folder && entry.name === key) &&
-      entry.value.includes('${') &&
-      needles.some(needle => entry.value.includes(needle))
-  );
+  const slashNeedles = [`\${${key}}`, `\${${folder}/${key}}`, `\${${folder}.${key}}`];
+  for (const entry of entries) {
+    if (entry.path === folder && entry.name === key) continue;
+    if (!entry.value.includes('${')) continue;
+    if (slashNeedles.some(needle => entry.value.includes(needle))) return true;
+    for (const match of entry.value.matchAll(/\$\{([^}]*)\}/g)) {
+      const token = match[1];
+      if (token === key) return true;
+      if (!token.startsWith(`${environmentSlug}.`)) continue;
+      const segments = token.slice(environmentSlug.length + 1).split('.');
+      if (segments.length < 2) continue;
+      const referencedKey = segments[segments.length - 1];
+      const referencedFolder = `/${segments.slice(0, -1).join('/')}`;
+      if (referencedKey === key && referencedFolder === folder) return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -125,17 +129,26 @@ export function checkProductionValue(
   sharedEntries: readonly ManagerEntry[],
   params: { folder: string; key: string; value: string; environmentSlug: string }
 ): GateResult {
-  if (!params.value.includes('${')) return OK;
+  // The owner loads first: a local-only alias key refuses even a plain value (the resolver
+  // serves it only as the approved reference), so rotating it to a plain string is refused.
+  const owner =
+    params.folder === '/shared'
+      ? undefined
+      : folderOwner(productionPolicies(policies), params.folder);
+  const approvedAlias = owner === undefined ? undefined : (owner.aliases ?? {})[params.key];
+  const localOnly = owner?.localOnlySecrets?.includes(params.key) === true;
   const invalid: GateResult = { ok: false, reason: 'invalid_reference_value' };
+  if (!params.value.includes('${')) {
+    return localOnly && approvedAlias !== undefined ? invalid : OK;
+  }
   const prefix = `\${${params.environmentSlug}.shared.`;
   if (!params.value.startsWith(prefix) || !params.value.endsWith('}')) return invalid;
   if (params.folder === '/shared') return invalid;
   const parsed = SecretNameSchema.safeParse(params.value.slice(prefix.length, -1));
   if (!parsed.success) return invalid;
   const target = parsed.data;
-  const owner = folderOwner(productionPolicies(policies), params.folder);
   if (owner === undefined) return invalid;
-  if ((owner.aliases ?? {})[params.key] !== target) return invalid;
+  if (approvedAlias !== target) return invalid;
   const canonical = sharedEntries.some(
     entry => entry.path === '/shared' && entry.name === target && !entry.value.includes('${')
   );

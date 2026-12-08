@@ -111,6 +111,7 @@ import {
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { isBenchmarkBotGrant } from '@kilocode/web-shared/lib/user/benchmark-bot-grant';
+import { reportRetiredNextAuthCookieIgnored } from '@kilocode/web-shared/lib/user/retired-nextauth-cookie';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import {
   isCloudAgentAuthorityHttpPathAllowed,
@@ -227,11 +228,15 @@ async function readSession(
   requestHeaders?: Headers
 ): Promise<Session | null> {
   // A request without a NextAuth cookie is never decoded; where UTS serves browser sessions, the
-  // NextAuth cookie is the retired credential and is never decoded either.
+  // NextAuth cookie is the retired credential and is never decoded either. The second case is
+  // reported once for the request, so a ramp step that retires browsers is visible at the gate.
   if (!acceptsBrowserSessions() || !hasNextAuthSessionCredential(cookieHeader)) {
     return null;
   }
-  if (servesUtsBrowserSignIn()) return null;
+  if (servesUtsBrowserSignIn()) {
+    reportRetiredNextAuthCookieIgnored(requestHeaders ?? (await headers()));
+    return null;
+  }
   const options = await readSessionAuthOptions();
   const selectedOptions = onVerifiedToken
     ? {

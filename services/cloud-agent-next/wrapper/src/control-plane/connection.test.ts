@@ -247,6 +247,7 @@ it('advertises worktree support without changing the strict legacy hello', () =>
       worktreeGit: true,
       transferGrants: true,
       previewTunnel: true,
+      supportsGitSigning: true,
     });
     socket.receive({ type: 'welcome', protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION });
     expect(connection.supportsTransferGrants()).toBe(true);
@@ -1115,6 +1116,7 @@ describe('createControlPlaneConnection', () => {
         worktreeGit: true,
         transferGrants: true,
         previewTunnel: true,
+        supportsGitSigning: true,
       });
       expect(sandbox.authorizations[0]).toBe('Bearer secret-credential');
 

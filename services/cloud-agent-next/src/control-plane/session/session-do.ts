@@ -142,8 +142,13 @@ import {
 } from '../../runtime-credential-proxy-rpc.js';
 import {
   backingTokenGrantScope,
+  isUtsRuntimeHandle,
+  matchesRuntimeProxyGrantHandle,
   RUNTIME_PROXY_GRANT_KEY,
+  runtimeProxyClaimsMatchFence,
   runtimeProxyGrantSchema,
+  verifyRuntimeCredentialProxyHandle,
+  verifyRuntimeCredentialProxyHandleWithSecret,
 } from '../../runtime-credential-proxy.js';
 import {
   admitSandboxGrant,
@@ -443,6 +448,7 @@ import {
 import type {
   ControlRuntimeCredentialProxyFence,
   ControlRuntimeCredentialProxyFenceScope,
+  GitCommitSigningAuthorization,
 } from '../sandbox/sandbox-do.js';
 import type { ScopeGrantView } from '../sandbox/scope-view.js';
 import {
@@ -722,6 +728,16 @@ export type ControlPlaneSessionMetadataSummary = {
   currentMessage: { messageId: string; state: 'accepted' | 'queued' } | null;
 };
 
+/** One session-level personal commit-signing decision for the facade route. */
+export type SessionGitCommitSigningAuthorization =
+  | GitCommitSigningAuthorization
+  | {
+      type: 'denied';
+      reason: 'handle_invalid' | 'runtime_binding_changed';
+      sandboxId?: string;
+    }
+  | { type: 'unavailable' };
+
 /**
  * Session DO -> Sandbox DO (spec §10). Resolved from the production
  * `SANDBOX_CONTROL` binding; tests may inject a fake through `sandboxPeerFor`.
@@ -750,6 +766,12 @@ export type ControlPlaneSandboxPeer = SharedWorktreeChangesPeer & {
     originProof?: string;
     purpose?: 'presence-runner';
   }): Promise<ControlRuntimeCredentialProxyFenceScope | null>;
+  /** Admits one personal commit-signing attempt behind the strict origin gate. */
+  authorizeGitCommitSigning(input: {
+    sessionId: string;
+    fence: ControlRuntimeCredentialProxyFence;
+    originProof?: string;
+  }): Promise<GitCommitSigningAuthorization>;
   /**
    * Asks the Sandbox DO to serve the handle on behalf of a surviving member of
    * the scope when this Session DO cannot resolve it locally.
@@ -2439,6 +2461,106 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       organizationId: credential.organizationId,
       verifiedAllocationId: credential.verifiedAllocationId,
     };
+  }
+
+  /**
+   * Authorizes one personal commit-signing attempt for a handle the Worker
+   * facade already verified. The handle must match this session's persisted
+   * runtime grant, and the Sandbox DO must still see a live binding for the
+   * routed session; that DO then applies its strict origin, wrapper, workspace
+   * unanimity and daily quota gates.
+   */
+  async authorizeGitCommitSigning(
+    handle: string,
+    originProof?: string
+  ): Promise<SessionGitCommitSigningAuthorization> {
+    await this.initialized;
+    const metadata = await this.getMetadata();
+    const sandboxId = metadata?.workspace?.sandboxId;
+    const kiloSessionId = metadata?.auth.kiloSessionId;
+    const directory = this.registration?.spec.directory ?? metadata?.workspace?.workspacePath;
+    if (
+      metadata === null ||
+      sandboxId === undefined ||
+      kiloSessionId === undefined ||
+      directory === undefined
+    ) {
+      return {
+        type: 'denied',
+        reason: 'handle_invalid',
+        ...(sandboxId === undefined ? {} : { sandboxId }),
+      };
+    }
+    const secret = await readCloudAgentNextSecret(this.env, 'NEXTAUTH_SECRET', this.ctx).catch(
+      () => null
+    );
+    const issuer = await this.runtimeHandleIssuer();
+    const claims =
+      issuer === 'uts'
+        ? isUtsRuntimeHandle(handle)
+          ? await verifyRuntimeCredentialProxyHandle(this.env, handle, this.ctx)
+          : verifyRuntimeCredentialProxyHandleWithSecret(secret, handle)
+        : verifyRuntimeCredentialProxyHandleWithSecret(secret, handle);
+    const stored = runtimeProxyGrantSchema.safeParse(
+      this.ctx.storage.get<unknown>(RUNTIME_PROXY_GRANT_KEY)
+    );
+    if (
+      secret === null ||
+      claims === null ||
+      !('sessionId' in claims) ||
+      claims.sessionId !== this.sessionId ||
+      claims.userId !== metadata.identity.userId ||
+      claims.kiloSessionId !== kiloSessionId ||
+      !stored.success ||
+      !matchesRuntimeProxyGrantHandle(stored.data, claims)
+    ) {
+      return { type: 'denied', reason: 'handle_invalid', sandboxId };
+    }
+    if (this.sandboxPeerFor(sandboxId) === null) return { type: 'unavailable' };
+    let fence: Awaited<ReturnType<typeof readRuntimeProxyFence>>;
+    try {
+      fence = await readRuntimeProxyFence({
+        getPeer: () => this.sandboxPeerFor(sandboxId),
+        request: {
+          ownerId: metadata.identity.userId,
+          sessionId: metadata.identity.sessionId,
+          kiloSessionId,
+          directory,
+          handle,
+          ...(originProof === undefined ? {} : { originProof }),
+        },
+        correlation: {
+          sessionId: metadata.identity.sessionId,
+          kiloSessionId,
+          sandboxId,
+        },
+      });
+    } catch (error) {
+      return classifyRuntimeProxyFenceError(error) === 'deny'
+        ? { type: 'denied', reason: 'runtime_binding_changed', sandboxId }
+        : { type: 'unavailable' };
+    }
+    if (fence === null) return { type: 'denied', reason: 'runtime_binding_changed', sandboxId };
+    // A UTS handle names the connection it was minted for; a reconnect before
+    // this call makes it stale. A Worker-signed handle keeps its grant binding.
+    if ('fence' in claims && !runtimeProxyClaimsMatchFence(claims, fence.fence)) {
+      return { type: 'denied', reason: 'runtime_binding_changed', sandboxId };
+    }
+    const peer = this.sandboxPeerFor(sandboxId);
+    if (peer === null) return { type: 'unavailable' };
+    try {
+      return await withTimeout(
+        peer.authorizeGitCommitSigning({
+          sessionId: this.sessionId,
+          fence: fence.fence,
+          ...(originProof === undefined ? {} : { originProof }),
+        }),
+        this.sessionTimers().scopeResolutionMs,
+        'Personal commit signing authorization timed out'
+      );
+    } catch {
+      return { type: 'unavailable' };
+    }
   }
 
   private async resolveRuntimeProxyGrant(

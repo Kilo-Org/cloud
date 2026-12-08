@@ -503,6 +503,7 @@ export function createControlPlaneConnection(
           worktreeGit: true,
           transferGrants: true,
           previewTunnel: true,
+          supportsGitSigning: true,
         })
       )
         return;

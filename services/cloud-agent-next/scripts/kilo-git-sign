@@ -1,0 +1,177 @@
+#!/usr/bin/env node
+
+/**
+ * The `gpg.ssh.program` shim for personal commit signing.
+ *
+ * Git signs `git commit` objects by running this program as
+ * `kilo-git-sign -Y sign -n git -f <key> [-U] <payload>`. The private key lives
+ * in the token service, never in the sandbox, so the shim posts the raw commit
+ * bytes to the Worker facade and writes the returned SSHSIG armor beside the
+ * payload. Any other invocation (`-Y verify`, `-Y find-principals`, `-l`)
+ * belongs to the real `ssh-keygen` and is delegated unchanged.
+ *
+ * Zero dependencies beyond Node 24 built-ins. It reads `KILO_GIT_SIGN_URL` and
+ * the runtime's existing `KILOCODE_TOKEN` from the environment so no bearer is
+ * ever written into the workspace HOME.
+ */
+
+import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const DENIAL_MARKER = 'kilo-git-sign:';
+const MAX_SIGNATURE_BYTES = 8 * 1024;
+const SIGN_TIMEOUT_MS = 15_000;
+const SIGNATURE_BEGIN = '-----BEGIN SSH SIGNATURE-----';
+const SIGNATURE_END = '-----END SSH SIGNATURE-----';
+
+function fail(reason) {
+  process.stderr.write(`${DENIAL_MARKER} ${reason}\n`);
+  process.exit(1);
+}
+
+function delegate(argv) {
+  try {
+    execFileSync('ssh-keygen', argv, { stdio: 'inherit' });
+  } catch (error) {
+    const status = error && typeof error.status === 'number' ? error.status : 1;
+    process.exit(status === 0 ? 1 : status);
+  }
+}
+
+/**
+ * Reads the signing arguments Git passed. Returns null when this is not a
+ * signing invocation; throws a reason string for a signing form it will not
+ * handle, so an unsupported option can never silently reach `ssh-keygen`.
+ */
+function parseSignArguments(argv) {
+  let isSign = false;
+  let namespace;
+  let keyFile;
+  let userProvidedKey = false;
+  const payloads = [];
+  for (let index = 0; index < argv.length; index += 1) {
+    const argument = argv[index];
+    if (argument === '-Y') {
+      const value = argv[index + 1];
+      if (value !== 'sign') return null;
+      isSign = true;
+      index += 1;
+      continue;
+    }
+    if (argument === '-n') {
+      namespace = argv[index + 1];
+      index += 1;
+      continue;
+    }
+    if (argument === '-f') {
+      keyFile = argv[index + 1];
+      index += 1;
+      continue;
+    }
+    if (argument === '-U') {
+      userProvidedKey = true;
+      continue;
+    }
+    if (argument.startsWith('-')) throw 'unsupported signing option';
+    payloads.push(argument);
+  }
+  if (!isSign) return null;
+  if (namespace !== 'git') throw 'unsupported signing namespace';
+  if (!keyFile) throw 'missing signing key';
+  if (payloads.length !== 1) throw 'unexpected signing arguments';
+  // `-U` is the form Git uses for a literal `key::` signing key. Accepting both
+  // forms keeps the shim independent of Git's config representation.
+  void userProvidedKey;
+  return { payload: payloads[0] };
+}
+
+async function requestSignature(url, token, payloadBytes) {
+  let response;
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      redirect: 'error',
+      signal: AbortSignal.timeout(SIGN_TIMEOUT_MS),
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/octet-stream',
+      },
+      body: payloadBytes,
+    });
+  } catch {
+    fail('signing request failed');
+  }
+  if (response.status !== 200) {
+    try {
+      await response.body?.cancel();
+    } catch {}
+    fail(`signing request rejected (${response.status})`);
+  }
+  let signature;
+  try {
+    signature = await response.text();
+  } catch {
+    fail('signing response unreadable');
+  }
+  if (Buffer.byteLength(signature, 'utf8') > MAX_SIGNATURE_BYTES) fail('signature too large');
+  const trimmed = signature.trim();
+  if (!trimmed.startsWith(SIGNATURE_BEGIN) || !trimmed.endsWith(SIGNATURE_END)) {
+    fail('signature response is not SSHSIG armor');
+  }
+  return trimmed;
+}
+
+function writeSignature(payloadPath, signature) {
+  const directory = path.dirname(payloadPath);
+  const temporary = path.join(
+    directory,
+    `.kilo-git-sign-${process.pid}-${crypto.randomUUID()}.tmp`
+  );
+  let descriptor;
+  try {
+    descriptor = fs.openSync(temporary, 'wx', 0o644);
+    fs.writeFileSync(descriptor, `${signature}\n`);
+    fs.closeSync(descriptor);
+    descriptor = undefined;
+    fs.renameSync(temporary, `${payloadPath}.sig`);
+  } catch {
+    if (descriptor !== undefined) {
+      try {
+        fs.closeSync(descriptor);
+      } catch {}
+    }
+    try {
+      fs.unlinkSync(temporary);
+    } catch {}
+    fail('could not write the signature');
+  }
+}
+
+async function main() {
+  const argv = process.argv.slice(2);
+  let signing;
+  try {
+    signing = parseSignArguments(argv);
+  } catch (reason) {
+    fail(reason);
+  }
+  if (signing === null) {
+    delegate(argv);
+    return;
+  }
+  const url = process.env.KILO_GIT_SIGN_URL;
+  const token = process.env.KILOCODE_TOKEN;
+  if (!url || !token) fail('personal commit signing is not configured');
+  let payloadBytes;
+  try {
+    payloadBytes = fs.readFileSync(signing.payload);
+  } catch {
+    fail('commit payload unreadable');
+  }
+  const signature = await requestSignature(url, token, payloadBytes);
+  writeSignature(signing.payload, signature);
+}
+
+main().catch(() => fail('signing failed'));

@@ -339,6 +339,81 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     };
   }
 
+  it('applies the strict personal signing admission gates before any signer call', async () => {
+    const { creator, creatorId, sandbox, origin, directory } = await prepareProxy();
+    const metadata = await creator.getMetadata();
+    const kiloId = metadata?.auth.kiloSessionId;
+    if (!kiloId) throw new Error('missing kilo session id');
+    const fence = await sandbox.getRuntimeCredentialProxyFence({
+      ownerId: USER_ID,
+      sessionId: creatorId,
+      kiloSessionId: kiloId,
+      directory,
+      originProof: origin,
+    });
+    if (fence === null) throw new Error('missing live fence');
+    await runInDurableObject(sandbox, instance => {
+      // The fixture wrapper did not negotiate signing; every other gate is real.
+      const original = instance.readAttachment.bind(instance);
+      Object.assign(instance, {
+        readAttachment: socket => ({ ...original(socket), supportsGitSigning: true }),
+      });
+    });
+
+    // No platform proof: refused even with the rollout allowlist unset.
+    expect(await sandbox.authorizeGitCommitSigning({ sessionId: creatorId, fence })).toMatchObject({
+      type: 'denied',
+      reason: 'origin_unverified',
+    });
+    // A handle from another allocation cannot pass the live binding.
+    expect(
+      await sandbox.authorizeGitCommitSigning({
+        sessionId: creatorId,
+        fence: { ...fence, allocationId: 'allocation-other' },
+        originProof: origin,
+      })
+    ).toMatchObject({ type: 'denied', reason: 'runtime_binding_changed' });
+    // A provider without the origin proof fails closed before the route read.
+    const providerSpy = vi
+      .spyOn(SandboxControlV2.prototype, 'currentProvider')
+      .mockReturnValue('aws-ec2');
+    expect(
+      await sandbox.authorizeGitCommitSigning({
+        sessionId: creatorId,
+        fence,
+        originProof: origin,
+      })
+    ).toMatchObject({ type: 'denied', reason: 'provider_unsupported' });
+    providerSpy.mockRestore();
+    // The verified request reaches the workspace rule: this fixture has no
+    // personal signing grant, so the whole workspace signs nothing.
+    expect(
+      await sandbox.authorizeGitCommitSigning({
+        sessionId: creatorId,
+        fence,
+        originProof: origin,
+      })
+    ).toMatchObject({ type: 'denied', reason: 'workspace_mixed' });
+  });
+
+  it('refuses signing for a wrapper that did not negotiate it', async () => {
+    const { creator, creatorId, sandbox, origin, directory } = await prepareProxy();
+    const metadata = await creator.getMetadata();
+    const kiloId = metadata?.auth.kiloSessionId;
+    if (!kiloId) throw new Error('missing kilo session id');
+    const fence = await sandbox.getRuntimeCredentialProxyFence({
+      ownerId: USER_ID,
+      sessionId: creatorId,
+      kiloSessionId: kiloId,
+      directory,
+      originProof: origin,
+    });
+    if (fence === null) throw new Error('missing live fence');
+    expect(
+      await sandbox.authorizeGitCommitSigning({ sessionId: creatorId, fence, originProof: origin })
+    ).toMatchObject({ type: 'denied', reason: 'wrapper_unsupported' });
+  });
+
   async function prepareSharedProxy() {
     const prepared = await prepareProxy(`worktree_${crypto.randomUUID()}`);
     const { create, wrapper, sharedHandle, directory } = prepared;

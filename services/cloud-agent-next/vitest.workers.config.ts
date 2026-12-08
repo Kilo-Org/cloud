@@ -21,6 +21,18 @@ const GIT_TOKEN_SERVICE_RPC_STUB = `
   }
 `;
 
+// Test worker for the personal commit signing binding. The Worker suite never
+// signs a real commit; it proves admission and error mapping around the binding.
+const GIT_COMMIT_SIGNER_STUB = `
+  import { WorkerEntrypoint } from 'cloudflare:workers';
+
+  export default class extends WorkerEntrypoint {
+    async signGitCommit() {
+      return { success: false, reason: 'signing_unavailable' };
+    }
+  }
+`;
+
 // Integration tests - run in Cloudflare Workers runtime via Miniflare
 // Use cloudflare:test utilities: env, runInDurableObject, createMessageBatch, etc.
 export default defineConfig({
@@ -51,6 +63,7 @@ export default defineConfig({
         },
         serviceBindings: {
           GIT_TOKEN_SERVICE_RPC_TEST: { name: 'git-token-service-rpc-stub' },
+          GIT_COMMIT_SIGNER: { name: 'git-commit-signer-stub' },
         },
         workers: [
           {
@@ -58,6 +71,12 @@ export default defineConfig({
             compatibilityDate: '2026-10-01',
             modules: true,
             script: GIT_TOKEN_SERVICE_RPC_STUB,
+          },
+          {
+            name: 'git-commit-signer-stub',
+            compatibilityDate: '2026-10-01',
+            modules: true,
+            script: GIT_COMMIT_SIGNER_STUB,
           },
         ],
         // Faster queue processing in tests

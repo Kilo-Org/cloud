@@ -5,6 +5,7 @@ import type { WrapperCommitCoAuthor } from '../../src/shared/wrapper-bootstrap.j
 import type { WrapperKiloClient } from './kilo-api.js';
 import { git, getCurrentBranch, hasGitUpstream, logToFile as writeLog } from './utils.js';
 import { createWorktreeGitExecutor, pushFailureReason } from './control/worktree-git-operations.js';
+import { gitSigningEnvironmentActive } from '../../src/shared/runtime-environment.js';
 import { createSecretRedactor } from './redact-output.js';
 import { publishSignedCommit } from './github-signed-commit.js';
 
@@ -16,6 +17,13 @@ const GIT_PUSH_TIMEOUT_MS = 60_000;
 const COMMIT_MESSAGE_TIMEOUT_MS = 30_000;
 const worktreeAutoCommits = new Map<string, Promise<void>>();
 const COMMIT_EVIDENCE_TIMEOUT_MS = 5_000;
+
+/** The shim marks every refusal with this prefix, so a signing failure stays identifiable. */
+const GIT_SIGN_SHIM_DENIAL_MARKER = 'kilo-git-sign:';
+
+function isGitSigningDenial(stderr: string): boolean {
+  return stderr.includes(GIT_SIGN_SHIM_DENIAL_MARKER);
+}
 
 type CommitEvidence = {
   commitHash: string;
@@ -104,6 +112,9 @@ function emitCompleted(
 
 export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommitResult> {
   const { workspacePath, onEvent, kiloClient, messageId, userMessageId, signal, env } = opts;
+  // The environment the wrapper pins for the runtime; personal signing is on
+  // only when it carries the facade endpoint.
+  const personalSigning = gitSigningEnvironmentActive(env ?? process.env);
   let locallyCommitted = false;
   let evidence: CommitEvidence | undefined;
   let pushStatus: PushStatus = 'not_attempted';
@@ -378,9 +389,20 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
       return { success: false, error: msg };
     }
 
-    // Commit — retry with --no-verify if pre-commit hook fails
+    // Commit — retry with --no-verify if a pre-commit hook fails. A definitive
+    // personal signing denial is not retried: skipping hooks cannot sign it.
     logToFile('auto-commit: committing');
     let commitResult = await commit(['commit', '-m', commitMessage]);
+    if (
+      !locallyCommitted &&
+      personalSigning &&
+      isGitSigningDenial(`${commitResult.stderr}\n${commitResult.stdout}`)
+    ) {
+      const msg = `git commit failed: ${redact(commitResult.stderr.trim())}`;
+      logToFile(`auto-commit: personal commit signing denied; ${msg}`);
+      emitCompleted(onEvent, { success: false, message: msg }, messageId);
+      return { success: false, error: msg };
+    }
     if (!locallyCommitted) {
       logToFile('auto-commit: commit failed, retrying with --no-verify');
       commitResult = await commit(['commit', '--no-verify', '-m', commitMessage]);
@@ -399,38 +421,60 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
 
     // Publish. Only Kilo-Org requires signed commits, so only there does the
     // wrapper ask GitHub to create the commit; every other repository keeps the
-    // plain Git push it always had.
+    // plain Git push it always had. A personally signed commit is already
+    // signed locally, so the GraphQL replay would replace it with an unsigned
+    // commit; it is pushed directly instead.
     pushStatus = 'unknown';
-    const publication = await publishSignedCommit({
-      workspacePath,
-      branch,
-      trackingUpstream,
-      ...(env === undefined ? {} : { env }),
-      ...(signal === undefined ? {} : { signal }),
-      log: logToFile,
-    });
-    if (publication.kind === 'committed') {
-      logToFile(`auto-commit: published signed commit ${publication.commitOid}`);
-      await adoptPublishedCommit(publication.commitOid, publication.commitMessage);
-      await rememberPushedRemote(branch, trackingUpstream);
-      logToFile('auto-commit: push command completed');
-      logToFile('auto-commit: completed successfully');
-      return completeLocalCommit('Changes committed; push command completed');
-    }
-    if (publication.kind === 'not_required') {
-      logToFile('auto-commit: repository does not require signed commits; pushing with git');
+    if (personalSigning) {
+      if (trackingUpstream) {
+        const upstream = await git(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], {
+          cwd: workspacePath,
+          ...(env ? { env, inheritEnv: false } : {}),
+          timeoutMs: GIT_LOCAL_TIMEOUT_MS,
+          signal,
+        });
+        const upstreamName = upstream.exitCode === 0 ? upstream.stdout.trim() : '';
+        if (!upstreamName.startsWith('origin/')) {
+          const msg =
+            'Changes committed (push failed: the branch tracks a remote other than origin)';
+          logToFile(`auto-commit: ${msg}`);
+          pushStatus = 'failed';
+          return completeLocalCommit(msg);
+        }
+      }
+      logToFile('auto-commit: personal signing is active; pushing the signed commit');
     } else {
-      // Kilo-Org blocks an unsigned commit, so a Git push would only produce a
-      // rejection loop. Report the failure and keep the local commit.
-      const publicationError = redact(publication.reason);
-      logToFile(`auto-commit: signed commit unavailable: ${publicationError}`);
-      pushStatus = publication.kind === 'failed' && publication.unknown ? 'unknown' : 'failed';
-      return completeLocalCommit(
-        `Changes committed (push failed: ${publicationError})`,
-        publication.kind === 'failed' && publication.remoteBranchChanged
-          ? 'remote_branch_changed'
-          : undefined
-      );
+      const publication = await publishSignedCommit({
+        workspacePath,
+        branch,
+        trackingUpstream,
+        ...(env === undefined ? {} : { env }),
+        ...(signal === undefined ? {} : { signal }),
+        log: logToFile,
+      });
+      if (publication.kind === 'committed') {
+        logToFile(`auto-commit: published signed commit ${publication.commitOid}`);
+        await adoptPublishedCommit(publication.commitOid, publication.commitMessage);
+        await rememberPushedRemote(branch, trackingUpstream);
+        logToFile('auto-commit: push command completed');
+        logToFile('auto-commit: completed successfully');
+        return completeLocalCommit('Changes committed; push command completed');
+      }
+      if (publication.kind === 'not_required') {
+        logToFile('auto-commit: repository does not require signed commits; pushing with git');
+      } else {
+        // Kilo-Org blocks an unsigned commit, so a Git push would only produce a
+        // rejection loop. Report the failure and keep the local commit.
+        const publicationError = redact(publication.reason);
+        logToFile(`auto-commit: signed commit unavailable: ${publicationError}`);
+        pushStatus = publication.kind === 'failed' && publication.unknown ? 'unknown' : 'failed';
+        return completeLocalCommit(
+          `Changes committed (push failed: ${publicationError})`,
+          publication.kind === 'failed' && publication.remoteBranchChanged
+            ? 'remote_branch_changed'
+            : undefined
+        );
+      }
     }
 
     // Push

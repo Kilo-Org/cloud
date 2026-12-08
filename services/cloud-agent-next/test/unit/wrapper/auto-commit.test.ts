@@ -1364,3 +1364,83 @@ describe('runAutoCommit', () => {
     expect(events.at(-1)?.data.message).toContain('submodule');
   });
 });
+
+describe('runAutoCommit with personal commit signing', () => {
+  const signingEnv = { KILO_GIT_SIGN_URL: 'https://worker.example.com/api/git-sign' };
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    mockHasGitUpstream.mockResolvedValue(true);
+    mockGetCurrentBranch.mockResolvedValue('feature/signed');
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('does not retry a definitive signing denial with --no-verify', async () => {
+    mockGit.mockImplementation(async args => {
+      if (args[0] === 'status') return ok(' M file.ts');
+      if (args[0] === 'commit')
+        return {
+          ...ok(),
+          exitCode: 1,
+          stderr: 'error: kilo-git-sign: signing request rejected (403)',
+        };
+      if (args.includes('reflog')) return raw('');
+      return ok();
+    });
+
+    const { opts, events } = createOpts({ env: signingEnv });
+    const result = await runAutoCommit(opts);
+
+    const commits = mockGit.mock.calls.filter(([args]) => args[0] === 'commit');
+    expect(commits).toHaveLength(1);
+    expect(commits[0]?.[0]).not.toContain('--no-verify');
+    expect(result.success).toBe(false);
+    expect(events.at(-1)?.data.message).toContain('kilo-git-sign:');
+  });
+
+  it('pushes the locally signed commit without GraphQL replay', async () => {
+    mockGit.mockImplementation(async args => {
+      if (args[0] === 'status') return ok(' M file.ts');
+      if (args[0] === 'commit') return ok();
+      if (args.includes('reflog')) return raw(`${commitHash}\n`);
+      if (args.includes('cat-file')) return commitObject('test commit');
+      if (args.includes('rev-parse') && args.at(-1) === '@{u}')
+        return ok('origin/feature/signed\n');
+      return ok();
+    });
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const { opts, events } = createOpts({ env: signingEnv });
+    expect(await runAutoCommit(opts)).toEqual({ success: true });
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(mockGit.mock.calls.some(([args]) => args[0] === 'push')).toBe(true);
+    expect(events.at(-1)?.data).toMatchObject({
+      success: true,
+      message: 'Changes committed; push command completed',
+    });
+  });
+
+  it('keeps the non-origin upstream protection when skipping the replay', async () => {
+    mockGit.mockImplementation(async args => {
+      if (args[0] === 'status') return ok(' M file.ts');
+      if (args[0] === 'commit') return ok();
+      if (args.includes('reflog')) return raw(`${commitHash}\n`);
+      if (args.includes('cat-file')) return commitObject('test commit');
+      if (args.includes('rev-parse') && args.at(-1) === '@{u}')
+        return ok('backup/feature/signed\n');
+      return ok();
+    });
+
+    const { opts, events } = createOpts({ env: signingEnv });
+    expect(await runAutoCommit(opts)).toEqual({ success: true });
+
+    expect(mockGit.mock.calls.some(([args]) => args[0] === 'push')).toBe(false);
+    expect(events.at(-1)?.data).toMatchObject({ success: true, pushStatus: 'failed' });
+    expect(events.at(-1)?.data.message).toContain('remote other than origin');
+  });
+});

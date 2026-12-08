@@ -469,6 +469,13 @@ export function runtimeCredentialProxyFacadeBaseUrl(workerUrl: string): string |
   }
 }
 
+/** Where the sandbox posts commit bytes for personal signing, or null without a facade. */
+export function gitCommitSigningFacadeUrl(workerUrl: string | undefined): string | null {
+  if (!workerUrl) return null;
+  const facade = runtimeCredentialProxyFacadeBaseUrl(workerUrl);
+  return facade === null ? null : `${facade}/api/git-sign`;
+}
+
 function hasUnsafeFacadePathEncoding(value: string): boolean {
   let decoded = value;
   for (let depth = 0; depth < 8; depth++) {

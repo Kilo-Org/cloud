@@ -686,6 +686,28 @@ describe('ContainersOutbound runtime proxy origin', () => {
       expect(await forwardedHeader(url)).toBeNull();
     }
   );
+
+  it('stamps the proof on the personal commit signing route', async () => {
+    const expected = await runtimeProxyOriginProof(env, 'container-1');
+    expect(await forwardedHeader('https://control.example.com/api/git-sign')).toBe(expected);
+  });
+
+  it('stamps the proof on a prefixed deployment facade', async () => {
+    const prefixed = {
+      ...env,
+      WORKER_URL: 'https://control.example.com/preview/kilo',
+    } as Partial<ContainersOutboundEnv>;
+    await outbound({ containerId: 'container-1' }, prefixed).fetch(
+      new Request('https://control.example.com/preview/kilo/api/git-sign', {
+        method: 'POST',
+        headers: { [RUNTIME_PROXY_ORIGIN_HEADER]: 'forged' },
+      })
+    );
+    const proof = vi
+      .mocked(handleManagedScmOutbound)
+      .mock.calls[0]?.[0].headers.get(RUNTIME_PROXY_ORIGIN_HEADER);
+    expect(proof).toBe(await runtimeProxyOriginProof(prefixed, 'container-1'));
+  });
 });
 
 describe('ContainersOutbound WebSocket diagnostics', () => {

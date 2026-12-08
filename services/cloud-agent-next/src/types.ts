@@ -216,6 +216,27 @@ export type GitAuthorConfig = {
   email: string;
 };
 
+/**
+ * The personal commit-signing identity a GitHub session capability may carry.
+ * The private key stays in `git-token-service`; this is the verified public half.
+ */
+export type GitHubCommitSigningGrant = {
+  authorizationId: string;
+  connectionGeneration: string;
+  signingKeyVersion: number;
+  publicKey: string;
+  email: string;
+};
+
+/** The dedicated `GitCommitSigningRPCEntrypoint` of `git-token-service`. */
+export type GitCommitSigner = {
+  signGitCommit(params: {
+    capability: string;
+    outboundContainerId: string;
+    commitBytes: Uint8Array;
+  }): Promise<{ success: true; signature: string } | { success: false; reason: string }>;
+};
+
 type ManagedGitHubAuthParams = {
   accessPurpose?: 'workflow' | 'agent';
   githubRepo: string;
@@ -255,6 +276,7 @@ type IssueGitHubSessionCapabilityResult =
       source: 'user' | 'installation';
       gitAuthor: GitAuthorConfig;
       commitCoAuthor?: GitAuthorConfig;
+      gitSigning?: GitHubCommitSigningGrant;
       fallbackReason?: ManagedGitHubFallbackReason;
     }
   | {
@@ -618,6 +640,11 @@ export type Env = {
   CLOUD_AGENT_REPORT_QUEUE: Queue<CloudAgentQueueReport>;
   /** Service binding for centralized git token generation */
   GIT_TOKEN_SERVICE: GitTokenService;
+  /**
+   * Dedicated personal commit-signing entrypoint. The caller supplies only the
+   * sealed capability, the container id and the raw commit bytes.
+   */
+  GIT_COMMIT_SIGNER: GitCommitSigner;
   /** Service binding for dispatching push notifications */
   NOTIFICATIONS: NotificationsBinding;
   /** GitHub Lite App slug for git commit attribution (e.g., 'kiloconnect-lite') */

@@ -60,6 +60,9 @@ export async function fetchWithBackoff(
         );
         return response;
       }
+      // The retry replaces this response: release its body now so a streamed egress response frees
+      // its shared caller slot instead of holding it until GC.
+      void response.body?.cancel().catch(() => {});
     } catch (err) {
       if (hasElapsed()) {
         if (requestErrorMessage !== undefined) {

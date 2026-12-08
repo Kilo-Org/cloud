@@ -229,6 +229,26 @@ describe('createGitHubEgressWeb', () => {
     await expect(egress.forKiloOrganization()).resolves.toBeNull();
   });
 
+  it.each(['', '   '])(
+    'fails closed for the Kilo organization when the origin is blank (%p)',
+    async origin => {
+      const transport = jest.fn();
+      const egress = createGitHubEgressWeb({
+        env: env({ GITHUB_EGRESS_ORIGIN: origin }),
+        serviceTokens: fakeTokens(),
+        transport,
+      });
+
+      await expect(egress.forKiloOrganization()).rejects.toThrow('GITHUB_EGRESS_ORIGIN is blank');
+      expect(transport).not.toHaveBeenCalled();
+      expect(loggedLines()).toContainEqual({
+        event: GITHUB_EGRESS_ROUTE_FAILED_EVENT,
+        caller: 'web',
+        code: 'egress_route_invalid_configuration',
+      });
+    }
+  );
+
   it('fails closed for the Kilo organization when the origin is set but unusable', async () => {
     const egress = createGitHubEgressWeb({
       env: env({ GITHUB_EGRESS_ORIGIN: 'not-a-url' }),

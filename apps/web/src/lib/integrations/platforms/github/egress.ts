@@ -141,7 +141,16 @@ export function createGitHubEgressWeb(options: GitHubEgressWebOptions = {}): Git
 
   return {
     async forKiloOrganization() {
-      if (isBlank(env().GITHUB_EGRESS_ORIGIN)) return null;
+      // Only an unset origin keeps the direct path. A defined origin, even a blank value, is a
+      // configuration error: these calls must fail closed rather than reach GitHub direct.
+      const origin = env().GITHUB_EGRESS_ORIGIN;
+      if (origin === undefined) return null;
+      if (isBlank(origin)) {
+        logRouteFailure('egress_route_invalid_configuration');
+        throw new Error(
+          'GITHUB_EGRESS_ORIGIN is blank; the Kilo organization GitHub calls cannot fall back to direct'
+        );
+      }
       return client(KILO_ORGANIZATION_ID, await tokens());
     },
     async forInstallation(installationId) {

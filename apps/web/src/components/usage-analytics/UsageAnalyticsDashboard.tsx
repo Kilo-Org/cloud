@@ -14,9 +14,8 @@ import {
   formatIsoDateTime_UsaDateHourFormat,
   formatIsoHourString_UsaHourFormat,
   formatLargeNumber,
-  cn,
 } from '@/lib/utils';
-import { Download, Loader2, SlidersHorizontal } from 'lucide-react';
+import { Download, SlidersHorizontal } from 'lucide-react';
 import type { Organization } from '@kilocode/db/schema';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import {
@@ -411,8 +410,6 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   const {
     data: summary,
     isLoading: summaryQueryLoading,
-    isFetching: summaryFetching,
-    isPlaceholderData: summaryIsPlaceholder,
     isError: summaryError,
     refetch: refetchSummary,
   } = useUsageSummary({
@@ -424,8 +421,6 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   const {
     data: timeseries,
     isLoading: timeseriesQueryLoading,
-    isFetching: timeseriesFetching,
-    isPlaceholderData: timeseriesIsPlaceholder,
     isError: timeseriesError,
     refetch: refetchTimeseries,
   } = useUsageTimeseries({
@@ -438,8 +433,6 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   const {
     data: featureBreakdown,
     isLoading: featureBreakdownQueryLoading,
-    isFetching: featureBreakdownFetching,
-    isPlaceholderData: featureBreakdownIsPlaceholder,
     isError: featureBreakdownError,
     refetch: refetchFeatureBreakdown,
   } = useUsageBreakdown({
@@ -452,8 +445,6 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   const {
     data: modelBreakdown,
     isLoading: modelBreakdownQueryLoading,
-    isFetching: modelBreakdownFetching,
-    isPlaceholderData: modelBreakdownIsPlaceholder,
     isError: modelBreakdownError,
     refetch: refetchModelBreakdown,
   } = useUsageBreakdown({
@@ -466,8 +457,6 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   const {
     data: projectBreakdown,
     isLoading: projectBreakdownQueryLoading,
-    isFetching: projectBreakdownFetching,
-    isPlaceholderData: projectBreakdownIsPlaceholder,
     isError: projectBreakdownError,
     refetch: refetchProjectBreakdown,
   } = useUsageBreakdown({
@@ -480,8 +469,6 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   const {
     data: userBreakdown,
     isLoading: userBreakdownQueryLoading,
-    isFetching: userBreakdownFetching,
-    isPlaceholderData: userBreakdownIsPlaceholder,
     isError: userBreakdownError,
     refetch: refetchUserBreakdown,
   } = useUsageBreakdown({
@@ -495,8 +482,6 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   const {
     data: benchmarkCharges,
     isLoading: benchmarkChargesQueryLoading,
-    isFetching: benchmarkChargesFetching,
-    isPlaceholderData: benchmarkChargesIsPlaceholder,
     isError: benchmarkChargesError,
     refetch: refetchBenchmarkCharges,
   } = useBenchmarkCharges({
@@ -509,8 +494,6 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   const {
     data: tableData,
     isLoading: tableQueryLoading,
-    isFetching: tableFetching,
-    isPlaceholderData: tableIsPlaceholder,
     isError: tableError,
     refetch: refetchTable,
   } = useUsageTable({
@@ -530,19 +513,6 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   const userBreakdownLoading = userBreakdownQueryLoading || awaitingScopeOrgs;
   const benchmarkChargesLoading = benchmarkChargesQueryLoading || awaitingScopeOrgs;
   const tableLoading = tableQueryLoading || awaitingScopeOrgs;
-
-  // The previous scope's numbers stay on screen while the new ones load, so
-  // the header shows activity and each section dims until its own data arrives.
-  const usageFetching =
-    awaitingScopeOrgs ||
-    summaryFetching ||
-    timeseriesFetching ||
-    featureBreakdownFetching ||
-    modelBreakdownFetching ||
-    projectBreakdownFetching ||
-    userBreakdownFetching ||
-    benchmarkChargesFetching ||
-    tableFetching;
 
   // Resolve user ID -> email for labels whenever there is an effective org
   // scope. Key off `effectiveOrgId` (not the prop `organizationId`) so that
@@ -896,7 +866,6 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
               value={activeView}
               tabs={tabs}
               onValueChange={nextView => setState({ usageView: nextView })}
-              status={showDetailedUsage && usageFetching ? <UsageUpdatingStatus /> : undefined}
               header={
                 hasEnterpriseUsageViews && (
                   <div>
@@ -979,122 +948,103 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
                         />
                       )}
 
-                      <StaleWhileLoading stale={summaryIsPlaceholder}>
-                        <SummarySection
-                          summary={summary}
-                          loading={summaryLoading}
-                          costSource={costSource}
-                          showActiveUsers={isOrgWideView}
-                        />
-                      </StaleWhileLoading>
+                      <SummarySection
+                        summary={summary}
+                        loading={summaryLoading}
+                        costSource={costSource}
+                        showActiveUsers={isOrgWideView}
+                      />
 
-                      <StaleWhileLoading stale={featureBreakdownIsPlaceholder}>
-                        <BreakdownPieChart
-                          title="Features"
-                          dimension="feature"
-                          data={featureBreakdown}
-                          loading={featureBreakdownLoading}
-                          labelFor={featureLabelFor}
-                        />
-                      </StaleWhileLoading>
-                      <StaleWhileLoading stale={modelBreakdownIsPlaceholder}>
-                        <BreakdownBarChart
-                          title="Models"
-                          dimension="model"
-                          data={modelBreakdown}
-                          loading={modelBreakdownLoading}
-                          metric="cost"
-                        />
-                      </StaleWhileLoading>
-                      <StaleWhileLoading stale={projectBreakdownIsPlaceholder}>
-                        <BreakdownBarChart
-                          title="Top Projects"
-                          dimension="project"
-                          data={projectBreakdown}
-                          loading={projectBreakdownLoading}
-                          metric="cost"
-                          labelFor={projectLabelFor}
-                        />
-                      </StaleWhileLoading>
+                      <BreakdownPieChart
+                        title="Features"
+                        dimension="feature"
+                        data={featureBreakdown}
+                        loading={featureBreakdownLoading}
+                        labelFor={featureLabelFor}
+                      />
+                      <BreakdownBarChart
+                        title="Models"
+                        dimension="model"
+                        data={modelBreakdown}
+                        loading={modelBreakdownLoading}
+                        metric="cost"
+                      />
+                      <BreakdownBarChart
+                        title="Top Projects"
+                        dimension="project"
+                        data={projectBreakdown}
+                        loading={projectBreakdownLoading}
+                        metric="cost"
+                        labelFor={projectLabelFor}
+                      />
                       {/* Shown only when there is benchmark spend to report (or a
                         failure to surface): most usage pages have none, and the
                         reserved project still appears under Top Projects. */}
                       {(benchmarkCharges?.status === 'ok' || benchmarkChargesError) && (
-                        <StaleWhileLoading stale={benchmarkChargesIsPlaceholder}>
-                          <BenchmarkChargesCard
-                            data={benchmarkCharges}
-                            loading={benchmarkChargesLoading}
-                            isError={benchmarkChargesError}
-                            onRetry={() => void refetchBenchmarkCharges()}
-                          />
-                        </StaleWhileLoading>
+                        <BenchmarkChargesCard
+                          data={benchmarkCharges}
+                          loading={benchmarkChargesLoading}
+                          isError={benchmarkChargesError}
+                          onRetry={() => void refetchBenchmarkCharges()}
+                        />
                       )}
                       {isOrgWideView && (
-                        <StaleWhileLoading stale={userBreakdownIsPlaceholder}>
-                          <BreakdownBarChart
-                            title="Users"
-                            dimension="user"
-                            data={userBreakdown}
-                            loading={userBreakdownLoading}
-                            metric="cost"
-                            labelFor={userLabelFor}
-                          />
-                        </StaleWhileLoading>
+                        <BreakdownBarChart
+                          title="Users"
+                          dimension="user"
+                          data={userBreakdown}
+                          loading={userBreakdownLoading}
+                          metric="cost"
+                          labelFor={userLabelFor}
+                        />
                       )}
 
-                      <StaleWhileLoading stale={timeseriesIsPlaceholder}>
-                        <Card>
-                          <CardHeader className="pb-2">
-                            <CardTitle className="text-base">Trends</CardTitle>
-                          </CardHeader>
-                          <CardContent>
-                            <PrimaryChart
-                              metric={chartMetric}
-                              costSource={costSource}
-                              data={timeseries}
-                              loading={timeseriesLoading}
-                              splitByLabel={
-                                splitByDimension
-                                  ? DIMENSION_LABELS[splitByDimension as Dimension]
-                                  : undefined
-                              }
-                              seriesLabelFor={
-                                splitByDimension
-                                  ? value => labelForDimensionValue(splitByDimension, value)
-                                  : undefined
-                              }
-                              period={period}
-                              granularity={granularity}
-                            />
-                          </CardContent>
-                        </Card>
-                      </StaleWhileLoading>
+                      <Card>
+                        <CardHeader className="pb-2">
+                          <CardTitle className="text-base">Trends</CardTitle>
+                        </CardHeader>
+                        <CardContent>
+                          <PrimaryChart
+                            metric={chartMetric}
+                            costSource={costSource}
+                            data={timeseries}
+                            loading={timeseriesLoading}
+                            splitByLabel={
+                              splitByDimension
+                                ? DIMENSION_LABELS[splitByDimension as Dimension]
+                                : undefined
+                            }
+                            seriesLabelFor={
+                              splitByDimension
+                                ? value => labelForDimensionValue(splitByDimension, value)
+                                : undefined
+                            }
+                            period={period}
+                            granularity={granularity}
+                          />
+                        </CardContent>
+                      </Card>
 
-                      <StaleWhileLoading stale={tableIsPlaceholder}>
-                        <UsageTableBase
-                          title="Detailed Breakdown"
-                          columns={tableColumns}
-                          data={tableRows}
-                          emptyMessage={tableLoading ? 'Loading…' : 'No usage data.'}
-                          sortable
-                          defaultSort={{ key: 'datetime', direction: 'desc' }}
-                          headerActions={
-                            <Button
-                              variant="secondary"
-                              size="sm"
-                              onClick={handleExportCsv}
-                              disabled={
-                                tableLoading ||
-                                tableIsPlaceholder ||
-                                (tableData?.rows.length ?? 0) === 0
-                              }
-                            >
-                              <Download className="mr-1.5 h-3.5 w-3.5" />
-                              Download CSV
-                            </Button>
-                          }
-                        />
-                      </StaleWhileLoading>
+                      <UsageTableBase
+                        title="Detailed Breakdown"
+                        columns={tableColumns}
+                        data={tableRows}
+                        loading={tableLoading}
+                        emptyMessage="No usage data."
+                        sortable
+                        defaultSort={{ key: 'datetime', direction: 'desc' }}
+                        headerActions={
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            onClick={handleExportCsv}
+                            disabled={tableLoading || (tableData?.rows.length ?? 0) === 0}
+                          >
+                            <Download className="mr-1.5 h-3.5 w-3.5" />
+                            Download CSV
+                          </Button>
+                        }
+                      />
 
                       {!isSalesDemo && isOrgAdmin && effectiveOrgId && (
                         <ActiveKiloclawsTable organizationId={effectiveOrgId} />
@@ -1107,31 +1057,6 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
           </div>
         </div>
       </div>
-    </div>
-  );
-}
-
-function UsageUpdatingStatus() {
-  return (
-    <span
-      className="text-muted-foreground flex shrink-0 items-center gap-2 text-xs"
-      role="status"
-      aria-live="polite"
-    >
-      <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
-      <span className="sr-only sm:not-sr-only">Updating…</span>
-    </span>
-  );
-}
-
-/** Dims a section that still shows the previous scope's data while new data loads. */
-function StaleWhileLoading({ stale, children }: { stale: boolean; children: ReactNode }) {
-  return (
-    <div
-      aria-busy={stale || undefined}
-      className={cn('transition-opacity duration-150', stale && 'opacity-50')}
-    >
-      {children}
     </div>
   );
 }

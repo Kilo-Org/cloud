@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { keepPreviousData, skipToken, useQuery } from '@tanstack/react-query';
+import { skipToken, useQuery } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import type { BreakdownDimension } from '@/routers/usage-analytics-schemas';
 import type { CostSource, Dimension, Granularity, MetricKey, PeriodOption } from './types';
@@ -247,7 +247,6 @@ export function useUsageSummary(args: CommonArgs & { enabled?: boolean }) {
     ...trpc.usageAnalytics.getSummary.queryOptions(commonFilters(args)),
     enabled: args.enabled ?? true,
     staleTime: USAGE_STALE_TIME_MS,
-    placeholderData: keepPreviousData,
   });
 }
 
@@ -267,7 +266,6 @@ export function useUsageTimeseries(
     }),
     enabled: args.enabled ?? true,
     staleTime: USAGE_STALE_TIME_MS,
-    placeholderData: keepPreviousData,
   });
 }
 
@@ -289,7 +287,6 @@ export function useUsageBreakdown(
     }),
     enabled: args.enabled ?? true,
     staleTime: USAGE_STALE_TIME_MS,
-    placeholderData: keepPreviousData,
   });
 }
 
@@ -309,7 +306,6 @@ export function useUsageTable(
     }),
     enabled: args.enabled ?? true,
     staleTime: USAGE_STALE_TIME_MS,
-    placeholderData: keepPreviousData,
   });
 }
 
@@ -322,7 +318,6 @@ export function useBenchmarkCharges(args: CommonArgs & { enabled?: boolean }) {
     ...trpc.usageAnalytics.getBenchmarkCharges.queryOptions(commonFilters(args)),
     enabled: args.enabled ?? true,
     staleTime: USAGE_STALE_TIME_MS,
-    placeholderData: keepPreviousData,
   });
 }
 

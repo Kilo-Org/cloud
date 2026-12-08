@@ -85,6 +85,17 @@ function jsonResponse(body: unknown, status = 200): Response {
   } as Response;
 }
 
+function rejectingBodyResponse(status: number): Response {
+  return new Response(
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.error(new Error('synthetic-body-stream-failure'));
+      },
+    }),
+    { status }
+  );
+}
+
 async function insertContributor(input: { login: string; allTimeContributions: number }) {
   const rows = await db
     .insert(contributor_champion_contributors)
@@ -323,6 +334,71 @@ describe('contributor champions service', () => {
     expect(await db.select().from(contributor_champion_events)).toEqual([]);
   });
 
+  it('logs the sanitized GitHub error reason on a non-2xx search response', async () => {
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    mockedFetchWithBackoff.mockResolvedValueOnce(
+      new Response(JSON.stringify({ message: 'Bad credentials\u0007' }), {
+        status: 403,
+        headers: { 'x-github-request-id': 'ABCD:1234:5678' },
+      })
+    );
+    try {
+      await expect(syncContributorChampionData()).rejects.toHaveProperty(
+        'message',
+        'GitHub search PRs failed: 403'
+      );
+      expect(warnSpy).toHaveBeenCalledWith(
+        'GitHub admin request failed',
+        expect.objectContaining({
+          status: 403,
+          operation: 'search PRs',
+          githubErrorReason: 'bad_credentials',
+          requestId: 'ABCD:1234:5678',
+        })
+      );
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('keeps the null email fallback when the commit error body stream rejects', async () => {
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    mockedFetchWithBackoff
+      .mockResolvedValueOnce(
+        Response.json({
+          total_count: 1,
+          items: [
+            {
+              number: 7301,
+              html_url: 'https://github.com/Kilo-Org/kilocode/pull/7301',
+              title: 'Synthetic stream failure PR',
+              pull_request: { merged_at: daysAgo(1) },
+              user: { login: 'stream-failure-author', id: 999004, type: 'User' },
+            },
+          ],
+        })
+      )
+      .mockResolvedValueOnce(rejectingBodyResponse(403));
+    try {
+      const sync = await syncContributorChampionData();
+      expect(sync.fetchedMergedPullRequests).toBe(1);
+      const events = await db.select().from(contributor_champion_events);
+      expect(events).toHaveLength(1);
+      expect(events[0]?.github_author_login).toBe('stream-failure-author');
+      expect(events[0]?.github_author_email).toBeNull();
+      expect(warnSpy).toHaveBeenCalledWith(
+        'GitHub admin request failed',
+        expect.objectContaining({
+          status: 403,
+          operation: 'list PR commits',
+          githubErrorReason: 'body_read_failed',
+        })
+      );
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
   it('sync is idempotent, excludes team members, and updates rolling/all-time counts', async () => {
     mockedFetchWithBackoff.mockImplementation(async url => {
       const parsedUrl = toUrl(url);
@@ -394,7 +470,10 @@ describe('contributor champions service', () => {
       1,
       expect.stringContaining('/search/issues'),
       expect.objectContaining({
-        headers: expect.objectContaining({ Authorization: 'Bearer test-github-token' }),
+        headers: expect.objectContaining({
+          Authorization: 'Bearer test-github-token',
+          'User-Agent': 'kilo-cloud-web',
+        }),
       }),
       expect.objectContaining({
         requestErrorMessage: 'GitHub contributor champions request failed',

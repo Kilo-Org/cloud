@@ -1946,6 +1946,35 @@ Rules the loader enforces (`src/policy/schema.ts`):
   launcher (`services/uts/scripts/migrate.sh` as `postgres`) before or during that migration's
   rollout.
 
+### Runtime DDL de-privileging (`sql/harden-runtime-db-roles.sql`)
+
+- `kilocode_web` and `kilocode_worker` are `LOGIN` roles that are members of the `NOLOGIN` owner
+  `kilocode_app` and carry `SET role = 'kilocode_app'`, so every runtime connection is the owner of
+  every app object. `sql/harden-runtime-db-roles.sql` removes that path in two stages while leaving
+  `kilocode_app` — and therefore Drizzle migrations — untouched.
+- **Stage 1** (no flags) creates or refreshes `kilocode_bouncer_readonly`: `LOGIN NOINHERIT`, no
+  `CREATE`, `default_transaction_read_only = on`, 30 s `statement_timeout`, `SELECT` only on
+  `public` tables and sequences plus owner default privileges for future objects. That login is the
+  replacement for bouncer-watch's current `POSTGRES_REPLICA_EU_URL` alias, which hands the external
+  watcher the Web runtime credential. Stage 1 changes no runtime privilege.
+- **Stage 2** (`-v apply_runtime_strip=true -v runtime_ddl_relocated=true`) grants each runtime
+  login direct DML, sequence and function privileges, `RESET role`, revokes its `kilocode_app`
+  membership, and removes any `CREATE` on schema `public` and the database. It fails closed if a
+  login can still reach the owner, still holds `CREATE`, or lost `SELECT` on a public table, so a
+  partial strip rolls back.
+- **Stage 2 is blocked until runtime DDL leaves `apps/web`.** Partition maintenance issues
+  `CREATE TABLE … PARTITION OF`, `CREATE INDEX`, `DETACH PARTITION` and `DROP TABLE` as the runtime
+  login from `app/api/cron/usage-partition-maintenance`, `app/api/cron/cleanup-webhook-events`, and
+  `withWebhookEventPartitions` on the webhook write path. Those must move to a migration or an
+  owner-credential operator job first; until they do, the script refuses Stage 2 and prints the
+  call sites. `packages/db/src/migrations/**` stays on `kilocode_app` throughout.
+- The script is idempotent (re-running re-grants and skips a stripped role) and reversible
+  (`-v rollback=true` restores `GRANT kilocode_app` and `SET role`/`search_path`). Proven against
+  PostgreSQL 16: Stage 1 twice, Stage 2 refused without certification, Stage 2 twice, a runtime login
+  denied `CREATE TABLE`/`ALTER TABLE` while keeping `SELECT`/`INSERT`/`nextval`, `kilocode_app` still
+  running DDL on `drizzle.__drizzle_migrations`, rollback restoring DDL, and the read-only login
+  denied writes and DDL.
+
 ### Lifecycle, revocation, and audit
 
 - `DbMigrationLeaseDO` (one SQLite Durable Object per environment in EU jurisdiction) enforces

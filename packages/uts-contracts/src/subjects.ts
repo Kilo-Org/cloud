@@ -455,6 +455,35 @@ export const SsoDomainSchema = z
   );
 
 /**
+ * How an organization holds its members to SSO: `off` is no SSO setup, `optional` is a hosted
+ * connection a member may use, and `required` refuses every other sign-in method.
+ */
+export const SsoEnforcementSchema = z.enum(['off', 'optional', 'required']);
+export type SsoEnforcement = z.output<typeof SsoEnforcementSchema>;
+
+/** The longest organization name an internal UTS answer carries, in UTF-16 code units. */
+export const UTS_ORGANIZATION_NAME_MAX = 255;
+export const UtsOrganizationNameSchema = z.string().min(1).max(UTS_ORGANIZATION_NAME_MAX);
+
+/**
+ * An organization's display name as an internal answer carries it. Postgres stores the name
+ * unbounded (its `organizations_name_not_empty_check` refuses a blank one), so a name past the
+ * wire bound is cut and a blank one falls back to the organization id: one pathological row must
+ * not fail the whole answer at UTS.
+ */
+export function utsOrganizationDisplayName(name: string, organizationId: string): string {
+  const trimmed = name.trim();
+  const full = trimmed.length > 0 ? trimmed : organizationId;
+  if (full.length <= UTS_ORGANIZATION_NAME_MAX) return full;
+  const last = full.charCodeAt(UTS_ORGANIZATION_NAME_MAX - 1);
+  const next = full.charCodeAt(UTS_ORGANIZATION_NAME_MAX);
+  // A high surrogate followed by a low one is a single code point the cut would split, leaving a
+  // lone unit the wire cannot carry; backing off one code unit keeps the name well formed.
+  const splitsPair = last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff;
+  return full.slice(0, splitsPair ? UTS_ORGANIZATION_NAME_MAX - 1 : UTS_ORGANIZATION_NAME_MAX);
+}
+
+/**
  * An organization's SSO setup: the WorkOS organization whose `externalId` is this app
  * organization, its connections (a connection left out becomes inactive), its verified domains
  * (the set replaces the organization's domains; a domain left out is deleted), and the SSO policy.
@@ -474,7 +503,7 @@ export const SsoOrganizationSyncRequestSchema = z.strictObject({
     .array(SsoDomainSchema)
     .max(100)
     .refine(domains => new Set(domains).size === domains.length, 'each domain once'),
-  enforcement: z.enum(['off', 'optional', 'required']),
+  enforcement: SsoEnforcementSchema,
 });
 
 /** The path segment of each authority sync: `POST /internal/authority/<kind>`. */

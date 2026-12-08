@@ -114,7 +114,12 @@
       "SIGNIN_LINKEDIN_CLIENT_SECRET",
       "UTS_RUNTIME_DELEGATION_PEPPER"
     ],
-    "scopes": ["web:uts-sign-in.resolve", "web:uts-sign-in.create"]
+    "scopes": [
+      "web:uts-sign-in.resolve",
+      "web:uts-sign-in.create",
+      "web:uts-sso.resolve",
+      "web:uts-orgs.list"
+    ]
   },
   "web": {
     "secrets": ["UTS_KILO_WEB_CLIENT_KEY", "GIT_TOKEN_SERVICE_WEB_ASSERTION_KEY"],

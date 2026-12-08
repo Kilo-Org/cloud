@@ -265,6 +265,7 @@ describe('account API authentication', () => {
         token: await accessToken({
           client_id: 'kilo-web',
           sid: webSession,
+          org: ORG,
           scope: UTS_BOT_KEYS_MANAGE_SCOPE,
         }),
       }),
@@ -274,6 +275,45 @@ describe('account API authentication', () => {
     expect(store.calls).toEqual([
       { method: 'listPats', input: { accountId: ACCOUNT, grantId: webSession, orgId: null } },
       { method: 'listBotKeys', input: { accountId: ACCOUNT, grantId: webSession, orgId: ORG } },
+    ]);
+  });
+
+  it('lets only a kilo-web token naming an organization mint a bot key', async () => {
+    const store = fakeAccount({ createBotKey: async () => ({ outcome: 'created', ...created }) });
+    const botKey = (overrides: Partial<SignableClaims>) =>
+      accessToken({
+        client_id: 'kilo-web',
+        org: ORG,
+        scope: UTS_BOT_KEYS_MANAGE_SCOPE,
+        ...overrides,
+      });
+    const mint = (token: string) =>
+      call(
+        request(`/account/orgs/${ORG}/bot-keys`, {
+          method: 'POST',
+          token,
+          json: { name: 'deploy bot', scope: KILO_GATEWAY_INFERENCE_SCOPE },
+        }),
+        deps(store.access)
+      );
+    const minted = await mint(await botKey({}));
+    expect(minted.status).toBe(201);
+    expect(await minted.json()).toMatchObject({ org: ORG, created_by: ACCOUNT });
+    // The scope registry admits only the BFF, so a CLI token holding the scope is an insufficient
+    // scope on the route, before any store statement.
+    const cli = await mint(await botKey({ client_id: 'kilo-cli' }));
+    expect(cli.status).toBe(403);
+    expect(await cli.json()).toMatchObject({ error: 'insufficient_scope' });
+    // An organization scope acts for the organization its token names; without one the token
+    // cannot reach the route at all.
+    const noOrg = await mint(await botKey({ org: undefined }));
+    expect(noOrg.status).toBe(403);
+    expect(await noOrg.json()).toMatchObject({ error: 'invalid_scope' });
+    expect(store.calls).toEqual([
+      {
+        method: 'createBotKey',
+        input: expect.objectContaining({ accountId: ACCOUNT, orgId: ORG }),
+      },
     ]);
   });
 
@@ -636,8 +676,15 @@ describe('PAT routes', () => {
 });
 
 describe('org bot key routes', () => {
-  const botToken = (overrides: Record<string, unknown> = {}) =>
-    accessToken({ scope: UTS_BOT_KEYS_MANAGE_SCOPE, ...overrides });
+  // Only the web BFF may hold the organization bot-key scope, and only for the organization its
+  // token names.
+  const botToken = (overrides: Partial<SignableClaims> = {}) =>
+    accessToken({
+      client_id: 'kilo-web',
+      org: ORG,
+      scope: UTS_BOT_KEYS_MANAGE_SCOPE,
+      ...overrides,
+    });
 
   it('creates a key for the organization in the path', async () => {
     const fake = fakeAccount({ createBotKey: async () => ({ outcome: 'created', ...created }) });

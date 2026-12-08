@@ -1,0 +1,4 @@
+ALTER TABLE "uts"."sign_in_flows" DROP CONSTRAINT "sign_in_flows_sso_shape";--> statement-breakpoint
+ALTER TABLE "uts"."sign_in_methods" DROP CONSTRAINT "sign_in_methods_sso_shape";--> statement-breakpoint
+ALTER TABLE "uts"."sign_in_flows" ADD CONSTRAINT "sign_in_flows_sso_shape" CHECK (((provider = 'workos'::uts.sign_in_provider) = (COALESCE(workos_connection_id, (sso_connection_id)::text) IS NOT NULL)));--> statement-breakpoint
+ALTER TABLE "uts"."sign_in_methods" ADD CONSTRAINT "sign_in_methods_sso_shape" CHECK (((provider = 'workos'::uts.sign_in_provider) = (COALESCE(workos_connection_id, (sso_connection_id)::text) IS NOT NULL)));

@@ -53,8 +53,17 @@ async function signIn(email: string, provider: 'google' | 'email', methodSubject
       network: { userAgent: null, clientIp: null, asn: null, country: null, city: null },
       sessionTokenHash: randomBytes(32),
     },
-    { provider, subject: methodSubject, email, connectionId: null },
-    provider === 'email' ? 'email_code' : 'oauth'
+    {
+      provider,
+      subject: methodSubject,
+      email,
+      connectionId: null,
+      workosOrganizationId: null,
+    },
+    provider === 'email' ? 'email_code' : 'oauth',
+    undefined,
+    false,
+    null
   );
   return result.outcome === 'signed_in'
     ? { outcome: result.outcome, session_account: result.signedIn.accountId }

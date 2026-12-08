@@ -262,13 +262,19 @@ export async function decideDeviceCode(
         return 'org_denied';
       }
     }
-    consent = await grantConsent(tx, {
-      environment,
-      sessionTokenHash,
-      clientId: code.clientId,
-      orgId,
-      scopes: code.scopes,
-    });
+    // The device approval proved the organization above (its required SSO proof and the
+    // redemption's own re-check), so the grant carries that decision.
+    consent = await grantConsent(
+      tx,
+      {
+        environment,
+        sessionTokenHash,
+        clientId: code.clientId,
+        orgId,
+        scopes: code.scopes,
+      },
+      true
+    );
     if (consent.outcome !== 'granted') {
       return consent.outcome === 'unknown_client' ? 'client_denied' : consent.outcome;
     }

@@ -432,6 +432,12 @@ export async function handleAccountRequest(
       return accountError('access_denied', 403, 'this client may not use this route');
     case 'insufficient_scope':
       return insufficientScope(deps.config, scope);
+    case 'invalid_scope':
+      return accountError(
+        'invalid_scope',
+        403,
+        'this route acts for the organization the token names'
+      );
     case 'unavailable':
       return dependencyUnavailable(2);
     case 'ok':

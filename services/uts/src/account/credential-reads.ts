@@ -7,15 +7,10 @@ import {
   browserSessions,
   deviceSessions,
   orgBotKeys,
-  orgMemberships,
   personalAccessTokens,
   refreshGrants,
   revocations,
 } from '../db/schema';
-import {
-  browserSessionSatisfiesOrgSso,
-  selectedOrgAuthorityIsCurrent,
-} from '../subjects/selected-sso';
 import type { AccountSession } from './store';
 
 const AuthMethods = z.array(z.enum(AUTH_METHODS)).nullable();
@@ -136,37 +131,13 @@ export async function readPats(db: UtsDb, input: AccountSession & { orgId: strin
   return row;
 }
 
+/**
+ * The live organization bot keys of the caller's organization. The BFF scope and its `org` claim
+ * are the authority: the route mints only for the organization its session acts in, and UTS no
+ * longer reads the membership mirror to re-check it.
+ */
 export async function readBotKeys(db: UtsDb, input: AccountSession & { orgId: string }) {
-  const [holder] = await accountSession(db, input).limit(1);
-  if (holder === undefined) return undefined;
-  const member = orgMemberships;
   const keys = orgBotKeys;
-  let admitted: boolean;
-  if (holder.browserSessionId !== null) {
-    admitted = await browserSessionSatisfiesOrgSso(
-      db,
-      holder.browserSessionId,
-      input.accountId,
-      input.orgId
-    );
-  } else {
-    admitted = await selectedOrgAuthorityIsCurrent(db, input.accountId, input.orgId, {
-      connection: holder.selectedSsoConnection,
-      organization: holder.selectedSsoOrganization,
-      activation: holder.selectedSsoActivation,
-    });
-  }
-  const admin = db
-    .select({ one: sql`1` })
-    .from(member)
-    .where(
-      and(
-        eq(member.orgId, input.orgId),
-        eq(member.accountId, input.accountId),
-        eq(member.status, 'active'),
-        inArray(member.role, ['owner', 'admin'])
-      )
-    );
   const live = and(
     eq(keys.orgId, input.orgId),
     gt(keys.expiresAt, now),
@@ -177,7 +148,7 @@ export async function readBotKeys(db: UtsDb, input: AccountSession & { orgId: st
   );
   const { rows } = await db.execute<{
     keys: unknown;
-  }>(sql`select case when ${admitted} and exists (${admin}) then coalesce((select jsonb_agg(
+  }>(sql`select coalesce((select jsonb_agg(
       jsonb_strip_nulls(jsonb_build_object(
         'id', ${keys.id}, 'org', ${keys.orgId}, 'name', ${keys.name}, 'audience', ${keys.audience},
         'scope', ${keys.scope}, 'last_four', ${keys.lastFour}, 'created_by', ${keys.createdBy},
@@ -185,6 +156,6 @@ export async function readBotKeys(db: UtsDb, input: AccountSession & { orgId: st
         'flagged_at', ${keys.flaggedAt}, 'stops_at', case when ${keys.status} = 'flagged'
           then ${keys.flaggedAt} + interval '168 hours' end, 'kept_by', ${keys.keptBy}, 'kept_at', ${keys.keptAt}
       )) || jsonb_build_object('last_used_at', ${keys.lastUsedAt}) order by ${keys.createdAt} desc)
-      from ${keys} where ${live}), '[]'::jsonb) end as keys`);
+      from ${keys} where ${live}), '[]'::jsonb) as keys`);
   return rows[0];
 }

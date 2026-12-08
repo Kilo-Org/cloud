@@ -24,6 +24,7 @@ import {
   insertGatePass,
   sqlStateOf,
 } from './harness';
+import { mirrorOrgsDirectory, mirrorSsoAuthority } from './sso-stub';
 
 /**
  * Identity import, authority sync and subject operations (migration 0014) through the Worker's own
@@ -46,7 +47,7 @@ beforeAll(async () => {
   subjects = identityStoreSubjects(store);
   const importer = identityStoreSubjects(new IdentityStore(await db.connect('uts_import')));
   subjects.importAccount = importer.importAccount;
-  signIn = identityStoreSignIn(store);
+  signIn = identityStoreSignIn(store, mirrorSsoAuthority(owner));
   grants = identityStoreGrants(store);
 });
 afterAll(() => db.drop());
@@ -296,8 +297,12 @@ describe('credential removal authority', () => {
         subject: credential.provider_subject,
         email: request.primary_email,
         connectionId: null,
+        workosOrganizationId: null,
       },
-      'oauth'
+      'oauth',
+      undefined,
+      false,
+      null
     );
     return result.outcome;
   }
@@ -1453,11 +1458,13 @@ describe('uts.apply_subject_operation', () => {
       [accountId]
     );
     expect(flagged.rows).toEqual([{ status: 'flagged' }]);
+    // UTS reads no membership mirror, so it no longer addresses a bot_key_flagged notice to the
+    // organization's admins; the flag and its audit event are the effect PR 2 keeps.
     const notices = await owner.query(
       "SELECT 1 FROM uts.notices WHERE account_id = $1 AND kind = 'bot_key_flagged'",
       [adminId]
     );
-    expect(notices.rowCount).toBe(1);
+    expect(notices.rowCount).toBe(0);
     expect((await auditTypes(accountId)).map(row => row.event_type).slice(-2)).toEqual([
       'ai.kilo.uts.bot_key.flagged',
       'ai.kilo.uts.subject.revoked',
@@ -1839,7 +1846,7 @@ describe('SSO domain sync (migration 0015)', () => {
 
   /** `POST /signin/sso/start` through the Worker's own start statement, as the app login. */
   async function ssoStart(domain: string) {
-    const provider = identityStoreProviderSignIn(new IdentityStore(app));
+    const provider = identityStoreProviderSignIn(new IdentityStore(app), mirrorSsoAuthority(owner));
     return await provider.startFlow({
       environment,
       stateHash: createHash('sha256').update(randomUUID()).digest(),
@@ -2216,14 +2223,19 @@ describe('round-2 review fixes', () => {
       expect((await exchangeCode()).outcome).toBe('invalid_grant');
       // GET /authorize finds no consent to approve with, so the user consents again.
       expect(
-        await identityStoreThirdParty(new IdentityStore(app)).findConsent({
+        await identityStoreThirdParty(
+          new IdentityStore(app),
+          mirrorOrgsDirectory(owner),
+          mirrorSsoAuthority(owner)
+        ).findConsent({
           accountId,
           clientId,
           orgId: null,
           scopes: ['uts:probe.read'],
         })
       ).toBeNull();
-      // The organization's key stays the organization's: flagged, with a notice to its admins.
+      // The organization's key stays the organization's: flagged, with no notice, because UTS
+      // no longer reads which accounts administer the organization.
       const keys = await owner.query<{ status: string }>(
         'SELECT status::text FROM uts.org_bot_keys WHERE created_by = $1',
         [accountId]
@@ -2233,7 +2245,7 @@ describe('round-2 review fixes', () => {
         "SELECT 1 FROM uts.notices WHERE account_id = $1 AND kind = 'bot_key_flagged'",
         [adminId]
       );
-      expect(notices.rowCount).toBe(1);
+      expect(notices.rowCount).toBe(0);
       const audit = await owner.query<{ event_type: string; data: Record<string, unknown> }>(
         `SELECT event_type, event #> '{data,attributes}' AS data FROM uts.audit_events
          WHERE account_id = $1 ORDER BY id`,

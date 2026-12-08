@@ -15,7 +15,6 @@ import {
   col,
   lockAccount,
   openBrowserSession,
-  ssoRequired,
 } from '../identity-settlement';
 import type {
   AssertionInput,
@@ -223,7 +222,11 @@ async function usePasskey(tx: UtsDb, input: PasskeyUse, rpId: string, account?: 
   return updated?.accountId;
 }
 
-export async function completeSignIn(tx: UtsDb, input: SignInInput): Promise<SignInResult> {
+export async function completeSignIn(
+  tx: UtsDb,
+  input: SignInInput,
+  ssoRequired: boolean
+): Promise<SignInResult> {
   const [challenge] = await tx
     .update(c)
     .set({ status: 'consumed', consumedAt: now })
@@ -237,7 +240,7 @@ export async function completeSignIn(tx: UtsDb, input: SignInInput): Promise<Sig
     .from(accounts)
     .where(eq(accounts.id, accountId));
   if (account?.status !== 'active') return { outcome: 'account_inactive' };
-  if (await ssoRequired(tx, account.email)) {
+  if (ssoRequired) {
     await accountSignInDenied(tx, input.environment, accountId, 'sso_required', {
       method: 'passkey',
       passkeyId: input.passkeyId,

@@ -502,8 +502,16 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [KILO_API_BENCHMARK_CATALOG_SCOPE]: botCatalogScope(KILO_API_AUDIENCE),
   [KILO_API_WATCH_CATALOG_SCOPE]: botCatalogScope(KILO_API_AUDIENCE),
   [UTS_PATS_MANAGE_SCOPE]: ACCOUNT_API,
-  // The routes check that the caller is an owner or admin of the organization in the path.
-  [UTS_BOT_KEYS_MANAGE_SCOPE]: ACCOUNT_API,
+  // Only the web BFF mints an organization bot key, and only for the organization its session
+  // acts in. UTS no longer reads the organization membership mirror, so the BFF's own effective
+  // membership check is the only authority check a bot key mint can rely on.
+  [UTS_BOT_KEYS_MANAGE_SCOPE]: {
+    ...ACCOUNT_API,
+    allowedClients: [BFF],
+    // The route acts for the organization the token names, and the BFF minted it for a member.
+    requiresOrgClaim: true,
+    subjects: { kind: 'org_member', roles: 'any' },
+  },
   [UTS_SECURITY_READ_SCOPE]: firstPartyScope(UTS_ACCOUNT_AUDIENCE, [BFF], {
     requiresSession: true,
   }),

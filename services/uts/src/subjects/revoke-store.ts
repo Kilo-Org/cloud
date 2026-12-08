@@ -9,9 +9,7 @@ import {
   ciTrustPolicies,
   credentialRemovalFences,
   deviceCodes,
-  notices,
   orgBotKeys,
-  orgMemberships,
   personalAccessTokens,
   revocations,
   sandboxGrants,
@@ -118,9 +116,7 @@ async function flagBotKeys(tx: UtsDb, input: OperationInput) {
   } = await tx.execute<{ stops_at: string }>(sql`
     SELECT to_char((now() + interval '168 hours') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS stops_at
   `);
-  const counts = new Map<string, number>();
   for (const { id, org, tokenHash } of flagged) {
-    counts.set(org, (counts.get(org) ?? 0) + 1);
     await writeAuditEvent(tx, {
       environment: input.environment,
       accountId: input.subject,
@@ -137,15 +133,6 @@ async function flagBotKeys(tx: UtsDb, input: OperationInput) {
         stopsAt,
       },
     });
-  }
-  for (const [org, flaggedKeys] of counts) {
-    const m = orgMemberships;
-    await tx.execute(sql`
-      INSERT INTO ${notices} (account_id, kind, details)
-      SELECT ${m.accountId}, 'bot_key_flagged', ${JSON.stringify({ org, flaggedKeys, stopsAt })}::jsonb
-      FROM ${m} WHERE ${m.orgId} = ${org} AND ${m.status} = 'active'
-        AND ${m.role} IN ('owner', 'admin') AND ${m.accountId} <> ${input.subject}
-    `);
   }
   return flagged.length;
 }

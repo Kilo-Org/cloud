@@ -81,6 +81,8 @@ import {
 import { consentStep, handleAppsPage } from '../third-party/consent';
 import { clientMetadataFetchBudget } from '../third-party/metadata';
 import { type ThirdPartyAccess, thirdPartyAccess } from '../third-party/store';
+import { memoizeSsoAuthority } from '../sso-authority/cache';
+import { stsOrgsDirectory, stsSsoAuthority } from '../sso-authority/sts';
 import { type SignerAccess, signerAccess } from '../token/mint';
 import {
   securityPrincipalResolver,
@@ -196,9 +198,13 @@ export function oauthService(
   if (binding.kind === 'unprovisioned') return binding;
   const scopes = options.scopes;
   const signer = options.signer ?? signerAccess(env, config);
-  const thirdParty = thirdPartyAccess(binding.connectionString, ctx);
-  const signInStore = signInAccess(binding.connectionString, ctx);
-  const methodStore = providerSignInAccess(binding.connectionString, ctx);
+  // The live organization authority and list, read from Web under this environment's STS scopes.
+  // Both are memoized per isolate: one answer serves every request until it expires.
+  const sso = options.ssoAuthority ?? memoizeSsoAuthority(stsSsoAuthority(env.STS, config, ctx));
+  const orgs = options.orgsDirectory ?? stsOrgsDirectory(env.STS, config, ctx);
+  const thirdParty = thirdPartyAccess(binding.connectionString, ctx, orgs, sso);
+  const signInStore = signInAccess(binding.connectionString, ctx, sso);
+  const methodStore = providerSignInAccess(binding.connectionString, ctx, sso);
   const handoff = options.authorizationHandoff;
   const publish = feedPublisher(env, config, ctx);
   const buildSecretDeps = async (): Promise<SecretDeps> => {

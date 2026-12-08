@@ -25,6 +25,7 @@ import {
   sqlStateOf,
   waitForLockWaiters,
 } from './harness';
+import { mirrorSsoAuthority } from './sso-stub';
 
 /**
  * The sign-in, device-grant and ticket functions (migration 0008) through the Worker's own
@@ -47,7 +48,7 @@ beforeAll(async () => {
   owner = await db.connectAsOwner();
   app = await db.connect('uts_app_a');
   const store = new IdentityStore(app);
-  signIn = identityStoreSignIn(store);
+  signIn = identityStoreSignIn(store, mirrorSsoAuthority(owner));
   grants = identityStoreGrants(store);
   tickets = identityStoreTickets(store);
 });
@@ -906,7 +907,10 @@ describe('device grant', () => {
       );
       const guesses = Promise.all(
         connections.map((connection, index) =>
-          identityStoreSignIn(new IdentityStore(connection)).readDeviceCode({
+          identityStoreSignIn(
+            new IdentityStore(connection),
+            mirrorSsoAuthority(owner)
+          ).readDeviceCode({
             userCodeHash: randomBytes(32),
             sessionTokenHash: index === 0 ? first.hash : second.hash,
             clientIp,

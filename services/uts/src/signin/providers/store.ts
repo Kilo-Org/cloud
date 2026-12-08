@@ -13,6 +13,13 @@ import {
 import type { NetworkContext } from '../store';
 import { beginSignUp, completeSignUp, readSignUp } from '../signup/store';
 import {
+  type OrgAuthority,
+  type SsoAuthority,
+  ssoAuthorityForConnection,
+  ssoAuthorityForDomain,
+} from '../../sso-authority/ports';
+import { ssoRequiredForDomain, ssoRequiredForSignIn } from '../identity-settlement';
+import {
   type SsoConnectionCard,
   completeFlow,
   readFlow,
@@ -104,6 +111,16 @@ export type CompleteFlowInput = {
   network: NetworkContext;
   expectedAccount?: string;
   cliOrgSso?: CliOrgSsoBinding & { sessionTokenHash: Uint8Array | null };
+  /**
+   * The live authority of the connection the identity named, resolved by the caller before the
+   * transaction. Null for a provider that is not WorkOS.
+   */
+  authority?: OrgAuthority | null;
+  /**
+   * Whether the account's organization requires SSO: a non-WorkOS sign-in of that account is
+   * refused. Resolved before the transaction; never read inside it.
+   */
+  ssoRequired?: boolean;
 };
 
 /** A sign-in that ended in a new browser session. */
@@ -328,20 +345,63 @@ export type ProviderSignInAccess = <Result>(
 
 export function providerSignInAccess(
   connectionString: string,
-  context: WaitUntil
+  context: WaitUntil,
+  sso: SsoAuthority | null
 ): ProviderSignInAccess {
   return work =>
-    withIdentityStore(connectionString, context, store => work(identityStoreProviderSignIn(store)));
+    withIdentityStore(connectionString, context, store =>
+      work(identityStoreProviderSignIn(store, sso))
+    );
 }
 
-export function identityStoreProviderSignIn(store: IdentityStore): ProviderSignInStore {
+/**
+ * The authority a start binds, resolved before its transaction: the domain the sign-in names or
+ * the connection the identity provider named. Null for a provider that is not WorkOS.
+ */
+async function startAuthority(
+  sso: SsoAuthority | null,
+  input: StartFlowInput
+): Promise<OrgAuthority | null> {
+  if (input.provider !== 'workos') return null;
+  if (input.intent.kind === 'sign_in' && input.intent.cliOrgSso !== undefined) return null;
+  if (sso === null) return { kind: 'unavailable' };
+  if (input.ssoConnectionId !== null)
+    return await ssoAuthorityForConnection(sso, input.ssoConnectionId);
+  if (input.ssoDomain !== null) return await ssoAuthorityForDomain(sso, input.ssoDomain);
+  return null;
+}
+
+export function identityStoreProviderSignIn(
+  store: IdentityStore,
+  sso: SsoAuthority | null
+): ProviderSignInStore {
   return {
-    startFlow: input => store.transaction(tx => startFlow(tx, input)),
-    ssoDispatchOf: domain => store.drizzle(db => ssoDispatchOf(db, domain)),
-    ssoConnectionCard: connectionId => store.drizzle(db => ssoConnectionCard(db, connectionId)),
+    startFlow: async input => {
+      const authority = await startAuthority(sso, input);
+      return await store.transaction(tx => startFlow(tx, input, authority));
+    },
+    ssoDispatchOf: async domain => (sso === null ? 'none' : await ssoDispatchOf(sso, domain)),
+    ssoConnectionCard: async connectionId =>
+      sso === null ? undefined : await ssoConnectionCard(sso, connectionId),
     readFlow: (state, binder, provider) =>
       store.drizzle(db => readFlow(db, state, binder, provider)),
-    completeFlow: input => store.transaction(tx => completeFlow(tx, input)),
+    completeFlow: async input => {
+      const authority =
+        input.provider === 'workos' && input.identity.workosConnectionId !== null && sso !== null
+          ? await ssoAuthorityForConnection(sso, input.identity.workosConnectionId)
+          : null;
+      const ssoRequired =
+        input.provider === 'workos'
+          ? false
+          : await store.drizzle(db =>
+              ssoRequiredForSignIn(db, sso, {
+                kind: 'method',
+                provider: input.provider,
+                subject: input.identity.subject,
+              })
+            );
+      return store.transaction(tx => completeFlow(tx, { ...input, authority, ssoRequired }));
+    },
     localSignInOwner: (provider, subject) =>
       store.drizzle(async db => {
         const m = signInMethods;
@@ -352,16 +412,42 @@ export function identityStoreProviderSignIn(store: IdentityStore): ProviderSignI
         return owner?.id;
       }),
 
-    startEmail: input => store.transaction(tx => startEmail(tx, input)),
-    verifyEmailCode: input => store.transaction(tx => verifyEmailCode(tx, input)),
-    completeEmailLink: input => store.transaction(tx => completeEmailLink(tx, input)),
-    finishResolvedEmail: input =>
-      store.transaction(tx =>
-        finishEmailSignIn(tx, input, input.proof, input.method, input.expectedAccount)
-      ),
+    startEmail: async input => {
+      if (await ssoRequiredForDomain(sso, input.email)) return { outcome: 'sso_required' };
+      return await store.transaction(tx => startEmail(tx, input));
+    },
+    verifyEmailCode: async input => {
+      const ssoRequired = await store.drizzle(db =>
+        ssoRequiredForSignIn(db, sso, { kind: 'email_code', emailHash: input.emailHash })
+      );
+      return await store.transaction(tx => verifyEmailCode(tx, input, ssoRequired));
+    },
+    completeEmailLink: async input => {
+      const ssoRequired = await store.drizzle(db =>
+        ssoRequiredForSignIn(db, sso, { kind: 'email_link', linkHash: input.linkHash })
+      );
+      return await store.transaction(tx => completeEmailLink(tx, input, ssoRequired));
+    },
+    finishResolvedEmail: async input => {
+      const ssoRequired = await store.drizzle(db =>
+        ssoRequiredForSignIn(db, sso, {
+          kind: 'method',
+          provider: 'email',
+          subject: input.proof.email,
+        })
+      );
+      return await store.transaction(tx =>
+        finishEmailSignIn(tx, input, input.proof, input.method, input.expectedAccount, ssoRequired)
+      );
+    },
     readEmailLink: linkHash => store.drizzle(db => readEmailLink(db, linkHash)),
     beginSignUp: input => store.transaction(tx => beginSignUp(tx, input)),
     readSignUp: (id, cookieHash) => store.drizzle(db => readSignUp(db, id, cookieHash)),
-    completeSignUp: input => store.transaction(tx => completeSignUp(tx, input)),
+    completeSignUp: async input => {
+      const ssoRequired = await store.drizzle(db =>
+        ssoRequiredForSignIn(db, sso, { kind: 'signup', id: input.id })
+      );
+      return await store.transaction(tx => completeSignUp(tx, input, ssoRequired));
+    },
   };
 }

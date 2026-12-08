@@ -111,6 +111,7 @@ export const SignInMethodRowSchema = z.strictObject({
   legacy_credential_ref: sha256.nullable(),
   provider_flow_hash: sha256.nullable(),
   email_code_id: uuid.nullable(),
+  workos_connection_id: z.string().nullable(),
 });
 
 export const PasskeyCredentialRowSchema = z.strictObject({
@@ -442,6 +443,9 @@ export const SignInFlowRowSchema = z.strictObject({
   consumed_at: timestamp.nullable(),
   selected_sso_activation: uuid.nullable(),
   method_proof_hash: sha256.nullable(),
+  workos_connection_id: z.string().nullable(),
+  workos_organization_id: z.string().nullable(),
+  app_organization_id: uuid.nullable(),
 });
 
 export const SignInPendingSignUpRowSchema = z.strictObject({

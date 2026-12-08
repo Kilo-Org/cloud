@@ -85,16 +85,22 @@ describe('the UTS scope registry', () => {
   });
 
   it('lists the session-bound account API scopes', () => {
-    for (const scope of [UTS_PATS_MANAGE_SCOPE, UTS_BOT_KEYS_MANAGE_SCOPE]) {
-      expect(utsScopeEntry(scope)).toMatchObject({
-        audience: UTS_ACCOUNT_AUDIENCE,
-        allowedClients: ['kilo-cli', 'kilo-web'],
-        patEligible: false,
-        thirdPartySafe: false,
-        requiresSession: true,
-        requiresOrgClaim: false,
-      });
-    }
+    expect(utsScopeEntry(UTS_PATS_MANAGE_SCOPE)).toMatchObject({
+      audience: UTS_ACCOUNT_AUDIENCE,
+      allowedClients: ['kilo-cli', 'kilo-web'],
+      patEligible: false,
+      thirdPartySafe: false,
+      requiresSession: true,
+      requiresOrgClaim: false,
+    });
+    expect(utsScopeEntry(UTS_BOT_KEYS_MANAGE_SCOPE)).toMatchObject({
+      audience: UTS_ACCOUNT_AUDIENCE,
+      allowedClients: ['kilo-web'],
+      patEligible: false,
+      thirdPartySafe: false,
+      requiresSession: true,
+      requiresOrgClaim: true,
+    });
   });
 
   it('allows only inference on a personal access token', () => {
@@ -105,20 +111,39 @@ describe('the UTS scope registry', () => {
     ).toEqual([KILO_GATEWAY_INFERENCE_SCOPE]);
   });
 
-  it('lets the CLI and the web BFF hold the credential-manage scopes, and no other client', () => {
-    for (const scope of [UTS_PATS_MANAGE_SCOPE, UTS_BOT_KEYS_MANAGE_SCOPE]) {
-      for (const client of [
-        { kind: 'first_party', clientId: 'kilo-cli' },
+  it('lets the CLI and the web BFF mint personal access tokens, and no other client', () => {
+    for (const client of [
+      { kind: 'first_party', clientId: 'kilo-cli' },
+      { kind: 'confidential_web', clientId: 'kilo-web' },
+    ] as const) {
+      expect(clientScopeRefusal([UTS_PATS_MANAGE_SCOPE], client, utsScopeEntry)).toBeNull();
+    }
+    for (const client of [
+      { kind: 'first_party', clientId: 'kilo-mobile' },
+      { kind: 'third_party', clientId: 'https://client.example.com/oauth/client.json' },
+    ] as const) {
+      expect(clientScopeRefusal([UTS_PATS_MANAGE_SCOPE], client, utsScopeEntry)).toBe(
+        UTS_PATS_MANAGE_SCOPE
+      );
+    }
+  });
+
+  it('lets only the web BFF mint organization bot keys', () => {
+    expect(
+      clientScopeRefusal(
+        [UTS_BOT_KEYS_MANAGE_SCOPE],
         { kind: 'confidential_web', clientId: 'kilo-web' },
-      ] as const) {
-        expect(clientScopeRefusal([scope], client, utsScopeEntry)).toBeNull();
-      }
-      for (const client of [
-        { kind: 'first_party', clientId: 'kilo-mobile' },
-        { kind: 'third_party', clientId: 'https://client.example.com/oauth/client.json' },
-      ] as const) {
-        expect(clientScopeRefusal([scope], client, utsScopeEntry)).toBe(scope);
-      }
+        utsScopeEntry
+      )
+    ).toBeNull();
+    for (const client of [
+      { kind: 'first_party', clientId: 'kilo-cli' },
+      { kind: 'first_party', clientId: 'kilo-mobile' },
+      { kind: 'third_party', clientId: 'https://client.example.com/oauth/client.json' },
+    ] as const) {
+      expect(clientScopeRefusal([UTS_BOT_KEYS_MANAGE_SCOPE], client, utsScopeEntry)).toBe(
+        UTS_BOT_KEYS_MANAGE_SCOPE
+      );
     }
   });
 

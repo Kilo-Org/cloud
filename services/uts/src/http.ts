@@ -89,6 +89,7 @@ import { handleInternalRequest } from './subjects/routes';
 import { selectedOrganizationMcpCurrent } from './subjects/selected-organization-mcp';
 import { selectedOrganizationMobileCurrent } from './subjects/selected-organization';
 import type { ServiceTokenVerifier } from './subjects/service-tokens';
+import type { OrgsDirectory, SsoAuthority } from './sso-authority/ports';
 import type { MetadataFetcher } from './third-party/metadata';
 import { type SignerAccess, signerAccess } from './token/mint';
 import { WORKTREE_GRANT_PATH } from '@kilocode/worker-utils/worktree-runtime-grant';
@@ -157,6 +158,13 @@ export type MintOptions = {
   metadataFetcher: MetadataFetcher;
   stsCallers: StsCallerVerifier | null;
   recordMintCompletion?: RecordMintCompletion;
+  /**
+   * The live organization SSO authority and organization list. Absent uses this environment's STS
+   * scopes (`stsSsoAuthority`, `stsOrgsDirectory`); the development entry passes its own
+   * mirror-backed ports so a local run works without Web.
+   */
+  ssoAuthority?: SsoAuthority;
+  orgsDirectory?: OrgsDirectory;
 };
 
 /** The deployed options; the STS checks need the request's context (`deployedStsCallers`). */

@@ -146,8 +146,12 @@ it('keeps sign-in, PAT lookup and import closed until exact ordered effects and 
         subject: fixture.verified_identities[0].provider_subject,
         email: fixture.primary_email,
         connectionId: null,
+        workosOrganizationId: null,
       },
-      'oauth'
+      'oauth',
+      undefined,
+      false,
+      null
     )
   ).toEqual({ outcome: 'account_blocked' });
   await expect(

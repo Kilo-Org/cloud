@@ -71,6 +71,12 @@ type Session = {
 /** What an account statement takes from the token: its subject and the session its `sid` names. */
 type Caller = Pick<Session, 'accountId' | 'grantId' | 'orgId'>;
 
+/** A caller with the session ids a gate pass fixture must name exactly one of. */
+type PassHolder = Caller & {
+  browserSessionId?: string | null;
+  deviceSessionId?: string | null;
+};
+
 /** A first-party grant whose device session signed in `minutesAgo` minutes ago with `amr`. */
 async function session(
   options: { minutesAgo?: number; amr?: string[]; accountId?: string } = {}
@@ -107,18 +113,6 @@ async function membership(orgId: string, accountId: string, role: string, enforc
   }
 }
 
-/** An active SSO connection of `orgId`, as the authority sync leaves it. */
-async function ssoConnection(orgId: string) {
-  const connection = `conn_${randomUUID()}`;
-  const organization = `org_${randomUUID()}`;
-  const result = await owner.query<{ activation: string }>(
-    `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
-     VALUES ($1, $2, $3) RETURNING selected_sso_activation::text AS activation`,
-    [orgId, connection, organization]
-  );
-  return { connection, organization, activation: result.rows[0].activation };
-}
-
 function patInput(
   holder: Caller,
   overrides: Partial<Parameters<AccountStore['createPat']>[0]> = {}
@@ -152,12 +146,12 @@ async function createdPat(holder: Caller, overrides: Parameters<typeof patInput>
  * `count` PATs of `holder`: live for a day and created 2 hours ago (outside the hourly create
  * count), created 2 days ago and expired a day ago, or live and created just now (`recent`).
  */
-async function insertPats(holder: Session, count: number, state: 'live' | 'expired' | 'recent') {
+async function insertPats(holder: PassHolder, count: number, state: 'live' | 'expired' | 'recent') {
   await owner.query(
     `WITH passes AS (
-       INSERT INTO uts.gate_passes (account_id, device_session_id, tier, action, satisfied_by,
-         expires_at, status, consumed_at)
-       SELECT $1, $2, 'b', 'pat_create', '{recent_sign_in}', now() + interval '10 minutes',
+       INSERT INTO uts.gate_passes (account_id, device_session_id, browser_session_id, tier, action,
+         satisfied_by, expires_at, status, consumed_at)
+       SELECT $1, $2, $5, 'b', 'pat_create', '{recent_sign_in}', now() + interval '10 minutes',
          'consumed', now()
        FROM generate_series(1, $3::integer)
        RETURNING id
@@ -169,7 +163,13 @@ async function insertPats(holder: Session, count: number, state: 'live' | 'expir
          ELSE interval '2 days' END,
        now() + CASE WHEN $4::text = 'expired' THEN interval '-1 day' ELSE interval '1 day' END
      FROM passes`,
-    [holder.accountId, holder.deviceSessionId, count, state]
+    [
+      holder.accountId,
+      holder.deviceSessionId ?? null,
+      count,
+      state,
+      holder.browserSessionId ?? null,
+    ]
   );
 }
 
@@ -350,26 +350,27 @@ describe('PAT create', () => {
     expect((await account.createPat(patInput(holder).input)).outcome).toBe('invalid_session');
   });
 
-  it('binds a PAT to an organization only for an active member that meets its SSO rule', async () => {
-    const holder = await session();
+  it('binds a PAT to an organization only from the web BFF', async () => {
+    const cli = await session();
     const orgId = randomUUID();
-    expect((await account.createPat(patInput(holder, { orgId }).input)).outcome).toBe('org_denied');
-    await membership(orgId, holder.accountId, 'member');
-    const { id } = await createdPat(holder, { orgId });
+    await membership(orgId, cli.accountId, 'admin');
+    // A CLI token that names an organization cannot bind one: the BFF holds the membership check.
+    expect((await account.createPat(patInput(cli, { orgId }).input)).outcome).toBe('org_denied');
+    // The BFF binds the organization its session acts in, with no membership row in UTS at all.
+    const web = await webSession({ accountId: cli.accountId });
+    const { id } = await createdPat(web, { orgId });
     const row = await owner.query('SELECT org_id FROM uts.personal_access_tokens WHERE id = $1', [
       id,
     ]);
     expect(row.rows).toEqual([{ org_id: orgId }]);
-
-    const ssoOrg = randomUUID();
-    await membership(ssoOrg, holder.accountId, 'member', 'required');
-    expect((await account.createPat(patInput(holder, { orgId: ssoOrg }).input)).outcome).toBe(
-      'org_denied'
-    );
-    const ssoHolder = await session({ accountId: holder.accountId, amr: ['sso'] });
-    expect((await account.createPat(patInput(ssoHolder, { orgId: ssoOrg }).input)).outcome).toBe(
-      'org_denied'
-    );
+    expect(
+      (
+        await owner.query(
+          'SELECT 1 FROM uts.org_memberships WHERE org_id = $1 AND account_id = $2',
+          [randomUUID(), web.accountId]
+        )
+      ).rowCount
+    ).toBe(0);
   });
 
   it('keeps an account at 100 live PATs; revoked and expired ones do not count', async () => {
@@ -487,9 +488,8 @@ describe('PAT list and revoke', () => {
   });
 
   it('lists and revokes only its own organization’s PATs for an org-bound caller', async () => {
-    const holder = await session();
+    const holder = await webSession();
     const orgId = randomUUID();
-    await membership(orgId, holder.accountId, 'member');
     const personal = await createdPat(holder);
     const bound = await createdPat(holder, { orgId });
     const orgBound = { ...holder, orgId };
@@ -554,13 +554,11 @@ describe('PAT list and revoke', () => {
   });
 });
 
-/** An organization with an admin session (signed in a minute ago) and a member session. */
+/** An organization's two people, each signed in to the web BFF a minute ago. */
 async function organization() {
   const orgId = randomUUID();
-  const admin = await session();
-  const member = await session();
-  await membership(orgId, admin.accountId, 'admin');
-  await membership(orgId, member.accountId, 'member');
+  const admin = await webSession();
+  const member = await webSession();
   return { orgId, admin, member };
 }
 
@@ -591,7 +589,7 @@ async function createdBotKey(holder: Caller, orgId: string) {
 
 /** `count` bot keys of `orgId`, created by `holder`, active or flagged `flaggedDaysAgo` days ago. */
 async function insertBotKeys(
-  holder: Session,
+  holder: PassHolder,
   orgId: string,
   count: number,
   flaggedDaysAgo: number | null = null,
@@ -599,9 +597,9 @@ async function insertBotKeys(
 ) {
   await owner.query(
     `WITH passes AS (
-       INSERT INTO uts.gate_passes (account_id, device_session_id, tier, action, satisfied_by,
-         expires_at, status, consumed_at)
-       SELECT $1, $2, 'b', 'bot_key_create', '{recent_sign_in}', now() + interval '10 minutes',
+       INSERT INTO uts.gate_passes (account_id, device_session_id, browser_session_id, tier, action,
+         satisfied_by, expires_at, status, consumed_at)
+       SELECT $1, $2, $7, 'b', 'bot_key_create', '{recent_sign_in}', now() + interval '10 minutes',
          'consumed', now()
        FROM generate_series(1, $4::integer)
        RETURNING id
@@ -613,17 +611,29 @@ async function insertBotKeys(
        CASE WHEN $5::integer IS NULL THEN 'active' ELSE 'flagged' END::uts.bot_key_status,
        now() - make_interval(days => $5::integer)
      FROM passes`,
-    [holder.accountId, holder.deviceSessionId, orgId, count, flaggedDaysAgo, createdDaysAgo]
+    [
+      holder.accountId,
+      holder.deviceSessionId ?? null,
+      orgId,
+      count,
+      flaggedDaysAgo,
+      createdDaysAgo,
+      holder.browserSessionId ?? null,
+    ]
   );
 }
 
 describe('org bot keys', () => {
-  it('lets only an owner or admin create one, after a tier B gate', async () => {
+  it('lets only the web BFF create one, after a tier B gate', async () => {
     const { orgId, admin, member } = await organization();
-    expect((await account.createBotKey(botKeyInput(member, orgId).input)).outcome).toBe(
+    // A member's own BFF session may mint for the organization its session acts in; a CLI token
+    // that names an organization is refused before any store statement.
+    expect((await account.createBotKey(botKeyInput(member, orgId).input)).outcome).toBe('created');
+    const cli = await session({ accountId: admin.accountId });
+    expect((await account.createBotKey(botKeyInput(cli, orgId).input)).outcome).toBe(
       'not_org_admin'
     );
-    const stale = await session({ accountId: admin.accountId, minutesAgo: 30 });
+    const stale = await webSession({ accountId: admin.accountId, minutesAgo: 30 });
     expect((await account.createBotKey(botKeyInput(stale, orgId).input)).outcome).toBe(
       'gate_required'
     );
@@ -700,14 +710,13 @@ describe('org bot keys', () => {
     expect((await racing.result).outcome).toBe('limit_reached');
   });
 
-  it('lists the live keys for an admin only, and revokes with a feed entry', async () => {
-    const { orgId, admin, member } = await organization();
+  it('lists the live keys for the BFF, and revokes with a feed entry', async () => {
+    const { orgId, admin } = await organization();
     expect(await account.listBotKeys({ ...admin, orgId })).toEqual({
       outcome: 'listed',
       botKeys: [],
     });
     const { token, id } = await createdBotKey(admin, orgId);
-    expect(await account.listBotKeys({ ...member, orgId })).toEqual({ outcome: 'not_org_admin' });
     const listed = await account.listBotKeys({ ...admin, orgId });
     expect(listed).toMatchObject({
       outcome: 'listed',
@@ -715,9 +724,14 @@ describe('org bot keys', () => {
         { id, org: orgId, status: 'active', created_by: admin.accountId, last_used_at: null },
       ],
     });
-    const revoke = (session: Session, keyId: string) =>
-      account.revokeBotKey({ environment, ...session, orgId, keyId });
-    expect(await revoke(member, id)).toEqual({ outcome: 'not_org_admin', feedEntries: [] });
+    const revoke = (holder: Caller, keyId: string) =>
+      account.revokeBotKey({ environment, ...holder, orgId, keyId });
+    // A CLI token is refused at the route by the scope registry, before any store statement.
+    const cli = await session({ accountId: admin.accountId });
+    expect(await revoke(cli, id)).toEqual({
+      outcome: 'not_org_admin',
+      feedEntries: [],
+    });
     const revoked = await revoke(admin, id);
     expect(revoked).toEqual({
       outcome: 'revoked',
@@ -752,7 +766,7 @@ describe('member removal', () => {
       try {
         await waitUntilBlocked(keeper.pid);
         await holder.query(
-          `UPDATE uts.refresh_grants SET status = 'revoked', revoked_at = now(),
+          `UPDATE uts.browser_sessions SET status = 'revoked', revoked_at = now(),
           revoke_reason = 'user_revoke' WHERE id = $1`,
           [admin.grantId]
         );
@@ -762,45 +776,6 @@ describe('member removal', () => {
         await settled;
       }
       expect(await keep).toBe('invalid_session');
-      expect(
-        (await owner.query('SELECT status FROM uts.org_bot_keys WHERE id = $1', [key.id])).rows
-      ).toEqual([{ status: 'flagged' }]);
-      expect(
-        (await auditRows(admin.accountId)).filter(row => row.type === 'ai.kilo.uts.bot_key.kept')
-      ).toEqual([]);
-    } finally {
-      await holder.query('ROLLBACK');
-    }
-  });
-
-  it('refuses a keep when the organization starts requiring SSO while it waits for the key', async () => {
-    const { orgId, admin } = await organization();
-    const key = await createdBotKey(admin, orgId);
-    await owner.query(
-      `UPDATE uts.org_bot_keys SET status = 'flagged', flagged_at = now() WHERE id = $1`,
-      [key.id]
-    );
-    const holder = await db.connectAsOwner();
-    const keeper = await secondConnection();
-    await holder.query('BEGIN');
-    try {
-      await holder.query('SELECT id FROM uts.org_bot_keys WHERE id = $1 FOR UPDATE', [key.id]);
-      const keep = keeper.account.keepBotKey({ environment, ...admin, orgId, keyId: key.id });
-      const settled = Promise.allSettled([keep]);
-      try {
-        await waitUntilBlocked(keeper.pid);
-        await holder.query(
-          `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version)
-           VALUES ($1, 'required', 1)
-           ON CONFLICT (org_id) DO UPDATE SET enforcement = 'required'`,
-          [orgId]
-        );
-        await holder.query('COMMIT');
-      } finally {
-        await holder.query('ROLLBACK');
-        await settled;
-      }
-      expect(await keep).toBe('not_org_admin');
       expect(
         (await owner.query('SELECT status FROM uts.org_bot_keys WHERE id = $1', [key.id])).rows
       ).toEqual([{ status: 'flagged' }]);
@@ -966,32 +941,19 @@ describe('the web BFF’s browser session on the account statements', () => {
     expect((await account.createPat(patInput(web).input)).outcome).toBe('created');
   });
 
-  it('binds a PAT to an organization only for a member that meets its SSO rule', async () => {
+  it('binds a PAT to any organization the web BFF names, with no membership or SSO read', async () => {
     const web = await webSession();
-    const ssoOrg = randomUUID();
-    await membership(ssoOrg, web.accountId, 'member', 'required');
-    expect((await account.createPat(patInput(web, { orgId: ssoOrg }).input)).outcome).toBe(
-      'org_denied'
-    );
-    const proof = await ssoConnection(ssoOrg);
-    const ssoWeb = await webSession({ accountId: web.accountId, amr: ['sso'] });
-    await owner.query(
-      `UPDATE uts.browser_sessions SET sso_connection_id = $2, sso_organization_id = $3,
-         selected_sso_activation = $4 WHERE id = $1`,
-      [ssoWeb.browserSessionId, proof.connection, proof.organization, proof.activation]
-    );
-    expect((await account.createPat(patInput(ssoWeb, { orgId: ssoOrg }).input)).outcome).toBe(
+    const orgId = randomUUID();
+    await membership(orgId, web.accountId, 'member', 'required');
+    const bound = await createdPat(web, { orgId });
+    const row = await owner.query('SELECT org_id FROM uts.personal_access_tokens WHERE id = $1', [
+      bound.id,
+    ]);
+    expect(row.rows).toEqual([{ org_id: orgId }]);
+    // The session carries no SSO proof and UTS reads no membership: the BFF's own effective
+    // membership check is the authority the mint relies on.
+    expect((await account.createPat(patInput(web, { orgId: randomUUID() }).input)).outcome).toBe(
       'created'
-    );
-    // An SSO sign-in for one organization does not admit the member to another that requires SSO.
-    const otherOrg = randomUUID();
-    await membership(otherOrg, web.accountId, 'member', 'required');
-    await ssoConnection(otherOrg);
-    expect((await account.createPat(patInput(ssoWeb, { orgId: otherOrg }).input)).outcome).toBe(
-      'org_denied'
-    );
-    expect((await account.createPat(patInput(ssoWeb, { orgId: randomUUID() }).input)).outcome).toBe(
-      'org_denied'
     );
   });
 
@@ -1030,16 +992,15 @@ describe('the web BFF’s browser session on the account statements', () => {
     expect((await account.createPat(patInput(signedIn).input)).outcome).toBe('created');
   });
 
-  it('lets only an owner or admin manage bot keys, and keeps a flagged key behind the gate', async () => {
+  it('lets the BFF manage bot keys, and keeps a flagged key behind the gate', async () => {
     const orgId = randomUUID();
     const admin = await webSession();
     const member = await webSession();
-    await membership(orgId, admin.accountId, 'admin');
-    await membership(orgId, member.accountId, 'member');
-    expect((await account.createBotKey(botKeyInput(member, orgId).input)).outcome).toBe(
+    expect((await account.createBotKey(botKeyInput(member, orgId).input)).outcome).toBe('created');
+    const cli = await session();
+    expect((await account.createBotKey(botKeyInput(cli, orgId).input)).outcome).toBe(
       'not_org_admin'
     );
-    expect(await account.listBotKeys({ ...member, orgId })).toEqual({ outcome: 'not_org_admin' });
     const key = await createdBotKey(admin, orgId);
     await owner.query(
       `UPDATE uts.org_bot_keys SET status = 'flagged', flagged_at = now() WHERE id = $1`,

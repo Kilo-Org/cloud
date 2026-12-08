@@ -19,6 +19,7 @@ import { handleSignUpRequest } from '../../src/signin/signup/routes';
 import { completeSignUp } from '../../src/signin/signup/store';
 import { signInInput } from '../secrets-support';
 import { TestDatabase, insertAccount, sqlStateOf } from './harness';
+import { mirrorSsoAuthority } from './sso-stub';
 
 /**
  * A pending sign-up (migration 0039) through the Worker's own statements: the row the card reads,
@@ -35,7 +36,7 @@ beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
   app = await db.connect('uts_app_a');
-  store = identityStoreProviderSignIn(new IdentityStore(app));
+  store = identityStoreProviderSignIn(new IdentityStore(app), mirrorSsoAuthority(owner));
 });
 afterAll(() => db.drop());
 
@@ -270,12 +271,15 @@ describe('pending sign-ups', () => {
     const secondClient = await db.connect('uts_app_b');
     const secondPid = (await secondClient.query<{ pid: number }>('SELECT pg_backend_pid() AS pid'))
       .rows[0].pid;
-    const second = identityStoreProviderSignIn(new IdentityStore(secondClient));
+    const second = identityStoreProviderSignIn(
+      new IdentityStore(secondClient),
+      mirrorSsoAuthority(owner)
+    );
     // The first transaction completes the row and keeps its lock; the second is proven blocked on
     // it before the first commits, so a completion without `FOR UPDATE` fails this test rather
     // than racing. The loser then finds the row consumed.
     const { first, contender } = await new IdentityStore(firstClient).transaction(async tx => {
-      const first = await completeSignUp(tx, completion(id, cookieHash, accountId));
+      const first = await completeSignUp(tx, completion(id, cookieHash, accountId), false);
       const contender = second.completeSignUp(completion(id, cookieHash, accountId));
       await waitUntilBlocked(secondPid);
       return { first, contender };
@@ -389,7 +393,8 @@ describe('email sign-up routes over the real store', () => {
     const methods: SignInMethods = {
       config: ROUTE_CONFIG,
       settings: readSignInConfig(signInInput({}), ROUTE_CONFIG),
-      store: work => work(identityStoreProviderSignIn(new IdentityStore(app))),
+      store: work =>
+        work(identityStoreProviderSignIn(new IdentityStore(app), mirrorSsoAuthority(owner))),
       email,
       resolve: async () => ({ outcome: 'missing' as const }),
       create: async input => {

@@ -190,6 +190,9 @@ export function CodeReviewComputeField({
     trpc.organizations.cloudAgentNext.getSandboxSelectionOptions.queryOptions({
       organizationId,
       repositoryType,
+      // Review-ready offers: the same capability dispatch uses, so a stale
+      // Vercel runtime is shown (and refused on save) here too.
+      capability: 'review',
     })
   );
 

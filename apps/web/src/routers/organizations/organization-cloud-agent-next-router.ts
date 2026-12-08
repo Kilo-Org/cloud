@@ -395,6 +395,8 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         devcontainer: z.boolean().optional(),
         repositoryType: z.enum(['github', 'gitlab', 'bitbucket', 'git']).optional(),
         repositoryFullName: z.string().min(1).max(500).optional(),
+        // The organization's review settings ask for review-ready offers.
+        capability: z.literal('review').optional(),
       })
     )
     .output(sandboxSelectionCapabilitiesSchema)
@@ -408,6 +410,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         kilocodeOrganizationId: input.organizationId,
         ...(input.repositoryType ? { repositoryType: input.repositoryType } : {}),
         ...(input.repositoryFullName ? { repositoryFullName: input.repositoryFullName } : {}),
+        ...(input.capability ? { capability: input.capability } : {}),
       });
     }),
 

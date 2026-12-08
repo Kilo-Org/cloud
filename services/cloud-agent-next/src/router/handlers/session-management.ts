@@ -878,7 +878,17 @@ export function createSessionManagementHandlers() {
                   capabilities,
                   storedAllocation
                 );
-              } catch {
+              } catch (error) {
+                // Keep authorization fail-closed, but make a failed lookup
+                // distinguishable from a revoked allocation in telemetry.
+                logger
+                  .withFields({
+                    logTag: 'sandbox_allocation_authorization_lookup_failed',
+                    orgId: metadata.identity.orgId ?? '(personal)',
+                    sandboxAllocation: storedAllocation,
+                    error: error instanceof Error ? error.message : String(error),
+                  })
+                  .warn('Sandbox allocation authorization lookup failed');
                 sandboxAllocationAuthorized = false;
               }
             }

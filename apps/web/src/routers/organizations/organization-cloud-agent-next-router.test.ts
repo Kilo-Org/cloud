@@ -439,6 +439,7 @@ let createCaller: (ctx: {
   getSandboxSelectionOptions: (input: {
     organizationId: string;
     devcontainer?: boolean;
+    capability?: 'review';
   }) => Promise<SandboxSelectionCapabilities>;
   listPreviewServices: (
     input: {
@@ -2397,6 +2398,27 @@ describe('organizationCloudAgentNextRouter.getSandboxSelectionOptions', () => {
     ).resolves.toEqual(capabilities);
     expect(mockGetSandboxSelectionOptions).toHaveBeenCalledWith({
       kilocodeOrganizationId: ORGANIZATION_ID,
+    });
+  });
+
+  it('forwards the review capability to the Worker', async () => {
+    const capabilities: SandboxSelectionCapabilities = {
+      enabled: true,
+      defaultDestination: getSandboxAllocationRequest('cloudflare-containers-standard-3'),
+      options: [],
+    };
+    mockGetSandboxSelectionOptions.mockResolvedValueOnce(capabilities);
+    const caller = createCaller({ user: { id: 'oauth/member', is_admin: false } as User });
+
+    await expect(
+      caller.getSandboxSelectionOptions({
+        organizationId: ORGANIZATION_ID,
+        capability: 'review',
+      })
+    ).resolves.toEqual(capabilities);
+    expect(mockGetSandboxSelectionOptions).toHaveBeenCalledWith({
+      kilocodeOrganizationId: ORGANIZATION_ID,
+      capability: 'review',
     });
   });
 

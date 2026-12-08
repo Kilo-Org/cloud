@@ -680,6 +680,76 @@ describe('Vercel runtime upgrade gate', () => {
   });
 });
 
+describe('review offer eligibility', () => {
+  const orgId = 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d';
+  const admin = { userId: 'oauth/admin', orgId };
+
+  it('does not grant a review from the administrator personal allowlist entry', async () => {
+    const env = { ...configured, SANDBOX_SELECTION_IDS: admin.userId } as Env;
+
+    const capabilities = await getSandboxSelectionCapabilities(env, admin, {
+      capability: 'review',
+    });
+    expect(capabilities).toMatchObject({ enabled: false, options: [] });
+    await expect(
+      assertSandboxAllocationAvailable(
+        env,
+        admin,
+        'cloudflare-containers-standard-3',
+        'github',
+        'review'
+      )
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    // The same administrator keeps their general Cloud Agent offers.
+    expect((await getSandboxSelectionCapabilities(env, admin)).enabled).toBe(true);
+  });
+
+  it('grants a review from the organization allowlist entry', async () => {
+    const env = { ...configured, SANDBOX_SELECTION_IDS: orgId } as Env;
+
+    const capabilities = await getSandboxSelectionCapabilities(env, admin, {
+      capability: 'review',
+    });
+
+    expect(availableOptions(capabilities)).toEqual([
+      getSandboxAllocationRequest('cloudflare-containers-standard-3'),
+      getSandboxAllocationRequest('cloudflare-containers-standard-4'),
+    ]);
+  });
+
+  it('never grants a review to a personal owner', async () => {
+    const env = { ...configured, SANDBOX_SELECTION_IDS: '*' } as Env;
+
+    await expect(
+      getSandboxSelectionCapabilities(env, { userId: 'oauth/personal' }, { capability: 'review' })
+    ).resolves.toMatchObject({ enabled: false, options: [] });
+  });
+
+  it('gates an organization Vercel review on the organization enrollment', async () => {
+    const env = {
+      ...configured,
+      SANDBOX_SELECTION_IDS: '',
+      BYOC_VERCEL_IDS: orgId,
+    } as Env;
+    fetchByocVercelEnrollmentMock.mockResolvedValue({
+      organizationId: orgId,
+      credentialId: 'f47ac10b-58cc-4372-a567-0e02b2c3d4af',
+      setupStatus: 'ready',
+      runtimeDigest: await vercelRuntimeBaseDigest(),
+    });
+
+    const readiness = await resolveVercelSelectionReadiness(env, admin, 'review');
+    const capabilities = await getSandboxSelectionCapabilities(env, admin, {
+      capability: 'review',
+      ...readiness,
+    });
+
+    expect(readiness).toEqual({});
+    expect(isSandboxAllocationAvailable(capabilities, 'vercel-small')).toBe(true);
+  });
+});
+
 describe('sandbox selection API', () => {
   const caller = (env: Env) =>
     appRouter.createCaller({
@@ -811,5 +881,40 @@ describe('sandbox selection API', () => {
       option => getSandboxAllocation(option.allocation) === 'vercel-small'
     );
     expect(vercel?.unavailableReason).toBeTruthy();
+  });
+
+  it('marks a stale Vercel runtime unavailable for a review offer only', async () => {
+    const env = {
+      ...configured,
+      BYOC_VERCEL_IDS: organizationId,
+      HYPERDRIVE: { connectionString: 'postgres://test' },
+    } as unknown as Env;
+    fetchByocVercelEnrollmentMock.mockResolvedValue({
+      organizationId,
+      credentialId: 'f47ac10b-58cc-4372-a567-0e02b2c3d4af',
+      setupStatus: 'ready',
+      runtimeDigest: 'downloaded-base-v1:older',
+    });
+    const input = {
+      kilocodeOrganizationId: organizationId,
+      repositoryType: 'github' as const,
+    };
+
+    const review = await caller(env).getSandboxSelectionOptions({
+      ...input,
+      capability: 'review',
+    });
+    const reviewVercel = review.options.find(
+      option => getSandboxAllocation(option.allocation) === 'vercel-small'
+    );
+    expect(reviewVercel?.unavailableReason).toBe(VERCEL_RUNTIME_UPGRADE_REASON);
+    expect(isSandboxAllocationAvailable(review, 'vercel-small')).toBe(false);
+    expect(isSandboxAllocationAvailable(review, 'cloudflare-containers-standard-3')).toBe(true);
+
+    // The general Cloud Agent offer keeps the static launch check.
+    const general = await caller(env).getSandboxSelectionOptions({
+      kilocodeOrganizationId: organizationId,
+    });
+    expect(isSandboxAllocationAvailable(general, 'vercel-small')).toBe(true);
   });
 });

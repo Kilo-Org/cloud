@@ -31,6 +31,22 @@ import type { Env } from './types.js';
 export { isSandboxAllocationAvailable } from '@kilocode/worker-utils/sandbox-allocation';
 
 type SelectionOwner = { userId: string; orgId?: string };
+/** The account whose enrollment decides eligibility; `undefined` fields are not consulted. */
+type EligibilityOwner = { userId?: string; orgId?: string };
+
+/**
+ * The account whose enrollment decides eligibility for an offer. Review compute
+ * is an organization entitlement: the signed-in administrator's own allowlist
+ * entry (or personal BYOC account) never grants it, because the review runs as
+ * the code-review workload. Other capabilities keep the personal rule.
+ */
+function eligibilityOwnerFor(
+  owner: SelectionOwner,
+  capability: SandboxAllocationCapability | undefined
+): EligibilityOwner {
+  if (capability !== 'review') return owner;
+  return owner.orgId === undefined ? {} : { orgId: owner.orgId };
+}
 
 export type SessionRepositoryType = 'github' | 'gitlab' | 'bitbucket' | 'git';
 
@@ -99,7 +115,7 @@ export function sandboxAllocationProviderCapabilityReason(
 
 export function sandboxAllocationUnavailableReason(
   env: Env,
-  owner: SelectionOwner,
+  owner: EligibilityOwner,
   allocation: SandboxAllocation,
   capability?: SandboxAllocationCapability,
   vercelUnavailableReason?: string
@@ -139,31 +155,31 @@ export async function getSandboxSelectionCapabilities(
     ctx?: SecretsExecutionContext;
   }
 ): Promise<SandboxSelectionCapabilities> {
-  const selectionAllowed =
-    isOrgInList(env.SANDBOX_SELECTION_IDS, owner.userId) ||
-    isOrgInList(env.SANDBOX_SELECTION_IDS, owner.orgId) ||
-    enrolledByocVercelOwner(env, owner) !== undefined ||
-    enrolledByocOwner(env.BYOC_AWS_IDS, owner) !== undefined;
-
   const capability = options?.capability;
+  const eligibility = eligibilityOwnerFor(owner, capability);
+  // A review always belongs to an organization; a wildcard or personal entry
+  // never turns a personal session into a review-compute owner.
+  const selectionAllowed =
+    (capability !== 'review' || owner.orgId !== undefined) && selectionAllowedFor(env, eligibility);
+
   // Report every selectable allocation with its unavailability reasons so the
   // picker can show disabled entries; a reason-bearing option is unavailable.
   const offered = SELECTABLE_SANDBOX_ALLOCATIONS.filter(
     allocation =>
       getSandboxAllocationProvider(allocation) !== 'aws-ec2' ||
-      enrolledByocOwner(env.BYOC_AWS_IDS, owner) !== undefined
+      enrolledByocOwner(env.BYOC_AWS_IDS, eligibility) !== undefined
   );
   // Every AWS size shares one connection, so read it once for the whole offer.
   const awsReady = offered.some(
     allocation => getSandboxAllocationProvider(allocation) === 'aws-ec2'
   )
-    ? await awsConnectionReady(env, owner, options?.ctx)
+    ? await awsConnectionReady(env, eligibility, options?.ctx)
     : true;
   const candidates = await Promise.all(
     offered.map(async allocation => {
       let unavailableReason = sandboxAllocationUnavailableReason(
         env,
-        owner,
+        eligibility,
         allocation,
         capability,
         options?.vercelUnavailableReason
@@ -199,18 +215,34 @@ export async function getSandboxSelectionCapabilities(
   };
 }
 
+/**
+ * Whether the owner has sandbox selection at all. A review passes only the
+ * organization here (see `eligibilityOwnerFor`); other offers keep the personal
+ * allowlist and BYOC rule.
+ */
+function selectionAllowedFor(env: Env, eligibility: EligibilityOwner): boolean {
+  return (
+    isOrgInList(env.SANDBOX_SELECTION_IDS, eligibility.userId) ||
+    isOrgInList(env.SANDBOX_SELECTION_IDS, eligibility.orgId) ||
+    enrolledByocVercelOwner(env, eligibility) !== undefined ||
+    enrolledByocOwner(env.BYOC_AWS_IDS, eligibility) !== undefined
+  );
+}
+
 async function awsConnectionReady(
   env: Env,
-  owner: SelectionOwner,
+  owner: EligibilityOwner,
   ctx?: SecretsExecutionContext
 ): Promise<boolean> {
+  const subject =
+    owner.orgId !== undefined
+      ? { organizationId: owner.orgId }
+      : owner.userId !== undefined
+        ? { userId: owner.userId }
+        : undefined;
+  if (subject === undefined) return false;
   try {
-    const connection = await fetchAwsByocConnection(
-      env,
-      owner.orgId !== undefined ? { organizationId: owner.orgId } : { userId: owner.userId },
-      undefined,
-      ctx
-    );
+    const connection = await fetchAwsByocConnection(env, subject, undefined, ctx);
     return connection.setupStatus === 'ready';
   } catch {
     return false;
@@ -258,7 +290,9 @@ export async function resolveVercelSelectionReadiness(
   capability?: SandboxAllocationCapability,
   ctx?: SecretsExecutionContext
 ): Promise<VercelSelectionReadiness> {
-  const byocOwner = enrolledByocVercelOwner(env, owner);
+  // A review reads the organization's enrollment; the administrator's own
+  // Vercel account never decides whether an organization's review can use it.
+  const byocOwner = enrolledByocVercelOwner(env, eligibilityOwnerFor(owner, capability));
   if (byocOwner === undefined) return {};
   let enrollment: ByocVercelEnrollment;
   try {

@@ -274,6 +274,21 @@ describe('assertReviewAllocationOffered', () => {
     );
   });
 
+  it('refuses an allocation with the offer reason the picker shows', () => {
+    const reason = 'This session needs a newer Vercel runtime.';
+    const stale = {
+      enabled: true,
+      options: [
+        {
+          allocation: getSandboxAllocationRequest('vercel-small'),
+          unavailableReason: reason,
+        },
+      ],
+    };
+
+    expect(() => assertReviewAllocationOffered(stale, 'vercel-small', 'github')).toThrow(reason);
+  });
+
   it('refuses an unselectable legacy key', () => {
     expect(() =>
       assertReviewAllocationOffered(capabilities, 'cloudflare-single', 'github')

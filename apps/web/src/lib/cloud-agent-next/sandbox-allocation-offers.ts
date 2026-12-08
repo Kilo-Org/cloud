@@ -195,7 +195,8 @@ async function mintUtsOffersScopeOnce(
 async function readUtsSandboxCapabilities(
   ctx: SandboxOffersContext,
   organizationId: string,
-  repositoryType: SandboxRepositoryType | undefined
+  repositoryType: SandboxRepositoryType | undefined,
+  capability: 'review' | undefined
 ): Promise<SandboxSelectionCapabilities> {
   const tenant = organizationId.toLowerCase();
   const budget = AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
@@ -218,6 +219,7 @@ async function readUtsSandboxCapabilities(
   const input: GetSandboxSelectionOptionsInput = {
     kilocodeOrganizationId: tenant,
     ...(repositoryType ? { repositoryType } : {}),
+    ...(capability ? { capability } : {}),
   };
   let result: unknown;
   try {
@@ -237,10 +239,11 @@ async function readUtsSandboxCapabilities(
 export async function loadSandboxCapabilities(
   ctx: SandboxOffersContext,
   organizationId: string | undefined,
-  repositoryType?: SandboxRepositoryType
+  repositoryType?: SandboxRepositoryType,
+  capability?: 'review'
 ): Promise<SandboxSelectionCapabilities> {
   if (organizationId !== undefined && ctx.scopedUtsBrowserSession === true) {
-    return readUtsSandboxCapabilities(ctx, organizationId, repositoryType);
+    return readUtsSandboxCapabilities(ctx, organizationId, repositoryType, capability);
   }
 
   const { token } = await createControlTokenForRequest(ctx.user, 'cloud-agent-next', {
@@ -251,6 +254,7 @@ export async function loadSandboxCapabilities(
   return createCloudAgentNextClient(token).getSandboxSelectionOptions({
     ...(organizationId ? { kilocodeOrganizationId: organizationId } : {}),
     ...(repositoryType ? { repositoryType } : {}),
+    ...(capability ? { capability } : {}),
   });
 }
 

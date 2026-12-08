@@ -610,7 +610,10 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
             handleSave();
           }}
         >
-          <CodeReviewComputeNotice organizationId={organizationId} />
+          <CodeReviewComputeNotice
+            organizationId={organizationId}
+            allocation={draft.sandboxAllocation}
+          />
           <CodeReviewComputeField
             organizationId={organizationId}
             repositoryType="bitbucket"

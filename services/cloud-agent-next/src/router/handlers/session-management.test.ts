@@ -41,6 +41,7 @@ import { createSessionManagementHandlers } from './session-management.js';
 import { parseSessionMetadata } from '../../persistence/session-metadata.js';
 import { getSessionAuxiliaryMetadata } from '../../session/session-auxiliary-metadata.js';
 import { vercelRuntimeBaseDigest } from '../../byoc/vercel-runtime-base.js';
+import { logger } from '../../logger.js';
 
 const sessionId = 'workspace_12345678-1234-1234-1234-123456789abc';
 const kiloSessionId = 'ses_native';
@@ -1080,12 +1081,18 @@ describe('getSessionAuxiliaryMetadata', () => {
   );
 });
 
-function reviewMetadata(overrides: { sandboxAllocation?: 'vercel-small' } = {}) {
+function reviewMetadata(
+  overrides: {
+    sandboxAllocation?: 'vercel-small';
+    orgId?: string;
+  } = {}
+) {
   return parseSessionMetadata({
     metadataSchemaVersion: 2,
     identity: {
       sessionId,
       userId,
+      ...(overrides.orgId === undefined ? {} : { orgId: overrides.orgId }),
       createdOnPlatform: 'code-review',
       billingOrigin: 'code-review',
     },
@@ -1142,6 +1149,29 @@ describe('getSessionHealth code-review allocation authorization', () => {
     });
   });
 
+  it('records an offer lookup failure and keeps the allocation unauthorized', async () => {
+    getSandboxSelectionCapabilities.mockRejectedValueOnce(new Error('offers unavailable'));
+    const { caller, stub } = setup('code-review');
+    stub.getMetadata.mockResolvedValue(reviewMetadata({ sandboxAllocation: 'vercel-small' }));
+    const withFields = vi.spyOn(logger, 'withFields');
+    try {
+      await expect(
+        caller.getSessionHealth({ cloudAgentSessionId: sessionId })
+      ).resolves.toMatchObject({
+        sandboxAllocation: 'vercel-small',
+        sandboxAllocationAuthorized: false,
+      });
+      expect(withFields).toHaveBeenCalledWith(
+        expect.objectContaining({
+          logTag: 'sandbox_allocation_authorization_lookup_failed',
+          sandboxAllocation: 'vercel-small',
+        })
+      );
+    } finally {
+      withFields.mockRestore();
+    }
+  });
+
   it('authorizes the default review placement without an offer read', async () => {
     const { caller, stub } = setup('code-review');
     stub.getMetadata.mockResolvedValue(reviewMetadata());
@@ -1162,8 +1192,9 @@ describe('getSessionHealth code-review allocation authorization', () => {
 });
 
 describe('getSessionHealth Vercel runtime readiness', () => {
+  const orgId = 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d';
   const enrollment = (runtimeDigest?: string | null) => ({
-    userId,
+    organizationId: orgId,
     credentialId: 'f47ac10b-58cc-4372-a567-0e02b2c3d4ab',
     setupStatus: 'ready',
     ...(runtimeDigest === undefined ? {} : { runtimeDigest }),
@@ -1173,15 +1204,17 @@ describe('getSessionHealth Vercel runtime readiness', () => {
     // The offer read runs for real, so a stale snapshot removes the allocation.
     const actual = await vi.importActual<typeof SelectionModule>('../../sandbox-selection.js');
     getSandboxSelectionCapabilities.mockImplementation(actual.getSandboxSelectionCapabilities);
-    fetchByocVercelEnrollmentForUser.mockReset();
-    fetchByocVercelEnrollmentForUser.mockResolvedValue(enrollment());
+    fetchByocVercelEnrollment.mockReset();
+    fetchByocVercelEnrollment.mockResolvedValue(enrollment());
   });
 
   it('authorizes a stored Vercel allocation on the current runtime', async () => {
-    fetchByocVercelEnrollmentForUser.mockResolvedValue(enrollment(await vercelRuntimeBaseDigest()));
+    fetchByocVercelEnrollment.mockResolvedValue(enrollment(await vercelRuntimeBaseDigest()));
     const { caller, stub, context } = setup('code-review');
-    context.env.BYOC_VERCEL_IDS = '*';
-    stub.getMetadata.mockResolvedValue(reviewMetadata({ sandboxAllocation: 'vercel-small' }));
+    context.env.BYOC_VERCEL_IDS = orgId;
+    stub.getMetadata.mockResolvedValue(
+      reviewMetadata({ sandboxAllocation: 'vercel-small', orgId })
+    );
 
     await expect(
       caller.getSessionHealth({ cloudAgentSessionId: sessionId })
@@ -1196,10 +1229,27 @@ describe('getSessionHealth Vercel runtime readiness', () => {
     ['no stored digest', null],
     ['an older worker response', undefined],
   ] as const)('reports %s as unauthorized, not an error', async (_name, runtimeDigest) => {
-    fetchByocVercelEnrollmentForUser.mockResolvedValue(enrollment(runtimeDigest));
+    fetchByocVercelEnrollment.mockResolvedValue(enrollment(runtimeDigest));
     const { caller, stub, context } = setup('code-review');
-    context.env.BYOC_VERCEL_IDS = '*';
-    stub.getMetadata.mockResolvedValue(reviewMetadata({ sandboxAllocation: 'vercel-small' }));
+    context.env.BYOC_VERCEL_IDS = orgId;
+    stub.getMetadata.mockResolvedValue(
+      reviewMetadata({ sandboxAllocation: 'vercel-small', orgId })
+    );
+
+    await expect(
+      caller.getSessionHealth({ cloudAgentSessionId: sessionId })
+    ).resolves.toMatchObject({
+      sandboxAllocation: 'vercel-small',
+      sandboxAllocationAuthorized: false,
+    });
+  });
+
+  it('does not authorize a review from a personal allowlist entry', async () => {
+    const { caller, stub, context } = setup('code-review');
+    context.env.SANDBOX_SELECTION_IDS = userId;
+    stub.getMetadata.mockResolvedValue(
+      reviewMetadata({ sandboxAllocation: 'vercel-small', orgId })
+    );
 
     await expect(
       caller.getSessionHealth({ cloudAgentSessionId: sessionId })

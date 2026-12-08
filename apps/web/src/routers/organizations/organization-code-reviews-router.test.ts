@@ -381,7 +381,8 @@ describe('organization review agent router: patchReviewConfig', () => {
     expect(mockLoadSandboxCapabilities).toHaveBeenCalledWith(
       expect.anything(),
       organization.id,
-      'github'
+      'github',
+      'review'
     );
     expect(mockAssertReviewAllocationOffered).toHaveBeenCalledWith(
       capabilities,
@@ -2322,6 +2323,77 @@ describe('organization review agent router: source branch exclusions', () => {
     expect((await getAgentConfig(organization.id, 'code_review', 'bitbucket'))?.config).toEqual(
       beforeRejections
     );
+  });
+
+  it('persists compute and repository selection from one Bitbucket save', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    const secondRepo = 'b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e';
+    mockGetBitbucketCodeReviewerReadiness.mockResolvedValue({
+      ...bitbucketReadiness(),
+      repositoryCache: {
+        status: 'available',
+        repositories: [
+          { id: BITBUCKET_REPO, fullName: 'acme/api' },
+          { id: secondRepo, fullName: 'acme/web' },
+        ],
+        syncedAt: '2026-06-24T08:00:00.000Z',
+      },
+    });
+    mockLoadSandboxCapabilities.mockResolvedValueOnce({ enabled: true, options: [] });
+    const caller = await createCallerForUser(owner.id);
+
+    await caller.organizations.reviewAgent.saveReviewConfig({
+      organizationId: organization.id,
+      ...baseBitbucketSave,
+      selectedRepositoryIds: [BITBUCKET_REPO, secondRepo],
+      sandboxAllocation: 'cloudflare-containers-standard-3',
+    });
+
+    expect(mockLoadSandboxCapabilities).toHaveBeenCalledWith(
+      expect.anything(),
+      organization.id,
+      'bitbucket',
+      'review'
+    );
+    expect((await getAgentConfig(organization.id, 'code_review', 'bitbucket'))?.config).toEqual(
+      expect.objectContaining({
+        sandbox_allocation: 'cloudflare-containers-standard-3',
+        selected_repository_ids: [BITBUCKET_REPO, secondRepo],
+      })
+    );
+    expect(
+      await caller.organizations.reviewAgent.getReviewConfig({
+        organizationId: organization.id,
+        platform: 'bitbucket',
+      })
+    ).toMatchObject({
+      sandboxAllocation: 'cloudflare-containers-standard-3',
+      selectedRepositoryIds: [BITBUCKET_REPO, secondRepo],
+    });
+  });
+
+  it('refuses a compute allocation the live review offers reject on a full save', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    mockLoadSandboxCapabilities.mockResolvedValueOnce({ enabled: true, options: [] });
+    mockAssertReviewAllocationOffered.mockImplementationOnce(() => {
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: 'This session needs a newer Vercel runtime.',
+      });
+    });
+    const caller = await createCallerForUser(owner.id);
+
+    await expect(
+      caller.organizations.reviewAgent.saveReviewConfig({
+        organizationId: organization.id,
+        ...baseBitbucketSave,
+        sandboxAllocation: 'vercel-small',
+      })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'This session needs a newer Vercel runtime.',
+    });
+    expect(await getAgentConfig(organization.id, 'code_review', 'bitbucket')).toBeNull();
   });
 
   it('rejects a string repository ID for the organization save and patch (default GitHub)', async () => {

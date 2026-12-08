@@ -105,6 +105,7 @@
     "INTERNAL_CREDENTIAL_ACCEPT": "sts-only",
     // The one STS environment (`env` claim and issuer) service tokens must carry. The `/internal`
     // metadata document answers only while a guard above admits STS.
+    "GITHUB_EGRESS_ORIGIN": "https://ghe.kiloapps.io",
     "STS_ENVIRONMENT": "production",
     "CALLBACK_SENDER_AUTH_WEB": "sts",
     "CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST": "sts",

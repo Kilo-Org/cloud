@@ -13,9 +13,15 @@ const SECRET_PATTERNS: { pattern: RegExp; replacement: string }[] = [
     replacement: `$1=${REDACTED}`,
   },
   {
+    pattern: /("(?:KILO_AUTH|KILO_CONFIG|OPENCODE_CONFIG)_CONTENT"\s*:\s*)"(?:\\.|[^"\\])*"/gi,
+    replacement: `$1"${REDACTED}"`,
+  },
+  {
     // Compact JWS/JWT, for example sandbox transfer grants renewed at runtime.
-    pattern: /\beyJ[A-Za-z0-9_-]{4,}\.eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{16,}/g,
-    replacement: REDACTED,
+    // Keep the prefix in the replacement; try only the first JWT start in each segment.
+    pattern:
+      /(?<![A-Za-z0-9_-])(?=([A-Za-z0-9_-]*?)\beyJ)\1eyJ[A-Za-z0-9_-]{4,}\.eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{16,}/g,
+    replacement: `$1${REDACTED}`,
   },
   {
     pattern: /(Authorization\s*:\s*Bearer\s+)(\S+)/gi,
@@ -26,17 +32,17 @@ const SECRET_PATTERNS: { pattern: RegExp; replacement: string }[] = [
     replacement: `$1${REDACTED}`,
   },
   {
-    pattern: /(Authorization\s*:\s*)(?!\s*(?:Bearer|Basic)\b)[^\r\n]+/gi,
+    pattern: /(Authorization\s*:)(?!\s*(?:Bearer|Basic)\b)(\s*)[^\r\n]+/gi,
+    replacement: `$1$2${REDACTED}`,
+  },
+  {
+    pattern:
+      /^([^\S\r\n\u2028\u2029]*(?=[A-Za-z0-9_-]*(?:secret|token|password|passphrase|credential|api[_-]?key|private[_-]?key|access[_-]?key))[A-Za-z0-9_-]+\s*:[ \t]*)\S[^\r\n]*/gim,
     replacement: `$1${REDACTED}`,
   },
   {
     pattern:
-      /^(\s*[A-Za-z0-9_-]*(?:secret|token|password|passphrase|credential|api[_-]?key|private[_-]?key|access[_-]?key)[A-Za-z0-9_-]*\s*:[ \t]*)\S[^\r\n]*/gim,
-    replacement: `$1${REDACTED}`,
-  },
-  {
-    pattern:
-      /(("|')[A-Za-z0-9_.-]*(?:secret|token|password|passphrase|credential|api[_-]?key|private[_-]?key|access[_-]?key|authorization|cookie)[A-Za-z0-9_.-]*\2\s*:\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/gi,
+      /(("|')(?=[A-Za-z0-9_.-]*(?:secret|token|password|passphrase|credential|api[_-]?key|private[_-]?key|access[_-]?key|authorization|cookie))[A-Za-z0-9_.-]+\2\s*:\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/gi,
     replacement: `$1"${REDACTED}"`,
   },
   {
@@ -45,12 +51,14 @@ const SECRET_PATTERNS: { pattern: RegExp; replacement: string }[] = [
   },
   {
     pattern:
-      /(\\+"[A-Za-z0-9_.-]*(?:secret|token|password|passphrase|credential|key|authorization|cookie|access|refresh)[A-Za-z0-9_.-]*\\+"\s*:\s*)[^\r\n]+/gi,
+      /(?<!\\)(\\+"(?=[A-Za-z0-9_.-]*(?:secret|token|password|passphrase|credential|key|authorization|cookie|access|refresh))[A-Za-z0-9_.-]+\\+"\s*:\s*)[^\r\n]+/gi,
     replacement: `$1${REDACTED}`,
   },
   {
-    pattern: /(https?:\/\/[^\s<>"'\\?]+)\?[^\s<>"'\\]*/gi,
-    replacement: `$1?${REDACTED}`,
+    // The lookahead selects the first URL in a run without retrying from later prefixes.
+    pattern:
+      /(?<![^\s<>"'\\?])(?=([^\s<>"'\\?]*?)https?:\/\/)\1(https?:\/\/[^\s<>"'\\?]+)\?[^\s<>"'\\]*/gi,
+    replacement: `$1$2?${REDACTED}`,
   },
   {
     pattern: /(https?:\/\/)[^\s/@]+@/gi,
@@ -61,14 +69,16 @@ const SECRET_PATTERNS: { pattern: RegExp; replacement: string }[] = [
     replacement: `$1${REDACTED}`,
   },
   {
+    // Match each complete name once, including hyphens before the original word boundary.
     pattern:
-      /\b([A-Za-z0-9_-]*(?:SECRET|TOKEN|PASSWORD|PASSPHRASE|CREDENTIAL|API[_-]?KEY|PRIVATE[_-]?KEY|ACCESS[_-]?KEY)[A-Za-z0-9_-]*)\s*=\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s\r\n]+)/gi,
+      /(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]*(?:SECRET|TOKEN|PASSWORD|PASSPHRASE|CREDENTIAL|API[_-]?KEY|PRIVATE[_-]?KEY|ACCESS[_-]?KEY))([A-Za-z0-9_-]+)\s*=\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s\r\n]+)/gi,
     replacement: `$1=${REDACTED}`,
   },
   {
+    // Commit to the first flag prefix in a name run. A later prefix cannot reach a different suffix.
     pattern:
-      /(--[A-Za-z0-9-]*(?:token|password|secret|key|apikey|api-key|passphrase|credential)[A-Za-z0-9-]*(?:\s+|=))(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s\r\n]+)/gi,
-    replacement: `$1${REDACTED}`,
+      /(?<![A-Za-z0-9-])(?=([A-Za-z0-9-]*?)--)\1(--(?=[A-Za-z0-9-]*(?:token|password|secret|key|apikey|api-key|passphrase|credential))[A-Za-z0-9-]+(?:\s+|=))(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s\r\n]+)/gi,
+    replacement: `$1$2${REDACTED}`,
   },
   {
     // npm credential keys (`_authToken`, base64 `_auth`, `_password`) can be
@@ -81,7 +91,7 @@ const SECRET_PATTERNS: { pattern: RegExp; replacement: string }[] = [
     // curl/basic-auth shorthand carries the credential as user:password. A
     // bare `-u <name>` (for example `git push -u origin`) is not a credential.
     pattern:
-      /(^|\s)((?:-u|--user)(?:\s+|=))(?:"[^"\r\n]*:[^"\r\n]*"|'[^'\r\n]*:[^'\r\n]*'|[^\s\r\n:]+:[^\s\r\n]+)/gi,
+      /(^|\s)((?:-u|--user)(?:\s+|=))(?:"[^":\r\n]*:[^"\r\n]*"|'[^':\r\n]*:[^'\r\n]*'|[^\s\r\n:]+:[^\s\r\n]+)/gi,
     replacement: `$1$2${REDACTED}`,
   },
 ];
@@ -102,27 +112,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * Builds a redactor that remembers the values of every environment whose name
- * matches `SECRET_NAME`, plus the values of `secretEnvKeys` regardless of name.
- * Later environments override earlier ones for a named key, mirroring how the
- * caller layers them.
+ * Collects named secrets and credentials inside known configuration JSON.
+ * Explicit secretEnvKeys retain opaque values; malformed configurations do too.
  */
-export function createSecretRedactor(
+export function collectSecretValues(
   environment: Record<string, string | undefined>,
   additionalEnvironments: readonly Record<string, string | undefined>[] = [],
   secretEnvKeys: readonly string[] = []
-): (text: string) => string {
+): string[] {
   const sources = [environment, ...additionalEnvironments];
   const secrets = new Set<string>();
   const remember = (value: string): void => {
     if (!value) return;
     secrets.add(value);
-    secrets.add(JSON.stringify(value).slice(1, -1));
-    for (const line of value.split(/\r?\n/)) {
-      if (line.trim()) secrets.add(line.trim());
-    }
-    const authorization = /^(?:Bearer|Basic)\s+(.+)$/i.exec(value);
-    if (authorization?.[1]) secrets.add(authorization[1]);
   };
   const collect = (value: unknown, inMcp = false, mcpCredentialValues = false): void => {
     if (Array.isArray(value)) {
@@ -145,11 +147,10 @@ export function createSecretRedactor(
     for (const [name, value] of Object.entries(source)) {
       if (!value) continue;
       if (CONFIG_ENV_NAME.test(name)) {
-        secrets.add(value);
-        secrets.add(JSON.stringify(value).slice(1, -1));
         try {
           const parsed: unknown = JSON.parse(value);
-          collect(parsed);
+          if (isRecord(parsed) || Array.isArray(parsed)) collect(parsed);
+          else remember(value);
         } catch {
           remember(value);
         }
@@ -167,8 +168,44 @@ export function createSecretRedactor(
       }
     }
   }
+  return [...secrets];
+}
+
+export function createSecretValueRedactor(values: Iterable<string>): (text: string) => string {
+  const secrets = new Set<string>();
+  for (const value of values) {
+    if (!value) continue;
+    secrets.add(value);
+    secrets.add(JSON.stringify(value).slice(1, -1));
+    if (value.length >= 8) {
+      if (value.isWellFormed()) secrets.add(encodeURIComponent(value));
+      secrets.add(Buffer.from(value).toString('base64'));
+      secrets.add(Buffer.from(value).toString('base64url'));
+      secrets.add(Buffer.from(value).toString('hex'));
+    }
+    for (const line of value.split(/\r?\n/)) {
+      if (line.trim()) secrets.add(line.trim());
+    }
+    const authorization = /^(?:Bearer|Basic)\s+(.+)$/i.exec(value);
+    if (authorization?.[1]) secrets.add(authorization[1]);
+  }
   const known = [...secrets].sort((left, right) => right.length - left.length);
   return text => redactSecrets(text, known);
+}
+
+export function createSecretRedactor(
+  environment: Record<string, string | undefined>,
+  additionalEnvironments: readonly Record<string, string | undefined>[] = [],
+  secretEnvKeys: readonly string[] = []
+): (text: string) => string {
+  const values = collectSecretValues(environment, additionalEnvironments, secretEnvKeys);
+  // Setup output can mask whole configurations without retaining every historical copy.
+  for (const source of [environment, ...additionalEnvironments]) {
+    for (const [name, value] of Object.entries(source)) {
+      if (value && CONFIG_ENV_NAME.test(name)) values.push(value);
+    }
+  }
+  return createSecretValueRedactor(values);
 }
 
 export function createOutputRedactor(

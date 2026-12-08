@@ -1,7 +1,138 @@
 import { describe, expect, it } from 'bun:test';
-import { createOutputRedactor, createSecretRedactor, redactSecrets } from './redact-output';
+import {
+  collectSecretValues,
+  createOutputRedactor,
+  createSecretRedactor,
+  redactSecrets as redactWithCurrentPatterns,
+} from './redact-output';
+
+const REDACTED = '[REDACTED]';
+
+const REFERENCE_PATTERNS: { pattern: RegExp; replacement: string }[] = [
+  {
+    pattern: /\b((?:KILO_AUTH|KILO_CONFIG|OPENCODE_CONFIG)_CONTENT)\s*=\s*[^\r\n]+/gi,
+    replacement: `$1=${REDACTED}`,
+  },
+  {
+    pattern: /("(?:KILO_AUTH|KILO_CONFIG|OPENCODE_CONFIG)_CONTENT"\s*:\s*)"(?:\\.|[^"\\])*"/gi,
+    replacement: `$1"${REDACTED}"`,
+  },
+  {
+    pattern: /\beyJ[A-Za-z0-9_-]{4,}\.eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{16,}/g,
+    replacement: REDACTED,
+  },
+  {
+    pattern: /(Authorization\s*:\s*Bearer\s+)(\S+)/gi,
+    replacement: `$1${REDACTED}`,
+  },
+  {
+    pattern: /(Authorization\s*:\s*Basic\s+)(\S+)/gi,
+    replacement: `$1${REDACTED}`,
+  },
+  {
+    pattern: /(Authorization\s*:\s*)(?!\s*(?:Bearer|Basic)\b)[^\r\n]+/gi,
+    replacement: `$1${REDACTED}`,
+  },
+  {
+    pattern:
+      /^(\s*[A-Za-z0-9_-]*(?:secret|token|password|passphrase|credential|api[_-]?key|private[_-]?key|access[_-]?key)[A-Za-z0-9_-]*\s*:[ \t]*)\S[^\r\n]*/gim,
+    replacement: `$1${REDACTED}`,
+  },
+  {
+    pattern:
+      /(("|')[A-Za-z0-9_.-]*(?:secret|token|password|passphrase|credential|api[_-]?key|private[_-]?key|access[_-]?key|authorization|cookie)[A-Za-z0-9_.-]*\2\s*:\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/gi,
+    replacement: `$1"${REDACTED}"`,
+  },
+  {
+    pattern: /(("|')(?:key|access|refresh)\2\s*:\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/gi,
+    replacement: `$1"${REDACTED}"`,
+  },
+  {
+    pattern:
+      /(\\+"[A-Za-z0-9_.-]*(?:secret|token|password|passphrase|credential|key|authorization|cookie|access|refresh)[A-Za-z0-9_.-]*\\+"\s*:\s*)[^\r\n]+/gi,
+    replacement: `$1${REDACTED}`,
+  },
+  {
+    pattern: /(https?:\/\/[^\s<>"'\\?]+)\?[^\s<>"'\\]*/gi,
+    replacement: `$1?${REDACTED}`,
+  },
+  {
+    pattern: /(https?:\/\/)[^\s/@]+@/gi,
+    replacement: `$1${REDACTED}@`,
+  },
+  {
+    pattern: /((?:Set-)?Cookie\s*:\s*)[^\r\n]+/gi,
+    replacement: `$1${REDACTED}`,
+  },
+  {
+    pattern:
+      /\b([A-Za-z0-9_-]*(?:SECRET|TOKEN|PASSWORD|PASSPHRASE|CREDENTIAL|API[_-]?KEY|PRIVATE[_-]?KEY|ACCESS[_-]?KEY)[A-Za-z0-9_-]*)\s*=\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s\r\n]+)/gi,
+    replacement: `$1=${REDACTED}`,
+  },
+  {
+    pattern:
+      /(--[A-Za-z0-9-]*(?:token|password|secret|key|apikey|api-key|passphrase|credential)[A-Za-z0-9-]*(?:\s+|=))(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s\r\n]+)/gi,
+    replacement: `$1${REDACTED}`,
+  },
+  {
+    pattern:
+      /(\b_(?:authToken|auth|password)(?:\s*=\s*|\s+))(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s\r\n]+)/gi,
+    replacement: `$1${REDACTED}`,
+  },
+  {
+    pattern:
+      /(^|\s)((?:-u|--user)(?:\s+|=))(?:"[^"\r\n]*:[^"\r\n]*"|'[^'\r\n]*:[^'\r\n]*'|[^\s\r\n:]+:[^\s\r\n]+)/gi,
+    replacement: `$1$2${REDACTED}`,
+  },
+];
+
+function redactSecrets(text: string, knownSecrets: readonly string[] = []): string {
+  let expected = text;
+  for (const secret of knownSecrets) {
+    if (secret) expected = expected.replaceAll(secret, REDACTED);
+  }
+  for (const { pattern, replacement } of REFERENCE_PATTERNS) {
+    expected = expected.replace(pattern, replacement);
+  }
+  const actual = redactWithCurrentPatterns(text, knownSecrets);
+  expect(actual).toBe(expected);
+  return actual;
+}
 
 describe('redactSecrets', () => {
+  it('preserves delimiters, quoted forms, and Unicode whitespace', () => {
+    const sample = 'synthetic-value';
+    const pemLabel = ['PRIVATE', 'KEY'].join(' ');
+    const privateKey = `-----BEGIN ${pemLabel}-----\n${sample}\n-----END ${pemLabel}-----`;
+    const fixtures = [
+      `Authorization: Bearer ${sample}`,
+      `Authorization: Basic ${sample}`,
+      `Authorization: Custom ${sample}`,
+      `Authorization:`,
+      `api-key : ${sample}`,
+      `env---TOKEN=${sample}`,
+      `ordinary--password=${sample}`,
+      `-u 'demo:${sample}'`,
+      `_auth ${sample}`,
+      `prefix(https://example.com/path?query=${sample})`,
+      `tag--eyJfixture.eyJfixture.synthetic-signature`,
+      JSON.stringify({ token: sample, key: privateKey }),
+      JSON.stringify(JSON.stringify({ authorization: sample })),
+      `"token" : \n '${sample}'`,
+      `"key": "quoted\\" ${sample}"`,
+      'token keyword without a value',
+      'plain text with hyphenated names',
+    ];
+    for (const ending of ['\n', '\r\n', '\r', '\u2028', '\u2029']) {
+      for (const indent of ['', '\t', '\u00a0', '\u2003']) {
+        for (const fixture of fixtures) {
+          redactSecrets([indent, `${indent}${fixture}`, 'done'].join(ending));
+        }
+      }
+    }
+    redactSecrets(`begin\r\n${privateKey}\r\nend`, [privateKey]);
+  });
+
   it('redacts bearer tokens in Authorization headers', () => {
     expect(redactSecrets('Authorization: Bearer ghp_abc123def456')).toBe(
       'Authorization: Bearer [REDACTED]'
@@ -169,6 +300,15 @@ describe('redactSecrets', () => {
 });
 
 describe('known setup secret redaction', () => {
+  it('extracts configuration credentials while retaining malformed and explicitly named secrets', () => {
+    const malformed = '{unparsed configuration secret';
+    const config = JSON.stringify({ apiKey: 'configuration-token', model: 'public-model' });
+    expect(collectSecretValues({ KILO_CONFIG_CONTENT: config })).toEqual(['configuration-token']);
+    expect(collectSecretValues({ KILO_AUTH_CONTENT: malformed })).toEqual([malformed]);
+    expect(collectSecretValues({ PROFILE_VALUE: config }, [], ['PROFILE_VALUE'])).toEqual([config]);
+    expect(createSecretRedactor({ KILO_CONFIG_CONTENT: config })(config)).toBe('[REDACTED]');
+  });
+
   const environment = {
     KILO_AUTH_CONTENT: JSON.stringify({
       kilo: {
@@ -222,6 +362,17 @@ describe('known setup secret redaction', () => {
     expect(result).toContain('[REDACTED]');
     expect(result).toContain('installed packages');
     expect(result).toContain('development');
+  });
+
+  it('redacts malformed Unicode secrets without failing redactor construction', () => {
+    const secret = 'synthetic-malformed-\ud800-secret';
+    const redact = createSecretRedactor({ API_TOKEN: secret });
+    expect(redact(secret)).toBe('[REDACTED]');
+    expect(redact(JSON.stringify(secret))).not.toContain('synthetic-malformed');
+    const nested = createSecretRedactor({
+      KILO_CONFIG_CONTENT: JSON.stringify({ apiKey: secret }),
+    });
+    expect(nested(secret)).toBe('[REDACTED]');
   });
 
   it('retains secrets from wrapper, attachment, and rebuilt worktree configurations', () => {

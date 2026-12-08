@@ -285,12 +285,12 @@ describe.skipIf(!databaseUrl)(
       const [forwarded] = upstreamRequests;
       expect(forwarded.method).toBe('POST');
       expect(forwarded.headers.get('authorization')).toBe(`Bearer ${scopedToken}`);
-      expect(await forwarded.text()).toBe(body);
+      expect(await forwarded.text()).toBe('{"title":"Synthetic issue","body":"Issue description"}');
     });
 
     it('does not forward issue creation over the task JSON size limit', async () => {
       const body = ' '.repeat(MAX_GITHUB_TASK_JSON_BYTES) + '{"title":"Synthetic issue"}';
-      expect((await createIssue(body)).status).toBe(502);
+      expect((await createIssue(body)).status).toBe(403);
       expect(upstreamRequests).toHaveLength(0);
     });
 

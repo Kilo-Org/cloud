@@ -224,6 +224,22 @@ function environmentReferenceFromRegistration(
 }
 
 /**
+ * A workspace gets task-scoped GitHub authorization only when it has a GitHub
+ * repository of its own: the launch repository, or one of the environment's V2
+ * repositories. A workspace with no GitHub repository keeps the legacy
+ * forwarding that admits an anonymous upload-pack POST. A V1 environment
+ * reference carries a single `repository` and is not a multi-repository
+ * workspace, so it does not select the task policy.
+ */
+function hasGitHubRepository(
+  repository: GroupedRegisterSessionInput['repository'],
+  environment: SessionMetadata['environment']
+): boolean {
+  if (repository?.type === 'github') return true;
+  return environment?.repositories?.some(entry => entry.identity.platform === 'github') === true;
+}
+
+/**
  * Builds and validates the grouped `SessionMetadata` a registration persists.
  * The error strings match the validation rejections the registration path
  * produced before, so the Worker maps a rejection to the same failure.
@@ -287,6 +303,16 @@ export async function buildSessionMetadataFromRegistration(
     callback: input.callback,
     workspace: {
       ...input.workspace,
+      // Hosted workspaces keep legacy authorization: their additional repositories have no task ref.
+      // AWS keeps it too until its SCM forwarding path enforces the task policy.
+      // Pinned repository IDs use the broker's installation-only authorization.
+      // Only a workspace with a GitHub repository of its own gets the task policy.
+      ...(input.hostedGitHubRepositories ||
+      input.workspace?.sandboxProvider === 'aws-ec2' ||
+      (repository?.type === 'github' && repository.githubRepositoryId !== undefined) ||
+      !hasGitHubRepository(input.repository, environment.reference)
+        ? {}
+        : { githubAuthorization: 'task' as const }),
       ...(input.parentWorktreeId === undefined ? {} : { parentWorktreeId: input.parentWorktreeId }),
       sandboxProvider: input.workspace?.sandboxProvider ?? 'cloudflare',
       branchName,

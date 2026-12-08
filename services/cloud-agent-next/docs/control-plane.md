@@ -1929,21 +1929,34 @@ binding, and trusted container identity. It cannot route an alias through a Sand
 The tables describe broker admission, not successful upstream operations. Upstream token permissions
 remain decisive. No inspected validator enforces task-branch names or parses receive-pack bodies.
 
+A workspace selects its GitHub policy once. A new workspace records
+`workspace.githubAuthorization: "task"` when its launch repository or a V2 environment repository
+is on GitHub. Existing legacy workspaces, hosted workspaces, AWS workspaces, and workspaces
+without a GitHub repository stay on legacy authorization. Security Agent sessions pinned to a
+GitHub repository ID also use legacy authorization. An absent field selects that policy.
+Sibling chats copy their workspace policy. Renewal, reconnect and cold restore keep it.
+No existing workspace is upgraded or recreated. Renewal and sibling attachments keep credential aliases.
+
+git-token-service reads and redeems both formats since #11133. While task workspaces exist, do
+not roll back or pin git-token-service to an earlier revision: a pre-compatibility Worker cannot
+read task grants. Legacy support has no time cutoff.
+
 **Supported**
 
 | Case | Current authority and transport |
 |---|---|
-| GitHub `kgh2` | HTTPS on `api.github.com`, `github.com`, `uploads.github.com`, and `npm.pkg.github.com`; default port only. For `POST https://api.github.com/graphql`, the broker forwards JSON bodies up to 6 MiB (`MAX_GITHUB_LEGACY_GRAPHQL_BYTES`) to `git-token-service`; other routes keep streaming bodies. |
-| GitHub operations | REST/PR, GraphQL, identity, upload/npm, Git read/write, LFS, archive requests, and runner operations pass destination validation. Redirects still need separate admission. |
-| GitHub credential selection | Native installation and selected-user sources retain their current identity pins and renewal checks. User-source failure never falls back to installation authority. Installation tokens select repository names but do not narrow App permissions, including organization-level permissions. Selected-user tokens have no broker-side cross-repository path fence. |
-| Legacy GitHub `kgh1` | Legacy unbound capabilities no longer redeem; the credential broker accepts only container-bound `kgh2` values. |
+| GitHub `kgh3` | Container-bound task capability. HTTPS on `api.github.com` and `github.com`; default port only. A signed task grant identifies the scope and task repository. Allowed Git, archive, LFS, REST and GraphQL requests pass policy checks. Writes target the task repository. The broker does not restrict branch names or parse receive-pack commands. |
+| GitHub task operations | Named same-owner repository reads require trusted resolution. Other-owner private reads are denied; verified public reads pass. Owner repository discovery exposes metadata through repository-scoped credentials. `GET /user` and GraphQL `viewer` identity reads pass. Requests to `uploads.github.com` and the npm registry are denied. Redirects require separate admission. |
+| GitHub task credential selection | Installation and GitHub App user credentials retain identity pins and renewal checks. Request credentials select the task repository and explicitly requested same-owner repositories by ID. Owner discovery retains those repository limits. Trusted lookups may use installation-wide credentials. User-source failure never falls back to installation authority. Repository selection does not narrow App permissions. |
+| GitHub provided credentials | Task issuance and redemption refuse provided tokens with `provided_token_not_supported`. Legacy redemption also refuses provided tokens on routes without a single-repository URL fence: GraphQL, npm, and user attachments. |
+| Legacy GitHub `kgh2` | Legacy workspaces retain container-bound capabilities through issuance, renewal and restore. The original repository REST, GraphQL, Git/LFS, upload and owner-package policy stays active. For `POST https://api.github.com/graphql`, the broker forwards JSON bodies up to 6 MiB (`MAX_GITHUB_LEGACY_GRAPHQL_BYTES`) to `git-token-service`; other routes keep streaming bodies. Task-only renewal identity checks do not apply. Unbound `kgh1` capabilities still fail closed. |
 | GitLab `kgl2` | Exact configured HTTPS origin and base path, including configured non-default ports. Project REST accepts the encoded project path; numeric selectors require the matching project-source capability. Matching REST subpaths have no method restriction. |
 | GitLab Git/LFS | Enumerated refs, upload/receive-pack, batch, locks, verify, and unlock paths. Modern validation does not constrain their methods or queries. Legacy unbound capabilities no longer redeem. |
 | Bitbucket `kbb1` | Exact Git/API origins and repository path boundaries. No method/body policy. Encoded slashes remain valid in query data, not paths. Credential-source and repository identity fences remain unchanged. |
 | Carriers | Canonical Basic uses `x-access-token`, `oauth2`, or `x-token-auth` for its provider. API `Bearer`/`token` supports existing casing and whitespace; GitLab permits only `Bearer` or `PRIVATE-TOKEN`. Matching duplicate GitLab carriers redeem once. |
 | Header replacement | Managed requests replace `Authorization` and use manual redirects. GitLab replaces both authorization surfaces. Mixed managed and caller-owned carriers fail closed before resolution or forwarding. |
 | Native adapters | SDK containment classes register `MANAGED_SCM_OUTBOUND_HANDLER` through the inherited setter. Other SDK classes keep HTTPS interception disabled. Native Containers passes trusted identity through unchanged props, after installing HTTPS `*` and all-HTTP interception before contained startup. |
-| Optional egress restriction | Native Containers checks its trusted allowlist before credential handling. Unrestricted native requests without managed carriers retain their original headers and redirect policy. Containment does not require restricted general egress. |
+| Optional egress restriction | Native Containers checks its trusted allowlist before credential handling. Unrestricted native requests without managed carriers retain their original headers and redirect policy, except in task-policy workspaces at GitHub destinations: those allow only anonymous `GET` and `HEAD` reads, and any other request gets 401. Existing workspaces retain caller-owned forwarding. Containment does not require restricted general egress. |
 | Retry and bounds | Only eligible GitHub upload-pack reads retry 429 responses: three retries, 30 seconds per scheduled wait, and 60 seconds of total scheduled waits. An excessive next wait returns the current response. POST replay includes exactly 1 MiB; over-cap or unavailable bodies forward once. This is not a total request deadline. Diagnostics read at most 2 KiB within 100 milliseconds. |
 
 ### AWS egress admission
@@ -1958,7 +1971,7 @@ credential redemption and request forwarding. See [AWS network access](aws-netwo
 | Case | Existing decision |
 |---|---|
 | Managed credentials | Unsupported versions/carriers, wrong Basic usernames, malformed aliases, and conflicting managed carriers fail closed. Capability expiry, container binding, source replacement, and revocation remain with their current owners. |
-| GitHub destinations | Non-HTTPS URLs, URL credentials/fragments, non-default ports, raw IPs, and hosts outside the four-host set cannot redeem `kgh2`. Legacy `kgh1` values fail closed with `invalid_capability`. |
+| GitHub destinations | Non-HTTPS URLs, URL credentials/fragments, non-default ports, raw IPs, and hosts outside the two-host set cannot redeem `kgh3`. Legacy `kgh1` values fail closed with `invalid_capability`. |
 | GitLab | Identity, GraphQL, unrelated projects, origin/base-path escape, traversal, and non-enumerated web/Git paths cannot redeem managed credentials. |
 | Bitbucket | Other repositories, origin changes, traversal, and encoded path slashes cannot redeem managed credentials. |
 | Retry exclusions | Push/discovery for receive-pack, LFS, API requests, 403 responses, and responses without an observable reset never enter the GitHub retry loop. |

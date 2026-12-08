@@ -31,6 +31,7 @@ export const SESSION_ALARM_OBLIGATIONS = {
   transportRecovery: 'transport-recovery',
   cloudWakeups: 'cloud-wakeups',
   pruneEvents: 'prune-events',
+  terminalAuthorization: 'terminal-authorization',
 } as const;
 
 export type SessionAlarmObligation =

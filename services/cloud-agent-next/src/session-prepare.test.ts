@@ -4,12 +4,14 @@ import type * as SessionIdentityModule from './session-identity.js';
 import { TRPCError } from '@trpc/server';
 import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
 import { getHTTPStatusCodeFromError } from '@trpc/server/http';
+import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
+import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import {
   getSandboxAllocation,
   getSandboxAllocationRequest,
   sandboxAllocationSchema,
 } from '@kilocode/worker-utils/sandbox-allocation';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as schemas from './router/schemas.js';
 
 const {
@@ -91,6 +93,9 @@ vi.mock('./session-identity.js', async importOriginal => ({
 }));
 
 import { appRouter } from './router.js';
+import { INTERNAL_PROCEDURES } from './internal-service-auth.js';
+import { serviceToken, testSigner } from './internal-service-auth.test-fixture.js';
+import { logger } from './logger.js';
 import { profileResolutionPolicyForSessionCreateOrigin } from './router/handlers/session-creation-preflight.js';
 import type { TRPCContext, SessionId } from './types.js';
 
@@ -616,6 +621,121 @@ describe('prepareSession endpoint', () => {
     mergeProfileConfigurationMock.mockResolvedValue({});
     organizationMembershipLimitMock.mockResolvedValue([{ id: 'membership-123' }]);
     assertKiloModelAvailableMock.mockResolvedValue(undefined);
+  });
+
+  describe('pinned repository admission', () => {
+    const input = {
+      prompt: 'Test prompt',
+      mode: 'code',
+      model: 'fixture/model',
+      githubRepo: 'o/r',
+      githubRepositoryId: 4242,
+      githubIntegrationId: '123e4567-e89b-12d3-a456-426614174022',
+      createdOnPlatform: 'security-agent',
+    };
+    let signer: Awaited<ReturnType<typeof testSigner>>;
+
+    beforeAll(async () => {
+      signer = await testSigner();
+    });
+    afterEach(() => vi.unstubAllGlobals());
+
+    async function prepare(workload: string | null, requestInput: unknown = input) {
+      const doStub = createMockDOStub();
+      const ctx = createInternalApiContext({ doStub });
+      const local = workload === 'dev-stack';
+      const issuer = local ? LOCAL_STS_ISSUER : STS_ISSUERS.production;
+      if (workload !== null) {
+        vi.stubGlobal(
+          'fetch',
+          vi.fn(async (target: RequestInfo | URL) =>
+            (target instanceof Request ? target.url : String(target)) ===
+            `${issuer}/.well-known/jwks.json`
+              ? Response.json(signer.jwks)
+              : new Response(null, { status: 500 })
+          )
+        );
+      }
+      const req = new Request('https://example.test/trpc/prepareSession', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          ...(workload === null
+            ? { 'x-internal-api-key': 'test-internal-api-secret' }
+            : {
+                [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await serviceToken(signer, {
+                  workload,
+                  scope: INTERNAL_PROCEDURES.prepareSession.scope,
+                  ...(local ? { iss: issuer, env: 'staging' } : {}),
+                }),
+              }),
+        },
+        body: JSON.stringify(requestInput),
+      });
+      const response = await fetchRequestHandler({
+        endpoint: '/trpc',
+        req,
+        router: appRouter,
+        createContext: () => ({
+          ...ctx,
+          request: req,
+          env: {
+            ...ctx.env,
+            INTERNAL_CREDENTIAL_ACCEPT: workload === null ? 'legacy-only' : 'sts-only',
+            STS_ENVIRONMENT: local ? 'staging' : 'production',
+            ...(local ? { STS_ISSUER: issuer } : {}),
+          },
+        }),
+      });
+      return { response, doStub };
+    }
+
+    it('registers a pinned repository for the verified Security Agent workload', async () => {
+      const { response, doStub } = await prepare('security-auto-analysis');
+      expect(response.status).toBe(200);
+      expect(doStub.registerSessionFromMetadata).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          metadata: expect.objectContaining({
+            repository: expect.objectContaining({
+              githubRepositoryId: input.githubRepositoryId,
+              githubIntegrationId: input.githubIntegrationId,
+            }),
+          }),
+        })
+      );
+    });
+
+    it.each([
+      'web',
+      'kilo-code-review-worker',
+      'cloudflare-webhook-agent-ingest',
+      'dev-stack',
+      null,
+    ])('refuses a pinned repository after admission for %s', async workload => {
+      const log = vi.spyOn(logger, 'withFields');
+      try {
+        const { response, doStub } = await prepare(workload);
+        expect(response.status).toBe(403);
+        expect(await response.json()).toMatchObject({ error: { data: { code: 'FORBIDDEN' } } });
+        expect(log).toHaveBeenCalledWith({
+          event: 'pinned_repository_prepare_refused',
+          reason: 'security_agent_workload_required',
+        });
+        expect(createCliSessionMock).not.toHaveBeenCalled();
+        expect(doStub.registerSessionFromMetadata).not.toHaveBeenCalled();
+      } finally {
+        log.mockRestore();
+      }
+    });
+
+    it('registers an unpinned repository for the web workload', async () => {
+      const { response, doStub } = await prepare('web', {
+        ...input,
+        githubRepositoryId: undefined,
+      });
+      expect(response.status).toBe(200);
+      expect(doStub.registerSessionFromMetadata).toHaveBeenCalledOnce();
+    });
   });
 
   it('rejects request without internal API key header', async () => {

@@ -313,6 +313,21 @@ const prepareSessionHandler = internalApiProtectedProcedure
   .input(PrepareSessionInput)
   .output(PrepareSessionOutput)
   .mutation(async ({ input, ctx }) => {
+    if (
+      input.githubRepositoryId !== undefined &&
+      ctx.internalServiceWorkload !== 'security-auto-analysis'
+    ) {
+      logger
+        .withFields({
+          event: 'pinned_repository_prepare_refused',
+          reason: 'security_agent_workload_required',
+        })
+        .warn('Pinned repository prepare refused');
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'A pinned GitHub repository requires the Security Agent STS workload',
+      });
+    }
     return withLogTags({ source: 'prepareSession' }, async () => {
       const utsPrepareBearer = ctx.utsPrepareBearer;
       if (

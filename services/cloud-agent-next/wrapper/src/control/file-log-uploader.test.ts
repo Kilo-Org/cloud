@@ -15,6 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import {
+  CONTROL_FINAL_LOG_ARCHIVE_NAME,
   CONTROL_LOG_ARCHIVE_NAME,
   CONTROL_LOG_MAX_ARCHIVE_BYTES,
 } from '../../../src/shared/control-diagnostics.js';
@@ -87,7 +88,10 @@ describe('control-plane file log archive', () => {
         port: 0,
         async fetch(request) {
           const url = new URL(request.url);
-          if (request.method === 'PUT' && url.pathname === `/logs/${CONTROL_LOG_ARCHIVE_NAME}`) {
+          if (
+            request.method === 'PUT' &&
+            url.pathname === `/logs/${CONTROL_FINAL_LOG_ARCHIVE_NAME}`
+          ) {
             body = Buffer.from(await request.arrayBuffer());
             return new Response(null, { status: 204 });
           }
@@ -255,13 +259,12 @@ describe('control-plane file log archive', () => {
     });
     uploaders.push(uploader);
 
-    uploader.start(60_000);
     await uploader.finalize();
 
     const request = requests.at(-1);
     expect(request).toBeDefined();
     if (!request) throw new Error('Expected a retained archive');
-    expect(request.url).toEndWith(`/${CONTROL_LOG_ARCHIVE_NAME}`);
+    expect(request.url).toEndWith(`/${CONTROL_FINAL_LOG_ARCHIVE_NAME}`);
     expect(request.init.method).toBe('PUT');
     expect(request.init.redirect).toBe('error');
     expect(request.body.byteLength).toBeLessThanOrEqual(CONTROL_LOG_MAX_ARCHIVE_BYTES);
@@ -383,6 +386,127 @@ describe('control-plane file log archive', () => {
     expect(gunzipSync(body).includes('partial-sensitive-suffix')).toBe(false);
   });
 
+  it.each(['one line', 'multiline secret'] as const)(
+    'finalizes within 2 seconds after excluding oversized log text (%s)',
+    async shape => {
+      const files = await fixture();
+      const nativePath = path.join(files.nativeLogDir, 'opencode.log');
+      const prefix = 'synthetic-hidden-prefix';
+      const suffix = 'synthetic-hidden-suffix';
+      const oversized = 'é.'.repeat(200_000);
+      const secret =
+        shape === 'one line'
+          ? `${prefix}${oversized}${suffix}`
+          : `${prefix}\n${oversized}\n${suffix}`;
+      const log =
+        shape === 'one line' ? secret : `before oversized line\n${secret}\nafter oversized line\n`;
+      expect(Buffer.byteLength(log)).toBeLessThan(1024 * 1024);
+      await writeFile(nativePath, log);
+      let body: Buffer | undefined;
+      const uploader = createControlFileLogUploader({
+        uploadUrl: 'https://control.example/logs',
+        uploadGrant: 'synthetic-grant',
+        environment: shape === 'one line' ? {} : { SYNTHETIC_TOKEN: secret },
+        wrapperLogPath: files.wrapperLogPath,
+        homeRoots: [files.homeRoot],
+        fetch: async (_url, init) => {
+          body = Buffer.from(await new Response(init.body).arrayBuffer());
+          return new Response(null, { status: 204 });
+        },
+      });
+      uploaders.push(uploader);
+
+      const deadlineMs = 2_000;
+      const startedAt = performance.now();
+      await uploader.finalize(deadlineMs);
+      expect(performance.now() - startedAt).toBeLessThan(deadlineMs);
+      if (!body) throw new Error('Expected the final archive before the deadline');
+
+      const tar = gunzipSync(body);
+      for (const fragment of [prefix, suffix, oversized]) {
+        expect(tar.includes(fragment)).toBe(false);
+      }
+      const archive = await extract(body, files.root);
+      const text = archive.get(path.relative(files.homeRoot, nativePath))?.toString();
+      expect(text).toBe(
+        '[TRUNCATED: log text suppressed because a retained line exceeds the limit]\n'
+      );
+      expect(archive.get('kilocode-control-wrapper.log')?.toString()).toBe(
+        'control-plane session started\n'
+      );
+    }
+  );
+
+  it.each([
+    ['spaced diagnostics', '\n\nINFO stage completed\n\n'],
+    ['file inventory', `INFO files: ${'workspace-output/source-map.json '.repeat(100)}\n`],
+  ])('uploads a large final archive within 2 seconds (%s)', async (_label, line) => {
+    const files = await fixture();
+    const sample = 'synthetic-archive-secret';
+    const last = `Authorization: Bearer ${sample}\nINFO shutdown complete\n`;
+    const count = Math.floor((1024 * 1024 - Buffer.byteLength(last)) / Buffer.byteLength(line));
+    const log = line.repeat(count) + last;
+    await writeFile(files.wrapperLogPath, log);
+    let body: Buffer | undefined;
+    const uploader = createControlFileLogUploader({
+      uploadUrl: 'https://control.example/logs',
+      uploadGrant: 'synthetic-grant',
+      environment: {},
+      wrapperLogPath: files.wrapperLogPath,
+      homeRoots: [files.homeRoot],
+      fetch: async (_url, init) => {
+        body = Buffer.from(await new Response(init.body).arrayBuffer());
+        return new Response(null, { status: 204 });
+      },
+    });
+    uploaders.push(uploader);
+
+    const deadlineMs = 2_000;
+    const start = performance.now();
+    await uploader.finalize(deadlineMs);
+    expect(performance.now() - start).toBeLessThan(deadlineMs);
+    if (!body) throw new Error('Expected the final archive upload');
+    const archive = await extract(body, files.root);
+    const wrapper = archive.get('kilocode-control-wrapper.log')?.toString();
+    expect(wrapper?.includes(line)).toBe(true);
+    expect(wrapper?.endsWith(last.replace(sample, '[REDACTED]'))).toBe(true);
+    expect(gunzipSync(body).includes(sample)).toBe(false);
+  });
+
+  it('preserves wrapper log formatting and the shutdown marker in the final archive', async () => {
+    const files = await fixture();
+    const sample = 'synthetic-archive-secret';
+    const shutdown = 'control-plane wrapper stopping exitCode=1 reason=SIGTERM';
+    const lines = ['INFO session started', '', `\tAuthorization: Bearer ${sample}`, '', shutdown];
+    await writeFile(files.wrapperLogPath, `${lines.join('\n')}\n`);
+    const uploads: Array<{ url: string; body: Buffer }> = [];
+    const uploader = createControlFileLogUploader({
+      uploadUrl: 'https://control.example/logs',
+      uploadGrant: 'synthetic-grant',
+      environment: {},
+      wrapperLogPath: files.wrapperLogPath,
+      homeRoots: [files.homeRoot],
+      fetch: async (url, init) => {
+        uploads.push({ url, body: Buffer.from(await new Response(init.body).arrayBuffer()) });
+        return new Response(null, { status: 204 });
+      },
+    });
+    uploaders.push(uploader);
+
+    await uploader.finalize();
+
+    expect(uploads.map(upload => new URL(upload.url).pathname)).toEqual([
+      `/logs/${CONTROL_FINAL_LOG_ARCHIVE_NAME}`,
+    ]);
+    const upload = uploads[0];
+    if (!upload) throw new Error('Expected the final archive upload');
+    const archive = await extract(upload.body, files.root);
+    expect(archive.get('kilocode-control-wrapper.log')?.toString()).toBe(
+      `INFO session started\n\n\tAuthorization: Bearer [REDACTED]\n\n${shutdown}\n`
+    );
+    expect(gunzipSync(upload.body).includes(sample)).toBe(false);
+  });
+
   it('bounds file count and still captures an oversized wrapper log', async () => {
     const files = await fixture();
     await writeFile(
@@ -414,36 +538,31 @@ describe('control-plane file log archive', () => {
     expect(body.byteLength).toBeLessThanOrEqual(CONTROL_LOG_MAX_ARCHIVE_BYTES);
   });
 
-  it.each(['stop', 'finalize'] as const)(
-    'keeps %s bounded when an upload ignores abort',
-    async action => {
-      const files = await fixture();
-      const started = Promise.withResolvers<AbortSignal>();
-      let requests = 0;
-      const uploader = createControlFileLogUploader({
-        uploadUrl: 'https://control.example/logs',
-        uploadGrant: 'synthetic-grant',
-        wrapperLogPath: files.wrapperLogPath,
-        homeRoots: [files.homeRoot],
-        fetch: async (_url, init) => {
-          requests++;
-          if (!init.signal) throw new Error('Missing abort signal');
-          started.resolve(init.signal);
-          return new Promise<Response>(() => {});
-        },
-      });
-      uploaders.push(uploader);
-      const upload = uploader.uploadNow();
-      const signal = await started.promise;
-      if (action === 'stop') uploader.stop();
-      else await uploader.finalize(10);
-      await upload;
-      expect(signal.aborted).toBe(true);
-      expect(requests).toBe(1);
-      await uploader.uploadNow();
-      expect(requests).toBe(1);
-    }
-  );
+  it('cancels an active upload and prevents later uploads on stop()', async () => {
+    const files = await fixture();
+    const started = Promise.withResolvers<AbortSignal>();
+    let requests = 0;
+    const uploader = createControlFileLogUploader({
+      uploadUrl: 'https://control.example/logs',
+      uploadGrant: 'synthetic-grant',
+      wrapperLogPath: files.wrapperLogPath,
+      homeRoots: [files.homeRoot],
+      fetch: async (_url, init) => {
+        requests += 1;
+        if (!init.signal) throw new Error('Missing abort signal');
+        started.resolve(init.signal);
+        return new Promise<Response>(() => {});
+      },
+    });
+    uploaders.push(uploader);
+    const upload = uploader.uploadNow();
+    const signal = await started.promise;
+    uploader.stop();
+    await upload;
+    expect(signal.aborted).toBe(true);
+    await uploader.uploadNow();
+    expect(requests).toBe(1);
+  });
 
   it('delivers the final archive when storage answers slower than the old five-second cap', async () => {
     const files = await fixture();
@@ -544,7 +663,7 @@ describe('control-plane file log archive', () => {
     const inFlight = uploader.uploadNow();
     await Promise.race([started.promise, Bun.sleep(500)]);
 
-    await uploader.finalize(6_000);
+    await uploader.finalize(4_000);
 
     expect(requests).toBe(1);
     expect(abortedBeforeDelivery).toBe(false);
@@ -604,4 +723,57 @@ describe('control-plane file log archive', () => {
     await uploader.uploadNow();
     expect(requests).toBe(1);
   });
+
+  it.each(['stalled', 'delivered'] as const)(
+    'stores a fresh native-stop archive after a %s periodic PUT within the provider deadline',
+    async periodic => {
+      const files = await fixture();
+      const periodicStored = Promise.withResolvers<void>();
+      const stalledResponse = Promise.withResolvers<Response>();
+      const requests: string[] = [];
+      const server = Bun.serve({
+        hostname: '127.0.0.1',
+        port: 0,
+        async fetch(request) {
+          const name = new URL(request.url).pathname.split('/').at(-1);
+          if (name !== CONTROL_LOG_ARCHIVE_NAME && name !== CONTROL_FINAL_LOG_ARCHIVE_NAME)
+            return new Response(null, { status: 404 });
+          requests.push(name);
+          await writeFile(path.join(files.root, name), new Uint8Array(await request.arrayBuffer()));
+          if (name === CONTROL_LOG_ARCHIVE_NAME) {
+            periodicStored.resolve();
+            if (periodic === 'stalled') return stalledResponse.promise;
+          }
+          return new Response(null, { status: 204 });
+        },
+      });
+      const uploader = createControlFileLogUploader({
+        uploadUrl: `${server.url}logs`,
+        uploadGrant: 'synthetic-grant',
+        wrapperLogPath: files.wrapperLogPath,
+        homeRoots: [files.homeRoot],
+      });
+      uploaders.push(uploader);
+      try {
+        const upload = uploader.uploadNow();
+        await periodicStored.promise;
+        if (periodic === 'delivered') await upload;
+        const startedAt = performance.now();
+        const marker = 'wrapper shutdown marker\n';
+        await writeFile(files.wrapperLogPath, marker);
+        await uploader.finalizeNativeStop();
+        expect(performance.now() - startedAt).toBeLessThan(9_000);
+        expect(requests).toEqual([CONTROL_LOG_ARCHIVE_NAME, CONTROL_FINAL_LOG_ARCHIVE_NAME]);
+        const archive = await extract(
+          await readFile(path.join(files.root, CONTROL_FINAL_LOG_ARCHIVE_NAME)),
+          files.root
+        );
+        expect(archive.get('kilocode-control-wrapper.log')?.toString()).toBe(marker);
+      } finally {
+        stalledResponse.resolve(new Response(null, { status: 503 }));
+        await server.stop(true);
+      }
+    },
+    12_000
+  );
 });

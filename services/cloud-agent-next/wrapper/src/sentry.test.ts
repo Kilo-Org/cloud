@@ -315,7 +315,7 @@ describe('control-plane wrapper crash capture', () => {
         close: () => {},
       },
       diagnostics: { onDiagnostic: () => {}, finalize: async () => {} },
-      fileLogs: { finalize },
+      fileLogs: { finalize, finalizeNativeStop: finalize },
       process: proc,
       sentry,
       exit,

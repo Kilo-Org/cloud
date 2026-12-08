@@ -191,6 +191,7 @@ describe('control-plane supervisor lifecycle signals', () => {
       expect(replacement).not.toBe(first);
       // Exactly one live child: the replacement. No duplicate, no orphan.
       expect(h.liveChildPids()).toEqual([replacement]);
+      expect(h.stderr()).not.toContain('native final archive');
     } finally {
       await h.cleanup();
     }
@@ -205,6 +206,7 @@ describe('control-plane supervisor lifecycle signals', () => {
       process.kill(h.proc.pid!, 'SIGTERM');
       expect(await h.waitForStderr('supervisor_exit', 6_000)).toBe(true);
       expect(await h.proc.exited).toBe(0);
+      expect(h.stderr()).toContain('native final archive');
       expect(h.stderr()).not.toContain('wrapper_restart');
       expect(await waitForNoChild(h, 3_000)).toBe(true);
     } finally {

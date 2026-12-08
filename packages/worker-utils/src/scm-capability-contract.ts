@@ -6,7 +6,7 @@ export const CURRENT_CAPABILITY_PREFIX = {
   bitbucket: 'kbb1.',
 } as const satisfies Record<CapabilityPurpose, string>;
 
-/** Issued only when the caller supplies a GitHub task policy. */
+/** Issued instead of the current GitHub prefix when the grant carries a GitHub task policy. */
 export const GITHUB_TASK_CAPABILITY_PREFIX = 'kgh3.';
 export const MAX_GITHUB_TASK_JSON_BYTES = 256 * 1024;
 export const MAX_GITHUB_LEGACY_GRAPHQL_BYTES = 6 * 1024 * 1024;
@@ -32,7 +32,21 @@ export const ACCEPTED_CAPABILITY_PREFIXES = {
 export const CAPABILITY_FAMILY_PATTERN_SOURCE = '(?:kka|kgh|kgl|kbb)\\d+\\.';
 
 export function hasCurrentCapabilityPrefix(value: string): boolean {
-  return Object.values(CURRENT_CAPABILITY_PREFIX).some(prefix => value.startsWith(prefix));
+  return (
+    value.startsWith(GITHUB_TASK_CAPABILITY_PREFIX) ||
+    Object.values(CURRENT_CAPABILITY_PREFIX).some(prefix => value.startsWith(prefix))
+  );
+}
+
+/** True when a capability has the prefix that this build issues for the provider. */
+export function hasCurrentProviderCapabilityPrefix(
+  purpose: CapabilityPurpose,
+  value: string
+): boolean {
+  return (
+    value.startsWith(CURRENT_CAPABILITY_PREFIX[purpose]) ||
+    (purpose === 'github' && value.startsWith(GITHUB_TASK_CAPABILITY_PREFIX))
+  );
 }
 
 export const GITHUB_CAPABILITY_HOSTS = [

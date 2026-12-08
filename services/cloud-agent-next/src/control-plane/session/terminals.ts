@@ -28,7 +28,11 @@ import type {
   ControlPlaneControlSession,
   ControlPlaneTerminalInput,
 } from '../../shared/control-plane-protocol.js';
+import type { AllocationKind } from '../sandbox/allocation.js';
 import { isTerminalSessionEligible } from '../../terminal/access.js';
+import { createTerminalAuthorization } from '../../terminal/authorization.js';
+import { createTerminalRevocations } from '../../terminal/revocations.js';
+import { logger } from '../../logger.js';
 
 const TERMINAL_PREFIX = 'control_terminal:';
 const TERMINAL_OPERATION_PREFIX = 'control_terminal_operation:';
@@ -83,6 +87,18 @@ export type ControlPlaneTerminalsDeps = {
   isRouteReady: () => boolean;
   /** Passive sandbox snapshot used to distinguish an asleep sandbox from a starting one. */
   getSandboxStatus: () => Promise<SandboxStatusSnapshot>;
+  /**
+   * The Sandbox DO's raw logical allocation state, or null when it cannot be
+   * read. Only `stopped` ends every stale record; a connected replacement
+   * wrapper ends only its predecessor's records.
+   */
+  getAllocationState: () => Promise<{
+    kind: AllocationKind;
+    wrapperId: string | null;
+    unconfirmedProviderRef?: string | null;
+  } | null>;
+  checkAccess: (metadata: SessionMetadata) => Promise<'allowed' | 'denied' | 'unavailable'>;
+  scheduleAuthorization: () => Promise<void>;
   /** Forwards one terminal request to the Sandbox DO (spec §10). */
   request: (
     sandboxId: string,
@@ -96,6 +112,14 @@ function denied<T>(reason: string): OperationResult<T> {
 
 function unavailable<T>(): OperationResult<T> {
   return { success: false, error: TERMINAL_UNAVAILABLE };
+}
+
+/**
+ * The access check could not answer. The route maps this message to a retryable
+ * service failure, and it must not read as a denial.
+ */
+function authorizationUnavailable<T>(): OperationResult<T> {
+  return { success: false, error: 'Terminal access is temporarily unavailable' };
 }
 
 function sleeping<T>(): OperationResult<T> {
@@ -129,6 +153,31 @@ function sameTerminalIdentity(left: SandboxTerminalRecord, right: SandboxTermina
  * `terminal-bridge.ts`; records are keyed by the V2 `wrapperId` (spec §6).
  */
 export function createControlPlaneTerminals(deps: ControlPlaneTerminalsDeps) {
+  const revocations = createTerminalRevocations({
+    storage: deps.state.storage,
+    getWrapperId: deps.getWrapperId,
+    closeTerminal: async target => {
+      const response = await deps.request(target.sandboxId, {
+        operation: 'close',
+        session: target.session,
+        payload: { ptyId: target.ptyId },
+      });
+      const result = response.ok && sessionTerminalCloseResultSchema.safeParse(response.result);
+      return Boolean(result && result.success && result.data.success);
+    },
+    reportUnconfirmed: ptyId => {
+      logger
+        .withFields({ sessionId: deps.sessionId, ptyId })
+        .warn('Terminal revocation cleanup is unconfirmed');
+    },
+  });
+  const authorization = createTerminalAuthorization({
+    storage: deps.state.storage,
+    getMetadata: deps.getMetadata,
+    checkAccess: deps.checkAccess,
+    revokeTerminals,
+    schedule: deps.scheduleAuthorization,
+  });
   const inFlightCreations = new Map<
     string,
     { fingerprint: string; promise: Promise<TerminalCreateResult> }
@@ -200,6 +249,12 @@ export function createControlPlaneTerminals(deps: ControlPlaneTerminalsDeps) {
     if (!deps.isRouteReady()) {
       return (await isSandboxSleeping()) ? sleeping() : unavailable();
     }
+    const access = await authorization.ensure();
+    if (access === 'denied') return denied('session access is unavailable');
+    if (access !== 'allowed') return authorizationUnavailable();
+    await revocations.drain();
+    if (await revocations.hasUnconfirmed())
+      return denied('terminal cleanup is unconfirmed; stop this worktree and try again');
     const wrapperId = await deps.getWrapperId();
     if (wrapperId === undefined) {
       return (await isSandboxSleeping()) ? sleeping() : unavailable();
@@ -367,6 +422,7 @@ export function createControlPlaneTerminals(deps: ControlPlaneTerminalsDeps) {
     context: ReadyTerminalContext,
     payload: { operationId: string; cols?: number; rows?: number }
   ): Promise<OperationResult<{ pty: z.infer<typeof sessionTerminalCreateResultSchema>['pty'] }>> {
+    const revision = authorization.revision();
     let response: ControlPlaneControlResult;
     try {
       response = await deps.request(context.sandboxId, {
@@ -397,6 +453,21 @@ export function createControlPlaneTerminals(deps: ControlPlaneTerminalsDeps) {
       await closeWrapperTerminal(context, pty.id);
       return unavailable();
     }
+    if (revision !== authorization.revision()) {
+      await revocations.enqueue(makeRecord(context, pty.id));
+      await revocations.drain();
+      return denied('session access was revoked');
+    }
+    const access = await authorization.ensure();
+    if (access === 'denied') {
+      await revocations.enqueue(makeRecord(context, pty.id));
+      await revocations.drain();
+      return denied('session access was revoked');
+    }
+    if (access !== 'allowed') {
+      await closeWrapperTerminal(context, pty.id);
+      return authorizationUnavailable();
+    }
     const record = makeRecord(context, pty.id);
     const existing = await readRecord(pty.id);
     if (existing && !sameTerminalIdentity(existing, record)) {
@@ -424,6 +495,12 @@ export function createControlPlaneTerminals(deps: ControlPlaneTerminalsDeps) {
       else await deleteCreationKeys([`${TERMINAL_PREFIX}${pty.id}`]);
       await deleteCreationKeys([`${TERMINAL_OPERATION_PREFIX}${payload.operationId}`]);
       return thrownFailure(error);
+    }
+    if (revision !== authorization.revision()) {
+      await revocations.enqueue(record);
+      await markEnded(record);
+      await revocations.drain();
+      return denied('session access was revoked');
     }
     return { success: true, data: result.data };
   }
@@ -565,8 +642,102 @@ export function createControlPlaneTerminals(deps: ControlPlaneTerminalsDeps) {
     // Terminal input must not renew sandbox activity (spec §6).
     reportActivity: async () => undefined,
     markEnded,
+    authorize: authorization.ensure,
     resolveDirectory: () => deps.getDirectory(),
   });
+
+  async function revokeTerminals(): Promise<void> {
+    bridge.closeAll(1008, 'Terminal access revoked');
+    const rows = await deps.state.storage.list<unknown>({ prefix: TERMINAL_PREFIX });
+    for (const raw of rows.values()) {
+      const parsed = terminalRecordSchema.safeParse(raw);
+      if (!parsed.success || parsed.data.state !== 'running') continue;
+      const record = parsed.data;
+      await revocations.enqueue(record);
+      await markEnded(record);
+    }
+    await revocations.drain();
+  }
+
+  async function nextAuthorizationCheckAt(): Promise<number | null> {
+    const candidates: number[] = [];
+    const retry = await revocations.nextAttemptAt();
+    if (retry !== null) candidates.push(retry);
+    const rows = await deps.state.storage.list<unknown>({ prefix: TERMINAL_PREFIX });
+    for (const raw of rows.values()) {
+      const record = terminalRecordSchema.safeParse(raw);
+      if (record.success && record.data.state === 'running') {
+        const check = await authorization.nextCheckAt();
+        // Terminals created before this lease existed must also acquire it.
+        candidates.push(check ?? Date.now());
+        break;
+      }
+    }
+    return candidates.length ? Math.min(...candidates) : null;
+  }
+
+  /**
+   * Ends running records that no live allocation can serve: every record once
+   * the allocation is stopped, or a replaced wrapper's records while the
+   * allocation stays connected. It closes exactly the matching sockets so an
+   * unexpired lease cannot keep forwarding on a stale socket. The candidate
+   * snapshot is taken before the cross-DO read, so a terminal created during the
+   * read survives. Disconnect, stopping and an unreadable state are never a stop.
+   */
+  async function reconcileStaleTerminals(): Promise<void> {
+    const rows = await deps.state.storage.list<unknown>({ prefix: TERMINAL_PREFIX });
+    const candidates: SandboxTerminalRecord[] = [];
+    for (const raw of rows.values()) {
+      const parsed = terminalRecordSchema.safeParse(raw);
+      if (parsed.success && parsed.data.state === 'running') candidates.push(parsed.data);
+    }
+    if (candidates.length === 0) return;
+    let allocation: { kind: AllocationKind; wrapperId: string | null } | null;
+    try {
+      allocation = await deps.getAllocationState();
+    } catch {
+      return;
+    }
+    if (allocation === null) return;
+    const kind = allocation.kind;
+    const currentWrapperId = kind === 'connected' ? allocation.wrapperId : null;
+    if (kind !== 'stopped' && currentWrapperId === null) return;
+    const isStale = (record: SandboxTerminalRecord) =>
+      kind === 'stopped' || record.wrapperId !== currentWrapperId;
+    for (const candidate of candidates) {
+      if (!isStale(candidate)) continue;
+      const current = await readRecord(candidate.ptyId);
+      if (!current || !sameTerminalIdentity(current, candidate) || current.state !== 'running') {
+        continue;
+      }
+      // Do not end a record the connected wrapper created during the read.
+      if (!isStale(current)) continue;
+      bridge.closeTerminalRuntime(candidate.ptyId, candidate.wrapperId, 1000, 'PTY session ended');
+      await markEnded(candidate);
+    }
+  }
+
+  async function hasRunningRecord(): Promise<boolean> {
+    const rows = await deps.state.storage.list<unknown>({ prefix: TERMINAL_PREFIX });
+    for (const raw of rows.values()) {
+      const record = terminalRecordSchema.safeParse(raw);
+      if (record.success && record.data.state === 'running') return true;
+    }
+    return false;
+  }
+
+  async function maintainAuthorization(): Promise<void> {
+    // Reconcile before scheduling: a stopped sandbox or a replaced wrapper must
+    // not keep the authorization alarm alive, and a live record keeps its check.
+    await reconcileStaleTerminals();
+    await revocations.drain();
+    if (!(await hasRunningRecord())) return;
+    if ((await authorization.nextCheckAt()) === null) {
+      await authorization.ensure();
+      return;
+    }
+    await authorization.maintain();
+  }
 
   return {
     create,
@@ -575,6 +746,9 @@ export function createControlPlaneTerminals(deps: ControlPlaneTerminalsDeps) {
     requestConnect,
     getTerminal,
     markEnded,
+    revoke: authorization.revoke,
+    maintainAuthorization,
+    nextAuthorizationCheckAt,
     handleBrowserUpgrade: bridge.handleBrowserUpgrade,
     handleWrapperUpgrade: bridge.handleWrapperUpgrade,
     handleMessage: bridge.handleMessage,
@@ -583,6 +757,7 @@ export function createControlPlaneTerminals(deps: ControlPlaneTerminalsDeps) {
     closeAll: bridge.closeAll,
     closeBrowserSockets: bridge.closeBrowserSockets,
     closeRuntime: bridge.closeRuntime,
+    closeTerminalRuntime: bridge.closeTerminalRuntime,
     closeTerminal: bridge.closeTerminal,
   };
 }

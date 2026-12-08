@@ -1248,6 +1248,14 @@ export class SandboxControlV2 extends DurableObject<Env> {
     waitUntil: work => this.ctx.waitUntil(work),
     diagnostic: loss =>
       logger.withFields({ sandboxId: this.sandboxId, ...loss }).warn('Sandbox notification loss'),
+    retry: sample =>
+      logger
+        .withFields({
+          sandboxId: this.sandboxId,
+          event: 'sandbox_notification_retry',
+          ...sample,
+        })
+        .warn('Sandbox notification retry'),
   });
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -6643,15 +6651,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
     if (ownerId === null) throw new Error('Notification owner unavailable');
     const peer = this.sessionPeerFor(ownerId, sessionId);
     if (peer === null) throw new Error('Notification peer unavailable');
-    if (notification.kind === 'events') {
-      notification = {
-        ...notification,
-        payload: {
-          ...notification.payload,
-          delivery: { id: crypto.randomUUID(), expiresAt: deadlineAt },
-        },
-      };
-    }
+    // A transcript batch carries the delivery identity its dispatcher pinned on
+    // the first send, so a retry is deduplicated by the Session DO receipt.
     await withCallScope({ deadlineAt, signal }, () => {
       const target =
         this.sessionPeerFor(ownerId, sessionId, {

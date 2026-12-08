@@ -582,7 +582,7 @@ describe('SandboxControlV2 routes and forwarding', () => {
     reconnect.close();
   });
 
-  it('keeps surviving events before outcome and uses only enqueue budget through retries', async () => {
+  it('keeps surviving events before outcome and delivers a transcript batch after its deadline', async () => {
     const provider = createFakeProvider();
     const { stub, peer } = await setup(provider);
     await stub.prepare(prepareInput(SESSION));
@@ -590,6 +590,7 @@ describe('SandboxControlV2 routes and forwarding', () => {
     await wrapper.next();
     let release: (() => void) | undefined;
     const entered: number[] = [];
+    const retryDeliveries: string[] = [];
     await runInDurableObject(stub, instance => {
       instance.sessionPeerFor = (_owner, sessionId) => {
         const target = peer.forSession(sessionId);
@@ -601,8 +602,19 @@ describe('SandboxControlV2 routes and forwarding', () => {
               await new Promise<void>(resolve => {
                 release = resolve;
               });
-            if (notification.events[0]?.properties.text === 'retry')
-              throw Object.assign(new Error('transient transport'), { retryable: true });
+            if (!notification.events.some(event => event.properties.text === 'retry')) {
+              await target.onEvents(notification);
+              return;
+            }
+            retryDeliveries.push(notification.delivery?.id ?? 'missing');
+            const expiresAt = notification.delivery?.expiresAt ?? 0;
+            if (Date.now() < expiresAt) {
+              // An ambiguous attempt whose response is lost at the deadline.
+              await new Promise<void>(resolve =>
+                setTimeout(resolve, Math.max(0, expiresAt - Date.now()))
+              );
+              return;
+            }
             await target.onEvents(notification);
           },
         };
@@ -643,6 +655,7 @@ describe('SandboxControlV2 routes and forwarding', () => {
     ]);
 
     entered.length = 0;
+    retryDeliveries.length = 0;
     release = undefined;
     wrapper.send({
       type: 'session.events',
@@ -662,11 +675,15 @@ describe('SandboxControlV2 routes and forwarding', () => {
       release?.();
     });
     await waitFor(async () => expect((await notificationSnapshot(stub)).retained).toBe(0), {
-      timeout: 500,
+      timeout: 2_000,
     });
-    expect(entered.length).toBeGreaterThanOrEqual(2);
-    expect(entered.every(at => at <= enqueuedBy + 2_000)).toBe(true);
-    expect(Date.now() - enqueuedBy).toBeLessThan(2_400);
+    expect(entered.length).toBeGreaterThanOrEqual(3);
+    expect(entered.slice(0, -1).every(at => at <= enqueuedBy + 2_000)).toBe(true);
+    expect(retryDeliveries).toHaveLength(2);
+    expect(new Set(retryDeliveries).size).toBe(1);
+    expect(
+      peer.events.flatMap(entry => entry.notification.events.map(event => event.properties.text))
+    ).toEqual(['held', 'a', 'b', 'held', 'retry']);
     wrapper.close();
   });
 
@@ -738,6 +755,8 @@ describe('SandboxControlV2 routes and forwarding', () => {
         expect(snapshot.losses).toContainEqual({
           cause: 'wrapper',
           droppedCount: 321,
+          eventCount: 0,
+          attempts: 0,
           droppedBytes: 0,
           maxQueueAgeMs: 0,
         });

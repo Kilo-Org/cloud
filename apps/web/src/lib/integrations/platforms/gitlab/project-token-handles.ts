@@ -87,6 +87,78 @@ export function readUnrevokedProjectTokenHandles(
 }
 
 /**
+ * Settles retained handles minted on one instance with a credential validated for that same
+ * instance. Entries for other origins are never sent to the provider and never pruned here.
+ */
+export async function settleUnrevokedProjectTokenHandlesForInstance(input: {
+  integrationId: string;
+  instanceUrl: string;
+  userToken: string;
+}): Promise<{ blockingProjectIds: string[] }> {
+  const canonicalInstanceUrl = normalizeGitLabInstanceUrl(input.instanceUrl);
+  const metadata = await db.transaction(tx =>
+    readGitLabMetadataInTransaction(tx, input.integrationId)
+  );
+  const targets: { projectId: string; tokenId: number }[] = [];
+  const seen = new Set<string>();
+  for (const [projectId, handles] of Object.entries(
+    readRetainedProjectTokenHandleRecord(metadata)
+  )) {
+    for (const handle of handles) {
+      if (handle.instanceUrl !== canonicalInstanceUrl) continue;
+      const key = `${projectId}\u0000${handle.tokenId}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      targets.push({ projectId, tokenId: handle.tokenId });
+    }
+  }
+
+  const revokedKeys = new Set<string>();
+  const blockingProjectIds = new Set<string>();
+  for (const target of targets) {
+    try {
+      await revokeProjectAccessToken(
+        input.userToken,
+        target.projectId,
+        target.tokenId,
+        canonicalInstanceUrl
+      );
+      revokedKeys.add(`${target.projectId}\u0000${target.tokenId}`);
+    } catch (error) {
+      blockingProjectIds.add(target.projectId);
+      logExceptInTest('[settleUnrevokedProjectTokenHandlesForInstance] Revocation failed', {
+        integrationId: input.integrationId,
+        projectId: target.projectId,
+        tokenId: target.tokenId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  if (revokedKeys.size > 0) {
+    await db.transaction(async tx => {
+      await mutateGitLabMetadataInTransaction(tx, input.integrationId, current => {
+        const record = readRetainedProjectTokenHandleRecord(current);
+        for (const projectId of Object.keys(record)) {
+          record[projectId] = record[projectId].filter(
+            handle =>
+              handle.instanceUrl !== canonicalInstanceUrl ||
+              !revokedKeys.has(`${projectId}\u0000${handle.tokenId}`)
+          );
+          if (record[projectId].length === 0) delete record[projectId];
+        }
+        if (Object.keys(record).length === 0) {
+          return { delete: ['unrevoked_project_token_ids'] };
+        }
+        return { set: { unrevoked_project_token_ids: record } };
+      });
+    });
+  }
+
+  return { blockingProjectIds: [...blockingProjectIds] };
+}
+
+/**
  * Durably records a created token whose compensating revocation failed, with the canonical
  * instance it was minted on. Only the numeric provider id and origin live in metadata.
  */
@@ -572,18 +644,33 @@ export async function removeStoredProjectAccessToken(
   }
   // A cleanup that starts from a caller's snapshot must still see ids another attempt appended.
   // A single-row replacement settlement deliberately does not consume them.
-  const effectiveMetadata =
-    expectedCredential === undefined
-      ? await db.transaction(tx => readGitLabMetadataInTransaction(tx, integration.id))
-      : integration.metadata;
-  const storedInstance = readStoredInstanceUrl(effectiveMetadata);
-  if (!storedInstance.ok) {
+  // `options.userToken` was resolved against the snapshot's instance. Never send it to a host the
+  // live row now names: a concurrent instance switch must leave every handle untouched.
+  const snapshotInstance = readStoredInstanceUrl(integration.metadata);
+  if (!snapshotInstance.ok) {
     logExceptInTest(
       '[removeStoredProjectAccessToken] Stored instance unusable; keeping stored project credential',
       { projectId }
     );
     return { outcome: 'retained', retryable: false, reason: 'stored_instance_unusable' };
   }
+  const effectiveMetadata =
+    expectedCredential === undefined
+      ? await db.transaction(tx => readGitLabMetadataInTransaction(tx, integration.id))
+      : integration.metadata;
+  const liveInstance = readStoredInstanceUrl(effectiveMetadata);
+  if (!liveInstance.ok || snapshotInstance.url !== liveInstance.url) {
+    logExceptInTest(
+      '[removeStoredProjectAccessToken] Instance changed after the credential resolve',
+      {
+        projectId,
+        snapshotInstance: snapshotInstance.url,
+        liveInstance: liveInstance.ok ? liveInstance.url : null,
+      }
+    );
+    return { outcome: 'retained', retryable: false, reason: 'stored_handle_changed' };
+  }
+  const storedInstance = liveInstance;
   const retainedHandles =
     expectedCredential === undefined
       ? readUnrevokedProjectTokenHandles(effectiveMetadata, projectIdStr)

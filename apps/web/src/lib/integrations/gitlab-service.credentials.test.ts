@@ -4697,21 +4697,17 @@ describe('GitLab encrypted credential persistence', () => {
       },
     });
 
-    // Switching back to the original instance settles and prunes it.
-    const oldInstanceMetadata = JSON.stringify({ gitlab_instance_url: oldInstance });
-    await db
-      .update(platform_integrations)
-      .set({ metadata: sql`${platform_integrations.metadata} || ${oldInstanceMetadata}::jsonb` })
-      .where(eq(platform_integrations.id, connected.integration.id));
-    const [back] = await db
-      .select()
-      .from(platform_integrations)
-      .where(eq(platform_integrations.id, connected.integration.id));
+    // Switching back to the original instance through the real reconnect settles and prunes it.
     await expect(
-      removeStoredProjectAccessToken(back, 42, { userToken: 'glpat-primary-token' })
-    ).resolves.toEqual({ outcome: 'removed' });
+      connectWithPAT(
+        { type: 'user', id: user.id },
+        'glpat-old-reconnect-token',
+        oldInstance,
+        user.id
+      )
+    ).resolves.toMatchObject({ success: true });
     expect(mockRevokeProjectAccessToken).toHaveBeenCalledWith(
-      'glpat-primary-token',
+      'glpat-old-reconnect-token',
       42,
       909,
       oldInstance,
@@ -4722,6 +4718,48 @@ describe('GitLab encrypted credential persistence', () => {
       .from(platform_integrations)
       .where(eq(platform_integrations.id, connected.integration.id));
     expect(cleared?.metadata).not.toHaveProperty('unrevoked_project_token_ids');
+  });
+
+  it('refuses a stale snapshot when the live instance changed', async () => {
+    const user = await insertTestUser();
+    const connected = await connectWithPAT(
+      { type: 'user', id: user.id },
+      'glpat-primary-token',
+      'https://gitlab-old.example',
+      user.id
+    );
+    const [stale] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    await getOrCreateProjectAccessToken(stale, 42, { userId: user.id });
+    const liveInstanceMetadata = JSON.stringify({
+      gitlab_instance_url: 'https://gitlab-new.example',
+    });
+    await db
+      .update(platform_integrations)
+      .set({ metadata: sql`${platform_integrations.metadata} || ${liveInstanceMetadata}::jsonb` })
+      .where(eq(platform_integrations.id, connected.integration.id));
+    // The switched integration carries a project token on the new instance.
+    await db
+      .update(platform_access_token_credentials)
+      .set({ provider_base_url: 'https://gitlab-new.example' })
+      .where(
+        and(
+          eq(platform_access_token_credentials.platform_integration_id, connected.integration.id),
+          eq(platform_access_token_credentials.provider_resource_id, '42')
+        )
+      );
+    mockRevokeProjectAccessToken.mockClear();
+
+    await expect(
+      removeStoredProjectAccessToken(stale, 42, { userToken: 'glpat-primary-token' })
+    ).resolves.toEqual({
+      outcome: 'retained',
+      retryable: false,
+      reason: 'stored_handle_changed',
+    });
+    expect(mockRevokeProjectAccessToken).not.toHaveBeenCalled();
   });
 
   it('settles distinct expired fallback handles before creating a replacement', async () => {

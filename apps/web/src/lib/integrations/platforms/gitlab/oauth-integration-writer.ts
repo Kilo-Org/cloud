@@ -26,6 +26,7 @@ import {
   listProjectIdsWithStoredTokens,
   readStoredInstanceUrl,
   retireProjectCredentialsForReplacedAccount,
+  settleUnrevokedProjectTokenHandlesForInstance,
   storedInstanceUrlChanges,
 } from './project-token-handles';
 import { buildGitLabPlatformRepositoryId, isDefaultGitLabInstanceUrl } from './instance-url';
@@ -145,6 +146,17 @@ export async function storeGitLabOAuthIntegration(
       input.providerBaseUrl
     );
     if (instanceChangeRequested) {
+      const retained = await settleUnrevokedProjectTokenHandlesForInstance({
+        integrationId: existing.id,
+        instanceUrl: input.providerBaseUrl,
+        userToken: input.accessToken,
+      });
+      if (retained.blockingProjectIds.length > 0) {
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message: gitlabProjectTokensUnsettledMessage(retained.blockingProjectIds),
+        });
+      }
       await ensureStoredProjectTokensSettledBeforeInstanceChange(
         existing,
         gitLabCredentialActor(input.owner, input.authorizedByUserId)

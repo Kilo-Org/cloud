@@ -93,6 +93,7 @@ import {
   requireGitLabProjectId,
   retainUnrevokedProjectTokenId,
   retireProjectCredentialsForReplacedAccount,
+  settleUnrevokedProjectTokenHandlesForInstance,
   storedInstanceUrlChanges,
   type ProjectTokenBlocker,
   type StoredProjectTokenRemoval,
@@ -1912,6 +1913,17 @@ export async function connectWithPAT(
       normalizedInstanceUrl
     );
     if (instanceChangeRequested) {
+      const retained = await settleUnrevokedProjectTokenHandlesForInstance({
+        integrationId: existingIntegration.id,
+        instanceUrl: normalizedInstanceUrl,
+        userToken: token,
+      });
+      if (retained.blockingProjectIds.length > 0) {
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message: gitlabProjectTokensUnsettledMessage(retained.blockingProjectIds),
+        });
+      }
       await ensureStoredProjectTokensSettledBeforeInstanceChange(
         existingIntegration,
         gitLabCredentialActor(owner, authorizedByUserId)

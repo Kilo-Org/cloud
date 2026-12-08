@@ -147,6 +147,15 @@ export function sameRuntimeProxyControlBinding(
   );
 }
 
+/** Whether a stored grant names the same allocation as the live fence. */
+export function sameRuntimeProxyGrantFence(
+  grant: RuntimeProxyGrant,
+  fence: RuntimeProxyFence
+): boolean {
+  if (fence.plane === 'legacy') return sameRuntimeProxyPhysicalBinding(grant, fence);
+  return grant.plane === 'control' && sameRuntimeProxyControlBinding(grant, fence);
+}
+
 export async function issueRuntimeCredentialProxyHandle(
   env: CloudAgentNextSecretsEnv,
   input: RuntimeProxyGrant,

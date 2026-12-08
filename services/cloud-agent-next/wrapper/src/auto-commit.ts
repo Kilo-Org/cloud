@@ -25,6 +25,18 @@ function isGitSigningDenial(stderr: string): boolean {
   return stderr.includes(GIT_SIGN_SHIM_DENIAL_MARKER);
 }
 
+/**
+ * The push Git runs for a personally signed commit. The remote, the branch and
+ * the non-force mode are explicit: a checkout can carry a push remote, a push
+ * refspec or a force setting that the origin check does not see.
+ */
+function personalSigningPushArgs(branch: string, upstreamBranch: string | undefined): string[] {
+  const refspec = `refs/heads/${branch}:refs/heads/${upstreamBranch ?? branch}`;
+  return upstreamBranch === undefined
+    ? ['push', '--no-force', '-u', 'origin', refspec]
+    : ['push', '--no-force', 'origin', refspec];
+}
+
 type CommitEvidence = {
   commitHash: string;
   commitMessage?: string;
@@ -425,6 +437,7 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
     // signed locally, so the GraphQL replay would replace it with an unsigned
     // commit; it is pushed directly instead.
     pushStatus = 'unknown';
+    let personalUpstream: string | undefined;
     if (personalSigning) {
       if (trackingUpstream) {
         const upstream = await git(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], {
@@ -441,6 +454,7 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
           pushStatus = 'failed';
           return completeLocalCommit(msg);
         }
+        personalUpstream = upstreamName.slice('origin/'.length);
       }
       logToFile('auto-commit: personal signing is active; pushing the signed commit');
     } else {
@@ -477,8 +491,14 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
       }
     }
 
-    // Push
-    const pushArgs = trackingUpstream ? ['push'] : ['push', '-u', 'origin', branch];
+    // Push. A personally signed commit is pushed to the destination that was
+    // just checked, with an explicit refspec and without force, so local push
+    // settings cannot redirect it or overwrite another branch.
+    const pushArgs = personalSigning
+      ? personalSigningPushArgs(branch, personalUpstream)
+      : trackingUpstream
+        ? ['push']
+        : ['push', '-u', 'origin', branch];
     logToFile(`auto-commit: pushing with args: git ${pushArgs.join(' ')}`);
     const pushResult = await git(pushArgs, {
       cwd: workspacePath,

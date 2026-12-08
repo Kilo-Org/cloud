@@ -53,6 +53,8 @@ export type FakeWrapperHelloInput = {
   startCommands?: boolean;
   worktreeGit?: boolean;
   previewTunnel?: boolean;
+  /** Negotiate personal commit signing (the pre-signing wrapper omits it). */
+  supportsGitSigning?: boolean;
 };
 
 export type FakeNativeEvent = {
@@ -222,6 +224,7 @@ export class FakeWrapper {
       ...(input.startCommands ? { startCommands: true } : {}),
       ...(input.worktreeGit ? { worktreeGit: true } : {}),
       ...(input.previewTunnel ? { previewTunnel: true } : {}),
+      ...(input.supportsGitSigning ? { supportsGitSigning: true } : {}),
     });
     return this.next();
   }

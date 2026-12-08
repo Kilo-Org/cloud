@@ -27,7 +27,7 @@ import {
   runtimeProxyGrantSchema,
   runtimeProxyClaimsMatchFence,
   sameRuntimeProxyControlBinding,
-  sameRuntimeProxyPhysicalBinding,
+  sameRuntimeProxyGrantFence,
   isUtsRuntimeHandle,
   verifyRuntimeCredentialProxyHandle,
   verifyRuntimeCredentialProxyHandleWithSecret,
@@ -198,11 +198,6 @@ function context(metadata: SessionMetadata, fence: RuntimeProxyFence) {
   };
 }
 
-function samePersistedGrantFence(grant: RuntimeProxyGrant, fence: RuntimeProxyFence): boolean {
-  if (fence.plane === 'legacy') return sameRuntimeProxyPhysicalBinding(grant, fence);
-  return grant.plane === 'control' && sameRuntimeProxyControlBinding(grant, fence);
-}
-
 function upgradeLegacyGrantToV3(
   grant: RuntimeProxyGrant,
   instanceGeneration: number
@@ -319,7 +314,7 @@ export async function issuePersistedRuntimeProxyGrant(input: {
     if (
       !pending.success ||
       pending.data.grantId !== grant.grantId ||
-      !samePersistedGrantFence(pending.data, current.fence) ||
+      !sameRuntimeProxyGrantFence(pending.data, current.fence) ||
       (pending.data.plane === 'control' &&
         current.fence.plane === 'control' &&
         pending.data.connectionId !== current.fence.connectionId)
@@ -342,7 +337,7 @@ export async function issuePersistedRuntimeProxyGrant(input: {
     parsedExisting.data.mode === input.mode &&
     parsedExisting.data.leaseExpiresAt > now &&
     parsedExisting.data.leaseExpiresAt <= delegationExpiresAt &&
-    samePersistedGrantFence(parsedExisting.data, current.fence)
+    sameRuntimeProxyGrantFence(parsedExisting.data, current.fence)
   ) {
     const stored = parsedExisting.data;
     const upgraded =

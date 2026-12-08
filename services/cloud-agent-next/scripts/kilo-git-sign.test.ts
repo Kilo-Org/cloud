@@ -221,6 +221,13 @@ describe('kilo-git-sign shim', () => {
       fs.readFileSync(payload)
     );
     expect(verified.status).toBe(0);
+    // A fingerprint listing is not a signing operation and must reach ssh-keygen.
+    const publicKeyFile = path.join(fixture.directory, 'delegated.pub');
+    fs.writeFileSync(publicKeyFile, `${fixture.publicKey} ${EMAIL}\n`);
+    const fingerprint = await runShim(['-l', '-f', publicKeyFile]);
+    expect(fingerprint.status).toBe(0);
+    expect(fingerprint.stderr).toBe('');
+    expect(fingerprint.stdout).toContain('SHA256:');
   });
 });
 

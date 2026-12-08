@@ -147,6 +147,7 @@ import {
   RUNTIME_PROXY_GRANT_KEY,
   runtimeProxyClaimsMatchFence,
   runtimeProxyGrantSchema,
+  sameRuntimeProxyGrantFence,
   verifyRuntimeCredentialProxyHandle,
   verifyRuntimeCredentialProxyHandleWithSecret,
 } from '../../runtime-credential-proxy.js';
@@ -2501,9 +2502,26 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           ? await verifyRuntimeCredentialProxyHandle(this.env, handle, this.ctx)
           : verifyRuntimeCredentialProxyHandleWithSecret(secret, handle)
         : verifyRuntimeCredentialProxyHandleWithSecret(secret, handle);
-    const stored = runtimeProxyGrantSchema.safeParse(
-      this.ctx.storage.get<unknown>(RUNTIME_PROXY_GRANT_KEY)
-    );
+    const [storedGrant, authorization, delegation] = await Promise.all([
+      this.ctx.storage.get<unknown>(RUNTIME_PROXY_GRANT_KEY),
+      this.runtimeProxyBacking(),
+      this.readUtsRuntimeDelegation(),
+    ]);
+    const stored = runtimeProxyGrantSchema.safeParse(storedGrant);
+    const now = Date.now();
+    // A reissued or revoked authorization mints a new id, and the grant it
+    // replaced can no longer sign even while its route and SCM grant stay live.
+    // A delegated runtime binds the same grant to its custody instead.
+    const grantAuthorizationId = stored.success ? stored.data.authorizationId : null;
+    const authorizationLive =
+      authorization !== null &&
+      authorization.state === 'active' &&
+      Date.parse(authorization.delegationExpiresAt) > now;
+    const delegationLive =
+      delegation !== undefined &&
+      !delegation.revoked &&
+      delegation.deadlineSeconds * 1000 > now &&
+      delegationMatchesMetadata(delegation, metadata);
     if (
       secret === null ||
       claims === null ||
@@ -2512,6 +2530,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       claims.userId !== metadata.identity.userId ||
       claims.kiloSessionId !== kiloSessionId ||
       !stored.success ||
+      !(
+        (authorizationLive && authorization.id === grantAuthorizationId) ||
+        (delegationLive && delegation.proxyAuthorizationId === grantAuthorizationId)
+      ) ||
       !matchesRuntimeProxyGrantHandle(stored.data, claims)
     ) {
       return { type: 'denied', reason: 'handle_invalid', sandboxId };
@@ -2544,6 +2566,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     // A UTS handle names the connection it was minted for; a reconnect before
     // this call makes it stale. A Worker-signed handle keeps its grant binding.
     if ('fence' in claims && !runtimeProxyClaimsMatchFence(claims, fence.fence)) {
+      return { type: 'denied', reason: 'runtime_binding_changed', sandboxId };
+    }
+    // The stored grant carries the physical binding for a Worker-signed handle,
+    // whose claims name no fence. An allocation that was replaced cannot sign.
+    if (!sameRuntimeProxyGrantFence(stored.data, fence.fence)) {
       return { type: 'denied', reason: 'runtime_binding_changed', sandboxId };
     }
     const peer = this.sandboxPeerFor(sandboxId);

@@ -1425,6 +1425,55 @@ describe('runAutoCommit with personal commit signing', () => {
     });
   });
 
+  it('pins the push destination and disables force for a signed commit', async () => {
+    mockGit.mockImplementation(async args => {
+      if (args[0] === 'status') return ok(' M file.ts');
+      if (args[0] === 'commit') return ok();
+      if (args.includes('reflog')) return raw(`${commitHash}\n`);
+      if (args.includes('cat-file')) return commitObject('test commit');
+      if (args.includes('rev-parse') && args.at(-1) === '@{u}')
+        return ok('origin/feature/signed\n');
+      return ok();
+    });
+
+    const { opts } = createOpts({ env: signingEnv });
+    expect(await runAutoCommit(opts)).toEqual({ success: true });
+
+    // An explicit remote and refspec ignore `remote.origin.push` and
+    // `push.default`, and `--no-force` ignores a configured force, so a local
+    // setting cannot redirect the push or overwrite another branch.
+    const push = mockGit.mock.calls.find(([args]) => args[0] === 'push')?.[0];
+    expect(push).toEqual([
+      'push',
+      '--no-force',
+      'origin',
+      'refs/heads/feature/signed:refs/heads/feature/signed',
+    ]);
+  });
+
+  it('pins the destination when the branch has no upstream yet', async () => {
+    mockHasGitUpstream.mockResolvedValue(false);
+    mockGit.mockImplementation(async args => {
+      if (args[0] === 'status') return ok(' M file.ts');
+      if (args[0] === 'commit') return ok();
+      if (args.includes('reflog')) return raw(`${commitHash}\n`);
+      if (args.includes('cat-file')) return commitObject('test commit');
+      return ok();
+    });
+
+    const { opts } = createOpts({ env: signingEnv });
+    expect(await runAutoCommit(opts)).toEqual({ success: true });
+
+    const push = mockGit.mock.calls.find(([args]) => args[0] === 'push')?.[0];
+    expect(push).toEqual([
+      'push',
+      '--no-force',
+      '-u',
+      'origin',
+      'refs/heads/feature/signed:refs/heads/feature/signed',
+    ]);
+  });
+
   it('keeps the non-origin upstream protection when skipping the replay', async () => {
     mockGit.mockImplementation(async args => {
       if (args[0] === 'status') return ok(' M file.ts');

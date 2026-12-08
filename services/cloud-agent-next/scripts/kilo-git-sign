@@ -46,7 +46,11 @@ function delegate(argv) {
  * handle, so an unsupported option can never silently reach `ssh-keygen`.
  */
 function parseSignArguments(argv) {
-  let isSign = false;
+  // Every other operation (`-Y verify`, `-Y find-principals`, a `-l` fingerprint
+  // listing) belongs to `ssh-keygen`, so decide that before reading options: an
+  // argument the signing form does not accept must not fail a delegated call.
+  const operation = argv.indexOf('-Y');
+  if (operation === -1 || argv[operation + 1] !== 'sign') return null;
   let namespace;
   let keyFile;
   let userProvidedKey = false;
@@ -54,9 +58,6 @@ function parseSignArguments(argv) {
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index];
     if (argument === '-Y') {
-      const value = argv[index + 1];
-      if (value !== 'sign') return null;
-      isSign = true;
       index += 1;
       continue;
     }
@@ -77,7 +78,6 @@ function parseSignArguments(argv) {
     if (argument.startsWith('-')) throw 'unsupported signing option';
     payloads.push(argument);
   }
-  if (!isSign) return null;
   if (namespace !== 'git') throw 'unsupported signing namespace';
   if (!keyFile) throw 'missing signing key';
   if (payloads.length !== 1) throw 'unexpected signing arguments';

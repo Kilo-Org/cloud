@@ -37,9 +37,21 @@ const RECONNECT_JITTER_DIVISOR = 4;
 /**
  * Older Workers reject unknown hello fields with their strict frame schema, so a
  * capability-bearing hello is retried with the previous capability set first, then
- * with the original hello that every supported Worker accepts.
+ * with the original hello that every supported Worker accepts. The first fallback
+ * keeps every capability that predates `supportsGitSigning`, so a Worker without
+ * signing still serves worktree Git, transfers, previews and startup commands.
  */
 const FALLBACK_HELLO_CAPABILITIES = [
+  {
+    heartbeatAck: true,
+    workspaceSnapshots: true,
+    redactsNamedSecrets: true,
+    installsSkillsSh: true,
+    startCommands: true,
+    worktreeGit: true,
+    transferGrants: true,
+    previewTunnel: true,
+  },
   {
     heartbeatAck: true,
     workspaceSnapshots: true,

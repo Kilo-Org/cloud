@@ -1142,7 +1142,26 @@ async function provisionGitLabProjectAccessToken(
       projectId,
       tokenId: storedCredential.tokenId,
     });
-    storedCredential = null;
+    if (storedCredential.unusableReason === 'rotated_unpersisted') {
+      // A refused rotation kept the live replacement as this generation's revocable handle. Never
+      // overwrite it while it is unsettled: settle it first, or refuse when the provider will not.
+      assertLeaseOwned?.();
+      const userToken = await getValidGitLabToken(integration, actor);
+      const removal = await settleReplacedProjectCredential(integration, projectIdStr, {
+        userToken,
+        expectedCredential: storedCredential,
+      });
+      if (removal.outcome === 'retained') {
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message: describeProjectTokenReplacementBlocker(removal.reason),
+        });
+      }
+      createPrecondition = 'absent';
+      storedCredential = null;
+    } else {
+      storedCredential = null;
+    }
   } else if (storedCredential && storedCredential.authorizedAccountId !== integratingAccountId) {
     const userToken = await getValidGitLabToken(integration, actor);
     const retirement = await retireStoredProjectCredential({

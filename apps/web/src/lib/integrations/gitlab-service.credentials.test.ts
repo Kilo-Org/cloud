@@ -38,6 +38,8 @@ import type * as ForgeGrantModule from '@/lib/integrations/platforms/gitlab/forg
 import type * as GitForgeGrantsModule from '@/lib/integrations/platforms/git-forge-grants';
 import type * as AgentConfigsModule from '@/lib/agent-config/db/agent-configs';
 import { GITLAB_RECONNECT_REQUIRED_MESSAGE } from '@/lib/integrations/platforms/gitlab/credential-errors';
+import { markStoredProjectCredentialUnusable } from '@/lib/integrations/platforms/gitlab/project-credential-lifecycle';
+import { getStoredProjectCredential } from '@/lib/integrations/platforms/gitlab/project-token-handles';
 import type { fetchGitLabCredential as FetchGitLabCredential } from '@/lib/integrations/platforms/gitlab/credential-broker-client';
 import { isPlatformIntegrationSuspended } from './core/health';
 
@@ -4653,6 +4655,180 @@ describe('GitLab encrypted credential persistence', () => {
       'https://gitlab.com',
       undefined
     );
+  });
+
+  it('bumps the generation when retaining a replacement token handle', async () => {
+    const user = await insertTestUser();
+    const connected = await connectWithPAT(
+      { type: 'user', id: user.id },
+      'glpat-primary-token',
+      'https://gitlab.com',
+      user.id
+    );
+    const [integration] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    await getOrCreateProjectAccessToken(integration, 42, { userId: user.id });
+    const before = await getStoredProjectCredential(integration.id, '42');
+    if (!before) throw new Error('Expected a stored project credential');
+
+    await markStoredProjectCredentialUnusable({
+      integrationId: integration.id,
+      projectId: '42',
+      credential: {
+        credentialId: before.credentialId,
+        credentialVersion: before.credentialVersion,
+      },
+      reason: 'rotated_unpersisted',
+      retainTokenId: 910,
+    });
+    const [bumped] = await db
+      .select()
+      .from(platform_access_token_credentials)
+      .where(
+        and(
+          eq(platform_access_token_credentials.platform_integration_id, connected.integration.id),
+          eq(platform_access_token_credentials.provider_resource_id, '42')
+        )
+      );
+    expect(bumped?.credential_version).toBe(before.credentialVersion + 1);
+    expect(bumped?.provider_metadata).toMatchObject({
+      providerCredentialId: '910',
+      unusableReason: 'rotated_unpersisted',
+    });
+
+    // A cleanup that snapshotted the old generation must not delete the row that now names the
+    // live replacement token.
+    const [after] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    await expect(
+      removeStoredProjectAccessToken(after, 42, {
+        userToken: 'glpat-primary-token',
+        expectedCredential: before,
+      })
+    ).resolves.toEqual({
+      outcome: 'retained',
+      retryable: false,
+      reason: 'stored_handle_changed',
+    });
+    expect(mockRevokeProjectAccessToken).not.toHaveBeenCalled();
+    const rows = await db
+      .select()
+      .from(platform_access_token_credentials)
+      .where(
+        and(
+          eq(platform_access_token_credentials.platform_integration_id, connected.integration.id),
+          eq(platform_access_token_credentials.provider_resource_id, '42')
+        )
+      );
+    expect(rows).toHaveLength(1);
+  });
+
+  it('settles a retained rotated token before creating a replacement', async () => {
+    const user = await insertTestUser();
+    const connected = await connectWithPAT(
+      { type: 'user', id: user.id },
+      'glpat-primary-token',
+      'https://gitlab.com',
+      user.id
+    );
+    const [integration] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    await getOrCreateProjectAccessToken(integration, 42, { userId: user.id });
+    const before = await getStoredProjectCredential(integration.id, '42');
+    if (!before) throw new Error('Expected a stored project credential');
+    await markStoredProjectCredentialUnusable({
+      integrationId: integration.id,
+      projectId: '42',
+      credential: {
+        credentialId: before.credentialId,
+        credentialVersion: before.credentialVersion,
+      },
+      reason: 'rotated_unpersisted',
+      retainTokenId: 910,
+    });
+    const [retained] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+
+    await expect(
+      getOrCreateProjectAccessToken(retained, 42, { userId: user.id })
+    ).resolves.toBe('glpat-fixture00');
+    expect(mockRevokeProjectAccessToken).toHaveBeenCalledWith(
+      'glpat-primary-token',
+      42,
+      910,
+      'https://gitlab.com',
+      undefined
+    );
+    const [recreated] = await db
+      .select()
+      .from(platform_access_token_credentials)
+      .where(
+        and(
+          eq(platform_access_token_credentials.platform_integration_id, connected.integration.id),
+          eq(platform_access_token_credentials.provider_resource_id, '42')
+        )
+      );
+    expect(recreated?.credential_version).toBe(1);
+    expect(recreated?.provider_metadata).toMatchObject({ providerCredentialId: '777' });
+  });
+
+  it('refuses recreation while the retained rotated token cannot be settled', async () => {
+    const user = await insertTestUser();
+    const connected = await connectWithPAT(
+      { type: 'user', id: user.id },
+      'glpat-primary-token',
+      'https://gitlab.com',
+      user.id
+    );
+    const [integration] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    await getOrCreateProjectAccessToken(integration, 42, { userId: user.id });
+    const before = await getStoredProjectCredential(integration.id, '42');
+    if (!before) throw new Error('Expected a stored project credential');
+    await markStoredProjectCredentialUnusable({
+      integrationId: integration.id,
+      projectId: '42',
+      credential: {
+        credentialId: before.credentialId,
+        credentialVersion: before.credentialVersion,
+      },
+      reason: 'rotated_unpersisted',
+      retainTokenId: 910,
+    });
+    const [retained] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    mockRevokeProjectAccessToken.mockRejectedValue(new Error('provider unreachable'));
+    const createsBefore = mockCreateProjectAccessToken.mock.calls.length;
+
+    await expect(
+      getOrCreateProjectAccessToken(retained, 42, { userId: user.id })
+    ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(mockCreateProjectAccessToken.mock.calls.length).toBe(createsBefore);
+    const [kept] = await db
+      .select()
+      .from(platform_access_token_credentials)
+      .where(
+        and(
+          eq(platform_access_token_credentials.platform_integration_id, connected.integration.id),
+          eq(platform_access_token_credentials.provider_resource_id, '42')
+        )
+      );
+    expect(kept?.provider_metadata).toMatchObject({
+      providerCredentialId: '910',
+      unusableReason: 'rotated_unpersisted',
+    });
   });
 
   it('waits on the integration lifecycle lock before the row lock', async () => {

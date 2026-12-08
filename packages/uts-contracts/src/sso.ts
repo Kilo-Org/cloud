@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { WorkosConnectionIdSchema } from './signin';
-import { SsoDomainSchema, SsoEnforcementSchema } from './subjects';
+import { SsoDomainSchema, SsoEnforcementSchema, UtsOrganizationNameSchema } from './subjects';
 
 /**
  * The organization SSO authority, read live by Web for UTS (design 5.2, Option 1): the app
@@ -61,7 +61,7 @@ export const UtsSsoResolveResponseSchema = z.discriminatedUnion('outcome', [
   z.strictObject({
     outcome: z.literal('ok'),
     appOrganizationId: z.uuid(),
-    orgName: z.string().min(1).max(255),
+    orgName: UtsOrganizationNameSchema,
     workosOrganizationId: z.string().min(1).max(255),
     workosConnectionIds: z.array(WorkosConnectionIdSchema).max(UTS_SSO_MAX_CONNECTIONS),
     workosConnectionId: WorkosConnectionIdSchema.nullable(),

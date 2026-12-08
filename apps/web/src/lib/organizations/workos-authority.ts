@@ -9,7 +9,18 @@ export function isWorkosNotFound(error: unknown): boolean {
   return typeof error === 'object' && error !== null && 'status' in error && error.status === 404;
 }
 
-export async function lookupSso(appOrganizationId: string): Promise<WorkosAuthority | null> {
+/** A provider organization's authority, or what keeps it from being answered. */
+export type LiveWorkosAuthority =
+  | { status: 'ok'; authority: WorkosAuthority }
+  | { status: 'not_found' }
+  | { status: 'too_many_connections' };
+
+/** The page size WorkOS serves, one round trip per page. */
+const WORKOS_CONNECTION_PAGE_SIZE = 100;
+/** Ten pages: a provider organization beyond this is not one a sign-in can enumerate. */
+const WORKOS_CONNECTION_PAGE_CAP = 10;
+
+async function workosOrganization(appOrganizationId: string) {
   const workos = await getWorkOsClient();
   const organization = await workos.organizations
     .getOrganizationByExternalId(appOrganizationId)
@@ -20,9 +31,24 @@ export async function lookupSso(appOrganizationId: string): Promise<WorkosAuthor
   if (!organization) return null;
   if (organization.externalId !== appOrganizationId)
     throw new Error('WorkOS organization mapping changed');
+  return organization;
+}
+
+function verifiedDomainsOf(organization: {
+  domains?: readonly { state: string; domain: string }[];
+}): string[] {
+  return (organization.domains ?? [])
+    .filter(item => item.state === OrganizationDomainState.Verified)
+    .map(item => item.domain.toLowerCase());
+}
+
+export async function lookupSso(appOrganizationId: string): Promise<WorkosAuthority | null> {
+  const organization = await workosOrganization(appOrganizationId);
+  if (!organization) return null;
+  const workos = await getWorkOsClient();
   const connections = await workos.sso.listConnections({
     organizationId: organization.id,
-    limit: 100,
+    limit: WORKOS_CONNECTION_PAGE_SIZE,
   });
   if (connections.listMetadata.after) throw new Error('Too many WorkOS connections to synchronize');
   return {
@@ -31,9 +57,57 @@ export async function lookupSso(appOrganizationId: string): Promise<WorkosAuthor
       .filter(item => item.state === 'active' && item.organizationId === organization.id)
       .map(item => item.id)
       .sort(),
-    verifiedDomains: (organization.domains ?? [])
-      .filter(item => item.state === OrganizationDomainState.Verified)
-      .map(item => item.domain.toLowerCase()),
+    verifiedDomains: verifiedDomainsOf(organization),
+  };
+}
+
+/**
+ * The authority a cold sign-in must see, read page by page: a provider organization can hold more
+ * connections than one page serves while only a few are active, so refusing a second page would
+ * leave that sign-in unanswered. The read stops as soon as the active set is past
+ * `maxActiveConnections`, because the answer could not carry it.
+ */
+export async function lookupLiveSso(
+  appOrganizationId: string,
+  maxActiveConnections: number
+): Promise<LiveWorkosAuthority> {
+  const organization = await workosOrganization(appOrganizationId);
+  if (!organization) return { status: 'not_found' };
+  const workos = await getWorkOsClient();
+  const activeIds: string[] = [];
+  const cursors = new Set<string>();
+  let after: string | undefined;
+  let complete = false;
+  for (let page = 0; page < WORKOS_CONNECTION_PAGE_CAP; page++) {
+    const connections = await workos.sso.listConnections({
+      organizationId: organization.id,
+      limit: WORKOS_CONNECTION_PAGE_SIZE,
+      ...(after === undefined ? {} : { after }),
+    });
+    for (const item of connections.data) {
+      if (item.state === 'active' && item.organizationId === organization.id)
+        activeIds.push(item.id);
+    }
+    if (activeIds.length > maxActiveConnections) return { status: 'too_many_connections' };
+    const next = connections.listMetadata.after;
+    // The provider's last page names no cursor: null, undefined, or an empty string.
+    if (!next) {
+      complete = true;
+      break;
+    }
+    // A provider that repeats a cursor would page forever; refusing bounds the retry.
+    if (cursors.has(next)) throw new Error('WorkOS connection pagination repeated a cursor');
+    cursors.add(next);
+    after = next;
+  }
+  if (!complete) throw new Error('Too many WorkOS connection pages');
+  return {
+    status: 'ok',
+    authority: {
+      id: organization.id,
+      connectionIds: activeIds.sort(),
+      verifiedDomains: verifiedDomainsOf(organization),
+    },
   };
 }
 

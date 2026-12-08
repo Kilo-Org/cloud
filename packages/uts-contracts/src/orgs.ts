@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { OrgRoleSchema, SsoEnforcementSchema } from './subjects';
+import { OrgRoleSchema, SsoEnforcementSchema, UtsOrganizationNameSchema } from './subjects';
 
 /**
  * The organizations a Web account may act in, read live by Web for UTS (Option 1). A third-party
@@ -27,7 +27,7 @@ export type UtsOrgsListRequest = z.output<typeof UtsOrgsListRequestSchema>;
  */
 export const UtsOrgsListItemSchema = z.strictObject({
   id: z.uuid(),
-  name: z.string().min(1).max(255),
+  name: UtsOrganizationNameSchema,
   role: OrgRoleSchema,
   ssoEnforcement: SsoEnforcementSchema,
 });

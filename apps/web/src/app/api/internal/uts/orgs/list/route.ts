@@ -5,6 +5,7 @@ import {
   UTS_ORGS_LIST_MAX,
   UTS_ORGS_LIST_SCOPE,
   UtsOrgsListRequestSchema,
+  utsOrganizationDisplayName,
   type UtsOrgsListItem,
   type UtsOrgsListResponse,
 } from '@kilocode/uts-contracts';
@@ -67,7 +68,8 @@ async function listOrganizations(appUserId: string): Promise<UtsOrgsListResponse
   // the one organization a person picks, so this list stays one query at any organization count.
   const list: UtsOrgsListItem[] = [...memberships].map(([id, membership]) => ({
     id,
-    name: membership.name,
+    // Postgres stores the name unbounded; one pathological row must not fail the whole answer.
+    name: utsOrganizationDisplayName(membership.name, id),
     role: membership.role,
     ssoEnforcement: policies.get(id)?.status === 'not_required' ? 'off' : 'required',
   }));

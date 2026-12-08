@@ -6,6 +6,7 @@ import {
   UTS_SSO_MAX_VERIFIED_DOMAINS,
   UTS_SSO_RESOLVE_SCOPE,
   UtsSsoResolveRequestSchema,
+  utsOrganizationDisplayName,
   type SsoEnforcement,
   type UtsSsoMisconfiguredReason,
   type UtsSsoResolveRequest,
@@ -19,7 +20,7 @@ import {
 import { verifyServiceToken, webStsDeployment } from '@/lib/internal-api-auth';
 import {
   isWorkosNotFound,
-  lookupSso,
+  lookupLiveSso,
   type WorkosAuthority,
 } from '@/lib/organizations/workos-authority';
 import { getWorkOsClient } from '@/lib/workos';
@@ -51,9 +52,10 @@ async function liveOrganizationName(id: string): Promise<string | null> {
 }
 
 /**
- * The `ok` answer, or the reason the contract cannot carry it: a provider state above the
- * contract's bounds could only be represented by dropping a connection or a domain UTS routes a
- * sign-in by, so it fails closed instead.
+ * The `ok` answer from a bounded live read. The connection set is already at most
+ * `UTS_SSO_MAX_CONNECTIONS` (the read refuses more); a verified-domain set past the contract's
+ * bound could only be represented by dropping a domain UTS routes a sign-in by, so it fails
+ * closed instead.
  */
 function authority(input: {
   appOrganizationId: string;
@@ -61,17 +63,16 @@ function authority(input: {
   workos: WorkosAuthority;
   enforcement: SsoEnforcement;
 }): UtsSsoResolveResponse {
-  const connectionIds = [...input.workos.connectionIds].sort();
   const verifiedDomains = [...input.workos.verifiedDomains].sort();
-  if (connectionIds.length > UTS_SSO_MAX_CONNECTIONS) return misconfigured('multiple_connections');
   if (verifiedDomains.length > UTS_SSO_MAX_VERIFIED_DOMAINS) return misconfigured('invalid_domain');
   return {
     outcome: 'ok',
     appOrganizationId: input.appOrganizationId,
-    orgName: input.orgName,
+    orgName: utsOrganizationDisplayName(input.orgName, input.appOrganizationId),
     workosOrganizationId: input.workos.id,
-    workosConnectionIds: connectionIds,
-    workosConnectionId: connectionIds.length === 1 ? connectionIds[0] : null,
+    workosConnectionIds: input.workos.connectionIds,
+    workosConnectionId:
+      input.workos.connectionIds.length === 1 ? input.workos.connectionIds[0] : null,
     verifiedDomains,
     enforcement: input.enforcement,
   };
@@ -87,16 +88,17 @@ async function requiredAuthority(
 ): Promise<UtsSsoResolveResponse> {
   const orgName = await liveOrganizationName(sourceOrganizationId);
   if (orgName === null) return misconfigured('organization_not_found');
-  const workos = await lookupSso(sourceOrganizationId);
-  if (workos === null) return misconfigured('workos_organization_missing');
+  const live = await lookupLiveSso(sourceOrganizationId, UTS_SSO_MAX_CONNECTIONS);
+  if (live.status === 'not_found') return misconfigured('workos_organization_missing');
+  if (live.status === 'too_many_connections') return misconfigured('multiple_connections');
   // A policy domain the provider has not verified would route its sign-ins to a connection that
   // does not serve them.
-  if (!policyDomains.every(domain => workos.verifiedDomains.includes(domain)))
+  if (!policyDomains.every(domain => live.authority.verifiedDomains.includes(domain)))
     return misconfigured('domain_not_workos_verified');
   return authority({
     appOrganizationId: sourceOrganizationId,
     orgName,
-    workos,
+    workos: live.authority,
     enforcement: 'required',
   });
 }
@@ -111,17 +113,26 @@ async function resolveDomain(domain: string): Promise<UtsSsoResolveResponse> {
 }
 
 async function resolveOrganization(appOrganizationId: string): Promise<UtsSsoResolveResponse> {
-  const policy = await resolveEffectiveOrganizationSsoPolicy(appOrganizationId);
+  // Postgres keys its policy map by its own lowercase UUID, and a WorkOS `externalId` is one, so
+  // an uppercase request names the same organization without matching either.
+  const organizationId = appOrganizationId.toLowerCase();
+  const policy = await resolveEffectiveOrganizationSsoPolicy(organizationId);
   if (policy.status === 'misconfigured') return misconfigured(policy.reason);
   if (policy.status === 'required')
     return requiredAuthority(policy.sourceOrganizationId, policy.domains);
   // SSO is optional here: the organization needs a live row and its own WorkOS organization, whose
   // connection a member may use, but no sign-in method is refused.
-  const orgName = await liveOrganizationName(appOrganizationId);
+  const orgName = await liveOrganizationName(organizationId);
   if (orgName === null) return notFound;
-  const workos = await lookupSso(appOrganizationId);
-  if (workos === null) return notFound;
-  return authority({ appOrganizationId, orgName, workos, enforcement: 'optional' });
+  const live = await lookupLiveSso(organizationId, UTS_SSO_MAX_CONNECTIONS);
+  if (live.status === 'not_found') return notFound;
+  if (live.status === 'too_many_connections') return misconfigured('multiple_connections');
+  return authority({
+    appOrganizationId: organizationId,
+    orgName,
+    workos: live.authority,
+    enforcement: 'optional',
+  });
 }
 
 /**
@@ -157,6 +168,9 @@ async function resolveConnection(workosConnectionId: string): Promise<UtsSsoReso
     !resolved.workosConnectionIds.includes(workosConnectionId)
   )
     return misconfigured('connection_organization_mismatch');
+  // An IdP-initiated sign-in binds the identity's mail domain to the connection, which needs at
+  // least one verified domain; a connection without one proves nothing about the person.
+  if (resolved.verifiedDomains.length === 0) return notFound;
   return resolved;
 }
 

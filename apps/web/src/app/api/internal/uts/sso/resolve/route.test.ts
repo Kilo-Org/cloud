@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { inArray } from 'drizzle-orm';
 import { organization_sso_domains, organizations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { lookupSso } from '@/lib/organizations/workos-authority';
+import { UtsSsoResolveResponseSchema } from '@kilocode/uts-contracts';
 import { verifyServiceToken, webStsDeployment } from '@/lib/internal-api-auth';
 import { POST } from './route';
 
@@ -10,20 +10,40 @@ jest.mock('@/lib/internal-api-auth', () => ({
   webStsDeployment: jest.fn(),
   verifyServiceToken: jest.fn(),
 }));
-jest.mock('@/lib/organizations/workos-authority', () => ({
-  ...jest.requireActual('@/lib/organizations/workos-authority'),
-  lookupSso: jest.fn(),
-}));
+
 const mockWorkos = jest.fn();
 jest.mock('@/lib/workos', () => ({
   getWorkOsClient: (...args: unknown[]) => mockWorkos(...args),
 }));
 
 const mockGetConnection = jest.fn();
+const mockListConnections = jest.fn();
 const mockGetOrganization = jest.fn();
+const mockGetOrganizationByExternalId = jest.fn();
 const workosClient = {
-  sso: { getConnection: (...args: unknown[]) => mockGetConnection(...args) },
-  organizations: { getOrganization: (...args: unknown[]) => mockGetOrganization(...args) },
+  sso: {
+    getConnection: (...args: unknown[]) => mockGetConnection(...args),
+    listConnections: (...args: unknown[]) => mockListConnections(...args),
+  },
+  organizations: {
+    getOrganization: (...args: unknown[]) => mockGetOrganization(...args),
+    getOrganizationByExternalId: (...args: unknown[]) => mockGetOrganizationByExternalId(...args),
+  },
+};
+
+type OrganizationFixture = {
+  id: string;
+  externalId: string;
+  domains: { state: string; domain: string }[];
+};
+type ConnectionFixture = { id: string; state: string; organizationId: string | null };
+
+/** The provider state the mocked SDK client serves, keyed the way each lookup asks for it. */
+const provider = {
+  organizationsByExternalId: new Map<string, OrganizationFixture>(),
+  organizationsById: new Map<string, OrganizationFixture>(),
+  connectionsById: new Map<string, ConnectionFixture>(),
+  connectionsByOrganization: new Map<string, ConnectionFixture[]>(),
 };
 
 const organizationIds: string[] = [];
@@ -48,16 +68,57 @@ const callJson = async (body: object) => {
     body: await response.json(),
   };
 };
-const lookup = jest.mocked(lookupSso);
 const deployment = jest.mocked(webStsDeployment);
+
+function workosNotFound(): Error {
+  return Object.assign(new Error('Not Found'), { status: 404 });
+}
+
+function workosOrganizationId() {
+  return `org_${randomUUID().replace(/-/g, '').slice(0, 20)}`;
+}
+
+/** Serves every provider lookup from the fixtures, page by page the way WorkOS does. */
+function resetProvider() {
+  provider.organizationsByExternalId.clear();
+  provider.organizationsById.clear();
+  provider.connectionsById.clear();
+  provider.connectionsByOrganization.clear();
+  mockGetOrganizationByExternalId.mockImplementation(async (externalId: string) => {
+    const organization = provider.organizationsByExternalId.get(externalId);
+    if (!organization) throw workosNotFound();
+    return organization;
+  });
+  mockGetOrganization.mockImplementation(async (id: string) => {
+    const organization = provider.organizationsById.get(id);
+    if (!organization) throw workosNotFound();
+    return organization;
+  });
+  mockGetConnection.mockImplementation(async (id: string) => {
+    const connection = provider.connectionsById.get(id);
+    if (!connection) throw workosNotFound();
+    return connection;
+  });
+  mockListConnections.mockImplementation(
+    async (input: { organizationId: string; limit: number; after?: string }) => {
+      const all = provider.connectionsByOrganization.get(input.organizationId) ?? [];
+      const start = input.after === undefined ? 0 : Number.parseInt(input.after, 10);
+      const data = all.slice(start, start + input.limit);
+      const next = start + data.length;
+      return { data, listMetadata: next < all.length ? { after: String(next) } : {} };
+    }
+  );
+}
 
 beforeEach(() => {
   jest.mocked(verifyServiceToken).mockResolvedValue({ ok: true, grant });
   deployment.mockReset().mockResolvedValue(staging);
-  lookup.mockReset();
   mockWorkos.mockReset().mockResolvedValue(workosClient);
   mockGetConnection.mockReset();
+  mockListConnections.mockReset();
   mockGetOrganization.mockReset();
+  mockGetOrganizationByExternalId.mockReset();
+  resetProvider();
   jest.spyOn(console, 'warn').mockImplementation(() => {});
 });
 
@@ -101,16 +162,29 @@ async function seedOrganization(input: {
   return id;
 }
 
-function workosAuthority(input: { id?: string; connections: string[]; domains: string[] }) {
-  return {
-    id: input.id ?? `org_${randomUUID().replace(/-/g, '').slice(0, 20)}`,
-    connectionIds: input.connections,
-    verifiedDomains: input.domains,
+/** The WorkOS organization an app organization maps to, with its domains and connections. */
+function seedWorkosOrganization(input: {
+  appOrganizationId: string;
+  workosOrganizationId?: string;
+  domains?: string[];
+  connections?: readonly { id: string; state?: string }[];
+}) {
+  const id = input.workosOrganizationId ?? workosOrganizationId();
+  const organization: OrganizationFixture = {
+    id,
+    externalId: input.appOrganizationId,
+    domains: (input.domains ?? []).map(domain => ({ state: 'verified', domain })),
   };
-}
-
-function workosNotFound(): Error {
-  return Object.assign(new Error('Not Found'), { status: 404 });
+  provider.organizationsByExternalId.set(input.appOrganizationId, organization);
+  provider.organizationsById.set(id, organization);
+  const connections = (input.connections ?? []).map(item => ({
+    id: item.id,
+    state: item.state ?? 'active',
+    organizationId: id,
+  }));
+  provider.connectionsByOrganization.set(id, connections);
+  for (const connection of connections) provider.connectionsById.set(connection.id, connection);
+  return { workosOrganizationId: id, connections };
 }
 
 describe('the domain branch', () => {
@@ -122,20 +196,22 @@ describe('the domain branch', () => {
       cache: 'no-store',
       body: { outcome: 'not_found' },
     });
-    expect(lookup).not.toHaveBeenCalled();
     expect(mockWorkos).not.toHaveBeenCalled();
+    expect(mockGetOrganizationByExternalId).not.toHaveBeenCalled();
   });
 
   it('answers the authority of the organization whose policy claims the domain', async () => {
     const domain = uniqueDomain();
     const organizationId = await seedOrganization({ name: 'Acme', domains: [domain] });
-    lookup.mockResolvedValue(
-      workosAuthority({ connections: ['conn_bbb222', 'conn_aaa111'], domains: [domain] })
-    );
+    seedWorkosOrganization({
+      appOrganizationId: organizationId,
+      domains: [domain],
+      connections: [{ id: 'conn_bbb222' }, { id: 'conn_aaa111' }],
+    });
 
     const { body } = await callJson({ kind: 'domain', domain });
 
-    expect(body).toEqual({
+    expect(UtsSsoResolveResponseSchema.parse(body)).toEqual({
       outcome: 'ok',
       appOrganizationId: organizationId,
       orgName: 'Acme',
@@ -145,18 +221,21 @@ describe('the domain branch', () => {
       verifiedDomains: [domain],
       enforcement: 'required',
     });
-    expect(lookup).toHaveBeenCalledWith(organizationId);
+    expect(mockGetOrganizationByExternalId).toHaveBeenCalledWith(organizationId);
   });
 
   it('names the one connection that serves the authority', async () => {
     const domain = uniqueDomain();
     const organizationId = await seedOrganization({ name: 'Acme', domains: [domain] });
-    lookup.mockResolvedValue(workosAuthority({ connections: ['conn_abc123'], domains: [domain] }));
+    seedWorkosOrganization({
+      appOrganizationId: organizationId,
+      domains: [domain],
+      connections: [{ id: 'conn_abc123' }],
+    });
 
     const { body } = await callJson({ kind: 'domain', domain });
 
     expect(body).toMatchObject({ workosConnectionId: 'conn_abc123' });
-    expect(lookup).toHaveBeenCalledWith(organizationId);
   });
 
   it('refuses a domain a child organization claims', async () => {
@@ -167,7 +246,7 @@ describe('the domain branch', () => {
     const { body } = await callJson({ kind: 'domain', domain });
 
     expect(body).toEqual({ outcome: 'misconfigured', reason: 'conflicting_child_policy' });
-    expect(lookup).not.toHaveBeenCalled();
+    expect(mockWorkos).not.toHaveBeenCalled();
   });
 
   it('refuses a domain the request cannot normalize', async () => {
@@ -181,7 +260,11 @@ describe('the organization branch', () => {
   it('answers the authority of an organization whose own policy requires SSO', async () => {
     const domain = uniqueDomain();
     const organizationId = await seedOrganization({ name: 'Acme', domains: [domain] });
-    lookup.mockResolvedValue(workosAuthority({ connections: ['conn_abc123'], domains: [domain] }));
+    seedWorkosOrganization({
+      appOrganizationId: organizationId,
+      domains: [domain],
+      connections: [{ id: 'conn_abc123' }],
+    });
 
     const { body } = await callJson({ kind: 'organization', appOrganizationId: organizationId });
 
@@ -191,14 +274,17 @@ describe('the organization branch', () => {
       enforcement: 'required',
       verifiedDomains: [domain],
     });
-    expect(lookup).toHaveBeenCalledWith(organizationId);
   });
 
   it('answers the parent authority a child organization inherits', async () => {
     const domain = uniqueDomain();
     const parentId = await seedOrganization({ name: 'Parent', domains: [domain] });
     const childId = await seedOrganization({ name: 'Child', parentId });
-    lookup.mockResolvedValue(workosAuthority({ connections: ['conn_abc123'], domains: [domain] }));
+    seedWorkosOrganization({
+      appOrganizationId: parentId,
+      domains: [domain],
+      connections: [{ id: 'conn_abc123' }],
+    });
 
     const { body } = await callJson({ kind: 'organization', appOrganizationId: childId });
 
@@ -208,7 +294,7 @@ describe('the organization branch', () => {
       orgName: 'Parent',
       enforcement: 'required',
     });
-    expect(lookup).toHaveBeenCalledWith(parentId);
+    expect(mockGetOrganizationByExternalId).toHaveBeenCalledWith(parentId);
   });
 
   it('refuses a child organization whose required policy names a deleted parent', async () => {
@@ -222,22 +308,24 @@ describe('the organization branch', () => {
     const { body } = await callJson({ kind: 'organization', appOrganizationId: childId });
 
     expect(body).toEqual({ outcome: 'misconfigured', reason: 'deleted_parent' });
-    expect(lookup).not.toHaveBeenCalled();
+    expect(mockWorkos).not.toHaveBeenCalled();
   });
 
   it('answers an organization whose SSO is optional with the provider domains', async () => {
     const organizationId = await seedOrganization({ name: 'Acme' });
-    lookup.mockResolvedValue(
-      workosAuthority({ connections: ['conn_abc123'], domains: ['acme.example.test'] })
-    );
+    const { workosOrganizationId } = seedWorkosOrganization({
+      appOrganizationId: organizationId,
+      domains: ['acme.example.test'],
+      connections: [{ id: 'conn_abc123' }],
+    });
 
     const { body } = await callJson({ kind: 'organization', appOrganizationId: organizationId });
 
-    expect(body).toEqual({
+    expect(UtsSsoResolveResponseSchema.parse(body)).toEqual({
       outcome: 'ok',
       appOrganizationId: organizationId,
       orgName: 'Acme',
-      workosOrganizationId: expect.stringMatching(/^org_/),
+      workosOrganizationId,
       workosConnectionIds: ['conn_abc123'],
       workosConnectionId: 'conn_abc123',
       verifiedDomains: ['acme.example.test'],
@@ -245,9 +333,45 @@ describe('the organization branch', () => {
     });
   });
 
+  it('answers the same authority for an uppercase organization id', async () => {
+    const organizationId = await seedOrganization({ name: 'Acme' });
+    seedWorkosOrganization({ appOrganizationId: organizationId });
+
+    const { body } = await callJson({
+      kind: 'organization',
+      appOrganizationId: organizationId.toUpperCase(),
+    });
+
+    expect(UtsSsoResolveResponseSchema.parse(body)).toMatchObject({
+      outcome: 'ok',
+      appOrganizationId: organizationId,
+    });
+  });
+
+  it('bounds an over-long organization name to the wire contract', async () => {
+    const organizationId = await seedOrganization({ name: 'a'.repeat(300) });
+    seedWorkosOrganization({ appOrganizationId: organizationId });
+
+    const { body } = await callJson({ kind: 'organization', appOrganizationId: organizationId });
+
+    const parsed = UtsSsoResolveResponseSchema.parse(body);
+    expect(parsed).toMatchObject({ outcome: 'ok', orgName: 'a'.repeat(255) });
+  });
+
+  it('trims the name it carries', async () => {
+    const organizationId = await seedOrganization({ name: '  Acme  ' });
+    seedWorkosOrganization({ appOrganizationId: organizationId });
+
+    const { body } = await callJson({ kind: 'organization', appOrganizationId: organizationId });
+
+    expect(UtsSsoResolveResponseSchema.parse(body)).toMatchObject({
+      outcome: 'ok',
+      orgName: 'Acme',
+    });
+  });
+
   it('answers not_found for an optional organization with no provider organization', async () => {
     const organizationId = await seedOrganization({ name: 'Acme' });
-    lookup.mockResolvedValue(null);
 
     const { body } = await callJson({ kind: 'organization', appOrganizationId: organizationId });
 
@@ -269,7 +393,6 @@ describe('the organization branch', () => {
 
   it('refuses a required policy whose provider organization does not exist', async () => {
     const organizationId = await seedOrganization({ domains: [uniqueDomain()] });
-    lookup.mockResolvedValue(null);
 
     const { body } = await callJson({ kind: 'organization', appOrganizationId: organizationId });
 
@@ -279,31 +402,16 @@ describe('the organization branch', () => {
   it('refuses a policy domain the provider has not verified', async () => {
     const domain = uniqueDomain();
     const organizationId = await seedOrganization({ domains: [domain] });
-    lookup.mockResolvedValue(workosAuthority({ connections: ['conn_abc123'], domains: [] }));
+    seedWorkosOrganization({ appOrganizationId: organizationId, domains: [] });
 
     const { body } = await callJson({ kind: 'organization', appOrganizationId: organizationId });
 
     expect(body).toEqual({ outcome: 'misconfigured', reason: 'domain_not_workos_verified' });
   });
 
-  it('refuses more connections than the contract carries', async () => {
-    const domain = uniqueDomain();
-    const organizationId = await seedOrganization({ domains: [domain] });
-    lookup.mockResolvedValue(
-      workosAuthority({
-        connections: Array.from({ length: 17 }, (_value, index) => `conn_aaaaa${index}`),
-        domains: [domain],
-      })
-    );
-
-    const { body } = await callJson({ kind: 'organization', appOrganizationId: organizationId });
-
-    expect(body).toEqual({ outcome: 'misconfigured', reason: 'multiple_connections' });
-  });
-
   it('answers retry when the provider read fails', async () => {
     const organizationId = await seedOrganization({ name: 'Acme' });
-    lookup.mockRejectedValue(new Error('provider unavailable'));
+    mockGetOrganizationByExternalId.mockRejectedValue(new Error('provider unavailable'));
 
     const { status, cache, body } = await callJson({
       kind: 'organization',
@@ -318,25 +426,69 @@ describe('the organization branch', () => {
   });
 });
 
-describe('the connection branch', () => {
-  async function seedConnectedOrganization(connectionId = 'conn_abc123') {
+describe('the connection list the provider pages through', () => {
+  async function seedPaginated(input: {
+    inactive: number;
+    active: number;
+  }): Promise<{ organizationId: string; activeIds: string[] }> {
     const domain = uniqueDomain();
     const organizationId = await seedOrganization({ name: 'Acme', domains: [domain] });
-    const workosOrganizationId = `org_${randomUUID().replace(/-/g, '').slice(0, 20)}`;
-    mockGetConnection.mockResolvedValue({
-      id: connectionId,
-      state: 'active',
-      organizationId: workosOrganizationId,
+    const connections: { id: string; state?: string }[] = [
+      ...Array.from({ length: input.inactive }, (_value, index) => ({
+        id: `conn_inact${String(index).padStart(3, '0')}`,
+        state: 'inactive',
+      })),
+      ...Array.from({ length: input.active }, (_value, index) => ({
+        id: `conn_activ${String(index).padStart(3, '0')}`,
+      })),
+    ];
+    seedWorkosOrganization({ appOrganizationId: organizationId, domains: [domain], connections });
+    return {
+      organizationId,
+      activeIds: connections
+        .filter(connection => connection.state !== 'inactive')
+        .map(connection => connection.id)
+        .sort(),
+    };
+  }
+
+  it('answers every active connection across pages, however many inactive ones precede it', async () => {
+    const fixture = await seedPaginated({ inactive: 110, active: 10 });
+
+    const { body } = await callJson({
+      kind: 'organization',
+      appOrganizationId: fixture.organizationId,
     });
-    mockGetOrganization.mockResolvedValue({
-      id: workosOrganizationId,
-      externalId: organizationId,
-      domains: [{ domain, state: 'verified' }],
+
+    expect(UtsSsoResolveResponseSchema.parse(body)).toMatchObject({
+      outcome: 'ok',
+      workosConnectionIds: fixture.activeIds,
     });
-    lookup.mockResolvedValue(
-      workosAuthority({ id: workosOrganizationId, connections: [connectionId], domains: [domain] })
-    );
-    return { organizationId, domain, workosOrganizationId, connectionId };
+    expect(mockListConnections.mock.calls.length).toBeGreaterThan(1);
+  });
+
+  it('refuses more active connections than the contract carries, across pages', async () => {
+    const fixture = await seedPaginated({ inactive: 100, active: 17 });
+
+    const { body } = await callJson({
+      kind: 'organization',
+      appOrganizationId: fixture.organizationId,
+    });
+
+    expect(body).toEqual({ outcome: 'misconfigured', reason: 'multiple_connections' });
+  });
+});
+
+describe('the connection branch', () => {
+  async function seedConnectedOrganization(input: { domains?: string[] } = {}) {
+    const domain = input.domains?.[0] ?? uniqueDomain();
+    const organizationId = await seedOrganization({ name: 'Acme', domains: [domain] });
+    const { workosOrganizationId } = seedWorkosOrganization({
+      appOrganizationId: organizationId,
+      domains: input.domains ?? [domain],
+      connections: [{ id: 'conn_abc123' }],
+    });
+    return { organizationId, domain, workosOrganizationId, connectionId: 'conn_abc123' };
   }
 
   it('answers the authority of the organization the connection is bound to', async () => {
@@ -347,7 +499,7 @@ describe('the connection branch', () => {
       workosConnectionId: fixture.connectionId,
     });
 
-    expect(body).toEqual({
+    expect(UtsSsoResolveResponseSchema.parse(body)).toEqual({
       outcome: 'ok',
       appOrganizationId: fixture.organizationId,
       orgName: 'Acme',
@@ -361,7 +513,7 @@ describe('the connection branch', () => {
 
   it('answers not_found for an inactive connection', async () => {
     const fixture = await seedConnectedOrganization();
-    mockGetConnection.mockResolvedValue({
+    provider.connectionsById.set(fixture.connectionId, {
       id: fixture.connectionId,
       state: 'inactive',
       organizationId: fixture.workosOrganizationId,
@@ -385,7 +537,7 @@ describe('the connection branch', () => {
   });
 
   it('answers not_found for a connection outside an organization', async () => {
-    mockGetConnection.mockResolvedValue({
+    provider.connectionsById.set('conn_abc123', {
       id: 'conn_abc123',
       state: 'active',
       organizationId: null,
@@ -396,11 +548,25 @@ describe('the connection branch', () => {
     expect(body).toEqual({ outcome: 'not_found' });
   });
 
+  it('answers not_found for an active optional connection with no verified domain', async () => {
+    const organizationId = await seedOrganization({ name: 'Acme' });
+    seedWorkosOrganization({
+      appOrganizationId: organizationId,
+      domains: [],
+      connections: [{ id: 'conn_abc123' }],
+    });
+
+    const { body } = await callJson({ kind: 'connection', workosConnectionId: 'conn_abc123' });
+
+    expect(body).toEqual({ outcome: 'not_found' });
+  });
+
   it('answers not_found for an organization that names no app organization', async () => {
     const fixture = await seedConnectedOrganization();
-    mockGetOrganization.mockResolvedValue({
+    provider.organizationsById.set(fixture.workosOrganizationId, {
       id: fixture.workosOrganizationId,
       externalId: 'not-an-app-organization',
+      domains: [],
     });
 
     const { body } = await callJson({
@@ -424,14 +590,8 @@ describe('the connection branch', () => {
   });
 
   it('refuses a connection the organization policy does not serve', async () => {
-    const fixture = await seedConnectedOrganization('conn_abc123');
-    lookup.mockResolvedValue(
-      workosAuthority({
-        id: fixture.workosOrganizationId,
-        connections: ['conn_other1'],
-        domains: [fixture.domain],
-      })
-    );
+    const fixture = await seedConnectedOrganization();
+    provider.connectionsByOrganization.set(fixture.workosOrganizationId, []);
 
     const { body } = await callJson({
       kind: 'connection',
@@ -446,13 +606,12 @@ describe('the connection branch', () => {
 
   it('refuses a connection bound to another provider organization', async () => {
     const fixture = await seedConnectedOrganization();
-    lookup.mockResolvedValue(
-      workosAuthority({
-        id: `org_${randomUUID().replace(/-/g, '').slice(0, 20)}`,
-        connections: [fixture.connectionId],
-        domains: [fixture.domain],
-      })
-    );
+    // The app organization's external id now resolves to a second WorkOS organization, which does
+    // not serve the connection the identity provider named.
+    seedWorkosOrganization({
+      appOrganizationId: fixture.organizationId,
+      domains: [fixture.domain],
+    });
 
     const { body } = await callJson({
       kind: 'connection',

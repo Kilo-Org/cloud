@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  UTS_ORGANIZATION_NAME_MAX,
+  UtsOrganizationNameSchema,
+  utsOrganizationDisplayName,
+} from './subjects';
+import {
   UTS_ORGS_LIST_MAX,
   UTS_ORGS_LIST_PATH,
   UTS_ORGS_LIST_SCOPE,
@@ -83,5 +88,27 @@ describe('the organizations list contract', () => {
         organizations: Array.from({ length: UTS_ORGS_LIST_MAX + 1 }, () => item),
       }).success
     ).toBe(false);
+  });
+});
+
+describe('the organization display name', () => {
+  it('trims the name it carries', () => {
+    expect(utsOrganizationDisplayName('  Acme  ', 'org-1')).toBe('Acme');
+  });
+
+  it('falls back to the organization id for a blank name', () => {
+    expect(utsOrganizationDisplayName('', 'org-1')).toBe('org-1');
+    expect(utsOrganizationDisplayName('   ', 'org-1')).toBe('org-1');
+    expect(UtsOrganizationNameSchema.parse(utsOrganizationDisplayName('   ', 'org-1'))).toBe(
+      'org-1'
+    );
+  });
+
+  it('cuts a name past the wire bound to a name the schema accepts', () => {
+    const bounded = utsOrganizationDisplayName('a'.repeat(300), 'org-1');
+    expect(UTS_ORGANIZATION_NAME_MAX).toBe(255);
+    expect(bounded).toHaveLength(255);
+    expect(UtsOrganizationNameSchema.safeParse(bounded).success).toBe(true);
+    expect(UtsOrganizationNameSchema.safeParse('a'.repeat(300)).success).toBe(false);
   });
 });

@@ -8,6 +8,7 @@ import {
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { defineTestUserInsert } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { UtsOrgsListResponseSchema } from '@kilocode/uts-contracts';
 import { verifyServiceToken, webStsDeployment } from '@/lib/internal-api-auth';
 import { POST } from './route';
 
@@ -149,6 +150,34 @@ describe('the organizations list answer', () => {
           { id: beta, name: 'Beta', role: 'member', ssoEnforcement: 'off' },
         ],
       },
+    });
+  });
+
+  it('bounds an over-long organization name to the wire contract', async () => {
+    const userId = await seedUser();
+    const organizationId = await seedOrganization({ name: 'a'.repeat(300) });
+    await seedMembership(organizationId, userId, 'member');
+
+    const { body } = await callJson({ appUserId: userId });
+
+    const parsed = UtsOrgsListResponseSchema.parse(body);
+    expect(parsed).toMatchObject({
+      outcome: 'ok',
+      organizations: [{ id: organizationId, name: 'a'.repeat(255), role: 'member' }],
+    });
+  });
+
+  it('trims the name it carries', async () => {
+    const userId = await seedUser();
+    const organizationId = await seedOrganization({ name: '  Acme  ' });
+    await seedMembership(organizationId, userId, 'member');
+
+    const { body } = await callJson({ appUserId: userId });
+
+    const parsed = UtsOrgsListResponseSchema.parse(body);
+    expect(parsed).toMatchObject({
+      outcome: 'ok',
+      organizations: [{ id: organizationId, name: 'Acme' }],
     });
   });
 

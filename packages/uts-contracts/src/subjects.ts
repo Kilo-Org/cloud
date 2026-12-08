@@ -461,6 +461,21 @@ export const SsoDomainSchema = z
 export const SsoEnforcementSchema = z.enum(['off', 'optional', 'required']);
 export type SsoEnforcement = z.output<typeof SsoEnforcementSchema>;
 
+/** The longest organization name an internal UTS answer carries, in UTF-16 code units. */
+export const UTS_ORGANIZATION_NAME_MAX = 255;
+export const UtsOrganizationNameSchema = z.string().min(1).max(UTS_ORGANIZATION_NAME_MAX);
+
+/**
+ * An organization's display name as an internal answer carries it. Postgres stores the name
+ * unbounded (its `organizations_name_not_empty_check` refuses a blank one), so a name past the
+ * wire bound is cut and a blank one falls back to the organization id: one pathological row must
+ * not fail the whole answer at UTS.
+ */
+export function utsOrganizationDisplayName(name: string, organizationId: string): string {
+  const trimmed = name.trim();
+  return (trimmed.length > 0 ? trimmed : organizationId).slice(0, UTS_ORGANIZATION_NAME_MAX);
+}
+
 /**
  * An organization's SSO setup: the WorkOS organization whose `externalId` is this app
  * organization, its connections (a connection left out becomes inactive), its verified domains

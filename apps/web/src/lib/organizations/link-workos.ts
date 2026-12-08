@@ -9,7 +9,11 @@ const ORGANIZATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 /** The provider calls run inside the move's transaction, so each one gets a short budget. */
 const WORKOS_BUDGET = { timeout: 5_000, maxRetries: 0 } as const;
 
-export type LinkWorkosRefusal = 'previous_org_requires_sso' | 'target_missing' | 'binding_conflict';
+export type LinkWorkosRefusal =
+  | 'previous_org_requires_sso'
+  | 'target_missing'
+  | 'binding_conflict'
+  | 'directory_bound';
 
 export class LinkWorkosRefused extends Error {
   constructor(
@@ -26,12 +30,14 @@ type OrganizationRow = {
   domains: string[];
   deleted_at: string | null;
   external_org_id: string | null;
+  directory_id: string | null;
 };
 
 function organizationColumns() {
   return {
     id: organizations.id,
     external_org_id: organizations.external_org_id,
+    directory_id: organizations.directory_id,
     domains: sql<
       string[]
     >`COALESCE((SELECT array_agg(${organization_sso_domains.domain}) FROM ${organization_sso_domains} WHERE ${organization_sso_domains.organization_id} = ${organizations.id}), '{}'::text[])`,
@@ -86,21 +92,16 @@ function refuseSsoRequired(livePredecessors: readonly OrganizationRow[]) {
 }
 
 /**
- * The binding is unique over live organizations, so only the target and the predecessor this move
+ * The binding is unique over live organizations, so only the target and the organization this move
  * empties can hold it. A live holder that also keeps SSO domains already refused above; any other
  * holder would either collide with the target or lose a binding it still needs.
  */
-function refuseForeignBinding(
-  holders: readonly { id: string }[],
-  workosOrgId: string,
-  targetId: string,
-  predecessorId: string | null
-) {
-  const foreign = holders.find(holder => holder.id !== targetId && holder.id !== predecessorId);
-  if (!foreign) return;
+function refuseForeignBinding(staleHolderIds: readonly string[], workosOrgId: string) {
+  const foreign = staleHolderIds[0];
+  if (foreign === undefined) return;
   throw new LinkWorkosRefused(
     'binding_conflict',
-    `Organization ${foreign.id} already holds WorkOS organization ${workosOrgId}. Clear its ` +
+    `Organization ${foreign} already holds WorkOS organization ${workosOrgId}. Clear its ` +
       'binding before moving the WorkOS organization to another organization.'
   );
 }
@@ -128,11 +129,29 @@ export async function linkWorkos(organizationId: string, workosOrgId: string) {
     await lockWorkosMove(tx, workosOrgId);
     const observed = (await workos.organizations.getOrganization(workosOrgId)).externalId;
     const observedId = observed === null ? null : observed.toLowerCase();
-    const predecessorIds = new Set<string>();
-    if (observedId !== null && observedId !== targetId) predecessorIds.add(observedId);
+    // WorkOS can name a subject that is not one of our organizations. It owns no binding here, so
+    // it never reaches a UUID comparison or query.
+    const predecessorId =
+      observedId !== null && observedId !== targetId && ORGANIZATION_ID.test(observedId)
+        ? observedId
+        : null;
+    // WorkOS already naming the target means an earlier attempt moved the provider and its local
+    // transaction rolled back, so one live holder may still carry the binding this run settles.
+    const retrying = observedId === targetId;
+
+    const holders = (
+      await tx
+        .select({ id: organizations.id })
+        .from(organizations)
+        .where(
+          and(eq(organizations.external_org_id, workosOrgId), isNull(organizations.deleted_at))
+        )
+    ).map(holder => holder.id);
 
     // Lock every affected organization in one sorted order so concurrent runs cannot deadlock.
-    const ids = [...new Set([targetId, ...predecessorIds])].sort();
+    const ids = [
+      ...new Set([targetId, ...(predecessorId === null ? [] : [predecessorId]), ...holders]),
+    ].sort();
     const locked: OrganizationRow[] = [];
     for (const id of ids) {
       const row = await lockOrganizationRow(tx, id);
@@ -147,7 +166,6 @@ export async function linkWorkos(organizationId: string, workosOrgId: string) {
       );
     refuseSsoRequired(locked.filter(row => row.id !== targetId));
 
-    const predecessorId = observedId === targetId ? null : observedId;
     if (lockedTarget.external_org_id !== null && lockedTarget.external_org_id !== workosOrgId) {
       throw new LinkWorkosRefused(
         'binding_conflict',
@@ -155,19 +173,42 @@ export async function linkWorkos(organizationId: string, workosOrgId: string) {
           `${lockedTarget.external_org_id}. Clear its binding before moving another one onto it.`
       );
     }
-    const holders = await tx
-      .select({ id: organizations.id })
-      .from(organizations)
-      .where(and(eq(organizations.external_org_id, workosOrgId), isNull(organizations.deleted_at)));
-    refuseForeignBinding(holders, workosOrgId, targetId, predecessorId);
 
-    // The binding is one live row per WorkOS organization: empty the predecessor before the target
-    // takes it, so a backfilled legacy binding never trips the unique index.
-    if (predecessorId !== null)
+    const staleHolders = holders.filter(id => id !== targetId && id !== predecessorId);
+    if (retrying && staleHolders.length > 1)
+      throw new LinkWorkosRefused(
+        'binding_conflict',
+        `WorkOS organization ${workosOrgId} is still linked to ${staleHolders.join(', ')}. Clear ` +
+          'those bindings before rerunning.'
+      );
+    if (!retrying) refuseForeignBinding(staleHolders, workosOrgId);
+    const clearedIds = retrying ? staleHolders : predecessorId === null ? [] : [predecessorId];
+
+    // A directory keeps its WorkOS binding: clearing it would leave the directory attached to an
+    // organization no WorkOS organization names.
+    for (const id of clearedIds) {
+      const row = locked.find(candidate => candidate.id === id);
+      if (
+        row &&
+        row.deleted_at === null &&
+        row.directory_id !== null &&
+        row.external_org_id === workosOrgId
+      )
+        throw new LinkWorkosRefused(
+          'directory_bound',
+          `Organization ${id} still has a directory attached. Detach its directory before ` +
+            'moving the WorkOS organization away from it.'
+        );
+    }
+
+    // The binding is one live row per WorkOS organization: empty the holder before the target
+    // takes it, so a backfilled legacy binding never trips the unique index. Naming the WorkOS
+    // organization means an unrelated binding on the same row is never cleared.
+    for (const id of clearedIds)
       await tx
         .update(organizations)
         .set({ external_org_id: null })
-        .where(eq(organizations.id, predecessorId));
+        .where(and(eq(organizations.id, id), eq(organizations.external_org_id, workosOrgId)));
     await tx
       .update(organizations)
       .set({ external_org_id: workosOrgId })

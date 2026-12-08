@@ -695,6 +695,49 @@ describe('organization SSO router', () => {
       expect(rows).toHaveLength(2);
     });
 
+    test('clears a stale local binding whose WorkOS organization no longer exists', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const workosOrgId = `workos_org_${crypto.randomUUID()}`;
+      const target = await createSsoOrganization('Stale Binding Organization', null);
+      await db
+        .update(organizations)
+        .set({ external_org_id: workosOrgId })
+        .where(eq(organizations.id, target.id));
+
+      await caller.organizations.sso.deleteConfig({ organizationId: target.id });
+
+      expect(deleteOrganization).not.toHaveBeenCalled();
+      await expect(readSsoDomains(target.id)).resolves.toEqual([]);
+      const [cleared] = await db
+        .select({ external_org_id: organizations.external_org_id })
+        .from(organizations)
+        .where(eq(organizations.id, target.id));
+      expect(cleared?.external_org_id).toBeNull();
+      await expect(readAdminActions(target.id)).resolves.toEqual([
+        { action: 'organization.sso.config.delete', metadata: null },
+      ]);
+    });
+
+    test('keeps a stale binding that a directory still uses', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const workosOrgId = `workos_org_${crypto.randomUUID()}`;
+      const target = await createSsoOrganization('Directory Binding Organization', null);
+      await db
+        .update(organizations)
+        .set({ external_org_id: workosOrgId, directory_id: `directory_${crypto.randomUUID()}` })
+        .where(eq(organizations.id, target.id));
+
+      await expect(
+        caller.organizations.sso.deleteConfig({ organizationId: target.id })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+      const [kept] = await db
+        .select({ external_org_id: organizations.external_org_id })
+        .from(organizations)
+        .where(eq(organizations.id, target.id));
+      expect(kept?.external_org_id).toBe(workosOrgId);
+    });
+
     test('refuses to delete when the organization has no SSO configuration', async () => {
       const caller = await createSessionCallerForUser(admin.id);
       const target = await createSsoOrganization('Unconfigured Organization', null);

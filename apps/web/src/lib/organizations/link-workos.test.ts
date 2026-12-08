@@ -247,6 +247,86 @@ describe('linkWorkos', () => {
     expect(mockUpdateOrganization).not.toHaveBeenCalled();
   });
 
+  it('ignores an external id that is not one of our organizations', async () => {
+    const workosOrgId = `org_workos_${crypto.randomUUID()}`;
+    const target = await seedOrganization(`Link foreign ${crypto.randomUUID()}`);
+    mockGetOrganization.mockResolvedValue({ id: workosOrgId, externalId: 'not-an-organization' });
+
+    await expect(linkWorkos(target.id, workosOrgId)).resolves.toEqual({
+      id: workosOrgId,
+      previousExternalId: 'not-an-organization',
+    });
+
+    expect(mockUpdateOrganization).toHaveBeenCalledWith({
+      organization: workosOrgId,
+      externalId: target.id,
+    });
+    await expect(bindingOf(target.id)).resolves.toBe(workosOrgId);
+  });
+
+  it('leaves a predecessor bound to a different WorkOS organization untouched', async () => {
+    const workosOrgId = `org_workos_${crypto.randomUUID()}`;
+    const otherWorkosId = `org_other_${crypto.randomUUID()}`;
+    const target = await seedOrganization(`Link other ${crypto.randomUUID()}`);
+    const previous = await seedOrganization(`Link other previous ${crypto.randomUUID()}`);
+    await db
+      .update(organizations)
+      .set({ external_org_id: otherWorkosId })
+      .where(eq(organizations.id, previous.id));
+    mockGetOrganization.mockResolvedValue({ id: workosOrgId, externalId: previous.id });
+
+    await expect(linkWorkos(target.id, workosOrgId)).resolves.toEqual({
+      id: workosOrgId,
+      previousExternalId: previous.id,
+    });
+
+    await expect(bindingOf(previous.id)).resolves.toBe(otherWorkosId);
+    await expect(bindingOf(target.id)).resolves.toBe(workosOrgId);
+  });
+
+  it('refuses to move away from a predecessor that still has a directory', async () => {
+    const workosOrgId = `org_workos_${crypto.randomUUID()}`;
+    const target = await seedOrganization(`Link directory ${crypto.randomUUID()}`);
+    const previous = await seedOrganization(`Link directory previous ${crypto.randomUUID()}`);
+    await db
+      .update(organizations)
+      .set({
+        external_org_id: workosOrgId,
+        directory_id: `directory_${crypto.randomUUID()}`,
+      })
+      .where(eq(organizations.id, previous.id));
+    mockGetOrganization.mockResolvedValue({ id: workosOrgId, externalId: previous.id });
+
+    await expect(linkWorkos(target.id, workosOrgId)).rejects.toMatchObject({
+      name: 'LinkWorkosRefused',
+      reason: 'directory_bound',
+    });
+    expect(mockUpdateOrganization).not.toHaveBeenCalled();
+    await expect(bindingOf(previous.id)).resolves.toBe(workosOrgId);
+    await expect(bindingOf(target.id)).resolves.toBeNull();
+  });
+
+  it('settles a move the provider already applied while one stale holder remains', async () => {
+    const workosOrgId = `org_workos_${crypto.randomUUID()}`;
+    const target = await seedOrganization(`Link retry ${crypto.randomUUID()}`, 'retry.test');
+    const holder = await seedOrganization(`Link retry holder ${crypto.randomUUID()}`);
+    await db
+      .update(organizations)
+      .set({ external_org_id: workosOrgId })
+      .where(eq(organizations.id, holder.id));
+    mockGetOrganization.mockResolvedValue({ id: workosOrgId, externalId: target.id });
+
+    // The earlier attempt moved the provider and its local transaction rolled back.
+    await expect(linkWorkos(target.id, workosOrgId)).resolves.toEqual({
+      id: workosOrgId,
+      previousExternalId: null,
+    });
+
+    expect(mockUpdateOrganization).not.toHaveBeenCalled();
+    await expect(bindingOf(holder.id)).resolves.toBeNull();
+    await expect(bindingOf(target.id)).resolves.toBe(workosOrgId);
+  });
+
   it('changes nothing for an organization that no longer exists', async () => {
     await expect(linkWorkos(crypto.randomUUID(), 'org_workos_orphan')).resolves.toBeNull();
     expect(mockGetOrganization).not.toHaveBeenCalled();

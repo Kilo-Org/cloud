@@ -16,7 +16,7 @@ import { GenerateLinkIntent, OrganizationDomainState } from '@workos-inc/node';
 import * as z from 'zod';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { organization_sso_domains, organizations } from '@kilocode/db/schema';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { OrganizationSSODomainSchema } from '@kilocode/web-shared/lib/organizations/company-domain';
 import {
   type OrganizationSsoConfigView,
@@ -277,13 +277,19 @@ export const organizationSsoRouter = createTRPCRouter({
       if (!organization) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
       }
-      // A configuration is the WorkOS organization, the recorded domains, or both; the
-      // procedure removes whatever the organization holds.
+      // A configuration is the WorkOS organization, the recorded domains, or the local binding it
+      // left behind; the procedure removes whatever the organization holds. A local binding whose
+      // WorkOS organization disappeared is the only thing keeping the organization from creating
+      // SSO again, and a directory-bound organization keeps its binding.
       const recordedDomains = await db
         .select({ domain: organization_sso_domains.domain })
         .from(organization_sso_domains)
         .where(eq(organization_sso_domains.organization_id, organizationId));
-      if (!workOSOrg && recordedDomains.length === 0) {
+      const staleBinding =
+        workOSOrg === null && organization.directory_id === null
+          ? organization.external_org_id
+          : null;
+      if (!workOSOrg && recordedDomains.length === 0 && staleBinding === null) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'SSO configuration not found' });
       }
 
@@ -323,6 +329,18 @@ export const organizationSsoRouter = createTRPCRouter({
               and(
                 eq(organizations.id, organizationId),
                 eq(organizations.external_org_id, workOSOrg.id)
+              )
+            );
+        } else if (staleBinding !== null) {
+          // No provider record is left to clear the binding it set, so the local delete does it.
+          await tx
+            .update(organizations)
+            .set({ external_org_id: null })
+            .where(
+              and(
+                eq(organizations.id, organizationId),
+                eq(organizations.external_org_id, staleBinding),
+                isNull(organizations.directory_id)
               )
             );
         }

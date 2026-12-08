@@ -43,6 +43,7 @@ import {
   applyClaimDelete,
   applyConsumeSlot,
   applyOpenSlot,
+  applyReleaseDeleteClaim,
   applyReleaseExecution,
   type SecretChangeRow,
 } from '../../src/secret-crud/state';
@@ -102,6 +103,7 @@ function baseRow(overrides: Partial<SecretChangeRow> = {}): SecretChangeRow {
     approver1At: null,
     approver2Sub: null,
     approver2At: null,
+    claimAttemptId: null,
     slotTokenHash: null,
     slotOpenCount: 0,
     slotExpiresAt: null,
@@ -389,22 +391,33 @@ describe('secret-crud approval state machine', () => {
       status: 'approved_awaiting_write',
       slotExpiresAt: now + 15 * 60 * 1000,
     });
-    expect(applyClaimDelete(writeApproved, 'requester', now)).toEqual({
+    expect(applyClaimDelete(writeApproved, 'requester', now, 'attempt-1')).toEqual({
       ok: false,
       reason: 'operation_mismatch',
     });
     // Delete claims are requester-bound.
-    expect(applyClaimDelete(deleteApproved, 'admin-1', now)).toEqual({
+    expect(applyClaimDelete(deleteApproved, 'admin-1', now, 'attempt-1')).toEqual({
       ok: false,
       reason: 'not_requester',
     });
-    const claimed = applyClaimDelete(deleteApproved, 'requester', now);
+    const claimed = applyClaimDelete(deleteApproved, 'requester', now, 'attempt-1');
     if (!claimed.ok) throw new Error('delete claim refused');
     expect(claimed.row.status).toBe('executing');
-    expect(applyClaimDelete(deleteApproved, 'requester', now + 16 * 60 * 1000)).toEqual({
+    expect(
+      applyClaimDelete(deleteApproved, 'requester', now + 16 * 60 * 1000, 'attempt-1')
+    ).toEqual({
       ok: false,
       reason: 'slot_expired',
     });
+    // Only the attempt that owns the claim can release an unstarted execution.
+    expect(applyReleaseDeleteClaim(claimed.row, 'attempt-2', now)).toEqual({
+      ok: false,
+      reason: 'request_not_awaiting_write',
+    });
+    const released = applyReleaseDeleteClaim(claimed.row, 'attempt-1', now);
+    if (!released.ok) throw new Error('release refused');
+    expect(released.row.status).toBe('approved_awaiting_write');
+    expect(released.row.claimAttemptId).toBeNull();
   });
 });
 
@@ -1295,6 +1308,31 @@ describe('secret-crud serve flow', () => {
         d
       )
     ).resolves.toEqual({ status: 'refused', reason: 'reference_not_allowed' });
+  });
+
+  it('a timed-out delete claim is released back to approved by its attempt', async () => {
+    const d = deps([entry('/workloads/fly-app', 'CLAIM_TIMEOUT_KEY', 'stale-value')]);
+    const currentNow = NOW;
+    d.now = () => currentNow;
+    const requestId = await approvedDelete(d, '/workloads/fly-app', 'CLAIM_TIMEOUT_KEY');
+    // The ledger claim lands, but the caller's clock reaches the deadline first: the
+    // claim call times out and serve releases the committed claim by attempt id.
+    let calls = 0;
+    d.now = () => {
+      calls += 1;
+      return calls <= 2 ? currentNow : currentNow + 29_000;
+    };
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+        { requestId },
+        staff('requester-delete'),
+        d
+      )
+    ).resolves.toMatchObject({ status: 'unavailable' });
+    const after = await d.ledger.target({ requestId, now: currentNow });
+    expect(after?.status).toBe('approved_awaiting_write');
+    expect(after?.claimAttemptId).toBeNull();
   });
 
   it('answers not_configured when the CRUD identity is unset', async () => {

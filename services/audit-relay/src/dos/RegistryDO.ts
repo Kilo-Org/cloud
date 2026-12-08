@@ -60,6 +60,7 @@ type AxiomAckState = {
   ahead: [number, number][];
   baselineSeq: number;
   baselineAt: number;
+  baselineSeeded: boolean;
 };
 
 /**
@@ -123,32 +124,77 @@ export class RegistryDO extends DurableObject<Env> {
     }
     const key = `axiom_acked:${stream}`;
     const floor = await this.legacyFloor(stream);
-    const current = (await this.ctx.storage.get<AxiomAckState>(key)) ?? {
-      through: floor,
-      ahead: [],
-      baselineSeq: floor,
-      baselineAt: 0,
-    };
-    if (toSeq <= current.through) return;
-    let { through } = current;
-    const ranges = [...current.ahead, [fromSeq, toSeq] as [number, number]].sort(
-      (a, b) => a[0] - b[0]
-    );
-    const ahead: [number, number][] = [];
-    for (const [from, to] of ranges) {
-      if (from <= through + 1) {
-        through = Math.max(through, to);
-      } else {
-        const last = ahead[ahead.length - 1];
-        if (last !== undefined && from <= last[1] + 1) last[1] = Math.max(last[1], to);
-        else ahead.push([from, to]);
+    // One synchronous storage turn: a concurrent custody seed can never overwrite a
+    // receipt that landed while its remote calls were in flight (and vice versa).
+    this.ctx.storage.transactionSync(() => {
+      const kv = this.ctx.storage.kv;
+      const current = kv.get<AxiomAckState>(key) ?? {
+        through: floor,
+        ahead: [],
+        baselineSeq: floor,
+        baselineAt: 0,
+        baselineSeeded: false,
+      };
+      if (toSeq <= current.through) return;
+      let { through } = current;
+      const ranges = [...current.ahead, [fromSeq, toSeq] as [number, number]].sort(
+        (a, b) => a[0] - b[0]
+      );
+      const ahead: [number, number][] = [];
+      for (const [from, to] of ranges) {
+        if (from <= through + 1) {
+          through = Math.max(through, to);
+        } else {
+          const last = ahead[ahead.length - 1];
+          if (last !== undefined && from <= last[1] + 1) last[1] = Math.max(last[1], to);
+          else ahead.push([from, to]);
+        }
       }
-    }
-    await this.ctx.storage.put<AxiomAckState>(key, {
-      through,
-      ahead: ahead.slice(0, 64),
-      baselineSeq: current.baselineSeq ?? floor,
-      baselineAt: current.baselineAt ?? 0,
+      kv.put(key, {
+        through,
+        ahead: ahead.slice(0, 64),
+        baselineSeq: current.baselineSeq ?? floor,
+        baselineAt: current.baselineAt ?? 0,
+        baselineSeeded: current.baselineSeeded ?? false,
+      });
+    });
+  }
+
+  /**
+   * The atomic baseline seed: runs in one synchronous storage turn, after every remote
+   * call for the stream has finished, so the row it merges is the freshest — a receipt
+   * that landed mid-sweep is folded in, never overwritten. Already-seeded rows are
+   * returned untouched.
+   */
+  #seedBaseline(stream: string, holes: { highSeq: number; legacyFloor: number }): AxiomAckState {
+    return this.ctx.storage.transactionSync(() => {
+      const kv = this.ctx.storage.kv;
+      const key = `axiom_acked:${stream}`;
+      const current = kv.get<AxiomAckState>(key);
+      if (current !== undefined && current.baselineSeeded) return current;
+      const baselineSeq = holes.highSeq > holes.legacyFloor ? holes.highSeq : holes.legacyFloor;
+      let through = Math.max(current?.through ?? holes.legacyFloor, baselineSeq);
+      const ranges = [...(current?.ahead ?? [])].sort((a, b) => a[0] - b[0]);
+      const ahead: [number, number][] = [];
+      for (const [from, to] of ranges) {
+        if (to <= through) continue;
+        if (from <= through + 1) {
+          through = Math.max(through, to);
+        } else {
+          const last = ahead[ahead.length - 1];
+          if (last !== undefined && from <= last[1] + 1) last[1] = Math.max(last[1], to);
+          else ahead.push([from, to]);
+        }
+      }
+      const seeded: AxiomAckState = {
+        through,
+        ahead,
+        baselineSeq,
+        baselineAt: baselineSeq > holes.legacyFloor ? Date.now() : 0,
+        baselineSeeded: true,
+      };
+      kv.put(key, seeded);
+      return seeded;
     });
   }
 
@@ -194,15 +240,14 @@ export class RegistryDO extends DurableObject<Env> {
         wave.map(async stream => {
           const verifier = this.env.AUDIT_VERIFIER.getByName(`holes:${stream}`);
           await verifier.check(stream);
-          const [counts, holes, acked] = await Promise.all([
+          const [counts, holes] = await Promise.all([
             this.env.AUDIT_STREAM.getByName(stream).custodyCounts(),
             verifier.holeCustody(),
-            this.ctx.storage.get<AxiomAckState>(`axiom_acked:${stream}`),
           ]);
-          return { stream, counts, holes, acked };
+          return { stream, counts, holes };
         })
       );
-      for (const { stream, counts, holes, acked } of results) {
+      for (const { stream, counts, holes } of results) {
         hotCopyParked += counts.hotCopyParked;
         deadLetterAxiomOwed += counts.axiomOwed;
         sequenceHoles += holes.unresolvedHoles;
@@ -211,21 +256,14 @@ export class RegistryDO extends DurableObject<Env> {
         // archived head. No ack record at all counts only once the head has moved past
         // the legacy floor (direct-era batches exist); at or below it, legacy custody
         // counts above are the whole story.
-        // First sight of a pre-existing stream: persist its one-time rollout baseline
-        // at the verifier's archived head. Post-baseline acks advance contiguously from
-        // there; the baseline itself is trusted only after a full 720 h warm-up.
-        let ackState = acked;
-        if (ackState === undefined) {
-          ackState = {
-            through: holes.highSeq,
-            ahead: [],
-            baselineSeq: holes.highSeq,
-            baselineAt: holes.highSeq > holes.legacyFloor ? Date.now() : 0,
-          };
-          await this.ctx.storage.put(`axiom_acked:${stream}`, ackState);
-        }
-        const baselineSeq = ackState.baselineSeq ?? holes.legacyFloor;
-        const baselineAt = ackState.baselineAt ?? 0;
+        // First sight of a pre-existing stream: seed its one-time rollout baseline at
+        // the verifier's archived head — in one atomic storage turn that re-reads the
+        // freshest ack row (receipts may have landed while the verifier RPCs above were
+        // in flight) and folds every ahead range into the new watermark, discarding
+        // none. Post-baseline acks then advance contiguously from there.
+        const ackState = this.#seedBaseline(stream, holes);
+        const baselineSeq = ackState.baselineSeeded ? ackState.baselineSeq : holes.legacyFloor;
+        const baselineAt = ackState.baselineSeeded ? ackState.baselineAt : 0;
         const baselineWarming =
           baselineSeq > holes.legacyFloor && Date.now() - baselineAt < ROLLOUT_BASELINE_WARMUP_MS;
         if (ackState.through < holes.highSeq || ackState.ahead.length > 0 || baselineWarming) {

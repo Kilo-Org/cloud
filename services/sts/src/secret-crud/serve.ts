@@ -70,6 +70,7 @@ export type SecretCrudLedger = Pick<
   | 'openSlot'
   | 'consumeSlot'
   | 'claimDelete'
+  | 'releaseDeleteClaim'
   | 'releaseExecution'
   | 'target'
   | 'markExecuted'
@@ -430,6 +431,7 @@ export async function serveSecretCrud(
       // One deadline and one settlement boundary for the whole gate: claim, scan,
       // Axiom, every local tail and the DELETE all run inside both.
       const deadlineMs = now() + DELETE_GATE_DEADLINE_MS;
+      const attemptId = crypto.randomUUID();
       let claimed: Awaited<ReturnType<typeof deps.ledger.claimDelete>>;
       try {
         claimed = await withDeadline(
@@ -437,6 +439,8 @@ export async function serveSecretCrud(
             deps.ledger.claimDelete({
               requestId: parsed.data.requestId,
               requesterSub: staff.sub,
+              attemptId,
+              deadlineMs,
               now: now(),
             })
           ),
@@ -444,9 +448,29 @@ export async function serveSecretCrud(
           now
         );
       } catch {
+        // The claim may have committed `executing` after this call timed out: release
+        // it best-effort (bounded) so the approved request is not stranded. Only this
+        // attempt can release it, and no Infisical DELETE was ever sent.
+        try {
+          await withDeadline(
+            Promise.resolve(
+              deps.ledger.releaseDeleteClaim({
+                requestId: parsed.data.requestId,
+                attemptId,
+                now: now(),
+              })
+            ),
+            now() + 5_000,
+            now
+          );
+        } catch {
+          // Best effort: a stuck claim still expires via the slot window.
+        }
         return UNAVAILABLE;
       }
-      if (!claimed.ok) return refused(claimed.reason);
+      if (!claimed.ok) {
+        return 'deadlineExceeded' in claimed ? UNAVAILABLE : refused(claimed.reason);
+      }
       try {
         const target = await withDeadline(
           Promise.resolve(deps.ledger.target({ requestId: parsed.data.requestId, now: now() })),

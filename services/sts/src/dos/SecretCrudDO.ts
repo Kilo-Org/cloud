@@ -16,6 +16,7 @@ import {
   applyFailed,
   applyOpenSlot,
   applyReject,
+  applyReleaseDeleteClaim,
   applyReleaseExecution,
   expireIfStale,
   toView,
@@ -45,6 +46,7 @@ type StoredRow = {
   approver1_at: number | null;
   approver2_sub: string | null;
   approver2_at: number | null;
+  claim_attempt_id: string | null;
   slot_token_hash: string | null;
   slot_open_count: number;
   slot_expires_at: number | null;
@@ -81,6 +83,7 @@ function fromStored(row: StoredRow): SecretChangeRow {
     approver1At: row.approver1_at,
     approver2Sub: row.approver2_sub,
     approver2At: row.approver2_at,
+    claimAttemptId: row.claim_attempt_id,
     slotTokenHash: row.slot_token_hash,
     slotOpenCount: row.slot_open_count,
     slotExpiresAt: row.slot_expires_at,
@@ -121,6 +124,7 @@ export class SecretCrudDO extends DurableObject<Env> {
           approver1_at INTEGER,
           approver2_sub TEXT,
           approver2_at INTEGER,
+          claim_attempt_id TEXT,
           slot_token_hash TEXT,
           slot_open_count INTEGER NOT NULL DEFAULT 0,
           slot_expires_at INTEGER,
@@ -156,6 +160,11 @@ export class SecretCrudDO extends DurableObject<Env> {
       } catch {
         // The column already exists.
       }
+      try {
+        ctx.storage.sql.exec(`ALTER TABLE secret_change_requests ADD COLUMN claim_attempt_id TEXT`);
+      } catch {
+        // The column already exists.
+      }
     });
   }
 
@@ -170,14 +179,14 @@ export class SecretCrudDO extends DurableObject<Env> {
     this.ctx.storage.sql.exec(
       `INSERT INTO secret_change_requests (
          id, operation, folder, key, reason_code, ticket_ref, requester_sub, status,
-         approver1_sub, approver1_at, approver2_sub, approver2_at, slot_token_hash,
+         approver1_sub, approver1_at, approver2_sub, approver2_at, claim_attempt_id, slot_token_hash,
          slot_open_count, slot_expires_at, slot_consumed_at, infisical_version,
          failure_code, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          status = excluded.status, approver1_sub = excluded.approver1_sub,
          approver1_at = excluded.approver1_at, approver2_sub = excluded.approver2_sub,
-         approver2_at = excluded.approver2_at, slot_token_hash = excluded.slot_token_hash,
+         approver2_at = excluded.approver2_at, claim_attempt_id = excluded.claim_attempt_id, slot_token_hash = excluded.slot_token_hash,
          slot_open_count = excluded.slot_open_count,
          slot_expires_at = excluded.slot_expires_at, slot_consumed_at = excluded.slot_consumed_at,
          infisical_version = excluded.infisical_version, failure_code = excluded.failure_code,
@@ -194,6 +203,7 @@ export class SecretCrudDO extends DurableObject<Env> {
       row.approver1At,
       row.approver2Sub,
       row.approver2At,
+      row.claimAttemptId,
       row.slotTokenHash,
       row.slotOpenCount,
       row.slotExpiresAt,
@@ -249,6 +259,7 @@ export class SecretCrudDO extends DurableObject<Env> {
       approver1At: null,
       approver2Sub: null,
       approver2At: null,
+      claimAttemptId: null,
       slotTokenHash: null,
       slotOpenCount: 0,
       slotExpiresAt: null,
@@ -506,13 +517,33 @@ export class SecretCrudDO extends DurableObject<Env> {
     return { ok: true, request: toView(result.row) };
   }
 
-  claimDelete(params: { requestId: string; requesterSub: string; now: number }): CrudDoResult {
+  claimDelete(params: {
+    requestId: string;
+    requesterSub: string;
+    attemptId: string;
+    deadlineMs: number;
+    now: number;
+  }): CrudDoResult | { ok: false; deadlineExceeded: true } {
+    // The ledger's own clock decides: a claim that only executes after the caller's
+    // deadline must not move the row at all.
+    if (Date.now() >= params.deadlineMs) return { ok: false, deadlineExceeded: true };
     const row = this.#load(params.requestId, params.now);
     if (row === null) return { ok: false, reason: 'not_found' };
-    const result = applyClaimDelete(row, params.requesterSub, params.now);
+    const result = applyClaimDelete(row, params.requesterSub, params.now, params.attemptId);
     if (!result.ok) return result;
     this.#save(result.row);
     return { ok: true, request: toView(result.row) };
+  }
+
+  /**
+   * Releases a delete claim whose execution never started (its claim call timed out
+   * after this object committed `executing`): only the owning attempt may release it.
+   */
+  releaseDeleteClaim(params: { requestId: string; attemptId: string; now: number }): void {
+    const row = this.#load(params.requestId, params.now);
+    if (row === null) return;
+    const result = applyReleaseDeleteClaim(row, params.attemptId, params.now);
+    if (result.ok) this.#save(result.row);
   }
 
   releaseExecution(params: { requestId: string; now: number }): CrudDoResult {

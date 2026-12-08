@@ -33,6 +33,8 @@ export type SecretChangeRow = {
   approver1At: number | null;
   approver2Sub: string | null;
   approver2At: number | null;
+  /** The delete-claim attempt that owns `executing`; only it may release a timed-out claim. */
+  claimAttemptId: string | null;
   slotTokenHash: string | null;
   slotOpenCount: number;
   slotExpiresAt: number | null;
@@ -58,7 +60,7 @@ const EXECUTING_GRACE_MS = 15 * 60 * 1000;
 export function expireIfStale(row: SecretChangeRow, now: number): SecretChangeRow {
   if (row.slotExpiresAt === null) return row;
   if (row.status === 'approved_awaiting_write' && now > row.slotExpiresAt) {
-    return { ...row, status: 'expired', slotTokenHash: null, updatedAt: now };
+    return { ...row, status: 'expired', claimAttemptId: null, slotTokenHash: null, updatedAt: now };
   }
   if (row.status === 'executing' && now > row.slotExpiresAt + EXECUTING_GRACE_MS) {
     return {
@@ -169,14 +171,42 @@ export function applyConsumeSlot(
  * Atomically claims an approved delete for execution: requester-bound, non-expired,
  * `delete` rows only. A write approval can never claim the delete path.
  */
-export function applyClaimDelete(input: SecretChangeRow, sub: string, now: number): Transition {
+export function applyClaimDelete(
+  input: SecretChangeRow,
+  sub: string,
+  now: number,
+  attemptId: string
+): Transition {
   const row = expireIfStale(input, now);
   if (row.operation !== 'delete') return refused('operation_mismatch');
   if (row.status === 'executing') return refused('already_executing');
   if (row.status === 'expired') return refused('slot_expired');
   if (row.status !== 'approved_awaiting_write') return refused('request_not_awaiting_write');
   if (sub !== row.requesterSub) return refused('not_requester');
-  return { ok: true, row: { ...row, status: 'executing', updatedAt: now } };
+  return {
+    ok: true,
+    row: { ...row, status: 'executing', claimAttemptId: attemptId, updatedAt: now },
+  };
+}
+
+/**
+ * Releases a delete claim whose execution never started (its claim call timed out after
+ * the ledger committed `executing`): only the attempt that owns the claim may release
+ * it, and only back to `approved_awaiting_write`.
+ */
+export function applyReleaseDeleteClaim(
+  input: SecretChangeRow,
+  attemptId: string,
+  now: number
+): Transition {
+  const row = expireIfStale(input, now);
+  if (row.status !== 'executing' || row.claimAttemptId !== attemptId) {
+    return refused('request_not_awaiting_write');
+  }
+  return {
+    ok: true,
+    row: { ...row, status: 'approved_awaiting_write', claimAttemptId: null, updatedAt: now },
+  };
 }
 
 /**
@@ -192,6 +222,7 @@ export function applyReleaseExecution(input: SecretChangeRow, now: number): Tran
     row: {
       ...row,
       status: 'approved_awaiting_write',
+      claimAttemptId: null,
       slotTokenHash: null,
       slotConsumedAt: null,
       updatedAt: now,

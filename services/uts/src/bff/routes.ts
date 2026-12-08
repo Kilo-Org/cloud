@@ -7,6 +7,9 @@ import {
   isPersonalRuntimeControlScope,
   SessionHandleSchema,
   type TicketResponse,
+  STS_SECRET_CRUD_APPROVE_SCOPE,
+  UTS_BROWSER_CONFIRMATION_CODE_PARAM,
+  UTS_BROWSER_DECISION_BINDING_PARAM,
   UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM,
   UTS_BROWSER_SESSION_DEADLINE_PARAM,
   UTS_BROWSER_SESSION_END_ALL_PATH,
@@ -200,6 +203,30 @@ async function mintSessionToken(
     }
     inheritedMembership = parsed.data;
   }
+  // The approve scope redeems a UTS-origin WebAuthn confirmation code instead: a
+  // caller-supplied decision binding is never accepted at this endpoint.
+  if (params.one(UTS_BROWSER_DECISION_BINDING_PARAM).status !== 'absent') {
+    return oauthError('invalid_request', 400, 'a decision binding is never caller-supplied');
+  }
+  let confirmationCodeHash: Uint8Array | undefined;
+  const codeParam = params.one(UTS_BROWSER_CONFIRMATION_CODE_PARAM);
+  if (scope.data === STS_SECRET_CRUD_APPROVE_SCOPE) {
+    if (
+      codeParam.status !== 'present' ||
+      typeof codeParam.value !== 'string' ||
+      codeParam.value.length === 0 ||
+      codeParam.value.length > 255
+    ) {
+      return oauthError(
+        'invalid_request',
+        400,
+        'the secret-crud approve scope needs a confirmation code'
+      );
+    }
+    confirmationCodeHash = await sha256(codeParam.value);
+  } else if (codeParam.status !== 'absent') {
+    return oauthError('invalid_request', 400, 'a confirmation code names no other scope');
+  }
   const result = await deps.sessions(sessions =>
     sessions.mint({
       ...input,
@@ -207,6 +234,7 @@ async function mintSessionToken(
       stepUp: entry.stepUp,
       orgId,
       ...(inheritedMembership === undefined ? {} : { inheritedMembership }),
+      ...(confirmationCodeHash === undefined ? {} : { confirmationCodeHash }),
       ...(entry.subjects.kind === 'staff'
         ? { staff: { accountIds: deps.config.staffAccountIds ?? new Set<string>() } }
         : {}),

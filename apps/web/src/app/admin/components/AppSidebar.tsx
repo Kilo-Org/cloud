@@ -233,6 +233,11 @@ const productEngineeringItems: MenuItem[] = [
     url: '/admin/coding-plans',
     icon: () => <KeyRound />,
   },
+  {
+    title: () => 'Secrets',
+    url: '/admin/secrets',
+    icon: () => <KeyRound />,
+  },
 ];
 
 const analyticsObservabilityItems: MenuItem[] = [

@@ -149,8 +149,14 @@ describe('STS token events through the relay', () => {
     expect(await decodeAuditBatch(await archived.arrayBuffer())).toEqual(batch);
 
     const [ingest] = axiomRequests(http.requests);
+    // The Axiom copy additionally carries each event's producer sequence, stamped by
+    // the relay; the archived batch above stays byte-identical to what was sent.
     expect(requestBodyOf(ingest)).toEqual(
-      [ISSUED, DENIED, ROTATED].map(event => ({ ...event, _time: event.time }))
+      [ISSUED, DENIED, ROTATED].map((event, index) => ({
+        ...event,
+        _time: event.time,
+        seq: index + 1,
+      }))
     );
   });
 });

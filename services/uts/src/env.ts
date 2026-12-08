@@ -17,6 +17,7 @@ import type { UtsSignerDO } from './dos/UtsSignerDO';
 import type { UtsFeedDO } from './feed/UtsFeedDO';
 import type { SignInEnv } from './signin/providers/config';
 import type { SecretsEnv } from './secrets';
+import type { SecretCrudChallengeBinding } from './signin/secret-crud-confirm';
 import type { PrincipalMintBinding } from './workflow-grants/security-principal';
 
 const HostSchema = z
@@ -227,7 +228,7 @@ export type Env = {
   /** `on` admits the mobile organization pending-interactions scope; absent keeps it unserved. */
   UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE?: string;
   WEBHOOK_RUNTIME_ADMISSION?: WebhookRuntimeAdmissionBinding;
-  STS?: SecretsEnv['STS'] & Partial<PrincipalMintBinding>;
+  STS?: SecretsEnv['STS'] & Partial<PrincipalMintBinding> & Partial<SecretCrudChallengeBinding>;
   UTS_ACCOUNT_IMPORT_BULK_RECEIVER?: string;
   UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS?: string;
   /** `on` enforces the synced SSO domain policy at the account import boundary. */

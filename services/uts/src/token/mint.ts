@@ -62,6 +62,7 @@ export function accessTokenClaims(
             grant_rev: minted.grantRevision,
           }
         : {}),
+      ...(minted.decisionBinding === undefined ? {} : { decision_binding: minted.decisionBinding }),
       auth_time: Math.floor(minted.authTime.getTime() / 1000),
       amr: minted.amr,
       env: config.environment,

@@ -56,6 +56,21 @@ export function fakeSignIn(implementation: Partial<SignInStore> = {}) {
     readAssertion: recorded('readAssertion', calls, implementation.readAssertion),
     completeSignIn: recorded('completeSignIn', calls, implementation.completeSignIn),
     completeStepUp: recorded('completeStepUp', calls, implementation.completeStepUp),
+    createSecretCrudConfirmation: recorded(
+      'createSecretCrudConfirmation',
+      calls,
+      implementation.createSecretCrudConfirmation
+    ),
+    readSecretCrudConfirmation: recorded(
+      'readSecretCrudConfirmation',
+      calls,
+      implementation.readSecretCrudConfirmation
+    ),
+    completeSecretCrudConfirmation: recorded(
+      'completeSecretCrudConfirmation',
+      calls,
+      implementation.completeSecretCrudConfirmation
+    ),
     recordPasskeyFailure: recorded(
       'recordPasskeyFailure',
       calls,
@@ -68,7 +83,12 @@ export function fakeSignIn(implementation: Partial<SignInStore> = {}) {
     exchangeDeviceCode: recorded('exchangeDeviceCode', calls, implementation.exchangeDeviceCode),
   };
   const access: SignInAccess = work => work(store);
-  const deps: SignInDeps = { config, signIn: access, methods: noSignInMethods };
+  const deps: SignInDeps = {
+    config,
+    signIn: access,
+    methods: noSignInMethods,
+    secretCrudChallenge: async () => null,
+  };
   return { deps, calls };
 }
 

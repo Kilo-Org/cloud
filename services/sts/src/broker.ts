@@ -1,17 +1,19 @@
 import {
   BundleRequestSchema,
+  SecretCrudChallengeLookupRequestSchema,
   WorkloadNameSchema,
   type BundleRequest,
   type BundleResult,
   type MintRequest,
   type MintResult,
+  type SecretCrudChallengeLookupResult,
 } from '@kilocode/sts-contracts';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { z } from 'zod';
 import { recordDenial, type BundleDenial } from './audit/denials';
 import { BUNDLE_OBJECT_DEADLINE_MS, BUNDLE_OBJECT_RETRY_AFTER_SECONDS } from './constants';
 import { errorName } from './dos/common';
-import { getBundleStub } from './dos/stubs';
+import { getBundleStub, getSecretCrudStub } from './dos/stubs';
 import { readConfig, type Env, type StsConfig } from './env';
 import type { GithubRun } from './identity/verify';
 import { policyIndex } from './policy';
@@ -95,6 +97,29 @@ export class SecretsBroker extends WorkerEntrypoint<Env, SecretsBrokerProps> {
       promise => this.ctx.waitUntil(promise),
       this.#authority
     );
+  }
+
+  /**
+   * The canonical change behind one secret-CRUD approval challenge, for the UTS-origin
+   * confirmation page. Only the `uts` caller may ask; the answer comes straight from the
+   * approval ledger, so the page renders exactly what STS recorded — never BFF-supplied
+   * fields. Any mismatch (unknown, consumed or expired challenge) answers null.
+   */
+  async secretCrudChallenge(request: unknown): Promise<SecretCrudChallengeLookupResult> {
+    const config = readConfig(this.env);
+    const props = CallerPropsSchema.safeParse(this.ctx.props);
+    if (!props.success || props.data.caller !== 'uts') return null;
+    const parsed = SecretCrudChallengeLookupRequestSchema.safeParse(request);
+    if (!parsed.success) return null;
+    try {
+      return await getSecretCrudStub(this.env, config).challengeView({
+        requestId: parsed.data.requestId,
+        nonceHash: parsed.data.nonceHash,
+        now: Date.now(),
+      });
+    } catch {
+      return null;
+    }
   }
 }
 

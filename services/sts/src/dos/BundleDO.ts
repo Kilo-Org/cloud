@@ -106,6 +106,31 @@ export class BundleDO extends DurableObject<Env> {
     });
   }
 
+  /** The secret-CRUD delete gate's local tail for this workload's delivery stream. */
+  secretCrudDeliveryTail(key: string, sinceMs: number) {
+    const tail = this.#audit.deliveryTail(key, sinceMs);
+    const kv = this.ctx.storage.kv;
+    // Stamped on every delivery append and never pruned with the audit rows, so an
+    // idle workload can prove its own silence across the whole 720 h proof window.
+    let producerLastEventAt = kv.get<number>('producer_last_event_at') ?? null;
+    if (tail.producerHighSeq > 0 && producerLastEventAt === null) {
+      // Pre-rollout producer with no stamp yet: a retained audit row still carries the
+      // authoritative last-delivery time, so backfill the stamp from it. With no row
+      // left the stamp stays null and the gate falls back to the one shared
+      // deploy-time silence clock (the refresher's workload-index floor).
+      const lastEventAt = this.#audit.lastEventAt();
+      if (lastEventAt !== null) {
+        kv.put('producer_last_event_at', lastEventAt);
+        producerLastEventAt = lastEventAt;
+      }
+    }
+    return {
+      ...tail,
+      unrelayedCount: tail.unrelayed,
+      producerLastEventAt,
+    };
+  }
+
   async getBundle(
     workload: string,
     environment: string,
@@ -215,6 +240,7 @@ export class BundleDO extends DurableObject<Env> {
           run: parsedRun.data,
         })
       );
+      this.ctx.storage.kv.put('producer_last_event_at', Date.now());
     } catch (error) {
       console.error('sts: delivery audit append failed; the read is refused', {
         workload: target.workload,

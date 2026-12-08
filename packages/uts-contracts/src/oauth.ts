@@ -87,11 +87,13 @@ export const UTS_RESOURCE_ORIGINS: Readonly<
     'https://mcp.kiloapps.io/mcp': KILO_MCP_AUDIENCE,
     'https://pages-dev.kiloapps.io': 'pages-dev',
     'https://ai-gateway.kilo.ai': KILO_GATEWAY_AUDIENCE,
+    'https://sts.kiloapps.io': 'sts',
   },
   staging: {
     'https://staging-app.kilo.ai': KILO_API_AUDIENCE,
     'https://staging-ai-gateway.kilo.ai': KILO_GATEWAY_AUDIENCE,
     [UTS_ENDPOINTS.staging.issuer]: UTS_ACCOUNT_AUDIENCE,
+    'https://sts-staging.kiloapps.io': 'sts',
   },
   development: {
     'http://localhost:3000': KILO_API_AUDIENCE,
@@ -109,6 +111,7 @@ export const UTS_RESOURCE_ORIGINS: Readonly<
     'http://localhost:8802': 'git-token-service',
     'http://localhost:8794': 'cloud-agent-next',
     'http://localhost:8815/mcp': KILO_MCP_AUDIENCE,
+    'http://localhost:8825': 'sts',
   },
 };
 

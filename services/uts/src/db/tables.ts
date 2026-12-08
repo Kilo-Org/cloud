@@ -656,6 +656,57 @@ END`
   ]
 );
 
+/** One secret-CRUD approval confirmation: the operator's UTS-origin WebAuthn decision. */
+export const secretCrudConfirmations = uts.table(
+  'secret_crud_confirmations',
+  {
+    id: uuid().primaryKey().notNull().defaultRandom(),
+    accountId: accountId('account_id').notNull(),
+    browserSessionId: uuid('browser_session_id').notNull(),
+    action: text('action').notNull(),
+    requestId: uuid('request_id').notNull(),
+    nonce: text('nonce').notNull(),
+    target: text('target').notNull(),
+    challengeHash: sha256('challenge_hash').notNull(),
+    confirmationCodeHash: sha256('confirmation_code_hash'),
+    status: text('status')
+      .notNull()
+      .default(sql`'pending'::text`),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' })
+      .notNull()
+      .defaultNow(),
+    expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'string' }).notNull(),
+    consumedAt: timestamp('consumed_at', { withTimezone: true, mode: 'string' }),
+  },
+  table => [
+    unique('secret_crud_confirmations_challenge_hash_key').on(table.challengeHash),
+    unique('secret_crud_confirmations_code_hash_key').on(table.confirmationCodeHash),
+    index('secret_crud_confirmations_expires_idx').using('btree', table.expiresAt),
+    foreignKey({
+      columns: [table.browserSessionId],
+      foreignColumns: [browserSessions.id],
+      name: 'secret_crud_confirmations_browser_session_id_fkey',
+    }).onDelete('cascade'),
+    foreignKey({
+      columns: [table.accountId],
+      foreignColumns: [accounts.id],
+      name: 'secret_crud_confirmations_account_id_fkey',
+    }).onDelete('cascade'),
+    check(
+      'secret_crud_confirmations_action_shape',
+      sql`(action = ANY (ARRAY['secret_crud_approve'::text, 'secret_crud_reject'::text]))`
+    ),
+    check(
+      'secret_crud_confirmations_status_shape',
+      sql`(((status = 'pending'::text) AND (confirmation_code_hash IS NULL) AND (consumed_at IS NULL)) OR ((status = 'confirmed'::text) AND (confirmation_code_hash IS NOT NULL) AND (consumed_at IS NULL)) OR ((status = 'redeemed'::text) AND (confirmation_code_hash IS NOT NULL) AND (consumed_at IS NOT NULL)))`
+    ),
+    check(
+      'secret_crud_confirmations_lifetime',
+      sql`((expires_at > created_at) AND (expires_at <= (created_at + '00:05:00'::interval)))`
+    ),
+  ]
+);
+
 export const thirdPartyClients = uts.table(
   'third_party_clients',
   {

@@ -12,7 +12,7 @@ import type { Env } from '../src/env';
 import { archiveRetryDelaySeconds } from '../src/queue';
 import { deadLetterKey } from '../src/relay/archive';
 import { directBatchKey } from '../src/relay/direct-archive';
-import { auditBatch, env, listObjectKeys, uniqueStream } from './helpers';
+import { auditBatch, captureLogs, env, listObjectKeys, uniqueStream } from './helpers';
 
 const AXIOM_PREFIX = 'https://axiom.test/';
 
@@ -284,11 +284,19 @@ describe('audit-relay direct hot path', () => {
       const order: string[] = [];
       const { batch, result } = await runDelivery(queue, [{ body, attempts }], target, order);
 
-      expect(result.explicitAcks).toEqual([]);
-      expect(result.retryMessages).toEqual([
-        expect.objectContaining({ msgId: batch.messages[0].id }),
-      ]);
-      expect(order).toEqual([`retry:${batch.messages[0].id}:${delay}`]);
+      if (queue === 'kilo-audit-dlq' && attempts >= 101) {
+        // Terminal: the queue will never offer it again, so the drop is acked and
+        // logged as its own event instead of one more retryable failure.
+        expect(result.explicitAcks).toEqual([batch.messages[0].id]);
+        expect(result.retryMessages).toEqual([]);
+        expect(order).toEqual([`ack:${batch.messages[0].id}`]);
+      } else {
+        expect(result.explicitAcks).toEqual([]);
+        expect(result.retryMessages).toEqual([
+          expect.objectContaining({ msgId: batch.messages[0].id }),
+        ]);
+        expect(order).toEqual([`retry:${batch.messages[0].id}:${delay}`]);
+      }
       expect(sink.posts).toEqual([]);
     }
   );
@@ -393,6 +401,31 @@ describe('audit-relay direct hot path', () => {
     expect(await readDirect(await directBatchKey(stream, batch))).toEqual(batch);
     expect(await listObjectKeys(`dead-letter/${stream}/`)).toEqual([]);
     expect(counters).toMatchObject({ attempts: 3, written: 1, existing: 2 });
+  });
+
+  it('a terminal put failure on the final DLQ attempt drops with its own event; retries stay retryable', async () => {
+    const stream = uniqueStream('terminal-drop');
+    const body = await encoded(auditBatch(1, 1, stream));
+    const logs = captureLogs();
+    const failing: Env = {
+      ...env,
+      AUDIT_ARCHIVE: {
+        ...env.AUDIT_ARCHIVE,
+        put: async () => {
+          throw new Error('r2 down');
+        },
+      },
+    };
+    const retryable = await runDelivery('kilo-audit-dlq', [{ body, attempts: 1 }], failing);
+    expect(retryable.result.explicitAcks).toEqual([]);
+    expect(retryable.result.retryMessages).toHaveLength(1);
+    expect(logs.events()).toContain('audit_relay.batch_delivery_failed');
+    expect(logs.events()).not.toContain('audit_relay.batch_delivery_dropped');
+
+    const terminal = await runDelivery('kilo-audit-dlq', [{ body, attempts: 101 }], failing);
+    expect(terminal.result.explicitAcks).toEqual([terminal.batch.messages[0].id]);
+    expect(terminal.result.retryMessages).toEqual([]);
+    expect(logs.events()).toContain('audit_relay.batch_delivery_dropped');
   });
 
   it('load: 864 shuffled deliveries across 8 streams, duplicates and DLQ redeliveries', async () => {

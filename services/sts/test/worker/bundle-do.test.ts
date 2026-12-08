@@ -1141,3 +1141,57 @@ describe('bundle audit relay', () => {
     expect(afterSecond).toBe(1);
   });
 });
+
+describe('secret-crud producer stamps', () => {
+  const HOUR_MS = 60 * 60 * 1000;
+
+  function seedWatermark(stub: DurableObjectStub<BundleDO>, relayedSeq: number) {
+    return runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(
+        'INSERT INTO audit_watermark (id, relayed_seq) VALUES (1, ?)',
+        relayedSeq
+      );
+    });
+  }
+
+  it('leaves the stamp null for a pre-rollout producer whose rows all pruned', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    await seedWatermark(stub, 50);
+    const tail = await stub.secretCrudDeliveryTail('ANY_KEY', 0);
+    expect(tail.producerHighSeq).toBe(50);
+    expect(tail.unrelayedCount).toBe(0);
+    // No retained row to backfill from: the gate's shared deploy-time clock decides.
+    expect(tail.producerLastEventAt).toBeNull();
+  });
+
+  it('backfills producer_last_event_at from the newest retained audit row', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    await seedWatermark(stub, 50);
+    const lastDeliveryAt = Date.now() - 721 * HOUR_MS;
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(
+        'INSERT INTO audit_event (event, created_at) VALUES (?, ?)',
+        JSON.stringify({ type: 'test.event', data: { attributes: {} } }),
+        lastDeliveryAt
+      );
+    });
+    const tail = await stub.secretCrudDeliveryTail('ANY_KEY', 0);
+    expect(tail.producerHighSeq).toBe(50);
+    expect(tail.producerLastEventAt).toBe(lastDeliveryAt);
+    // The backfill persists: even with the row gone the stamp survives.
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec('DELETE FROM audit_event');
+    });
+    const again = await stub.secretCrudDeliveryTail('ANY_KEY', 0);
+    expect(again.producerLastEventAt).toBe(lastDeliveryAt);
+  });
+
+  it('a fresh delivery stamps producer_last_event_at', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    await putBundle(stub, await workloadBundle({ O11Y_SLACK_WEBHOOK_PAGE: { version: 1 } }));
+    const before = Date.now();
+    expect(await read(stub)).toMatchObject({ status: 'ok' });
+    const tail = await stub.secretCrudDeliveryTail('ANY_KEY', 0);
+    expect(tail.producerLastEventAt).toBeGreaterThanOrEqual(before);
+  });
+});

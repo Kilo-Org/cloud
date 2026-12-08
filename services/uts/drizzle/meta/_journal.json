@@ -344,6 +344,20 @@
       "when": 1796689375168,
       "tag": "0048_kid_revocation_operator_role",
       "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "7",
+      "when": 1796709411781,
+      "tag": "0049_secret_crud_confirmations",
+      "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1796709413413,
+      "tag": "0050_secret_crud_confirmations_access",
+      "breakpoints": true
     }
   ]
 }

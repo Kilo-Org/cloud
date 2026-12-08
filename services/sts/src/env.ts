@@ -15,6 +15,7 @@ import type { RefresherDO } from './dos/RefresherDO';
 import type { SignerDO } from './dos/SignerDO';
 import type { TokenKeySetDO } from './dos/TokenKeySetDO';
 import type { TokenSignerDO } from './dos/TokenSignerDO';
+import type { SecretCrudDO } from './dos/SecretCrudDO';
 
 function withoutTrailingSlash(value: string): string {
   return value.endsWith('/') ? value.slice(0, -1) : value;
@@ -165,6 +166,48 @@ export const EnvVarsSchema = z.object({
    * "Cloudflare deploy tokens").
    */
   MINTING_MANAGER_IDENTITY_ID: z.string().min(1),
+  /**
+   * The dedicated Infisical CRUD machine identity for self-serve secret CRUD (Step 14). Empty
+   * or absent: every secret-crud route answers `503 not_configured`, so deploys stay safe
+   * before the identity is provisioned. Its Infisical role must deny `/ci/minting`.
+   */
+  CRUD_MANAGER_IDENTITY_ID: z
+    .union([z.literal(''), z.string().min(1)])
+    .optional()
+    .default(''),
+  /**
+   * UTS subjects allowed to approve production secret changes (comma list). Empty: nobody can
+   * approve (fail closed) until the allowlist is provisioned.
+   */
+  SECRET_CRUD_SUPER_ADMINS: z
+    .string()
+    .optional()
+    .default('')
+    .transform(value =>
+      value
+        .split(',')
+        .map(sub => sub.trim())
+        .filter(sub => sub.length > 0)
+    ),
+  /**
+   * UTS subjects allowed to use secret CRUD at all (comma list), in addition to the
+   * super-admin approvers. STS checks this itself on every CRUD route, so entitlement never
+   * rests on the web app's staff admission. Empty (with empty super-admins): nobody (fail closed).
+   */
+  SECRET_CRUD_STAFF: z
+    .string()
+    .optional()
+    .default('')
+    .transform(value =>
+      value
+        .split(',')
+        .map(sub => sub.trim())
+        .filter(sub => sub.length > 0)
+    ),
+  /** Axiom query token for the delete gate's 30-day zero-read proof; empty fails deletes closed. */
+  AXIOM_QUERY_TOKEN: z.string().optional().default(''),
+  /** Supported Axiom edge query endpoint (the legacy `_apl` API path retires 2026-12-31). */
+  AXIOM_EDGE_URL: z.url().optional().default('https://api.eu.axiom.co/v1/query/_apl'),
   DO_JURISDICTION: z.enum(['eu', 'none']),
   TOKEN_SIGNING_KIDS_REVOKED: RevokedKidsSchema,
   /**
@@ -187,7 +230,7 @@ export const EnvVarsSchema = z.object({
  * `minting` for the deploy-token object's `/ci/minting` read alone (README "Cloudflare deploy
  * tokens").
  */
-export type ManagerPrincipal = 'refresher' | 'minting';
+export type ManagerPrincipal = 'refresher' | 'minting' | 'crud';
 
 /** The claims Infisical JWT Auth checks on the login JWT; every value is exact (design 4.2). */
 export type ManagerLoginClaims = {
@@ -212,6 +255,16 @@ export type StsConfig = {
   manager: ManagerConfig;
   /** The mint objects' own login, the `/ci/minting` read alone. */
   minting: ManagerConfig;
+  /** The secret-CRUD identity's login (production slug), or null when not provisioned. */
+  crud: ManagerConfig | null;
+  /** UTS subjects on the secret-CRUD super-admin approver allowlist. */
+  secretCrudSuperAdmins: readonly string[];
+  /** UTS subjects on the secret-CRUD staff allowlist (approvers are staff too). */
+  secretCrudStaff: readonly string[];
+  /** Axiom query token for the delete gate, or null when deletes must fail closed. */
+  axiomQueryToken: string | null;
+  /** The Axiom edge query endpoint the delete gate queries. */
+  axiomEdgeUrl: string;
   /** Token-signing key ids never used again and dropped from the key set (emergency removal). */
   revokedTokenKids: readonly string[];
   /** Relay base URL for GitHub App calls, or null for direct `https://api.github.com` (local/test). */
@@ -244,6 +297,11 @@ export type Env = {
   MANAGER_ENVIRONMENT_SLUG: string;
   MANAGER_IDENTITY_ID: string;
   MINTING_MANAGER_IDENTITY_ID: string;
+  CRUD_MANAGER_IDENTITY_ID?: string;
+  SECRET_CRUD_SUPER_ADMINS?: string;
+  SECRET_CRUD_STAFF?: string;
+  AXIOM_QUERY_TOKEN?: string;
+  AXIOM_EDGE_URL?: string;
   DO_JURISDICTION: string;
   TOKEN_SIGNING_KIDS_REVOKED: string;
   GITHUB_APP_RELAY_URL: string;
@@ -266,6 +324,7 @@ export type Env = {
   STS_DEPLOY_TOKEN_DO: DurableObjectNamespace<DeployTokenDO>;
   STS_GITHUB_APP_TOKEN_DO: DurableObjectNamespace<GithubAppTokenDO>;
   STS_DB_MIGRATION_LEASE_DO: DurableObjectNamespace<DbMigrationLeaseDO>;
+  STS_SECRET_CRUD_DO: DurableObjectNamespace<SecretCrudDO>;
   DB_MIGRATION_LEASE_APP?: Hyperdrive;
   DB_MIGRATION_LEASE_UTS?: Hyperdrive;
   AUDIT_QUEUE: Queue;
@@ -303,6 +362,14 @@ export function readConfig(env: Env): StsConfig {
     jurisdiction: vars.DO_JURISDICTION,
     manager: managerConfig(vars, vars.MANAGER_IDENTITY_ID, 'refresher'),
     minting: managerConfig(vars, vars.MINTING_MANAGER_IDENTITY_ID, 'minting'),
+    crud:
+      vars.CRUD_MANAGER_IDENTITY_ID === ''
+        ? null
+        : managerConfig(vars, vars.CRUD_MANAGER_IDENTITY_ID, 'crud'),
+    secretCrudSuperAdmins: vars.SECRET_CRUD_SUPER_ADMINS,
+    secretCrudStaff: vars.SECRET_CRUD_STAFF,
+    axiomQueryToken: vars.AXIOM_QUERY_TOKEN === '' ? null : vars.AXIOM_QUERY_TOKEN,
+    axiomEdgeUrl: vars.AXIOM_EDGE_URL,
     revokedTokenKids: vars.TOKEN_SIGNING_KIDS_REVOKED,
     githubAppRelayUrl: vars.GITHUB_APP_RELAY_URL === '' ? null : vars.GITHUB_APP_RELAY_URL,
     cloudflareDeployAccountId: vars.CF_DEPLOY_ACCOUNT_ID === '' ? null : vars.CF_DEPLOY_ACCOUNT_ID,

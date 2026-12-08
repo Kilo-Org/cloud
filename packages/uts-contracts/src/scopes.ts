@@ -507,6 +507,21 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [UTS_SECURITY_READ_SCOPE]: firstPartyScope(UTS_ACCOUNT_AUDIENCE, [BFF], {
     requiresSession: true,
   }),
+  // Self-serve secret CRUD (Step 14): the web BFF mints this from a staff browser session and
+  // forwards it to STS, which verifies the staff member (and, for approvals, super-admin
+  // allowlist membership and fresh `auth_time`) itself. Session-bound, five minutes.
+  'sts:secret-crud': firstPartyScope('sts', [BFF], {
+    requiresSession: true,
+    lifetimeSeconds: 300,
+  }),
+  // The approval half of the same surface: UTS refuses this mint without a fresh passkey
+  // step-up on the staff session, so an approval decision always rides a token the issuer
+  // itself gated on the ceremony. Privileged so every mint is a high-severity audit event.
+  'sts:secret-crud.approve': {
+    ...firstPartyScope('sts', [BFF], { requiresSession: true, lifetimeSeconds: 300 }),
+    stepUp: true,
+    privileged: true,
+  },
   [UTS_BROWSER_SESSION_READ_SCOPE]: firstPartyScope(UTS_ACCOUNT_AUDIENCE, [BFF], {
     requiresSession: true,
   }),

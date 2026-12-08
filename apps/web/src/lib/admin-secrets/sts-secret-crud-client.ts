@@ -1,0 +1,140 @@
+import 'server-only';
+import {
+  STS_ISSUERS,
+  STS_SECRET_CRUD,
+  STS_SECRET_CRUD_APPROVE,
+  SecretCrudResultSchema,
+  UTS_STAFF_AUTHORIZATION_HEADER,
+  type SecretCrudPath,
+  type SecretCrudResult,
+} from '@kilocode/sts-contracts';
+import { browserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { UTS_ENDPOINTS, UTS_SECRET_CRUD_CONFIRM_PATH } from '@kilocode/uts-contracts';
+
+/**
+ * The UTS-origin confirmation URL for one approval decision: the operator's browser
+ * leaves the web origin, confirms with a passkey on the UTS origin, and returns to
+ * `/admin/secrets` with the single-use confirmation code.
+ */
+export function utsConfirmUrl(binding: { requestId: string; nonce: string }): string {
+  const issuer =
+    localStsIssuer() === null ? UTS_ENDPOINTS.production.issuer : UTS_ENDPOINTS.development.issuer;
+  // Only the challenge reference crosses: UTS reads the canonical change (decision,
+  // operation, folder, key) back from STS itself, so nothing here can alter it.
+  const query = new URLSearchParams({
+    request_id: binding.requestId,
+    nonce: binding.nonce,
+  });
+  return `${issuer}${UTS_SECRET_CRUD_CONFIRM_PATH}?${query.toString()}`;
+}
+import {
+  localStsIssuer,
+  stsServiceToken,
+  stsServiceTokenFrom,
+} from '@kilocode/web-shared/lib/sts-service-tokens';
+import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+
+/**
+ * The BFF half of secret CRUD (Step 14): a thin proxy to STS's internal routes. It holds no
+ * approval state and no Infisical access. Each call carries two credentials STS verifies
+ * itself: this deployment's scoped STS service token (workload `web`) and a UTS access token
+ * minted here from the staff member's live browser session, so STS — not this process —
+ * decides who the staff member is and whether they may approve. A blind-write value transits
+ * this process in memory only: never stored, logged or echoed.
+ */
+
+export class StsSecretCrudError extends Error {
+  readonly result: SecretCrudResult;
+  constructor(result: SecretCrudResult) {
+    super(`STS secret CRUD answered ${result.status}`);
+    this.result = result;
+  }
+}
+
+/**
+ * The staff browser session cannot currently mint a UTS token (no handle, an ended
+ * session, or a session UTS refuses). The router maps this to `uts_step_up_required` so
+ * the admin UI sends the staff member through UTS re-authentication (the admin layout's
+ * step-up interstitial / a fresh sign-in) instead of surfacing an unrecoverable conflict;
+ * retrying after re-auth mints a fresh token and the flow continues.
+ */
+export class StsStaffStepUpRequiredError extends Error {
+  constructor() {
+    super('uts_step_up_required');
+  }
+}
+
+async function utsStaffToken(approval: boolean, confirmationCode?: string): Promise<string> {
+  const auth = await getUserFromAuth({ adminOnly: true });
+  const handle = auth.utsBrowserSession?.handle;
+  if (handle === undefined) throw new StsStaffStepUpRequiredError();
+  const setup = browserSessionSetup(undefined, undefined, 'existing');
+  if (setup === null) throw new StsSecretCrudError({ status: 'not_configured' });
+  // Approval decisions mint the step-up-gated scope: UTS itself refuses it without a
+  // fresh passkey ceremony on the session, so the token STS receives is issuer-gated.
+  const minted = await setup.client.mintAccountToken(handle, {
+    scope: approval ? STS_SECRET_CRUD_APPROVE.scope : STS_SECRET_CRUD.scope,
+    ...(confirmationCode === undefined ? {} : { confirmationCode }),
+  });
+  if (minted.kind === 'invalid_session') throw new StsStaffStepUpRequiredError();
+  if (minted.kind === 'failed' && minted.error === 'insufficient_user_authentication') {
+    throw new StsStaffStepUpRequiredError();
+  }
+  if (minted.kind !== 'ok') {
+    throw new StsSecretCrudError(
+      minted.kind === 'retryable'
+        ? { status: 'unavailable', retryAfterSeconds: minted.retryAfterSeconds ?? 30 }
+        : { status: 'identity_rejected' }
+    );
+  }
+  return minted.value;
+}
+
+export async function callStsSecretCrud(
+  path: SecretCrudPath,
+  body: Record<string, unknown>,
+  options: {
+    approval?: boolean;
+    confirmationCode?: string;
+    timeoutMs?: number;
+  } = {}
+): Promise<SecretCrudResult> {
+  const localIssuer = localStsIssuer();
+  const issuer = localIssuer ?? STS_ISSUERS.production;
+  let workloadToken: string;
+  let staffToken: string;
+  try {
+    workloadToken =
+      localIssuer === null
+        ? await stsServiceToken('production', STS_SECRET_CRUD)
+        : await stsServiceTokenFrom(localIssuer, STS_SECRET_CRUD);
+    staffToken = await utsStaffToken(options.approval === true, options.confirmationCode);
+  } catch (error) {
+    if (error instanceof StsSecretCrudError || error instanceof StsStaffStepUpRequiredError) {
+      throw error;
+    }
+    throw new StsSecretCrudError({ status: 'unavailable', retryAfterSeconds: 30 });
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(`${issuer}${path}`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${workloadToken}`,
+        [UTS_STAFF_AUTHORIZATION_HEADER]: `Bearer ${staffToken}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(options.timeoutMs ?? 20_000),
+    });
+  } catch {
+    throw new StsSecretCrudError({ status: 'unavailable', retryAfterSeconds: 30 });
+  }
+  const parsed = SecretCrudResultSchema.safeParse(await response.json().catch(() => null));
+  if (!parsed.success) {
+    throw new StsSecretCrudError({ status: 'unavailable', retryAfterSeconds: 30 });
+  }
+  if (parsed.data.status !== 'ok') throw new StsSecretCrudError(parsed.data);
+  return parsed.data;
+}

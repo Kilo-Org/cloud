@@ -1,4 +1,5 @@
-import type { AuditBatch, AuditEvent } from '@kilocode/sts-contracts';
+import { noteAxiomAcked } from '../dos/RegistryDO';
+import type { AuditBatch } from '@kilocode/sts-contracts';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import type { Env } from '../env';
 import { secretsFor } from '../secrets';
@@ -142,11 +143,18 @@ export async function deliverBatch(
   const started = Date.now();
   const archive = await writeDirectBatch(env.AUDIT_ARCHIVE, batch, envelope);
   const archivedAt = Date.now();
-  await deliverAxiom(env, batch.events);
+  await deliverAxiom(env, batch);
+  try {
+    await noteAxiomAcked(env, batch.stream, batch.fromSeq, batch.toSeq);
+  } catch (error) {
+    // The batch is in R2 and Axiom, but its ack receipt is not durable: retry the whole
+    // delivery (both sinks are idempotent) rather than settle with a lost receipt.
+    throw new AxiomDeliveryError('unavailable', `ack note: ${errorName(error)}`);
+  }
   return { archive, r2Ms: archivedAt - started, axiomMs: Date.now() - archivedAt };
 }
 
-export async function deliverAxiom(env: Env, events: readonly AuditEvent[]): Promise<void> {
+export async function deliverAxiom(env: Env, batch: AuditBatch): Promise<void> {
   let token: string;
   try {
     token = await secretsFor(env).get('AUDIT_RELAY_AXIOM_TOKEN');
@@ -155,8 +163,9 @@ export async function deliverAxiom(env: Env, events: readonly AuditEvent[]): Pro
   }
   const ingest = await ingestAuditEvents(
     { url: env.AXIOM_URL, dataset: env.AXIOM_DATASET, token },
-    events,
-    fetch
+    batch.events,
+    fetch,
+    batch.fromSeq
   );
   if (ingest.kind === 'ok') return;
   const detail =

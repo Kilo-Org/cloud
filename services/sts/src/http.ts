@@ -1,6 +1,7 @@
 import {
   BundleRequestSchema,
   JWKS_PATH,
+  SECRET_CRUD_MAX_BODY_BYTES,
   STS_BUNDLE_HTTP_PATH,
   STS_CLOUDFLARE_DEPLOY_TOKEN_HTTP_PATH,
   STS_CLOUDFLARE_DEPLOY_TOKEN_REVOKE_HTTP_PATH,
@@ -70,6 +71,7 @@ import type { PolicyIndex } from './policy/load';
 import { callWithDeadline, deadlineFailureReason, plainCopy } from './rpc';
 import { defaultMintAuthority, serveMint, type MintAuthority } from './tokens/mint';
 import type { TokenJwk } from './tokens/key-ring';
+import { handleSecretCrudRequest, isSecretCrudPath } from './secret-crud/http';
 
 /** Infisical posts `secrets.modified` for this environment here (README). */
 export const MANAGER_WEBHOOK_PATH = '/manager-webhook';
@@ -888,6 +890,17 @@ export async function handleRequest(
         respond: dbMigrationLeaseRevokeResponse,
       }
     );
+  }
+  if (request.method === 'POST' && isSecretCrudPath(pathname)) {
+    const read = await readCappedText(request, SECRET_CRUD_MAX_BODY_BYTES);
+    return await handleSecretCrudRequest({
+      request,
+      env,
+      config,
+      policies: authority.policies,
+      tokenJwks: await tokenKeySetKeys(env, config),
+      bodyText: read.status === 'ok' ? read.text : null,
+    });
   }
   if (request.method === 'POST' && pathname === MANAGER_WEBHOOK_PATH) {
     return await managerWebhook(request, env, config);

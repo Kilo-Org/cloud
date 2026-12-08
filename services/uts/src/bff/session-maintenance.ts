@@ -13,6 +13,7 @@ import {
   personalAccessTokens,
   signInFlows,
   signInMethods,
+  secretCrudConfirmations,
   stepUps,
   thirdPartyConsents,
   tickets,
@@ -79,6 +80,12 @@ export async function maintainSignInRows(tx: UtsDb) {
     ['device_codes', deviceCodes, deviceCodes.id, deviceCodes.expiresAt],
     ['tickets', tickets, tickets.ticketHash, tickets.expiresAt],
     ['step_ups', stepUps, stepUps.id, stepUps.expiresAt],
+    [
+      'secret_crud_confirmations',
+      secretCrudConfirmations,
+      secretCrudConfirmations.id,
+      secretCrudConfirmations.expiresAt,
+    ],
     [
       'account_user_code_failures',
       accountUserCodeFailures,

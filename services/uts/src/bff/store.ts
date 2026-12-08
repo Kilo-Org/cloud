@@ -78,6 +78,8 @@ export type MintInput = HandleInput & {
   stepUp: boolean;
   orgId: string | null;
   inheritedMembership?: BrowserInheritedMembership;
+  /** SHA-256 of the single-use secret-CRUD confirmation code (approve scope only). */
+  confirmationCodeHash?: Uint8Array;
   /** A staff-only scope's account list: only these accounts may be minted it. */
   staff?: { accountIds: ReadonlySet<string> };
 };

@@ -46,7 +46,7 @@ const ManagerAssertionIdentitySchema = z.strictObject({
   jti: z.uuid(),
   issuedAt: z.int().nonnegative(),
   /** The identity whose login claims the JWT carries; absent means the refresher's. */
-  principal: z.enum(['refresher', 'minting']).default('refresher'),
+  principal: z.enum(['refresher', 'minting', 'crud']).default('refresher'),
 });
 /** Callers may omit `principal`; the schema supplies the refresher's. */
 type ManagerAssertionIdentity = z.input<typeof ManagerAssertionIdentitySchema>;
@@ -84,14 +84,18 @@ export class SignerDO extends DurableObject<Env> {
     /* oxlint-enable typescript/unbound-method */
   }
 
-  readonly #logins: Record<ManagerPrincipal, ManagerLoginClaims>;
+  readonly #logins: Partial<Record<ManagerPrincipal, ManagerLoginClaims>>;
   readonly #db: SignerDatabase;
   #signing: SigningState | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     const config = readConfig(env);
-    this.#logins = { refresher: config.manager.login, minting: config.minting.login };
+    this.#logins = {
+      refresher: config.manager.login,
+      minting: config.minting.login,
+      ...(config.crud === null ? {} : { crud: config.crud.login }),
+    };
     this.#db = drizzle(ctx.storage, { schema });
     void ctx.blockConcurrencyWhile(async () => {
       // Signing needs no SQL table, so a cold start waits for the slower of the key read and the
@@ -110,7 +114,9 @@ export class SignerDO extends DurableObject<Env> {
       throw new RangeError('manager assertion issuedAt is outside the signing window');
     }
     const signing = this.#requireSigning();
-    return await this.#managerJwt(signing, this.#logins[principal])
+    const login = this.#logins[principal];
+    if (login === undefined) throw new Error('manager principal is not configured');
+    return await this.#managerJwt(signing, login)
       .setJti(jti)
       .setIssuedAt(issuedAt)
       .setExpirationTime(issuedAt + LOGIN_JWT_LIFETIME_SECONDS)

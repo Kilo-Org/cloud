@@ -2959,6 +2959,103 @@ unchecked.
    read that run's `Notify Slack` step and log first. Fix the webhook or the receipt chain only
    when they show no delivery.
 
+## Self-serve secret CRUD (Step 14)
+
+The web app's `/admin/secrets` page is a thin BFF over STS's internal secret-CRUD routes
+(`POST /v1/internal/secret-crud/*`, contracts in `@kilocode/sts-contracts` `secret-crud.ts`).
+STS is the only side that talks to Infisical EU and the only side that decides identity:
+
+- Every route requires two credentials: the scoped `web` STS service token (audience `sts`,
+  scope `sts:secret-crud`, granted only to production `web` in `policy/web.yaml`) and the staff
+  member's own UTS access token in `X-Uts-Staff-Authorization` (same audience/scope, minted by
+  the BFF from the live staff browser session, five minutes, session-bound), verified here
+  against the UTS key set (`src/secret-crud/staff-token.ts`). A compromised web app therefore
+  cannot forge a staff identity or an approval.
+- The production approval ledger lives in `SecretCrudDO` (one EU object per environment), not
+  in App Postgres, where the web app holds full DML. A request moves
+  `pending_approvals` → `approved_awaiting_write` → `executed` (or `expired`/`rejected`/
+  `failed`). Every production Create/Update/Delete needs two distinct super-admin approvals:
+  neither approver may be the requester, each approver's UTS subject must sit on
+  `SECRET_CRUD_SUPER_ADMINS`, and their token must carry a passkey `amr` with `auth_time`
+  at most 10 minutes old.
+- Each approval decision also consumes a single-use challenge nonce this object issues for
+  that exact (request, approver) pair and the staff token's `jti`, so an approval cannot be
+  replayed onto another request. The decision token itself carries a UTS-signed
+  `decision_binding` claim (`{action, request_id, nonce}`) under the step-up-gated
+  `sts:secret-crud.approve` scope, which STS checks against that same challenge. The
+  binding is established on the UTS origin, outside the web app entirely: the approver
+  follows the challenge link (request id + nonce only) to UTS's own confirmation page,
+  which reads the canonical decision, operation, environment, folder and key back from
+  this ledger over the `SecretsBroker.secretCrudChallenge` RPC (caller `uts` only),
+  displays exactly that, and runs a fresh WebAuthn passkey ceremony against a
+  stored single-use confirmation record (`uts.secret_crud_confirmations`, bound to those
+  same canonical fields), then returns
+  a one-time confirmation code in the redirect URL's fragment, which no server or log
+  ever receives. Only redeeming that code at the browser-session mint
+  produces the approve-scope token, and its binding is copied from the consumed record —
+  a caller-supplied binding at the mint is refused outright. A compromised BFF therefore
+  cannot choose or alter the decision an approver confirms. The second approval opens a single-use blind-write slot of
+  15 minutes, bound to the requester; only the slot token's SHA-256 is stored, and claiming
+  the slot (or a delete) moves the row to `executing` before any Infisical call. The
+  requester pastes the value once in the admin page; it transits the BFF in memory, is
+  written to Infisical here, and only the new Infisical version is kept — no hash of the
+  value is stored or returned. There is no production
+  value-read route anywhere. A delete executes only after re-verifying zero references in the
+  live compiled production policies; a streamed scan of every Infisical environment in
+  the project (env-qualified and same-environment `${...}` value references plus folder
+  imports of the target, plaintext held for at most one folder batch at a time); a
+  server-side Axiom
+  query proving zero deliveries of the key in 720 h (`AXIOM_QUERY_TOKEN`, which must read
+  both `kilo-audit` and `cloudflare-logpush`; absent or unreachable
+  fails deletes closed); zero audit-relay R2-only fallback signals for this deployment's
+  bundle streams in the same window (`audit_relay.dead_letter_axiom_owed`,
+  `audit_relay.sequence_hole`, `audit_relay.hole_check_failed` — any one means part of
+  the history may exist only in the R2 archive, so the delete fails closed until an
+  operator verifies the archive); a fresh (≤2 h) `audit_relay.hole_sweep` whose registry
+  custody counts for `sts:<env>:bundle:*` streams are all zero (parked manual-resend
+  records including legacy `hot_copy_parked` rows, Axiom-owed custody rows, direct
+  batches whose contiguous Axiom-ack watermark trails the archived head, incomplete
+  archive scans, unresolved sequence holes — no fresh clean sweep, no delete); and each reader workload's local BundleDO delivery tail — every
+  unrelayed row plus the last 24 h of relayed rows, never skipped on Axiom's aggregate
+  watermark — with the canonical folder owner always included and, for `/shared`, every
+  historically filled workload included (the refresher's workload index must first have
+  covered a full 24 h window: `historical_index_warming_up` until then). The whole gate
+  — scan, Axiom, tails (bounded-parallel) and the DELETE itself — runs under one shared
+  28 s deadline. No write/delete fencing is needed: CRUD writes are literals only
+  (`${` is refused in both blind and dev writes), so no concurrent write can ever
+  create a cross-key reference behind a delete scan — and the ledger serializes
+  requests per (folder, key), persisting `executing` before any Infisical call.
+  Pre-existing direct-era streams carry a one-time rollout baseline in the relay
+  registry: their custody counts stay pending for 720 h after first sighting, then
+  self-heal once every in-window batch carries a contiguous Axiom ack. Each BundleDO
+  likewise stamps `producer_last_event_at` on every delivery (never pruned with its
+  audit rows): a workload idle past 720 h with nothing unrelayed proves its own
+  silence to the delete gate. A workload retired before that stamp existed backfills
+  it from its newest retained audit row on first tail read; with every row already
+  pruned, the gate instead trusts the one shared deploy-time silence clock — the
+  refresher's workload-index floor (`indexedSinceMs`, stamped once at deploy in
+  this same Worker, so it starts for every legacy producer at once and overlaps
+  the registry's 720 h baseline) — once 721 h (the 720 h window plus a 1 h
+  isolate-drain margin) have elapsed since that stamp, failing closed until then.
+  Create/Update re-checks that the key is declared in the effective
+  production policy of the folder's canonical owner (`/workloads/<w>`, `/shared`, `/ci/<w>`)
+  and compares the candidate's blind hash against `/shared` in memory
+  (`duplicate_of_shared` unless acknowledged). `/ci/minting` is hard-blocked in code on every
+  route, on top of the Infisical role's own deny.
+- The isolated `dev` Infisical environment (slug `dev`, no link to `production`) gets 1-click
+  CRUD plus reveal for any verified staff UTS token, with no approval step; the admin page
+  exports `.env.local` keys from it.
+- All Infisical work uses the dedicated CRUD machine identity `CRUD_MANAGER_IDENTITY_ID`
+  (login subject `sts:<environment>:crud`). While it is empty every route answers
+  `503 not_configured`, so deploying ahead of provisioning is safe. Provisioning checklist:
+  create the Infisical machine identity with JWT Auth against the manager key set (as the
+  refresher's, subject `sts:production:crud`), grant its role read/create/update/delete on
+  `/workloads`, `/shared` and `/ci` in both `production` and `dev` with an explicit inverted
+  deny on `/ci/minting` and everything below it, set `CRUD_MANAGER_IDENTITY_ID`,
+  `SECRET_CRUD_SUPER_ADMINS` and `SECRET_CRUD_STAFF` (comma lists of UTS subjects; STS checks
+  both itself on every route) and the `AXIOM_QUERY_TOKEN` secret
+  in `wrangler.jsonc`, deploy, then verify a dev write and a rejected `/ci/minting` request.
+
 ## Infisical setup, per environment
 
 **Machine identity with JWT Auth** (https://infisical.com/docs/documentation/platform/identities/jwt-auth;

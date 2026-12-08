@@ -355,14 +355,18 @@ function workflowGrantMigrationDeps(
   env: Env,
   ctx: ExecutionContext,
   config: UtsConfig,
-  mint: MintOptions
+  mint: MintOptions,
+  ports: AuthorityPorts | null
 ): WorkflowGrantMigrationDeps {
   const binding = identityStoreBinding(env);
   return {
     config,
     callers: mint.serviceTokens,
     scopes: mint.scopes,
-    grants: binding.kind === 'ready' ? workflowGrantAccess(binding.connectionString, ctx) : null,
+    grants:
+      binding.kind === 'ready' && ports !== null
+        ? workflowGrantAccess(binding.connectionString, ctx, ports)
+        : null,
     policies: workflowTokenPolicies(env, mint.scopes),
   };
 }
@@ -781,7 +785,7 @@ export async function handleRequest(
   if (pathname === UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_PATH) {
     return await handleWorkflowGrantMigrateGitForgeRequest(
       request,
-      workflowGrantMigrationDeps(env, ctx, config, mint)
+      workflowGrantMigrationDeps(env, ctx, config, mint, authorityPorts)
     );
   }
   if (pathname === UTS_BITBUCKET_WORKSPACE_ACCESS_TOKEN_GRANT_REVOKE_PATH) {

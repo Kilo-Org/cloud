@@ -34,10 +34,10 @@ function Terms({
       <section className="space-y-1">
         <h2 className="font-medium">How your data is used</h2>
         <p className="text-muted-foreground">
-          {displayName} is offered by a model provider whose identity is not disclosed. The provider
-          stores the prompts you send to {displayName} and the completions it returns, including any
-          code, files, and tool output they contain. The provider may use this data for any purpose,
-          including to improve its models and services.
+          {displayName} is provided free of charge by a model provider whose identity is not
+          disclosed. In exchange, the provider stores the prompts you send to {displayName} and the
+          completions it returns, including any code, files, and tool output they contain. The
+          provider may use this data for any purpose, including to improve its models and services.
         </p>
       </section>
       <section className="space-y-1">

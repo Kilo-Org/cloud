@@ -740,7 +740,9 @@ export function CustomLlmsContent() {
                     <code>&quot;require_data_consent&quot;: true</code> to <code>public</code> to
                     serve only signed-in users who accepted its data terms at{' '}
                     <code>/consent/&lt;public_id&gt;</code>. Other users get an error that links
-                    there. This also keeps it out of <code>kilo-auto/free</code>.
+                    there. The terms promise a free model, so this needs a free public ID and no{' '}
+                    <code>pricing</code>. It also keeps the model out of <code>kilo-auto/free</code>
+                    .
                   </li>
                   <li>
                     <code>&quot;is_enabled&quot;: false</code> treats the custom LLM as deleted

@@ -4147,7 +4147,7 @@ export const CustomLlmPublicSchema = z.object({
   description: z.string().trim().min(1),
   /** True serves only signed-in users who accepted the model's data terms on the
    * `/consent/<public_id>` page, so it also refuses anonymous callers and keeps the model out
-   * of `kilo-auto/free`. */
+   * of `kilo-auto/free`. Requires `pricing` to be unset, since the terms promise a free model. */
   require_data_consent: z.boolean().optional(),
 });
 
@@ -4271,6 +4271,14 @@ export const CustomLlmDefinitionSchema = z
       }
     }
     if (!definition.public) return;
+    // The consent page tells users the model is free of charge.
+    if (definition.public.require_data_consent && definition.pricing) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['pricing'],
+        message: 'pricing must not be set when public.require_data_consent is set',
+      });
+    }
     for (const key of ['organization_ids', 'group_ids'] as const) {
       if (definition[key] !== undefined) {
         ctx.addIssue({

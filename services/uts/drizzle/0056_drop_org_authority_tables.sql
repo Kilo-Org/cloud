@@ -12,15 +12,21 @@ SET LOCAL ROLE uts_owner;
 SET LOCAL lock_timeout = '5s';
 --> statement-breakpoint
 
+-- Lock order across all affected relations: `subject_tombstones` -> `sign_in_flows` ->
+-- `sign_in_methods`. This matches both `web-account-mirror`/`account-import` (tombstones then
+-- methods) and `completeFlow` (flows then methods) so no live transaction can deadlock with this
+-- migration.
+DROP TRIGGER subject_tombstones_clear_absent_membership_receipts ON uts.subject_tombstones;
+--> statement-breakpoint
+DROP FUNCTION uts.clear_deleted_absent_membership_receipts();
+--> statement-breakpoint
+
 -- The transitional fill triggers copied the text ids out of the mirror columns. The columns go, so
--- the triggers have nothing left to read. Every flow trigger goes before the method trigger:
--- `completeFlow` locks `sign_in_flows` and then `sign_in_methods`, and this migration must take
--- those tables in the same order or the two deadlock.
+-- the triggers have nothing left to read.
 DROP TRIGGER fill_flow_workos_ids ON uts.sign_in_flows;
 --> statement-breakpoint
 DROP FUNCTION uts.fill_flow_workos_ids();
 --> statement-breakpoint
-
 -- The activation pin and the organization hold fence both read the mirror. A flow now names its
 -- own WorkOS connection, and the worker writes `selected_sso_activation` itself, so the pin has
 -- nothing to fill in; no organization hold remains to fence a callback against.
@@ -115,12 +121,8 @@ END
 $$;
 --> statement-breakpoint
 
--- Routines whose whole body named a dropped table.
+-- Routine whose whole body named a dropped table.
 DROP FUNCTION uts.organization_authority_unheld(uuid);
---> statement-breakpoint
-DROP TRIGGER subject_tombstones_clear_absent_membership_receipts ON uts.subject_tombstones;
---> statement-breakpoint
-DROP FUNCTION uts.clear_deleted_absent_membership_receipts();
 --> statement-breakpoint
 
 -- The replica view lists the method's remaining columns; it is dropped and rebuilt because

@@ -387,7 +387,7 @@ localConsentE2e(
     await store.connect();
     try {
       // Membership lives in Web, which UTS authorizes against live. Remove the Web row the
-      // fixture seeded so the first authorize is refused; it is re-added after profile discovery.
+      // fixture seeded so the first authorize is refused, then restore it before profile discovery.
       await db
         .delete(organization_memberships)
         .where(
@@ -433,6 +433,9 @@ localConsentE2e(
         issuer: origin,
         mint: async (requestedScope: string) => `uts-dev-sts:web:${requestedScope}`,
       });
+      // UTS reads the membership Web holds: restoring the Web row is what makes `/api/profile`
+      // list the organization as managed and admits this member on the consent page below.
+      await addMember(member, organizationId);
       const discovery = await requestProfile({ token: await accountToken(member) });
       expect(discovery.status).toBe(200);
       expect(await discovery.json()).toMatchObject({
@@ -441,9 +444,6 @@ localConsentE2e(
           organizations: expect.arrayContaining([{ id: organizationId, managed: true }]),
         },
       });
-      // UTS reads the membership Web holds: restoring the Web row is what admits this member,
-      // and the consent page below proves the live read picked it up.
-      await addMember(member, organizationId);
       const readConfirmation = async () => {
         const consent = await fetch(authorizeUrl, { ...requestOptions(), headers });
         expect(consent.status).toBe(200);

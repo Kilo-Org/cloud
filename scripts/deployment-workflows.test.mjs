@@ -4050,7 +4050,9 @@ function serviceWorkerConfigs() {
       const directory = `services/${entry.name}`;
       const root = new URL(`${entry.name}/`, services);
       return readdirSync(root, { withFileTypes: true })
-        .filter(file => file.isFile() && /^wrangler.*\.jsonc$/.test(file.name))
+        .filter(
+          file => (file.isFile() || file.isSymbolicLink()) && /^wrangler.*\.jsonc$/.test(file.name)
+        )
         .map(file => ({
           directory,
           file: file.name,
@@ -4065,24 +4067,54 @@ function serviceWorkerConfigs() {
  * `wrangler*.json`) or `wrangler*.toml` in the service directory or a parent, and a committed
  * `.wrangler/deploy/config.json` redirect. Any of them would deploy bindings no test here reads,
  * so the checkout holds none (services/sts/test/repo/worker-configs.test.ts holds the same fence).
+ * A symlink is refused too: a scan that filters on `isFile()` skips it, while Wrangler follows it.
  */
 test('no Wrangler manifest wins over the audited wrangler*.jsonc', () => {
-  const tracked = execFileSync('git', ['ls-files', '-z', '--cached'], {
+  const tracked = execFileSync('git', ['ls-files', '-s', '-z', '--cached'], {
     cwd: fileURLToPath(new URL('..', import.meta.url)),
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
   })
     .split('\0')
-    .filter(Boolean);
+    .filter(Boolean)
+    .map(entry => {
+      const tab = entry.indexOf('\t');
+      return { mode: entry.slice(0, tab).split(' ')[0], path: entry.slice(tab + 1) };
+    });
+  const paths = tracked.map(entry => entry.path);
+  const isManifest = path => /(^|\/)wrangler[^/]*\.(json|jsonc|toml)$/.test(path);
+  const isRedirect = path => /(^|\/)\.wrangler(\/|$)/.test(path);
+
   assert.deepEqual(
-    tracked.filter(path => /^(services\/([^/]+\/)?)?wrangler[^/]*\.(json|toml)$/.test(path)),
+    paths.filter(path => /^(services\/([^/]+\/)?)?wrangler[^/]*\.(json|toml)$/.test(path)),
     [],
     'a wrangler*.json or wrangler*.toml manifest is resolved before the audited wrangler*.jsonc'
   );
   assert.deepEqual(
-    tracked.filter(path => /^(services\/([^/]+\/)?)?\.wrangler(\/|$)/.test(path)),
+    tracked
+      .filter(
+        entry => (isManifest(entry.path) || isRedirect(entry.path)) && entry.mode === '120000'
+      )
+      .map(entry => entry.path),
+    [],
+    'a tracked Wrangler manifest or .wrangler redirect is a symlink'
+  );
+  assert.deepEqual(
+    paths.filter(isRedirect),
     [],
     'a .wrangler deploy config redirects the deploy away from the audited manifests'
+  );
+  // deploy-workers.yml reads every directory named wrangler.jsonc the find lists as a Worker, and
+  // the find skips only test/fixtures: a nested one elsewhere deploys unaudited bindings.
+  assert.deepEqual(
+    paths.filter(
+      path =>
+        /^services\/.+\/wrangler\.jsonc$/.test(path) &&
+        !/^services\/[^/]+\/wrangler\.jsonc$/.test(path) &&
+        !/^services\/[^/]+\/test\/fixtures\//.test(path)
+    ),
+    [],
+    'a nested wrangler.jsonc outside test/fixtures is deployed as a Worker'
   );
 });
 

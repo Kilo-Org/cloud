@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type { UtsDb } from '../db/client';
 import { authorizationCodes, browserSessions, stepUps } from '../db/schema';
 import { roleAllowsScopes, selectTokenScopes } from '../grants/refresh-queries';
+import { needsPerSessionMint } from '../scopes/policy';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
   browserSessionSatisfiesOrgSso,
@@ -141,8 +142,7 @@ export async function exchangeWebCode(
   const retry = code.status === 'consumed';
   const chosen = selectTokenScopes(code.scopes, input);
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome };
-  if (chosen.scopes.some(scope => utsScopeEntry(scope)?.stepUp))
-    return { outcome: 'invalid_scope' };
+  if (needsPerSessionMint(chosen.scopes, utsScopeEntry)) return { outcome: 'invalid_scope' };
   if (code.orgId !== null) await lockSelectedOrgAuthority(tx, code.accountId, code.orgId);
   const [session] = await tx
     .select()

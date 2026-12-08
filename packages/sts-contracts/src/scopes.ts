@@ -889,8 +889,9 @@ export const STS_UTS_KEYS_REVOKE_KID = {
 
 /**
  * The web admin console lifts one account's credential-recovery quarantine
- * (`POST /internal/recovery/clear`, 0051) after a passkey step-up. Only the production `web`
- * workload is granted it; UTS checks the workload, the scope and the environment again.
+ * (`POST /internal/recovery/clear`, 0051) after the admin console's target-bound passkey step-up.
+ * Only the production `web` workload is granted it; UTS checks the workload, the scope and the
+ * environment again.
  */
 export const STS_UTS_RECOVERY_CLEAR = {
   audience: 'uts',

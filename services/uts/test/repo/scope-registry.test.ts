@@ -23,8 +23,11 @@ import {
   UTS_CREDENTIAL_SCOPES,
   UTS_ENDPOINTS,
   UTS_FIRST_PARTY_CLIENTS,
+  UTS_KEYS_REVOKE_KID_SCOPE,
+  UTS_KEYS_STAFF_LIST,
   UTS_ORG_ROLES,
   UTS_PATS_MANAGE_SCOPE,
+  UTS_RECOVERY_CLEAR_SCOPE,
   UTS_SCOPE_REGISTRY,
   UTS_SECURITY_READ_SCOPE,
   type UtsFirstPartyClient,
@@ -82,6 +85,22 @@ const check = (scope: string, overrides: Partial<UtsScopeEntry>) =>
 describe('the UTS scope registry', () => {
   it('follows every rule', () => {
     expect(scopeRegistryProblems(UTS_SCOPE_REGISTRY)).toEqual([]);
+  });
+
+  it('keeps the UTS step-up on the key removal and leaves the recovery clear to the Web action', () => {
+    expect(utsScopeEntry(UTS_KEYS_REVOKE_KID_SCOPE)).toMatchObject({
+      stepUp: true,
+      privileged: true,
+      requiresSession: true,
+    });
+    // The Web repair binds its own target-bound passkey step-up to the account before it mints
+    // this scope, so the UTS mint and the route do not ask for a second ceremony.
+    expect(utsScopeEntry(UTS_RECOVERY_CLEAR_SCOPE)).toMatchObject({
+      stepUp: false,
+      privileged: true,
+      requiresSession: true,
+      subjects: { kind: 'staff', list: UTS_KEYS_STAFF_LIST },
+    });
   });
 
   it('lists the session-bound account API scopes', () => {
@@ -1135,6 +1154,43 @@ describe('the registry check', () => {
       'without a step-up',
     ],
     [
+      'a staff scope outside a live browser session without a step-up',
+      'admin:users.read',
+      {
+        subjects: { kind: 'staff', list: 'kilo-platform-admins' },
+        privileged: true,
+        patEligible: false,
+        maxLifetimeSeconds: 300,
+      },
+      'without a step-up',
+    ],
+    [
+      'a staff scope under another name behind a live session without a step-up',
+      'admin:users.read',
+      {
+        allowedClients: ['kilo-web'],
+        subjects: { kind: 'staff', list: 'kilo-platform-admins' },
+        privileged: true,
+        patEligible: false,
+        requiresSession: true,
+        maxLifetimeSeconds: 300,
+      },
+      'without a step-up',
+    ],
+    [
+      'the credential-recovery clear minted for a non-Web client without a step-up',
+      UTS_RECOVERY_CLEAR_SCOPE,
+      {
+        allowedClients: ['kilo-cli'],
+        subjects: { kind: 'staff', list: 'kilo-platform-admins' },
+        privileged: true,
+        patEligible: false,
+        requiresSession: true,
+        maxLifetimeSeconds: 300,
+      },
+      'without a step-up',
+    ],
+    [
       'a privileged scope over 5 minutes',
       'admin:users.read',
       { privileged: true, stepUp: true, patEligible: false },
@@ -1243,6 +1299,19 @@ describe('the registry check', () => {
     ['an unregistered client', 'gateway:models.read', { allowedClients: ['kilo-tv'] }, 'kilo-tv'],
   ] as const)('fails %s', (_name, scope, overrides, message) => {
     expect(check(scope, overrides)).toEqual([expect.stringContaining(message)]);
+  });
+
+  it('admits the credential-recovery clear behind its live Web session without a mint step-up', () => {
+    expect(
+      check(UTS_RECOVERY_CLEAR_SCOPE, {
+        allowedClients: ['kilo-web'],
+        subjects: { kind: 'staff', list: UTS_KEYS_STAFF_LIST },
+        privileged: true,
+        patEligible: false,
+        requiresSession: true,
+        maxLifetimeSeconds: 300,
+      })
+    ).toEqual([]);
   });
 
   it('fails an exchange scope that is not delegable, or that no scope or two scopes delegate to', () => {

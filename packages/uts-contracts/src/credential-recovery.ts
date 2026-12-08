@@ -14,7 +14,8 @@ import { SourceVersionSchema, SubjectSchema } from './subjects';
  *
  * Two credentials are required, so neither side alone can clear a quarantine: an STS service token
  * for `uts:recovery.clear` from the `web` workload, and the approving operator's own UTS access
- * token for the same scope, minted from their live browser session after a passkey step-up.
+ * token for the same scope, minted from their live browser session after the Web guard's
+ * target-bound passkey step-up.
  */
 export const UTS_RECOVERY_CLEAR_PATH = '/internal/recovery/clear';
 

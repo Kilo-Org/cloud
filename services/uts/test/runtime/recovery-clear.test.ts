@@ -1,11 +1,13 @@
 import {
   ClearCredentialRecoveryAnswerSchema,
+  UTS_KEYS_REVOKE_KID_SCOPE,
   UTS_RECOVERY_CLEAR_PATH,
+  UTS_RECOVERY_CLEAR_SCOPE,
   UTS_RECOVERY_STAFF_TOKEN_HEADER,
 } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 import { developmentServiceTokens } from '../../src/dev';
-import type { StaffCheck } from '../../src/operator/staff';
+import { staffStepUpRequired, type StaffCheck } from '../../src/operator/staff';
 import { handleClearCredentialRecovery } from '../../src/recovery/clear';
 import type { ClearCredentialRecoveryOutcome } from '../../src/recovery/store';
 import type { FeedEntry } from '../../src/revocation/entries';
@@ -80,6 +82,15 @@ const post = (authorization: string | null, body: unknown, staff = 'Bearer staff
     },
     body: JSON.stringify(body),
   });
+
+describe('the staff admission step-up policy', () => {
+  it('admits a live SSO session for the recovery clear and keeps the step-up on the key removal', () => {
+    // The Web guard binds a target-bound passkey step-up to the account before it mints this
+    // token, so the route must not ask the identity store for a second ceremony.
+    expect(staffStepUpRequired(UTS_RECOVERY_CLEAR_SCOPE)).toBe(false);
+    expect(staffStepUpRequired(UTS_KEYS_REVOKE_KID_SCOPE)).toBe(true);
+  });
+});
 
 describe('the credential-recovery clear route', () => {
   it('serves POST only', async () => {

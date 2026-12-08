@@ -474,6 +474,7 @@ async function captureRouteFailures<T>(
 }
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   await reset();
 });
@@ -2770,7 +2771,6 @@ describe('SandboxControlV2 cold-start alarm', () => {
     const pending = Date.now() + 10_000;
     await runInDurableObject(stub, (_instance, state) => state.storage.setAlarm(pending));
     const scheduled = vi.spyOn(logger, 'withFields');
-    scheduled.mockClear();
 
     await evictDurableObject(stub);
     await readState(stub);
@@ -2789,7 +2789,6 @@ describe('SandboxControlV2 cold-start alarm', () => {
     expect(armed).not.toBeNull();
     await runInDurableObject(stub, (_instance, state) => state.storage.deleteAlarm());
     const scheduled = vi.spyOn(logger, 'withFields');
-    scheduled.mockClear();
 
     await evictDurableObject(stub);
     await readState(stub);
@@ -2811,7 +2810,6 @@ describe('SandboxControlV2 cold-start alarm', () => {
     const stub = await startAllocation(provider, { preparingRoute: 'waiting' });
     await awaitStarting(provider, stub);
     const scheduled = vi.spyOn(logger, 'withFields');
-    scheduled.mockClear();
 
     const written = await runInDurableObject(stub, async (instance, state) => {
       const stopped = initialAllocationState();

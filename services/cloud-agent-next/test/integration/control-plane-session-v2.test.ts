@@ -518,6 +518,7 @@ function createFakeProvider(): FakeProvider {
 }
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await reset();
 });
 
@@ -588,7 +589,6 @@ describe('SandboxSessionV2 message flow (fake sandbox peer)', () => {
     const { sessionId, stub, peer } = await setup();
     peer.prepareView = peer.view('preparing');
     const scheduled = vi.spyOn(logger, 'withFields');
-    scheduled.mockClear();
 
     await stub.send(promptPayload('m1'));
 

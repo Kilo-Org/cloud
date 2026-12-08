@@ -162,9 +162,10 @@ export type AlarmEntrypoint = 'SandboxControl' | 'SandboxSession';
  * carries the entrypoint and `Event.ScheduledTimeMs`, but no Durable Object
  * identity, and a canceled delivery runs no handler code, so without this line
  * a canceled delivery cannot be attributed to its object. `replacedAt` is the
- * instant the write replaced, which is the `Event.ScheduledTimeMs` of the
- * delivery that write cancels; `source` separates the constructor path from a
- * task.
+ * instant the write replaced: when that delivery is already due the runtime
+ * cancels it, and `replacedAt` equals the canceled record's scheduled instant.
+ * That match names a candidate, because the record carries no identity itself.
+ * `source` separates the constructor path from a task.
  */
 export function logAlarmSchedule(fields: {
   entrypoint: AlarmEntrypoint;

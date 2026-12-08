@@ -2,7 +2,7 @@
 
 A logpush alarm record in `cloudflare-logpush` carries the entrypoint, the outcome and `Event.ScheduledTimeMs`, but no Durable Object identity. A canceled delivery runs no handler code, so it cannot report itself either. `alarm_schedule` closes that gap: the `SandboxControl` and `SandboxSession` Durable Objects write one line each time an alarm write changes the instant, with the object name, the chosen instant and the instant the write replaced.
 
-A write replaces the pending alarm, and the runtime cancels a delivery whose alarm was replaced. So `replacedAt` is also the `Event.ScheduledTimeMs` of the delivery that write cancels. One line per instant change keeps the volume at the alarm rate: a task that recomputes the same instant writes nothing.
+A write replaces the pending alarm. When that delivery is already due, the runtime cancels it, and `replacedAt` equals the `Event.ScheduledTimeMs` of the canceled record. The match identifies a candidate object, not a confirmed one, because the record itself carries no object identity. One line per instant change keeps the volume at the alarm rate: a task that recomputes the same instant writes nothing.
 
 ## Fields
 
@@ -18,7 +18,7 @@ Limits: a delete is not recorded, and a write that keeps the instant is not reco
 
 ## Alarm writes by object
 
-Use a 15-minute range after rollout, then widen it. A high write count on one object with `source=cold_start` means each wake replaces the alarm that woke it, which cancels that delivery.
+Use a 15-minute range after rollout, then widen it. A high write count names the objects that re-arm most. `pending` counts the writes that replaced an existing instant. Only those can cancel a delivery, and only when that delivery is already due. A write count is a signal to investigate, not proof of a cancellation: confirm it with the two queries below.
 
 ```apl
 ['cloudflare-logpush']
@@ -28,50 +28,59 @@ Use a 15-minute range after rollout, then widen it. A high write count on one ob
 | mv-expand Logs
 | extend r = parse_json(tostring(Logs.Message[0]))
 | where tostring(r.diagnosticEvent) == 'alarm_schedule'
-| summarize writes=count(), firstAt=min(todatetime(r.time)), lastAt=max(todatetime(r.time))
+| summarize writes=count(), pending=countif(tolong(r.replacedAt) > 0),
+    firstAt=min(todatetime(r.time)), lastAt=max(todatetime(r.time))
     by entrypoint=tostring(r.entrypoint), objectName=tostring(r.objectName), source=tostring(r.source)
 | order by writes desc
 ```
 
-## Canceled deliveries that carry their schedule line
+## Canceled deliveries with their own matching line
 
-A write made by the wake that is then canceled stays with that record, so this is the direct attribution. Most constructor-path cancels appear here.
+A write made by the wake that is then canceled stays with that record, so this is the direct attribution. It counts the record once, also when its line repeats. It counts only a line whose `replacedAt` equals the record's `Event.ScheduledTimeMs`, because that is the instant the write replaced. The two queries do not overlap: this one needs a matching line, and the next one excludes every record that carries a line.
 
 ```apl
 ['cloudflare-logpush']
 | where ScriptName == 'cloud-agent-next' and EventType == 'alarm' and Outcome == 'canceled'
-| where array_length(Logs) > 0
-| project entrypoint=tostring(Entrypoint), Logs
+| project record=tostring(_time), entrypoint=tostring(Entrypoint),
+    instant=tolong(['Event.ScheduledTimeMs']), Logs
 | mv-expand Logs
 | extend r = parse_json(tostring(Logs.Message[0]))
 | where tostring(r.diagnosticEvent) == 'alarm_schedule'
-| summarize canceled=count() by entrypoint, objectName=tostring(r.objectName), source=tostring(r.source)
+| where tolong(r.replacedAt) == instant
+| summarize objectName=take_any(tostring(r.objectName)), source=take_any(tostring(r.source))
+    by record, entrypoint
+| summarize canceled=count() by entrypoint, objectName, source
 | order by canceled desc
 ```
 
-## Canceled deliveries without their own line
+## Canceled deliveries without a line: candidates only
 
-A write from a separate request replaces the alarm of a due delivery, and the canceled record has no log. Match it to its write by the replaced instant and the entrypoint. A match means one object wrote the instant that another delivery was waiting for.
+A canceled record that carries no `alarm_schedule` line can still be matched to a write from another request by the instant. The result is a candidate, not proof. The query keeps a match only when the instant belongs to exactly one canceled record and exactly one write for that entrypoint, so a second object that chose the same millisecond leaves the group unattributed. `candidateDeliveries` counts deliveries, not instants.
+
+A record that carries a line naming a different instant is in neither query. A high `cold_start` count alone is not a cancellation either: the write must land while that delivery is due.
 
 ```apl
-union
-    (['cloudflare-logpush']
-        | where ScriptName == 'cloud-agent-next' and EventType == 'alarm' and Outcome == 'canceled'
-        | project kind='canceled', entrypoint=tostring(Entrypoint),
-            instant=tolong(['Event.ScheduledTimeMs']), objectName='', source=''),
-    (['cloudflare-logpush']
-        | where ScriptName == 'cloud-agent-next'
-        | where tostring(Logs) has_cs 'alarm_schedule'
-        | project Logs
-        | mv-expand Logs
-        | extend r = parse_json(tostring(Logs.Message[0]))
-        | where tostring(r.diagnosticEvent) == 'alarm_schedule'
-        | project kind='schedule', entrypoint=tostring(r.entrypoint),
-            instant=tolong(r.replacedAt), objectName=tostring(r.objectName), source=tostring(r.source))
-| summarize canceled=countif(kind == 'canceled'), writes=countif(kind == 'schedule'),
+(['cloudflare-logpush']
+    | where ScriptName == 'cloud-agent-next' and EventType == 'alarm' and Outcome == 'canceled'
+    | where tostring(Logs) !has_cs 'alarm_schedule'
+    | project alarmKey=strcat(tostring(Entrypoint), '|', tostring(tolong(['Event.ScheduledTimeMs']))),
+        record=tostring(_time), entrypoint=tostring(Entrypoint))
+| join kind=inner (
+    ['cloudflare-logpush']
+    | where ScriptName == 'cloud-agent-next'
+    | where tostring(Logs) has_cs 'alarm_schedule'
+    | project Logs
+    | mv-expand Logs
+    | extend r = parse_json(tostring(Logs.Message[0]))
+    | where tostring(r.diagnosticEvent) == 'alarm_schedule'
+    | where tolong(r.replacedAt) > 0
+    | project writeKey=strcat(tostring(r.entrypoint), '|', tostring(tolong(r.replacedAt))),
+        objectName=tostring(r.objectName), source=tostring(r.source)
+) on $left.alarmKey == $right.writeKey
+| summarize records=dcount(record), objects=dcount(objectName), sources=dcount(source),
     objectName=take_any(objectName), source=take_any(source)
-    by entrypoint, instant
-| where canceled > 0 and writes > 0
-| summarize canceled=count() by objectName, source
-| order by canceled desc
+    by entrypoint, alarmKey
+| where records == 1 and objects == 1 and sources == 1
+| summarize candidateDeliveries=count() by entrypoint, objectName, source
+| order by candidateDeliveries desc
 ```

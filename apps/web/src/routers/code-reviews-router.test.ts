@@ -4696,6 +4696,7 @@ describe('personalReviewAgent.patchReviewConfig', () => {
   });
 
   it('repairs the GitLab forge binding on an enabled non-selection patch', async () => {
+    mockRepairGitLabForgeGrantEnrollment.mockClear();
     await db.insert(agent_configs).values({
       owned_by_user_id: testUser.id,
       agent_type: 'code_review',

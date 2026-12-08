@@ -26,7 +26,6 @@ import {
 } from '@kilocode/db/schema';
 import { BITBUCKET_CODE_REVIEW_SCOPES } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { reconcileWebOrganizationMemberships } from '@kilocode/web-shared/lib/uts-bff/web-membership-reconciliation';
 import { enrollSelectedGitLabProjects } from '@/lib/integrations/gitlab-service';
 import {
   gitForgeUtsConnection,
@@ -357,13 +356,6 @@ async function runBitbucketWorkspaceBackfill(input: {
         counts.deferred += 1;
         continue;
       }
-      const { pendingOrganizationIds } = await reconcileWebOrganizationMemberships(subjectUserId, [
-        organizationId,
-      ]);
-      if (pendingOrganizationIds.includes(organizationId)) {
-        counts.deferred += 1;
-        continue;
-      }
 
       const created = await migrateGitForgeGrant({
         userId: subjectUserId,
@@ -494,13 +486,6 @@ async function runBitbucketCodeReviewBackfill(input: {
         counts.deferred += 1;
         continue;
       }
-      const { pendingOrganizationIds } = await reconcileWebOrganizationMemberships(subjectUserId, [
-        organizationId,
-      ]);
-      if (pendingOrganizationIds.includes(organizationId)) {
-        counts.deferred += 1;
-        continue;
-      }
 
       const created = await migrateGitForgeGrant({
         userId: subjectUserId,
@@ -626,7 +611,6 @@ async function runGitLabBackfill(input: {
       let subjectUserId: string;
       if (personalUserId !== null) {
         owner = { type: 'user', id: personalUserId };
-        // A personal connection's own owner gives the consent; no membership to reconcile.
         subjectUserId = personalUserId;
       } else if (organizationId !== null) {
         owner = { type: 'org', id: organizationId };
@@ -638,13 +622,6 @@ async function runGitLabBackfill(input: {
           ],
         });
         if (member === null) {
-          counts.deferred += 1;
-          continue;
-        }
-        const { pendingOrganizationIds } = await reconcileWebOrganizationMemberships(member, [
-          organizationId,
-        ]);
-        if (pendingOrganizationIds.includes(organizationId)) {
           counts.deferred += 1;
           continue;
         }

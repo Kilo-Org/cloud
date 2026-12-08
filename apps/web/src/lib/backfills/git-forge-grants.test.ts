@@ -14,7 +14,6 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import type { migrateGitForgeGrant as MigrateGitForgeGrant } from '@/lib/integrations/platforms/git-forge-grants';
 import type { enrollSelectedGitLabProjects as EnrollSelectedGitLabProjects } from '@/lib/integrations/gitlab-service';
-import type { reconcileWebOrganizationMemberships as ReconcileWebOrganizationMemberships } from '@kilocode/web-shared/lib/uts-bff/web-membership-reconciliation';
 import { runGitForgeGrantsBackfill } from './git-forge-grants';
 
 const mockMigrateGitForgeGrant = jest.fn<
@@ -24,10 +23,6 @@ const mockMigrateGitForgeGrant = jest.fn<
 const mockEnrollSelectedGitLabProjects = jest.fn<
   ReturnType<typeof EnrollSelectedGitLabProjects>,
   Parameters<typeof EnrollSelectedGitLabProjects>
->();
-const mockReconcileWebOrganizationMemberships = jest.fn<
-  ReturnType<typeof ReconcileWebOrganizationMemberships>,
-  Parameters<typeof ReconcileWebOrganizationMemberships>
 >();
 const mockGitForgeUtsConnection = jest.fn(async () => ({
   environment: 'production' as const,
@@ -45,12 +40,6 @@ jest.mock('@/lib/integrations/platforms/git-forge-grants', () => ({
 jest.mock('@/lib/integrations/gitlab-service', () => ({
   enrollSelectedGitLabProjects: (...args: Parameters<typeof EnrollSelectedGitLabProjects>) =>
     mockEnrollSelectedGitLabProjects(...args),
-}));
-
-jest.mock('@kilocode/web-shared/lib/uts-bff/web-membership-reconciliation', () => ({
-  reconcileWebOrganizationMemberships: (
-    ...args: Parameters<typeof ReconcileWebOrganizationMemberships>
-  ) => mockReconcileWebOrganizationMemberships(...args),
 }));
 
 const GITHUB_USER_TOKEN_SCOPE = 'git-token-service:github-user-authorizations.read';
@@ -172,7 +161,6 @@ beforeEach(async () => {
     issuer: 'https://uts.example.test',
     sts: 'https://sts.example.test',
   });
-  mockReconcileWebOrganizationMemberships.mockResolvedValue({ pendingOrganizationIds: [] });
   jest.spyOn(console, 'error').mockImplementation(() => {});
 });
 
@@ -517,7 +505,7 @@ describe('runGitForgeGrantsBackfill — GitLab Code Reviewer', () => {
     });
   });
 
-  it('reconciles an organization subject before enrolling', async () => {
+  it('enrols an organization subject through the migration mint', async () => {
     const owner = await insertTestUser();
     const organization = await createTestOrganization('Backfill GitLab', owner.id, 0);
     await insertGitlabConfig({
@@ -536,9 +524,6 @@ describe('runGitForgeGrantsBackfill — GitLab Code Reviewer', () => {
       batchSizes: only.gitlab,
     });
 
-    expect(mockReconcileWebOrganizationMemberships).toHaveBeenCalledWith(owner.id, [
-      organization.id,
-    ]);
     expect(mockMigrateGitForgeGrant).toHaveBeenCalledWith({
       userId: owner.id,
       scopes: [GITLAB_CREDENTIALS_READ_SCOPE],

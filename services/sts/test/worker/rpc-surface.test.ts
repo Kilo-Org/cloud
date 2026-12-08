@@ -116,7 +116,7 @@ const surfaces: Record<string, Surface> = {
   // No binding to it in this pool; test/runtime calls its former `mintAuthority` over one.
   SecretsBroker: {
     prototype: SecretsBroker.prototype,
-    rpc: ['getBundle', 'mintTokens'],
+    rpc: ['getBundle', 'mintTokens', 'secretCrudChallenge'],
     stub: null,
     internal: [],
   },

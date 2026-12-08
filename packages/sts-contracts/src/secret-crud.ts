@@ -191,6 +191,8 @@ export const SecretCrudListRequestsRequestSchema = z.strictObject({
 });
 export const SecretCrudApprovalChallengeRequestSchema = z.strictObject({
   requestId: z.uuid(),
+  /** The decision the approver is about to confirm on the UTS origin; STS records it with the challenge. */
+  decision: z.enum(['approve', 'reject']),
 });
 export const SecretCrudApproveRequestSchema = z.strictObject({
   requestId: z.uuid(),
@@ -253,6 +255,8 @@ export const SECRET_CRUD_REFUSAL_REASONS = [
   'not_requester',
   'operation_mismatch',
   'already_executing',
+  'delete_in_progress',
+  'historical_index_warming_up',
   'slot_expired',
   'slot_consumed',
   'slot_invalid',
@@ -310,3 +314,27 @@ export function secretCrudResultHttpStatus(result: SecretCrudResult): 200 | 400 
       return 503;
   }
 }
+
+/**
+ * The UTS→STS broker lookup behind the UTS-origin confirmation page: UTS presents the
+ * challenge nonce's SHA-256 hex and STS answers the canonical change straight from the
+ * approval ledger, or null. The web BFF never supplies these fields.
+ */
+export const SecretCrudChallengeLookupRequestSchema = z.strictObject({
+  requestId: z.uuid(),
+  nonceHash: z.string().regex(/^[0-9a-f]{64}$/),
+});
+export type SecretCrudChallengeLookupRequest = z.infer<
+  typeof SecretCrudChallengeLookupRequestSchema
+>;
+export const SecretCrudChallengeLookupResultSchema = z.nullable(
+  z.strictObject({
+    decision: z.enum(['approve', 'reject']),
+    operation: SecretChangeOperationSchema,
+    environment: z.literal('production'),
+    folder: SecretFolderSchema,
+    key: SecretKeySchema,
+    approverSub: z.string().min(1),
+  })
+);
+export type SecretCrudChallengeLookupResult = z.infer<typeof SecretCrudChallengeLookupResultSchema>;

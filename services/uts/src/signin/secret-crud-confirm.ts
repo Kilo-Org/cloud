@@ -1,4 +1,9 @@
-import { STS_SECRET_CRUD_APPROVE_SCOPE, resourceOriginOf } from '@kilocode/uts-contracts';
+import {
+  SecretCrudChallengeLookupResultSchema,
+  type SecretCrudChallengeLookupRequest,
+  type SecretCrudChallengeLookupResult,
+} from '@kilocode/sts-contracts';
+import { resourceOriginOf } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { jsonResponse } from '../responses';
 import type { SignInDeps } from './deps';
@@ -16,35 +21,59 @@ import { base64url, randomCredential, sha256 } from '../token/credentials';
 
 /**
  * The UTS-origin secret-CRUD approval confirmation (STS Step 14). The operator arrives
- * from `/admin/secrets` with the STS-issued challenge nonce in the query; this page — on
- * the UTS origin, under the operator's `__Host-` UTS browser session, outside `apps/web`
- * entirely — displays the exact decision, request and target, runs a live WebAuthn
- * passkey ceremony bound to a stored single-use confirmation record, and redirects back
- * with a single-use confirmation code. Only redeeming that code at the browser-session
- * mint can produce the `sts:secret-crud.approve` token, and its `decision_binding` claim
- * is taken from the consumed record, never from caller-supplied fields.
+ * from `/admin/secrets` with only the STS-issued challenge nonce (and request id) in the
+ * query; everything the page displays — decision, operation, environment, folder, key —
+ * is then read back from STS's approval ledger over the `STS` broker binding, straight
+ * from `SecretCrudDO`. No field the web BFF supplies can alter what is confirmed. This
+ * page — on the UTS origin, under the operator's `__Host-` UTS browser session, outside
+ * `apps/web` entirely — runs a live WebAuthn passkey ceremony bound to a stored
+ * single-use confirmation record (bound to those same canonical fields), and returns a
+ * single-use confirmation code in the redirect URL's fragment, which browsers never
+ * send to any server. Only redeeming that code at the browser-session mint can produce
+ * the `sts:secret-crud.approve` token, and its `decision_binding` claim is taken from
+ * the consumed record, never from caller-supplied fields.
  */
+
+/** The broker surface this page needs from the `STS` binding (caller `uts`). */
+export type SecretCrudChallengeBinding = {
+  secretCrudChallenge(
+    request: SecretCrudChallengeLookupRequest
+  ): Promise<SecretCrudChallengeLookupResult>;
+};
+
+/** Adapts the optional broker binding to the sign-in deps lookup; absent binding = no answer. */
+export function secretCrudChallengeLookup(
+  binding: Partial<SecretCrudChallengeBinding> | undefined
+): SignInDeps['secretCrudChallenge'] {
+  return async request => {
+    if (binding === undefined || typeof binding.secretCrudChallenge !== 'function') return null;
+    try {
+      const parsed = SecretCrudChallengeLookupResultSchema.safeParse(
+        await binding.secretCrudChallenge(request)
+      );
+      return parsed.success ? parsed.data : null;
+    } catch {
+      return null;
+    }
+  };
+}
 
 const MAX_BODY_BYTES = 16 * 1024;
 const CEREMONY_TIMEOUT_MS = 5 * 60 * 1000;
 
-const BindingSchema = z.strictObject({
-  action: z.enum(['secret_crud_approve', 'secret_crud_reject']),
+const ChallengeRefSchema = z.strictObject({
   requestId: z.uuid(),
   nonce: z.string().min(32).max(128),
-  target: z.string().min(1).max(300),
 });
-type Binding = z.output<typeof BindingSchema>;
+type ChallengeRef = z.output<typeof ChallengeRefSchema>;
 
-const StartSchema = BindingSchema;
-const FinishSchema = BindingSchema.extend({ response: AuthenticationResponseSchema });
+const StartSchema = ChallengeRefSchema;
+const FinishSchema = ChallengeRefSchema.extend({ response: AuthenticationResponseSchema });
 
-function bindingOf(url: URL): Binding | null {
-  const parsed = BindingSchema.safeParse({
-    action: url.searchParams.get('action'),
+function challengeRefOf(url: URL): ChallengeRef | null {
+  const parsed = ChallengeRefSchema.safeParse({
     requestId: url.searchParams.get('request_id'),
     nonce: url.searchParams.get('nonce'),
-    target: url.searchParams.get('target'),
   });
   return parsed.success ? parsed.data : null;
 }
@@ -54,49 +83,74 @@ async function sessionHashOf(request: Request): Promise<Uint8Array | null> {
   return value === null ? null : await sha256(value);
 }
 
+function hexOf(bytes: Uint8Array): string {
+  return [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+async function canonicalOf(
+  deps: SignInDeps,
+  ref: ChallengeRef
+): Promise<Exclude<SecretCrudChallengeLookupResult, null> | null> {
+  if (deps.secretCrudChallenge === undefined) return null;
+  return deps.secretCrudChallenge({
+    requestId: ref.requestId,
+    nonceHash: hexOf(await sha256(ref.nonce)),
+  });
+}
+
 async function newChallenge(): Promise<{ value: Uint8Array<ArrayBuffer>; hash: Uint8Array }> {
   const value = crypto.getRandomValues(new Uint8Array(32));
   return { value, hash: await sha256(base64url(value)) };
 }
 
-function webReturnUrl(deps: SignInDeps, code: string, binding: Binding): string {
+function webReturnUrl(
+  deps: SignInDeps,
+  code: string,
+  confirmed: { requestId: string; action: string }
+): string {
   const origin = resourceOriginOf(deps.config.environment, 'kilo-api');
   const base = origin === null ? '' : `${origin}/admin/secrets`;
-  const query = new URLSearchParams({
+  // Fragment, never query: the browser strips it from every request, so the single-use
+  // code reaches no server, proxy or platform log on the way back.
+  const fragment = new URLSearchParams({
     confirm_code: code,
-    request_id: binding.requestId,
-    decision: binding.action === 'secret_crud_approve' ? 'approve' : 'reject',
+    request_id: confirmed.requestId,
+    decision: confirmed.action === 'secret_crud_approve' ? 'approve' : 'reject',
   });
-  return `${base}?${query.toString()}`;
+  return `${base}#${fragment.toString()}`;
 }
+
+const INVALID_LINK =
+  '<p>This confirmation link is invalid or has expired. Start the approval again from the admin page.</p>';
 
 export async function handleSecretCrudConfirmPage(
   request: Request,
   deps: SignInDeps
 ): Promise<Response> {
   const url = new URL(request.url);
-  const binding = bindingOf(url);
-  if (binding === null) {
-    return page(
-      'Confirm secret change',
-      'message',
-      '<p>This confirmation link is incomplete.</p>',
-      400
-    );
+  const ref = challengeRefOf(url);
+  if (ref === null) {
+    return page('Confirm secret change', 'message', INVALID_LINK, 400);
   }
   const session = await requestSession(request, deps);
   if (session === null) {
     return signInPage(signInChoices(deps.methods, request, `${url.pathname}${url.search}`));
   }
-  const decision = binding.action === 'secret_crud_approve' ? 'APPROVE' : 'REJECT';
+  const canonical = await canonicalOf(deps, ref);
+  if (canonical === null || canonical.approverSub !== session.accountId) {
+    return page('Confirm secret change', 'message', INVALID_LINK, 400);
+  }
   const body = `<p>You are confirming a production secret change decision.</p>
 <dl>
-<dt>Decision</dt><dd><strong>${escapeHtml(decision)}</strong></dd>
-<dt>Target</dt><dd><code>${escapeHtml(binding.target)}</code></dd>
-<dt>Request</dt><dd><code>${escapeHtml(binding.requestId)}</code></dd>
-<dt>Nonce</dt><dd><code>${escapeHtml(binding.nonce)}</code></dd>
+<dt>Decision</dt><dd><strong>${escapeHtml(canonical.decision.toUpperCase())}</strong></dd>
+<dt>Operation</dt><dd><strong>${escapeHtml(canonical.operation.toUpperCase())}</strong></dd>
+<dt>Environment</dt><dd><code>${escapeHtml(canonical.environment)}</code></dd>
+<dt>Folder</dt><dd><code>${escapeHtml(canonical.folder)}</code></dd>
+<dt>Key</dt><dd><code>${escapeHtml(canonical.key)}</code></dd>
+<dt>Request</dt><dd><code>${escapeHtml(ref.requestId)}</code></dd>
+<dt>Nonce</dt><dd><code>${escapeHtml(ref.nonce)}</code></dd>
 </dl>
-<div id="secret-crud-confirm" data-action="${escapeHtml(binding.action)}" data-request-id="${escapeHtml(binding.requestId)}" data-nonce="${escapeHtml(binding.nonce)}" data-target="${escapeHtml(binding.target)}"></div>
+<div id="secret-crud-confirm" data-request-id="${escapeHtml(ref.requestId)}" data-nonce="${escapeHtml(ref.nonce)}"></div>
 <button type="button" id="secret-crud-confirm-button" data-passkey>Confirm with passkey</button>`;
   return page('Confirm secret change', 'secret-crud-confirm', body, 200);
 }
@@ -107,17 +161,27 @@ export async function handleSecretCrudConfirmStart(
 ): Promise<Response> {
   const body = await readSameOriginJson(request, StartSchema, MAX_BODY_BYTES);
   if (body instanceof Response) return body;
+  const session = await requestSession(request, deps);
   const sessionTokenHash = await sessionHashOf(request);
-  if (sessionTokenHash === null) return jsonResponse({ error: 'no_session' }, 401);
+  if (session === null || sessionTokenHash === null) {
+    return jsonResponse({ error: 'no_session' }, 401);
+  }
+  // The record is bound to the canonical change STS recorded for this nonce — and only
+  // for the approver that challenge was issued to.
+  const canonical = await canonicalOf(deps, body);
+  if (canonical === null) return jsonResponse({ error: 'unknown_challenge' }, 400);
+  if (canonical.approverSub !== session.accountId) {
+    return jsonResponse({ error: 'wrong_account' }, 403);
+  }
   const { rpId } = deps.config.relyingParty;
   const challenge = await newChallenge();
   const created = await deps.signIn(async store => {
     const confirmation = await store.createSecretCrudConfirmation({
       sessionTokenHash,
-      action: body.action,
+      action: canonical.decision === 'approve' ? 'secret_crud_approve' : 'secret_crud_reject',
       requestId: body.requestId,
       nonce: body.nonce,
-      target: body.target,
+      target: `${canonical.folder}/${canonical.key}`,
       challengeHash: challenge.hash,
     });
     if (confirmation.outcome !== 'created') {
@@ -162,7 +226,9 @@ export async function handleSecretCrudConfirmFinish(
   const pending = await deps.signIn(store =>
     store.readSecretCrudConfirmation({ sessionTokenHash, challengeHash: challenge.hash })
   );
-  if (pending === null) return jsonResponse({ error: 'unknown_challenge' }, 400);
+  if (pending === null || pending.requestId !== body.requestId || pending.nonce !== body.nonce) {
+    return jsonResponse({ error: 'unknown_challenge' }, 400);
+  }
   const outcome = await deps.signIn(async store => {
     const local = await store.readAssertion({
       ceremony: 'step_up',
@@ -211,7 +277,13 @@ export async function handleSecretCrudConfirmFinish(
     return jsonResponse({ error: outcome }, outcome === 'no_session' ? 401 : 400);
   }
   return jsonResponse(
-    { outcome: 'confirmed', redirect_to: webReturnUrl(deps, outcome.code, body) },
+    {
+      outcome: 'confirmed',
+      redirect_to: webReturnUrl(deps, outcome.code, {
+        requestId: pending.requestId,
+        action: pending.action,
+      }),
+    },
     200
   );
 }

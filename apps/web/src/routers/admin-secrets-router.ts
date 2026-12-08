@@ -165,12 +165,12 @@ export const adminSecretsRouter = createTRPCRouter({
       z.strictObject({
         requestId: z.uuid(),
         decision: z.enum(['approve', 'reject']),
-        target: z.string().min(1).max(300),
       })
     )
     .mutation(async ({ input }) => {
       const result = await call(STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH, {
         requestId: input.requestId,
+        decision: input.decision,
       });
       if (result.status !== 'ok' || result.approvalNonce === undefined) {
         throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'unavailable' });
@@ -178,10 +178,8 @@ export const adminSecretsRouter = createTRPCRouter({
       return {
         approvalNonce: result.approvalNonce,
         confirmUrl: utsConfirmUrl({
-          action: input.decision === 'approve' ? 'secret_crud_approve' : 'secret_crud_reject',
           requestId: input.requestId,
           nonce: result.approvalNonce,
-          target: input.target,
         }),
       };
     }),

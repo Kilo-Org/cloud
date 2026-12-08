@@ -1,3 +1,4 @@
+import type { SecretCrudChallengeLookupResult } from '@kilocode/sts-contracts';
 import { UTS_SECRET_CRUD_CONFIRM_PATH } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 import {
@@ -11,7 +12,16 @@ import { ORIGIN, fakeSignIn } from './signin-support';
 const COOKIE = randomCredential();
 const REQUEST_ID = '11111111-1111-4111-8111-111111111111';
 const NONCE = 'n'.repeat(43);
-const QUERY = `action=secret_crud_approve&request_id=${REQUEST_ID}&nonce=${NONCE}&target=%2Fworkloads%2Fweb%2FAPP_SECRET`;
+const QUERY = `request_id=${REQUEST_ID}&nonce=${NONCE}`;
+
+const CANONICAL: Exclude<SecretCrudChallengeLookupResult, null> = {
+  decision: 'approve',
+  operation: 'update',
+  environment: 'production',
+  folder: '/workloads/web',
+  key: 'APP_SECRET',
+  approverSub: 'oauth/runtime-user',
+};
 
 function session(): BrowserSession {
   return {
@@ -23,10 +33,12 @@ function session(): BrowserSession {
 }
 
 describe('secret-crud confirmation page and start', () => {
-  it('shows the exact decision, target and nonce to a signed-in operator', async () => {
+  it('shows the canonical STS change (never query-supplied fields) to its approver', async () => {
     const { deps } = fakeSignIn({ readSession: async () => session() });
+    deps.secretCrudChallenge = async () => CANONICAL;
+    // A tampered extra query field must not influence what renders.
     const response = await handleSecretCrudConfirmPage(
-      new Request(`${ORIGIN}${UTS_SECRET_CRUD_CONFIRM_PATH}?${QUERY}`, {
+      new Request(`${ORIGIN}${UTS_SECRET_CRUD_CONFIRM_PATH}?${QUERY}&target=%2Fevil%2FPWN`, {
         headers: { Cookie: `__Host-uts_session=${COOKIE}` },
       }),
       deps
@@ -34,16 +46,21 @@ describe('secret-crud confirmation page and start', () => {
     expect(response.status).toBe(200);
     const html = await response.text();
     expect(html).toContain('APPROVE');
-    expect(html).toContain('/workloads/web/APP_SECRET');
+    expect(html).toContain('UPDATE');
+    expect(html).toContain('production');
+    expect(html).toContain('/workloads/web');
+    expect(html).toContain('APP_SECRET');
     expect(html).toContain(REQUEST_ID);
     expect(html).toContain(NONCE);
+    expect(html).not.toContain('PWN');
     expect(html).toContain('secret-crud-confirm-button');
   });
 
-  it('refuses an incomplete confirmation link', async () => {
+  it('refuses when STS has no live challenge for the nonce', async () => {
     const { deps } = fakeSignIn({ readSession: async () => session() });
+    deps.secretCrudChallenge = async () => null;
     const response = await handleSecretCrudConfirmPage(
-      new Request(`${ORIGIN}${UTS_SECRET_CRUD_CONFIRM_PATH}?action=secret_crud_approve`, {
+      new Request(`${ORIGIN}${UTS_SECRET_CRUD_CONFIRM_PATH}?${QUERY}`, {
         headers: { Cookie: `__Host-uts_session=${COOKIE}` },
       }),
       deps
@@ -51,8 +68,20 @@ describe('secret-crud confirmation page and start', () => {
     expect(response.status).toBe(400);
   });
 
-  it('start records the confirmation and a step-up challenge for the session', async () => {
+  it('refuses an incomplete confirmation link', async () => {
+    const { deps } = fakeSignIn({ readSession: async () => session() });
+    const response = await handleSecretCrudConfirmPage(
+      new Request(`${ORIGIN}${UTS_SECRET_CRUD_CONFIRM_PATH}?request_id=${REQUEST_ID}`, {
+        headers: { Cookie: `__Host-uts_session=${COOKIE}` },
+      }),
+      deps
+    );
+    expect(response.status).toBe(400);
+  });
+
+  it('start binds the confirmation to the canonical action and target', async () => {
     const { deps, calls } = fakeSignIn({
+      readSession: async () => session(),
       createSecretCrudConfirmation: async () => ({ outcome: 'created' }),
       createChallenge: async () => ({
         outcome: 'created',
@@ -60,6 +89,7 @@ describe('secret-crud confirmation page and start', () => {
         passkeys: [{ credentialId: new Uint8Array([1, 2, 3]), transports: ['internal'] }],
       }),
     });
+    deps.secretCrudChallenge = async () => CANONICAL;
     const response = await handleSecretCrudConfirmStart(
       new Request(`${ORIGIN}/confirm/secret-crud/start`, {
         method: 'POST',
@@ -68,28 +98,39 @@ describe('secret-crud confirmation page and start', () => {
           Origin: ORIGIN,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-          action: 'secret_crud_approve',
-          requestId: REQUEST_ID,
-          nonce: NONCE,
-          target: '/workloads/web/APP_SECRET',
-        }),
+        body: JSON.stringify({ requestId: REQUEST_ID, nonce: NONCE }),
       }),
       deps
     );
     expect(response.status).toBe(200);
     const body = (await response.json()) as { options: { challenge: string } };
     expect(typeof body.options.challenge).toBe('string');
-    expect(calls.map(call => call.method)).toEqual([
-      'createSecretCrudConfirmation',
-      'createChallenge',
-    ]);
-    expect(calls[0].input[0]).toMatchObject({
+    const created = calls.find(call => call.method === 'createSecretCrudConfirmation');
+    expect(created?.input[0]).toMatchObject({
       action: 'secret_crud_approve',
       requestId: REQUEST_ID,
       nonce: NONCE,
       target: '/workloads/web/APP_SECRET',
     });
+  });
+
+  it('start refuses a session that is not the challenge approver', async () => {
+    const { deps, calls } = fakeSignIn({ readSession: async () => session() });
+    deps.secretCrudChallenge = async () => ({ ...CANONICAL, approverSub: 'oauth/someone-else' });
+    const response = await handleSecretCrudConfirmStart(
+      new Request(`${ORIGIN}/confirm/secret-crud/start`, {
+        method: 'POST',
+        headers: {
+          Cookie: `__Host-uts_session=${COOKIE}`,
+          Origin: ORIGIN,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ requestId: REQUEST_ID, nonce: NONCE }),
+      }),
+      deps
+    );
+    expect(response.status).toBe(403);
+    expect(calls.map(call => call.method)).not.toContain('createSecretCrudConfirmation');
   });
 
   it('start without a session cookie is refused before any store call', async () => {
@@ -98,12 +139,7 @@ describe('secret-crud confirmation page and start', () => {
       new Request(`${ORIGIN}/confirm/secret-crud/start`, {
         method: 'POST',
         headers: { Origin: ORIGIN, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'secret_crud_approve',
-          requestId: REQUEST_ID,
-          nonce: NONCE,
-          target: '/workloads/web/APP_SECRET',
-        }),
+        body: JSON.stringify({ requestId: REQUEST_ID, nonce: NONCE }),
       }),
       deps
     );

@@ -16,19 +16,14 @@ import { UTS_ENDPOINTS, UTS_SECRET_CRUD_CONFIRM_PATH } from '@kilocode/uts-contr
  * leaves the web origin, confirms with a passkey on the UTS origin, and returns to
  * `/admin/secrets` with the single-use confirmation code.
  */
-export function utsConfirmUrl(binding: {
-  action: 'secret_crud_approve' | 'secret_crud_reject';
-  requestId: string;
-  nonce: string;
-  target: string;
-}): string {
+export function utsConfirmUrl(binding: { requestId: string; nonce: string }): string {
   const issuer =
     localStsIssuer() === null ? UTS_ENDPOINTS.production.issuer : UTS_ENDPOINTS.development.issuer;
+  // Only the challenge reference crosses: UTS reads the canonical change (decision,
+  // operation, folder, key) back from STS itself, so nothing here can alter it.
   const query = new URLSearchParams({
-    action: binding.action,
     request_id: binding.requestId,
     nonce: binding.nonce,
-    target: binding.target,
   });
   return `${issuer}${UTS_SECRET_CRUD_CONFIRM_PATH}?${query.toString()}`;
 }

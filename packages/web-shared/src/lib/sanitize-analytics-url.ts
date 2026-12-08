@@ -1,4 +1,11 @@
-export const SENSITIVE_QUERY_PARAMS = new Set(['callbackurl', 'code', 'email', 'state', 'token']);
+export const SENSITIVE_QUERY_PARAMS = new Set([
+  'callbackurl',
+  'code',
+  'confirm_code',
+  'email',
+  'state',
+  'token',
+]);
 export const SENSITIVE_PATHS = new Set(['/auth/verify-magic-link']);
 /**
  * Query params whose value is itself a path with a query. Sign-in keeps the

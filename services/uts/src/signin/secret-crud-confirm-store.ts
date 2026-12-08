@@ -88,11 +88,16 @@ export async function completeSecretCrudConfirmation(
 export async function readSecretCrudConfirmation(
   tx: UtsDb,
   input: { sessionTokenHash: Uint8Array; challengeHash: Uint8Array }
-): Promise<{ id: string } | null> {
+): Promise<{ id: string; action: string; requestId: string; nonce: string } | null> {
   const live = await liveBrowserSession(tx, input.sessionTokenHash);
   if (!live) return null;
   const [row] = await tx
-    .select({ id: secretCrudConfirmations.id })
+    .select({
+      id: secretCrudConfirmations.id,
+      action: secretCrudConfirmations.action,
+      requestId: secretCrudConfirmations.requestId,
+      nonce: secretCrudConfirmations.nonce,
+    })
     .from(secretCrudConfirmations)
     .where(
       and(

@@ -669,7 +669,9 @@ export const secretCrudConfirmations = uts.table(
     target: text('target').notNull(),
     challengeHash: sha256('challenge_hash').notNull(),
     confirmationCodeHash: sha256('confirmation_code_hash'),
-    status: text('status').notNull().default('pending'),
+    status: text('status')
+      .notNull()
+      .default(sql`'pending'::text`),
     createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' })
       .notNull()
       .defaultNow(),
@@ -692,11 +694,11 @@ export const secretCrudConfirmations = uts.table(
     }).onDelete('cascade'),
     check(
       'secret_crud_confirmations_action_shape',
-      sql`(action IN ('secret_crud_approve', 'secret_crud_reject'))`
+      sql`(action = ANY (ARRAY['secret_crud_approve'::text, 'secret_crud_reject'::text]))`
     ),
     check(
       'secret_crud_confirmations_status_shape',
-      sql`(((status = 'pending') AND (confirmation_code_hash IS NULL) AND (consumed_at IS NULL)) OR ((status = 'confirmed') AND (confirmation_code_hash IS NOT NULL) AND (consumed_at IS NULL)) OR ((status = 'redeemed') AND (confirmation_code_hash IS NOT NULL) AND (consumed_at IS NOT NULL)))`
+      sql`(((status = 'pending'::text) AND (confirmation_code_hash IS NULL) AND (consumed_at IS NULL)) OR ((status = 'confirmed'::text) AND (confirmation_code_hash IS NOT NULL) AND (consumed_at IS NULL)) OR ((status = 'redeemed'::text) AND (confirmation_code_hash IS NOT NULL) AND (consumed_at IS NOT NULL)))`
     ),
     check(
       'secret_crud_confirmations_lifetime',

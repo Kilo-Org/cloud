@@ -1,5 +1,5 @@
 {
-  "id": "10899418-03ee-4a46-b083-828c36c84485",
+  "id": "8cc79e25-1cd2-436c-912b-eeb58f617106",
   "prevId": "c5f3c458-9f6a-4d31-87aa-07a8257c2e68",
   "version": "7",
   "dialect": "postgresql",
@@ -5843,7 +5843,7 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true,
-          "default": "'pending'"
+          "default": "'pending'::text"
         },
         "created_at": {
           "name": "created_at",
@@ -5933,11 +5933,11 @@
       "checkConstraints": {
         "secret_crud_confirmations_action_shape": {
           "name": "secret_crud_confirmations_action_shape",
-          "value": "(action IN ('secret_crud_approve', 'secret_crud_reject'))"
+          "value": "(action = ANY (ARRAY['secret_crud_approve'::text, 'secret_crud_reject'::text]))"
         },
         "secret_crud_confirmations_status_shape": {
           "name": "secret_crud_confirmations_status_shape",
-          "value": "(((status = 'pending') AND (confirmation_code_hash IS NULL) AND (consumed_at IS NULL)) OR ((status = 'confirmed') AND (confirmation_code_hash IS NOT NULL) AND (consumed_at IS NULL)) OR ((status = 'redeemed') AND (confirmation_code_hash IS NOT NULL) AND (consumed_at IS NOT NULL)))"
+          "value": "(((status = 'pending'::text) AND (confirmation_code_hash IS NULL) AND (consumed_at IS NULL)) OR ((status = 'confirmed'::text) AND (confirmation_code_hash IS NOT NULL) AND (consumed_at IS NULL)) OR ((status = 'redeemed'::text) AND (confirmation_code_hash IS NOT NULL) AND (consumed_at IS NOT NULL)))"
         },
         "secret_crud_confirmations_lifetime": {
           "name": "secret_crud_confirmations_lifetime",

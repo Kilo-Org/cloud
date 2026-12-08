@@ -310,7 +310,7 @@ export type SignInStore = {
   readSecretCrudConfirmation(input: {
     sessionTokenHash: Uint8Array;
     challengeHash: Uint8Array;
-  }): Promise<{ id: string } | null>;
+  }): Promise<{ id: string; action: string; requestId: string; nonce: string } | null>;
   completeSecretCrudConfirmation(input: {
     sessionTokenHash: Uint8Array;
     challengeHash: Uint8Array;

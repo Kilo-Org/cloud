@@ -59,6 +59,7 @@ import { messagePage, passkeysPage, signInPage, unavailablePage } from '../signi
 import { handlePasskeyOptions, handlePasskeyVerify } from '../signin/passkey/ceremonies';
 import {
   handleSecretCrudConfirmFinish,
+  secretCrudChallengeLookup,
   handleSecretCrudConfirmPage,
   handleSecretCrudConfirmStart,
 } from '../signin/secret-crud-confirm';
@@ -209,6 +210,7 @@ export function oauthService(
     const signIn: SignInDeps = {
       config,
       signIn: signInStore,
+      secretCrudChallenge: secretCrudChallengeLookup(env.STS),
       methods: {
         config,
         settings,

@@ -42,6 +42,27 @@ export function deleteGateApl(folder: string, key: string): string {
   ].join(' ');
 }
 
+/**
+ * The audit-relay's R2-only fallback signals for this deployment's bundle streams, in
+ * the relay's Worker logs (cloudflare-logpush, same parsed shape as its README queries):
+ * a batch the queue gave up on after R2 retention (`dead_letter_axiom_owed`), an aged
+ * sequence hole, or the hole check itself failing. Any of them in the window means part
+ * of the 720 h history may exist only in R2, so "zero reads in Axiom" proves nothing.
+ */
+export function relaySignalsApl(stsEnvironment: string): string {
+  return [
+    `['cloudflare-logpush']`,
+    `| where _time > ago(720h)`,
+    `| where ScriptName == 'audit-relay'`,
+    `| project Logs`,
+    `| mv-expand Logs`,
+    `| extend event = parse_json(tostring(Logs.Message[0]))`,
+    `| where tostring(event.event) in ('audit_relay.dead_letter_axiom_owed', 'audit_relay.sequence_hole', 'audit_relay.hole_check_failed')`,
+    `| where tostring(event.stream) startswith 'sts:${stsEnvironment}:bundle:'`,
+    `| summarize signals = count()`,
+  ].join(' ');
+}
+
 export function watermarkApl(stsEnvironment: string): string {
   return [
     `['kilo-audit']`,
@@ -76,6 +97,14 @@ export function readsFromAxiomResponse(body: unknown): number | null {
   return typeof reads === 'number' && Number.isFinite(reads) && reads >= 0 ? reads : null;
 }
 
+/** The one explicit `signals` aggregate, or null when the answer does not carry exactly it. */
+export function signalsFromAxiomResponse(body: unknown): number | null {
+  const rows = tabularRows(body);
+  if (rows === null || rows.length !== 1) return null;
+  const signals = rows[0].signals;
+  return typeof signals === 'number' && Number.isFinite(signals) && signals >= 0 ? signals : null;
+}
+
 /** The latest ingested audit event time in epoch ms, or null when not provable. */
 export function watermarkFromAxiomResponse(body: unknown): number | null {
   const rows = tabularRows(body);
@@ -91,8 +120,11 @@ async function aplQuery(
   token: string,
   apl: string,
   window: { start: string; end: string },
-  fetcher: typeof fetch
+  fetcher: typeof fetch,
+  deadlineMs?: number
 ): Promise<unknown> {
+  const remainingMs = deadlineMs === undefined ? Number.POSITIVE_INFINITY : deadlineMs - Date.now();
+  if (remainingMs <= 0) throw new Error('axiom query deadline exceeded');
   const response = await fetcher(`${endpoint}?format=tabular`, {
     method: 'POST',
     headers: {
@@ -100,7 +132,7 @@ async function aplQuery(
       'content-type': 'application/json',
     },
     body: JSON.stringify({ apl, startTime: window.start, endTime: window.end }),
-    signal: AbortSignal.timeout(8_000),
+    signal: AbortSignal.timeout(Math.min(8_000, remainingMs)),
   });
   if (!response.ok) throw new Error('axiom query failed');
   return response.json();
@@ -114,6 +146,8 @@ export async function checkAxiomZeroReads(params: {
   stsEnvironment: string;
   fetcher?: typeof fetch;
   now?: number;
+  /** The delete gate's shared end-to-end deadline; every query here obeys what remains of it. */
+  deadlineMs?: number;
 }): Promise<AxiomDeleteGateResult> {
   if (params.token === null) return { ok: false, reason: 'axiom_unavailable' };
   const fetcher = params.fetcher ?? fetch;
@@ -124,24 +158,48 @@ export async function checkAxiomZeroReads(params: {
   };
   let reads: number | null;
   let watermark: number | null;
+  let signals: number | null;
   try {
-    const [readsBody, watermarkBody] = await Promise.all([
+    const [readsBody, watermarkBody, signalsBody] = await Promise.all([
       aplQuery(
         params.endpoint,
         params.token,
         deleteGateApl(params.folder, params.key),
         window,
-        fetcher
+        fetcher,
+        params.deadlineMs
       ),
-      aplQuery(params.endpoint, params.token, watermarkApl(params.stsEnvironment), window, fetcher),
+      aplQuery(
+        params.endpoint,
+        params.token,
+        watermarkApl(params.stsEnvironment),
+        window,
+        fetcher,
+        params.deadlineMs
+      ),
+      aplQuery(
+        params.endpoint,
+        params.token,
+        relaySignalsApl(params.stsEnvironment),
+        window,
+        fetcher,
+        params.deadlineMs
+      ),
     ]);
     reads = readsFromAxiomResponse(readsBody);
     watermark = watermarkFromAxiomResponse(watermarkBody);
+    signals = signalsFromAxiomResponse(signalsBody);
   } catch {
     return { ok: false, reason: 'axiom_unavailable' };
   }
-  if (reads === null || watermark === null) return { ok: false, reason: 'axiom_unavailable' };
+  if (reads === null || watermark === null || signals === null) {
+    return { ok: false, reason: 'axiom_unavailable' };
+  }
   if (now - watermark > FRESH_WATERMARK_MS) return { ok: false, reason: 'axiom_unavailable' };
   if (reads > 0) return { ok: false, reason: 'recent_reads_in_axiom', reads };
+  // Any R2-only fallback in the window: the missing deliveries are in the archive, not
+  // in Axiom, so zero reads here cannot prove the key is dead. Fail closed; an operator
+  // verifies the archive before this delete can proceed.
+  if (signals > 0) return { ok: false, reason: 'axiom_unavailable' };
   return { ok: true, reads: 0, watermarkMs: watermark };
 }

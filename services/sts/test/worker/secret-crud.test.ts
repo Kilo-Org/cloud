@@ -3,6 +3,7 @@ import {
   SECRET_CRUD_PATHS,
   STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
   STS_SECRET_CRUD_APPROVE_PATH,
+  STS_SECRET_CRUD_DEV_WRITE_PATH,
   STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
   STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
   STS_SECRET_CRUD_LIST_METADATA_PATH,
@@ -12,6 +13,7 @@ import {
 } from '@kilocode/sts-contracts';
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from 'jose';
 import { describe, expect, it, vi } from 'vitest';
+import { SecretsBroker } from '../../src/broker';
 import { FolderCopySchema } from '../../src/bundle/resolve';
 import { getSecretCrudStub } from '../../src/dos/stubs';
 import type { CrudEntry, ManagerEntry } from '../../src/infisical/client';
@@ -27,6 +29,7 @@ import {
   checkZeroPolicyRefs,
   duplicateOfShared,
   readerWorkloads,
+  sha256Hex,
   valueReferencesSecret,
 } from '../../src/secret-crud/gates';
 import { serveSecretCrud, type SecretCrudDeps } from '../../src/secret-crud/serve';
@@ -436,16 +439,19 @@ describe('axiom delete gate', () => {
       tables: [{ name: '0', fields: [{ name: field }], columns: [[value]] }],
     });
   const fetcherFor =
-    (reads: number, latestMs: number) => async (_url: string, init?: RequestInit) => {
+    (reads: number, latestMs: number, signals = 0) =>
+    async (_url: string, init?: RequestInit) => {
       const parsedBody: unknown = JSON.parse(typeof init?.body === 'string' ? init.body : '{}');
       const apl =
         typeof parsedBody === 'object' && parsedBody !== null && 'apl' in parsedBody
           ? String(parsedBody.apl)
           : '';
       return new Response(
-        apl.includes('summarize reads')
-          ? tabular('reads', reads)
-          : tabular('latest', new Date(latestMs).toISOString()),
+        apl.includes('summarize signals')
+          ? tabular('signals', signals)
+          : apl.includes('summarize reads')
+            ? tabular('reads', reads)
+            : tabular('latest', new Date(latestMs).toISOString()),
         { status: 200 }
       );
     };
@@ -496,6 +502,19 @@ describe('axiom delete gate', () => {
         now: NOW,
       })
     ).resolves.toEqual({ ok: false, reason: 'recent_reads_in_axiom', reads: 2 });
+    // Any audit-relay R2-only fallback signal in the window fails closed at zero reads:
+    // the missing deliveries are in the archive, not in Axiom.
+    await expect(
+      checkAxiomZeroReads({
+        endpoint: 'https://axiom.test/v1/query/_apl',
+        token: 't',
+        folder: '/shared',
+        key: 'K',
+        stsEnvironment: 'production',
+        fetcher: fetcherFor(0, NOW - 60_000, 1) as never,
+        now: NOW,
+      })
+    ).resolves.toEqual({ ok: false, reason: 'axiom_unavailable' });
     // A stale watermark (relay lagging/down) fails closed even at zero reads.
     await expect(
       checkAxiomZeroReads({
@@ -584,7 +603,12 @@ describe('secret-crud serve flow', () => {
 
   function deps(
     entries: CrudEntry[],
-    opts: { hidden?: number; imported?: boolean; knownWorkloads?: string[] | null } = {}
+    opts: {
+      hidden?: number;
+      imported?: boolean;
+      knownWorkloads?: string[] | null;
+      indexedSinceMs?: number;
+    } = {}
   ): SecretCrudDeps {
     const folderRead = async (folder: string) =>
       ({
@@ -627,7 +651,10 @@ describe('secret-crud serve flow', () => {
         deleteSecretForCrud: async () => ({ status: 'ok', version: 1 }) as const,
       },
       deliveryTail: async () => ({ deliveriesNamingKey: 0, unrelayed: 0, scannedAll: true }),
-      knownWorkloads: async () => opts.knownWorkloads ?? [],
+      knownWorkloads: async () =>
+        opts.knownWorkloads === null
+          ? null
+          : { workloads: opts.knownWorkloads ?? [], indexedSinceMs: opts.indexedSinceMs ?? 0 },
       ledger: getSecretCrudStub(env, config),
       policies,
       superAdmins: ['admin-1', 'admin-2'],
@@ -648,7 +675,7 @@ describe('secret-crud serve flow', () => {
     const who = identity ?? staff(sub, 'sts:secret-crud.approve');
     const challenge = await serveSecretCrud(
       STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
-      { requestId },
+      { requestId, decision: 'approve' },
       who,
       d
     );
@@ -836,7 +863,7 @@ describe('secret-crud serve flow', () => {
     const admin1 = staff('admin-1', 'sts:secret-crud.approve');
     const challenge = await serveSecretCrud(
       STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
-      { requestId },
+      { requestId, decision: 'approve' },
       admin1,
       d
     );
@@ -873,7 +900,7 @@ describe('secret-crud serve flow', () => {
     };
     const challenge2 = await serveSecretCrud(
       STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
-      { requestId },
+      { requestId, decision: 'approve' },
       admin2SameJti,
       d
     );
@@ -950,9 +977,11 @@ describe('secret-crud serve flow', () => {
           ? String(parsedBody.apl)
           : '';
       return new Response(
-        apl.includes('summarize reads')
-          ? tabular('reads', 0)
-          : tabular('latest', new Date(NOW - 60_000).toISOString()),
+        apl.includes('summarize signals')
+          ? tabular('signals', 0)
+          : apl.includes('summarize reads')
+            ? tabular('reads', 0)
+            : tabular('latest', new Date(NOW - 60_000).toISOString()),
         { status: 200 }
       );
     });
@@ -1066,6 +1095,177 @@ describe('secret-crud serve flow', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('a challenge issued for one decision cannot settle the other', async () => {
+    const d = deps([]);
+    const submitted = await serveSecretCrud(
+      STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+      {
+        environment: 'production',
+        operation: 'update',
+        folder: '/workloads/fly-app',
+        key: 'APP_SECRET',
+        reasonCode: 'key_rotation',
+        ticketRef: 'PR#11',
+      },
+      staff('requester-replay'),
+      d
+    );
+    if (submitted.status !== 'ok' || submitted.request === undefined) {
+      throw new Error('decision submit failed');
+    }
+    const requestId = submitted.request.id;
+    const admin = staff('admin-1', 'sts:secret-crud.approve');
+    const challenge = await serveSecretCrud(
+      STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
+      { requestId, decision: 'reject' },
+      admin,
+      d
+    );
+    if (challenge.status !== 'ok' || challenge.approvalNonce === undefined) {
+      throw new Error('decision challenge failed');
+    }
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_APPROVE_PATH,
+        { requestId, approvalNonce: challenge.approvalNonce },
+        {
+          ...admin,
+          decisionBinding: {
+            action: 'secret_crud_approve',
+            request_id: requestId,
+            nonce: challenge.approvalNonce,
+          },
+        },
+        d
+      )
+    ).resolves.toEqual({ status: 'refused', reason: 'approval_challenge_invalid' });
+  });
+
+  it('the broker answers the canonical challenge only to the uts caller', async () => {
+    const d = deps([]);
+    const submitted = await serveSecretCrud(
+      STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+      {
+        environment: 'production',
+        operation: 'update',
+        folder: '/workloads/fly-app',
+        key: 'ORPHAN_CANDIDATE',
+        reasonCode: 'key_rotation',
+        ticketRef: 'PR#12',
+      },
+      staff('requester-replay'),
+      d
+    );
+    if (submitted.status !== 'ok' || submitted.request === undefined) {
+      throw new Error('broker submit failed');
+    }
+    const requestId = submitted.request.id;
+    const admin = staff('admin-1', 'sts:secret-crud.approve');
+    const challenge = await serveSecretCrud(
+      STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
+      { requestId, decision: 'reject' },
+      admin,
+      d
+    );
+    if (challenge.status !== 'ok' || challenge.approvalNonce === undefined) {
+      throw new Error('broker challenge failed');
+    }
+    const nonceHash = await sha256Hex(challenge.approvalNonce);
+    const bindingContext = (caller: string): ExecutionContext => {
+      const ctx: Pick<ExecutionContext, 'props' | 'waitUntil' | 'passThroughOnException'> = {
+        props: { caller },
+        waitUntil: () => undefined,
+        passThroughOnException: () => undefined,
+      };
+      return ctx as ExecutionContext;
+    };
+    await expect(
+      new SecretsBroker(bindingContext('uts'), env).secretCrudChallenge({
+        requestId,
+        nonceHash,
+      })
+    ).resolves.toEqual({
+      decision: 'reject',
+      operation: 'update',
+      environment: 'production',
+      folder: '/workloads/fly-app',
+      key: 'ORPHAN_CANDIDATE',
+      approverSub: 'admin-1',
+    });
+    await expect(
+      new SecretsBroker(bindingContext('o11y'), env).secretCrudChallenge({
+        requestId,
+        nonceHash,
+      })
+    ).resolves.toBeNull();
+  });
+
+  it('a /shared delete fails closed while the historical index is warming up', async () => {
+    const d = deps([entry('/shared', 'ORPHAN_KEY_2', 'stale-value')], {
+      knownWorkloads: ['gone-app'],
+      indexedSinceMs: NOW,
+    });
+    d.axiomToken = 't';
+    stubAxiomOk();
+    try {
+      const requestId = await approvedDelete(d, '/shared', 'ORPHAN_KEY_2');
+      await expect(
+        serveSecretCrud(
+          STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+          { requestId },
+          staff('requester-delete'),
+          d
+        )
+      ).resolves.toEqual({ status: 'refused', reason: 'historical_index_warming_up' });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('writes are fenced out while a delete scan is in flight', async () => {
+    const entries: CrudEntry[] = [entry('/workloads/fly-app', 'FENCE_KEY', 'stale-value')];
+    const d = deps(entries);
+    const gate = Promise.withResolvers<{
+      status: 'fresh';
+      referenced: boolean;
+      imported: boolean;
+      hidden: number;
+    }>();
+    let scanStarted = false;
+    if (d.client === null) throw new Error('fence test needs a client');
+    d.client.scanForDelete = () => {
+      scanStarted = true;
+      return gate.promise;
+    };
+    const requestId = await approvedDelete(d, '/workloads/fly-app', 'FENCE_KEY');
+    const deleting = serveSecretCrud(
+      STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+      { requestId },
+      staff('requester-delete'),
+      d
+    );
+    for (let spins = 0; !scanStarted && spins < 200; spins += 1) {
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    expect(scanStarted).toBe(true);
+    const devInput = {
+      environment: 'dev' as const,
+      folder: '/workloads/web',
+      key: 'DEV_FENCE_KEY',
+      value: '${production.workloads.fly-app.FENCE_KEY}',
+      operation: 'create' as const,
+    };
+    await expect(
+      serveSecretCrud(STS_SECRET_CRUD_DEV_WRITE_PATH, devInput, staff('requester-serve'), d)
+    ).resolves.toEqual({ status: 'refused', reason: 'delete_in_progress' });
+    gate.resolve({ status: 'fresh', referenced: false, imported: false, hidden: 0 });
+    // The delete itself then fails closed at Axiom (unconfigured here); the fence is gone.
+    await expect(deleting).resolves.toEqual({ status: 'refused', reason: 'axiom_unavailable' });
+    await expect(
+      serveSecretCrud(STS_SECRET_CRUD_DEV_WRITE_PATH, devInput, staff('requester-serve'), d)
+    ).resolves.toMatchObject({ status: 'ok' });
   });
 
   it('answers not_configured when the CRUD identity is unset', async () => {

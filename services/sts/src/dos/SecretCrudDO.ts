@@ -4,6 +4,7 @@ import {
   type SecretChangeOperation,
   type SecretChangeReasonCode,
   type SecretChangeRequestView,
+  type SecretCrudChallengeLookupResult,
   type SecretCrudRefusalReason,
 } from '@kilocode/sts-contracts';
 import type { Env } from '../env';
@@ -55,10 +56,17 @@ type StoredRow = {
 };
 
 type ChallengeRow = {
+  approver_sub: string;
+  decision: string;
   nonce_hash: string;
   expires_at: number;
   consumed_at: number | null;
 };
+
+type FenceRow = { request_id: string; expires_at: number };
+
+/** How long one delete execution may fence out reference-creating writes. */
+export const DELETE_FENCE_TTL_MS = 60_000;
 
 export type CrudDoResult =
   | { ok: true; request: SecretChangeRequestView; fullyApproved?: boolean }
@@ -132,6 +140,7 @@ export class SecretCrudDO extends DurableObject<Env> {
         CREATE TABLE IF NOT EXISTS approval_challenges (
           request_id TEXT NOT NULL,
           approver_sub TEXT NOT NULL,
+          decision TEXT NOT NULL DEFAULT 'approve',
           nonce_hash TEXT NOT NULL,
           expires_at INTEGER NOT NULL,
           consumed_at INTEGER,
@@ -141,7 +150,20 @@ export class SecretCrudDO extends DurableObject<Env> {
           jti TEXT PRIMARY KEY,
           used_at INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS delete_fence (
+          request_id TEXT NOT NULL,
+          expires_at INTEGER NOT NULL
+        );
       `);
+      // Any object created before the decision was recorded with the challenge gains it
+      // here; SQLite has no ADD COLUMN IF NOT EXISTS, so a duplicate add is expected once.
+      try {
+        ctx.storage.sql.exec(
+          `ALTER TABLE approval_challenges ADD COLUMN decision TEXT NOT NULL DEFAULT 'approve'`
+        );
+      } catch {
+        // The column already exists.
+      }
     });
   }
 
@@ -327,6 +349,7 @@ export class SecretCrudDO extends DurableObject<Env> {
   issueChallenge(params: {
     requestId: string;
     approverSub: string;
+    decision: 'approve' | 'reject';
     nonceHash: string;
     now: number;
   }): CrudDoResult {
@@ -334,29 +357,70 @@ export class SecretCrudDO extends DurableObject<Env> {
     if (row === null) return { ok: false, reason: 'not_found' };
     if (row.status !== 'pending_approvals') return { ok: false, reason: 'request_not_pending' };
     this.ctx.storage.sql.exec(
-      `INSERT INTO approval_challenges (request_id, approver_sub, nonce_hash, expires_at, consumed_at)
-       VALUES (?, ?, ?, ?, NULL)
+      `INSERT INTO approval_challenges (request_id, approver_sub, decision, nonce_hash, expires_at, consumed_at)
+       VALUES (?, ?, ?, ?, ?, NULL)
        ON CONFLICT(request_id, approver_sub) DO UPDATE SET
-         nonce_hash = excluded.nonce_hash, expires_at = excluded.expires_at, consumed_at = NULL`,
+         decision = excluded.decision, nonce_hash = excluded.nonce_hash,
+         expires_at = excluded.expires_at, consumed_at = NULL`,
       params.requestId,
       params.approverSub,
+      params.decision,
       params.nonceHash,
       params.now + APPROVAL_CHALLENGE_TTL_MS
     );
     return { ok: true, request: toView(row) };
   }
 
+  /**
+   * The canonical change behind one live challenge nonce, for the UTS-origin confirmation
+   * page (via the broker, caller `uts` only). The nonce hash identifies the challenge and
+   * its approver; every other field comes from this ledger, never from the caller.
+   */
+  challengeView(params: {
+    requestId: string;
+    nonceHash: string;
+    now: number;
+  }): SecretCrudChallengeLookupResult {
+    const row = this.#load(params.requestId, params.now);
+    if (row === null || row.status !== 'pending_approvals') return null;
+    const challenges = this.ctx.storage.sql
+      .exec<ChallengeRow>(
+        'SELECT approver_sub, decision, nonce_hash, expires_at, consumed_at FROM approval_challenges WHERE request_id = ? AND nonce_hash = ?',
+        params.requestId,
+        params.nonceHash
+      )
+      .toArray();
+    const challenge = challenges[0];
+    if (
+      challenge === undefined ||
+      challenge.consumed_at !== null ||
+      params.now > challenge.expires_at ||
+      (challenge.decision !== 'approve' && challenge.decision !== 'reject')
+    ) {
+      return null;
+    }
+    return {
+      decision: challenge.decision,
+      operation: row.operation,
+      environment: 'production',
+      folder: row.folder,
+      key: row.key,
+      approverSub: challenge.approver_sub,
+    };
+  }
+
   /** Consumes the challenge and the staff token `jti`; either reuse refuses the decision. */
   #consumeChallenge(params: {
     requestId: string;
     approverSub: string;
+    decision: 'approve' | 'reject';
     nonceHash: string;
     staffJti: string;
     now: number;
   }): SecretCrudRefusalReason | null {
     const rows = this.ctx.storage.sql
       .exec<ChallengeRow>(
-        'SELECT nonce_hash, expires_at, consumed_at FROM approval_challenges WHERE request_id = ? AND approver_sub = ?',
+        'SELECT approver_sub, decision, nonce_hash, expires_at, consumed_at FROM approval_challenges WHERE request_id = ? AND approver_sub = ?',
         params.requestId,
         params.approverSub
       )
@@ -364,6 +428,7 @@ export class SecretCrudDO extends DurableObject<Env> {
     const challenge = rows[0];
     if (
       challenge === undefined ||
+      challenge.decision !== params.decision ||
       challenge.nonce_hash !== params.nonceHash ||
       challenge.consumed_at !== null ||
       params.now > challenge.expires_at
@@ -397,7 +462,7 @@ export class SecretCrudDO extends DurableObject<Env> {
   }): CrudDoResult {
     const row = this.#load(params.requestId, params.now);
     if (row === null) return { ok: false, reason: 'not_found' };
-    const refusal = this.#consumeChallenge(params);
+    const refusal = this.#consumeChallenge({ ...params, decision: 'approve' });
     if (refusal !== null) return { ok: false, reason: refusal };
     const result = applyApproval(row, params.approverSub, params.now);
     if (!result.ok) return result;
@@ -414,7 +479,7 @@ export class SecretCrudDO extends DurableObject<Env> {
   }): CrudDoResult {
     const row = this.#load(params.requestId, params.now);
     if (row === null) return { ok: false, reason: 'not_found' };
-    const refusal = this.#consumeChallenge(params);
+    const refusal = this.#consumeChallenge({ ...params, decision: 'reject' });
     if (refusal !== null) return { ok: false, reason: refusal };
     const result = applyReject(row, params.approverSub, params.now);
     if (!result.ok) return result;
@@ -471,6 +536,45 @@ export class SecretCrudDO extends DurableObject<Env> {
   /** The target of an awaiting-write request, for the Worker's execute paths. */
   target(params: { requestId: string; now: number }): SecretChangeRow | null {
     return this.#load(params.requestId, params.now);
+  }
+
+  /**
+   * The delete fence: while one delete scans and mutates, no reference-creating write may
+   * land (a write racing the scan could create the very reference the scan just cleared).
+   * One row, bounded TTL; re-acquiring by the same request refreshes it.
+   */
+  acquireDeleteFence(params: { requestId: string; now: number }): boolean {
+    const current = this.#fenceRow();
+    if (
+      current !== null &&
+      current.expires_at > params.now &&
+      current.request_id !== params.requestId
+    ) {
+      return false;
+    }
+    this.ctx.storage.sql.exec('DELETE FROM delete_fence');
+    this.ctx.storage.sql.exec(
+      'INSERT INTO delete_fence (request_id, expires_at) VALUES (?, ?)',
+      params.requestId,
+      params.now + DELETE_FENCE_TTL_MS
+    );
+    return true;
+  }
+
+  releaseDeleteFence(params: { requestId: string }): void {
+    this.ctx.storage.sql.exec('DELETE FROM delete_fence WHERE request_id = ?', params.requestId);
+  }
+
+  deleteInProgress(params: { now: number }): boolean {
+    const current = this.#fenceRow();
+    return current !== null && current.expires_at > params.now;
+  }
+
+  #fenceRow(): FenceRow | null {
+    const rows = this.ctx.storage.sql
+      .exec<FenceRow>('SELECT request_id, expires_at FROM delete_fence LIMIT 1')
+      .toArray();
+    return rows[0] ?? null;
   }
 
   markExecuted(params: {

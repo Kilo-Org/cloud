@@ -448,8 +448,9 @@ export class InfisicalClient {
   ): Promise<SecretImport[] | null> {
     try {
       const token = await this.login();
-      const url = new URL(`${this.config.baseUrl}/api/v1/secret-imports`);
-      url.searchParams.set('workspaceId', this.config.projectId);
+      // v2: v1 omits `importEnv.projectId`, which the delete gate matches on.
+      const url = new URL(`${this.config.baseUrl}/api/v2/secret-imports`);
+      url.searchParams.set('projectId', this.config.projectId);
       url.searchParams.set('environment', environmentSlug);
       url.searchParams.set('path', folder);
       const response = await managerFetch(
@@ -675,13 +676,20 @@ export class InfisicalClient {
     environmentSlug: string;
     folder: string;
     key: string;
+    deadlineMs?: number;
   }): Promise<CrudWriteResult> {
     return this.crudMutation('DELETE', params);
   }
 
   private async crudMutation(
     method: 'POST' | 'PATCH' | 'DELETE',
-    params: { environmentSlug: string; folder: string; key: string; value?: string }
+    params: {
+      environmentSlug: string;
+      folder: string;
+      key: string;
+      value?: string;
+      deadlineMs?: number;
+    }
   ): Promise<CrudWriteResult> {
     try {
       const token = await this.login();
@@ -697,7 +705,8 @@ export class InfisicalClient {
             type: 'shared',
             ...(params.value === undefined ? {} : { secretValue: params.value }),
           }),
-        }
+        },
+        params.deadlineMs
       );
       if (response.status === 401 || response.status === 403) this.token = null;
       if (response.status === 404) return { status: 'not_found' };

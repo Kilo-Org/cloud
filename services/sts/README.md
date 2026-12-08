@@ -2984,10 +2984,14 @@ STS is the only side that talks to Infisical EU and the only side that decides i
   `decision_binding` claim (`{action, request_id, nonce}`) under the step-up-gated
   `sts:secret-crud.approve` scope, which STS checks against that same challenge. The
   binding is established on the UTS origin, outside the web app entirely: the approver
-  follows the challenge link to UTS's own confirmation page, which displays the exact
-  decision, request and target and runs a fresh WebAuthn passkey ceremony against a
-  stored single-use confirmation record (`uts.secret_crud_confirmations`), then returns
-  a one-time confirmation code. Only redeeming that code at the browser-session mint
+  follows the challenge link (request id + nonce only) to UTS's own confirmation page,
+  which reads the canonical decision, operation, environment, folder and key back from
+  this ledger over the `SecretsBroker.secretCrudChallenge` RPC (caller `uts` only),
+  displays exactly that, and runs a fresh WebAuthn passkey ceremony against a
+  stored single-use confirmation record (`uts.secret_crud_confirmations`, bound to those
+  same canonical fields), then returns
+  a one-time confirmation code in the redirect URL's fragment, which no server or log
+  ever receives. Only redeeming that code at the browser-session mint
   produces the approve-scope token, and its binding is copied from the consumed record —
   a caller-supplied binding at the mint is refused outright. A compromised BFF therefore
   cannot choose or alter the decision an approver confirms. The second approval opens a single-use blind-write slot of
@@ -2999,13 +3003,22 @@ STS is the only side that talks to Infisical EU and the only side that decides i
   value-read route anywhere. A delete executes only after re-verifying zero references in the
   live compiled production policies; a streamed scan of every Infisical environment in
   the project (env-qualified and same-environment `${...}` value references plus folder
-  imports of the target, under one shared 25 s deadline, plaintext held for at most one
-  folder batch at a time); a server-side Axiom
-  query proving zero deliveries of the key in 720 h (`AXIOM_QUERY_TOKEN`; absent or unreachable
-  fails deletes closed); and each reader workload's local BundleDO delivery tail — every
+  imports of the target, plaintext held for at most one folder batch at a time); a
+  server-side Axiom
+  query proving zero deliveries of the key in 720 h (`AXIOM_QUERY_TOKEN`, which must read
+  both `kilo-audit` and `cloudflare-logpush`; absent or unreachable
+  fails deletes closed); zero audit-relay R2-only fallback signals for this deployment's
+  bundle streams in the same window (`audit_relay.dead_letter_axiom_owed`,
+  `audit_relay.sequence_hole`, `audit_relay.hole_check_failed` — any one means part of
+  the history may exist only in the R2 archive, so the delete fails closed until an
+  operator verifies the archive); and each reader workload's local BundleDO delivery tail — every
   unrelayed row plus the last 24 h of relayed rows, never skipped on Axiom's aggregate
   watermark — with the canonical folder owner always included and, for `/shared`, every
-  historically filled workload included. Create/Update re-checks that the key is declared in the effective
+  historically filled workload included (the refresher's workload index must first have
+  covered a full 24 h window: `historical_index_warming_up` until then). The whole gate
+  — scan, Axiom, tails (bounded-parallel) and the DELETE itself — runs under one shared
+  28 s deadline, and a ledger-level delete fence refuses any blind or dev write
+  (`delete_in_progress`) while it runs, so no reference can be created behind the scan. Create/Update re-checks that the key is declared in the effective
   production policy of the folder's canonical owner (`/workloads/<w>`, `/shared`, `/ci/<w>`)
   and compares the candidate's blind hash against `/shared` in memory
   (`duplicate_of_shared` unless acknowledged). `/ci/minting` is hard-blocked in code on every

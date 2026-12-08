@@ -647,10 +647,8 @@ const SCRIPT = `'use strict';
     on('secret-crud-confirm-button', async () => {
       const box = document.getElementById('secret-crud-confirm');
       const binding = {
-        action: box.dataset.action,
         requestId: box.dataset.requestId,
         nonce: box.dataset.nonce,
-        target: box.dataset.target,
       };
       await requireSupport();
       status('Confirm with your passkey.');

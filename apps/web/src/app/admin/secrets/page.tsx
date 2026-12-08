@@ -13,6 +13,13 @@ import { StepUpSignInAgainButton } from '@/components/admin/step-up/StepUpSignIn
 
 type EnvTab = 'dev' | 'production';
 
+/**
+ * Open one-shot blind-write slots, keyed by request. Held above the tab switch: the
+ * token exists exactly once, so switching tabs or rows must never discard it — entries
+ * leave only when the write executes or the slot expires.
+ */
+type OpenSlots = Record<string, { slotToken: string; expiresAt: number }>;
+
 const REASON_CODES = [
   'new_integration',
   'key_rotation',
@@ -29,6 +36,8 @@ export default function AdminSecretsPage() {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const [tab, setTab] = useState<EnvTab>('dev');
+  const [slots, setSlots] = useState<OpenSlots>({});
+  const openSlotEntries = Object.entries(slots).filter(([, slot]) => slot.expiresAt > Date.now());
 
   const invalidateAll = () => {
     void queryClient.invalidateQueries({ queryKey: trpc.admin.secrets.devList.queryKey() });
@@ -75,10 +84,26 @@ export default function AdminSecretsPage() {
             PRODUCTION
           </Button>
         </div>
+        {openSlotEntries.length > 0 ? (
+          <div
+            className="rounded-md border border-red-600 bg-red-50 px-4 py-3 text-red-900"
+            role="alert"
+          >
+            <strong>Blind-write slot open.</strong>{' '}
+            {openSlotEntries
+              .map(
+                ([requestId, slot]) =>
+                  `Request ${requestId} expires ${new Date(slot.expiresAt).toLocaleTimeString()}`
+              )
+              .join('; ')}
+            . The one-shot token is held only in this page — return to PRODUCTION and submit the
+            value before it expires; it cannot be shown again.
+          </div>
+        ) : null}
         {tab === 'dev' ? (
           <DevTab onChanged={invalidateAll} />
         ) : (
-          <ProdTab onChanged={invalidateAll} />
+          <ProdTab onChanged={invalidateAll} slots={slots} setSlots={setSlots} />
         )}
       </div>
     </AdminPage>
@@ -310,15 +335,25 @@ function DevTab({ onChanged }: { onChanged: () => void }) {
   );
 }
 
-function ProdTab({ onChanged }: { onChanged: () => void }) {
+function ProdTab({
+  onChanged,
+  slots,
+  setSlots,
+}: {
+  onChanged: () => void;
+  slots: OpenSlots;
+  setSlots: (updater: (previous: OpenSlots) => OpenSlots) => void;
+}) {
   const trpc = useTRPC();
   const [folder, setFolder] = useState('/workloads/web');
   const [key, setKey] = useState('');
   const [operation, setOperation] = useState<'create' | 'update' | 'delete'>('create');
   const [reasonCode, setReasonCode] = useState<(typeof REASON_CODES)[number]>('new_integration');
   const [ticketRef, setTicketRef] = useState('');
-  const [slotToken, setSlotToken] = useState<string | null>(null);
   const [slotRequestId, setSlotRequestId] = useState<string | null>(null);
+  const activeSlot = slotRequestId === null ? undefined : slots[slotRequestId];
+  const slotToken =
+    activeSlot !== undefined && activeSlot.expiresAt > Date.now() ? activeSlot.slotToken : null;
   const [blindValue, setBlindValue] = useState('');
   const [ackDuplicate, setAckDuplicate] = useState(false);
   const [stepUpNeeded, setStepUpNeeded] = useState(false);
@@ -370,7 +405,9 @@ function ProdTab({ onChanged }: { onChanged: () => void }) {
   const returningRef = useRef(false);
   useEffect(() => {
     if (returningRef.current) return;
-    const params = new URLSearchParams(window.location.search);
+    // The confirmation code returns in the URL fragment (never the query): read it,
+    // scrub the address bar, and only then spend it.
+    const params = new URLSearchParams(window.location.hash.replace(/^#/, ''));
     const confirmCode = params.get('confirm_code');
     const requestId = params.get('request_id');
     const decision = params.get('decision');
@@ -401,7 +438,14 @@ function ProdTab({ onChanged }: { onChanged: () => void }) {
   const openSlot = useMutation(
     trpc.admin.secrets.openSlot.mutationOptions({
       onSuccess: (data, variables) => {
-        setSlotToken(data.slotToken);
+        const expiresAt =
+          data.request?.slotExpiresAt != null
+            ? new Date(data.request.slotExpiresAt).getTime()
+            : Date.now() + 15 * 60 * 1000;
+        setSlots(previous => ({
+          ...previous,
+          [variables.requestId]: { slotToken: data.slotToken, expiresAt },
+        }));
         setSlotRequestId(variables.requestId);
       },
       onError: error => toast.error(errorMessage(error)),
@@ -409,10 +453,14 @@ function ProdTab({ onChanged }: { onChanged: () => void }) {
   );
   const executeWrite = useMutation(
     trpc.admin.secrets.executeWrite.mutationOptions({
-      onSuccess: () => {
+      onSuccess: (_data, variables) => {
         toast.success('Blind write executed');
         setBlindValue('');
-        setSlotToken(null);
+        setSlots(previous => {
+          const next = { ...previous };
+          delete next[variables.requestId];
+          return next;
+        });
         setSlotRequestId(null);
         onChanged();
       },
@@ -584,7 +632,6 @@ function ProdTab({ onChanged }: { onChanged: () => void }) {
                     approvalChallenge.mutate({
                       requestId: request.id,
                       decision: 'approve',
-                      target: `${request.folder}/${request.key}`,
                     })
                   }
                 >
@@ -597,7 +644,6 @@ function ProdTab({ onChanged }: { onChanged: () => void }) {
                     approvalChallenge.mutate({
                       requestId: request.id,
                       decision: 'reject',
-                      target: `${request.folder}/${request.key}`,
                     })
                   }
                 >
@@ -606,9 +652,15 @@ function ProdTab({ onChanged }: { onChanged: () => void }) {
               </>
             ) : null}
             {request.status === 'approved_awaiting_write' && request.operation !== 'delete' ? (
-              <Button size="sm" onClick={() => openSlot.mutate({ requestId: request.id })}>
-                Open 15-min blind-write slot
-              </Button>
+              slots[request.id] !== undefined && slots[request.id].expiresAt > Date.now() ? (
+                <Button size="sm" onClick={() => setSlotRequestId(request.id)}>
+                  Continue blind write (slot open)
+                </Button>
+              ) : (
+                <Button size="sm" onClick={() => openSlot.mutate({ requestId: request.id })}>
+                  Open 15-min blind-write slot
+                </Button>
+              )
             ) : null}
             {request.status === 'approved_awaiting_write' && request.operation === 'delete' ? (
               <Button

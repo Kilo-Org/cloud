@@ -214,13 +214,15 @@ export const SecretCrudConfirmationRowSchema = z.strictObject({
   id: uuid,
   account_id: z.string(),
   browser_session_id: uuid,
-  action: z.enum(['secret_crud_approve', 'secret_crud_reject']),
+  // Plain text in the catalog (the CHECK constraint owns the value set), so the row
+  // schema mirrors the column type like every other constrained text column.
+  action: z.string(),
   request_id: uuid,
   nonce: z.string(),
   target: z.string(),
   challenge_hash: sha256,
   confirmation_code_hash: sha256.nullable(),
-  status: z.enum(['pending', 'confirmed', 'redeemed']),
+  status: z.string(),
   created_at: timestamp,
   expires_at: timestamp,
   consumed_at: timestamp.nullable(),

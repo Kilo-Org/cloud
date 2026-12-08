@@ -83,7 +83,12 @@ export function fakeSignIn(implementation: Partial<SignInStore> = {}) {
     exchangeDeviceCode: recorded('exchangeDeviceCode', calls, implementation.exchangeDeviceCode),
   };
   const access: SignInAccess = work => work(store);
-  const deps: SignInDeps = { config, signIn: access, methods: noSignInMethods };
+  const deps: SignInDeps = {
+    config,
+    signIn: access,
+    methods: noSignInMethods,
+    secretCrudChallenge: async () => null,
+  };
   return { deps, calls };
 }
 

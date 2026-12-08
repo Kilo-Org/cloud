@@ -160,7 +160,7 @@ describe('InfisicalClient delete scan', () => {
         }));
         return Response.json({ secrets: rows });
       }
-      if (call.url.pathname === '/api/v1/secret-imports') {
+      if (call.url.pathname === '/api/v2/secret-imports') {
         if (shape.failAt === 'importsEmpty') return Response.json({});
         const entries = (shape.imports?.[env]?.[path] ?? []).map(entry => ({
           importPath: entry.importPath,

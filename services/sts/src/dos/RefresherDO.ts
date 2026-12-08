@@ -61,6 +61,8 @@ const MANAGER_GENERATION_KEY = 'manager-generation';
 const FILL_ID_PREFIX = 'manager-fill:';
 /** Historical workload index: one key per workload ever built or pushed a bundle for. */
 const KNOWN_WORKLOAD_PREFIX = 'manager-known-workload:';
+/** First moment the historical workload index started being written (its warm-up floor). */
+const KNOWN_WORKLOADS_SINCE_KEY = 'manager-known-workloads-since';
 const POLICY_ALIASES_KEY = 'policy-aliases-v1';
 const PolicyAliasesSchema = z.strictObject({ hash: z.string(), aliases: z.array(z.string()) });
 type RefresherState = typeof schema.refresherState.$inferSelect;
@@ -218,7 +220,7 @@ export class RefresherDO extends DurableObject<Env> {
    * whose policies were since removed: the fill-id keys are never deleted, so they double
    * as the historical workload index the secret-CRUD `/shared` delete gate scans.
    */
-  async knownWorkloads(): Promise<string[]> {
+  async knownWorkloads(): Promise<{ workloads: string[]; indexedSinceMs: number }> {
     const workloads = new Set<string>();
     for (const [key] of this.ctx.storage.kv.list({ prefix: FILL_ID_PREFIX })) {
       workloads.add(key.slice(FILL_ID_PREFIX.length));
@@ -226,11 +228,26 @@ export class RefresherDO extends DurableObject<Env> {
     for (const [key] of this.ctx.storage.kv.list({ prefix: KNOWN_WORKLOAD_PREFIX })) {
       workloads.add(key.slice(KNOWN_WORKLOAD_PREFIX.length));
     }
-    return [...workloads];
+    return { workloads: [...workloads], indexedSinceMs: this.#knownWorkloadsSince() };
+  }
+
+  /**
+   * When the historical index started: stamped once, the first time any workload is
+   * noted (or the index is first read on an object that predates it). A `/shared` delete
+   * trusts the index only once this floor is a full local-tail window old.
+   */
+  #knownWorkloadsSince(): number {
+    const kv = this.ctx.storage.kv;
+    const existing = kv.get<number>(KNOWN_WORKLOADS_SINCE_KEY);
+    if (existing !== undefined) return existing;
+    const now = Date.now();
+    kv.put(KNOWN_WORKLOADS_SINCE_KEY, now);
+    return now;
   }
 
   /** Records `workload` in the historical index; the key is never deleted. */
   #noteKnownWorkload(workload: string): void {
+    this.#knownWorkloadsSince();
     this.ctx.storage.kv.put(`${KNOWN_WORKLOAD_PREFIX}${workload}`, 1);
   }
 

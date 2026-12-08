@@ -71,6 +71,9 @@ export type SecretCrudLedger = Pick<
   | 'consumeSlot'
   | 'claimDelete'
   | 'releaseExecution'
+  | 'acquireDeleteFence'
+  | 'releaseDeleteFence'
+  | 'deleteInProgress'
   | 'target'
   | 'markExecuted'
   | 'markFailed'
@@ -98,11 +101,12 @@ export type SecretCrudDeps = {
     sinceMs: number
   ) => Promise<{ deliveriesNamingKey: number; unrelayed: number; scannedAll: boolean } | null>;
   /**
-   * Every workload this deployment has ever filled a bundle for (the refresher's fill
-   * index), so a `/shared` delete also proves the tails of workloads whose policies were
-   * removed. Null refuses the delete.
+   * Every workload this deployment has ever filled a bundle for (the refresher's
+   * historical index) and when that index started, so a `/shared` delete also proves the
+   * tails of workloads whose policies were removed — but only once the index has covered
+   * a full local-tail window. Null refuses the delete.
    */
-  knownWorkloads: () => Promise<string[] | null>;
+  knownWorkloads: () => Promise<{ workloads: string[]; indexedSinceMs: number } | null>;
   policies: readonly Policy[];
   superAdmins: readonly string[];
   /** Staff allowlist (`SECRET_CRUD_STAFF`); super-admins are staff too. Fail closed when empty. */
@@ -115,12 +119,18 @@ export type SecretCrudDeps = {
 };
 
 const DEV_ENVIRONMENT_SLUG = 'dev';
-/** The delete scan's whole Infisical budget; the BFF allows the delete route 35 s end to end. */
-const DELETE_SCAN_DEADLINE_MS = 25_000;
+/**
+ * The whole delete gate's budget — scan, Axiom, every local tail and the final DELETE —
+ * inside the BFF's 35 s delete-route allowance.
+ */
+const DELETE_GATE_DEADLINE_MS = 28_000;
+/** BundleDO tails are proven in bounded parallel waves, never one unbounded serial walk. */
+const DELETE_TAIL_CONCURRENCY = 8;
 /**
  * How far back the local BundleDO tail reaches regardless of Axiom's watermark: queue
  * acceptance is not Axiom ingestion, so relayed rows inside this window are re-scanned
- * locally instead of trusting that Axiom already holds them.
+ * locally instead of trusting that Axiom already holds them. The historical workload
+ * index must have covered at least this window before a `/shared` delete trusts it.
  */
 const LOCAL_DELIVERY_TAIL_WINDOW_MS = 24 * 60 * 60 * 1000;
 const UNAVAILABLE: SecretCrudResult = { status: 'unavailable', retryAfterSeconds: 30 };
@@ -225,6 +235,7 @@ export async function serveSecretCrud(
       const result = await deps.ledger.issueChallenge({
         requestId: parsed.data.requestId,
         approverSub: staff.sub,
+        decision: parsed.data.decision,
         nonceHash: await sha256Hex(approvalNonce),
         now: now(),
       });
@@ -293,6 +304,11 @@ export async function serveSecretCrud(
       const target = await deps.ledger.target({ requestId: parsed.data.requestId, now: now() });
       if (target === null) return refused('not_found');
       if (target.operation === 'delete') return refused('operation_mismatch');
+      // A delete is scanning for references right now: no write may land behind its back.
+      // Checked before the slot claim so a fenced write never burns the slot.
+      if (await deps.ledger.deleteInProgress({ now: now() })) {
+        return refused('delete_in_progress');
+      }
       // Authorize and reserve FIRST: requester identity, approval state and the slot token
       // are all validated by the atomic claim before any production value is compared, so
       // this route can never serve as an unapproved value-equality oracle.
@@ -391,6 +407,18 @@ export async function serveSecretCrud(
         now: now(),
       });
       if (!claimed.ok) return refused(claimed.reason);
+      // One deadline for the whole gate: scan, Axiom, every local tail and the DELETE.
+      const deadlineMs = now() + DELETE_GATE_DEADLINE_MS;
+      // Fence out reference-creating writes for the whole scan+mutation window: a write
+      // landing mid-scan could create the very reference the scan just cleared.
+      const fenced = await deps.ledger.acquireDeleteFence({
+        requestId: parsed.data.requestId,
+        now: now(),
+      });
+      if (!fenced) {
+        await deps.ledger.releaseExecution({ requestId: parsed.data.requestId, now: now() });
+        return refused('delete_in_progress');
+      }
       try {
         const target = await deps.ledger.target({ requestId: parsed.data.requestId, now: now() });
         if (target === null) return refused('not_found');
@@ -405,7 +433,7 @@ export async function serveSecretCrud(
         const scan = await client.scanForDelete({
           targetEnvironmentSlug: prodSlug,
           targetFolder: target.folder,
-          deadlineMs: now() + DELETE_SCAN_DEADLINE_MS,
+          deadlineMs,
           isReference: (environmentSlug, entry) =>
             valueReferencesSecret({
               entryEnvironmentSlug: environmentSlug,
@@ -432,6 +460,7 @@ export async function serveSecretCrud(
           key: target.key,
           stsEnvironment: deps.stsEnvironment,
           now: now(),
+          deadlineMs,
         });
         if (!axiom.ok) return release(refused(axiom.reason));
         if (scan.imported) return release(refused('imported_by_folder'));
@@ -440,18 +469,35 @@ export async function serveSecretCrud(
         // last 24 h of relayed rows, because queue acceptance is not Axiom ingestion and
         // the aggregate Axiom watermark says nothing about this workload's rows. A
         // `/shared` delete also covers workloads whose policies were since removed.
-        const historical = target.folder === '/shared' ? await deps.knownWorkloads() : [];
-        if (historical === null) return release(refused('axiom_unavailable'));
+        let historical: string[] = [];
+        if (target.folder === '/shared') {
+          const known = await deps.knownWorkloads();
+          if (known === null) return release(refused('axiom_unavailable'));
+          // The index only proves removed workloads' tails once it has watched a whole
+          // local-tail window: before that, a workload removed earlier may be missing.
+          if (now() - known.indexedSinceMs < LOCAL_DELIVERY_TAIL_WINDOW_MS) {
+            return release(refused('historical_index_warming_up'));
+          }
+          historical = known.workloads;
+        }
         const tailSinceMs = now() - LOCAL_DELIVERY_TAIL_WINDOW_MS;
-        for (const workload of readerWorkloads(deps.policies, target.folder, historical)) {
-          const tail = await deps.deliveryTail(workload, target.key, tailSinceMs);
-          if (tail === null || !tail.scannedAll) return release(refused('axiom_unavailable'));
-          if (tail.deliveriesNamingKey > 0) return release(refused('recent_reads_in_axiom'));
+        const tailWorkloads = readerWorkloads(deps.policies, target.folder, historical);
+        for (let at = 0; at < tailWorkloads.length; at += DELETE_TAIL_CONCURRENCY) {
+          if (now() > deadlineMs) return release(refused('axiom_unavailable'));
+          const wave = tailWorkloads.slice(at, at + DELETE_TAIL_CONCURRENCY);
+          const tails = await Promise.all(
+            wave.map(workload => deps.deliveryTail(workload, target.key, tailSinceMs))
+          );
+          for (const tail of tails) {
+            if (tail === null || !tail.scannedAll) return release(refused('axiom_unavailable'));
+            if (tail.deliveriesNamingKey > 0) return release(refused('recent_reads_in_axiom'));
+          }
         }
         const deleted = await client.deleteSecretForCrud({
           environmentSlug: prodSlug,
           folder: target.folder,
           key: target.key,
+          deadlineMs,
         });
         if (deleted.status === 'not_found') return release(refused('not_found'));
         if (deleted.status === 'conflict') return release(refused('already_exists'));
@@ -477,6 +523,8 @@ export async function serveSecretCrud(
           now: now(),
         });
         return UNAVAILABLE;
+      } finally {
+        await deps.ledger.releaseDeleteFence({ requestId: parsed.data.requestId });
       }
     }
 
@@ -519,6 +567,9 @@ export async function serveSecretCrud(
       const parsed = SecretCrudDevWriteRequestSchema.safeParse(body);
       if (!parsed.success) return INVALID;
       if (isMintingFolder(parsed.data.folder)) return refused('minting_folder_blocked');
+      if (await deps.ledger.deleteInProgress({ now: now() })) {
+        return refused('delete_in_progress');
+      }
       const written = await client.writeSecretForCrud({
         environmentSlug: DEV_ENVIRONMENT_SLUG,
         folder: parsed.data.folder,

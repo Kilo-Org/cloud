@@ -72,10 +72,16 @@ BEGIN
   END IF;
 
   IF NOT account.credential_recovery_required THEN
-    -- A repeat after the clear committed answers the entry that clear published, so a retry after
-    -- a publish that no feed object confirmed is safe and reports the same unblock. Any other
-    -- account that is not quarantined has nothing to clear and is refused.
-    IF account.status = 'active' AND account.blocked_at IS NULL THEN
+    -- Only this operation's own receipt proves the earlier clear committed: an ordinary `unblock`
+    -- writes the same `unblocked_account` row, so the feed row alone would let any recent unblock
+    -- answer as a replay of the staff clear. A repeat answers the entry that clear published while
+    -- its 20-minute window lasts, and the same success once that window has passed.
+    IF EXISTS (
+      SELECT 1 FROM uts.subject_operations AS o
+       WHERE o.operation_id = p_operation_id
+         AND o.target = p_subject
+         AND o.operation = 'unblock'
+    ) THEN
       RETURN QUERY
         SELECT 'unblocked_account'::text,
                r.subject_id,
@@ -85,9 +91,7 @@ BEGIN
           FROM uts.revocations AS r
          WHERE r.kind = 'unblocked_account' AND r.subject_id = p_subject
            AND r.revoked_at > now() - interval '20 minutes';
-      IF FOUND THEN
-        RETURN;
-      END IF;
+      RETURN;
     END IF;
     RAISE EXCEPTION 'credential recovery is not required'
       USING ERRCODE = '23514', CONSTRAINT = 'credential_recovery_not_required';
@@ -99,6 +103,25 @@ BEGIN
   IF account.blocked_at IS NULL OR account.blocked_at > now() - interval '60 seconds' THEN
     RAISE EXCEPTION 'the block is too recent to clear'
       USING ERRCODE = '23514', CONSTRAINT = 'credential_recovery_block_too_recent';
+  END IF;
+
+  -- A prepared authority hold is a batch mid-flight against this very account: clearing under it
+  -- would race the hold's own settle, so the operator waits for it to commit or abort.
+  IF EXISTS (
+    SELECT 1 FROM uts.authority_holds AS h
+     WHERE h.subject = p_subject AND h.state = 'prepared'
+  ) THEN
+    RAISE EXCEPTION 'an authority hold is in progress'
+      USING ERRCODE = '23514', CONSTRAINT = 'credential_recovery_hold_active';
+  END IF;
+
+  -- An unresolved mailbox move still holds the old and new address: its own settlement would write
+  -- an authority event this clear would immediately poison back into `credential_recovery_required`.
+  IF EXISTS (
+    SELECT 1 FROM uts.pending_mailbox_moves AS m WHERE m.subject = p_subject
+  ) THEN
+    RAISE EXCEPTION 'a mailbox move is unresolved'
+      USING ERRCODE = '23514', CONSTRAINT = 'credential_recovery_mailbox_pending';
   END IF;
 
   -- The account's fence moves to the operator's version, and the receipt names exactly that

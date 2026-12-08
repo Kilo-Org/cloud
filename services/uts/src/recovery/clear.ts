@@ -1,6 +1,8 @@
 import {
   ClearCredentialRecoveryAnswerSchema,
+  ClearCredentialRecoveryRefusalSchema,
   ClearCredentialRecoveryRequestSchema,
+  UTS_RECOVERY_CLEAR_BLOCK_TOO_RECENT,
   UTS_RECOVERY_CLEAR_SCOPE,
   UTS_RECOVERY_STAFF_TOKEN_HEADER,
 } from '@kilocode/uts-contracts';
@@ -24,9 +26,11 @@ import type { ClearCredentialRecoveryOutcome } from './store';
  * The identity store writes the receipt, the audit row, the account's `unblocked_account` feed
  * entry and the account update in one transaction; the feed then publishes the entry. A store that
  * did not confirm the write, or a publish no feed object confirmed, answers 503, never 200: a
- * repeat then finds the quarantine already cleared and answers its live entry, so a retry is safe.
- * An account that is not quarantined is a clean `not_quarantined` refusal; a block younger than a
- * minute is `unblock_too_soon` with the wait, the same rule the app's own unblock keeps.
+ * repeat of the same operation finds its own receipt and answers its live entry, so a retry is
+ * safe. An account that is not quarantined (or whose clear another action already made) is a clean
+ * `not_quarantined` refusal; a prepared authority hold or an unresolved mailbox move is
+ * `hold_active` / `mailbox_pending`; a block younger than a minute is `block_too_recent` with its
+ * wait, the same rule the app's own unblock keeps, and distinct from every 503.
  */
 export type ClearRecoveryDeps = {
   /** The STS check of the route's one scope (src/subjects/service-tokens.ts). */
@@ -113,18 +117,28 @@ export async function handleClearCredentialRecovery(
   switch (outcome.status) {
     case 'refused':
       logFailure('uts.recovery.clear.refused', { operationId, subject, error: outcome.error });
-      return jsonResponse({ error: outcome.error }, 409);
-    case 'retryable':
+      return jsonResponse(
+        ClearCredentialRecoveryRefusalSchema.parse({ error: outcome.error }),
+        409
+      );
+    case 'block_too_recent':
       logFailure('uts.recovery.clear.block_too_recent', { operationId, subject });
-      return retryLater(outcome.retryAfterSeconds);
+      return jsonResponse(
+        ClearCredentialRecoveryRefusalSchema.parse({
+          error: UTS_RECOVERY_CLEAR_BLOCK_TOO_RECENT,
+          retry_after_seconds: outcome.retryAfterSeconds,
+        }),
+        409,
+        { 'Retry-After': String(outcome.retryAfterSeconds) }
+      );
     case 'cleared': {
       const published = await deps.publish(outcome.entries);
       if (published !== 'published') {
         // The row is durable and each feed object's backfill adds it within its next runs, but the
-        // caller asked for the quarantine gone from the feed now: answer a retry, which finds the
-        // cleared account and publishes its live entry again.
+        // caller asked for the quarantine gone from the feed now: answer a retry with its own name
+        // so a failed publish is never read as a refusal or a wait.
         logFailure('uts.recovery.clear.unpublished', { operationId, subject, outcome: published });
-        return retryLater(5);
+        return jsonResponse({ error: 'feed_publish_failed' }, 503, { 'Retry-After': '5' });
       }
       console.log(
         JSON.stringify({

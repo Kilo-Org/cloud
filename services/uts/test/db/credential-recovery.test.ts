@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { IdentityStore, IdentityStoreError } from '../../src/db/client';
 import {
@@ -155,16 +155,17 @@ describe('the credential-recovery clear', () => {
     });
   });
 
-  it('answers a repeat with the live entry and writes nothing new', async () => {
+  it('answers a repeat of the same operation with the live entry and writes nothing new', async () => {
     const account = await insertQuarantined();
-    const first = await clear(account.subject, account.statusVersion + 1);
+    const operationId = randomUUID();
+    const first = await clear(account.subject, account.statusVersion + 1, operationId);
     expect(first.status).toBe('cleared');
     const owner = await db.connectAsOwner();
     const { rows: versions } = await owner.query<{ status_version: string }>(
       'SELECT status_version FROM uts.accounts WHERE id = $1',
       [account.subject]
     );
-    const repeat = await clear(account.subject, account.statusVersion + 1);
+    const repeat = await clear(account.subject, account.statusVersion + 1, operationId);
     expect(repeat.status).toBe('cleared');
     if (first.status !== 'cleared' || repeat.status !== 'cleared') return;
     expect(repeat.entries).toEqual(first.entries);
@@ -179,6 +180,30 @@ describe('the credential-recovery clear', () => {
       [account.subject]
     );
     expect(after[0]?.status_version).toBe(versions[0]?.status_version);
+  });
+
+  it('does not answer an ordinary unblock as a replay of the staff clear', async () => {
+    const owner = await db.connectAsOwner();
+    const subject = `oauth/unblocked-${randomUUID()}`;
+    await owner.query(
+      `INSERT INTO uts.accounts (id, primary_email, status, status_version)
+       VALUES ($1, $2, 'active', 3)`,
+      [subject, `${randomUUID().slice(0, 8)}@example.test`]
+    );
+    // The app's own unblock writes the same `unblocked_account` feed row; it proves nothing about
+    // this operation, so the clear must refuse rather than replay it.
+    await owner.query(
+      `INSERT INTO uts.revocations (kind, subject_id, revoked_at, feed_expires_at)
+       VALUES ('unblocked_account', $1, now(), now() + interval '20 minutes')`,
+      [subject]
+    );
+    const outcome = await clear(subject, 4);
+    expect(outcome).toEqual({ status: 'refused', error: 'not_quarantined' });
+    const receipts = await owner.query(
+      'SELECT operation_id FROM uts.subject_operations WHERE target = $1',
+      [subject]
+    );
+    expect(receipts.rows).toHaveLength(0);
   });
 
   it('refuses an account that is not quarantined, with no write', async () => {
@@ -203,11 +228,46 @@ describe('the credential-recovery clear', () => {
     expect(outcome).toEqual({ status: 'refused', error: 'unknown_subject' });
   });
 
-  it('refuses a block younger than a minute and leaves the quarantine in place', async () => {
+  it('refuses a block younger than a minute with its wait and leaves the quarantine in place', async () => {
     const account = await insertQuarantined(5);
     const outcome = await clear(account.subject, account.statusVersion + 1);
-    expect(outcome).toEqual({ status: 'retryable', retryAfterSeconds: 60 });
+    expect(outcome).toEqual({ status: 'block_too_recent', retryAfterSeconds: 60 });
     const owner = await db.connectAsOwner();
+    const { rows } = await owner.query<{ credential_recovery_required: boolean }>(
+      'SELECT credential_recovery_required FROM uts.accounts WHERE id = $1',
+      [account.subject]
+    );
+    expect(rows[0]?.credential_recovery_required).toBe(true);
+  });
+
+  it('refuses while a prepared authority hold is open and leaves the quarantine in place', async () => {
+    const account = await insertQuarantined();
+    const owner = await db.connectAsOwner();
+    await owner.query(
+      `INSERT INTO uts.authority_holds (intent_id, subject, predecessor_version, last_version,
+         batch_digest, state)
+       VALUES (gen_random_uuid(), $1, 10, 11, $2, 'prepared')`,
+      [account.subject, randomBytes(32)]
+    );
+    const outcome = await clear(account.subject, account.statusVersion + 1);
+    expect(outcome).toEqual({ status: 'refused', error: 'hold_active' });
+    const { rows } = await owner.query<{ credential_recovery_required: boolean }>(
+      'SELECT credential_recovery_required FROM uts.accounts WHERE id = $1',
+      [account.subject]
+    );
+    expect(rows[0]?.credential_recovery_required).toBe(true);
+  });
+
+  it('refuses while a mailbox move is unresolved and leaves the quarantine in place', async () => {
+    const account = await insertQuarantined();
+    const owner = await db.connectAsOwner();
+    await owner.query(
+      `INSERT INTO uts.pending_mailbox_moves (subject, primary_email, source_version)
+       VALUES ($1, $2, 5)`,
+      [account.subject, `${randomUUID().slice(0, 8)}@example.test`]
+    );
+    const outcome = await clear(account.subject, account.statusVersion + 1);
+    expect(outcome).toEqual({ status: 'refused', error: 'mailbox_pending' });
     const { rows } = await owner.query<{ credential_recovery_required: boolean }>(
       'SELECT credential_recovery_required FROM uts.accounts WHERE id = $1',
       [account.subject]

@@ -2,8 +2,10 @@ import 'server-only';
 import { STS_UTS_RECOVERY_CLEAR } from '@kilocode/sts-contracts';
 import {
   ClearCredentialRecoveryAnswerSchema,
+  ClearCredentialRecoveryRefusalSchema,
   ClearCredentialRecoveryRequestSchema,
   UTS_ENDPOINTS,
+  UTS_RECOVERY_CLEAR_BLOCK_TOO_RECENT,
   UTS_RECOVERY_CLEAR_PATH,
   UTS_RECOVERY_STAFF_TOKEN_HEADER,
   type ClearCredentialRecoveryAnswer,
@@ -26,8 +28,10 @@ import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 export type ClearUtsCredentialRecoveryResult =
   | { outcome: 'cleared'; answer: ClearCredentialRecoveryAnswer }
   | { outcome: 'refused'; error: string; httpStatus: number }
-  | { outcome: 'retry_later'; error: string; retryAfterSeconds: number }
-  | { outcome: 'unavailable' };
+  /** The block's 60-second floor: refuse cleanly with the wait, never an outage. */
+  | { outcome: 'block_too_recent'; retryAfterSeconds: number }
+  /** No answer proved a write (mint, transport, 5xx, malformed), or the feed publish failed. */
+  | { outcome: 'unavailable'; error: string };
 
 export type UtsCredentialRecoveryOperator = {
   clearCredentialRecovery(input: {
@@ -43,10 +47,6 @@ const CALL_TIMEOUT_MS = 8_000;
 const REFUSAL_STATUSES = new Set([400, 401, 403, 404, 409]);
 /** The wait a block's 60-second floor needs, when the refusal names no other. */
 const DEFAULT_RETRY_SECONDS = 60;
-
-function retryAfterSeconds(header: string | null): number {
-  return header !== null && /^\d{1,6}$/.test(header) ? Number(header) : DEFAULT_RETRY_SECONDS;
-}
 
 export function createUtsCredentialRecoveryOperator({
   issuer = UTS_ENDPOINTS.production.issuer,
@@ -70,7 +70,7 @@ export function createUtsCredentialRecoveryOperator({
       try {
         serviceToken = await mintServiceToken();
       } catch {
-        return { outcome: 'unavailable' };
+        return { outcome: 'unavailable', error: 'mint' };
       }
       let response: Response;
       try {
@@ -88,7 +88,7 @@ export function createUtsCredentialRecoveryOperator({
           signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
         });
       } catch {
-        return { outcome: 'unavailable' };
+        return { outcome: 'unavailable', error: 'transport' };
       }
       if (response.status === 200) {
         const answer = ClearCredentialRecoveryAnswerSchema.safeParse(
@@ -96,28 +96,31 @@ export function createUtsCredentialRecoveryOperator({
         );
         // A malformed or mismatched success proves nothing was confirmed for this account.
         if (!answer.success || answer.data.subject !== request.data.subject) {
-          return { outcome: 'unavailable' };
+          return { outcome: 'unavailable', error: 'unconfirmed' };
         }
         return { outcome: 'cleared', answer: answer.data };
       }
-      const retry = retryAfterSeconds(response.headers.get('retry-after'));
+      const body = ErrorBodySchema.safeParse(await response.json().catch(() => null));
+      const error = body.success ? body.data.error : 'refused';
       if (response.status === 503) {
-        const body = ErrorBodySchema.safeParse(await response.json().catch(() => null));
-        return {
-          outcome: 'retry_later',
-          error: body.success ? body.data.error : 'temporarily_unavailable',
-          retryAfterSeconds: retry,
-        };
+        // A store failure or a failed feed publish: a retry is safe, but it is never the floor.
+        return { outcome: 'unavailable', error };
       }
       if (REFUSAL_STATUSES.has(response.status)) {
-        const body = ErrorBodySchema.safeParse(await response.json().catch(() => null));
-        return {
-          outcome: 'refused',
-          error: body.success ? body.data.error : 'refused',
-          httpStatus: response.status,
-        };
+        if (error === UTS_RECOVERY_CLEAR_BLOCK_TOO_RECENT) {
+          const retry = ClearCredentialRecoveryRefusalSchema.safeParse(
+            body.success ? body.data : {}
+          );
+          return {
+            outcome: 'block_too_recent',
+            retryAfterSeconds: retry.success
+              ? (retry.data.retry_after_seconds ?? DEFAULT_RETRY_SECONDS)
+              : DEFAULT_RETRY_SECONDS,
+          };
+        }
+        return { outcome: 'refused', error, httpStatus: response.status };
       }
-      return { outcome: 'unavailable' };
+      return { outcome: 'unavailable', error };
     },
   };
 }

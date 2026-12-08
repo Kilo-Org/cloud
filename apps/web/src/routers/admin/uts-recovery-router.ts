@@ -1,6 +1,12 @@
 import { TRPCError } from '@trpc/server';
+import { and, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { UTS_RECOVERY_CLEAR_SCOPE } from '@kilocode/uts-contracts';
+import {
+  kilocode_users,
+  uts_web_authority_outbox,
+  uts_web_authority_versions,
+} from '@kilocode/db/schema';
 import { assertPrivilegedPermission } from '@/lib/admin/require-privileged-actor';
 import { mintOperatorBrowserToken } from '@/lib/admin/operator-browser-token';
 import {
@@ -9,7 +15,12 @@ import {
   redactEmailAddressesInAuditText,
   setAdminAuditTarget,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
+import { db } from '@kilocode/web-shared/lib/drizzle';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  hasPendingDeletionRequest,
+  isBlockedAccount,
+} from '@kilocode/web-shared/lib/user/account-status';
 import {
   clearUtsAccountRecoveryInWeb,
   readUtsAccountAuthorityVersion,
@@ -37,6 +48,104 @@ const refuseCode = (httpStatus: number) => {
       return 'CONFLICT' as const;
   }
 };
+
+/** A named UTS refusal, answered with the code the operator can act on. */
+function refusalError(error: string, httpStatus: number): TRPCError {
+  switch (error) {
+    case 'unknown_subject':
+      return new TRPCError({ code: 'NOT_FOUND', message: 'UTS holds no account with that ID.' });
+    case 'not_quarantined':
+      return new TRPCError({
+        code: 'CONFLICT',
+        message: 'The account needs no credential-recovery clear.',
+      });
+    case 'hold_active':
+      return new TRPCError({
+        code: 'PRECONDITION_FAILED',
+        message: 'An authority hold is in progress for this account. Retry after it settles.',
+      });
+    case 'mailbox_pending':
+      return new TRPCError({
+        code: 'PRECONDITION_FAILED',
+        message: 'A mailbox move is unresolved for this account. Settle it before clearing.',
+      });
+    default:
+      return new TRPCError({
+        code: refuseCode(httpStatus),
+        message: `UTS refused the credential-recovery clear: ${error}.`,
+      });
+  }
+}
+
+/**
+ * The Web-side preconditions of one clear, read before UTS is asked. An account the Web blocks or
+ * is deleting, a mirror that is hold-enrolled, deleted or holding an unconfirmed mailbox move, and
+ * an in-flight credential removal each make the clear wrong: the removal especially, because it
+ * would recreate `credential_recovery_required` right after the cleanup.
+ */
+async function assertRecoveryPreconditions(userId: string): Promise<void> {
+  const [user] = await db
+    .select({
+      id: kilocode_users.id,
+      blocked_at: kilocode_users.blocked_at,
+      blocked_reason: kilocode_users.blocked_reason,
+      account_deletion_requested_at: kilocode_users.account_deletion_requested_at,
+    })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, userId));
+  if (user === undefined) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'No such account.' });
+  }
+  if (isBlockedAccount(user) || hasPendingDeletionRequest(user)) {
+    throw new TRPCError({
+      code: 'PRECONDITION_FAILED',
+      message:
+        'The account is blocked or awaiting deletion. Clear that independent block before lifting the credential-recovery quarantine.',
+    });
+  }
+  const [authority] = await db
+    .select({
+      holdRequired: uts_web_authority_versions.hold_required,
+      deleted: uts_web_authority_versions.deleted,
+      mailboxUnconfirmed: uts_web_authority_versions.mailbox_unconfirmed,
+    })
+    .from(uts_web_authority_versions)
+    .where(
+      and(
+        eq(uts_web_authority_versions.stream, 'user'),
+        eq(uts_web_authority_versions.subject, userId)
+      )
+    );
+  if (
+    authority !== undefined &&
+    (authority.holdRequired || authority.deleted || authority.mailboxUnconfirmed)
+  ) {
+    throw new TRPCError({
+      code: 'PRECONDITION_FAILED',
+      message:
+        'The account is hold-enrolled, deleted, or holds an unconfirmed mailbox move. Settle that authority state before clearing.',
+    });
+  }
+  const [removal] = await db
+    .select({ operationId: uts_web_authority_outbox.operation_id })
+    .from(uts_web_authority_outbox)
+    .where(
+      and(
+        eq(uts_web_authority_outbox.stream, 'user'),
+        eq(uts_web_authority_outbox.subject, userId),
+        eq(uts_web_authority_outbox.kind, 'credential-removal'),
+        isNull(uts_web_authority_outbox.dead_reason)
+      )
+    )
+    .limit(1);
+  if (removal !== undefined) {
+    throw new TRPCError({
+      code: 'PRECONDITION_FAILED',
+      message:
+        'A credential removal is still queued for this account. Let it settle before clearing, or it would recreate the quarantine.',
+    });
+  }
+}
 
 // The base guard binds the operation step-up proof to the requested account before this role
 // check, so the operator confirms the exact user they are releasing.
@@ -69,6 +178,7 @@ export const adminUtsRecoveryRouter = createTRPCRouter({
     .mutation(async ({ ctx, input }) => {
       setAdminAuditTarget({ type: 'user', id: input.userId });
       addAdminAuditMetadata({ reason: redactEmailAddressesInAuditText(input.reason) });
+      await assertRecoveryPreconditions(input.userId);
       const staffAccessToken = await mintOperatorBrowserToken(ctx, {
         scope: UTS_RECOVERY_CLEAR_SCOPE,
         unavailable: recoveryUnavailable,
@@ -85,11 +195,8 @@ export const adminUtsRecoveryRouter = createTRPCRouter({
           return { outcome: 'cleared' as const, sourceVersion };
         }
         case 'refused':
-          throw new TRPCError({
-            code: refuseCode(result.httpStatus),
-            message: `UTS refused the credential-recovery clear: ${result.error}.`,
-          });
-        case 'retry_later':
+          throw refusalError(result.error, result.httpStatus);
+        case 'block_too_recent':
           throw new TRPCError({
             code: 'SERVICE_UNAVAILABLE',
             message: `The account's block is too recent to clear yet. Retry in ${result.retryAfterSeconds} seconds.`,

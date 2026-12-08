@@ -41,9 +41,38 @@ export const ClearCredentialRecoveryRequestSchema = z.strictObject({
 export type ClearCredentialRecoveryRequest = z.infer<typeof ClearCredentialRecoveryRequestSchema>;
 
 /**
+ * The refusals the route answers with 409, by name: an account that needs no clear, one the store
+ * does not hold, one with a prepared authority hold or an unresolved mailbox move. The block's
+ * 60-second floor is a separate answer (`block_too_recent`) so an outage or a failed feed publish
+ * is never reported as a wait.
+ */
+export const UTS_RECOVERY_CLEAR_REFUSAL_ERRORS = [
+  'unknown_subject',
+  'not_quarantined',
+  'hold_active',
+  'mailbox_pending',
+] as const;
+export type UtsRecoveryClearRefusal = (typeof UTS_RECOVERY_CLEAR_REFUSAL_ERRORS)[number];
+
+/** The one refusal that carries a wait: the account's block is younger than the 60-second floor. */
+export const UTS_RECOVERY_CLEAR_BLOCK_TOO_RECENT = 'block_too_recent';
+
+/**
+ * The refusal body: one named refusal, and the `retry_after_seconds` the block floor names. The
+ * wait is a body field, not only a `Retry-After` header, so a caller distinguishes the floor from
+ * a 503 outage.
+ */
+export const ClearCredentialRecoveryRefusalSchema = z.strictObject({
+  error: z.enum([...UTS_RECOVERY_CLEAR_REFUSAL_ERRORS, UTS_RECOVERY_CLEAR_BLOCK_TOO_RECENT]),
+  retry_after_seconds: z.number().int().min(1).max(3_600).optional(),
+});
+export type ClearCredentialRecoveryRefusal = z.infer<typeof ClearCredentialRecoveryRefusalSchema>;
+
+/**
  * What the route answers: the account it cleared. An account that is not quarantined, or missing,
- * is a refusal (`not_quarantined`, `unknown_subject`); a block less than a minute old is
- * `unblock_too_soon` with a `Retry-After`, the same rule the app's own unblock keeps.
+ * is a refusal (`not_quarantined`, `unknown_subject`); a prepared authority hold or an unresolved
+ * mailbox move is `hold_active` / `mailbox_pending`; a block less than a minute old is
+ * `block_too_recent` with its `retry_after_seconds`, the same rule the app's own unblock keeps.
  */
 export const ClearCredentialRecoveryAnswerSchema = z.strictObject({
   subject: SubjectSchema,

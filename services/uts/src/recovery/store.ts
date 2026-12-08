@@ -9,16 +9,20 @@ import { StatementFeedEntriesSchema, type FeedEntry } from '../revocation/entrie
  */
 export type ClearCredentialRecoveryOutcome =
   | { status: 'cleared'; entries: FeedEntry[] }
-  | { status: 'refused'; error: 'not_quarantined' | 'unknown_subject' }
-  | { status: 'retryable'; retryAfterSeconds: number };
+  | { status: 'refused'; error: 'not_quarantined' | 'unknown_subject' | 'hold_active' | 'mailbox_pending' }
+  | { status: 'block_too_recent'; retryAfterSeconds: number };
 
 /**
  * The SQLSTATE constraint each refusal names, so the route can answer a clean status without
  * reading a message. The routine raises every one of them itself; anything else stays a failure.
  */
-const REFUSALS: Readonly<Record<string, 'not_quarantined' | 'unknown_subject'>> = {
+const REFUSALS: Readonly<
+  Record<string, 'not_quarantined' | 'unknown_subject' | 'hold_active' | 'mailbox_pending'>
+> = {
   credential_recovery_not_required: 'not_quarantined',
   credential_recovery_no_account: 'unknown_subject',
+  credential_recovery_hold_active: 'hold_active',
+  credential_recovery_mailbox_pending: 'mailbox_pending',
 };
 
 /** The block's own 60-second floor, as `uts.clear_credential_recovery` enforces it. */
@@ -70,7 +74,7 @@ export async function clearCredentialRecovery(
     const refused = REFUSALS[error.constraint ?? ''];
     if (refused !== undefined) return { status: 'refused', error: refused };
     if (error.constraint === 'credential_recovery_block_too_recent') {
-      return { status: 'retryable', retryAfterSeconds: BLOCK_FLOOR_RETRY_SECONDS };
+      return { status: 'block_too_recent', retryAfterSeconds: BLOCK_FLOOR_RETRY_SECONDS };
     }
     throw error;
   }

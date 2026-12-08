@@ -192,16 +192,27 @@ describe('the credential-recovery clear route', () => {
     expect(published).toEqual([]);
   });
 
-  it('answers a block that is too recent with the wait', async () => {
+  it('answers the block floor as a clean 409 with the wait, never as an outage', async () => {
     const { published, route } = deps({
-      outcome: { status: 'retryable', retryAfterSeconds: 60 },
+      outcome: { status: 'block_too_recent', retryAfterSeconds: 60 },
     });
     const response = await handleClearCredentialRecovery(post(TOKEN, BODY), route);
-    expect(response.status).toBe(503);
+    expect(response.status).toBe(409);
     expect(response.headers.get('Retry-After')).toBe('60');
-    expect(await response.json()).toEqual({ error: 'temporarily_unavailable' });
+    expect(await response.json()).toEqual({ error: 'block_too_recent', retry_after_seconds: 60 });
     expect(published).toEqual([]);
   });
+
+  it.each(['hold_active', 'mailbox_pending'] as const)(
+    'answers the %s precondition as a named 409 without publishing',
+    async error => {
+      const { published, route } = deps({ outcome: { status: 'refused', error } });
+      const response = await handleClearCredentialRecovery(post(TOKEN, BODY), route);
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual({ error });
+      expect(published).toEqual([]);
+    }
+  );
 
   it('answers 503, not success, when the store write throws', async () => {
     const { published, route } = deps({ outcome: 'throws' });
@@ -212,12 +223,12 @@ describe('the credential-recovery clear route', () => {
     expect(published).toEqual([]);
   });
 
-  it('answers 503, not success, when no feed object confirmed the publish', async () => {
+  it('answers 503 with a failed-publish name, not a wait, when no feed object confirmed it', async () => {
     const { published, route } = deps({ published: 'unpublished' });
     const response = await handleClearCredentialRecovery(post(TOKEN, BODY), route);
     expect(response.status).toBe(503);
     expect(response.headers.get('Retry-After')).toBe('5');
-    expect(await response.json()).toEqual({ error: 'temporarily_unavailable' });
+    expect(await response.json()).toEqual({ error: 'feed_publish_failed' });
     expect(published).toEqual([[entry]]);
   });
 });

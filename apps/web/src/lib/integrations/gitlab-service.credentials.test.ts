@@ -4497,9 +4497,9 @@ describe('GitLab encrypted credential persistence', () => {
     jest.mocked(forgeGrantModule.gitLabForgeBearer).mockResolvedValueOnce({ kind: 'unenrolled' });
     mockFetchGitLabCredential.mockClear();
 
-    await expect(
-      getOrCreateProjectAccessToken(integration, 42, { userId: user.id })
-    ).resolves.toBe('glpat-fixture00');
+    await expect(getOrCreateProjectAccessToken(integration, 42, { userId: user.id })).resolves.toBe(
+      'glpat-fixture00'
+    );
     expect(mockRotateProjectAccessToken).not.toHaveBeenCalled();
     expect(mockCreateProjectAccessToken).toHaveBeenCalledTimes(1);
     expect(mockFetchGitLabCredential).toHaveBeenCalledWith(

@@ -6,10 +6,16 @@ import type {
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
 import type { Minted } from '../grants/store';
 import type { FeedEntry } from '../revocation/entries';
+import {
+  resolveOrgAuthorityOrNull,
+  type AuthorityPorts,
+  type OrgAuthorityAnswer,
+} from '../sso-authority/ports';
 import { mintBrowserToken } from '../token/browser-store';
 import type { JtiUse } from './client-auth';
 import { endAllWebSessions, endWebSession, revokeWebDevice } from './session-end';
 import { currentHandleSession, exchangeWebCode } from './session-exchange';
+import { codeBinding, handleAccountId } from '../sso-authority/prefetch';
 import { acceptClientAssertion, liveWebSession } from './session-queries';
 import { issueWebSessionTicket } from './session-tickets';
 
@@ -123,15 +129,44 @@ export type WebSessionAccess = <Result>(
   work: (store: WebSessionStore) => Promise<Result>
 ) => Promise<Result>;
 
-export function webSessionAccess(connectionString: string, context: WaitUntil): WebSessionAccess {
+export function webSessionAccess(
+  connectionString: string,
+  context: WaitUntil,
+  ports: AuthorityPorts
+): WebSessionAccess {
   return work =>
-    withIdentityStore(connectionString, context, store => work(identityStoreWebSessions(store)));
+    withIdentityStore(connectionString, context, store =>
+      work(identityStoreWebSessions(store, ports))
+    );
+}
+
+/**
+ * The authority an organization-bound session action needs, read before its transaction: the
+ * code's or the session handle's account, then that account's live membership.
+ */
+async function authorityOf(
+  ports: AuthorityPorts,
+  accountId: string | null,
+  orgId: string | null
+): Promise<OrgAuthorityAnswer | null> {
+  return accountId === null ? null : await resolveOrgAuthorityOrNull(ports, accountId, orgId);
 }
 
 /** Every browser-session statement over one identity-store connection. */
-export function identityStoreWebSessions(store: IdentityStore): WebSessionStore {
+export function identityStoreWebSessions(
+  store: IdentityStore,
+  ports: AuthorityPorts
+): WebSessionStore {
   return {
-    exchangeCode: input => store.transaction(tx => exchangeWebCode(tx, input)),
+    async exchangeCode(input) {
+      const binding = await store.drizzle(db => codeBinding(db, input.codeHash));
+      const authority = await authorityOf(
+        ports,
+        binding?.accountId ?? null,
+        binding?.orgId ?? null
+      );
+      return store.transaction(tx => exchangeWebCode(tx, input, authority));
+    },
 
     async read(input) {
       return store.transaction(async tx => {
@@ -146,11 +181,15 @@ export function identityStoreWebSessions(store: IdentityStore): WebSessionStore 
     },
 
     async issueTicket(input) {
-      return store.transaction(tx => issueWebSessionTicket(tx, input));
+      const accountId = await store.drizzle(db => handleAccountId(db, input.handleHash));
+      const authority = await authorityOf(ports, accountId, input.orgId);
+      return store.transaction(tx => issueWebSessionTicket(tx, input, authority));
     },
 
     async mint(input) {
-      return store.transaction(tx => mintBrowserToken(tx, input));
+      const accountId = await store.drizzle(db => handleAccountId(db, input.handleHash));
+      const authority = await authorityOf(ports, accountId, input.orgId);
+      return store.transaction(tx => mintBrowserToken(tx, input, authority));
     },
 
     end: input => store.transaction(tx => endWebSession(tx, input)),

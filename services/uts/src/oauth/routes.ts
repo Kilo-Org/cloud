@@ -81,7 +81,8 @@ import {
 import { consentStep, handleAppsPage } from '../third-party/consent';
 import { clientMetadataFetchBudget } from '../third-party/metadata';
 import { type ThirdPartyAccess, thirdPartyAccess } from '../third-party/store';
-import { memoizeSsoAuthority } from '../sso-authority/cache';
+import { memoizeOrgsDirectory, memoizeSsoAuthority } from '../sso-authority/cache';
+import type { AuthorityPorts } from '../sso-authority/ports';
 import { stsOrgsDirectory, stsSsoAuthority } from '../sso-authority/sts';
 import { type SignerAccess, signerAccess } from '../token/mint';
 import {
@@ -126,6 +127,8 @@ export type SecretDeps = {
  */
 export type OAuthDeps = {
   config: UtsConfig;
+  /** The memoized live authority and organization ports every org-bound statement reads. */
+  ports: AuthorityPorts;
   grants: GrantsAccess;
   /** The denied rows of refused grants (`src/oauth/refusals.ts`). */
   refusals: TokenRefusals;
@@ -202,13 +205,20 @@ export function oauthService(
   // The hint paths take a memoized answer; the paths that show, confirm, start or complete a
   // WorkOS flow read `liveSso` so a change on Web's side is observed at once.
   const liveSso = options.ssoAuthority ?? stsSsoAuthority(env.STS, config, ctx);
-  const sso = memoizeSsoAuthority(liveSso);
-  const orgs = options.orgsDirectory ?? stsOrgsDirectory(env.STS, config, ctx);
-  const thirdParty = thirdPartyAccess(binding.connectionString, ctx, orgs, sso);
-  const signInStore = signInAccess(binding.connectionString, ctx, sso, { freshSso: liveSso });
+  // Every authorization decision reads this memo, so a failed read is the answer: no stale
+  // authority serves a mint, refresh, exchange, ticket or consent.
+  const sso = memoizeSsoAuthority(liveSso, { staleGraceMs: 0 });
+  const freshOrgs = options.orgsDirectory ?? stsOrgsDirectory(env.STS, config, ctx);
+  const orgs = memoizeOrgsDirectory(freshOrgs);
+  const ports: AuthorityPorts = { orgs, sso };
+  const thirdParty = thirdPartyAccess(binding.connectionString, ctx, freshOrgs, sso);
+  const signInStore = signInAccess(binding.connectionString, ctx, sso, {
+    freshSso: liveSso,
+    freshOrgs,
+  });
   const methodStore = providerSignInAccess(binding.connectionString, ctx, sso, {
     freshSso: liveSso,
-    orgs,
+    orgs: freshOrgs,
   });
   const handoff = options.authorizationHandoff;
   const publish = feedPublisher(env, config, ctx);
@@ -295,7 +305,8 @@ export function oauthService(
     kind: 'ready',
     deps: {
       config,
-      grants: grantsAccess(binding.connectionString, ctx),
+      ports,
+      grants: grantsAccess(binding.connectionString, ctx, ports),
       refusals: {
         write: tokenRefusalAccess(binding.connectionString, ctx),
         background: work => ctx.waitUntil(work),
@@ -305,11 +316,11 @@ export function oauthService(
       sign: signer,
       scopes,
       publish,
-      tickets: { config, tickets: ticketAccess(binding.connectionString, ctx) },
+      tickets: { config, tickets: ticketAccess(binding.connectionString, ctx, ports) },
       web: {
         config,
         keys: () => webClientKeys(env),
-        sessions: webSessionAccess(binding.connectionString, ctx),
+        sessions: webSessionAccess(binding.connectionString, ctx, ports),
         sign: signer,
         scopes,
         publish,
@@ -336,13 +347,13 @@ export function oauthService(
               now: Date.now,
               get work() {
                 return {
-                  store: workSources(binding.connectionString, ctx),
+                  store: workSources(binding.connectionString, ctx, ports),
                   resolvePrincipal: securityPrincipalResolver(env.STS, config, ctx),
                   validateLink: workGrantLinkValidator(env.STS, config, ctx),
                 };
               },
               runtime: {
-                store: runtimeDelegations(binding.connectionString, ctx),
+                store: runtimeDelegations(binding.connectionString, ctx, ports),
                 pepper: (id: string) => delegationPepper(secrets, id),
               },
             },

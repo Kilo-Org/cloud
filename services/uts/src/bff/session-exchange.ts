@@ -4,13 +4,18 @@ import { z } from 'zod';
 import type { UtsDb } from '../db/client';
 import { authorizationCodes, browserSessions, stepUps } from '../db/schema';
 import { roleAllowsScopes, selectTokenScopes } from '../grants/refresh-queries';
-import { browserSessionSatisfiesOrgSso, lockSelectedOrgAuthority } from '../subjects/selected-sso';
+import type { OrgAuthorityAnswer } from '../sso-authority/ports';
+import {
+  browserSessionSatisfiesOrgSso,
+  lockSelectedOrgAuthority,
+  orgAuthorityRole,
+} from '../subjects/selected-sso';
 import { accessTokenLifetimeSeconds } from '../token/mint';
 import { writeSessionAudit } from './session-audit';
 import {
   acceptClientAssertion,
   byteaParameter,
-  readSessionAuthority,
+  subjectIsActive,
   subjectNotRevoked,
 } from './session-queries';
 import type { WebCodeInput, WebCodeResult, WebSession } from './store';
@@ -72,7 +77,11 @@ async function tokenDetails(tx: UtsDb, row: typeof browserSessions.$inferSelect,
   };
 }
 
-export async function exchangeWebCode(tx: UtsDb, input: WebCodeInput): Promise<WebCodeResult> {
+export async function exchangeWebCode(
+  tx: UtsDb,
+  input: WebCodeInput,
+  authority: OrgAuthorityAnswer | null
+): Promise<WebCodeResult> {
   const codeHash = byteaParameter(input.codeHash);
   const handleHash = byteaParameter(input.handleHash);
   const match = eq(authorizationCodes.codeHash, codeHash);
@@ -135,21 +144,6 @@ export async function exchangeWebCode(tx: UtsDb, input: WebCodeInput): Promise<W
   if (chosen.scopes.some(scope => utsScopeEntry(scope)?.stepUp))
     return { outcome: 'invalid_scope' };
   if (code.orgId !== null) await lockSelectedOrgAuthority(tx, code.accountId, code.orgId);
-  const authority = await readSessionAuthority(tx, code.accountId, code.orgId);
-  if (
-    authority?.status !== 'active' ||
-    (code.orgId !== null &&
-      (authority.membership !== 'active' ||
-        !(await browserSessionSatisfiesOrgSso(
-          tx,
-          code.browserSessionId,
-          code.accountId,
-          code.orgId
-        ))))
-  ) {
-    return { outcome: 'invalid_grant' };
-  }
-  if (!roleAllowsScopes(chosen.scopes, authority.role)) return { outcome: 'invalid_scope' };
   const [session] = await tx
     .select()
     .from(browserSessions)
@@ -166,6 +160,14 @@ export async function exchangeWebCode(tx: UtsDb, input: WebCodeInput): Promise<W
     )
     .for('update');
   if (!session) return { outcome: 'invalid_grant' };
+  if (
+    !(await subjectIsActive(tx, code.accountId)) ||
+    !browserSessionSatisfiesOrgSso(authority, session)
+  ) {
+    return { outcome: 'invalid_grant' };
+  }
+  if (!roleAllowsScopes(chosen.scopes, orgAuthorityRole(authority)))
+    return { outcome: 'invalid_scope' };
   if (input.inspect) return { outcome: 'inspected', subject: session.accountId };
   let live = session;
   if (!retry) {
@@ -217,5 +219,10 @@ export async function exchangeWebCode(tx: UtsDb, input: WebCodeInput): Promise<W
       org: code.orgId,
     },
   });
-  return { outcome: 'issued', ...minted, orgRole: authority.role, orgId: code.orgId };
+  return {
+    outcome: 'issued',
+    ...minted,
+    orgRole: orgAuthorityRole(authority),
+    orgId: code.orgId,
+  };
 }

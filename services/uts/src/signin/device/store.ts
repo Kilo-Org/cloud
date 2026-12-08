@@ -15,6 +15,7 @@ import { identifyClient } from '../../oauth/clients';
 import { accountOnlyRefusal, clientScopeRefusal, orgScopeRefusal } from '../../scopes/policy';
 import { grantConsent } from '../../third-party/consent-store';
 import { type GrantConsentResult, declaresDeviceGrant } from '../../third-party/store';
+import type { OrgAuthorityAnswer } from '../../sso-authority/ports';
 import {
   browserSessionSatisfiesOrgSso,
   selectedOrgSsoFromBrowser,
@@ -111,7 +112,8 @@ export async function readDeviceCode(tx: UtsDb, entry: UserCodeEntry): Promise<D
 
 export async function decideDeviceCode(
   tx: UtsDb,
-  input: DeviceDecisionInput
+  input: DeviceDecisionInput,
+  authority: OrgAuthorityAnswer | null
 ): Promise<DeviceDecision> {
   const { environment, sessionTokenHash, userCodeHash, source, approve, clientIp } = input;
   requireInputs(environment, sessionTokenHash, userCodeHash, source, approve);
@@ -237,11 +239,11 @@ export async function decideDeviceCode(
     ) {
       return 'consent_required';
     }
-    const { active, role } = await grantAuthority(tx, accountId, orgId);
+    const granted = await grantAuthority(tx, accountId, authority);
     if (
-      !active ||
-      (orgId !== null && !(await browserSessionSatisfiesOrgSso(tx, live.id, accountId, orgId))) ||
-      orgScopeRefusal(code.scopes, orgId, role, scopes) !== null ||
+      !granted.active ||
+      !browserSessionSatisfiesOrgSso(authority, live) ||
+      orgScopeRefusal(code.scopes, orgId, granted.role, scopes) !== null ||
       accountOnlyRefusal(code.scopes, orgId, scopes) !== null
     ) {
       return 'org_denied';
@@ -249,16 +251,14 @@ export async function decideDeviceCode(
     if (orgId !== null) {
       selectedSso = await selectedOrgSsoFromBrowser(
         tx,
+        authority,
         live.id,
         accountId,
-        orgId,
-        new Date(live.authTime).toISOString()
+        new Date(live.authTime).toISOString(),
+        orgId
       );
       // A required organization must leave a proof the redemption and refresh can re-check.
-      if (
-        selectedSso === null &&
-        (await selectedOrgSsoRequirement(tx, accountId, orgId)) === 'required'
-      ) {
+      if (selectedSso === null && selectedOrgSsoRequirement(authority) === 'required') {
         return 'org_denied';
       }
     }
@@ -273,7 +273,8 @@ export async function decideDeviceCode(
         orgId,
         scopes: code.scopes,
       },
-      true
+      true,
+      authority
     );
     if (consent.outcome !== 'granted') {
       return consent.outcome === 'unknown_client' ? 'client_denied' : consent.outcome;

@@ -2,6 +2,8 @@ import type { UtsEnvironment, UtsTicketPurpose } from '@kilocode/uts-contracts';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
 import type { ProofBinding } from '../grants/store';
 import { byteaParameter } from '../bff/session-queries';
+import { grantBinding, ticketBinding } from '../sso-authority/prefetch';
+import { resolveOrgAuthorityOrNull, type AuthorityPorts } from '../sso-authority/ports';
 import { issueGrantTicket, issueScopedGrantTicket } from './issue';
 import { redeemTicket } from './redeem';
 
@@ -60,19 +62,54 @@ export type TicketAccess = <Result>(
   work: (store: TicketStore) => Promise<Result>
 ) => Promise<Result>;
 
-export function ticketAccess(connectionString: string, context: WaitUntil): TicketAccess {
+export function ticketAccess(
+  connectionString: string,
+  context: WaitUntil,
+  ports: AuthorityPorts
+): TicketAccess {
   return work =>
-    withIdentityStore(connectionString, context, store => work(identityStoreTickets(store)));
+    withIdentityStore(connectionString, context, store => work(identityStoreTickets(store, ports)));
 }
 
-export function identityStoreTickets(store: IdentityStore): TicketStore {
+/**
+ * Every ticket statement over one identity-store connection. The authority an organization-bound
+ * ticket needs is read before the transaction opens.
+ */
+export function identityStoreTickets(store: IdentityStore, ports: AuthorityPorts): TicketStore {
   return {
-    issue: input => store.transaction(tx => issueGrantTicket(tx, input)),
-    issueForScope: input => store.transaction(tx => issueScopedGrantTicket(tx, input)),
+    async issue(input) {
+      const binding = await store.drizzle(db => grantBinding(db, input.grantId));
+      const authority =
+        binding === null
+          ? null
+          : await resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId);
+      return store.transaction(tx => issueGrantTicket(tx, input, authority));
+    },
+    async issueForScope(input) {
+      const binding = await store.drizzle(db => grantBinding(db, input.grantId));
+      const authority =
+        binding === null
+          ? null
+          : await resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId ?? input.orgId);
+      return store.transaction(tx => issueScopedGrantTicket(tx, input, authority));
+    },
 
     async redeem(environment, ticketHash, audience, purpose, resource) {
+      const binding = await store.drizzle(db => ticketBinding(db, ticketHash));
+      const authority =
+        binding === null
+          ? null
+          : await resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId);
       return store.transaction(tx =>
-        redeemTicket(tx, environment, byteaParameter(ticketHash), audience, purpose, resource)
+        redeemTicket(
+          tx,
+          environment,
+          byteaParameter(ticketHash),
+          audience,
+          purpose,
+          resource,
+          authority
+        )
       );
     },
   };

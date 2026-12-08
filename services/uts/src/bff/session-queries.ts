@@ -2,14 +2,7 @@ import { and, eq, gt, gte, notExists, sql, type SQLWrapper } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { Buffer } from 'node:buffer';
 import type { UtsDb } from '../db/client';
-import {
-  accounts,
-  browserSessions,
-  dpopProofs,
-  orgMemberships,
-  orgSsoPolicies,
-  revocations,
-} from '../db/schema';
+import { accounts, browserSessions, dpopProofs, revocations } from '../db/schema';
 
 export const byteaParameter = (bytes: Uint8Array): Buffer =>
   Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -70,20 +63,11 @@ export function subjectNotRevoked(db: UtsDb, subject: SQLWrapper, issued: SQLWra
   );
 }
 
-export async function readSessionAuthority(db: UtsDb, subject: string, orgId: string | null) {
-  const [row] = await db
-    .select({
-      status: accounts.status,
-      membership: orgMemberships.status,
-      role: orgMemberships.role,
-      enforcement: orgSsoPolicies.enforcement,
-    })
+/** Whether the account still stands, UTS's own fact: a blocked account acts nowhere. */
+export async function subjectIsActive(db: UtsDb, accountId: string): Promise<boolean> {
+  const [account] = await db
+    .select({ status: accounts.status })
     .from(accounts)
-    .leftJoin(
-      orgMemberships,
-      and(eq(orgMemberships.accountId, accounts.id), sql`${orgMemberships.orgId} = ${orgId}::uuid`)
-    )
-    .leftJoin(orgSsoPolicies, eq(orgSsoPolicies.orgId, orgMemberships.orgId))
-    .where(eq(accounts.id, subject));
-  return row;
+    .where(eq(accounts.id, accountId));
+  return account?.status === 'active';
 }

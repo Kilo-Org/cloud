@@ -26,7 +26,7 @@ import {
   sqlStateOf,
   waitForLockWaiters,
 } from './harness';
-import { mirrorSsoAuthority } from './sso-stub';
+import { mirrorAuthorityPorts, mirrorOrgsDirectory, mirrorSsoAuthority } from './sso-stub';
 
 /**
  * The sign-in, device-grant and ticket functions (migration 0008) through the Worker's own
@@ -49,9 +49,11 @@ beforeAll(async () => {
   owner = await db.connectAsOwner();
   app = await db.connect('uts_app_a');
   const store = new IdentityStore(app);
-  signIn = identityStoreSignIn(store, mirrorSsoAuthority(owner));
-  grants = identityStoreGrants(store);
-  tickets = identityStoreTickets(store);
+  signIn = identityStoreSignIn(store, mirrorSsoAuthority(owner), {
+    freshOrgs: mirrorOrgsDirectory(owner),
+  });
+  grants = identityStoreGrants(store, mirrorAuthorityPorts(owner));
+  tickets = identityStoreTickets(store, mirrorAuthorityPorts(owner));
 });
 afterAll(() => db.drop());
 

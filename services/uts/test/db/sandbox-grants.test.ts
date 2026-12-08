@@ -10,6 +10,7 @@ import {
   identityStoreSandboxGrants,
 } from '../../src/sandbox/store';
 import { TestDatabase } from './harness';
+import { mirrorAuthorityPorts, mirrorSsoAuthority } from './sso-stub';
 
 /**
  * The sandbox grant statements through the Worker's own store (`src/sandbox/store.ts`), run as the
@@ -27,9 +28,19 @@ beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
   const identity = new IdentityStore(await db.connect('uts_app_a'));
-  store = identityStoreSandboxGrants(identity);
-  subjects = identityStoreSubjects(identity);
-  importer = identityStoreSubjects(new IdentityStore(await db.connect('uts_import')));
+  store = identityStoreSandboxGrants(identity, mirrorAuthorityPorts(owner));
+  subjects = identityStoreSubjects(identity, undefined, undefined, false, {
+    sso: mirrorSsoAuthority(owner),
+  });
+  importer = identityStoreSubjects(
+    new IdentityStore(await db.connect('uts_import')),
+    undefined,
+    undefined,
+    false,
+    {
+      sso: mirrorSsoAuthority(owner),
+    }
+  );
 });
 afterAll(() => db.drop());
 
@@ -484,7 +495,10 @@ describe('sandbox grant issue and mint', () => {
     if (issued.outcome !== 'issued') throw new Error('expected issued');
     const end = { ...binding, environment: 'development' };
     expect(await store.end({ ...end, authorizationId: 'wrong' })).toBeNull();
-    const other = identityStoreSandboxGrants(new IdentityStore(await db.connect('uts_app_a')));
+    const other = identityStoreSandboxGrants(
+      new IdentityStore(await db.connect('uts_app_a')),
+      mirrorAuthorityPorts(owner)
+    );
     const [first, retry] = await Promise.all([store.end(end), other.end(end)]);
     expect(first).toEqual([expect.objectContaining({ kind: 'sandbox_grant', id: issued.grantId })]);
     expect(retry).toEqual(first);
@@ -506,7 +520,10 @@ describe('sandbox grant issue and mint', () => {
         'SELECT 1 FROM uts.sandbox_grants WHERE sandbox_session_id = $1 FOR UPDATE',
         [binding.sessionId]
       );
-      const other = identityStoreSandboxGrants(new IdentityStore(await db.connect('uts_app_a')));
+      const other = identityStoreSandboxGrants(
+        new IdentityStore(await db.connect('uts_app_a')),
+        mirrorAuthorityPorts(owner)
+      );
       const minted = other.mint({ grantId: issued.grantId, scope: SCOPES[0] });
       await untilBlocked(1, minted);
       await ender.query(
@@ -564,7 +581,10 @@ describe('sandbox grant issue and mint', () => {
     const binding = input();
     const connection = await db.connect('uts_app_a');
     try {
-      const retiring = identityStoreSandboxGrants(new IdentityStore(connection));
+      const retiring = identityStoreSandboxGrants(
+        new IdentityStore(connection),
+        mirrorAuthorityPorts(owner)
+      );
       await connection.query('BEGIN');
       expect(await retiring.end({ ...binding, environment: 'development' })).toEqual([]);
       const late = store.issue(binding);
@@ -580,7 +600,10 @@ describe('sandbox grant issue and mint', () => {
     const binding = input();
     const connection = await db.connect('uts_app_a');
     try {
-      const issuing = identityStoreSandboxGrants(new IdentityStore(connection));
+      const issuing = identityStoreSandboxGrants(
+        new IdentityStore(connection),
+        mirrorAuthorityPorts(owner)
+      );
       await connection.query('BEGIN');
       const issued = await issuing.issue(binding);
       if (issued.outcome !== 'issued') throw new Error('expected issued');

@@ -11,6 +11,7 @@ import { signInWithMethod } from '../../src/signin/identity-settlement';
 import { StatementFeedEntriesSchema } from '../../src/revocation/entries';
 import { type SubjectStore, type SyncRow, identityStoreSubjects } from '../../src/subjects/store';
 import { TestDatabase, insertGatePass } from './harness';
+import { mirrorSsoAuthority } from './sso-stub';
 
 let db: TestDatabase;
 let owner: pg.Client;
@@ -25,8 +26,24 @@ beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
   pat = await db.connect('uts_pat_a');
-  subjects = identityStoreSubjects(new IdentityStore(await db.connect('uts_app_a')));
-  importer = identityStoreSubjects(new IdentityStore(await db.connect('uts_import')));
+  subjects = identityStoreSubjects(
+    new IdentityStore(await db.connect('uts_app_a')),
+    undefined,
+    undefined,
+    false,
+    {
+      sso: mirrorSsoAuthority(owner),
+    }
+  );
+  importer = identityStoreSubjects(
+    new IdentityStore(await db.connect('uts_import')),
+    undefined,
+    undefined,
+    false,
+    {
+      sso: mirrorSsoAuthority(owner),
+    }
+  );
 });
 afterAll(() => db.drop());
 
@@ -400,29 +417,30 @@ it('does not commit a stale membership removal or change the newer access', asyn
     "INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 10)",
     [org, subject]
   );
-  expect(await prepare(batch)).toEqual({ outcome: 'refused', error: 'version_conflict' });
-  expect(await workingPat(hash)).toBe(true);
+  // A membership row ahead of the batch no longer refuses the prepare: UTS reads no mirror row
+  // here. The effect itself refuses at commit, so the newer access survives.
+  const stale = await heldReference(batch);
+  expect(await act('commit', stale)).toEqual({ outcome: 'refused', error: 'effects_pending' });
+  expect(await act('status', stale)).toMatchObject({ outcome: 'prepared', applied_count: 0 });
   const current = (orgId: string) =>
     owner.query(
       'SELECT status, event_version FROM uts.org_memberships WHERE org_id = $1 AND account_id = $2',
       [orgId, subject]
     );
   expect((await current(org)).rows).toEqual([{ status: 'active', event_version: 10n }]);
+  expect(await act('abort', stale)).toMatchObject({ outcome: 'aborted', applied_count: 0 });
+  expect(await workingPat(hash)).toBe(true);
 
   const racingOrg = randomUUID();
   await owner.query(
     "INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 8)",
     [racingOrg, subject]
   );
-  const ref = await heldReference({
-    ...batch,
-    effects: [
-      {
-        ...membership,
-        body: { ...membership.body, app_organization_id: racingOrg },
-      },
-    ],
-  });
+  const raced = {
+    ...membership,
+    body: { ...membership.body, app_organization_id: racingOrg, operation_id: randomUUID() },
+  } as const;
+  const ref = await heldReference({ ...batch, intent_id: randomUUID(), effects: [raced] });
   await owner.query(
     'UPDATE uts.org_memberships SET event_version = 10 WHERE org_id = $1 AND account_id = $2',
     [racingOrg, subject]
@@ -434,8 +452,8 @@ it('does not commit a stale membership removal or change the newer access', asyn
       actor,
       orgId: racingOrg,
       role: null,
-      operationId: membership.body.operation_id,
-      sourceVersion: membership.body.source_version,
+      operationId: raced.body.operation_id,
+      sourceVersion: raced.body.source_version,
     })
   ).rejects.toMatchObject({ sqlState: '40001' });
   expect(await act('commit', ref)).toEqual({ outcome: 'refused', error: 'effects_pending' });

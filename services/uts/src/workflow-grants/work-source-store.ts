@@ -7,20 +7,25 @@ import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 import { writeAuditEvent } from '../audit/write';
-import { type UtsDb, type WaitUntil, withIdentityStore } from '../db/client';
-import {
-  accounts,
-  orgMemberships,
-  orgSsoPolicies,
-  revocations,
-  ssoConnections,
-  workflowGrants,
-  workSources as sources,
-} from '../db/schema';
+import { type IdentityStore, type UtsDb, type WaitUntil, withIdentityStore } from '../db/client';
+import { accounts, revocations, workflowGrants, workSources as sources } from '../db/schema';
 import type { FeedEntry } from '../revocation/entries';
 import { liveFeedEntries } from '../revocation/store';
+import { handleAccountId, workSourceChain } from '../sso-authority/prefetch';
+import {
+  orgMembershipOf,
+  resolveOrgAuthorityOrNull,
+  type AuthorityPorts,
+  type OrgAuthorityAnswer,
+  type OrgMembership,
+} from '../sso-authority/ports';
 import { lockSubject } from '../subjects/authority-locks';
-import { organizationAuthorityUnheld } from '../subjects/selected-sso';
+import {
+  orgAuthorityIsMember,
+  orgAuthorityRole,
+  orgAuthorityUnavailable,
+  selectedOrgAuthorityIsCurrent,
+} from '../subjects/selected-sso';
 import {
   createWorkflowGrant,
   readWorkflowAuthorizer,
@@ -81,9 +86,66 @@ export type WorkSources = {
 const parentSource = alias(sources, 'parent_source');
 const grantRow = alias(workflowGrants, 'grant_row');
 
+/** The Webhook bot account an organization's inbound triggers act as. */
+const webhookBot = (orgId: string) => `bot-webhook-${orgId.toLowerCase()}`;
+
+/**
+ * Whether the live membership admits the bot or principal an exchange acts as: an active
+ * membership with a role the work source may name. A read that cannot answer refuses to retry.
+ */
+function membershipAdmits(membership: OrgMembership | null): boolean {
+  if (membership === null) return false;
+  if (membership.kind === 'unavailable') orgAuthorityUnavailable();
+  return (
+    membership.kind === 'ok' &&
+    (membership.organization.role === 'owner' || membership.organization.role === 'member')
+  );
+}
+
+/**
+ * Whether the hoisted authority admits the grant's organization: an active membership with a role
+ * the source's principal may act on, and, where the organization requires SSO, the source's stored
+ * proof naming its live authority.
+ */
+function authorityAdmits(
+  current: {
+    orgId: string | null;
+    principal: string;
+    ssoConnectionId: string | null;
+    ssoOrganizationId: string | null;
+  },
+  authority: OrgAuthorityAnswer | null,
+  rule: WorkGrantExchangeRule,
+  exchanging: boolean
+): boolean {
+  if (current.orgId === null) return true;
+  if (!orgAuthorityIsMember(authority)) return false;
+  const role = orgAuthorityRole(authority);
+  const requirement = utsScopeEntry(rule.targetScope)?.subjects;
+  if (
+    requirement?.kind === 'org_member' &&
+    requirement.roles !== 'any' &&
+    (role === null || !requirement.roles.some(allowed => allowed === role))
+  )
+    return false;
+  if (
+    role !== 'owner' &&
+    role !== 'admin' &&
+    !(current.principal === 'security_actor' && role === 'billing_manager') &&
+    !(exchanging && current.principal === 'session')
+  )
+    return false;
+  return selectedOrgAuthorityIsCurrent(authority, {
+    connection: current.ssoConnectionId,
+    organization: current.ssoOrganizationId,
+  });
+}
+
 async function liveSource(
   tx: UtsDb,
   input: RootLookup,
+  authority: OrgAuthorityAnswer | null,
+  ancestorAuthority: OrgAuthorityAnswer | null | undefined,
   exchange?: ExchangeInput
 ): Promise<LiveSource | null> {
   const { environment, grantId, actor, rule } = input;
@@ -94,11 +156,8 @@ async function liveSource(
     eq(grant.status, 'active')
   );
   const [candidate] = await tx.select({ orgId: grant.orgId }).from(grant).where(identity);
-  if (candidate === undefined || !(await organizationAuthorityUnheld(tx, candidate.orgId)))
-    return null;
+  if (candidate === undefined) return null;
 
-  const member = orgMemberships;
-  const requirement = utsScopeEntry(rule.targetScope)?.subjects;
   const query = tx
     .select({
       target: sources.target,
@@ -108,13 +167,13 @@ async function liveSource(
       principal: sources.principal,
       parentGrantId: sources.parentGrantId,
       root: parentSource.target,
+      ssoConnectionId: sources.ssoConnectionId,
+      ssoOrganizationId: sources.ssoOrganizationId,
     })
     .from(grant)
     .innerJoin(sources, eq(sources.grantId, grant.id))
     .innerJoin(accounts, eq(accounts.id, grant.accountId))
     .leftJoin(parentSource, eq(parentSource.grantId, sources.parentGrantId))
-    .leftJoin(member, and(eq(member.orgId, grant.orgId), eq(member.accountId, grant.accountId)))
-    .leftJoin(orgSsoPolicies, eq(orgSsoPolicies.orgId, grant.orgId))
     .where(
       and(
         identity,
@@ -135,40 +194,39 @@ async function liveSource(
         sql`(${accounts.revokedBefore} is null or ${accounts.revokedBefore} < ${grant.createdAt})`,
         sql`not exists (select 1 from ${revocations}
         where ${revocations.kind} = 'subject' and ${revocations.subjectId} = ${grant.accountId}
-          and ${revocations.revokedBefore} >= ${grant.createdAt})`,
-        sql`(${grant.orgId} is null or (
-        ${member.status} = 'active' and
-        (${member.role} in ('owner', 'admin')
-          or (${sources.principal} = 'security_actor' and ${member.role} = 'billing_manager')
-          or (${exchange !== undefined} and ${sources.principal} = 'session'))
-        and (${orgSsoPolicies.enforcement} is distinct from 'required' or exists (
-          select 1 from ${ssoConnections}
-          where ${ssoConnections.orgId} = ${grant.orgId} and ${ssoConnections.status} = 'active'
-            and ${ssoConnections.workosConnectionId} = ${sources.ssoConnectionId}
-            and ${ssoConnections.workosOrganizationId} = ${sources.ssoOrganizationId}
-        ))
-      ))`,
-        requirement?.kind === 'org_member' && requirement.roles !== 'any'
-          ? or(isNull(grant.orgId), inArray(member.role, [...requirement.roles]))
-          : undefined
+          and ${revocations.revokedBefore} >= ${grant.createdAt})`
       )
     );
   if (exchange !== undefined) {
     // Take the ancestor lock before the child, then recheck the child after waiting.
     const [matched] = await query;
     if (matched === undefined) return null;
-    if (
-      matched.parentGrantId !== null &&
-      (await liveSource(tx, { ...input, grantId: matched.parentGrantId })) === null
-    )
-      return null;
+    if (matched.parentGrantId !== null) {
+      // The ancestor's authority was read before the transaction; a deeper chain refuses.
+      if (ancestorAuthority === undefined) return null;
+      if (
+        (await liveSource(
+          tx,
+          { ...input, grantId: matched.parentGrantId },
+          ancestorAuthority,
+          undefined
+        )) === null
+      )
+        return null;
+    }
   }
   const [current] = await query.for('share', { of: grant });
-  return current ?? null;
+  if (current === undefined) return null;
+  return authorityAdmits(current, authority, rule, exchange !== undefined) ? current : null;
 }
 
-export async function lockLiveWorkSourceRoot(tx: UtsDb, input: RootLookup): Promise<boolean> {
-  return (await liveSource(tx, input)) !== null;
+export async function lockLiveWorkSourceRoot(
+  tx: UtsDb,
+  input: RootLookup,
+  authority: OrgAuthorityAnswer | null,
+  ancestorAuthority: OrgAuthorityAnswer | null | undefined
+): Promise<boolean> {
+  return (await liveSource(tx, input, authority, ancestorAuthority)) !== null;
 }
 
 type LiveSource = {
@@ -179,18 +237,71 @@ type LiveSource = {
   principal: string;
   parentGrantId: string | null;
   root: string | null;
+  ssoConnectionId: string | null;
+  ssoOrganizationId: string | null;
 };
 
-export function workSources(connectionString: string, context: WaitUntil): WorkSources {
+type ChainEntry = { orgId: string | null; answer: OrgAuthorityAnswer | null };
+
+/**
+ * The authority chain a work source check walks, read on the request's connection before its
+ * transaction: the grant itself and, when it derives from another, that ancestor.
+ */
+async function chainAuthorities(
+  store: IdentityStore,
+  ports: AuthorityPorts,
+  grantId: string
+): Promise<ChainEntry[]> {
+  const chain = await store.drizzle(db => workSourceChain(db, grantId));
+  return await Promise.all(
+    chain.map(async binding => ({
+      orgId: binding.orgId,
+      answer: await resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId),
+    }))
+  );
+}
+
+/**
+ * The live membership the exchange's effective subject must hold, read before the transaction for
+ * the organization the grant binds: the Webhook bot the organization acts as, or the principal Web
+ * resolved for a Security organization.
+ */
+async function exchangedMembership(
+  ports: AuthorityPorts,
+  orgId: string | null,
+  rule: WorkGrantExchangeRule,
+  resolvedSubject: string | null
+): Promise<OrgMembership | null> {
+  if (orgId === null) return null;
+  if (rule.principal === 'webhook_bot')
+    return await orgMembershipOf(ports.orgs, webhookBot(orgId), orgId);
+  if (rule.principal === 'security_actor' && resolvedSubject !== null)
+    return await orgMembershipOf(ports.orgs, resolvedSubject, orgId);
+  return null;
+}
+
+export function workSources(
+  connectionString: string,
+  context: WaitUntil,
+  ports: AuthorityPorts
+): WorkSources {
   return {
-    create(input) {
+    async create(input) {
+      const accountId = await withIdentityStore(connectionString, context, store =>
+        store.drizzle(db => handleAccountId(db, input.handleHash))
+      );
+      const authority =
+        accountId === null ? null : await resolveOrgAuthorityOrNull(ports, accountId, input.orgId);
+      const botMembership =
+        accountId === null || input.principal !== 'webhook_bot' || input.orgId === null
+          ? null
+          : await orgMembershipOf(ports.orgs, webhookBot(input.orgId), input.orgId);
       return withIdentityStore(connectionString, context, store =>
         store.transaction(async tx => {
           const live = await readWorkflowAuthorizer(tx, input.handleHash);
           if (live === undefined) return { outcome: 'invalid_session' };
           await lockSubject(tx, live.accountId);
           const { orgId, principal, source } = input;
-          if (!(await organizationAuthorityUnheld(tx, orgId))) return { outcome: 'org_denied' };
           if (input.purpose === 'webhook-trigger') {
             const prefix =
               orgId === null ? `user/${live.accountId}/` : `org/${orgId.toLowerCase()}/`;
@@ -206,20 +317,11 @@ export function workSources(connectionString: string, context: WaitUntil): WorkS
             (orgId !== null && (principal === 'security_actor' || source === 'root'))
           ) {
             if (orgId === null) return { outcome: 'org_denied' };
-            const [member] = await tx
-              .select({ role: orgMemberships.role })
-              .from(orgMemberships)
-              .where(
-                and(
-                  eq(orgMemberships.orgId, orgId),
-                  eq(orgMemberships.accountId, live.accountId),
-                  eq(orgMemberships.status, 'active')
-                )
-              );
-            const allowed = member?.role === 'owner' || member?.role === 'admin';
+            const role = orgAuthorityRole(authority);
+            const allowed = role === 'owner' || role === 'admin';
             if (
-              member === undefined ||
-              (principal === 'security_actor' && !allowed && member.role !== 'billing_manager') ||
+              !orgAuthorityIsMember(authority) ||
+              (principal === 'security_actor' && !allowed && role !== 'billing_manager') ||
               ((principal === 'webhook_bot' || (source === 'root' && principal === 'session')) &&
                 !allowed)
             ) {
@@ -229,20 +331,12 @@ export function workSources(connectionString: string, context: WaitUntil): WorkS
               const [bot] = await tx
                 .select({ id: accounts.id })
                 .from(accounts)
-                .innerJoin(orgMemberships, eq(orgMemberships.accountId, accounts.id))
-                .where(
-                  and(
-                    eq(accounts.id, `bot-webhook-${orgId.toLowerCase()}`),
-                    eq(accounts.status, 'active'),
-                    eq(orgMemberships.orgId, orgId),
-                    eq(orgMemberships.status, 'active'),
-                    inArray(orgMemberships.role, ['owner', 'member'])
-                  )
-                );
-              if (bot === undefined) return { outcome: 'org_denied' };
+                .where(and(eq(accounts.id, webhookBot(orgId)), eq(accounts.status, 'active')));
+              if (bot === undefined || !membershipAdmits(botMembership))
+                return { outcome: 'org_denied' };
             }
           }
-          const result = await createWorkflowGrant(tx, input, true);
+          const result = await createWorkflowGrant(tx, input, true, authority);
           if (result.outcome === 'created') {
             await tx.insert(sources).values({
               grantId: result.grantId,
@@ -259,18 +353,24 @@ export function workSources(connectionString: string, context: WaitUntil): WorkS
         })
       );
     },
-    findRoot(input) {
-      return withIdentityStore(connectionString, context, store =>
-        store.transaction(async tx => {
-          const root = await liveSource(tx, input);
+    async findRoot(input) {
+      return withIdentityStore(connectionString, context, async store => {
+        const chain = await chainAuthorities(store, ports, input.grantId);
+        const authority = chain[0]?.answer ?? null;
+        const ancestor = chain[1]?.answer;
+        return store.transaction(async tx => {
+          const root = await liveSource(tx, input, authority, ancestor);
           return root === null ? null : { target: root.target, org_id: root.orgId };
-        })
-      );
+        });
+      });
     },
-    derive(input) {
+    async derive(input) {
       const { environment, grantId, actor, rule, target } = input;
-      return withIdentityStore(connectionString, context, store =>
-        store.transaction(async tx => {
+      return withIdentityStore(connectionString, context, async store => {
+        const chain = await chainAuthorities(store, ports, grantId);
+        const authority = chain[0]?.answer ?? null;
+        const ancestor = chain[1]?.answer;
+        return store.transaction(async tx => {
           const g = grantRow;
           const [root] = await tx
             .select({
@@ -287,7 +387,8 @@ export function workSources(connectionString: string, context: WaitUntil): WorkS
             .innerJoin(sources, and(eq(sources.grantId, g.id), eq(sources.kind, 'root')))
             .where(and(eq(g.id, grantId), eq(g.requestingWorkload, actor)))
             .for('update', { of: g });
-          if (root === undefined || (await liveSource(tx, input)) === null) return null;
+          if (root === undefined || (await liveSource(tx, input, authority, ancestor)) === null)
+            return null;
 
           const [existing] = await tx
             .select({ id: g.id, status: g.status })
@@ -338,14 +439,24 @@ export function workSources(connectionString: string, context: WaitUntil): WorkS
             },
           });
           return child.id;
-        })
-      );
+        });
+      });
     },
-    exchange(input) {
+    async exchange(input) {
       const { environment, grantId, actor, rule, resolvedSubject, linkValidated } = input;
-      return withIdentityStore(connectionString, context, store =>
-        store.transaction<WorkSourceExchange>(async tx => {
-          const source = await liveSource(tx, input, input);
+      return withIdentityStore(connectionString, context, async store => {
+        const chain = await chainAuthorities(store, ports, grantId);
+        const authority = chain[0]?.answer ?? null;
+        const ancestor = chain[1]?.answer;
+        // The subject's live membership is read before the transaction; a failed read refuses.
+        const membership = await exchangedMembership(
+          ports,
+          chain[0]?.orgId ?? null,
+          rule,
+          resolvedSubject
+        );
+        return store.transaction<WorkSourceExchange>(async tx => {
+          const source = await liveSource(tx, input, authority, ancestor, input);
           if (source === null) return { outcome: 'invalid_grant' };
           if (source.parentGrantId !== null && !linkValidated) {
             if (source.root === null) throw new Error('Validated ancestor has no root target');
@@ -365,25 +476,22 @@ export function workSources(connectionString: string, context: WaitUntil): WorkS
             const orgId = source.orgId;
             if (orgId === null) return { outcome: 'invalid_grant' };
             const effectiveSubject =
-              source.principal === 'webhook_bot' ? `bot-webhook-${orgId}` : resolvedSubject;
+              source.principal === 'webhook_bot' ? webhookBot(orgId) : resolvedSubject;
             if (effectiveSubject === null) return { outcome: 'resolve_principal', org_id: orgId };
             const [eligible] = await tx
               .select({ id: accounts.id })
               .from(accounts)
-              .innerJoin(orgMemberships, eq(orgMemberships.accountId, accounts.id))
               .where(
                 and(
                   eq(accounts.id, effectiveSubject),
                   eq(accounts.status, 'active'),
-                  eq(orgMemberships.orgId, orgId),
-                  eq(orgMemberships.status, 'active'),
-                  inArray(orgMemberships.role, ['owner', 'member']),
                   sql`(${accounts.revokedBefore} is null or ${accounts.revokedBefore} < ${source.createdAt}::timestamptz)`,
                   sql`not exists (select 1 from ${revocations} where ${revocations.kind} = 'subject'
                 and ${revocations.subjectId} = ${accounts.id} and ${revocations.revokedBefore} >= ${source.createdAt}::timestamptz)`
                 )
               );
-            if (eligible === undefined) return { outcome: 'invalid_grant' };
+            if (eligible === undefined || !membershipAdmits(membership))
+              return { outcome: 'invalid_grant' };
             subject = eligible.id;
           }
           const tokenId = crypto.randomUUID();
@@ -411,8 +519,8 @@ export function workSources(connectionString: string, context: WaitUntil): WorkS
             org_id: source.orgId,
             parent_grant_id: source.parentGrantId,
           };
-        })
-      );
+        });
+      });
     },
     revoke({ environment, actor, grantId, target }) {
       return withIdentityStore(connectionString, context, store =>

@@ -1,16 +1,9 @@
 import { createHash } from 'node:crypto';
-import { and, eq, exists, isNotNull, isNull, or, sql } from 'drizzle-orm';
+import { and, eq, exists, isNotNull, sql } from 'drizzle-orm';
 import { IdentityStoreError, type UtsDb } from '../db/client';
-import {
-  accounts,
-  orgSsoPolicies,
-  passkeyCredentials,
-  signInMethods,
-  ssoConnections,
-  ssoDomains,
-} from '../db/schema';
+import { accounts, passkeyCredentials, signInMethods } from '../db/schema';
 import type { OrgAuthority, SsoAuthority } from '../sso-authority/ports';
-import { ssoAuthorityForConnection } from '../sso-authority/ports';
+import { ssoAuthorityForConnection, ssoAuthorityForDomain } from '../sso-authority/ports';
 import { lockSsoDomain } from './authority-locks';
 import { rejectAuthorityEffect } from './held-effects';
 import { blockInFeed, revokeEverything } from './revoke-store';
@@ -27,34 +20,33 @@ function remainingAuthorityUnavailable() {
   });
 }
 
-/** What the live authority said about one unmirrored WorkOS connection: its verified set, or why not. */
-export type UnmirroredWorkos = ReadonlyMap<
-  string,
-  { kind: 'ok'; verifiedDomains: ReadonlySet<string> } | { kind: 'unusable' } | { kind: 'retry' }
->;
+/** What the live authority said about one WorkOS connection: its organization and domains, or why not. */
+export type WorkosAnswer =
+  | {
+      kind: 'ok';
+      appOrganizationId: string;
+      workosOrganizationId: string;
+      verifiedDomains: ReadonlySet<string>;
+    }
+  | { kind: 'unusable' }
+  | { kind: 'retry' };
+
+export type UnmirroredWorkos = ReadonlyMap<string, WorkosAnswer>;
 
 /**
- * The WorkOS connections the mirror does not hold for `subject`, read before any transaction.
- * `remainingMethods` never calls Web itself: a caller resolves these ids first and hands the
- * answers in, so no lock is ever held across a network read.
+ * The WorkOS connections the account's methods name, read before any transaction. UTS holds no
+ * connection mirror, so every one of them is asked about live: `remainingMethods` never calls Web
+ * itself, and a caller hands its answers in, so no lock is ever held across a network read.
  */
 export async function unmirroredWorkosOf(db: UtsDb, subject: string): Promise<string[]> {
   const rows = await db
     .select({ connectionId: signInMethods.workosConnectionId })
     .from(signInMethods)
-    .leftJoin(
-      ssoConnections,
-      or(
-        eq(ssoConnections.id, signInMethods.ssoConnectionId),
-        eq(ssoConnections.workosConnectionId, signInMethods.workosConnectionId)
-      )
-    )
     .where(
       and(
         eq(signInMethods.accountId, subject),
         eq(signInMethods.provider, 'workos'),
-        isNotNull(signInMethods.workosConnectionId),
-        isNull(ssoConnections.id)
+        isNotNull(signInMethods.workosConnectionId)
       )
     );
   return [...new Set(rows.flatMap(row => (row.connectionId === null ? [] : [row.connectionId])))];
@@ -75,12 +67,17 @@ export async function resolveUnmirroredWorkos(
     [...new Set(connections)].map(async connectionId => {
       const authority: OrgAuthority =
         sso !== null ? await ssoAuthorityForConnection(sso, connectionId) : { kind: 'unavailable' };
-      const answer =
+      const answer: WorkosAnswer =
         authority.kind === 'ok' && authority.workosConnectionIds.includes(connectionId)
-          ? ({ kind: 'ok', verifiedDomains: new Set(authority.verifiedDomains) } as const)
+          ? {
+              kind: 'ok',
+              appOrganizationId: authority.appOrganizationId,
+              workosOrganizationId: authority.workosOrganizationId,
+              verifiedDomains: new Set(authority.verifiedDomains),
+            }
           : authority.kind === 'unavailable'
-            ? ({ kind: 'retry' } as const)
-            : ({ kind: 'unusable' } as const);
+            ? { kind: 'retry' }
+            : { kind: 'unusable' };
       return [connectionId, answer] as const;
     })
   );
@@ -114,49 +111,46 @@ export async function lockCredentialMailbox(tx: UtsDb, email: string) {
   await lockMailboxes(tx, email);
 }
 
-export async function requiredSsoOrganization(tx: UtsDb, email: string) {
-  const [policy] = await tx
-    .select({ org: ssoDomains.orgId })
-    .from(ssoDomains)
-    .innerJoin(orgSsoPolicies, eq(orgSsoPolicies.orgId, ssoDomains.orgId))
-    .where(
-      and(
-        eq(ssoDomains.domain, mailboxDomain(email)),
-        eq(ssoDomains.status, 'verified'),
-        eq(orgSsoPolicies.enforcement, 'required')
-      )
-    );
-  return policy?.org;
+/**
+ * What the live authority says about the policy that must hold the address domain. `orgId` is
+ * null when the policy requires SSO but its authority cannot be applied: an importer refuses
+ * every tie rather than deciding the stricter policy does not apply.
+ */
+export type RequiredSso =
+  | { kind: 'required'; orgId: string | null }
+  | { kind: 'not_required' }
+  | { kind: 'unavailable' };
+
+/**
+ * The organization whose policy requires SSO for `email`'s domain, asked live before a
+ * transaction. A failed read is `unavailable`: a caller refuses and retries rather than deciding
+ * that a stricter policy does not apply. A required policy whose authority is misconfigured stays
+ * `required` with no organization: it fails closed instead of reading as no policy.
+ */
+export async function requiredSsoOrganization(
+  sso: SsoAuthority | null,
+  email: string
+): Promise<RequiredSso> {
+  if (sso === null) return { kind: 'unavailable' };
+  const authority = await ssoAuthorityForDomain(sso, mailboxDomain(email));
+  if (authority.kind === 'unavailable') return { kind: 'unavailable' };
+  if (authority.kind === 'misconfigured') return { kind: 'required', orgId: null };
+  if (authority.kind !== 'ok' || authority.enforcement !== 'required')
+    return { kind: 'not_required' };
+  return { kind: 'required', orgId: authority.appOrganizationId };
 }
 
-export function qualifyingSsoMethod(tx: UtsDb, email: string) {
-  const domains = tx
-    .select({ id: ssoDomains.id })
-    .from(ssoDomains)
-    .where(
-      and(
-        eq(ssoDomains.orgId, ssoConnections.orgId),
-        eq(ssoDomains.status, 'verified'),
-        eq(
-          ssoDomains.domain,
-          sql`split_part(coalesce(${signInMethods.verifiedEmail}, ${email}::text), '@', 2)`
-        )
-      )
-    );
-  return and(
-    eq(signInMethods.provider, 'workos'),
-    eq(ssoConnections.status, 'active'),
-    exists(domains)
-  );
-}
-
+/**
+ * Whether the account keeps a usable way back in, from the account's own rows and the live
+ * answers the caller resolved before its transaction.
+ */
 export async function remainingMethods(
   tx: UtsDb,
   subject: string,
   email: string,
+  ssoRequired: boolean,
   unmirrored: UnmirroredWorkos = new Map()
 ) {
-  const ssoRequired = (await requiredSsoOrganization(tx, email)) !== undefined;
   const passkey = tx
     .select({ id: passkeyCredentials.id })
     .from(passkeyCredentials)
@@ -165,69 +159,47 @@ export async function remainingMethods(
     .select({ id: signInMethods.id })
     .from(signInMethods)
     .where(and(eq(signInMethods.accountId, subject), sql`${signInMethods.provider} <> 'workos'`));
-  // A WorkOS method names its connection by the mirror uuid or the WorkOS id the worker writes,
-  // and a newly linked method may carry only the latter: match either, so a re-bound method keeps
-  // the authority of its organization.
-  const sso = tx
-    .select({ id: signInMethods.id })
-    .from(signInMethods)
-    .innerJoin(
-      ssoConnections,
-      or(
-        eq(ssoConnections.id, signInMethods.ssoConnectionId),
-        eq(ssoConnections.workosConnectionId, signInMethods.workosConnectionId)
-      )
-    )
-    .where(and(eq(signInMethods.accountId, subject), qualifyingSsoMethod(tx, email)));
-  // A method whose connection the mirror knows, by either id, never falls back to the answers
-  // below: an inactive mirrored connection keeps no authority even if Web still serves it.
-  const unmirroredRows = await tx
+  const workos = await tx
     .select({
       connectionId: signInMethods.workosConnectionId,
       verifiedEmail: signInMethods.verifiedEmail,
     })
     .from(signInMethods)
-    .leftJoin(
-      ssoConnections,
-      or(
-        eq(ssoConnections.id, signInMethods.ssoConnectionId),
-        eq(ssoConnections.workosConnectionId, signInMethods.workosConnectionId)
-      )
-    )
     .where(
       and(
         eq(signInMethods.accountId, subject),
         eq(signInMethods.provider, 'workos'),
-        isNotNull(signInMethods.workosConnectionId),
-        isNull(ssoConnections.id)
+        isNotNull(signInMethods.workosConnectionId)
       )
     );
   const {
     rows: [found],
-  } = await tx.execute<{ passkey: boolean; method: boolean; sso: boolean }>(sql`
-    SELECT ${exists(passkey)} AS passkey, ${exists(method)} AS method, ${exists(sso)} AS sso
+  } = await tx.execute<{ passkey: boolean; method: boolean }>(sql`
+    SELECT ${exists(passkey)} AS passkey, ${exists(method)} AS method
   `);
-  // A local method that already makes the account usable decides on its own, so a failed live read
-  // of an unmirrored connection never blocks an operation it cannot affect.
-  if (found.sso || (!ssoRequired && (found.passkey || found.method)))
-    return { ...found, ssoRequired, usable: true };
-  // Otherwise the unmirrored WorkOS methods decide, from the answers the caller resolved before
+  // The WorkOS methods decide the SSO strength, from the live answers the caller resolved before
   // its transaction. The domain is the one the method's own address names, so a method linked for
   // its organization's domain keeps its authority after the primary mailbox moves elsewhere. No
   // network read happens here. A missing answer (the method appeared after the read) or a failed
   // one retries, never a guess.
-  let unmirroredUsable = false;
+  let sso = false;
   let sawRetry = false;
-  for (const candidate of unmirroredRows) {
+  for (const candidate of workos) {
     if (candidate.connectionId === null) continue;
     const domain = mailboxDomain(candidate.verifiedEmail ?? email);
     const authority = unmirrored.get(candidate.connectionId);
     if (authority === undefined || authority.kind === 'retry') sawRetry = true;
     else if (authority.kind === 'ok' && domain !== '' && authority.verifiedDomains.has(domain))
-      unmirroredUsable = true;
+      sso = true;
   }
-  if (!unmirroredUsable && sawRetry) throw remainingAuthorityUnavailable();
-  return { ...found, ssoRequired, usable: unmirroredUsable };
+  if (sso) return { ...found, ssoRequired, sso: true, usable: true };
+  // A local method that already makes the account usable decides on its own, so a failed live read
+  // of a WorkOS connection never blocks an operation it cannot affect. It never stands in for the
+  // SSO strength a live answer proves.
+  if (!ssoRequired && (found.passkey || found.method))
+    return { ...found, ssoRequired, sso: false, usable: true };
+  if (sawRetry) throw remainingAuthorityUnavailable();
+  return { ...found, ssoRequired, sso: false, usable: false };
 }
 
 export async function containCredentialRecovery(

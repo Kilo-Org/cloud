@@ -18,6 +18,7 @@ import { type SubjectStore, identityStoreSubjects } from '../../src/subjects/sto
 import { identityStoreTickets } from '../../src/tickets/store';
 import { revokedWidgetGrants } from '../../src/widget-grant-status';
 import { TestDatabase, insertAccount, insertDeviceSession, sqlStateOf } from './harness';
+import { mirrorAuthorityPorts } from './sso-stub';
 
 /**
  * The home-widget exchange (migration 0024) through the Worker's own statement
@@ -34,7 +35,7 @@ beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
   app = await db.connect('uts_app_a');
-  grants = identityStoreGrants(new IdentityStore(app));
+  grants = identityStoreGrants(new IdentityStore(app), mirrorAuthorityPorts(owner));
 });
 afterAll(() => db.drop());
 
@@ -468,7 +469,7 @@ describe('the home-widget exchange', () => {
   it('refuses a ticket from a widget grant, which the app grant still mints', async () => {
     const parent = await appGrant();
     const widget = await issuedWidget(parent);
-    const tickets = identityStoreTickets(new IdentityStore(app));
+    const tickets = identityStoreTickets(new IdentityStore(app), mirrorAuthorityPorts(owner));
     const ticket = (grantId: string, token: string) =>
       tickets.issue({
         environment,

@@ -7,15 +7,33 @@
 -- fails the migration.
 SET LOCAL ROLE uts_owner;
 --> statement-breakpoint
--- Every statement below takes an ACCESS EXCLUSIVE lock. Fail fast rather than queue behind a slow
--- reader and block sign-in traffic while the lock request waits.
+-- Acquire ACCESS EXCLUSIVE locks on every surviving relation this migration touches (`accounts`
+-- via the `org_memberships` FK drop, `subject_tombstones`, `sign_in_flows`, `sign_in_methods`)
+-- up front in one `NOWAIT` call inside a savepointed retry loop. On any contention (`55P03`), the
+-- subtransaction rolls back every lock immediately so this migration can neither deadlock with a
+-- live transaction nor queue ahead of incoming sign-in traffic.
+DO $$
+DECLARE
+  attempt integer := 0;
+BEGIN
+  LOOP
+    attempt := attempt + 1;
+    BEGIN
+      LOCK TABLE uts.accounts, uts.subject_tombstones, uts.sign_in_flows, uts.sign_in_methods
+        IN ACCESS EXCLUSIVE MODE NOWAIT;
+      EXIT;
+    EXCEPTION WHEN lock_not_available THEN
+      IF attempt >= 60 THEN
+        RAISE;
+      END IF;
+      PERFORM pg_sleep(0.05);
+    END;
+  END LOOP;
+END
+$$;
+--> statement-breakpoint
 SET LOCAL lock_timeout = '5s';
 --> statement-breakpoint
-
--- Lock order across all affected relations: `subject_tombstones` -> `sign_in_flows` ->
--- `sign_in_methods`. This matches both `web-account-mirror`/`account-import` (tombstones then
--- methods) and `completeFlow` (flows then methods) so no live transaction can deadlock with this
--- migration.
 DROP TRIGGER subject_tombstones_clear_absent_membership_receipts ON uts.subject_tombstones;
 --> statement-breakpoint
 DROP FUNCTION uts.clear_deleted_absent_membership_receipts();

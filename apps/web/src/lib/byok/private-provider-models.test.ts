@@ -365,6 +365,17 @@ describe('parseByokPrivateProviderModelsResponse', () => {
     expect(models.map(model => model.internal_id)).toEqual(['embed-chat-a', 'embed-chat-b']);
   });
 
+  test("reads Azure's chat_completion capability", () => {
+    const models = parseByokPrivateProviderModelsResponse({
+      data: [
+        { id: 'ada', capabilities: { chat_completion: false, completion: true } },
+        { id: 'gpt-4.1', capabilities: { chat_completion: true } },
+      ],
+    });
+
+    expect(models.map(model => model.internal_id)).toEqual(['gpt-4.1']);
+  });
+
   test('accepts a bare array and keeps max output within a small context', () => {
     expect(
       parseByokPrivateProviderModelsResponse([

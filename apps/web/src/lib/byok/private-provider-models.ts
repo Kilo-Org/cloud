@@ -106,7 +106,10 @@ function isChatModel(entry: JsonObject, id: string): boolean {
     typeof type === 'string' ? [type.toLowerCase()] : []
   );
   if (types.some(type => NON_CHAT_MODEL_TYPES.has(type))) return false;
-  const chatCapability = field(entry, 'capabilities', 'completion_chat');
+  // Mistral's and Azure's names for it.
+  const chatCapability =
+    field(entry, 'capabilities', 'completion_chat') ??
+    field(entry, 'capabilities', 'chat_completion');
   if (typeof chatCapability === 'boolean') return chatCapability;
   if (types.some(type => CHAT_MODEL_TYPES.has(type))) return true;
   const lowerId = id.toLowerCase();

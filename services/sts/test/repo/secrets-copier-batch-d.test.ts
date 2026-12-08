@@ -156,6 +156,7 @@ describe('the secrets copier table for batch D', () => {
         'GITLAB_CLIENT_SECRET',
         'BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY',
         'USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY',
+        'USER_GITHUB_APP_TOKEN_DECRYPT_PRIVATE_KEYS',
       ],
       reader: {
         source: 'legacy',
@@ -174,7 +175,7 @@ describe('the secrets copier table for batch D', () => {
     expect(rows.map(row => `${row.workload}|${row.oldBinding}`)).toEqual([
       ...new Set(rows.map(row => `${row.workload}|${row.oldBinding}`)),
     ]);
-    expect(rows).toHaveLength(2 + 4 + 8);
+    expect(rows).toHaveLength(2 + 4 + 9);
     const policies = shippedPolicies();
     for (const row of rows) {
       expect(policies.get(row.workload)?.secrets, row.workload).toContain(row.policyEntry);

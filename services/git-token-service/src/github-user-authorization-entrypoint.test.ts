@@ -71,6 +71,20 @@ vi.mock('./gitlab-lookup-service.js', () => ({
   GitLabLookupService: class GitLabLookupService {},
 }));
 
+vi.mock('./github-task-resources.js', () => ({
+  GitHubTaskResources: class GitHubTaskResources {
+    async issue(_owner: string, _repo: string) {
+      return {
+        revision: 1,
+        scopeId: 'scope-1',
+        repository: { id: 101, nodeId: 'R_1', owner: 'acme', name: 'repo' },
+        taskRef: 'refs/heads/task',
+      };
+    }
+  },
+  GitHubTaskResourceError: class GitHubTaskResourceError extends Error {},
+}));
+
 const disconnectExpected = { authorizationId: null, credentialVersion: null };
 
 import handler, { GitTokenRPCEntrypoint } from './index.js';
@@ -161,6 +175,7 @@ describe('GitTokenRPCEntrypoint.getCloudAgentAuthForRepo', () => {
       {
         GITHUB_APP_SLUG: 'kiloconnect',
         GITHUB_APP_BOT_USER_ID: '240665456',
+        GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS: 'user_1',
         STS: testSts({ SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: key }),
       } as unknown as CloudflareEnv
     );
@@ -209,6 +224,142 @@ describe('GitTokenRPCEntrypoint.getCloudAgentAuthForRepo', () => {
     expect(serviceMocks.getRepositoryOnlyToken).toHaveBeenCalledTimes(2);
     expect(serviceMocks.getTokenForRepo).not.toHaveBeenCalled();
     expect(serviceMocks.selectUserAuthorization).not.toHaveBeenCalled();
+  });
+
+  it('seals the personal signing tuple into a v2 capability and returns it once', async () => {
+    const key = Buffer.alloc(32, 7).toString('base64');
+    const service = new GitTokenRPCEntrypoint(
+      {} as ExecutionContext,
+      {
+        GITHUB_APP_SLUG: 'kiloconnect',
+        GITHUB_APP_BOT_USER_ID: '240665456',
+        GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS: 'user_1',
+        STS: testSts({ SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: key }),
+      } as unknown as CloudflareEnv
+    );
+    serviceMocks.selectUserAuthorization.mockResolvedValueOnce({
+      selected: true,
+      token: 'user-token',
+      credentialSource: 'github_app',
+      gitAuthor: { name: 'octocat', email: '42+octocat@users.noreply.github.com' },
+      gitSigning: {
+        authorizationId: '11111111-1111-4111-8111-111111111111',
+        githubUserId: '42',
+        connectionGeneration: '22222222-2222-4222-8222-222222222222',
+        signingKeyVersion: 3,
+        publicKey: 'ssh-ed25519 AAAA',
+        email: '42+octocat@users.noreply.github.com',
+      },
+    });
+
+    const issued = await service.issueGitHubSessionCapability({
+      githubRepo: 'acme/repo',
+      userId: 'user_1',
+      outboundContainerId: 'allocation-1',
+      allowUserAuthorization: true,
+    });
+    if (!issued.success) throw new Error('Expected a personal capability');
+    expect(issued).toMatchObject({
+      source: 'user',
+      gitSigning: {
+        authorizationId: '11111111-1111-4111-8111-111111111111',
+        signingKeyVersion: 3,
+      },
+    });
+    expect(new GitHubSessionCapabilityCodec(key).decode(issued.capability)).toMatchObject({
+      version: 2,
+      source: 'user',
+      signing: {
+        authorizationId: '11111111-1111-4111-8111-111111111111',
+        githubUserId: '42',
+        connectionGeneration: '22222222-2222-4222-8222-222222222222',
+        signingKeyVersion: 3,
+      },
+    });
+    expect(serviceMocks.selectUserAuthorization).toHaveBeenCalledWith(
+      expect.objectContaining({ allowCommitSigning: true })
+    );
+  });
+
+  it('never seals or returns signing for a task-scoped capability', async () => {
+    const key = Buffer.alloc(32, 7).toString('base64');
+    const service = new GitTokenRPCEntrypoint(
+      {} as ExecutionContext,
+      {
+        GITHUB_APP_SLUG: 'kiloconnect',
+        GITHUB_APP_BOT_USER_ID: '240665456',
+        GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS: 'user_1',
+        STS: testSts({ SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: key }),
+      } as unknown as CloudflareEnv
+    );
+    serviceMocks.selectUserAuthorization.mockResolvedValueOnce({
+      selected: true,
+      token: 'user-token',
+      credentialSource: 'github_app',
+      gitAuthor: { name: 'octocat', email: '42+octocat@users.noreply.github.com' },
+      gitSigning: {
+        authorizationId: '11111111-1111-4111-8111-111111111111',
+        githubUserId: '42',
+        connectionGeneration: '22222222-2222-4222-8222-222222222222',
+        signingKeyVersion: 3,
+        publicKey: 'ssh-ed25519 AAAA',
+        email: '42+octocat@users.noreply.github.com',
+      },
+    });
+
+    const issued = await service.issueGitHubSessionCapability({
+      githubRepo: 'acme/repo',
+      userId: 'user_1',
+      outboundContainerId: 'allocation-1',
+      allowUserAuthorization: true,
+      taskScope: { scopeId: 'scope-1', taskRef: 'refs/heads/task' },
+    });
+    if (!issued.success) throw new Error('Expected a task capability');
+    expect(issued).not.toHaveProperty('gitSigning');
+    const claims = new GitHubSessionCapabilityCodec(key).decode(issued.capability);
+    expect(claims.version).toBe(3);
+    expect(claims).not.toHaveProperty('signing');
+    expect(serviceMocks.selectUserAuthorization).toHaveBeenCalledWith(
+      expect.objectContaining({ allowCommitSigning: false })
+    );
+  });
+
+  it('withholds and does not seal signing when the allowlist disables the user', async () => {
+    const key = Buffer.alloc(32, 7).toString('base64');
+    const service = new GitTokenRPCEntrypoint(
+      {} as ExecutionContext,
+      {
+        GITHUB_APP_SLUG: 'kiloconnect',
+        GITHUB_APP_BOT_USER_ID: '240665456',
+        GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS: 'another-user',
+        STS: testSts({ SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: key }),
+      } as unknown as CloudflareEnv
+    );
+    serviceMocks.selectUserAuthorization.mockResolvedValueOnce({
+      selected: true,
+      token: 'user-token',
+      credentialSource: 'github_app',
+      gitAuthor: { name: 'octocat', email: '42+octocat@users.noreply.github.com' },
+      gitSigning: {
+        authorizationId: '11111111-1111-4111-8111-111111111111',
+        githubUserId: '42',
+        connectionGeneration: '22222222-2222-4222-8222-222222222222',
+        signingKeyVersion: 3,
+        publicKey: 'ssh-ed25519 AAAA',
+        email: '42+octocat@users.noreply.github.com',
+      },
+    });
+    const issued = await service.issueGitHubSessionCapability({
+      githubRepo: 'acme/repo',
+      userId: 'user_1',
+      outboundContainerId: 'allocation-1',
+      allowUserAuthorization: true,
+    });
+    if (!issued.success) throw new Error('Expected a personal capability');
+    expect(issued).not.toHaveProperty('gitSigning');
+    expect(new GitHubSessionCapabilityCodec(key).decode(issued.capability)).not.toHaveProperty(
+      'signing'
+    );
   });
 
   it('preserves recoverable permission lookup failures through native resolution and capability issuance', async () => {

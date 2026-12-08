@@ -69,6 +69,15 @@ import {
   disconnectGitHubUserAuthorization,
   getGitHubUserAuthorizationStatus,
 } from '@/lib/integrations/platforms/github/user-authorization';
+import {
+  GenerateUserSigningKeyInputSchema,
+  GitHubSigningKeyError,
+  RemoveUserSigningKeyInputSchema,
+  SetUserSigningKeyInputSchema,
+  generateGitHubUserSigningKey,
+  removeGitHubUserSigningKey,
+  setGitHubUserSigningKey,
+} from '@/lib/integrations/platforms/github/signing-key';
 import { githubForgeGrantConsent } from '@/lib/integrations/platforms/github/forge-grant';
 import { seedUserGithubToken } from '@/lib/github-pr-review/dev-seed';
 import { beginGitHubAppInstall } from '@/lib/integrations/github/install-start';
@@ -107,6 +116,22 @@ const PROVIDED_TOKEN_ERROR_CODES = {
   rate_limited: 'TOO_MANY_REQUESTS',
   temporarily_unavailable: 'BAD_GATEWAY',
 } as const satisfies Record<ProvidedGitHubTokenError['reason'], TRPCError['code']>;
+
+/** Fixed signing-key reasons; a caller reads the message as the error code. */
+function signingKeyTRPCError(error: unknown): never {
+  if (error instanceof GitHubSigningKeyError) {
+    throw new TRPCError({
+      code:
+        error.reason === 'connection_conflict'
+          ? 'CONFLICT'
+          : error.reason === 'feature_disabled'
+            ? 'FORBIDDEN'
+            : 'BAD_REQUEST',
+      message: error.reason,
+    });
+  }
+  throw error;
+}
 
 /**
  * A GitHub organization can enable an IP allow list that refuses Kilo's
@@ -480,6 +505,36 @@ export const githubAppsRouter = createTRPCRouter({
         throw error;
       }
       return { success: true };
+    }),
+
+  generateUserSigningKey: baseProcedure
+    .input(GenerateUserSigningKeyInputSchema)
+    .mutation(async ({ ctx, input }) => {
+      try {
+        return await generateGitHubUserSigningKey(ctx.user.id, input);
+      } catch (error) {
+        throw signingKeyTRPCError(error);
+      }
+    }),
+
+  setUserSigningKey: baseProcedure
+    .input(SetUserSigningKeyInputSchema)
+    .mutation(async ({ ctx, input }) => {
+      try {
+        return await setGitHubUserSigningKey(ctx.user.id, input);
+      } catch (error) {
+        throw signingKeyTRPCError(error);
+      }
+    }),
+
+  removeUserSigningKey: baseProcedure
+    .input(RemoveUserSigningKeyInputSchema)
+    .mutation(async ({ ctx, input }) => {
+      try {
+        return await removeGitHubUserSigningKey(ctx.user.id, input);
+      } catch (error) {
+        throw signingKeyTRPCError(error);
+      }
     }),
 
   provideUserToken: baseProcedure

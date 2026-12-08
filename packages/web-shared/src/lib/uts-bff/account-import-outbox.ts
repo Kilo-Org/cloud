@@ -247,7 +247,11 @@ export async function claimUtsImportBatch(
                 ? sql`NOT EXISTS (
                     SELECT 1 FROM ${uts_web_authority_outbox} effect
                     WHERE effect.stream = 'user' AND effect.subject = ${outbox.user_id}
-                      AND effect.kind <> 'membership' AND effect.dead_reason IS NULL
+                      -- A credential removal waits for this snapshot, so it must not block the
+                      -- snapshot's own claim: the import adds the replacement first, and the
+                      -- settled row releases the removal.
+                      AND effect.kind NOT IN ('membership', 'credential-removal')
+                      AND effect.dead_reason IS NULL
                   ) AND NOT EXISTS (
                     SELECT 1 FROM ${uts_web_authority_intents} intent
                     WHERE intent.subject = ${outbox.user_id}

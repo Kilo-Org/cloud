@@ -2383,11 +2383,12 @@ describe('User', () => {
     });
 
     it.each([
-      ['on', ['end-browser-sessions']],
-      ['off', ['credential-removal', 'credential-removal', 'end-browser-sessions']],
+      ['copy with a WorkOS callback proof', 'on', true],
+      ['copy without a WorkOS callback proof', 'on', false],
+      ['legacy', 'off', false],
     ] as const)(
-      'leaves the replaced methods to the mirror snapshot for a WorkOS relink when account copy is %s',
-      async (copyMode, expectedKinds) => {
+      'retires the replaced methods only where the mirror cannot publish them (%s)',
+      async (_case, copyMode, withProof) => {
         const flags = jest.replaceProperty(process, 'env', {
           ...process.env,
           UTS_WEB_ACCOUNT_COPY: copyMode,
@@ -2395,8 +2396,21 @@ describe('User', () => {
           UTS_WEB_AUTHORITY_OUTBOX: copyMode === 'off' ? 'on' : 'off',
           UTS_BROWSER_SESSIONS: 'off',
         });
-        const email = `workos-removals-${copyMode}@example.com`;
+        const email = `workos-removals-${copyMode}-${withProof}@example.com`;
         const existingUser = await insertTestUser({ google_user_email: email });
+        const providerAccountId = `workos-removals-${existingUser.id}`;
+        const proof = {
+          provider: 'workos',
+          providerAccountId,
+          subject: providerAccountId,
+          issuer: 'https://api.workos.com',
+          clientId: 'client_fixture',
+          verifiedEmail: null,
+          workosConnectionId: 'conn_fixture',
+          workosOrganizationId: 'org_fixture',
+          observedAt: '2026-12-08T00:00:00.000Z',
+          sourceEnvironment: 'development',
+        } as const;
         try {
           await db.insert(user_auth_provider).values([
             {
@@ -2424,10 +2438,16 @@ describe('User', () => {
               google_user_image_url: '',
               hosted_domain: 'example.com',
               provider: 'workos',
-              provider_account_id: `workos-removals-${existingUser.id}`,
+              provider_account_id: providerAccountId,
             },
             undefined,
-            true
+            true,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            withProof ? { utsImportProof: proof } : {}
           );
 
           expect(result.success).toBe(true);
@@ -2436,7 +2456,16 @@ describe('User', () => {
             .select({ kind: uts_web_authority_outbox.kind })
             .from(uts_web_authority_outbox)
             .where(eq(uts_web_authority_outbox.subject, existingUser.id));
-          expect(events.map(row => row.kind).sort()).toEqual(expectedKinds);
+          expect(events.map(row => row.kind).sort()).toEqual(
+            copyMode === 'on' && withProof
+              ? ['end-browser-sessions']
+              : ['credential-removal', 'credential-removal', 'end-browser-sessions']
+          );
+          const [linked] = await db
+            .select({ proof: user_auth_provider.uts_import_proof })
+            .from(user_auth_provider)
+            .where(eq(user_auth_provider.kilo_user_id, existingUser.id));
+          expect(linked?.proof).toEqual(withProof ? proof : null);
         } finally {
           flags.restore();
           await clearUtsCopyFixtures([existingUser.id]);

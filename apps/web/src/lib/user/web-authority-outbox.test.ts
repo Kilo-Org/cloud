@@ -36,6 +36,12 @@ import {
 import { markOrganizationAsDeleted } from '@kilocode/web-shared/lib/organizations/organizations';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { reconcileWebOrganizationMemberships } from '@kilocode/web-shared/lib/uts-bff/web-membership-reconciliation';
+import {
+  acquireUtsImportDrain,
+  claimUtsImportBatch,
+  releaseUtsImportDrain,
+  settleUtsImport,
+} from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
 import { blockUser } from './block';
 
 const lookupSso = async () => null;
@@ -252,35 +258,53 @@ describe('Web lifecycle authority outbox', () => {
     }
   });
 
-  it('holds a credential removal behind the pending account import and releases it once that import settles', async () => {
-    process.env.UTS_WEB_ACCOUNT_COPY = 'on';
-    const user = await insertTestUser();
-    const marker = () =>
-      db.query.uts_account_import_outbox.findFirst({
-        where: eq(uts_account_import_outbox.user_id, user.id),
-      });
+  /** Claims this subject's pending account import through the drain's real claim statement. */
+  async function claimImportFor(userId: string) {
+    let lease = await acquireUtsImportDrain();
+    for (let attempt = 0; lease === null && attempt < 5; attempt++) {
+      await sleep(200);
+      lease = await acquireUtsImportDrain();
+    }
+    if (lease === null) throw new Error('missing import drain lease');
+    const claims = await claimUtsImportBatch(lease, { mode: 'canary', userId }, 4);
+    return { lease, claims };
+  }
+
+  async function credentialRemovalFor(userId: string) {
     await withWebAuthorityWriter(tx =>
       enqueueUserAuthority(
         tx,
-        user.id,
+        userId,
         credentialRemovalAuthorityEvent(
-          { kind: 'identity', provider: 'github', provider_subject: `github-${user.id}` },
+          { kind: 'identity', provider: 'github', provider_subject: `github-${userId}` },
           actor
         )
       )
     );
+  }
+
+  it('claims the pending account import before the credential removal that waits for it', async () => {
+    process.env.UTS_WEB_ACCOUNT_COPY = 'on';
+    const user = await insertTestUser();
+    await credentialRemovalFor(user.id);
     const sent: string[] = [];
     const send = async (row: { kind: string }) => {
       sent.push(row.kind);
       return { state: 'done' as const };
     };
-    await expect(marker()).resolves.toMatchObject({ status: 'pending' });
     await expect(drainWebAuthority({ lookupSso, send })).resolves.toMatchObject({ claimed: 0 });
     expect(sent).toEqual([]);
-    await db
-      .update(uts_account_import_outbox)
-      .set({ status: 'completed' })
-      .where(eq(uts_account_import_outbox.user_id, user.id));
+
+    const { lease, claims } = await claimImportFor(user.id);
+    expect(claims).toHaveLength(1);
+    const claim = claims[0];
+    if (!claim) throw new Error('missing import claim');
+    expect(claim.userId).toBe(user.id);
+    await expect(
+      settleUtsImport(lease, claim, { status: 'completed', reason: 'imported' }, 0)
+    ).resolves.toBe('completed');
+    await releaseUtsImportDrain(lease);
+
     await expect(drainWebAuthority({ lookupSso, send })).resolves.toMatchObject({
       claimed: 1,
       done: 1,
@@ -288,40 +312,78 @@ describe('Web lifecycle authority outbox', () => {
     expect(sent).toEqual(['credential-removal']);
   });
 
-  it.each(['refused', 'conflict'] as const)(
-    'releases a credential removal when the account import ended %s',
-    async status => {
-      process.env.UTS_WEB_ACCOUNT_COPY = 'on';
-      const user = await insertTestUser();
-      await withWebAuthorityWriter(tx =>
-        enqueueUserAuthority(
-          tx,
-          user.id,
-          credentialRemovalAuthorityEvent(
-            { kind: 'identity', provider: 'github', provider_subject: `github-${user.id}` },
-            actor
-          )
-        )
-      );
-      await db
-        .update(uts_account_import_outbox)
-        .set({ status })
-        .where(eq(uts_account_import_outbox.user_id, user.id));
-      const sent: string[] = [];
-      await expect(
-        drainWebAuthority({
-          lookupSso,
-          send: async row => {
-            sent.push(row.kind);
-            return { state: 'done' };
-          },
-        })
-      ).resolves.toMatchObject({ claimed: 1, done: 1 });
-      expect(sent).toEqual(['credential-removal']);
-    }
-  );
+  it('releases a credential removal when the claimed account import ends refused', async () => {
+    process.env.UTS_WEB_ACCOUNT_COPY = 'on';
+    const user = await insertTestUser();
+    await credentialRemovalFor(user.id);
+    const { lease, claims } = await claimImportFor(user.id);
+    const claim = claims[0];
+    if (!claim) throw new Error('missing import claim');
+    await expect(
+      settleUtsImport(lease, claim, { status: 'refused', reason: 'workos_authority_unsynced' }, 0)
+    ).resolves.toBe('refused');
+    await releaseUtsImportDrain(lease);
 
-  it('holds an unconfirmed mailbox move behind the pending account import', async () => {
+    const sent: string[] = [];
+    await expect(
+      drainWebAuthority({
+        lookupSso,
+        send: async row => {
+          sent.push(row.kind);
+          return { state: 'done' };
+        },
+      })
+    ).resolves.toMatchObject({ claimed: 1, done: 1 });
+    expect(sent).toEqual(['credential-removal']);
+  });
+
+  it('releases a credential removal when the claimed account import ends conflict', async () => {
+    process.env.UTS_WEB_ACCOUNT_COPY = 'on';
+    const user = await insertTestUser();
+    await credentialRemovalFor(user.id);
+    const { lease, claims } = await claimImportFor(user.id);
+    const claim = claims[0];
+    if (!claim) throw new Error('missing import claim');
+    await expect(
+      settleUtsImport(lease, claim, { status: 'conflict', reason: 'identity_taken' }, 0)
+    ).resolves.toBe('conflict');
+    await releaseUtsImportDrain(lease);
+
+    const sent: string[] = [];
+    await expect(
+      drainWebAuthority({
+        lookupSso,
+        send: async row => {
+          sent.push(row.kind);
+          return { state: 'done' };
+        },
+      })
+    ).resolves.toMatchObject({ claimed: 1, done: 1 });
+    expect(sent).toEqual(['credential-removal']);
+  });
+
+  it('releases a credential removal when the pending import is in a retry backoff', async () => {
+    process.env.UTS_WEB_ACCOUNT_COPY = 'on';
+    const user = await insertTestUser();
+    await credentialRemovalFor(user.id);
+    await db
+      .update(uts_account_import_outbox)
+      .set({ attempts: 3, last_outcome: 'mailbox_proof_correction_pending' })
+      .where(eq(uts_account_import_outbox.user_id, user.id));
+    const sent: string[] = [];
+    await expect(
+      drainWebAuthority({
+        lookupSso,
+        send: async row => {
+          sent.push(row.kind);
+          return { state: 'done' };
+        },
+      })
+    ).resolves.toMatchObject({ claimed: 1, done: 1 });
+    expect(sent).toEqual(['credential-removal']);
+  });
+
+  it('drains an unconfirmed mailbox move while the account import is pending', async () => {
     process.env.UTS_WEB_ACCOUNT_COPY = 'on';
     const user = await insertTestUser();
     await withWebAuthorityWriter(tx =>
@@ -332,21 +394,21 @@ describe('Web lifecycle authority outbox', () => {
       )
     );
     const sent: string[] = [];
-    const send = async (row: { kind: string }) => {
-      sent.push(row.kind);
-      return { state: 'done' as const };
-    };
-    await expect(drainWebAuthority({ lookupSso, send })).resolves.toMatchObject({ claimed: 0 });
-    expect(sent).toEqual([]);
-    await db
-      .update(uts_account_import_outbox)
-      .set({ status: 'completed' })
-      .where(eq(uts_account_import_outbox.user_id, user.id));
-    await expect(drainWebAuthority({ lookupSso, send })).resolves.toMatchObject({
-      claimed: 1,
-      done: 1,
-    });
+    await expect(
+      drainWebAuthority({
+        lookupSso,
+        send: async row => {
+          sent.push(row.kind);
+          return { state: 'done' };
+        },
+      })
+    ).resolves.toMatchObject({ claimed: 1, done: 1 });
     expect(sent).toEqual(['email']);
+    await expect(
+      db.query.uts_account_import_outbox.findFirst({
+        where: eq(uts_account_import_outbox.user_id, user.id),
+      })
+    ).resolves.toMatchObject({ status: 'pending' });
   });
 
   it('supersedes only the targeted no_subject receipt with a fresh ordered operation for the current role', async () => {

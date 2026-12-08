@@ -394,21 +394,25 @@ function authorityCandidates(subjects: SQL) {
       ) AS security_effect
     ) lane
     WHERE ${subjects} AND q.dead_reason IS NULL
-      -- A copy-mode membership or method removal must land after the snapshot that carries its
+      -- A copy-mode membership or credential removal must land after the snapshot that carries its
       -- replacement, or UTS sees the removal first and contains the account. A terminal import
-      -- (refused, conflict, deleted) never delivers a replacement, so it holds nothing back. A
-      -- claimed import row keeps status 'pending' with its claim id, so this covers it too.
+      -- (refused, conflict, deleted) never delivers a replacement, so it holds nothing back. Only a
+      -- freshly queued import (attempts 0) holds the removal: a claimed or backing-off one must not
+      -- wedge it. An unconfirmed mailbox move is the exception, because the snapshot refuses while
+      -- the mailbox is unconfirmed, so that move must run before the import rather than wait.
       AND (NOT ${webAccountCopyEnabled()} OR NOT (
         (q.kind = 'membership' AND NOT (q.body @> '{"role":null}'::jsonb)
           AND EXISTS (
             SELECT 1 FROM ${uts_account_import_outbox} imported
             WHERE imported.user_id = q.subject AND imported.status <> 'completed'
           ))
-        OR ((q.kind = 'credential-removal'
-            OR (q.kind = 'email' AND q.body @> '{"move":{"kind":"unconfirmed"}}'::jsonb))
+        OR (q.kind = 'credential-removal'
           AND EXISTS (
             SELECT 1 FROM ${uts_account_import_outbox} imported
             WHERE imported.user_id = q.subject AND imported.status = 'pending'
+              -- A fresh marker waits for its first snapshot. An import already in a retry backoff
+              -- (a deletion request, a mailbox correction) must never hold this effect for days.
+              AND imported.attempts = 0
           ))
       ))
       AND (q.due_at <= now() OR (lane.security_effect AND q.lease_id IS NOT NULL))

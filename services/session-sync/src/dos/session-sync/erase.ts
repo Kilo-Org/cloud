@@ -21,7 +21,16 @@ export type Tombstone = {
  */
 export function tombstone(db: Db, principal: Principal, sessionID: string, now: number): Tombstone {
   const meta = visible(db, principal, sessionID);
-  if (meta.deleted_at !== null) return { state: toState(db, meta), meta, created: false };
+  if (meta.deleted_at !== null) {
+    // A repeated delete still removes any title an older tombstone kept.
+    if (meta.title_override !== null) {
+      update(db, { title_override: null });
+      const scrubbed = load(db);
+      if (!scrubbed) throw new Error('The tombstoned session row is missing');
+      return { state: toState(db, scrubbed), meta: scrubbed, created: false };
+    }
+    return { state: toState(db, meta), meta, created: false };
+  }
 
   // Primary key columns are never null, so these predicates select every row.
   db.delete(entities).where(isNotNull(entities.kind)).run();
@@ -37,6 +46,8 @@ export function tombstone(db: Db, principal: Principal, sessionID: string, now: 
     entity_count: 0,
     inline_bytes: 0,
     blob_bytes: 0,
+    // A permanent tombstone keeps no user-visible title from any path.
+    title_override: null,
     updated_at: now,
     deleted_at: now,
     // A hosted tombstone fences the producer lease immediately: an in-flight runtime cannot

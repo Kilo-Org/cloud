@@ -67,8 +67,9 @@ export function logHostedRefusal(operation: HostedOperation, reason: HostedRefus
 }
 
 /**
- * Whether the session is fenced by a hosted producer lease. Local `idle_90d` sessions created
- * before hosted adoption (`hosted_allocation_id` null, epoch 0) keep the old write rules exactly.
+ * Whether the session is fenced by a hosted producer lease. `hosted_explicit` retention is part of
+ * the identity: a hosted session stays hosted even before an allocation or epoch exists, so a human
+ * credential can never bind it and idle retention never deletes it.
  */
 export function isHosted(meta: Meta): boolean {
   return (
@@ -76,6 +77,18 @@ export function isHosted(meta: Meta): boolean {
     meta.hosted_allocation_id !== null ||
     meta.producer_epoch > 0
   );
+}
+
+/** A hosted-only operation on a local session fails closed. */
+export function requireHosted(meta: Meta): void {
+  if (!isHosted(meta)) raise('session_type_conflict', 'The session is not a hosted session');
+}
+
+/** A local-only operation on a hosted session fails closed; the broker owns hosted deletion. */
+export function requireLocal(meta: Meta): void {
+  if (isHosted(meta)) {
+    raise('session_type_conflict', 'A hosted session must be changed through the hosted broker');
+  }
 }
 
 /**

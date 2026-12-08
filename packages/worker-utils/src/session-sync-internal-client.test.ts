@@ -55,7 +55,9 @@ const summary = {
 
 describe('Session Sync internal client', () => {
   it('precreates with the token, contract body and trailing-slash-free path', async () => {
-    const { fetch, api } = client(Response.json({ created: true, session: binding }));
+    const { fetch, api } = client(
+      Response.json({ created: true, adopted: false, session: binding })
+    );
     await expect(
       api.precreateHostedSession('ses_1', {
         version: 1,
@@ -134,14 +136,19 @@ describe('Session Sync internal client', () => {
     ).resolves.toEqual({ ok: true, value: null });
   });
 
-  it('accepts a 200-summary page whose long titles exceed the old 64 KiB bound', async () => {
-    const longTitle = 'x'.repeat(1024);
+  it('accepts a worst-case 200-summary page above the old 512 KiB bound', async () => {
+    // 512 three-byte CJK characters plus 512 JSON-escaped control characters per title: the
+    // encoded page is well above 512 KiB and below the 2 MiB bound.
+    const longTitle = `${'漢'.repeat(512)}${'\u0001'.repeat(512)}`;
     const summaries = Array.from({ length: 200 }, (_, index) => ({
       ...summary,
       sessionID: `ses_${index}`,
       title: longTitle,
     }));
-    const { api } = client(Response.json({ summaries }));
+    const body = JSON.stringify({ summaries });
+    expect(body.length).toBeGreaterThan(512 * 1024);
+    expect(body.length).toBeLessThan(2 * 1024 * 1024);
+    const { api } = client(new Response(body, { headers: { 'content-type': 'application/json' } }));
     const result = await api.getSessionSummaries('user-1', {
       version: 1,
       tenant: principal.tenant,

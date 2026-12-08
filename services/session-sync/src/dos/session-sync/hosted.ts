@@ -8,7 +8,6 @@ import { and, eq, isNotNull, lt } from 'drizzle-orm';
 import { blobs, receipts, session as sessionTable, sessionRoles } from '../../db/sqlite-schema';
 import type { SessionNotification } from '../../notifications/protocol';
 import type { Principal } from '../../protocol';
-import { SWEEP_MARGIN_MS } from './blob';
 import { snapshot, setHostedStatus } from './notifications';
 import {
   isHosted,
@@ -16,6 +15,7 @@ import {
   load,
   logHostedRefusal,
   raise,
+  requireHosted,
   update,
   visible,
   type Db,
@@ -41,6 +41,9 @@ export function precreate(
   request: HostedPrecreateRequest,
   now: number
 ): Meta {
+  if ((request.retentionPolicy ?? HOSTED_RETENTION) !== HOSTED_RETENTION) {
+    raise('invalid_request', 'A hosted session requires hosted_explicit retention');
+  }
   const row: typeof sessionTable.$inferInsert = {
     key: KEY,
     session_id: sessionID,
@@ -80,12 +83,56 @@ export function precreate(
 export function samePrecreate(meta: Meta, principal: Principal, request: HostedPrecreateRequest) {
   return (
     meta.creator_id === principal.userID &&
-    meta.retention_policy === (request.retentionPolicy ?? HOSTED_RETENTION) &&
+    meta.retention_policy === HOSTED_RETENTION &&
     meta.tenant_type === principal.tenant.type &&
     meta.tenant_id === principal.tenant.id &&
     meta.cloud_agent_session_id === (request.cloudAgentSessionId ?? null) &&
     meta.hosted_allocation_id === (request.allocationID ?? null)
   );
+}
+
+/**
+ * Whether an existing local Cloud Agent native row can be upgraded in place: same creator and
+ * tenant, still live, still a plain idle session with no Cloud Agent binding and no lease.
+ */
+export function adoptable(meta: Meta, principal: Principal): boolean {
+  return (
+    meta.deleted_at === null &&
+    meta.retention_policy === 'idle_90d' &&
+    meta.cloud_agent_session_id === null &&
+    meta.hosted_allocation_id === null &&
+    meta.producer_epoch === 0 &&
+    meta.creator_id === principal.userID &&
+    meta.tenant_type === principal.tenant.type &&
+    meta.tenant_id === principal.tenant.id
+  );
+}
+
+/**
+ * The explicit opt-in upgrade of a matching local row. It changes only the hosted binding and
+ * metadata: transcript entities, blobs, revision, lifetime batches and the creation time stay
+ * untouched. An allocation, when supplied, becomes the first lease owner at epoch 1; otherwise the
+ * row stays fenced until `advance-lease` binds one.
+ */
+export function adopt(db: Db, meta: Meta, request: HostedPrecreateRequest, now: number): Meta {
+  const values: Partial<Meta> = {
+    retention_policy: HOSTED_RETENTION,
+    cloud_agent_session_id: request.cloudAgentSessionId ?? null,
+    created_on_platform: request.createdOnPlatform ?? meta.created_on_platform,
+    last_activity_at: Math.max(meta.last_activity_at ?? 0, request.lastActivityAt ?? 0),
+    updated_at: now,
+  };
+  if (request.title !== undefined && meta.title_override === null) {
+    values.title_override = boundedTitle(request.title);
+  }
+  if (request.allocationID !== undefined) {
+    values.hosted_allocation_id = request.allocationID;
+    values.producer_epoch = 1;
+  }
+  update(db, values);
+  const next = load(db);
+  if (!next) throw new Error('The adopted session row is missing');
+  return next;
 }
 
 /**
@@ -126,11 +173,21 @@ export function advanceLease(
     raise('epoch_conflict', 'The producer epoch changed', { epoch: meta.producer_epoch });
   }
   const nextEpoch = meta.producer_epoch + 1;
-  // A fenced upload must not keep its 15-minute pending lock against the new producer.
-  db.update(blobs)
-    .set({ state: 'cleaning', deadline: now - SWEEP_MARGIN_MS })
+  // A fenced attempt releases its byte reservation now, but keeps its cleanup intent until the
+  // original upload window ends: the sweep must not remove the attempt record while a late PUT can
+  // still write that key, and the late object would otherwise have no cleanup record.
+  const fenced = db
+    .select({ bytes: blobs.bytes })
+    .from(blobs)
     .where(and(eq(blobs.state, 'pending'), lt(blobs.producer_epoch, nextEpoch)))
-    .run();
+    .all();
+  const released = fenced.reduce((sum, row) => sum + row.bytes, 0);
+  if (fenced.length > 0) {
+    db.update(blobs)
+      .set({ state: 'cleaning', bytes: 0 })
+      .where(and(eq(blobs.state, 'pending'), lt(blobs.producer_epoch, nextEpoch)))
+      .run();
+  }
   // The replacement producer starts a new capture position space; the transcript and the
   // monotonic revision survive, but the previous run's receipts cannot be predecessors.
   db.delete(receipts).where(isNotNull(receipts.batch_id)).run();
@@ -141,6 +198,7 @@ export function advanceLease(
     source_id: null,
     position: 0,
     run_batches: 0,
+    ...(released > 0 ? { blob_bytes: Math.max(0, meta.blob_bytes - released) } : {}),
     updated_at: now,
     last_activity_at: now,
   });
@@ -170,6 +228,7 @@ export function updateMetadata(
 ): MetadataResult {
   const meta = visible(db, principal, sessionID);
   if (meta.deleted_at !== null) raise('session_deleted', 'The session was deleted from the cloud');
+  requireHosted(meta);
 
   const values: Partial<Meta> = {};
   let titleChanged = false;

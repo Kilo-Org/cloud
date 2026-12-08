@@ -10,11 +10,11 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { app } from '../../src/app';
 import { session } from '../../src/db/sqlite-schema';
 import { createdSessions } from '../../src/db/tenant-sqlite-schema';
-import { getSessionSyncDOStub, RETENTION_MS } from '../../src/dos/SessionSyncDO';
+import { getSessionSyncDOStub, RETENTION_MS, SUMMARY_RETRY_MS } from '../../src/dos/SessionSyncDO';
 import { getTenantStub } from '../../src/dos/SessionSyncTenantDO';
 import type { Env } from '../../src/env';
 import type { Principal } from '../../src/protocol';
-import { newSessionID, personal, testEnv } from '../helpers';
+import { batch, newSessionID, personal, testEnv } from '../helpers';
 import {
   eraseStsConfig,
   serviceAuthorization,
@@ -510,5 +510,262 @@ describe('STS admission of summary routes', () => {
     );
     expect(lookup.status).toBe(200);
     await expect(lookup.json()).resolves.toMatchObject({ sessionID: fixture.sessionID });
+  });
+
+  it('accepts 200 maximum-length multibyte session IDs', async () => {
+    const principal = personal(`summary-multibyte-${crypto.randomUUID()}`);
+    const tenant = { type: 'user', id: principal.userID };
+    const ids = Array.from({ length: 200 }, () => `ses_${'漢'.repeat(250)}`);
+    const path = `/internal/users/${encodeURIComponent(principal.userID)}/sessions/summaries`;
+    const response = await call(
+      path,
+      { version: 1, tenant, sessionIds: ids },
+      await serviceAuthorization(signer, 'web', 'session-sync:summaries.read')
+    );
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ summaries: [] });
+  });
+});
+
+describe('summary delivery guarantees', () => {
+  it('publishes a native session title change inside the activity window', async () => {
+    const principal = personal(`summary-title-${crypto.randomUUID()}`);
+    const fixture = await hosted(principal, 'Initial title');
+    const stub = getSessionSyncDOStub(testEnv, {
+      tenant: principal.tenant,
+      sessionID: fixture.sessionID,
+    });
+    const sourceID = crypto.randomUUID();
+    await stub.register(
+      { principal, sessionID: fixture.sessionID, request: { version: 1, sourceID } },
+      { allocationID: ALLOCATION, producerEpoch: 1 }
+    );
+    // Clear the creation override so the CLI-generated entity title becomes authoritative.
+    await stub.updateHostedMetadata({
+      sessionID: fixture.sessionID,
+      request: { version: 1, principal, title: null },
+    });
+    // A message-only batch consumes the activity coalescing window.
+    await stub.applyBatch(
+      {
+        principal,
+        sessionID: fixture.sessionID,
+        body: JSON.stringify(
+          batch(sourceID, 0, 1, [{ op: 'put', kind: 'message', id: 'm', value: 'one' }])
+        ),
+      },
+      { allocationID: ALLOCATION, producerEpoch: 1 }
+    );
+    // The title change in the next batch must publish a summary immediately.
+    await stub.applyBatch(
+      {
+        principal,
+        sessionID: fixture.sessionID,
+        body: JSON.stringify(
+          batch(sourceID, 1, 2, [
+            {
+              op: 'put',
+              kind: 'session',
+              id: fixture.sessionID,
+              value: { title: 'Native title' },
+            },
+          ])
+        ),
+      },
+      { allocationID: ALLOCATION, producerEpoch: 1 }
+    );
+    expect(
+      await getTenantStub(testEnv, { type: 'user', id: principal.userID }).lookupSession({
+        sessionID: fixture.sessionID,
+      })
+    ).toMatchObject({ ok: true, value: { title: 'Native title' } });
+  });
+
+  it('retries a failed summary delivery through the alarm without a new mutation', async () => {
+    const principal = personal(`summary-retry-${crypto.randomUUID()}`);
+    const fixture = await hosted(principal, 'Before rename');
+    const tenantStub = getTenantStub(testEnv, { type: 'user', id: principal.userID });
+    const stub = getSessionSyncDOStub(testEnv, {
+      tenant: principal.tenant,
+      sessionID: fixture.sessionID,
+    });
+    let failures = 1;
+    await runInDurableObject(stub, instance => {
+      const exposed = instance as unknown as { env: Env };
+      const namespace = exposed.env.SESSION_SYNC_TENANT_DO;
+      exposed.env = {
+        ...exposed.env,
+        SESSION_SYNC_TENANT_DO: {
+          idFromName: namespace.idFromName.bind(namespace),
+          get: (id: DurableObjectId) => ({
+            upsertSessionSummary: async (input: unknown) => {
+              if (failures > 0) {
+                failures--;
+                return {
+                  ok: false,
+                  error: { code: 'tenant_unavailable', message: 'Synthetic summary failure' },
+                };
+              }
+              return namespace.get(id).upsertSessionSummary(input);
+            },
+          }),
+        } as unknown as Env['SESSION_SYNC_TENANT_DO'],
+      };
+    });
+
+    expect(
+      await stub.updateHostedMetadata({
+        sessionID: fixture.sessionID,
+        request: { version: 1, principal, title: 'Renamed' },
+      })
+    ).toMatchObject({ ok: true });
+    // The failed forced delivery left the old title; the pending marker repairs it.
+    expect(await tenantStub.lookupSession({ sessionID: fixture.sessionID })).toMatchObject({
+      ok: true,
+      value: { title: 'Before rename' },
+    });
+    await runInDurableObject(stub, async instance => {
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + SUMMARY_RETRY_MS + 1);
+      try {
+        await instance.alarm();
+      } finally {
+        clock.mockRestore();
+      }
+    });
+    expect(await tenantStub.lookupSession({ sessionID: fixture.sessionID })).toMatchObject({
+      ok: true,
+      value: { title: 'Renamed' },
+    });
+  });
+
+  it('removes the title from both stores and never recreates a removed index row', async () => {
+    const principal = personal(`summary-title-scrub-${crypto.randomUUID()}`);
+    const fixture = await hosted(principal, 'Secret title');
+    const tenantStub = getTenantStub(testEnv, { type: 'user', id: principal.userID });
+    const stub = getSessionSyncDOStub(testEnv, {
+      tenant: principal.tenant,
+      sessionID: fixture.sessionID,
+    });
+
+    // A normal delete scrubs the session row and never returns the title.
+    expect(
+      await stub.deleteHostedSession({
+        sessionID: fixture.sessionID,
+        request: { version: 1, principal },
+      })
+    ).toMatchObject({ ok: true, value: { session: { deleted: true, title: null } } });
+    await runInDurableObject(stub, (_instance, state) => {
+      expect(drizzle(state.storage).select().from(session).get()?.title_override).toBeNull();
+    });
+    expect(await tenantStub.lookupSession({ sessionID: fixture.sessionID })).toEqual({
+      ok: true,
+      value: null,
+    });
+
+    // A repeated delete must not insert a new hidden index row.
+    expect(
+      await stub.deleteHostedSession({
+        sessionID: fixture.sessionID,
+        request: { version: 1, principal },
+      })
+    ).toMatchObject({ ok: true, value: { session: { deleted: true, title: null } } });
+    await runInDurableObject(tenantStub, (_instance, state) => {
+      expect(
+        drizzle(state.storage)
+          .select()
+          .from(createdSessions)
+          .where(eq(createdSessions.session_id, fixture.sessionID))
+          .get()
+      ).toBeUndefined();
+    });
+
+    // A tombstoned index row also carries no title.
+    const kept = await hosted(principal, 'Kept title');
+    const keptStub = getSessionSyncDOStub(testEnv, {
+      tenant: principal.tenant,
+      sessionID: kept.sessionID,
+    });
+    await failTenantRelease(keptStub);
+    expect(
+      await keptStub.deleteHostedSession({
+        sessionID: kept.sessionID,
+        request: { version: 1, principal },
+      })
+    ).toMatchObject({ ok: false, error: { code: 'tenant_unavailable' } });
+    await runInDurableObject(tenantStub, (_instance, state) => {
+      const row = drizzle(state.storage)
+        .select()
+        .from(createdSessions)
+        .where(eq(createdSessions.session_id, kept.sessionID))
+        .get();
+      expect(row).toMatchObject({ title: null, deleted_at: expect.any(Number) });
+    });
+    await runInDurableObject(keptStub, (_instance, state) => {
+      expect(drizzle(state.storage).select().from(session).get()?.title_override).toBeNull();
+    });
+  });
+});
+
+describe('coalesced activity delivery', () => {
+  it('publishes the final coalesced activity through the alarm', async () => {
+    const principal = personal(`summary-final-${crypto.randomUUID()}`);
+    const fixture = await hosted(principal, 'Activity task');
+    const stub = getSessionSyncDOStub(testEnv, {
+      tenant: principal.tenant,
+      sessionID: fixture.sessionID,
+    });
+    const tenantStub = getTenantStub(testEnv, { type: 'user', id: principal.userID });
+    const sourceID = crypto.randomUUID();
+    await stub.register(
+      { principal, sessionID: fixture.sessionID, request: { version: 1, sourceID } },
+      { allocationID: ALLOCATION, producerEpoch: 1 }
+    );
+    const first = await stub.applyBatch(
+      {
+        principal,
+        sessionID: fixture.sessionID,
+        body: JSON.stringify(
+          batch(sourceID, 0, 1, [{ op: 'put', kind: 'message', id: 'm', value: 'one' }])
+        ),
+      },
+      { allocationID: ALLOCATION, producerEpoch: 1 }
+    );
+    if (!first.ok) throw new Error(first.error.code);
+    // The next batch lands inside the coalescing window, so only the alarm publishes it.
+    const secondAt = Date.now() + 5_000;
+    await runInDurableObject(stub, async instance => {
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(secondAt);
+      try {
+        const second = await instance.applyBatch(
+          {
+            principal,
+            sessionID: fixture.sessionID,
+            body: JSON.stringify(
+              batch(sourceID, 1, 2, [{ op: 'put', kind: 'message', id: 'm2', value: 'two' }])
+            ),
+          },
+          { allocationID: ALLOCATION, producerEpoch: 1 }
+        );
+        if (!second.ok) throw new Error(second.error.code);
+      } finally {
+        clock.mockRestore();
+      }
+    });
+    expect(await tenantStub.lookupSession({ sessionID: fixture.sessionID })).toMatchObject({
+      ok: true,
+      value: { lastActivityAt: first.value.committedAt },
+    });
+    await runInDurableObject(stub, async instance => {
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(secondAt + 31_000);
+      try {
+        await instance.alarm();
+      } finally {
+        clock.mockRestore();
+      }
+    });
+    expect(await tenantStub.lookupSession({ sessionID: fixture.sessionID })).toMatchObject({
+      ok: true,
+      value: { lastActivityAt: secondAt },
+    });
   });
 });

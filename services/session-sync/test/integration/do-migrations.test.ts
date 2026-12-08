@@ -10,7 +10,7 @@ import tenantMigrations from '../../drizzle-tenant/migrations';
 import { getSessionSyncDOStub } from '../../src/dos/SessionSyncDO';
 import { migrationsCurrent } from '../../src/dos/migrations';
 import { getTenantStub } from '../../src/dos/SessionSyncTenantDO';
-import { newSessionID, personal, testEnv } from '../helpers';
+import { batch, newSessionID, personal, testEnv } from '../helpers';
 
 type Migrations = typeof sessionMigrations;
 
@@ -141,6 +141,64 @@ describe('SessionSyncTenantDO migration', () => {
         sql`SELECT session_id, created_at, updated_at FROM created_sessions WHERE target = ${target}`
       );
       expect(row).toMatchObject({ session_id: 'ses_old', created_at: 42, updated_at: 0 });
+      return true;
+    });
+    expect(result).toBe(true);
+  });
+});
+
+describe('SessionSyncDO receipt tail upgrade', () => {
+  it('initializes the run counter from the retained tail and keeps the bound after a write', async () => {
+    const principal = personal(`migrate-tail-${crypto.randomUUID()}`);
+    const sessionID = newSessionID();
+    const stub = getSessionSyncDOStub(testEnv, { tenant: principal.tenant, sessionID });
+    const sourceID = crypto.randomUUID();
+
+    const result = await runInDurableObject(stub, async (instance, state) => {
+      const db = drizzle(state.storage);
+      await migrate(db, beforeLatest(sessionMigrations.journal, sessionMigrations));
+      db.run(sql`
+        INSERT INTO session (
+          key, session_id, tenant_type, tenant_id, creator_id, source_id, position, revision,
+          batches, entity_count, inline_bytes, blob_bytes, tenant_lease, created_at, updated_at,
+          last_write_at, deleted_at
+        ) VALUES (
+          1, ${sessionID}, 'user', ${principal.userID}, ${principal.userID}, ${sourceID}, 256, 256,
+          256, 0, 0, 0, 0, 1000, 1000, 1000, NULL
+        )
+      `);
+      db.run(sql`
+        INSERT INTO session_roles (principal_id, role) VALUES (${principal.userID}, 'owner')
+      `);
+      for (let through = 1; through <= 256; through++) {
+        db.run(sql`
+          INSERT INTO receipts (batch_id, digest, after, through, revision, changes, committed_at)
+          VALUES (${`batch-${through}`}, ${'a'.repeat(64)}, ${through - 1}, ${through}, ${through}, 0, ${through})
+        `);
+      }
+
+      await migrate(db, sessionMigrations);
+
+      expect(
+        db.get<{ run_batches: number }>(sql`SELECT run_batches FROM session`)?.run_batches
+      ).toBe(256);
+      // The first post-upgrade write prunes its oldest predecessor instead of keeping 257.
+      expect(
+        await instance.applyBatch({
+          principal,
+          sessionID,
+          body: JSON.stringify(batch(sourceID, 256, 257, [])),
+        })
+      ).toMatchObject({ ok: true });
+      expect(db.get<{ count: number }>(sql`SELECT COUNT(*) AS count FROM receipts`)?.count).toBe(
+        256
+      );
+      expect(
+        db.get<{ oldest: number }>(sql`SELECT MIN(through) AS oldest FROM receipts`)?.oldest
+      ).toBe(2);
+      expect(
+        db.get<{ newest: number }>(sql`SELECT MAX(through) AS newest FROM receipts`)?.newest
+      ).toBe(257);
       return true;
     });
     expect(result).toBe(true);

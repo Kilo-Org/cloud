@@ -1,3 +1,4 @@
+import { getWorkerDb } from '@kilocode/db/client';
 import {
   STS_SESSION_SYNC_HOSTED_LIFECYCLE_WRITE,
   STS_SESSION_SYNC_INTERNAL_CALL,
@@ -8,6 +9,7 @@ import {
   createInternalServiceReceiver,
   type InternalRouteContract,
 } from '@kilocode/worker-utils/internal-service-receiver';
+import { organizationAccessQuery } from '@kilocode/worker-utils/organization-membership';
 import {
   hostedDeleteRequestSchema,
   hostedLeaseAdvanceRequestSchema,
@@ -16,6 +18,7 @@ import {
   sessionListRequestSchema,
   sessionLookupRequestSchema,
   sessionSummariesRequestSchema,
+  SESSION_SYNC_INTERNAL_BODY_BYTES,
 } from '@kilocode/worker-utils/session-sync-internal-contract';
 import { Hono, type Context } from 'hono';
 
@@ -29,17 +32,23 @@ import {
   userIDSchema,
   type Result,
   type SyncError,
+  type Tenant,
 } from './protocol';
 
 import { getSessionSyncDOStub } from './dos/SessionSyncDO';
 import { getTenantStub } from './dos/SessionSyncTenantDO';
 import type { Env } from './env';
 
-export const internal = new Hono<{ Bindings: Env }>();
-type InternalContext = Context<{ Bindings: Env }>;
-
-/** A hosted lifecycle request body carries no credential; STS admitted the caller. */
-const MAX_BODY_BYTES = 64 * 1024;
+/** The stable route template a refusal records; never the raw path, IDs or payload. */
+type InternalRouteLabel =
+  | 'user_erase'
+  | 'precreate'
+  | 'advance_lease'
+  | 'metadata'
+  | 'delete'
+  | 'summaries'
+  | 'list'
+  | 'lookup';
 
 /** `POST /internal/users/:userID/erase`, sent only by the web app's account deletion. */
 const USER_ERASE_ROUTE: InternalRouteContract = {
@@ -79,6 +88,28 @@ export const internalReceiver = createInternalServiceReceiver({
   resourcePath: '/internal',
 });
 
+/**
+ * The live organization check every internal route applies after STS admits the workload. Postgres
+ * stays the authority on current membership; a tenant-scoped read or mutation never trusts a
+ * service-supplied organization claim alone.
+ */
+export type OrganizationAccessCheck = (
+  env: Pick<Env, 'HYPERDRIVE'>,
+  input: { userID: string; organizationID: string }
+) => Promise<boolean>;
+
+export async function liveOrganizationAccess(
+  env: Pick<Env, 'HYPERDRIVE'>,
+  input: { userID: string; organizationID: string }
+): Promise<boolean> {
+  const db = getWorkerDb(env.HYPERDRIVE.connectionString);
+  const rows = await organizationAccessQuery(db, {
+    kiloUserId: input.userID,
+    organizationId: input.organizationID,
+  });
+  return rows.length > 0;
+}
+
 function failure(error: SyncError): Response {
   const response = jsonResponse(errorBody(error), {
     status: ERROR_STATUS[error.code],
@@ -89,17 +120,15 @@ function failure(error: SyncError): Response {
   return response;
 }
 
-function respond<T>(result: Result<T>): Response {
-  return result.ok
-    ? jsonResponse(result.value, { status: 200, headers: { 'cache-control': 'no-store' } })
-    : failure(result.error);
-}
-
 /** Reads a bounded JSON body; an unreadable or oversized body is a typed refusal. */
 async function readJson(request: Request): Promise<Result<unknown>> {
   if (!request.body) return fail('invalid_request', 'A JSON body is required');
-  const read = await readBoundedStream(request.body as ReadableStream<Uint8Array>, MAX_BODY_BYTES);
-  if (!read.ok) return fail('request_too_large', `The body exceeds ${MAX_BODY_BYTES} bytes`);
+  const read = await readBoundedStream(
+    request.body as ReadableStream<Uint8Array>,
+    SESSION_SYNC_INTERNAL_BODY_BYTES
+  );
+  if (!read.ok)
+    return fail('request_too_large', `The body exceeds ${SESSION_SYNC_INTERNAL_BODY_BYTES} bytes`);
   try {
     return ok(
       JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(read.bytes))
@@ -119,158 +148,271 @@ function userParam(id: string | undefined): Result<string> {
   return parsed.success ? ok(parsed.data) : fail('invalid_request', 'Invalid user ID');
 }
 
-async function admitLifecycle(c: InternalContext) {
-  return internalReceiver.admitSts(c.req.raw, c.env, HOSTED_LIFECYCLE_ROUTE, {
-    waitUntil: promise => c.executionCtx.waitUntil(promise),
+/**
+ * One Hono app over the internal contracts. Tests pass their own organization check, so the live
+ * Postgres dependency stays outside the Workers pool.
+ */
+export function createInternalRoutes(
+  organizationAccess: OrganizationAccessCheck = liveOrganizationAccess
+): Hono<{ Bindings: Env }> {
+  type C = Context<{ Bindings: Env }>;
+  const routes = new Hono<{ Bindings: Env }>();
+
+  /** Every refusal records one structured line: route template and stable code only. */
+  const refuse = (label: InternalRouteLabel, error: SyncError): Response => {
+    console.warn(
+      JSON.stringify({
+        event: 'session_sync_internal_refused',
+        route: label,
+        code: error.code,
+      })
+    );
+    return failure(error);
+  };
+
+  const respond = <T>(label: InternalRouteLabel, result: Result<T>): Response =>
+    result.ok
+      ? jsonResponse(result.value, { status: 200, headers: { 'cache-control': 'no-store' } })
+      : refuse(label, result.error);
+
+  /** `true` admits, `false` denies, `null` means the membership query is unavailable. */
+  const accessAllowed = async (c: C, userID: string, tenant: Tenant): Promise<boolean | null> => {
+    if (tenant.type === 'user') return true;
+    try {
+      return await organizationAccess(c.env, { userID, organizationID: tenant.id });
+    } catch {
+      return null;
+    }
+  };
+
+  /**
+   * A personal tenant needs no membership proof. An organization tenant must still have a live
+   * membership row for the named user, checked after STS admission on every route.
+   */
+  const accessRefusal = async (
+    label: InternalRouteLabel,
+    c: C,
+    userID: string,
+    tenant: Tenant
+  ): Promise<Response | null> => {
+    const allowed = await accessAllowed(c, userID, tenant);
+    if (allowed === true) return null;
+    if (allowed === null) {
+      return refuse(label, {
+        code: 'tenant_unavailable',
+        message: 'Organization access is temporarily unavailable',
+      });
+    }
+    return refuse(label, {
+      code: 'organization_access_denied',
+      message: 'Organization access is required',
+    });
+  };
+
+  const admit = async (c: C, route: InternalRouteContract): Promise<Response | null> =>
+    internalReceiver.admitSts(c.req.raw, c.env, route, {
+      waitUntil: promise => c.executionCtx.waitUntil(promise),
+    });
+
+  routes.post('/users/:userID/erase', async c => {
+    const refusal = await admit(c, USER_ERASE_ROUTE);
+    if (refusal !== null) return refusal;
+    const userID = userParam(c.req.param('userID'));
+    if (!userID.ok) return refuse('user_erase', userID.error);
+    const result = await getTenantStub(c.env, { type: 'user', id: userID.value }).eraseUser({
+      userID: userID.value,
+    });
+    return result.ok ? c.json({ accepted: true }, 202) : refuse('user_erase', result.error);
   });
+
+  routes.post('/sessions/:id/precreate', async c => {
+    const refusal = await admit(c, HOSTED_LIFECYCLE_ROUTE);
+    if (refusal !== null) return refusal;
+    const sessionID = sessionParam(c.req.param('id'));
+    if (!sessionID.ok) return refuse('precreate', sessionID.error);
+    const body = await readJson(c.req.raw);
+    if (!body.ok) return refuse('precreate', body.error);
+    const request = hostedPrecreateRequestSchema.safeParse(body.value);
+    if (!request.success) {
+      return refuse('precreate', { code: 'invalid_request', message: 'Invalid precreate body' });
+    }
+    const denied = await accessRefusal(
+      'precreate',
+      c,
+      request.data.principal.userID,
+      request.data.principal.tenant
+    );
+    if (denied !== null) return denied;
+    const result = await getSessionSyncDOStub(c.env, {
+      tenant: request.data.principal.tenant,
+      sessionID: sessionID.value,
+    }).precreateHostedSession({ sessionID: sessionID.value, request: request.data });
+    return respond('precreate', result);
+  });
+
+  routes.post('/sessions/:id/advance-lease', async c => {
+    const refusal = await admit(c, HOSTED_LIFECYCLE_ROUTE);
+    if (refusal !== null) return refusal;
+    const sessionID = sessionParam(c.req.param('id'));
+    if (!sessionID.ok) return refuse('advance_lease', sessionID.error);
+    const body = await readJson(c.req.raw);
+    if (!body.ok) return refuse('advance_lease', body.error);
+    const request = hostedLeaseAdvanceRequestSchema.safeParse(body.value);
+    if (!request.success) {
+      return refuse('advance_lease', {
+        code: 'invalid_request',
+        message: 'Invalid lease transition body',
+      });
+    }
+    const denied = await accessRefusal(
+      'advance_lease',
+      c,
+      request.data.principal.userID,
+      request.data.principal.tenant
+    );
+    if (denied !== null) return denied;
+    const result = await getSessionSyncDOStub(c.env, {
+      tenant: request.data.principal.tenant,
+      sessionID: sessionID.value,
+    }).advanceProducerLease({ sessionID: sessionID.value, request: request.data });
+    return respond('advance_lease', result);
+  });
+
+  routes.patch('/sessions/:id/metadata', async c => {
+    const refusal = await admit(c, HOSTED_LIFECYCLE_ROUTE);
+    if (refusal !== null) return refusal;
+    const sessionID = sessionParam(c.req.param('id'));
+    if (!sessionID.ok) return refuse('metadata', sessionID.error);
+    const body = await readJson(c.req.raw);
+    if (!body.ok) return refuse('metadata', body.error);
+    const request = hostedMetadataRequestSchema.safeParse(body.value);
+    if (!request.success) {
+      return refuse('metadata', { code: 'invalid_request', message: 'Invalid metadata body' });
+    }
+    const denied = await accessRefusal(
+      'metadata',
+      c,
+      request.data.principal.userID,
+      request.data.principal.tenant
+    );
+    if (denied !== null) return denied;
+    const result = await getSessionSyncDOStub(c.env, {
+      tenant: request.data.principal.tenant,
+      sessionID: sessionID.value,
+    }).updateHostedMetadata({ sessionID: sessionID.value, request: request.data });
+    return respond('metadata', result);
+  });
+
+  routes.delete('/sessions/:id', async c => {
+    const refusal = await admit(c, HOSTED_LIFECYCLE_ROUTE);
+    if (refusal !== null) return refusal;
+    const sessionID = sessionParam(c.req.param('id'));
+    if (!sessionID.ok) return refuse('delete', sessionID.error);
+    const body = await readJson(c.req.raw);
+    if (!body.ok) return refuse('delete', body.error);
+    const request = hostedDeleteRequestSchema.safeParse(body.value);
+    if (!request.success) {
+      return refuse('delete', { code: 'invalid_request', message: 'Invalid delete body' });
+    }
+    const denied = await accessRefusal(
+      'delete',
+      c,
+      request.data.principal.userID,
+      request.data.principal.tenant
+    );
+    if (denied !== null) return denied;
+    const result = await getSessionSyncDOStub(c.env, {
+      tenant: request.data.principal.tenant,
+      sessionID: sessionID.value,
+    }).deleteHostedSession({ sessionID: sessionID.value, request: request.data });
+    return respond('delete', result);
+  });
+
+  routes.post('/users/:userID/sessions/summaries', async c => {
+    const refusal = await admit(c, SUMMARIES_ROUTE);
+    if (refusal !== null) return refusal;
+    const userID = userParam(c.req.param('userID'));
+    if (!userID.ok) return refuse('summaries', userID.error);
+    const body = await readJson(c.req.raw);
+    if (!body.ok) return refuse('summaries', body.error);
+    const request = sessionSummariesRequestSchema.safeParse(body.value);
+    if (!request.success) {
+      return refuse('summaries', {
+        code: 'invalid_request',
+        message: 'Invalid summary lookup body',
+      });
+    }
+    const denied = await accessRefusal('summaries', c, userID.value, request.data.tenant);
+    if (denied !== null) return denied;
+    const result = await getTenantStub(c.env, {
+      type: 'user',
+      id: userID.value,
+    }).getSessionSummaries({ tenant: request.data.tenant, sessionIds: request.data.sessionIds });
+    return respond('summaries', result);
+  });
+
+  routes.post('/users/:userID/sessions/list', async c => {
+    const refusal = await admit(c, SUMMARIES_ROUTE);
+    if (refusal !== null) return refusal;
+    const userID = userParam(c.req.param('userID'));
+    if (!userID.ok) return refuse('list', userID.error);
+    const body = await readJson(c.req.raw);
+    if (!body.ok) return refuse('list', body.error);
+    const request = sessionListRequestSchema.safeParse(body.value);
+    if (!request.success) {
+      return refuse('list', { code: 'invalid_request', message: 'Invalid list body' });
+    }
+    const denied = await accessRefusal('list', c, userID.value, request.data.tenant);
+    if (denied !== null) return denied;
+    const result = await getTenantStub(c.env, {
+      type: 'user',
+      id: userID.value,
+    }).listSessionSummaries({
+      tenant: request.data.tenant,
+      ...(request.data.activeOrRecentSince === undefined
+        ? {}
+        : { activeOrRecentSince: request.data.activeOrRecentSince }),
+      ...(request.data.search === undefined ? {} : { search: request.data.search }),
+      ...(request.data.createdOnPlatform === undefined
+        ? {}
+        : { createdOnPlatform: request.data.createdOnPlatform }),
+      ...(request.data.cloudAgentOnly === undefined
+        ? {}
+        : { cloudAgentOnly: request.data.cloudAgentOnly }),
+      ...(request.data.cursor === undefined ? {} : { cursor: request.data.cursor }),
+      ...(request.data.limit === undefined ? {} : { limit: request.data.limit }),
+    });
+    return respond('list', result);
+  });
+
+  routes.post('/users/:userID/sessions/lookup', async c => {
+    const refusal = await admit(c, SUMMARIES_ROUTE);
+    if (refusal !== null) return refusal;
+    const userID = userParam(c.req.param('userID'));
+    if (!userID.ok) return refuse('lookup', userID.error);
+    const body = await readJson(c.req.raw);
+    if (!body.ok) return refuse('lookup', body.error);
+    const request = sessionLookupRequestSchema.safeParse(body.value);
+    if (!request.success) {
+      return refuse('lookup', { code: 'invalid_request', message: 'Invalid lookup body' });
+    }
+    const result = await getTenantStub(c.env, { type: 'user', id: userID.value }).lookupSession({
+      ...(request.data.sessionID === undefined ? {} : { sessionID: request.data.sessionID }),
+      ...(request.data.cloudAgentSessionId === undefined
+        ? {}
+        : { cloudAgentSessionId: request.data.cloudAgentSessionId }),
+    });
+    if (!result.ok) return refuse('lookup', result.error);
+    // The lookup can resolve a session from any tenant the user created; an organization result
+    // without live membership is reported as absent, without a refusal event for a successful read.
+    const summary = result.value;
+    if (summary !== null && (await accessAllowed(c, userID.value, summary.tenant)) !== true) {
+      return jsonResponse(null, { status: 200, headers: { 'cache-control': 'no-store' } });
+    }
+    return jsonResponse(summary, { status: 200, headers: { 'cache-control': 'no-store' } });
+  });
+
+  return routes;
 }
 
-async function admitSummaries(c: InternalContext) {
-  return internalReceiver.admitSts(c.req.raw, c.env, SUMMARIES_ROUTE, {
-    waitUntil: promise => c.executionCtx.waitUntil(promise),
-  });
-}
-
-internal.post('/users/:userID/erase', async c => {
-  const refusal = await internalReceiver.admitSts(c.req.raw, c.env, USER_ERASE_ROUTE, {
-    waitUntil: promise => c.executionCtx.waitUntil(promise),
-  });
-  if (refusal !== null) return refusal;
-  const userID = userParam(c.req.param('userID'));
-  if (!userID.ok) return failure(userID.error);
-  const result = await getTenantStub(c.env, { type: 'user', id: userID.value }).eraseUser({
-    userID: userID.value,
-  });
-  return result.ok ? c.json({ accepted: true }, 202) : c.json({ error: result.error.code }, 503);
-});
-
-internal.post('/sessions/:id/precreate', async c => {
-  const refusal = await admitLifecycle(c);
-  if (refusal !== null) return refusal;
-  const sessionID = sessionParam(c.req.param('id'));
-  if (!sessionID.ok) return failure(sessionID.error);
-  const body = await readJson(c.req.raw);
-  if (!body.ok) return failure(body.error);
-  const request = hostedPrecreateRequestSchema.safeParse(body.value);
-  if (!request.success)
-    return failure({ code: 'invalid_request', message: 'Invalid precreate body' });
-  const result = await getSessionSyncDOStub(c.env, {
-    tenant: request.data.principal.tenant,
-    sessionID: sessionID.value,
-  }).precreateHostedSession({ sessionID: sessionID.value, request: request.data });
-  return respond(result);
-});
-
-internal.post('/sessions/:id/advance-lease', async c => {
-  const refusal = await admitLifecycle(c);
-  if (refusal !== null) return refusal;
-  const sessionID = sessionParam(c.req.param('id'));
-  if (!sessionID.ok) return failure(sessionID.error);
-  const body = await readJson(c.req.raw);
-  if (!body.ok) return failure(body.error);
-  const request = hostedLeaseAdvanceRequestSchema.safeParse(body.value);
-  if (!request.success)
-    return failure({ code: 'invalid_request', message: 'Invalid lease transition body' });
-  const result = await getSessionSyncDOStub(c.env, {
-    tenant: request.data.principal.tenant,
-    sessionID: sessionID.value,
-  }).advanceProducerLease({ sessionID: sessionID.value, request: request.data });
-  return respond(result);
-});
-
-internal.patch('/sessions/:id/metadata', async c => {
-  const refusal = await admitLifecycle(c);
-  if (refusal !== null) return refusal;
-  const sessionID = sessionParam(c.req.param('id'));
-  if (!sessionID.ok) return failure(sessionID.error);
-  const body = await readJson(c.req.raw);
-  if (!body.ok) return failure(body.error);
-  const request = hostedMetadataRequestSchema.safeParse(body.value);
-  if (!request.success)
-    return failure({ code: 'invalid_request', message: 'Invalid metadata body' });
-  const result = await getSessionSyncDOStub(c.env, {
-    tenant: request.data.principal.tenant,
-    sessionID: sessionID.value,
-  }).updateHostedMetadata({ sessionID: sessionID.value, request: request.data });
-  return respond(result);
-});
-
-internal.delete('/sessions/:id', async c => {
-  const refusal = await admitLifecycle(c);
-  if (refusal !== null) return refusal;
-  const sessionID = sessionParam(c.req.param('id'));
-  if (!sessionID.ok) return failure(sessionID.error);
-  const body = await readJson(c.req.raw);
-  if (!body.ok) return failure(body.error);
-  const request = hostedDeleteRequestSchema.safeParse(body.value);
-  if (!request.success) return failure({ code: 'invalid_request', message: 'Invalid delete body' });
-  const result = await getSessionSyncDOStub(c.env, {
-    tenant: request.data.principal.tenant,
-    sessionID: sessionID.value,
-  }).deleteHostedSession({ sessionID: sessionID.value, request: request.data });
-  return respond(result);
-});
-
-internal.post('/users/:userID/sessions/summaries', async c => {
-  const refusal = await admitSummaries(c);
-  if (refusal !== null) return refusal;
-  const userID = userParam(c.req.param('userID'));
-  if (!userID.ok) return failure(userID.error);
-  const body = await readJson(c.req.raw);
-  if (!body.ok) return failure(body.error);
-  const request = sessionSummariesRequestSchema.safeParse(body.value);
-  if (!request.success)
-    return failure({ code: 'invalid_request', message: 'Invalid summary lookup body' });
-  const result = await getTenantStub(c.env, { type: 'user', id: userID.value }).getSessionSummaries(
-    { tenant: request.data.tenant, sessionIds: request.data.sessionIds }
-  );
-  return respond(result);
-});
-
-internal.post('/users/:userID/sessions/list', async c => {
-  const refusal = await admitSummaries(c);
-  if (refusal !== null) return refusal;
-  const userID = userParam(c.req.param('userID'));
-  if (!userID.ok) return failure(userID.error);
-  const body = await readJson(c.req.raw);
-  if (!body.ok) return failure(body.error);
-  const request = sessionListRequestSchema.safeParse(body.value);
-  if (!request.success) return failure({ code: 'invalid_request', message: 'Invalid list body' });
-  const result = await getTenantStub(c.env, {
-    type: 'user',
-    id: userID.value,
-  }).listSessionSummaries({
-    tenant: request.data.tenant,
-    ...(request.data.activeOrRecentSince === undefined
-      ? {}
-      : { activeOrRecentSince: request.data.activeOrRecentSince }),
-    ...(request.data.search === undefined ? {} : { search: request.data.search }),
-    ...(request.data.createdOnPlatform === undefined
-      ? {}
-      : { createdOnPlatform: request.data.createdOnPlatform }),
-    ...(request.data.cloudAgentOnly === undefined
-      ? {}
-      : { cloudAgentOnly: request.data.cloudAgentOnly }),
-    ...(request.data.cursor === undefined ? {} : { cursor: request.data.cursor }),
-    ...(request.data.limit === undefined ? {} : { limit: request.data.limit }),
-  });
-  return respond(result);
-});
-
-internal.post('/users/:userID/sessions/lookup', async c => {
-  const refusal = await admitSummaries(c);
-  if (refusal !== null) return refusal;
-  const userID = userParam(c.req.param('userID'));
-  if (!userID.ok) return failure(userID.error);
-  const body = await readJson(c.req.raw);
-  if (!body.ok) return failure(body.error);
-  const request = sessionLookupRequestSchema.safeParse(body.value);
-  if (!request.success) return failure({ code: 'invalid_request', message: 'Invalid lookup body' });
-  const result = await getTenantStub(c.env, { type: 'user', id: userID.value }).lookupSession({
-    ...(request.data.sessionID === undefined ? {} : { sessionID: request.data.sessionID }),
-    ...(request.data.cloudAgentSessionId === undefined
-      ? {}
-      : { cloudAgentSessionId: request.data.cloudAgentSessionId }),
-  });
-  return respond(result);
-});
+export const internal = createInternalRoutes();

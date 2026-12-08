@@ -184,7 +184,9 @@ export class SessionSyncTenantDO extends DurableObject<Env> {
 
   /**
    * Replaces one created session's summary columns. A stale delivery cannot regress a newer
-   * summary: the update applies only when its `updated_at` is at least the stored value.
+   * summary: a live update applies only when its `updated_at` is at least the stored value, and a
+   * tombstoned row never becomes live again. A delete only updates an existing row, so a repeated
+   * delete after cleanup removed the index entry cannot recreate a hidden row.
    */
   async upsertSessionSummary(input: unknown): Promise<Result<null>> {
     const parsed = summaryUpsertInputSchema.safeParse(input);
@@ -208,22 +210,31 @@ export class SessionSyncTenantDO extends DurableObject<Env> {
       created_on_platform: summary.createdOnPlatform,
       deleted_at: summary.deletedAt,
     };
+    const set = {
+      title: values.title,
+      status: values.status,
+      status_updated_at: values.status_updated_at,
+      updated_at: values.updated_at,
+      last_activity_at: values.last_activity_at,
+      cloud_agent_session_id: values.cloud_agent_session_id,
+      created_on_platform: values.created_on_platform,
+      deleted_at: values.deleted_at,
+    };
+    if (values.deleted_at !== null) {
+      this.db
+        .update(createdSessions)
+        .set(set)
+        .where(eq(createdSessions.target, values.target))
+        .run();
+      return ok(null);
+    }
     this.db
       .insert(createdSessions)
       .values(values)
       .onConflictDoUpdate({
         target: createdSessions.target,
-        set: {
-          title: values.title,
-          status: values.status,
-          status_updated_at: values.status_updated_at,
-          updated_at: values.updated_at,
-          last_activity_at: values.last_activity_at,
-          cloud_agent_session_id: values.cloud_agent_session_id,
-          created_on_platform: values.created_on_platform,
-          deleted_at: values.deleted_at,
-        },
-        where: sql`${createdSessions.deleted_at} IS NULL AND (excluded.deleted_at IS NOT NULL OR excluded.updated_at >= ${createdSessions.updated_at})`,
+        set,
+        where: sql`${createdSessions.deleted_at} IS NULL AND excluded.updated_at >= ${createdSessions.updated_at}`,
       })
       .run();
     return ok(null);

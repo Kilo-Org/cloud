@@ -10,8 +10,11 @@ import { z } from 'zod';
  */
 
 export const SESSION_SYNC_INTERNAL_PREFIX = '/internal';
-/** Hosted lifecycle and summary calls are bounded service-to-service requests. */
-export const SESSION_SYNC_INTERNAL_BODY_BYTES = 64 * 1024;
+/**
+ * Hosted lifecycle and summary calls are bounded service-to-service requests. The bound covers a
+ * valid 200-ID summary request whose IDs are maximum-length multibyte strings.
+ */
+export const SESSION_SYNC_INTERNAL_BODY_BYTES = 1024 * 1024;
 export const SESSION_SYNC_SUMMARY_IDS_MAX = 200;
 export const SESSION_SYNC_LIST_DEFAULT_LIMIT = 50;
 export const SESSION_SYNC_LIST_MAX_LIMIT = 200;
@@ -62,7 +65,15 @@ export const hostedPrecreateRequestSchema = z.strictObject({
   cloudAgentSessionId: idSchema.optional(),
   createdOnPlatform: z.string().min(1).max(64).optional(),
   title: z.string().max(1024).optional(),
-  retentionPolicy: sessionSyncRetentionPolicySchema.optional(),
+  /** A hosted session never uses the local idle policy. */
+  retentionPolicy: z.literal('hosted_explicit').optional(),
+  /**
+   * The explicit opt-in upgrade of an existing matching local Cloud Agent row. Omitted or false, an
+   * existing idle session is a conflict.
+   */
+  adoptExisting: z.boolean().optional(),
+  /** The last observed activity of an adopted row; the later of this and the stored value wins. */
+  lastActivityAt: z.number().int().nonnegative().optional(),
 });
 export type HostedPrecreateRequest = z.infer<typeof hostedPrecreateRequestSchema>;
 
@@ -112,6 +123,8 @@ export type HostedSessionBinding = z.infer<typeof hostedSessionBindingSchema>;
 
 export const hostedPrecreateResponseSchema = z.strictObject({
   created: z.boolean(),
+  /** True only when an existing matching local row was upgraded in place. */
+  adopted: z.boolean(),
   session: hostedSessionBindingSchema,
 });
 export type HostedPrecreateResponse = z.infer<typeof hostedPrecreateResponseSchema>;

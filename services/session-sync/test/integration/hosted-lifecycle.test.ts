@@ -14,7 +14,7 @@ import { usage } from '../../src/db/tenant-sqlite-schema';
 import { getSessionSyncDOStub, RETENTION_MS } from '../../src/dos/SessionSyncDO';
 import { getTenantStub } from '../../src/dos/SessionSyncTenantDO';
 import type { Principal } from '../../src/protocol';
-import { batch, newSessionID, personal, sha256, testEnv } from '../helpers';
+import { batch, member, newSessionID, personal, sha256, testEnv } from '../helpers';
 import {
   eraseStsConfig,
   serviceAuthorization,
@@ -159,6 +159,193 @@ describe('hosted precreate', () => {
       await local.precreateHostedSession({
         sessionID: localID,
         request: precreateRequest(principal, { allocationID: ALLOCATION_A }),
+      })
+    ).toMatchObject({ ok: false, error: { code: 'source_conflict' } });
+  });
+
+  it('accepts only hosted retention', async () => {
+    const principal = personal(`hosted-retention-policy-${crypto.randomUUID()}`);
+    const sessionID = newSessionID();
+    const stub = getSessionSyncDOStub(testEnv, { tenant: principal.tenant, sessionID });
+    expect(
+      await stub.precreateHostedSession({
+        sessionID,
+        request: { version: 1, principal, retentionPolicy: 'idle_90d' },
+      })
+    ).toMatchObject({ ok: false, error: { code: 'invalid_request' } });
+  });
+
+  it('adopts a matching local row in place without touching its content', async () => {
+    const principal = personal(`hosted-adopt-${crypto.randomUUID()}`);
+    const sessionID = newSessionID();
+    const stub = getSessionSyncDOStub(testEnv, { tenant: principal.tenant, sessionID });
+    const sourceID = crypto.randomUUID();
+    await stub.register({ principal, sessionID, request: { version: 1, sourceID } });
+    expect(
+      await stub.applyBatch({
+        principal,
+        sessionID,
+        body: JSON.stringify(
+          batch(sourceID, 0, 3, [
+            { op: 'put', kind: 'message', id: 'm', value: 'keep me' },
+            { op: 'put', kind: 'session', id: sessionID, value: { title: 'Local title' } },
+          ])
+        ),
+      })
+    ).toMatchObject({ ok: true });
+    const bytes = new TextEncoder().encode('adopted blob');
+    const blob = { hash: await sha256(bytes), bytes: bytes.byteLength };
+    const begun = await stub.beginBlob({ principal, sessionID, blob });
+    if (!begun.ok || begun.value.status !== 'upload') throw new Error('Expected an upload');
+    await testEnv.SESSION_SYNC_R2.put(begun.value.key, bytes);
+    expect(
+      await stub.commitBlob({
+        principal,
+        sessionID,
+        blob,
+        attempt: begun.value.attempt,
+      })
+    ).toMatchObject({ ok: true });
+
+    const before = await meta(stub);
+    if (!before) throw new Error('Missing local session');
+    const adopted = await stub.precreateHostedSession({
+      sessionID,
+      request: {
+        version: 1,
+        principal,
+        allocationID: ALLOCATION_A,
+        cloudAgentSessionId: 'cloud-adopted',
+        createdOnPlatform: PLATFORM,
+        title: 'Adopted title',
+        adoptExisting: true,
+        lastActivityAt: (before.last_activity_at ?? 0) + 1000,
+      },
+    });
+    expect(adopted).toMatchObject({
+      ok: true,
+      value: {
+        created: false,
+        adopted: true,
+        session: {
+          retentionPolicy: 'hosted_explicit',
+          producerEpoch: 1,
+          hostedAllocationID: ALLOCATION_A,
+          cloudAgentSessionId: 'cloud-adopted',
+          createdOnPlatform: PLATFORM,
+          title: 'Adopted title',
+        },
+      },
+    });
+    const after = await meta(stub);
+    expect(after).toMatchObject({
+      revision: before.revision,
+      batches: before.batches,
+      created_at: before.created_at,
+      entity_count: before.entity_count,
+      blob_bytes: before.blob_bytes,
+      position: before.position,
+    });
+    expect(after?.last_activity_at).toBe((before.last_activity_at ?? 0) + 1000);
+    const page = await stub.readEntities({ principal, sessionID, limit: 100 });
+    if (!page.ok) throw new Error('Expected a readable page');
+    expect(await new Response(page.value).text()).toContain('keep me');
+    expect(await stub.locateBlob({ principal, sessionID, hash: blob.hash })).toMatchObject({
+      ok: true,
+    });
+    // The adopted lease is honored by the new producer with the original source lineage.
+    expect(
+      await stub.register(
+        { principal, sessionID, request: { version: 1, sourceID } },
+        producer(ALLOCATION_A, 1)
+      )
+    ).toMatchObject({ ok: true });
+  });
+
+  it('adopts without an allocation and refuses every write until advance-lease binds one', async () => {
+    const principal = personal(`hosted-adopt-wait-${crypto.randomUUID()}`);
+    const sessionID = newSessionID();
+    const stub = getSessionSyncDOStub(testEnv, { tenant: principal.tenant, sessionID });
+    const sourceID = crypto.randomUUID();
+    await stub.register({ principal, sessionID, request: { version: 1, sourceID } });
+    expect(
+      await stub.precreateHostedSession({
+        sessionID,
+        request: { version: 1, principal, adoptExisting: true },
+      })
+    ).toMatchObject({
+      ok: true,
+      value: {
+        created: false,
+        adopted: true,
+        session: { producerEpoch: 0, hostedAllocationID: null },
+      },
+    });
+    // Human and producer writes both fail closed; retention is already hosted.
+    expect(
+      await stub.applyBatch({
+        principal,
+        sessionID,
+        body: JSON.stringify(batch(sourceID, 0, 1, [])),
+      })
+    ).toMatchObject({ ok: false, error: { code: 'producer_fenced' } });
+    expect(
+      await stub.register({ principal, sessionID, request: { version: 1, sourceID } })
+    ).toMatchObject({ ok: false, error: { code: 'producer_fenced' } });
+    expect(
+      await stub.advanceProducerLease({
+        sessionID,
+        request: {
+          version: 1,
+          principal,
+          expectedEpoch: 0,
+          transitionId: crypto.randomUUID(),
+          nextAllocationID: ALLOCATION_A,
+        },
+      })
+    ).toMatchObject({ ok: true, value: { producerEpoch: 1, allocationID: ALLOCATION_A } });
+    expect(
+      await stub.register(
+        { principal, sessionID, request: { version: 1, sourceID } },
+        producer(ALLOCATION_A, 1)
+      )
+    ).toMatchObject({ ok: true });
+  });
+
+  it('fails adoption closed for a mismatched creator or an already hosted row', async () => {
+    const organizationID = crypto.randomUUID();
+    const creator = member(`hosted-owner-${crypto.randomUUID()}`, organizationID);
+    const other = member(`hosted-other-${crypto.randomUUID()}`, organizationID);
+    const sessionID = newSessionID();
+    const stub = getSessionSyncDOStub(testEnv, { tenant: creator.tenant, sessionID });
+    await stub.register({
+      principal: creator,
+      sessionID,
+      request: { version: 1, sourceID: crypto.randomUUID() },
+    });
+    // Another member of the same tenant is denied by the session ACL before adoption.
+    expect(
+      await stub.precreateHostedSession({
+        sessionID,
+        request: { version: 1, principal: other, adoptExisting: true },
+      })
+    ).toMatchObject({ ok: false, error: { code: 'creator_mismatch' } });
+    // The creator can, and a second adoption with another Cloud Agent binding conflicts.
+    expect(
+      await stub.precreateHostedSession({
+        sessionID,
+        request: { version: 1, principal: creator, adoptExisting: true },
+      })
+    ).toMatchObject({ ok: true, value: { adopted: true } });
+    expect(
+      await stub.precreateHostedSession({
+        sessionID,
+        request: {
+          version: 1,
+          principal: creator,
+          cloudAgentSessionId: 'cloud-other',
+          adoptExisting: true,
+        },
       })
     ).toMatchObject({ ok: false, error: { code: 'source_conflict' } });
   });
@@ -519,7 +706,7 @@ describe('compare-and-set producer lease', () => {
     });
   });
 
-  it('clears an old-epoch pending upload so it cannot hold the new producer', async () => {
+  it('keeps cleanup intent for a fenced upload through its original window', async () => {
     const principal = personal(`hosted-pending-fence-${crypto.randomUUID()}`);
     const { sessionID, stub, sourceID } = await precreated(principal);
     await stub.register(
@@ -530,6 +717,8 @@ describe('compare-and-set producer lease', () => {
     const blob = { hash: await sha256(bytes), bytes: bytes.byteLength };
     const begun = await stub.beginBlob({ principal, sessionID, blob }, producer(ALLOCATION_A, 1));
     if (!begun.ok || begun.value.status !== 'upload') throw new Error('Expected an upload');
+    const { deadline, key } = begun.value;
+    expect((await meta(stub))?.blob_bytes).toBe(bytes.byteLength);
 
     expect(
       await stub.advanceProducerLease({
@@ -544,21 +733,85 @@ describe('compare-and-set producer lease', () => {
       })
     ).toMatchObject({ ok: true, value: { producerEpoch: 2 } });
 
+    // The reservation is released at once, while the attempt keeps its cleanup intent and its
+    // original deadline so a late PUT still has a record.
     await runInDurableObject(stub, (_instance, state) => {
-      const row = drizzle(state.storage)
-        .select()
-        .from(blobs)
-        .where(eq(blobs.hash, blob.hash))
-        .get();
-      expect(row).toMatchObject({ state: 'cleaning', producer_epoch: 1 });
-      expect(row?.deadline).toBeLessThanOrEqual(Date.now());
+      const db = drizzle(state.storage);
+      const row = db.select().from(blobs).where(eq(blobs.hash, blob.hash)).get();
+      expect(row).toMatchObject({ state: 'cleaning', bytes: 0, producer_epoch: 1 });
+      expect(row?.deadline).toBe(deadline);
+      expect(db.select().from(session).get()?.blob_bytes).toBe(0);
     });
-    // The scheduled sweep claims the fenced attempt instead of leaving a pending lock.
+
+    // A late PUT lands after the transition and before the upload window ends.
+    await testEnv.SESSION_SYNC_R2.put(key, bytes);
     await runDurableObjectAlarm(stub);
     await runInDurableObject(stub, (_instance, state) => {
       expect(
         drizzle(state.storage).select().from(blobs).where(eq(blobs.hash, blob.hash)).get()
+      ).toBeDefined();
+    });
+    expect(await testEnv.SESSION_SYNC_R2.head(key)).not.toBeNull();
+
+    // When the original window ends, the sweep removes the attempt and the late object.
+    await runInDurableObject(stub, async instance => {
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(deadline + 61_000);
+      try {
+        await instance.alarm();
+      } finally {
+        clock.mockRestore();
+      }
+    });
+    await runInDurableObject(stub, (_instance, state) => {
+      expect(
+        drizzle(state.storage).select().from(blobs).where(eq(blobs.hash, blob.hash)).get()
       ).toBeUndefined();
+    });
+    expect(await testEnv.SESSION_SYNC_R2.head(key)).toBeNull();
+  });
+
+  it('re-acknowledges a verified blob after a lease advance without deleting it', async () => {
+    const principal = personal(`hosted-verified-replay-${crypto.randomUUID()}`);
+    const { sessionID, stub, sourceID } = await precreated(principal);
+    await stub.register(
+      { principal, sessionID, request: { version: 1, sourceID } },
+      producer(ALLOCATION_A, 1)
+    );
+    const bytes = new TextEncoder().encode('verified replay blob');
+    const blob = { hash: await sha256(bytes), bytes: bytes.byteLength };
+    const begun = await stub.beginBlob({ principal, sessionID, blob }, producer(ALLOCATION_A, 1));
+    if (!begun.ok || begun.value.status !== 'upload') throw new Error('Expected an upload');
+    await testEnv.SESSION_SYNC_R2.put(begun.value.key, bytes);
+    expect(
+      await stub.commitBlob(
+        { principal, sessionID, blob, attempt: begun.value.attempt },
+        producer(ALLOCATION_A, 1)
+      )
+    ).toMatchObject({ ok: true, value: { created: true } });
+
+    expect(
+      await stub.advanceProducerLease({
+        sessionID,
+        request: {
+          version: 1,
+          principal,
+          expectedEpoch: 1,
+          transitionId: crypto.randomUUID(),
+          nextAllocationID: ALLOCATION_B,
+        },
+      })
+    ).toMatchObject({ ok: true, value: { producerEpoch: 2 } });
+
+    // A replayed commit for the verified attempt is acknowledged before the producer fence.
+    expect(
+      await stub.commitBlob(
+        { principal, sessionID, blob, attempt: begun.value.attempt },
+        producer(ALLOCATION_B, 2)
+      )
+    ).toMatchObject({ ok: true, value: { created: false } });
+    expect(await testEnv.SESSION_SYNC_R2.head(begun.value.key)).not.toBeNull();
+    expect(await stub.locateBlob({ principal, sessionID, hash: blob.hash })).toMatchObject({
+      ok: true,
     });
   });
 
@@ -919,5 +1172,52 @@ describe('STS admission of hosted lifecycle routes', () => {
     const deleted = await call('DELETE', base, { version: 1, principal }, headers);
     expect(deleted.status).toBe(200);
     await expect(deleted.json()).resolves.toMatchObject({ session: { deleted: true } });
+  });
+});
+
+describe('session type boundaries', () => {
+  it('refuses a CLI delete of a hosted session and broker operations on a local one', async () => {
+    const principal = personal(`hosted-type-${crypto.randomUUID()}`);
+    const hostedFixture = await precreated(principal);
+    expect(
+      await hostedFixture.stub.deleteSession({
+        principal,
+        sessionID: hostedFixture.sessionID,
+      })
+    ).toMatchObject({ ok: false, error: { code: 'session_type_conflict' } });
+    expect(
+      await hostedFixture.stub.getState({
+        principal,
+        sessionID: hostedFixture.sessionID,
+      })
+    ).toMatchObject({ ok: true, value: { deleted: false } });
+
+    const localID = newSessionID();
+    const local = getSessionSyncDOStub(testEnv, { tenant: principal.tenant, sessionID: localID });
+    await local.register({
+      principal,
+      sessionID: localID,
+      request: { version: 1, sourceID: crypto.randomUUID() },
+    });
+    expect(
+      await local.updateHostedMetadata({
+        sessionID: localID,
+        request: { version: 1, principal, title: 'Not hosted' },
+      })
+    ).toMatchObject({ ok: false, error: { code: 'session_type_conflict' } });
+    expect(
+      await local.deleteHostedSession({
+        sessionID: localID,
+        request: { version: 1, principal },
+      })
+    ).toMatchObject({ ok: false, error: { code: 'session_type_conflict' } });
+    expect(await local.getState({ principal, sessionID: localID })).toMatchObject({
+      ok: true,
+      value: { deleted: false },
+    });
+    expect(await local.deleteSession({ principal, sessionID: localID })).toMatchObject({
+      ok: true,
+      value: { deleted: true },
+    });
   });
 });

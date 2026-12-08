@@ -680,6 +680,18 @@ describe('useNativeAuth email code', () => {
     expect(mockStartEmailSignIn).toHaveBeenCalledWith('person@example.com');
   });
 
+  it('names the emailed link when codes are stopped for the address', async () => {
+    mockStartEmailSignIn.mockResolvedValue({ withCode: false });
+    const resultRef = await mountNativeAuth();
+    let accepted = true;
+    await act(async () => {
+      accepted = await mounted(resultRef).requestEmailCode('person@example.com');
+    });
+
+    expect(accepted).toBe(false);
+    expect(mounted(resultRef).emailErrorKey).toBe('authErrors.emailLinkSent');
+  });
+
   it('verifies the code and signs in with the returned session', async () => {
     mockCompleteSignIn.mockResolvedValue(SESSION);
     const resultRef = await mountNativeAuth();
@@ -724,7 +736,7 @@ describe('useNativeAuth email code', () => {
     expect(result).toEqual({ ok: false, message: i18n.t('authErrors.tooManyAttempts') });
   });
 
-  it('reports too many attempts, with the options control, when codes are stopped', async () => {
+  it('names the emailed link, with the options control, when codes are stopped', async () => {
     mockCompleteSignIn.mockRejectedValue(new MobileUtsError('codes_stopped'));
     const resultRef = await mountNativeAuth();
     let result: EmailCodeVerifyResult | undefined = undefined;
@@ -734,7 +746,7 @@ describe('useNativeAuth email code', () => {
 
     expect(result).toEqual({
       ok: false,
-      message: i18n.t('authErrors.tooManySignInAttempts'),
+      message: i18n.t('authErrors.emailCodesStopped'),
       recovery: 'options',
       deadEnd: true,
     });

@@ -3830,7 +3830,9 @@
     "retryableAdmission": "無法驗證此裝置。請重試。",
     "couldNotOpenBrowser": "無法開啟瀏覽器。請再試一次。",
     "signInTimedOut": "登入逾時。請再試一次。",
-    "tooManySignInAttempts": "登入嘗試次數過多。請稍候再試。"
+    "tooManySignInAttempts": "登入嘗試次數過多。請稍候再試。",
+    "emailLinkSent": "我們已將登入連結寄到你的電子郵件。開啟連結即可登入，或使用「$t(login.moreSignInOptions)」。",
+    "emailCodesStopped": "此電子郵件地址暫時無法使用驗證碼登入。請使用收件匣中的登入連結，或使用「$t(login.moreSignInOptions)」。"
   },
   "models": {
     "auto": {

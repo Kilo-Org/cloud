@@ -3963,7 +3963,9 @@
     "retryableAdmission": "Impossible de vérifier cet appareil. Réessayez.",
     "couldNotOpenBrowser": "Impossible d'ouvrir le navigateur. Veuillez réessayer.",
     "signInTimedOut": "Le délai de connexion a expiré. Réessayez.",
-    "tooManySignInAttempts": "Trop de tentatives de connexion. Veuillez patienter et réessayer."
+    "tooManySignInAttempts": "Trop de tentatives de connexion. Veuillez patienter et réessayer.",
+    "emailLinkSent": "Nous avons envoyé un lien de connexion à votre adresse e-mail. Ouvrez-le pour vous connecter ou utilisez « $t(login.moreSignInOptions) ».",
+    "emailCodesStopped": "Les codes de connexion sont temporairement indisponibles pour cette adresse e-mail. Utilisez le lien de connexion dans votre boîte de réception ou « $t(login.moreSignInOptions) »."
   },
   "models": {
     "auto": {

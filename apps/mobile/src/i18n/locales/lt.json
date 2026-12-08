@@ -4033,7 +4033,9 @@
     "retryableAdmission": "Nepavyko patikrinti šio įrenginio. Bandyk dar kartą.",
     "couldNotOpenBrowser": "Nepavyko atidaryti naršyklės. Bandyk dar kartą.",
     "signInTimedOut": "Prisijungimui skirtas laikas baigėsi. Bandyk dar kartą.",
-    "tooManySignInAttempts": "Per daug bandymų prisijungti. Palauk ir bandyk dar kartą."
+    "tooManySignInAttempts": "Per daug bandymų prisijungti. Palauk ir bandyk dar kartą.",
+    "emailLinkSent": "Išsiuntėme prisijungimo nuorodą į tavo el. paštą. Atidaryk ją, kad prisijungtum, arba naudok „$t(login.moreSignInOptions)“.",
+    "emailCodesStopped": "Prisijungimo kodai šiuo metu nepasiekiami šiam el. pašto adresui. Naudok prisijungimo nuorodą savo pašto dėžutėje arba „$t(login.moreSignInOptions)“."
   },
   "models": {
     "auto": {

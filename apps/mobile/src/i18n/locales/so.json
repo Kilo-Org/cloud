@@ -3893,7 +3893,9 @@
     "retryableAdmission": "Lama xaqiijin karin qalabkan. Isku day mar kale.",
     "couldNotOpenBrowser": "Biraawsarka lama furi karin. Fadlan mar kale isku day.",
     "signInTimedOut": "Waqtigii loo qabtay soo gelitaanka wuu dhammaaday. Fadlan mar kale isku day.",
-    "tooManySignInAttempts": "Isku dayo soo gelitaan oo aad u badan. Fadlan sug oo mar kale isku day."
+    "tooManySignInAttempts": "Isku dayo soo gelitaan oo aad u badan. Fadlan sug oo mar kale isku day.",
+    "emailLinkSent": "Waxaan link soo gelitaan ugu dirnay iimaylkaaga. Fur si aad uga soo gasho, ama isticmaal '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Koodhadhka soo gelitaan hadda lama heli karo iimaylkan. Isticmaal linkiga soo gelitaanka ee sanduuqaaga iimaylka ama '$t(login.moreSignInOptions)'."
   },
   "models": {
     "auto": {

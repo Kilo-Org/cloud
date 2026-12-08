@@ -2125,6 +2125,33 @@ describe('email routes', () => {
     expect(JSON.stringify(stored)).not.toContain(token);
   });
 
+  it('keeps the sign-in hint on the stored target, so a failure page returns to the hinted form', async () => {
+    const mail: SignInEmail[] = [];
+    const hinted = '/authorize?client_id=kilo-mobile&sso=true&domain=acme.com';
+    const { methods, calls } = methodsWith(
+      {
+        startEmail: async () => ({
+          outcome: 'stored',
+          withCode: true,
+          expiresAt: new Date(Date.now() + 600_000),
+        }),
+      },
+      mail
+    );
+    const response = await handleEmailRequest(
+      post(
+        '/signin/email/start',
+        new URLSearchParams({ email: 'person@acme.com', return_to: hinted }).toString(),
+        ISSUER,
+        '203.0.113.31'
+      ),
+      '/signin/email/start',
+      methods
+    );
+    expect(response?.status).toBe(200);
+    expect(calls[0].input).toMatchObject({ returnTo: hinted });
+  });
+
   it('mails the link alone while codes are stopped', async () => {
     const mail: SignInEmail[] = [];
     const { methods } = methodsWith(
@@ -2740,6 +2767,67 @@ describe('email routes', () => {
     expect(cookies[1]).toBe(
       '__Host-uts_last_method=email; Path=/; Max-Age=31536000; Secure; HttpOnly; SameSite=Lax'
     );
+  });
+
+  it('drops the sign-in hint only when the emailed code or link completes the sign-in', async () => {
+    const hinted = '/authorize?client_id=kilo-mobile&sso=true&domain=acme.com';
+    const backOf = async (response: Response | null) => {
+      const html = (await response?.text()) ?? '';
+      const href = /<a href="([^"]+)" class="back-link">Back<\/a>/.exec(html)?.[1] ?? '';
+      return new URL(href.replaceAll('&amp;', '&'), ISSUER);
+    };
+
+    // A refused code keeps the hint, so the page's way back shows the hinted form again.
+    for (const outcome of ['account_blocked', 'code_locked'] as const) {
+      const refused = await handleEmailRequest(
+        post('/signin/email/code', 'email=a%40acme.com&code=123456'),
+        '/signin/email/code',
+        methodsWith({ verifyEmailCode: async () => ({ outcome, returnTo: hinted }) }).methods
+      );
+      expect(refused?.status).toBe(403);
+      const back = await backOf(refused);
+      expect(back.pathname).toBe('/authorize');
+      expect(back.searchParams.get('sso')).toBe('true');
+      expect(back.searchParams.get('domain')).toBe('acme.com');
+    }
+
+    // A completed sign-in spends the hint: no old request asks for confirmation again.
+    const byCode = await handleEmailRequest(
+      post('/signin/email/code', 'email=a%40acme.com&code=123456'),
+      '/signin/email/code',
+      methodsWith({
+        verifyEmailCode: async () => ({
+          outcome: 'signed_in',
+          returnTo: hinted,
+          signedIn: signedIn(),
+        }),
+      }).methods
+    );
+    const codeLocation = new URL(byCode?.headers.get('Location') ?? '/', ISSUER);
+    expect(codeLocation.pathname).toBe('/authorize');
+    expect(codeLocation.searchParams.get('client_id')).toBe('kilo-mobile');
+    expect(codeLocation.searchParams.has('sso')).toBe(false);
+    expect(codeLocation.searchParams.has('domain')).toBe(false);
+
+    const byLink = await handleEmailRequest(
+      post(
+        '/signin/email/link',
+        new URLSearchParams({ step: 'confirm', token: 'T'.repeat(43) }).toString()
+      ),
+      '/signin/email/link',
+      methodsWith({
+        completeEmailLink: async () => ({
+          outcome: 'signed_in',
+          returnTo: hinted,
+          signedIn: signedIn(),
+        }),
+      }).methods
+    );
+    const linkLocation = new URL(byLink?.headers.get('Location') ?? '/', ISSUER);
+    expect(linkLocation.pathname).toBe('/authorize');
+    expect(linkLocation.searchParams.get('client_id')).toBe('kilo-mobile');
+    expect(linkLocation.searchParams.has('sso')).toBe(false);
+    expect(linkLocation.searchParams.has('domain')).toBe(false);
   });
 
   it('tells the user how many tries are left, and refuses a code posted from another site', async () => {

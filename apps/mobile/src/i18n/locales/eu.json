@@ -3893,7 +3893,9 @@
     "retryableAdmission": "Ezin izan da gailu hau egiaztatu. Saiatu berriro.",
     "couldNotOpenBrowser": "Ezin izan da nabigatzailea ireki. Saiatu berriro.",
     "signInTimedOut": "Saioa hasteko denbora agortu da. Saiatu berriro.",
-    "tooManySignInAttempts": "Saioa hasteko saiakera gehiegi egin dira. Itxaron eta saiatu berriro."
+    "tooManySignInAttempts": "Saioa hasteko saiakera gehiegi egin dira. Itxaron eta saiatu berriro.",
+    "emailLinkSent": "Saioa hasteko esteka bat bidali diogu zure helbide elektronikora. Ireki ezazu saioa hasteko, edo erabili '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Saioa hasteko kodeak aldi baterako ez daude erabilgarri helbide elektroniko honetarako. Erabili sarrera-ontzian duzun saioa hasteko esteka edo '$t(login.moreSignInOptions)'."
   },
   "models": {
     "auto": {

@@ -3893,7 +3893,9 @@
     "retryableAdmission": "Nem sikerült ellenőrizni ezt az eszközt. Próbáld újra.",
     "couldNotOpenBrowser": "Nem sikerült megnyitni a böngészőt. Próbáld újra.",
     "signInTimedOut": "A bejelentkezés időtúllépés miatt megszakadt. Próbáld újra.",
-    "tooManySignInAttempts": "Túl sok bejelentkezési kísérlet történt. Várj egy kicsit, majd próbáld újra."
+    "tooManySignInAttempts": "Túl sok bejelentkezési kísérlet történt. Várj egy kicsit, majd próbáld újra.",
+    "emailLinkSent": "Elküldtük a bejelentkezési linket az e-mail-címedre. Nyisd meg a bejelentkezéshez, vagy válaszd ezt: „$t(login.moreSignInOptions)”.",
+    "emailCodesStopped": "A bejelentkezési kódok átmenetileg nem elérhetők ehhez az e-mail-címhez. Használd a beérkező leveleidben lévő bejelentkezési linket, vagy válaszd ezt: „$t(login.moreSignInOptions)”."
   },
   "models": {
     "auto": {

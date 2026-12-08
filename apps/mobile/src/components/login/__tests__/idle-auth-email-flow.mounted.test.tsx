@@ -272,13 +272,13 @@ describe('IdleAuth email sign-in', () => {
     });
   });
 
-  it('reports too many attempts when codes are stopped for the address', async () => {
+  it('offers the emailed link when codes are stopped for the address', async () => {
     adapters.startEmail.mockResolvedValueOnce({ withCode: false });
     const { renderer } = await mount();
 
     await submit(renderer, 'stopped@example.com');
 
-    expect(field(renderer.root).props.error).toBe(i18n.t('authErrors.tooManySignInAttempts'));
+    expect(field(renderer.root).props.error).toBe(i18n.t('authErrors.emailLinkSent'));
     expect(findAll(renderer.root, 'EmailOtpForm')).toHaveLength(0);
     act(() => {
       renderer.unmount();

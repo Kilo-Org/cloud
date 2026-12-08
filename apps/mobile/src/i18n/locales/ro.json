@@ -3963,7 +3963,9 @@
     "retryableAdmission": "Nu s-a putut verifica acest dispozitiv. Încearcă din nou.",
     "couldNotOpenBrowser": "Nu s-a putut deschide browserul. Încearcă din nou.",
     "signInTimedOut": "Timpul alocat autentificării a expirat. Încearcă din nou.",
-    "tooManySignInAttempts": "Prea multe încercări de autentificare. Așteaptă și încearcă din nou."
+    "tooManySignInAttempts": "Prea multe încercări de autentificare. Așteaptă și încearcă din nou.",
+    "emailLinkSent": "Ți-am trimis un link de autentificare pe e-mail. Deschide-l pentru a te autentifica sau folosește „$t(login.moreSignInOptions)”.",
+    "emailCodesStopped": "Codurile de autentificare sunt temporar indisponibile pentru acest e-mail. Folosește linkul de autentificare din inbox sau „$t(login.moreSignInOptions)”."
   },
   "models": {
     "auto": {

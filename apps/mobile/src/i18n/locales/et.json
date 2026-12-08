@@ -3893,7 +3893,9 @@
     "retryableAdmission": "Seda seadet ei õnnestunud kinnitada. Proovi uuesti.",
     "couldNotOpenBrowser": "Brauseri avamine ebaõnnestus. Proovi uuesti.",
     "signInTimedOut": "Sisselogimine aegus. Proovi uuesti.",
-    "tooManySignInAttempts": "Liiga palju sisselogimiskatseid. Oota hetk ja proovi uuesti."
+    "tooManySignInAttempts": "Liiga palju sisselogimiskatseid. Oota hetk ja proovi uuesti.",
+    "emailLinkSent": "Saatsime sinu e-postile sisselogimislingi. Ava see, et sisse logida, või kasuta valikut „$t(login.moreSignInOptions)“.",
+    "emailCodesStopped": "Sisselogimiskoodid pole sellele e-postile ajutiselt saadaval. Kasuta oma postkastis olevat sisselogimislinki või valikut „$t(login.moreSignInOptions)“."
   },
   "models": {
     "auto": {

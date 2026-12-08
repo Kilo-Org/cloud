@@ -3893,7 +3893,9 @@
     "retryableAdmission": "Dieses Gerät konnte nicht bestätigt werden. Versuche es erneut.",
     "couldNotOpenBrowser": "Der Browser konnte nicht geöffnet werden. Bitte versuche es erneut.",
     "signInTimedOut": "Die Zeit für die Anmeldung ist abgelaufen. Bitte versuche es erneut.",
-    "tooManySignInAttempts": "Du hast zu viele Anmeldeversuche unternommen. Bitte warte einen Moment und versuche es erneut."
+    "tooManySignInAttempts": "Du hast zu viele Anmeldeversuche unternommen. Bitte warte einen Moment und versuche es erneut.",
+    "emailLinkSent": "Wir haben dir einen Anmeldelink an deine E-Mail-Adresse geschickt. Öffne ihn, um dich anzumelden, oder wähle „$t(login.moreSignInOptions)“.",
+    "emailCodesStopped": "Anmeldecodes sind für diese E-Mail-Adresse vorübergehend nicht verfügbar. Verwende den Anmeldelink in deinem Posteingang oder wähle „$t(login.moreSignInOptions)“."
   },
   "models": {
     "auto": {

@@ -9693,6 +9693,56 @@ describe('code-review compute allocation', () => {
     expect(createdMetadata(doStub)?.workspace?.sandboxAllocation).toBeUndefined();
   });
 
+  it('runs a code review on the default when its Vercel runtime is stale', async () => {
+    generateSessionIdMock.mockReturnValue(WORKSPACE_SESSION_ID);
+    const doStub = makeDoStub();
+    const ctx = trustedContext(doStub);
+    Object.assign(ctx.env, { BYOC_VERCEL_IDS: ORG_ID });
+    fetchByocVercelEnrollmentMock.mockResolvedValue({
+      organizationId: ORG_ID,
+      credentialId: 'f47ac10b-58cc-4372-a567-0e02b2c3d4af',
+      setupStatus: 'ready',
+      runtimeDigest: 'downloaded-base-v1:older',
+    });
+    getPgDbMock.mockReturnValue(
+      makeDb([[{ id: 'member' }], [], [{ email: 'test@example.com' }], [{ id: 'member' }]])
+    );
+    admitOperationMock.mockResolvedValue({
+      admission: 'admitted',
+      row: makeLedgerRow({ organization_id: ORG_ID }),
+    });
+
+    await expect(
+      createSessionWithLedger(
+        makeRequest({
+          runtime: { sandboxAllocation: 'vercel-small' },
+          options: {
+            operationKey: OPERATION_KEY,
+            createdOnPlatform: 'code-review',
+            kilocodeOrganizationId: ORG_ID,
+          },
+        }),
+        ctx,
+        { ...CREATE_OPTIONS, billingOrigin: 'code-review' }
+      )
+    ).resolves.toMatchObject({ cloudAgentSessionId: WORKSPACE_SESSION_ID });
+
+    expect(logging.entries).toContainEqual({
+      level: 'warn',
+      message: 'Code review compute allocation is unavailable; using the default',
+      fields: expect.objectContaining({
+        orgId: ORG_ID,
+        sandboxAllocation: 'vercel-small',
+        reason: VERCEL_RUNTIME_UPGRADE_REASON,
+      }),
+    });
+    expect(createdMetadata(doStub)?.workspace).toMatchObject({
+      sandboxKind: 'code-review',
+      sandboxProvider: 'cloudflare-containers',
+    });
+    expect(createdMetadata(doStub)?.workspace?.sandboxAllocation).toBeUndefined();
+  });
+
   it('keeps a same-key retry on the recorded default when the first attempt dropped the allocation', async () => {
     const doStub = makeDoStub();
     const ctx = trustedContext(doStub);

@@ -288,9 +288,18 @@ export async function assertSandboxAllocationAvailable(
   if (isRetiredSandboxAllocation(allocation)) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: RETIRED_SANDBOX_ALLOCATION_MESSAGE });
   }
+  // A review needs the publishing tools in its snapshot, so a Vercel allocation
+  // carries the same runtime readiness as the settings picker. A session without
+  // a tool capability, or one that stays on another provider, keeps the static
+  // check and reads no Vercel credential.
+  const readiness =
+    capability === 'review' && getSandboxAllocationProvider(allocation) === 'vercel'
+      ? await resolveVercelSelectionReadiness(env, owner, capability, ctx)
+      : {};
   const capabilities = await getSandboxSelectionCapabilities(env, owner, {
     ...(repositoryType ? { repositoryType } : {}),
     ...(capability ? { capability } : {}),
+    ...readiness,
     ...(ctx === undefined ? {} : { ctx }),
   });
   if (!capabilities.enabled) {
@@ -310,7 +319,13 @@ export async function assertSandboxAllocationAvailable(
     message:
       option?.unavailableReason ??
       option?.repositoryUnavailableReason ??
-      sandboxAllocationUnavailableReason(env, owner, effectiveAllocation, capability) ??
+      sandboxAllocationUnavailableReason(
+        env,
+        owner,
+        effectiveAllocation,
+        capability,
+        readiness.vercelUnavailableReason
+      ) ??
       'Sandbox allocation is unavailable',
   });
 }

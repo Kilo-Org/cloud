@@ -32,6 +32,7 @@ import { readCloudAgentNextSecret, secretReadFailure, type SecretReadFailure } f
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   getSandboxAllocation,
+  getSandboxAllocationProvider,
   isSelectableSandboxAllocation,
   sandboxAllocationSchema,
   type SandboxAllocation,
@@ -42,6 +43,7 @@ import {
   getSandboxSelectionCapabilities,
   isRetiredSandboxAllocation,
   isSandboxAllocationAvailable,
+  resolveVercelSelectionReadiness,
   RETIRED_SANDBOX_ALLOCATION_MESSAGE,
 } from '../sandbox-selection.js';
 import { assertOrganizationMembership } from '../router/handlers/organization-membership.js';
@@ -2835,9 +2837,17 @@ export async function createSessionWithLedger(
   if (allocation !== undefined) {
     const owner = { userId: ctx.userId, orgId: input.options?.kilocodeOrganizationId };
     const capability = allocationCapabilityFor(input, options.billingOrigin);
+    // Admission must judge a review allocation exactly as the settings picker
+    // does: a Vercel runtime that lacks the publishing tools is unavailable, so
+    // the trusted review drops it here instead of failing after admission.
+    const readiness =
+      capability === 'review' && getSandboxAllocationProvider(allocation) === 'vercel'
+        ? await resolveVercelSelectionReadiness(ctx.env, owner, capability, ctx.executionCtx)
+        : {};
     const capabilities = await getSandboxSelectionCapabilities(ctx.env, owner, {
       repositoryType: input.repository.type,
       ...(capability ? { capability } : {}),
+      ...readiness,
       ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
     });
     const available = isSandboxAllocationAvailable(capabilities, allocation);

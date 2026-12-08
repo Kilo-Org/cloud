@@ -1,5 +1,6 @@
 import { TRPCError } from '@trpc/server';
 import { WORKSPACE_STOP_RETRY_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
+import { getSandboxAllocationProvider } from '@kilocode/worker-utils/sandbox-allocation';
 import * as z from 'zod';
 import type { WorkerDb } from '@kilocode/db/client';
 import { logger, withLogTags } from '../../logger.js';
@@ -40,6 +41,7 @@ import { requireCurrentSessionAccess } from '../../session-access.js';
 import {
   getSandboxSelectionCapabilities,
   isSandboxAllocationAvailable,
+  resolveVercelSelectionReadiness,
 } from '../../sandbox-selection.js';
 import { CODE_REVIEW_PLATFORM } from '../../session-identity.js';
 import { authorizeBotExecution } from './session-execution.js';
@@ -852,22 +854,26 @@ export function createSessionManagementHandlers() {
               sandboxAllocationAuthorized = true;
             } else {
               try {
-                const capabilities = await getSandboxSelectionCapabilities(
-                  env,
-                  {
-                    userId: metadata.identity.userId,
-                    ...(metadata.identity.orgId === undefined
-                      ? {}
-                      : { orgId: metadata.identity.orgId }),
-                  },
-                  {
-                    ...(metadata.repository === undefined
-                      ? {}
-                      : { repositoryType: metadata.repository.type }),
-                    capability: 'review',
-                    ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
-                  }
-                );
+                const owner = {
+                  userId: metadata.identity.userId,
+                  ...(metadata.identity.orgId === undefined
+                    ? {}
+                    : { orgId: metadata.identity.orgId }),
+                };
+                // Reuse needs an allocation the owner can use now, including a
+                // Vercel runtime that carries the review publishing tools.
+                const readiness =
+                  getSandboxAllocationProvider(storedAllocation) === 'vercel'
+                    ? await resolveVercelSelectionReadiness(env, owner, 'review', ctx.executionCtx)
+                    : {};
+                const capabilities = await getSandboxSelectionCapabilities(env, owner, {
+                  ...(metadata.repository === undefined
+                    ? {}
+                    : { repositoryType: metadata.repository.type }),
+                  capability: 'review',
+                  ...readiness,
+                  ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
+                });
                 sandboxAllocationAuthorized = isSandboxAllocationAvailable(
                   capabilities,
                   storedAllocation

@@ -652,6 +652,32 @@ describe('Vercel runtime upgrade gate', () => {
     expect(readiness.vercelUnavailableReason).toBeTruthy();
     expect(readiness.vercelUnavailableReason).not.toBe(VERCEL_RUNTIME_UPGRADE_REASON);
   });
+
+  it('gates a review allocation on the snapshot the review tools need', async () => {
+    enrolledWith(await vercelRuntimeBaseDigest());
+    await expect(
+      assertSandboxAllocationAvailable(byocEnv, owner, 'vercel-small', 'github', 'review')
+    ).resolves.toBeUndefined();
+
+    enrolledWith('downloaded-base-v1:older');
+    await expect(
+      assertSandboxAllocationAvailable(byocEnv, owner, 'vercel-small', 'github', 'review')
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: VERCEL_RUNTIME_UPGRADE_REASON });
+    // A caller that needs no review tools keeps the static launch check.
+    await expect(
+      assertSandboxAllocationAvailable(byocEnv, owner, 'vercel-small', 'github')
+    ).resolves.toBeUndefined();
+  });
+
+  it.each([
+    ['no stored digest', null],
+    ['an older web response', undefined],
+  ] as const)('gates a review allocation with %s', async (_name, runtimeDigest) => {
+    enrolledWith(runtimeDigest);
+    await expect(
+      assertSandboxAllocationAvailable(byocEnv, owner, 'vercel-small', 'github', 'review')
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: VERCEL_RUNTIME_UPGRADE_REASON });
+  });
 });
 
 describe('sandbox selection API', () => {

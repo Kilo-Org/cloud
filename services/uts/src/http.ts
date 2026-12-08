@@ -686,8 +686,8 @@ export async function handleRequest(
   if (pathname === UTS_KEYS_REVOKE_KID_PATH) {
     const binding = identityStoreBinding(env);
     if (binding.kind !== 'ready') return temporarilyUnavailable();
-    // The write needs the operator role (`uts_owner`, the only role 0028 authorizes for `kid`
-    // revocations) on its dedicated binding. Until an environment provisions it, the route
+    // The write needs the operator capability (`uts_kid_revoker`, 0048) on its dedicated
+    // binding. Until an environment provisions it, the route
     // fails closed before the signer removes anything, and never falls back to the app login.
     const operatorBinding = operatorStoreBinding(env);
     if (operatorBinding.kind !== 'ready') {

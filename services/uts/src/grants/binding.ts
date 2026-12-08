@@ -20,8 +20,8 @@ export function identityStoreBinding(env: {
 
 /**
  * The operator store as the mint Worker sees it: a dedicated Hyperdrive config for the
- * `uts_owner` login, the only role the `revocations_guard_operator_key` trigger (0028) lets
- * write a `kid` revocation. The app login never holds this privilege, and no other binding
+ * `uts_kid_revoker` capability role (0048), whose logins may execute only
+ * `uts.revoke_signing_key`. The app login never holds this privilege, and no other binding
  * stands in for it: until an environment provisions the config, the emergency signing-key
  * revocation route fails closed.
  */

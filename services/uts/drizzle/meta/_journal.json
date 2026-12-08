@@ -337,6 +337,13 @@
       "when": 1796689374168,
       "tag": "0047_network_email_sign_in_starts_access",
       "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1796689375168,
+      "tag": "0048_kid_revocation_operator_role",
+      "breakpoints": true
     }
   ]
 }

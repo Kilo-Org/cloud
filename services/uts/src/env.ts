@@ -253,8 +253,8 @@ export type Env = {
   /** Dedicated primary Hyperdrive for the account-import route. Never falls back to IDENTITY_STORE. */
   IDENTITY_STORE_IMPORT?: Hyperdrive;
   /**
-   * The identity store's operator Hyperdrive config (login `uts_owner`, the one role
-   * `0028_authority_write_invariants.sql` authorizes for `kid` revocations), bound once the
+   * The identity store's operator Hyperdrive config (logins `uts_kid_revoker_a`/`_b` inheriting
+   * the `uts_kid_revoker` capability role of 0048 — never `uts_owner`, which is NOLOGIN), bound once the
    * environment provisions it; it serves the emergency signing-key revocation write only
    * (design 5.7) and never falls back to IDENTITY_STORE. `operatorStoreBinding`
    * (src/grants/binding.ts) is the only reader.

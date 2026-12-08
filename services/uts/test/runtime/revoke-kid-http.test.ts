@@ -16,8 +16,9 @@ const url = `${config.endpoints.issuer}${UTS_KEYS_REVOKE_KID_PATH}`;
 const request = (init: RequestInit = {}) =>
   new Request(url, {
     method: 'POST',
-    body: JSON.stringify({ kid: 'x' }),
     ...init,
+    // A GET must not carry a body (the Request constructor rejects it before dispatch).
+    ...((init.method ?? 'POST') === 'POST' ? { body: JSON.stringify({ kid: 'x' }) } : {}),
   });
 
 const fetchMint = (input: Request) => handleRequest(input, env, createExecutionContext());
@@ -28,9 +29,9 @@ describe('the revoke-kid route dispatch', () => {
     // The deployed entry checks STS tokens with @kilocode/verify, which no test token satisfies.
     expect(response.status).toBe(401);
     expect(await response.json()).toEqual({ error: 'invalid_token' });
-    expect(await (await fetchMint(request({ method: 'GET' }))).json()).toEqual({
-      error: 'method_not_allowed',
-    });
+    const get = await fetchMint(request({ method: 'GET' }));
+    expect(get.status).toBe(405);
+    expect(await get.json()).toEqual({ error: 'method_not_allowed' });
     const sibling = await fetchMint(new Request(`${url}/other`, { method: 'POST' }));
     expect(sibling.status).toBe(404);
   });

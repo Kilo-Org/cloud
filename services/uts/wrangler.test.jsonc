@@ -51,7 +51,7 @@
     {
       "binding": "IDENTITY_STORE_OPERATOR",
       "id": "uts-test-identity-store-operator",
-      "localConnectionString": "postgres://uts_owner:unused@127.0.0.1:1/uts",
+      "localConnectionString": "postgres://uts_kid_revoker_a:unused@127.0.0.1:1/uts",
     },
   ],
   // The mint Worker's SignerKeys and FeedReads entrypoints as the development feed Worker binds

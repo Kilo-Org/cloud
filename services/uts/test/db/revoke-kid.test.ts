@@ -1,19 +1,20 @@
 import { tokenKid } from '@kilocode/uts-contracts';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { IdentityStore } from '../../src/db/client';
+import { IdentityStore, IdentityStoreError } from '../../src/db/client';
 import { KID_REVOCATION_MIN_LIFETIME_MS, recordKidRevocation } from '../../src/keys/revoke-store';
-import { TestDatabase, insertAccount, randomHash } from './harness';
+import { TestDatabase, insertAccount, randomHash, sqlStateOf } from './harness';
 
 /** The emergency key removal's write (design 5.7): the live `kid` row, its audit row, the
- * 24-hour tombstone floor, and the read-back a repeated removal gets. The write runs on the
- * operator role (`uts_owner`), the only role 0028 authorizes for `kid` revocations. */
+ * 24-hour tombstone floor, and the read-back a repeated removal gets. The write runs as a real
+ * `uts_kid_revoker_a` login — the 0048 capability role, never `uts_owner` (NOLOGIN) and never
+ * the app login, which 0028's guard and the routine's EXECUTE grant both refuse. */
 
 const KID = tokenKid(7, 'A'.repeat(43));
 
 let db: TestDatabase;
 /** The app login's store: it must never be able to record a `kid` revocation. */
 let appStore: IdentityStore;
-/** The operator role's store (`uts_owner` via SET ROLE), as `IDENTITY_STORE_OPERATOR` serves. */
+/** The operator login's store (a real `uts_kid_revoker_a` login), as `IDENTITY_STORE_OPERATOR` serves. */
 let operatorStore: IdentityStore;
 /** The approving operator: a real account holding a live, freshly stepped-up browser session. */
 let staff: { accountId: string; sessionId: string };
@@ -23,7 +24,7 @@ let firstRemovedAt: number;
 beforeAll(async () => {
   db = await TestDatabase.create();
   appStore = new IdentityStore(await db.connect('uts_app_a'));
-  operatorStore = new IdentityStore(await db.connectAsOwner());
+  operatorStore = new IdentityStore(await db.connect('uts_kid_revoker_a'));
   const owner = await db.connectAsOwner();
   const accountId = await insertAccount(owner);
   const {
@@ -61,19 +62,6 @@ const recordOn = (store: IdentityStore, kid: string, revokeUntil: number, remove
 
 const record = (revokeUntil: number, removedAt: number) =>
   recordOn(operatorStore, KID, revokeUntil, removedAt);
-
-/** The SQLSTATE a rejected write carries, unwrapped from the driver's error chain. */
-async function rejectionSqlState(work: () => Promise<unknown>): Promise<string> {
-  try {
-    await work();
-  } catch (error) {
-    for (let current: unknown = error; current instanceof Error; current = current.cause) {
-      if ('code' in current && typeof current.code === 'string') return current.code;
-    }
-    throw error;
-  }
-  throw new Error('expected the write to fail');
-}
 
 describe('the kid revocation write', () => {
   it('writes one live kid entry floored at the verifier key-set hold, and its audit row', async () => {
@@ -141,12 +129,32 @@ describe('the kid revocation write', () => {
   });
 
   it('refuses the write on the app role with 42501 and writes nothing', async () => {
-    // 0028's guard, intact: `uts_app` pointed at the same write the route performs on the
-    // operator connection is refused by the trigger before anything is recorded.
+    // 0028's guard and 0048's EXECUTE grant, both intact: `uts_app` can neither call the
+    // routine the route uses on the operator connection, nor write a `kid` revocation row
+    // directly. `IdentityStore.transaction` strips driver causes by design, so the SQLSTATE
+    // is read off the `IdentityStoreError` itself.
     const appKid = tokenKid(8, 'B'.repeat(43));
     const removedAt = Date.now();
+    const failure: unknown = await recordOn(
+      appStore,
+      appKid,
+      removedAt + 70 * 60_000,
+      removedAt
+    ).catch((error: unknown) => error);
+    if (!(failure instanceof IdentityStoreError)) {
+      throw new Error('expected the app-role write to fail with an IdentityStoreError');
+    }
+    expect(failure.sqlState).toBe('42501');
+
+    const app = await db.connect('uts_app_a');
     await expect(
-      rejectionSqlState(() => recordOn(appStore, appKid, removedAt + 70 * 60_000, removedAt))
+      sqlStateOf(() =>
+        app.query(
+          `INSERT INTO uts.revocations (kind, subject_id, feed_expires_at)
+           VALUES ('kid', $1, now() + interval '1 day')`,
+          [appKid]
+        )
+      )
     ).resolves.toBe('42501');
 
     const owner = await db.connectAsOwner();

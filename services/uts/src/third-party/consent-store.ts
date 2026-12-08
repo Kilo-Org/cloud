@@ -16,7 +16,12 @@ import { endGrant } from '../grants/end';
 import { feedEntriesOfTransaction } from '../revocation/store';
 import { lockAccount } from '../subjects/authority-locks';
 import type { OrgsDirectory, SsoAuthority } from '../sso-authority/ports';
-import { orgMembershipOf, proofMatches, ssoAuthorityForOrganization } from '../sso-authority/ports';
+import {
+  orgMembershipOf,
+  proofMatches,
+  ssoAuthorityForOrganization,
+  type OrgAuthorityAnswer,
+} from '../sso-authority/ports';
 import { selectedOrgSsoFromBrowser } from '../subjects/selected-sso';
 import { claimDeniedAudit } from '../token/denied-audit';
 import type {
@@ -96,7 +101,8 @@ export async function consentOrgAllowed(
 export async function grantConsent(
   tx: UtsDb,
   input: GrantConsentInput,
-  orgAllowed: boolean
+  orgAllowed: boolean,
+  authority: OrgAuthorityAnswer | null
 ): Promise<GrantConsentResult> {
   const { clientId, orgId, scopes, environment } = input;
   const session = await readSession(tx, input.sessionTokenHash);
@@ -113,9 +119,9 @@ export async function grantConsent(
     if (orgId === null || scopes.length !== 1) return { outcome: 'org_denied' };
     selectedSso = await selectedOrgSsoFromBrowser(
       tx,
+      authority,
       session.id,
       session.accountId,
-      orgId,
       new Date(session.authTime).toISOString()
     );
     if (!selectedSso) return { outcome: 'org_denied' };

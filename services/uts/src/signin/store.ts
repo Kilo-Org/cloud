@@ -1,5 +1,7 @@
 import type { UtsEnvironment, UtsOrgRole } from '@kilocode/uts-contracts';
 import { readIssuerBrowserSession, type SelectedOrganizationSession } from '../bff/issuer-session';
+import { deviceFamilyBinding, sessionAccountIdByToken } from '../sso-authority/prefetch';
+import { resolveOrgAuthorityOrNull, type OrgsDirectory } from '../sso-authority/ports';
 import { endIssuerBrowserSession } from '../bff/session-end';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
 import type { AUTH_METHODS, WEBAUTHN_CEREMONIES } from '../db/enums';
@@ -7,7 +9,11 @@ import type { DeviceContext, ProofBinding } from '../grants/store';
 import type { FeedEntry } from '../revocation/entries';
 import type { ScopeRegistry } from '../scopes/policy';
 import type { SsoAuthority } from '../sso-authority/ports';
-import { selectedCliOrgAuthority, selectedOrgSsoFromBrowser } from '../subjects/selected-sso';
+import {
+  localSsoActivation,
+  selectedCliOrgAuthority,
+  selectedOrgSsoFromBrowser,
+} from '../subjects/selected-sso';
 import { ssoRequiredForSignIn } from './identity-settlement';
 import { exchangeDeviceCode } from './device/exchange-store';
 import { createDeviceCode, decideDeviceCode, readDeviceCode } from './device/store';
@@ -344,7 +350,10 @@ export type SignInAccess = <Result>(
  * was served is observed at once; the default is the same port, which is correct for a caller
  * that passes an uncached one.
  */
-export type SignInPorts = { freshSso?: SsoAuthority | null };
+export type SignInPorts = {
+  freshSso?: SsoAuthority | null;
+  freshOrgs?: OrgsDirectory | null;
+};
 
 /** Each call opens one identity-store connection for its work and closes it in the background. */
 export function signInAccess(
@@ -366,31 +375,52 @@ export function identityStoreSignIn(
   ports: SignInPorts = {}
 ): SignInStore {
   const freshSso = ports.freshSso ?? sso;
+  const orgs = ports.freshOrgs ?? null;
+  /** The live membership of the session's account, read before the statement's transaction. */
+  const authorityOf = async (sessionTokenHash: Uint8Array, orgId: string | null) => {
+    if (orgId === null) return null;
+    if (orgs === null || freshSso === null) return { kind: 'unavailable' } as const;
+    const accountId = await store.drizzle(db => sessionAccountIdByToken(db, sessionTokenHash));
+    return accountId === null
+      ? null
+      : await resolveOrgAuthorityOrNull({ orgs, sso: freshSso }, accountId, orgId);
+  };
   return {
-    readSession: (sessionTokenHash, selectedOrganization) =>
-      store.transaction(tx => readIssuerBrowserSession(tx, sessionTokenHash, selectedOrganization)),
-    cliOrgPreflight: (sessionTokenHash, orgId) =>
-      store.transaction(async tx => {
+    readSession: async (sessionTokenHash, selectedOrganization) => {
+      const authority =
+        selectedOrganization === undefined
+          ? null
+          : await authorityOf(sessionTokenHash, selectedOrganization.organizationId);
+      return store.transaction(tx =>
+        readIssuerBrowserSession(tx, sessionTokenHash, selectedOrganization, authority)
+      );
+    },
+    cliOrgPreflight: async (sessionTokenHash, orgId) => {
+      const authority = await authorityOf(sessionTokenHash, orgId);
+      return store.transaction(async tx => {
         const session = await readIssuerBrowserSession(tx, sessionTokenHash);
         if (session === null) return { kind: 'anonymous' };
-        const authority = await selectedCliOrgAuthority(tx, session.accountId, orgId);
-        if (authority.kind === 'not_member' || authority.kind === 'invalid_sso')
-          return { kind: authority.kind };
-        if (authority.kind === 'open')
-          return { kind: 'eligible', session, hasSelectedProof: false };
+        const cli = selectedCliOrgAuthority(authority);
+        if (cli.kind === 'not_member' || cli.kind === 'invalid_sso') return { kind: cli.kind };
+        if (cli.kind === 'open') return { kind: 'eligible', session, hasSelectedProof: false };
         const proof = await selectedOrgSsoFromBrowser(
           tx,
+          authority,
           session.sessionId,
           session.accountId,
-          orgId,
           session.authTime.toISOString()
         );
-        return proof?.activation === authority.activation &&
-          proof.connection === authority.connection &&
-          proof.organization === authority.organization
+        return proof !== null &&
+          proof.connection === cli.connection &&
+          proof.organization === cli.organization
           ? { kind: 'eligible', session, hasSelectedProof: true }
-          : { kind: 'needs_sso', session, activation: authority.activation };
-      }),
+          : {
+              kind: 'needs_sso',
+              session,
+              activation: proof?.activation ?? localSsoActivation(session.sessionId, orgId),
+            };
+      });
+    },
     endSession: (environment, sessionTokenHash) =>
       store.transaction(tx => endIssuerBrowserSession(tx, environment, sessionTokenHash)),
 
@@ -420,7 +450,21 @@ export function identityStoreSignIn(
 
     createDeviceCode: input => store.transaction(tx => createDeviceCode(tx, input)),
     readDeviceCode: entry => store.transaction(tx => readDeviceCode(tx, entry)),
-    decideDeviceCode: input => store.transaction(tx => decideDeviceCode(tx, input)),
-    exchangeDeviceCode: input => store.transaction(tx => exchangeDeviceCode(tx, input)),
+    decideDeviceCode: async input => {
+      const authority = await authorityOf(input.sessionTokenHash, input.thirdParty?.orgId ?? null);
+      return store.transaction(tx => decideDeviceCode(tx, input, authority));
+    },
+    exchangeDeviceCode: async input => {
+      const binding = await store.drizzle(db => deviceFamilyBinding(db, input.deviceCodeHash));
+      const authority =
+        binding === null || orgs === null || freshSso === null
+          ? null
+          : await resolveOrgAuthorityOrNull(
+              { orgs, sso: freshSso },
+              binding.accountId,
+              binding.orgId
+            );
+      return store.transaction(tx => exchangeDeviceCode(tx, input, authority));
+    },
   };
 }

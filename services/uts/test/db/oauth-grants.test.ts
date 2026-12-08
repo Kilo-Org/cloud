@@ -27,6 +27,7 @@ import { tokenRefusalAccess } from '../../src/oauth/refusals';
 import { handleToken, type TokenDeps } from '../../src/oauth/token-endpoint';
 import { firstPartyRefreshToken } from '../../src/token/credentials';
 import { TestDatabase, insertAccount, insertGatePass, sqlStateOf } from './harness';
+import { mirrorAuthorityPorts } from './sso-stub';
 
 /**
  * The OAuth grant functions (migration 0004) through the Worker's own statements
@@ -44,7 +45,7 @@ beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
   app = await db.connect('uts_app_a');
-  grants = identityStoreGrants(new IdentityStore(app));
+  grants = identityStoreGrants(new IdentityStore(app), mirrorAuthorityPorts(owner));
 });
 afterAll(() => db.drop());
 
@@ -288,24 +289,6 @@ describe('authorization codes', () => {
         resources: null,
       })
     ).toMatchObject({ outcome: 'issued' });
-
-    await owner.query(
-      `INSERT INTO uts.web_organization_authority_holds
-         (intent_id, org_id, predecessor_version, operation_id, batch_digest, effect, state)
-       VALUES ($1, $2, 0, $3, $4, '{}'::jsonb, 'prepared')`,
-      [randomUUID(), orgId, randomUUID(), randomBytes(32)]
-    );
-    await expect(
-      grants.refreshFirstParty({
-        environment,
-        tokenHash: sha256(refreshToken),
-        grantId,
-        clientId: 'kilo-extension',
-        proof: proofOf(jkt),
-        scopes: null,
-        resources: null,
-      })
-    ).rejects.toMatchObject({ failure: 'retryable', sqlState: '40001' });
   });
 
   it('stores a first-party code with its DPoP key and writes one audit row without the code', async () => {
@@ -1571,13 +1554,7 @@ describe('introspection', () => {
         [orgId, accountId]
       )
     ).resolves.toMatchObject({ rowCount: 1 });
-    await owner.query(
-      `INSERT INTO uts.web_organization_authority_holds
-         (intent_id, org_id, predecessor_version, operation_id, batch_digest, effect, state)
-       VALUES ($1, $2, 0, $3, $4, '{}'::jsonb, 'prepared')`,
-      [randomUUID(), orgId, randomUUID(), randomBytes(32)]
-    );
-    await expect(introspect()).rejects.toMatchObject({ failure: 'retryable', sqlState: '40001' });
+    await expect(introspect()).resolves.toMatchObject({ outcome: 'active', grantId });
   });
 
   it('answers for the active third-party token, not for a rotated one', async () => {

@@ -1,6 +1,6 @@
 import { and, eq, type SQL, sql } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
-import { accounts, orgMemberships, sessionIngestRuntimeParents } from '../db/schema';
+import { accounts, sessionIngestRuntimeParents } from '../db/schema';
 
 export function lockSubject(tx: UtsDb, subject: string) {
   return tx.execute(
@@ -48,20 +48,6 @@ export function lockAccount(tx: UtsDb, id: string, mode: RowLockMode) {
     .select({ id: accounts.id, status: accounts.status })
     .from(accounts)
     .where(eq(accounts.id, id))
-    .for(mode);
-}
-
-export function lockMembership(
-  tx: UtsDb,
-  orgId: string,
-  accountId: string,
-  mode: RowLockMode,
-  filter?: SQL
-) {
-  return tx
-    .select({ status: orgMemberships.status, role: orgMemberships.role })
-    .from(orgMemberships)
-    .where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.accountId, accountId), filter))
     .for(mode);
 }
 

@@ -51,6 +51,20 @@ export type OrgMembership =
   | { kind: 'absent' }
   | { kind: 'unavailable' };
 
+/** The ports one authority read needs: Web's organization list and its SSO resolution. */
+export type AuthorityPorts = { orgs: OrgsDirectory; sso: SsoAuthority };
+
+/**
+ * What the live read answers about one account in one organization: the membership with the role
+ * and enforcement it confers, and, where the organization requires SSO, its live authority for the
+ * proof comparison. `unavailable` is a failed read: an authority-gated action refuses and retries,
+ * never fails open.
+ */
+export type OrgAuthorityAnswer =
+  | { kind: 'member'; organization: UtsOrgsListItem; sso: OrgAuthority }
+  | { kind: 'not_member' }
+  | { kind: 'unavailable' };
+
 /**
  * The normalized SSO authority of a Web answer. `retry` is a failure, never an absence: a caller
  * that cannot tell refuses. A refusal by policy logs only its fixed reason, so no address, domain
@@ -131,6 +145,40 @@ export async function ssoAuthorityForOrganization(
   appOrganizationId: string
 ): Promise<OrgAuthority> {
   return orgAuthorityOf(await sso({ kind: 'organization', appOrganizationId }));
+}
+
+/**
+ * One account's authority in one organization, read before the caller opens a transaction: the
+ * membership (with its effective role) and, only where that membership's organization requires
+ * SSO, the live authority that a stored proof must name. A read that cannot answer is
+ * `unavailable`, so the caller refuses and retries instead of failing open.
+ */
+export async function resolveOrgAuthority(
+  ports: AuthorityPorts,
+  accountId: string,
+  orgId: string
+): Promise<OrgAuthorityAnswer> {
+  const membership = await orgMembershipOf(ports.orgs, accountId, orgId);
+  if (membership.kind === 'unavailable') return { kind: 'unavailable' };
+  if (membership.kind === 'absent') return { kind: 'not_member' };
+  const { organization } = membership;
+  if (organization.ssoEnforcement !== 'required') {
+    return { kind: 'member', organization, sso: { kind: 'absent' } };
+  }
+  return {
+    kind: 'member',
+    organization,
+    sso: await ssoAuthorityForOrganization(ports.sso, orgId),
+  };
+}
+
+/** The same read for a request that may name no organization, which needs no answer. */
+export async function resolveOrgAuthorityOrNull(
+  ports: AuthorityPorts,
+  accountId: string,
+  orgId: string | null
+): Promise<OrgAuthorityAnswer | null> {
+  return orgId === null ? null : await resolveOrgAuthority(ports, accountId, orgId);
 }
 
 /**

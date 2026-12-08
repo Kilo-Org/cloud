@@ -3,28 +3,18 @@ import { and, eq, gt, isNotNull, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import { writeSessionAudit } from '../bff/session-audit';
 import { subjectNotRevoked } from '../bff/session-queries';
 import type { UtsDb } from '../db/client';
+import { accounts, browserSessions, deviceSessions, refreshGrants, tickets } from '../db/schema';
+import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
-  accounts,
-  browserSessions,
-  deviceSessions,
-  orgMemberships,
-  refreshGrants,
-  tickets,
-} from '../db/schema';
-import {
-  lockSelectedOrgAuthority,
   browserSessionSatisfiesOrgSso,
+  lockSelectedOrgAuthority,
   selectedOrgAuthorityIsCurrent,
 } from '../subjects/selected-sso';
 import type { RedeemTicketResult } from './store';
 
 type Ticket = typeof tickets.$inferSelect;
 
-async function sourceIsLive(tx: UtsDb, ticket: Ticket) {
-  const membershipMatch = and(
-    sql`${orgMemberships.orgId} = ${ticket.orgId}::uuid`,
-    eq(orgMemberships.accountId, ticket.accountId)
-  );
+async function sourceIsLive(tx: UtsDb, ticket: Ticket, authority: OrgAuthorityAnswer | null) {
   if (ticket.grantId !== null) {
     const [live] = await tx
       .select({
@@ -45,20 +35,16 @@ async function sourceIsLive(tx: UtsDb, ticket: Ticket) {
           eq(accounts.status, 'active')
         )
       );
-    return (
-      live !== undefined &&
-      (ticket.orgId === null ||
-        (await selectedOrgAuthorityIsCurrent(tx, ticket.accountId, ticket.orgId, live)))
-    );
+    return live !== undefined && selectedOrgAuthorityIsCurrent(authority, live);
   }
   if (ticket.orgId !== null) await lockSelectedOrgAuthority(tx, ticket.accountId, ticket.orgId);
   const [live] = await tx
     .select({
-      membership: orgMemberships.status,
+      ssoConnectionId: browserSessions.ssoConnectionId,
+      ssoOrganizationId: browserSessions.ssoOrganizationId,
     })
     .from(browserSessions)
     .innerJoin(accounts, eq(accounts.id, browserSessions.accountId))
-    .leftJoin(orgMemberships, membershipMatch)
     .where(
       and(
         sql`${browserSessions.id} = ${ticket.webSessionId}::uuid`,
@@ -70,13 +56,7 @@ async function sourceIsLive(tx: UtsDb, ticket: Ticket) {
         subjectNotRevoked(tx, browserSessions.accountId, browserSessions.handleIssuedAt)
       )
     );
-  if (live === undefined) return false;
-  if (ticket.orgId === null) return true;
-  return (
-    live.membership === 'active' &&
-    ticket.webSessionId !== null &&
-    (await browserSessionSatisfiesOrgSso(tx, ticket.webSessionId, ticket.accountId, ticket.orgId))
-  );
+  return live !== undefined && browserSessionSatisfiesOrgSso(authority, live);
 }
 
 export async function redeemTicket(
@@ -85,7 +65,8 @@ export async function redeemTicket(
   hash: Buffer,
   audience: string,
   purpose: UtsTicketPurpose,
-  resource: string | null
+  resource: string | null,
+  authority: OrgAuthorityAnswer | null
 ): Promise<RedeemTicketResult> {
   const match = eq(tickets.ticketHash, hash);
   const [locked] = await tx
@@ -152,7 +133,7 @@ export async function redeemTicket(
     if (updated) await audit('denied', mismatch);
     return { outcome: 'unknown' };
   }
-  if (!(await sourceIsLive(tx, ticket))) return { outcome: 'unknown' };
+  if (!(await sourceIsLive(tx, ticket, authority))) return { outcome: 'unknown' };
   if (grantId === null || ticket.clientId === null) throw new Error('incomplete ticket binding');
   await tx
     .update(tickets)

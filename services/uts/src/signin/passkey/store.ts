@@ -50,6 +50,9 @@ export async function liveBrowserSession(tx: UtsDb, tokenHash: Uint8Array | null
       amr: b.amr,
       email: accounts.primaryEmail,
       importedAt: accounts.importedAt,
+      ssoConnectionId: b.ssoConnectionId,
+      ssoOrganizationId: b.ssoOrganizationId,
+      selectedSsoActivation: b.selectedSsoActivation,
       recent: sql<boolean>`${b.authTime} > now() - interval '10 minutes' and ${b.authTime} <= now()`,
     })
     .from(b)

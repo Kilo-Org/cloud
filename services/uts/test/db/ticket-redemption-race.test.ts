@@ -3,6 +3,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
 import { identityStoreTickets } from '../../src/tickets/store';
 import { insertAccount, randomHash, TestDatabase } from './harness';
+import { mirrorAuthorityPorts } from './sso-stub';
 
 let db: TestDatabase;
 let owner: pg.Client;
@@ -58,17 +59,14 @@ it('returns exactly one ticket to two queued Drizzle writers', async () => {
   await owner.query('SELECT ticket_hash FROM uts.tickets WHERE ticket_hash = $1 FOR UPDATE', [
     hash,
   ]);
-  const first = identityStoreTickets(new IdentityStore(racers[0])).redeem(
-    'development',
-    hash,
-    'cloud-agent-preview',
-    'preview',
-    '/fixture'
-  );
+  const first = identityStoreTickets(
+    new IdentityStore(racers[0]),
+    mirrorAuthorityPorts(owner)
+  ).redeem('development', hash, 'cloud-agent-preview', 'preview', '/fixture');
   let second: Promise<unknown> | undefined;
   try {
     await waitForLock(pids[0]);
-    second = identityStoreTickets(new IdentityStore(racers[1])).redeem(
+    second = identityStoreTickets(new IdentityStore(racers[1]), mirrorAuthorityPorts(owner)).redeem(
       'development',
       hash,
       'cloud-agent-preview',

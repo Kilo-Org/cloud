@@ -56,7 +56,8 @@ it('serializes workspace retirement against renewal and derivation on two connec
       environment,
       { action: 'issue', admission: 'fixture', binding },
       destination,
-      source
+      source,
+      null
     );
     expect(issue?.browser_session_id).toBe(id);
     expect(issue?.deadline).toBeGreaterThan(issue?.issued_at ?? Infinity);
@@ -64,7 +65,8 @@ it('serializes workspace retirement against renewal and derivation on two connec
       storeA,
       environment,
       { action: 'register', admission: 'fixture', parent },
-      source
+      source,
+      null
     );
     expect(registered?.deadline).toBeGreaterThan(Math.floor(issuedAt.getTime() / 1000));
     const wrong = { ...binding, operationKey: crypto.randomUUID() };
@@ -74,6 +76,7 @@ it('serializes workspace retirement against renewal and derivation on two connec
         environment,
         { action: 'renew', binding: wrong },
         destination,
+        null,
         null
       )
     ).toBeNull();
@@ -111,12 +114,20 @@ it('serializes workspace retirement against renewal and derivation on two connec
       environment,
       { action: 'revoke', binding },
       destination,
+      null,
       null
     );
     let renewal: Promise<unknown> | undefined;
     try {
       await blocked(pa);
-      renewal = worktreeGrant(storeB, environment, { action: 'renew', binding }, destination, null);
+      renewal = worktreeGrant(
+        storeB,
+        environment,
+        { action: 'renew', binding },
+        destination,
+        null,
+        null
+      );
       await blocked(pb);
     } finally {
       await owner.query('ROLLBACK');
@@ -126,7 +137,13 @@ it('serializes workspace retirement against renewal and derivation on two connec
 
     await owner.query('BEGIN');
     await owner.query('SELECT uts.lock_subject($1)', [account]);
-    const sidebarStop = sidebarGrant(storeA, environment, { action: 'revoke', parent }, undefined);
+    const sidebarStop = sidebarGrant(
+      storeA,
+      environment,
+      { action: 'revoke', parent },
+      undefined,
+      null
+    );
     let derive: Promise<unknown> | undefined;
     try {
       await blocked(pa);
@@ -134,7 +151,8 @@ it('serializes workspace retirement against renewal and derivation on two connec
         storeB,
         environment,
         { action: 'derive', parent, operation: { type: 'list' } },
-        undefined
+        undefined,
+        null
       );
       await blocked(pb);
     } finally {

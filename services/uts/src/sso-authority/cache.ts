@@ -1,5 +1,9 @@
-import type { UtsSsoResolveRequest, UtsSsoResolveResponse } from '@kilocode/uts-contracts';
-import type { SsoAuthority } from './ports';
+import type {
+  UtsOrgsListResponse,
+  UtsSsoResolveRequest,
+  UtsSsoResolveResponse,
+} from '@kilocode/uts-contracts';
+import type { OrgsDirectory, SsoAuthority } from './ports';
 
 /** How long a definite answer serves without another Web call. */
 const POSITIVE_TTL_MS = 60_000;
@@ -111,6 +115,75 @@ export function memoizeSsoAuthority(inner: SsoAuthority): SsoAuthority {
       return await call;
     } finally {
       inFlight.delete(key);
+    }
+  };
+}
+
+/**
+ * How long one organization's membership answer serves. Shorter than the SSO authority's minute:
+ * a role change or a removal must take effect quickly, and a stale answer cannot be served at all
+ * past this point.
+ */
+const ORGS_TTL_MS = 30_000;
+
+type OrgsEntry = { response: UtsOrgsListResponse; at: number };
+
+/**
+ * Per isolate. The membership and role of an account in an organization changes rarely, and every
+ * org-bound mint and refresh asks the same question, so one answer serves those requests for half
+ * a minute.
+ */
+const orgEntries = new Map<string, OrgsEntry>();
+const orgsInFlight = new Map<string, Promise<UtsOrgsListResponse>>();
+
+/** Forgets every answer past its retention, then the oldest while the cache is over its cap. */
+function pruneOrgs(now: number): void {
+  for (const [key, entry] of orgEntries) {
+    if (now - entry.at >= ORGS_TTL_MS) orgEntries.delete(key);
+  }
+  while (orgEntries.size > MAX_CACHE_ENTRIES) {
+    const oldest = orgEntries.keys().next();
+    if (oldest.done === true) return;
+    orgEntries.delete(oldest.value);
+  }
+}
+
+/** Empties the membership cache; only a test needs it, because the store lives for the isolate. */
+export function resetOrgsDirectoryCache(): void {
+  orgEntries.clear();
+  orgsInFlight.clear();
+}
+
+/**
+ * Memoizes the organization port for the single-organization checks only: one Web answer per
+ * account and organization for thirty seconds, one call at a time per key. Nothing else is kept:
+ * an empty list or a `not_found` is asked again on the next request, so a newly added member works
+ * at once, and a failed read is answered at once, never with a stale membership or role.
+ */
+export function memoizeOrgsDirectory(inner: OrgsDirectory): OrgsDirectory {
+  return async request => {
+    const { appOrganizationId } = request;
+    if (appOrganizationId === undefined) return await inner(request);
+    const key = `${request.appUserId}:${appOrganizationId.toLowerCase()}`;
+    const now = Date.now();
+    const entry = orgEntries.get(key);
+    if (entry !== undefined && now - entry.at < ORGS_TTL_MS) return entry.response;
+    const pending = orgsInFlight.get(key);
+    if (pending !== undefined) return await pending;
+    const call = (async (): Promise<UtsOrgsListResponse> => {
+      const response = await inner(request);
+      if (response.outcome === 'ok' && response.organizations.length === 1) {
+        orgEntries.delete(key);
+        orgEntries.set(key, { response, at: Date.now() });
+        pruneOrgs(Date.now());
+      }
+      return response;
+    })();
+    orgsInFlight.set(key, call);
+    try {
+      return await call;
+    } finally {
+      orgsInFlight.delete(key);
     }
   };
 }

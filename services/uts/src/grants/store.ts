@@ -2,6 +2,18 @@ import type { UtsEnvironment, UtsOrgRole } from '@kilocode/uts-contracts';
 import type { IdentityStore } from '../db/client';
 import type { CLIENT_KINDS } from '../db/enums';
 import type { FeedEntry } from '../revocation/entries';
+import {
+  codeBinding,
+  grantBinding,
+  grantBindingByToken,
+  thirdPartyBindingByToken,
+  thirdPartyFamilyBinding,
+} from '../sso-authority/prefetch';
+import {
+  resolveOrgAuthorityOrNull,
+  type AuthorityPorts,
+  type OrgAuthorityAnswer,
+} from '../sso-authority/ports';
 import { exchangeDelegated } from '../token/delegated-store';
 import { exchangeCode, issueCode } from './codes';
 import { introspectRefresh, refreshFirstParty } from './first-party-refresh';
@@ -233,20 +245,73 @@ export type GrantsAccess = <Result>(
   work: (grants: GrantStore) => Promise<Result>
 ) => Promise<Result>;
 
-/** Every grant statement over one identity-store connection. */
-export function identityStoreGrants(store: IdentityStore): GrantStore {
-  return {
-    issueCode: input => store.transaction(tx => issueCode(tx, input)),
-    exchangeCode: input => store.transaction(tx => exchangeCode(tx, input)),
-    refreshFirstParty: input => store.transaction(tx => refreshFirstParty(tx, input)),
-    refreshThirdParty: input => store.transaction(tx => refreshThirdParty(tx, input)),
-    revoke: input => store.transaction(tx => revokeRefresh(tx, input)),
-    introspect: input => store.transaction(tx => introspectRefresh(tx, input)),
+/**
+ * Every grant statement over one identity-store connection. Each organization-bound statement
+ * reads the account's live authority before it opens its transaction; no transaction waits on
+ * Web and no statement reads a membership mirror.
+ */
+export function identityStoreGrants(store: IdentityStore, ports: AuthorityPorts): GrantStore {
+  const authorityOf = (binding: { accountId: string; orgId: string | null } | null) =>
+    binding === null
+      ? Promise.resolve<OrgAuthorityAnswer | null>(null)
+      : resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId);
 
-    async exchangeDelegated(input) {
-      return store.transaction(tx => exchangeDelegated(tx, input));
+  return {
+    async issueCode(input) {
+      const authority = await resolveOrgAuthorityOrNull(ports, input.accountId, input.orgId);
+      return store.transaction(tx => issueCode(tx, input, authority));
+    },
+    async exchangeCode(input) {
+      const authority = await authorityOf(
+        await store.drizzle(db => codeBinding(db, input.codeHash))
+      );
+      return store.transaction(tx => exchangeCode(tx, input, authority));
+    },
+    async refreshFirstParty(input) {
+      const authority = await authorityOf(
+        await store.drizzle(db => grantBindingByToken(db, input.tokenHash))
+      );
+      return store.transaction(tx => refreshFirstParty(tx, input, authority));
+    },
+    async refreshThirdParty(input) {
+      const authority = await authorityOf(
+        await store.drizzle(db => thirdPartyBindingByToken(db, input.tokenHash))
+      );
+      return store.transaction(tx => refreshThirdParty(tx, input, authority));
+    },
+    revoke: input => store.transaction(tx => revokeRefresh(tx, input)),
+
+    async introspect(input) {
+      const authority = await authorityOf(
+        await store.drizzle(db =>
+          input.proof === null
+            ? thirdPartyBindingByToken(db, input.tokenHash)
+            : grantBindingByToken(db, input.tokenHash)
+        )
+      );
+      return store.transaction(tx => introspectRefresh(tx, input, authority));
     },
 
-    exchangeHomeWidget: input => store.transaction(tx => exchangeWidget(tx, input)),
+    async exchangeDelegated(input) {
+      // `grantId` names a consent family for a third-party client and a refresh grant for a
+      // first-party one, so the live authority is read from the table that holds it.
+      const authority = await authorityOf(
+        await store.drizzle(db =>
+          input.clientKind === 'third_party'
+            ? thirdPartyFamilyBinding(db, input.grantId)
+            : grantBinding(db, input.grantId)
+        )
+      );
+      return store.transaction(tx => exchangeDelegated(tx, input, authority));
+    },
+
+    async exchangeHomeWidget(input) {
+      const parent = await store.drizzle(db => grantBindingByToken(db, input.parentTokenHash));
+      const authority =
+        parent === null
+          ? null
+          : await resolveOrgAuthorityOrNull(ports, parent.accountId, parent.orgId ?? input.orgId);
+      return store.transaction(tx => exchangeWidget(tx, input, authority));
+    },
   };
 }

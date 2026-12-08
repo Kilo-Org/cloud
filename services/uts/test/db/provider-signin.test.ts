@@ -507,7 +507,9 @@ describe('WorkOS SSO', () => {
     const [subject, otherSubject] = [randomUUID(), randomUUID()];
     await seedMethod(accountId, 'workos', subject, undefined, connection);
     await seedMethod(otherAccountId, 'workos', otherSubject, undefined, connection);
-    const signIn = identityStoreSignIn(new IdentityStore(app), mirrorSsoAuthority(owner));
+    const signIn = identityStoreSignIn(new IdentityStore(app), mirrorSsoAuthority(owner), {
+      freshOrgs: mirrorOrgsDirectory(owner),
+    });
     expect(await signIn.cliOrgPreflight(sha256(browser.token), orgId)).toMatchObject({
       kind: 'not_member',
     });
@@ -789,11 +791,9 @@ describe('WorkOS SSO', () => {
     const workosOrg = `org_${randomUUID()}`;
     const workosConnection = `conn_${randomUUID()}`;
     const verifiedDomain = `${randomBytes(4).toString('hex')}.example.org`;
-    const {
-      rows: [{ selected_sso_activation: activation }],
-    } = await owner.query<{ selected_sso_activation: string }>(
+    await owner.query(
       `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
-       VALUES ($1, $2, $3) RETURNING selected_sso_activation`,
+       VALUES ($1, $2, $3)`,
       [orgId, workosConnection, workosOrg]
     );
     await owner.query(
@@ -808,18 +808,25 @@ describe('WorkOS SSO', () => {
     const email = `member@${verifiedDomain}`;
     const subject = randomUUID();
     await seedMethod(await accountWithEmail(email), 'workos', subject, email, workosConnection);
-    const signedIn = await complete(await ssoFlow(verifiedDomain, workosConnection), {
+    const flow = await ssoFlow(verifiedDomain, workosConnection);
+    const signedIn = await complete(flow, {
       subject,
       email,
       workosConnectionId: workosConnection,
       workosOrganizationId: workosOrg,
     });
     expect(signedIn.result).toMatchObject({ outcome: 'signed_in' });
+    const {
+      rows: [{ selected_sso_activation: pinned }],
+    } = await owner.query<{ selected_sso_activation: string }>(
+      'SELECT selected_sso_activation FROM uts.sign_in_flows WHERE state_hash = $1',
+      [sha256(flow.state)]
+    );
     expect(await sessionSso(signedIn.sessionToken)).toMatchObject({
       amr: ['sso'],
       sso_connection_id: workosConnection,
       sso_organization_id: workosOrg,
-      selected_sso_activation: activation,
+      selected_sso_activation: pinned,
     });
     const {
       rows: [{ id }],
@@ -1075,20 +1082,25 @@ describe('WorkOS SSO', () => {
     ).toEqual({ outcome: 'sso_required' });
   });
 
-  it('records the mirror uuid beside the text ids on a started flow and a linked method', async () => {
+  it('records the WorkOS text ids on a started flow and a linked method', async () => {
     const flow = await ssoFlow();
-    const flowRow = await owner.query<{ sso_connection_id: string | null }>(
-      `SELECT sso_connection_id FROM uts.sign_in_flows WHERE state_hash = $1`,
+    const flowRow = await owner.query<{
+      sso_connection_id: string | null;
+      workos_connection_id: string | null;
+      workos_organization_id: string | null;
+      app_organization_id: string | null;
+    }>(
+      `SELECT sso_connection_id, workos_connection_id, workos_organization_id, app_organization_id
+       FROM uts.sign_in_flows WHERE state_hash = $1`,
       [sha256(flow.state)]
     );
-    expect(flowRow.rows[0].sso_connection_id).toEqual(
-      (
-        await owner.query<{ id: string }>(
-          'SELECT id FROM uts.sso_connections WHERE workos_connection_id = $1',
-          [connection]
-        )
-      ).rows[0].id
-    );
+    // The flow names its connection by the WorkOS ids alone: it reads no mirror row.
+    expect(flowRow.rows[0]).toEqual({
+      sso_connection_id: null,
+      workos_connection_id: connection,
+      workos_organization_id: workosOrg,
+      app_organization_id: orgId,
+    });
 
     const accountId = await insertAccount(owner);
     const session = await browserSession(accountId);
@@ -1111,12 +1123,18 @@ describe('WorkOS SSO', () => {
         })
       ).result
     ).toEqual({ outcome: 'linked', returnTo: '/authorize?client_id=kilo-cli' });
-    const methodRow = await owner.query<{ sso_connection_id: string | null }>(
-      `SELECT sso_connection_id FROM uts.sign_in_methods
+    const methodRow = await owner.query<{
+      sso_connection_id: string | null;
+      workos_connection_id: string | null;
+    }>(
+      `SELECT sso_connection_id, workos_connection_id FROM uts.sign_in_methods
        WHERE account_id = $1 AND provider_subject = $2`,
       [accountId, subject]
     );
-    expect(methodRow.rows[0].sso_connection_id).not.toBeNull();
+    expect(methodRow.rows[0]).toEqual({
+      sso_connection_id: null,
+      workos_connection_id: connection,
+    });
   });
 
   it('starts and links a flow whose connection UTS never mirrored', async () => {

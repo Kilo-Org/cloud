@@ -12,8 +12,9 @@ import {
   thirdPartyRotatedTokens,
 } from '../db/schema';
 import { feedEntriesOfTransaction, liveFeedEntries } from '../revocation/store';
+import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
-  browserSessionSatisfiesOrgSso,
+  browserSessionSatisfiesOrgSsoById,
   selectedOrgSsoFromBrowser,
   selectedOrgSsoRequirement,
 } from '../subjects/selected-sso';
@@ -31,6 +32,7 @@ import type {
 
 export async function selectedOrgMcpGrantIsCurrent(
   tx: UtsDb,
+  authority: OrgAuthorityAnswer | null,
   accountId: string,
   grantId: string,
   clientId: string,
@@ -75,9 +77,9 @@ export async function selectedOrgMcpGrantIsCurrent(
   if (!source || source.browserId === null) return false;
   const browser = await selectedOrgSsoFromBrowser(
     tx,
+    authority,
     source.browserId,
     accountId,
-    orgId,
     source.authTime
   );
   return (
@@ -118,26 +120,27 @@ export async function deviceFamilyOrgAuthorityIsCurrent(
     orgId: string | null;
     amr: string[];
     browserSessionId: string | null;
-  }
+  },
+  authority: OrgAuthorityAnswer | null
 ): Promise<boolean> {
   if (family.orgId === null || !family.amr.includes('device_grant')) return true;
-  const requirement = await selectedOrgSsoRequirement(tx, family.accountId, family.orgId);
+  const requirement = selectedOrgSsoRequirement(authority);
   if (requirement === 'not_member') return false;
   if (requirement !== 'required') return true;
-  return (
-    family.browserSessionId !== null &&
-    (await browserSessionSatisfiesOrgSso(
-      tx,
-      family.browserSessionId,
-      family.accountId,
-      family.orgId
-    ))
-  );
+  return family.browserSessionId !== null
+    ? await browserSessionSatisfiesOrgSsoById(
+        tx,
+        authority,
+        family.browserSessionId,
+        family.accountId
+      )
+    : false;
 }
 
 export async function refreshThirdParty(
   tx: UtsDb,
-  input: ThirdPartyRefreshInput
+  input: ThirdPartyRefreshInput,
+  authority: OrgAuthorityAnswer | null
 ): Promise<ThirdPartyRefreshResult> {
   const [selected] = await tx
     .select({
@@ -163,6 +166,7 @@ export async function refreshThirdParty(
     if (
       !(await selectedOrgMcpGrantIsCurrent(
         tx,
+        authority,
         selected.accountId,
         selected.id,
         input.clientId,
@@ -198,7 +202,7 @@ export async function refreshThirdParty(
   }
   if (!grant.live || grant.clientId !== input.clientId)
     return { outcome: 'invalid_grant', feedEntries: [] };
-  if (!(await deviceFamilyOrgAuthorityIsCurrent(tx, grant)))
+  if (!(await deviceFamilyOrgAuthorityIsCurrent(tx, grant, authority)))
     return { outcome: 'invalid_grant', feedEntries: [] };
   const chosen = selectTokenScopes(grant.scopes, input, null);
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };

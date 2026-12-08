@@ -9,6 +9,7 @@ import {
 } from '../../src/local-credentials/runtime-handle-store';
 import { identityStoreSandboxGrants } from '../../src/sandbox/store';
 import { insertAccount, randomHash, TestDatabase } from './harness';
+import { mirrorAuthorityPorts } from './sso-stub';
 
 let db: TestDatabase;
 let owner: pg.Client;
@@ -45,7 +46,10 @@ async function grant() {
     iat,
     exp: iat + 3_600,
   } satisfies RuntimeHandleBinding;
-  const issued = await identityStoreSandboxGrants(new IdentityStore(app)).issue({
+  const issued = await identityStoreSandboxGrants(
+    new IdentityStore(app),
+    mirrorAuthorityPorts(owner)
+  ).issue({
     accountId,
     orgId: null,
     sessionId: binding.sandboxSessionKey,
@@ -67,13 +71,15 @@ describe('UTS runtime handles', () => {
     previous: Buffer | null = null
   ) {
     const row = await new IdentityStore(app).transaction(tx =>
-      issueRuntimeHandle(tx, 'development', hash, previous, binding)
+      issueRuntimeHandle(tx, 'development', hash, previous, binding, null)
     );
     return { rows: row === null ? [] : [row] };
   }
 
   async function verify(hash: Buffer, expiryOnly = false) {
-    return new IdentityStore(app).drizzle(db => verifyRuntimeHandle(db, hash, expiryOnly));
+    return new IdentityStore(app).drizzle(db =>
+      verifyRuntimeHandle(db, mirrorAuthorityPorts(owner), hash, expiryOnly)
+    );
   }
 
   it('binds the live grant and does not extend the deadline or replay a retired connection', async () => {
@@ -118,7 +124,7 @@ describe('UTS runtime handles', () => {
     expect(await verify(firstHash)).toBeNull();
     expect((await issue(binding, randomHash(), firstHash)).rows).toEqual([]);
 
-    await identityStoreSandboxGrants(new IdentityStore(app)).end({
+    await identityStoreSandboxGrants(new IdentityStore(app), mirrorAuthorityPorts(owner)).end({
       environment: 'development',
       sessionId: binding.sandboxSessionKey,
       authorizationId: binding.authorizationId,
@@ -168,7 +174,7 @@ it('refuses direct rebinding to another runtime or a backward fence without inva
   const store = new IdentityStore(app);
   const hash = randomHash();
   const issued = await store.transaction(tx =>
-    issueRuntimeHandle(tx, 'development', hash, null, binding)
+    issueRuntimeHandle(tx, 'development', hash, null, binding, null)
   );
   expect(issued?.claims.fence).toEqual(binding.fence);
   for (const [changed, constraint] of [
@@ -190,5 +196,7 @@ it('refuses direct rebinding to another runtime or a backward fence without inva
       )
     ).rejects.toMatchObject({ code: '23514', constraint });
   }
-  expect(await store.drizzle(db => verifyRuntimeHandle(db, hash, false))).toEqual(issued?.claims);
+  expect(
+    await store.drizzle(db => verifyRuntimeHandle(db, mirrorAuthorityPorts(owner), hash, false))
+  ).toEqual(issued?.claims);
 });

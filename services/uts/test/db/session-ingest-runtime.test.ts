@@ -8,6 +8,7 @@ import {
   identityStoreRuntimeTokens,
 } from '../../src/session-ingest-runtime/store';
 import { TestDatabase, sqlStateOf, waitForLockWaiters } from './harness';
+import { mirrorAuthorityPorts } from './sso-stub';
 
 /**
  * The owner registers and ends runtime parent leases. The app login independently authorizes
@@ -23,7 +24,7 @@ beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
   app = await db.connect('uts_app_a');
-  mint = identityStoreRuntimeTokens(new IdentityStore(app));
+  mint = identityStoreRuntimeTokens(new IdentityStore(app), mirrorAuthorityPorts(owner));
 });
 afterAll(() => db.drop());
 
@@ -202,7 +203,7 @@ describe('uts.mint_session_ingest_runtime_token', () => {
     expect(await mint(input(parent))).toEqual({ outcome: 'membership_denied' });
   });
 
-  it.each(['parent', 'membership', 'account'] as const)(
+  it.each(['parent', 'account'] as const)(
     'answers %s authority that changes under a queued mint',
     async authority => {
       const parent = {
@@ -231,12 +232,6 @@ describe('uts.mint_session_ingest_runtime_token', () => {
              WHERE id = $1 AND ended_at IS NULL`,
             [parent.id]
           );
-        } else if (authority === 'membership') {
-          await owner.query(
-            `UPDATE uts.org_memberships SET status = 'removed', removed_at = now()
-            WHERE org_id = $1 AND account_id = $2`,
-            [ORG, parent.accountId]
-          );
         } else {
           await owner.query(
             `UPDATE uts.accounts SET status = 'blocked', blocked_at = now()
@@ -251,7 +246,6 @@ describe('uts.mint_session_ingest_runtime_token', () => {
         await owner.query('COMMIT');
         const expected = {
           parent: 'parent_ended',
-          membership: 'membership_denied',
           account: 'account_inactive',
         }[authority];
         expect(await current).toEqual({ outcome: expected });
@@ -260,6 +254,36 @@ describe('uts.mint_session_ingest_runtime_token', () => {
       }
     }
   );
+
+  it('reads membership authority live, never from a queued mirror row', async () => {
+    const parent = {
+      id: randomUUID(),
+      accountId: await insertAccount(ORG),
+      orgId: ORG,
+      root: rootSession(),
+    };
+    await insertParent(parent);
+    await owner.query('BEGIN');
+    try {
+      await owner.query(
+        `UPDATE uts.org_memberships SET status = 'removed', removed_at = now()
+         WHERE org_id = $1 AND account_id = $2`,
+        [ORG, parent.accountId]
+      );
+      // The live read runs on its own connection before the transaction, so the uncommitted
+      // mirror change is not part of the answer it gives.
+      const authority = await db.connectAsOwner();
+      const live = identityStoreRuntimeTokens(
+        new IdentityStore(app),
+        mirrorAuthorityPorts(authority)
+      );
+      expect(await live(input(parent))).toMatchObject({ outcome: 'issued' });
+      await owner.query('COMMIT');
+    } finally {
+      await owner.query('ROLLBACK');
+    }
+    expect(await mint(input(parent))).toEqual({ outcome: 'membership_denied' });
+  });
 
   it('keeps an expired parent as the tombstone of its id', async () => {
     const parent = await livePersonalParent();

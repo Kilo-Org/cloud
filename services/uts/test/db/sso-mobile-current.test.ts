@@ -7,6 +7,7 @@ import {
 import { expect, it } from 'vitest';
 import { selectedOrganizationMobileCurrent } from '../../src/subjects/selected-organization';
 import { TestDatabase, insertAccount, insertDeviceSession } from './harness';
+import { mirrorAuthorityPorts } from './sso-stub';
 
 it('matches mobile current through the store against an active, row-locked and removed membership', async () => {
   const db = await TestDatabase.create();
@@ -43,7 +44,8 @@ it('matches mobile current through the store against an active, row-locked and r
         waitUntil: promise => {
           cleanup.push(promise);
         },
-      }
+      },
+      mirrorAuthorityPorts(owner)
     );
     if (!readCurrent) throw new Error('Loopback identity store binding not ready');
     const request: SelectedOrganizationMobileCurrentRequest = {

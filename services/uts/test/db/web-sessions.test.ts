@@ -23,6 +23,7 @@ import {
   insertGatePass,
   sqlStateOf,
 } from './harness';
+import { mirrorAuthorityPorts, mirrorSsoAuthority } from './sso-stub';
 
 /**
  * The browser-session statements of the web BFF (migration 0013) through the Worker's own
@@ -43,10 +44,12 @@ beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
   app = await db.connect('uts_app_a');
-  sessions = identityStoreWebSessions(new IdentityStore(app));
-  grants = identityStoreGrants(new IdentityStore(app));
-  subjects = identityStoreSubjects(new IdentityStore(app));
-  tickets = identityStoreTickets(new IdentityStore(app));
+  sessions = identityStoreWebSessions(new IdentityStore(app), mirrorAuthorityPorts(owner));
+  grants = identityStoreGrants(new IdentityStore(app), mirrorAuthorityPorts(owner));
+  subjects = identityStoreSubjects(new IdentityStore(app), undefined, undefined, false, {
+    sso: mirrorSsoAuthority(owner),
+  });
+  tickets = identityStoreTickets(new IdentityStore(app), mirrorAuthorityPorts(owner));
 });
 afterAll(() => db.drop());
 

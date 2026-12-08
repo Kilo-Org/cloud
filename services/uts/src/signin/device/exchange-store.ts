@@ -15,11 +15,12 @@ import {
 } from '../../db/schema';
 import { endGrant } from '../../grants/end';
 import { consumeProof, grantAuthority, selectTokenScopes } from '../../grants/refresh-queries';
+import type { OrgAuthorityAnswer } from '../../sso-authority/ports';
 import { createThirdPartyRefresh } from '../../grants/third-party-family';
 import { recordDeviceSignIn } from '../../notices/sign-in';
 import { feedEntriesOfTransaction } from '../../revocation/store';
 import {
-  browserSessionSatisfiesOrgSso,
+  browserSessionSatisfiesOrgSsoById,
   selectedOrgSsoFromBrowser,
   selectedOrgSsoRequirement,
 } from '../../subjects/selected-sso';
@@ -41,7 +42,8 @@ const DeviceAuthoritySchema = z.object({
 
 export async function exchangeDeviceCode(
   tx: UtsDb,
-  input: DeviceExchangeInput
+  input: DeviceExchangeInput,
+  authority: OrgAuthorityAnswer | null
 ): Promise<DeviceExchangeResult> {
   const { environment, deviceCodeHash, clientId, firstParty, refreshTokenHash } = input;
   requireInputs(environment, deviceCodeHash, clientId, refreshTokenHash);
@@ -86,7 +88,7 @@ export async function exchangeDeviceCode(
     }
   }
   if (firstParty === undefined) {
-    return await exchangeThirdPartyDeviceCode(tx, input, stored.id, retry);
+    return await exchangeThirdPartyDeviceCode(tx, input, stored.id, retry, authority);
   }
   const { clientClass, device, grantId, proof } = firstParty;
   const jkt = bytes(proof.jkt);
@@ -226,7 +228,8 @@ async function exchangeThirdPartyDeviceCode(
   tx: UtsDb,
   input: DeviceExchangeInput,
   id: string,
-  reused: boolean
+  reused: boolean,
+  authority: OrgAuthorityAnswer | null
 ): Promise<DeviceExchangeResult> {
   const { environment, clientId, refreshTokenHash } = input;
   if (reused) {
@@ -286,9 +289,9 @@ async function exchangeThirdPartyDeviceCode(
       family.browserSessionId !== null && orgId !== null
         ? await selectedOrgSsoFromBrowser(
             tx,
+            authority,
             family.browserSessionId,
             accountId,
-            orgId,
             new Date(authTime).toISOString()
           )
         : null;
@@ -305,17 +308,22 @@ async function exchangeThirdPartyDeviceCode(
     // The authorization-code contract stores the activation on the code; a device family carries
     // the browser session that approved it instead, so re-check that same session's SSO proof
     // against the organization's current connection (the join is activation-bound).
-    const requirement = await selectedOrgSsoRequirement(tx, accountId, orgId);
+    const requirement = selectedOrgSsoRequirement(authority);
     if (
       requirement === 'not_member' ||
       (requirement === 'required' &&
         (family.browserSessionId === null ||
-          !(await browserSessionSatisfiesOrgSso(tx, family.browserSessionId, accountId, orgId))))
+          !(await browserSessionSatisfiesOrgSsoById(
+            tx,
+            authority,
+            family.browserSessionId,
+            accountId
+          ))))
     ) {
       return { outcome: 'invalid_grant', feedEntries: [] };
     }
   }
-  const { active, role } = await grantAuthority(tx, accountId, orgId);
+  const { active, role } = await grantAuthority(tx, accountId, authority);
   if (!active) return { outcome: 'invalid_grant', feedEntries: [] };
   const chosen = selectTokenScopes(family.scopes, input, role);
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };

@@ -4,14 +4,13 @@ import {
   type AuthorityHoldPrepare,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
-import { and, desc, eq, gt, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
 import { IdentityStoreError, type IdentityStore, type UtsDb } from '../db/client';
 import {
   accounts,
   authorityHoldEffects,
   authorityHolds,
-  orgMemberships,
   passkeyCredentials,
   signInMethods,
   subjectOperations,
@@ -131,26 +130,9 @@ async function prepare(
   ) {
     return refuse('version_conflict');
   }
-  const orgIds = effects.flatMap(effect =>
-    effect.kind === 'membership' ? [effect.body.app_organization_id] : []
-  );
-  if (orgIds.length !== 0) {
-    const m = orgMemberships;
-    const [changed] = await tx
-      .select({ id: m.accountId })
-      .from(m)
-      .where(
-        and(
-          eq(m.accountId, subject),
-          inArray(m.orgId, orgIds),
-          gt(m.eventVersion, String(predecessor))
-        )
-      )
-      .limit(1);
-    if (changed) return refuse('version_conflict');
-  }
   const accountExists = (await lockAccount(tx, subject, 'update')).length !== 0;
-  if (!accountExists && orgIds.length !== 0) return refuse('membership_not_ready');
+  if (!accountExists && effects.some(effect => effect.kind === 'membership'))
+    return refuse('membership_not_ready');
   const {
     rows: [prepared],
   } = await tx.execute<{ digest: Buffer }>(sql`

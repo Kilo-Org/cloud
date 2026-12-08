@@ -185,6 +185,11 @@ export type TRPCContext = {
    */
   adminStepUpDecision?: AdminStepUpDecision;
   /**
+   * The admin network allowlist verdict the admission reached. Set with the
+   * admitted audit context; a refused request records nothing.
+   */
+  networkDecision?: 'allowed' | 'denied';
+  /**
    * Credential and privileged-inventory entry resolved once by the admin guard,
    * so specialized guards chained after it cannot name a different credential
    * or action for the same request.
@@ -914,7 +919,9 @@ const adminGuardFn = markPrivilegedGuard<AdminGuardFn>(
     const admitAndContinue = async (onStaffSession?: () => void) => {
       const markStaffSession = (current: User) => {
         if (auditContext !== null) return;
-        auditContext = { ...ctx, user: current };
+        // The network check ran before this point, so the recorded request is a
+        // network-admitted one. The feed reports the verdict beside the source IP.
+        auditContext = { ...ctx, user: current, networkDecision: 'allowed' };
         onStaffSession?.();
       };
       const proof = adminProcedureProof({

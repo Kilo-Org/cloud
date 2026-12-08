@@ -4,6 +4,8 @@ import { captureException } from '@sentry/nextjs';
 import { headers } from 'next/headers';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type {
+  AdminStepUpDecision,
+  AdminStepUpState,
   PrivilegedActionClass,
   PrivilegedCredentialKind,
 } from '@kilocode/web-shared/lib/admin/privileged-access';
@@ -445,6 +447,20 @@ export type AdminAuditContext = {
    */
   auditMethod?: string;
   delegatedWorkload?: boolean;
+  /**
+   * The step-up verdict the admin guard measured for this request, and the
+   * decision it covered. Absent for a context built outside the tRPC admin
+   * guard (a REST route that named no proof), and for a `bootstrap`/`resolver`
+   * admission that ran no proof check. The Slack admin-actions feed reports
+   * the status and verification time only.
+   */
+  adminStepUpState?: AdminStepUpState;
+  adminStepUpDecision?: AdminStepUpDecision;
+  /**
+   * The network allowlist verdict that admitted the request. Set by the tRPC
+   * admin guard once every network check passed; absent elsewhere.
+   */
+  networkDecision?: 'allowed' | 'denied';
 };
 
 /** Membership observation carried by an elevation event. */

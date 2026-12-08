@@ -28,6 +28,12 @@ import type { OrganizationAccess } from '@kilocode/web-shared/lib/admin/support-
 import { loadEffectiveMembershipRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import {
+  adminActionsFeedPayload,
+  queueAdminActionsFeed,
+  type AdminActionsFeedInput,
+  type AdminActionsFeedStepUp,
+} from '@kilocode/web-shared/lib/admin/admin-actions-feed';
 
 /**
  * Durable, identity-attributed record of a platform admin action.
@@ -240,6 +246,7 @@ async function writeAdminActions(
   const attribution = eventAttribution(ctx);
   if (entries.length === 1) {
     emit(entryEvent(attribution, entries[0], insertedIds[0] ?? null));
+    emitAdminActionsFeed(ctx, attribution, entries, insertedIds.length === 1);
     return insertedIds.length === 1;
   }
 
@@ -257,6 +264,12 @@ async function writeAdminActions(
       else groups.set(key, [index]);
     }
     for (const indexes of groups.values()) {
+      emitAdminActionsFeed(
+        ctx,
+        attribution,
+        indexes.map(index => entries[index]),
+        stored
+      );
       const lineEntries = stored ? indexes.length : UNSTORED_LINE_ENTRIES;
       for (let offset = 0; offset < indexes.length; offset += lineEntries) {
         const listed = indexes.slice(offset, offset + lineEntries).map(index => entries[index]);
@@ -265,6 +278,62 @@ async function writeAdminActions(
     }
   }
   return insertedIds.length === entries.length;
+}
+
+/**
+ * The step-up verdict to report: the state the guard measured, its verification
+ * time when the state carries one, and the action class the decision covered.
+ * Never the proof's session binding.
+ */
+function feedStepUp(ctx: AdminActionContext): AdminActionsFeedStepUp | null {
+  const state = ctx.adminStepUpState;
+  if (state === undefined) return null;
+  return {
+    status: state.status,
+    verifiedAt: 'verifiedAt' in state ? state.verifiedAt : null,
+    actionClass: ctx.adminStepUpDecision?.actionClass ?? null,
+  };
+}
+
+/** One stable code for the group, `null` when the group's failures differ. */
+function feedErrorCode(entries: readonly AdminActionEntry[]): string | null {
+  const codes = entries.flatMap(entry => (entry.outcome === 'failure' ? [entry.errorCode] : []));
+  return codes.length > 0 && codes.every(code => code === codes[0]) ? codes[0] : null;
+}
+
+/**
+ * Posts one recorded entry group to the admin-actions feed. The payload is
+ * built from attribution and ids only: the entry's `message` and `metadata`
+ * are operator or customer text and never leave the audit stream.
+ */
+function emitAdminActionsFeed(
+  ctx: AdminActionContext,
+  attribution: AdminActionEventAttribution,
+  entries: readonly AdminActionEntry[],
+  persisted: boolean
+): void {
+  const [first] = entries;
+  const firstType = first.target?.type ?? null;
+  const sharedType = entries.every(entry => (entry.target?.type ?? null) === firstType);
+  const input: AdminActionsFeedInput = {
+    actor: {
+      id: attribution.kiloUserId,
+      tier: attribution.adminTier,
+      authVia: attribution.authVia,
+      tokenSource: attribution.tokenSource,
+    },
+    action: first.action,
+    outcome: first.outcome ?? 'success',
+    errorCode: feedErrorCode(entries),
+    targetType: sharedType ? firstType : null,
+    targetIds: entries.map(entry => entry.target?.id ?? null),
+    persisted,
+    sourceIp: attribution.ip,
+    networkDecision: ctx.networkDecision ?? null,
+    stepUp: feedStepUp(ctx),
+    route: attribution.route,
+  };
+  queueAdminActionsFeed(adminActionsFeedPayload(input));
 }
 
 function entryEvent(

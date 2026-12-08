@@ -1,0 +1,273 @@
+import { describe, expect, it } from 'vitest';
+import type { Env } from '../src/env';
+import {
+  INFISICAL_AUDIT_EXPORT_PREFIXES,
+  runInfisicalAuditExport,
+} from '../src/infisical-audit-export';
+import { getRegistryDOStub } from '../src/dos/RegistryDO';
+import {
+  INFISICAL_AUDIT_TOKEN_SECRET,
+  infisicalAuditEvent,
+  infisicalJsonl,
+  sanitizeInfisicalAuditLog,
+} from '../src/relay/infisical-audit';
+import { env, listObjectKeys } from './helpers';
+
+const AXIOM_URL = 'https://axiom.test/';
+const INFISICAL_URL = 'https://infisical.test/api/v1/organization/audit-logs';
+
+const LOG_A = '11111111-1111-4111-8111-111111111111';
+const LOG_B = '22222222-2222-4222-8222-222222222222';
+
+function rawLog(id: string, createdAt: string, overrides: Record<string, unknown> = {}) {
+  return {
+    id,
+    ipAddress: '203.0.113.9',
+    userAgent: 'Mozilla/5.0 raw-agent-string',
+    userAgentType: 'web',
+    expiresAt: '2027-01-01T00:00:00.000Z',
+    createdAt,
+    updatedAt: createdAt,
+    orgId: '00000000-0000-4000-8000-000000000001',
+    projectId: 'project-1',
+    projectName: 'Kilo',
+    event: {
+      type: 'get-secret',
+      class: 'data-access',
+      metadata: {
+        environment: 'prod',
+        secretPath: '/db',
+        secretKey: 'DATABASE_URL',
+        secretVersion: 3,
+        value: 'super-secret-value',
+      },
+    },
+    actor: {
+      type: 'user',
+      metadata: {
+        userId: 'user-1',
+        email: 'person@example.com',
+        username: 'person',
+        permission: { roles: ['admin'] },
+      },
+    },
+    ...overrides,
+  };
+}
+
+function testEnv(secrets: Record<string, string> = {}): Env {
+  return {
+    ...env,
+    AUDIT_RELAY_LOCAL_SECRETS: JSON.stringify({
+      AUDIT_RELAY_AXIOM_TOKEN: 'test-axiom-token',
+      ...secrets,
+    }),
+  };
+}
+
+/** Infisical + Axiom sink; `logs` answers every window, Axiom accepts unless `axiomFails`. */
+function sink(logs: unknown[], options: { axiomFails?: boolean } = {}) {
+  const requests: string[] = [];
+  const impl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = input instanceof Request ? input.url : String(input);
+    requests.push(url);
+    if (url.startsWith(AXIOM_URL)) {
+      if (options.axiomFails) return new Response('down', { status: 503 });
+      const body = JSON.parse(String(init?.body ?? '[]')) as unknown[];
+      return Response.json({ ingested: body.length, failed: 0 });
+    }
+    if (!url.startsWith(INFISICAL_URL)) return new Response('unexpected', { status: 500 });
+    return Response.json({ auditLogs: logs });
+  };
+  return { impl, requests };
+}
+
+async function resetCursor(): Promise<void> {
+  await getRegistryDOStub(env).writeInfisicalAuditCursor({
+    hourlyThrough: null,
+    dailyThrough: null,
+  });
+}
+
+const TOKEN = { [INFISICAL_AUDIT_TOKEN_SECRET]: 'read-only-token' };
+
+describe('sanitizeInfisicalAuditLog', () => {
+  it('keeps operational identifiers and drops raw PII and arbitrary metadata', () => {
+    const sanitized = sanitizeInfisicalAuditLog(
+      rawLog(LOG_A, '2026-12-08T09:10:00.000Z')
+    );
+    expect(sanitized).toMatchObject({
+      id: LOG_A,
+      eventType: 'get-secret',
+      eventClass: 'data-access',
+      actorType: 'user',
+      actorId: 'user-1',
+      environment: 'prod',
+      secretPath: '/db',
+      secretKey: 'DATABASE_URL',
+      secretVersion: 3,
+    });
+    const posted = JSON.stringify(sanitized);
+    expect(posted).not.toContain('person@example.com');
+    expect(posted).not.toContain('raw-agent-string');
+    expect(posted).not.toContain('super-secret-value');
+    expect(posted).not.toContain('admin');
+  });
+
+  it('produces a CloudEvents envelope with the Infisical id and a failure outcome', () => {
+    const sanitized = sanitizeInfisicalAuditLog(
+      rawLog(LOG_B, '2026-12-08T09:10:00.000Z', {
+        event: { type: 'login-identity-universal-auth-failed', class: 'authentication' },
+      })
+    );
+    if (sanitized === null) throw new Error('expected a sanitized log');
+    const event = infisicalAuditEvent(sanitized, 'production');
+    expect(event).toMatchObject({
+      id: LOG_B,
+      source: 'kilo:infisical-audit:production',
+      type: 'ai.kilo.infisical.audit_log',
+      time: '2026-12-08T09:10:00.000Z',
+      data: { outcome: 'failure', actor: { kind: 'user', id: 'user-1' } },
+    });
+  });
+
+  it('writes one JSONL line per distinct id', () => {
+    const first = sanitizeInfisicalAuditLog(rawLog(LOG_A, '2026-12-08T09:10:00.000Z'));
+    const duplicate = sanitizeInfisicalAuditLog(rawLog(LOG_A, '2026-12-08T09:10:00.000Z'));
+    if (first === null || duplicate === null) throw new Error('expected sanitized logs');
+    const jsonl = infisicalJsonl([first, duplicate]);
+    expect(jsonl.trim().split('\n')).toHaveLength(1);
+  });
+});
+
+describe('runInfisicalAuditExport', () => {
+  it('is a clean no-op while the read-only token is unprovisioned', async () => {
+    await resetCursor();
+    const mock = sink([]);
+    const result = await runInfisicalAuditExport(
+      testEnv({}),
+      new Date('2026-12-08T10:10:00.000Z'),
+      mock.impl
+    );
+    expect(result).toEqual({ status: 'skipped', reason: 'missing' });
+    expect(mock.requests).toEqual([]);
+  });
+
+  it('archives the previous hour and day, then advances its checkpoint', async () => {
+    await resetCursor();
+    const mock = sink([rawLog(LOG_A, '2026-12-08T09:10:00.000Z')]);
+    const result = await runInfisicalAuditExport(
+      testEnv(TOKEN),
+      new Date('2026-12-08T10:10:00.000Z'),
+      mock.impl
+    );
+    expect(result).toMatchObject({ status: 'ok', hours: 1, days: 1 });
+
+    const hourlyRequest = mock.requests.find(
+      url => url.includes('startDate=2026-12-08T09%3A00%3A00.000Z')
+    );
+    expect(hourlyRequest).toBeDefined();
+    expect(hourlyRequest).toContain('endDate=2026-12-08T09%3A59%3A59.999Z');
+    expect(hourlyRequest).toContain('limit=1000');
+    expect(hourlyRequest).toContain('offset=0');
+    expect(
+      mock.requests.some(url => url.includes('startDate=2026-12-07T00%3A00%3A00.000Z'))
+    ).toBe(true);
+
+    const hourly = await listObjectKeys(INFISICAL_AUDIT_EXPORT_PREFIXES.hourly);
+    const daily = await listObjectKeys(INFISICAL_AUDIT_EXPORT_PREFIXES.daily);
+    expect(hourly).toHaveLength(1);
+    expect(hourly[0]).toMatch(/^infisical-audit\/hourly\/2026-12-08T09-[0-9a-f]{64}\.jsonl\.gz$/);
+    expect(daily).toHaveLength(1);
+    expect(daily[0]).toMatch(/^infisical-audit\/daily\/2026-12-07-[0-9a-f]{64}\.jsonl\.gz$/);
+
+    const object = await env.AUDIT_ARCHIVE.get(hourly[0]);
+    if (object === null) throw new Error('missing hourly archive');
+    const text = await new Response(object.body.pipeThrough(new DecompressionStream('gzip'))).text();
+    expect(text).toContain(LOG_A);
+    expect(text).not.toContain('person@example.com');
+    expect(text).not.toContain('raw-agent-string');
+    expect(text).not.toContain('super-secret-value');
+
+    // Axiom received the sanitized CloudEvents envelope, once per exported window.
+    expect(mock.requests.filter(url => url.startsWith(AXIOM_URL)).length).toBeGreaterThan(0);
+
+    // The checkpoint moved, so an immediate rerun has nothing to export.
+    const again = await runInfisicalAuditExport(
+      testEnv(TOKEN),
+      new Date('2026-12-08T10:10:00.000Z'),
+      mock.impl
+    );
+    expect(again).toMatchObject({ status: 'ok', hours: 0, days: 0 });
+    expect(await listObjectKeys(INFISICAL_AUDIT_EXPORT_PREFIXES.hourly)).toHaveLength(1);
+  });
+
+  it('keeps the checkpoint when Axiom fails, and the retry writes nothing new to R2', async () => {
+    await resetCursor();
+    const logs = [rawLog(LOG_B, '2026-12-08T11:10:00.000Z')];
+    const failing = sink(logs, { axiomFails: true });
+    const failed = await runInfisicalAuditExport(
+      testEnv(TOKEN),
+      new Date('2026-12-08T12:10:00.000Z'),
+      failing.impl
+    );
+    expect(failed).toMatchObject({ status: 'failed' });
+    const stored = await getRegistryDOStub(env).readInfisicalAuditCursor();
+    expect(stored.hourlyThrough).toBeNull();
+
+    const healthy = sink(logs);
+    const retried = await runInfisicalAuditExport(
+      testEnv(TOKEN),
+      new Date('2026-12-08T12:10:00.000Z'),
+      healthy.impl
+    );
+    expect(retried).toMatchObject({ status: 'ok', hours: 1 });
+    const after = await getRegistryDOStub(env).readInfisicalAuditCursor();
+    expect(after.hourlyThrough).toBe('2026-12-08T11:00:00.000Z');
+    // The R2 write is content-addressed, so the retry found the same object.
+    const hourly = await listObjectKeys(INFISICAL_AUDIT_EXPORT_PREFIXES.hourly);
+    expect(hourly.filter(key => key.includes('2026-12-08T11'))).toHaveLength(1);
+  });
+
+  it('does nothing while the exporter is disabled', async () => {
+    const mock = sink([]);
+    const result = await runInfisicalAuditExport(
+      { ...testEnv(TOKEN), INFISICAL_AUDIT_EXPORT_ENABLED: 'false' },
+      new Date('2026-12-08T10:10:00.000Z'),
+      mock.impl
+    );
+    expect(result).toEqual({ status: 'skipped', reason: 'disabled' });
+    expect(mock.requests).toEqual([]);
+  });
+
+  it('pages a window until the last short page', async () => {
+    await resetCursor();
+    const fullPage = Array.from({ length: 1000 }, (_, index) =>
+      rawLog(
+        `33333333-3333-4333-8333-${String(index).padStart(12, '0')}`,
+        '2026-12-08T13:10:00.000Z'
+      )
+    );
+    const pages: Record<string, unknown[]> = { '0': fullPage, '1000': [rawLog(LOG_A, '2026-12-08T13:11:00.000Z')] };
+    const impl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.hostname === 'axiom.test') {
+        const body = JSON.parse(String(init?.body ?? '[]')) as unknown[];
+        return Response.json({ ingested: body.length, failed: 0 });
+      }
+      const offset = url.searchParams.get('offset') ?? '0';
+      return Response.json({ auditLogs: pages[offset] ?? [] });
+    };
+    const result = await runInfisicalAuditExport(
+      testEnv(TOKEN),
+      new Date('2026-12-08T14:10:00.000Z'),
+      impl
+    );
+    expect(result).toMatchObject({ status: 'ok', hours: 1 });
+    const hourly = await listObjectKeys(INFISICAL_AUDIT_EXPORT_PREFIXES.hourly);
+    const object = await env.AUDIT_ARCHIVE.get(hourly.find(key => key.includes('13')) ?? '');
+    if (object === null) throw new Error('missing paged archive');
+    const text = await new Response(object.body.pipeThrough(new DecompressionStream('gzip'))).text();
+    expect(text.trim().split('\n')).toHaveLength(1001);
+  });
+});

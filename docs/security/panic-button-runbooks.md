@@ -1,0 +1,383 @@
+# Panic-button runbooks
+
+Four kill switches for the incidents that must not wait for a design discussion. Every command is
+copy-paste ready; values are environment variables or the incident's own record, never a literal
+secret, account id, email address or IP address. Run each step in order and paste the commands and
+their output into the incident record.
+
+**Before any runbook:** open the incident record, name the incident commander, and post the start
+in `#security-incidents`. Every runbook below is either reversible (a deployment or route can be
+restored) or marked irreversible. Do not skip the verification step: a kill switch that silently
+did nothing is worse than no kill switch.
+
+| Runbook | Use when | Reversible |
+|---|---|---|
+| 1. Signing-key emergency revocation | An STS or UTS token-signing key may be compromised | Yes (new keys mint automatically) |
+| 2. Developer/admin laptop purge | A laptop with a privileged session is lost, stolen or suspected compromised | No (sessions are gone) |
+| 3. Tier-0 secret compromise | `NEXTAUTH_SECRET`, `CLOUDFLARE_MINTING_TOKEN`, `KILOCODE_MAINTAINER_APP_PRIVATE_KEY` or a Postgres DSN leaked | No (old values stay dead) |
+| 4. Workload containment | A deployed Worker or Vercel deployment is serving attacker-controlled behaviour | Yes (previous version is restored) |
+
+---
+
+## 1. Signing-key emergency revocation
+
+Tokens are expiry-bound: verifiers do no per-token revocation lookup. Removing the `kid` is the
+only recall. STS service tokens (issuer `sts.kiloapps.io`) and UTS access tokens
+(issuer `uts.kiloapps.io`) have separate key rings and separate switches.
+
+### 1a. STS service-token `kid`
+
+1. Read the exposed `kid` from the token header, or list the served keys:
+
+   ```sh
+   curl -fsS https://sts.kiloapps.io/.well-known/jwks.json | jq -r '.keys[].kid'
+   ```
+
+2. Add the `kid` to the production `TOKEN_SIGNING_KIDS_REVOKED` comma list in
+   `services/sts/wrangler.jsonc` (top level is production; the `staging` env block is separate).
+   Keep every existing entry. Open a PR titled `fix(sts): revoke signing kid <kid>` and merge to
+   `main`; `deploy-workers.yml` deploys STS and the key-set object rebuilds for the new list.
+3. Verify the key is gone and a new one is signing:
+
+   ```sh
+   curl -fsS https://sts.kiloapps.io/.well-known/jwks.json | jq -r '.keys[].kid'
+   # The revoked kid is absent, and a fresh token's header names another kid.
+   ```
+
+4. Confirm the audit trail: in Axiom `kilo-audit`, query `ai.kilo.sts.token_key.revoked` for the
+   `kid`. If the current key was revoked, the signer also replaced its `next` key; both removals
+   are in the event.
+5. If the compromised key was the workload's own credential, also remove the workload's policy
+   grant (`services/sts/policy/<workload>.yaml`) in the same or a follow-up PR.
+
+Worst-case acceptance window: a verifier holds a removed key for at most 5 minutes, and a token
+signed just before removal lives at most its remaining lifetime (up to 300 seconds). Treat the key
+as unsafe for 10 minutes after the deploy.
+
+### 1b. UTS access-token `kid`
+
+The operator route is `POST /internal/keys/revoke-kid` on `uts.kiloapps.io`. It removes the key
+from its signer object at once, writes the revocation-feed entry (`revokeUntil`), audits the
+removal, and alerts. It accepts a public `kid` only, and the caller must hold the staff scope
+`uts:keys.revoke-kid` (audience `uts`), which is minted after a passkey step-up and held only by a
+browser session of the admin console. No static secret can call it.
+
+1. Mint the staff token from the admin console: open the UTS account page, complete the passkey
+   step-up, and copy the short-lived token (scope `uts:keys.revoke-kid`). Do not paste it into the
+   incident record.
+2. Read the exposed `kid` from the token header, or from the feed Worker's key set:
+
+   ```sh
+   curl -fsS https://uts.kiloapps.io/.well-known/jwks.json | jq -r '.keys[].kid'
+   ```
+
+3. Remove the current key, then the next key if signer storage is exposed. Remove the next key
+   **first** and the current key second, and wait 5 minutes 17 seconds between the two calls.
+
+   ```sh
+   curl -fsS -X POST https://uts.kiloapps.io/internal/keys/revoke-kid \
+     -H "Authorization: Bearer $UTS_STAFF_TOKEN" \
+     -H 'content-type: application/json' \
+     -d "{\"kid\":\"$KID\"}"
+   ```
+
+   A `200` names the `kid`, its signer and `revokeUntil` (epoch milliseconds). Repeat for the
+   second `kid` only after the feed lists the signer's new next `kid`.
+4. Verify: the `kid` is absent from the key set, and in Axiom the `uts` stream carries the
+   `kid`-kind revocation entry. A token signed by the removed key is rejected within the feed's
+   head age (60 seconds in production).
+
+### If a runbook step fails
+
+Do not retry blindly. Capture the command's exit code and the route's response code in the
+incident record, then escalate to the on-call platform engineer. A failed removal is not a
+reason to leave the key live: revoke the workload grant (STS) or end the account sessions (UTS)
+as the next-best containment while the key removal is fixed.
+
+---
+
+## 2. Compromised developer/admin laptop: full session purge
+
+Order matters: revoke the strongest credential first, then the sessions that could re-mint it.
+Run every provider, not just the one you believe was used.
+
+### 2a. Google Workspace (identity root)
+
+1. Suspend the account (this blocks new sign-ins and Google OAuth):
+
+   ```sh
+   # Admin console: Directory > Users > $USER > More options > Suspend user
+   ```
+
+2. Sign the account out of every device:
+
+   ```sh
+   # Admin console: Directory > Users > $USER > Security > Sign out of all sessions
+   ```
+
+3. Revoke every third-party OAuth grant the account holds:
+
+   ```sh
+   # Admin console: Security > API controls > App access control > $USER > revoke all
+   ```
+
+4. Record the suspension time. Any Google-issued credential minted before it is treated as
+   exposed until it expires or is rotated.
+
+### 2b. Infisical EU (secret custody)
+
+1. Remove the account from the organization:
+   `Organization > Members > $USER > Remove`.
+2. Revoke the account's sessions and identity tokens: `Organization > Settings > Sessions` (or ask
+   the account owner to sign out everywhere), then `Organization > Access > Identities` and delete
+   any identity the account created.
+3. Rotate every secret the account could read since its last known-good sign-in. The STS bundle
+   policies (`services/sts/policy/*.yaml`) name the readers; rotate in Infisical and let the
+   refresher publish (at most 10 minutes), then verify the consuming Worker on Axiom.
+4. Confirm no `/ci/minting` secret was read by the account: the folder grant is limited to the
+   minting identity, and a read would appear in the Infisical audit log. The scheduled exporter
+   (IMP-04) archives that log to R2 and forwards it to `kilo-audit`.
+
+### 2c. GitHub
+
+Use an organization owner token; never a personal token from the compromised laptop.
+
+```sh
+gh api -X DELETE "/orgs/Kilo-Org/members/$GITHUB_USER"
+gh api -X PUT "/orgs/Kilo-Org/blocked/$GITHUB_USER"
+```
+
+Then, as the organization owner, remove the account's SSH keys and personal access tokens via
+`Settings > Sessions` for the account (GitHub does not allow an admin to revoke another user's
+PATs), and revoke any GitHub App installation token the account could mint through STS by
+rotating the App key (runbook 3c). Confirm the account is not a member of any team that holds
+`actions: write`, `contents: write` or environment approval rights.
+
+### 2d. Cloudflare
+
+1. Remove the member:
+
+   ```sh
+   curl -fsS -X DELETE \
+     "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/members/$CF_MEMBER_ID" \
+     -H "Authorization: Bearer $CF_OPERATOR_TOKEN"
+   ```
+
+2. Revoke every API token the account created. List account tokens with
+   `GET /accounts/$CF_ACCOUNT_ID/tokens` and delete each one whose `created_by` / name belongs to
+   the account:
+
+   ```sh
+   curl -fsS -X DELETE \
+     "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/tokens/$CF_TOKEN_ID" \
+     -H "Authorization: Bearer $CF_OPERATOR_TOKEN"
+   ```
+
+3. Roll the account's Global API Key and the member's user API keys from the dashboard
+   (`My Profile > API Tokens`), and end all dashboard sessions for the member.
+4. Check Workers, routes, DNS and Access applications for changes the account made during the
+   exposure window (Cloudflare audit log, `kilo-audit` if Logpush is configured).
+
+### 2e. Vercel
+
+1. Remove the member from the team: `Team Settings > Members > $USER > Remove`.
+2. Revoke the member's tokens: `Account Settings > Tokens > revoke all`, including any token that
+   was used from the laptop.
+3. Review `Deployments` and `Project Settings > Environment Variables` for changes in the exposure
+   window. Rotate any secret value the member could read, then redeploy.
+
+### 2f. Supabase
+
+1. Remove the member from the organization and every project.
+2. Reset the database password (`Project Settings > Database > Reset database password`) and
+   update Infisical `/shared/POSTGRES_URL` and the read-replica URLs. Follow runbook 3d.
+3. Revoke the member's personal access tokens and rotate `SUPABASE_SERVICE_ROLE_KEY` if the member
+   could read it.
+
+### 2g. Close
+
+The laptop purge is complete only when every provider above reports the account removed or every
+session revoked, and each rotated secret has propagated. Attach the provider responses and the
+Axiom timestamps to the incident record. The laptop is not returned to service until it is wiped.
+
+---
+
+## 3. Tier-0 secret compromise
+
+Rotate in this order for each secret: **new value live → consumers verified → old value revoked.**
+Never delete the old value first: that is a self-inflicted outage. Record the propagation window
+in the incident.
+
+### 3a. `NEXTAUTH_SECRET` (session signing)
+
+Blast radius: every NextAuth session cookie minted by `apps/web`. Rotating it signs every user out.
+That is expected and acceptable during a compromise.
+
+1. Generate a new value:
+
+   ```sh
+   openssl rand -base64 48
+   ```
+
+2. Write it to Infisical EU `/shared/NEXTAUTH_SECRET` (production project, production
+   environment). Keep the old value in a temporary `NEXTAUTH_SECRET_PREVIOUS` entry only if a
+   staged rollback is required; delete that entry at close.
+3. Wait for the STS refresher: the `*/5` cron and the deploy webhook publish within 10 minutes.
+   `web` revalidates its bundle with `If-None-Match`; a bundle older than 8 minutes is served
+   marked stale, so a 10-minute wait covers every isolate.
+4. Verify: a fresh sign-in sets a cookie with a new signature; an old cookie is rejected with a
+   redirect to sign-in. No 500s appear on `/api/auth/*` in Axiom.
+5. Revoke the old value from Infisical (it is now unused). Rotate `CRON_SECRET` and
+   `INTERNAL_API_SECRET` too if the same exposure could read them.
+
+### 3b. `CLOUDFLARE_MINTING_TOKEN` (CI deploy-token minting)
+
+Blast radius: the account-scoped token `DeployTokenDO` uses to create per-job Cloudflare deploy
+tokens. It is stored only in `/ci/minting`, readable only by the `minting` identity.
+
+1. Create a replacement Cloudflare API token with the account permissions the deploy-token object
+   needs (Account API Tokens Write; Workers Scripts Write, Workers Containers Write, Workers
+   Routes Write on the deploy zones). Use the narrowest scope that still mints the CI grants.
+2. Write it to Infisical EU `/ci/minting/CLOUDFLARE_MINTING_TOKEN`.
+3. `DeployTokenDO` caches the value in memory for 4 minutes and evicts it on a 401/403. Wait 4
+   minutes; no Worker deploy is required.
+4. Verify with one CI deploy job: the job receives a token and the mint succeeds
+   (`deploy_token.minted` in `kilo-audit`; a `deploy_token.denied` with `minting_credential` means
+   the old value is still cached).
+5. Revoke the old Cloudflare token in the dashboard (`Manage Account > Account API Tokens`) and
+   confirm a second deploy still mints.
+
+### 3c. `KILOCODE_MAINTAINER_APP_PRIVATE_KEY` (GitHub App)
+
+Blast radius: minting installation tokens for the Kilo Maintainer App against
+`Kilo-Org/kilocode`, `Kilo-Org/cloud`, `Kilo-Org/kilo-marketplace`, `Kilo-Org/kilocode-legacy`.
+
+1. GitHub App settings (`Kilo Maintainer`) → `Private keys` → `Generate a private key`. Download
+   the PEM once.
+2. Write it to Infisical EU `/ci/minting/KILOCODE_MAINTAINER_APP_PRIVATE_KEY` (and
+   `/shared/KILOCODE_MAINTAINER_APP_KEY` only while a legacy caller still reads it).
+3. Wait for the STS bundle (≤10 minutes) and for `GithubAppTokenDO` to re-read on its next mint.
+4. Verify: `POST https://sts.kiloapps.io/v1/ci/github-app-token` with a granted workflow returns
+   an installation token, and `ai.kilo.sts.github_app_token.minted` appears in `kilo-audit`.
+5. Delete the old private key in GitHub App settings. Delete the old `/shared` copy if it is no
+   longer granted by any policy.
+6. If the key leaked with repository scope, also review the App's installation repositories and
+   permissions, and check the GitHub audit log for installation-token minting in the exposure
+   window.
+
+### 3d. Postgres DSNs (`POSTGRES_URL`, read replicas)
+
+Blast radius: every `apps/web` query, the operator scripts, and any Worker reading a DSN through
+STS. Read replicas have their own credentials.
+
+1. Reset the primary password in Supabase (`Project Settings > Database > Reset database password`).
+   Save it directly into Infisical; never into a shell history or the incident record.
+2. Update Infisical EU `/shared/POSTGRES_URL`. Do the same for `POSTGRES_REPLICA_US_URL`,
+   `POSTGRES_REPLICA_EU_URL` and `POSTGRES_REPLICA_EU_URL_2` only if their passwords changed.
+3. Wait ≤10 minutes for the STS bundle, then redeploy `apps/web` if an isolate keeps a pooled
+   connection with the old password (Vercel's function instances are replaced on deploy; use
+   `redeploy-web.yml` if a stale instance keeps failing).
+4. End the old sessions and confirm the old password no longer authenticates:
+
+   ```sh
+   # As the database admin, after the new password is live:
+   psql "$NEW_POSTGRES_URL" -c \
+     "select pg_terminate_backend(pid) from pg_stat_activity where usename = current_user and pid <> pg_backend_pid();"
+   ```
+
+5. Verify: `/api/health` (or the app's health route) is green, no `password authentication failed`
+   in Axiom, and the prod-operator dry run obtains a lease.
+6. If the leak included the read replica, rotate `kilo_lease_replica_admin` from the Supabase SQL
+   editor and update its dynamic secret configuration; the replica sweeper picks it up on its next
+   run.
+
+---
+
+## 4. Workload containment kill switch
+
+Use this when a deployment is behaving maliciously or is actively exploited. Contain first,
+investigate second. Both platforms keep the previous known-good version addressable, so this is
+reversible.
+
+### 4a. Cloudflare Worker: roll back the version
+
+The supported path is the **Deploy a pinned Cloudflare Worker version** workflow: it takes an
+existing version id, records the reason in Cloudflare, and verifies 100% traffic on that version.
+Only the named incident operators may dispatch it.
+
+```sh
+gh workflow run worker-version-deploy.yml \
+  -f worker="$WORKER" \
+  -f version_id="$VERSION_ID" \
+  -f reason="incident: $INCIDENT_ID containment"
+```
+
+List candidate versions (the version serving before the incident is the one to pin):
+
+```sh
+npx wrangler versions list --name "$WORKER" --json | jq -r '.[] | [.id, .metadata.created_on] | @tsv'
+```
+
+If no safe version exists, pause the route instead of leaving the bad code serving:
+
+1. Record the route's pattern (the incident record must keep it verbatim):
+
+   ```sh
+   curl -fsS "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/workers/routes" \
+     -H "Authorization: Bearer $CF_OPERATOR_TOKEN" | jq -r '.result[] | [.id, .pattern] | @tsv'
+   ```
+
+2. Delete the route (traffic stops at the edge):
+
+   ```sh
+   curl -fsS -X DELETE \
+     "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/workers/routes/$ROUTE_ID" \
+     -H "Authorization: Bearer $CF_OPERATOR_TOKEN"
+   ```
+
+3. Restore after containment by re-creating the route with the recorded pattern:
+
+   ```sh
+   curl -fsS -X POST \
+     "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/workers/routes" \
+     -H "Authorization: Bearer $CF_OPERATOR_TOKEN" \
+     -H 'content-type: application/json' \
+     -d "{\"pattern\":\"$ROUTE_PATTERN\",\"script\":\"$WORKER\"}"
+   ```
+
+4. Verify with `curl -fsS -o /dev/null -w '%{http_code}\n' "https://$HOST/"` and the Worker's
+   Axiom stream. A rolled-back Worker keeps its Durable Object state: do not assume the bad code
+   did not write state; review the object's audit stream before restoring traffic.
+
+### 4b. Vercel: abort the current production release
+
+`rr abort` is the operator alias for the same rollback as `vercel rollback`: it promotes the last
+known-good production deployment and leaves the bad one addressable for forensics. If the alias is
+not on the incident machine, use the CLI directly.
+
+```sh
+# VERCEL_TOKEN is the operator's short-lived token; never a project deploy token.
+vercel rollback "$PREVIOUS_DEPLOYMENT_URL" --yes --token "$VERCEL_TOKEN"
+```
+
+Or, without the CLI: Vercel dashboard → the project → `Deployments` → the last known-good
+production deployment → `⋯` → `Promote to Production`.
+
+Verify:
+
+```sh
+vercel inspect "$PREVIOUS_DEPLOYMENT_URL" --token "$VERCEL_TOKEN" | grep -E 'status|url'
+```
+
+The promoted deployment must show `Ready` and serve the expected commit. Then remove the bad
+deployment's environment-variable changes, and rotate any secret the bad deployment read. If the
+bad deployment is still building, cancel it in the dashboard before promoting.
+
+### 4c. After containment
+
+1. Preserve evidence: Worker version id, deployment URL, build logs, and the Axiom window.
+2. Rotate every secret the contained deployment could read (runbook 3).
+3. Do not re-deploy the bad commit. Fix forward on a branch, verify in staging, and ship through
+   the normal gate.
+4. Post the containment time, the version/deployment restored, and the evidence links in the
+   incident record and `#kilo-admin-actions-feed`.

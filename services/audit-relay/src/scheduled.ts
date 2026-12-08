@@ -1,5 +1,6 @@
 import { getVerifierCoordinatorStub, getVerifierDOStub } from './dos/VerifierDO';
 import type { Env } from './env';
+import { runInfisicalAuditExport } from './infisical-audit-export';
 import { ARCHIVE_PREFIX } from './relay/archive';
 import { errorName } from './relay/error-name';
 
@@ -7,8 +8,18 @@ const STREAMS_PER_PAGE = 128;
 const MAX_PAGES = 8;
 const CONCURRENT_STREAMS = 8;
 
+/** The Infisical audit export runs after the hour has closed, between hole sweeps. */
+export const INFISICAL_AUDIT_CRON = '10 * * * *';
+
 /** Only the hourly cron scans. Queue deliveries do not register streams or inspect their order. */
 export async function handleScheduled(controller: ScheduledController, env: Env): Promise<void> {
+  if (controller.cron === INFISICAL_AUDIT_CRON) {
+    const result = await runInfisicalAuditExport(env);
+    // A failed run is marked failed so the Cloudflare alert and Axiom monitor see it;
+    // the checkpoint did not advance, and the next run retries the same window.
+    if (result.status === 'failed') throw new Error(`infisical_audit_export_failed:${result.detail}`);
+    return;
+  }
   if (controller.cron !== '0 * * * *') return;
   let cursor = await getVerifierCoordinatorStub(env).readSweepCursor();
   let checked = 0;

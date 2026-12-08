@@ -42,6 +42,11 @@
     "AXIOM_URL": "https://api.axiom.co",
     "AUDIT_ENVIRONMENT": "production",
     "CREDENTIAL_ISSUANCE_RECEIPTS": "false",
+    // The Infisical EU organization audit log exporter (IMP-04). The read-only token
+    // `INFISICAL_EU_AUDIT_READ_TOKEN` arrives through STS; until it is provisioned the
+    // scheduled run logs a skip and writes nothing.
+    "INFISICAL_AUDIT_URL": "https://eu.infisical.com",
+    "INFISICAL_AUDIT_EXPORT_ENABLED": "true",
     // Pre-cutover bundle sequences were never archived by the legacy ordered consumer. The hole
     // check's last missing sequence is 50,913 for event-service and 56,447 for notifications
     // (observed 2026-11-30); direct coverage resumes immediately above each. A floor only ever
@@ -123,7 +128,7 @@
     },
   ],
   "triggers": {
-    "crons": ["0 * * * *"],
+    "crons": ["0 * * * *", "10 * * * *"],
   },
   "env": {
     // Deploy with: wrangler deploy --env staging
@@ -145,6 +150,8 @@
         "AXIOM_URL": "https://api.axiom.co",
         "AUDIT_ENVIRONMENT": "staging",
         "CREDENTIAL_ISSUANCE_RECEIPTS": "false",
+        "INFISICAL_AUDIT_URL": "https://eu.infisical.com",
+        "INFISICAL_AUDIT_EXPORT_ENABLED": "true",
       },
       "queues": {
         "consumers": [
@@ -205,7 +212,7 @@
         },
       ],
       "triggers": {
-        "crons": ["0 * * * *"],
+        "crons": ["0 * * * *", "10 * * * *"],
       },
     },
     // Local development only (`wrangler dev --env local`); no deploy workflow targets this name.
@@ -223,6 +230,8 @@
         "AXIOM_URL": "https://api.axiom.co",
         "AUDIT_ENVIRONMENT": "local",
         "CREDENTIAL_ISSUANCE_RECEIPTS": "false",
+        "INFISICAL_AUDIT_URL": "https://eu.infisical.com",
+        "INFISICAL_AUDIT_EXPORT_ENABLED": "false",
       },
       "queues": {
         "producers": [

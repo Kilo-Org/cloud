@@ -96,6 +96,47 @@ and reads the canonical paging name. Current releases do not use a selector. Do 
 older version that reads the staging-only paging name. This does not replace the archive and
 custody constraints above.
 
+## Infisical EU audit export (IMP-04)
+
+The `10 * * * *` cron exports the EU Infisical organization audit log into the same WORM bucket and
+the `kilo-audit` dataset. It is off until the read-only token exists:
+
+1. In the EU Infisical project create an organization-scoped, read-only token with access to
+   **Audit Logs** only. Do not grant secret or config reads.
+2. Store it as `INFISICAL_EU_AUDIT_READ_TOKEN` in the environment's `/workloads/audit-relay`
+   path. The policy `services/sts/policy/audit-relay.yaml` grants the name; while the value is
+   absent the scheduled run logs `infisical_audit.export_skipped` and writes nothing.
+3. Confirm the bucket-lock rule covers the `infisical-audit/` prefix before enabling the
+   exporter. The production bucket lock is bucket-wide today; if it is ever narrowed to
+   `streams/` and `dead-letter/`, add `infisical-audit/` to the rule in the same change.
+4. No deploy is needed after the value lands: the `*/5` refresher publishes it within 10 minutes
+   and the next `10 * * * *` run starts exporting.
+
+Each run writes the previous complete UTC hour and the previous UTC day (plus bounded catch-up
+for runs it missed) as `infisical-audit/hourly/<YYYY-MM-DDTHH>-<sha256>.jsonl.gz` and
+`infisical-audit/daily/<YYYY-MM-DD>-<sha256>.jsonl.gz`. The key carries the SHA-256 of the JSONL
+body and the write is create-only, so a retry writes nothing and can never rewrite an object. The
+checkpoint lives in the `AUDIT_REGISTRY` Durable Object and advances only after both the R2 write
+and the Axiom receipt; a failed Axiom post retries the same window on the next run.
+
+The archives strip the raw user agent, actor email, username and permission blocks, expiry
+fields, and every event-metadata field except `environment`, `secretPath`, `secretKey` and
+`secretVersion`. Axiom receives the sanitized events as CloudEvents/OCSF envelopes whose `id` is
+the Infisical log id, so a retried window dedupes at query time.
+
+Rollback and pause: set `INFISICAL_AUDIT_EXPORT_ENABLED` to `"false"` in the environment's `vars`
+and deploy. The cron stays registered and the run logs `infisical_audit.export_skipped`; no cursor
+moves, so re-enabling resumes from the same window.
+
+Verify after provisioning:
+
+```sh
+# Axiom: the last 2 hours of exported windows
+#   dataset kilo-audit, query: ['infisical_audit.window_exported']
+# R2 (dashboard or `wrangler r2 object list`):
+#   infisical-audit/hourly/ and infisical-audit/daily/ gain one new object per window
+```
+
 ## Configuration and local checks
 
 Production and staging bind separate queues, DLQs, log datasets and R2 buckets. STS supplies the ingest credential and the one on-call webhook; keep Worker traces disabled because tracing an outgoing webhook would record its secret URL. Do not send a test message to the live paging hook.

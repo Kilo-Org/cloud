@@ -3,13 +3,22 @@ import 'server-only';
 import { TRPCClientError } from '@trpc/client';
 import { TRPCError } from '@trpc/server';
 import { sessionReadUnavailableMessage } from '@kilocode/app-shared/cloud-agent-error';
+import {
+  SessionReadUnavailableError,
+  isSessionReadUnavailableError,
+} from '@kilocode/web-shared/lib/trpc/session-read-unavailable';
+
+const MAPPED_READ_UNAVAILABLE = Symbol.for('kilocode.session-read-unavailable.mapped');
 
 export function sessionReadUnavailableError(error: unknown): TRPCError | undefined {
   if (!(error instanceof TRPCClientError)) return undefined;
   const message = sessionReadUnavailableMessage(error);
-  return message === undefined
-    ? undefined
-    : new TRPCError({ code: 'SERVICE_UNAVAILABLE', message });
+  if (message === undefined) return undefined;
+  const mapped = new TRPCError({ code: 'SERVICE_UNAVAILABLE', message, cause: error });
+  // The router receives this wrapper in a different bundle from the read that
+  // produced it, so the marker is a global symbol, not module state.
+  Object.defineProperty(mapped, MAPPED_READ_UNAVAILABLE, { value: true });
+  return mapped;
 }
 
 /**
@@ -46,12 +55,28 @@ export function isSessionNotFoundError(err: unknown): boolean {
 
 const TRANSIENT_TRPC_CODES = new Set(['SERVICE_UNAVAILABLE', 'TIMEOUT']);
 const TRANSIENT_HTTP_STATUSES = new Set([503, 504]);
-const TRANSPORT_ERROR_NAMES = new Set([
+
+const TIMEOUT_ERROR_NAMES = new Set([
+  'TimeoutError',
+  'ConnectTimeoutError',
   'HeadersTimeoutError',
   'BodyTimeoutError',
-  'ConnectTimeoutError',
-  'AbortError',
-  'TimeoutError',
+]);
+const TRANSPORT_ERROR_NAMES = new Set([...TIMEOUT_ERROR_NAMES, 'AbortError']);
+
+/**
+ * Network codes that make one fetch failure transient. An allowlist keeps a
+ * certificate or configuration failure out of the retryable answer class: those
+ * answers keep their Sentry report.
+ */
+const TRANSIENT_NETWORK_CODES = new Set([
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'ETIMEDOUT',
+  'EPIPE',
+  'EAI_AGAIN',
+  'UND_ERR_SOCKET',
+  'UND_ERR_CLOSED',
 ]);
 
 function isTransportFailure(cause: unknown, depth = 0): boolean {
@@ -80,6 +105,108 @@ export function sessionTrpcErrorCode(err: unknown): string | undefined {
   return sessionTrpcErrorData(err)?.code;
 }
 
+/** Where one retryable session read failure is counted. */
+export type SessionReadFailureRecord = {
+  /** The procedure path from the context; never a query string or an input value. */
+  path: string | undefined;
+  /** `performance.now()` when the read started, so the line carries its own duration. */
+  startedAt: number;
+};
+
+/**
+ * The bounded class of a retryable session read answer. A worker answer, a
+ * transport deadline, another transient transport failure, and a transport
+ * failure that is not known to be transient (a certificate or configuration
+ * problem) are separate classes.
+ */
+type SessionReadCauseClass =
+  | 'transport_timeout'
+  | 'transport_failure'
+  | 'transport_unexpected'
+  | 'worker_unavailable';
+
+type SessionReadCause = {
+  causeClass: SessionReadCauseClass;
+  /** True when a retry may resolve the failure, so its report is expected noise. */
+  transient: boolean;
+};
+
+/**
+ * Classify one session read failure from the whole cause chain. The order is
+ * deliberate: a worker envelope outranks everything, and a timeout anywhere in
+ * the chain outranks the generic `fetch failed` wrapper that carries it. A
+ * transport failure that matches neither an abort nor a known transient network
+ * code is permanent, so its answer keeps its Sentry report.
+ */
+function sessionReadCause(error: unknown): SessionReadCause {
+  let workerEnvelope = false;
+  let timeout = false;
+  let abort = false;
+  let transientNetworkCode = false;
+
+  let current: unknown = error;
+  for (let depth = 0; depth <= 3; depth += 1) {
+    if (current instanceof TRPCClientError && sessionTrpcErrorData(current) !== undefined) {
+      workerEnvelope = true;
+    }
+    if (current instanceof Error) {
+      if (TIMEOUT_ERROR_NAMES.has(current.name)) timeout = true;
+      else if (current.name === 'AbortError') abort = true;
+    }
+    if (typeof current === 'object' && current !== null) {
+      const code = 'code' in current ? current.code : undefined;
+      if (typeof code === 'string' && TRANSIENT_NETWORK_CODES.has(code)) {
+        transientNetworkCode = true;
+      }
+    }
+    if (typeof current !== 'object' || current === null || !('cause' in current)) break;
+    current = current.cause;
+  }
+
+  if (workerEnvelope) return { causeClass: 'worker_unavailable', transient: true };
+  if (timeout) return { causeClass: 'transport_timeout', transient: true };
+  if (abort || transientNetworkCode) {
+    return { causeClass: 'transport_failure', transient: true };
+  }
+  return { causeClass: 'transport_unexpected', transient: false };
+}
+
+/**
+ * One line per retryable session read answer, including a transport failure
+ * that is not known to be transient and therefore still reports to Sentry. It
+ * carries the procedure path, the bounded cause class and the read's own
+ * elapsed time. No user, session, header or input value is read.
+ */
+function countSessionReadFailure(
+  record: SessionReadFailureRecord | undefined,
+  causeClass: SessionReadCauseClass
+): void {
+  if (record === undefined) return;
+  try {
+    console.log(
+      JSON.stringify({
+        type: 'session_read_unavailable',
+        path: record.path,
+        causeClass,
+        elapsedMs: Math.round(performance.now() - record.startedAt),
+      })
+    );
+  } catch {
+    // Logging must never throw into the request path.
+  }
+}
+
+/**
+ * A session read failure the Cloud Agent client already mapped to the worker's
+ * own retryable copy. It is the wrapper {@link sessionReadUnavailableError}
+ * returns, recognized by the marker it sets because the wrapper has no worker
+ * envelope left.
+ */
+function mappedReadUnavailable(error: unknown): TRPCError | undefined {
+  if (!(error instanceof TRPCError)) return undefined;
+  return MAPPED_READ_UNAVAILABLE in error ? error : undefined;
+}
+
 export type SessionReadErrorMessages = {
   /** The session has no state in the worker (a legacy session, or one that was removed). */
   notFound: string;
@@ -94,17 +221,37 @@ export type SessionReadErrorMessages = {
  * A session read shared by the CLI session and Cloud Agent routers uses this so
  * a worker that is down or missing the session answers with a code the client
  * already renders, instead of an opaque internal error.
+ *
+ * A failure a later retry may resolve maps to {@link SessionReadUnavailableError},
+ * which the server Sentry `beforeSend` drops. A transport failure that is not
+ * known to be transient answers the same retryable copy as a plain error, so
+ * its report stays visible. Every mapped answer writes one counted line when the
+ * caller passes the read's path and start time. Unclassified failures keep
+ * their own error, so a defect still reaches Sentry.
  */
 export function sessionReadTrpcError(
   error: unknown,
-  messages: SessionReadErrorMessages
+  messages: SessionReadErrorMessages,
+  record?: SessionReadFailureRecord
 ): TRPCError | undefined {
-  const unavailable = sessionReadUnavailableError(error);
-  if (unavailable) return unavailable;
+  // Already this mapping's answer: it has its line, so a second call must not
+  // count or wrap it again.
+  if (isSessionReadUnavailableError(error)) return error as TRPCError;
+
+  const unavailable = sessionReadUnavailableError(error) ?? mappedReadUnavailable(error);
+  if (unavailable) {
+    countSessionReadFailure(record, 'worker_unavailable');
+    return new SessionReadUnavailableError(unavailable.message, error);
+  }
   if (isSessionNotFoundError(error)) {
     return new TRPCError({ code: 'NOT_FOUND', message: messages.notFound, cause: error });
   }
   if (isTransientRuntimeError(error)) {
+    const cause = sessionReadCause(error);
+    countSessionReadFailure(record, cause.causeClass);
+    if (cause.transient) {
+      return new SessionReadUnavailableError(messages.unavailable, error);
+    }
     return new TRPCError({
       code: 'SERVICE_UNAVAILABLE',
       message: messages.unavailable,

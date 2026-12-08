@@ -12,6 +12,7 @@ import {
 } from '@kilocode/app-shared/cloud-agent-error';
 import { isControlPlaneReadBudgetExceededError } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
 import { isExpectedSessionIngestCredentialFailure } from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
+import { isSessionReadUnavailableError } from '@kilocode/web-shared/lib/trpc/session-read-unavailable';
 import { RESTRICTED_DATA_COLLECTION } from '@kilocode/web-shared/lib/observability/sentry-data-collection';
 import { isAnswerBudgetError } from '@kilocode/web-shared/lib/observability/answer-budget-error';
 import { retryableServiceCredentialFailure } from '@kilocode/web-shared/lib/service-credential-failure';
@@ -242,6 +243,15 @@ export function initServerSentry(): void {
       // would only open a defect issue for a request the app already retries.
       // Nothing else is dropped: every other 5xx keeps reporting.
       if (isControlPlaneReadBudgetExceededError(hint.originalException)) {
+        return null;
+      }
+
+      // A session read the router deliberately answered as retryable: a worker
+      // outage or a transport deadline (for example the web client's upstream
+      // budget) is counted in one structured line and the app retries. Only
+      // this typed class is dropped; the same code or copy from another error
+      // still reports, and so does an unclassified failure on these procedures.
+      if (isSessionReadUnavailableError(hint.originalException)) {
         return null;
       }
 

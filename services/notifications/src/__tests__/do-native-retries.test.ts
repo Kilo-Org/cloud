@@ -20,10 +20,11 @@ async function snapshot(stub: DurableObjectStub<NotificationChannelSqlDO>) {
 describe('native Durable Object retries', () => {
   it('answers repeated empty reads identically and writes nothing', async () => {
     const stub = getDO('retry-empty');
-    expect(await stub.listNonZeroBuckets()).toEqual([]);
-    // A read writes nothing, so a native retry of it cannot change anything.
+    // Snapshot before the first read so even a one-time side effect is caught.
     const before = await snapshot(stub);
+    expect(before).toEqual({ entries: [], alarm: null });
 
+    expect(await stub.listNonZeroBuckets()).toEqual([]);
     expect(await stub.listNonZeroBuckets()).toEqual([]);
     expect(await stub.listNonZeroBuckets()).toEqual([]);
 
@@ -40,6 +41,7 @@ describe('native Durable Object retries', () => {
       await state.storage.put<number>('total', 7);
       await state.storage.setAlarm(alarmAt);
     });
+    const before = await snapshot(stub);
 
     const first = await stub.listNonZeroBuckets();
     first.sort((a, b) => a.badgeBucket.localeCompare(b.badgeBucket));
@@ -47,7 +49,6 @@ describe('native Durable Object retries', () => {
       { badgeBucket: 'kiloclaw:sb1:conv1', badgeCount: 2 },
       { badgeBucket: 'kiloclaw:sb1:conv2', badgeCount: 5 },
     ]);
-    const before = await snapshot(stub);
 
     expect(await stub.listNonZeroBuckets()).toEqual(await stub.listNonZeroBuckets());
     expect(await snapshot(stub)).toEqual(before);

@@ -43,6 +43,11 @@ jest.mock('@/lib/integrations/platforms/git-forge-grants', () => ({
   mintGitForgeToken: (input: unknown) => mockMintGitForgeToken(input),
   isUnenrolledGitForgeFallbackEnabled: () => mockFallbackEnabled.value,
   logUnenrolledGitForgeFallback: (...args: unknown[]) => mockLogFallback(...args),
+  hasForgeGrantMetadataKey: (metadata: unknown, key: string) =>
+    typeof metadata === 'object' &&
+    metadata !== null &&
+    !Array.isArray(metadata) &&
+    Object.hasOwn(metadata, key),
 }));
 
 let mockIntegrationRows: unknown[] = [];
@@ -427,16 +432,12 @@ describe('fetchBitbucketWorkspaceAccessToken — release contract', () => {
         expect.any(String),
         undefined
       );
-      expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe(
-        'Bearer pinned-caller-token'
-      );
+      expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe('Bearer pinned-caller-token');
       expect(fetchMock.mock.calls[0][1].headers['x-test-uts']).toBeUndefined();
     });
 
     it('refuses an unenrolled workspace when the fallback switch is off', async () => {
-      mockIntegrationRows = [
-        { metadata: { displayName: 'Acme' }, createdByUserId: 'user_1' },
-      ];
+      mockIntegrationRows = [{ metadata: { displayName: 'Acme' }, createdByUserId: 'user_1' }];
       mockFallbackEnabled.value = false;
 
       await expect(fetchBitbucketWorkspaceAccessToken(releaseInput)).resolves.toEqual({

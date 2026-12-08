@@ -245,9 +245,7 @@ async function resolveWorkspaceGrant(input: {
   organizationId: string;
   integrationId: string;
   expectedWorkspace: BitbucketWorkspace;
-}): Promise<
-  { kind: 'bound'; grantId: string } | { kind: 'unenrolled' } | { kind: 'refused' }
-> {
+}): Promise<{ kind: 'bound'; grantId: string } | { kind: 'unenrolled' } | { kind: 'refused' }> {
   const [row] = await db
     .select({
       metadata: platform_integrations.metadata,
@@ -282,10 +280,7 @@ async function resolveWorkspaceGrant(input: {
   const parsed = BitbucketWorkspaceAccessTokenMetadataSchema.safeParse(row.metadata);
   if (!parsed.success || parsed.data.workflowGrantId === undefined) return { kind: 'refused' };
   // The connector's own token, or a manager's replacement recorded with its consent subject.
-  if (
-    row.createdByUserId !== input.userId &&
-    parsed.data.workflowGrantSubjectId !== input.userId
-  ) {
+  if (row.createdByUserId !== input.userId && parsed.data.workflowGrantSubjectId !== input.userId) {
     return { kind: 'refused' };
   }
   return { kind: 'bound', grantId: parsed.data.workflowGrantId };

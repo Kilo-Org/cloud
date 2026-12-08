@@ -163,6 +163,11 @@ async function verifyExisting(
   if (text !== expected) throw new Error('archive_conflict:content');
 }
 
+/** The canonical JSONL digest used for every archive key and replay check. */
+async function digestOf(logs: readonly SanitizedInfisicalAuditLog[]): Promise<string> {
+  return sha256Hex(new TextEncoder().encode(infisicalJsonl(logs)));
+}
+
 /** Saves one immutable gzip JSONL object and verifies an existing copy. */
 async function putJsonl(
   env: Env,
@@ -171,7 +176,14 @@ async function putJsonl(
   budget: FetchBudget
 ): Promise<'written' | 'existing'> {
   assertDeadline(budget);
+  const jsonlBytes = new TextEncoder().encode(jsonl);
+  if (jsonlBytes.byteLength > MAX_ARCHIVE_EXPANDED_BYTES) {
+    throw new InfisicalAuditFetchError('size');
+  }
   const body = await gzipText(jsonl);
+  if (body.byteLength > MAX_ARCHIVE_COMPRESSED_BYTES) {
+    throw new InfisicalAuditFetchError('size');
+  }
   const stored = await putImmutable(env.AUDIT_ARCHIVE, key, body, 'application/gzip');
   if (stored === 'existing') await verifyExisting(env, key, jsonl, 'gzip');
   return stored;

@@ -91,6 +91,7 @@ async function resetCursor(): Promise<void> {
     axiomDigests: {},
     dailyProgress: null,
     hourlyDeferredAttempts: 0,
+    pendingHourly: null,
   });
 }
 
@@ -291,12 +292,12 @@ describe('runInfisicalAuditExport', () => {
   it('shrinks a dense window by time and reads the 1-minute floor completely', async () => {
     await resetCursor();
     const START = Date.parse('2026-12-08T13:10:00.000Z');
-    // 1500 events spread over two minutes: the hour splits until 1-minute
-    // windows, each under one page, and the floor succeeds.
+    // 1500 events inside 90 seconds: the 112.5 s parent exceeds one page and
+    // splits into 56.25 s leaves, each under one page.
     const fixture = Array.from({ length: 1500 }, (_, index) =>
       rawLog(
         `33333333-3333-4333-8333-${String(index).padStart(12, '0')}`,
-        new Date(START + Math.floor((index * 120_000) / 1500)).toISOString()
+        new Date(START + Math.floor((index * 90_000) / 1500)).toISOString()
       )
     );
     const requests: { start: number; end: number }[] = [];

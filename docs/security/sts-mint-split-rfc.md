@@ -142,8 +142,8 @@ Steps:
    lease can outlive the short drain, and its revoke path must keep working.
 6. **Lease cleanup, separately.** Once an explicit database proof shows every issued role and
    session dropped and every owed/`unconfirmed` lease row closed, delete `DbMigrationLeaseDO` and
-   its remaining credential grant in their own change. Until this point, a rollback of the other
-   two classes is a URL switch; the lease object is deliberately the last to go.
+   its remaining credential grant in their own change. The other two classes were already deleted
+   at the Step 5 boundary; the lease object is deliberately the last to go.
 
 Cloudflare's `transferred_classes` migration **does** preserve the Durable Object's storage: the
 object moves with its data to the receiving Worker, and the sending Worker must stop using the

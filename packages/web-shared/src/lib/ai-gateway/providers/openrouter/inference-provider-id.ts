@@ -32,14 +32,9 @@ export const OpenRouterInferenceProviderIdSchema = z.enum([
   'featherless',
   'fireworks',
   'friendli',
-  // No OpenRouter endpoints at the moment. Kept so the provider allow list still
-  // applies to GMI Cloud user BYOK keys sent through Vercel.
-  'gmicloud',
   'google-ai-studio',
   'google-vertex',
   'groq',
-  // Not an OpenRouter provider at the moment: served by Vercel AI Gateway.
-  'inception',
   'inceptron',
   'inferact-vllm',
   'inference-net',
@@ -226,7 +221,6 @@ export const VercelNonUserByokInferenceProviderIdSchema = z.enum([
   'groq',
   'heygen',
   'humansand',
-  'inception',
   'inference-net',
   'interfaze',
   'klingai',

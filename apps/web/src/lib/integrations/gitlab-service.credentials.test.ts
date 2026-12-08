@@ -35,6 +35,7 @@ import {
 import type * as GitLabService from './gitlab-service';
 import type * as GitLabProjectTokenHandles from './platforms/gitlab/project-token-handles';
 import type * as ForgeGrantModule from '@/lib/integrations/platforms/gitlab/forge-grant';
+import type * as GitForgeGrantsModule from '@/lib/integrations/platforms/git-forge-grants';
 import type * as AgentConfigsModule from '@/lib/agent-config/db/agent-configs';
 import { GITLAB_RECONNECT_REQUIRED_MESSAGE } from '@/lib/integrations/platforms/gitlab/credential-errors';
 import type { fetchGitLabCredential as FetchGitLabCredential } from '@/lib/integrations/platforms/gitlab/credential-broker-client';
@@ -80,9 +81,15 @@ jest.mock('@/lib/integrations/platforms/gitlab/credential-broker-client', () => 
   fetchGitLabCredential: mockFetchGitLabCredential,
 }));
 
+jest.mock('@/lib/integrations/platforms/git-forge-grants', () => ({
+  ...jest.requireActual<typeof GitForgeGrantsModule>(
+    '@/lib/integrations/platforms/git-forge-grants'
+  ),
+  createGitForgeGrant: (...args: unknown[]) => mockCreateGitForgeGrant(...args),
+}));
+
 jest.mock('@/lib/integrations/platforms/gitlab/forge-grant', () => ({
   ...jest.requireActual<typeof ForgeGrantModule>('@/lib/integrations/platforms/gitlab/forge-grant'),
-  createGitForgeGrant: (...args: unknown[]) => mockCreateGitForgeGrant(...args),
   gitLabForgeBearer: jest.fn(async () => ({
     kind: 'token',
     token: 'grant-proof',
@@ -4401,9 +4408,7 @@ describe('GitLab encrypted credential persistence', () => {
     const forgeGrantModule = jest.requireMock<typeof ForgeGrantModule>(
       '@/lib/integrations/platforms/gitlab/forge-grant'
     );
-    jest
-      .mocked(forgeGrantModule.gitLabForgeBearer)
-      .mockResolvedValueOnce({ kind: 'unenrolled' });
+    jest.mocked(forgeGrantModule.gitLabForgeBearer).mockResolvedValueOnce({ kind: 'unenrolled' });
     mockCreateProjectAccessToken.mockImplementationOnce(async () => {
       // An enrollment commits while the provider mints the token.
       await db
@@ -4496,9 +4501,7 @@ describe('GitLab encrypted credential persistence', () => {
     const forgeGrantModule = jest.requireMock<typeof ForgeGrantModule>(
       '@/lib/integrations/platforms/gitlab/forge-grant'
     );
-    jest
-      .mocked(forgeGrantModule.gitLabForgeBearer)
-      .mockResolvedValueOnce({ kind: 'unenrolled' });
+    jest.mocked(forgeGrantModule.gitLabForgeBearer).mockResolvedValueOnce({ kind: 'unenrolled' });
     mockRotateProjectAccessToken.mockImplementationOnce(async () => {
       // The reviewer deselects the project while the provider rotates the token.
       await db

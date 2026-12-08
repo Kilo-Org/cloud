@@ -2,6 +2,7 @@ import 'server-only';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import type { PlatformIntegration } from '@kilocode/db/schema';
 import {
+  agent_configs,
   platform_access_token_credentials,
   platform_integrations,
   platform_oauth_credentials,

@@ -352,7 +352,8 @@ jobs:
         run: pnpm --filter kilo-app run typecheck
 
       # The release preflight is the only other job that evaluates app.config.ts,
-      # and it runs nightly. Read the config here so a broken import fails the PR.
+      # and it runs on the twice-daily schedule. Read the config here so a broken
+      # import fails the PR.
       - name: Read Expo config
         run: pnpm --filter kilo-app exec expo config --type public > /dev/null
 

@@ -83,10 +83,11 @@ jobs:
           # absent: an unrelated dependency bump elsewhere in the monorepo must
           # not submit a build. A bump of an app dependency also edits
           # apps/mobile/package.json, which is inside apps/mobile/ here.
-          # CHANGELOG.md is excluded: the changelog commit this workflow pushes onto
-          # the version-bump branch re-triggers this workflow, and the tag marks the
-          # pre-changelog commit, so without the exclusion every release starts the
-          # next one. The same exclusion retires the bump-PR merge from the range.
+          # CHANGELOG.md is excluded: the tag marks the pre-changelog commit, so
+          # without the exclusion the next scheduled check reads the
+          # changelog-only diff of the merged version-bump PR as an app change and
+          # every release starts the next one. The same exclusion retires the
+          # bump-PR merge from the range.
           #
           # The other exclusions are app-local files that cannot reach the shipped
           # bundle: lint and test configuration, test files, markdown, and the
@@ -186,7 +187,7 @@ jobs:
           ALLOWED=$(printf '%s\n' "$CAP_OUT" | sed -n 's/^allowed=//p')
           echo "allowed=$ALLOWED" >> "$GITHUB_OUTPUT"
           if [ "$ALLOWED" != "true" ]; then
-            echo "::notice::App Store Connect upload limit reached — no artifact is built; the next scheduled run picks this release up."
+            echo "::notice::App Store Connect upload limit reached — no artifact is built; the next scheduled run rechecks pending changes, and a manual run of an unchanged main must be dispatched again."
           fi
 
       # Every path this workflow releases is inside kilo-app CI's change
@@ -293,35 +294,33 @@ jobs:
   # running the suite a second time: a schedule or a manual run of main stands on
   # a commit an earlier push validated. `validate` below keeps the in-workflow
   # suite for every other path. This job only runs when check-changes found a
-  # suite run for this exact commit, and it publishes whether that run settled
-  # the validation: `passed`, or `fallback` for any other end. Only a passed run
-  # is reused, so no store submission precedes a passing suite. A cancelled run
-  # carries no verdict about this commit, so it falls back to the in-workflow
-  # suite instead of failing the release. The mobile workflow cancels only a
-  # superseded pull request run, so the cancellations that remain are a run a
-  # maintainer stopped and a run GitHub dropped as pending when a burst of main
-  # pushes entered its group.
+  # completed, passing suite run for this exact commit, and it reads that run
+  # once: `passed`, or `fallback` for any other end, including a run a human
+  # reran into another state after the lookup. Only a passed run is reused, so no
+  # store submission precedes a passing suite. A cancelled run carries no verdict
+  # about this commit, so it falls back to the in-workflow suite instead of
+  # failing the release.
   reuse:
     name: Reuse the same-commit suite run
     needs: [check-changes]
     if: needs.check-changes.outputs.should_build == 'true' && needs.check-changes.outputs.allowed == 'true' && needs.check-changes.outputs.reuse == 'true' && github.repository == 'Kilo-Org/cloud'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
-    timeout-minutes: 60
+    timeout-minutes: 10
     permissions:
       contents: read
       actions: read # read the suite run's status
     outputs:
-      suite: ${{ steps.wait.outputs.suite }}
+      suite: ${{ steps.read.outputs.suite }}
     steps:
-      - name: Wait for the suite run of this commit
-        id: wait
+      - name: Read the suite run of this commit
+        id: read
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SUITE_RUN: ${{ needs.check-changes.outputs.suite_run }}
         run: |
           set -euo pipefail
-          # Fail closed: until this step observes a passed run of this commit,
-          # the answer is the in-workflow suite.
+          # Fail closed: until this step reads a passed run of this commit, the
+          # answer is the in-workflow suite.
           echo "suite=fallback" >> "$GITHUB_OUTPUT"
 
           if [ -z "$SUITE_RUN" ]; then
@@ -329,34 +328,23 @@ jobs:
             exit 1
           fi
 
-          # Read the conclusion, not the exit code of a watch: only `success`
-          # proves the suite for this commit, and a failure or a cancellation
-          # both leave the suite to run here. The repository is named in the
-          # path because this job has no checkout, so gh cannot read it from a
-          # working tree. 30 s between reads keeps the polling cost down, and
-          # 110 attempts stay inside this job's timeout.
-          STATUS=""
-          CONCLUSION=""
-          for attempt in $(seq 1 110); do
-            if ROW=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SUITE_RUN" --jq '[.status, .conclusion // ""] | @tsv'); then
-              STATUS=$(printf '%s' "$ROW" | cut -f1)
-              CONCLUSION=$(printf '%s' "$ROW" | cut -f2)
-              if [ "$STATUS" = "completed" ]; then
-                break
-              fi
-            else
-              echo "::warning::could not read suite run $SUITE_RUN — the suite runs in this workflow"
-              exit 0
-            fi
-            sleep 30
-          done
-
-          if [ "$STATUS" != "completed" ]; then
-            echo "::warning::suite run $SUITE_RUN did not finish in time — the suite runs in this workflow"
+          # One read, never a wait: check-changes selected only a run it saw
+          # completed and passing, so anything else here falls back at once. This
+          # run started no suite, and waiting would let a rerun made after the
+          # lookup outlive this job. The repository is named in the path because
+          # this job has no checkout, so gh cannot read it from a working tree.
+          if ! ROW=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SUITE_RUN" --jq '[.status, .conclusion // ""] | @tsv'); then
+            echo "::warning::could not read suite run $SUITE_RUN — the suite runs in this workflow"
             exit 0
           fi
+          STATUS=$(printf '%s' "$ROW" | cut -f1)
+          CONCLUSION=$(printf '%s' "$ROW" | cut -f2)
+          echo "kilo-app CI run $SUITE_RUN for this commit: status=$STATUS conclusion=${CONCLUSION:-none}"
 
-          echo "kilo-app CI run $SUITE_RUN for this commit concluded ${CONCLUSION:-none}"
+          if [ "$STATUS" != "completed" ]; then
+            echo "The suite run for this commit is still $STATUS — the suite runs in this workflow instead."
+            exit 0
+          fi
           if [ "$CONCLUSION" = "success" ]; then
             echo "suite=passed" >> "$GITHUB_OUTPUT"
             exit 0

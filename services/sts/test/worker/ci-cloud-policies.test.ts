@@ -109,7 +109,7 @@ const EXPECTED: Expected[] = [
     stsEnvironment: 'production',
     environment: 'release',
     workflow: 'kilo-app-release.yml',
-    events: ['schedule', 'workflow_dispatch'],
+    events: ['push', 'schedule', 'workflow_dispatch'],
     secrets: ['EXPO_TOKEN'],
     dynamic: [
       {
@@ -128,7 +128,7 @@ const EXPECTED: Expected[] = [
     stsEnvironment: 'production',
     environment: 'release-expo-preflight',
     workflow: 'kilo-app-release.yml',
-    events: ['schedule', 'workflow_dispatch'],
+    events: ['push', 'schedule', 'workflow_dispatch'],
     secrets: ['EXPO_TOKEN'],
     carveOut: false,
   },
@@ -137,7 +137,7 @@ const EXPECTED: Expected[] = [
     stsEnvironment: 'production',
     environment: 'release-catalog-notes',
     workflow: 'kilo-app-release.yml',
-    events: ['schedule', 'workflow_dispatch'],
+    events: ['push', 'schedule', 'workflow_dispatch'],
     secrets: [],
     mint: STS_WEB_MCP_CATALOG_TOKEN_MINT,
     carveOut: false,

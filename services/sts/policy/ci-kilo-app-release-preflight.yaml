@@ -12,5 +12,5 @@ identity:
   environment: release-expo-preflight
   refs: [refs/heads/main]
   jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/kilo-app-release.yml@refs/heads/main]
-  events: [schedule, workflow_dispatch]
+  events: [push, schedule, workflow_dispatch]
 secrets: [EXPO_TOKEN]

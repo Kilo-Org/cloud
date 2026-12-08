@@ -4766,7 +4766,7 @@ describe('GitLab encrypted credential persistence', () => {
     );
     expect(mockRevokeProjectAccessToken).toHaveBeenCalledWith(
       'glpat-primary-token',
-      42,
+      '42',
       910,
       'https://gitlab.com',
       undefined

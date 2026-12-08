@@ -581,6 +581,12 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
           currentProxyAmiId !== undefined &&
           currentProxyAmiId !== latest.proxyImageId) ||
         tierSupport === 'update_required';
+      // In v1, ProxyInterface owns 10.84.0.10 as its primary private IP at device 0.
+      // EC2 AssignPrivateIpAddresses only reassigns secondary IPs, while CloudFormation
+      // create-before-delete waits for the replacement ProxyInstance to signal before
+      // deleting the old instance/ENI. Gate v1 -> v2 on a staged migration that releases
+      // the old primary ENI while preserving the retained EIP allocation.
+      const requiresStagedMigration = resolved.templateVersion < 2 && latest.templateVersion >= 2;
       return {
         stackName: stack.stackName,
         stackId: stack.stackId,
@@ -590,6 +596,7 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
         ...(stack.lastUpdatedTime ? { lastUpdatedTime: stack.lastUpdatedTime } : {}),
         rolledBack: stack.status === 'UPDATE_ROLLBACK_COMPLETE',
         updateAvailable,
+        requiresStagedMigration,
         currentTemplateVersion: resolved.templateVersion,
         latestTemplateVersion: latest.templateVersion,
         currentHostAmiId: resolved.imageId,
@@ -601,14 +608,18 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
         egressIp: address.publicIp,
         proxy,
         templateUrl,
-        changeSetCommand: buildAwsEc2ChangeSetCommand({
-          region: resolved.region,
-          stackName: stack.stackName,
-          templateUrl,
-          stackParameters: stack.parameters,
-          latestTemplateVersion: latest.templateVersion,
-          latestHostAmiId: latest.imageId,
-        }),
+        ...(!requiresStagedMigration
+          ? {
+              changeSetCommand: buildAwsEc2ChangeSetCommand({
+                region: resolved.region,
+                stackName: stack.stackName,
+                templateUrl,
+                stackParameters: stack.parameters,
+                latestTemplateVersion: latest.templateVersion,
+                latestHostAmiId: latest.imageId,
+              }),
+            }
+          : {}),
         consoleUrl: `https://${resolved.region}.console.aws.amazon.com/cloudformation/home?region=${resolved.region}#/stacks/changesets?stackId=${encodeURIComponent(stack.stackId)}`,
       };
     },

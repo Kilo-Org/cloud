@@ -96,13 +96,22 @@ accidental replacement or deletion during updates.
   baked into `/opt/kilo/proxy/release-keys.json`. `kilo-proxy-updater.timer` verifies the signature,
   SHA-256, and `node --check`, atomically swaps `/var/lib/kilo-proxy/current`, restarts only
   `kilo-proxy.service`, and rolls back automatically on readiness failure.
-- **OS / AMI / instance-type / IAM stack updates (single Change Set with automatic rollback):**
+- **OS / AMI / instance-type / IAM stack updates on v2 stacks (single Change Set with automatic rollback):**
   Template v2 uses Option B (`ProxyAddressReservation` for `10.84.0.10/32`, `CreationPolicy` on
   `ProxyInstance`, decoupled `ProxyAmiId`, and active 2s IMDS ownership fencing + 15s reclaim timer).
-  Create and review a CloudFormation Change Set from Compute settings ("Update stack") using
-  `UsePreviousValue=true` on preserved parameters, verify `EgressAddress` is untouched, execute, and
-  click "Check connection". Existing retained workspaces resume cleanly on their creation-time AMI
+  On v2 stacks, `10.84.0.10` is a secondary private IP on the proxy ENI, so a single CloudFormation
+  Change Set from Compute settings ("Update stack") using `UsePreviousValue=true` on preserved
+  parameters can replace `ProxyInstance` while keeping `EgressAddress` untouched and rolling back
+  automatically on failure. Existing retained workspaces resume cleanly on their creation-time AMI
   while new sandboxes launch on the updated `HostAmiId`.
+- **Upgrading a legacy v1 stack to v2 requires a staged migration (not a single Change Set):**
+  In v1, `ProxyInterface` owns `10.84.0.10` as its **primary** private IP attached to the old
+  `ProxyInstance` at device 0. EC2 `AssignPrivateIpAddresses` can only reassign secondary IPs, while
+  CloudFormation create-before-delete waits for the replacement v2 `ProxyInstance` to signal before
+  deleting the old instance and ENI. Compute settings therefore gates v1→v2 updates instead of
+  emitting a single-step Change Set. Migrate a v1 stack by releasing the old primary ENI while
+  preserving the retained Elastic IP allocation (`EgressAllocationId`), then applying v2 with that
+  `EgressAllocationId`.
 - **Clean disconnect:** Use "Disconnect AWS compute" in Compute settings to revoke the proxy
   Durable Object link and remove the Kilo connection record while leaving the AWS stack and
   retained Elastic IP intact.

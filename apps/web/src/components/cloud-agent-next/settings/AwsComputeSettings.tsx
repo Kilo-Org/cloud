@@ -761,38 +761,57 @@ function ConnectedSummary({
               </AlertDescription>
             </Alert>
           )}
-          <p className="text-muted-foreground text-xs">
-            Your static egress IP{' '}
-            <span className="text-foreground font-mono">{updateInstructions.egressIp}</span> (
-            <span className="font-mono">{updateInstructions.egressAllocationId}</span>) stays
-            unchanged. Create the Change Set below, review that{' '}
-            <span className="font-mono">EgressAddress</span> is not replaced, execute it, then run{' '}
-            <span className="text-foreground font-medium">Check connection</span>.
-          </p>
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-muted-foreground text-xs font-medium">
-                AWS CLI Change Set command
-              </span>
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                className="h-7 px-2 text-xs"
-                onClick={() => void copyValue('command', updateInstructions.changeSetCommand)}
-              >
-                {copiedField === 'command' ? (
-                  <Check className="size-3.5" />
-                ) : (
-                  <Copy className="size-3.5" />
-                )}
-                {copiedField === 'command' ? 'Copied' : 'Copy command'}
-              </Button>
-            </div>
-            <pre className="bg-muted/40 overflow-x-auto rounded-md border p-2.5 font-mono text-xs whitespace-pre-wrap break-all">
-              {updateInstructions.changeSetCommand}
-            </pre>
-          </div>
+          {updateInstructions.requiresStagedMigration ? (
+            <Alert variant="destructive">
+              <AlertDescription>
+                Upgrading from Template v1 to v2 cannot run as a single-step Change Set: the v1
+                proxy network interface owns <span className="font-mono">10.84.0.10</span> as its
+                primary private IP, which EC2 cannot reassign until the old ENI is released. Use a
+                staged migration that releases the v1 proxy ENI while keeping your static egress IP{' '}
+                <span className="font-mono">{updateInstructions.egressIp}</span> (
+                <span className="font-mono">{updateInstructions.egressAllocationId}</span>).
+              </AlertDescription>
+            </Alert>
+          ) : (
+            <>
+              <p className="text-muted-foreground text-xs">
+                Your static egress IP{' '}
+                <span className="text-foreground font-mono">{updateInstructions.egressIp}</span> (
+                <span className="font-mono">{updateInstructions.egressAllocationId}</span>) stays
+                unchanged. Create the Change Set below, review that{' '}
+                <span className="font-mono">EgressAddress</span> is not replaced, execute it, then
+                run <span className="text-foreground font-medium">Check connection</span>.
+              </p>
+              {updateInstructions.changeSetCommand && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-muted-foreground text-xs font-medium">
+                      AWS CLI Change Set command
+                    </span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 px-2 text-xs"
+                      onClick={() =>
+                        void copyValue('command', updateInstructions.changeSetCommand ?? '')
+                      }
+                    >
+                      {copiedField === 'command' ? (
+                        <Check className="size-3.5" />
+                      ) : (
+                        <Copy className="size-3.5" />
+                      )}
+                      {copiedField === 'command' ? 'Copied' : 'Copy command'}
+                    </Button>
+                  </div>
+                  <pre className="bg-muted/40 overflow-x-auto rounded-md border p-2.5 font-mono text-xs whitespace-pre-wrap break-all">
+                    {updateInstructions.changeSetCommand}
+                  </pre>
+                </div>
+              )}
+            </>
+          )}
           <div className="flex flex-wrap items-center gap-2">
             <Button className="min-h-11 sm:min-h-9" asChild size="sm" variant="outline">
               <a href={updateInstructions.consoleUrl} target="_blank" rel="noopener noreferrer">

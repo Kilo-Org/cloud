@@ -152,6 +152,7 @@ export const awsUpdateInstructionsSchema = z
     lastUpdatedTime: z.string().optional(),
     rolledBack: z.boolean(),
     updateAvailable: z.boolean(),
+    requiresStagedMigration: z.boolean(),
     currentTemplateVersion: awsTemplateVersionSchema,
     latestTemplateVersion: awsTemplateVersionSchema,
     currentHostAmiId: awsEc2ImageIdSchema,
@@ -163,10 +164,20 @@ export const awsUpdateInstructionsSchema = z
     egressIp: z.ipv4(),
     proxy: awsProxyStatusSchema,
     templateUrl: z.url(),
-    changeSetCommand: z.string().min(1),
+    changeSetCommand: z.string().min(1).optional(),
     consoleUrl: z.url(),
   })
-  .strict();
+  .strict()
+  .refine(
+    value =>
+      value.requiresStagedMigration
+        ? value.changeSetCommand === undefined
+        : value.changeSetCommand !== undefined,
+    {
+      message:
+        'Single-step Change Set commands are emitted only when staged migration is not required',
+    }
+  );
 export type AwsUpdateInstructions = z.infer<typeof awsUpdateInstructionsSchema>;
 
 export const awsDisconnectSchema = z.object({ disconnected: z.literal(true) }).strict();

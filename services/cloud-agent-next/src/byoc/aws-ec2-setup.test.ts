@@ -1,7 +1,11 @@
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { encryptKeyedEnvelope, parseKeyedEnvelope } from '@kilocode/encryption';
-import { awsEc2SetupEnvelope, type AwsEc2SetupIntent } from '@kilocode/worker-utils/aws-onboarding';
+import {
+  awsEc2ConfigurationEnvelope,
+  awsEc2SetupEnvelope,
+  type AwsEc2SetupIntent,
+} from '@kilocode/worker-utils/aws-onboarding';
 import type { AwsStack } from '@kilocode/worker-utils/aws-cloudformation';
 import type { AwsEc2ByocConfiguration } from '@kilocode/worker-utils/aws-ec2';
 import type { Env } from '../types.js';
@@ -388,5 +392,153 @@ describe('fresh v2 stack DO pre-configuration before CREATE_COMPLETE', () => {
       code: 'byoc_aws_stack_failed',
     });
     expect(f.disconnect).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('updateInstructions staged v1->v2 migration gate', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function sealedConnectedFixture(templateVersion: 1 | 2) {
+    const { publicKey, privateKey } = generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+    const templateBody = JSON.stringify({ AWSTemplateFormatVersion: '2010-09-09' });
+    const sha256 = createHash('sha256').update(templateBody).digest('hex');
+    const credentialId = crypto.randomUUID();
+    const generation = crypto.randomUUID();
+    const accountId = '123456789012';
+    const owner = { userId: 'owner-1' };
+    const binding = { owner, credentialId, generation };
+    const stackName = `kilo-${credentialId.replaceAll('-', '').toLowerCase()}`;
+    const roleArn = `arn:aws:iam::${accountId}:role/kilo-controller-${generation}`;
+    const stackId = `arn:aws:cloudformation:us-east-1:${accountId}:stack/${stackName}/1234`;
+    const currentAmi = 'ami-0123456789abcdef0';
+    const latestAmi = 'ami-fedcba98765432100';
+    const config = {
+      region: 'us-east-1' as const,
+      roleArn,
+      externalId: 'a'.repeat(64),
+      stackId,
+      bucket: `kilo-${accountId}-artifacts`,
+      templateVersion,
+      subnetId: 'subnet-0123456789abcdef0',
+      securityGroupId: 'sg-0123456789abcdef0',
+      imageId: currentAmi,
+      launchTemplateId: 'lt-0123456789abcdef0',
+      launchTemplateVersion: 1,
+      installation: generation,
+      egressAllocationId: 'eipalloc-0123456789abcdef0',
+      egressIp: '203.0.113.10',
+    };
+    const purpose = awsEc2ConfigurationEnvelope(owner, credentialId);
+    const envelope = parseKeyedEnvelope(
+      encryptKeyedEnvelope(
+        JSON.stringify(config),
+        purpose.scheme,
+        { keyId: purpose.keyId, publicKeyPem: publicKey },
+        purpose.aad
+      ),
+      purpose.scheme
+    );
+    const env = {
+      BYOC_AWS_IDS: owner.userId,
+      WORKER_URL: 'https://worker.example.com',
+      AWS_BYOC_KILO_ROLE_ARN: 'arn:aws:iam::999999999999:role/kilo',
+      AWS_BYOC_CREDENTIALS: JSON.stringify({
+        accessKeyId: 'TESTBOOTSTRAP00001',
+        secretAccessKey: 'bootstrap-secret',
+      }),
+      AWS_EC2_HOST_AMI_IDS: `${currentAmi},${latestAmi}`,
+      AWS_EC2_BYOC_RELEASE: JSON.stringify({
+        format: 1,
+        templateVersion: 2,
+        imageId: latestAmi,
+        template: { bucket: 'kilo-releases', key: `${sha256}/template.json`, sha256 },
+        customerAccounts: [accountId],
+      }),
+      AGENT_ENV_VARS_PRIVATE_KEY: privateKey,
+      AWS_STACK_PROXY: {
+        getByName: vi.fn(() => ({
+          status: vi.fn(async () => ({
+            connected: true,
+            proxyVersion: 'baked',
+            protocolVersion: 2,
+          })),
+        })),
+      },
+    } as unknown as Env;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.includes('kilo-releases.s3.us-east-1.amazonaws.com')) {
+          return new Response(templateBody, { status: 200 });
+        }
+        if (url.includes('sts.us-east-1.amazonaws.com')) {
+          const bodyText =
+            typeof init?.body === 'string'
+              ? init.body
+              : input instanceof Request
+                ? await input.clone().text()
+                : '';
+          if (
+            bodyText.includes('kilo-controller-') &&
+            !bodyText.includes(`ExternalId=${config.externalId}`)
+          ) {
+            return new Response(
+              '<ErrorResponse><Error><Code>AccessDenied</Code></Error></ErrorResponse>',
+              { status: 403 }
+            );
+          }
+          return new Response(
+            `<AssumeRoleResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><AssumeRoleResult><Credentials><AccessKeyId>ASIA0000000000000000</AccessKeyId><SecretAccessKey>secret</SecretAccessKey><SessionToken>token</SessionToken><Expiration>2099-01-01T00:00:00Z</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>`,
+            { status: 200 }
+          );
+        }
+        if (url.includes('cloudformation.us-east-1.amazonaws.com')) {
+          return new Response(
+            `<DescribeStacksResponse xmlns="http://cloudformation.amazonaws.com/doc/2010-05-15/"><DescribeStacksResult><Stacks><member><StackId>${stackId}</StackId><StackName>${stackName}</StackName><StackStatus>CREATE_COMPLETE</StackStatus><Parameters><member><ParameterKey>KiloRoleArn</ParameterKey><ParameterValue>arn:aws:iam::999999999999:role/kilo</ParameterValue></member><member><ParameterKey>ExternalId</ParameterKey><ParameterValue>${config.externalId}</ParameterValue></member><member><ParameterKey>InstallationId</ParameterKey><ParameterValue>${generation}</ParameterValue></member><member><ParameterKey>KiloOrigin</ParameterKey><ParameterValue>https://worker.example.com</ParameterValue></member><member><ParameterKey>HostAmiId</ParameterKey><ParameterValue>${currentAmi}</ParameterValue></member><member><ParameterKey>EgressAllocationId</ParameterKey><ParameterValue>eipalloc-0123456789abcdef0</ParameterValue></member></Parameters><Outputs><member><OutputKey>Provider</OutputKey><OutputValue>aws-ec2</OutputValue></member><member><OutputKey>ControllerRoleArn</OutputKey><OutputValue>${roleArn}</OutputValue></member><member><OutputKey>ArtifactBucket</OutputKey><OutputValue>${config.bucket}</OutputValue></member><member><OutputKey>TemplateVersion</OutputKey><OutputValue>${templateVersion}</OutputValue></member><member><OutputKey>PrivateSubnetId</OutputKey><OutputValue>${config.subnetId}</OutputValue></member><member><OutputKey>HostSecurityGroupId</OutputKey><OutputValue>${config.securityGroupId}</OutputValue></member><member><OutputKey>HostAmiId</OutputKey><OutputValue>${currentAmi}</OutputValue></member><member><OutputKey>LaunchTemplateId</OutputKey><OutputValue>${config.launchTemplateId}</OutputValue></member><member><OutputKey>LaunchTemplateVersion</OutputKey><OutputValue>1</OutputValue></member><member><OutputKey>InstallationId</OutputKey><OutputValue>${generation}</OutputValue></member><member><OutputKey>EgressAllocationId</OutputKey><OutputValue>eipalloc-0123456789abcdef0</OutputValue></member></Outputs></member></Stacks></DescribeStacksResult></DescribeStacksResponse>`,
+            { status: 200 }
+          );
+        }
+        if (url.includes('ec2.us-east-1.amazonaws.com')) {
+          return new Response(
+            `<DescribeAddressesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><addressesSet><item><allocationId>eipalloc-0123456789abcdef0</allocationId><publicIp>203.0.113.10</publicIp></item></addressesSet></DescribeAddressesResponse>`,
+            { status: 200 }
+          );
+        }
+        throw new Error(`Unexpected fetch URL: ${url}`);
+      })
+    );
+    return { binding, envelope, roleArn, env, stackName };
+  }
+
+  it('gates v1 -> v2 updates behind staged migration and omits single-step Change Set command', async () => {
+    const f = sealedConnectedFixture(1);
+    const service = createAwsEc2SetupService(f.env);
+    const result = await service.updateInstructions(f.binding, f.envelope, f.roleArn);
+    expect(result.updateAvailable).toBe(true);
+    expect(result.currentTemplateVersion).toBe(1);
+    expect(result.latestTemplateVersion).toBe(2);
+    expect(result.requiresStagedMigration).toBe(true);
+    expect(result.changeSetCommand).toBeUndefined();
+  });
+
+  it('emits a single-step Change Set command for v2 -> v2 updates', async () => {
+    const f = sealedConnectedFixture(2);
+    const service = createAwsEc2SetupService(f.env);
+    const result = await service.updateInstructions(f.binding, f.envelope, f.roleArn);
+    expect(result.updateAvailable).toBe(true);
+    expect(result.currentTemplateVersion).toBe(2);
+    expect(result.latestTemplateVersion).toBe(2);
+    expect(result.requiresStagedMigration).toBe(false);
+    expect(result.changeSetCommand).toContain(`--stack-name ${f.stackName}`);
+    expect(result.changeSetCommand).toContain(
+      'ParameterKey=EgressAllocationId,UsePreviousValue=true'
+    );
   });
 });

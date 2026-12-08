@@ -315,7 +315,7 @@ describe('AWS compute settings', () => {
           ...readyStatus,
           data: {
             ...readyStatus.data,
-            templateVersion: 1,
+            templateVersion: 2,
             stackStatus: 'UPDATE_ROLLBACK_COMPLETE',
             updateAvailable: true,
             egressAllocationId: 'eipalloc-0123456789abcdef0',
@@ -332,7 +332,8 @@ describe('AWS compute settings', () => {
             stackStatus: 'UPDATE_ROLLBACK_COMPLETE',
             rolledBack: true,
             updateAvailable: true,
-            currentTemplateVersion: 1,
+            requiresStagedMigration: false,
+            currentTemplateVersion: 2,
             latestTemplateVersion: 2,
             currentHostAmiId: 'ami-0123456789abcdef0',
             latestHostAmiId: 'ami-fedcba98765432100',
@@ -355,6 +356,50 @@ describe('AWS compute settings', () => {
     expect(markup).toContain('Stack update ready');
     expect(markup).toContain('aws cloudformation create-change-set --region us-east-1');
     expect(markup).toContain('Open change sets');
+  });
+
+  it('gates v1 to v2 stack updates behind a staged migration warning without emitting a Change Set command', () => {
+    mockData.mockReturnValue(
+      data({
+        status: {
+          ...readyStatus,
+          data: {
+            ...readyStatus.data,
+            templateVersion: 1,
+            updateAvailable: true,
+            egressAllocationId: 'eipalloc-0123456789abcdef0',
+          },
+        },
+        updateInstructions: mutation({
+          isSuccess: true,
+          data: {
+            stackName,
+            stackId: readyStatus.data.stackId,
+            region: 'us-east-1',
+            accountId,
+            stackStatus: 'CREATE_COMPLETE',
+            rolledBack: false,
+            updateAvailable: true,
+            requiresStagedMigration: true,
+            currentTemplateVersion: 1,
+            latestTemplateVersion: 2,
+            currentHostAmiId: 'ami-0123456789abcdef0',
+            latestHostAmiId: 'ami-fedcba98765432100',
+            tierSupport: 'supported',
+            egressAllocationId: 'eipalloc-0123456789abcdef0',
+            egressIp: '203.0.113.10',
+            proxy: { connected: true, proxyVersion: 'baked' },
+            templateUrl: 'https://kilo-releases.s3.us-east-1.amazonaws.com/v2/template.ec2.json',
+            consoleUrl: 'https://us-east-1.console.aws.amazon.com/cloudformation/home',
+          },
+        }),
+      })
+    );
+    const markup = render();
+    expect(markup).toContain('cannot run as a single-step Change Set');
+    expect(markup).toContain('10.84.0.10');
+    expect(markup).toContain('eipalloc-0123456789abcdef0');
+    expect(markup).not.toContain('AWS CLI Change Set command');
   });
 
   it('shows the server error when a connected check fails', () => {

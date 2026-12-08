@@ -29,6 +29,7 @@ function session(): BrowserSession {
     accountId: 'oauth/runtime-user',
     authTime: new Date(Date.now() - 60_000),
     amr: ['passkey'],
+    hasHandle: true,
   };
 }
 
@@ -75,16 +76,41 @@ describe('secret-crud confirmation page and start', () => {
     expect(html).toContain('id="passkey-unavailable"');
   });
 
-  it('returns a non-passkey sign-in to the canonical confirmation URL', async () => {
-    const { deps } = fakeSignIn({});
-    const response = await handleSecretCrudConfirmPage(
+  it('recovers to Web admin secrets when there is no handle-backed session', async () => {
+    // No session at all: recovery goes to Web (which mints the BFF handle), never to
+    // a UTS-only sign-in that would strand the operator without one.
+    const anonymous = fakeSignIn({});
+    const anonymousResponse = await handleSecretCrudConfirmPage(
       new Request(`${ORIGIN}${UTS_SECRET_CRUD_CONFIRM_PATH}?${QUERY}&target=%2Fevil%2FPWN`),
-      deps
+      anonymous.deps
     );
-    expect(response.status).toBe(200);
-    const html = await response.text();
-    expect(html).toContain(`/confirm/secret-crud?request_id=${REQUEST_ID}&amp;nonce=${NONCE}`);
-    expect(html).not.toContain('PWN');
+    expect(anonymousResponse.status).toBe(200);
+    const anonymousHtml = await anonymousResponse.text();
+    expect(anonymousHtml).toContain('/admin/secrets');
+    expect(anonymousHtml).toContain('Sign in through Kilo first');
+    expect(anonymousHtml).not.toContain('secret-crud-confirm-button');
+    expect(anonymousHtml).not.toContain('PWN');
+
+    // A handle-less UTS session takes the same recovery, before any STS lookup.
+    const handleLess = fakeSignIn({
+      readSession: async () => ({ ...session(), hasHandle: false }),
+    });
+    let lookedUp = false;
+    handleLess.deps.secretCrudChallenge = async () => {
+      lookedUp = true;
+      return CANONICAL;
+    };
+    const handleLessResponse = await handleSecretCrudConfirmPage(
+      new Request(`${ORIGIN}${UTS_SECRET_CRUD_CONFIRM_PATH}?${QUERY}`, {
+        headers: { Cookie: `__Host-uts_session=${COOKIE}` },
+      }),
+      handleLess.deps
+    );
+    expect(handleLessResponse.status).toBe(200);
+    const handleLessHtml = await handleLessResponse.text();
+    expect(handleLessHtml).toContain('/admin/secrets');
+    expect(handleLessHtml).not.toContain('secret-crud-confirm-button');
+    expect(lookedUp).toBe(false);
   });
 
   it('refuses when STS has no live challenge for the nonce', async () => {

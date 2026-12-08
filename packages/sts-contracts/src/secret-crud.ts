@@ -145,7 +145,6 @@ export const SecretChangeRequestViewSchema = z.strictObject({
   status: SecretChangeRequestStatusSchema,
   approver1Sub: z.string().nullable(),
   approver2Sub: z.string().nullable(),
-  rejectedBySub: z.string().nullable(),
   approvals: z.number().int().min(0).max(2),
   slotExpiresAt: z.string().nullable(),
   infisicalVersion: z.number().int().nonnegative().nullable(),

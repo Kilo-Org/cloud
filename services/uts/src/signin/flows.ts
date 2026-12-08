@@ -3,7 +3,6 @@ import {
   UTS_DEVICE_VERIFICATION_PATH,
   UTS_OAUTH_PROVIDERS,
   UTS_PASSKEYS_PAGE_PATH,
-  UTS_SECRET_CRUD_CONFIRM_PATH,
   UTS_SIGNED_IN_PATH,
   UTS_SIGNUP_PATH,
   UTS_SSO_CALLBACK_PATH,
@@ -135,7 +134,6 @@ const RETURN_PATHS = new Set([
   UTS_AUTHORIZE_PATH,
   UTS_DEVICE_VERIFICATION_PATH,
   UTS_PASSKEYS_PAGE_PATH,
-  UTS_SECRET_CRUD_CONFIRM_PATH,
   UTS_SIGNED_IN_PATH,
 ]);
 const MAX_RETURN_LENGTH = 4096;
@@ -165,21 +163,6 @@ export function returnPathOf(value: string | null): string {
     const flow = url.searchParams.get('flow');
     return flow !== null && isDeviceFlow(flow)
       ? `${url.pathname}?${new URLSearchParams({ flow }).toString()}`
-      : url.pathname;
-  }
-  if (url.pathname === UTS_SECRET_CRUD_CONFIRM_PATH) {
-    // Only the canonical pair the confirmation page itself rebuilds: a request id
-    // (uuid) and its single-use nonce (32-128 chars, as STS issues them). Anything
-    // else drops the query, so no extra field rides back into the ceremony page.
-    const requestId = url.searchParams.get('request_id');
-    const nonce = url.searchParams.get('nonce');
-    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-    return requestId !== null &&
-      uuid.test(requestId) &&
-      nonce !== null &&
-      nonce.length >= 32 &&
-      nonce.length <= 128
-      ? `${url.pathname}?${new URLSearchParams({ request_id: requestId, nonce }).toString()}`
       : url.pathname;
   }
   return url.pathname === UTS_AUTHORIZE_PATH ? `${url.pathname}${url.search}` : url.pathname;

@@ -53,6 +53,7 @@ import {
   applyConsumeSlot,
   applyOpenSlot,
   applyReject,
+  expireIfStale,
   applyReleaseDeleteClaim,
   applyReleaseExecution,
   type SecretChangeRow,
@@ -471,6 +472,25 @@ describe('secret-crud approval state machine', () => {
       reason: 'self_approval',
     });
   });
+
+  it('expires exactly at the shared boundary (slotExpiresAt === now)', () => {
+    const awaiting = baseRow({
+      status: 'approved_awaiting_write',
+      approver1Sub: 'admin-1',
+      approver2Sub: 'admin-2',
+      slotExpiresAt: now,
+    });
+    expect(expireIfStale(awaiting, now).status).toBe('expired');
+    expect(expireIfStale(awaiting, now - 1).status).toBe('approved_awaiting_write');
+    const executing = baseRow({ status: 'executing', slotExpiresAt: now });
+    expect(expireIfStale(executing, now + 15 * 60 * 1000).status).toBe('failed');
+    expect(expireIfStale(executing, now + 15 * 60 * 1000 - 1).status).toBe('executing');
+    // The slot claim itself refuses at the same boundary.
+    expect(applyOpenSlot(awaiting, 'requester', 'hash', now)).toEqual({
+      ok: false,
+      reason: 'slot_expired',
+    });
+  });
 });
 
 describe('axiom delete gate', () => {
@@ -498,6 +518,16 @@ describe('axiom delete gate', () => {
     expect(relaySweepApl('staging')).toContain(`ScriptName == 'audit-relay-staging'`);
     expect(watermarkApl('staging')).toContain(`['kilo-audit-staging']`);
     expect(axiomMaxSeqApl('staging')).toContain(`['kilo-audit-staging']`);
+
+    // An explicit override (local/test deployments) wins over the derived names, so a
+    // local staging-named run never queries the hosted staging dataset or script.
+    expect(deleteGateApl('/shared', 'SHARED_KEY', 'staging', 'kilo-audit-local')).toContain(
+      `['kilo-audit-local']`
+    );
+    expect(relaySignalsApl('staging', 'audit-relay-local')).toContain(
+      `ScriptName == 'audit-relay-local'`
+    );
+    expect(relaySweepApl('staging', 'audit-relay-local')).not.toContain('audit-relay-staging');
   });
 
   const NOW = Date.parse('2026-12-08T12:00:00.000Z');
@@ -1747,7 +1777,7 @@ secrets: [AUDIT_MAIN_KEY, AUDIT_REJECT_KEY, AUDIT_SELF_KEY]
       throw new Error('audit submit failed');
     }
     const requestId = submitted.request.id;
-    expect(submitted.request.rejectedBySub).toBeNull();
+    expect(submitted.request).not.toHaveProperty('rejectedBySub');
     await approveVia(d, 'admin-1', requestId);
     await approveVia(d, 'admin-2', requestId);
     const slot = await serveSecretCrud(
@@ -1814,7 +1844,8 @@ secrets: [AUDIT_MAIN_KEY, AUDIT_REJECT_KEY, AUDIT_SELF_KEY]
     if (rejected.status !== 'ok' || rejected.request === undefined) {
       throw new Error('audit reject failed');
     }
-    expect(rejected.request.rejectedBySub).toBe('admin-1');
+    // The wire view stays deploy-compatible: the rejector lives in the audit stream only.
+    expect(rejected.request).not.toHaveProperty('rejectedBySub');
     expect(rejected.request.status).toBe('rejected');
 
     // Denials: a non-staff caller, a minting-folder dev write, and a self-approval.
@@ -1896,6 +1927,61 @@ secrets: [AUDIT_MAIN_KEY, AUDIT_REJECT_KEY, AUDIT_SELF_KEY]
       d
     );
 
+    // A dev write Infisical cannot complete: the attempt is already durable, and the
+    // settled record is its failure action.
+    if (d.client === null) throw new Error('audit test needs a client');
+    const healthyWrite = d.client.writeSecretForCrud;
+    d.client.writeSecretForCrud = async () => ({
+      status: 'unreachable',
+      detail: 'manager request timed out',
+      uncertain: true,
+    });
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_DEV_WRITE_PATH,
+        {
+          environment: 'dev',
+          folder: '/workloads/audit-app',
+          key: 'DEV_FAIL_KEY',
+          value: secretValue,
+          operation: 'create',
+        },
+        staff('requester-serve'),
+        d
+      )
+    ).resolves.toMatchObject({ status: 'unavailable' });
+    d.client.writeSecretForCrud = healthyWrite;
+
+    // A malformed body is refused without echoing any of it into the audit stream.
+    const malformedMarker = (await readAudit()).length;
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+        {
+          environment: 'production',
+          folder: '/workloads/audit-app',
+          key: 'AUDIT_MAIN_KEY',
+          operation: 'update',
+          reasonCode: 'key_rotation',
+          ticketRef: 'fake-secret-in-ticket-ref',
+          requestId: 'fake-secret-in-request-id',
+        },
+        staff('requester-serve'),
+        d
+      )
+    ).resolves.toEqual({ status: 'invalid_request' });
+    const malformedRows = (await readAudit()).slice(malformedMarker);
+    expect(JSON.stringify(malformedRows)).not.toContain('fake-secret-in-ticket-ref');
+    expect(JSON.stringify(malformedRows)).not.toContain('fake-secret-in-request-id');
+    expect(malformedRows).toHaveLength(1);
+    expect(malformedRows[0].data.attributes).toMatchObject({
+      actorSub: 'requester-serve',
+      refusalReason: 'invalid_request',
+    });
+    expect(malformedRows[0].data.attributes).not.toHaveProperty('folder');
+    expect(malformedRows[0].data.attributes).not.toHaveProperty('ticketRef');
+    expect(malformedRows[0].data.attributes).not.toHaveProperty('requestId');
+
     const audit = await readAudit();
     const serialized = JSON.stringify(audit);
     expect(serialized).not.toContain(secretValue);
@@ -1909,6 +1995,7 @@ secrets: [AUDIT_MAIN_KEY, AUDIT_REJECT_KEY, AUDIT_SELF_KEY]
         'ai.kilo.sts.secret_crud.request_created',
         'ai.kilo.sts.secret_crud.approved',
         'ai.kilo.sts.secret_crud.slot_opened',
+        'ai.kilo.sts.secret_crud.production_write_claimed',
         'ai.kilo.sts.secret_crud.executed',
       ])
     );
@@ -1959,11 +2046,20 @@ secrets: [AUDIT_MAIN_KEY, AUDIT_REJECT_KEY, AUDIT_SELF_KEY]
     const devEvents = audit.filter(row => row.data.attributes.key === devKey).map(row => row.type);
     expect(devEvents).toEqual(
       expect.arrayContaining([
+        'ai.kilo.sts.secret_crud.dev_write_attempted',
         'ai.kilo.sts.secret_crud.dev_write',
         'ai.kilo.sts.secret_crud.dev_read',
+        'ai.kilo.sts.secret_crud.dev_delete_attempted',
         'ai.kilo.sts.secret_crud.dev_delete',
       ])
     );
+    const devFailEvents = audit
+      .filter(row => row.data.attributes.key === 'DEV_FAIL_KEY')
+      .map(row => row.type);
+    expect(devFailEvents).toEqual([
+      'ai.kilo.sts.secret_crud.dev_write_attempted',
+      'ai.kilo.sts.secret_crud.dev_write_failed',
+    ]);
     expect(audit.some(row => row.type === 'ai.kilo.sts.secret_crud.dev_export')).toBe(true);
     expect(
       audit.some(

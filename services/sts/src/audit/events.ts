@@ -1000,6 +1000,8 @@ export const SECRET_CRUD_AUDIT_ACTIONS = [
   'approved',
   'rejected',
   'slot_opened',
+  'production_write_claimed',
+  'production_delete_claimed',
   'executed',
   'failed',
   'expired',
@@ -1007,6 +1009,10 @@ export const SECRET_CRUD_AUDIT_ACTIONS = [
   'dev_export',
   'dev_write',
   'dev_delete',
+  'dev_write_attempted',
+  'dev_write_failed',
+  'dev_delete_attempted',
+  'dev_delete_failed',
   'dev_list',
   'metadata_listed',
   'denied',
@@ -1051,13 +1057,13 @@ function secretCrudActivity(record: SecretCrudAuditRecord): number {
   ) {
     return OCSF_API_ACTIVITY.read;
   }
-  if (record.action === 'dev_delete' || record.operation === 'delete') {
+  if (record.action.startsWith('dev_delete') || record.operation === 'delete') {
     return OCSF_API_ACTIVITY.delete;
   }
   if (record.action === 'request_created' || record.operation === 'create') {
     return OCSF_API_ACTIVITY.create;
   }
-  if (record.action === 'dev_write' || record.operation === 'update') {
+  if (record.action.startsWith('dev_write') || record.operation === 'update') {
     return OCSF_API_ACTIVITY.update;
   }
   return OCSF_API_ACTIVITY.other;

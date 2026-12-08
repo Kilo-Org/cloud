@@ -123,11 +123,27 @@ export async function handleSecretCrudRequest(params: {
     );
   }
 
-  if (params.bodyText === null) return json({ status: 'invalid_request' });
+  // Both credentials verified above: an oversized or unparsable body is an
+  // authenticated refusal, audited with the staff subject and path alone — the
+  // unparsed body itself never enters the record.
+  const auditInvalidRequest = () =>
+    getSecretCrudStub(env, config).recordAudit({
+      action: 'denied',
+      actorSub: staffResult.staff.sub,
+      outcome: 'denied',
+      attemptedAction: pathname,
+      targetEnvironment: 'production',
+      refusalReason: 'invalid_request',
+    });
+  if (params.bodyText === null) {
+    await auditInvalidRequest();
+    return json({ status: 'invalid_request' });
+  }
   let body: unknown;
   try {
     body = JSON.parse(params.bodyText);
   } catch {
+    await auditInvalidRequest();
     return json({ status: 'invalid_request' });
   }
 
@@ -154,6 +170,8 @@ export async function handleSecretCrudRequest(params: {
     staff: config.secretCrudStaff,
     axiomToken: config.axiomQueryToken,
     axiomEdgeUrl: config.axiomEdgeUrl,
+    axiomAuditDataset: config.axiomAuditDataset,
+    axiomRelayScript: config.axiomRelayScript,
     stsEnvironment: config.environment,
   });
   return json(result);

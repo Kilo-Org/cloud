@@ -37,19 +37,26 @@ const TabularSchema = z.looseObject({
 
 const FRESH_WATERMARK_MS = 15 * 60 * 1000;
 
-/** Each STS deployment's own audit dataset: production unqualified, staging suffixed. */
-export function auditDataset(stsEnvironment: string): string {
+/** Each STS deployment's own audit dataset, unless an explicit override names another. */
+export function auditDataset(stsEnvironment: string, override?: string | null): string {
+  if (override !== undefined && override !== null && override !== '') return override;
   return stsEnvironment === 'production' ? 'kilo-audit' : `kilo-audit-${stsEnvironment}`;
 }
 
-/** Each environment's audit-relay Worker script name, suffixed like its dataset. */
-export function relayScriptName(stsEnvironment: string): string {
+/** Each environment's audit-relay Worker script name, unless explicitly overridden. */
+export function relayScriptName(stsEnvironment: string, override?: string | null): string {
+  if (override !== undefined && override !== null && override !== '') return override;
   return stsEnvironment === 'production' ? 'audit-relay' : `audit-relay-${stsEnvironment}`;
 }
 
-export function deleteGateApl(folder: string, key: string, stsEnvironment: string): string {
+export function deleteGateApl(
+  folder: string,
+  key: string,
+  stsEnvironment: string,
+  datasetOverride?: string | null
+): string {
   return [
-    `['${auditDataset(stsEnvironment)}']`,
+    `['${auditDataset(stsEnvironment, datasetOverride)}']`,
     `| where _time > ago(720h)`,
     `| where source == 'kilo:sts:${stsEnvironment}'`,
     `| where type == 'ai.kilo.sts.bundle.delivered'`,
@@ -67,11 +74,11 @@ export function deleteGateApl(folder: string, key: string, stsEnvironment: strin
  * sequence hole, or the hole check itself failing. Any of them in the window means part
  * of the 720 h history may exist only in R2, so "zero reads in Axiom" proves nothing.
  */
-export function relaySignalsApl(stsEnvironment: string): string {
+export function relaySignalsApl(stsEnvironment: string, scriptOverride?: string | null): string {
   return [
     `['cloudflare-logpush']`,
     `| where _time > ago(720h)`,
-    `| where ScriptName == '${relayScriptName(stsEnvironment)}'`,
+    `| where ScriptName == '${relayScriptName(stsEnvironment, scriptOverride)}'`,
     `| project Logs`,
     `| mv-expand Logs`,
     `| extend event = parse_json(tostring(Logs.Message[0]))`,
@@ -89,11 +96,11 @@ export function relaySignalsApl(stsEnvironment: string): string {
  * per-stream objects at sweep time. A missing field is not a zero (`toint` of an absent
  * key is null), so a sweep that could not read custody never reads as clean.
  */
-export function relaySweepApl(stsEnvironment: string): string {
+export function relaySweepApl(stsEnvironment: string, scriptOverride?: string | null): string {
   return [
     `['cloudflare-logpush']`,
     `| where _time > ago(2h)`,
-    `| where ScriptName == '${relayScriptName(stsEnvironment)}'`,
+    `| where ScriptName == '${relayScriptName(stsEnvironment, scriptOverride)}'`,
     `| project Logs`,
     `| mv-expand Logs`,
     `| extend event = parse_json(tostring(Logs.Message[0]))`,
@@ -112,18 +119,18 @@ export function relaySweepApl(stsEnvironment: string): string {
  * stamp yet) whose last deliveries predate the window still proves coverage from its
  * full-retention max(seq); the caller queries it over the full dataset window.
  */
-export function axiomMaxSeqApl(stsEnvironment: string): string {
+export function axiomMaxSeqApl(stsEnvironment: string, datasetOverride?: string | null): string {
   return [
-    `['${auditDataset(stsEnvironment)}']`,
+    `['${auditDataset(stsEnvironment, datasetOverride)}']`,
     `| where source == 'kilo:sts:${stsEnvironment}'`,
     `| where type == 'ai.kilo.sts.bundle.delivered'`,
     `| summarize axiom_max_seq = max(toint(column_ifexists('seq', 0))) by workload = tostring(column_ifexists('data.attributes.workload', ''))`,
   ].join(' ');
 }
 
-export function watermarkApl(stsEnvironment: string): string {
+export function watermarkApl(stsEnvironment: string, datasetOverride?: string | null): string {
   return [
-    `['${auditDataset(stsEnvironment)}']`,
+    `['${auditDataset(stsEnvironment, datasetOverride)}']`,
     `| where source == 'kilo:sts:${stsEnvironment}'`,
     `| where type == 'ai.kilo.sts.bundle.delivered'`,
     `| summarize latest = max(_time)`,
@@ -225,6 +232,9 @@ export async function checkAxiomZeroReads(params: {
   folder: string;
   key: string;
   stsEnvironment: string;
+  /** Explicit dataset/script overrides (local/test deployments); derived when absent. */
+  auditDataset?: string | null;
+  relayScript?: string | null;
   /** Reader workloads whose Axiom sequence coverage the caller will verify per workload. */
   workloads?: readonly string[];
   fetcher?: typeof fetch;
@@ -249,7 +259,7 @@ export async function checkAxiomZeroReads(params: {
       aplQuery(
         params.endpoint,
         params.token,
-        deleteGateApl(params.folder, params.key, params.stsEnvironment),
+        deleteGateApl(params.folder, params.key, params.stsEnvironment, params.auditDataset),
         window,
         fetcher,
         params.deadlineMs
@@ -257,7 +267,7 @@ export async function checkAxiomZeroReads(params: {
       aplQuery(
         params.endpoint,
         params.token,
-        watermarkApl(params.stsEnvironment),
+        watermarkApl(params.stsEnvironment, params.auditDataset),
         window,
         fetcher,
         params.deadlineMs
@@ -265,7 +275,7 @@ export async function checkAxiomZeroReads(params: {
       aplQuery(
         params.endpoint,
         params.token,
-        relaySignalsApl(params.stsEnvironment),
+        relaySignalsApl(params.stsEnvironment, params.relayScript),
         window,
         fetcher,
         params.deadlineMs
@@ -273,7 +283,7 @@ export async function checkAxiomZeroReads(params: {
       aplQuery(
         params.endpoint,
         params.token,
-        relaySweepApl(params.stsEnvironment),
+        relaySweepApl(params.stsEnvironment, params.relayScript),
         window,
         fetcher,
         params.deadlineMs
@@ -282,7 +292,7 @@ export async function checkAxiomZeroReads(params: {
         ? aplQuery(
             params.endpoint,
             params.token,
-            axiomMaxSeqApl(params.stsEnvironment),
+            axiomMaxSeqApl(params.stsEnvironment, params.auditDataset),
             // Full-retention window, separate from the 720 h read-count window above.
             { start: new Date(0).toISOString(), end: window.end },
             fetcher,

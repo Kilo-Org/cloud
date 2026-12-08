@@ -3,13 +3,12 @@ import {
   type SecretCrudChallengeLookupRequest,
   type SecretCrudChallengeLookupResult,
 } from '@kilocode/sts-contracts';
-import { UTS_SECRET_CRUD_CONFIRM_PATH, resourceOriginOf } from '@kilocode/uts-contracts';
+import { resourceOriginOf } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { jsonResponse } from '../responses';
 import type { SignInDeps } from './deps';
 import { requestSession } from './handoff';
-import { signInChoices } from './flows';
-import { escapeHtml, page, secretCrudConfirmPage, signInPage } from './pages';
+import { escapeHtml, page, secretCrudConfirmPage } from './pages';
 import {
   AuthenticationResponseSchema,
   challengeHashOf,
@@ -123,6 +122,24 @@ function webReturnUrl(
 const INVALID_LINK =
   '<p>This confirmation link is invalid or has expired. Start the approval again from the admin page.</p>';
 
+/**
+ * Recovery goes back to Web, never to a UTS-only sign-in: only Web's auth flow mints
+ * the BFF session handle a confirmation code can be redeemed against, so signing in
+ * here would produce a handle-less session the ceremony's start rejects at once. The
+ * operator restarts the approval from the admin page instead.
+ */
+function webRecoveryPage(deps: SignInDeps): Response {
+  const origin = resourceOriginOf(deps.config.environment, 'kilo-api');
+  const href = origin === null ? '/admin/secrets' : `${origin}/admin/secrets`;
+  return page(
+    'Confirm secret change',
+    'message',
+    `<p>Sign in through Kilo first, then start this approval again from the admin page.</p>
+<p><a class="button" href="${escapeHtml(href)}">Return to the admin secrets page</a></p>`,
+    200
+  );
+}
+
 export async function handleSecretCrudConfirmPage(
   request: Request,
   deps: SignInDeps
@@ -133,14 +150,8 @@ export async function handleSecretCrudConfirmPage(
     return page('Confirm secret change', 'message', INVALID_LINK, 400);
   }
   const session = await requestSession(request, deps);
-  if (session === null) {
-    // The canonical confirmation URL rebuilt from the validated ref alone, so a
-    // non-passkey sign-in returns to this page (never a caller-supplied query).
-    const returnTo = `${UTS_SECRET_CRUD_CONFIRM_PATH}?${new URLSearchParams({
-      request_id: ref.requestId,
-      nonce: ref.nonce,
-    }).toString()}`;
-    return signInPage(signInChoices(deps.methods, request, returnTo));
+  if (session === null || session.hasHandle !== true) {
+    return webRecoveryPage(deps);
   }
   const canonical = await canonicalOf(deps, ref);
   if (canonical === null || canonical.approverSub !== session.accountId) {

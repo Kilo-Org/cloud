@@ -211,6 +211,13 @@ export const EnvVarsSchema = z.object({
    * US: `kilo-audit` and `cloudflare-logpush` live on api.axiom.co (audit-relay's AXIOM_URL).
    */
   AXIOM_EDGE_URL: z.url().optional().default('https://api.axiom.co/v1/query/_apl'),
+  /**
+   * Explicit delete-gate Axiom dataset / relay script overrides. Empty: derived from
+   * the deployment (`kilo-audit`/`audit-relay`, suffixed per environment). Local and
+   * test configs set them so a local `staging`-named run never queries hosted staging.
+   */
+  AXIOM_AUDIT_DATASET: z.string().optional().default(''),
+  AXIOM_RELAY_SCRIPT: z.string().optional().default(''),
   DO_JURISDICTION: z.enum(['eu', 'none']),
   TOKEN_SIGNING_KIDS_REVOKED: RevokedKidsSchema,
   /**
@@ -268,6 +275,10 @@ export type StsConfig = {
   axiomQueryToken: string | null;
   /** The Axiom edge query endpoint the delete gate queries. */
   axiomEdgeUrl: string;
+  /** Explicit Axiom dataset override for the delete gate, or null to derive it. */
+  axiomAuditDataset: string | null;
+  /** Explicit audit-relay script override for the delete gate, or null to derive it. */
+  axiomRelayScript: string | null;
   /** Token-signing key ids never used again and dropped from the key set (emergency removal). */
   revokedTokenKids: readonly string[];
   /** Relay base URL for GitHub App calls, or null for direct `https://api.github.com` (local/test). */
@@ -305,6 +316,8 @@ export type Env = {
   SECRET_CRUD_STAFF?: string;
   AXIOM_QUERY_TOKEN?: string;
   AXIOM_EDGE_URL?: string;
+  AXIOM_AUDIT_DATASET?: string;
+  AXIOM_RELAY_SCRIPT?: string;
   DO_JURISDICTION: string;
   TOKEN_SIGNING_KIDS_REVOKED: string;
   GITHUB_APP_RELAY_URL: string;
@@ -373,6 +386,8 @@ export function readConfig(env: Env): StsConfig {
     secretCrudStaff: vars.SECRET_CRUD_STAFF,
     axiomQueryToken: vars.AXIOM_QUERY_TOKEN === '' ? null : vars.AXIOM_QUERY_TOKEN,
     axiomEdgeUrl: vars.AXIOM_EDGE_URL,
+    axiomAuditDataset: vars.AXIOM_AUDIT_DATASET === '' ? null : vars.AXIOM_AUDIT_DATASET,
+    axiomRelayScript: vars.AXIOM_RELAY_SCRIPT === '' ? null : vars.AXIOM_RELAY_SCRIPT,
     revokedTokenKids: vars.TOKEN_SIGNING_KIDS_REVOKED,
     githubAppRelayUrl: vars.GITHUB_APP_RELAY_URL === '' ? null : vars.GITHUB_APP_RELAY_URL,
     cloudflareDeployAccountId: vars.CF_DEPLOY_ACCOUNT_ID === '' ? null : vars.CF_DEPLOY_ACCOUNT_ID,

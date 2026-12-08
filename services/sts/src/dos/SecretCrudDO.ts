@@ -26,6 +26,7 @@ import {
   applyReject,
   applyReleaseDeleteClaim,
   applyReleaseExecution,
+  EXECUTING_GRACE_MS,
   expireIfStale,
   toView,
   type SecretChangeRow,
@@ -283,8 +284,9 @@ export class SecretCrudDO extends DurableObject<Env> {
   /**
    * Commits audit rows with the state change they describe: the events are validated
    * first (a non-relayable event fails the call before anything mutates), then the
-   * mutation and the audit inserts run in one synchronous turn, and the relay alarm is
-   * armed. An audit failure therefore fails the operation closed, never after it.
+   * mutation and the audit inserts run inside ONE storage transaction, so an audit
+   * insert failure rolls the ledger (and any challenge/JTI spend in `mutate`) back
+   * with it. The relay alarm is armed after the transaction commits.
    */
   async #commitAudit(
     records: readonly SecretCrudAuditRecord[],
@@ -294,8 +296,10 @@ export class SecretCrudDO extends DurableObject<Env> {
       this.#stream,
       records.map(record => secretCrudEvent(this.#config.environment, record))
     );
-    mutate?.();
-    commit();
+    this.ctx.storage.transactionSync(() => {
+      mutate?.();
+      commit();
+    });
     try {
       await scheduleAlarmAt(this.ctx.storage, Date.now() + RELAY_DELAY_MS);
     } catch (error) {
@@ -416,35 +420,25 @@ export class SecretCrudDO extends DurableObject<Env> {
     activeHasMore: boolean;
     activeCursor: string | null;
   }> {
-    // The rows the bulk expiry below is about to transition, read first so each one
-    // lands in the audit stream with the state change that settles it.
+    // Candidates are selected with the same inclusive boundary `expireIfStale`
+    // applies (`slot_expires_at <= now`, plus the shared executing grace), and the
+    // persisted transition AND its audit payload both come from that one transition
+    // result — no second SQL predicate decides what expired.
     const expiring = this.ctx.storage.sql
       .exec<StoredRow>(
         `SELECT * FROM secret_change_requests
          WHERE (status = 'approved_awaiting_write' AND slot_expires_at IS NOT NULL AND slot_expires_at <= ?)
             OR (status = 'executing' AND slot_expires_at IS NOT NULL AND slot_expires_at + ? <= ?)`,
         params.now,
-        15 * 60 * 1000,
+        EXECUTING_GRACE_MS,
         params.now
       )
       .toArray()
       .map(fromStored)
-      .map(row => expireIfStale(row, params.now));
+      .map(row => expireIfStale(row, params.now))
+      .filter(row => row.status === 'expired' || row.status === 'failed');
     const expire = () => {
-      this.ctx.storage.sql.exec(
-        `UPDATE secret_change_requests SET status = 'expired', slot_token_hash = NULL, updated_at = ?
-         WHERE status = 'approved_awaiting_write' AND slot_expires_at IS NOT NULL AND slot_expires_at <= ?`,
-        params.now,
-        params.now
-      );
-      this.ctx.storage.sql.exec(
-        `UPDATE secret_change_requests SET status = 'failed', slot_token_hash = NULL,
-           failure_code = 'execution_interrupted', updated_at = ?
-         WHERE status = 'executing' AND slot_expires_at IS NOT NULL AND slot_expires_at + ? <= ?`,
-        params.now,
-        15 * 60 * 1000,
-        params.now
-      );
+      for (const row of expiring) this.#save(row);
     };
     if (expiring.length > 0) {
       await this.#commitAudit(
@@ -578,8 +572,8 @@ export class SecretCrudDO extends DurableObject<Env> {
     };
   }
 
-  /** Consumes the challenge and the staff token `jti`; either reuse refuses the decision. */
-  #consumeChallenge(params: {
+  /** Refusal for a decision whose challenge or staff `jti` is unusable; spends nothing. */
+  #checkChallenge(params: {
     requestId: string;
     approverSub: string;
     decision: 'approve' | 'reject';
@@ -607,7 +601,16 @@ export class SecretCrudDO extends DurableObject<Env> {
     const spent = this.ctx.storage.sql
       .exec('SELECT jti FROM used_staff_jtis WHERE jti = ?', params.staffJti)
       .toArray();
-    if (spent.length > 0) return 'approval_replayed';
+    return spent.length > 0 ? 'approval_replayed' : null;
+  }
+
+  /** Spends the (already checked) challenge and staff token `jti`; callers run it in a transaction. */
+  #spendChallenge(params: {
+    requestId: string;
+    approverSub: string;
+    staffJti: string;
+    now: number;
+  }): void {
     this.ctx.storage.sql.exec(
       'UPDATE approval_challenges SET consumed_at = ? WHERE request_id = ? AND approver_sub = ?',
       params.now,
@@ -619,7 +622,6 @@ export class SecretCrudDO extends DurableObject<Env> {
       params.staffJti,
       params.now
     );
-    return null;
   }
 
   async approve(params: {
@@ -631,13 +633,20 @@ export class SecretCrudDO extends DurableObject<Env> {
   }): Promise<CrudDoResult> {
     const row = await this.#load(params.requestId, params.now);
     if (row === null) return { ok: false, reason: 'not_found' };
-    const refusal = this.#consumeChallenge({ ...params, decision: 'approve' });
+    const refusal = this.#checkChallenge({ ...params, decision: 'approve' });
     if (refusal !== null) return { ok: false, reason: refusal };
     const result = applyApproval(row, params.approverSub, params.now);
-    if (!result.ok) return result;
+    if (!result.ok) {
+      // A presented decision still burns its challenge and jti, as before.
+      this.ctx.storage.transactionSync(() => this.#spendChallenge(params));
+      return result;
+    }
     await this.#commitAudit(
       [this.#rowRecord('approved', params.approverSub, result.row, 'success')],
-      () => this.#save(result.row)
+      () => {
+        this.#spendChallenge(params);
+        this.#save(result.row);
+      }
     );
     return { ok: true, request: toView(result.row), fullyApproved: result.fullyApproved };
   }
@@ -651,13 +660,19 @@ export class SecretCrudDO extends DurableObject<Env> {
   }): Promise<CrudDoResult> {
     const row = await this.#load(params.requestId, params.now);
     if (row === null) return { ok: false, reason: 'not_found' };
-    const refusal = this.#consumeChallenge({ ...params, decision: 'reject' });
+    const refusal = this.#checkChallenge({ ...params, decision: 'reject' });
     if (refusal !== null) return { ok: false, reason: refusal };
     const result = applyReject(row, params.approverSub, params.now);
-    if (!result.ok) return result;
+    if (!result.ok) {
+      this.ctx.storage.transactionSync(() => this.#spendChallenge(params));
+      return result;
+    }
     await this.#commitAudit(
       [this.#rowRecord('rejected', params.approverSub, result.row, 'success')],
-      () => this.#save(result.row)
+      () => {
+        this.#spendChallenge(params);
+        this.#save(result.row);
+      }
     );
     return { ok: true, request: toView(result.row) };
   }
@@ -690,7 +705,13 @@ export class SecretCrudDO extends DurableObject<Env> {
     if (row === null) return { ok: false, reason: 'not_found' };
     const result = applyConsumeSlot(row, params.requesterSub, params.slotTokenHash, params.now);
     if (!result.ok) return result;
-    this.#save(result.row);
+    // The claim and its audit row commit atomically BEFORE the Worker may call
+    // Infisical, so a mid-flight crash still leaves an attributable attempt. Neither
+    // the slot token nor its hash ever enters the record.
+    await this.#commitAudit(
+      [this.#rowRecord('production_write_claimed', params.requesterSub, result.row, 'success')],
+      () => this.#save(result.row)
+    );
     return { ok: true, request: toView(result.row) };
   }
 
@@ -710,7 +731,10 @@ export class SecretCrudDO extends DurableObject<Env> {
     if (row === null) return { ok: false, reason: 'not_found' };
     const result = applyClaimDelete(row, params.requesterSub, now, params.attemptId);
     if (!result.ok) return result;
-    this.#save(result.row);
+    await this.#commitAudit(
+      [this.#rowRecord('production_delete_claimed', params.requesterSub, result.row, 'success')],
+      () => this.#save(result.row)
+    );
     return { ok: true, request: toView(result.row) };
   }
 

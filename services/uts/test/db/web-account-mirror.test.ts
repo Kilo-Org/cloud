@@ -564,6 +564,13 @@ it('binds a WorkOS subject to the matching verified domain and connection', asyn
   await expect(
     owner.query('select 1 from uts.org_memberships where account_id = $1', [snapshot.app_user_id])
   ).resolves.toMatchObject({ rowCount: 0 });
+  // Web's live directory is the authority the mirror answers with, so its membership row is
+  // seeded the way Web holds it: the import never copies one.
+  await owner.query(
+    `insert into uts.org_memberships (org_id, account_id, role, event_version)
+     values ($1, $2, 'member', 1)`,
+    [org, snapshot.app_user_id]
+  );
   const methods = identityStoreProviderSignIn(
     new IdentityStore(await db.connect('uts_app_a')),
     mirrorSsoAuthority(owner),

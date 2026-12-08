@@ -219,11 +219,12 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
     status: 200,
     body: { account_id: workos.app_user_id, outcome: 'imported' },
   });
+  // The import leaves organization membership to Web: the mirror keeps no row to copy.
   const membership = await owner.query(
     'SELECT org_id, role FROM uts.org_memberships WHERE account_id = $1',
     [workos.app_user_id]
   );
-  expect(membership.rows).toEqual([{ org_id: org, role: 'member' }]);
+  expect(membership.rows).toEqual([]);
 
   for (const lockType of ['advisory', 'transactionid'] as const) {
     const renewed = heartbeat();

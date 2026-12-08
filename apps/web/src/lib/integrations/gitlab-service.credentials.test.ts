@@ -4688,7 +4688,9 @@ describe('GitLab encrypted credential persistence', () => {
       await releaseHolder.promise;
       await tx
         .update(platform_integrations)
-        .set({ metadata: sql`COALESCE(metadata, '{}'::jsonb) || '{"reconnect_marker":true}'::jsonb` })
+        .set({
+          metadata: sql`COALESCE(metadata, '{}'::jsonb) || '{"reconnect_marker":true}'::jsonb`,
+        })
         .where(eq(platform_integrations.id, integration.id));
     });
     await holding.promise;
@@ -4704,7 +4706,9 @@ describe('GitLab encrypted credential persistence', () => {
             AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
         `);
         if (waiting.rows.length > 0) return 'waiting';
-        await setImmediate();
+        const tick = Promise.withResolvers<void>();
+        setImmediate(() => tick.resolve());
+        await tick.promise;
       }
       return 'timeout';
     })();

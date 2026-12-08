@@ -290,6 +290,7 @@ const WEB_PRODUCTION_SCOPES = [
   'uts:grants.live.read',
   'uts:workflow-token.mint',
   'uts:keys.revoke-kid',
+  'uts:recovery.clear',
   'uts:browser-sessions.end',
   'uts:authority.sync',
   'uts:subjects.revoke',

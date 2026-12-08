@@ -772,16 +772,14 @@ export async function handleRequest(
           operatorBinding.connectionString,
           ctx,
           store =>
-            store.transaction(tx =>
-              clearCredentialRecovery(tx, {
-                environment: config.environment,
-                subject: input.subject,
-                operationId: input.operationId,
-                sourceVersion: input.sourceVersion,
-                accountId: input.actor.accountId,
-                sessionId: input.actor.sessionId,
-              })
-            ),
+            clearCredentialRecovery(store, {
+              environment: config.environment,
+              subject: input.subject,
+              operationId: input.operationId,
+              sourceVersion: input.sourceVersion,
+              accountId: input.actor.accountId,
+              sessionId: input.actor.sessionId,
+            }),
           { connectionTimeoutMillis: 5_000 }
         ),
       publish: feedPublisher(env, config, ctx),

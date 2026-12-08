@@ -1,6 +1,6 @@
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import { sql } from 'drizzle-orm';
-import { IdentityStoreError, type UtsDb } from '../db/client';
+import { IdentityStoreError, type IdentityStore } from '../db/client';
 import { StatementFeedEntriesSchema, type FeedEntry } from '../revocation/entries';
 
 /**
@@ -37,7 +37,7 @@ const BLOCK_FLOOR_RETRY_SECONDS = 60;
  * the routine.
  */
 export async function clearCredentialRecovery(
-  tx: UtsDb,
+  store: IdentityStore,
   input: {
     environment: UtsEnvironment;
     subject: string;
@@ -52,17 +52,19 @@ export async function clearCredentialRecovery(
 ): Promise<ClearCredentialRecoveryOutcome> {
   let rows: unknown[];
   try {
-    ({ rows } = await tx.execute(sql`
-      select kind, id, revoked_before, revoked_at, expires_at
-      from uts.clear_credential_recovery(
-        ${input.environment},
-        ${input.subject},
-        ${input.operationId}::uuid,
-        ${input.sourceVersion}::bigint,
-        ${input.accountId},
-        ${input.sessionId}
-      )
-    `));
+    ({ rows } = await store.transaction(tx =>
+      tx.execute(sql`
+        select kind, id, revoked_before, revoked_at, expires_at
+        from uts.clear_credential_recovery(
+          ${input.environment},
+          ${input.subject},
+          ${input.operationId}::uuid,
+          ${input.sourceVersion}::bigint,
+          ${input.accountId},
+          ${input.sessionId}
+        )
+      `)
+    ));
   } catch (error) {
     if (!(error instanceof IdentityStoreError)) throw error;
     const refused = REFUSALS[error.constraint ?? ''];

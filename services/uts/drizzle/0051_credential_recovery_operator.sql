@@ -156,7 +156,9 @@ BEGIN
   -- account is active again, and the block entry must not outlive the unblock it precedes.
   UPDATE uts.revocations
      SET feed_expires_at = now() + interval '10 minutes'
-   WHERE kind = 'blocked_account' AND subject_id = p_subject AND feed_expires_at > now();
+   WHERE uts.revocations.kind = 'blocked_account'
+     AND uts.revocations.subject_id = p_subject
+     AND uts.revocations.feed_expires_at > now();
 
   UPDATE uts.accounts
      SET status = 'active',
@@ -164,7 +166,7 @@ BEGIN
          credential_recovery_required = false,
          status_version = new_version,
          updated_at = now()
-   WHERE id = p_subject;
+   WHERE uts.accounts.id = p_subject;
 
   RETURN QUERY
     SELECT 'unblocked_account'::text,

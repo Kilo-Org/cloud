@@ -1,0 +1,194 @@
+import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
+import { randomUUID } from 'node:crypto';
+import { eq, inArray } from 'drizzle-orm';
+import {
+  uts_account_import_outbox,
+  uts_web_authority_outbox,
+  uts_web_authority_versions,
+} from '@kilocode/db/schema';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { clearUtsAccountRecoveryInWeb } from '@kilocode/web-shared/lib/uts-bff/credential-recovery-clear';
+import { insertTestUser as seedUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+
+const flags = {
+  scrub: process.env.UTS_WEB_AUTHORITY_SCRUB,
+  outbox: process.env.UTS_WEB_AUTHORITY_OUTBOX,
+  copy: process.env.UTS_WEB_ACCOUNT_COPY,
+  browserSessions: process.env.UTS_BROWSER_SESSIONS,
+};
+
+const fixtureIds: string[] = [];
+
+async function insertTestUser(email: string) {
+  const user = await seedUser({ google_user_email: email });
+  fixtureIds.push(user.id);
+  return user;
+}
+
+function restore(key: string, value: string | undefined) {
+  if (value === undefined) delete process.env[key];
+  else process.env[key] = value;
+}
+
+beforeEach(() => {
+  process.env.UTS_WEB_AUTHORITY_SCRUB = 'on';
+  process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
+  process.env.UTS_WEB_ACCOUNT_COPY = 'off';
+  process.env.UTS_BROWSER_SESSIONS = 'off';
+});
+
+afterEach(async () => {
+  restore('UTS_WEB_AUTHORITY_SCRUB', flags.scrub);
+  restore('UTS_WEB_AUTHORITY_OUTBOX', flags.outbox);
+  restore('UTS_WEB_ACCOUNT_COPY', flags.copy);
+  restore('UTS_BROWSER_SESSIONS', flags.browserSessions);
+  const ids = fixtureIds.splice(0);
+  if (ids.length === 0) return;
+  await db.delete(uts_account_import_outbox).where(inArray(uts_account_import_outbox.user_id, ids));
+  await db.delete(uts_web_authority_outbox).where(inArray(uts_web_authority_outbox.subject, ids));
+  await db
+    .delete(uts_web_authority_versions)
+    .where(inArray(uts_web_authority_versions.subject, ids));
+});
+
+describe('clearUtsAccountRecoveryInWeb', () => {
+  it('drops the dead events, advances the version and reopens the refused and conflicted imports', async () => {
+    const conflicted = await insertTestUser(`${randomUUID()}@example.com`);
+    const refused = await insertTestUser(`${randomUUID()}@example.com`);
+    const other = await insertTestUser(`${randomUUID()}@example.com`);
+    const dead = randomUUID();
+    const live = randomUUID();
+    const organization = randomUUID();
+    const foreign = randomUUID();
+    await db.insert(uts_web_authority_outbox).values([
+      {
+        operation_id: dead,
+        stream: 'user',
+        subject: conflicted.id,
+        source_version: 5,
+        kind: 'unblock',
+        body: {},
+        dead_reason: 'credential_recovery_required',
+      },
+      {
+        operation_id: live,
+        stream: 'user',
+        subject: conflicted.id,
+        source_version: 6,
+        kind: 'unblock',
+        body: {},
+      },
+      {
+        operation_id: organization,
+        stream: 'organization',
+        subject: conflicted.id,
+        source_version: 5,
+        kind: 'sso-organization',
+        body: {},
+        dead_reason: 'credential_recovery_required',
+      },
+      {
+        operation_id: foreign,
+        stream: 'user',
+        subject: other.id,
+        source_version: 5,
+        kind: 'unblock',
+        body: {},
+        dead_reason: 'credential_recovery_required',
+      },
+    ]);
+    await db.insert(uts_web_authority_versions).values([
+      { stream: 'user', subject: conflicted.id, source_version: 7 },
+      { stream: 'user', subject: refused.id, source_version: 11 },
+      { stream: 'user', subject: other.id, source_version: 13 },
+    ]);
+    await db.insert(uts_account_import_outbox).values([
+      {
+        subject_key: randomUUID(),
+        user_id: conflicted.id,
+        source_version: 4,
+        status: 'conflict',
+        attempts: 3,
+        last_outcome: 'conflict',
+        available_at: new Date('2099-01-01T00:00:00Z'),
+      },
+      {
+        subject_key: randomUUID(),
+        user_id: refused.id,
+        source_version: 9,
+        status: 'refused',
+        attempts: 2,
+        last_outcome: 'refused',
+        available_at: new Date('2099-01-01T00:00:00Z'),
+      },
+      {
+        subject_key: randomUUID(),
+        user_id: other.id,
+        source_version: 13,
+        status: 'completed',
+        attempts: 0,
+        last_outcome: 'imported',
+        available_at: new Date('2020-01-01T00:00:00Z'),
+      },
+    ]);
+
+    const conflictedVersion = await clearUtsAccountRecoveryInWeb(conflicted.id);
+    const refusedVersion = await clearUtsAccountRecoveryInWeb(refused.id);
+
+    expect(conflictedVersion).toBeGreaterThan(7);
+    expect(refusedVersion).toBeGreaterThan(11);
+    expect(
+      (
+        await db
+          .select({ operation_id: uts_web_authority_outbox.operation_id })
+          .from(uts_web_authority_outbox)
+          .where(inArray(uts_web_authority_outbox.subject, [conflicted.id, other.id]))
+      )
+        .map(row => row.operation_id)
+        .sort()
+    ).toEqual([live, organization, foreign].sort());
+    expect(
+      await db
+        .select({ operation_id: uts_web_authority_outbox.operation_id })
+        .from(uts_web_authority_outbox)
+        .where(eq(uts_web_authority_outbox.operation_id, dead))
+    ).toEqual([]);
+    expect(
+      await db
+        .select({ version: uts_web_authority_versions.source_version })
+        .from(uts_web_authority_versions)
+        .where(eq(uts_web_authority_versions.subject, conflicted.id))
+    ).toEqual([{ version: conflictedVersion }]);
+
+    for (const [user, version] of [
+      [conflicted, conflictedVersion],
+      [refused, refusedVersion],
+    ] as const) {
+      const [row] = await db
+        .select()
+        .from(uts_account_import_outbox)
+        .where(eq(uts_account_import_outbox.user_id, user.id));
+      expect(row).toMatchObject({
+        status: 'pending',
+        attempts: 0,
+        last_outcome: null,
+        claim_id: null,
+        signaled_during_claim: false,
+        source_version: version,
+      });
+      expect(row.available_at.getTime()).toBeLessThanOrEqual(Date.now());
+    }
+    expect(
+      await db
+        .select()
+        .from(uts_account_import_outbox)
+        .where(eq(uts_account_import_outbox.user_id, other.id))
+    ).toEqual([
+      expect.objectContaining({
+        status: 'completed',
+        last_outcome: 'imported',
+        source_version: 13,
+      }),
+    ]);
+  });
+});

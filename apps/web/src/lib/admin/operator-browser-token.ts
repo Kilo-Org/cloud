@@ -1,6 +1,10 @@
 import { TRPCError } from '@trpc/server';
 import { decodeJwt } from 'jose';
-import { KILO_WEB_CLIENT_ID, UtsAccessTokenClaimsSchema, audienceOfScope } from '@kilocode/uts-contracts';
+import {
+  KILO_WEB_CLIENT_ID,
+  UtsAccessTokenClaimsSchema,
+  audienceOfScope,
+} from '@kilocode/uts-contracts';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import {
   browserSessionSetup,

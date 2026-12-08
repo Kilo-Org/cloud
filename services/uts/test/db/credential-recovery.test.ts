@@ -52,15 +52,13 @@ const clear = (
   sourceVersion: number,
   operationId = randomUUID()
 ): Promise<ClearCredentialRecoveryOutcome> =>
-  operatorStore.transaction(tx =>
-    clearCredentialRecovery(tx, {
-      environment: 'development',
-      subject,
-      operationId,
-      sourceVersion,
-      ...OPERATOR,
-    })
-  );
+  clearCredentialRecovery(operatorStore, {
+    environment: 'development',
+    subject,
+    operationId,
+    sourceVersion,
+    ...OPERATOR,
+  });
 
 describe('the credential-recovery clear', () => {
   it('clears the quarantine with its receipt, audit row and 20-minute feed entry', async () => {
@@ -93,7 +91,7 @@ describe('the credential-recovery clear', () => {
       status: 'active',
       blocked_at: null,
       credential_recovery_required: false,
-      status_version: String(sourceVersion),
+      status_version: BigInt(sourceVersion),
     });
 
     const receipt = await owner.query<{
@@ -110,7 +108,7 @@ describe('the credential-recovery clear', () => {
     );
     expect(receipt.rows).toHaveLength(1);
     expect(receipt.rows[0]?.operation).toBe('unblock');
-    expect(receipt.rows[0]?.source_version).toBe(String(sourceVersion));
+    expect(receipt.rows[0]?.source_version).toBe(BigInt(sourceVersion));
     expect(receipt.rows[0]?.feed_entries).toEqual([
       {
         kind: 'unblocked_account',
@@ -171,9 +169,10 @@ describe('the credential-recovery clear', () => {
     if (first.status !== 'cleared' || repeat.status !== 'cleared') return;
     expect(repeat.entries).toEqual(first.entries);
     // One receipt: the repeat answered the entry the first clear published.
-    const receipts = await owner.query('SELECT operation_id FROM uts.subject_operations WHERE target = $1', [
-      account.subject,
-    ]);
+    const receipts = await owner.query(
+      'SELECT operation_id FROM uts.subject_operations WHERE target = $1',
+      [account.subject]
+    );
     expect(receipts.rows).toHaveLength(1);
     const { rows: after } = await owner.query<{ status_version: string }>(
       'SELECT status_version FROM uts.accounts WHERE id = $1',
@@ -192,9 +191,10 @@ describe('the credential-recovery clear', () => {
     );
     const outcome = await clear(subject, 4);
     expect(outcome).toEqual({ status: 'refused', error: 'not_quarantined' });
-    const receipts = await owner.query('SELECT operation_id FROM uts.subject_operations WHERE target = $1', [
-      subject,
-    ]);
+    const receipts = await owner.query(
+      'SELECT operation_id FROM uts.subject_operations WHERE target = $1',
+      [subject]
+    );
     expect(receipts.rows).toHaveLength(0);
   });
 
@@ -235,17 +235,13 @@ describe('the credential-recovery clear', () => {
 
   it('refuses the routine on the app role with 42501 and writes nothing', async () => {
     const account = await insertQuarantined();
-    const failure: unknown = await appStore
-      .transaction(tx =>
-        clearCredentialRecovery(tx, {
-          environment: 'development',
-          subject: account.subject,
-          operationId: randomUUID(),
-          sourceVersion: account.statusVersion + 1,
-          ...OPERATOR,
-        })
-      )
-      .catch((error: unknown) => error);
+    const failure: unknown = await clearCredentialRecovery(appStore, {
+      environment: 'development',
+      subject: account.subject,
+      operationId: randomUUID(),
+      sourceVersion: account.statusVersion + 1,
+      ...OPERATOR,
+    }).catch((error: unknown) => error);
     if (!(failure instanceof IdentityStoreError)) {
       throw new Error('expected the app-role call to fail with an IdentityStoreError');
     }

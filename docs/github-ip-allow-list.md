@@ -128,6 +128,10 @@ There is no customer setting and no admin mutation for this enrollment. Only a K
 operator changes it. To enroll or remove an organization, change `GITHUB_EGRESS_ORG_IDS`
 and deploy the workloads.
 
+Set both variables in the production Wrangler configs for `git-token-service`,
+`cloud-agent-next`, `cloudflare-security-sync`, and `security-auto-analysis`.
+Set both variables in Vercel for the production web app.
+
 ## Troubleshooting
 
 A `403` response whose message says the organization has an IP allow list enabled means

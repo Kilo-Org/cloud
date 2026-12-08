@@ -275,16 +275,13 @@ export async function openBrowserSession(
 async function insertMethod(tx: UtsDb, input: Omit<Method, 'lastUsedAt'>, flowHash: Uint8Array) {
   const m = signInMethods;
   const gate = input.gatePassId ?? null;
-  // PR 2a compatibility: a method that names a live mirror connection keeps its uuid too, so the
-  // grant and consent paths that still read `sso_connection_id` (until PR 2b) see the link at once.
+  // A live method names its WorkOS connection by the provider's own id; UTS holds no connection
+  // mirror, so there is no local uuid to store beside it.
   const { rows } = await tx.execute<{ id: string }>(sql`
     insert into ${m} (${col(m.accountId)}, ${col(m.provider)}, ${col(m.providerSubject)},
-      ${col(m.verifiedEmail)}, ${col(m.ssoConnectionId)}, ${col(m.workosConnectionId)},
+      ${col(m.verifiedEmail)}, ${col(m.workosConnectionId)},
       ${col(m.gatePassId)}, ${col(m.lastUsedAt)}, ${col(m.providerFlowHash)})
     values (${input.accountId}, ${input.provider}, ${input.providerSubject}, ${input.verifiedEmail ?? null},
-      (select connection.id from uts.sso_connections as connection
-        where connection.workos_connection_id = ${input.workosConnectionId ?? null}
-          and connection.status = 'active'),
       ${input.workosConnectionId ?? null}, ${gate}, case when ${gate}::uuid is null then now() end,
       ${bytes(flowHash)})
     returning ${m.id}

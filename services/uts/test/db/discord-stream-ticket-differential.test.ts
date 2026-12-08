@@ -44,23 +44,28 @@ it('refuses direct deletes of live tickets and clearing a consumption stamp', as
     [runId, rootId, scope, deadline, randomHash()]
   );
   const reference = await store.transaction(tx =>
-    registerDiscordStreamRun(tx, environment, {
-      runId,
-      kiloSessionId: 'fixture-session',
-      subject,
-      organizationId: null,
-      payerId: subject,
-      payerOrganizationId: null,
-      rootId,
-      deadline,
-    })
+    registerDiscordStreamRun(
+      tx,
+      environment,
+      {
+        runId,
+        kiloSessionId: 'fixture-session',
+        subject,
+        organizationId: null,
+        payerId: subject,
+        payerOrganizationId: null,
+        rootId,
+        deadline,
+      },
+      null
+    )
   );
   if (!reference) throw new Error('expected registration');
   const live = randomHash();
   const consumed = randomHash();
   expect(
     await store.transaction(tx =>
-      issueDiscordStreamTicket(tx, environment, reference, live, rootId)
+      issueDiscordStreamTicket(tx, environment, reference, live, rootId, null)
     )
   ).toBe(true);
   expect(
@@ -70,7 +75,7 @@ it('refuses direct deletes of live tickets and clearing a consumption stamp', as
   ).toBe('23514');
   expect(
     await store.transaction(tx =>
-      issueDiscordStreamTicket(tx, environment, reference, consumed, rootId)
+      issueDiscordStreamTicket(tx, environment, reference, consumed, rootId, null)
     )
   ).toBe(true);
 

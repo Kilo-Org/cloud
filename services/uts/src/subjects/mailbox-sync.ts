@@ -129,9 +129,16 @@ function auditEmail(
   });
 }
 
-async function settleEmailRemoval(tx: UtsDb, input: EmailSyncInput, unmirrored: UnmirroredWorkos) {
+async function settleEmailRemoval(
+  tx: UtsDb,
+  input: EmailSyncInput,
+  ssoRequired: boolean,
+  unmirrored: UnmirroredWorkos
+) {
   const { subject, primaryEmail } = input;
-  const recoveryRequired = !(await remainingMethods(tx, subject, primaryEmail, unmirrored)).usable;
+  const recoveryRequired = !(
+    await remainingMethods(tx, subject, primaryEmail, ssoRequired, unmirrored)
+  ).usable;
   let counts = {
     endedEmailSessions: 0 as number | null,
     endedEmailDeviceGrants: 0,
@@ -179,6 +186,7 @@ function settledMailbox(
 export async function syncPrimaryEmail(
   tx: UtsDb,
   request: EmailSyncInput,
+  ssoRequired = false,
   unmirrored: UnmirroredWorkos = new Map()
 ): Promise<SyncRow> {
   const { subject, primaryEmail: email, actor, sourceVersion: version, workload } = request;
@@ -257,7 +265,7 @@ export async function syncPrimaryEmail(
       .limit(1);
     if (reserved) return emailTaken;
     if (effect.kind === 'held') await restoreHeldAccount(tx, subject, effect.intentId);
-    const applied = await syncMailboxRows(tx, input, unconfirmed, unmirrored);
+    const applied = await syncMailboxRows(tx, input, unconfirmed, ssoRequired, unmirrored);
     if (applied.outcome === 'retry_later') {
       if (effect.kind === 'held')
         await settleAuthorityEffect(tx, {
@@ -286,6 +294,7 @@ async function syncMailboxRows(
   tx: UtsDb,
   input: EmailSyncInput,
   unconfirmed: boolean,
+  ssoRequired: boolean,
   unmirrored: UnmirroredWorkos
 ): Promise<SyncRow> {
   const { subject, primaryEmail: email, sourceVersion: version, operationId, actor } = input;
@@ -367,7 +376,7 @@ async function syncMailboxRows(
       removedEmailMethods: removed.rowCount,
     });
     if (removed.rowCount !== 0) {
-      const settlement = await settleEmailRemoval(tx, input, unmirrored);
+      const settlement = await settleEmailRemoval(tx, input, ssoRequired, unmirrored);
       feedEntries = settlement.feedEntries;
       if (settlement.recoveryRequired) outcome = 'refused';
     }
@@ -386,9 +395,9 @@ async function syncMailboxRows(
         // If neither an old nor destination email method was removed, still verify a usable method.
         const unusable =
           removed.rowCount === 0 &&
-          !(await remainingMethods(tx, subject, email, unmirrored)).usable;
+          !(await remainingMethods(tx, subject, email, ssoRequired, unmirrored)).usable;
         if (unusable || removed.rowCount !== 0) {
-          const settlement = await settleEmailRemoval(tx, input, unmirrored);
+          const settlement = await settleEmailRemoval(tx, input, ssoRequired, unmirrored);
           feedEntries = settlement.feedEntries;
           if (settlement.recoveryRequired) outcome = 'refused';
         }

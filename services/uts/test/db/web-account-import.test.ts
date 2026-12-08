@@ -21,6 +21,7 @@ import { handleInternalRequest } from '../../src/subjects/routes';
 import type { SubjectDeps } from '../../src/subjects/operations';
 import { identityStoreSubjects } from '../../src/subjects/store';
 import { TestDatabase } from './harness';
+import { mirrorSsoAuthority } from './sso-stub';
 
 let database: TestDatabase;
 beforeAll(async () => {
@@ -93,7 +94,12 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
   const subjects: SubjectDeps = {
     environment: config.environment,
     rpId: config.relyingParty.rpId,
-    subjects: work => work(identityStoreSubjects(identityStore, continuity)),
+    subjects: work =>
+      work(
+        identityStoreSubjects(identityStore, continuity, undefined, false, {
+          sso: mirrorSsoAuthority(owner),
+        })
+      ),
     publish: async () => {
       throw new Error('An account import must not publish revocations');
     },

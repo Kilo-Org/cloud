@@ -6,6 +6,7 @@ import { IdentityStore } from '../../src/db/client';
 import { type SubjectDeps, runAccountImport } from '../../src/subjects/operations';
 import { identityStoreSubjects } from '../../src/subjects/store';
 import { TestDatabase, insertAccount } from './harness';
+import { mirrorSsoAuthority } from './sso-stub';
 
 /**
  * An import that loses its provider identity to a concurrent link: the link holds the identity
@@ -28,7 +29,15 @@ const provider = 'github';
 const providerSubject = randomUUID();
 
 function depsFor(importClient: pg.Client): SubjectDeps {
-  const subjects = identityStoreSubjects(new IdentityStore(importClient));
+  const subjects = identityStoreSubjects(
+    new IdentityStore(importClient),
+    undefined,
+    undefined,
+    false,
+    {
+      sso: mirrorSsoAuthority(owner),
+    }
+  );
   return {
     environment,
     rpId: 'localhost',

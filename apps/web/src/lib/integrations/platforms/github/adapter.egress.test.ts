@@ -4,6 +4,7 @@ const mockConstructed = jest.fn();
 const mockRequest = jest.fn();
 const mockListReviewComments = jest.fn();
 const mockReposGet = jest.fn();
+const mockGetInstallation = jest.fn();
 const mockCreateAppAuth = jest.fn();
 const mockInstallationAuth = jest.fn();
 const mockEgressForInstallation = jest.fn();
@@ -15,6 +16,7 @@ jest.mock('@octokit/rest', () => ({
       request: mockRequest,
       pulls: { listReviewComments: mockListReviewComments },
       repos: { get: mockReposGet },
+      apps: { getInstallation: mockGetInstallation },
     };
   }),
 }));
@@ -44,7 +46,11 @@ jest.mock('./egress', () => ({
   gitHubEgressFetchForInstallation: (...args: unknown[]) => mockEgressForInstallation(...args),
 }));
 
-import { fetchGitHubRepositorySize, fetchPRInlineComments } from './adapter';
+import {
+  fetchGitHubInstallationDetails,
+  fetchGitHubRepositorySize,
+  fetchPRInlineComments,
+} from './adapter';
 
 const egress: GitHubEgressFetch = async () => Response.json({});
 
@@ -53,6 +59,16 @@ beforeEach(() => {
   mockRequest.mockReset();
   mockListReviewComments.mockReset().mockResolvedValue({ data: [] });
   mockReposGet.mockReset().mockResolvedValue({ data: { size: 1024, default_branch: 'main' } });
+  mockGetInstallation.mockReset().mockResolvedValue({
+    data: {
+      id: 42,
+      account: { id: 1, login: 'example-org', type: 'Organization' },
+      repository_selection: 'all',
+      permissions: {},
+      events: [],
+      created_at: '2026-01-01T00:00:00Z',
+    },
+  });
   mockCreateAppAuth.mockReset();
   mockInstallationAuth.mockReset().mockResolvedValue({
     token: 'installation-token',
@@ -98,5 +114,29 @@ describe('installation-token egress routing in the adapter', () => {
     await fetchGitHubRepositorySize({ token: 'installation-token', owner: 'o', repo: 'r' });
 
     expect(mockConstructed).toHaveBeenCalledWith({ auth: 'installation-token' });
+  });
+});
+
+describe('App-JWT installation read egress routing in the adapter', () => {
+  it('sends the read through the egress when the installation organization is enrolled', async () => {
+    mockEgressForInstallation.mockResolvedValue(egress);
+
+    await fetchGitHubInstallationDetails('42');
+
+    expect(mockEgressForInstallation).toHaveBeenCalledWith('42');
+    expect(mockInstallationAuth).toHaveBeenCalledWith({ type: 'app' });
+    expect(mockConstructed).toHaveBeenCalledWith({
+      auth: 'installation-token',
+      request: { fetch: egress },
+    });
+    expect(mockGetInstallation).toHaveBeenCalledWith({ installation_id: 42 });
+  });
+
+  it('keeps the read direct when the installation organization is not enrolled', async () => {
+    await fetchGitHubInstallationDetails('42');
+
+    expect(mockEgressForInstallation).toHaveBeenCalledWith('42');
+    expect(mockConstructed).toHaveBeenCalledWith({ auth: 'installation-token' });
+    expect(mockGetInstallation).toHaveBeenCalledWith({ installation_id: 42 });
   });
 });

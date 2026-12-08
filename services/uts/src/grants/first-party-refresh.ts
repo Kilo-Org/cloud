@@ -1,6 +1,5 @@
 import {
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
-  KILO_CLI_CLIENT_ID,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_MOBILE_CLIENT_ID,
 } from '@kilocode/uts-contracts';
@@ -8,10 +7,13 @@ import { and, eq, isNotNull, sql } from 'drizzle-orm';
 import { auditClientId, writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import { deviceSessions, refreshGrants } from '../db/schema';
+import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
-  cliOrgGrantAuthorityIsCurrent,
+  cliOrgAuthorityIsCurrent,
+  isCliOrgPermissionPolicy,
   selectedOrgAuthorityIsCurrent,
-  selectedOrgSsoIsCurrent,
+  storedOrgAuthority,
+  subjectAuthorityHeld,
 } from '../subjects/selected-sso';
 import { claimDeniedAudit } from '../token/denied-audit';
 import { accessTokenLifetimeSeconds } from '../token/mint';
@@ -42,48 +44,42 @@ const selectedOrgProof = {
   scopes: refreshGrants.allowedScopes,
 };
 
-async function grantProofIsCurrent(
-  tx: UtsDb,
+/**
+ * Whether a stored org-bound grant's proof still names the organization's live authority. The
+ * mobile organization-pending scope additionally needs the proof at all, which is its own rule,
+ * and a CLI permission-policy grant keeps the strict single-connection predicate it was issued
+ * under.
+ */
+function grantProofIsCurrent(
   source: {
-    accountId: string;
     orgId: string | null;
     connection: string | null;
     organization: string | null;
-    activation: string | null;
     clientId: string;
     scopes: readonly string[];
-  }
-) {
+  },
+  authority: OrgAuthorityAnswer | null
+): boolean {
   if (source.orgId === null) return false;
-  if (source.clientId === KILO_CLI_CLIENT_ID) {
-    return cliOrgGrantAuthorityIsCurrent(
-      tx,
-      source.accountId,
-      source.orgId,
-      source.connection,
-      source.organization,
-      source.activation
-    );
-  }
   if (
     source.clientId === KILO_MOBILE_CLIENT_ID &&
     source.scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE)
   ) {
-    return selectedOrgSsoIsCurrent(
-      tx,
-      source.accountId,
-      source.orgId,
-      source.connection,
-      source.organization,
-      source.activation
-    );
+    return selectedOrgAuthorityIsCurrent(authority, {
+      connection: source.connection,
+      organization: source.organization,
+    });
   }
-  return selectedOrgAuthorityIsCurrent(tx, source.accountId, source.orgId, source);
+  const proof = { connection: source.connection, organization: source.organization };
+  if (isCliOrgPermissionPolicy(source.clientId, source.orgId, source.scopes))
+    return cliOrgAuthorityIsCurrent(authority, proof);
+  return storedOrgAuthority(authority, proof).allowed;
 }
 
 export async function refreshFirstParty(
   tx: UtsDb,
-  input: FirstPartyRefreshInput
+  input: FirstPartyRefreshInput,
+  authority: OrgAuthorityAnswer | null
 ): Promise<FirstPartyRefreshResult> {
   const token = sql`${refreshGrants.tokenHash} = ${input.tokenHash}`;
   const [source] = await tx
@@ -91,9 +87,15 @@ export async function refreshFirstParty(
     .from(refreshGrants)
     .where(and(token, eq(refreshGrants.clientId, input.clientId), isNotNull(refreshGrants.orgId)))
     .for('no key update', { noWait: true });
-  if (source && !(await grantProofIsCurrent(tx, source))) return { outcome: 'invalid_grant' };
+  if (source && !grantProofIsCurrent(source, authority)) return { outcome: 'invalid_grant' };
 
   const grant = await readFirstPartyRefresh(tx, input.tokenHash);
+  // The same UTS-local user-stream fence every selected-organization answer reads: a prepared
+  // credential removal or a removal mid-transaction makes the subject's grants not current. It
+  // takes only the shared subject lock and reads this database, so no network call waits here.
+  if (grant !== undefined && (await subjectAuthorityHeld(tx, grant.accountId))) {
+    return { outcome: 'invalid_grant' };
+  }
   if (!grant?.live || grant.id !== input.grantId || grant.clientId !== input.clientId) {
     return { outcome: 'invalid_grant' };
   }
@@ -118,8 +120,20 @@ export async function refreshFirstParty(
   }
 
   if (!(await consumeProof(tx, grant.jkt, input.proof.jti))) return { outcome: 'dpop_replay' };
-  if (!grant.orgAllowed) return { outcome: 'invalid_grant' };
-  const chosen = selectTokenScopes(grant.scopes, input, grant.role);
+  const stored = storedOrgAuthority(authority, {
+    connection: grant.selectedSsoConnection,
+    organization: grant.selectedSsoOrganization,
+  });
+  if (!stored.allowed) return { outcome: 'invalid_grant' };
+  if (
+    isCliOrgPermissionPolicy(grant.clientId, grant.orgId, grant.scopes) &&
+    !cliOrgAuthorityIsCurrent(authority, {
+      connection: grant.selectedSsoConnection,
+      organization: grant.selectedSsoOrganization,
+    })
+  )
+    return { outcome: 'invalid_grant' };
+  const chosen = selectTokenScopes(grant.scopes, input, stored.role);
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome };
 
   if (grant.due) {
@@ -166,7 +180,7 @@ export async function refreshFirstParty(
     outcome: 'issued',
     subjectId: grant.accountId,
     orgId: grant.orgId,
-    orgRole: grant.role,
+    orgRole: stored.role,
     authTime: new Date(grant.authTime),
     amr: grant.amr,
     scopes: chosen.scopes,
@@ -178,12 +192,13 @@ export async function refreshFirstParty(
 
 export async function introspectRefresh(
   tx: UtsDb,
-  input: IntrospectInput
+  input: IntrospectInput,
+  authority: OrgAuthorityAnswer | null
 ): Promise<IntrospectResult> {
   if (input.proof === null) {
     const grant = await readThirdPartyRefresh(tx, input.tokenHash, false);
     if (!grant?.live || grant.clientId !== input.clientId) return { outcome: 'inactive' };
-    if (!(await deviceFamilyOrgAuthorityIsCurrent(tx, grant))) {
+    if (!(await deviceFamilyOrgAuthorityIsCurrent(tx, grant, authority))) {
       return { outcome: 'inactive' };
     }
     if (
@@ -191,6 +206,7 @@ export async function introspectRefresh(
       grant.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) &&
       !(await selectedOrgMcpGrantIsCurrent(
         tx,
+        authority,
         grant.accountId,
         grant.id,
         grant.clientId,
@@ -222,14 +238,20 @@ export async function introspectRefresh(
       )
     )
     .for('share', { noWait: true });
-  if (source && !(await grantProofIsCurrent(tx, source))) return { outcome: 'inactive' };
+  if (source && !grantProofIsCurrent(source, authority)) return { outcome: 'inactive' };
 
   const grant = await readFirstPartyRefresh(tx, input.tokenHash);
+  if (grant === undefined || !grant.live) return { outcome: 'inactive' };
+  const proof = {
+    connection: grant.selectedSsoConnection,
+    organization: grant.selectedSsoOrganization,
+  };
   if (
-    !grant?.live ||
     grant.clientId !== input.clientId ||
     !grant.jkt.equals(input.proof.jkt) ||
-    !grant.orgAllowed
+    !storedOrgAuthority(authority, proof).allowed ||
+    (isCliOrgPermissionPolicy(grant.clientId, grant.orgId, grant.scopes) &&
+      !cliOrgAuthorityIsCurrent(authority, proof))
   ) {
     return { outcome: 'inactive' };
   }

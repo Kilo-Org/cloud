@@ -17,9 +17,16 @@ import type { IdentityStore } from '../db/client';
 import { accounts, orgMemberships } from '../db/schema';
 import type { FeedEntry } from '../revocation/entries';
 import type { ImportContinuity } from './import-continuity';
-import type { SsoAuthority } from '../sso-authority/ports';
+import { accountEmail } from '../sso-authority/prefetch';
+import type { OrgAuthority, SsoAuthority } from '../sso-authority/ports';
+import { ssoAuthorityForConnection, ssoAuthorityForOrganization } from '../sso-authority/ports';
 import { abortedImport, importAccountRows } from './account-import';
-import { resolveUnmirroredWorkos, unmirroredWorkosOf } from './credential-authority';
+import {
+  requiredSsoOrganization,
+  resolveUnmirroredWorkos,
+  unmirroredWorkosOf,
+  type RequiredSso,
+} from './credential-authority';
 import { syncCredentialRemoval } from './credential-removal';
 import { authorityHold } from './hold-store';
 import { syncPrimaryEmail } from './mailbox-sync';
@@ -28,7 +35,29 @@ import { freshReadiness } from './readiness-store';
 import { applySubjectOperation } from './revoke-store';
 import { syncSsoOrganization } from './sso-sync';
 import { advanceWebInvalidationFloor } from './web-invalidation-floor';
-import { reconcileWebAccount, type MirrorImportRow } from './web-account-mirror';
+import {
+  reconcileWebAccount,
+  type MirrorAuthority,
+  type MirrorImportRow,
+} from './web-account-mirror';
+import { orgAuthorityUnavailable } from './selected-sso';
+
+/** The live authority of the one connection a mirror snapshot names, if it names one. */
+async function mirrorConnection(
+  sso: SsoAuthority | null,
+  named: { workos_connection_id: string } | null
+): Promise<OrgAuthority | null> {
+  if (named === null) return null;
+  return sso === null
+    ? { kind: 'unavailable' }
+    : await ssoAuthorityForConnection(sso, named.workos_connection_id);
+}
+
+/** The live policy answer, or a refusal: a failed read never means "no policy applies". */
+function policyOf(required: RequiredSso): RequiredSso {
+  if (required.kind === 'unavailable') orgAuthorityUnavailable();
+  return required;
+}
 
 /** Who called and what the app said, for every statement here. */
 type Caller = { environment: UtsEnvironment; workload: string };
@@ -191,11 +220,31 @@ export function identityStoreSubjects(
           return { outcome: 'refused', error: 'provider_continuity_mismatch' };
       }
       const bulk = additionalBulkProviders !== undefined;
+      const sso = ports.sso ?? null;
+      const authority: MirrorAuthority =
+        request.status === 'deleted'
+          ? { required: { kind: 'not_required' }, connection: null, unmirrored: new Map() }
+          : {
+              required: policyOf(await requiredSsoOrganization(sso, request.primary_email)),
+              connection: await mirrorConnection(sso, request.sso_authority),
+              // The methods the account already holds and the ones the snapshot wants are both
+              // settled inside the transaction, so every connection either side can name is
+              // answered before it opens: a credential removal that keeps a valid WorkOS method
+              // never retries for an answer the mirror could have read.
+              unmirrored: await resolveUnmirroredWorkos(sso, [
+                ...(await store.drizzle(db => unmirroredWorkosOf(db, request.app_user_id))),
+                ...request.verified_identities.flatMap(identity =>
+                  identity.provider === 'workos' && identity.workos_connection_id !== null
+                    ? [identity.workos_connection_id]
+                    : []
+                ),
+              ]),
+            };
       try {
         return await store.transaction(async tx => {
           if (bulk && (await freshReadiness(tx, environment)).length === 0)
             return { outcome: 'not_ready' };
-          const result = await reconcileWebAccount(tx, request, environment, rpId);
+          const result = await reconcileWebAccount(tx, request, environment, rpId, authority);
           if (bulk && (await freshReadiness(tx, environment)).length === 0)
             throw MIRROR_READINESS_EXPIRED;
           return result;
@@ -238,8 +287,24 @@ export function identityStoreSubjects(
         ...(enforceSsoPolicy === undefined ? {} : { enforceSsoPolicy }),
       };
       const bulk = additionalBulkProviders !== undefined;
+      const required = policyOf(
+        await requiredSsoOrganization(ports.sso ?? null, request.primary_email)
+      );
+      // The tie names its application organization, whose live authority the import compares
+      // against the snapshot's WorkOS ids and verified domain.
+      const authority =
+        request.sso_authority === null
+          ? null
+          : ports.sso === undefined || ports.sso === null
+            ? ({ kind: 'unavailable' } as const)
+            : await ssoAuthorityForOrganization(
+                ports.sso,
+                request.sso_authority.app_organization_id
+              );
       try {
-        return await store.transaction(tx => importAccountRows(tx, input, bulk));
+        return await store.transaction(tx =>
+          importAccountRows(tx, input, bulk, { required, authority })
+        );
       } catch (error) {
         const aborted = abortedImport(error);
         if (aborted) return aborted;
@@ -248,11 +313,14 @@ export function identityStoreSubjects(
     },
 
     syncPrimaryEmail: async input => {
-      // The unmirrored answers are read before the transaction, so no lock spans a Web call.
+      // The live answers are read before the transaction, so no lock spans a Web call.
+      const required = policyOf(
+        await requiredSsoOrganization(ports.sso ?? null, input.primaryEmail)
+      );
       const connections = await store.drizzle(db => unmirroredWorkosOf(db, input.subject));
       const unmirrored = await resolveUnmirroredWorkos(ports.sso ?? null, connections);
       return await store.transaction(async tx => {
-        const result = await syncPrimaryEmail(tx, input, unmirrored);
+        const result = await syncPrimaryEmail(tx, input, required.kind === 'required', unmirrored);
         if (input.workload === 'web' && input.move === 'unconfirmed' && 'feedEntries' in result)
           await advanceWebInvalidationFloor(
             tx,
@@ -265,10 +333,22 @@ export function identityStoreSubjects(
     },
 
     syncCredentialRemoval: async input => {
-      const connections = await store.drizzle(db => unmirroredWorkosOf(db, input.request.subject));
+      const subject = input.request.subject;
+      const connections = await store.drizzle(db => unmirroredWorkosOf(db, subject));
       const unmirrored = await resolveUnmirroredWorkos(ports.sso ?? null, connections);
+      const email = await store.drizzle(db => accountEmail(db, subject));
+      const required =
+        email === null
+          ? { kind: 'not_required' as const }
+          : policyOf(await requiredSsoOrganization(ports.sso ?? null, email));
       return await store.transaction(async tx => {
-        const result = await syncCredentialRemoval(tx, input, undefined, unmirrored);
+        const result = await syncCredentialRemoval(
+          tx,
+          input,
+          undefined,
+          required.kind === 'required',
+          unmirrored
+        );
         if (input.workload === 'web' && 'feedEntries' in result)
           await advanceWebInvalidationFloor(
             tx,

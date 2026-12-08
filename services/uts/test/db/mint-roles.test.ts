@@ -13,6 +13,7 @@ import { IdentityStore } from '../../src/db/client';
 import { type GrantStore, identityStoreGrants } from '../../src/grants/store';
 import { orgScopeRefusal } from '../../src/scopes/policy';
 import { TestDatabase, insertAccount } from './harness';
+import { mirrorAuthorityPorts } from './sso-stub';
 
 /**
  * `accessTokenLifetimeSeconds` of `src/token/mint.ts` (which loads Worker-only modules), as the
@@ -40,7 +41,10 @@ let grants: GrantStore;
 beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
-  grants = identityStoreGrants(new IdentityStore(await db.connect('uts_app_a')));
+  grants = identityStoreGrants(
+    new IdentityStore(await db.connect('uts_app_a')),
+    mirrorAuthorityPorts(owner)
+  );
 });
 afterAll(() => db.drop());
 

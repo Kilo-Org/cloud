@@ -2,6 +2,7 @@ import { WorkerEntrypoint } from 'cloudflare:workers';
 import { z } from 'zod';
 import { readConfig, type Env } from '../env';
 import { identityStoreBinding } from '../grants/binding';
+import { stsOrgsDirectory, stsSsoAuthority } from '../sso-authority/sts';
 import { type TicketRedeemResult, redeemTicket } from './routes';
 import { ticketAccess } from './store';
 
@@ -29,7 +30,13 @@ export class TicketRedeemer extends WorkerEntrypoint<Env> {
     if (binding.kind === 'unprovisioned') return { status: 'refused' };
     const caller = CallerPropsSchema.safeParse(this.ctx.props).data?.caller ?? null;
     return await redeemTicket(
-      { config, tickets: ticketAccess(binding.connectionString, this.ctx) },
+      {
+        config,
+        tickets: ticketAccess(binding.connectionString, this.ctx, {
+          orgs: stsOrgsDirectory(this.env.STS, config, this.ctx),
+          sso: stsSsoAuthority(this.env.STS, config, this.ctx),
+        }),
+      },
       caller,
       ticket,
       audience,

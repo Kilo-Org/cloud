@@ -22,8 +22,24 @@ let authority: SubjectStore;
 beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
-  app = identityStoreSubjects(new IdentityStore(await db.connect('uts_import')));
-  authority = identityStoreSubjects(new IdentityStore(await db.connect('uts_app_a')));
+  app = identityStoreSubjects(
+    new IdentityStore(await db.connect('uts_import')),
+    undefined,
+    undefined,
+    false,
+    {
+      sso: mirrorSsoAuthority(owner),
+    }
+  );
+  authority = identityStoreSubjects(
+    new IdentityStore(await db.connect('uts_app_a')),
+    undefined,
+    undefined,
+    false,
+    {
+      sso: mirrorSsoAuthority(owner),
+    }
+  );
 });
 afterAll(() => db?.drop());
 
@@ -490,10 +506,8 @@ it('binds a WorkOS subject to the matching verified domain, connection and membe
   const org = randomUUID();
   const externalOrg = `org_${randomUUID()}`;
   const connection = `conn_${randomUUID()}`;
-  const {
-    rows: [bound],
-  } = await owner.query<{ id: string }>(
-    'insert into uts.sso_connections (org_id, workos_organization_id, workos_connection_id) values ($1,$2,$3) returning id',
+  await owner.query(
+    'insert into uts.sso_connections (org_id, workos_organization_id, workos_connection_id) values ($1,$2,$3)',
     [org, externalOrg, connection]
   );
   await owner.query(
@@ -538,16 +552,29 @@ it('binds a WorkOS subject to the matching verified domain, connection and membe
     })
   ).toEqual({ outcome: 'refused', error: 'sso_authority_mismatch' });
   expect(await write(snapshot)).toMatchObject({ outcome: 'imported' });
+  const mirrorRow = await owner.query<{ id: string }>(
+    'select id from uts.sso_connections where workos_connection_id = $1',
+    [connection]
+  );
   expect(
     (
       await owner.query(
-        `select m.sso_connection_id, o.org_id, o.status, o.role
+        `select m.workos_connection_id, m.sso_connection_id, o.org_id, o.status, o.role
       from uts.sign_in_methods m join uts.org_memberships o on o.account_id=m.account_id
       where m.account_id=$1 and m.provider_subject=$2`,
         [snapshot.app_user_id, subject]
       )
     ).rows
-  ).toEqual([{ sso_connection_id: bound.id, org_id: org, status: 'active', role: 'member' }]);
+  ).toEqual([
+    {
+      workos_connection_id: connection,
+      // Transition only: a PR 2a worker compares the mirror row, so the write carries it too.
+      sso_connection_id: mirrorRow.rows[0].id,
+      org_id: org,
+      status: 'active',
+      role: 'member',
+    },
+  ]);
   const methods = identityStoreProviderSignIn(
     new IdentityStore(await db.connect('uts_app_a')),
     mirrorSsoAuthority(owner),
@@ -701,6 +728,72 @@ it('binds a WorkOS subject to the matching verified domain, connection and membe
   ]);
 });
 
+it('settles a required-policy credential removal from the WorkOS answers its pre-read resolved', async () => {
+  const org = randomUUID();
+  const externalOrg = `org_${randomUUID()}`;
+  const connection = `conn_${randomUUID()}`;
+  const domain = `${randomUUID().slice(0, 8)}.company.test`;
+  await owner.query(
+    'insert into uts.sso_connections (org_id, workos_organization_id, workos_connection_id) values ($1,$2,$3)',
+    [org, externalOrg, connection]
+  );
+  await owner.query(
+    `insert into uts.org_sso_policies (org_id, enforcement, event_version) values ($1,'required',1)`,
+    [org]
+  );
+  await owner.query(
+    `insert into uts.sso_domains (org_id, domain, status, verified_at)
+     values ($1,$2,'verified',now())`,
+    [org, domain]
+  );
+  const subject = randomUUID();
+  const workos = {
+    provider: 'workos' as const,
+    provider_subject: subject,
+    linked_at: linkedAt,
+    verified_email: null,
+    workos_connection_id: connection,
+  };
+  const github = randomUUID();
+  const snapshot: Snapshot = {
+    ...account(),
+    primary_email: `member-${randomUUID().slice(0, 8)}@${domain}`,
+    sso_authority: {
+      app_organization_id: org,
+      workos_connection_id: connection,
+      workos_organization_id: externalOrg,
+      role: 'member',
+    },
+    verified_identities: [
+      workos,
+      {
+        provider: 'github',
+        provider_subject: github,
+        linked_at: linkedAt,
+        verified_email: null,
+        workos_connection_id: null,
+      },
+    ],
+  };
+  expect(await write(snapshot)).toMatchObject({ outcome: 'imported' });
+  // The removal keeps a valid WorkOS method for the required organization's domain: the mirror
+  // settles it from the answers it read before the transaction instead of retrying forever.
+  expect(
+    await write({ ...snapshot, source_version: 101, verified_identities: [workos] })
+  ).toMatchObject({ outcome: 'imported' });
+  expect(
+    (
+      await owner.query(
+        `select provider from uts.sign_in_methods where account_id=$1 order by provider::text`,
+        [snapshot.app_user_id]
+      )
+    ).rows
+  ).toEqual([{ provider: 'workos' }]);
+  expect(
+    (await owner.query('select status from uts.accounts where id=$1', [snapshot.app_user_id])).rows
+  ).toEqual([{ status: 'active' }]);
+});
+
 it('reconciles an attached method where ordinary import only acknowledges the existing ID', async () => {
   const { mode: _mode, rp_id: _rp, ...initial } = account();
   const caller = { environment: 'development', workload: 'web', rpId } as const;
@@ -736,7 +829,9 @@ it('does not bypass an existing bulk readiness fence in mirror mode', async () =
   const bulk = identityStoreSubjects(
     new IdentityStore(await db.connect('uts_import')),
     undefined,
-    []
+    [],
+    false,
+    { sso: mirrorSsoAuthority(owner) }
   );
   const snapshot = account();
   expect(await bulk.reconcileWebAccount(snapshot, 'development', rpId)).toEqual({
@@ -928,7 +1023,9 @@ it.each([
     });
     expect(await methods.localSignInOwner(provider, key)).toBe(subject);
     expect(
-      await identityStoreSubjects(appStore).syncCredentialRemoval({
+      await identityStoreSubjects(appStore, undefined, undefined, false, {
+        sso: mirrorSsoAuthority(owner),
+      }).syncCredentialRemoval({
         workload: 'web',
         environment: 'development',
         request: {
@@ -1034,7 +1131,15 @@ it('adopts an exact overlapping method and republishes subject revocation for ea
     { provider: 'discord', mirrored: false },
     { provider: 'google', mirrored: true },
   ]);
-  const ordinary = identityStoreSubjects(new IdentityStore(await db.connect('uts_app_a')));
+  const ordinary = identityStoreSubjects(
+    new IdentityStore(await db.connect('uts_app_a')),
+    undefined,
+    undefined,
+    false,
+    {
+      sso: mirrorSsoAuthority(owner),
+    }
+  );
   const remove = (provider: 'google' | 'github', providerSubject: string, version: number) =>
     ordinary.syncCredentialRemoval({
       workload: 'web',

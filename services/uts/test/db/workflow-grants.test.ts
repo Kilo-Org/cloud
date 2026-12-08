@@ -19,6 +19,7 @@ import {
   identityStoreWorkflowGrants,
 } from '../../src/workflow-grants/store';
 import { TestDatabase, insertAccount, insertBrowserSession } from './harness';
+import { mirrorAuthorityPorts } from './sso-stub';
 
 /**
  * The durable workflow grant statements through the Worker's own store, run as
@@ -35,8 +36,8 @@ beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
   const app = new IdentityStore(await db.connect('uts_app_a'));
-  grants = identityStoreWorkflowGrants(app);
-  sessions = identityStoreWebSessions(app);
+  grants = identityStoreWorkflowGrants(app, mirrorAuthorityPorts(owner));
+  sessions = identityStoreWebSessions(app, mirrorAuthorityPorts(owner));
 });
 afterAll(() => db.drop());
 
@@ -512,7 +513,10 @@ describe('POST /account/devices/revoke of a workflow grant', () => {
     const { result, session } = await created(accountId);
     if (result.outcome !== 'created') throw new Error('the grant was not created');
     const observer = await db.connectAsOwner();
-    const other = identityStoreWebSessions(new IdentityStore(await db.connect('uts_app_a')));
+    const other = identityStoreWebSessions(
+      new IdentityStore(await db.connect('uts_app_a')),
+      mirrorAuthorityPorts(owner)
+    );
     const revoke = (store: WebSessionStore) =>
       store.revokeDevice({
         environment,

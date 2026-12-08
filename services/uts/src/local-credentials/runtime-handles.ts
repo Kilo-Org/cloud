@@ -10,6 +10,8 @@ import { base64url } from 'jose';
 import { byteaParameter } from '../bff/session-queries';
 import { withIdentityStore } from '../db/client';
 import { jsonResponse } from '../responses';
+import { sandboxSessionBinding } from '../sso-authority/prefetch';
+import { resolveOrgAuthorityOrNull } from '../sso-authority/ports';
 import { isRandomCredential, randomCredential, sha256 } from '../token/credentials';
 import {
   localCredentialRefused as refused,
@@ -51,17 +53,25 @@ export async function handleRuntimeHandleRequest(
       const hash = await sha256(secret);
       const previousHash = previous === null ? null : await sha256(previous);
       const { binding } = input.data;
-      const row = await withIdentityStore(connectionString, deps.context, store =>
-        store.transaction(tx =>
+      const row = await withIdentityStore(connectionString, deps.context, async store => {
+        const grant = await store.drizzle(db =>
+          sandboxSessionBinding(db, binding.sandboxSessionKey ?? '')
+        );
+        const authority =
+          grant === null
+            ? null
+            : await resolveOrgAuthorityOrNull(deps.ports, grant.accountId, grant.orgId);
+        return store.transaction(tx =>
           issueRuntimeHandle(
             tx,
             deps.config.environment,
             byteaParameter(hash),
             previousHash && byteaParameter(previousHash),
-            binding
+            binding,
+            authority
           )
-        )
-      );
+        );
+      });
       if (row === null) return refused();
       const issued = row.reused ? previous : secret;
       if (issued === null) return unavailable();
@@ -74,7 +84,7 @@ export async function handleRuntimeHandleRequest(
     const hash = await sha256(secret);
     const claims = await withIdentityStore(connectionString, deps.context, store =>
       store.drizzle(db =>
-        verifyRuntimeHandle(db, byteaParameter(hash), input.data.expiryOnly === true)
+        verifyRuntimeHandle(db, deps.ports, byteaParameter(hash), input.data.expiryOnly === true)
       )
     );
     if (!claims || project(claims, secret) !== input.data.credential) return refused();

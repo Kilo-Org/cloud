@@ -15,6 +15,7 @@ import { accountImportDeps, subjectDeps } from '../../src/subjects/deps';
 import { importContinuityFor } from '../../src/subjects/import-continuity';
 import { handleInternalRequest } from '../../src/subjects/routes';
 import { TestDatabase } from './harness';
+import { mirrorStsAuthority } from './sso-stub';
 
 let database: TestDatabase;
 let heartbeatGeneration = 0;
@@ -32,6 +33,8 @@ afterAll(async () => {
 it('only admits bulk with live scoped authority and rejects unqualified snapshots before any write', async () => {
   const context: WaitUntil = { waitUntil() {} };
   const owner = await database.connectAsOwner();
+  const { binding: stsBinding, standIn } = mirrorStsAuthority(owner);
+  vi.spyOn(globalThis, 'fetch').mockImplementation(standIn);
   const config: UtsConfig = {
     environment: 'production',
     endpoints: UTS_ENDPOINTS.production,
@@ -45,6 +48,7 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
     IDENTITY_STORE_IMPORT: { connectionString: database.url('uts_import') },
     UTS_ACCOUNT_IMPORT_BULK_RECEIVER: 'on',
     UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS: 'workos',
+    STS: stsBinding,
   } as Env;
   const bulk = bulkReadinessDeps(env, config, context);
   expect(bulk).not.toBeNull();
@@ -162,7 +166,7 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
     body: { outcome: 'refused', error: 'sso_authority_mismatch' },
   });
   const workosOrg = `org_${randomUUID()}`;
-  const workosConnection = `conn_${randomUUID()}`;
+  const workosConnection = `conn_${randomUUID().replaceAll('-', '')}`;
   await owner.query(
     `INSERT INTO uts.sso_connections (org_id, workos_organization_id, workos_connection_id)
      VALUES ($1, $2, $3)`,
@@ -328,6 +332,9 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
 
 it('reads one request-scoped registration for the admitted bulk receiver', async () => {
   const context: WaitUntil = { waitUntil() {} };
+  const owner = await database.connectAsOwner();
+  const { binding: stsBinding, standIn } = mirrorStsAuthority(owner);
+  vi.spyOn(globalThis, 'fetch').mockImplementation(standIn);
   const config: UtsConfig = {
     environment: 'production',
     endpoints: UTS_ENDPOINTS.production,
@@ -363,6 +370,7 @@ it('reads one request-scoped registration for the admitted bulk receiver', async
     UTS_ACCOUNT_IMPORT_BULK_RECEIVER: 'on',
     UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS: 'openai',
     ...qualified,
+    STS: stsBinding,
   } as Env;
   const continuity = (secretState: 'fresh' | 'unavailable' = 'fresh') =>
     importContinuityFor({ ...vars, ...qualified }, config, async () =>
@@ -425,6 +433,9 @@ it('reads one request-scoped registration for the admitted bulk receiver', async
 
 it('keeps the GitLab legacy path on bulk until the registry names GitLab', async () => {
   const context: WaitUntil = { waitUntil() {} };
+  const owner = await database.connectAsOwner();
+  const { binding: stsBinding, standIn } = mirrorStsAuthority(owner);
+  vi.spyOn(globalThis, 'fetch').mockImplementation(standIn);
   const config: UtsConfig = {
     environment: 'production',
     endpoints: UTS_ENDPOINTS.production,
@@ -451,6 +462,7 @@ it('keeps the GitLab legacy path on bulk until the registry names GitLab', async
       IDENTITY_STORE: { connectionString: database.url('uts_app_a') },
       IDENTITY_STORE_IMPORT: { connectionString: database.url('uts_import') },
       UTS_ACCOUNT_IMPORT_BULK_RECEIVER: 'on',
+      STS: stsBinding,
       ...(qualified
         ? {
             UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: JSON.stringify({ gitlab: pair }),

@@ -185,6 +185,12 @@ export const CODE_INDEXING_ENABLED = getEnvVariable('CODE_INDEXING_ENABLED') ===
 // Comma-separated user ids that may use code indexing without being an admin.
 export const CODE_INDEXING_ENABLED_USER_IDS = getEnvVariable('CODE_INDEXING_ENABLED_USER_IDS');
 
+// Comma-separated Kilo user ids that may store a personal GitHub commit signing key. Empty
+// disables the feature for everyone; `*` enables every user. Keep the list out of the repository.
+export const GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS = getEnvVariable(
+  'GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS'
+);
+
 // Slack
 export const SLACK_CLIENT_ID = getEnvVariable('SLACK_CLIENT_ID');
 // Linear (bot integration)

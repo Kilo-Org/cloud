@@ -51,6 +51,27 @@ export type OrgMembership =
   | { kind: 'absent' }
   | { kind: 'unavailable' };
 
+/** The ports one authority read needs: Web's organization list and its SSO resolution. */
+export type AuthorityPorts = { orgs: OrgsDirectory; sso: SsoAuthority };
+
+/**
+ * The WorkOS authority a member's answer carries. `not_checked` means the read did not ask for it
+ * (an optional or off policy with no proof-carrying scope); `absent` means it asked and Web holds
+ * no authority for the organization. Only the first may skip the proof comparison.
+ */
+export type OrgSsoAuthority = OrgAuthority | { kind: 'not_checked' };
+
+/**
+ * What the live read answers about one account in one organization: the membership with the role
+ * and enforcement it confers, and, where the organization requires SSO or the caller's scope asks
+ * for it, its live authority for the proof comparison. `unavailable` is a failed read: an
+ * authority-gated action refuses and retries, never fails open.
+ */
+export type OrgAuthorityAnswer =
+  | { kind: 'member'; organization: UtsOrgsListItem; sso: OrgSsoAuthority }
+  | { kind: 'not_member' }
+  | { kind: 'unavailable' };
+
 /**
  * The normalized SSO authority of a Web answer. `retry` is a failure, never an absence: a caller
  * that cannot tell refuses. A refusal by policy logs only its fixed reason, so no address, domain
@@ -131,6 +152,51 @@ export async function ssoAuthorityForOrganization(
   appOrganizationId: string
 ): Promise<OrgAuthority> {
   return orgAuthorityOf(await sso({ kind: 'organization', appOrganizationId }));
+}
+
+/**
+ * What a caller needs beyond the membership alone. `requireSsoAuthority` asks for the selected
+ * organization's live authority even where its policy does not require SSO: a scope that always
+ * carries the selected organization's WorkOS proof needs the authority to compare it against.
+ */
+export type OrgAuthorityOptions = { requireSsoAuthority?: boolean };
+
+/**
+ * One account's authority in one organization, read before the caller opens a transaction: the
+ * membership (with its effective role) and the live authority that a stored proof must name. The
+ * authority is resolved where the organization requires SSO or the caller requires it for its
+ * scope. A read that cannot answer is `unavailable` — including a required authority that cannot
+ * be resolved — so the caller refuses and retries instead of failing open or denying forever.
+ */
+export async function resolveOrgAuthority(
+  ports: AuthorityPorts,
+  accountId: string,
+  orgId: string,
+  options: OrgAuthorityOptions = {}
+): Promise<OrgAuthorityAnswer> {
+  const membership = await orgMembershipOf(ports.orgs, accountId, orgId);
+  if (membership.kind === 'unavailable') return { kind: 'unavailable' };
+  if (membership.kind === 'absent') return { kind: 'not_member' };
+  const { organization } = membership;
+  const required = organization.ssoEnforcement === 'required';
+  if (!required && options.requireSsoAuthority !== true) {
+    return { kind: 'member', organization, sso: { kind: 'not_checked' } };
+  }
+  const sso = await ssoAuthorityForOrganization(ports.sso, orgId);
+  // A policy that requires SSO, or a scope that requires its evidence, cannot be decided without
+  // a live authority: a failed read is a retryable refusal, never a terminal denial.
+  if (sso.kind === 'unavailable') return { kind: 'unavailable' };
+  return { kind: 'member', organization, sso };
+}
+
+/** The same read for a request that may name no organization, which needs no answer. */
+export async function resolveOrgAuthorityOrNull(
+  ports: AuthorityPorts,
+  accountId: string,
+  orgId: string | null,
+  options: OrgAuthorityOptions = {}
+): Promise<OrgAuthorityAnswer | null> {
+  return orgId === null ? null : await resolveOrgAuthority(ports, accountId, orgId, options);
 }
 
 /**

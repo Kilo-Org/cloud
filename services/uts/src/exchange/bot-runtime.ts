@@ -24,7 +24,7 @@ import { and, eq, gt, isNotNull, isNull, notExists, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { writeAuditEvent } from '../audit/write';
 import type { AccessTokenKeys } from '../account/bearer';
-import { type UtsDb, withIdentityStore, type WaitUntil } from '../db/client';
+import { type IdentityStore, type UtsDb, withIdentityStore, type WaitUntil } from '../db/client';
 import {
   accounts,
   botRuntimeDelegations as leases,
@@ -38,9 +38,18 @@ import { readBoundedText } from '../request-body';
 import { jsonResponse } from '../responses';
 import { StatementFeedEntriesSchema } from '../revocation/entries';
 import type { FeedPublish } from '../revocation/publish';
+import { botLeaseGrant, workflowGrantBinding } from '../sso-authority/prefetch';
+import {
+  resolveOrgAuthorityOrNull,
+  type AuthorityPorts,
+  type OrgAuthorityAnswer,
+} from '../sso-authority/ports';
 import type { ServiceTokenVerifier } from '../subjects/service-tokens';
 import type { SignerAccess } from '../token/mint';
-import { automationRuntimePurpose } from './automation-runtime-authority';
+import {
+  automationRuntimePurpose,
+  type AutomationAuthorities,
+} from './automation-runtime-authority';
 import {
   botRuntimeSource,
   liveBotRuntimeLease,
@@ -100,53 +109,102 @@ export type BotRuntimeStore = {
 export function botRuntimeDelegations(
   connection: string,
   context: WaitUntil,
-  automation = false
+  automation: boolean,
+  ports: AuthorityPorts
 ): BotRuntimeStore {
   function transaction<T>(work: (tx: UtsDb) => Promise<T>) {
     return withIdentityStore(connection, context, store => store.transaction(work));
   }
+  /** The grant owner's live membership, read before the transaction names it. */
+  async function authorityOf(
+    store: IdentityStore,
+    grantId: string
+  ): Promise<OrgAuthorityAnswer | null> {
+    const binding = await store.drizzle(db => workflowGrantBinding(db, grantId));
+    return binding === null
+      ? null
+      : await resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId);
+  }
+  /** The three memberships an automation source rests on, read before its transaction. */
+  async function automationAuthorities(
+    store: IdentityStore,
+    source: AutomationRuntimeSource
+  ): Promise<AutomationAuthorities> {
+    const org = source.organizationId;
+    const owner = await store.drizzle(db => workflowGrantBinding(db, source.grantId));
+    const rootId = 'rootGrantId' in source ? source.rootGrantId : null;
+    return {
+      org:
+        owner === null || org === null
+          ? null
+          : await resolveOrgAuthorityOrNull(ports, owner.accountId, org),
+      principal: org === null ? null : await resolveOrgAuthorityOrNull(ports, source.subject, org),
+      root: rootId === null ? null : await authorityOf(store, rootId),
+    };
+  }
+  /** What a delegation lease rests on, read before its transaction opens. */
+  async function leaseAuthority(store: IdentityStore, environment: string, id: string) {
+    const lease = await store.drizzle(db => botLeaseGrant(db, environment, id));
+    if (lease === null) return null;
+    const parsed =
+      lease.automationSource === null
+        ? null
+        : AutomationRuntimeSourceSchema.safeParse(lease.automationSource);
+    return parsed?.success === true
+      ? {
+          authorities: await automationAuthorities(store, parsed.data),
+          authority: null,
+        }
+      : { authorities: null, authority: await authorityOf(store, lease.grantId) };
+  }
   return {
     register: ({ environment, id, link, scope, issuedAt, kid, deadline, pepper }) =>
-      transaction(async tx => {
-        await lockBotRuntime(tx, environment, id);
-        if ((await lockRuntimePepper(tx, environment)) !== pepper.generation) {
-          return { status: 'pepper_unavailable' };
-        }
-        const source = 'scope' in link ? link : null;
-        const normalizedId = id.toLowerCase();
-        if (
-          normalizedId === link.grantId.toLowerCase() ||
-          (source && 'rootGrantId' in source && normalizedId === source.rootGrantId.toLowerCase())
-        ) {
-          return { status: 'invalid_grant' };
-        }
-        const {
-          rows: [valid],
-        } = await tx.execute<{ active: boolean }>(sql`
+      withIdentityStore(connection, context, async store => {
+        const authorities = 'scope' in link ? await automationAuthorities(store, link) : null;
+        const authority = authorities === null ? await authorityOf(store, link.grantId) : null;
+        return store.transaction(async tx => {
+          await lockBotRuntime(tx, environment, id);
+          if ((await lockRuntimePepper(tx, environment)) !== pepper.generation) {
+            return { status: 'pepper_unavailable' };
+          }
+          const source = 'scope' in link ? link : null;
+          const normalizedId = id.toLowerCase();
+          if (
+            normalizedId === link.grantId.toLowerCase() ||
+            (source && 'rootGrantId' in source && normalizedId === source.rootGrantId.toLowerCase())
+          ) {
+            return { status: 'invalid_grant' };
+          }
+          const {
+            rows: [valid],
+          } = await tx.execute<{ active: boolean }>(sql`
           select ${deadline}::timestamptz > clock_timestamp()
             and not exists (select 1 from ${revokedKeys} where ${revokedKeys.kid} = ${kid})
             and not exists (select 1 from ${stops} where ${stops.id} = ${id}
               and ${stops.environment} = ${environment} and ${stops.expiresAt} > clock_timestamp()) as active
         `);
-        if (!valid?.active || (await subjectRevoked(tx, link.subject, issuedAt.toISOString()))) {
-          return { status: 'invalid_grant' };
-        }
-        if (source !== null) {
-          if ((await automationRuntimePurpose(tx, environment, source)) === null) {
+          if (!valid?.active || (await subjectRevoked(tx, link.subject, issuedAt.toISOString()))) {
             return { status: 'invalid_grant' };
           }
-        } else {
-          const current = await botRuntimeSource(tx, environment, link.grantId, scope);
-          if (
-            current === null ||
-            current.subject !== link.subject ||
-            current.target !== link.target ||
-            current.organizationId !== (link.organizationId?.toLowerCase() ?? null)
-          )
-            return { status: 'invalid_grant' };
-        }
-        const launchScope = source?.scope ?? scope;
-        await tx.execute(sql`
+          if (source !== null) {
+            if (
+              authorities === null ||
+              (await automationRuntimePurpose(tx, environment, source, authorities)) === null
+            ) {
+              return { status: 'invalid_grant' };
+            }
+          } else {
+            const current = await botRuntimeSource(tx, environment, link.grantId, scope, authority);
+            if (
+              current === null ||
+              current.subject !== link.subject ||
+              current.target !== link.target ||
+              current.organizationId !== (link.organizationId?.toLowerCase() ?? null)
+            )
+              return { status: 'invalid_grant' };
+          }
+          const launchScope = source?.scope ?? scope;
+          await tx.execute(sql`
           insert into ${leases} (id, environment, work_grant_id, launch_scope, launch_kid, launch_issued_at,
             deadline, pepper_generation, pepper_tag, automation_source)
           values (${id}, ${environment}, ${link.grantId}, ${launchScope}, ${kid}, ${issuedAt.toISOString()},
@@ -154,79 +212,89 @@ export function botRuntimeDelegations(
             ${source === null ? null : JSON.stringify(source)}::jsonb)
           on conflict (id) do nothing
         `);
-        const [existing] = await tx
-          .select({ id: leases.id })
-          .from(leases)
-          .where(
-            and(
-              eq(leases.id, id),
-              eq(leases.environment, environment),
-              eq(leases.workGrantId, link.grantId),
-              eq(leases.launchScope, launchScope),
-              eq(leases.deadline, deadline.toISOString()),
-              isNull(leases.revokedAt),
-              source === null
-                ? isNull(leases.automationSource)
-                : sql`${leases.automationSource} = ${JSON.stringify(source)}::jsonb`
+          const [existing] = await tx
+            .select({ id: leases.id })
+            .from(leases)
+            .where(
+              and(
+                eq(leases.id, id),
+                eq(leases.environment, environment),
+                eq(leases.workGrantId, link.grantId),
+                eq(leases.launchScope, launchScope),
+                eq(leases.deadline, deadline.toISOString()),
+                isNull(leases.revokedAt),
+                source === null
+                  ? isNull(leases.automationSource)
+                  : sql`${leases.automationSource} = ${JSON.stringify(source)}::jsonb`
+              )
             )
-          )
-          .for('update');
-        return { status: existing === undefined ? 'invalid_grant' : 'registered' };
+            .for('update');
+          return { status: existing === undefined ? 'invalid_grant' : 'registered' };
+        });
       }),
     read: ({ environment, id }) =>
-      transaction(async tx => {
-        if (automation) {
-          const live = await liveAutomationLease(tx, environment, id);
-          if (live !== null) return live.source;
-        }
-        const live = await liveBotRuntimeLease(tx, environment, id);
-        if (live === null) return null;
-        const { deadline: _deadline, pepperGeneration: _generation, ...link } = live;
-        return BotRuntimeLinkSchema.parse(link);
+      withIdentityStore(connection, context, async store => {
+        const lease = await leaseAuthority(store, environment, id);
+        if (lease === null) return null;
+        return store.transaction(async tx => {
+          if (automation && lease.authorities !== null) {
+            const live = await liveAutomationLease(tx, environment, id, lease.authorities);
+            if (live !== null) return live.source;
+          }
+          const live = await liveBotRuntimeLease(tx, environment, id, lease.authority);
+          if (live === null) return null;
+          const { deadline: _deadline, pepperGeneration: _generation, ...link } = live;
+          return BotRuntimeLinkSchema.parse(link);
+        });
       }),
     issue: ({ environment, id, pepper, issuedAt, automation }) =>
-      transaction(async tx => {
-        const live = automation
-          ? await liveAutomationLease(tx, environment, id)
-          : await liveBotRuntimeLease(tx, environment, id);
-        if (live === null) return null;
-        const lifetime = Math.min(
-          300,
-          Math.floor((Date.parse(live.deadline) - issuedAt.getTime()) / 1000)
-        );
-        if (lifetime < 1) return null;
-        if (live.pepperGeneration !== pepper.generation) return { outcome: 'pepper_unavailable' };
-        const [match] = await tx
-          .select({ id: leases.id })
-          .from(leases)
-          .where(and(eq(leases.id, id), eq(leases.pepperTag, Buffer.from(pepper.tag))));
-        if (match === undefined) return null;
-        const tokenId = crypto.randomUUID();
-        await writeAuditEvent(tx, {
-          environment,
-          type: 'ai.kilo.uts.workflow_token.issued',
-          classUid: 3002,
-          activityId: 1,
-          outcome: 'success',
-          accountId: live.subject,
-          attributes: {
-            grantId: live.grantId,
-            delegationId: id,
+      withIdentityStore(connection, context, async store => {
+        const lease = await leaseAuthority(store, environment, id);
+        if (lease === null) return null;
+        return store.transaction(async tx => {
+          const live =
+            automation && lease.authorities !== null
+              ? await liveAutomationLease(tx, environment, id, lease.authorities)
+              : await liveBotRuntimeLease(tx, environment, id, lease.authority);
+          if (live === null) return null;
+          const lifetime = Math.min(
+            300,
+            Math.floor((Date.parse(live.deadline) - issuedAt.getTime()) / 1000)
+          );
+          if (lifetime < 1) return null;
+          if (live.pepperGeneration !== pepper.generation) return { outcome: 'pepper_unavailable' };
+          const [match] = await tx
+            .select({ id: leases.id })
+            .from(leases)
+            .where(and(eq(leases.id, id), eq(leases.pepperTag, Buffer.from(pepper.tag))));
+          if (match === undefined) return null;
+          const tokenId = crypto.randomUUID();
+          await writeAuditEvent(tx, {
+            environment,
+            type: 'ai.kilo.uts.workflow_token.issued',
+            classUid: 3002,
+            activityId: 1,
+            outcome: 'success',
+            accountId: live.subject,
+            attributes: {
+              grantId: live.grantId,
+              delegationId: id,
+              purpose: live.purpose,
+              requestingWorkload: UTS_RUNTIME_DELEGATION_ACTOR,
+              org: live.organizationId,
+              scopes: [KILO_GATEWAY_INFERENCE_SCOPE],
+              tokenRefs: [tokenId],
+            },
+          });
+          return Issued.parse({
+            outcome: 'issued',
+            grant_id: live.grantId,
+            subject: live.subject,
+            organization_id: live.organizationId,
             purpose: live.purpose,
-            requestingWorkload: UTS_RUNTIME_DELEGATION_ACTOR,
-            org: live.organizationId,
-            scopes: [KILO_GATEWAY_INFERENCE_SCOPE],
-            tokenRefs: [tokenId],
-          },
-        });
-        return Issued.parse({
-          outcome: 'issued',
-          grant_id: live.grantId,
-          subject: live.subject,
-          organization_id: live.organizationId,
-          purpose: live.purpose,
-          lifetime_seconds: lifetime,
-          token_id: tokenId,
+            lifetime_seconds: lifetime,
+            token_id: tokenId,
+          });
         });
       }),
     revoke: ({ environment, id }) =>
@@ -286,7 +354,12 @@ async function subjectRevoked(tx: UtsDb, subject: string, issuedAt: string) {
   return row.revoked;
 }
 
-async function liveAutomationLease(tx: UtsDb, environment: UtsEnvironment, id: string) {
+async function liveAutomationLease(
+  tx: UtsDb,
+  environment: UtsEnvironment,
+  id: string,
+  authorities: AutomationAuthorities
+) {
   const pepperGeneration = await lockRuntimePepper(tx, environment);
   if (pepperGeneration === null) return null;
   const [lease] = await tx
@@ -311,7 +384,7 @@ async function liveAutomationLease(tx: UtsDb, environment: UtsEnvironment, id: s
   if (lease === undefined) return null;
   const source = AutomationRuntimeSourceSchema.parse(lease.source);
   if (await subjectRevoked(tx, source.subject, lease.issuedAt)) return null;
-  const purpose = await automationRuntimePurpose(tx, environment, source);
+  const purpose = await automationRuntimePurpose(tx, environment, source, authorities);
   return purpose === null
     ? null
     : {

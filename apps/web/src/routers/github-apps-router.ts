@@ -69,6 +69,15 @@ import {
   disconnectGitHubUserAuthorization,
   getGitHubUserAuthorizationStatus,
 } from '@/lib/integrations/platforms/github/user-authorization';
+import {
+  GenerateUserSigningKeyInputSchema,
+  GitHubSigningKeyError,
+  RemoveUserSigningKeyInputSchema,
+  SetUserSigningKeyInputSchema,
+  generateGitHubUserSigningKey,
+  removeGitHubUserSigningKey,
+  setGitHubUserSigningKey,
+} from '@/lib/integrations/platforms/github/signing-key';
 import { githubForgeGrantConsent } from '@/lib/integrations/platforms/github/forge-grant';
 import { seedUserGithubToken } from '@/lib/github-pr-review/dev-seed';
 import { beginGitHubAppInstall } from '@/lib/integrations/github/install-start';
@@ -108,6 +117,27 @@ const PROVIDED_TOKEN_ERROR_CODES = {
   temporarily_unavailable: 'BAD_GATEWAY',
 } as const satisfies Record<ProvidedGitHubTokenError['reason'], TRPCError['code']>;
 
+/** Fixed signing-key reasons; a caller reads the message as the error code. */
+function signingKeyTRPCError(error: unknown): never {
+  if (error instanceof GitHubSigningKeyError) {
+    throw new TRPCError({
+      code:
+        error.reason === 'connection_conflict'
+          ? 'CONFLICT'
+          : error.reason === 'feature_disabled'
+            ? 'FORBIDDEN'
+            : 'BAD_REQUEST',
+      message: error.reason,
+    });
+  }
+  // A storage failure can carry the query and its identity parameters. The
+  // caller gets a fixed message; the log gets a fixed reason.
+  logExceptInTest(
+    JSON.stringify({ event: 'github_user_signing_key_failed', reason: 'signing_key_unavailable' })
+  );
+  throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'signing_key_unavailable' });
+}
+
 /**
  * A GitHub organization can enable an IP allow list that refuses Kilo's
  * installation token. No retry or reconnect on our side clears it: a GitHub
@@ -116,6 +146,13 @@ const PROVIDED_TOKEN_ERROR_CODES = {
  */
 const GITHUB_BRANCHES_IP_ALLOW_LIST_MESSAGE =
   "The GitHub organization IP allow list blocks Kilo from listing this repository's branches. Ask a GitHub organization administrator to review the allow list.";
+
+/**
+ * The refresh reads the installation with an App JWT. A GitHub organization IP
+ * allow list that refuses that read is not cleared by a retry or a reconnect.
+ */
+const GITHUB_REFRESH_INSTALLATION_IP_ALLOW_LIST_MESSAGE =
+  'The GitHub organization IP allow list blocks Kilo from refreshing this integration. Ask a GitHub organization administrator to review the allow list.';
 
 /**
  * Reads the installation's repositories, answering a listing that passed the
@@ -480,6 +517,36 @@ export const githubAppsRouter = createTRPCRouter({
         throw error;
       }
       return { success: true };
+    }),
+
+  generateUserSigningKey: baseProcedure
+    .input(GenerateUserSigningKeyInputSchema)
+    .mutation(async ({ ctx, input }) => {
+      try {
+        return await generateGitHubUserSigningKey(ctx.user.id, input);
+      } catch (error) {
+        throw signingKeyTRPCError(error);
+      }
+    }),
+
+  setUserSigningKey: baseProcedure
+    .input(SetUserSigningKeyInputSchema)
+    .mutation(async ({ ctx, input }) => {
+      try {
+        return await setGitHubUserSigningKey(ctx.user.id, input);
+      } catch (error) {
+        throw signingKeyTRPCError(error);
+      }
+    }),
+
+  removeUserSigningKey: baseProcedure
+    .input(RemoveUserSigningKeyInputSchema)
+    .mutation(async ({ ctx, input }) => {
+      try {
+        return await removeGitHubUserSigningKey(ctx.user.id, input);
+      } catch (error) {
+        throw signingKeyTRPCError(error);
+      }
     }),
 
   provideUserToken: baseProcedure
@@ -848,7 +915,22 @@ export const githubAppsRouter = createTRPCRouter({
       const installationId = integration.platform_installation_id;
       const appType = integration.github_app_type || 'standard';
 
-      const installationDetails = await fetchGitHubInstallationDetails(installationId, appType);
+      let installationDetails;
+      try {
+        installationDetails = await fetchGitHubInstallationDetails(installationId, appType);
+      } catch (error) {
+        if (!isGitHubIpAllowListDenial(error)) throw error;
+        logExceptInTest(
+          JSON.stringify({
+            event: 'github.refresh_installation_ip_allow_list_denied',
+            reason: GITHUB_IP_ALLOW_LIST_ERROR,
+          })
+        );
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: GITHUB_REFRESH_INSTALLATION_IP_ALLOW_LIST_MESSAGE,
+        });
+      }
       if (!installationDetails.account.id || !installationDetails.account.login) {
         throw new TRPCError({
           code: 'BAD_GATEWAY',

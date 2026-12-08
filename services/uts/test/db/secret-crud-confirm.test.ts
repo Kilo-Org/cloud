@@ -107,20 +107,24 @@ describe('secret-CRUD confirmations and the session handle shape', () => {
     ).resolves.toEqual({ outcome: 'confirmed' });
 
     const minted = await store.transaction(tx =>
-      mintBrowserToken(tx, {
-        environment: 'development',
-        handleHash,
-        assertion: {
-          jkt: randomHash(),
-          jti: crypto.randomUUID(),
-          expiresAt: new Date(Date.now() + 60_000),
+      mintBrowserToken(
+        tx,
+        {
+          environment: 'development',
+          handleHash,
+          assertion: {
+            jkt: randomHash(),
+            jti: crypto.randomUUID(),
+            expiresAt: new Date(Date.now() + 60_000),
+          },
+          scope: STS_SECRET_CRUD_APPROVE_SCOPE,
+          stepUp: true,
+          orgId: null,
+          confirmationCodeHash: codeHash,
+          staff: { accountIds: new Set([accountId]) },
         },
-        scope: STS_SECRET_CRUD_APPROVE_SCOPE,
-        stepUp: true,
-        orgId: null,
-        confirmationCodeHash: codeHash,
-        staff: { accountIds: new Set([accountId]) },
-      })
+        null
+      )
     );
     expect(minted.outcome).toBe('issued');
     if (minted.outcome === 'issued') {
@@ -132,20 +136,24 @@ describe('secret-CRUD confirmations and the session handle shape', () => {
     }
     // The code is single-use: a second mint with it finds no confirmed row.
     const replayed = await store.transaction(tx =>
-      mintBrowserToken(tx, {
-        environment: 'development',
-        handleHash,
-        assertion: {
-          jkt: randomHash(),
-          jti: crypto.randomUUID(),
-          expiresAt: new Date(Date.now() + 60_000),
+      mintBrowserToken(
+        tx,
+        {
+          environment: 'development',
+          handleHash,
+          assertion: {
+            jkt: randomHash(),
+            jti: crypto.randomUUID(),
+            expiresAt: new Date(Date.now() + 60_000),
+          },
+          scope: STS_SECRET_CRUD_APPROVE_SCOPE,
+          stepUp: true,
+          orgId: null,
+          confirmationCodeHash: codeHash,
+          staff: { accountIds: new Set([accountId]) },
         },
-        scope: STS_SECRET_CRUD_APPROVE_SCOPE,
-        stepUp: true,
-        orgId: null,
-        confirmationCodeHash: codeHash,
-        staff: { accountIds: new Set([accountId]) },
-      })
+        null
+      )
     );
     expect(replayed.outcome).toBe('step_up_required');
   });

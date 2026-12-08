@@ -62,6 +62,10 @@ const NATIVE_ONLY_PATHS: Record<string, true> = {
   'customRouterBenchmarks.start': true,
   // Stores a raw GitHub credential as the user's personal identity.
   'githubApps.provideUserToken': true,
+  // Signing-key mutations take private key material, which an MCP credential must not handle.
+  'githubApps.generateUserSigningKey': true,
+  'githubApps.setUserSigningKey': true,
+  'githubApps.removeUserSigningKey': true,
   // "Start fresh" irreversibly discards a workspace's changes behind an in-app confirmation.
   'cloudAgentNext.removeWorkspaceSnapshot': true,
   'organizations.cloudAgentNext.removeWorkspaceSnapshot': true,

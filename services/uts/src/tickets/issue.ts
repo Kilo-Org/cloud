@@ -1,11 +1,16 @@
 import { and, eq, gt, isNull, lte, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { writeSessionAudit } from '../bff/session-audit';
-import { byteaParameter, readSessionAuthority } from '../bff/session-queries';
+import { byteaParameter } from '../bff/session-queries';
 import type { UtsDb } from '../db/client';
 import { accounts, deviceSessions, refreshGrants, tickets } from '../db/schema';
 import { consumeProof, roleAllowsScopes } from '../grants/refresh-queries';
-import { lockSelectedOrgAuthority, selectedOrgAuthorityIsCurrent } from '../subjects/selected-sso';
+import type { OrgAuthorityAnswer } from '../sso-authority/ports';
+import {
+  lockSelectedOrgAuthority,
+  orgAuthorityRole,
+  selectedOrgAuthorityIsCurrent,
+} from '../subjects/selected-sso';
 import type {
   IssueTicketInput,
   IssueScopeTicketInput,
@@ -15,27 +20,39 @@ import type {
 
 const issued = z.object({ expires_at: z.string() });
 
-export function issueGrantTicket(tx: UtsDb, input: IssueTicketInput): Promise<IssueTicketResult> {
-  return issue(tx, input, null);
+export function issueGrantTicket(
+  tx: UtsDb,
+  input: IssueTicketInput,
+  authority: OrgAuthorityAnswer | null
+): Promise<IssueTicketResult> {
+  return issue(tx, input, null, authority);
 }
 
 export function issueScopedGrantTicket(
   tx: UtsDb,
-  input: IssueScopeTicketInput
+  input: IssueScopeTicketInput,
+  authority: OrgAuthorityAnswer | null
 ): Promise<IssueScopeTicketResult> {
-  return issue(tx, input, input);
+  return issue(tx, input, input, authority);
 }
 
 async function issue(
   tx: UtsDb,
   input: IssueTicketInput,
-  scoped: IssueScopeTicketInput
+  scoped: IssueScopeTicketInput,
+  authority: OrgAuthorityAnswer | null
 ): Promise<IssueScopeTicketResult>;
-async function issue(tx: UtsDb, input: IssueTicketInput, scoped: null): Promise<IssueTicketResult>;
 async function issue(
   tx: UtsDb,
   input: IssueTicketInput,
-  scoped: IssueScopeTicketInput | null
+  scoped: null,
+  authority: OrgAuthorityAnswer | null
+): Promise<IssueTicketResult>;
+async function issue(
+  tx: UtsDb,
+  input: IssueTicketInput,
+  scoped: IssueScopeTicketInput | null,
+  authority: OrgAuthorityAnswer | null
 ): Promise<IssueScopeTicketResult> {
   if (
     scoped &&
@@ -114,19 +131,13 @@ async function issue(
       return { outcome: 'org_denied' };
     orgId ??= requestedOrgId;
     if (orgId !== null) await lockSelectedOrgAuthority(tx, grant.accountId, orgId);
-    const authority =
-      orgId === null ? undefined : await readSessionAuthority(tx, grant.accountId, orgId);
     if (
-      (orgId !== null &&
-        !(await selectedOrgAuthorityIsCurrent(tx, grant.accountId, orgId, proof))) ||
-      !roleAllowsScopes([scoped.scope], authority?.role ?? null)
+      !selectedOrgAuthorityIsCurrent(authority, proof) ||
+      !roleAllowsScopes([scoped.scope], orgAuthorityRole(authority))
     )
       return { outcome: 'org_denied' };
   } else {
-    if (
-      grant.orgId !== null &&
-      !(await selectedOrgAuthorityIsCurrent(tx, grant.accountId, grant.orgId, proof))
-    )
+    if (grant.orgId !== null && !selectedOrgAuthorityIsCurrent(authority, proof))
       return { outcome: 'invalid_grant' };
     if (!grant.allowedScopes.some(scope => scope.startsWith(`${input.audience}:`)))
       return { outcome: 'invalid_target' };

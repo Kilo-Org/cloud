@@ -242,7 +242,19 @@ async function cliOrgHandoff(
     const form = new URLSearchParams(body ?? '');
     const confirmations = form.getAll('confirmation');
     const decisions = form.getAll('decision');
-    if (confirmations.length !== 1 || confirmations[0] !== binding) return refused;
+    if (confirmations.length !== 1) return refused;
+    if (confirmations[0] !== binding) {
+      // A form rendered before this deploy hashed the mirror activation into its token; this
+      // worker hashes the marker it derives itself, so the token no longer matches. Show the
+      // current form again instead of ending the sign-in: nothing is approved until the fresh
+      // form is submitted, and a stale deny still needs its own explicit confirmation.
+      return preflight.kind === 'needs_sso'
+        ? {
+            status: 'interaction',
+            response: cliOrgSsoPage(orgId, binding, pending.redirectUri),
+          }
+        : refused;
+    }
     if (decisions.length === 1 && decisions[0] === 'deny') return { status: 'denied' };
     if (decisions.length !== 0) return refused;
     if (preflight.kind === 'needs_sso') {

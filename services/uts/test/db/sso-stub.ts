@@ -5,9 +5,16 @@ import type {
   UtsSsoResolveRequest,
   UtsSsoResolveResponse,
 } from '@kilocode/uts-contracts';
+import { UtsOrgsListRequestSchema, UtsSsoResolveRequestSchema } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import type { z } from 'zod';
+import type { Env } from '../../src/env';
 import type { OrgsDirectory, SsoAuthority } from '../../src/sso-authority/ports';
+import {
+  type AuthorityPorts,
+  type OrgAuthorityAnswer,
+  resolveOrgAuthority,
+} from '../../src/sso-authority/ports';
 
 /**
  * The organization authority as Web answers it, read from the identity store's own mirror by the
@@ -137,6 +144,67 @@ export function mirrorOrgsDirectory(owner: pg.Client): OrgsDirectory {
 
 /** An authority that cannot tell: every path that gates on it refuses. */
 export const unavailableSsoAuthority: SsoAuthority = async () => ({ outcome: 'retry' });
+
+/** An organization directory that cannot tell: every path that gates on it refuses. */
+export const unavailableOrgsDirectory: OrgsDirectory = async () => ({ outcome: 'retry' });
+
+/** Ports that know nothing, for a test whose store steps never read an organization. */
+export const unavailableAuthorityPorts: AuthorityPorts = {
+  orgs: unavailableOrgsDirectory,
+  sso: unavailableSsoAuthority,
+};
+
+/** The mirror-backed ports a test passes where the deployed service passes its STS ports. */
+export function mirrorAuthorityPorts(owner: pg.Client): AuthorityPorts {
+  return { orgs: mirrorOrgsDirectory(owner), sso: mirrorSsoAuthority(owner) };
+}
+
+/**
+ * The STS binding and Web stand-in a route test passes where the deployed service reads its live
+ * authority over HTTP: each question resolves from this test's own mirror rows, and the token mint
+ * is a fixed answer. The caller installs `standIn` over `globalThis.fetch` for its test.
+ */
+export function mirrorStsAuthority(owner: pg.Client) {
+  const binding: NonNullable<Env['STS']> = {
+    getBundle: async () => ({ status: 'denied', reason: 'unknown_workload' }),
+    mintTokens: async () => ({
+      status: 'ok',
+      tokens: [
+        {
+          status: 'issued',
+          audience: 'web',
+          scope: 'web:uts-sso.resolve',
+          token: 'fixture-sts-token',
+          jti: 'fixture-sts-jti',
+          expiresAt: Math.floor(Date.now() / 1000) + 3600,
+        },
+      ],
+    }),
+  };
+  const standIn = async (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const body = UtsSsoResolveRequestSchema.or(UtsOrgsListRequestSchema).parse(
+      JSON.parse(typeof init?.body === 'string' ? init.body : 'null')
+    );
+    const answer =
+      'kind' in body ? await resolveWith(owner, body) : await mirrorOrgsDirectory(owner)(body);
+    return Response.json(answer);
+  };
+  return { binding, standIn };
+}
+
+/**
+ * One account's authority in one organization, read the live way before a test calls a store step
+ * directly. Null names no organization, which needs no answer.
+ */
+export async function mirrorOrgAuthority(
+  owner: pg.Client,
+  accountId: string,
+  orgId: string | null
+): Promise<OrgAuthorityAnswer | null> {
+  return orgId === null
+    ? null
+    : await resolveOrgAuthority(mirrorAuthorityPorts(owner), accountId, orgId);
+}
 
 /** An authority that knows no organization. */
 export const absentSsoAuthority: SsoAuthority = async () => ({ outcome: 'not_found' });

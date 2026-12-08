@@ -293,6 +293,10 @@ describe('AWS compute settings discard refresh', () => {
     renderPanel();
     expect(activeStep()).toContain('2. Sign-in');
     expect(domDocument.body.textContent).toContain('How do you sign in to AWS?');
+    // Let the zero-delay poll timer fire while discard is still pending.
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
     expect(oldValidate.mutate).not.toHaveBeenCalled();
     expect(oldInstructions.mutate).not.toHaveBeenCalled();
 
@@ -340,6 +344,10 @@ describe('AWS compute settings discard refresh', () => {
     mockData.mockImplementation(() => current);
 
     renderPanel();
+    // Let the zero-delay poll timer fire while discard is still pending.
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
     expect(validate.mutate).not.toHaveBeenCalled();
     expect(instructions.mutate).not.toHaveBeenCalled();
 

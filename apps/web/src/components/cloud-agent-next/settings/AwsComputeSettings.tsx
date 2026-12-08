@@ -149,8 +149,9 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
   const checkFailed = data.validate.isError;
   const draftGeneration = draft?.generation ?? null;
   const validateSubmittedAt = data.validate.submittedAt;
-  // The step-selection hint lives in the in-memory query cache, so a remount of the Compute panel
-  // keeps Connect open while a poll is pending. A submission from an earlier draft is never used.
+  // The step-selection hint lives in a module-level WeakMap keyed by QueryClient, so query eviction
+  // does not remove it and a remount of the Compute panel keeps Connect open while a poll is
+  // pending. A submission from an earlier draft is never used.
   const queryClient = useQueryClient();
   const draftHint = getAwsDraftStepHint(queryClient, organizationId, draftGeneration);
   const otherDraftHint = hasOtherDraftStepHint(queryClient, organizationId, draftGeneration);

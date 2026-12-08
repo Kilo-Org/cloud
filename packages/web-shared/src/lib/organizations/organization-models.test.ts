@@ -17,7 +17,7 @@ import type * as Producer from './organization-models';
 import type * as Cache from '@kilocode/web-shared/lib/model-stats/model-stats-cache';
 import type * as Enkrypt from '@kilocode/web-shared/lib/model-stats/enkrypt';
 import type * as Drizzle from '@kilocode/web-shared/lib/drizzle';
-import type * as ByokOnlyProviders from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers';
+import type * as ByokOnlyProvidersHelper from '@kilocode/web-shared/tests/helpers/byok-only-providers.helper';
 import type { OrganizationModelAudience } from '@kilocode/app-shared/organizations';
 import { fingerprintEnkryptScore } from '@kilocode/web-shared/lib/model-stats/enkrypt-fingerprint';
 
@@ -174,9 +174,9 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/claude-billing/byok-models', () =
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config', () => ({
   getByokOnlyProvidersConfig: async () =>
-    jest.requireActual<typeof ByokOnlyProviders>(
-      '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers'
-    ).DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG,
+    jest.requireActual<typeof ByokOnlyProvidersHelper>(
+      '@kilocode/web-shared/tests/helpers/byok-only-providers.helper'
+    ).TEST_BYOK_ONLY_PROVIDERS_CONFIG,
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/non-trial-enterprise', () => ({
   isNonTrialEnterpriseOrganization: mockIsNonTrialEnterprise,

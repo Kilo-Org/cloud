@@ -2168,7 +2168,7 @@ describe('BYOK Router', () => {
           'Vercel Only Fixture (acme/vercel-only-fixture)'
         );
         expect(result['byteplus-coding']).toContain(
-          'ByteDance-Seed-Code (byteplus-coding/bytedance-seed-code)'
+          'Dola-Seed-2.0-Lite (byteplus-coding/dola-seed-2.0-lite)'
         );
       } finally {
         await db.delete(ai_gateway_metadata_cache).where(

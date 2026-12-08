@@ -3,14 +3,15 @@ import { existsSync } from 'node:fs';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { z } from 'zod';
+import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
 import {
   awsEc2EgressAllocationIdSchema,
   awsEc2SubnetIdSchema,
 } from '@kilocode/worker-utils/aws-ec2';
 import { awsStackProxyInstallationIdSchema } from '@kilocode/worker-utils/aws-stack-proxy';
+import { isEntrypoint } from './entrypoint.js';
 import {
   createInstanceRole,
   createProxyControlAws,
@@ -23,6 +24,7 @@ const execFileAsync = promisify(execFile);
 
 export const DEFAULT_EXPECTED_EGRESS_IP_FILE = '/run/kilo-proxy/expected-egress-ip';
 export const DEFAULT_READY_FILE = '/run/kilo-proxy/ready';
+export const DEFAULT_SIGNAL_MARKER_FILE = '/var/lib/kilo-proxy/signal-complete';
 
 export interface ProxyClaimConfig {
   installationId: string;
@@ -33,6 +35,7 @@ export interface ProxyClaimConfig {
   proxyResourceId: string;
   expectedEgressIpFile?: string;
   readyFile?: string;
+  signalMarkerFile?: string;
 }
 
 export interface ProxyClaimDeps {
@@ -46,6 +49,8 @@ export interface ProxyClaimDeps {
   readExpectedEgressIp: (path: string) => Promise<string | undefined>;
   hasReadyMarker: (path: string) => Promise<boolean>;
   removeReadyMarker: (path: string) => Promise<void>;
+  writeSignalMarker: (path: string) => Promise<void>;
+  hasSignalMarker: (path: string) => Promise<boolean>;
   restartProxy: () => Promise<void>;
   runPreflightUpdate?: () => Promise<void>;
   sleep?: (ms: number) => Promise<void>;
@@ -104,17 +109,28 @@ async function assignWithRetry(input: {
   }
 }
 
-async function rollbackAfterClaimFailure(
-  deps: ProxyClaimDeps,
-  interfaceId: string | undefined,
-  signalFailure: boolean
-) {
+/** CloudFormation accepts a resource signal only while the stack action is creating or updating. */
+function isStackNotSignaling(error: unknown): boolean {
+  return (
+    error instanceof AwsRequestError && error.status === 400 && error.code === 'ValidationError'
+  );
+}
+
+async function releaseClaim(deps: ProxyClaimDeps, interfaceId: string | undefined) {
   const readyFile = deps.config.readyFile ?? DEFAULT_READY_FILE;
   await deps.removeReadyMarker(readyFile).catch(() => {});
   await deps.removeLocalAddress(deps.config.proxyAddress).catch(() => {});
   if (interfaceId) {
     await deps.aws.unassignPrivateIpAddress(interfaceId, deps.config.proxyAddress).catch(() => {});
   }
+}
+
+async function rollbackAfterClaimFailure(
+  deps: ProxyClaimDeps,
+  interfaceId: string | undefined,
+  signalFailure: boolean
+) {
+  await releaseClaim(deps, interfaceId);
   if (signalFailure) {
     await deps.aws
       .signalResource(
@@ -190,18 +206,28 @@ export async function proxyClaimBoot(deps: ProxyClaimDeps): Promise<{
   }
 }
 
+export type ProxySignalResult = { signaled: 'SUCCESS' } | { signaled: 'skipped' };
+
 /**
  * Waits for /run/kilo-proxy/ready (written only after listeners + DO snapshot succeed) AND IMDS
- * confirmation of .10 + EIP, then signals CloudFormation SUCCESS. On failure, releases .10 and
- * signals FAILURE immediately so CFN rolls back without waiting for CreationPolicy timeout.
+ * confirmation of .10 + EIP, then signals CloudFormation SUCCESS once. The marker makes later boots
+ * skip the wait: a completed stack rejects every signal, and its healthy proxy stays untouched.
+ * During creation a timeout still signals FAILURE and releases .10 so CFN rolls back at once.
  */
-export async function proxyClaimSignal(deps: ProxyClaimDeps): Promise<{ signaled: 'SUCCESS' }> {
+export async function proxyClaimSignal(deps: ProxyClaimDeps): Promise<ProxySignalResult> {
   const sleep = deps.sleep ?? (ms => delay(ms));
   const now = deps.now ?? Date.now;
   const expectedFile = deps.config.expectedEgressIpFile ?? DEFAULT_EXPECTED_EGRESS_IP_FILE;
   const readyFile = deps.config.readyFile ?? DEFAULT_READY_FILE;
+  const markerFile = deps.config.signalMarkerFile ?? DEFAULT_SIGNAL_MARKER_FILE;
   const deadline = now() + (deps.signalTimeoutMs ?? 120_000);
   let interfaceId: string | undefined;
+
+  async function markSignaled() {
+    await deps.writeSignalMarker(markerFile).catch(() => {});
+  }
+
+  if (await deps.hasSignalMarker(markerFile)) return { signaled: 'skipped' };
 
   try {
     const expectedEgressIp =
@@ -215,12 +241,19 @@ export async function proxyClaimSignal(deps: ProxyClaimDeps): Promise<{ signaled
       ]);
       interfaceId = state.interfaceId;
       if (ready && ownsAddressAndEip(state, deps.config.proxyAddress, expectedEgressIp)) {
-        await deps.aws.signalResource(
-          deps.config.stackName,
-          deps.config.proxyResourceId,
-          deps.identity.instanceId,
-          'SUCCESS'
-        );
+        try {
+          await deps.aws.signalResource(
+            deps.config.stackName,
+            deps.config.proxyResourceId,
+            deps.identity.instanceId,
+            'SUCCESS'
+          );
+        } catch (error) {
+          if (!isStackNotSignaling(error)) throw error;
+          await markSignaled();
+          return { signaled: 'skipped' };
+        }
+        await markSignaled();
         return { signaled: 'SUCCESS' };
       }
       if (now() >= deadline) {
@@ -229,7 +262,21 @@ export async function proxyClaimSignal(deps: ProxyClaimDeps): Promise<{ signaled
       await sleep(1_000);
     }
   } catch (error) {
-    await rollbackAfterClaimFailure(deps, interfaceId, true);
+    // Only a stack that still waits for this signal may fail and release .10. A rejected FAILURE
+    // means the stack finished creating, so the healthy proxy keeps its address.
+    try {
+      await deps.aws.signalResource(
+        deps.config.stackName,
+        deps.config.proxyResourceId,
+        deps.identity.instanceId,
+        'FAILURE'
+      );
+    } catch (signalError) {
+      if (!isStackNotSignaling(signalError)) throw error;
+      await markSignaled();
+      return { signaled: 'skipped' };
+    }
+    await releaseClaim(deps, interfaceId);
     throw error;
   }
 }
@@ -340,6 +387,7 @@ const envSchema = z.object({
   KILO_PROXY_RESOURCE_ID: z.string().min(1).max(128),
   KILO_EXPECTED_EGRESS_IP_FILE: z.string().min(1).optional(),
   KILO_READY_FILE: z.string().min(1).optional(),
+  KILO_SIGNAL_MARKER_FILE: z.string().min(1).optional(),
   KILO_PROXY_RELEASE_PARAM: z.string().min(1).optional(),
 });
 
@@ -361,6 +409,7 @@ async function runCli(mode: string | undefined) {
       proxyResourceId: env.KILO_PROXY_RESOURCE_ID,
       expectedEgressIpFile: env.KILO_EXPECTED_EGRESS_IP_FILE,
       readyFile: env.KILO_READY_FILE,
+      signalMarkerFile: env.KILO_SIGNAL_MARKER_FILE,
     },
     identity,
     networkState: () => role.networkState(),
@@ -386,6 +435,11 @@ async function runCli(mode: string | undefined) {
     removeReadyMarker: async path => {
       await rm(path, { force: true });
     },
+    writeSignalMarker: async path => {
+      await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+      await writeFile(path, `${new Date().toISOString()}\n`, { mode: 0o600 });
+    },
+    hasSignalMarker: async path => existsSync(path),
     restartProxy: async () => {
       await execFileAsync('systemctl', ['restart', 'kilo-proxy.service']);
     },
@@ -407,7 +461,7 @@ async function runCli(mode: string | undefined) {
   }
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (isEntrypoint(process.argv[1], import.meta.url)) {
   void runCli(process.argv[2]).catch((error: unknown) => {
     const detail = error instanceof Error ? error.message.slice(0, 300) : 'unknown error';
     console.error(`proxy-claim failed: ${detail}`);

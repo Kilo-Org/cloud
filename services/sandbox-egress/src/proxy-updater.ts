@@ -14,10 +14,10 @@ import {
 } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import { awsStackProxyVersionSchema } from '@kilocode/worker-utils/aws-stack-proxy';
+import { isEntrypoint } from './entrypoint.js';
 import { createInstanceRole, createProxyControlAws } from './proxy-aws.js';
 
 const execFileAsync = promisify(execFile);
@@ -353,7 +353,7 @@ async function runCli(modeArg: string | undefined) {
   console.log(JSON.stringify(result));
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (isEntrypoint(process.argv[1], import.meta.url)) {
   void runCli(process.argv[2]).catch((error: unknown) => {
     const detail = error instanceof Error ? error.message.slice(0, 300) : 'unknown error';
     console.error(`proxy-updater failed: ${detail}`);

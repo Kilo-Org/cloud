@@ -1,6 +1,7 @@
 [Unit]
 Description=Check Kilo stack proxy ownership every 15s (zero AWS calls when healthy)
-ConditionPathExists=/etc/kilo/proxy.env
+# The proxy.env condition belongs to the service: kilo-role writes it after this timer starts on
+# first boot, and a skipped timer is never retried.
 
 [Timer]
 OnBootSec=45s

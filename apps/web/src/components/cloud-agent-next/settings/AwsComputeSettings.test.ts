@@ -298,7 +298,6 @@ describe('AWS compute settings', () => {
     expect(markup).toContain('eu-west-1');
     expect(markup).toContain(`arn:aws:iam::${accountId}:role/kilo-example`);
     expect(markup).toContain('203.0.113.10');
-    expect(markup).toContain('Template 3');
     expect(markup).toContain('Check connection');
     expect(markup).toContain('Update stack');
     expect(markup).toContain('Open AWS stack');
@@ -351,11 +350,82 @@ describe('AWS compute settings', () => {
     );
     const markup = render();
     expect(markup).toContain('Update available');
-    expect(markup).toContain('The previous CloudFormation update rolled back.');
+    expect(markup).toContain('The last CloudFormation update rolled back.');
     expect(markup).toContain('2026.12.08-1');
     expect(markup).toContain('Stack update ready');
     expect(markup).toContain('aws cloudformation create-change-set --region us-east-1');
     expect(markup).toContain('Open change sets');
+  });
+
+  it('shows no update command for a stack that is on the latest template', () => {
+    mockData.mockReturnValue(
+      data({
+        status: readyStatus,
+        updateInstructions: mutation({
+          isSuccess: true,
+          data: {
+            stackName,
+            stackId: readyStatus.data.stackId,
+            region: 'us-east-1',
+            accountId,
+            stackStatus: 'CREATE_COMPLETE',
+            rolledBack: false,
+            updateAvailable: false,
+            requiresStagedMigration: false,
+            currentTemplateVersion: 2,
+            latestTemplateVersion: 2,
+            currentHostAmiId: 'ami-0123456789abcdef0',
+            latestHostAmiId: 'ami-0123456789abcdef0',
+            tierSupport: 'supported',
+            egressAllocationId: 'eipalloc-0123456789abcdef0',
+            egressIp: '203.0.113.10',
+            proxy: { connected: true },
+            templateUrl: 'https://kilo-releases.s3.us-east-1.amazonaws.com/v2/template.ec2.json',
+            consoleUrl: 'https://us-east-1.console.aws.amazon.com/cloudformation/home',
+          },
+        }),
+      })
+    );
+    const markup = render();
+    expect(markup).toContain('Stack is on the latest template');
+    expect(markup).toContain('No stack update is available.');
+    expect(markup).not.toContain('AWS CLI Change Set command');
+    expect(markup).not.toContain('Open change sets');
+    expect(markup).not.toContain('Copy template URL');
+  });
+
+  it('reports an unavailable proxy status instead of a disconnect', () => {
+    mockData.mockReturnValue(
+      data({
+        status: readyStatus,
+        updateInstructions: mutation({
+          isSuccess: true,
+          data: {
+            stackName,
+            stackId: readyStatus.data.stackId,
+            region: 'us-east-1',
+            accountId,
+            stackStatus: 'CREATE_COMPLETE',
+            rolledBack: false,
+            updateAvailable: false,
+            requiresStagedMigration: false,
+            currentTemplateVersion: 2,
+            latestTemplateVersion: 2,
+            currentHostAmiId: 'ami-0123456789abcdef0',
+            latestHostAmiId: 'ami-0123456789abcdef0',
+            tierSupport: 'supported',
+            egressAllocationId: 'eipalloc-0123456789abcdef0',
+            egressIp: '203.0.113.10',
+            proxy: { connected: false, unavailable: true },
+            templateUrl: 'https://kilo-releases.s3.us-east-1.amazonaws.com/v2/template.ec2.json',
+            consoleUrl: 'https://us-east-1.console.aws.amazon.com/cloudformation/home',
+          },
+        }),
+      })
+    );
+    const markup = render();
+    expect(markup).toContain('Status unavailable');
+    expect(markup).not.toContain('>Disconnected<');
   });
 
   it('gates v1 to v2 stack updates behind a staged migration warning without emitting a Change Set command', () => {
@@ -396,10 +466,11 @@ describe('AWS compute settings', () => {
       })
     );
     const markup = render();
-    expect(markup).toContain('Staged migration required');
-    expect(markup).toContain('cannot run as a single-step Change Set');
-    expect(markup).toContain('10.84.0.10');
+    expect(markup).toContain('Migration not available yet');
+    expect(markup).toContain('Updating a Template v1 stack to v2 is not available yet.');
+    expect(markup).toContain('this stack must stay as it is');
     expect(markup).toContain('eipalloc-0123456789abcdef0');
+    expect(markup).not.toContain('release the v1 proxy');
     expect(markup).not.toContain('Stack update ready');
     expect(markup).not.toContain('AWS CLI Change Set command');
     expect(markup).not.toContain('Open change sets');

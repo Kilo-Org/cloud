@@ -33,6 +33,7 @@ const stackSchema = z
   .strict();
 export type AwsStackProxyStack = z.infer<typeof stackSchema>;
 const revocationSchema = z.object({ requestedAt: z.number().int().nonnegative() });
+const disconnectedSchema = z.object({ at: z.number().int().nonnegative() });
 const activeLinkSchema = z
   .object({
     seq: z.number().int().positive(),
@@ -65,6 +66,7 @@ const KEYS = {
   freshSentAt: 'fresh-sent-at',
   linkSeq: 'link-seq',
   activeLink: 'active-link',
+  disconnected: 'disconnected',
   grant: (address: string) => `grant:${address}`,
   revocation: (address: string, allocationId: string) => `revocation:${address}/${allocationId}`,
 };
@@ -92,7 +94,7 @@ export class AwsStackProxy extends DurableObject<Env> {
     if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket')
       return new Response('Expected WebSocket upgrade', { status: 426 });
     // The proxy reconnects with backoff, so an unconfigured stack is a retry, not an error.
-    if (!(await this.ctx.storage.get(KEYS.stack)))
+    if (!(await this.stackAuthority()))
       return new Response('Stack not configured', { status: 503 });
     const links = this.ctx.getWebSockets(LINK_TAG);
     const unproven = links.filter(socket => this.link(socket)?.phase !== 'ready');
@@ -146,22 +148,28 @@ export class AwsStackProxy extends DurableObject<Env> {
   async webSocketClose(): Promise<void> {}
   async webSocketError(): Promise<void> {}
 
-  /** Records where the stack proxy's instance role lives. Setup and every grant call this. */
+  /**
+   * Records where the stack proxy's instance role lives. Only setup calls this: a grant must never
+   * restore authority that `disconnect()` took away.
+   */
   async configure(stack: AwsStackProxyStack): Promise<void> {
     const next = stackSchema.parse(stack);
-    const current = stackSchema.optional().parse(await this.ctx.storage.get(KEYS.stack));
+    const current = await this.stackAuthority();
     if (current && JSON.stringify(current) === JSON.stringify(next)) return;
     await this.ctx.storage.put(KEYS.stack, next);
-    await this.ctx.storage.delete(KEYS.activeLink);
+    await this.ctx.storage.delete([KEYS.activeLink, KEYS.disconnected]);
     this.activeLinkCache = null;
     // A link proven against another account must prove itself again.
     for (const socket of this.ctx.getWebSockets(LINK_TAG))
       socket.close(CLOSE.unauthorized, 'stack changed');
   }
 
-  /** Disconnects the stack proxy and clears stack authority so the old VM cannot reconnect. */
+  /** Disconnects the stack proxy and keeps its authority revoked across later grants and boots. */
   async disconnect(): Promise<void> {
+    await this.ctx.storage.put(KEYS.disconnected, { at: Date.now() });
     await this.ctx.storage.delete([KEYS.stack, KEYS.activeLink, KEYS.freshSentAt]);
+    await this.ctx.storage.delete(await this.grantKeys());
+    this.grants = undefined;
     this.activeLinkCache = null;
     for (const socket of this.ctx.getWebSockets(LINK_TAG))
       socket.close(CLOSE.unauthorized, 'stack disconnected');
@@ -183,7 +191,10 @@ export class AwsStackProxy extends DurableObject<Env> {
 
   /** Gives a sandbox address egress. A newer allocation on the address replaces the older one. */
   async grant(stack: AwsStackProxyStack, value: AwsStackProxyGrant): Promise<void> {
-    await this.configure(stack);
+    const authority = await this.stackAuthority();
+    if (!authority) throw new Error('AWS stack proxy is not configured');
+    if (JSON.stringify(authority) !== JSON.stringify(stackSchema.parse(stack)))
+      throw new Error('AWS stack proxy belongs to another stack');
     const grant = awsStackProxyGrantSchema.parse(value);
     const grants = await this.loadGrants();
     if (!grants.has(grant.address) && grants.size >= AWS_STACK_PROXY_MAX_GRANTS)
@@ -235,15 +246,15 @@ export class AwsStackProxy extends DurableObject<Env> {
   ) {
     // A nonce is good for one proof, whatever its outcome.
     socket.serializeAttachment({ phase: 'proving', seq: link.seq } satisfies Link);
-    const stack = stackSchema.safeParse(await this.ctx.storage.get(KEYS.stack));
-    if (!stack.success) return socket.close(CLOSE.unavailable, 'stack not configured');
+    const stack = await this.stackAuthority();
+    if (!stack) return socket.close(CLOSE.unavailable, 'stack not configured');
     let instanceId: string;
     try {
       ({ instanceId } = await verifyAwsStackProxyProof({
         proof: message.proof,
         nonce: link.nonce,
-        region: stack.data.region,
-        accountId: stack.data.accountId,
+        region: stack.region,
+        accountId: stack.accountId,
         installationId: this.ctx.id.name ?? '',
       }));
     } catch (error) {
@@ -259,8 +270,7 @@ export class AwsStackProxy extends DurableObject<Env> {
     const current = await this.loadActiveLink();
     if (current && link.seq <= current.seq) return socket.close(CLOSE.replaced, 'replaced');
     // Re-check stack authority in case disconnect() or configure() ran during STS verification.
-    if (!stackSchema.safeParse(await this.ctx.storage.get(KEYS.stack)).success)
-      return socket.close(CLOSE.unauthorized, 'stack changed');
+    if (!(await this.stackAuthority())) return socket.close(CLOSE.unauthorized, 'stack changed');
     for (const other of this.ctx.getWebSockets(LINK_TAG))
       if (other !== socket && this.link(other)?.phase === 'ready')
         other.close(CLOSE.replaced, 'replaced');
@@ -318,6 +328,19 @@ export class AwsStackProxy extends DurableObject<Env> {
     for (const grant of (await this.loadGrants()).values())
       if (grant.allocationId === allocationId && grant.sandboxId === sandboxId) return grant;
     return undefined;
+  }
+
+  /** The stack this installation is authorized for, or undefined when never set or disconnected. */
+  private async stackAuthority(): Promise<AwsStackProxyStack | undefined> {
+    const stack = stackSchema.safeParse(await this.ctx.storage.get(KEYS.stack));
+    if (!stack.success) return undefined;
+    if (disconnectedSchema.safeParse(await this.ctx.storage.get(KEYS.disconnected)).success)
+      return undefined;
+    return stack.data;
+  }
+
+  private async grantKeys(): Promise<string[]> {
+    return [...(await this.ctx.storage.list({ prefix: 'grant:' })).keys()];
   }
 
   private async loadGrants() {

@@ -61,11 +61,14 @@ for 60 seconds.
 
 1. Bake the base image: `deploy/aws/ec2-image/bake.sh base <debian-13-amd64-ami>`.
 2. Build the release bundle:
-   `node deploy/aws/ec2-image/build-bundle.mjs --out <file> --runtime <dir> --release <sha256>`.
+   `node deploy/aws/ec2-image/build-bundle.mjs --out <file> --runtime <dir> --release <sha256> --release-keys <file>`.
    Give `--release` once for each `RUNTIME_RELEASE_DESCRIPTOR*` value of the Worker. `<dir>` holds
    those releases with the runtime bucket layout (`runtime-artifacts/v1/releases/` and
    `runtime-artifacts/v1/objects/`). The image keeps their archives, so a VM skips the download
-   while the Worker's release matches.
+   while the Worker's release matches. `--release-keys` installs the Ed25519 trust store at
+   `/opt/kilo/proxy/release-keys.json`; without it the image has an empty store and
+   `kilo-proxy-updater.timer` rejects every signed release. Use the same key set that signs the
+   manifests with `deploy/aws/ec2-image/sign-proxy-release.mjs`.
 3. Bake the release image: `deploy/aws/ec2-image/bake.sh release <base-ami> <bundle>`.
    The builder powers off only after every step and check passed.
 4. Share the approved AMI and its encrypted root snapshot with the authorized customer accounts.
@@ -104,20 +107,22 @@ accidental replacement or deletion during updates.
   parameters can replace `ProxyInstance` while keeping `EgressAddress` untouched and rolling back
   automatically on failure. Existing retained workspaces resume cleanly on their creation-time AMI
   while new sandboxes launch on the updated `HostAmiId`.
-- **Upgrading a legacy v1 stack to v2 requires a staged migration (not a single Change Set):**
-  In v1, `ProxyInterface` owns `10.84.0.10` as its **primary** private IP attached to the old
-  `ProxyInstance` at device 0. EC2 `AssignPrivateIpAddresses` can only reassign secondary IPs, while
-  CloudFormation create-before-delete waits for the replacement v2 `ProxyInstance` to signal before
-  deleting the old instance and ENI. Compute settings therefore gates v1→v2 updates instead of
-  emitting a single-step Change Set. Migrate a v1 stack by releasing the old primary ENI while
-  preserving the retained Elastic IP allocation (`EgressAllocationId`), then applying v2 with that
-  `EgressAllocationId`.
+- **Upgrading a legacy v1 stack to v2 is not available yet:** In v1, `ProxyInterface` owns
+  `10.84.0.10` as its **primary** private IP attached to the old `ProxyInstance` at device 0. EC2
+  `AssignPrivateIpAddresses` can only reassign secondary IPs, while CloudFormation
+  create-before-delete waits for the replacement v2 `ProxyInstance` to signal before deleting the
+  old instance and ENI. A single Change Set therefore cannot move a live v1 stack to v2. Compute
+  settings gates v1→v2 updates and shows no Change Set action. Kilo has not shipped the staged
+  migration that releases the v1 proxy network interface while keeping the retained Elastic IP, so
+  **live v1 stacks must stay as they are**. Do not release or change the v1 proxy interface.
 - **Clean disconnect:** Use "Disconnect AWS compute" in Compute settings to revoke the proxy
   Durable Object link and remove the Kilo connection record while leaving the AWS stack and
   retained Elastic IP intact.
 
 ## Limitations
 
+- A Template v1 stack cannot be updated to Template v2 yet. The staged migration has not shipped,
+  so live v1 stacks must stay unchanged.
 - A root disk size change still requires updating the stack and controller check together, because
   the controller verifies the launch template's exact 32 GiB root volume size.
 - A new host AMI invalidates the environment images of the old one.

@@ -49,6 +49,14 @@ export function useAwsComputeData(organizationId?: string) {
         ? client.organizations.awsCompute.instructions.mutate({ organizationId })
         : client.awsCompute.instructions.mutate(),
   });
+  const updateInstructions = useMutation({
+    mutationKey: [...statusOptions.queryKey, 'updateInstructions'],
+    gcTime: 0,
+    mutationFn: () =>
+      organizationId !== undefined
+        ? client.organizations.awsCompute.updateInstructions.mutate({ organizationId })
+        : client.awsCompute.updateInstructions.mutate(),
+  });
   const validate = useMutation({
     mutationKey: [...statusOptions.queryKey, 'validate'],
     gcTime: 0,
@@ -57,7 +65,12 @@ export function useAwsComputeData(organizationId?: string) {
         ? client.organizations.awsCompute.validate.mutate({ organizationId })
         : client.awsCompute.validate.mutate(),
     // A draft poll returns `waiting` until its stack completes; only a connection changes data.
-    onSuccess: result => (result.state === 'waiting' ? undefined : invalidateSandboxAvailability()),
+    onSuccess: async result => {
+      if (result.state === 'waiting') return;
+      // The check may follow a stack update, so the old panel's release and command are stale.
+      updateInstructions.reset();
+      await invalidateSandboxAvailability();
+    },
   });
   const discard = useMutation({
     mutationKey: [...statusOptions.queryKey, 'discard'],
@@ -75,14 +88,6 @@ export function useAwsComputeData(organizationId?: string) {
       validate.reset();
       await invalidate();
     },
-  });
-  const updateInstructions = useMutation({
-    mutationKey: [...statusOptions.queryKey, 'updateInstructions'],
-    gcTime: 0,
-    mutationFn: () =>
-      organizationId !== undefined
-        ? client.organizations.awsCompute.updateInstructions.mutate({ organizationId })
-        : client.awsCompute.updateInstructions.mutate(),
   });
   const disconnect = useMutation({
     mutationKey: [...statusOptions.queryKey, 'disconnect'],

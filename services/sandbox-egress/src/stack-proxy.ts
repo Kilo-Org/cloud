@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 import type { Server } from 'node:net';
-import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { awsBucketSchema } from '@kilocode/worker-utils/aws-byoc';
 import { awsEc2EgressAllocationIdSchema } from '@kilocode/worker-utils/aws-ec2';
@@ -12,6 +11,7 @@ import {
   awsStackProxyVersionSchema,
 } from '@kilocode/worker-utils/aws-stack-proxy';
 import { createAwsStackProxyProof } from '@kilocode/worker-utils/aws-stack-proxy-proof';
+import { isEntrypoint } from './entrypoint.js';
 import {
   createHostCertificates,
   createProxyAuthority,
@@ -273,7 +273,7 @@ async function startStackProxy() {
   }
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (isEntrypoint(process.argv[1], import.meta.url)) {
   void startStackProxy().catch((error: unknown) => {
     // AWS errors carry a status and code only; none of these messages contain credentials.
     const detail = error instanceof Error ? error.message.slice(0, 300) : 'unknown error';

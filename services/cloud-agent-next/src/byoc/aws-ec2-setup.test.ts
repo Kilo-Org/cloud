@@ -99,26 +99,22 @@ it('derives the controller role ARN that the template creates', () => {
   ).toBe('arn:aws:iam::123456789012:role/kilo-controller-00000000-0000-4000-8000-000000000000');
 });
 
-it('builds a Change Set update command using UsePreviousValue=true without exposing ExternalId', () => {
+it('builds a v2 Change Set command that preserves every customer-chosen parameter', () => {
   const cmd = buildAwsEc2ChangeSetCommand({
     region: 'us-east-1',
     stackName: 'kilo-77bf6226b2b44513bc34b72d160563da',
     templateUrl: 'https://kilo-releases.s3.us-east-1.amazonaws.com/v2/template.ec2.json',
-    stackParameters: {
-      KiloRoleArn: 'arn:aws:iam::111111111111:role/kilo',
-      ExternalId: '****',
-      InstallationId: '00000000-0000-4000-8000-000000000001',
-      KiloOrigin: 'https://worker.example.com',
-      EgressAllocationId: '',
-      HostAmiId: 'ami-0123456789abcdef0',
-    },
     latestTemplateVersion: 2,
     latestHostAmiId: 'ami-fedcba98765432100',
   });
   expect(cmd).toContain('aws cloudformation create-change-set');
   expect(cmd).toContain('ParameterKey=ExternalId,UsePreviousValue=true');
   expect(cmd).toContain('ParameterKey=EgressAllocationId,UsePreviousValue=true');
-  expect(cmd).toContain('ParameterKey=HostAmiId,ParameterValue=');
+  expect(cmd).toContain('ParameterKey=HostAmiId,UsePreviousValue=true');
+  expect(cmd).toContain('ParameterKey=ProxyAmiId,UsePreviousValue=true');
+  // A routine update must not revert a signed proxy release or resize the customer's proxy.
+  expect(cmd).toContain('ParameterKey=ProxyRelease,UsePreviousValue=true');
+  expect(cmd).toContain('ParameterKey=ProxyInstanceType,UsePreviousValue=true');
   expect(cmd).not.toContain('****');
 });
 
@@ -400,7 +396,10 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
     vi.unstubAllGlobals();
   });
 
-  function sealedConnectedFixture(templateVersion: 1 | 2) {
+  function sealedConnectedFixture(
+    templateVersion: 1 | 2,
+    options: { latestImageId?: string } = {}
+  ) {
     const { publicKey, privateKey } = generateKeyPairSync('rsa', {
       modulusLength: 2048,
       publicKeyEncoding: { type: 'spki', format: 'pem' },
@@ -417,7 +416,7 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
     const roleArn = `arn:aws:iam::${accountId}:role/kilo-controller-${generation}`;
     const stackId = `arn:aws:cloudformation:us-east-1:${accountId}:stack/${stackName}/1234`;
     const currentAmi = 'ami-0123456789abcdef0';
-    const latestAmi = 'ami-fedcba98765432100';
+    const latestAmi = options.latestImageId ?? 'ami-fedcba98765432100';
     const config = {
       region: 'us-east-1' as const,
       roleArn,
@@ -501,7 +500,7 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
         }
         if (url.includes('cloudformation.us-east-1.amazonaws.com')) {
           return new Response(
-            `<DescribeStacksResponse xmlns="http://cloudformation.amazonaws.com/doc/2010-05-15/"><DescribeStacksResult><Stacks><member><StackId>${stackId}</StackId><StackName>${stackName}</StackName><StackStatus>CREATE_COMPLETE</StackStatus><Parameters><member><ParameterKey>KiloRoleArn</ParameterKey><ParameterValue>arn:aws:iam::999999999999:role/kilo</ParameterValue></member><member><ParameterKey>ExternalId</ParameterKey><ParameterValue>${config.externalId}</ParameterValue></member><member><ParameterKey>InstallationId</ParameterKey><ParameterValue>${generation}</ParameterValue></member><member><ParameterKey>KiloOrigin</ParameterKey><ParameterValue>https://worker.example.com</ParameterValue></member><member><ParameterKey>HostAmiId</ParameterKey><ParameterValue>${currentAmi}</ParameterValue></member><member><ParameterKey>EgressAllocationId</ParameterKey><ParameterValue>eipalloc-0123456789abcdef0</ParameterValue></member></Parameters><Outputs><member><OutputKey>Provider</OutputKey><OutputValue>aws-ec2</OutputValue></member><member><OutputKey>ControllerRoleArn</OutputKey><OutputValue>${roleArn}</OutputValue></member><member><OutputKey>ArtifactBucket</OutputKey><OutputValue>${config.bucket}</OutputValue></member><member><OutputKey>TemplateVersion</OutputKey><OutputValue>${templateVersion}</OutputValue></member><member><OutputKey>PrivateSubnetId</OutputKey><OutputValue>${config.subnetId}</OutputValue></member><member><OutputKey>HostSecurityGroupId</OutputKey><OutputValue>${config.securityGroupId}</OutputValue></member><member><OutputKey>HostAmiId</OutputKey><OutputValue>${currentAmi}</OutputValue></member><member><OutputKey>LaunchTemplateId</OutputKey><OutputValue>${config.launchTemplateId}</OutputValue></member><member><OutputKey>LaunchTemplateVersion</OutputKey><OutputValue>1</OutputValue></member><member><OutputKey>InstallationId</OutputKey><OutputValue>${generation}</OutputValue></member><member><OutputKey>EgressAllocationId</OutputKey><OutputValue>eipalloc-0123456789abcdef0</OutputValue></member></Outputs></member></Stacks></DescribeStacksResult></DescribeStacksResponse>`,
+            `<DescribeStacksResponse xmlns="http://cloudformation.amazonaws.com/doc/2010-05-15/"><DescribeStacksResult><Stacks><member><StackId>${stackId}</StackId><StackName>${stackName}</StackName><StackStatus>CREATE_COMPLETE</StackStatus><Parameters><member><ParameterKey>KiloRoleArn</ParameterKey><ParameterValue>arn:aws:iam::999999999999:role/kilo</ParameterValue></member><member><ParameterKey>ExternalId</ParameterKey><ParameterValue>${config.externalId}</ParameterValue></member><member><ParameterKey>InstallationId</ParameterKey><ParameterValue>${generation}</ParameterValue></member><member><ParameterKey>KiloOrigin</ParameterKey><ParameterValue>https://worker.example.com</ParameterValue></member><member><ParameterKey>HostAmiId</ParameterKey><ParameterValue>${currentAmi}</ParameterValue></member><member><ParameterKey>ProxyRelease</ParameterKey><ParameterValue>signed-release</ParameterValue></member><member><ParameterKey>ProxyInstanceType</ParameterKey><ParameterValue>t3.large</ParameterValue></member><member><ParameterKey>EgressAllocationId</ParameterKey><ParameterValue>eipalloc-0123456789abcdef0</ParameterValue></member></Parameters><Outputs><member><OutputKey>Provider</OutputKey><OutputValue>aws-ec2</OutputValue></member><member><OutputKey>ControllerRoleArn</OutputKey><OutputValue>${roleArn}</OutputValue></member><member><OutputKey>ArtifactBucket</OutputKey><OutputValue>${config.bucket}</OutputValue></member><member><OutputKey>TemplateVersion</OutputKey><OutputValue>${templateVersion}</OutputValue></member><member><OutputKey>SandboxTierSupport</OutputKey><OutputValue>1</OutputValue></member><member><OutputKey>PrivateSubnetId</OutputKey><OutputValue>${config.subnetId}</OutputValue></member><member><OutputKey>HostSecurityGroupId</OutputKey><OutputValue>${config.securityGroupId}</OutputValue></member><member><OutputKey>HostAmiId</OutputKey><OutputValue>${currentAmi}</OutputValue></member><member><OutputKey>LaunchTemplateId</OutputKey><OutputValue>${config.launchTemplateId}</OutputValue></member><member><OutputKey>LaunchTemplateVersion</OutputKey><OutputValue>1</OutputValue></member><member><OutputKey>InstallationId</OutputKey><OutputValue>${generation}</OutputValue></member><member><OutputKey>EgressAllocationId</OutputKey><OutputValue>eipalloc-0123456789abcdef0</OutputValue></member></Outputs></member></Stacks></DescribeStacksResult></DescribeStacksResponse>`,
             { status: 200 }
           );
         }
@@ -540,5 +539,37 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
     expect(result.changeSetCommand).toContain(
       'ParameterKey=EgressAllocationId,UsePreviousValue=true'
     );
+    // The live stack has a signed ProxyRelease and a t3.large proxy; the update keeps both.
+    expect(result.proxy).toMatchObject({ connected: true });
+    expect(result.changeSetCommand).toContain('ParameterKey=ProxyRelease,UsePreviousValue=true');
+    expect(result.changeSetCommand).toContain(
+      'ParameterKey=ProxyInstanceType,UsePreviousValue=true'
+    );
+  });
+
+  it('reports a status read failure instead of a confirmed proxy disconnect', async () => {
+    const f = sealedConnectedFixture(2);
+    const getByName = vi.fn(() => ({
+      status: vi.fn(async () => {
+        throw new Error('RPC unavailable');
+      }),
+    }));
+    const service = createAwsEc2SetupService({
+      ...f.env,
+      AWS_STACK_PROXY: { getByName },
+    } as unknown as Env);
+    const result = await service.updateInstructions(f.binding, f.envelope, f.roleArn);
+    expect(result.proxy).toEqual({ connected: false, unavailable: true });
+  });
+
+  it('omits the Change Set command and the update note when the stack is current', async () => {
+    const f = sealedConnectedFixture(2, {
+      latestImageId: 'ami-0123456789abcdef0',
+    });
+    const service = createAwsEc2SetupService(f.env);
+    const result = await service.updateInstructions(f.binding, f.envelope, f.roleArn);
+    expect(result.updateAvailable).toBe(false);
+    expect(result.requiresStagedMigration).toBe(false);
+    expect(result.changeSetCommand).toBeUndefined();
   });
 });

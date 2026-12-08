@@ -607,22 +607,6 @@ function ConnectedSummary({
     roleArn: string;
     region: string;
     egressIp: string;
-    egressAllocationId?: string;
-    templateVersion: number;
-    hostAmiId?: string;
-    proxyAmiId?: string;
-    stackStatus?: string;
-    lastUpdatedTime?: string;
-    tierSupport?: 'supported' | 'update_required' | 'unavailable';
-    proxy?: {
-      connected: boolean;
-      instanceId?: string;
-      proxyVersion?: string;
-      protocolVersion?: number;
-      connectedAt?: number;
-    };
-    updateAvailable?: boolean;
-    latestTemplateVersion?: number;
     lastVerifiedAt: string;
     stackId: string;
   };
@@ -640,8 +624,7 @@ function ConnectedSummary({
   onDisconnect: () => void;
 }) {
   const [copiedField, setCopiedField] = useState<'command' | 'template' | null>(null);
-  const rolledBack = status.stackStatus === 'UPDATE_ROLLBACK_COMPLETE';
-  const updateNeeded = status.updateAvailable === true || status.tierSupport === 'update_required';
+  const updateNeeded = updateInstructions?.updateAvailable === true;
 
   async function copyValue(field: 'command' | 'template', value: string) {
     try {
@@ -655,14 +638,6 @@ function ConnectedSummary({
 
   return (
     <>
-      {rolledBack && (
-        <Alert variant="destructive">
-          <AlertDescription>
-            The previous CloudFormation update rolled back. Check proxy health before retrying the
-            update.
-          </AlertDescription>
-        </Alert>
-      )}
       <dl className="bg-background grid min-w-0 grid-cols-1 gap-x-4 gap-y-2 rounded-lg border p-4 text-sm sm:grid-cols-[auto_minmax(0,1fr)]">
         <dt className="text-muted-foreground">Account</dt>
         <dd className="min-h-11 font-mono sm:min-h-9">{status.accountId}</dd>
@@ -671,38 +646,12 @@ function ConnectedSummary({
         <dt className="text-muted-foreground">Region</dt>
         <dd className="font-mono">{status.region}</dd>
         <dt className="text-muted-foreground">Egress IP</dt>
-        <dd className="font-mono">
-          {status.egressIp}
-          {status.egressAllocationId ? (
-            <span className="text-muted-foreground ml-2 text-xs">
-              ({status.egressAllocationId})
-            </span>
-          ) : null}
-        </dd>
-        <dt className="text-muted-foreground">Release</dt>
-        <dd className="flex flex-wrap items-center gap-2">
-          <span>Template {status.templateVersion}</span>
-          {updateNeeded && <Badge variant="secondary">Update available</Badge>}
-        </dd>
-        {status.proxy !== undefined && (
-          <>
-            <dt className="text-muted-foreground">Proxy</dt>
-            <dd className="flex flex-wrap items-center gap-2">
-              <Badge variant={status.proxy.connected ? 'new' : 'destructive'}>
-                {status.proxy.connected ? 'Connected' : 'Disconnected'}
-              </Badge>
-              {status.proxy.proxyVersion && (
-                <span className="text-muted-foreground font-mono text-xs">
-                  {status.proxy.proxyVersion}
-                </span>
-              )}
-            </dd>
-          </>
-        )}
+        <dd className="font-mono">{status.egressIp}</dd>
         <dt className="text-muted-foreground">Last checked</dt>
         <dd>{new Date(status.lastVerifiedAt).toLocaleString()}</dd>
       </dl>
       <div className="flex flex-wrap gap-2">
+        {updateNeeded && <Badge variant="secondary">Update available</Badge>}
         <Button
           className="min-h-11 sm:min-h-9"
           variant="outline"
@@ -745,7 +694,7 @@ function ConnectedSummary({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h5 className="font-medium">
               {updateInstructions.requiresStagedMigration
-                ? 'Staged migration required'
+                ? 'Migration not available yet'
                 : updateInstructions.updateAvailable
                   ? 'Stack update ready'
                   : 'Stack is on the latest template'}
@@ -755,6 +704,29 @@ function ConnectedSummary({
               {updateInstructions.latestTemplateVersion}
             </Badge>
           </div>
+          <p className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="text-muted-foreground">Proxy</span>
+            <Badge
+              variant={
+                updateInstructions.proxy.unavailable
+                  ? 'secondary'
+                  : updateInstructions.proxy.connected
+                    ? 'new'
+                    : 'destructive'
+              }
+            >
+              {updateInstructions.proxy.unavailable
+                ? 'Status unavailable'
+                : updateInstructions.proxy.connected
+                  ? 'Connected'
+                  : 'Disconnected'}
+            </Badge>
+            {updateInstructions.proxy.proxyVersion && (
+              <span className="text-muted-foreground font-mono">
+                {updateInstructions.proxy.proxyVersion}
+              </span>
+            )}
+          </p>
           {updateInstructions.rolledBack && (
             <Alert variant="destructive">
               <AlertDescription>
@@ -766,14 +738,20 @@ function ConnectedSummary({
           {updateInstructions.requiresStagedMigration ? (
             <Alert variant="destructive">
               <AlertDescription>
-                Upgrading from Template v1 to v2 cannot run as a single-step Change Set: the v1
-                proxy network interface owns <span className="font-mono">10.84.0.10</span> as its
-                primary private IP, which EC2 cannot reassign until the old ENI is released. Use a
-                staged migration that releases the v1 proxy ENI while keeping your static egress IP{' '}
+                Updating a Template v1 stack to v2 is not available yet. Kilo has not shipped the
+                migration, so this stack must stay as it is. Do not release or change its v1 proxy
+                network interface or static egress IP{' '}
                 <span className="font-mono">{updateInstructions.egressIp}</span> (
                 <span className="font-mono">{updateInstructions.egressAllocationId}</span>).
               </AlertDescription>
             </Alert>
+          ) : !updateInstructions.updateAvailable ? (
+            <p className="text-muted-foreground text-xs">
+              No stack update is available. Your static egress IP{' '}
+              <span className="text-foreground font-mono">{updateInstructions.egressIp}</span> (
+              <span className="font-mono">{updateInstructions.egressAllocationId}</span>) stays
+              unchanged.
+            </p>
           ) : (
             <>
               <p className="text-muted-foreground text-xs">

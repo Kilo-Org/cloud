@@ -35,7 +35,6 @@ export const awsSetupRequestSchema = z.discriminatedUnion('action', [
       action: z.literal('revalidate'),
       ...stored,
       roleArn: awsRoleArnSchema,
-      expectedEgressIp: z.ipv4().optional(),
     })
     .strict(),
   z
@@ -112,6 +111,8 @@ export type AwsSetupValidation = z.infer<typeof awsSetupValidationSchema>;
 export const awsProxyStatusSchema = z
   .object({
     connected: z.boolean(),
+    /** True when the status read failed; `connected: false` alone means a confirmed disconnect. */
+    unavailable: z.boolean().optional(),
     instanceId: awsEc2InstanceIdSchema.optional(),
     proxyVersion: awsStackProxyVersionSchema.optional(),
     protocolVersion: z.number().int().positive().optional(),
@@ -123,22 +124,12 @@ export type AwsProxyStatus = z.infer<typeof awsProxyStatusSchema>;
 export const awsTierSupportSchema = z.enum(['supported', 'update_required', 'unavailable']);
 export type AwsTierSupportStatus = z.infer<typeof awsTierSupportSchema>;
 
-/** Revalidation verifies immutable pins (including EIP) and returns refreshed live stack status. */
+/**
+ * The connection check is a compatibility exchange with the independently deployed web app. It
+ * reports only the two fields that app already parses; live stack status has its own action.
+ */
 export const awsVerificationSchema = z
-  .object({
-    verified: z.literal(true),
-    egressIp: z.ipv4(),
-    egressAllocationId: awsEc2EgressAllocationIdSchema.optional(),
-    templateVersion: awsTemplateVersionSchema.optional(),
-    hostAmiId: awsEc2ImageIdSchema.optional(),
-    proxyAmiId: awsEc2ImageIdSchema.optional(),
-    stackStatus: z.string().min(1).max(64).optional(),
-    lastUpdatedTime: z.string().optional(),
-    tierSupport: awsTierSupportSchema.optional(),
-    proxy: awsProxyStatusSchema.optional(),
-    updateAvailable: z.boolean().optional(),
-    latestTemplateVersion: awsTemplateVersionSchema.optional(),
-  })
+  .object({ verified: z.literal(true), egressIp: z.ipv4() })
   .strict();
 export type AwsVerification = z.infer<typeof awsVerificationSchema>;
 
@@ -170,18 +161,22 @@ export const awsUpdateInstructionsSchema = z
   .strict()
   .refine(
     value =>
-      value.requiresStagedMigration
-        ? value.changeSetCommand === undefined
-        : value.changeSetCommand !== undefined,
+      value.updateAvailable && !value.requiresStagedMigration
+        ? value.changeSetCommand !== undefined
+        : value.changeSetCommand === undefined,
     {
       message:
-        'Single-step Change Set commands are emitted only when staged migration is not required',
+        'A Change Set command is emitted only for an available update that needs no staged migration',
     }
   );
 export type AwsUpdateInstructions = z.infer<typeof awsUpdateInstructionsSchema>;
 
 export const awsDisconnectSchema = z.object({ disconnected: z.literal(true) }).strict();
 
+/**
+ * The stored ready connection. The deployed web app parses this object strictly, so it keeps the
+ * legacy fields only; live stack status is loaded on demand from the Worker.
+ */
 export const awsPublicConfigurationSchema = z
   .object({
     roleArn: awsRoleArnSchema,
@@ -190,14 +185,5 @@ export const awsPublicConfigurationSchema = z
     templateVersion: awsTemplateVersionSchema,
     accountId: z.string().regex(/^\d{12}$/),
     egressIp: z.ipv4(),
-    egressAllocationId: awsEc2EgressAllocationIdSchema.optional(),
-    hostAmiId: awsEc2ImageIdSchema.optional(),
-    proxyAmiId: awsEc2ImageIdSchema.optional(),
-    stackStatus: z.string().min(1).max(64).optional(),
-    lastUpdatedTime: z.string().optional(),
-    tierSupport: awsTierSupportSchema.optional(),
-    proxy: awsProxyStatusSchema.optional(),
-    updateAvailable: z.boolean().optional(),
-    latestTemplateVersion: awsTemplateVersionSchema.optional(),
   })
   .strict();

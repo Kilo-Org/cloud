@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
 import type { AwsStackProxyMessage } from '@kilocode/worker-utils/aws-stack-proxy';
 import type { InstanceNetworkState, ProxyControlAws } from './proxy-aws.js';
 import {
@@ -38,6 +39,7 @@ function createFixture(
   };
   let storedExpectedIp = overrides.expectedIpFile;
   let ready = overrides.ready ?? false;
+  let signaled = false;
   let currentTime = 0;
 
   const aws: ProxyControlAws = {
@@ -68,6 +70,9 @@ function createFixture(
   const removeReadyMarker = vi.fn(async () => {
     ready = false;
   });
+  const writeSignalMarker = vi.fn(async () => {
+    signaled = true;
+  });
 
   const deps: ProxyClaimDeps = {
     config,
@@ -82,6 +87,8 @@ function createFixture(
     readExpectedEgressIp: async () => storedExpectedIp,
     hasReadyMarker: async () => ready,
     removeReadyMarker,
+    writeSignalMarker,
+    hasSignalMarker: async () => signaled,
     restartProxy,
     sleep: async ms => {
       currentTime += ms;
@@ -96,6 +103,7 @@ function createFixture(
     removeLocalAddress,
     restartProxy,
     removeReadyMarker,
+    writeSignalMarker,
     setState(next: InstanceNetworkState) {
       state = next;
     },
@@ -207,6 +215,53 @@ describe('Option B proxy claim, signal, and rollback reclaim', () => {
       identity.instanceId,
       'FAILURE'
     );
+  });
+
+  it('a completed-stack reboot treats a rejected signal as done and keeps the healthy proxy', async () => {
+    const f = createFixture({
+      initialState: {
+        interfaceId: 'eni-0123456789abcdef0',
+        primaryPrivateIp: '10.84.0.25',
+        localIpv4s: ['10.84.0.25', '10.84.0.10'],
+        publicIp: '203.0.113.7',
+      },
+      expectedIpFile: '203.0.113.7',
+      ready: true,
+    });
+    vi.mocked(f.aws.signalResource).mockRejectedValueOnce(
+      new AwsRequestError(400, 'ValidationError')
+    );
+
+    await expect(proxyClaimSignal(f.deps)).resolves.toEqual({ signaled: 'skipped' });
+    expect(f.aws.unassignPrivateIpAddress).not.toHaveBeenCalled();
+    expect(f.removeLocalAddress).not.toHaveBeenCalled();
+    expect(f.removeReadyMarker).not.toHaveBeenCalled();
+    expect(f.writeSignalMarker).toHaveBeenCalledTimes(1);
+    // The next boot reads the marker, so it never waits for readiness or calls CloudFormation.
+    vi.mocked(f.aws.signalResource).mockClear();
+    await expect(proxyClaimSignal(f.deps)).resolves.toEqual({ signaled: 'skipped' });
+    expect(f.aws.signalResource).not.toHaveBeenCalled();
+  });
+
+  it('a rejected FAILURE signal on a finished stack leaves its address and EIP alone', async () => {
+    const f = createFixture({
+      initialState: {
+        interfaceId: 'eni-0123456789abcdef0',
+        primaryPrivateIp: '10.84.0.25',
+        localIpv4s: ['10.84.0.25', '10.84.0.10'],
+        publicIp: '203.0.113.7',
+      },
+      expectedIpFile: '203.0.113.7',
+      ready: false,
+    });
+    vi.mocked(f.aws.signalResource).mockRejectedValue(new AwsRequestError(400, 'ValidationError'));
+
+    await expect(proxyClaimSignal({ ...f.deps, signalTimeoutMs: 2_000 })).resolves.toEqual({
+      signaled: 'skipped',
+    });
+    expect(f.aws.unassignPrivateIpAddress).not.toHaveBeenCalled();
+    expect(f.removeLocalAddress).not.toHaveBeenCalled();
+    expect(f.writeSignalMarker).toHaveBeenCalledTimes(1);
   });
 
   it('reconcile makes zero AWS calls when healthy', async () => {

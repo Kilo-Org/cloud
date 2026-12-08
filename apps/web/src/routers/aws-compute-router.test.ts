@@ -253,12 +253,20 @@ describe('EC2 owner and persistence contracts', () => {
     expect(Object.keys(status).sort()).toEqual([
       'accountId',
       'egressIp',
-      'hostAmiId',
       'lastVerifiedAt',
       'region',
       'roleArn',
       'stackId',
       'state',
+      'templateVersion',
+    ]);
+    // The deployed web app parses the stored config with a strict legacy schema.
+    expect(Object.keys(stored.config).sort()).toEqual([
+      'accountId',
+      'egressIp',
+      'region',
+      'roleArn',
+      'stackId',
       'templateVersion',
     ]);
     expect(status).toMatchObject({ egressIp: '192.0.2.10' });
@@ -287,11 +295,22 @@ describe('EC2 owner and persistence contracts', () => {
     await caller.validate();
     revalidatedEgressIp = '192.0.2.11';
     await expect(caller.validate()).resolves.toMatchObject({ egressIp: '192.0.2.11' });
+    // The deployed Worker parses this request strictly, so the check sends no newer field.
     expect(requests.at(-1)).toMatchObject({
       action: 'revalidate',
       roleArn,
-      expectedEgressIp: '192.0.2.10',
+      envelope: expect.anything(),
+      provider: 'aws-ec2',
     });
+    expect(requests.at(-1)).not.toHaveProperty('expectedEgressIp');
+    expect(Object.keys((await row()).config).sort()).toEqual([
+      'accountId',
+      'egressIp',
+      'region',
+      'roleArn',
+      'stackId',
+      'templateVersion',
+    ]);
   });
   it('loads Change Set update instructions and cleanly disconnects a ready AWS connection', async () => {
     const caller = personalCaller({ user });

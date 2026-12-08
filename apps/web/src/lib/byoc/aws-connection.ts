@@ -197,43 +197,15 @@ export async function validateAwsCompute(owner: AwsSetupOwner) {
   const now = () => new Date().toISOString();
   if (row.setup_status === 'ready') {
     const config = awsPublicConfigurationSchema.parse(row.config);
-    const verification = await awsSetupRequest(
-      {
-        action: 'revalidate',
-        ...input,
-        roleArn: config.roleArn,
-        expectedEgressIp: config.egressIp,
-      },
+    const { egressIp } = await awsSetupRequest(
+      { action: 'revalidate', ...input, roleArn: config.roleArn },
       awsVerificationSchema
     );
-    const nextConfig = awsPublicConfigurationSchema.parse({
-      ...config,
-      egressIp: verification.egressIp,
-      ...(verification.egressAllocationId !== undefined
-        ? { egressAllocationId: verification.egressAllocationId }
-        : {}),
-      ...(verification.templateVersion !== undefined
-        ? { templateVersion: verification.templateVersion }
-        : {}),
-      ...(verification.hostAmiId !== undefined ? { hostAmiId: verification.hostAmiId } : {}),
-      ...(verification.proxyAmiId !== undefined ? { proxyAmiId: verification.proxyAmiId } : {}),
-      ...(verification.stackStatus !== undefined ? { stackStatus: verification.stackStatus } : {}),
-      ...(verification.lastUpdatedTime !== undefined
-        ? { lastUpdatedTime: verification.lastUpdatedTime }
-        : {}),
-      ...(verification.tierSupport !== undefined ? { tierSupport: verification.tierSupport } : {}),
-      ...(verification.proxy !== undefined ? { proxy: verification.proxy } : {}),
-      ...(verification.updateAvailable !== undefined
-        ? { updateAvailable: verification.updateAvailable }
-        : {}),
-      ...(verification.latestTemplateVersion !== undefined
-        ? { latestTemplateVersion: verification.latestTemplateVersion }
-        : {}),
-    });
     const updated = await db
       .update(byoc_connections)
       .set({
-        config: nextConfig,
+        config: { ...config, egressIp },
+        // A connection check refreshes the pinned address only; the update panel reads live status.
         runtime: sql`${byoc_connections.runtime} || ${JSON.stringify({ last_verified_at: now() })}::jsonb`,
       })
       .where(
@@ -264,10 +236,6 @@ export async function validateAwsCompute(owner: AwsSetupOwner) {
         region: configuration.region,
         templateVersion: configuration.templateVersion,
         egressIp: result.egressIp,
-        hostAmiId: configuration.imageId,
-        ...(configuration.egressAllocationId
-          ? { egressAllocationId: configuration.egressAllocationId }
-          : {}),
       },
       setup_status: 'ready',
       setup_completed_at: verifiedAt,

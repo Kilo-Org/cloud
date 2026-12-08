@@ -154,12 +154,16 @@ describe('EC2 onboarding contract', () => {
     expect(awsSetupRequestSchema.parse({ ...binding, action: 'disconnect' }).action).toBe(
       'disconnect'
     );
+    expect(awsSetupRequestSchema.parse({ ...binding, action: 'revalidate' })).toMatchObject({
+      action: 'revalidate',
+    });
+    // The deployed web app's connection check sends exactly these fields; a new field would break it.
     expect(
-      awsSetupRequestSchema.parse({
+      awsSetupRequestSchema.safeParse({
         ...binding,
         action: 'revalidate',
         expectedEgressIp: '203.0.113.10',
-      })
-    ).toMatchObject({ action: 'revalidate', expectedEgressIp: '203.0.113.10' });
+      }).success
+    ).toBe(false);
   });
 });

@@ -1,6 +1,9 @@
 [Unit]
 Description=Kilo stack proxy CloudFormation readiness signal
 ConditionPathExists=/etc/kilo/proxy.env
+# CloudFormation accepts a resource signal only while the stack is creating. One accepted signal
+# is final, so later boots must not wait for readiness or touch the healthy proxy.
+ConditionPathExists=!/var/lib/kilo-proxy/signal-complete
 Wants=kilo-proxy.service kilo-proxy-dns.service
 Requires=kilo-proxy-claim.service
 After=kilo-proxy-claim.service kilo-proxy.service kilo-proxy-dns.service

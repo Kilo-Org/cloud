@@ -18,6 +18,7 @@ import {
 import { createAwsEc2Client, type AwsEc2Address } from '@kilocode/worker-utils/aws-ec2-client';
 import type { AwsStack } from '@kilocode/worker-utils/aws-cloudformation';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import { logger } from '../logger.js';
 import { readCloudAgentNextSecret } from '../secrets.js';
 import type {
   AwsProxyStatus,
@@ -185,12 +186,14 @@ function parameters(env: Env, intent: AwsEc2SetupIntent) {
   };
 }
 
-/** Builds the AWS CLI Change Set command for a safe in-place stack update. */
+/**
+ * Builds the AWS CLI Change Set command for a safe in-place stack update. Every customer-chosen
+ * parameter keeps its value: the update changes the template and its AMI mappings only.
+ */
 export function buildAwsEc2ChangeSetCommand(input: {
   region: string;
   stackName: string;
   templateUrl: string;
-  stackParameters: Record<string, string>;
   latestTemplateVersion: number;
   latestHostAmiId: string;
 }): string {
@@ -202,19 +205,12 @@ export function buildAwsEc2ChangeSetCommand(input: {
     'ParameterKey=EgressAllocationId,UsePreviousValue=true',
   ];
   if (input.latestTemplateVersion >= 2) {
-    const hostParam = input.stackParameters.HostAmiId;
     paramArgs.push(
-      hostParam === undefined || hostParam === ''
-        ? 'ParameterKey=HostAmiId,UsePreviousValue=true'
-        : 'ParameterKey=HostAmiId,ParameterValue='
+      'ParameterKey=HostAmiId,UsePreviousValue=true',
+      'ParameterKey=ProxyAmiId,UsePreviousValue=true',
+      'ParameterKey=ProxyRelease,UsePreviousValue=true',
+      'ParameterKey=ProxyInstanceType,UsePreviousValue=true'
     );
-    if (input.stackParameters.ProxyAmiId !== undefined) {
-      paramArgs.push(
-        input.stackParameters.ProxyAmiId === ''
-          ? 'ParameterKey=ProxyAmiId,UsePreviousValue=true'
-          : 'ParameterKey=ProxyAmiId,ParameterValue='
-      );
-    }
   } else {
     paramArgs.push(`ParameterKey=HostAmiId,ParameterValue=${input.latestHostAmiId}`);
   }
@@ -393,8 +389,16 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
   async function readProxyStatus(installation: string): Promise<AwsProxyStatus> {
     try {
       return await env.AWS_STACK_PROXY.getByName(installation).status();
-    } catch {
-      return { connected: false };
+    } catch (error) {
+      // A failed status read is not evidence that the proxy disconnected.
+      logger
+        .withTags({ logTag: 'aws_proxy_status_unavailable' })
+        .withFields({
+          provider: 'aws-ec2',
+          errorName: error instanceof Error ? error.name : 'unknown',
+        })
+        .warn('AWS stack proxy status check failed');
+      return { connected: false, unavailable: true };
     }
   }
   /**
@@ -412,9 +416,10 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
   async function verify(
     config: AwsEc2ByocConfiguration,
     stack: AwsStack,
-    credentials: AwsCredentials,
-    options: { expectedEgressIp?: string } = {}
+    credentials: AwsCredentials
   ): Promise<{ configuration: AwsEc2ByocConfiguration; verification: AwsVerification }> {
+    // The connection check is a compatibility exchange: the deployed web app parses exactly these
+    // two fields. The update panel's live stack status comes from updateInstructions instead.
     const client = createAwsEc2Client({ credentials, region: config.region });
     const approvedImages = await awsEc2ApprovedImages(env, ctx);
     let resolved: AwsEc2ByocConfiguration;
@@ -439,8 +444,7 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
       throw awsEc2StackVerificationFailure(error);
     }
     if (!address) throw new AwsSetupError('byoc_aws_stack_mismatch');
-    const pinnedIp = config.egressIp ?? options.expectedEgressIp;
-    if (pinnedIp && address.publicIp !== pinnedIp)
+    if (config.egressIp && address.publicIp !== config.egressIp)
       throw new AwsSetupError('byoc_aws_egress_changed');
     if (
       !address.associationId ||
@@ -451,20 +455,6 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
       region: resolved.region,
       accountId: resolved.roleArn.split(':')[4],
     });
-    const [proxy, latestRelease] = await Promise.all([
-      readProxyStatus(resolved.installation),
-      release(env, ctx).catch(() => undefined),
-    ]);
-    const tierSupport = awsEc2TierSupport(stack);
-    const proxyAmiId = awsEc2ImageIdSchema.safeParse(stack.outputs.ProxyAmiId).data;
-    const updateAvailable = latestRelease
-      ? resolved.templateVersion < latestRelease.templateVersion ||
-        resolved.imageId !== latestRelease.imageId ||
-        (latestRelease.proxyImageId !== undefined &&
-          proxyAmiId !== undefined &&
-          proxyAmiId !== latestRelease.proxyImageId) ||
-        tierSupport === 'update_required'
-      : undefined;
     const pinnedConfig = awsEc2ByocConfigurationSchema.parse({
       ...resolved,
       egressAllocationId: allocationId,
@@ -472,20 +462,7 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
     });
     return {
       configuration: pinnedConfig,
-      verification: {
-        verified: true,
-        egressIp: address.publicIp,
-        egressAllocationId: allocationId,
-        templateVersion: resolved.templateVersion,
-        hostAmiId: resolved.imageId,
-        ...(proxyAmiId ? { proxyAmiId } : {}),
-        stackStatus: stack.status,
-        ...(stack.lastUpdatedTime ? { lastUpdatedTime: stack.lastUpdatedTime } : {}),
-        tierSupport,
-        proxy,
-        ...(updateAvailable !== undefined ? { updateAvailable } : {}),
-        ...(latestRelease ? { latestTemplateVersion: latestRelease.templateVersion } : {}),
-      },
+      verification: { verified: true, egressIp: address.publicIp },
     };
   }
   return {
@@ -523,9 +500,18 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
         });
       } catch (error) {
         if (error instanceof AwsSetupError && error.code === 'byoc_aws_stack_failed') {
-          await env.AWS_STACK_PROXY.getByName(intent.installation)
-            .disconnect()
-            .catch(() => {});
+          try {
+            await env.AWS_STACK_PROXY.getByName(intent.installation).disconnect();
+          } catch (cleanupError) {
+            // The stack failure stays the user-visible outcome, but its cleanup must be visible.
+            logger
+              .withTags({ logTag: 'aws_stack_proxy_rollback_cleanup_failed' })
+              .withFields({
+                provider: 'aws-ec2',
+                errorName: cleanupError instanceof Error ? cleanupError.name : 'unknown',
+              })
+              .warn('AWS setup rollback cleanup failed');
+          }
         }
         throw error;
       }
@@ -533,13 +519,12 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
     async revalidate(
       binding: AwsSetupBinding,
       envelope: unknown,
-      roleArn: string,
-      expectedEgressIp?: string
+      roleArn: string
     ): Promise<AwsVerification> {
       const signal = AbortSignal.timeout(45_000);
       const { config, credentials } = await controller(binding, envelope, roleArn, signal);
       const stack = await transport.stack(credentials, config.stackId, signal);
-      const { verification } = await verify(config, stack, credentials, { expectedEgressIp });
+      const { verification } = await verify(config, stack, credentials);
       return verification;
     },
     async updateInstructions(
@@ -608,13 +593,12 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
         egressIp: address.publicIp,
         proxy,
         templateUrl,
-        ...(!requiresStagedMigration
+        ...(!requiresStagedMigration && updateAvailable
           ? {
               changeSetCommand: buildAwsEc2ChangeSetCommand({
                 region: resolved.region,
                 stackName: stack.stackName,
                 templateUrl,
-                stackParameters: stack.parameters,
                 latestTemplateVersion: latest.templateVersion,
                 latestHostAmiId: latest.imageId,
               }),

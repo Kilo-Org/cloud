@@ -57,10 +57,16 @@ export function registerAwsSetupRoutes(app: Hono<HonoContext>) {
           return c.json(await service.instructions(binding, input.envelope));
         case 'validate':
           return c.json(await service.validate(binding, input.envelope));
-        case 'revalidate':
-          return c.json(
-            await service.revalidate(binding, input.envelope, input.roleArn, input.expectedEgressIp)
+        case 'revalidate': {
+          // The deployed web app parses this response with the legacy strict schema. Stack status
+          // for the update panel has its own action, so this exchange stays at two fields.
+          const { verified, egressIp } = await service.revalidate(
+            binding,
+            input.envelope,
+            input.roleArn
           );
+          return c.json({ verified, egressIp });
+        }
         case 'update_instructions':
           return c.json(await service.updateInstructions(binding, input.envelope, input.roleArn));
         case 'disconnect':

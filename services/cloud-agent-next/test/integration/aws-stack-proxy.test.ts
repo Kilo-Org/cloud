@@ -233,6 +233,7 @@ describe('AWS stack proxy DO', () => {
 
   it('treats a revoke as done when no proxy has held fresh grants', async () => {
     const sandbox = grant();
+    await proxy.configure(stack);
     await proxy.grant(stack, sandbox);
     expect(await proxy.revoke(sandbox.address, sandbox.allocationId)).toBe('revoked');
   });
@@ -298,6 +299,36 @@ describe('AWS stack proxy DO', () => {
     await proxy.disconnect();
     expect(await newer.closeCode()).toBe(4401);
     expect(await proxy.status()).toEqual({ connected: false });
+  });
+
+  it('refuses a late allocation grant after disconnect and only setup re-authorizes the stack', async () => {
+    const sandbox = grant();
+    await proxy.configure(stack);
+    const link = await connect(proxy);
+    await link.prove();
+    await proxy.disconnect();
+
+    await expect(
+      runInDurableObject(proxy, instance => instance.grant(stack, sandbox))
+    ).rejects.toThrow('AWS stack proxy is not configured');
+    const reconnect = await proxy.fetch('https://worker.test/link', {
+      headers: { Upgrade: 'websocket' },
+    });
+    expect(reconnect.status).toBe(503);
+    expect(await proxy.status()).toEqual({ connected: false });
+    const stored = await runInDurableObject(proxy, async (_instance, state) => ({
+      stack: await state.storage.get('stack'),
+      grant: await state.storage.get(`grant:${sandbox.address}`),
+      disconnected: await state.storage.get('disconnected'),
+    }));
+    expect(stored.stack).toBeUndefined();
+    expect(stored.grant).toBeUndefined();
+    expect(stored.disconnected).toEqual({ at: expect.any(Number) });
+
+    // A new setup for the same installation records authority again.
+    await proxy.configure(stack);
+    const authorized = await connect(proxy);
+    expect((await authorized.prove()).grants).toEqual([]);
   });
 
   it('unblocks fresh v2 stack ProxyInstance handshake during CREATE_IN_PROGRESS and cleans up on rollback', async () => {

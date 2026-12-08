@@ -210,10 +210,7 @@ export const EnvVarsSchema = z.object({
    * Supported Axiom regional edge query endpoint (the legacy `/v1/datasets/_apl` path retires 2026-12-31).
    * US: `kilo-audit` and `cloudflare-logpush` live in Axiom US (`us-east-1.aws.edge.axiom.co`).
    */
-  AXIOM_EDGE_URL: z
-    .url()
-    .optional()
-    .default('https://us-east-1.aws.edge.axiom.co/v1/query/_apl'),
+  AXIOM_EDGE_URL: z.url().optional().default('https://us-east-1.aws.edge.axiom.co/v1/query/_apl'),
   /**
    * Explicit delete-gate Axiom dataset / relay script overrides. Empty: derived from
    * the deployment (`kilo-audit`/`audit-relay`, suffixed per environment). Local and

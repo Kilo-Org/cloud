@@ -1,3 +1,4 @@
+import { createRepositoryAccessHandlers } from './router/handlers/repository-access.js';
 /**
  * tRPC Router - Main entry point
  *
@@ -63,6 +64,7 @@ export const appRouter = router({
   getAnalysisCreditAdmission,
   getWakeup,
   cancelWakeup,
+  ...createRepositoryAccessHandlers(),
   getSessionMessagesPage,
   getSessionToolPartDetail,
   deleteWorktree,

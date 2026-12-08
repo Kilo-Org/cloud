@@ -1,3 +1,8 @@
+import { createControlTokenForRequest as createRepositoryAccessToken } from '@/lib/auth/resource-delegation';
+import {
+  repositoryAccessChangeSchema,
+  repositoryAccessViewSchema,
+} from '@kilocode/worker-utils/workspace-repository-access';
 import 'server-only';
 import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { controlPersonalRuntime } from '@/lib/cloud-agent-next/personal-runtime-control';
@@ -1273,6 +1278,34 @@ export const cloudAgentNextRouter = createTRPCRouter({
           ) ?? error
         );
       }
+    }),
+
+  getRepositoryAccess: baseProcedure
+    .input(z.object({ sessionId: z.string().min(1) }))
+    .output(repositoryAccessViewSchema)
+    .query(async ({ ctx, input }) => {
+      await assertUserOwnsSession(ctx.user.id, input.sessionId);
+      const { token } = await createRepositoryAccessToken(ctx.user, 'cloud-agent-next', {
+        headers: ctx.headersList,
+        operation: 'repository-access',
+      });
+      return createCloudAgentNextClient(token).getRepositoryAccess({ sessionId: input.sessionId });
+    }),
+  changeRepositoryAccess: baseProcedure
+    .input(repositoryAccessChangeSchema)
+    .output(z.object({ changed: z.boolean(), current: repositoryAccessViewSchema }))
+    .mutation(async ({ ctx, input }) => {
+      await assertUserOwnsSession(ctx.user.id, input.sessionId);
+      const { token } = await createRepositoryAccessToken(ctx.user, 'cloud-agent-next', {
+        headers: ctx.headersList,
+        operation: 'repository-access',
+      });
+      return createCloudAgentNextClient(token).changeRepositoryAccess({
+        sessionId: input.sessionId,
+        expectedRevision: input.expectedRevision,
+        repositoryId: input.repositoryId,
+        mode: input.mode,
+      });
     }),
 
   getEgressAudit: baseProcedure

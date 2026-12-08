@@ -69,7 +69,7 @@ async function handleControlPlaneOutbound(
       env.GIT_TOKEN_SERVICE,
       { provider: capability.provider, capability: credential },
       ctx.containerId,
-      CONTAINER_OUTBOUND_FORWARDING
+      { ...CONTAINER_OUTBOUND_FORWARDING, workspaceSandboxId: parsed.sandboxId }
     );
   } catch {
     return new Response('SCM authorization unavailable', { status: 502 });

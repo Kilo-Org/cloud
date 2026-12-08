@@ -8,6 +8,9 @@
  * that consent.
  */
 const NATIVE_ONLY_PATHS: Record<string, true> = {
+  // Repository grants require an explicit user action, not an MCP agent decision.
+  'cloudAgentNext.changeRepositoryAccess': true,
+  'organizations.cloudAgentNext.changeRepositoryAccess': true,
   // Setup launch accepts credentials. Approval, force-publish and revert require app confirmation.
   'cloudEnvironments.setupRuns.start': true,
   'cloudEnvironments.setupRuns.resolveNetworkRequests': true,

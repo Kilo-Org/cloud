@@ -47,3 +47,5 @@ export const AwsStackProxy = instrumentCloudAgentDurableObject(
   'aws-stack-proxy'
 );
 export type AwsStackProxy = AwsStackProxyBase;
+
+export { RepositoryPolicyReader } from './scm-broker/repository-policy-reader.js';

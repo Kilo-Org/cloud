@@ -1,5 +1,11 @@
 import type { PersonalRuntimeControlAuthority } from './personal-runtime-control.js';
 import type { WorktreeChatAdmission } from './worktree-chat-admission.js';
+import type {
+  PrepareWorkspaceRepositoryParams,
+  PrepareWorkspaceRepositoryResult,
+  IssueWorkspaceGitHubCapabilityResult,
+  IssueWorkspaceGitHubCapabilityParams,
+} from '@kilocode/worker-utils/workspace-repository-access';
 import type { SessionId } from './types/ids.js';
 import type { EnvironmentBuild } from './environment-build/environment-build-do.js';
 import type { AwsStackProxy } from './aws-stack-proxy/aws-stack-proxy-do.js';
@@ -245,6 +251,7 @@ type GetCloudAgentAuthForRepoResult =
       reason:
         | GitHubRepositoryAuthorizationFailureReason
         | 'repository_permissions_unavailable'
+        | 'user_authorization_revoked'
         | 'provided_token_not_supported'
         | 'user_authorization_unavailable';
     };
@@ -272,6 +279,7 @@ type IssueGitHubSessionCapabilityResult =
         | 'repository_permissions_unavailable'
         | 'github_installation_token_rejected'
         | 'github_ip_allow_list'
+        | 'user_authorization_revoked'
         | 'provided_token_not_supported'
         | 'user_authorization_unavailable'
         | 'invalid_task_scope'
@@ -453,6 +461,12 @@ export type GitTokenService = {
       }
     | HostedGitHubRepositoryFailure
   >;
+  issueWorkspaceGitHubSessionCapability?(
+    params: IssueWorkspaceGitHubCapabilityParams
+  ): Promise<IssueWorkspaceGitHubCapabilityResult>;
+  prepareWorkspaceRepositoryAccess?(
+    params: PrepareWorkspaceRepositoryParams
+  ): Promise<PrepareWorkspaceRepositoryResult>;
   authorizeCloudAgentGitHubRepo?(
     params: Omit<ManagedGitHubAuthParams, 'allowUserAuthorization'>
   ): Promise<GitHubRepositoryAuthorizationResult>;
@@ -474,7 +488,9 @@ export type GitTokenService = {
       taskScope?: GitHubTaskScope;
     }
   ): Promise<IssueGitHubSessionCapabilityResult>;
+  repositoryAccessProtocolVersion?(): Promise<number>;
   redeemGitHubSessionCapability(params: {
+    workspaceSandboxId?: string;
     capability: string;
     outboundContainerId: string;
     requestMethod: string;

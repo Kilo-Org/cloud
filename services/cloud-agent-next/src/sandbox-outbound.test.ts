@@ -716,8 +716,10 @@ describe('handleManagedScmOutbound', () => {
       new Request(action.href, { headers: action.header }),
       createEnv(redeem)
     );
-    expect(unavailable.status).toBe(502);
-    expect(await unavailable.text()).toBe('GitHub authorization unavailable');
+    expect(unavailable.status).toBe(503);
+    expect(await unavailable.text()).toBe(
+      'source_unavailable: Open Repository access, then retry the operation in this workspace.'
+    );
     expect(forward).toHaveBeenCalledOnce();
     expect(redeem).toHaveBeenLastCalledWith({
       capability: CAPABILITY,
@@ -783,7 +785,7 @@ describe('handleManagedScmOutbound', () => {
     expect(forward).toHaveBeenCalledWith(request);
   });
 
-  it('rejects unscoped GitHub capabilities while retaining the GitLab contract', async () => {
+  it('rejects unbound legacy capabilities before redemption', async () => {
     const redeemGitHubSessionCapability = vi.fn().mockResolvedValue({
       success: false,
       reason: 'invalid_capability',
@@ -963,7 +965,7 @@ describe('handleManagedScmOutbound', () => {
     expect(forward).not.toHaveBeenCalled();
   });
 
-  it('returns 502 without forwarding during a temporary GitHub redemption failure', async () => {
+  it('returns 503 without forwarding during a temporary GitHub redemption failure', async () => {
     const redeem = vi
       .fn()
       .mockResolvedValueOnce({ success: false, reason: 'source_unavailable' })
@@ -977,8 +979,10 @@ describe('handleManagedScmOutbound', () => {
       });
 
     const unavailable = await handleOutbound(request(), env);
-    expect(unavailable.status).toBe(502);
-    expect(await unavailable.text()).toBe('GitHub authorization unavailable');
+    expect(unavailable.status).toBe(503);
+    expect(await unavailable.text()).toBe(
+      'source_unavailable: Open Repository access, then retry the operation in this workspace.'
+    );
     expect(forward).not.toHaveBeenCalled();
 
     const recovered = await handleOutbound(request(), env);
@@ -1580,6 +1584,7 @@ describe('handleManagedScmOutbound control-plane aliases', () => {
         requestMethod: request.method,
         ...(purpose === 'github'
           ? {
+              workspaceSandboxId: 'sbx_1',
               requestContentType: 'text/plain;charset=UTF-8',
               requestBody: new TextEncoder().encode('{}'),
             }
@@ -1639,8 +1644,16 @@ describe('handleManagedScmOutbound control-plane aliases', () => {
   );
 
   it.each([
-    ['repository_mismatch', 403, 'GitHub request is outside the task policy'],
-    ['source_unavailable', 502, 'GitHub authorization unavailable'],
+    [
+      'repository_mismatch',
+      403,
+      'repository_mismatch: Open Repository access, then retry the operation in this workspace.',
+    ],
+    [
+      'source_unavailable',
+      503,
+      'source_unavailable: Open Repository access, then retry the operation in this workspace.',
+    ],
   ])(
     'does not forward GitHub bytes when redemption fails with %s',
     async (reason, status, message) => {
@@ -1968,6 +1981,20 @@ describe('handleManagedScmOutbound bounded GitHub git rate-limit retry', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it('rechecks current policy and does not retry after access removal during a rate-limit wait', async () => {
+    const redeem = githubRedeem()
+      .mockResolvedValueOnce({ success: true, authorization: REDEEMED_GIT_AUTHORIZATION })
+      .mockResolvedValueOnce({ success: false, reason: 'repository_access_required' });
+    const forward = stubResponseSequence([
+      () => new Response('rate limited', { status: 429, headers: { 'retry-after': '1' } }),
+      () => new Response('must not forward'),
+    ]);
+    const response = await settle(handleOutbound(githubGitGetRequest(), createEnv(redeem)));
+    expect(response.status).toBe(503);
+    expect(redeem).toHaveBeenCalledTimes(2);
+    expect(forward).toHaveBeenCalledOnce();
   });
 
   it('waits the retry-after delta-seconds delay before re-issuing', async () => {

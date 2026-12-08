@@ -12,6 +12,7 @@ import {
   scopeGrants,
   workspaceDiskAllocation,
   workspaceDiskSnapshots,
+  workspaceRepositoryAccess,
 } from '../../src/control-plane/sandbox/sqlite-schema.js';
 
 type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
@@ -84,6 +85,7 @@ const WORKSPACE_ARTIFACTS_MIGRATION_AT = 1794406959569;
 const NETWORK_SECRET_SNAPSHOTS_MIGRATION_AT = 1794934771584;
 const COMMIT_READ_SUBTYPE_MIGRATION_AT = 1796209881345;
 const CREATE_STORAGE_RETRY_MIGRATION_AT = 1796671364196;
+const REPOSITORY_ACCESS_MIGRATION_AT = 1796745474294;
 
 const OLD_FOUR_MIGRATIONS = {
   journal: {
@@ -134,6 +136,7 @@ function newSandboxStub(): DurableObjectStub<SandboxControlV2> {
 }
 
 function clearSchema(db: MigrationDb): void {
+  db.run(sql`DROP TABLE IF EXISTS workspace_repository_access`);
   db.run(sql`DROP TABLE IF EXISTS network_secret_snapshots`);
   db.run(sql`DROP TABLE IF EXISTS workspace_artifact_orphans`);
   db.run(sql`DROP TABLE IF EXISTS workspace_artifacts`);
@@ -203,6 +206,7 @@ describe('sandbox control V2 consolidated migrations', () => {
         'workspace_artifacts',
         'workspace_disk_allocation',
         'workspace_disk_snapshots',
+        'workspace_repository_access',
       ]);
       expect(columnSignatures(db, 'allocation')).toEqual(EXPECTED_ALLOCATION_COLUMNS);
       expect(columnSignatures(db, 'routes')).toEqual(EXPECTED_ROUTES_COLUMNS);
@@ -232,6 +236,11 @@ describe('sandbox control V2 consolidated migrations', () => {
       ]);
       expect(db.select().from(workspaceDiskAllocation).all()).toEqual([]);
       expect(db.select().from(workspaceDiskSnapshots).all()).toEqual([]);
+      expect(columnSignatures(db, 'workspace_repository_access')).toEqual([
+        { name: 'data', type: 'text', notnull: 1, dflt_value: null, pk: 0 },
+        { name: 'scope_id', type: 'text', notnull: 1, dflt_value: null, pk: 1 },
+      ]);
+      expect(db.select().from(workspaceRepositoryAccess).all()).toEqual([]);
 
       expect(columnSignatures(db, 'scope_grants')).toEqual([
         { name: 'grant', type: 'text', notnull: 1, dflt_value: null, pk: 0 },
@@ -249,6 +258,7 @@ describe('sandbox control V2 consolidated migrations', () => {
         { hash: '', created_at: NETWORK_SECRET_SNAPSHOTS_MIGRATION_AT },
         { hash: '', created_at: COMMIT_READ_SUBTYPE_MIGRATION_AT },
         { hash: '', created_at: CREATE_STORAGE_RETRY_MIGRATION_AT },
+        { hash: '', created_at: REPOSITORY_ACCESS_MIGRATION_AT },
       ]);
       const applied = appliedMigrations(db);
       await migrate(db, migrations);
@@ -294,6 +304,7 @@ describe('sandbox control V2 consolidated migrations', () => {
         { hash: '', created_at: NETWORK_SECRET_SNAPSHOTS_MIGRATION_AT },
         { hash: '', created_at: COMMIT_READ_SUBTYPE_MIGRATION_AT },
         { hash: '', created_at: CREATE_STORAGE_RETRY_MIGRATION_AT },
+        { hash: '', created_at: REPOSITORY_ACCESS_MIGRATION_AT },
       ]);
       expect(db.select().from(scopeGrants).all()).toEqual([]);
       expect(columnSignatures(db, 'allocation')).toEqual(EXPECTED_ALLOCATION_COLUMNS);
@@ -308,6 +319,11 @@ describe('sandbox control V2 consolidated migrations', () => {
       ]);
       expect(db.select().from(workspaceDiskAllocation).all()).toEqual([]);
       expect(db.select().from(workspaceDiskSnapshots).all()).toEqual([]);
+      expect(columnSignatures(db, 'workspace_repository_access')).toEqual([
+        { name: 'data', type: 'text', notnull: 1, dflt_value: null, pk: 0 },
+        { name: 'scope_id', type: 'text', notnull: 1, dflt_value: null, pk: 1 },
+      ]);
+      expect(db.select().from(workspaceRepositoryAccess).all()).toEqual([]);
 
       expect(
         columnSignatures(db, 'routes').filter(

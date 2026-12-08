@@ -741,6 +741,7 @@ export type ControlPlaneSandboxPeer = SharedWorktreeChangesPeer & {
   ): Promise<ControlPlaneCancelWorkspaceResult>;
   answer(payload: ControlPlaneAnswerPayload): Promise<ControlPlaneAnswerResult>;
   release(payload: ControlPlaneReleasePayload): Promise<void>;
+  deleteSessionRepositoryAccess?(input: { sessionId: string }): Promise<void>;
   /** H4: the Sandbox DO returns the connected allocation fence for a bound handle. */
   getRuntimeCredentialProxyFence(input: {
     ownerId: string;
@@ -5212,6 +5213,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           ? { sessionId: this.sessionId, reason: 'standalone_session_deleted' }
           : { sessionId: this.sessionId }
       );
+      if (peer.deleteSessionRepositoryAccess) {
+        await peer.deleteSessionRepositoryAccess({ sessionId: this.sessionId });
+      }
     }
     await this.settleWorkspaceAuthorityBeforeDelete();
     await this.tearDownSession(receipt);

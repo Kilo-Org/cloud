@@ -79,6 +79,11 @@
       "entrypoint": "FeedReader",
       "props": { "caller": "git-token-service" },
     },
+    {
+      "binding": "REPOSITORY_POLICY",
+      "service": "cloud-agent-next",
+      "entrypoint": "RepositoryPolicyReader",
+    },
   ],
   "dev": {
     "port": 8802,
@@ -92,6 +97,13 @@
       "workers_dev": false,
       "preview_urls": false,
       "routes": [],
+      "services": [
+        {
+          "binding": "REPOSITORY_POLICY",
+          "service": "cloud-agent-next-dev",
+          "entrypoint": "RepositoryPolicyReader",
+        },
+      ],
       "vars": {
         "GIT_TOKEN_DEV_SECRET_BINDINGS": "true",
         "WORKER_ENV": "development",

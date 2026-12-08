@@ -1,3 +1,8 @@
+import {
+  githubRepositoryPermissions,
+  githubPermissionsAreRestricted,
+  type RepositoryAccessMode,
+} from '@kilocode/worker-utils/workspace-repository-access';
 import { createAppAuth } from '@octokit/auth-app';
 import { Octokit } from '@octokit/rest';
 import { createHash } from 'node:crypto';
@@ -330,20 +335,23 @@ export class GitHubTokenService {
   async getTokenForRepositoryIds(
     installationId: string,
     repositoryIds: number[],
-    appType: GitHubAppType = 'standard'
+    appType: GitHubAppType = 'standard',
+    mode: RepositoryAccessMode = 'contribute'
   ): Promise<string> {
     const numericId = this.validateInstallationId(installationId);
     const ids = [...new Set(repositoryIds)].sort((left, right) => left - right);
     if (!ids.length || ids.some(id => !Number.isSafeInteger(id) || id <= 0))
       throw new GitHubTokenGenerationError(undefined);
-    const cacheKey = `${installationId}:${appType}:repository-ids:${ids.join(',')}`;
+    const cacheKey = `${installationId}:${appType}:repository-ids:mvp-v1:${mode}:${ids.join(',')}`;
     const cached = await this.getCachedToken(cacheKey);
     if (cached) return cached;
     const { token, expiresAt } = await this.generateToken(
       numericId,
       await this.getCredentials(appType),
       {
+        permissions: githubRepositoryPermissions(mode),
         repositoryIds: ids,
+        verifyMode: mode,
       }
     );
     await this.cacheToken(cacheKey, token, expiresAt);
@@ -542,6 +550,7 @@ export class GitHubTokenService {
       repositoryNames,
       permissions,
       repositoryIds,
+      verifyMode,
       signal,
       refresh,
       allowAuthenticationRecovery = false,
@@ -549,6 +558,7 @@ export class GitHubTokenService {
       repositoryNames?: string[];
       permissions?: RepositoryPermissions;
       repositoryIds?: number[];
+      verifyMode?: RepositoryAccessMode;
       signal?: AbortSignal;
       refresh?: true;
       allowAuthenticationRecovery?: boolean;
@@ -574,11 +584,23 @@ export class GitHubTokenService {
         ...(repositoryIds ? { repositoryIds } : {}),
         ...(refresh ? { refresh } : {}),
       });
+      if (
+        repositoryIds &&
+        verifyMode &&
+        (result.repositorySelection !== 'selected' ||
+          !result.repositoryIds ||
+          result.repositoryIds.length !== repositoryIds.length ||
+          new Set(result.repositoryIds).size !== repositoryIds.length ||
+          result.repositoryIds.some(id => !repositoryIds.includes(id)) ||
+          !githubPermissionsAreRestricted(result.permissions, verifyMode))
+      )
+        throw new GitHubRepositoryPermissionsUnavailableError();
       return {
         token: result.token,
         expiresAt: new Date(result.expiresAt).getTime(),
       };
     } catch (error) {
+      if (error instanceof GitHubRepositoryPermissionsUnavailableError) throw error;
       const parsed = GitHubTokenErrorSchema.safeParse(error);
       const status = parsed.success ? parsed.data.status : undefined;
       const message = parsed.success ? parsed.data.response?.data.message : undefined;

@@ -94,7 +94,8 @@ export function forwardAdmissionDenied(
 export async function forwardAdmittedScm(
   upstream: Request,
   env: Pick<Env, 'GIT_TOKEN_SERVICE'>,
-  authority: Extract<ControlPlaneScmForwardAdmissionResult, { ok: true }>['authority']
+  authority: Extract<ControlPlaneScmForwardAdmissionResult, { ok: true }>['authority'],
+  workspaceSandboxId?: string
 ): Promise<Response> {
   if (authority.type === 'unmanaged')
     return await forwardUnmanagedScmRequest(upstream, authority.githubAuthorization);
@@ -102,7 +103,8 @@ export async function forwardAdmittedScm(
     upstream,
     env.GIT_TOKEN_SERVICE,
     { provider: authority.provider, capability: authority.capability },
-    authority.outboundContainerId
+    authority.outboundContainerId,
+    workspaceSandboxId ? { workspaceSandboxId } : undefined
   );
 }
 
@@ -128,7 +130,12 @@ export async function handleVercelScmForward(
         admission,
         'Vercel SCM forwarding admission rejected'
       );
-    return await forwardAdmittedScm(upstreamRequest(request, target), env, admission.authority);
+    return await forwardAdmittedScm(
+      upstreamRequest(request, target),
+      env,
+      admission.authority,
+      sandboxId
+    );
   } catch {
     return Response.json({ code: 'forwarding_unavailable' }, { status: 503 });
   }

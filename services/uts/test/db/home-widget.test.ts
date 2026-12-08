@@ -354,39 +354,6 @@ describe('the home-widget exchange', () => {
     return { exchange, exchangeResult, revokeResult };
   }
 
-  it('lets a membership removal that arrives during an exchange wait for it, then revoke the new widget', async () => {
-    const parent = await appGrant();
-    const orgId = randomUUID();
-    await member(parent.accountId, orgId);
-    const old = await issuedWidget(parent, { orgId });
-    const { exchange, exchangeResult, revokeResult } = await exchangeThenRevoke(
-      parent,
-      { orgId },
-      subjects =>
-        subjects.syncMembership({
-          environment,
-          workload: 'web',
-          operationId: randomUUID(),
-          actor: 'system:scim',
-          sourceVersion: 2,
-          subject: parent.accountId,
-          orgId,
-          role: null,
-        })
-    );
-    expect(exchangeResult.outcome).toBe('issued');
-    expect(revokeResult.outcome).toBe('applied');
-    expect(await grantRow(exchange.grantId)).toMatchObject({
-      status: 'revoked',
-      revoke_reason: 'member_removed',
-    });
-    expect(await grantRow(old.grantId)).toMatchObject({
-      status: 'revoked',
-      revoke_reason: 'replaced',
-    });
-    expect((await grantRow(parent.grantId)).status).toBe('active');
-  });
-
   it('lets a subject operation that arrives during an exchange wait for it, then revoke the new widget', async () => {
     const parent = await appGrant();
     await issuedWidget(parent);

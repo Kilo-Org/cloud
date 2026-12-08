@@ -8,7 +8,7 @@ import { UTS_OAUTH_PROVIDERS } from './signin-methods';
 /**
  * Subject operations, identity import and authority sync (design 5.2, 5.6). The web app and Workers
  * tell UTS about authority writes the app still owns: a block, a deletion, a recovery, an ended
- * session set, a primary email, an organization's SSO setup and a membership.
+ * session set and a primary email.
  *
  * The web app calls `POST <issuer>/internal/...` with `Authorization: Bearer <STS token>`, audience
  * `uts` and the scope of the route; each STS token carries one scope.
@@ -379,48 +379,6 @@ export const EmailSyncRequestSchema = z.strictObject({
   move: z.strictObject({ kind: z.literal('unconfirmed') }).optional(),
 });
 
-export const MembershipRepairSchema = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('missing') }),
-  z.strictObject({ kind: z.literal('role'), source_version: SourceVersionSchema }),
-]);
-export type MembershipRepair = z.infer<typeof MembershipRepairSchema>;
-
-/** A membership was added, changed (`role`) or removed (`role: null`). */
-export const MembershipSyncRequestSchema = z.strictObject({
-  ...AuthorityCommon,
-  subject: SubjectSchema,
-  app_organization_id: z.uuid(),
-  role: OrgRoleSchema.nullable(),
-  repair: MembershipRepairSchema.optional(),
-});
-
-export const UTS_MEMBERSHIP_PROJECTION_PATH = '/internal/authority/membership-projection';
-export const UTS_MEMBERSHIP_PROJECTION_LIMIT = 64;
-export const MembershipProjectionRequestSchema = z.strictObject({
-  subject: SubjectSchema,
-  organization_ids: z.array(z.uuid().toLowerCase()).min(1).max(UTS_MEMBERSHIP_PROJECTION_LIMIT),
-});
-export type MembershipProjectionRequest = z.infer<typeof MembershipProjectionRequestSchema>;
-
-export const MembershipProjectionAnswerSchema = z.discriminatedUnion('outcome', [
-  z.strictObject({ outcome: z.literal('absent') }),
-  z.strictObject({ outcome: z.literal('inactive') }),
-  z.strictObject({
-    outcome: z.literal('active'),
-    memberships: z
-      .array(
-        z.strictObject({
-          organization_id: z.uuid(),
-          role: OrgRoleSchema,
-          status: z.enum(['active', 'removed']),
-          source_version: SourceVersionSchema,
-        })
-      )
-      .max(UTS_MEMBERSHIP_PROJECTION_LIMIT),
-  }),
-]);
-export type MembershipProjectionAnswer = z.infer<typeof MembershipProjectionAnswerSchema>;
-
 /** The exact legacy credential removed by Web. No replacement credential is accepted here. */
 export const CredentialRemovalRequestSchema = z.strictObject({
   ...AuthorityCommon,
@@ -483,46 +441,16 @@ export function utsOrganizationDisplayName(name: string, organizationId: string)
   return full.slice(0, splitsPair ? UTS_ORGANIZATION_NAME_MAX - 1 : UTS_ORGANIZATION_NAME_MAX);
 }
 
-/**
- * An organization's SSO setup: the WorkOS organization whose `externalId` is this app
- * organization, its connections (a connection left out becomes inactive), its verified domains
- * (the set replaces the organization's domains; a domain left out is deleted), and the SSO policy.
- * `source_version` is the organization's own authority version.
- */
-export const SsoOrganizationSyncRequestSchema = z.strictObject({
-  operation_id: z.uuid(),
-  actor: OperationActorSchema,
-  source_version: SourceVersionSchema,
-  app_organization_id: z.uuid(),
-  workos_organization_id: WorkosIdSchema,
-  workos_connection_ids: z
-    .array(WorkosIdSchema)
-    .max(16)
-    .refine(ids => new Set(ids).size === ids.length, 'each connection once'),
-  verified_domains: z
-    .array(SsoDomainSchema)
-    .max(100)
-    .refine(domains => new Set(domains).size === domains.length, 'each domain once'),
-  enforcement: SsoEnforcementSchema,
-});
-
 /** The path segment of each authority sync: `POST /internal/authority/<kind>`. */
-export const AuthorityKindSchema = z.enum([
-  'email',
-  'membership',
-  'sso-organization',
-  'credential-removal',
-]);
+export const AuthorityKindSchema = z.enum(['email', 'credential-removal']);
 export type AuthorityKind = z.infer<typeof AuthorityKindSchema>;
 
 /**
  * `applied`, `already_applied` (the same `operation_id`, an effect that already holds, or a
  * source version older than one UTS applied) and `no_subject` are 200. `retry_later` (409,
- * `Retry-After: 30`) writes nothing, and the outbox retries it: with `connection_conflict`, a
- * WorkOS connection is still active in another organization; with `domain_conflict`, a domain is
- * still verified by another organization (each until that organization's sync releases it); with
- * `email_taken`, another account still holds the address, until the email sync that moves that
- * account away arrives (deliveries of two subjects' syncs can arrive in either order).
+ * `Retry-After: 30`) writes nothing, and the outbox retries it while another account still holds
+ * the address, until the email sync that moves that account away arrives (deliveries of two
+ * subjects' syncs can arrive in either order).
  */
 export const AuthorityAnswerSchema = z.discriminatedUnion('outcome', [
   z.strictObject({
@@ -533,7 +461,7 @@ export const AuthorityAnswerSchema = z.discriminatedUnion('outcome', [
   }),
   z.strictObject({
     outcome: z.literal('retry_later'),
-    error: z.enum(['connection_conflict', 'domain_conflict', 'email_taken']),
+    error: z.literal('email_taken'),
     operation_id: z.uuid(),
   }),
   z.strictObject({

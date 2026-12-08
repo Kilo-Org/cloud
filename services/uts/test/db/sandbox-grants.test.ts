@@ -302,38 +302,6 @@ describe('sandbox grant issue and mint', () => {
     ]);
   });
 
-  it('returns only the removed organization membership sandbox entry to the publisher', async () => {
-    const orgId = randomUUID();
-    await owner.query(
-      "INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 1)",
-      [orgId, ACCOUNT]
-    );
-    const removed = await store.issue(input({ orgId }));
-    const unaffected = await store.issue(input({ orgId: ORG }));
-    if (removed.outcome !== 'issued' || unaffected.outcome !== 'issued')
-      throw new Error('expected issued');
-    const operation = await subjects.syncMembership({
-      environment: 'development',
-      workload: 'web',
-      operationId: randomUUID(),
-      subject: ACCOUNT,
-      orgId,
-      role: null,
-      actor: 'system:test',
-      sourceVersion: 2,
-    });
-    if (operation.outcome !== 'applied') throw new Error('expected applied membership removal');
-    expect(operation.feedEntries.filter(entry => entry.kind === 'sandbox_grant')).toEqual([
-      expect.objectContaining({ id: removed.grantId }),
-    ]);
-    expect(await store.mint({ grantId: removed.grantId, scope: SCOPES[0] })).toEqual({
-      outcome: 'grant_ended',
-    });
-    expect(await store.mint({ grantId: unaffected.grantId, scope: SCOPES[0] })).toMatchObject({
-      outcome: 'issued',
-    });
-  });
-
   it.each(['credential removal', 'mailbox quarantine'] as const)(
     'ends live sandbox grants during %s and publishes the resulting revocation',
     async authority => {

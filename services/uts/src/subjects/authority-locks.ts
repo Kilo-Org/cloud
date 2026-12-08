@@ -1,4 +1,4 @@
-import { and, eq, type SQL, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import { accounts, sessionIngestRuntimeParents } from '../db/schema';
 
@@ -8,16 +8,9 @@ export function lockSubject(tx: UtsDb, subject: string) {
   );
 }
 
-export function lockOrganizationAuthority(tx: UtsDb, orgId: string) {
-  return tx.execute(
-    sql`select pg_advisory_xact_lock(hashtextextended('uts.organization:' || ${orgId}::uuid::text, 0))`
-  );
-}
-
 /**
- * The shared half of `lockOrganizationAuthority`: authority sync holds the exclusive lock before
- * it writes connections, domains or the policy, so a reader that takes this one sees one complete
- * authority and no sync can commit between its reads and its own write.
+ * The shared organization lock a membership read or a session bind takes, so no organization
+ * authority write commits between its reads and its own write.
  */
 export function lockOrganizationAuthorityShared(tx: UtsDb, orgId: string) {
   return tx.execute(
@@ -25,20 +18,9 @@ export function lockOrganizationAuthorityShared(tx: UtsDb, orgId: string) {
   );
 }
 
-export async function tryLockOrganizationAuthorityShared(tx: UtsDb, orgId: string) {
-  const { rows } = await tx.execute<{ locked: boolean }>(sql`
-    select pg_try_advisory_xact_lock_shared(hashtextextended('uts.organization:' || ${orgId}::uuid::text, 0)) as locked
-  `);
-  return rows[0]?.locked === true;
-}
-
-export function ssoDomainLockKey(domain: string | SQL) {
-  return sql`hashtextextended('uts.sso_domain:' || ${domain}::text, 0)`;
-}
-
 export function lockSsoDomain(tx: UtsDb, domain: string, mode: 'shared' | 'exclusive') {
   const lock = mode === 'shared' ? sql`pg_advisory_xact_lock_shared` : sql`pg_advisory_xact_lock`;
-  return tx.execute(sql`select ${lock}(${ssoDomainLockKey(domain)})`);
+  return tx.execute(sql`select ${lock}(hashtextextended('uts.sso_domain:' || ${domain}::text, 0))`);
 }
 
 type RowLockMode = 'key share' | 'share' | 'no key update' | 'update';

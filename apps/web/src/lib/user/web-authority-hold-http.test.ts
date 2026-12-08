@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { sign, createPrivateKey, randomBytes, randomUUID, type KeyObject } from 'node:crypto';
 import { STS_ISSUERS, STS_UTS_ACCOUNTS_IMPORT } from '@kilocode/sts-contracts';
-import { AUTHORITY_HOLD_MAX_EFFECTS, type AuthorityHoldPrepare } from '@kilocode/uts-contracts';
+import { type AuthorityHoldPrepare } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { createUtsAuthorityHeartbeat } from '@kilocode/web-shared/lib/uts-bff/account-import-readiness';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -57,7 +57,6 @@ let removeHeldPasskey: typeof RemoveHeldPasskey;
 let upsertDirectoryUser: typeof UpsertDirectoryUser;
 let revokeAllDirectoryMemberships: typeof RevokeAllDirectoryMemberships;
 let afterPrepare: (() => Promise<void>) | undefined;
-let overrideChunk: WebAuthorityHoldModule.WebAuthorityHoldTransport['prepareChunk'] | undefined;
 
 const proof = process.env.UTS_WEB_AUTHORITY_LOCAL_HOLD_RECEIVER === 'on' ? describe : describe.skip;
 const issuer = 'http://127.0.0.1:8806';
@@ -283,7 +282,6 @@ proof('Web hold source adapters with a real UTS receiver', () => {
               if (action === 'prepare' && receipt?.outcome === 'prepared') await afterPrepare?.();
               return receipt;
             },
-            prepareChunk: request => (overrideChunk ?? transport.prepareChunk)(request),
           });
         return { ...actual, runHeldWebAuthorityMutation: run };
       });
@@ -351,7 +349,6 @@ proof('Web hold source adapters with a real UTS receiver', () => {
   });
   afterEach(async () => {
     afterPrepare = undefined;
-    overrideChunk = undefined;
     if (previous.capture === undefined) delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
     else process.env.UTS_WEB_AUTHORITY_OUTBOX = previous.capture;
     if (previous.scrub === undefined) delete process.env.UTS_WEB_AUTHORITY_SCRUB;
@@ -788,111 +785,6 @@ proof('Web hold source adapters with a real UTS receiver', () => {
       subject,
     });
   });
-
-  it('resumes the same staged intent and settles all 65 directory membership removals', async () => {
-    const subject = await setup();
-    const root = randomUUID();
-    const directoryId = `directory_${root}`;
-    const externalId = `directory_user_${root}`;
-    const children = Array.from({ length: 64 }, () => randomUUID());
-    await db.insert(organizations).values({ id: root, name: 'Directory' });
-    await db.insert(organizations).values(
-      children.map(id => ({
-        id,
-        directory_id: directoryId,
-        directory_group_id: `group_${id}`,
-        parent_organization_id: root,
-        name: 'Group',
-      }))
-    );
-    const memberships = [...children, root];
-    await db.insert(organization_memberships).values(
-      memberships.map(organization_id => ({
-        organization_id,
-        kilo_user_id: subject,
-        role: 'member' as const,
-      }))
-    );
-    await db
-      .update(kilocode_users)
-      .set({ external_id: externalId })
-      .where(eq(kilocode_users.id, subject));
-    await expect(heartbeat(AbortSignal.timeout(5000))).resolves.toBe(true);
-    const offsets: number[] = [];
-    overrideChunk = request => {
-      offsets.push(request.offset);
-      if (offsets.length === 2) return Promise.resolve(null);
-      return transport.prepareChunk(request);
-    };
-    await expect(revokeAllDirectoryMemberships(externalId, { directoryId })).rejects.toThrow(
-      'Try again shortly'
-    );
-    const [staged] = await db
-      .update(uts_web_authority_intents)
-      .set({ due_at: sql`clock_timestamp()` })
-      .where(eq(uts_web_authority_intents.subject, subject))
-      .returning({ id: uts_web_authority_intents.intent_id });
-    await expect(heartbeat(AbortSignal.timeout(5000))).resolves.toBe(true);
-
-    await expect(revokeAllDirectoryMemberships(externalId, { directoryId })).resolves.toEqual({
-      kiloUserId: subject,
-      revokedOrganizationIds: [...children.sort(), root],
-    });
-    const { ref, request } = await committedIntent(subject);
-    expect(ref.intent_id).toBe(staged.id);
-    expect(offsets).toEqual([0, 64, 64]);
-    expect(request.effects).toHaveLength(65);
-    expect(
-      await db
-        .select()
-        .from(organization_memberships)
-        .where(eq(organization_memberships.kilo_user_id, subject))
-    ).toEqual([]);
-    await converge(subject);
-    await expect(transport.command('status', ref)).resolves.toMatchObject({
-      outcome: 'committed',
-      applied_count: 65,
-    });
-  }, 30_000);
-
-  it('parks an oversized directory removal without reserving or changing memberships', async () => {
-    const subject = await setup();
-    const root = randomUUID();
-    const directoryId = `directory_${root}`;
-    const externalId = `directory_user_${root}`;
-    await db.insert(organizations).values({ id: root, directory_id: directoryId, name: 'Root' });
-    const children = Array.from({ length: AUTHORITY_HOLD_MAX_EFFECTS }, () => randomUUID());
-    await db.insert(organizations).values(
-      children.map(id => ({
-        id,
-        directory_id: directoryId,
-        directory_group_id: `group_${id}`,
-        parent_organization_id: root,
-        name: 'Group',
-      }))
-    );
-    await db.insert(organization_memberships).values(
-      [...children, root].map(organization_id => ({
-        organization_id,
-        kilo_user_id: subject,
-        role: 'member' as const,
-      }))
-    );
-    await db
-      .update(kilocode_users)
-      .set({ external_id: externalId })
-      .where(eq(kilocode_users.id, subject));
-
-    await expect(revokeAllDirectoryMemberships(externalId, { directoryId })).rejects.toMatchObject({
-      code: 'held_membership_removal_limit_exceeded',
-    });
-    await expect(
-      db.$count(organization_memberships, eq(organization_memberships.kilo_user_id, subject))
-    ).resolves.toBe(AUTHORITY_HOLD_MAX_EFFECTS + 1);
-    await expect(
-      db.$count(uts_web_authority_intents, eq(uts_web_authority_intents.subject, subject))
-    ).resolves.toBe(0);
-  }, 15_000);
 
   it('refuses a DNS-only mailbox move without a captured source domain', async () => {
     const subject = await setup();

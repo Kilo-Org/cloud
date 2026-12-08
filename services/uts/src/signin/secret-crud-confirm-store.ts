@@ -1,7 +1,7 @@
 import { and, eq, gt, isNotNull, sql } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import { browserSessions, secretCrudConfirmations } from '../db/schema';
-import { bytes } from './identity-settlement';
+import { bytes, col } from './identity-settlement';
 import { liveBrowserSession } from './passkey/store';
 
 /**
@@ -46,16 +46,18 @@ export async function createSecretCrudConfirmation(
   const live = await liveBrowserSession(tx, input.sessionTokenHash);
   if (!live) return { outcome: 'no_session' };
   if (!(await sessionHasHandle(tx, live.id))) return { outcome: 'no_session' };
-  await tx.insert(secretCrudConfirmations).values({
-    accountId: live.accountId,
-    browserSessionId: live.id,
-    action: input.action,
-    requestId: input.requestId,
-    nonce: input.nonce,
-    target: input.target,
-    challengeHash: bytes(input.challengeHash),
-    expiresAt: sql`now() + interval '5 minutes'`,
-  });
+  // Only the app-owned columns: `id`, `status` and `created_at` keep their defaults, and
+  // no statement may name them or `consumed_at` — the app role holds INSERT on exactly
+  // these eight columns (0050), and a builder insert naming the defaulted rest fails 42501.
+  const c = secretCrudConfirmations;
+  await tx.execute(sql`
+    insert into ${c} (${col(c.accountId)}, ${col(c.browserSessionId)}, ${col(c.action)},
+      ${col(c.requestId)}, ${col(c.nonce)}, ${col(c.target)}, ${col(c.challengeHash)},
+      ${col(c.expiresAt)})
+    values (${live.accountId}, ${live.id}, ${input.action}, ${input.requestId},
+      ${input.nonce}, ${input.target}, ${bytes(input.challengeHash)},
+      now() + interval '5 minutes')
+  `);
   return { outcome: 'created' };
 }
 

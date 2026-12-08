@@ -1,4 +1,5 @@
 'use client';
+import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useId, useState, type FormEvent, type ReactNode } from 'react';
 import { ExternalLink, Info, Loader2 } from 'lucide-react';
 import { useAwsComputeData } from '@/hooks/useAwsComputeData';
@@ -21,6 +22,11 @@ import { Label } from '@/components/ui/label';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { cn } from '@/lib/utils';
 import { useAwsAccessPortal } from './AwsAccessPortalFields';
+import {
+  getAwsDraftStepHint,
+  hasOtherDraftStepHint,
+  recordAwsDraftStepHint,
+} from './aws-draft-step-hint';
 import { AwsComputeArchitecture } from './AwsComputeArchitecture';
 import { AwsConnectStep } from './AwsConnectStep';
 import { AwsLaunchStep } from './AwsLaunchStep';
@@ -128,16 +134,29 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
   }, [pending, enrolled, needsLaunchLink, instructionsBlocked, instructionsMutate]);
   const waitingReason = data.validate.data?.state === 'waiting' ? data.validate.data.reason : null;
   const checkFailed = data.validate.isError;
-  // A new poll clears the previous validate data. Remember the last waiting reason for this draft,
-  // so an automatic step choice keeps Connect open while a poll is pending.
   const draftGeneration = draft?.generation ?? null;
-  const [observed, setObserved] = useState<{ generation: string; reason: string } | null>(null);
+  const validateSubmittedAt = data.validate.submittedAt;
+  // The step-selection hint lives in the in-memory query cache, so a remount of the Compute panel
+  // keeps Connect open while a poll is pending. A submission from an earlier draft is never used.
+  const queryClient = useQueryClient();
+  const draftHint = getAwsDraftStepHint(queryClient, organizationId, draftGeneration);
+  const otherDraftHint = hasOtherDraftStepHint(queryClient, organizationId, draftGeneration);
+  const liveReasonIsForDraft = otherDraftHint
+    ? false
+    : draftHint === null || validateSubmittedAt >= draftHint.since;
+  const lastWaitingReason = liveReasonIsForDraft
+    ? (waitingReason ?? draftHint?.reason ?? null)
+    : null;
   useEffect(() => {
-    if (waitingReason && draftGeneration)
-      setObserved({ generation: draftGeneration, reason: waitingReason });
-  }, [waitingReason, draftGeneration]);
-  const lastWaitingReason =
-    waitingReason ?? (observed?.generation === draftGeneration ? observed.reason : null);
+    if (!draftGeneration) return;
+    recordAwsDraftStepHint(
+      queryClient,
+      organizationId,
+      draftGeneration,
+      validateSubmittedAt,
+      waitingReason ?? undefined
+    );
+  }, [waitingReason, draftGeneration, validateSubmittedAt, organizationId, queryClient]);
 
   // A failed or expired check is only actionable on Connect. Open it as soon as it happens.
   useEffect(() => {

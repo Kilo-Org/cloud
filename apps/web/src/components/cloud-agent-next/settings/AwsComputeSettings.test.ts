@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import React, { createElement } from 'react';
 Object.assign(globalThis, { React });
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -7,6 +8,11 @@ import type { AwsComputeSettings as AwsComputeSettingsComponent } from './AwsCom
 import type { AwsConnectStep as AwsConnectStepComponent } from './AwsConnectStep';
 import type { AwsLaunchStep as AwsLaunchStepComponent } from './AwsLaunchStep';
 import type { AwsSignInStep as AwsSignInStepComponent } from './AwsSignInStep';
+import {
+  getAwsDraftStepHint,
+  hasOtherDraftStepHint,
+  recordAwsDraftStepHint,
+} from './aws-draft-step-hint';
 import {
   canContinueToLaunch,
   draftStep,
@@ -115,7 +121,9 @@ type LaunchProps = React.ComponentProps<typeof AwsLaunchStep>;
 type ConnectProps = React.ComponentProps<typeof AwsConnectStep>;
 
 function render(): string {
-  return renderToStaticMarkup(createElement(AwsComputeSettings));
+  return renderToStaticMarkup(
+    createElement(QueryClientProvider, { client: queryClient }, createElement(AwsComputeSettings))
+  );
 }
 
 function renderSignIn(overrides: Partial<SignInProps> = {}): string {
@@ -168,8 +176,11 @@ function renderConnect(overrides: Partial<ConnectProps> = {}): string {
   );
 }
 
+let queryClient: QueryClient;
+
 beforeEach(() => {
   mockData.mockReset();
+  queryClient = new QueryClient();
 });
 
 describe('AWS compute settings', () => {
@@ -622,6 +633,58 @@ describe('AWS setup transitions', () => {
     expect(draftStep(base)).toBe(2);
     expect(draftStep({ ...base, selected: 2, lastWaitingReason: 'stack_in_progress' })).toBe(2);
     expect(draftStep({ ...base, checkFailed: true })).toBe(4);
+  });
+
+  it('keeps the remembered reason across a remount', () => {
+    recordAwsDraftStepHint(queryClient, undefined, 'g1', 0, undefined);
+    recordAwsDraftStepHint(queryClient, undefined, 'g1', Date.now(), 'stack_in_progress');
+    const hint = getAwsDraftStepHint(queryClient, undefined, 'g1');
+
+    // The panel unmounts and remounts; the next validate poll is pending, so no live reason exists.
+    expect(hint?.reason).toBe('stack_in_progress');
+    expect(
+      draftStep({
+        selected: null,
+        enrolled: true,
+        lastWaitingReason: hint?.reason ?? null,
+        checkFailed: false,
+        pollExpired: false,
+      })
+    ).toBe(4);
+  });
+
+  it('does not seed a replacement draft from the discarded draft result', () => {
+    recordAwsDraftStepHint(queryClient, undefined, 'g1', 0, undefined);
+    recordAwsDraftStepHint(queryClient, undefined, 'g1', Date.now(), 'stack_in_progress');
+    const staleSubmittedAt = Date.now() - 1000;
+
+    recordAwsDraftStepHint(queryClient, undefined, 'g2', staleSubmittedAt, 'stack_in_progress');
+    const hint = getAwsDraftStepHint(queryClient, undefined, 'g2');
+    const lastWaitingReason = hint && staleSubmittedAt >= hint.since ? (hint.reason ?? null) : null;
+
+    expect(hasOtherDraftStepHint(queryClient, undefined, 'g2')).toBe(false);
+    expect(hint?.reason).toBeUndefined();
+    expect(lastWaitingReason).toBeNull();
+    expect(
+      draftStep({
+        selected: null,
+        enrolled: true,
+        lastWaitingReason,
+        checkFailed: false,
+        pollExpired: false,
+      })
+    ).toBe(2);
+
+    recordAwsDraftStepHint(queryClient, undefined, 'g2', Date.now(), 'stack_in_progress');
+    expect(getAwsDraftStepHint(queryClient, undefined, 'g2')?.reason).toBe('stack_in_progress');
+  });
+
+  it('keeps the personal and organization hints apart', () => {
+    recordAwsDraftStepHint(queryClient, undefined, 'g1', 0, undefined);
+    recordAwsDraftStepHint(queryClient, undefined, 'g1', Date.now(), 'stack_in_progress');
+
+    expect(getAwsDraftStepHint(queryClient, 'org-1', 'g1')).toBeNull();
+    expect(hasOtherDraftStepHint(queryClient, 'org-1', 'g1')).toBe(false);
   });
 
   it('continues to launch for console sign-in and only for a complete portal', () => {

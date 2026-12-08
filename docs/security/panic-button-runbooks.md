@@ -252,17 +252,23 @@ in the incident.
 Blast radius: every NextAuth session cookie minted by `apps/web`. Rotating it signs every user out.
 That is expected and acceptable during a compromise.
 
-1. Rotate through the approved Infisical EU workflow, which reads the new value from a pipe and
-   never puts it on the command line. The project, environment and path are explicit:
+1. Rotate through the approved Infisical EU workflow. The value is generated into a pipe, never
+   printed, and never placed on a command line. The project, environment and path are explicit:
 
    ```sh
    openssl rand -base64 48 \
-     | infisical secrets set --projectId "$INFISICAL_PROJECT_ID" --env=prod --path=/shared \
-         NEXTAUTH_SECRET --silent
+     | jq -Rs '{workspaceId: env.INFISICAL_PROJECT_ID, environment: "prod", secretPath: "/shared",
+                secretValue: ., type: "shared"}' \
+     | curl -fsS -X POST \
+         "https://eu.infisical.com/api/v3/secrets/raw/NEXTAUTH_SECRET" \
+         -H "Authorization: Bearer $INFISICAL_TOKEN" \
+         -H 'content-type: application/json' --data-binary @-
    ```
 
-   The value is never printed, pasted into a transcript, or attached to the incident record. If
-   the CLI asks for it interactively, type it at the prompt; never pass it as an argument.
+   `INFISICAL_PROJECT_ID` is the EU production project and `INFISICAL_TOKEN` a short-lived
+   operator token. The value never appears in argv, stdout or the incident record. The CLI
+   equivalent, when the CLI is configured, is `infisical secrets set --file <0600 dotenv> --projectId
+   "$INFISICAL_PROJECT_ID" --env=prod --path=/shared`; never pass the value as an argument.
 
 2. Write it to Infisical EU `/shared/NEXTAUTH_SECRET` (production project, production
    environment). Keep the old value in a temporary `NEXTAUTH_SECRET_PREVIOUS` entry only if a
@@ -317,9 +323,11 @@ Blast radius: minting installation tokens for the Kilo Maintainer App against
    an installation token, and `ai.kilo.sts.github_app_token.minted` appears in `kilo-audit`.
 5. Delete the old private key in GitHub App settings. Delete the old `/shared` copy if it is no
    longer granted by any policy.
-6. If the key leaked with repository scope, also review the App's installation repositories and
-   permissions, and check the GitHub audit log for installation-token minting in the exposure
-   window.
+6. Suspend every installation that minted a token during the exposure window (App settings →
+   Installations → Suspend). Suspending refuses new tokens immediately; a token minted before the
+   suspension stays valid until its one-hour expiry, so record that residual expiry and treat the
+   installation as untrusted until it passes. Review the installation repositories and permissions,
+   and check the GitHub audit log for installation-token minting in the exposure window.
 
 ### 3d. Postgres DSNs (`POSTGRES_URL`, read replicas)
 

@@ -21,6 +21,7 @@ const USER = 'user-1';
 const ORG = '123e4567-e89b-12d3-a456-426614174030';
 const SCOPE = 'git-token-service:github-user-authorizations.read';
 const AUTHORIZED_AT = '2026-01-02T03:04:05.000Z';
+const IDEMPOTENCY_KEY = 'fixture-idempotency-key';
 
 const mockWebStsDeployment = jest.mocked(webStsDeployment);
 const mockStsServiceTokenFrom = jest.mocked(stsServiceTokenFrom);
@@ -52,6 +53,7 @@ describe('migrateGitForgeGrant', () => {
         userId: USER,
         scopes: [SCOPE],
         authorizedAt: AUTHORIZED_AT,
+        idempotencyKey: IDEMPOTENCY_KEY,
       })
     ).resolves.toEqual({ kind: 'created', grantId });
 
@@ -71,6 +73,7 @@ describe('migrateGitForgeGrant', () => {
       user_id: USER,
       scopes: [SCOPE],
       authorized_at: AUTHORIZED_AT,
+      idempotency_key: IDEMPOTENCY_KEY,
     });
   });
 
@@ -82,6 +85,7 @@ describe('migrateGitForgeGrant', () => {
       scopes: [SCOPE],
       org: ORG,
       authorizedAt: AUTHORIZED_AT,
+      idempotencyKey: IDEMPOTENCY_KEY,
     });
 
     const [, init] = fetchSpy.mock.calls[0] ?? [];
@@ -89,6 +93,7 @@ describe('migrateGitForgeGrant', () => {
       user_id: USER,
       scopes: [SCOPE],
       authorized_at: AUTHORIZED_AT,
+      idempotency_key: IDEMPOTENCY_KEY,
       org: ORG,
     });
   });
@@ -97,7 +102,12 @@ describe('migrateGitForgeGrant', () => {
     fetchSpy.mockResolvedValue(Response.json({ error: 'refused' }, { status }));
 
     await expect(
-      migrateGitForgeGrant({ userId: USER, scopes: [SCOPE], authorizedAt: AUTHORIZED_AT })
+      migrateGitForgeGrant({
+        userId: USER,
+        scopes: [SCOPE],
+        authorizedAt: AUTHORIZED_AT,
+        idempotencyKey: IDEMPOTENCY_KEY,
+      })
     ).resolves.toEqual({ kind: 'denied' });
   });
 
@@ -105,7 +115,12 @@ describe('migrateGitForgeGrant', () => {
     fetchSpy.mockResolvedValue(Response.json({ error: 'subject_revoked' }, { status: 403 }));
 
     await expect(
-      migrateGitForgeGrant({ userId: USER, scopes: [SCOPE], authorizedAt: AUTHORIZED_AT })
+      migrateGitForgeGrant({
+        userId: USER,
+        scopes: [SCOPE],
+        authorizedAt: AUTHORIZED_AT,
+        idempotencyKey: IDEMPOTENCY_KEY,
+      })
     ).resolves.toEqual({ kind: 'subject_revoked' });
   });
 
@@ -113,7 +128,12 @@ describe('migrateGitForgeGrant', () => {
     fetchSpy.mockResolvedValue(Response.json({ error: 'unavailable' }, { status }));
 
     await expect(
-      migrateGitForgeGrant({ userId: USER, scopes: [SCOPE], authorizedAt: AUTHORIZED_AT })
+      migrateGitForgeGrant({
+        userId: USER,
+        scopes: [SCOPE],
+        authorizedAt: AUTHORIZED_AT,
+        idempotencyKey: IDEMPOTENCY_KEY,
+      })
     ).resolves.toEqual({ kind: 'unavailable' });
   });
 
@@ -121,7 +141,12 @@ describe('migrateGitForgeGrant', () => {
     fetchSpy.mockRejectedValue(new TypeError('fetch failed'));
 
     await expect(
-      migrateGitForgeGrant({ userId: USER, scopes: [SCOPE], authorizedAt: AUTHORIZED_AT })
+      migrateGitForgeGrant({
+        userId: USER,
+        scopes: [SCOPE],
+        authorizedAt: AUTHORIZED_AT,
+        idempotencyKey: IDEMPOTENCY_KEY,
+      })
     ).resolves.toEqual({ kind: 'unavailable' });
   });
 
@@ -129,7 +154,12 @@ describe('migrateGitForgeGrant', () => {
     fetchSpy.mockResolvedValue(Response.json({ grant_id: 'not-a-grant' }, { status: 201 }));
 
     await expect(
-      migrateGitForgeGrant({ userId: USER, scopes: [SCOPE], authorizedAt: AUTHORIZED_AT })
+      migrateGitForgeGrant({
+        userId: USER,
+        scopes: [SCOPE],
+        authorizedAt: AUTHORIZED_AT,
+        idempotencyKey: IDEMPOTENCY_KEY,
+      })
     ).resolves.toEqual({ kind: 'unavailable' });
   });
 
@@ -137,7 +167,12 @@ describe('migrateGitForgeGrant', () => {
     mockWebStsDeployment.mockResolvedValue(null);
 
     await expect(
-      migrateGitForgeGrant({ userId: USER, scopes: [SCOPE], authorizedAt: AUTHORIZED_AT })
+      migrateGitForgeGrant({
+        userId: USER,
+        scopes: [SCOPE],
+        authorizedAt: AUTHORIZED_AT,
+        idempotencyKey: IDEMPOTENCY_KEY,
+      })
     ).resolves.toEqual({ kind: 'unavailable' });
     expect(mockStsServiceTokenFrom).not.toHaveBeenCalled();
     expect(fetchSpy).not.toHaveBeenCalled();
@@ -162,6 +197,50 @@ describe('revokeMigratedGitForgeGrant', () => {
     expect(input.pathname).toBe('/internal/workflow-grants/migrate-git-forge/revoke');
     expect(init?.method).toBe('POST');
     expect(JSON.parse(String(init?.body))).toEqual({ grant_id: grantId, user_id: USER });
+  });
+
+  it('derives the grant from the deterministic key when no grant id came back', async () => {
+    fetchSpy.mockResolvedValue(Response.json({ revoked: true }, { status: 200 }));
+
+    await expect(
+      revokeMigratedGitForgeGrant({
+        idempotencyKey: IDEMPOTENCY_KEY,
+        userId: USER,
+        scopes: [SCOPE],
+        org: ORG,
+      })
+    ).resolves.toEqual({ kind: 'revoked' });
+
+    const [input, init] = fetchSpy.mock.calls[0] ?? [];
+    if (!(input instanceof URL)) throw new Error('the migration revoke sent a relative request');
+    expect(input.pathname).toBe('/internal/workflow-grants/migrate-git-forge/revoke');
+    expect(JSON.parse(String(init?.body))).toEqual({
+      idempotency_key: IDEMPOTENCY_KEY,
+      user_id: USER,
+      scopes: [SCOPE],
+      org: ORG,
+    });
+  });
+
+  it('sends the null organization for a personal derivation', async () => {
+    fetchSpy.mockResolvedValue(Response.json({ revoked: false }, { status: 200 }));
+
+    await expect(
+      revokeMigratedGitForgeGrant({
+        idempotencyKey: IDEMPOTENCY_KEY,
+        userId: USER,
+        scopes: [SCOPE],
+        org: null,
+      })
+    ).resolves.toEqual({ kind: 'revoked' });
+
+    const [, init] = fetchSpy.mock.calls[0] ?? [];
+    expect(JSON.parse(String(init?.body))).toEqual({
+      idempotency_key: IDEMPOTENCY_KEY,
+      user_id: USER,
+      scopes: [SCOPE],
+      org: null,
+    });
   });
 
   it.each([400, 403, 503])('reports an unconfirmed retirement at %i', async status => {

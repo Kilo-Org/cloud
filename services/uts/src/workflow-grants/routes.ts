@@ -408,8 +408,9 @@ const FORGE_WORKLOAD = 'web';
 /**
  * Answers `POST /internal/workflow-grants/migrate-git-forge`: the audited mint the flag-gated
  * Web backfill calls for a connection that predates the cutover. The caller presents the one
- * production Web STS scope and the workload it names; the request body names only the existing
- * connection's owner, its exact `git-forge` scopes and its optional organization.
+ * production Web STS scope and the workload it names; the request body names the existing
+ * connection's owner, its exact `git-forge` scopes, its optional organization and the backfill
+ * checkpoint's key, from which the grant id is derived so a replay mints no second grant.
  */
 export async function handleWorkflowGrantMigrateGitForgeRequest(
   request: Request,
@@ -481,7 +482,7 @@ export async function handleWorkflowGrantMigrateGitForgeRequest(
     return oauthError(
       'invalid_request',
       400,
-      'user_id, one to eight scopes, authorized_at and one optional organization are required'
+      'user_id, one to eight scopes, authorized_at, idempotency_key and one optional organization are required'
     );
   }
   const orgId = body.data.org ?? null;
@@ -501,6 +502,7 @@ export async function handleWorkflowGrantMigrateGitForgeRequest(
         scopes: [...body.data.scopes].sort(),
         org: orgId,
         authorizedAt: body.data.authorized_at,
+        idempotencyKey: body.data.idempotency_key,
         migratedByWorkload: workload,
       })
     );
@@ -532,8 +534,9 @@ export async function handleWorkflowGrantMigrateGitForgeRequest(
 /**
  * Answers `POST /internal/workflow-grants/migrate-git-forge/revoke`: ends the one migration grant
  * the Web backfill created for an abandoned connection, then publishes its revocation. The caller
- * presents the migration scope and must be the production Web workload. A grant a browser
- * consented to, another account's grant and a grant of another purpose or workload stay active.
+ * presents the migration scope and must be the production Web workload, and names either the grant
+ * id or the connection fields its id is derived from. A grant a browser consented to, another
+ * account's grant and a grant of another purpose or workload stay active.
  */
 export async function handleWorkflowGrantMigrateGitForgeRevokeRequest(
   request: Request,
@@ -584,17 +587,40 @@ export async function handleWorkflowGrantMigrateGitForgeRevokeRequest(
   const body = WorkflowGrantMigrateGitForgeRevokeRequestSchema.safeParse(
     await request.json().catch(() => undefined)
   );
-  if (!body.success) return oauthError('invalid_request', 400, 'grant_id and user_id are required');
-  if (deps.grants === null) return temporarilyUnavailable();
-  try {
-    const entries = await deps.grants(store =>
-      store.revokeMigratedGitForgeGrant({
-        environment: deps.config.environment,
-        grantId: body.data.grant_id,
-        accountId: body.data.user_id,
-        revokedByWorkload: workload,
-      })
+  if (!body.success)
+    return oauthError(
+      'invalid_request',
+      400,
+      'grant_id, or idempotency_key with user_id and one connection scope set, is required'
     );
+  if (deps.grants === null) return temporarilyUnavailable();
+  const data = body.data;
+  // The grant id arm addresses one mint; the derived arm names the same connection fields the
+  // backfill minted from, so the store derives the id the backfill never learned.
+  const base = {
+    environment: deps.config.environment,
+    accountId: data.user_id,
+    revokedByWorkload: workload,
+  };
+  const revocation =
+    'grant_id' in data
+      ? { ...base, grantId: data.grant_id }
+      : (() => {
+          const scopes = [...data.scopes].sort();
+          return isCanonicalGitForgeGrantScopeSet(scopes, data.org ?? null)
+            ? {
+                ...base,
+                idempotencyKey: data.idempotency_key,
+                scopes,
+                org: data.org ?? null,
+              }
+            : null;
+        })();
+  if (revocation === null) {
+    return oauthError('invalid_scope', 400, 'a scope cannot be held by a git-forge grant');
+  }
+  try {
+    const entries = await deps.grants(store => store.revokeMigratedGitForgeGrant(revocation));
     if ((await deps.publish(entries)) !== 'published') return temporarilyUnavailable();
     return jsonResponse(
       WorkflowGrantMigrateGitForgeRevokeResponseSchema.parse({ revoked: entries.length > 0 }),

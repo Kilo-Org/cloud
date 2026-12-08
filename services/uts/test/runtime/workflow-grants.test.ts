@@ -47,6 +47,7 @@ import type {
   CreateWorkflowGrantResult,
   MigrateGitForgeGrantInput,
   MigrateGitForgeGrantResult,
+  MigratedGitForgeGrantRevocation,
   MintWorkflowTokenInput,
   MintWorkflowTokenResult,
   WorkflowGrantAccess,
@@ -163,12 +164,7 @@ function recordingGrants(
   const creates: WorkflowGrantInput[] = [];
   const mints: MintWorkflowTokenInput[] = [];
   const migrations: MigrateGitForgeGrantInput[] = [];
-  const migratedRevocations: {
-    environment: MigrateGitForgeGrantInput['environment'];
-    grantId: string;
-    accountId: string;
-    revokedByWorkload: string;
-  }[] = [];
+  const migratedRevocations: MigratedGitForgeGrantRevocation[] = [];
   const access: WorkflowGrantAccess = work =>
     work({
       create: async input => {
@@ -738,11 +734,13 @@ describe('POST /internal/workflow-tokens', () => {
 
 describe('POST /internal/workflow-grants/migrate-git-forge', () => {
   const AUTHORIZED_AT = new Date(Date.now() - 60_000).toISOString();
+  const IDEMPOTENCY_KEY = 'backfill:connection-1';
   const migrated = (scopes: string[], org?: string) => ({
     user_id: 'app-user-42',
     scopes,
     ...(org === undefined ? {} : { org }),
     authorized_at: AUTHORIZED_AT,
+    idempotency_key: IDEMPOTENCY_KEY,
   });
 
   it('mints the audited git-forge grant for the Web workload in production', async () => {
@@ -765,6 +763,7 @@ describe('POST /internal/workflow-grants/migrate-git-forge', () => {
         scopes: ['git-token-service:gitlab.credentials.read'],
         org: ORG,
         authorizedAt: AUTHORIZED_AT,
+        idempotencyKey: IDEMPOTENCY_KEY,
         migratedByWorkload: 'web',
       },
     ]);
@@ -1034,6 +1033,51 @@ describe('POST /internal/workflow-grants/migrate-git-forge/revoke', () => {
       },
     ]);
     expect(publish).toHaveBeenCalledWith([revocation]);
+  });
+
+  it('derives the grant id from the connection fields the backfill re-presents', async () => {
+    const store = recordingGrants();
+    const publish = vi.fn(async () => 'published' as const);
+    const response = await call(
+      revokeDeps({ grants: store.access, publish }),
+      await productionMigrationToken(),
+      {
+        idempotency_key: 'backfill:connection-1',
+        user_id: 'app-user-42',
+        scopes: ['git-token-service:gitlab.credentials.read'],
+        org: ORG,
+      }
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ revoked: false });
+    expect(store.migratedRevocations).toEqual([
+      {
+        environment: 'production',
+        accountId: 'app-user-42',
+        revokedByWorkload: 'web',
+        idempotencyKey: 'backfill:connection-1',
+        scopes: ['git-token-service:gitlab.credentials.read'],
+        org: ORG,
+      },
+    ]);
+    expect(publish).toHaveBeenCalledWith([]);
+  });
+
+  it('refuses a derived revocation whose scope set names no forge connection', async () => {
+    const store = recordingGrants();
+    const response = await call(
+      revokeDeps({ grants: store.access }),
+      await productionMigrationToken(),
+      {
+        idempotency_key: 'backfill:connection-1',
+        user_id: 'app-user-42',
+        scopes: ['git-token-service:github-user-authorizations.read'],
+        org: ORG,
+      }
+    );
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: 'invalid_scope' });
+    expect(store.migratedRevocations).toHaveLength(0);
   });
 
   it('answers revoked false when no migration grant matched and publishes nothing', async () => {

@@ -2,12 +2,13 @@ import 'server-only';
 
 import { createHash } from 'node:crypto';
 import { headers } from 'next/headers';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   agent_configs,
   platform_access_token_credentials,
   platform_integrations,
+  platform_oauth_credentials,
   type PlatformIntegration,
 } from '@kilocode/db/schema';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
@@ -92,7 +93,7 @@ export function retireGitLabForgeGrantMetadata(metadata: unknown): {
     : { delete: [GITLAB_FORGE_GRANT_METADATA_KEY] };
 }
 
-type GitLabForgeGrantEnrollment =
+export type GitLabForgeGrantEnrollment =
   | 'off'
   | 'enrolled'
   | 'already_enrolled'
@@ -117,18 +118,40 @@ function carriesGitLabForgeGrantBinding(metadata: unknown): boolean {
   );
 }
 
+/** The exact connection a repair or backfill read before it started any provider work. */
+export type GitLabForgeGrantExpectedConnection = {
+  integrationId: string;
+  credentialTable: 'pat' | 'oauth';
+  credentialId: string;
+  credentialVersion: number;
+  /**
+   * Whether the binding carries a `null` tombstone may be replaced. Only an interactive repair
+   * with a live browser session may re-enrol one; the server-side backfill never does.
+   */
+  allowTombstone: boolean;
+};
+
 /**
  * How a repair or backfill reconciles an existing connection: it must never overwrite a binding a
  * concurrent save already wrote, must stop starting provider work when its run ends, and must hand
  * back a minted grant it could not bind so the caller can retire it.
  */
 export type GitLabForgeGrantEnrollmentOptions = {
-  /** Refuse to mint or bind over any binding the connection already carries. */
-  requireUnenrolled?: boolean;
+  /**
+   * The connection the caller read before starting: enrolment refuses `connection_changed` when
+   * the integration, its active primary credential or its binding moved meanwhile, so a
+   * concurrent same-account reconnect is never overwritten with the older connector's grant.
+   */
+  expectedConnection?: GitLabForgeGrantExpectedConnection;
   /** Stops starting new provider work; an aborted run binds nothing. */
   signal?: AbortSignal;
   /** Called with a grant this enrolment minted but did not bind. */
   onAbandonedGrant?: (grantId: string) => Promise<void>;
+  /**
+   * Whether `enrollSelectedGitLabProjects` raises a TRPC error for an outcome a UI caller must
+   * see. The backfill reads the outcome itself and passes false; the default keeps the throwing.
+   */
+  throwOnEnrollmentFailure?: boolean;
 };
 
 /**
@@ -141,13 +164,85 @@ export type GitLabForgeGrantCreate = (request: {
   org?: string;
 }) => Promise<GitForgeGrantCreation>;
 
+/** The exact active primary credential an enrolment may bind under. */
+type GitLabPrimaryCredential = { id: string; version: number };
+
+/** The active primary credential of a GitLab connection, or null when there is none. */
+async function readGitLabPrimaryCredential(
+  executor: typeof db | DrizzleTransaction,
+  integrationId: string,
+  table: 'pat' | 'oauth'
+): Promise<GitLabPrimaryCredential | null> {
+  if (table === 'oauth') {
+    const [row] = await executor
+      .select({
+        id: platform_oauth_credentials.id,
+        version: platform_oauth_credentials.credential_version,
+      })
+      .from(platform_oauth_credentials)
+      .where(
+        and(
+          eq(platform_oauth_credentials.platform_integration_id, integrationId),
+          isNull(platform_oauth_credentials.revoked_at)
+        )
+      )
+      .limit(1);
+    return row ?? null;
+  }
+  const [row] = await executor
+    .select({
+      id: platform_access_token_credentials.id,
+      version: platform_access_token_credentials.credential_version,
+    })
+    .from(platform_access_token_credentials)
+    .where(
+      and(
+        eq(platform_access_token_credentials.platform_integration_id, integrationId),
+        isNull(platform_access_token_credentials.provider_resource_id),
+        eq(platform_access_token_credentials.provider_credential_type, 'personal_access_token')
+      )
+    )
+    .limit(1);
+  return row ?? null;
+}
+
+/**
+ * Why the connection the caller read before starting may no longer be the one to enrol, or null.
+ * A live binding answers `already_enrolled` to an interactive repair; the backfill's strict rule
+ * answers `connection_changed` for any key, including the `null` tombstone it never replaces.
+ */
+async function expectedConnectionRefusal(
+  executor: typeof db | DrizzleTransaction,
+  integrationId: string,
+  metadata: unknown,
+  expected: GitLabForgeGrantExpectedConnection
+): Promise<'already_enrolled' | 'connection_changed' | null> {
+  if (integrationId !== expected.integrationId) return 'connection_changed';
+  if (expected.allowTombstone) {
+    if (carriesGitLabForgeGrantBinding(metadata)) return 'already_enrolled';
+  } else if (hasForgeGrantMetadataKey(metadata, GITLAB_FORGE_GRANT_METADATA_KEY)) {
+    return 'connection_changed';
+  }
+  const primary = await readGitLabPrimaryCredential(
+    executor,
+    integrationId,
+    expected.credentialTable
+  );
+  return primary !== null &&
+    primary.id === expected.credentialId &&
+    primary.version === expected.credentialVersion
+    ? null
+    : 'connection_changed';
+}
+
 export async function enrollGitLabForgeGrant(
   owner: AgentConfigOwner,
   userId: string,
   prepareProject: (
     integration: PlatformIntegration,
     projectId: string,
-    actor: GitLabCredentialActor
+    actor: GitLabCredentialActor,
+    signal?: AbortSignal
   ) => Promise<{ token: string; credentialId: string; credentialVersion: number }>,
   /**
    * Runs inside the final fenced transaction, after every enrolment check passes and before
@@ -168,7 +263,7 @@ export async function enrollGitLabForgeGrant(
   const organizationId = owner.type === 'org' ? owner.id : null;
   if (owner.type === 'user' && owner.id !== userId) return 'denied';
   if (options?.signal?.aborted) return 'aborted';
-  const requireUnenrolled = options?.requireUnenrolled === true;
+  const expectedConnection = options?.expectedConnection;
   const [snapshot, ambiguous] = await db
     .select({
       integration: platform_integrations,
@@ -202,10 +297,18 @@ export async function enrollGitLabForgeGrant(
     .limit(2);
   if (!snapshot?.integration.platform_account_id) return 'not_eligible';
   if (ambiguous) return 'connection_changed';
-  // A repair or backfill must never mint for a connection that already carries a binding: a
-  // concurrent save that landed before this read won, and its binding stays.
-  if (requireUnenrolled && carriesGitLabForgeGrantBinding(snapshot.integration.metadata))
-    return 'already_enrolled';
+  // A repair or backfill must never mint for a connection another writer changed: the exact
+  // integration, its active primary credential and the binding state must all still be the ones
+  // the caller read before any provider work.
+  if (expectedConnection) {
+    const refusal = await expectedConnectionRefusal(
+      db,
+      snapshot.integration.id,
+      snapshot.integration.metadata,
+      expectedConnection
+    );
+    if (refusal !== null) return refusal;
+  }
   if (
     expectedConfig &&
     (snapshot.configId !== expectedConfig.id ||
@@ -244,6 +347,9 @@ export async function enrollGitLabForgeGrant(
   };
 
   try {
+    // The snapshot and fence reads above may have outlived the run: minting now would leave an
+    // unbound grant for the caller to retire.
+    if (options?.signal?.aborted) return 'aborted';
     const grant = await (
       createGrant ??
       (async minted => createGitForgeGrant(new Headers(await headers()), userId, minted))
@@ -292,7 +398,8 @@ export async function enrollGitLabForgeGrant(
       const { token, credentialId, credentialVersion } = await prepareProject(
         snapshot.integration,
         projectId,
-        actor
+        actor,
+        options?.signal
       );
       prepared.set(projectId, {
         digest: createHash('sha256').update(token).digest('hex'),
@@ -312,6 +419,7 @@ export async function enrollGitLabForgeGrant(
       .limit(1);
     const expectedConnectionVersion = ownWrite?.version ?? snapshot.connectionVersion;
 
+    let abortedInCommit = false;
     const stored = await db.transaction(async tx => {
       // Lock in the same order as the agent-config writers — advisory config lock before any
       // row lock — so a concurrent save and this enrolment serialize instead of deadlocking.
@@ -319,7 +427,10 @@ export async function enrollGitLabForgeGrant(
         sql`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-config:${owner.type}:${owner.id}:gitlab:code_review`}, 0))`
       );
       const [live] = await tx
-        .select({ version: sql<string>`${platform_integrations}.xmin::text` })
+        .select({
+          version: sql<string>`${platform_integrations}.xmin::text`,
+          metadata: platform_integrations.metadata,
+        })
         .from(platform_integrations)
         .where(
           and(
@@ -328,7 +439,19 @@ export async function enrollGitLabForgeGrant(
           )
         )
         .for('update');
-      if (live?.version !== expectedConnectionVersion) return false;
+      if (!live || live.version !== expectedConnectionVersion) return false;
+      // The preparation above made provider calls: a same-account reconnect that rotated this
+      // connection's primary credential meanwhile must keep the credential it now holds, never
+      // this older connector's grant. The locked row also re-proves the binding precondition.
+      if (expectedConnection) {
+        const refusal = await expectedConnectionRefusal(
+          tx,
+          snapshot.integration.id,
+          live.metadata,
+          expectedConnection
+        );
+        if (refusal !== null) return false;
+      }
       const [config] = await tx
         .select({ id: agent_configs.id, updatedAt: agent_configs.updated_at })
         .from(agent_configs)
@@ -378,9 +501,15 @@ export async function enrollGitLabForgeGrant(
       }
       if (rows.length !== projectIds.length) return false;
       if (onCommitInTx && !(await onCommitInTx(tx))) return false;
+      // The deadline may have ended during the provider work above: bind nothing and let the
+      // caller retire the minted grant instead of committing a write the run no longer owns.
+      if (options?.signal?.aborted) {
+        abortedInCommit = true;
+        return false;
+      }
       // The binding write is the fence: a concurrent save that bound this connection after the
       // snapshot must win, so a repair never overwrites it. A `null` tombstone is a retirement,
-      // not a binding, so a reconnect's repair may replace it.
+      // not a binding, so a reconnect's repair may replace it, while the backfill may not.
       const [bound] = await tx
         .update(platform_integrations)
         .set({
@@ -401,9 +530,11 @@ export async function enrollGitLabForgeGrant(
         .where(
           and(
             eq(platform_integrations.id, snapshot.integration.id),
-            requireUnenrolled
-              ? sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${GITLAB_FORGE_GRANT_METADATA_KEY} AND COALESCE(${platform_integrations.metadata}, '{}'::jsonb) -> ${GITLAB_FORGE_GRANT_METADATA_KEY} <> 'null'::jsonb)`
-              : undefined
+            expectedConnection === undefined
+              ? undefined
+              : expectedConnection.allowTombstone
+                ? sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${GITLAB_FORGE_GRANT_METADATA_KEY} AND COALESCE(${platform_integrations.metadata}, '{}'::jsonb) -> ${GITLAB_FORGE_GRANT_METADATA_KEY} <> 'null'::jsonb)`
+                : sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${GITLAB_FORGE_GRANT_METADATA_KEY})`
           )
         )
         .returning({ id: platform_integrations.id });
@@ -411,7 +542,7 @@ export async function enrollGitLabForgeGrant(
     });
     if (!stored) {
       await abandonMintedGrant();
-      return 'connection_changed';
+      return abortedInCommit ? 'aborted' : 'connection_changed';
     }
     // The binding committed: the grant is no longer abandoned.
     mintedGrantId = null;

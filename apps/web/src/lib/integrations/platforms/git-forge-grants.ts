@@ -156,6 +156,11 @@ export async function migrateGitForgeGrant(input: {
   scopes: readonly string[];
   org?: string;
   authorizedAt: string;
+  /**
+   * UTS's deterministic-grant key: a replay of the same key reuses the same audited grant
+   * instead of minting a second one, so a caller may retry an ambiguous mint safely.
+   */
+  idempotencyKey: string;
 }): Promise<GitForgeGrantCreation> {
   const connection = await gitForgeUtsConnection();
   if (connection === null) return { kind: 'unavailable' };
@@ -172,6 +177,7 @@ export async function migrateGitForgeGrant(input: {
         user_id: input.userId,
         scopes: input.scopes,
         authorized_at: input.authorizedAt,
+        idempotency_key: input.idempotencyKey,
         ...(input.org === undefined ? {} : { org: input.org }),
       }),
       cache: 'no-store',
@@ -203,16 +209,29 @@ export async function migrateGitForgeGrant(input: {
 /** A retirement UTS did not confirm is retryable: the orphan grant may still be live. */
 export type MigratedGitForgeGrantRevocation = { kind: 'revoked' } | { kind: 'unavailable' };
 
+export type RevokeMigratedGitForgeGrantInput =
+  /** The exact grant a confirmed mint returned. */
+  | { grantId: string; userId: string }
+  /**
+   * The deterministic key an ambiguous mint used, when no grant id came back: UTS derives the
+   * same grant id server-side and ends it if it exists.
+   */
+  | {
+      idempotencyKey: string;
+      userId: string;
+      scopes: readonly string[];
+      org?: string | null;
+    };
+
 /**
  * Ends one grant the audited migration minted when the connection did not bind it (a lost race
  * or a failure before commit). The caller presents the migration mint's own STS scope; UTS ends
  * the grant only if it is that workload's audited migration grant for exactly `userId`. A `200`
  * confirms the grant is gone, whether this call ended it or an earlier one did.
  */
-export async function revokeMigratedGitForgeGrant(input: {
-  grantId: string;
-  userId: string;
-}): Promise<MigratedGitForgeGrantRevocation> {
+export async function revokeMigratedGitForgeGrant(
+  input: RevokeMigratedGitForgeGrantInput
+): Promise<MigratedGitForgeGrantRevocation> {
   const connection = await gitForgeUtsConnection();
   if (connection === null) return { kind: 'unavailable' };
   let response: Response;
@@ -226,7 +245,16 @@ export async function revokeMigratedGitForgeGrant(input: {
       {
         method: 'POST',
         headers: { Authorization: `Bearer ${sts}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ grant_id: input.grantId, user_id: input.userId }),
+        body: JSON.stringify(
+          'grantId' in input
+            ? { grant_id: input.grantId, user_id: input.userId }
+            : {
+                idempotency_key: input.idempotencyKey,
+                user_id: input.userId,
+                scopes: input.scopes,
+                ...(input.org === undefined ? {} : { org: input.org }),
+              }
+        ),
         cache: 'no-store',
         redirect: 'error',
         signal: AbortSignal.timeout(8_000),

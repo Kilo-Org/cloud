@@ -26,11 +26,13 @@ import {
   user_github_forge_grants,
 } from '@kilocode/db/schema';
 import { BITBUCKET_CODE_REVIEW_SCOPES } from '@kilocode/uts-contracts';
+import { GITLAB_CREDENTIALS_READ_SCOPE } from '@kilocode/worker-utils/gitlab-credential';
 import { z } from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { getDeferredRedisClient, type RedisClient } from '@kilocode/web-shared/lib/redis';
 import { enrollSelectedGitLabProjects } from '@/lib/integrations/gitlab-service';
+import { bitbucketCodeReviewerLifecycleLockKey } from '@/lib/code-reviews/db/code-reviews';
 import {
   gitForgeUtsConnection,
   hasForgeGrantMetadataKey,
@@ -90,11 +92,36 @@ export type GitForgeBackfillCursorStore = {
 
 export type GitForgeBackfillRunLock = { release(): Promise<void> };
 
+/**
+ * One audit grant a connection never bound and UTS did not confirm ended. `grantId` is null when
+ * the mint's outcome was ambiguous (a timeout after UTS may have committed): the deterministic
+ * `idempotencyKey` names the same grant server-side, so the retry never mints a second one.
+ */
+export type GitForgeAbandonedGrantEntry = {
+  grantId: string | null;
+  idempotencyKey: string;
+  userId: string;
+  scopes: string[];
+  org: string | null;
+  platform: GitForgeBackfillPlatform;
+};
+
+/**
+ * The durable retry queue for orphan grants. The default is a Redis hash, failing open when the
+ * cache is unconfigured; a test replaces it.
+ */
+export type GitForgeAbandonedGrantStore = {
+  list(): Promise<GitForgeAbandonedGrantEntry[]>;
+  record(entry: GitForgeAbandonedGrantEntry): Promise<void>;
+  remove(idempotencyKey: string): Promise<void>;
+};
+
 /** The process-wide collaborators a test replaces; production uses the Redis defaults. */
 export type GitForgeBackfillDependencies = {
   cursorStore?: GitForgeBackfillCursorStore;
   /** Resolves the tick's lock, or null when another tick still holds it. */
   acquireLock?: () => Promise<GitForgeBackfillRunLock | null>;
+  abandonedGrantStore?: GitForgeAbandonedGrantStore;
 };
 
 const DEFAULT_BATCH_SIZES = {
@@ -109,8 +136,12 @@ const DEFAULT_WORK_BUDGET_MS = 180_000;
 
 const CURSOR_KEY_PREFIX = 'git-forge-backfill:cursor:';
 const RUN_LOCK_KEY = 'git-forge-backfill:lock';
+/** The orphan-grant retry queue: one hash field per deterministic migration idempotency key. */
+const ABANDONED_GRANTS_KEY = 'git-forge-backfill:abandoned-grants';
 /** A pass that spans more than a day restarts from the beginning of the scan. */
 const CURSOR_TTL_SECONDS = 86_400;
+/** An orphan a week of ticks did not retire is left to the deployment's judgement. */
+const ABANDONED_GRANT_TTL_SECONDS = 7 * 86_400;
 /** Matches the cron route's `maxDuration`: an overlapping tick is refused for its whole window. */
 const RUN_LOCK_TTL_SECONDS = 300;
 
@@ -168,6 +199,17 @@ function logItemError(
 
 const storedCursorSchema = z.object({ createdAt: z.string(), id: z.uuid() });
 
+const abandonedGrantEntrySchema = z
+  .object({
+    grantId: z.uuid().nullable(),
+    idempotencyKey: z.string().min(1).max(255),
+    userId: z.string().min(1).max(255),
+    scopes: z.array(z.string().min(1)).min(1),
+    org: z.uuid().nullable(),
+    platform: z.enum(['github', 'bitbucket_workspace', 'bitbucket_code_review', 'gitlab']),
+  })
+  .strict();
+
 function parseCursor(raw: string): GitForgeBackfillCursor | null {
   try {
     const parsed = storedCursorSchema.safeParse(JSON.parse(raw));
@@ -198,6 +240,51 @@ const redisCursorStore: GitForgeBackfillCursorStore = {
       else await redis.set(key, JSON.stringify(cursor), { ex: CURSOR_TTL_SECONDS });
     } catch {
       // A cursor is an optimization, never the only record of progress.
+    }
+  },
+};
+
+/**
+ * The deployment's orphan-grant retry queue: a hash field per deterministic migration key, so a
+ * recorded grant is retried until UTS confirms it ended. Every command fails open, because a
+ * retirement that cannot be queued must never abort the tick.
+ */
+const redisAbandonedGrantStore: GitForgeAbandonedGrantStore = {
+  async list() {
+    try {
+      const redis = await getDeferredRedisClient();
+      const raw = await redis.hgetall(ABANDONED_GRANTS_KEY);
+      if (!raw) return [];
+      const entries: GitForgeAbandonedGrantEntry[] = [];
+      for (const value of Object.values(raw)) {
+        const parsed = abandonedGrantEntrySchema.safeParse(
+          typeof value === 'string' ? JSON.parse(value) : value
+        );
+        if (parsed.success) entries.push(parsed.data);
+      }
+      return entries;
+    } catch {
+      // No cache (or an outage): nothing to retry this tick.
+      return [];
+    }
+  },
+  async record(entry) {
+    try {
+      const redis = await getDeferredRedisClient();
+      await redis.hset(ABANDONED_GRANTS_KEY, {
+        [entry.idempotencyKey]: JSON.stringify(entry),
+      });
+      await redis.expire(ABANDONED_GRANTS_KEY, ABANDONED_GRANT_TTL_SECONDS);
+    } catch {
+      // The structured failure line the caller already wrote stays the record.
+    }
+  },
+  async remove(idempotencyKey) {
+    try {
+      const redis = await getDeferredRedisClient();
+      await redis.hdel(ABANDONED_GRANTS_KEY, idempotencyKey);
+    } catch {
+      // A later tick retries the same key; the retirement is idempotent.
     }
   },
 };
@@ -246,52 +333,82 @@ function afterCursor(
 }
 
 /**
- * Moves the platform's cursor past every fetched row, including rows that deferred or failed, so a
- * permanently un-enrollable row never starves the rows behind it. A batch shorter than the limit
- * is the end of the pass: the cursor clears, and the next tick revisits the deferred rows.
+ * Checkpoints the platform's pass position at the exact last row this tick attempted. A tick that
+ * ran out of its slice keeps the row it never reached for the next tick; one that attempted the
+ * whole batch and still got a short page reached the true end of the pass and clears the cursor,
+ * so the next tick revisits the rows that deferred.
  */
-async function advanceCursor(input: {
+async function checkpointCursor(input: {
   store: GitForgeBackfillCursorStore;
   platform: GitForgeBackfillPlatform;
-  rows: readonly { createdAt: string; id: string }[];
-  batchSize: number;
   previous: GitForgeBackfillCursor | null;
+  attemptedCount: number;
+  fetchedCount: number;
+  batchSize: number;
+  lastAttempted: GitForgeBackfillCursor | null;
 }): Promise<void> {
-  const last = input.rows.at(-1);
+  if (input.attemptedCount === 0) return;
   const next =
-    input.rows.length < input.batchSize || last === undefined
+    input.attemptedCount === input.fetchedCount && input.fetchedCount < input.batchSize
       ? null
-      : { createdAt: last.createdAt, id: last.id };
-  if (next === null && input.previous === null) return;
+      : input.lastAttempted;
+  if (next === null) {
+    if (input.previous === null) return;
+    await input.store.write(input.platform, null);
+    return;
+  }
   await input.store.write(input.platform, next);
+}
+
+/** The retirement body of an orphan-grant entry: the exact grant, or the key that names it. */
+function abandonedGrantRevokeInput(entry: GitForgeAbandonedGrantEntry) {
+  return entry.grantId === null
+    ? {
+        idempotencyKey: entry.idempotencyKey,
+        userId: entry.userId,
+        scopes: entry.scopes,
+        org: entry.org,
+      }
+    : { grantId: entry.grantId, userId: entry.userId };
+}
+
+/** Ends one queued grant, answering whether UTS confirmed it is gone. */
+async function revokeAbandonedGrant(entry: GitForgeAbandonedGrantEntry): Promise<boolean> {
+  try {
+    return (await revokeMigratedGitForgeGrant(abandonedGrantRevokeInput(entry))).kind === 'revoked';
+  } catch {
+    return false;
+  }
 }
 
 /**
  * Retires a grant the audited migration minted but the connection never bound (a lost race or a
- * failure before commit). A retirement that UTS does not confirm is one structured line; it never
- * aborts the batch.
+ * failure before commit). A retirement UTS does not confirm is queued for the next tick, so an
+ * orphan never stays live just because this tick's call failed.
  */
-async function retireAbandonedMigrationGrant(input: {
-  platform: GitForgeBackfillPlatform;
-  grantId: string;
-  userId: string;
-}): Promise<void> {
-  let revoked = false;
-  try {
-    revoked =
-      (await revokeMigratedGitForgeGrant({ grantId: input.grantId, userId: input.userId })).kind ===
-      'revoked';
-  } catch {
-    revoked = false;
-  }
-  if (revoked) return;
+async function retireAbandonedMigrationGrant(
+  entry: GitForgeAbandonedGrantEntry,
+  store: GitForgeAbandonedGrantStore
+): Promise<void> {
+  if (await revokeAbandonedGrant(entry)) return;
   console.error(
     JSON.stringify({
       event: 'forge_grant_backfill.orphan_revoke_failed',
-      platform: input.platform,
-      grantId: input.grantId,
+      platform: entry.platform,
+      grantId: entry.grantId,
     })
   );
+  await store.record(entry);
+}
+
+/**
+ * Retries every orphan an earlier tick could not retire. The drain runs before this tick mints
+ * anything, so a live orphan is ended even when the connection is no longer selected.
+ */
+async function drainAbandonedGrants(store: GitForgeAbandonedGrantStore): Promise<void> {
+  for (const entry of await store.list()) {
+    if (await revokeAbandonedGrant(entry)) await store.remove(entry.idempotencyKey);
+  }
 }
 
 /**
@@ -328,14 +445,21 @@ async function resolveOrganizationSubject(input: {
 
 type ActiveCredential = {
   authorizedByUserId: string | null;
-  updatedAt: string | null;
+  /** The provider's own verification time: immutable for a credential, unlike `updated_at`. */
+  providerVerifiedAt: string | null;
   createdAt: string | null;
+  credentialId: string | null;
+  credentialVersion: number | null;
+  credentialTable: 'pat' | 'oauth' | null;
 };
 
 const NO_ACTIVE_CREDENTIAL: ActiveCredential = {
   authorizedByUserId: null,
-  updatedAt: null,
+  providerVerifiedAt: null,
   createdAt: null,
+  credentialId: null,
+  credentialVersion: null,
+  credentialTable: null,
 };
 
 /** The member and time a Bitbucket integration-level credential records, if it still exists. */
@@ -343,8 +467,10 @@ async function bitbucketCredential(integrationId: string): Promise<ActiveCredent
   const [credential] = await db
     .select({
       authorizedByUserId: platform_access_token_credentials.authorized_by_user_id,
-      updatedAt: platform_access_token_credentials.updated_at,
+      providerVerifiedAt: platform_access_token_credentials.provider_verified_at,
       createdAt: platform_access_token_credentials.created_at,
+      credentialId: platform_access_token_credentials.id,
+      credentialVersion: platform_access_token_credentials.credential_version,
     })
     .from(platform_access_token_credentials)
     .where(
@@ -354,7 +480,10 @@ async function bitbucketCredential(integrationId: string): Promise<ActiveCredent
       )
     )
     .limit(1);
-  return credential ?? NO_ACTIVE_CREDENTIAL;
+
+  return credential === undefined
+    ? NO_ACTIVE_CREDENTIAL
+    : { ...credential, credentialTable: 'pat' };
 }
 
 /**
@@ -372,8 +501,9 @@ async function gitlabActiveCredential(
     const [oauth] = await db
       .select({
         authorizedByUserId: platform_oauth_credentials.authorized_by_user_id,
-        updatedAt: platform_oauth_credentials.updated_at,
         createdAt: platform_oauth_credentials.created_at,
+        credentialId: platform_oauth_credentials.id,
+        credentialVersion: platform_oauth_credentials.credential_version,
       })
       .from(platform_oauth_credentials)
       .where(
@@ -383,13 +513,15 @@ async function gitlabActiveCredential(
         )
       )
       .limit(1);
-    if (oauth) return oauth;
+    if (oauth) return { ...oauth, providerVerifiedAt: null, credentialTable: 'oauth' };
   }
   const [pat] = await db
     .select({
       authorizedByUserId: platform_access_token_credentials.authorized_by_user_id,
-      updatedAt: platform_access_token_credentials.updated_at,
+      providerVerifiedAt: platform_access_token_credentials.provider_verified_at,
       createdAt: platform_access_token_credentials.created_at,
+      credentialId: platform_access_token_credentials.id,
+      credentialVersion: platform_access_token_credentials.credential_version,
     })
     .from(platform_access_token_credentials)
     .where(
@@ -400,7 +532,7 @@ async function gitlabActiveCredential(
       )
     )
     .limit(1);
-  return pat ?? NO_ACTIVE_CREDENTIAL;
+  return pat === undefined ? NO_ACTIVE_CREDENTIAL : { ...pat, credentialTable: 'pat' };
 }
 
 /** A row needs a GitHub grant when it is the live standard identity and no grant is bound. */
@@ -438,13 +570,14 @@ async function runGithubBackfill(input: {
   deadlineAt: number;
   cursor: GitForgeBackfillCursor | null;
   cursorStore: GitForgeBackfillCursorStore;
+  abandonedGrantStore: GitForgeAbandonedGrantStore;
 }): Promise<GitForgeBackfillCounts> {
   const counts = zeroCounts();
   const rows = await db
     .select({
       id: user_github_app_tokens.id,
       createdAt: user_github_app_tokens.created_at,
-      updatedAt: user_github_app_tokens.updated_at,
+      credentialVersion: user_github_app_tokens.credential_version,
       kiloUserId: user_github_app_tokens.kilo_user_id,
       connectionGeneration: user_github_app_tokens.connection_generation,
     })
@@ -458,11 +591,16 @@ async function runGithubBackfill(input: {
     .orderBy(user_github_app_tokens.created_at, user_github_app_tokens.id)
     .limit(input.batchSize);
 
+  let lastAttempted: GitForgeBackfillCursor | null = null;
+  let attemptedCount = 0;
   for (const row of rows) {
-    if (Date.now() >= input.deadlineAt) {
-      counts.deferred += 1;
-      continue;
-    }
+    if (Date.now() >= input.deadlineAt) break;
+    attemptedCount += 1;
+    lastAttempted = { createdAt: row.createdAt, id: row.id };
+    // Both are immutable: a token refresh or a config patch advances `updated_at`, and the
+    // migration's audit must name when the connection's credential was authorized.
+    const authorizedAt = new Date(row.createdAt).toISOString();
+    const idempotencyKey = `github:${row.id}:v${row.credentialVersion}`;
     let abandonedGrantId: string | null = null;
     try {
       const connection = await gitForgeUtsConnection();
@@ -470,33 +608,13 @@ async function runGithubBackfill(input: {
         counts.failed += 1;
         continue;
       }
-      let generation: string;
-      const existingGeneration = row.connectionGeneration;
-      if (existingGeneration === null) {
-        generation = randomUUID();
-        const [fenced] = await db
-          .update(user_github_app_tokens)
-          .set({ connection_generation: generation })
-          .where(
-            and(
-              eq(user_github_app_tokens.id, row.id),
-              isNull(user_github_app_tokens.revoked_at),
-              isNull(user_github_app_tokens.connection_generation)
-            )
-          )
-          .returning({ id: user_github_app_tokens.id });
-        if (!fenced) {
-          counts.deferred += 1;
-          continue;
-        }
-      } else {
-        generation = existingGeneration;
-      }
-
+      // The exact same key on every tick: a replay reuses the audited grant UTS already wrote,
+      // so a deferred row never mints a second one.
       const created = await migrateGitForgeGrant({
         userId: row.kiloUserId,
         scopes: [GITHUB_USER_TOKEN_SCOPE],
-        authorizedAt: new Date(row.updatedAt ?? row.createdAt).toISOString(),
+        authorizedAt,
+        idempotencyKey,
       });
       if (created.kind === 'subject_revoked') {
         counts.deferred += 1;
@@ -504,13 +622,61 @@ async function runGithubBackfill(input: {
       }
       if (created.kind !== 'created') {
         counts.failed += 1;
+        // An ambiguous timeout may have committed: the deterministic key retires or reuses it.
+        if (created.kind === 'unavailable') {
+          await input.abandonedGrantStore.record({
+            grantId: null,
+            idempotencyKey,
+            userId: row.kiloUserId,
+            scopes: [GITHUB_USER_TOKEN_SCOPE],
+            org: null,
+            platform: 'github',
+          });
+        }
         continue;
       }
       abandonedGrantId = created.grantId;
 
       const stored = await db.transaction(async tx => {
+        let generation = row.connectionGeneration;
+        if (generation === null) {
+          const [fenced] = await tx
+            .update(user_github_app_tokens)
+            .set({ connection_generation: randomUUID() })
+            .where(
+              and(
+                eq(user_github_app_tokens.id, row.id),
+                isNull(user_github_app_tokens.revoked_at),
+                isNull(user_github_app_tokens.connection_generation)
+              )
+            )
+            .returning({ generation: user_github_app_tokens.connection_generation });
+          const fencedGeneration = fenced?.generation;
+          if (fencedGeneration === undefined || fencedGeneration === null) {
+            // Another writer set it first: bind that exact generation, never a stale guess.
+            const [current] = await tx
+              .select({ generation: user_github_app_tokens.connection_generation })
+              .from(user_github_app_tokens)
+              .where(
+                and(
+                  eq(user_github_app_tokens.id, row.id),
+                  isNull(user_github_app_tokens.revoked_at),
+                  isNotNull(user_github_app_tokens.connection_generation)
+                )
+              )
+              .limit(1);
+            const currentGeneration = current?.generation;
+            if (currentGeneration === undefined || currentGeneration === null) return false;
+            generation = currentGeneration;
+          } else {
+            generation = fencedGeneration;
+          }
+        }
         const [current] = await tx
-          .select({ id: user_github_app_tokens.id })
+          .select({
+            id: user_github_app_tokens.id,
+            generation: user_github_app_tokens.connection_generation,
+          })
           .from(user_github_app_tokens)
           .where(
             and(
@@ -549,33 +715,48 @@ async function runGithubBackfill(input: {
         abandonedGrantId = null;
       } else {
         counts.deferred += 1;
-        await retireAbandonedMigrationGrant({
-          platform: 'github',
-          grantId: created.grantId,
-          userId: row.kiloUserId,
-        });
+        await retireAbandonedMigrationGrant(
+          {
+            grantId: created.grantId,
+            idempotencyKey,
+            userId: row.kiloUserId,
+            scopes: [GITHUB_USER_TOKEN_SCOPE],
+            org: null,
+            platform: 'github',
+          },
+          input.abandonedGrantStore
+        );
         abandonedGrantId = null;
       }
     } catch (error) {
       counts.failed += 1;
       logItemError('github', row.id, error);
       if (abandonedGrantId !== null) {
-        await retireAbandonedMigrationGrant({
-          platform: 'github',
-          grantId: abandonedGrantId,
-          userId: row.kiloUserId,
-        });
+        await retireAbandonedMigrationGrant(
+          {
+            grantId: abandonedGrantId,
+            idempotencyKey,
+            userId: row.kiloUserId,
+            scopes: [GITHUB_USER_TOKEN_SCOPE],
+            org: null,
+            platform: 'github',
+          },
+          input.abandonedGrantStore
+        );
         abandonedGrantId = null;
       }
     }
   }
 
-  await advanceCursor({
+  counts.deferred += Math.max(0, rows.length - attemptedCount);
+  await checkpointCursor({
     store: input.cursorStore,
     platform: 'github',
-    rows,
-    batchSize: input.batchSize,
     previous: input.cursor,
+    attemptedCount,
+    fetchedCount: rows.length,
+    batchSize: input.batchSize,
+    lastAttempted,
   });
 
   const [pending] = await db
@@ -608,6 +789,7 @@ async function runBitbucketWorkspaceBackfill(input: {
   deadlineAt: number;
   cursor: GitForgeBackfillCursor | null;
   cursorStore: GitForgeBackfillCursorStore;
+  abandonedGrantStore: GitForgeAbandonedGrantStore;
 }): Promise<GitForgeBackfillCounts> {
   const counts = zeroCounts();
   const rows = await db
@@ -627,13 +809,15 @@ async function runBitbucketWorkspaceBackfill(input: {
     .orderBy(platform_integrations.created_at, platform_integrations.id)
     .limit(input.batchSize);
 
+  let lastAttempted: GitForgeBackfillCursor | null = null;
+  let attemptedCount = 0;
   for (const row of rows) {
-    if (Date.now() >= input.deadlineAt) {
-      counts.deferred += 1;
-      continue;
-    }
+    if (Date.now() >= input.deadlineAt) break;
+    attemptedCount += 1;
+    lastAttempted = { createdAt: row.createdAt, id: row.id };
     let abandonedGrantId: string | null = null;
     let subjectUserId: string | null = null;
+    let idempotencyKey: string | null = null;
     try {
       const organizationId = row.organizationId;
       if (organizationId === null) {
@@ -641,6 +825,16 @@ async function runBitbucketWorkspaceBackfill(input: {
         continue;
       }
       const credential = await bitbucketCredential(row.id);
+      // The credential's own verification time and creation time are immutable: the
+      // connection's `updated_at` advances on every unrelated write.
+      const authorizedAt = new Date(
+        credential.providerVerifiedAt ?? credential.createdAt ?? row.createdAt
+      ).toISOString();
+      const key =
+        credential.credentialId === null || credential.credentialVersion === null
+          ? `bitbucket-workspace:${row.id}:integration`
+          : `bitbucket-workspace:${row.id}:${credential.credentialId}:v${credential.credentialVersion}`;
+      idempotencyKey = key;
       subjectUserId = await resolveOrganizationSubject({
         organizationId,
         candidates: [credential.authorizedByUserId, row.createdByUserId],
@@ -650,15 +844,13 @@ async function runBitbucketWorkspaceBackfill(input: {
         continue;
       }
       const subject = subjectUserId;
-      const authorizedAt = new Date(
-        credential.updatedAt ?? credential.createdAt ?? row.createdAt
-      ).toISOString();
 
       const created = await migrateGitForgeGrant({
         userId: subject,
         scopes: [BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE],
         org: organizationId,
         authorizedAt,
+        idempotencyKey: key,
       });
       if (created.kind === 'subject_revoked') {
         counts.deferred += 1;
@@ -666,6 +858,16 @@ async function runBitbucketWorkspaceBackfill(input: {
       }
       if (created.kind !== 'created') {
         counts.failed += 1;
+        if (created.kind === 'unavailable') {
+          await input.abandonedGrantStore.record({
+            grantId: null,
+            idempotencyKey: key,
+            userId: subject,
+            scopes: [BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE],
+            org: organizationId,
+            platform: 'bitbucket_workspace',
+          });
+        }
         continue;
       }
       abandonedGrantId = created.grantId;
@@ -704,33 +906,48 @@ async function runBitbucketWorkspaceBackfill(input: {
         abandonedGrantId = null;
       } else {
         counts.deferred += 1;
-        await retireAbandonedMigrationGrant({
-          platform: 'bitbucket_workspace',
-          grantId: created.grantId,
-          userId: subject,
-        });
+        await retireAbandonedMigrationGrant(
+          {
+            grantId: created.grantId,
+            idempotencyKey: key,
+            userId: subject,
+            scopes: [BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE],
+            org: organizationId,
+            platform: 'bitbucket_workspace',
+          },
+          input.abandonedGrantStore
+        );
         abandonedGrantId = null;
       }
     } catch (error) {
       counts.failed += 1;
       logItemError('bitbucket_workspace', row.id, error);
-      if (abandonedGrantId !== null && subjectUserId !== null) {
-        await retireAbandonedMigrationGrant({
-          platform: 'bitbucket_workspace',
-          grantId: abandonedGrantId,
-          userId: subjectUserId,
-        });
+      if (abandonedGrantId !== null && subjectUserId !== null && idempotencyKey !== null) {
+        await retireAbandonedMigrationGrant(
+          {
+            grantId: abandonedGrantId,
+            idempotencyKey,
+            userId: subjectUserId,
+            scopes: [BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE],
+            org: row.organizationId,
+            platform: 'bitbucket_workspace',
+          },
+          input.abandonedGrantStore
+        );
         abandonedGrantId = null;
       }
     }
   }
 
-  await advanceCursor({
+  counts.deferred += Math.max(0, rows.length - attemptedCount);
+  await checkpointCursor({
     store: input.cursorStore,
     platform: 'bitbucket_workspace',
-    rows,
-    batchSize: input.batchSize,
     previous: input.cursor,
+    attemptedCount,
+    fetchedCount: rows.length,
+    batchSize: input.batchSize,
+    lastAttempted,
   });
 
   const [pending] = await db
@@ -773,7 +990,6 @@ function bitbucketCodeReviewConfigs(cursor: GitForgeBackfillCursor | null = null
     .select({
       configId: agent_configs.id,
       configCreatedAt: agent_configs.created_at,
-      configUpdatedAt: agent_configs.updated_at,
       configCreatedBy: agent_configs.created_by,
       organizationId: agent_configs.owned_by_organization_id,
       integrationId: platform_integrations.id,
@@ -802,19 +1018,22 @@ async function runBitbucketCodeReviewBackfill(input: {
   deadlineAt: number;
   cursor: GitForgeBackfillCursor | null;
   cursorStore: GitForgeBackfillCursorStore;
+  abandonedGrantStore: GitForgeAbandonedGrantStore;
 }): Promise<GitForgeBackfillCounts> {
   const counts = zeroCounts();
   const rows = await bitbucketCodeReviewConfigs(input.cursor)
     .orderBy(agent_configs.created_at, agent_configs.id)
     .limit(input.batchSize);
 
+  let lastAttempted: GitForgeBackfillCursor | null = null;
+  let attemptedCount = 0;
   for (const row of rows) {
-    if (Date.now() >= input.deadlineAt) {
-      counts.deferred += 1;
-      continue;
-    }
+    if (Date.now() >= input.deadlineAt) break;
+    attemptedCount += 1;
+    lastAttempted = { createdAt: row.configCreatedAt, id: row.configId };
     let abandonedGrantId: string | null = null;
     let subjectUserId: string | null = null;
+    const idempotencyKey = `bitbucket-code-review:${row.configId}:${row.integrationId}`;
     try {
       const organizationId = row.organizationId;
       if (organizationId === null || row.workspaceUuid === null) {
@@ -836,7 +1055,9 @@ async function runBitbucketCodeReviewBackfill(input: {
         continue;
       }
       const subject = subjectUserId;
-      const authorizedAt = new Date(row.configUpdatedAt ?? row.configCreatedAt).toISOString();
+      // The config's creation time is immutable; a settings save or a toggle advances
+      // `updated_at`, which must never become the migration's audit time.
+      const authorizedAt = new Date(row.configCreatedAt).toISOString();
       const workspaceUuid = row.workspaceUuid;
 
       const created = await migrateGitForgeGrant({
@@ -844,6 +1065,7 @@ async function runBitbucketCodeReviewBackfill(input: {
         scopes: Object.values(BITBUCKET_CODE_REVIEW_SCOPES),
         org: organizationId,
         authorizedAt,
+        idempotencyKey,
       });
       if (created.kind === 'subject_revoked') {
         counts.deferred += 1;
@@ -851,15 +1073,26 @@ async function runBitbucketCodeReviewBackfill(input: {
       }
       if (created.kind !== 'created') {
         counts.failed += 1;
+        if (created.kind === 'unavailable') {
+          await input.abandonedGrantStore.record({
+            grantId: null,
+            idempotencyKey,
+            userId: subject,
+            scopes: Object.values(BITBUCKET_CODE_REVIEW_SCOPES),
+            org: organizationId,
+            platform: 'bitbucket_code_review',
+          });
+        }
         continue;
       }
       abandonedGrantId = created.grantId;
 
-      // The advisory lock serializes this commit with config saves and workspace reconnects; it
-      // is held only here, never across the UTS mint above.
+      // The lifecycle lock is the exact one `disableBitbucketCodeReviewerForIntegration` takes,
+      // so a disable serializes with this commit instead of racing it. It is held only here,
+      // never across the UTS mint above.
       const stored = await db.transaction(async tx => {
         await tx.execute(
-          sql`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-config:org:${organizationId}:bitbucket:code_review`}, 0))`
+          sql`SELECT pg_advisory_xact_lock(hashtextextended(${bitbucketCodeReviewerLifecycleLockKey(row.integrationId)}, 0))`
         );
         const [config] = await tx
           .select({ id: agent_configs.id })
@@ -867,12 +1100,13 @@ async function runBitbucketCodeReviewBackfill(input: {
           .where(
             and(
               eq(agent_configs.id, row.configId),
-              eq(agent_configs.is_enabled, true),
+              eq(agent_configs.owned_by_organization_id, organizationId),
+              eq(agent_configs.agent_type, 'code_review'),
               eq(agent_configs.platform, 'bitbucket'),
-              eq(agent_configs.owned_by_organization_id, organizationId)
+              eq(agent_configs.is_enabled, true)
             )
           )
-          .limit(1);
+          .for('update');
         if (!config) return false;
         const [integration] = await tx
           .select({ workspaceUuid: platform_integrations.platform_account_id })
@@ -908,33 +1142,48 @@ async function runBitbucketCodeReviewBackfill(input: {
         abandonedGrantId = null;
       } else {
         counts.deferred += 1;
-        await retireAbandonedMigrationGrant({
-          platform: 'bitbucket_code_review',
-          grantId: created.grantId,
-          userId: subject,
-        });
+        await retireAbandonedMigrationGrant(
+          {
+            grantId: created.grantId,
+            idempotencyKey,
+            userId: subject,
+            scopes: Object.values(BITBUCKET_CODE_REVIEW_SCOPES),
+            org: organizationId,
+            platform: 'bitbucket_code_review',
+          },
+          input.abandonedGrantStore
+        );
         abandonedGrantId = null;
       }
     } catch (error) {
       counts.failed += 1;
       logItemError('bitbucket_code_review', row.integrationId, error);
       if (abandonedGrantId !== null && subjectUserId !== null) {
-        await retireAbandonedMigrationGrant({
-          platform: 'bitbucket_code_review',
-          grantId: abandonedGrantId,
-          userId: subjectUserId,
-        });
+        await retireAbandonedMigrationGrant(
+          {
+            grantId: abandonedGrantId,
+            idempotencyKey,
+            userId: subjectUserId,
+            scopes: Object.values(BITBUCKET_CODE_REVIEW_SCOPES),
+            org: row.organizationId,
+            platform: 'bitbucket_code_review',
+          },
+          input.abandonedGrantStore
+        );
         abandonedGrantId = null;
       }
     }
   }
 
-  await advanceCursor({
+  counts.deferred += Math.max(0, rows.length - attemptedCount);
+  await checkpointCursor({
     store: input.cursorStore,
     platform: 'bitbucket_code_review',
-    rows: rows.map(row => ({ createdAt: row.configCreatedAt, id: row.configId })),
-    batchSize: input.batchSize,
     previous: input.cursor,
+    attemptedCount,
+    fetchedCount: rows.length,
+    batchSize: input.batchSize,
+    lastAttempted,
   });
 
   const [pending] = await db
@@ -987,7 +1236,6 @@ function gitlabConfigs(cursor: GitForgeBackfillCursor | null = null) {
       integrationType: platform_integrations.integration_type,
       integrationCreatedByUserId: platform_integrations.created_by_user_id,
       integrationCreatedAt: platform_integrations.created_at,
-      integrationUpdatedAt: platform_integrations.updated_at,
       integrationId: platform_integrations.id,
     })
     .from(agent_configs)
@@ -1001,14 +1249,16 @@ function gitlabConfigs(cursor: GitForgeBackfillCursor | null = null) {
  * Enrols the selected projects of every enabled GitLab Code Reviewer through the shared
  * enrolment: the migration mint replaces the browser consent, and the binding (project
  * credential digests included) lands in the integration's metadata exactly as a save writes it.
- * The run's deadline is one abort signal for the whole batch, and a concurrent binding always
- * wins: the enrolment refuses over it and the minted grant is retired.
+ * The run's deadline is one abort signal for the whole batch, the enrolment is fenced on the
+ * exact connection this tick read, and a concurrent binding always wins: the enrolment refuses
+ * over it and the minted grant is retired.
  */
 async function runGitLabBackfill(input: {
   batchSize: number;
   deadlineAt: number;
   cursor: GitForgeBackfillCursor | null;
   cursorStore: GitForgeBackfillCursorStore;
+  abandonedGrantStore: GitForgeAbandonedGrantStore;
 }): Promise<GitForgeBackfillCounts> {
   const counts = zeroCounts();
   const rows = await gitlabConfigs(input.cursor)
@@ -1018,17 +1268,27 @@ async function runGitLabBackfill(input: {
     ? AbortSignal.timeout(Math.max(1, input.deadlineAt - Date.now()))
     : undefined;
 
+  let lastAttempted: GitForgeBackfillCursor | null = null;
+  let attemptedCount = 0;
   for (const row of rows) {
-    if (Date.now() >= input.deadlineAt) {
-      counts.deferred += 1;
-      continue;
-    }
+    if (Date.now() >= input.deadlineAt) break;
+    attemptedCount += 1;
+    lastAttempted = { createdAt: row.configCreatedAt, id: row.configId };
     try {
       const personalUserId = row.ownerUserId;
       const organizationId = row.ownerOrganizationId;
       let owner: { type: 'user'; id: string } | { type: 'org'; id: string };
       let subjectUserId: string;
       const credential = await gitlabActiveCredential(row.integrationId, row.integrationType);
+      if (
+        credential.credentialTable === null ||
+        credential.credentialId === null ||
+        credential.credentialVersion === null
+      ) {
+        // No primary credential to fence on: the enrolment would have nothing to bind under.
+        counts.deferred += 1;
+        continue;
+      }
       if (personalUserId !== null) {
         owner = { type: 'user', id: personalUserId };
         subjectUserId = personalUserId;
@@ -1047,19 +1307,29 @@ async function runGitLabBackfill(input: {
         counts.deferred += 1;
         continue;
       }
+      // The credential's own verification and creation times are immutable; the connection's
+      // `updated_at` advances on unrelated writes such as a token refresh.
       const authorizedAt = new Date(
-        credential.updatedAt ??
-          credential.createdAt ??
-          row.integrationUpdatedAt ??
-          row.integrationCreatedAt
+        credential.providerVerifiedAt ?? credential.createdAt ?? row.integrationCreatedAt
       ).toISOString();
+      const idempotencyKey = `gitlab:${row.integrationId}:${credential.credentialTable}:${credential.credentialId}:v${credential.credentialVersion}`;
+      const expectedConnection = {
+        integrationId: row.integrationId,
+        credentialTable: credential.credentialTable,
+        credentialId: credential.credentialId,
+        credentialVersion: credential.credentialVersion,
+        allowTombstone: false,
+      };
+      const entry = (grantId: string | null, scopes: readonly string[], org: string | null) => ({
+        grantId,
+        idempotencyKey,
+        userId: subjectUserId,
+        scopes: [...scopes],
+        org,
+        platform: 'gitlab' as const,
+      });
 
-      // Enrolment reports only through its return value when the config has nothing to bind, so
-      // the mint callback records whether this run actually enrolled the connection.
-      let minted = false;
-      let abandoned = false;
-      let subjectRevoked = false;
-      await enrollSelectedGitLabProjects(
+      const outcome = await enrollSelectedGitLabProjects(
         owner,
         subjectUserId,
         undefined,
@@ -1069,27 +1339,33 @@ async function runGitLabBackfill(input: {
             userId: subjectUserId,
             scopes: request.scopes,
             authorizedAt,
+            idempotencyKey,
             ...(request.org === undefined ? {} : { org: request.org }),
           });
-          subjectRevoked = created.kind === 'subject_revoked';
-          minted = created.kind === 'created';
+          if (created.kind === 'unavailable') {
+            // The ambiguous timeout may have committed: the deterministic key retires or reuses
+            // that exact grant on the next tick.
+            await input.abandonedGrantStore.record(
+              entry(null, request.scopes, request.org ?? null)
+            );
+          }
           return created;
         },
         {
-          requireUnenrolled: true,
+          expectedConnection,
           signal,
+          throwOnEnrollmentFailure: false,
           onAbandonedGrant: async grantId => {
-            abandoned = true;
-            await retireAbandonedMigrationGrant({
-              platform: 'gitlab',
-              grantId,
-              userId: subjectUserId,
-            });
+            await retireAbandonedMigrationGrant(
+              entry(grantId, [GITLAB_CREDENTIALS_READ_SCOPE], organizationId),
+              input.abandonedGrantStore
+            );
           },
         }
       );
-      if (signal?.aborted || subjectRevoked || abandoned) counts.deferred += 1;
-      else if (minted) counts.enrolled += 1;
+      // The exact transaction outcome decides the counter: never a guess from the signal.
+      if (outcome === 'enrolled') counts.enrolled += 1;
+      else if (outcome === 'denied' || outcome === 'unavailable') counts.failed += 1;
       else counts.deferred += 1;
     } catch (error) {
       counts.failed += 1;
@@ -1097,12 +1373,15 @@ async function runGitLabBackfill(input: {
     }
   }
 
-  await advanceCursor({
+  counts.deferred += Math.max(0, rows.length - attemptedCount);
+  await checkpointCursor({
     store: input.cursorStore,
     platform: 'gitlab',
-    rows: rows.map(row => ({ createdAt: row.configCreatedAt, id: row.configId })),
-    batchSize: input.batchSize,
     previous: input.cursor,
+    attemptedCount,
+    fetchedCount: rows.length,
+    batchSize: input.batchSize,
+    lastAttempted,
   });
 
   const [pending] = await db
@@ -1118,8 +1397,9 @@ async function runGitLabBackfill(input: {
  * One checkpointed pass of the `git-forge` cutover: every forge connection that predates the
  * grant gains the same grant a fresh connect gets, through the audited server-side migration
  * mint. Each item is isolated, so one customer's refusal or a transient UTS failure never stops
- * the batch, no item starts after `deadlineAt`, and each platform resumes from its own persisted
- * cursor so a permanently un-enrollable row cannot starve the rest.
+ * the batch, no item starts after its platform's fair slice of `deadlineAt` ends, and each
+ * platform resumes from its own persisted cursor so a permanently un-enrollable row cannot
+ * starve the rest.
  */
 export async function runGitForgeGrantsBackfill(
   options: {
@@ -1135,6 +1415,7 @@ export async function runGitForgeGrantsBackfill(
 
   try {
     const cursorStore = dependencies.cursorStore ?? redisCursorStore;
+    const abandonedGrantStore = dependencies.abandonedGrantStore ?? redisAbandonedGrantStore;
     const batchSizes = {
       github: options.batchSizes?.github ?? DEFAULT_BATCH_SIZES.github,
       bitbucketWorkspace:
@@ -1144,30 +1425,50 @@ export async function runGitForgeGrantsBackfill(
       gitlab: options.batchSizes?.gitlab ?? DEFAULT_BATCH_SIZES.gitlab,
     };
 
+    // Orphans an earlier tick could not retire go first, so this tick never mints behind them.
+    await drainAbandonedGrants(abandonedGrantStore);
+
+    // Each platform gets a fair slice of what is left, so GitHub's large batch can never starve
+    // Bitbucket or GitLab of the same window.
+    let remainingPlatforms = 4;
+    const nextPlatformDeadline = (): number => {
+      if (!Number.isFinite(deadlineAt)) return Number.POSITIVE_INFINITY;
+      const sliceMs = Math.max(
+        0,
+        Math.floor((deadlineAt - Date.now()) / Math.max(1, remainingPlatforms))
+      );
+      remainingPlatforms -= 1;
+      return Date.now() + sliceMs;
+    };
+
     return {
       github: await runGithubBackfill({
         batchSize: batchSizes.github,
-        deadlineAt,
+        deadlineAt: nextPlatformDeadline(),
         cursor: await cursorStore.read('github'),
         cursorStore,
+        abandonedGrantStore,
       }),
       bitbucketWorkspace: await runBitbucketWorkspaceBackfill({
         batchSize: batchSizes.bitbucketWorkspace,
-        deadlineAt,
+        deadlineAt: nextPlatformDeadline(),
         cursor: await cursorStore.read('bitbucket_workspace'),
         cursorStore,
+        abandonedGrantStore,
       }),
       bitbucketCodeReview: await runBitbucketCodeReviewBackfill({
         batchSize: batchSizes.bitbucketCodeReview,
-        deadlineAt,
+        deadlineAt: nextPlatformDeadline(),
         cursor: await cursorStore.read('bitbucket_code_review'),
         cursorStore,
+        abandonedGrantStore,
       }),
       gitlab: await runGitLabBackfill({
         batchSize: batchSizes.gitlab,
-        deadlineAt,
+        deadlineAt: nextPlatformDeadline(),
         cursor: await cursorStore.read('gitlab'),
         cursorStore,
+        abandonedGrantStore,
       }),
     };
   } finally {

@@ -3,6 +3,7 @@ import {
   agent_configs,
   platform_access_token_credentials,
   platform_integrations,
+  platform_oauth_credentials,
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -67,6 +68,17 @@ async function selectedProject() {
       metadata: { gitlab_instance_url: providerBase },
     })
     .returning({ id: platform_integrations.id });
+  // The connection's active primary credential: the fence every repair and backfill reads.
+  const [oauth] = await db
+    .insert(platform_oauth_credentials)
+    .values({
+      platform_integration_id: integration.id,
+      provider_subject_id: '98',
+      provider_subject_login: 'octocat',
+      access_token_encrypted: 'synthetic-oauth-envelope',
+      credential_version: 1,
+    })
+    .returning({ id: platform_oauth_credentials.id });
   const [credential] = await db
     .insert(platform_access_token_credentials)
     .values({
@@ -83,7 +95,31 @@ async function selectedProject() {
       },
     })
     .returning({ id: platform_access_token_credentials.id });
-  return { owner, configId: config.id, integrationId: integration.id, credentialId: credential.id };
+  return {
+    owner,
+    configId: config.id,
+    integrationId: integration.id,
+    credentialId: credential.id,
+    primaryCredentialId: oauth.id,
+  };
+}
+
+/** The exact connection a repair reads before enrolling: its live primary credential. */
+async function expectedRepair(integrationId: string) {
+  const [row] = await db
+    .select({
+      id: platform_oauth_credentials.id,
+      version: platform_oauth_credentials.credential_version,
+    })
+    .from(platform_oauth_credentials)
+    .where(eq(platform_oauth_credentials.platform_integration_id, integrationId));
+  return {
+    integrationId,
+    credentialTable: 'oauth' as const,
+    credentialId: row.id,
+    credentialVersion: row.version,
+    allowTombstone: true,
+  };
 }
 
 function binding(ownerId: string, configId: string, credentialId: string, grant: string) {
@@ -670,7 +706,7 @@ it('refuses a repair over an existing binding before minting', async () => {
     undefined,
     undefined,
     createGrant,
-    { requireUnenrolled: true }
+    { expectedConnection: await expectedRepair(integrationId) }
   );
 
   expect(result).toBe('already_enrolled');
@@ -704,7 +740,10 @@ it('abandons the minted grant when a concurrent save binds the connection first'
     undefined,
     undefined,
     createGrant,
-    { requireUnenrolled: true, onAbandonedGrant }
+    {
+      expectedConnection: await expectedRepair(integrationId),
+      onAbandonedGrant,
+    }
   );
 
   expect(result).toBe('connection_changed');
@@ -736,7 +775,10 @@ it('stops a backfill that ran out of time before minting or binding', async () =
     undefined,
     undefined,
     createGrant,
-    { requireUnenrolled: true, signal: controller.signal }
+    {
+      expectedConnection: await expectedRepair(integrationId),
+      signal: controller.signal,
+    }
   );
 
   expect(result).toBe('aborted');
@@ -771,12 +813,121 @@ it('abandons a minted grant when the budget ends before the first project', asyn
     undefined,
     undefined,
     createGrant,
-    { requireUnenrolled: true, signal: controller.signal, onAbandonedGrant }
+    {
+      expectedConnection: await expectedRepair(integrationId),
+      signal: controller.signal,
+      onAbandonedGrant,
+    }
   );
 
   expect(result).toBe('aborted');
   expect(prepare).not.toHaveBeenCalled();
   expect(onAbandonedGrant).toHaveBeenCalledTimes(1);
+  expect(onAbandonedGrant).toHaveBeenCalledWith(mintedGrantId);
+  const [row] = await db
+    .select({ metadata: platform_integrations.metadata })
+    .from(platform_integrations)
+    .where(eq(platform_integrations.id, integrationId));
+  expect(hasForgeGrantMetadataKey(row.metadata, 'uts_forge_grant')).toBe(false);
+});
+
+it('refuses enrolment when the primary credential rotated after the caller read it', async () => {
+  const { owner, integrationId, credentialId } = await selectedProject();
+  const expectedConnection = await expectedRepair(integrationId);
+  const mintedGrantId = randomUUID();
+  const createGrant = jest.fn(async () => ({ kind: 'created' as const, grantId: mintedGrantId }));
+  const onAbandonedGrant = jest.fn(async (_grantId: string) => {});
+
+  const result = await enrollGitLabForgeGrant(
+    owner,
+    owner.id,
+    async () => {
+      // A same-account reconnect lands during project preparation: the credential it rotated is
+      // the live one now, so the older connector's migration grant must never bind over it.
+      await db
+        .update(platform_oauth_credentials)
+        .set({ credential_version: 2 })
+        .where(eq(platform_oauth_credentials.platform_integration_id, integrationId));
+      return { token: syntheticToken, credentialId, credentialVersion: 3 };
+    },
+    undefined,
+    undefined,
+    createGrant,
+    { expectedConnection, onAbandonedGrant }
+  );
+
+  expect(result).toBe('connection_changed');
+  expect(onAbandonedGrant).toHaveBeenCalledWith(mintedGrantId);
+  const [row] = await db
+    .select({ metadata: platform_integrations.metadata })
+    .from(platform_integrations)
+    .where(eq(platform_integrations.id, integrationId));
+  expect(hasForgeGrantMetadataKey(row.metadata, 'uts_forge_grant')).toBe(false);
+});
+
+it('never overwrites a null tombstone without the interactive allowance', async () => {
+  const { owner, integrationId } = await selectedProject();
+  await db
+    .update(platform_integrations)
+    .set({ metadata: { gitlab_instance_url: providerBase, uts_forge_grant: null } })
+    .where(eq(platform_integrations.id, integrationId));
+  const createGrant = jest.fn(async () => ({ kind: 'created' as const, grantId }));
+  const prepare = jest.fn(async () => ({
+    token: syntheticToken,
+    credentialId: randomUUID(),
+    credentialVersion: 3,
+  }));
+
+  const result = await enrollGitLabForgeGrant(
+    owner,
+    owner.id,
+    prepare,
+    undefined,
+    undefined,
+    createGrant,
+    {
+      expectedConnection: {
+        ...(await expectedRepair(integrationId)),
+        allowTombstone: false,
+      },
+    }
+  );
+
+  expect(result).toBe('connection_changed');
+  expect(createGrant).not.toHaveBeenCalled();
+  expect(prepare).not.toHaveBeenCalled();
+  const [row] = await db
+    .select({ metadata: platform_integrations.metadata })
+    .from(platform_integrations)
+    .where(eq(platform_integrations.id, integrationId));
+  expect(row.metadata).toHaveProperty('uts_forge_grant', null);
+});
+
+it('abandons the minted grant when the run aborts after preparing projects', async () => {
+  const { owner, integrationId, credentialId } = await selectedProject();
+  const controller = new AbortController();
+  const mintedGrantId = randomUUID();
+  const createGrant = jest.fn(async () => ({ kind: 'created' as const, grantId: mintedGrantId }));
+  const onAbandonedGrant = jest.fn(async (_grantId: string) => {});
+
+  const result = await enrollGitLabForgeGrant(
+    owner,
+    owner.id,
+    async () => {
+      controller.abort();
+      return { token: syntheticToken, credentialId, credentialVersion: 3 };
+    },
+    undefined,
+    undefined,
+    createGrant,
+    {
+      expectedConnection: await expectedRepair(integrationId),
+      signal: controller.signal,
+      onAbandonedGrant,
+    }
+  );
+
+  expect(result).toBe('aborted');
   expect(onAbandonedGrant).toHaveBeenCalledWith(mintedGrantId);
   const [row] = await db
     .select({ metadata: platform_integrations.metadata })
@@ -807,7 +958,7 @@ it('replaces a retired binding tombstone for a repair', async () => {
     undefined,
     undefined,
     createGrant,
-    { requireUnenrolled: true }
+    { expectedConnection: await expectedRepair(integrationId) }
   );
 
   expect(result).toBe('enrolled');

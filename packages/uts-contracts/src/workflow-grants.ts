@@ -116,6 +116,11 @@ export const WorkflowGrantMigrateGitForgeRequestSchema = z.strictObject({
   org: z.uuid().nullable().optional(),
   /** When the connection's owner last authorized it; the grant dies with a later revocation. */
   authorized_at: z.iso.datetime(),
+  /**
+   * The backfill checkpoint's key for this connection: the grant id is derived from it, so a
+   * replay of the same request mints the same grant instead of a second one.
+   */
+  idempotency_key: z.string().min(1).max(255),
 });
 export type WorkflowGrantMigrateGitForgeRequest = z.infer<
   typeof WorkflowGrantMigrateGitForgeRequestSchema
@@ -123,11 +128,22 @@ export type WorkflowGrantMigrateGitForgeRequest = z.infer<
 
 export const WorkflowGrantMigrateGitForgeResponseSchema = z.strictObject({ grant_id: z.uuid() });
 
-/** The Web migration retirement request: the migration grant and the owner it was minted for. */
-export const WorkflowGrantMigrateGitForgeRevokeRequestSchema = z.strictObject({
-  grant_id: z.uuid(),
-  user_id: z.string().min(1).max(255),
-});
+/**
+ * The Web migration retirement request: the migration grant and the owner it was minted for, or
+ * the same connection fields the mint used, from which the server derives the grant id.
+ */
+export const WorkflowGrantMigrateGitForgeRevokeRequestSchema = z.union([
+  z.strictObject({
+    grant_id: z.uuid(),
+    user_id: z.string().min(1).max(255),
+  }),
+  z.strictObject({
+    idempotency_key: z.string().min(1).max(255),
+    user_id: z.string().min(1).max(255),
+    scopes: z.array(UtsScopeSchema).min(1).max(UTS_WORKFLOW_GRANT_MAX_SCOPES),
+    org: z.uuid().nullable().optional(),
+  }),
+]);
 export type WorkflowGrantMigrateGitForgeRevokeRequest = z.infer<
   typeof WorkflowGrantMigrateGitForgeRevokeRequestSchema
 >;

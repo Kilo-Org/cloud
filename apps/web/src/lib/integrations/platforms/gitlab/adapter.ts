@@ -2213,7 +2213,8 @@ function readGitLabRepositorySizeBytes(data: unknown): number | null {
 export async function fetchGitLabProjectAccessLevel(
   accessToken: string,
   projectPath: string,
-  instanceUrl: string = DEFAULT_GITLAB_URL
+  instanceUrl: string = DEFAULT_GITLAB_URL,
+  signal?: AbortSignal
 ): Promise<number | null> {
   const encodedPath = encodeURIComponent(projectPath);
 
@@ -2225,6 +2226,7 @@ export async function fetchGitLabProjectAccessLevel(
       headers: {
         Authorization: `Bearer ${accessToken}`,
       },
+      ...(signal === undefined ? {} : { signal }),
     }
   );
 
@@ -2511,7 +2513,8 @@ export async function createProjectAccessToken(
   expiresAt: string,
   scopes: string[] = ['api', 'self_rotate'],
   accessLevel: number = GITLAB_ACCESS_LEVELS.DEVELOPER,
-  instanceUrl: string = DEFAULT_GITLAB_URL
+  instanceUrl: string = DEFAULT_GITLAB_URL,
+  signal?: AbortSignal
 ): Promise<GitLabProjectAccessToken> {
   const encodedProjectId =
     typeof projectId === 'string' ? encodeURIComponent(projectId) : projectId;
@@ -2530,6 +2533,7 @@ export async function createProjectAccessToken(
         access_level: accessLevel,
         expires_at: expiresAt,
       }),
+      ...(signal === undefined ? {} : { signal }),
     }
   );
 
@@ -2596,7 +2600,8 @@ export async function createProjectAccessToken(
 export async function listProjectAccessTokens(
   accessToken: string,
   projectId: string | number,
-  instanceUrl: string = DEFAULT_GITLAB_URL
+  instanceUrl: string = DEFAULT_GITLAB_URL,
+  signal?: AbortSignal
 ): Promise<GitLabProjectAccessToken[]> {
   const encodedProjectId =
     typeof projectId === 'string' ? encodeURIComponent(projectId) : projectId;
@@ -2617,6 +2622,7 @@ export async function listProjectAccessTokens(
           headers: {
             Authorization: `Bearer ${accessToken}`,
           },
+          ...(signal === undefined ? {} : { signal }),
         },
         budget
       );
@@ -2742,7 +2748,8 @@ export async function rotateProjectAccessToken(
   projectId: string | number,
   tokenId: number,
   expiresAt: string,
-  instanceUrl: string = DEFAULT_GITLAB_URL
+  instanceUrl: string = DEFAULT_GITLAB_URL,
+  signal?: AbortSignal
 ): Promise<GitLabProjectAccessToken> {
   const encodedProjectId =
     typeof projectId === 'string' ? encodeURIComponent(projectId) : projectId;
@@ -2761,6 +2768,7 @@ export async function rotateProjectAccessToken(
       body: JSON.stringify({
         expires_at: expiresAt,
       }),
+      ...(signal === undefined ? {} : { signal }),
     }
   );
 
@@ -2896,9 +2904,10 @@ export async function findKiloProjectAccessToken(
   accessToken: string,
   projectId: string | number,
   tokenName: string = 'Kilo Code Review Bot',
-  instanceUrl: string = DEFAULT_GITLAB_URL
+  instanceUrl: string = DEFAULT_GITLAB_URL,
+  signal?: AbortSignal
 ): Promise<GitLabProjectAccessToken | null> {
-  const tokens = await listProjectAccessTokens(accessToken, projectId, instanceUrl);
+  const tokens = await listProjectAccessTokens(accessToken, projectId, instanceUrl, signal);
 
   const kiloToken = tokens.find(t => t.name === tokenName && t.active && !t.revoked);
 
@@ -2961,7 +2970,8 @@ export type GitLabProjectAccessTokenValidation =
  */
 export async function validateProjectAccessToken(
   token: string,
-  instanceUrl: string = DEFAULT_GITLAB_URL
+  instanceUrl: string = DEFAULT_GITLAB_URL,
+  signal?: AbortSignal
 ): Promise<GitLabProjectAccessTokenValidation> {
   let userUrl: string;
   try {
@@ -2979,6 +2989,7 @@ export async function validateProjectAccessToken(
       headers: {
         Authorization: `Bearer ${token}`,
       },
+      ...(signal === undefined ? {} : { signal }),
     });
   } catch (error) {
     logExceptInTest('[validateProjectAccessToken] Token validation request failed', {

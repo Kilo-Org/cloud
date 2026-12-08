@@ -19,6 +19,7 @@ describe('WorkflowGrantMigrateGitForgeRequestSchema', () => {
     scopes: [GITLAB],
     org: ORG,
     authorized_at: '2026-01-01T00:00:00Z',
+    idempotency_key: 'backfill:connection-1',
   };
 
   it('accepts one connection with its authorization instant and no organization', () => {
@@ -28,6 +29,7 @@ describe('WorkflowGrantMigrateGitForgeRequestSchema', () => {
         user_id: 'app-user-42',
         scopes: [GITHUB],
         authorized_at: '2026-01-01T00:00:00Z',
+        idempotency_key: 'backfill:connection-2',
       }).success
     ).toBe(true);
     expect(
@@ -54,6 +56,31 @@ describe('WorkflowGrantMigrateGitForgeRequestSchema', () => {
         .success
     ).toBe(false);
   });
+
+  it('requires the backfill checkpoint key', () => {
+    expect(
+      WorkflowGrantMigrateGitForgeRequestSchema.safeParse({
+        ...request,
+        idempotency_key: undefined,
+      }).success
+    ).toBe(false);
+    expect(
+      WorkflowGrantMigrateGitForgeRequestSchema.safeParse({ ...request, idempotency_key: '' })
+        .success
+    ).toBe(false);
+    expect(
+      WorkflowGrantMigrateGitForgeRequestSchema.safeParse({
+        ...request,
+        idempotency_key: 'k'.repeat(256),
+      }).success
+    ).toBe(false);
+    expect(
+      WorkflowGrantMigrateGitForgeRequestSchema.safeParse({
+        ...request,
+        idempotency_key: 'k'.repeat(255),
+      }).success
+    ).toBe(true);
+  });
 });
 
 describe('WorkflowGrantMigrateGitForgeRevokeRequestSchema', () => {
@@ -78,6 +105,39 @@ describe('WorkflowGrantMigrateGitForgeRevokeRequestSchema', () => {
         grant_id: GRANT,
         user_id: 'app-user-42',
         org: ORG,
+      }).success
+    ).toBe(false);
+  });
+
+  it('derives the grant id from the same connection fields the mint used', () => {
+    const derived = {
+      idempotency_key: 'backfill:connection-1',
+      user_id: 'app-user-42',
+      scopes: [GITLAB],
+      org: ORG,
+    };
+    expect(WorkflowGrantMigrateGitForgeRevokeRequestSchema.safeParse(derived).success).toBe(true);
+    expect(
+      WorkflowGrantMigrateGitForgeRevokeRequestSchema.safeParse({ ...derived, org: undefined })
+        .success
+    ).toBe(true);
+    expect(
+      WorkflowGrantMigrateGitForgeRevokeRequestSchema.safeParse({ ...derived, org: null }).success
+    ).toBe(true);
+    expect(
+      WorkflowGrantMigrateGitForgeRevokeRequestSchema.safeParse({ ...derived, scopes: [] }).success
+    ).toBe(false);
+    expect(
+      WorkflowGrantMigrateGitForgeRevokeRequestSchema.safeParse({ ...derived, user_id: '' }).success
+    ).toBe(false);
+    expect(
+      WorkflowGrantMigrateGitForgeRevokeRequestSchema.safeParse({ ...derived, idempotency_key: '' })
+        .success
+    ).toBe(false);
+    expect(
+      WorkflowGrantMigrateGitForgeRevokeRequestSchema.safeParse({
+        ...derived,
+        grant_id: GRANT,
       }).success
     ).toBe(false);
   });

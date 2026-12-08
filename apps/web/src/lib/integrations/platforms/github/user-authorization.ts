@@ -5,13 +5,15 @@ import { captureException } from '@sentry/nextjs';
 import { and, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
 import { kilocode_users, user_github_app_tokens } from '@kilocode/db/schema';
 import {
+  GITHUB_USER_TOKEN_SCOPE,
   resolveGitHubForgeGrant,
   retireGitHubForgeGrants,
   type GitHubForgeGrantConsent,
 } from './forge-grant';
-import { isUnenrolledGitForgeFallbackEnabled } from '../git-forge-grants';
+import { isUnenrolledGitForgeFallbackEnabled, mintGitForgeToken } from '../git-forge-grants';
 import { getGitHubAppCredentials, type GitHubAppType } from './app-selector';
 import {
   disconnectStoredGitHubUserAuthorization,
@@ -270,19 +272,37 @@ export async function getGitHubUserAuthorizationStatus(kiloUserId: string) {
 }
 
 /**
- * The caller's live connection's `git-forge` state, read once per status. An unenrolled connection
- * still answers through the legacy fallback while `UTS_FORGE_GRANT_UNENROLLED_FALLBACK` permits
- * it, so it needs no reconnect; switching the fallback off makes the same connection require one.
- * A deployment with no configured issuer, or a read that raced the connection away, answers
- * "unbound but not needing a reconnect": a status read never fails on the grant state, and the
- * reconnect the account can still start by hand re-mints the grant.
+ * The caller's live connection's `git-forge` state, read once per status. A binding grants the
+ * connection only while one mint still succeeds: a terminal UTS refusal (the subject was revoked
+ * by an API-key reset, a rotation or the grant itself) asks the account to reconnect, and a
+ * transient outage keeps the bound connection as it is. An unenrolled connection still answers
+ * through the legacy fallback while `UTS_FORGE_GRANT_UNENROLLED_FALLBACK` permits it, so it needs
+ * no reconnect; switching the fallback off makes the same connection require one. A deployment
+ * with no configured issuer, or a read that raced the connection away, answers "unbound but not
+ * needing a reconnect": a status read never fails on the grant state, and the reconnect the
+ * account can still start by hand re-mints the grant.
  */
 async function githubForgeGrantState(
   kiloUserId: string
 ): Promise<{ grantBound: boolean; grantReconnectRequired: boolean }> {
   try {
     const resolved = await resolveGitHubForgeGrant(kiloUserId);
-    if (resolved.kind === 'bound') return { grantBound: true, grantReconnectRequired: false };
+    if (resolved.kind === 'bound') {
+      // A binding row alone does not prove the grant is still live: a subject revoked after an
+      // API-key reset or a rotation keeps its row but can never mint again. One mint is the
+      // probe; a terminal refusal is the reconnect the account can repair, while a transient
+      // UTS outage keeps the connection usable and never locks the user out of its status.
+      const minted = await mintGitForgeToken({
+        grantId: resolved.grantId,
+        scope: GITHUB_USER_TOKEN_SCOPE,
+        userId: kiloUserId,
+        org: null,
+        destination: GIT_TOKEN_SERVICE_API_URL,
+      });
+      return minted.kind === 'refused'
+        ? { grantBound: false, grantReconnectRequired: true }
+        : { grantBound: true, grantReconnectRequired: false };
+    }
     if (resolved.kind === 'refused') return { grantBound: false, grantReconnectRequired: true };
     if (resolved.kind === 'unenrolled') {
       return {

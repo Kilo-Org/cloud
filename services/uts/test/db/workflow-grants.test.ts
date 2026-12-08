@@ -586,7 +586,8 @@ describe('the audited git-forge migration mint', () => {
     accountId: string,
     org: string | null = ORG,
     scopes = [GITLAB_SCOPE],
-    authorizedAt = AUTHORIZED_AT
+    authorizedAt = AUTHORIZED_AT,
+    idempotencyKey: string = randomUUID()
   ) =>
     grants.migrateGitForgeGrant({
       environment,
@@ -594,6 +595,7 @@ describe('the audited git-forge migration mint', () => {
       scopes,
       org,
       authorizedAt,
+      idempotencyKey,
       migratedByWorkload: 'web',
     });
 
@@ -744,18 +746,46 @@ describe('the audited git-forge migration mint', () => {
     });
     expect(await migrate(accountId, ORG, [GITLAB_SCOPE])).toMatchObject({ outcome: 'created' });
   });
+
+  it('replays one checkpoint key as the same grant with one creation audit event', async () => {
+    const accountId = await member();
+    const idempotencyKey = `backfill-${randomUUID()}`;
+    const first = await migrate(accountId, ORG, [GITLAB_SCOPE], AUTHORIZED_AT, idempotencyKey);
+    const replay = await migrate(accountId, ORG, [GITLAB_SCOPE], AUTHORIZED_AT, idempotencyKey);
+    expect(replay).toEqual(first);
+    if (first.outcome !== 'created')
+      throw new Error(`the migration minted nothing: ${first.outcome}`);
+    const rows = await owner.query<{ id: string; count: number }>(
+      `SELECT min(id::text) AS id, count(*)::integer AS count
+       FROM uts.workflow_grants WHERE account_id = $1`,
+      [accountId]
+    );
+    expect(rows.rows[0]).toEqual({ id: first.grantId, count: 1 });
+    const created = (await auditRows(accountId)).filter(
+      audit => audit.type === 'ai.kilo.uts.workflow_grant.created'
+    );
+    expect(created).toHaveLength(1);
+    expect(created[0].event.data).toMatchObject({
+      attributes: { grantId: first.grantId, idempotencyKey },
+    });
+  });
 });
 
 describe('the audited git-forge migration revocation', () => {
   const GITLAB_SCOPE = 'git-token-service:gitlab.credentials.read';
+  const AUTHORIZED_AT = new Date(Date.now() - 60_000).toISOString();
 
-  async function migrated(accountId: string): Promise<string> {
+  async function migrated(
+    accountId: string,
+    idempotencyKey: string = randomUUID()
+  ): Promise<string> {
     const result = await grants.migrateGitForgeGrant({
       environment,
       accountId,
       scopes: [GITLAB_SCOPE],
       org: ORG,
-      authorizedAt: new Date(Date.now() - 60_000).toISOString(),
+      authorizedAt: AUTHORIZED_AT,
+      idempotencyKey,
       migratedByWorkload: 'web',
     });
     if (result.outcome !== 'created') {
@@ -848,5 +878,72 @@ describe('the audited git-forge migration revocation', () => {
     expect(await grants.revokeMigratedGitForgeGrant(revoke(migrationGrantId, accountId))).toEqual([
       expect.objectContaining({ id: migrationGrantId }),
     ]);
+  });
+
+  it('ends the grant from the connection fields the backfill re-presents', async () => {
+    const accountId = await member();
+    const idempotencyKey = `backfill-${randomUUID()}`;
+    const grantId = await migrated(accountId, idempotencyKey);
+    expect(
+      await grants.revokeMigratedGitForgeGrant({
+        environment,
+        accountId,
+        revokedByWorkload: 'web',
+        idempotencyKey,
+        scopes: [GITLAB_SCOPE],
+        org: ORG,
+      })
+    ).toEqual([expect.objectContaining({ kind: 'workflow_grant', id: grantId })]);
+    const row = await owner.query<{ status: string }>(
+      'SELECT status FROM uts.workflow_grants WHERE id = $1',
+      [grantId]
+    );
+    expect(row.rows[0].status).toBe('revoked');
+    // A derived revocation of a scope set that names no connection ends nothing.
+    expect(
+      await grants.revokeMigratedGitForgeGrant({
+        environment,
+        accountId,
+        revokedByWorkload: 'web',
+        idempotencyKey: `other-${randomUUID()}`,
+        scopes: ['git-token-service:bitbucket.workspace-access-token'],
+        org: null,
+      })
+    ).toEqual([]);
+  });
+
+  it('never resurrects a revoked migration grant when its checkpoint key replays', async () => {
+    const accountId = await member();
+    const idempotencyKey = `backfill-${randomUUID()}`;
+    const grantId = await migrated(accountId, idempotencyKey);
+    expect(
+      await grants.revokeMigratedGitForgeGrant({
+        environment,
+        accountId,
+        revokedByWorkload: 'web',
+        idempotencyKey,
+        scopes: [GITLAB_SCOPE],
+        org: ORG,
+      })
+    ).toEqual([expect.objectContaining({ kind: 'workflow_grant', id: grantId })]);
+    const replay = await grants.migrateGitForgeGrant({
+      environment,
+      accountId,
+      scopes: [GITLAB_SCOPE],
+      org: ORG,
+      authorizedAt: AUTHORIZED_AT,
+      idempotencyKey,
+      migratedByWorkload: 'web',
+    });
+    expect(replay).toEqual({ outcome: 'subject_revoked' });
+    const rows = await owner.query<{ id: string; status: string }>(
+      'SELECT id, status FROM uts.workflow_grants WHERE account_id = $1',
+      [accountId]
+    );
+    expect(rows.rows).toEqual([{ id: grantId, status: 'revoked' }]);
+    const created = (await auditRows(accountId)).filter(
+      audit => audit.type === 'ai.kilo.uts.workflow_grant.created'
+    );
+    expect(created).toHaveLength(1);
   });
 });

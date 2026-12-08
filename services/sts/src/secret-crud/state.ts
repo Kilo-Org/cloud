@@ -33,6 +33,8 @@ export type SecretChangeRow = {
   approver1At: number | null;
   approver2Sub: string | null;
   approver2At: number | null;
+  /** The super-admin who rejected the request; approvers alone cannot name a rejection. */
+  rejectedBySub: string | null;
   /** The delete-claim attempt that owns `executing`; only it may release a timed-out claim. */
   claimAttemptId: string | null;
   slotTokenHash: string | null;
@@ -54,15 +56,20 @@ function refused(reason: SecretCrudRefusalReason): Transition {
 }
 
 /** An execution left in flight past its slot window plus this grace is interrupted, not live. */
-const EXECUTING_GRACE_MS = 15 * 60 * 1000;
+export const EXECUTING_GRACE_MS = 15 * 60 * 1000;
 
-/** Lazy but total expiry: awaiting rows past the slot window expire; stuck executions fail. */
+/**
+ * Lazy but total expiry: awaiting rows at or past the slot window expire; stuck
+ * executions fail. The boundary is inclusive (`now >= slotExpiresAt`), the one
+ * predicate every expiry path (this transition and the ledger's bulk list expiry,
+ * which selects its candidates with `slot_expires_at <= now`) shares.
+ */
 export function expireIfStale(row: SecretChangeRow, now: number): SecretChangeRow {
   if (row.slotExpiresAt === null) return row;
-  if (row.status === 'approved_awaiting_write' && now > row.slotExpiresAt) {
+  if (row.status === 'approved_awaiting_write' && now >= row.slotExpiresAt) {
     return { ...row, status: 'expired', claimAttemptId: null, slotTokenHash: null, updatedAt: now };
   }
-  if (row.status === 'executing' && now > row.slotExpiresAt + EXECUTING_GRACE_MS) {
+  if (row.status === 'executing' && now >= row.slotExpiresAt + EXECUTING_GRACE_MS) {
     return {
       ...row,
       status: 'failed',
@@ -108,7 +115,16 @@ export function applyReject(input: SecretChangeRow, approverSub: string, now: nu
   const row = expireIfStale(input, now);
   if (row.status !== 'pending_approvals') return refused('request_not_pending');
   if (approverSub === row.requesterSub) return refused('self_approval');
-  return { ok: true, row: { ...row, status: 'rejected', slotTokenHash: null, updatedAt: now } };
+  return {
+    ok: true,
+    row: {
+      ...row,
+      status: 'rejected',
+      rejectedBySub: approverSub,
+      slotTokenHash: null,
+      updatedAt: now,
+    },
+  };
 }
 
 /**

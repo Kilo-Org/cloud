@@ -17,6 +17,26 @@ export function stepUpReauthCallbackUrl(pathname: string): string {
 }
 
 /**
+ * The flag an external recovery surface (the UTS secret-CRUD confirmation page) returns
+ * to an admin page with when the operator must re-authenticate before continuing: the
+ * page scrubs it from the URL on mount and surfaces the sign-in-again control, whose
+ * sign-out is what lets the following sign-in run a fresh UTS exchange.
+ */
+export const REAUTH_REQUIRED_PARAM = 'reauth_required';
+
+export function reauthRequiredFromSearch(search: string): boolean {
+  return new URLSearchParams(search).get(REAUTH_REQUIRED_PARAM) === '1';
+}
+
+/** `search` without the reauth flag, keeping every other parameter and the fragment. */
+export function scrubbedReauthUrl(pathname: string, search: string, hash: string): string {
+  const params = new URLSearchParams(search);
+  params.delete(REAUTH_REQUIRED_PARAM);
+  const rest = params.toString();
+  return `${pathname}${rest === '' ? '' : `?${rest}`}${hash}`;
+}
+
+/**
  * Revoke every web session, then sign out this browser into a fresh sign-in.
  *
  * `nextauth`: a failed revocation still signs this browser out, as before. `uts`: the sign-out

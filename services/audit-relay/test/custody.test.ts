@@ -87,6 +87,59 @@ it('an out-of-order first ack never seeds the watermark from its own range', asy
   await expect(readAck()).resolves.toMatchObject({ through: 12, ahead: [] });
 });
 
+it('an ack before the first sweep seeds above a configured override floor', async () => {
+  const stream = uniqueStream('custody-override-ack');
+  const registry = getRegistryDOStub(env);
+  await runInDurableObject(registry, async instance => {
+    Object.defineProperty(instance, 'env', {
+      configurable: true,
+      value: { ...env, AUDIT_LEGACY_FLOOR_OVERRIDES: JSON.stringify({ [stream]: 50913 }) },
+    });
+  });
+  const readAck = () =>
+    runInDurableObject(registry, async (_instance, state) =>
+      state.storage.get<{ through: number; ahead: [number, number][] }>(`axiom_acked:${stream}`)
+    );
+  // The first ack lands before any custody sweep seeds a baseline: the override floor
+  // is its starting watermark, so the contiguous range folds straight through.
+  await registry.noteAxiomAcked(stream, 50914, 50916);
+  await expect(readAck()).resolves.toMatchObject({ through: 50916, ahead: [] });
+  await expect(registry.legacyFloor(stream)).resolves.toBe(50913);
+});
+
+it('a trapped pre-fix ack row folds up to the override floor on the first sweep', async () => {
+  const stream = uniqueStream('custody-override-trapped');
+  await writeDirectBatch(env.AUDIT_ARCHIVE, auditBatch(50914, 50914, stream));
+  const verifier = getVerifierDOStub(env, stream);
+  await runInDurableObject(verifier, async (_instance, state) => {
+    const holes: HoleScanState = {
+      legacyFloor: 50913,
+      highSeq: 50920,
+      holes: [],
+      next: 'forward',
+    };
+    await state.storage.put('sequence_holes', holes);
+    await state.storage.put('scan_complete', true);
+  });
+  const registry = getRegistryDOStub(env);
+  // The row an ack wrote while the override was ignored: through stuck far below the
+  // floor, its real receipts parked in `ahead`.
+  await runInDurableObject(registry, async (_instance, state) => {
+    await state.storage.put(`axiom_acked:${stream}`, {
+      through: 10,
+      ahead: [[50914, 50920]],
+      baselineSeq: 10,
+      baselineAt: 0,
+      baselineSeeded: false,
+    });
+  });
+  await registry.stsBundleCustody();
+  const ack = await runInDurableObject(registry, async (_instance, state) =>
+    state.storage.get<{ through: number; ahead: [number, number][] }>(`axiom_acked:${stream}`)
+  );
+  expect(ack).toMatchObject({ through: 50920, ahead: [] });
+});
+
 it('a pre-existing stream stays pending through its 720h rollout warm-up, then self-heals', async () => {
   const stream = uniqueStream('custody-baseline');
   await writeDirectBatch(env.AUDIT_ARCHIVE, auditBatch(1, 1, stream));

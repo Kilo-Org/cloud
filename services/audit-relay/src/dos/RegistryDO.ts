@@ -2,6 +2,7 @@ import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import type { Env } from '../env';
 import { ARCHIVE_PREFIX } from '../relay/archive';
+import { legacyFloorOverride } from './legacy-floor';
 
 /** One exact hourly part of a day, checkpointed before its Axiom forward. */
 export type DailyPartEntry = { key: string; digest: string; events: number; posted: boolean };
@@ -108,7 +109,8 @@ export class RegistryDO extends DurableObject<Env> {
   }
 
   async legacyFloor(stream: string): Promise<number> {
-    return (await this.ctx.storage.get<{ seq: number }>(`head:${stream}`))?.seq ?? 0;
+    const stored = (await this.ctx.storage.get<{ seq: number }>(`head:${stream}`))?.seq ?? 0;
+    return Math.max(stored, legacyFloorOverride(this.env, stream));
   }
 
   /**
@@ -151,8 +153,11 @@ export class RegistryDO extends DurableObject<Env> {
         baselineAt: 0,
         baselineSeeded: false,
       };
-      if (toSeq <= current.through) return;
-      const { through, ahead } = foldAck(current.through, [
+      // A row written before the override floor was honored can sit below it: the floor
+      // raises the fold start, so contiguous ahead ranges fold in instead of trapping.
+      const startThrough = Math.max(current.through, floor);
+      if (toSeq <= startThrough && current.ahead.length === 0) return;
+      const { through, ahead } = foldAck(startThrough, [
         ...current.ahead,
         [fromSeq, toSeq] as [number, number],
       ]);
@@ -183,9 +188,26 @@ export class RegistryDO extends DurableObject<Env> {
       const kv = this.ctx.storage.kv;
       const key = `axiom_acked:${stream}`;
       const current = kv.get<AxiomAckState>(key);
-      if (current !== undefined && current.baselineSeeded) return current;
       const floor = holes.legacyFloor;
-      const folded = foldAck(current?.through ?? floor, current?.ahead ?? []);
+      if (current !== undefined && current.baselineSeeded) {
+        // A pre-fix seeded row can be trapped below the override floor: fold it up to
+        // the floor (and any contiguous ahead ranges with it) and persist the repair.
+        const folded = foldAck(Math.max(current.through, floor), current.ahead);
+        if (folded.through === current.through && folded.ahead.length === current.ahead.length) {
+          return current;
+        }
+        const reached = folded.through >= current.baselineSeq;
+        const repaired: AxiomAckState = {
+          through: folded.through,
+          ahead: folded.ahead.slice(0, 64),
+          baselineSeq: reached ? floor : current.baselineSeq,
+          baselineAt: reached ? 0 : current.baselineAt,
+          baselineSeeded: true,
+        };
+        kv.put(key, repaired);
+        return repaired;
+      }
+      const folded = foldAck(Math.max(current?.through ?? 0, floor), current?.ahead ?? []);
       const existingThrough = folded.through;
       if (existingThrough >= holes.highSeq) {
         const seeded: AxiomAckState = {
@@ -211,6 +233,33 @@ export class RegistryDO extends DurableObject<Env> {
       };
       kv.put(key, seeded);
       return seeded;
+    });
+  }
+
+  /**
+   * Persists a custody sweep's folded effective watermark: once the baseline is trusted
+   * (warm-up expired or real receipts reached it), the folded `through` and the shrunken
+   * `ahead` are written back in one synchronous turn that re-folds the freshest row, so
+   * `ahead` never stays non-empty (or grows toward its 64-entry cap) forever.
+   */
+  #persistFolded(stream: string, baselineSeq: number, floor: number): void {
+    this.ctx.storage.transactionSync(() => {
+      const kv = this.ctx.storage.kv;
+      const key = `axiom_acked:${stream}`;
+      const current = kv.get<AxiomAckState>(key);
+      if (current === undefined) return;
+      const folded = foldAck(Math.max(current.through, baselineSeq), current.ahead);
+      if (folded.through === current.through && folded.ahead.length === current.ahead.length) {
+        return;
+      }
+      const reached = current.baselineSeeded && folded.through >= current.baselineSeq;
+      kv.put(key, {
+        through: folded.through,
+        ahead: folded.ahead.slice(0, 64),
+        baselineSeq: reached ? floor : current.baselineSeq,
+        baselineAt: reached ? 0 : current.baselineAt,
+        baselineSeeded: current.baselineSeeded,
+      });
     });
   }
 
@@ -299,6 +348,11 @@ export class RegistryDO extends DurableObject<Env> {
         const effective = baselineWarming
           ? { through: ackState.through, ahead: ackState.ahead }
           : foldAck(Math.max(ackState.through, baselineSeq), ackState.ahead);
+        // A trusted baseline's fold is persisted, so a folded `ahead` range leaves
+        // storage instead of being re-folded (and counted against the cap) every sweep.
+        if (!baselineWarming && ackState.baselineSeeded) {
+          this.#persistFolded(stream, baselineSeq, holes.legacyFloor);
+        }
         if (effective.through < holes.highSeq || effective.ahead.length > 0 || baselineWarming) {
           directAxiomPending += 1;
         }

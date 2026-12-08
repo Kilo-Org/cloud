@@ -674,7 +674,6 @@ describe('secret-crud serve flow', () => {
         scannedAll: true,
         producerHighSeq: 0,
         producerLastEventAt: null,
-        producerSilentSince: null,
         scannedFromSeq: 1,
         scannedMaxSeq: 0,
       }),
@@ -1067,7 +1066,6 @@ describe('secret-crud serve flow', () => {
         scannedAll: true,
         producerHighSeq: 0,
         producerLastEventAt: null,
-        producerSilentSince: null,
         scannedFromSeq: 1,
         scannedMaxSeq: 0,
       };
@@ -1105,7 +1103,6 @@ describe('secret-crud serve flow', () => {
         scannedAll: true,
         producerHighSeq: 0,
         producerLastEventAt: null,
-        producerSilentSince: null,
         scannedFromSeq: 1,
         scannedMaxSeq: 0,
       };
@@ -1155,7 +1152,6 @@ describe('secret-crud serve flow', () => {
       scannedAll: true,
       producerHighSeq: 50,
       producerLastEventAt: NOW - 721 * 60 * 60 * 1000,
-      producerSilentSince: null,
       scannedFromSeq: 51,
       scannedMaxSeq: 50,
     });
@@ -1185,7 +1181,6 @@ describe('secret-crud serve flow', () => {
       scannedAll: true,
       producerHighSeq: 50,
       producerLastEventAt: NOW - 60_000,
-      producerSilentSince: null,
       scannedFromSeq: 51,
       scannedMaxSeq: 50,
     });
@@ -1205,52 +1200,65 @@ describe('secret-crud serve flow', () => {
     }
   });
 
-  it('a pre-rollout retired workload self-heals after its 720h silent-since warm-up', async () => {
-    const d = deps(
-      [
-        entry('/shared', 'PREROLLOUT_KEY', 'stale-value'),
-        entry('/shared', 'PREROLLOUT_KEY_2', 'stale-value'),
-      ],
-      {
-        knownWorkloads: ['gone-app'],
-      }
+  it('legacy unstamped workloads in every wave heal together on the shared 721h index clock', async () => {
+    // fly-app (from policy) plus 17 historical workloads = 18 tails in waves of 8.
+    const legacy = Array.from(
+      { length: 17 },
+      (_v, i) => `legacy-${String(i + 1).padStart(2, '0')}`
     );
-    d.axiomToken = 't';
-    // Neither a producer stamp nor Axiom seq: the first tail read has just stamped
-    // producer_silent_since, so the warm-up has barely started — fail closed.
-    let silentSince: number | null = NOW;
-    d.deliveryTail = async () => ({
+    const unstamped = {
       deliveriesNamingKey: 0,
       unrelayed: 0,
       unrelayedCount: 0,
       scannedAll: true,
       producerHighSeq: 50,
       producerLastEventAt: null,
-      producerSilentSince: silentSince,
       scannedFromSeq: 51,
       scannedMaxSeq: 50,
-    });
+    };
+    const entries = [
+      entry('/shared', 'LEGACY_KEY', 'stale-value'),
+      entry('/shared', 'LEGACY_KEY_2', 'stale-value'),
+    ];
     stubAxiomOk();
     try {
-      const firstId = await approvedDelete(d, '/shared', 'PREROLLOUT_KEY');
+      // Exactly 720h since deploy: the 1h isolate-drain margin has not elapsed.
+      const warming = deps(entries, {
+        knownWorkloads: legacy,
+        indexedSinceMs: NOW - 720 * 60 * 60 * 1000,
+      });
+      warming.axiomToken = 't';
+      warming.deliveryTail = async () => ({ ...unstamped });
+      const warmingId = await approvedDelete(warming, '/shared', 'LEGACY_KEY');
       await expect(
         serveSecretCrud(
           STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
-          { requestId: firstId },
+          { requestId: warmingId },
           staff('requester-delete'),
-          d
+          warming
         )
       ).resolves.toEqual({ status: 'refused', reason: 'axiom_unavailable' });
-      // 720 consecutive stamp-free hours later the same silence proves itself.
-      silentSince = NOW - 720 * 60 * 60 * 1000;
-      const secondId = await approvedDelete(d, '/shared', 'PREROLLOUT_KEY_2');
+
+      // 721h since the one deploy-time stamp: every wave passes in the same window.
+      const healed = deps(entries, {
+        knownWorkloads: legacy,
+        indexedSinceMs: NOW - 721 * 60 * 60 * 1000,
+      });
+      healed.axiomToken = 't';
+      const tailed: string[] = [];
+      healed.deliveryTail = async workload => {
+        tailed.push(workload);
+        return { ...unstamped };
+      };
+      const healedId = await approvedDelete(healed, '/shared', 'LEGACY_KEY_2');
       const result = await serveSecretCrud(
         STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
-        { requestId: secondId },
+        { requestId: healedId },
         staff('requester-delete'),
-        d
+        healed
       );
       expect(result.status).toBe('ok');
+      expect(new Set(tailed).size).toBe(18);
     } finally {
       vi.unstubAllGlobals();
     }

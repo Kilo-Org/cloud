@@ -3032,9 +3032,11 @@ STS is the only side that talks to Infisical EU and the only side that decides i
   audit rows): a workload idle past 720 h with nothing unrelayed proves its own
   silence to the delete gate. A workload retired before that stamp existed backfills
   it from its newest retained audit row on first tail read; with every row already
-  pruned it instead stamps a one-time `producer_silent_since` (cleared by any new
-  delivery), and only after a matching 720 h warm-up — 720 consecutive stamp-free
-  hours since rollout — does the gate accept its silence, failing closed until then.
+  pruned, the gate instead trusts the one shared deploy-time silence clock — the
+  refresher's workload-index floor (`indexedSinceMs`, stamped once at deploy in
+  this same Worker, so it starts for every legacy producer at once and overlaps
+  the registry's 720 h baseline) — once 721 h (the 720 h window plus a 1 h
+  isolate-drain margin) have elapsed since that stamp, failing closed until then.
   Create/Update re-checks that the key is declared in the effective
   production policy of the folder's canonical owner (`/workloads/<w>`, `/shared`, `/ci/<w>`)
   and compares the candidate's blind hash against `/shared` in memory

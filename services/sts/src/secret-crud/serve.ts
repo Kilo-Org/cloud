@@ -104,7 +104,6 @@ export type SecretCrudDeps = {
     scannedAll: boolean;
     producerHighSeq: number;
     producerLastEventAt: number | null;
-    producerSilentSince: number | null;
     scannedFromSeq: number;
     scannedMaxSeq: number;
   } | null>;
@@ -513,10 +512,15 @@ export async function serveSecretCrud(
         if (scan.hidden > 0) return release(refused('incomplete_visibility'));
         if (scan.referenced) return release(refused('still_referenced_in_policy'));
         // Reader workloads first: the Axiom check also proves each one's sequence coverage.
+        // The refresher lives in this same Worker and stamps its workload-index floor
+        // once at deploy, so that one timestamp is also the shared silence clock for
+        // producers retired before the per-producer stamp existed — read it for every
+        // delete, not only `/shared`.
+        const known = await withDeadline(deps.knownWorkloads(), deadlineMs, now);
+        if (known === null) return release(refused('axiom_unavailable'));
+        const indexedSinceMs = known.indexedSinceMs > 0 ? known.indexedSinceMs : null;
         let historical: string[] = [];
         if (target.folder === '/shared') {
-          const known = await withDeadline(deps.knownWorkloads(), deadlineMs, now);
-          if (known === null) return release(refused('axiom_unavailable'));
           // The index only proves removed workloads' tails once it has watched a whole
           // local-tail window: before that, a workload removed earlier may be missing.
           if (now() - known.indexedSinceMs < LOCAL_DELIVERY_TAIL_WINDOW_MS) {
@@ -563,18 +567,20 @@ export async function serveSecretCrud(
               // either its producer stamp (never pruned with the audit rows, backfilled
               // from the newest retained row for pre-rollout producers) is older than
               // the whole 720 h proof window, or — no stamp and no retained row at
-              // all — its silent-since clock has run a full 720 h since rollout with
-              // no delivery stamping over it. No in-window delivery can exist either
-              // way, so Axiom's in-window max(seq) being 0 is exactly what silence
-              // looks like, not a dropped suffix.
-              const proofWindowStart = now() - 720 * 60 * 60 * 1000;
+              // all — the one shared deploy-time index clock (same Worker, same
+              // deploy; starts for every legacy producer at once, overlapping the
+              // relay registry's 720 h baseline) plus a 1 h isolate-drain margin has
+              // elapsed: any delivery since deploy would have stamped the producer.
+              // No in-window delivery can exist either way, so Axiom's in-window
+              // max(seq) being 0 is exactly what silence looks like, not a dropped
+              // suffix.
               const producerIdle =
                 tail.unrelayedCount === 0 &&
                 ((tail.producerLastEventAt !== null &&
-                  tail.producerLastEventAt < proofWindowStart) ||
+                  tail.producerLastEventAt < now() - 720 * 60 * 60 * 1000) ||
                   (tail.producerLastEventAt === null &&
-                    tail.producerSilentSince !== null &&
-                    tail.producerSilentSince <= proofWindowStart));
+                    indexedSinceMs !== null &&
+                    now() - indexedSinceMs >= 721 * 60 * 60 * 1000));
               if (!producerIdle) {
                 const axiomMaxSeq = axiom.axiomMaxSeqByWorkload[wave[index]] ?? 0;
                 const covered =

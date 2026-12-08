@@ -1154,19 +1154,14 @@ describe('secret-crud producer stamps', () => {
     });
   }
 
-  it('stamps producer_silent_since once for a pre-rollout producer whose rows all pruned', async () => {
+  it('leaves the stamp null for a pre-rollout producer whose rows all pruned', async () => {
     const stub = getBundleStub(env, config, 'o11y');
     await seedWatermark(stub, 50);
-    const before = Date.now();
-    const first = await stub.secretCrudDeliveryTail('ANY_KEY', 0);
-    const after = Date.now();
-    expect(first.producerHighSeq).toBe(50);
-    expect(first.unrelayedCount).toBe(0);
-    expect(first.producerLastEventAt).toBeNull();
-    expect(first.producerSilentSince).toBeGreaterThanOrEqual(before);
-    expect(first.producerSilentSince).toBeLessThanOrEqual(after);
-    const second = await stub.secretCrudDeliveryTail('ANY_KEY', 0);
-    expect(second.producerSilentSince).toBe(first.producerSilentSince);
+    const tail = await stub.secretCrudDeliveryTail('ANY_KEY', 0);
+    expect(tail.producerHighSeq).toBe(50);
+    expect(tail.unrelayedCount).toBe(0);
+    // No retained row to backfill from: the gate's shared deploy-time clock decides.
+    expect(tail.producerLastEventAt).toBeNull();
   });
 
   it('backfills producer_last_event_at from the newest retained audit row', async () => {
@@ -1183,26 +1178,20 @@ describe('secret-crud producer stamps', () => {
     const tail = await stub.secretCrudDeliveryTail('ANY_KEY', 0);
     expect(tail.producerHighSeq).toBe(50);
     expect(tail.producerLastEventAt).toBe(lastDeliveryAt);
-    expect(tail.producerSilentSince).toBeNull();
     // The backfill persists: even with the row gone the stamp survives.
     await runInDurableObject(stub, (_instance, state) => {
       state.storage.sql.exec('DELETE FROM audit_event');
     });
     const again = await stub.secretCrudDeliveryTail('ANY_KEY', 0);
     expect(again.producerLastEventAt).toBe(lastDeliveryAt);
-    expect(again.producerSilentSince).toBeNull();
   });
 
-  it('a fresh delivery stamps producer_last_event_at and clears producer_silent_since', async () => {
+  it('a fresh delivery stamps producer_last_event_at', async () => {
     const stub = getBundleStub(env, config, 'o11y');
-    await runInDurableObject(stub, (_instance, state) => {
-      state.storage.kv.put('producer_silent_since', Date.now() - HOUR_MS);
-    });
     await putBundle(stub, await workloadBundle({ O11Y_SLACK_WEBHOOK_PAGE: { version: 1 } }));
     const before = Date.now();
     expect(await read(stub)).toMatchObject({ status: 'ok' });
     const tail = await stub.secretCrudDeliveryTail('ANY_KEY', 0);
     expect(tail.producerLastEventAt).toBeGreaterThanOrEqual(before);
-    expect(tail.producerSilentSince).toBeNull();
   });
 });

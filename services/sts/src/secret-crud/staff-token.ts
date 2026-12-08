@@ -48,6 +48,13 @@ const StaffClaimsSchema = z.looseObject({
   client_id: z.literal('kilo-web'),
   sid: z.string().min(1),
   jti: z.string().min(1),
+  decision_binding: z
+    .strictObject({
+      action: z.enum(['secret_crud_approve', 'secret_crud_reject']),
+      request_id: z.uuid(),
+      nonce: z.string().min(32).max(128),
+    })
+    .optional(),
   auth_time: z.number().int().nonnegative(),
   amr: z.array(z.string().min(1)).min(1).max(8),
 });
@@ -56,6 +63,11 @@ export type StaffIdentity = {
   sub: string;
   jti: string;
   scope: string;
+  decisionBinding?: {
+    action: 'secret_crud_approve' | 'secret_crud_reject';
+    request_id: string;
+    nonce: string;
+  };
   authTimeSeconds: number;
   amr: readonly string[];
 };
@@ -118,6 +130,9 @@ export async function verifyStaffTokenWith(
       sub: claims.data.sub,
       jti: claims.data.jti,
       scope: claims.data.scope,
+      ...(claims.data.decision_binding === undefined
+        ? {}
+        : { decisionBinding: claims.data.decision_binding }),
       authTimeSeconds: claims.data.auth_time,
       amr: claims.data.amr,
     },

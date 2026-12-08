@@ -45,6 +45,7 @@ type StoredRow = {
   approver2_sub: string | null;
   approver2_at: number | null;
   slot_token_hash: string | null;
+  slot_open_count: number;
   slot_expires_at: number | null;
   slot_consumed_at: number | null;
   infisical_version: number | null;
@@ -78,6 +79,7 @@ function fromStored(row: StoredRow): SecretChangeRow {
     approver2Sub: row.approver2_sub,
     approver2At: row.approver2_at,
     slotTokenHash: row.slot_token_hash,
+    slotOpenCount: row.slot_open_count,
     slotExpiresAt: row.slot_expires_at,
     slotConsumedAt: row.slot_consumed_at,
     infisicalVersion: row.infisical_version,
@@ -117,6 +119,7 @@ export class SecretCrudDO extends DurableObject<Env> {
           approver2_sub TEXT,
           approver2_at INTEGER,
           slot_token_hash TEXT,
+          slot_open_count INTEGER NOT NULL DEFAULT 0,
           slot_expires_at INTEGER,
           slot_consumed_at INTEGER,
           infisical_version INTEGER,
@@ -154,13 +157,14 @@ export class SecretCrudDO extends DurableObject<Env> {
       `INSERT INTO secret_change_requests (
          id, operation, folder, key, reason_code, ticket_ref, requester_sub, status,
          approver1_sub, approver1_at, approver2_sub, approver2_at, slot_token_hash,
-         slot_expires_at, slot_consumed_at, infisical_version,
+         slot_open_count, slot_expires_at, slot_consumed_at, infisical_version,
          failure_code, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          status = excluded.status, approver1_sub = excluded.approver1_sub,
          approver1_at = excluded.approver1_at, approver2_sub = excluded.approver2_sub,
          approver2_at = excluded.approver2_at, slot_token_hash = excluded.slot_token_hash,
+         slot_open_count = excluded.slot_open_count,
          slot_expires_at = excluded.slot_expires_at, slot_consumed_at = excluded.slot_consumed_at,
          infisical_version = excluded.infisical_version, failure_code = excluded.failure_code,
          updated_at = excluded.updated_at`,
@@ -177,6 +181,7 @@ export class SecretCrudDO extends DurableObject<Env> {
       row.approver2Sub,
       row.approver2At,
       row.slotTokenHash,
+      row.slotOpenCount,
       row.slotExpiresAt,
       row.slotConsumedAt,
       row.infisicalVersion,
@@ -232,6 +237,7 @@ export class SecretCrudDO extends DurableObject<Env> {
       approver2Sub: null,
       approver2At: null,
       slotTokenHash: null,
+      slotOpenCount: 0,
       slotExpiresAt: null,
       slotConsumedAt: null,
       infisicalVersion: null,
@@ -249,11 +255,11 @@ export class SecretCrudDO extends DurableObject<Env> {
    * spends slots on dead rows; `activeHasMore`/`activeCursor` say when more active rows
    * remain past this page instead of dropping them silently.
    */
-  list(params: {
-    now: number;
-    limit: number;
-    activeCursor?: string;
-  }): { requests: SecretChangeRequestView[]; activeHasMore: boolean; activeCursor: string | null } {
+  list(params: { now: number; limit: number; activeCursor?: string }): {
+    requests: SecretChangeRequestView[];
+    activeHasMore: boolean;
+    activeCursor: string | null;
+  } {
     this.ctx.storage.sql.exec(
       `UPDATE secret_change_requests SET status = 'expired', slot_token_hash = NULL, updated_at = ?
        WHERE status = 'approved_awaiting_write' AND slot_expires_at IS NOT NULL AND slot_expires_at <= ?`,
@@ -269,7 +275,10 @@ export class SecretCrudDO extends DurableObject<Env> {
       params.now
     );
     const read = (sql: string, ...args: (string | number)[]) =>
-      this.ctx.storage.sql.exec<StoredRow>(sql, ...args).toArray().map(fromStored);
+      this.ctx.storage.sql
+        .exec<StoredRow>(sql, ...args)
+        .toArray()
+        .map(fromStored);
     const cursor = parseCursor(params.activeCursor);
     const activePage = read(
       cursor === null
@@ -278,7 +287,9 @@ export class SecretCrudDO extends DurableObject<Env> {
         : `SELECT * FROM secret_change_requests WHERE status IN ${ACTIVE_STATUSES}
              AND (created_at < ? OR (created_at = ? AND id < ?))
            ORDER BY created_at DESC, id DESC LIMIT ?`,
-      ...(cursor === null ? [params.limit + 1] : [cursor.createdAt, cursor.createdAt, cursor.id, params.limit + 1])
+      ...(cursor === null
+        ? [params.limit + 1]
+        : [cursor.createdAt, cursor.createdAt, cursor.id, params.limit + 1])
     );
     const activeHasMore = activePage.length > params.limit;
     const active = activeHasMore ? activePage.slice(0, params.limit) : activePage;
@@ -302,7 +313,9 @@ export class SecretCrudDO extends DurableObject<Env> {
         .map(toView),
       activeHasMore,
       activeCursor:
-        activeHasMore && lastActive !== undefined ? `${lastActive.createdAt}:${lastActive.id}` : null,
+        activeHasMore && lastActive !== undefined
+          ? `${lastActive.createdAt}:${lastActive.id}`
+          : null,
     };
   }
 

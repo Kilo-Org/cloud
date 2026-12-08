@@ -17,6 +17,7 @@ import {
   UTS_BROWSER_RECOVERY_GRANT_TYPE,
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
   type BrowserInheritedMembership,
+  UTS_BROWSER_DECISION_BINDING_PARAM,
   UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM,
   type BrowserRecoveryBinding,
   UTS_BROWSER_SESSION_DEADLINE_PARAM,
@@ -180,12 +181,27 @@ const ACCOUNT_MINT_SCOPES: ReadonlySet<string> = new Set([
  * the target is checked there rather than re-encoded here.
  */
 export type AccountTokenTarget =
-  | { scope: string; org?: string | undefined; inheritedMembership?: never; cloudSession?: string }
+  | {
+      scope: string;
+      org?: string | undefined;
+      inheritedMembership?: never;
+      cloudSession?: string;
+      decisionBinding?: {
+        action: 'secret_crud_approve' | 'secret_crud_reject';
+        requestId: string;
+        nonce: string;
+      };
+    }
   | {
       scope: string;
       org: string;
       inheritedMembership: BrowserInheritedMembership;
       cloudSession?: string;
+      decisionBinding?: {
+        action: 'secret_crud_approve' | 'secret_crud_reject';
+        requestId: string;
+        nonce: string;
+      };
     };
 
 export type KiloWebClient = {
@@ -503,6 +519,15 @@ export function createKiloWebClient(config: {
               [UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM]: JSON.stringify(target.inheritedMembership),
             }),
         ...(target.cloudSession === undefined ? {} : { cloud_session: target.cloudSession }),
+        ...(target.decisionBinding === undefined
+          ? {}
+          : {
+              [UTS_BROWSER_DECISION_BINDING_PARAM]: JSON.stringify({
+                action: target.decisionBinding.action,
+                request_id: target.decisionBinding.requestId,
+                nonce: target.decisionBinding.nonce,
+              }),
+            }),
       },
       BrowserMintResponseSchema,
       undefined,

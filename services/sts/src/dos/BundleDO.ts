@@ -106,6 +106,11 @@ export class BundleDO extends DurableObject<Env> {
     });
   }
 
+  /** The secret-CRUD delete gate's local tail for this workload's delivery stream. */
+  secretCrudDeliveryTail(key: string, sinceMs: number) {
+    return this.#audit.deliveryTail(key, sinceMs);
+  }
+
   async getBundle(
     workload: string,
     environment: string,

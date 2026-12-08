@@ -67,6 +67,13 @@ export const SignableClaimsSchema = z
     grant_exp: NumericDateSchema.optional(),
     grant_rev: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
     cloud_session: z.string().min(1).max(255).optional(),
+    decision_binding: z
+      .strictObject({
+        action: z.enum(['secret_crud_approve', 'secret_crud_reject']),
+        request_id: z.uuid(),
+        nonce: z.string().min(32).max(128),
+      })
+      .optional(),
     auth_time: NumericDateSchema.optional(),
     amr: z.array(z.string().min(1)).min(1).optional(),
     env: UtsEnvironmentSchema,
@@ -86,6 +93,11 @@ export const SignableClaimsSchema = z
   .refine(
     claims => isPersonalRuntimeControlScope(claims.scope) === (claims.cloud_session !== undefined),
     'personal runtime controls must name a Cloud Agent session'
+  )
+  .refine(
+    claims =>
+      (claims.scope === 'sts:secret-crud.approve') === (claims.decision_binding !== undefined),
+    'a decision binding belongs exactly to the secret-crud approve scope'
   )
   .refine(claims => claims.exp > claims.iat, 'exp must be after iat')
   .refine(isValidSessionIngestRuntimeClaims, 'malformed runtime Session Ingest token')

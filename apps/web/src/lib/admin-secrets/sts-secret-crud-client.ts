@@ -46,7 +46,14 @@ export class StsStaffStepUpRequiredError extends Error {
   }
 }
 
-async function utsStaffToken(approval: boolean): Promise<string> {
+async function utsStaffToken(
+  approval: boolean,
+  decisionBinding?: {
+    action: 'secret_crud_approve' | 'secret_crud_reject';
+    requestId: string;
+    nonce: string;
+  }
+): Promise<string> {
   const auth = await getUserFromAuth({ adminOnly: true });
   const handle = auth.utsBrowserSession?.handle;
   if (handle === undefined) throw new StsStaffStepUpRequiredError();
@@ -56,8 +63,12 @@ async function utsStaffToken(approval: boolean): Promise<string> {
   // fresh passkey ceremony on the session, so the token STS receives is issuer-gated.
   const minted = await setup.client.mintAccountToken(handle, {
     scope: approval ? STS_SECRET_CRUD_APPROVE.scope : STS_SECRET_CRUD.scope,
+    ...(decisionBinding === undefined ? {} : { decisionBinding }),
   });
   if (minted.kind === 'invalid_session') throw new StsStaffStepUpRequiredError();
+  if (minted.kind === 'failed' && minted.error === 'insufficient_user_authentication') {
+    throw new StsStaffStepUpRequiredError();
+  }
   if (minted.kind !== 'ok') {
     throw new StsSecretCrudError(
       minted.kind === 'retryable'
@@ -71,7 +82,15 @@ async function utsStaffToken(approval: boolean): Promise<string> {
 export async function callStsSecretCrud(
   path: SecretCrudPath,
   body: Record<string, unknown>,
-  options: { approval?: boolean; timeoutMs?: number } = {}
+  options: {
+    approval?: boolean;
+    decisionBinding?: {
+      action: 'secret_crud_approve' | 'secret_crud_reject';
+      requestId: string;
+      nonce: string;
+    };
+    timeoutMs?: number;
+  } = {}
 ): Promise<SecretCrudResult> {
   const localIssuer = localStsIssuer();
   const issuer = localIssuer ?? STS_ISSUERS.production;
@@ -82,7 +101,7 @@ export async function callStsSecretCrud(
       localIssuer === null
         ? await stsServiceToken('production', STS_SECRET_CRUD)
         : await stsServiceTokenFrom(localIssuer, STS_SECRET_CRUD);
-    staffToken = await utsStaffToken(options.approval === true);
+    staffToken = await utsStaffToken(options.approval === true, options.decisionBinding);
   } catch (error) {
     if (error instanceof StsSecretCrudError || error instanceof StsStaffStepUpRequiredError) {
       throw error;

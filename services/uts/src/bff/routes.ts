@@ -1,12 +1,16 @@
 import {
   BFF_ATTRIBUTION_RESOURCE_SCOPES,
   BFF_ORG_RESOURCE_SCOPES,
+  BrowserDecisionBindingSchema,
+  type BrowserDecisionBinding,
   BrowserInheritedMembershipSchema,
   type BrowserInheritedMembership,
   hasInteractiveBrowserSignIn,
   isPersonalRuntimeControlScope,
   SessionHandleSchema,
   type TicketResponse,
+  STS_SECRET_CRUD_APPROVE_SCOPE,
+  UTS_BROWSER_DECISION_BINDING_PARAM,
   UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM,
   UTS_BROWSER_SESSION_DEADLINE_PARAM,
   UTS_BROWSER_SESSION_END_ALL_PATH,
@@ -108,6 +112,17 @@ const InheritedMembershipSchema = z
     }
   })
   .pipe(BrowserInheritedMembershipSchema);
+const DecisionBindingParamSchema = z
+  .string()
+  .transform((value, context): unknown => {
+    try {
+      return JSON.parse(value);
+    } catch {
+      context.addIssue({ code: 'custom', message: 'invalid decision binding' });
+      return z.NEVER;
+    }
+  })
+  .pipe(BrowserDecisionBindingSchema);
 const inheritedMembershipScopes = new Set<string>([
   ...BFF_ORG_RESOURCE_SCOPES,
   ...BFF_ATTRIBUTION_RESOURCE_SCOPES,
@@ -195,6 +210,24 @@ async function mintSessionToken(
     }
     inheritedMembership = parsed.data;
   }
+  let decisionBinding: BrowserDecisionBinding | undefined;
+  const bindingParam = params.one(UTS_BROWSER_DECISION_BINDING_PARAM);
+  if (scope.data === STS_SECRET_CRUD_APPROVE_SCOPE) {
+    const parsed =
+      bindingParam.status === 'present'
+        ? DecisionBindingParamSchema.safeParse(bindingParam.value)
+        : null;
+    if (!parsed?.success) {
+      return oauthError(
+        'invalid_request',
+        400,
+        'the secret-crud approve scope needs a decision binding'
+      );
+    }
+    decisionBinding = parsed.data;
+  } else if (bindingParam.status !== 'absent') {
+    return oauthError('invalid_request', 400, 'a decision binding names no other scope');
+  }
   const result = await deps.sessions(sessions =>
     sessions.mint({
       ...input,
@@ -215,6 +248,7 @@ async function mintSessionToken(
     deadlineSeconds,
     ended: invalidSession,
     ...(cloudSession.status === 'present' ? { cloudSession: cloudSession.value } : {}),
+    ...(decisionBinding === undefined ? {} : { decisionBinding }),
   });
   if (signed instanceof Response) return signed;
   const [claims] = signed.claims;

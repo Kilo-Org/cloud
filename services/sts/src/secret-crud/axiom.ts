@@ -14,7 +14,7 @@ import { z } from 'zod';
  * folder a canonical path, so interpolating them into APL is safe.
  */
 export type AxiomDeleteGateResult =
-  | { ok: true; reads: 0 }
+  | { ok: true; reads: 0; watermarkMs: number }
   | { ok: false; reason: 'recent_reads_in_axiom'; reads: number }
   | { ok: false; reason: 'axiom_unavailable' };
 
@@ -126,7 +126,13 @@ export async function checkAxiomZeroReads(params: {
   let watermark: number | null;
   try {
     const [readsBody, watermarkBody] = await Promise.all([
-      aplQuery(params.endpoint, params.token, deleteGateApl(params.folder, params.key), window, fetcher),
+      aplQuery(
+        params.endpoint,
+        params.token,
+        deleteGateApl(params.folder, params.key),
+        window,
+        fetcher
+      ),
       aplQuery(params.endpoint, params.token, watermarkApl(params.stsEnvironment), window, fetcher),
     ]);
     reads = readsFromAxiomResponse(readsBody);
@@ -137,5 +143,5 @@ export async function checkAxiomZeroReads(params: {
   if (reads === null || watermark === null) return { ok: false, reason: 'axiom_unavailable' };
   if (now - watermark > FRESH_WATERMARK_MS) return { ok: false, reason: 'axiom_unavailable' };
   if (reads > 0) return { ok: false, reason: 'recent_reads_in_axiom', reads };
-  return { ok: true, reads: 0 };
+  return { ok: true, reads: 0, watermarkMs: watermark };
 }

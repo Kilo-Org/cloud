@@ -25,7 +25,10 @@ export const STS_SECRET_CRUD = { audience: 'sts', scope: 'sts:secret-crud' } as 
  * the staff browser session. STS requires this scope (not the base scope) on
  * challenge/approve/reject, on top of its own nonce + spent-`jti` binding.
  */
-export const STS_SECRET_CRUD_APPROVE = { audience: 'sts', scope: 'sts:secret-crud.approve' } as const;
+export const STS_SECRET_CRUD_APPROVE = {
+  audience: 'sts',
+  scope: 'sts:secret-crud.approve',
+} as const;
 
 /** Header carrying the staff member's UTS access token (`Bearer <token>`). */
 export const UTS_STAFF_AUTHORIZATION_HEADER = 'x-uts-staff-authorization';
@@ -232,6 +235,7 @@ export const SECRET_CRUD_REFUSAL_REASONS = [
   'folder_not_canonical_owner',
   'duplicate_of_shared',
   'still_referenced_in_policy',
+  'imported_by_folder',
   'recent_reads_in_axiom',
   'axiom_unavailable',
   'invalid_reference_value',

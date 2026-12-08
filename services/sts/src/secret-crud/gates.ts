@@ -177,6 +177,21 @@ export async function duplicateOfShared(
   return null;
 }
 
+/** Every workload whose effective production policy can read `(folder, key)` today. */
+export function readerWorkloads(
+  policies: readonly Policy[],
+  folder: string,
+  key: string
+): string[] {
+  const effective = productionPolicies(policies);
+  if (folder === '/shared') return effective.map(policy => policy.workload);
+  const owner = folderOwner(effective, folder);
+  if (owner !== undefined) return declares(owner, key) ? [owner.workload] : [];
+  // No current owner: the folder segment is still the only workload that could have read it.
+  const segment = folder.split('/').filter(Boolean)[1];
+  return segment === undefined ? [] : [segment];
+}
+
 export function gateForOperation(
   policies: readonly Policy[],
   operation: SecretChangeOperation,

@@ -46,7 +46,15 @@ import {
 async function call(
   path: SecretCrudPath,
   body: Record<string, unknown>,
-  options?: { approval?: boolean; timeoutMs?: number }
+  options?: {
+    approval?: boolean;
+    decisionBinding?: {
+      action: 'secret_crud_approve' | 'secret_crud_reject';
+      requestId: string;
+      nonce: string;
+    };
+    timeoutMs?: number;
+  }
 ): Promise<SecretCrudResult> {
   try {
     return await callStsSecretCrud(path, body, options);
@@ -83,11 +91,23 @@ async function approveOrReject(
   path: typeof STS_SECRET_CRUD_APPROVE_PATH | typeof STS_SECRET_CRUD_REJECT_PATH,
   input: { requestId: string }
 ): Promise<SecretCrudResult> {
-  const challenge = await call(STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH, input, { approval: true });
+  const challenge = await call(STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH, input);
   if (challenge.status !== 'ok' || challenge.approvalNonce === undefined) {
     throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'unavailable' });
   }
-  return call(path, { ...input, approvalNonce: challenge.approvalNonce }, { approval: true });
+  return call(
+    path,
+    { ...input, approvalNonce: challenge.approvalNonce },
+    {
+      approval: true,
+      decisionBinding: {
+        action:
+          path === STS_SECRET_CRUD_APPROVE_PATH ? 'secret_crud_approve' : 'secret_crud_reject',
+        requestId: input.requestId,
+        nonce: challenge.approvalNonce,
+      },
+    }
+  );
 }
 
 const TargetInput = z.strictObject({ folder: SecretFolderSchema, key: SecretKeySchema });
@@ -138,10 +158,19 @@ export const adminSecretsRouter = createTRPCRouter({
       return result.request;
     }),
 
-  listRequests: adminProcedure.query(async () => {
-    const result = await call(STS_SECRET_CRUD_LIST_REQUESTS_PATH, {});
-    return { requests: result.status === 'ok' ? (result.requests ?? []) : [] };
-  }),
+  listRequests: adminProcedure
+    .input(z.strictObject({ activeCursor: z.string().min(1).max(200).optional() }))
+    .query(async ({ input }) => {
+      const result = await call(STS_SECRET_CRUD_LIST_REQUESTS_PATH, { ...input });
+      if (result.status !== 'ok') {
+        return { requests: [], activeHasMore: false, activeCursor: null };
+      }
+      return {
+        requests: result.requests ?? [],
+        activeHasMore: result.activeHasMore ?? false,
+        activeCursor: result.activeCursor ?? null,
+      };
+    }),
 
   approve: superadminProcedure
     .meta({ adminAudit: { kind: 'handler', actions: ['secret_change.approved'] } })

@@ -5,7 +5,7 @@ import {
   type AuditEvent,
   type AuditRelayStore,
 } from '@kilocode/sts-contracts';
-import { and, asc, between, eq, gt, lt } from 'drizzle-orm';
+import { and, asc, between, eq, gt, lt, or } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import {
   AUDIT_RETENTION_MS,
@@ -68,6 +68,40 @@ export class AuditLog {
         await this.queue.send(await encodeAuditBatch(batch), { contentType: 'bytes' });
       },
     });
+  }
+
+  /**
+   * The local delivery tail for the secret-CRUD delete gate: deliveries naming `key`
+   * among rows Axiom may not hold yet (every unrelayed row, plus relayed rows newer than
+   * `sinceMs`). Bounded: past the row cap the scan reports `scannedAll: false` so the
+   * caller fails closed instead of trusting a partial tail.
+   */
+  deliveryTail(
+    key: string,
+    sinceMs: number
+  ): { deliveriesNamingKey: number; unrelayed: number; scannedAll: boolean } {
+    const watermark = this.watermark();
+    const rows = this.db
+      .select({ seq: auditEvent.seq, event: auditEvent.event })
+      .from(auditEvent)
+      .where(or(gt(auditEvent.seq, watermark), gt(auditEvent.createdAt, sinceMs)))
+      .orderBy(asc(auditEvent.seq))
+      .limit(5_001)
+      .all();
+    let deliveriesNamingKey = 0;
+    let unrelayed = 0;
+    for (const row of rows) {
+      if (row.seq > watermark) unrelayed += 1;
+      if (row.event.type !== 'ai.kilo.sts.bundle.delivered') continue;
+      const attributes = row.event.data.attributes;
+      const secrets = attributes.secrets;
+      const sources = attributes.sources;
+      const namesKey =
+        (Array.isArray(secrets) && secrets.some(name => String(name).startsWith(`${key}:`))) ||
+        (Array.isArray(sources) && sources.some(source => source === `ref:/shared/${key}`));
+      if (namesKey) deliveriesNamingKey += 1;
+    }
+    return { deliveriesNamingKey, unrelayed, scannedAll: rows.length <= 5_000 };
   }
 
   hasUnrelayed(): boolean {

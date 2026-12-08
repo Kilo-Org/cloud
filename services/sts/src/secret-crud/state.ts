@@ -34,6 +34,7 @@ export type SecretChangeRow = {
   approver2Sub: string | null;
   approver2At: number | null;
   slotTokenHash: string | null;
+  slotOpenCount: number;
   slotExpiresAt: number | null;
   slotConsumedAt: number | null;
   infisicalVersion: number | null;
@@ -122,12 +123,21 @@ export function applyOpenSlot(
   const row = expireIfStale(input, now);
   if (row.operation === 'delete') return refused('operation_mismatch');
   if (row.status === 'executing') return refused('already_executing');
+  // Non-renewable: one open per approved request, ever. A second open would let the
+  // requester probe /shared equality repeatedly under a single approval.
+  if (row.slotOpenCount >= 1) return refused('slot_consumed');
   if (row.status === 'expired') return refused('slot_expired');
   if (row.status !== 'approved_awaiting_write') return refused('request_not_awaiting_write');
   if (sub !== row.requesterSub) return refused('not_requester');
   return {
     ok: true,
-    row: { ...row, slotTokenHash, slotConsumedAt: null, updatedAt: now },
+    row: {
+      ...row,
+      slotTokenHash,
+      slotOpenCount: row.slotOpenCount + 1,
+      slotConsumedAt: null,
+      updatedAt: now,
+    },
   };
 }
 

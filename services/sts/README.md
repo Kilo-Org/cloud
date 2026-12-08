@@ -2889,7 +2889,15 @@ STS is the only side that talks to Infisical EU and the only side that decides i
   at most 10 minutes old.
 - Each approval decision also consumes a single-use challenge nonce this object issues for
   that exact (request, approver) pair and the staff token's `jti`, so an approval cannot be
-  replayed onto another request. The second approval opens a single-use blind-write slot of
+  replayed onto another request. The decision token itself carries a UTS-signed
+  `decision_binding` claim (`{action, request_id, nonce}`) under the step-up-gated
+  `sts:secret-crud.approve` scope, which STS checks against that same challenge. Bound
+  trust assumption, exactly: UTS signs the binding the authenticated `kilo-web` BFF
+  presents at the per-session mint — the passkey ceremony itself gates the mint (a fresh
+  passkey `auth_time` on the session), it does not display the binding to the approver.
+  So a compromised BFF could only bind a decision the approver could legitimately make,
+  only inside that approver's fresh-passkey window, and only once per STS-issued nonce
+  and token `jti`; it can never forge the approver, the freshness, or a second use. The second approval opens a single-use blind-write slot of
   15 minutes, bound to the requester; only the slot token's SHA-256 is stored, and claiming
   the slot (or a delete) moves the row to `executing` before any Infisical call. The
   requester pastes the value once in the admin page; it transits the BFF in memory, is

@@ -9,7 +9,7 @@ import {
   type SecretCrudResult,
 } from '@kilocode/sts-contracts';
 import { createLocalJWKSet, jwtVerify } from 'jose';
-import { getSecretCrudStub } from '../dos/stubs';
+import { getBundleStub, getSecretCrudStub } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
 import { InfisicalClient } from '../infisical/client';
 import { signManagerAssertion } from '../infisical/sign-manager-assertion';
@@ -135,6 +135,13 @@ export async function handleSecretCrudRequest(params: {
     crud: config.crud,
     client: clientFor(env, config),
     ledger: getSecretCrudStub(env, config),
+    deliveryTail: async (workload, key, sinceMs) => {
+      try {
+        return await getBundleStub(env, config, workload).secretCrudDeliveryTail(key, sinceMs);
+      } catch {
+        return null;
+      }
+    },
     policies: params.policies.forEnvironment('production'),
     superAdmins: config.secretCrudSuperAdmins,
     staff: config.secretCrudStaff,

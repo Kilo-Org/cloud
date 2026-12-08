@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useTRPC } from '@/lib/trpc/utils';
 import { dotenvLine } from '@/lib/admin-secrets/dotenv';
+import { StepUpSignInAgainButton } from '@/components/admin/step-up/StepUpSignInAgainButton';
 
 type EnvTab = 'dev' | 'production';
 
@@ -320,6 +321,13 @@ function ProdTab({ onChanged }: { onChanged: () => void }) {
   const [slotRequestId, setSlotRequestId] = useState<string | null>(null);
   const [blindValue, setBlindValue] = useState('');
   const [ackDuplicate, setAckDuplicate] = useState(false);
+  const [stepUpNeeded, setStepUpNeeded] = useState(false);
+  const [extraRequests, setExtraRequests] = useState<
+    Array<{ id: string } & Record<string, unknown>>
+  >([]);
+  const [nextCursor, setNextCursor] = useState<string | null | undefined>(undefined);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const queryClient = useQueryClient();
 
   // The draft belongs to one target: a new slot (or a different request) starts empty.
   useEffect(() => {
@@ -328,13 +336,18 @@ function ProdTab({ onChanged }: { onChanged: () => void }) {
   }, [slotRequestId]);
 
   const list = useQuery(trpc.admin.secrets.prodList.queryOptions());
-  const requests = useQuery(trpc.admin.secrets.listRequests.queryOptions());
+  const requests = useQuery(trpc.admin.secrets.listRequests.queryOptions({}));
   const onDone = (message: string) => ({
     onSuccess: () => {
       toast.success(message);
+      setExtraRequests([]);
+      setNextCursor(undefined);
       onChanged();
     },
-    onError: (error: { message: string }) => toast.error(errorMessage(error)),
+    onError: (error: { message: string }) => {
+      if (error.message === 'uts_step_up_required') setStepUpNeeded(true);
+      toast.error(errorMessage(error));
+    },
   });
   const submit = useMutation(
     trpc.admin.secrets.submitRequest.mutationOptions(onDone('Request submitted (0/2 approvals)'))
@@ -375,7 +388,31 @@ function ProdTab({ onChanged }: { onChanged: () => void }) {
   );
 
   const secrets = list.data?.secrets ?? [];
-  const allRequests = requests.data?.requests ?? [];
+  const allRequests = [
+    ...(requests.data?.requests ?? []),
+    ...(extraRequests as unknown as NonNullable<typeof requests.data>['requests']),
+  ];
+  const activeHasMore =
+    nextCursor === undefined ? (requests.data?.activeHasMore ?? false) : nextCursor !== null;
+  const loadMoreActive = async () => {
+    const cursor = nextCursor === undefined ? requests.data?.activeCursor : nextCursor;
+    if (cursor === null || cursor === undefined) return;
+    setLoadingMore(true);
+    try {
+      const page = await queryClient.fetchQuery(
+        trpc.admin.secrets.listRequests.queryOptions({ activeCursor: cursor })
+      );
+      setExtraRequests(previous => [
+        ...previous,
+        ...(page.requests as unknown as Array<{ id: string } & Record<string, unknown>>),
+      ]);
+      setNextCursor(page.activeHasMore ? page.activeCursor : null);
+    } catch (error) {
+      toast.error(errorMessage(error));
+    } finally {
+      setLoadingMore(false);
+    }
+  };
   const pending = allRequests.filter(
     r =>
       r.status === 'pending_approvals' ||
@@ -476,6 +513,21 @@ function ProdTab({ onChanged }: { onChanged: () => void }) {
         </form>
       </section>
 
+      {stepUpNeeded ? (
+        <div
+          className="flex flex-col gap-2 rounded-md border border-amber-600 bg-amber-50 p-3 text-amber-900"
+          role="alert"
+        >
+          <strong>Re-authenticate with UTS Passkey</strong>
+          <p className="text-sm">
+            Approval decisions need a fresh UTS passkey step-up (within 10 minutes). Sign out and
+            sign in again with your passkey; you will return to this page and can retry the
+            approval.
+          </p>
+          <StepUpSignInAgainButton />
+        </div>
+      ) : null}
+
       <section>
         <h3 className="font-semibold">Pending approvals</h3>
         {pending.length === 0 ? <p>No pending requests.</p> : null}
@@ -521,6 +573,16 @@ function ProdTab({ onChanged }: { onChanged: () => void }) {
             ) : null}
           </div>
         ))}
+        {activeHasMore ? (
+          <Button
+            type="button"
+            variant="outline"
+            disabled={loadingMore}
+            onClick={() => void loadMoreActive()}
+          >
+            {loadingMore ? 'Loading…' : 'Load more active requests'}
+          </Button>
+        ) : null}
         {slotToken !== null && slotRequestId !== null ? (
           <form
             className="flex flex-col gap-2 rounded-md border border-red-600 p-3"

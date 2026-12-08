@@ -82,6 +82,7 @@ function baseRow(overrides: Partial<SecretChangeRow> = {}): SecretChangeRow {
     approver2Sub: null,
     approver2At: null,
     slotTokenHash: null,
+    slotOpenCount: 0,
     slotExpiresAt: null,
     slotConsumedAt: null,
     infisicalVersion: null,
@@ -155,12 +156,18 @@ describe('secret-crud production gates', () => {
 
   it('parses the full absolute reference grammar across folders', () => {
     const dotWorkloads = [entry('/templates', 'TPL', '${production.workloads.fly-app.APP_SECRET}')];
-    expect(referencedByInfisicalValue(dotWorkloads, '/workloads/fly-app', 'APP_SECRET', 'production')).toBe(true);
-    expect(referencedByInfisicalValue(dotWorkloads, '/ci/fly-app', 'APP_SECRET', 'production')).toBe(false);
+    expect(
+      referencedByInfisicalValue(dotWorkloads, '/workloads/fly-app', 'APP_SECRET', 'production')
+    ).toBe(true);
+    expect(
+      referencedByInfisicalValue(dotWorkloads, '/ci/fly-app', 'APP_SECRET', 'production')
+    ).toBe(false);
     const dotCi = [entry('/templates', 'TPL', 'prefix-${production.ci.ci-release.CI_KEY}-suffix')];
     expect(referencedByInfisicalValue(dotCi, '/ci/ci-release', 'CI_KEY', 'production')).toBe(true);
     // Another environment's grammar names a different environment's secret, not this one.
-    expect(referencedByInfisicalValue(dotWorkloads, '/workloads/fly-app', 'APP_SECRET', 'staging')).toBe(false);
+    expect(
+      referencedByInfisicalValue(dotWorkloads, '/workloads/fly-app', 'APP_SECRET', 'staging')
+    ).toBe(false);
   });
 
   it('a local-only alias key refuses a plain value, accepts only its approved reference', () => {
@@ -182,13 +189,22 @@ environmentGrants:
 `,
     }).forEnvironment('production');
     const shared = [entry('/shared', 'SHARED_KEY', 'plain')];
-    const base = { folder: '/workloads/alias-app', key: 'ALIASED_KEY', environmentSlug: 'production' };
-    expect(checkProductionValue(aliasPolicies, shared, { ...base, value: 'rotated-plain' })).toEqual({
+    const base = {
+      folder: '/workloads/alias-app',
+      key: 'ALIASED_KEY',
+      environmentSlug: 'production',
+    };
+    expect(
+      checkProductionValue(aliasPolicies, shared, { ...base, value: 'rotated-plain' })
+    ).toEqual({
       ok: false,
       reason: 'invalid_reference_value',
     });
     expect(
-      checkProductionValue(aliasPolicies, shared, { ...base, value: '${production.shared.SHARED_KEY}' })
+      checkProductionValue(aliasPolicies, shared, {
+        ...base,
+        value: '${production.shared.SHARED_KEY}',
+      })
     ).toEqual({ ok: true });
   });
 
@@ -381,7 +397,14 @@ describe('axiom delete gate', () => {
     ).toBe(NOW);
 
     await expect(
-      checkAxiomZeroReads({ endpoint: 'https://axiom.test/v1/query/_apl', token: null, folder: '/shared', key: 'K', stsEnvironment: 'production', now: NOW })
+      checkAxiomZeroReads({
+        endpoint: 'https://axiom.test/v1/query/_apl',
+        token: null,
+        folder: '/shared',
+        key: 'K',
+        stsEnvironment: 'production',
+        now: NOW,
+      })
     ).resolves.toEqual({ ok: false, reason: 'axiom_unavailable' });
     await expect(
       checkAxiomZeroReads({
@@ -393,7 +416,7 @@ describe('axiom delete gate', () => {
         fetcher: fetcherFor(0, NOW - 60_000) as never,
         now: NOW,
       })
-    ).resolves.toEqual({ ok: true, reads: 0 });
+    ).resolves.toEqual({ ok: true, reads: 0, watermarkMs: NOW - 60_000 });
     await expect(
       checkAxiomZeroReads({
         endpoint: 'https://axiom.test/v1/query/_apl',
@@ -526,7 +549,9 @@ describe('secret-crud serve flow', () => {
           return { status: 'ok', version: 9 } as const;
         },
         deleteSecretForCrud: async () => ({ status: 'ok', version: 1 }) as const,
+        listAllImportsForCrud: async () => ({ status: 'fresh', imports: [] }) as const,
       },
+      deliveryTail: async () => ({ deliveriesNamingKey: 0, unrelayed: 0, scannedAll: true }),
       ledger: getSecretCrudStub(env, config),
       policies,
       superAdmins: ['admin-1', 'admin-2'],
@@ -555,7 +580,14 @@ describe('secret-crud serve flow', () => {
     return serveSecretCrud(
       STS_SECRET_CRUD_APPROVE_PATH,
       { requestId, approvalNonce: challenge.approvalNonce },
-      who,
+      {
+        ...who,
+        decisionBinding: {
+          action: 'secret_crud_approve',
+          request_id: requestId,
+          nonce: challenge.approvalNonce,
+        },
+      },
       d
     );
   }
@@ -641,10 +673,33 @@ describe('secret-crud serve flow', () => {
       )
     ).resolves.toMatchObject({ status: 'refused', reason: 'duplicate_of_shared' });
 
-    // The duplicate refusal released the claim and burned that slot token.
+    // The slot is non-renewable: the duplicate refusal settles the request as failed, and
+    // no new slot can open on it. A fresh approved request is the only retry.
+    await expect(
+      serveSecretCrud(STS_SECRET_CRUD_OPEN_SLOT_PATH, { requestId }, staff('requester-serve'), d)
+    ).resolves.toEqual({ status: 'refused', reason: 'slot_consumed' });
+    const resubmitted = await serveSecretCrud(
+      STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+      {
+        environment: 'production',
+        operation: 'update',
+        folder: '/workloads/fly-app',
+        key: 'APP_SECRET',
+        reasonCode: 'key_rotation',
+        ticketRef: 'PR#100',
+      },
+      staff('requester-serve'),
+      d
+    );
+    if (resubmitted.status !== 'ok' || resubmitted.request === undefined) {
+      throw new Error('resubmit failed');
+    }
+    const requestId2 = resubmitted.request.id;
+    await approveVia(d, 'admin-1', requestId2);
+    await approveVia(d, 'admin-2', requestId2);
     const slot2 = await serveSecretCrud(
       STS_SECRET_CRUD_OPEN_SLOT_PATH,
-      { requestId },
+      { requestId: requestId2 },
       staff('requester-serve'),
       d
     );
@@ -652,7 +707,7 @@ describe('secret-crud serve flow', () => {
     const written = await serveSecretCrud(
       STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
       {
-        requestId,
+        requestId: requestId2,
         slotToken: slot2.slotToken,
         value: 'brand-new-value',
         acknowledgeDuplicateOfShared: false,
@@ -663,6 +718,7 @@ describe('secret-crud serve flow', () => {
     if (written.status !== 'ok') throw new Error(`write failed: ${JSON.stringify(written)}`);
     expect(written.request?.status).toBe('executed');
     expect(written.version).toBe(9);
+    expect(written.duplicateOfShared).toBe(false);
     // No hash of the value ever leaves STS.
     expect('blindFingerprint' in written).toBe(false);
     expect(JSON.stringify(written)).not.toContain('blindFingerprint');
@@ -671,7 +727,7 @@ describe('secret-crud serve flow', () => {
       serveSecretCrud(
         STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
         {
-          requestId,
+          requestId: requestId2,
           slotToken: slot2.slotToken,
           value: 'again',
           acknowledgeDuplicateOfShared: false,
@@ -715,7 +771,10 @@ describe('secret-crud serve flow', () => {
     const first = await serveSecretCrud(
       STS_SECRET_CRUD_APPROVE_PATH,
       { requestId, approvalNonce: nonce },
-      admin1,
+      {
+        ...admin1,
+        decisionBinding: { action: 'secret_crud_approve', request_id: requestId, nonce },
+      },
       d
     );
     if (first.status !== 'ok') throw new Error('first approval failed');
@@ -724,12 +783,18 @@ describe('secret-crud serve flow', () => {
       serveSecretCrud(
         STS_SECRET_CRUD_APPROVE_PATH,
         { requestId, approvalNonce: nonce },
-        staff('admin-2', 'sts:secret-crud.approve'),
+        {
+          ...staff('admin-2', 'sts:secret-crud.approve'),
+          decisionBinding: { action: 'secret_crud_approve', request_id: requestId, nonce },
+        },
         d
       )
     ).resolves.toEqual({ status: 'refused', reason: 'approval_challenge_invalid' });
     // A fresh challenge but the same staff-token jti is a replay.
-    const admin2SameJti: StaffIdentity = { ...staff('admin-2', 'sts:secret-crud.approve'), jti: admin1.jti };
+    const admin2SameJti: StaffIdentity = {
+      ...staff('admin-2', 'sts:secret-crud.approve'),
+      jti: admin1.jti,
+    };
     const challenge2 = await serveSecretCrud(
       STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
       { requestId },
@@ -743,7 +808,14 @@ describe('secret-crud serve flow', () => {
       serveSecretCrud(
         STS_SECRET_CRUD_APPROVE_PATH,
         { requestId, approvalNonce: challenge2.approvalNonce },
-        admin2SameJti,
+        {
+          ...admin2SameJti,
+          decisionBinding: {
+            action: 'secret_crud_approve',
+            request_id: requestId,
+            nonce: challenge2.approvalNonce,
+          },
+        },
         d
       )
     ).resolves.toEqual({ status: 'refused', reason: 'approval_replayed' });
@@ -866,11 +938,12 @@ describe('secret-crud serve flow', () => {
     if (submitted.status !== 'ok' || submitted.request === undefined) {
       throw new Error('scope submit failed');
     }
-    // The base staff scope (no issuer step-up gate) cannot even take a challenge.
+    // The challenge may ride the base staff scope, but the decision itself needs the
+    // step-up-gated approve scope: a base-scope token is refused before the ledger moves.
     await expect(
       serveSecretCrud(
-        STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
-        { requestId: submitted.request.id },
+        STS_SECRET_CRUD_APPROVE_PATH,
+        { requestId: submitted.request.id, approvalNonce: 'x'.repeat(43) },
         staff('admin-1'),
         d
       )

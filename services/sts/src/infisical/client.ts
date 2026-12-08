@@ -49,8 +49,25 @@ export type FolderRead =
 export type CrudEntry = ManagerEntry & { updatedAt: string | null };
 
 export type CrudFolderRead =
-  | { status: 'fresh'; entries: CrudEntry[]; hidden: number }
+  | { status: 'fresh'; entries: CrudEntry[]; hidden: number; folders?: string[] }
   | { status: 'unreachable'; detail: string };
+
+export type CrudImportsRead =
+  | { status: 'fresh'; imports: { folder: string; importPath: string }[] }
+  | { status: 'unreachable'; detail: string };
+
+const FolderListResponseSchema = z.looseObject({
+  folders: z.array(z.looseObject({ name: z.string().min(1) })),
+});
+
+const SecretImportsResponseSchema = z.looseObject({
+  secretImports: z.array(z.looseObject({ importPath: z.string() })).optional(),
+  imports: z.array(z.looseObject({ importPath: z.string() })).optional(),
+});
+
+const CRUD_MAX_FOLDERS = 512;
+const CRUD_MAX_FOLDER_DEPTH = 20;
+const CRUD_FOLDER_CONCURRENCY = 8;
 
 export type CrudMetadata = {
   folder: string;
@@ -287,7 +304,131 @@ export class InfisicalClient {
    * `updatedAt` projection, and no contact with the snapshot entry shape `performRead` seals.
    */
   async readAllForCrud(environmentSlug: string): Promise<CrudFolderRead> {
-    return this.performCrudRead('/', true, environmentSlug, true);
+    const folders = await this.enumerateFolders(environmentSlug);
+    if (folders.status !== 'fresh') return folders;
+    const entries: CrudEntry[] = [];
+    let hidden = 0;
+    for (let at = 0; at < folders.folders.length; at += CRUD_FOLDER_CONCURRENCY) {
+      const batch = folders.folders.slice(at, at + CRUD_FOLDER_CONCURRENCY);
+      const reads = await Promise.all(
+        batch.map(folder => this.performCrudRead(folder, false, environmentSlug, true))
+      );
+      for (const read of reads) {
+        if (read.status !== 'fresh') return read;
+        entries.push(...read.entries);
+        hidden += read.hidden;
+      }
+    }
+    return { status: 'fresh', entries, hidden, folders: folders.folders };
+  }
+
+  /**
+   * Every folder import across the enumerated non-minting folders. Any folder whose
+   * imports cannot be listed fails the whole read closed.
+   */
+  async listAllImportsForCrud(
+    environmentSlug: string,
+    folders: readonly string[]
+  ): Promise<CrudImportsRead> {
+    const imports: { folder: string; importPath: string }[] = [];
+    for (let at = 0; at < folders.length; at += CRUD_FOLDER_CONCURRENCY) {
+      const batch = folders.slice(at, at + CRUD_FOLDER_CONCURRENCY);
+      const reads = await Promise.all(
+        batch.map(async folder => ({
+          folder,
+          read: await this.listImports(environmentSlug, folder),
+        }))
+      );
+      for (const { folder, read } of reads) {
+        if (read === null) {
+          return { status: 'unreachable', detail: 'manager secret-imports read failed' };
+        }
+        for (const importPath of read) imports.push({ folder, importPath });
+      }
+    }
+    return { status: 'fresh', imports };
+  }
+
+  private async listImports(environmentSlug: string, folder: string): Promise<string[] | null> {
+    try {
+      const token = await this.login();
+      const url = new URL(`${this.config.baseUrl}/api/v1/secret-imports`);
+      url.searchParams.set('workspaceId', this.config.projectId);
+      url.searchParams.set('environment', environmentSlug);
+      url.searchParams.set('path', folder);
+      const response = await managerFetch(url, {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      if (response.status === 404) return [];
+      if (response.status === 401 || response.status === 403) this.token = null;
+      if (!response.ok) return null;
+      const parsed = SecretImportsResponseSchema.safeParse(
+        await readCappedJson(response, CRUD_METADATA_MAX_BYTES)
+      );
+      if (!parsed.success) return null;
+      return [...(parsed.data.secretImports ?? []), ...(parsed.data.imports ?? [])].map(
+        entry => entry.importPath
+      );
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Breadth-first folder enumeration from `/` via `GET /api/v1/folders`. `/ci/minting`
+   * and its descendants are skipped BEFORE queueing, so no read ever names them; a depth
+   * beyond the manager's own ceiling, an oversized tree, or any listing failure refuses.
+   */
+  private async enumerateFolders(
+    environmentSlug: string
+  ): Promise<{ status: 'fresh'; folders: string[] } | { status: 'unreachable'; detail: string }> {
+    const folders: string[] = [];
+    const queue: string[] = ['/'];
+    const seen = new Set<string>(queue);
+    while (queue.length > 0) {
+      const folder = queue.shift() as string;
+      folders.push(folder);
+      if (folders.length > CRUD_MAX_FOLDERS) {
+        return { status: 'unreachable', detail: 'manager folder tree too large' };
+      }
+      const children = await this.listSubfolders(environmentSlug, folder);
+      if (children === null) {
+        return { status: 'unreachable', detail: 'manager folder list failed' };
+      }
+      for (const name of children) {
+        const child = folder === '/' ? `/${name}` : `${folder}/${name}`;
+        if (child === MINTING_FOLDER || child.startsWith(`${MINTING_FOLDER}/`)) continue;
+        if (seen.has(child)) continue;
+        if (child.split('/').filter(Boolean).length > CRUD_MAX_FOLDER_DEPTH) {
+          return { status: 'unreachable', detail: 'manager folder tree too deep' };
+        }
+        seen.add(child);
+        queue.push(child);
+      }
+    }
+    return { status: 'fresh', folders };
+  }
+
+  private async listSubfolders(environmentSlug: string, folder: string): Promise<string[] | null> {
+    try {
+      const token = await this.login();
+      const url = new URL(`${this.config.baseUrl}/api/v1/folders`);
+      url.searchParams.set('workspaceId', this.config.projectId);
+      url.searchParams.set('environment', environmentSlug);
+      url.searchParams.set('path', folder);
+      const response = await managerFetch(url, {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      if (response.status === 404) return [];
+      if (response.status === 401 || response.status === 403) this.token = null;
+      if (!response.ok) return null;
+      const parsed = FolderListResponseSchema.safeParse(
+        await readCappedJson(response, CRUD_METADATA_MAX_BYTES)
+      );
+      return parsed.success ? parsed.data.folders.map(entry => entry.name) : null;
+    } catch {
+      return null;
+    }
   }
 
   /** Reads one folder's own rows (no recursion) for a single-target CRUD route. */
@@ -297,18 +438,29 @@ export class InfisicalClient {
 
   /** Metadata-only inventory: values are never fetched (`viewSecretValue=false`). */
   async listMetadataForCrud(environmentSlug: string): Promise<CrudMetadataRead> {
-    const read = await this.performCrudRead('/', true, environmentSlug, false);
-    if (read.status !== 'fresh') return read;
-    return {
-      status: 'fresh',
-      secrets: read.entries.map(entry => ({
-        folder: entry.path,
-        key: entry.name,
-        version: entry.version,
-        updatedAt: entry.updatedAt,
-      })),
-      hidden: read.hidden,
-    };
+    const folders = await this.enumerateFolders(environmentSlug);
+    if (folders.status !== 'fresh') return folders;
+    const secrets: CrudMetadata[] = [];
+    let hidden = 0;
+    for (let at = 0; at < folders.folders.length; at += CRUD_FOLDER_CONCURRENCY) {
+      const batch = folders.folders.slice(at, at + CRUD_FOLDER_CONCURRENCY);
+      const reads = await Promise.all(
+        batch.map(folder => this.performCrudRead(folder, false, environmentSlug, false))
+      );
+      for (const read of reads) {
+        if (read.status !== 'fresh') return read;
+        hidden += read.hidden;
+        for (const entry of read.entries) {
+          secrets.push({
+            folder: entry.path,
+            key: entry.name,
+            version: entry.version,
+            updatedAt: entry.updatedAt,
+          });
+        }
+      }
+    }
+    return { status: 'fresh', secrets, hidden };
   }
 
   private async performCrudRead(

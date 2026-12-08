@@ -4,7 +4,6 @@ import { useMemo } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Skeleton } from '@/components/ui/skeleton';
 import {
   Table,
   TableBody,
@@ -112,11 +111,7 @@ export function BenchmarkChargesCard({
             </Button>
           </div>
         ) : loading ? (
-          <div className="space-y-2" role="status" aria-label="Loading benchmark charges">
-            {Array.from({ length: 3 }, (_, i) => (
-              <Skeleton key={i} className="h-8 w-full" />
-            ))}
-          </div>
+          <p role="status">Loading benchmark charges…</p>
         ) : rows.length === 0 ? (
           <p className="text-muted-foreground">
             No benchmark charges in this period. Starting a pool benchmark adds its model requests

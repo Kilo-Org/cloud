@@ -1207,6 +1207,7 @@ async function updatePRGateCheck(
   review: CloudAgentCodeReview,
   integration: PlatformIntegration,
   reviewStatus: string,
+  attemptId: string,
   errorMessage?: string,
   terminalReason?: CodeReviewTerminalReason,
   gitlabAccessToken?: string,
@@ -1259,13 +1260,16 @@ async function updatePRGateCheck(
     // status: its run event only moves pending -> running, and a repeated post
     // answers 400. A later running callback usually only adds session metadata,
     // but skip its post only when GitLab already confirmed running for this
-    // exact commit. A failed or timed-out first post leaves no confirmation and
-    // retries; a new head commit, such as a merge-commit migration, does not
-    // match and gets its own status.
+    // exact commit from this attempt. A failed or timed-out first post leaves no
+    // confirmation and retries; a new head commit, such as a merge-commit
+    // migration, does not match and gets its own status. The attempt scope keeps
+    // a delayed confirmation write from an attempt a retry replaced from
+    // skipping the retry's post.
     if (
       reviewStatus === 'running' &&
       review.status === 'running' &&
-      review.gitlab_running_status_sha === review.head_sha
+      review.gitlab_running_status_sha === review.head_sha &&
+      review.gitlab_running_status_attempt_id === attemptId
     ) {
       return;
     }
@@ -1297,7 +1301,11 @@ async function updatePRGateCheck(
 
     if (state === 'running') {
       try {
-        await recordGitLabRunningStatus({ codeReviewId: review.id, sha: review.head_sha });
+        await recordGitLabRunningStatus({
+          codeReviewId: review.id,
+          attemptId,
+          sha: review.head_sha,
+        });
       } catch {
         // Best effort: a lost confirmation only makes a later running callback
         // post a duplicate that the adapter accepts. The raw error can carry the
@@ -2402,6 +2410,7 @@ export async function POST(
           providerReview,
           integration,
           status,
+          attempt.id,
           errorMessage,
           providerTerminalReason,
           gitlabAccessToken,

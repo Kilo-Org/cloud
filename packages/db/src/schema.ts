@@ -7058,6 +7058,14 @@ export const cloud_agent_code_reviews = pgTable(
      * it null so the later callback retries.
      */
     gitlab_running_status_sha: text(),
+    /**
+     * The attempt whose post wrote the confirmation above. The skip also
+     * requires this to match the attempt handling the callback, so a delayed
+     * write from an attempt that a retry replaced cannot make the retry skip
+     * its own first post. Not a foreign key: the attempt belongs to this
+     * review and is deleted with it.
+     */
+    gitlab_running_status_attempt_id: uuid(),
 
     // REVIEW.md usage metadata
     repository_review_instructions_used: boolean().notNull().default(false),

@@ -3,6 +3,7 @@ import {
   BITBUCKET_CODE_REVIEW_SCOPES,
   BitbucketCodeReviewGrantRevokeRequestSchema,
   SessionHandleSchema,
+  UTS_GIT_FORGE_GRANT_SCOPES,
   UTS_WORKFLOW_GRANT_MAX_SCOPES,
   UTS_WORKFLOW_PURPOSES,
   UTS_WORKFLOW_TOKEN_MINT_SCOPE,
@@ -477,8 +478,11 @@ export async function handleWorkflowGrantMigrateGitForgeRequest(
     );
   }
   const orgId = body.data.org ?? null;
-  if (workflowGrantScopeRefusal(body.data.scopes, orgId, deps.scopes) !== null) {
-    return oauthError('invalid_scope', 400, 'a scope cannot be held by a workflow grant');
+  if (
+    body.data.scopes.some(scope => !UTS_GIT_FORGE_GRANT_SCOPES.includes(scope)) ||
+    workflowGrantScopeRefusal(body.data.scopes, orgId, deps.scopes) !== null
+  ) {
+    return oauthError('invalid_scope', 400, 'a scope cannot be held by a git-forge grant');
   }
   if (deps.grants === null) return temporarilyUnavailable();
   let result;

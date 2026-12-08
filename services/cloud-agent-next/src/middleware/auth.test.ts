@@ -646,6 +646,20 @@ describe('UTS session-reader admission', () => {
     expect(await legacy.response.json()).toEqual({ userId: 'legacy', hasToken: true });
   });
 
+  it('ignores an organization header on the personal pending-interactions read', async () => {
+    const organization = '11111111-1111-4111-8111-111111111111';
+    // A policy that would refuse every organization credential: the personal route must not ask.
+    admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    const token = await mint({ scope: 'cloud-agent-next:pending-interactions.read' });
+    const { response } = await request(token, {
+      path: '/trpc/getPendingInteractions',
+      headers: { 'x-kilocode-organizationid': organization },
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ scoped: claims.sub, userId: claims.sub });
+    expect(admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
+  });
+
   it('admits only an exact message-result GET with its own personal scope', async () => {
     const path = '/trpc/getMessageResult';
     const token = await mint({ scope: 'cloud-agent-next:message-result.read' });

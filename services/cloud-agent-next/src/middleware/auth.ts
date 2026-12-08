@@ -904,20 +904,14 @@ export const authMiddleware = createMiddleware<HonoContext>(
             );
           }
           // An interactive user token acting for an organization answers to that organization's
-          // live SSO policy. Only the routes that bind a session organization reach it: the
-          // token's organization, or the request's organization a forwarded `kilo-api` grant
-          // selects. A personal-only route never reads `utsSessionReaderOrganizationId`, so an
-          // extra organization header cannot become its tenant and does not reach the policy.
-          const sessionReaderOrganization =
-            kiloApiBaseRoute === 'sessions.prepare' ? org : (org ?? requestOrg ?? null);
+          // live SSO policy. Only the two forwarded `kilo-api` session operations select the
+          // request's organization: every other route acts for the token's own organization, or
+          // for a person and no organization at all, so an extra organization header is not a
+          // tenant and does not reach the policy.
           const ssoOrganizationId =
-            offersRead ||
-            scopedDelete ||
-            personalDelete !== null ||
-            environmentBuildRead !== undefined ||
-            personalRoute !== null
-              ? org
-              : sessionReaderOrganization;
+            kiloApiBaseRoute === 'sessions.read' || kiloApiBaseRoute === 'sessions.write'
+              ? (org ?? requestOrg ?? null)
+              : org;
           const ssoRefused = await organizationSsoRefusal(
             c,
             ssoOrganizationId,

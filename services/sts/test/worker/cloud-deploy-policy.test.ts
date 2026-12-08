@@ -148,7 +148,7 @@ describe('Kilo-Org/cloud deploy policies', () => {
       maxActive: 2,
       maxPerHour: 12,
       maxPerRun: 40,
-      ttlSeconds: 900,
+      ttlSeconds: 3600,
     });
   });
 

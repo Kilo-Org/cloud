@@ -4029,12 +4029,16 @@ test('the STS deploy policy intends exactly the Workers deploy-workers.yml can d
 /**
  * Callers a service directory may name in an STS `SecretsBroker` binding beyond the Worker names
  * its own configs declare. STS trusts `props.caller` because only a deploy in the account can set
- * it, so a config must never claim another Worker's name. The STS suite models every config
- * (services/sts/test/repo/worker-configs.ts); this scan holds a config no suite reads yet.
- * `uts` serves its scheduled login rotation from the same Worker through `STS_ROTATION`, so that
- * directory owns the dedicated caller too (services/uts/README.md).
+ * it, so a config must never claim another Worker's name, here or in another repository. The STS
+ * suite models every deployed config (services/sts/test/repo/worker-configs.ts); this scan holds
+ * a config no suite reads yet, with the same STS deployments and reserved names. `uts` serves its
+ * scheduled login rotation from the same Worker through `STS_ROTATION`, so that directory owns
+ * the dedicated caller too (services/uts/README.md).
  */
 const STS_CALLER_ALLOWLIST = { 'services/uts': ['uts-login-rotation'] };
+
+/** The STS deployments (`STS_DEPLOYMENTS` in worker-configs.ts). Nothing else may be a target. */
+const STS_TARGETS = new Set(['sts', 'sts-staging', 'sts-local']);
 
 /** Every direct `services/<dir>/wrangler*.jsonc`, parsed with the JSONC reader a deploy uses. */
 function serviceWorkerConfigs() {
@@ -4048,23 +4052,62 @@ function serviceWorkerConfigs() {
         .filter(file => file.isFile() && /^wrangler.*\.jsonc$/.test(file.name))
         .map(file => ({
           directory,
+          file: file.name,
           path: `${directory}/${file.name}`,
           config: JSON.parse(jsoncToJson(readFileSync(new URL(file.name, root), 'utf8'))),
         }));
     });
 }
 
-/** Every `service` binding of a config, at any depth. */
-function serviceBindings(node) {
-  if (node === null || typeof node !== 'object') return [];
+/** The two places Wrangler reads service bindings from: the top level and a named env block. */
+function stsBlocks(config) {
   return [
-    ...(typeof node.service === 'string' ? [node] : []),
-    ...Object.values(node).flatMap(serviceBindings),
-  ];
+    { where: 'top level', env: null, services: config.services ?? [] },
+    ...Object.entries(config.env ?? {}).map(([env, block]) => ({
+      where: `env.${env}`,
+      env,
+      services: block?.services ?? [],
+    })),
+  ].filter(block => Array.isArray(block.services));
+}
+
+/**
+ * The STS deployment a block binds: the top level of `wrangler.jsonc` is the production `sts`, a
+ * named environment block is `sts-<env>`, and another config file (`wrangler.dev.jsonc` and the
+ * other variants) runs against the local `sts-local`, as worker-configs.ts models it.
+ */
+function expectedStsTarget(file, env) {
+  if (env !== null) return `sts-${env}`;
+  return file === 'wrangler.jsonc' ? 'sts' : 'sts-local';
+}
+
+/**
+ * Worker names reserved to another repository: `EXTERNAL_WORKLOADS` and
+ * `EXTERNAL_DEPLOYMENT_NAMES` in worker-configs.ts. That file is TypeScript, which this
+ * dependency-free suite cannot import, so read both Map literals' `['name', 'owner']` rows.
+ */
+function reservedCallerNames() {
+  const source = readFileSync(
+    new URL('../services/sts/test/repo/worker-configs.ts', import.meta.url),
+    'utf8'
+  );
+  const rows = declaration => {
+    const start = source.indexOf(`const ${declaration}`);
+    assert.ok(start >= 0, `${declaration} is declared in worker-configs.ts`);
+    const end = source.indexOf(']);', start);
+    assert.ok(end > start, `${declaration} is a Map literal`);
+    return [...source.slice(start, end).matchAll(/\['([a-z0-9-]+)',\s*'[^']+'\]/g)].map(
+      match => match[1]
+    );
+  };
+  const names = [...rows('EXTERNAL_WORKLOADS'), ...rows('EXTERNAL_DEPLOYMENT_NAMES')];
+  assert.ok(names.length >= 2, 'the external caller lists were parsed');
+  return new Set(names);
 }
 
 test('every STS SecretsBroker binding names a caller its own service directory owns', () => {
   const configs = serviceWorkerConfigs();
+  const reserved = reservedCallerNames();
   const ownedBy = new Map();
   for (const { directory, config } of configs) {
     if (typeof config.name !== 'string') continue;
@@ -4076,6 +4119,7 @@ test('every STS SecretsBroker binding names a caller its own service directory o
       1,
       `Worker name ${name} is claimed by several directories: ${directories.join(', ')}`
     );
+    assert.ok(!reserved.has(name), `Worker name ${name} is reserved to another repository`);
   }
 
   const ownCallers = directory =>
@@ -4088,33 +4132,42 @@ test('every STS SecretsBroker binding names a caller its own service directory o
 
   const usedAllowlistEntries = new Set();
   let stsBindings = 0;
-  for (const { directory, path, config } of configs) {
+  for (const { directory, file, path, config } of configs) {
     const callers = ownCallers(directory);
-    for (const binding of serviceBindings(config)) {
-      if (!/^sts(-|$)/.test(binding.service)) continue;
-      stsBindings += 1;
-      const where = `${path}: ${binding.binding}`;
-      assert.equal(
-        binding.entrypoint,
-        'SecretsBroker',
-        `${where} must use entrypoint SecretsBroker`
-      );
-      assert.deepEqual(
-        Object.keys(binding.props ?? {}),
-        ['caller'],
-        `${where} must set exactly props.caller`
-      );
-      assert.match(
-        String(binding.props?.caller),
-        /^[a-z0-9][a-z0-9-]*$/,
-        `${where} props.caller must be a Worker name`
-      );
-      assert.ok(
-        callers.has(binding.props.caller),
-        `${where} names caller ${binding.props.caller}; ${directory} owns only ${[...callers].sort().join(', ')}`
-      );
-      if (STS_CALLER_ALLOWLIST[directory]?.includes(binding.props.caller)) {
-        usedAllowlistEntries.add(`${directory}:${binding.props.caller}`);
+    for (const block of stsBlocks(config)) {
+      for (const binding of block.services) {
+        if (!/^sts(-|$)/.test(binding.service)) continue;
+        stsBindings += 1;
+        const where = `${path} (${block.where}): ${binding.binding}`;
+        const expected = expectedStsTarget(file, block.env);
+        assert.ok(STS_TARGETS.has(expected), `${where} has no STS deployment for ${block.where}`);
+        assert.equal(binding.service, expected, `${where} must bind ${expected}`);
+        assert.equal(
+          binding.entrypoint,
+          'SecretsBroker',
+          `${where} must use entrypoint SecretsBroker`
+        );
+        assert.deepEqual(
+          Object.keys(binding.props ?? {}),
+          ['caller'],
+          `${where} must set exactly props.caller`
+        );
+        assert.match(
+          String(binding.props?.caller),
+          /^[a-z0-9][a-z0-9-]*$/,
+          `${where} props.caller must be a Worker name`
+        );
+        assert.ok(
+          !reserved.has(binding.props.caller),
+          `${where} names reserved caller ${binding.props.caller}`
+        );
+        assert.ok(
+          callers.has(binding.props.caller),
+          `${where} names caller ${binding.props.caller}; ${directory} owns only ${[...callers].sort().join(', ')}`
+        );
+        if (STS_CALLER_ALLOWLIST[directory]?.includes(binding.props.caller)) {
+          usedAllowlistEntries.add(`${directory}:${binding.props.caller}`);
+        }
       }
     }
   }

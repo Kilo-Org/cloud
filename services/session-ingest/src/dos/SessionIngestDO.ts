@@ -221,6 +221,10 @@ const QUEUE_TERMINAL_PREFIX = 'terminalIngestUpload/';
 const QUEUE_TERMINAL_TTL_MS = 14 * 24 * 60 * 60_000;
 const REPLAY_CLEANUP_DELAY_MS = 60_000;
 const REPLAY_STAGED_PREFIX = 'replayStagedAt/';
+/** The offloaded diff shape whose staging is tracked by a `replayableDiff/` row. */
+function isReplayableDiffKey(key: string): boolean {
+  return key.includes('/session_diff/replayable/');
+}
 /** A replay object is not retired while its upload may still be materializing. */
 const REPLAY_SOURCE_GRACE_MS = 10 * 60_000;
 
@@ -957,7 +961,9 @@ export class SessionIngestDO extends DurableObject<Env> {
       // The key must never become the live diff after its body was handed to retirement.
       if (r2References) {
         for (const key of Object.values(r2References)) {
-          if (this.replayableDiffRecord(key)?.startsWith(RETIRED_PREFIX)) {
+          if (!isReplayableDiffKey(key)) continue;
+          const record = this.replayableDiffRecord(key);
+          if (record === undefined || record.startsWith(RETIRED_PREFIX)) {
             throw new Error('Session ingest replay object was retired');
           }
         }
@@ -2548,7 +2554,7 @@ export class SessionIngestDO extends DurableObject<Env> {
   }
 
   private replayableDiffRecord(key: string): string | undefined {
-    if (!key.includes('/session_diff/replayable/')) return undefined;
+    if (!isReplayableDiffKey(key)) return undefined;
     return (
       this.db
         .select({ value: ingestMeta.value })
@@ -2793,12 +2799,11 @@ export class SessionIngestDO extends DurableObject<Env> {
     if (params.replayableFrom) {
       const sourceExists = await this.env.SESSION_INGEST_R2.head?.(params.replayableFrom);
       const prior = this.replayableDiffRecord(params.key);
-      const priorActive = prior !== undefined && !prior.startsWith(RETIRED_PREFIX);
       if (
         !sourceExists ||
         this.isDeleted() ||
         this.replayReleases.has(params.replayableFrom) ||
-        (priorActive && prior !== params.replayableFrom)
+        (prior !== undefined && prior !== params.replayableFrom)
       ) {
         await cancelBody();
         return false;

@@ -255,6 +255,52 @@ it('refuses to commit a replay key that cleanup already retired', async () => {
   ).rejects.toThrow(/retired/);
 });
 
+it('rejects a replay reference after cleanup removed its tracking row', async () => {
+  const id = sessionId('cleaned-replay-fence');
+  const stub = env.SESSION_INGEST_DO.getByName(`${kiloUserId}/${id}`);
+  const source = `ingest/${kiloUserId}/${id}/deleted-source`;
+  const key = `items/${kiloUserId}/${id}/session_diff/replayable/cleaned`;
+  await env.SESSION_INGEST_R2.put(source, 'source');
+  const staged = await stub.stageR2Object(
+    { kiloUserId, sessionId: id, key, replayableFrom: source },
+    new TextEncoder().encode(JSON.stringify([file]))
+  );
+  expect(staged).toBe(true);
+  await env.SESSION_INGEST_R2.delete(source);
+  await runInDurableObject(stub, async (instance, state) => {
+    state.storage.sql.exec(
+      'INSERT INTO ingest_meta (key, value) VALUES (?, ?)',
+      `replayStagedAt/${key}`,
+      String(Date.now() - 11 * 60_000)
+    );
+    state.storage.sql.exec(
+      'INSERT INTO ingest_meta (key, value) VALUES (?, ?)',
+      'replayCleanupAt',
+      String(Date.now() - 1)
+    );
+    await instance.alarm();
+  });
+  expect(await env.SESSION_INGEST_R2.head(key)).toBeNull();
+  const tracked = await runInDurableObject(stub, async (_instance, state) => [
+    ...state.storage.sql.exec<{ count: number }>(
+      "SELECT count(*) AS count FROM ingest_meta WHERE key LIKE 'replayableDiff/%'"
+    ),
+  ]);
+  expect(tracked[0]?.count).toBe(0);
+  await expect(
+    stub.ingestScoped(
+      [{ type: 'session_diff', orgId: null, data: [] }],
+      kiloUserId,
+      id,
+      1,
+      Date.now(),
+      null,
+      { session_diff: key },
+      { uploadKey: 'upload' }
+    )
+  ).rejects.toThrow(/retired/);
+});
+
 it('stops re-arming the sweep for a live diff whose source expired', async () => {
   const id = sessionId('idle-current-expired');
   const stub = env.SESSION_INGEST_DO.getByName(`${kiloUserId}/${id}`);

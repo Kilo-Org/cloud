@@ -211,7 +211,8 @@ that list and re-reads its browser session: it must be active and signed in with
 the `kid` revocation row and the `ai.kilo.uts.kid.revoked` audit row (the operator's account and
 staff session) in one transaction (`src/keys/revoke-store.ts`) on the operator binding
 (`IDENTITY_STORE_OPERATOR`, logins `uts_kid_revoker_a`/`_b` — the 0048 capability role holding
-EXECUTE on the one `uts_owner`-owned routine that writes a `kid` revocation under 0028's guard;
+EXECUTE on the one `uts_owner`-owned routine that writes a `kid` revocation under 0028's guard
+(roles provisioned by `scripts/provision-kid-revoker-roles.sql`, never by a migration);
 while it is unbound the route answers 503 `operator_store_unconfigured` before the
 signer removes anything) and publishes the entry. The row's
 expiry is floored at 24 hours plus the head skew, the window a verifier may hold a key set, so a
@@ -2045,7 +2046,7 @@ secrets have no Worker secret (Production sign-in providers).
 | `IDENTITY_STORE` | Hyperdrive binding | The identity store's primary config (design 5.2); unset, no OAuth or sign-in endpoint is served |
 | `IDENTITY_STORE_PAT` | Hyperdrive binding | The PAT lookup config (logins `uts_pat_a`, `uts_pat_b`); unset, no PAT lookup is served |
 | `IDENTITY_STORE_IMPORT` | Hyperdrive binding | Separate primary config using `uts_import`, exclusively for account import; absent, import fails closed. Production prerequisite: provision that login's password and bind its distinct Hyperdrive config before enabling copy. |
-| `IDENTITY_STORE_OPERATOR` | Hyperdrive binding | Separate primary config using `uts_kid_revoker_a`/`_b`, exclusively for the emergency signing-key revocation write; absent, that route fails closed with 503 `operator_store_unconfigured`. Production prerequisite: provision its distinct Hyperdrive config before enabling key removal. |
+| `IDENTITY_STORE_OPERATOR` | Hyperdrive binding | Separate primary config using `uts_kid_revoker_a`/`_b`, exclusively for the emergency signing-key revocation write; absent, that route fails closed with 503 `operator_store_unconfigured`. Production prerequisite: run `scripts/provision-kid-revoker-roles.sql` once per cluster (an admin holding CREATEROLE; the migration workflow's lease cannot create roles) and bind its distinct Hyperdrive config before enabling key removal. |
 | `IDENTITY_STORE_REPLICA` | Hyperdrive binding | The read-replica config (logins `uts_reader_a`, `uts_reader_b`) for the account views |
 | `WEBAUTHN_RP_ID` | var | The relying-party id: the app host whose passkeys users hold in production (`app.kilo.ai`); the issuer host in staging (`uts-staging.kiloapps.io`), which keeps its own passkeys |
 | `WEBAUTHN_ORIGINS` | var | The issuer origin; in production the app host must list it in `/.well-known/webauthn` (WebAuthn related origins, design 5.14) before its passkeys work here |

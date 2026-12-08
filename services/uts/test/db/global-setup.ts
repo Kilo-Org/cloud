@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import pg from 'pg';
 import type { TestProject } from 'vitest/node';
 import { applyMigrations, loadMigrations } from '../../scripts/migrator';
@@ -32,6 +33,14 @@ export default async function setup(project: TestProject): Promise<() => Promise
   const template = new pg.Client({ connectionString: databaseUrl(TEMPLATE_DATABASE) });
   await template.connect();
   try {
+    // Operator-provisioned cluster roles (0048 is lease-compatible and creates none): run the
+    // provisioning script once, before migrations, so its conditional grants land in the
+    // template exactly as a provisioned cluster's would.
+    const provision = await readFile(
+      new URL('../../scripts/provision-kid-revoker-roles.sql', import.meta.url),
+      'utf8'
+    );
+    await template.query(provision.replaceAll('--> statement-breakpoint', ''));
     await applyMigrations(template, await loadMigrations());
     for (const login of LOGIN_ROLES) {
       await template.query(

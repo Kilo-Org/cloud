@@ -1,48 +1,16 @@
--- The emergency signing-key removal's operator capability (design 5.7). A `kid` revocation may
--- not come from the app role: `uts.revocations_guard_operator_key` (0028) refuses any `kid` row
--- from a role other than `uts_owner`, and `uts_owner` itself is NOLOGIN (0000) and stays so. The
--- one narrow path is this migration's definer routine, owned by `uts_owner`, executable ONLY by
--- the dedicated capability role `uts_kid_revoker` — a NOLOGIN group in the 0000 dual-login
--- pattern, holding no table privilege at all. Its two logins (`uts_kid_revoker_a`/`_b`, INHERIT)
--- back the dedicated `IDENTITY_STORE_OPERATOR` Hyperdrive config; the app login never holds this
--- capability, so it can neither write a `kid` revocation directly nor execute the routine, and
--- 0028's guard stays exactly as written.
-RESET ROLE;
---> statement-breakpoint
-DO $kid_revoker_role$
-DECLARE
-  login_suffix text;
-  login_role text;
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'uts_kid_revoker') THEN
-    CREATE ROLE uts_kid_revoker NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
-  END IF;
-  FOREACH login_suffix IN ARRAY ARRAY['a', 'b'] LOOP
-    login_role := 'uts_kid_revoker_' || login_suffix;
-    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = login_role) THEN
-      -- No password here: provisioning sets the first one and the rotation job sets the rest.
-      EXECUTE format(
-        'CREATE ROLE %I LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS',
-        login_role
-      );
-    END IF;
-    EXECUTE format('GRANT uts_kid_revoker TO %I WITH INHERIT TRUE, SET FALSE', login_role);
-    EXECUTE format(
-      'ALTER ROLE %I SET idle_in_transaction_session_timeout = %L', login_role, '10s'
-    );
-    EXECUTE format('ALTER ROLE %I SET statement_timeout = %L', login_role, '5s');
-    EXECUTE format('ALTER ROLE %I SET transaction_timeout = %L', login_role, '10s');
-    -- `uts.end_long_transactions()` runs as the owner and ends a login's session; PostgreSQL
-    -- lets a role signal only the sessions of roles whose privileges it has.
-    EXECUTE format('GRANT %I TO uts_owner WITH INHERIT TRUE, SET FALSE', login_role);
-  END LOOP;
-END
-$kid_revoker_role$;
---> statement-breakpoint
-SET LOCAL ROLE uts_owner;
---> statement-breakpoint
-GRANT USAGE ON SCHEMA uts TO uts_kid_revoker;
---> statement-breakpoint
+-- The emergency signing-key removal's write (design 5.7): `uts.revoke_signing_key`, the one
+-- narrow path to a `kid` revocation row. `uts.revocations_guard_operator_key` (0028) refuses any
+-- `kid` row from a role other than `uts_owner`, and `uts_owner` is NOLOGIN (0000) and stays so,
+-- so the routine is owned by `uts_owner` and runs as it (SECURITY DEFINER), while EXECUTE is
+-- granted only to the dedicated capability role `uts_kid_revoker`, which holds no table
+-- privilege at all. The app login never holds this capability, so it can neither write a `kid`
+-- revocation directly nor execute the routine, and 0028's guard stays exactly as written.
+--
+-- This migration is lease-compatible: it creates no role and changes no role (the shipped
+-- migration workflow's STS lease is NOCREATEROLE). Cluster roles are provisioned by an operator
+-- from `scripts/provision-kid-revoker-roles.sql`, before or after this migration; the final
+-- statement grants USAGE/EXECUTE only when `uts_kid_revoker` already exists, and the script
+-- grants them itself when run afterwards, so either order converges.
 CREATE FUNCTION uts.revoke_signing_key(
   p_environment text,
   p_kid text,
@@ -116,5 +84,12 @@ BEGIN
      WHERE r.kind = 'kid' AND r.subject_id = p_kid;
 END
 $$;--> statement-breakpoint
-REVOKE ALL ON FUNCTION uts.revoke_signing_key(text, text, timestamptz, text, integer, double precision, text) FROM PUBLIC;--> statement-breakpoint
-GRANT EXECUTE ON FUNCTION uts.revoke_signing_key(text, text, timestamptz, text, integer, double precision, text) TO uts_kid_revoker;
+REVOKE ALL ON FUNCTION uts.revoke_signing_key(text, text, timestamp with time zone, text, integer, double precision, text) FROM PUBLIC;--> statement-breakpoint
+DO $kid_revoker_grants$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'uts_kid_revoker') THEN
+    GRANT USAGE ON SCHEMA uts TO uts_kid_revoker;
+    GRANT EXECUTE ON FUNCTION uts.revoke_signing_key(text, text, timestamp with time zone, text, integer, double precision, text) TO uts_kid_revoker;
+  END IF;
+END
+$kid_revoker_grants$;

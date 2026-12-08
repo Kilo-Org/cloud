@@ -1149,6 +1149,9 @@ describe('privileged inventory covers discovered tRPC procedures', () => {
 
   test('every declared target field is a validated input the resolver receives unchanged', () => {
     const sample = '00000000-0000-4000-8000-000000000000';
+    // A `kid` target is no UUID: `UtsTokenKidSchema` requires the `uts-token-<signer>-<thumbprint>` form.
+    const sampleFor = (field: string) =>
+      field === 'kid' ? `uts-token-00-${'A'.repeat(43)}` : sample;
     type FieldSchema = { safeParse: (value: unknown) => { success: boolean; data?: unknown } };
     const problems: string[] = [];
 
@@ -1165,7 +1168,7 @@ describe('privileged inventory covers discovered tRPC procedures', () => {
         continue;
       }
       for (const schema of schemas) {
-        for (const candidate of schema instanceof ZodEnum ? schema.options : [sample]) {
+        for (const candidate of schema instanceof ZodEnum ? schema.options : [sampleFor(field)]) {
           const parsed = schema.safeParse(candidate);
           if (!parsed.success || parsed.data !== candidate) {
             problems.push(`${route}: ${field} transforms its value`);

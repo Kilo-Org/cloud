@@ -40,6 +40,21 @@ const DeviceAuthoritySchema = z.object({
   amr: z.array(z.string()).min(1),
 });
 
+/**
+ * The device-exchange statement found an organization the pre-read could not answer for: the
+ * approval committed after it. The caller rolls back, resolves the authority outside the
+ * transaction and retries once, so a missing pre-read is never read as a personal grant.
+ */
+export class DeviceAuthorityPrefetchMissing extends Error {
+  constructor(
+    readonly accountId: string,
+    readonly orgId: string,
+    readonly requireSsoAuthority: boolean
+  ) {
+    super('the device grant authority was not prefetched');
+  }
+}
+
 export async function exchangeDeviceCode(
   tx: UtsDb,
   input: DeviceExchangeInput,
@@ -284,6 +299,16 @@ async function exchangeThirdPartyDeviceCode(
     .for('update', { of: familyTable });
   if (!family) return { outcome: 'invalid_grant', feedEntries: [] };
   const { accountId, orgId, authTime, amr } = family;
+  // An approval that committed after the pre-read leaves no authority for its organization. The
+  // caller must roll back and resolve it: treating that as a personal grant would skip the
+  // organization's live authority entirely.
+  if (orgId !== null && authority === null) {
+    throw new DeviceAuthorityPrefetchMissing(
+      accountId,
+      orgId,
+      family.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)
+    );
+  }
   if (family.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)) {
     const proof =
       family.browserSessionId !== null && orgId !== null

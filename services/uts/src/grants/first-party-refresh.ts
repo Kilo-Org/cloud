@@ -8,7 +8,12 @@ import { auditClientId, writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import { deviceSessions, refreshGrants } from '../db/schema';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
-import { selectedOrgAuthorityIsCurrent, storedOrgAuthority } from '../subjects/selected-sso';
+import {
+  cliOrgAuthorityIsCurrent,
+  isCliOrgPermissionPolicy,
+  selectedOrgAuthorityIsCurrent,
+  storedOrgAuthority,
+} from '../subjects/selected-sso';
 import { claimDeniedAudit } from '../token/denied-audit';
 import { accessTokenLifetimeSeconds } from '../token/mint';
 import {
@@ -40,7 +45,9 @@ const selectedOrgProof = {
 
 /**
  * Whether a stored org-bound grant's proof still names the organization's live authority. The
- * mobile organization-pending scope additionally needs the proof at all, which is its own rule.
+ * mobile organization-pending scope additionally needs the proof at all, which is its own rule,
+ * and a CLI permission-policy grant keeps the strict single-connection predicate it was issued
+ * under.
  */
 function grantProofIsCurrent(
   source: {
@@ -62,10 +69,10 @@ function grantProofIsCurrent(
       organization: source.organization,
     });
   }
-  return storedOrgAuthority(authority, {
-    connection: source.connection,
-    organization: source.organization,
-  }).allowed;
+  const proof = { connection: source.connection, organization: source.organization };
+  if (isCliOrgPermissionPolicy(source.clientId, source.orgId, source.scopes))
+    return cliOrgAuthorityIsCurrent(authority, proof);
+  return storedOrgAuthority(authority, proof).allowed;
 }
 
 export async function refreshFirstParty(
@@ -111,6 +118,14 @@ export async function refreshFirstParty(
     organization: grant.selectedSsoOrganization,
   });
   if (!stored.allowed) return { outcome: 'invalid_grant' };
+  if (
+    isCliOrgPermissionPolicy(grant.clientId, grant.orgId, grant.scopes) &&
+    !cliOrgAuthorityIsCurrent(authority, {
+      connection: grant.selectedSsoConnection,
+      organization: grant.selectedSsoOrganization,
+    })
+  )
+    return { outcome: 'invalid_grant' };
   const chosen = selectTokenScopes(grant.scopes, input, stored.role);
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome };
 
@@ -219,14 +234,17 @@ export async function introspectRefresh(
   if (source && !grantProofIsCurrent(source, authority)) return { outcome: 'inactive' };
 
   const grant = await readFirstPartyRefresh(tx, input.tokenHash);
+  if (grant === undefined || !grant.live) return { outcome: 'inactive' };
+  const proof = {
+    connection: grant.selectedSsoConnection,
+    organization: grant.selectedSsoOrganization,
+  };
   if (
-    !grant?.live ||
     grant.clientId !== input.clientId ||
     !grant.jkt.equals(input.proof.jkt) ||
-    !storedOrgAuthority(authority, {
-      connection: grant.selectedSsoConnection,
-      organization: grant.selectedSsoOrganization,
-    }).allowed
+    !storedOrgAuthority(authority, proof).allowed ||
+    (isCliOrgPermissionPolicy(grant.clientId, grant.orgId, grant.scopes) &&
+      !cliOrgAuthorityIsCurrent(authority, proof))
   ) {
     return { outcome: 'inactive' };
   }

@@ -1,4 +1,8 @@
-import type { UtsEnvironment, UtsOrgRole } from '@kilocode/uts-contracts';
+import {
+  KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  type UtsEnvironment,
+  type UtsOrgRole,
+} from '@kilocode/uts-contracts';
 import type { IdentityStore } from '../db/client';
 import type { CLIENT_KINDS } from '../db/enums';
 import type { FeedEntry } from '../revocation/entries';
@@ -6,8 +10,10 @@ import {
   codeBinding,
   grantBinding,
   grantBindingByToken,
+  requiresSelectedOrgProof,
   thirdPartyBindingByToken,
   thirdPartyFamilyBinding,
+  type OrgBinding,
 } from '../sso-authority/prefetch';
 import {
   resolveOrgAuthorityOrNull,
@@ -251,14 +257,20 @@ export type GrantsAccess = <Result>(
  * Web and no statement reads a membership mirror.
  */
 export function identityStoreGrants(store: IdentityStore, ports: AuthorityPorts): GrantStore {
-  const authorityOf = (binding: { accountId: string; orgId: string | null } | null) =>
+  const authorityOf = (binding: OrgBinding | null) =>
     binding === null
       ? Promise.resolve<OrgAuthorityAnswer | null>(null)
-      : resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId);
+      : resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId, {
+          requireSsoAuthority: binding.requireSsoAuthority === true,
+        });
 
   return {
     async issueCode(input) {
-      const authority = await resolveOrgAuthorityOrNull(ports, input.accountId, input.orgId);
+      // A scope that carries the selected organization's proof asks Web for that authority even
+      // where the policy is optional, so the code stores a proof the exchange re-checks.
+      const authority = await resolveOrgAuthorityOrNull(ports, input.accountId, input.orgId, {
+        requireSsoAuthority: requiresSelectedOrgProof(input.scopes),
+      });
       return store.transaction(tx => issueCode(tx, input, authority));
     },
     async exchangeCode(input) {
@@ -310,7 +322,16 @@ export function identityStoreGrants(store: IdentityStore, ports: AuthorityPorts)
       const authority =
         parent === null
           ? null
-          : await resolveOrgAuthorityOrNull(ports, parent.accountId, parent.orgId ?? input.orgId);
+          : await resolveOrgAuthorityOrNull(
+              ports,
+              parent.accountId,
+              parent.orgId ?? input.orgId,
+              // The widget exchange's one scope is the mobile selected-organization scope, so its
+              // proof is required even under an optional policy.
+              {
+                requireSsoAuthority: input.scope === KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+              }
+            );
       return store.transaction(tx => exchangeWidget(tx, input, authority));
     },
   };

@@ -169,7 +169,10 @@ export async function startFlow(
     const source = await cliOrgSsoSource(tx, cliOrgSso, cliAuthority);
     if (!source) return { outcome: 'sso_changed' };
     connection = {
-      appOrganizationId: cliOrgSso.orgId,
+      // The flow records the policy source that owns the connection: a child organization that
+      // inherits its parent's policy names the parent here, while the child stays bound on the
+      // continuation and the live membership check.
+      appOrganizationId: source.authority.appOrganizationId,
       workosConnectionId: source.authority.connection,
       workosOrganizationId: source.authority.organization,
     };
@@ -220,13 +223,16 @@ export async function startFlow(
     gatePassId = input.intent.gatePassId;
   }
   // The marker binds this flow to its session and its grants locally; it is compared only against
-  // other UTS rows. A WorkOS flow gets one at start; no mirror row is read for it.
+  // other UTS rows. A CLI flow carries the one its preflight answered. Any other WorkOS flow
+  // writes null: the mirror's pin trigger fills the marker when a mirror row serves the connection
+  // (an old worker still reads it) and leaves it null when the connection is unmirrored, which
+  // the session guard already permits.
   const activation =
     connection === undefined
       ? null
       : input.intent.kind === 'sign_in' && input.intent.cliOrgSso !== undefined
         ? input.intent.cliOrgSso.activation
-        : crypto.randomUUID();
+        : null;
   await tx.execute(sql`
     insert into ${f} (${col(f.stateHash)}, ${col(f.provider)}, ${col(f.binderHash)}, ${col(f.intent)},
       ${col(f.linkSessionId)}, ${col(f.gatePassId)}, ${col(f.ssoConnectionId)},
@@ -247,15 +253,22 @@ async function cliOrgSsoSource(
 ) {
   const live = await liveBrowserSession(tx, binding.sessionTokenHash);
   if (live?.id !== binding.sessionId) return;
-  // The preflight answered this session's local marker (or the proof it already carries). A value
-  // the session did not answer is a start the caller did not request.
-  if (
-    binding.activation !==
-    (live.selectedSsoActivation ?? localSsoActivation(live.id, binding.orgId))
-  )
-    return;
   const authority = selectedCliOrgAuthority(cliAuthority);
   if (authority.kind !== 'required') return;
+  // The preflight answers this session's local marker unless the session already proves the same
+  // organization, in which case it answers the marker that proof carries. Both are accepted here;
+  // a session that proved another organization never lends its marker to this flow.
+  const sessionMarker =
+    live.selectedSsoActivation !== null &&
+    live.ssoConnectionId === authority.connection &&
+    live.ssoOrganizationId === authority.organization
+      ? live.selectedSsoActivation
+      : null;
+  if (
+    binding.activation !== localSsoActivation(live.id, binding.orgId) &&
+    binding.activation !== sessionMarker
+  )
+    return;
   return { accountId: live.accountId, authority };
 }
 

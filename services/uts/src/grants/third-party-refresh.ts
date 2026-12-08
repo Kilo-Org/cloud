@@ -4,6 +4,7 @@ import { alias } from 'drizzle-orm/pg-core';
 import { auditClientId, writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import {
+  accounts,
   refreshGrants,
   thirdPartyClients,
   thirdPartyConsents,
@@ -56,6 +57,7 @@ export async function selectedOrgMcpGrantIsCurrent(
     .innerJoin(client, eq(client.clientId, family.clientId))
     .innerJoin(consent, eq(consent.id, family.consentId))
     .innerJoin(token, eq(token.familyId, family.id))
+    .innerJoin(accounts, and(eq(accounts.id, family.accountId), eq(accounts.status, 'active')))
     .where(
       and(
         eq(family.id, grantId),

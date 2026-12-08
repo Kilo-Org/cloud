@@ -21,6 +21,7 @@ import { feedEntriesOfTransaction } from '../revocation/store';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
   browserSessionSatisfiesOrgSsoById,
+  cliOrgAuthorityIsCurrent,
   isCliOrgPermissionPolicy,
   selectedCliOrgAuthority,
   selectedOrgAuthorityIsCurrent,
@@ -231,13 +232,20 @@ export async function exchangeCode(
         proof.activation !== source.selectedSsoActivation
       )
         return { outcome: 'invalid_grant', feedEntries: [] };
-    } else if (
-      source.orgId === null ||
-      !selectedOrgAuthorityIsCurrent(authority, {
-        connection: source.selectedSsoConnection,
-        organization: source.selectedSsoOrganization,
-      })
-    ) {
+    } else if (source.orgId !== null) {
+      // A CLI permission-policy code keeps the strict predicate it was issued under: one live
+      // connection with a verified domain, not merely a proof that names a live one.
+      const current = isCliOrgPermissionPolicy(source.clientId, source.orgId, source.scopes)
+        ? cliOrgAuthorityIsCurrent(authority, {
+            connection: source.selectedSsoConnection,
+            organization: source.selectedSsoOrganization,
+          })
+        : selectedOrgAuthorityIsCurrent(authority, {
+            connection: source.selectedSsoConnection,
+            organization: source.selectedSsoOrganization,
+          });
+      if (!current) return { outcome: 'invalid_grant', feedEntries: [] };
+    } else {
       return { outcome: 'invalid_grant', feedEntries: [] };
     }
   }

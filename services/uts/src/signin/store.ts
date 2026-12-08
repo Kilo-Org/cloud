@@ -1,7 +1,15 @@
-import type { UtsEnvironment, UtsOrgRole } from '@kilocode/uts-contracts';
+import {
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  type UtsEnvironment,
+  type UtsOrgRole,
+} from '@kilocode/uts-contracts';
 import { readIssuerBrowserSession, type SelectedOrganizationSession } from '../bff/issuer-session';
 import { deviceFamilyBinding, sessionAccountIdByToken } from '../sso-authority/prefetch';
-import { resolveOrgAuthorityOrNull, type OrgsDirectory } from '../sso-authority/ports';
+import {
+  resolveOrgAuthorityOrNull,
+  type OrgAuthorityAnswer,
+  type OrgsDirectory,
+} from '../sso-authority/ports';
 import { endIssuerBrowserSession } from '../bff/session-end';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
 import type { AUTH_METHODS, WEBAUTHN_CEREMONIES } from '../db/enums';
@@ -15,7 +23,7 @@ import {
   selectedOrgSsoFromBrowser,
 } from '../subjects/selected-sso';
 import { ssoRequiredForSignIn } from './identity-settlement';
-import { exchangeDeviceCode } from './device/exchange-store';
+import { DeviceAuthorityPrefetchMissing, exchangeDeviceCode } from './device/exchange-store';
 import { createDeviceCode, decideDeviceCode, readDeviceCode } from './device/store';
 import { consumeEmailChallenge, createEmailChallenge } from './native/email-challenge';
 import {
@@ -377,20 +385,32 @@ export function identityStoreSignIn(
   const freshSso = ports.freshSso ?? sso;
   const orgs = ports.freshOrgs ?? null;
   /** The live membership of the session's account, read before the statement's transaction. */
-  const authorityOf = async (sessionTokenHash: Uint8Array, orgId: string | null) => {
+  const authorityOf = async (
+    sessionTokenHash: Uint8Array,
+    orgId: string | null,
+    requireSsoAuthority = false
+  ): Promise<OrgAuthorityAnswer | null> => {
     if (orgId === null) return null;
-    if (orgs === null || freshSso === null) return { kind: 'unavailable' } as const;
+    if (orgs === null || freshSso === null) return { kind: 'unavailable' };
     const accountId = await store.drizzle(db => sessionAccountIdByToken(db, sessionTokenHash));
     return accountId === null
       ? null
-      : await resolveOrgAuthorityOrNull({ orgs, sso: freshSso }, accountId, orgId);
+      : await resolveOrgAuthorityOrNull({ orgs, sso: freshSso }, accountId, orgId, {
+          requireSsoAuthority,
+        });
   };
   return {
     readSession: async (sessionTokenHash, selectedOrganization) => {
       const authority =
         selectedOrganization === undefined
           ? null
-          : await authorityOf(sessionTokenHash, selectedOrganization.organizationId);
+          : await authorityOf(
+              sessionTokenHash,
+              selectedOrganization.organizationId,
+              // The mobile and MCP selected-org scopes require the organization's proof even
+              // where its policy is optional, so the authority is resolved to compare it.
+              selectedOrganization.requireSso
+            );
       return store.transaction(tx =>
         readIssuerBrowserSession(tx, sessionTokenHash, selectedOrganization, authority)
       );
@@ -451,20 +471,40 @@ export function identityStoreSignIn(
     createDeviceCode: input => store.transaction(tx => createDeviceCode(tx, input)),
     readDeviceCode: entry => store.transaction(tx => readDeviceCode(tx, entry)),
     decideDeviceCode: async input => {
-      const authority = await authorityOf(input.sessionTokenHash, input.thirdParty?.orgId ?? null);
+      const authority = await authorityOf(
+        input.sessionTokenHash,
+        input.thirdParty?.orgId ?? null,
+        input.thirdParty?.consent.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) === true
+      );
       return store.transaction(tx => decideDeviceCode(tx, input, authority));
     },
     exchangeDeviceCode: async input => {
+      // The pre-read names the family of an approval that already committed. An approval that
+      // commits between it and the statement is resolved once, outside the rolled-back
+      // transaction, and never read as a personal grant.
+      const authorityFor = async (
+        accountId: string,
+        orgId: string | null,
+        requireSsoAuthority: boolean | undefined
+      ): Promise<OrgAuthorityAnswer | null> => {
+        if (orgId === null) return null;
+        if (orgs === null || freshSso === null) return { kind: 'unavailable' };
+        return await resolveOrgAuthorityOrNull({ orgs, sso: freshSso }, accountId, orgId, {
+          requireSsoAuthority,
+        });
+      };
       const binding = await store.drizzle(db => deviceFamilyBinding(db, input.deviceCodeHash));
-      const authority =
-        binding === null || orgs === null || freshSso === null
+      let authority =
+        binding === null
           ? null
-          : await resolveOrgAuthorityOrNull(
-              { orgs, sso: freshSso },
-              binding.accountId,
-              binding.orgId
-            );
-      return store.transaction(tx => exchangeDeviceCode(tx, input, authority));
+          : await authorityFor(binding.accountId, binding.orgId, binding.requireSsoAuthority);
+      try {
+        return await store.transaction(tx => exchangeDeviceCode(tx, input, authority));
+      } catch (error) {
+        if (!(error instanceof DeviceAuthorityPrefetchMissing)) throw error;
+        authority = await authorityFor(error.accountId, error.orgId, error.requireSsoAuthority);
+        return await store.transaction(tx => exchangeDeviceCode(tx, input, authority));
+      }
     },
   };
 }

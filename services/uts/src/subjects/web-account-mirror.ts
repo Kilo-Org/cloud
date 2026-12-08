@@ -14,6 +14,7 @@ import {
   passkeyCredentials,
   pendingMailboxMoves,
   signInMethods,
+  ssoConnections,
   subjectTombstones,
   webAccountMirrors,
   webOrganizationAuthorityDomains,
@@ -30,6 +31,7 @@ import {
   mailboxDomain,
   passkeyRef,
   type RequiredSso,
+  type UnmirroredWorkos,
 } from './credential-authority';
 import { syncCredentialRemoval } from './credential-removal';
 import { syncPrimaryEmail } from './mailbox-sync';
@@ -63,6 +65,19 @@ function methodKey(provider: string, subject: string) {
   return `${provider}\0${subject}`;
 }
 
+/**
+ * Transition only (PR 4 drops it with the mirror): the mirror row a PR 2a worker compares a WorkOS
+ * method against. The write is a subquery into the mirror, never a read of UTS's authority, and a
+ * connection the mirror does not hold leaves the column NULL, which the method guards permit.
+ */
+function transitionalSsoConnectionId(workosConnectionId: string | null) {
+  return workosConnectionId === null
+    ? sql`null::uuid`
+    : sql`(select ${ssoConnections.id} from ${ssoConnections}
+        where ${ssoConnections.workosConnectionId} = ${workosConnectionId}
+          and ${ssoConnections.status} = 'active' limit 1)`;
+}
+
 function snapshotHash(request: WebMirrorImportRequest) {
   // Assertion state and display names change outside the Web credential revision.
   const state =
@@ -86,12 +101,14 @@ function snapshotHash(request: WebMirrorImportRequest) {
 }
 
 /**
- * The live answers a mirror statement needs, read before its transaction: the domain's SSO policy
- * and, where the snapshot names a connection, that connection's live authority.
+ * The live answers a mirror statement needs, read before its transaction: the domain's SSO policy,
+ * where the snapshot names a connection that connection's live authority, and every WorkOS
+ * connection the account's methods or the snapshot name, so a settlement never asks Web.
  */
 export type MirrorAuthority = {
   required: RequiredSso;
   connection: OrgAuthority | null;
+  unmirrored: UnmirroredWorkos;
 };
 
 async function lockMirrorAuthority(tx: UtsDb, subject: string, request: LiveSnapshot) {
@@ -510,6 +527,7 @@ export async function reconcileWebAccount(
         .set({
           verifiedEmail: desired.verifiedEmail,
           workosConnectionId: desired.workosConnectionId,
+          ssoConnectionId: transitionalSsoConnectionId(desired.workosConnectionId),
         })
         .where(eq(m.id, row.id));
       updatedMethods.push(desired);
@@ -532,11 +550,12 @@ export async function reconcileWebAccount(
   if (wantedMethods.size !== 0)
     await tx.execute(sql`
     INSERT INTO ${m} (account_id, provider, provider_subject, verified_email, workos_connection_id,
-      legacy_credential_ref, added_at)
+      sso_connection_id, legacy_credential_ref, added_at)
     VALUES ${sql.join(
       [...wantedMethods.values()].map(
         row => sql`(${subject}, ${row.provider},
-      ${row.providerSubject}, ${row.verifiedEmail}, ${row.workosConnectionId}, ${row.legacyCredentialRef},
+      ${row.providerSubject}, ${row.verifiedEmail}, ${row.workosConnectionId},
+      ${transitionalSsoConnectionId(row.workosConnectionId)}, ${row.legacyCredentialRef},
       ${row.addedAt})`
       ),
       sql`, `
@@ -576,7 +595,8 @@ export async function reconcileWebAccount(
         operationId: randomUUID(),
         primaryEmail: email,
       },
-      ssoRequired
+      ssoRequired,
+      authority.unmirrored
     );
     if (result.outcome === 'retry_later') rejectAuthorityEffect('40001');
     if (result.outcome === 'refused') {
@@ -611,23 +631,30 @@ export async function reconcileWebAccount(
         },
       },
       row.legacyCredentialRef ?? undefined,
-      ssoRequired
+      ssoRequired,
+      authority.unmirrored
     );
     if (result.outcome === 'refused') recovery = true;
   }
   for (const row of removeKeys) {
-    const result = await syncCredentialRemoval(tx, {
-      workload: 'web',
-      environment,
-      request: {
-        operation_id: randomUUID(),
-        subject,
-        actor: operation.actor,
-        source_version: sourceVersion,
-        credential: { kind: 'passkey', credential_id: row.credentialId.toString('base64url') },
-        assurance: { kind: 'not_attested' },
+    const result = await syncCredentialRemoval(
+      tx,
+      {
+        workload: 'web',
+        environment,
+        request: {
+          operation_id: randomUUID(),
+          subject,
+          actor: operation.actor,
+          source_version: sourceVersion,
+          credential: { kind: 'passkey', credential_id: row.credentialId.toString('base64url') },
+          assurance: { kind: 'not_attested' },
+        },
       },
-    });
+      undefined,
+      ssoRequired,
+      authority.unmirrored
+    );
     if (result.outcome === 'refused') recovery = true;
   }
   if (recovery) {

@@ -19,7 +19,7 @@ import {
 } from '../../src/signin/providers/store';
 import { identityStoreSignIn, type NetworkContext } from '../../src/signin/store';
 import { memoizeSsoAuthority, resetSsoAuthorityCache } from '../../src/sso-authority/cache';
-import type { SsoAuthority } from '../../src/sso-authority/ports';
+import type { OrgsDirectory, SsoAuthority } from '../../src/sso-authority/ports';
 import { TestDatabase, insertAccount, insertGatePass, sqlStateOf } from './harness';
 import { mirrorOrgsDirectory, mirrorSsoAuthority } from './sso-stub';
 
@@ -1402,6 +1402,301 @@ describe('WorkOS SSO', () => {
         [state]
       )
     ).rejects.toMatchObject({ code: '23514', constraint: 'sign_in_flows_workos_shape' });
+  });
+
+  it('starts a CLI SSO flow for a required organization when the session proves another one', async () => {
+    const firstOrg = randomUUID();
+    const firstWorkosOrg = `org_${randomUUID()}`;
+    const firstConnection = `conn_${randomBytes(6).toString('hex')}`;
+    const firstDomain = `${randomBytes(4).toString('hex')}.example.org`;
+    const secondOrg = randomUUID();
+    const secondWorkosOrg = `org_${randomUUID()}`;
+    const secondConnection = `conn_${randomBytes(6).toString('hex')}`;
+    const secondDomain = `${randomBytes(4).toString('hex')}.example.org`;
+    for (const [org, workosOrganization, orgDomain, orgConnection] of [
+      [firstOrg, firstWorkosOrg, firstDomain, firstConnection],
+      [secondOrg, secondWorkosOrg, secondDomain, secondConnection],
+    ] as const) {
+      await owner.query(
+        `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
+         VALUES ($1, $2, $3)`,
+        [org, orgConnection, workosOrganization]
+      );
+      await owner.query(
+        `INSERT INTO uts.sso_domains (org_id, domain, status, dns_challenge_hash, verified_at)
+         VALUES ($1, $2, 'verified', $3, now())`,
+        [org, orgDomain, randomBytes(32)]
+      );
+      await owner.query(
+        `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version)
+         VALUES ($1, 'required', 1)`,
+        [org]
+      );
+    }
+    const accountId = await insertAccount(owner);
+    const subject = randomUUID();
+    await seedMethod(accountId, 'workos', subject, undefined, firstConnection);
+    await owner.query(
+      `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version)
+       VALUES ($1, $2, 'member', 1), ($3, $2, 'member', 1)`,
+      [firstOrg, accountId, secondOrg]
+    );
+    // The browser signs in through the first organization's connection, so the session carries
+    // that organization's WorkOS proof and activation marker.
+    const signedInFlow = await startFlow('workos', { ssoConnectionId: firstConnection });
+    expect(signedInFlow.result).toEqual({
+      outcome: 'started',
+      workosConnectionId: firstConnection,
+    });
+    const signedIn = await complete(signedInFlow.flow, {
+      subject,
+      email: `member@${firstDomain}`,
+      workosConnectionId: firstConnection,
+      workosOrganizationId: firstWorkosOrg,
+    });
+    expect(signedIn.result.outcome).toBe('signed_in');
+    expect(await sessionSso(signedIn.sessionToken)).toMatchObject({
+      sso_connection_id: firstConnection,
+      sso_organization_id: firstWorkosOrg,
+      selected_sso_activation: expect.any(String),
+    });
+    // The second organization requires SSO, and the session's proof for the first organization
+    // is not one: the preflight asks for SSO and the start accepts the marker it answered.
+    const preflight = identityStoreSignIn(new IdentityStore(app), mirrorSsoAuthority(owner), {
+      freshOrgs: mirrorOrgsDirectory(owner),
+    });
+    const answer = await preflight.cliOrgPreflight(sha256(signedIn.sessionToken), secondOrg);
+    if (answer.kind !== 'needs_sso') throw new Error(`expected SSO, got ${answer.kind}`);
+    const started = await startFlow('workos', {
+      intent: {
+        kind: 'sign_in',
+        cliOrgSso: {
+          sessionId: answer.session.sessionId,
+          sessionTokenHash: sha256(signedIn.sessionToken),
+          orgId: secondOrg,
+          activation: answer.activation,
+        },
+      },
+    });
+    expect(started.result).toEqual({ outcome: 'started', workosConnectionId: secondConnection });
+  });
+
+  it('records the policy source organization a CLI flow inherits from its parent', async () => {
+    const parentOrg = randomUUID();
+    const childOrg = randomUUID();
+    const parentWorkosOrg = `org_${randomUUID()}`;
+    const parentConnection = `conn_${randomBytes(6).toString('hex')}`;
+    const parentDomain = `${randomBytes(4).toString('hex')}.example.org`;
+    // Web answers the child organization's required policy with the parent organization that owns
+    // the connection, and the child appears in the account's list with that effective policy.
+    const parentAuthority = {
+      outcome: 'ok' as const,
+      appOrganizationId: parentOrg,
+      orgName: 'Parent organization',
+      workosOrganizationId: parentWorkosOrg,
+      workosConnectionIds: [parentConnection],
+      workosConnectionId: parentConnection,
+      verifiedDomains: [parentDomain],
+      enforcement: 'required' as const,
+    };
+    const sso: SsoAuthority = async input =>
+      (input.kind === 'organization' && input.appOrganizationId === childOrg) ||
+      (input.kind === 'connection' && input.workosConnectionId === parentConnection)
+        ? parentAuthority
+        : { outcome: 'not_found' };
+    const orgs: OrgsDirectory = async input => ({
+      outcome: 'ok',
+      organizations:
+        input.appOrganizationId === childOrg
+          ? [
+              {
+                id: childOrg,
+                name: 'Child organization',
+                role: 'member',
+                ssoEnforcement: 'required',
+              },
+            ]
+          : [],
+    });
+    const accountId = await insertAccount(owner);
+    const subject = randomUUID();
+    await seedMethod(accountId, 'workos', subject, undefined, parentConnection);
+    const session = await browserSession(accountId);
+    const signIn = identityStoreSignIn(new IdentityStore(app), sso, { freshOrgs: orgs });
+    const answer = await signIn.cliOrgPreflight(sha256(session.token), childOrg);
+    if (answer.kind !== 'needs_sso') throw new Error(`expected SSO, got ${answer.kind}`);
+    const flowStore = identityStoreProviderSignIn(new IdentityStore(app), sso, { orgs });
+    const stateHash = sha256(token());
+    const binderHash = sha256(token());
+    expect(
+      await flowStore.startFlow({
+        environment,
+        provider: 'workos',
+        stateHash,
+        binderHash,
+        intent: {
+          kind: 'sign_in',
+          cliOrgSso: {
+            sessionId: session.id,
+            sessionTokenHash: sha256(session.token),
+            orgId: childOrg,
+            activation: answer.activation,
+          },
+        },
+        ssoDomain: null,
+        ssoConnectionId: null,
+        ssoConfirmed: null,
+        returnTo: '/authorize?client_id=kilo-cli',
+      })
+    ).toEqual({ outcome: 'started', workosConnectionId: parentConnection });
+    // The flow names the organization whose policy owns the connection, not the child that
+    // inherits it: the callback compares both ids against that live authority.
+    expect(
+      (
+        await owner.query(
+          `SELECT app_organization_id, workos_connection_id, workos_organization_id
+           FROM uts.sign_in_flows WHERE state_hash = $1`,
+          [stateHash]
+        )
+      ).rows
+    ).toEqual([
+      {
+        app_organization_id: parentOrg,
+        workos_connection_id: parentConnection,
+        workos_organization_id: parentWorkosOrg,
+      },
+    ]);
+    const sessionToken = token();
+    expect(
+      await flowStore.completeFlow({
+        environment,
+        provider: 'workos',
+        stateHash,
+        binderHash,
+        identity: {
+          subject,
+          email: `member@${parentDomain}`,
+          emailProven: false,
+          workosConnectionId: parentConnection,
+          workosOrganizationId: parentWorkosOrg,
+        },
+        sessionTokenHash: sha256(sessionToken),
+        network,
+        cliOrgSso: {
+          sessionId: session.id,
+          sessionTokenHash: sha256(session.token),
+          orgId: childOrg,
+          activation: answer.activation,
+        },
+      })
+    ).toMatchObject({ outcome: 'signed_in' });
+    expect(await sessionSso(sessionToken)).toMatchObject({
+      sso_connection_id: parentConnection,
+      sso_organization_id: parentWorkosOrg,
+    });
+  });
+
+  it('leaves an unmirrored activation null and accepts the mirror marker a preflight answered', async () => {
+    // A non-CLI WorkOS flow writes no marker of its own: the mirror's pin trigger fills the
+    // connection's marker where a mirror row serves it (an old worker still reads that), and an
+    // unmirrored connection stays null, which the session guard permits.
+    const flow = await ssoFlow();
+    const flowRow = await owner.query<{ selected_sso_activation: string | null }>(
+      'SELECT selected_sso_activation FROM uts.sign_in_flows WHERE state_hash = $1',
+      [sha256(flow.state)]
+    );
+    const connectionRow = await owner.query<{ selected_sso_activation: string }>(
+      'SELECT selected_sso_activation FROM uts.sso_connections WHERE workos_connection_id = $1',
+      [connection]
+    );
+    expect(flowRow.rows[0]).toEqual({
+      selected_sso_activation: connectionRow.rows[0].selected_sso_activation,
+    });
+    // The session that flow signs in then carries exactly that mirror marker.
+    const accountId = await insertAccount(owner);
+    const subject = randomUUID();
+    await seedMethod(accountId, 'workos', subject, undefined, connection);
+    await owner.query(
+      `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version)
+       VALUES ($1, $2, 'member', 1)`,
+      [orgId, accountId]
+    );
+    const signedIn = await complete(flow, {
+      subject,
+      email: `member@${domain}`,
+      workosConnectionId: connection,
+      workosOrganizationId: workosOrg,
+    });
+    expect(signedIn.result.outcome).toBe('signed_in');
+    const session = await sessionSso(signedIn.sessionToken);
+    expect(session).toMatchObject({
+      sso_connection_id: connection,
+      sso_organization_id: workosOrg,
+      selected_sso_activation: connectionRow.rows[0].selected_sso_activation,
+    });
+    const sessionId = (
+      await owner.query<{ id: string }>(
+        'SELECT id FROM uts.browser_sessions WHERE token_hash = $1',
+        [sha256(signedIn.sessionToken)]
+      )
+    ).rows[0].id;
+    // A preflight answered by a worker that still read the mirror names that marker. While the
+    // organization still requires SSO, the start accepts it for the session that proved it.
+    expect(
+      (
+        await startFlow('workos', {
+          intent: {
+            kind: 'sign_in',
+            cliOrgSso: {
+              sessionId,
+              sessionTokenHash: sha256(signedIn.sessionToken),
+              orgId,
+              activation: connectionRow.rows[0].selected_sso_activation,
+            },
+          },
+        })
+      ).result
+    ).toEqual({ outcome: 'started', workosConnectionId: connection });
+
+    const unmirroredOrg = randomUUID();
+    const unmirroredWorkosOrg = `org_${randomUUID()}`;
+    const unmirroredConnection = `conn_${randomBytes(6).toString('hex')}`;
+    const unmirroredDomain = `${randomBytes(4).toString('hex')}.example.org`;
+    const authority: SsoAuthority = async () => ({
+      outcome: 'ok',
+      appOrganizationId: unmirroredOrg,
+      orgName: 'Unmirrored',
+      workosOrganizationId: unmirroredWorkosOrg,
+      workosConnectionIds: [unmirroredConnection],
+      workosConnectionId: unmirroredConnection,
+      verifiedDomains: [unmirroredDomain],
+      enforcement: 'required',
+    });
+    const unmirrored = identityStoreProviderSignIn(new IdentityStore(app), authority, {
+      orgs: mirrorOrgsDirectory(owner),
+    });
+    const unmirroredState = sha256(token());
+    expect(
+      await unmirrored.startFlow({
+        environment,
+        provider: 'workos',
+        stateHash: unmirroredState,
+        binderHash: sha256(token()),
+        intent: { kind: 'sign_in' },
+        ssoDomain: null,
+        ssoConnectionId: unmirroredConnection,
+        ssoConfirmed: null,
+        returnTo: '/authorize?client_id=kilo-cli',
+      })
+    ).toEqual({ outcome: 'started', workosConnectionId: unmirroredConnection });
+    expect(
+      (
+        await owner.query(
+          'SELECT selected_sso_activation FROM uts.sign_in_flows WHERE state_hash = $1',
+          [unmirroredState]
+        )
+      ).rows
+    ).toEqual([{ selected_sso_activation: null }]);
   });
 });
 

@@ -205,7 +205,9 @@ export function oauthService(
   // The hint paths take a memoized answer; the paths that show, confirm, start or complete a
   // WorkOS flow read `liveSso` so a change on Web's side is observed at once.
   const liveSso = options.ssoAuthority ?? stsSsoAuthority(env.STS, config, ctx);
-  const sso = memoizeSsoAuthority(liveSso);
+  // Every authorization decision reads this memo, so a failed read is the answer: no stale
+  // authority serves a mint, refresh, exchange, ticket or consent.
+  const sso = memoizeSsoAuthority(liveSso, { staleGraceMs: 0 });
   const freshOrgs = options.orgsDirectory ?? stsOrgsDirectory(env.STS, config, ctx);
   const orgs = memoizeOrgsDirectory(freshOrgs);
   const ports: AuthorityPorts = { orgs, sso };

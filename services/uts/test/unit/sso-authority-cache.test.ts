@@ -14,8 +14,8 @@ import {
 
 /**
  * The per-isolate SSO authority memo: one answer per organization per minute, an absence per
- * fifteen seconds, and the last definite answer for five minutes after a failed read. Beyond that
- * a gated action must refuse, never fail open.
+ * fifteen seconds, and a failed read is the answer unless a hint opted into a stale grace. A
+ * gated action must refuse, never fail open.
  */
 
 const ORGANIZATION = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -52,10 +52,10 @@ describe('memoizeSsoAuthority', () => {
     expect(inner).toHaveBeenCalledTimes(2);
   });
 
-  it('serves a stale answer for 300 seconds after a failed read, then refuses', async () => {
+  it('serves a stale answer inside the grace a hint opts into, then refuses', async () => {
     let failing = false;
     const inner = vi.fn(async () => (failing ? retry : ok));
-    const sso = memoizeSsoAuthority(inner);
+    const sso = memoizeSsoAuthority(inner, { staleGraceMs: 300_000 });
     expect(await sso(request)).toEqual(ok);
     failing = true;
     // Past the 60 second positive TTL, so the read runs again and fails.
@@ -67,6 +67,19 @@ describe('memoizeSsoAuthority', () => {
     // Beyond the grace the failed read is the answer: every gated caller refuses.
     vi.setSystemTime(Date.now() + 300_000);
     expect(await sso(request)).toEqual(retry);
+  });
+
+  it('never serves an expired answer on a failed read without a stale grace', async () => {
+    let failing = false;
+    const inner = vi.fn(async () => (failing ? retry : ok));
+    // The default is strict: every authorization decision sees the failed read itself.
+    const sso = memoizeSsoAuthority(inner);
+    expect(await sso(request)).toEqual(ok);
+    failing = true;
+    vi.setSystemTime(Date.now() + 61_000);
+    expect(await sso(request)).toEqual(retry);
+    expect(await sso(request)).toEqual(retry);
+    expect(inner).toHaveBeenCalledTimes(3);
   });
 
   it('serves one answer per key per minute without a second call', async () => {

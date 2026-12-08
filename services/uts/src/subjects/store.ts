@@ -220,14 +220,25 @@ export function identityStoreSubjects(
           return { outcome: 'refused', error: 'provider_continuity_mismatch' };
       }
       const bulk = additionalBulkProviders !== undefined;
+      const sso = ports.sso ?? null;
       const authority: MirrorAuthority =
         request.status === 'deleted'
-          ? { required: { kind: 'not_required' }, connection: null }
+          ? { required: { kind: 'not_required' }, connection: null, unmirrored: new Map() }
           : {
-              required: policyOf(
-                await requiredSsoOrganization(ports.sso ?? null, request.primary_email)
-              ),
-              connection: await mirrorConnection(ports.sso ?? null, request.sso_authority),
+              required: policyOf(await requiredSsoOrganization(sso, request.primary_email)),
+              connection: await mirrorConnection(sso, request.sso_authority),
+              // The methods the account already holds and the ones the snapshot wants are both
+              // settled inside the transaction, so every connection either side can name is
+              // answered before it opens: a credential removal that keeps a valid WorkOS method
+              // never retries for an answer the mirror could have read.
+              unmirrored: await resolveUnmirroredWorkos(sso, [
+                ...(await store.drizzle(db => unmirroredWorkosOf(db, request.app_user_id))),
+                ...request.verified_identities.flatMap(identity =>
+                  identity.provider === 'workos' && identity.workos_connection_id !== null
+                    ? [identity.workos_connection_id]
+                    : []
+                ),
+              ]),
             };
       try {
         return await store.transaction(async tx => {

@@ -8,6 +8,7 @@ import {
   verifyRuntimeHandle,
 } from '../../src/local-credentials/runtime-handle-store';
 import { identityStoreSandboxGrants } from '../../src/sandbox/store';
+import type { AuthorityPorts } from '../../src/sso-authority/ports';
 import { insertAccount, randomHash, TestDatabase } from './harness';
 import { mirrorAuthorityPorts } from './sso-stub';
 
@@ -166,6 +167,73 @@ describe('UTS runtime handles', () => {
     expect(await verify(hash)).toBeNull();
     expect(await verify(hash, true)).toEqual(issued.rows[0].claims);
     expect((await issue(binding, randomHash(), hash)).rows).toEqual([]);
+  });
+
+  it('rejects a handle revoked while the live authority read was in flight', async () => {
+    const accountId = await insertAccount(owner);
+    const orgId = randomUUID();
+    await owner.query(
+      `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version)
+       VALUES ($1, $2, 'member', 1)`,
+      [orgId, accountId]
+    );
+    const iat = Math.floor(Date.now() / 1000);
+    const sessionId = `agent_${randomUUID()}`;
+    const binding = {
+      sessionId,
+      sandboxSessionKey: `${sessionId}:0`,
+      kiloSessionId: `ses_${randomUUID()}`,
+      grantId: randomUUID(),
+      authorizationId: randomUUID(),
+      allocationId: randomUUID(),
+      fence: {
+        plane: 'control',
+        connectionId: randomUUID(),
+        connectionOrdinal: 1,
+        providerInstanceId: randomUUID(),
+        wrapperInstanceId: randomUUID(),
+      },
+      mode: 'contained',
+      nonce: randomHash().toString('base64url'),
+      iat,
+      exp: iat + 3_600,
+    } satisfies RuntimeHandleBinding;
+    const issuedGrant = await identityStoreSandboxGrants(
+      new IdentityStore(app),
+      mirrorAuthorityPorts(owner)
+    ).issue({
+      accountId,
+      orgId,
+      sessionId: binding.sandboxSessionKey,
+      authorizationId: binding.authorizationId,
+      allocationId: binding.allocationId,
+      scopes: ['kilo-api:profile.read'],
+      ttlSeconds: 1800,
+      requestedAt: new Date(),
+    });
+    if (issuedGrant.outcome !== 'issued' && issuedGrant.outcome !== 'existing')
+      throw new Error(`sandbox grant refused: ${issuedGrant.outcome}`);
+    const hash = randomHash();
+    const store = new IdentityStore(app);
+    expect(
+      await store.transaction(tx =>
+        issueRuntimeHandle(tx, 'development', hash, null, binding, null)
+      )
+    ).not.toBeNull();
+    const base = mirrorAuthorityPorts(owner);
+    const ports: AuthorityPorts = {
+      // The revocation lands while the authority read is in flight; the final local check runs
+      // after it, so the handle cannot verify on an answer read before the revocation.
+      orgs: async input => {
+        await owner.query(
+          "UPDATE uts.runtime_handles SET expires_at = now() - interval '1 second' WHERE credential_hash = $1",
+          [hash]
+        );
+        return base.orgs(input);
+      },
+      sso: base.sso,
+    };
+    expect(await store.drizzle(db => verifyRuntimeHandle(db, ports, hash, false))).toBeNull();
   });
 });
 

@@ -256,6 +256,36 @@ it('refreshes an organization-bound grant from the live authority, and refuses a
   if (issued.outcome === 'issued') expect(issued.orgId).toBe(ORG);
 });
 
+it('retries a required organization whose live authority cannot be resolved, rather than denying it', async () => {
+  const accountId = await insertAccount(owner);
+  const device = await owner.query<{ id: string }>(
+    `INSERT INTO uts.device_sessions (account_id, client_class, device_label, platform, auth_time, amr)
+     VALUES ($1, 'desktop', 'empty-mirror', 'linux', now(), '{passkey}') RETURNING id`,
+    [accountId]
+  );
+  const grant = await refreshGrant(accountId, device.rows[0].id, {
+    connection: CONNECTION,
+    organization: WORKOS_ORGANIZATION,
+  });
+  const base = portsOf({ role: 'owner', enforcement: 'required' });
+  const refresh = (ports: AuthorityPorts) =>
+    storesOf(ports).grants.refreshFirstParty({
+      environment,
+      tokenHash: grant.token,
+      grantId: grant.id,
+      clientId: 'kilo-cli',
+      proof: { jkt: grant.jkt, jti: randomUUID() },
+      scopes: [PROFILE_SCOPE],
+      resources: null,
+    });
+  // The membership answers, but the required policy's authority does not: the grant retries
+  // instead of reading the failed read as a denial.
+  await expect(
+    refresh({ orgs: base.orgs, sso: async () => ({ outcome: 'retry' }) })
+  ).rejects.toMatchObject({ failure: 'retryable' });
+  expect(await refresh(base)).toMatchObject({ outcome: 'issued', orgId: ORG });
+});
+
 it('mints an organization-bound browser token from the live role, and refuses a role it does not hold', async () => {
   const accountId = await insertAccount(owner);
   const session = await browserSession(accountId, {

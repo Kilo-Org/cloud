@@ -14,6 +14,7 @@ import { browserSessions, secretCrudConfirmations } from '../db/schema';
 import { roleAllowsScopes } from '../grants/refresh-queries';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
+  browserSessionSatisfiesInheritedOrgSso,
   browserSessionSatisfiesOrgSso,
   lockSelectedOrgAuthority,
   orgAuthorityIsMember,
@@ -85,7 +86,7 @@ export async function mintBrowserToken(
   if (inheritedMembership !== undefined) {
     const { role } = inheritedMembership;
     if (orgId === null || (role !== 'admin' && role !== 'owner')) return { outcome: 'org_denied' };
-    if (!browserSessionSatisfiesOrgSso(authority, live)) return { outcome: 'org_denied' };
+    if (!browserSessionSatisfiesInheritedOrgSso(authority, live)) return { outcome: 'org_denied' };
     orgRole = role;
   } else if (orgId !== null) {
     await lockSelectedOrgAuthority(tx, live.accountId, orgId);

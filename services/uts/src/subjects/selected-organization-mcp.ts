@@ -6,6 +6,7 @@ import { type WaitUntil, withIdentityStore } from '../db/client';
 import { identityStoreBinding } from '../grants/binding';
 import { selectedOrgMcpGrantIsCurrent } from '../grants/third-party-refresh';
 import { resolveOrgAuthorityOrNull, type AuthorityPorts } from '../sso-authority/ports';
+import { subjectAuthorityHeld } from './selected-sso';
 
 export function selectedOrganizationMcpCurrent(
   env: { IDENTITY_STORE?: Pick<Hyperdrive, 'connectionString'> },
@@ -18,21 +19,25 @@ export function selectedOrganizationMcpCurrent(
     current:
       request.scope === KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE &&
       (await withIdentityStore(binding.connectionString, ctx, async store => {
+        // The MCP scope always carries the selected organization's proof, even under an optional
+        // policy, so the authority is resolved even where the policy does not require SSO.
         const authority = await resolveOrgAuthorityOrNull(
           ports,
           request.subject,
-          request.organizationId
+          request.organizationId,
+          { requireSsoAuthority: true }
         );
-        return store.transaction(tx =>
-          selectedOrgMcpGrantIsCurrent(
+        return store.transaction(async tx => {
+          if (await subjectAuthorityHeld(tx, request.subject)) return false;
+          return await selectedOrgMcpGrantIsCurrent(
             tx,
             authority,
             request.subject,
             request.grantId,
             request.clientId,
             request.organizationId
-          )
-        );
+          );
+        });
       })),
   });
 }

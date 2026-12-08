@@ -10,7 +10,7 @@ import {
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { createUtsDb, IdentityStore } from '../../src/db/client';
+import { createUtsDb, IdentityStore, type UtsDb } from '../../src/db/client';
 import { exchangeCode } from '../../src/grants/codes';
 import { maintainThirdPartyClients } from '../../src/grants/maintenance';
 import {
@@ -103,6 +103,30 @@ async function client(deviceGrant = false): Promise<string> {
     cacheSeconds: 600,
   });
   return clientId;
+}
+
+/**
+ * A store whose pre-read answers a missing family, as an approval that commits between the
+ * pre-read and the statement does: the statement sees the family and must ask again, not treat it
+ * as a personal grant.
+ */
+class ApprovalAfterPrefetch extends IdentityStore {
+  #raced = false;
+  readonly #approve: () => Promise<void>;
+
+  constructor(client: pg.Client, approve: () => Promise<void>) {
+    super(client);
+    this.#approve = approve;
+  }
+
+  override async drizzle<Result>(work: (db: UtsDb) => PromiseLike<Result>): Promise<Result> {
+    const result = await super.drizzle(work);
+    if (!this.#raced && result === null) {
+      this.#raced = true;
+      await this.#approve();
+    }
+    return result;
+  }
 }
 
 describe('third-party device approval and redemption', () => {
@@ -383,6 +407,132 @@ describe('third-party device approval and redemption', () => {
       await grants.introspect({ tokenHash: refreshedTokenHash, clientId, proof: null })
     ).toEqual({ outcome: 'inactive' });
   });
+
+  it('resolves the organization of an approval that committed after the pre-read, once', async () => {
+    const accountId = await insertAccount(owner);
+    const sessionTokenHash = await browserSession(accountId);
+    const clientId = await client(true);
+    const orgId = randomUUID();
+    await owner.query(
+      `INSERT INTO uts.org_memberships (account_id, org_id, role, event_version) VALUES ($1, $2, 'member', 1)`,
+      [accountId, orgId]
+    );
+    const pendingCode = async () => {
+      const userCodeHash = randomBytes(32);
+      const deviceCodeHash = randomBytes(32);
+      expect(
+        await signIn.createDeviceCode({
+          deviceCodeHash,
+          userCodeHash,
+          clientId,
+          scopes: [SCOPE],
+          network: { clientIp: null, userAgent: null, asn: null, city: null, country: null },
+        })
+      ).toMatchObject({ outcome: 'created' });
+      const pending = await signIn.readDeviceCode({
+        userCodeHash,
+        sessionTokenHash,
+        clientIp: null,
+      });
+      if (pending.outcome !== 'pending_third_party')
+        throw new Error('expected a pending third-party code');
+      return {
+        deviceCodeHash,
+        approve: () =>
+          signIn.decideDeviceCode({
+            environment,
+            userCodeHash,
+            sessionTokenHash,
+            source: 'typed',
+            clientIp: null,
+            approve: true,
+            thirdParty: {
+              deviceCodeId: pending.deviceCodeId,
+              orgId,
+              consent: [SCOPE],
+              scopes: (name: string) => UTS_SCOPE_REGISTRY[name] ?? null,
+            },
+          }),
+      };
+    };
+    const exchange = (deviceCodeHash: Buffer) => ({
+      environment,
+      clientId,
+      deviceCodeHash,
+      refreshTokenHash: sha256(token()),
+      scopes: null,
+      resources: null,
+    });
+    const kept = await pendingCode();
+    const racing = identityStoreSignIn(
+      new ApprovalAfterPrefetch(app, async () => {
+        expect(await kept.approve()).toBe('approved');
+      }),
+      mirrorSsoAuthority(owner),
+      { freshOrgs: mirrorOrgsDirectory(owner) }
+    );
+    expect(await racing.exchangeDeviceCode(exchange(kept.deviceCodeHash))).toMatchObject({
+      outcome: 'issued',
+      orgId,
+      orgRole: 'member',
+    });
+    const removed = await pendingCode();
+    const removedRacing = identityStoreSignIn(
+      new ApprovalAfterPrefetch(app, async () => {
+        expect(await removed.approve()).toBe('approved');
+        await owner.query(
+          `UPDATE uts.org_memberships SET status = 'removed', removed_at = now(), event_version = 2
+           WHERE org_id = $1 AND account_id = $2`,
+          [orgId, accountId]
+        );
+      }),
+      mirrorSsoAuthority(owner),
+      { freshOrgs: mirrorOrgsDirectory(owner) }
+    );
+    // The retry reads the authority after the removal, so it refuses instead of issuing the
+    // organization's grant as a personal one.
+    expect(await removedRacing.exchangeDeviceCode(exchange(removed.deviceCodeHash))).toEqual({
+      outcome: 'invalid_grant',
+      feedEntries: [],
+    });
+  });
+});
+
+it('refuses an MCP consent for an optional organization whose session proved another', async () => {
+  const accountId = await insertAccount(owner);
+  const sessionTokenHash = await browserSession(accountId);
+  const clientId = await client();
+  const targetOrg = randomUUID();
+  await owner.query(
+    `INSERT INTO uts.org_memberships (account_id, org_id, role, event_version) VALUES ($1, $2, 'member', 1)`,
+    [accountId, targetOrg]
+  );
+  await owner.query(
+    `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'optional', 1)`,
+    [targetOrg]
+  );
+  await owner.query(
+    `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
+     VALUES ($1, 'conn_target', 'org_target')`,
+    [targetOrg]
+  );
+  // The browser proved another organization's connection: an optional policy is no excuse for the
+  // selected scope, which always carries the target organization's own proof.
+  await owner.query(
+    `UPDATE uts.browser_sessions SET amr = '{sso,passkey}', sso_connection_id = 'conn_foreign',
+       sso_organization_id = 'org_foreign', selected_sso_activation = gen_random_uuid()
+     WHERE token_hash = $1`,
+    [sessionTokenHash]
+  );
+  expect(
+    await thirdParty.grantConsent({
+      environment,
+      sessionTokenHash,
+      clientId,
+      orgId: targetOrg,
+      scopes: [KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE],
+    })
+  ).toEqual({ outcome: 'org_denied' });
 });
 
 it('reads the latest consent for the same account and client as the organization default', async () => {

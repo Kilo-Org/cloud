@@ -1,3 +1,7 @@
+import {
+  KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+} from '@kilocode/uts-contracts';
 import { eq, sql } from 'drizzle-orm';
 import { Buffer } from 'node:buffer';
 import type { UtsDb } from '../db/client';
@@ -26,9 +30,23 @@ import {
 /**
  * The account and organization a proof-carrying row binds. A caller reads this first, asks Web for
  * that account's live authority, and only then opens the transaction: no transaction waits on a
- * network call, and no transaction reads a membership mirror.
+ * network call, and no transaction reads a membership mirror. `requireSsoAuthority` marks a grant
+ * whose scope always carries the selected organization's WorkOS proof, even under an optional
+ * policy, so the pre-read asks for that authority too.
  */
-export type OrgBinding = { accountId: string; orgId: string | null };
+export type OrgBinding = {
+  accountId: string;
+  orgId: string | null;
+  requireSsoAuthority?: boolean;
+};
+
+/** Whether a grant's scope always carries the selected organization's WorkOS proof. */
+export function requiresSelectedOrgProof(scopes: readonly string[]): boolean {
+  return (
+    scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) ||
+    scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE)
+  );
+}
 
 const bytes = (value: Uint8Array): Buffer =>
   Buffer.from(value.buffer, value.byteOffset, value.byteLength);
@@ -36,10 +54,20 @@ const bytes = (value: Uint8Array): Buffer =>
 /** The account and organization an authorization code binds. */
 export async function codeBinding(db: UtsDb, codeHash: Uint8Array): Promise<OrgBinding | null> {
   const [row] = await db
-    .select({ accountId: authorizationCodes.accountId, orgId: authorizationCodes.orgId })
+    .select({
+      accountId: authorizationCodes.accountId,
+      orgId: authorizationCodes.orgId,
+      scopes: authorizationCodes.scopes,
+    })
     .from(authorizationCodes)
     .where(eq(authorizationCodes.codeHash, bytes(codeHash)));
-  return row ?? null;
+  return row === undefined
+    ? null
+    : {
+        accountId: row.accountId,
+        orgId: row.orgId,
+        requireSsoAuthority: requiresSelectedOrgProof(row.scopes),
+      };
 }
 
 /** The account a browser session handle belongs to. */
@@ -63,10 +91,20 @@ export async function ticketBinding(db: UtsDb, ticketHash: Uint8Array): Promise<
 /** The account and organization a first-party refresh grant binds, by its id. */
 export async function grantBinding(db: UtsDb, grantId: string): Promise<OrgBinding | null> {
   const [row] = await db
-    .select({ accountId: refreshGrants.accountId, orgId: refreshGrants.orgId })
+    .select({
+      accountId: refreshGrants.accountId,
+      orgId: refreshGrants.orgId,
+      scopes: refreshGrants.allowedScopes,
+    })
     .from(refreshGrants)
     .where(eq(refreshGrants.id, grantId));
-  return row ?? null;
+  return row === undefined
+    ? null
+    : {
+        accountId: row.accountId,
+        orgId: row.orgId,
+        requireSsoAuthority: requiresSelectedOrgProof(row.scopes),
+      };
 }
 
 /** The account and organization a first-party refresh token binds. */
@@ -75,10 +113,20 @@ export async function grantBindingByToken(
   tokenHash: Uint8Array
 ): Promise<OrgBinding | null> {
   const [row] = await db
-    .select({ accountId: refreshGrants.accountId, orgId: refreshGrants.orgId })
+    .select({
+      accountId: refreshGrants.accountId,
+      orgId: refreshGrants.orgId,
+      scopes: refreshGrants.allowedScopes,
+    })
     .from(refreshGrants)
     .where(sql`${refreshGrants.tokenHash} = ${bytes(tokenHash)}`);
-  return row ?? null;
+  return row === undefined
+    ? null
+    : {
+        accountId: row.accountId,
+        orgId: row.orgId,
+        requireSsoAuthority: requiresSelectedOrgProof(row.scopes),
+      };
 }
 
 /** The account and organization a third-party refresh token's family binds, by its id. */
@@ -87,10 +135,20 @@ export async function thirdPartyFamilyBinding(
   familyId: string
 ): Promise<OrgBinding | null> {
   const [row] = await db
-    .select({ accountId: thirdPartyGrantFamilies.accountId, orgId: thirdPartyGrantFamilies.orgId })
+    .select({
+      accountId: thirdPartyGrantFamilies.accountId,
+      orgId: thirdPartyGrantFamilies.orgId,
+      scopes: thirdPartyGrantFamilies.scopes,
+    })
     .from(thirdPartyGrantFamilies)
     .where(eq(thirdPartyGrantFamilies.id, familyId));
-  return row ?? null;
+  return row === undefined
+    ? null
+    : {
+        accountId: row.accountId,
+        orgId: row.orgId,
+        requireSsoAuthority: requiresSelectedOrgProof(row.scopes),
+      };
 }
 
 /** The account and organization a third-party refresh token's family binds. */
@@ -99,14 +157,24 @@ export async function thirdPartyBindingByToken(
   tokenHash: Uint8Array
 ): Promise<OrgBinding | null> {
   const [row] = await db
-    .select({ accountId: thirdPartyGrantFamilies.accountId, orgId: thirdPartyGrantFamilies.orgId })
+    .select({
+      accountId: thirdPartyGrantFamilies.accountId,
+      orgId: thirdPartyGrantFamilies.orgId,
+      scopes: thirdPartyGrantFamilies.scopes,
+    })
     .from(thirdPartyRefreshTokens)
     .innerJoin(
       thirdPartyGrantFamilies,
       eq(thirdPartyGrantFamilies.id, thirdPartyRefreshTokens.familyId)
     )
     .where(sql`${thirdPartyRefreshTokens.tokenHash} = ${bytes(tokenHash)}`);
-  return row ?? null;
+  return row === undefined
+    ? null
+    : {
+        accountId: row.accountId,
+        orgId: row.orgId,
+        requireSsoAuthority: requiresSelectedOrgProof(row.scopes),
+      };
 }
 
 /** The account and organization a sandbox grant binds. */
@@ -251,12 +319,22 @@ export async function deviceFamilyBinding(
   deviceCodeHash: Uint8Array
 ): Promise<OrgBinding | null> {
   const [row] = await db
-    .select({ accountId: thirdPartyGrantFamilies.accountId, orgId: thirdPartyGrantFamilies.orgId })
+    .select({
+      accountId: thirdPartyGrantFamilies.accountId,
+      orgId: thirdPartyGrantFamilies.orgId,
+      scopes: thirdPartyGrantFamilies.scopes,
+    })
     .from(deviceCodes)
     .innerJoin(thirdPartyGrantFamilies, eq(thirdPartyGrantFamilies.id, deviceCodes.id))
     .innerJoin(thirdPartyClients, eq(thirdPartyClients.clientId, thirdPartyGrantFamilies.clientId))
     .where(eq(deviceCodes.deviceCodeHash, bytes(deviceCodeHash)));
-  return row ?? null;
+  return row === undefined
+    ? null
+    : {
+        accountId: row.accountId,
+        orgId: row.orgId,
+        requireSsoAuthority: requiresSelectedOrgProof(row.scopes),
+      };
 }
 
 /** The run a Discord stream reference or ticket names, for its grant's authority. */

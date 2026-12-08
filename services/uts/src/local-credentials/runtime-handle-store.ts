@@ -133,26 +133,32 @@ export async function verifyRuntimeHandle(
   hash: Buffer,
   expiryOnly: boolean
 ) {
+  // The handle names its organization; that is all the pre-read may depend on, so the authority
+  // is resolved before the liveness check. The check itself runs after the Web answer, so a
+  // handle, grant or account revoked while the read was in flight is observed, never cached.
   const [row] = await db
     .select({ binding: runtimeHandles.binding, accountId: accounts.id, orgId: sandboxGrants.orgId })
+    .from(runtimeHandles)
+    .innerJoin(sandboxGrants, eq(sandboxGrants.id, runtimeHandles.sandboxGrantId))
+    .innerJoin(accounts, eq(accounts.id, sandboxGrants.accountId))
+    .where(eq(runtimeHandles.credentialHash, hash));
+  if (row === undefined) return null;
+  if (expiryOnly) return claims(row.binding, row.accountId, row.orgId);
+  const authority = await resolveOrgAuthorityOrNull(ports, row.accountId, row.orgId);
+  const [live] = await db
+    .select({ binding: runtimeHandles.binding })
     .from(runtimeHandles)
     .innerJoin(sandboxGrants, eq(sandboxGrants.id, runtimeHandles.sandboxGrantId))
     .innerJoin(accounts, eq(accounts.id, sandboxGrants.accountId))
     .where(
       and(
         eq(runtimeHandles.credentialHash, hash),
-        expiryOnly
-          ? undefined
-          : and(
-              gt(runtimeHandles.expiresAt, sql`statement_timestamp()`),
-              gt(sandboxGrants.expiresAt, sql`statement_timestamp()`),
-              eq(sandboxGrants.status, 'active'),
-              liveSubject(db)
-            )
+        gt(runtimeHandles.expiresAt, sql`statement_timestamp()`),
+        gt(sandboxGrants.expiresAt, sql`statement_timestamp()`),
+        eq(sandboxGrants.status, 'active'),
+        liveSubject(db)
       )
     );
-  if (row === undefined) return null;
-  if (expiryOnly) return claims(row.binding, row.accountId, row.orgId);
-  const authority = await resolveOrgAuthorityOrNull(ports, row.accountId, row.orgId);
-  return orgAuthorityIsMember(authority) ? claims(row.binding, row.accountId, row.orgId) : null;
+  if (live === undefined) return null;
+  return orgAuthorityIsMember(authority) ? claims(live.binding, row.accountId, row.orgId) : null;
 }

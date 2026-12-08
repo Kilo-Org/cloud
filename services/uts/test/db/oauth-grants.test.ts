@@ -6,6 +6,8 @@ import {
   KILO_EXTENSION_ORG_AGENT_SCOPES,
   TokenResponseSchema,
   UTS_ENDPOINTS,
+  type UtsOrgsListResponse,
+  type UtsSsoResolveResponse,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair, jwtVerify } from 'jose';
@@ -24,6 +26,7 @@ import {
   identityStoreGrants,
 } from '../../src/grants/store';
 import { tokenRefusalAccess } from '../../src/oauth/refusals';
+import type { AuthorityPorts } from '../../src/sso-authority/ports';
 import { handleToken, type TokenDeps } from '../../src/oauth/token-endpoint';
 import { firstPartyRefreshToken } from '../../src/token/credentials';
 import { TestDatabase, insertAccount, insertGatePass, sqlStateOf } from './harness';
@@ -891,6 +894,102 @@ describe('first-party refresh', () => {
       outcome: 'invalid_grant',
     });
     expect(await refresh(grant)).toEqual({ outcome: 'invalid_grant' });
+  });
+
+  it('refuses a CLI permission-policy grant once the organization serves a second connection', async () => {
+    const accountId = await insertAccount(owner);
+    const orgId = randomUUID();
+    const connection = `conn_${randomUUID()}`;
+    const workosOrg = `org_${randomUUID()}`;
+    const domain = `${randomUUID().slice(0, 8)}.example.org`;
+    const browserSessionId = randomUUID();
+    const authTime = new Date();
+    const scopes = [KILO_API_UTS_SCOPES.permissionPolicyRead];
+    await owner.query(
+      `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 1)`,
+      [orgId, accountId]
+    );
+    await owner.query(
+      `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id) VALUES ($1, $2, $3)`,
+      [orgId, connection, workosOrg]
+    );
+    // The issue path reads the same required policy through the mirror port, so the code records
+    // the browser session's proof; the exchange then re-checks it against the live authority.
+    await owner.query(
+      `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'required', 1)`,
+      [orgId]
+    );
+    await owner.query(
+      `INSERT INTO uts.sso_domains (org_id, domain, status, dns_challenge_hash, verified_at)
+       VALUES ($1, $2, 'verified', $3, now())`,
+      [orgId, domain, randomBytes(32)]
+    );
+    await owner.query(
+      `INSERT INTO uts.browser_sessions (id, account_id, token_hash, auth_time, amr, idle_expires_at, expires_at)
+       VALUES ($1, $2, $3, $4, '{sso}', now() + interval '1 day', now() + interval '2 days')`,
+      [browserSessionId, accountId, randomBytes(32), authTime]
+    );
+    await owner.query(
+      `UPDATE uts.browser_sessions b SET sso_connection_id = s.workos_connection_id,
+         sso_organization_id = s.workos_organization_id, selected_sso_activation = s.selected_sso_activation
+       FROM uts.sso_connections s WHERE b.id = $1 AND s.org_id = $2`,
+      [browserSessionId, orgId]
+    );
+    // The live authority an organization with two connections answers: both serve its policy.
+    const connections = [connection];
+    const ports: AuthorityPorts = {
+      orgs: async () =>
+        ({
+          outcome: 'ok',
+          organizations: [{ id: orgId, name: 'Acme', role: 'member', ssoEnforcement: 'required' }],
+        }) satisfies UtsOrgsListResponse,
+      sso: async () =>
+        ({
+          outcome: 'ok',
+          appOrganizationId: orgId,
+          orgName: 'Acme',
+          workosOrganizationId: workosOrg,
+          workosConnectionIds: connections,
+          workosConnectionId: connections[0],
+          verifiedDomains: [domain],
+          enforcement: 'required',
+        }) satisfies UtsSsoResolveResponse,
+    };
+    const cliGrants = identityStoreGrants(new IdentityStore(app), ports);
+    const code = await issueFirstPartyCode(
+      accountId,
+      { browserSessionId, orgId, authTime, amr: ['sso'] },
+      scopes
+    );
+    const exchanged = exchangeInput(code);
+    expect(await cliGrants.exchangeCode(exchanged)).toMatchObject({ outcome: 'issued', orgId });
+    const grant = {
+      grantId: exchanged.grantId,
+      jkt: code.jkt,
+      refreshToken: exchanged.refreshToken,
+    };
+    const refresh = () =>
+      cliGrants.refreshFirstParty({
+        environment,
+        tokenHash: sha256(grant.refreshToken),
+        grantId: grant.grantId,
+        clientId: 'kilo-cli',
+        proof: proofOf(grant.jkt),
+        scopes: null,
+        resources: null,
+      });
+    expect(await refresh()).toMatchObject({ outcome: 'issued', orgId });
+    connections.push(`conn_${randomUUID()}`);
+    // The grant was issued for one connection; a second one makes the authority ambiguous, so the
+    // stored proof that still names a live connection is not enough.
+    expect(await refresh()).toEqual({ outcome: 'invalid_grant' });
+    expect(
+      await cliGrants.introspect({
+        tokenHash: sha256(grant.refreshToken),
+        clientId: 'kilo-cli',
+        proof: proofOf(grant.jkt),
+      })
+    ).toEqual({ outcome: 'inactive' });
   });
 
   it.each([true, false])('drops retired refresh scopes (profile: %s)', async keepProfile => {

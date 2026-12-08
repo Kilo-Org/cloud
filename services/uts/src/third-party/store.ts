@@ -13,6 +13,7 @@ import {
 } from '../db/client';
 import { accounts, browserSessions, thirdPartyClients, thirdPartyConsents } from '../db/schema';
 import type { FeedEntry } from '../revocation/entries';
+import { requiresSelectedOrgProof } from '../sso-authority/prefetch';
 import type { OrgsDirectory, SsoAuthority } from '../sso-authority/ports';
 import {
   type OrgAuthorityAnswer,
@@ -148,11 +149,12 @@ function consentAuthority(
   orgs: OrgsDirectory | null,
   sso: SsoAuthority | null,
   accountId: string | null,
-  orgId: string | null
+  orgId: string | null,
+  requireSsoAuthority = false
 ): Promise<OrgAuthorityAnswer | null> {
   return accountId === null || orgId === null || orgs === null || sso === null
     ? Promise.resolve(null)
-    : resolveOrgAuthorityOrNull({ orgs, sso }, accountId, orgId);
+    : resolveOrgAuthorityOrNull({ orgs, sso }, accountId, orgId, { requireSsoAuthority });
 }
 
 function cacheWindow(cacheSeconds: number) {
@@ -286,7 +288,7 @@ export function identityStoreThirdParty(
         const browser = input.selectedOrganizationBrowser;
         const orgId = input.orgId;
         if (input.scopes.length !== 1 || orgId === null || browser === undefined) return null;
-        const authority = await consentAuthority(orgs, sso, input.accountId, orgId);
+        const authority = await consentAuthority(orgs, sso, input.accountId, orgId, true);
         return store.transaction(async tx => {
           const proof = await selectedOrgSsoFromBrowser(
             tx,
@@ -366,7 +368,13 @@ export function identityStoreThirdParty(
           ssoOrganizationId: session?.ssoOrganizationId ?? null,
         },
       });
-      const authority = await consentAuthority(orgs, sso, session?.accountId ?? null, input.orgId);
+      const authority = await consentAuthority(
+        orgs,
+        sso,
+        session?.accountId ?? null,
+        input.orgId,
+        requiresSelectedOrgProof(input.scopes)
+      );
       return await store.transaction(tx => grantConsent(tx, input, orgAllowed, authority));
     },
 

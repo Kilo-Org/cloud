@@ -73,7 +73,6 @@ import {
 import {
   ProjectCredentialReplacedError,
   deleteStoredProjectCredential,
-  markStoredProjectCredentialUnusable,
   readGitLabAccountId,
   retireStoredProjectCredential,
   type StoredProjectCredential,
@@ -1142,26 +1141,7 @@ async function provisionGitLabProjectAccessToken(
       projectId,
       tokenId: storedCredential.tokenId,
     });
-    if (storedCredential.unusableReason === 'rotated_unpersisted') {
-      // A refused rotation kept the live replacement as this generation's revocable handle. Never
-      // overwrite it while it is unsettled: settle it first, or refuse when the provider will not.
-      assertLeaseOwned?.();
-      const userToken = await getValidGitLabToken(integration, actor);
-      const removal = await settleReplacedProjectCredential(integration, projectIdStr, {
-        userToken,
-        expectedCredential: storedCredential,
-      });
-      if (removal.outcome === 'retained') {
-        throw new TRPCError({
-          code: 'PRECONDITION_FAILED',
-          message: describeProjectTokenReplacementBlocker(removal.reason),
-        });
-      }
-      createPrecondition = 'absent';
-      storedCredential = null;
-    } else {
-      storedCredential = null;
-    }
+    storedCredential = null;
   } else if (storedCredential && storedCredential.authorizedAccountId !== integratingAccountId) {
     const userToken = await getValidGitLabToken(integration, actor);
     const retirement = await retireStoredProjectCredential({
@@ -1179,7 +1159,10 @@ async function provisionGitLabProjectAccessToken(
     // Check if token is expiring soon (within 7 days)
     const isExpiringSoon = isProjectAccessTokenExpiringSoon(storedCredential.expiresAt, 7);
 
-    if (!isExpiringSoon) {
+    if (!isExpiringSoon || unenrolledFence !== undefined) {
+      // The unenrolled fallback never performs destructive provider rotation: a still-valid
+      // expiring token is read through the fenced broker, and an expired or revoked one falls
+      // through to the non-destructive removal plus the fenced create below.
       // Validate the token is still valid on GitLab (might have been manually revoked)
       const released = await readGitLabProjectAccessToken(
         integration,
@@ -1313,65 +1296,16 @@ async function provisionGitLabProjectAccessToken(
       if (rotatedToken?.token) {
         // Keep persistence outside the provider fallback so a version conflict fails closed.
         assertLeaseOwned?.();
-        let rotatedVersion: { credentialId: string; credentialVersion: number };
-        try {
-          rotatedVersion = await updateStoredProjectAccessToken(
-            integration,
-            projectIdStr,
-            rotatedToken,
-            {
-              credentialId: storedCredential.credentialId,
-              credentialVersion: storedCredential.credentialVersion,
-            },
-            assertLeaseOwned,
-            unenrolledFence
-          );
-        } catch (error) {
-          // GitLab's rotation already revoked the stored token and returned the replacement. A
-          // refused persistence leaves it live and unstored, so settle it here and retire only the
-          // exact stale local generation.
-          let revokedReplacement = false;
-          try {
-            await revokeProjectAccessToken(userToken, projectId, rotatedToken.id, instanceUrl);
-            revokedReplacement = true;
-          } catch (revokeError) {
-            logExceptInTest(
-              '[getOrCreateProjectAccessToken] Failed to revoke an unpersisted rotated token',
-              {
-                projectId,
-                tokenId: rotatedToken.id,
-                error: revokeError instanceof Error ? revokeError.message : String(revokeError),
-              }
-            );
-          }
-          try {
-            await markStoredProjectCredentialUnusable({
-              integrationId: integration.id,
-              projectId: projectIdStr,
-              credential: {
-                credentialId: storedCredential.credentialId,
-                credentialVersion: storedCredential.credentialVersion,
-              },
-              reason: 'rotated_unpersisted',
-              // A failed revocation keeps the live replacement as this exact generation's handle
-              // so the next disconnect or recovery settles it instead of leaking it.
-              ...(revokedReplacement ? {} : { retainTokenId: rotatedToken.id }),
-            });
-          } catch (markError) {
-            // A newer credential replaced the stale generation first: leave that newer row alone.
-            if (!(markError instanceof ProjectCredentialReplacedError)) {
-              logExceptInTest(
-                '[getOrCreateProjectAccessToken] Failed to retire an unpersisted rotation',
-                {
-                  projectId,
-                  tokenId: rotatedToken.id,
-                  error: markError instanceof Error ? markError.message : String(markError),
-                }
-              );
-            }
-          }
-          throw error;
-        }
+        const rotatedVersion = await updateStoredProjectAccessToken(
+          integration,
+          projectIdStr,
+          rotatedToken,
+          {
+            credentialId: storedCredential.credentialId,
+            credentialVersion: storedCredential.credentialVersion,
+          },
+          assertLeaseOwned
+        );
 
         logExceptInTest('[getOrCreateProjectAccessToken] Token rotated successfully', {
           projectId,

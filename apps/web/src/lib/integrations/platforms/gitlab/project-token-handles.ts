@@ -133,15 +133,13 @@ export async function getStoredProjectCredential(
       message: 'GitLab project credential must be recreated',
     });
   }
-  const unusableReason = parsed.data.provider_metadata.unusableReason;
   return {
     credentialId: parsed.data.id,
     credentialVersion: parsed.data.credential_version,
     tokenId,
     expiresAt: parsed.data.provider_metadata.expiresOn,
     authorizedAccountId: readProjectCredentialAccountId(parsed.data.provider_metadata),
-    unusable: unusableReason !== undefined,
-    ...(unusableReason === undefined ? {} : { unusableReason }),
+    unusable: parsed.data.provider_metadata.unusableReason !== undefined,
   } satisfies StoredProjectCredential;
 }
 

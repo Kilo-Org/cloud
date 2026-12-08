@@ -29,7 +29,7 @@ export const GitLabProjectAccessTokenMetadataSchema = z
     providerCredentialId: GitLabPositiveDecimalIdSchema,
     expiresOn: z.iso.date(),
     authorizedAccountId: GitLabPositiveDecimalIdSchema.optional(),
-    unusableReason: z.enum(['account-changed', 'rotated_unpersisted']).optional(),
+    unusableReason: z.literal('account-changed').optional(),
   })
   .strict();
 

@@ -1,5 +1,5 @@
 import 'server-only';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { platform_access_token_credentials, type PlatformIntegration } from '@kilocode/db/schema';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -19,7 +19,6 @@ export type StoredProjectCredential = {
   expiresAt: string;
   authorizedAccountId: string | null;
   unusable: boolean;
-  unusableReason?: 'account-changed' | 'rotated_unpersisted';
 };
 
 type ProjectCredentialRef = { credentialId: string; credentialVersion: number };
@@ -118,12 +117,6 @@ export async function markStoredProjectCredentialUnusable(input: {
   integrationId: string;
   projectId: string;
   credential: ProjectCredentialRef;
-  reason?: 'account-changed' | 'rotated_unpersisted';
-  /**
-   * Replacement token id that is still live on GitLab because its revocation failed. The exact
-   * stale generation keeps it as its revocable handle so the next cleanup settles it.
-   */
-  retainTokenId?: number;
 }): Promise<void> {
   const validatedAt = new Date().toISOString();
   await db.transaction(async tx => {
@@ -148,24 +141,11 @@ export async function markStoredProjectCredentialUnusable(input: {
     }
     const providerMetadata = GitLabProjectAccessTokenMetadataSchema.parse({
       ...GitLabProjectAccessTokenMetadataSchema.parse(row.provider_metadata),
-      unusableReason: input.reason ?? 'account-changed',
-      ...(input.retainTokenId === undefined
-        ? {}
-        : { providerCredentialId: String(input.retainTokenId) }),
+      unusableReason: 'account-changed',
     });
     const updated = await tx
       .update(platform_access_token_credentials)
-      .set({
-        provider_metadata: providerMetadata,
-        last_validated_at: validatedAt,
-        // Changing the revocable handle is a new generation: a cleanup that snapshotted the old
-        // version must fail its fence instead of deleting the row that now names the live token.
-        ...(input.retainTokenId === undefined
-          ? {}
-          : {
-              credential_version: sql`${platform_access_token_credentials.credential_version} + 1`,
-            }),
-      })
+      .set({ provider_metadata: providerMetadata, last_validated_at: validatedAt })
       .where(
         and(
           eq(platform_access_token_credentials.id, input.credential.credentialId),

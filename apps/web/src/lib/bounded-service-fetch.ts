@@ -1,4 +1,16 @@
 import { ServiceFetchTimeoutError } from '@kilocode/web-shared/lib/service-fetch-timeout';
+import {
+  connectFailureCode,
+  connectRetryDecision,
+  isConnectPhaseFailure,
+  localWorkerConnectFault,
+  logWorkerConnectDispatch,
+  logWorkerConnectTransport,
+  statusClassOf,
+  wholeMilliseconds,
+  workerConnectRequestInit,
+  type WorkerConnectRetryCall,
+} from '@kilocode/web-shared/lib/worker-connect-retry';
 
 export { ServiceFetchTimeoutError };
 
@@ -27,7 +39,7 @@ export async function withinBudget<T>(
   const expired = Promise.withResolvers<never>();
   const timer = setTimeout(
     () => expired.reject(new ServiceFetchTimeoutError(budgetMs, budgetMs, stage)),
-    budgetMs
+    wholeMilliseconds(budgetMs)
   );
   // A work that rejects after the deadline won must not surface as an unhandled rejection.
   void work.catch(() => undefined);
@@ -65,6 +77,23 @@ export type FetchWithinBudgetDeps = {
    * of it. Tests also use it to shorten the budget.
    */
   budgetMs?: number;
+  /**
+   * Opt in to one retry of a connection that proved it delivered nothing.
+   *
+   * The first attempt's connect phase is bounded by the shared 2.5-second
+   * connect limit, so a stalled connect ends early enough for a second attempt
+   * to fit inside this budget; both attempts share the one timer armed here.
+   * Only a connect-phase failure is replayed (`fetch` never sent a request
+   * byte), so an idempotent read and a mutation the Worker dedupes by a stable
+   * key are both safe. Callers pass this only for those procedures: a
+   * response-header timeout, a redirect and a post-send socket failure stay
+   * single-attempt.
+   *
+   * The caller creates the handle with `createWorkerConnectRetryCall`, then
+   * reads `dispatched` after the response body has been consumed and logs the
+   * procedure outcome only when a replay actually happened.
+   */
+  connectRetry?: WorkerConnectRetryCall;
 };
 
 /**
@@ -88,6 +117,8 @@ export async function fetchWithinBudget(
   const fetchImpl = deps.fetch ?? fetch;
   const budgetMs = deps.budgetMs ?? CONTROL_PLANE_UPSTREAM_BUDGET_MS;
   const callerSignal = init.signal ?? undefined;
+  const connectRetry = deps.connectRetry;
+  const deadlineAt = Date.now() + budgetMs;
 
   const controller = new AbortController();
   let settled = false;
@@ -95,6 +126,87 @@ export async function fetchWithinBudget(
   let onCallerAbort: (() => void) | undefined;
 
   return new Promise<Response>((resolve, reject) => {
+    const attemptInit: RequestInit = connectRetry
+      ? workerConnectRequestInit({ ...init, signal: controller.signal })
+      : { ...init, signal: controller.signal };
+
+    const runAttempt = async (attempt: 1 | 2): Promise<void> => {
+      try {
+        if (connectRetry !== undefined && attempt === 2) {
+          connectRetry.dispatched = true;
+          logWorkerConnectDispatch({
+            destination: connectRetry.destination,
+            procedure: connectRetry.procedure,
+          });
+        }
+        if (connectRetry !== undefined && attempt === 1) {
+          const fault = localWorkerConnectFault();
+          if (fault !== undefined) throw fault;
+        }
+        const response = await fetchImpl(url, attemptInit);
+        if (connectRetry !== undefined && attempt === 2) {
+          logWorkerConnectTransport({
+            destination: connectRetry.destination,
+            procedure: connectRetry.procedure,
+            outcome: 'response',
+            statusClass: statusClassOf(response.status),
+          });
+        }
+        if (!settled) {
+          settled = true;
+          resolve(response);
+        }
+      } catch (error) {
+        if (connectRetry === undefined) {
+          if (!settled) {
+            settled = true;
+            reject(error);
+          }
+          return;
+        }
+        if (attempt === 2) {
+          if (callerSignal?.aborted === true) {
+            logWorkerConnectTransport({
+              destination: connectRetry.destination,
+              procedure: connectRetry.procedure,
+              outcome: 'cancellation',
+            });
+          } else if (Date.now() >= deadlineAt) {
+            logWorkerConnectTransport({
+              destination: connectRetry.destination,
+              procedure: connectRetry.procedure,
+              outcome: 'expiry',
+            });
+          } else {
+            logWorkerConnectTransport({
+              destination: connectRetry.destination,
+              procedure: connectRetry.procedure,
+              outcome: 'error',
+              ...(isConnectPhaseFailure(error) ? { failureCode: connectFailureCode(error) } : {}),
+            });
+          }
+          if (!settled) {
+            settled = true;
+            reject(error);
+          }
+          return;
+        }
+        // Only the first attempt may be replayed, and only when the transport
+        // confirmed that no request byte was written. The budget timer and the
+        // caller's signal race the whole loop through `settled` and the shared
+        // controller, so the retry never extends or resets either deadline.
+        const decision = connectRetryDecision({ error, deadlineAt, signal: callerSignal });
+        if (decision === 'retry') {
+          void runAttempt(2);
+          return;
+        }
+        if (!settled) {
+          settled = true;
+          reject(error);
+        }
+      }
+    };
+
     timer = setTimeout(() => {
       // Settle the outer promise first, then abort the inner controller: this
       // preserves the timeout error even when a fetch implementation discards
@@ -104,7 +216,7 @@ export async function fetchWithinBudget(
         reject(new ServiceFetchTimeoutError(budgetMs, budgetMs, 'fetch_headers'));
       }
       controller.abort();
-    }, budgetMs);
+    }, wholeMilliseconds(budgetMs));
 
     onCallerAbort = () => {
       if (!settled) {
@@ -125,20 +237,7 @@ export async function fetchWithinBudget(
       callerSignal.addEventListener('abort', onCallerAbort);
     }
 
-    fetchImpl(url, { ...init, signal: controller.signal }).then(
-      response => {
-        if (!settled) {
-          settled = true;
-          resolve(response);
-        }
-      },
-      error => {
-        if (!settled) {
-          settled = true;
-          reject(error);
-        }
-      }
-    );
+    void runAttempt(1);
   }).finally(() => {
     clearTimeout(timer);
     if (callerSignal && onCallerAbort) {
@@ -300,15 +399,12 @@ async function readBodyWithinBudget<T>(
   // still bounded, only the cancellation is out of reach.
   const body = response.body;
   const reader = body && !body.locked && !response.bodyUsed ? body.getReader() : undefined;
-  const timer = setTimeout(
-    () => {
-      if (reader) {
-        void reader.cancel().catch(() => undefined);
-      }
-      expired.reject(budgetError);
-    },
-    Math.max(0, remainingBudgetMs)
-  );
+  const timer = setTimeout(() => {
+    if (reader) {
+      void reader.cancel().catch(() => undefined);
+    }
+    expired.reject(budgetError);
+  }, wholeMilliseconds(remainingBudgetMs));
 
   if (signal?.aborted) {
     clearTimeout(timer);

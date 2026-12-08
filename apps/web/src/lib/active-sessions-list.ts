@@ -7,6 +7,12 @@ import { ACTIVE_SESSIONS_REFUSAL_ID_HEADER } from '@kilocode/session-ingest-cont
 import { ANSWER_BUDGET_ERROR_NAME } from '@kilocode/web-shared/lib/observability/answer-budget-error';
 import { ActiveSessionsReadError } from '@/lib/active-sessions-read-error';
 import {
+  createWorkerConnectRetryCall,
+  logWorkerConnectProcedure,
+  statusClassOf,
+  type WorkerConnectProcedureOutcome,
+} from '@kilocode/web-shared/lib/worker-connect-retry';
+import {
   ServiceFetchTimeoutError,
   fetchWithinBudget,
   readJsonWithinBudget,
@@ -363,6 +369,11 @@ export type ListActiveSessionsInput = {
   requireCompleteSnapshot?: boolean;
   /** Caller deadline; aborts the session-ingest fetch. */
   signal?: AbortSignal;
+  /**
+   * The earlier absolute deadline the caller already has (the mobile procedure
+   * window). The read budget may not end after it.
+   */
+  deadlineAt?: number;
 };
 
 /**
@@ -494,6 +505,7 @@ export async function listActiveSessions({
   includeCloudAgentSessions,
   requireCompleteSnapshot = false,
   signal,
+  deadlineAt,
 }: ListActiveSessionsInput): Promise<{ sessions: ActiveSession[] }> {
   const mergeDeadlineAt = Date.now() + ACTIVE_SESSIONS_LIST_BUDGET_MS;
   // Normal list callers retain best-effort behavior. Background snapshots
@@ -527,10 +539,43 @@ export async function listActiveSessions({
   } else {
     // The read's budget starts before the credential read, so a cold STS mint
     // and the fetch it precedes share `SESSION_INGEST_READ_BUDGET_MS` instead
-    // of adding up, and the merge keeps its share of the answer's budget.
-    const readDeadlineAt = Date.now() + SESSION_INGEST_READ_BUDGET_MS;
+    // of adding up, and the merge keeps its share of the answer's budget. A
+    // caller that already holds an earlier deadline (the mobile procedure
+    // window) caps the whole read at it.
+    const readDeadlineAt = Math.min(
+      Date.now() + SESSION_INGEST_READ_BUDGET_MS,
+      deadlineAt ?? Number.POSITIVE_INFINITY
+    );
     let stage: 'operation' | 'fetch_headers' | 'response_body' = 'operation';
     let upstreamStatus: number | undefined;
+    // A session list is an idempotent read: one replay after a connect that
+    // delivered nothing recovers a transient stall inside the same 4.5-second
+    // budget. The handle records whether a replay was dispatched, so a
+    // procedure outcome is logged only for a retried call, and exactly once.
+    const retry = createWorkerConnectRetryCall({
+      destination: 'session-ingest',
+      procedure: 'active_sessions_list',
+    });
+    let retryOutcomeLogged = false;
+    const logRetriedProcedure = (outcome: WorkerConnectProcedureOutcome): void => {
+      if (retryOutcomeLogged || !retry.dispatched) return;
+      retryOutcomeLogged = true;
+      logWorkerConnectProcedure({
+        destination: retry.destination,
+        procedure: retry.procedure,
+        ...outcome,
+      });
+    };
+    const logRetriedFailure = (error: unknown): void => {
+      if (!retry.dispatched) return;
+      if (error instanceof ServiceFetchTimeoutError) {
+        logRetriedProcedure({ outcome: 'expiry' });
+      } else if (signal?.aborted === true) {
+        logRetriedProcedure({ outcome: 'cancellation' });
+      } else {
+        logRetriedProcedure({ outcome: 'error', errorKind: 'transport' });
+      }
+    };
     try {
       // Both phases are bounded and both failures land in the same handler: a
       // refused sender or a mint that does not settle is this read's failure,
@@ -571,11 +616,19 @@ export async function listActiveSessions({
           ...init,
           signal,
         },
-        { budgetMs: remainingBudgetMs }
+        {
+          budgetMs: remainingBudgetMs,
+          connectRetry: retry,
+        }
       );
 
       upstreamStatus = response.status;
       if (!response.ok) {
+        logRetriedProcedure({
+          outcome: 'error',
+          errorKind: 'transport',
+          statusClass: statusClassOf(response.status),
+        });
         await response.body?.cancel().catch(() => undefined);
         if (requireCompleteSnapshot) {
           const refusalId = response.redirected
@@ -598,7 +651,8 @@ export async function listActiveSessions({
         const raw = await readJsonWithinBudget(
           response,
           readDeadlineAt - Date.now(),
-          SESSION_INGEST_READ_BUDGET_MS
+          SESSION_INGEST_READ_BUDGET_MS,
+          signal
         );
         const validated = activeSessionsResponseSchema.safeParse(raw);
         if (!validated.success) {
@@ -608,8 +662,10 @@ export async function listActiveSessions({
           throw validated.error;
         }
         parsed = validated.data;
+        logRetriedProcedure({ outcome: 'completed' });
       }
     } catch (error) {
+      logRetriedFailure(error);
       if (requireCompleteSnapshot) {
         if (error instanceof ActiveSessionsReadError) throw error;
         if (error instanceof ServiceFetchTimeoutError) {

@@ -132,8 +132,12 @@ it.each([undefined, 'legacy'] as const)(
       const headers = new Headers(call?.[1]?.headers);
       expect(headers.has('x-internal-secret')).toBe(false);
       expect(headers.get('x-kilo-service-authorization')).toBeNull();
-      expect(call?.[1]?.redirect).toBeUndefined();
     }
+    // The roster read is an eligible connect-retry call and therefore refuses
+    // redirects; the rename notify path is not eligible and keeps its previous
+    // redirect behavior.
+    expect(list?.[1]?.redirect).toBe('error');
+    expect(rename?.[1]?.redirect).toBeUndefined();
     expect(mockCreateTokens).not.toHaveBeenCalled();
   }
 );

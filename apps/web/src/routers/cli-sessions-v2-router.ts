@@ -152,7 +152,10 @@ import {
   watchPrMutationSchema,
   watchPrQuerySchema,
 } from '@/lib/cloud-agent/watch-pr';
-import { withControlPlaneReadBudget } from '@/lib/control-plane-read-budget';
+import {
+  withControlPlaneReadBudget,
+  controlPlaneReadBudgetMs,
+} from '@/lib/control-plane-read-budget';
 import {
   isSessionNotFoundError,
   isTransientRuntimeError,
@@ -2224,7 +2227,7 @@ export const cliSessionsV2Router = createTRPCRouter({
   getSessionMessagesPage: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(getSessionMessagesPageInputSchema)
-    .query(async ({ ctx, input }) => {
+    .query(async ({ ctx, input, signal }) => {
       const session = await getSessionWithAccessCheck(input.session_id, ctx);
 
       // The first page also carries what the stream would replay first: the
@@ -2242,9 +2245,14 @@ export const cliSessionsV2Router = createTRPCRouter({
       // fetch: a cold UTS mint spends the same budget as the fetch, and the two
       // serialized would each get a fresh one and break the live CLI's 15s
       // replay deadline. The stream-state read above is independent and starts
-      // beside them, not after the mint.
+      // beside them, not after the mint. A mobile caller's procedure window may
+      // already be partly spent; the read may not end after it.
       const fetchStartedAt = Date.now();
-      const fetchDeadlineAt = fetchStartedAt + CONTROL_PLANE_UPSTREAM_BUDGET_MS;
+      const mobileReadBudgetMs = controlPlaneReadBudgetMs(ctx);
+      const fetchDeadlineAt = Math.min(
+        fetchStartedAt + CONTROL_PLANE_UPSTREAM_BUDGET_MS,
+        mobileReadBudgetMs === null ? Number.POSITIVE_INFINITY : Date.now() + mobileReadBudgetMs
+      );
 
       const pagePromise = (async () => {
         try {
@@ -2257,7 +2265,8 @@ export const cliSessionsV2Router = createTRPCRouter({
             limit: input.limit,
             ...(input.cursor !== undefined ? { before: input.cursor } : {}),
             ...(ctx.controlPlaneProgress && { progress: ctx.controlPlaneProgress }),
-            budgetMs: fetchDeadlineAt - Date.now(),
+            budgetMs: Math.max(0, fetchDeadlineAt - Date.now()),
+            ...(signal === undefined ? {} : { signal }),
           });
         } catch (error) {
           // A refusal from the credential helper already carries its own

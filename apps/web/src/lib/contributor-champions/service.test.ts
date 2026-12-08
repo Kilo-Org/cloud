@@ -8,18 +8,33 @@ import {
 } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
 import type { fetchWithBackoff as fetchWithBackoffType } from '@kilocode/web-shared/lib/fetchWithBackoff';
 import type { grantCreditForCategory as grantCreditForCategoryType } from '@kilocode/web-shared/lib/promotionalCredits';
 import type * as serviceModule from './service';
 
 const mockedFetchWithBackoff = jest.fn() as jest.MockedFunction<typeof fetchWithBackoffType>;
 const mockedGrantCredit = jest.fn() as jest.MockedFunction<typeof grantCreditForCategoryType>;
+const mockCreateGitHubEgressFetch = jest.fn();
 
 const originalEnv = process.env;
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   CONTRIBUTOR_CHAMPION_TEAM_EMAILS: '',
   STS_URL: '',
   isConfirmedProductionRuntime: () => false,
+}));
+
+jest.mock('@kilocode/github-egress-client', () => ({
+  ...jest.requireActual<object>('@kilocode/github-egress-client'),
+  createGitHubEgressFetch: mockCreateGitHubEgressFetch,
+}));
+
+jest.mock('@kilocode/web-shared/lib/sts-secret-transport', () => ({
+  stsIssuerOfDeployment: () => 'https://sts.example.test',
+}));
+
+jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
+  stsServiceTokenFrom: async () => 'test-sts-token',
 }));
 
 jest.mock('@kilocode/web-shared/lib/fetchWithBackoff', () => ({
@@ -154,7 +169,11 @@ async function readMembership(contributorId: string) {
 describe('contributor champions service', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
+    mockCreateGitHubEgressFetch.mockReset();
     process.env = { ...originalEnv, GITHUB_ADMIN_STATS_TOKEN: 'test-github-token' };
+    // The egress route is chosen from the environment, so every test starts on the direct path.
+    delete process.env.GITHUB_EGRESS_ORIGIN;
+    delete process.env.GITHUB_EGRESS_ORG_IDS;
     // eslint-disable-next-line drizzle/enforce-delete-with-where
     await db.delete(contributor_champion_memberships);
     // eslint-disable-next-line drizzle/enforce-delete-with-where
@@ -1278,5 +1297,49 @@ describe('contributor champions service', () => {
   it('searchKiloUsersByEmail returns empty for short queries', async () => {
     const results = await searchKiloUsersByEmail('a');
     expect(results).toHaveLength(0);
+  });
+
+  it('routes contributor champion reads through the egress fetch when GITHUB_EGRESS_ORIGIN is set', async () => {
+    process.env.GITHUB_EGRESS_ORIGIN = 'https://egress.example.test';
+    delete process.env.GITHUB_EGRESS_ORG_IDS;
+    const egressFetch = jest.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+      jsonResponse({ total_count: 0, items: [] })
+    );
+    mockCreateGitHubEgressFetch.mockReturnValue(egressFetch);
+    mockedFetchWithBackoff.mockImplementation(async (input, init, options) => {
+      if (options?.fetch === undefined) {
+        throw new Error('the direct transport must not be used');
+      }
+      return options.fetch(input, init);
+    });
+
+    await syncContributorChampionData();
+
+    expect(egressFetch).toHaveBeenCalled();
+    expect(String(egressFetch.mock.calls[0]?.[0])).toContain(
+      'https://api.github.com/search/issues'
+    );
+    expect(mockCreateGitHubEgressFetch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        egressOrigin: 'https://egress.example.test',
+        caller: 'web',
+        organizationId: KILO_ORGANIZATION_ID,
+      })
+    );
+    mockedFetchWithBackoff.mockReset();
+  });
+
+  it('keeps contributor champion reads direct while GITHUB_EGRESS_ORIGIN is unset', async () => {
+    delete process.env.GITHUB_EGRESS_ORIGIN;
+    mockedFetchWithBackoff.mockResolvedValue(jsonResponse({ total_count: 0, items: [] }));
+
+    await syncContributorChampionData();
+
+    expect(mockedFetchWithBackoff).toHaveBeenCalled();
+    for (const call of mockedFetchWithBackoff.mock.calls) {
+      expect(call[2]?.fetch).toBeUndefined();
+    }
+    expect(mockCreateGitHubEgressFetch).not.toHaveBeenCalled();
+    mockedFetchWithBackoff.mockReset();
   });
 });

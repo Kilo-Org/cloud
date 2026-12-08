@@ -1,9 +1,35 @@
 jest.mock('@kilocode/web-shared/lib/fetchWithBackoff', () => ({
-  fetchWithBackoff: (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
-    fetch(input, init),
+  fetchWithBackoff: (
+    input: Parameters<typeof fetch>[0],
+    init?: Parameters<typeof fetch>[1],
+    options?: { fetch?: typeof fetch }
+  ) => (options?.fetch ?? fetch)(input, init),
 }));
 
+jest.mock('@kilocode/github-egress-client', () => ({
+  ...jest.requireActual<object>('@kilocode/github-egress-client'),
+  createGitHubEgressFetch: jest.fn(),
+}));
+
+jest.mock('@kilocode/web-shared/lib/sts-secret-transport', () => ({
+  stsIssuerOfDeployment: () => 'https://sts.example.test',
+}));
+
+jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
+  stsServiceTokenFrom: async () => 'test-sts-token',
+}));
+
+/**
+ * The client factory the egress module imported. Read after `jest.resetModules()` so each test
+ * gets the fresh mock instance the module under test holds.
+ */
+function mockedCreateGitHubEgressFetch(): jest.Mock {
+  return jest.requireMock<{ createGitHubEgressFetch: jest.Mock }>('@kilocode/github-egress-client')
+    .createGitHubEgressFetch;
+}
+
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
 import { parseGithubListPullRequestsSummaryResponse } from '@/lib/github/open-pull-request-counts';
 
 const originalEnv = process.env;
@@ -11,7 +37,13 @@ const originalEnv = process.env;
 beforeEach(() => {
   // Reset the module registry so each test gets a fresh import with clean caches.
   jest.resetModules();
-  process.env = { ...originalEnv, GITHUB_ADMIN_STATS_TOKEN: 'test-token' };
+  process.env = {
+    ...originalEnv,
+    GITHUB_ADMIN_STATS_TOKEN: 'test-token',
+  };
+  // The egress route is chosen from the environment, so every test starts on the direct path.
+  delete process.env.GITHUB_EGRESS_ORIGIN;
+  delete process.env.GITHUB_EGRESS_ORG_IDS;
 });
 
 afterEach(() => {
@@ -119,6 +151,50 @@ it('sends the kilo-cloud-web User-Agent on each admin stats request', async () =
     ).toEqual(fetchMock.mock.calls.map(() => 'kilo-cloud-web'));
   } finally {
     fetchMock.mockRestore();
+  }
+});
+
+it('sends admin stats requests through the egress fetch when GITHUB_EGRESS_ORIGIN is set', async () => {
+  process.env.GITHUB_EGRESS_ORIGIN = 'https://egress.example.test';
+  delete process.env.GITHUB_EGRESS_ORG_IDS;
+  const egressFetch = jest.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+    Response.json([])
+  );
+  mockedCreateGitHubEgressFetch().mockReturnValue(egressFetch);
+  const directFetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+    throw new Error('the direct transport must not be used');
+  });
+  const { getKilocodeRepoOpenPullRequestCounts } = await importModule();
+  try {
+    await getKilocodeRepoOpenPullRequestCounts({ ttlMs: 0 });
+    expect(directFetch).not.toHaveBeenCalled();
+    expect(egressFetch.mock.calls.length).toBeGreaterThan(0);
+    expect(String(egressFetch.mock.calls[0]?.[0])).toMatch(
+      /^https:\/\/api\.github\.com\/repos\/Kilo-Org\//
+    );
+    expect(mockedCreateGitHubEgressFetch()).toHaveBeenCalledWith(
+      expect.objectContaining({
+        egressOrigin: 'https://egress.example.test',
+        caller: 'web',
+        organizationId: KILO_ORGANIZATION_ID,
+      })
+    );
+  } finally {
+    directFetch.mockRestore();
+  }
+});
+
+it('keeps admin stats requests direct while GITHUB_EGRESS_ORIGIN is unset', async () => {
+  const directFetch = jest
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation(async () => Response.json([]));
+  const { getKilocodeRepoOpenPullRequestCounts } = await importModule();
+  try {
+    await getKilocodeRepoOpenPullRequestCounts({ ttlMs: 0 });
+    expect(directFetch).toHaveBeenCalled();
+    expect(mockedCreateGitHubEgressFetch()).not.toHaveBeenCalled();
+  } finally {
+    directFetch.mockRestore();
   }
 });
 

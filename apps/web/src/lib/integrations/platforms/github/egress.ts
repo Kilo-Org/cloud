@@ -5,6 +5,7 @@ import {
   type GitHubEgressTransport,
 } from '@kilocode/github-egress-client';
 import type { ServiceTokens } from '@kilocode/service-token-client';
+import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
 import {
   resolveGitHubEgressInstallationRoute,
   type GitHubEgressInstallationDb,
@@ -55,6 +56,13 @@ export type GitHubEgressWeb = {
    * STS issuer fails closed: it throws instead of sending the request direct.
    */
   forInstallation(installationId: string | null | undefined): Promise<GitHubEgressFetch | null>;
+  /**
+   * The `fetch` that sends the Kilo organization's own GitHub calls through the shared egress, or
+   * `null` to keep the direct path while `GITHUB_EGRESS_ORIGIN` is unset. The admin stats
+   * installation token always acts for Kilo-Org, so the organization is fixed and no installation
+   * mapping is read; a configured origin never falls back to the direct path.
+   */
+  forKiloOrganization(): Promise<GitHubEgressFetch | null>;
 };
 
 function isBlank(value: string | undefined): boolean {
@@ -132,6 +140,19 @@ export function createGitHubEgressWeb(options: GitHubEgressWebOptions = {}): Git
   }
 
   return {
+    async forKiloOrganization() {
+      // Only an unset origin keeps the direct path. A defined origin, even a blank value, is a
+      // configuration error: these calls must fail closed rather than reach GitHub direct.
+      const origin = env().GITHUB_EGRESS_ORIGIN;
+      if (origin === undefined) return null;
+      if (isBlank(origin)) {
+        logRouteFailure('egress_route_invalid_configuration');
+        throw new Error(
+          'GITHUB_EGRESS_ORIGIN is blank; the Kilo organization GitHub calls cannot fall back to direct'
+        );
+      }
+      return client(KILO_ORGANIZATION_ID, await tokens());
+    },
     async forInstallation(installationId) {
       if (isBlank(enrollment())) return null;
       let databaseHandle: GitHubEgressInstallationDb;
@@ -165,4 +186,12 @@ export function gitHubEgressFetchForInstallation(
   installationId: string | null | undefined
 ): Promise<GitHubEgressFetch | null> {
   return shared.forInstallation(installationId);
+}
+
+/**
+ * The process's egress `fetch` for the Kilo organization's own GitHub calls, or `null` for the
+ * direct path while `GITHUB_EGRESS_ORIGIN` is unset. See `forKiloOrganization`.
+ */
+export function gitHubEgressFetchForKiloOrganization(): Promise<GitHubEgressFetch | null> {
+  return shared.forKiloOrganization();
 }

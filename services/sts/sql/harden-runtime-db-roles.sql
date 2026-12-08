@@ -48,10 +48,17 @@
 --
 -- POOLED SESSIONS: `REVOKE` does not change `current_user` in an already-open connection, and a
 -- PgBouncer/Supabase pooler keeps server sessions alive across client requests. The strip therefore
--- governs only connections opened after it commits. Recycle the web/worker pools (deploy or restart
--- the instances), or pass `-v terminate_runtime_sessions=true`: PIDs are captured only after the
--- strip commits, terminated with the bounded-wait `pg_terminate_backend(pid, 5000)`, and verified
--- after `pg_stat_clear_snapshot()` reports zero of them left. The drain refuses a Stage 1-only run.
+-- governs only connections opened after it commits. `-v terminate_runtime_sessions=true` runs a
+-- BOUNDED BEST-EFFORT drain: PIDs are captured only after the strip commits, terminated with
+-- `pg_terminate_backend(pid, 5000)`, and verified after `pg_stat_clear_snapshot()`. It cannot be
+-- complete by construction: `pg_stat_activity` shows a backend only after it publishes its startup
+-- data (`process_settings` -> `pgstat_bestart`), so a login still in that window at the scan is
+-- invisible and survives it. The window and its consequence are documented in
+-- `services/sts/README.md` ("Database roles and UTS `CREATE ROLE` coverage", the revocation-window
+-- bullet: "a login stalled for over a second between its role check and its `pg_stat_activity`
+-- entry"). To eliminate owner sessions completely, recycle the connection pools (Supavisor, Vercel,
+-- or a Worker restart) or use a brief login-quiesce cutover, then re-check after the startup
+-- sessions have settled. The drain refuses a Stage 1-only run.
 -- Prove the effective role on a fresh connection
 -- (expected: `kilocode_web`, not `kilocode_app`), with the URL kept out of argv:
 --   PGHOST=<host> PGUSER=kilocode_web PGDATABASE=postgres \
@@ -514,6 +521,7 @@ ORDER BY r.rolname;
     v_allowed boolean;
     v_has boolean;
     v_priv text;
+    v_direct integer;
   BEGIN
     SELECT oid INTO v_oid FROM pg_catalog.pg_roles WHERE rolname = v_readonly;
     SELECT count(*) INTO v_count FROM pg_catalog.pg_auth_members WHERE member = v_oid;
@@ -537,9 +545,21 @@ ORDER BY r.rolname;
     LOOP
       IF pg_catalog.has_schema_privilege(v_oid, v_schema, 'USAGE')
          OR pg_catalog.has_schema_privilege(v_oid, v_schema, 'CREATE') THEN
-        RAISE EXCEPTION '%', format(
-          'reporting role %I holds a privilege on schema %I (including via PUBLIC); run: REVOKE ALL ON SCHEMA %I FROM PUBLIC, %I',
-          v_readonly, v_schema, v_schema, v_readonly);
+        v_priv := CASE WHEN pg_catalog.has_schema_privilege(v_oid, v_schema, 'USAGE')
+                       THEN 'USAGE' ELSE 'CREATE' END;
+        SELECT count(*) INTO v_direct
+        FROM pg_catalog.pg_namespace n,
+             LATERAL pg_catalog.aclexplode(n.nspacl) a
+        WHERE n.nspname = v_schema AND a.grantee = v_oid AND a.privilege_type = v_priv;
+        IF v_direct <> 0 THEN
+          RAISE EXCEPTION '%', format(
+            'reporting role %I holds %s directly on schema %I; run: REVOKE %s ON SCHEMA %I FROM %I',
+            v_readonly, v_priv, v_schema, v_priv, v_schema, v_readonly);
+        ELSE
+          RAISE EXCEPTION '%', format(
+            'reporting role %I has %s on schema %I inherited from PUBLIC (a platform or managed extension such as pg_net). Do not revoke it from PUBLIC: that affects every consumer and may fail on a platform-owned schema. The ACL source is PUBLIC; use a platform/role-specific fix (grant this login a dedicated role without that schema, or ask the platform owner to remove the PUBLIC grant).',
+            v_readonly, v_priv, v_schema);
+        END IF;
       END IF;
     END LOOP;
     -- A SECURITY DEFINER routine outside the system schemas runs with its owner's authority; the
@@ -557,9 +577,19 @@ ORDER BY r.rolname;
         AND n.nspname NOT LIKE 'pg_toast_temp%'
     LOOP
       IF pg_catalog.has_function_privilege(v_oid, v_rel, 'EXECUTE') THEN
-        RAISE EXCEPTION '%', format(
-          'reporting role %I can execute SECURITY DEFINER routine %s (including via PUBLIC); run: REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC, %I and grant it only to the roles that need it',
-          v_readonly, v_relname, v_relname, v_readonly);
+        SELECT count(*) INTO v_direct
+        FROM pg_catalog.pg_proc p,
+             LATERAL pg_catalog.aclexplode(p.proacl) a
+        WHERE p.oid = v_rel AND a.grantee = v_oid AND a.privilege_type = 'EXECUTE';
+        IF v_direct <> 0 THEN
+          RAISE EXCEPTION '%', format(
+            'reporting role %I holds EXECUTE directly on SECURITY DEFINER routine %s; run: REVOKE EXECUTE ON ROUTINE %s FROM %I',
+            v_readonly, v_relname, v_relname, v_readonly);
+        ELSE
+          RAISE EXCEPTION '%', format(
+            'reporting role %I can execute SECURITY DEFINER routine %s through the default PUBLIC EXECUTE (a platform or managed extension). Do not revoke it from PUBLIC: that affects every consumer and may fail on a platform-owned routine. The ACL source is PUBLIC; use a platform/role-specific fix (grant this login a dedicated role without the routine, or ask the platform owner to remove the PUBLIC grant).',
+            v_readonly, v_relname);
+        END IF;
       END IF;
     END LOOP;
     IF pg_catalog.has_schema_privilege(v_oid, 'public', 'CREATE')
@@ -920,7 +950,7 @@ COMMIT;
       END IF;
     END LOOP;
     PERFORM pg_catalog.pg_stat_clear_snapshot();
-    RAISE NOTICE 'terminated % of % post-commit runtime backend(s), % already exited',
+    RAISE NOTICE 'bounded best-effort drain: terminated % of % runtime backend(s) visible at the post-commit scan, % already exited. A login still in the process_settings -> pgstat_bestart startup window is invisible here and survives; recycle the pools (Supavisor/Vercel/Worker restart) or quiesce logins, then re-check.',
       v_terminated, (SELECT count(*) FROM kilo_drain_pids), v_failed;
   END $$;
 
@@ -947,7 +977,7 @@ COMMIT;
     IF v_remaining <> 0 THEN
       RAISE EXCEPTION 'runtime drain incomplete: % post-commit backend(s) still alive', v_remaining;
     END IF;
-    RAISE NOTICE 'every post-commit runtime backend has exited; sessions reconnect with the stripped role';
+    RAISE NOTICE 'every backend visible at the post-commit scan has exited; this is not proof that no owner session remains (see the startup-window note). Recycle the pools or quiesce logins, then re-check.';
   END $$;
 
   DROP TABLE IF EXISTS kilo_drain_pids;

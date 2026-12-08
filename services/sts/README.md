@@ -1964,7 +1964,10 @@ Rules the loader enforces (`src/policy/schema.ts`):
   (which catches `net`/`pg_net` and the lease schemas), EXECUTE on every non-system
   `SECURITY DEFINER` routine (PUBLIC's default EXECUTE on extension functions fails it), database
   CREATE and default ACLs — including anything inherited from PUBLIC, and fails closed on a missing
-  or excess grant with the exact `REVOKE`. Existing roles are
+  or excess grant. A grant held directly by the login reports its own `REVOKE`; one inherited from
+  PUBLIC (a platform or managed extension such as `pg_net`, whose grants Supabase owns) reports the
+  ACL source and asks for a platform/role-specific fix instead of a global `REVOKE ... FROM PUBLIC`.
+  Existing roles are
   never altered on `SUPERUSER`/`CREATEDB`/`CREATEROLE`/`REPLICATION`/`BYPASSRLS` (PG 15 needs a
   superuser for those options even when false); the script verifies them and prints the corrective
   superuser `ALTER` (e.g. `ALTER ROLE x NOSUPERUSER NOINHERIT`) when they are wrong. This login
@@ -1992,8 +1995,13 @@ Rules the loader enforces (`src/policy/schema.ts`):
   captures the runtime PIDs only after the commit (so a session that connected during the commit is
   included), terminates them with the bounded `pg_terminate_backend(pid, 5000)` in a second
   transaction, and verifies in a third — after `pg_stat_clear_snapshot()` — that zero captured
-  backends remain (a `REVOKE` does not change `current_user` of an open connection). The flag is
-  refused on a Stage 1-only run. Prove a fresh connection's role with `select current_user`.
+  backends remain (a `REVOKE` does not change `current_user` of an open connection). This is a
+  **bounded best-effort** drain: a backend publishes its startup data only after
+  `process_settings` -> `pgstat_bestart`, so a login still in that window at the scan is invisible
+  and survives it (the same window the revocation bullet above describes). Complete elimination
+  requires recycling the connection pools (Supavisor, Vercel, or a Worker restart) or a brief
+  login-quiesce cutover with a follow-up check after startup sessions settle. The flag is refused on
+  a Stage 1-only run. Prove a fresh connection's role with `select current_user`.
 - **Guards and rollback.** The script refuses role-name collisions among `owner_role`, `web_role`,
   `worker_role`, `readonly_role` and the reserved `postgres`/`supabase_admin`. `-v rollback=true`
   restores `GRANT kilocode_app` and `SET role`/`search_path` in one transaction.

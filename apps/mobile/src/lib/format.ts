@@ -118,6 +118,10 @@ const CLOCK_TIME: Intl.DateTimeFormatOptions = { hour: 'numeric', minute: '2-dig
  * language's pattern is twelve-hour. A device that reports no setting leaves the
  * language default in place.
  *
+ * `timeZone` names the zone to read the clock in, for a caller whose surface was
+ * grouped in that zone and must agree with it. Omitted, the clock reads the
+ * runtime's zone, which is right for a clock beside a device timestamp.
+ *
  * Asking for a numeric hour is not enough: a locale whose short time pattern
  * carries a padded hour pads it to two digits even then, so Gujarati reads
  * `02:40 AM` beside the `11:40 AM` that English and Arabic print. The padded
@@ -125,14 +129,13 @@ const CLOCK_TIME: Intl.DateTimeFormatOptions = { hour: 'numeric', minute: '2-dig
  * keeps the locale's own text, order and digits. A twenty-four-hour clock keeps
  * the padded hour, which is its uniform-width convention.
  */
-export function formatClockTime(date: Date, locale: string): string {
+export function formatClockTime(date: Date, locale: string, timeZone?: string): string {
   const uses24hourClock = deviceUses24hourClock();
-  const formatter = dateTimeFormat(
-    locale,
+  const options: Intl.DateTimeFormatOptions =
     uses24hourClock === null
       ? CLOCK_TIME
-      : { ...CLOCK_TIME, hourCycle: uses24hourClock ? 'h23' : 'h12' }
-  );
+      : { ...CLOCK_TIME, hourCycle: uses24hourClock ? 'h23' : 'h12' };
+  const formatter = dateTimeFormat(locale, timeZone ? { ...options, timeZone } : options);
   const formatted = formatter.format(date);
   const parts = formatter.formatToParts(date);
   if (!parts.some(part => part.type === 'dayPeriod')) {

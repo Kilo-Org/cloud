@@ -4053,12 +4053,18 @@ function serviceWorkerConfigs() {
         .filter(
           file => (file.isFile() || file.isSymbolicLink()) && /^wrangler.*\.jsonc$/.test(file.name)
         )
-        .map(file => ({
-          directory,
-          file: file.name,
-          path: `${directory}/${file.name}`,
-          config: JSON.parse(jsoncToJson(readFileSync(new URL(file.name, root), 'utf8'))),
-        }));
+        .map(file => {
+          assert.ok(
+            !file.isSymbolicLink(),
+            `${directory}/${file.name} is a symlink; Wrangler follows it, so it must be a regular file`
+          );
+          return {
+            directory,
+            file: file.name,
+            path: `${directory}/${file.name}`,
+            config: JSON.parse(jsoncToJson(readFileSync(new URL(file.name, root), 'utf8'))),
+          };
+        });
     });
 }
 
@@ -4103,6 +4109,19 @@ test('no Wrangler manifest wins over the audited wrangler*.jsonc', () => {
     paths.filter(isRedirect),
     [],
     'a .wrangler deploy config redirects the deploy away from the audited manifests'
+  );
+  // git tracks no directories, so a directory named wrangler.jsonc appears as a path segment
+  // followed by '/'. The deploy's find treats such a directory as a Worker to deploy, and Wrangler
+  // reads a wrangler.json parent directory the same way.
+  assert.deepEqual(
+    paths.filter(path =>
+      path
+        .split('/')
+        .slice(0, -1)
+        .some(segment => /^wrangler.*\.(jsonc?|toml)$/.test(segment))
+    ),
+    [],
+    'a directory named wrangler*.json/jsonc/toml is mistaken for a Worker or a config'
   );
   // deploy-workers.yml reads every directory named wrangler.jsonc the find lists as a Worker, and
   // the find skips only test/fixtures: a nested one elsewhere deploys unaudited bindings.

@@ -256,6 +256,7 @@ export const SECRET_CRUD_REFUSAL_REASONS = [
   'operation_mismatch',
   'already_executing',
   'delete_in_progress',
+  'write_in_progress',
   'historical_index_warming_up',
   'slot_expired',
   'slot_consumed',

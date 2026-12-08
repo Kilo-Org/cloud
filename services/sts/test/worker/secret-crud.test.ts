@@ -439,7 +439,7 @@ describe('axiom delete gate', () => {
       tables: [{ name: '0', fields: [{ name: field }], columns: [[value]] }],
     });
   const fetcherFor =
-    (reads: number, latestMs: number, signals = 0) =>
+    (reads: number, latestMs: number, signals = 0, freshCleanSweeps = 1) =>
     async (_url: string, init?: RequestInit) => {
       const parsedBody: unknown = JSON.parse(typeof init?.body === 'string' ? init.body : '{}');
       const apl =
@@ -447,11 +447,13 @@ describe('axiom delete gate', () => {
           ? String(parsedBody.apl)
           : '';
       return new Response(
-        apl.includes('summarize signals')
-          ? tabular('signals', signals)
-          : apl.includes('summarize reads')
-            ? tabular('reads', reads)
-            : tabular('latest', new Date(latestMs).toISOString()),
+        apl.includes('fresh_clean_sweeps')
+          ? tabular('fresh_clean_sweeps', freshCleanSweeps)
+          : apl.includes('summarize signals')
+            ? tabular('signals', signals)
+            : apl.includes('summarize reads')
+              ? tabular('reads', reads)
+              : tabular('latest', new Date(latestMs).toISOString()),
         { status: 200 }
       );
     };
@@ -502,6 +504,18 @@ describe('axiom delete gate', () => {
         now: NOW,
       })
     ).resolves.toEqual({ ok: false, reason: 'recent_reads_in_axiom', reads: 2 });
+    // No fresh clean custody sweep inside 2h also fails closed at zero reads.
+    await expect(
+      checkAxiomZeroReads({
+        endpoint: 'https://axiom.test/v1/query/_apl',
+        token: 't',
+        folder: '/shared',
+        key: 'K',
+        stsEnvironment: 'production',
+        fetcher: fetcherFor(0, NOW - 60_000, 0, 0) as never,
+        now: NOW,
+      })
+    ).resolves.toEqual({ ok: false, reason: 'axiom_unavailable' });
     // Any audit-relay R2-only fallback signal in the window fails closed at zero reads:
     // the missing deliveries are in the archive, not in Axiom.
     await expect(
@@ -977,11 +991,13 @@ describe('secret-crud serve flow', () => {
           ? String(parsedBody.apl)
           : '';
       return new Response(
-        apl.includes('summarize signals')
-          ? tabular('signals', 0)
-          : apl.includes('summarize reads')
-            ? tabular('reads', 0)
-            : tabular('latest', new Date(NOW - 60_000).toISOString()),
+        apl.includes('fresh_clean_sweeps')
+          ? tabular('fresh_clean_sweeps', 1)
+          : apl.includes('summarize signals')
+            ? tabular('signals', 0)
+            : apl.includes('summarize reads')
+              ? tabular('reads', 0)
+              : tabular('latest', new Date(NOW - 60_000).toISOString()),
         { status: 200 }
       );
     });
@@ -1266,6 +1282,55 @@ describe('secret-crud serve flow', () => {
     await expect(
       serveSecretCrud(STS_SECRET_CRUD_DEV_WRITE_PATH, devInput, staff('requester-serve'), d)
     ).resolves.toMatchObject({ status: 'ok' });
+  });
+
+  it('an admitted in-flight write blocks the delete fence until it settles', async () => {
+    const entries: CrudEntry[] = [entry('/workloads/fly-app', 'FENCE2_KEY', 'stale-value')];
+    const d = deps(entries);
+    const gate = Promise.withResolvers<{ status: 'ok'; version: number }>();
+    let writeStarted = false;
+    if (d.client === null) throw new Error('write fence test needs a client');
+    d.client.writeSecretForCrud = () => {
+      writeStarted = true;
+      return gate.promise;
+    };
+    const requestId = await approvedDelete(d, '/workloads/fly-app', 'FENCE2_KEY');
+    const devInput = {
+      environment: 'dev' as const,
+      folder: '/workloads/web',
+      key: 'DEV_FENCE2_KEY',
+      value: 'plain',
+      operation: 'create' as const,
+    };
+    const writing = serveSecretCrud(
+      STS_SECRET_CRUD_DEV_WRITE_PATH,
+      devInput,
+      staff('requester-serve'),
+      d
+    );
+    for (let spins = 0; !writeStarted && spins < 200; spins += 1) {
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    expect(writeStarted).toBe(true);
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+        { requestId },
+        staff('requester-delete'),
+        d
+      )
+    ).resolves.toEqual({ status: 'refused', reason: 'write_in_progress' });
+    gate.resolve({ status: 'ok', version: 1 });
+    await expect(writing).resolves.toMatchObject({ status: 'ok' });
+    // Claim released: the delete now gets past the fence (and fails closed at Axiom).
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+        { requestId },
+        staff('requester-delete'),
+        d
+      )
+    ).resolves.toEqual({ status: 'refused', reason: 'axiom_unavailable' });
   });
 
   it('answers not_configured when the CRUD identity is unset', async () => {

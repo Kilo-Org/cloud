@@ -177,6 +177,12 @@ export class VerifierDO extends DurableObject<Env> {
     return null;
   }
 
+  /** Unresolved sequence holes from the last completed check of this object's stream. */
+  async unresolvedHoles(): Promise<number> {
+    const state = await this.ctx.storage.get<HoleScanState>(STATE);
+    return state?.holes.length ?? 0;
+  }
+
   async readSweepCursor(): Promise<string | undefined> {
     return this.ctx.storage.get<string>(SWEEP_CURSOR);
   }

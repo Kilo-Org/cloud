@@ -1,6 +1,7 @@
 import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import type { Env } from '../env';
+import { ARCHIVE_PREFIX } from '../relay/archive';
 
 /** One exact hourly part of a day, checkpointed before its Axiom forward. */
 export type DailyPartEntry = { key: string; digest: string; events: number; posted: boolean };
@@ -49,12 +50,80 @@ export class RegistryDO extends DurableObject<Env> {
   static {
     /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
     retryable(this.prototype.legacyFloor);
+    retryable(this.prototype.stsBundleCustody);
     retryable(this.prototype.readInfisicalAuditCursor);
     /* oxlint-enable typescript/unbound-method */
   }
 
   async legacyFloor(stream: string): Promise<number> {
     return (await this.ctx.storage.get<{ seq: number }>(`head:${stream}`))?.seq ?? 0;
+  }
+
+  /**
+   * Authoritative retained-custody totals over every `sts:*:bundle:*` stream, for the
+   * hourly sweep log the STS delete gate verifies: parked manual-resend records, rows
+   * whose Axiom copy is still owed, and unresolved sequence holes — each stream freshly
+   * hole-checked first. Streams are enumerated from the archive's own prefixes plus this
+   * registry's legacy `head:` inventory (custody-only actors an archive listing can miss).
+   * Any enumeration or per-stream failure throws, so the caller logs no counts at all.
+   */
+  async stsBundleCustody(): Promise<{
+    hotCopyParked: number;
+    deadLetterAxiomOwed: number;
+    sequenceHoles: number;
+    streamsChecked: number;
+  }> {
+    const streams = new Set<string>();
+    let cursor: string | undefined;
+    for (let page = 0; page < 50; page += 1) {
+      const listed = await this.env.AUDIT_ARCHIVE.list({
+        prefix: `${ARCHIVE_PREFIX}sts:`,
+        delimiter: '/',
+        limit: 1000,
+        cursor,
+      });
+      for (const prefix of listed.delimitedPrefixes) {
+        const stream = prefix.slice(ARCHIVE_PREFIX.length, -1);
+        if (/^sts:[^:]+:bundle:/.test(stream)) streams.add(stream);
+      }
+      cursor = listed.truncated ? listed.cursor : undefined;
+      if (cursor === undefined) break;
+      if (page === 49) throw new Error('sts bundle stream enumeration truncated');
+    }
+    const heads = await this.ctx.storage.list({ prefix: 'head:' });
+    for (const key of heads.keys()) {
+      const stream = key.slice('head:'.length);
+      if (/^sts:[^:]+:bundle:/.test(stream)) streams.add(stream);
+    }
+    let hotCopyParked = 0;
+    let deadLetterAxiomOwed = 0;
+    let sequenceHoles = 0;
+    const ordered = [...streams];
+    for (let at = 0; at < ordered.length; at += 8) {
+      const wave = ordered.slice(at, at + 8);
+      const results = await Promise.all(
+        wave.map(async stream => {
+          const verifier = this.env.AUDIT_VERIFIER.getByName(`holes:${stream}`);
+          await verifier.check(stream);
+          const [counts, holes] = await Promise.all([
+            this.env.AUDIT_STREAM.getByName(stream).custodyCounts(),
+            verifier.unresolvedHoles(),
+          ]);
+          return { counts, holes };
+        })
+      );
+      for (const { counts, holes } of results) {
+        hotCopyParked += counts.hotCopyParked;
+        deadLetterAxiomOwed += counts.axiomOwed;
+        sequenceHoles += holes;
+      }
+    }
+    return {
+      hotCopyParked,
+      deadLetterAxiomOwed,
+      sequenceHoles,
+      streamsChecked: ordered.length,
+    };
   }
 
   /**

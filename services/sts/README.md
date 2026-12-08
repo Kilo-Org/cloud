@@ -3011,14 +3011,20 @@ STS is the only side that talks to Infisical EU and the only side that decides i
   bundle streams in the same window (`audit_relay.dead_letter_axiom_owed`,
   `audit_relay.sequence_hole`, `audit_relay.hole_check_failed` — any one means part of
   the history may exist only in the R2 archive, so the delete fails closed until an
-  operator verifies the archive); and each reader workload's local BundleDO delivery tail — every
+  operator verifies the archive); a fresh (≤2 h) `audit_relay.hole_sweep` whose registry
+  custody counts for `sts:<env>:bundle:*` streams are all zero (parked manual-resend
+  records including legacy `hot_copy_parked` rows, Axiom-owed custody rows, unresolved
+  sequence holes — no fresh clean sweep, no delete); and each reader workload's local BundleDO delivery tail — every
   unrelayed row plus the last 24 h of relayed rows, never skipped on Axiom's aggregate
   watermark — with the canonical folder owner always included and, for `/shared`, every
   historically filled workload included (the refresher's workload index must first have
   covered a full 24 h window: `historical_index_warming_up` until then). The whole gate
   — scan, Axiom, tails (bounded-parallel) and the DELETE itself — runs under one shared
-  28 s deadline, and a ledger-level delete fence refuses any blind or dev write
-  (`delete_in_progress`) while it runs, so no reference can be created behind the scan. Create/Update re-checks that the key is declared in the effective
+  28 s deadline, and a ledger-level RW lock fences the scan from writes both ways:
+  blind/dev writes hold a write claim from admission until their Infisical call settles
+  (refused `delete_in_progress` while a fence is held), and the delete fence itself is
+  refused `write_in_progress` while any write claim is live, so no reference can be
+  created behind the scan and no scan can start behind an admitted write. Create/Update re-checks that the key is declared in the effective
   production policy of the folder's canonical owner (`/workloads/<w>`, `/shared`, `/ci/<w>`)
   and compares the candidate's blind hash against `/shared` in memory
   (`duplicate_of_shared` unless acknowledged). `/ci/minting` is hard-blocked in code on every

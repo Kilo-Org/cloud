@@ -21,6 +21,9 @@ export const LEGACY_DRAIN_RETRY_MS = 60 * 1000;
 const HOT_STATE_KEY = 'hot_state';
 const UNREADABLE_KEY = 'unreadable';
 const HOT_COPY_PREFIX = 'hot_copy:';
+const HOT_COPY_PARKED_PREFIX = 'hot_copy_parked:';
+/** Custody counts are capped: the delete gate only ever compares them against zero. */
+const CUSTODY_COUNT_CAP = 1000;
 const PENDING_STATE_KEY = 'pending_state';
 const PENDING_CURSOR_KEY = 'pending_cursor';
 const PENDING_COUNTERS_KEY = 'pending_counters';
@@ -590,6 +593,27 @@ export class StreamDO extends DurableObject<Env> {
       return invalid('identity');
     }
     return batch;
+  }
+
+  /**
+   * This actor's retained-custody counts for the delete gate's sweep log: parked
+   * manual-resend records (`hot_copy_parked:`), and everything whose Axiom copy is not
+   * proven — owed hot copies, held pending batches and dead-letter backup rows. Counts
+   * are capped; only zero-vs-nonzero is consumed.
+   */
+  custodyCounts(): Promise<{ hotCopyParked: number; axiomOwed: number }> {
+    return this.serialised(async () => {
+      const [parked, hot, pending, counters] = await Promise.all([
+        this.ctx.storage.list({ prefix: HOT_COPY_PARKED_PREFIX, limit: CUSTODY_COUNT_CAP }),
+        this.ctx.storage.list({ prefix: HOT_COPY_PREFIX, limit: CUSTODY_COUNT_CAP }),
+        this.ctx.storage.list({ prefix: PENDING_PREFIX, limit: CUSTODY_COUNT_CAP }),
+        this.ctx.storage.get<backup.BackupCounters>(backup.DEAD_LETTER_BACKUP_COUNTERS_KEY),
+      ]);
+      return {
+        hotCopyParked: parked.size,
+        axiomOwed: hot.size + pending.size + (counters?.rows ?? 0),
+      };
+    });
   }
 
   /**

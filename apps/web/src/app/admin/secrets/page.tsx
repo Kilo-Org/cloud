@@ -45,6 +45,61 @@ export default function AdminSecretsPage() {
     void queryClient.invalidateQueries({ queryKey: trpc.admin.secrets.listRequests.queryKey() });
   };
 
+  const approve = useMutation(
+    trpc.admin.secrets.approve.mutationOptions({
+      onSuccess: () => {
+        toast.success('Approval recorded');
+        invalidateAll();
+      },
+      onError: error => toast.error(errorMessage(error)),
+    })
+  );
+  const reject = useMutation(
+    trpc.admin.secrets.reject.mutationOptions({
+      onSuccess: () => {
+        toast.success('Request rejected');
+        invalidateAll();
+      },
+      onError: error => toast.error(errorMessage(error)),
+    })
+  );
+
+  // The UTS confirmation returns here with the one-time code in the URL fragment.
+  // Redeem it at the page root on mount — the page initializes to DEV, so anything
+  // buried in ProdTab would never run — and scrub the fragment before spending it.
+  const returningRef = useRef(false);
+  useEffect(() => {
+    if (returningRef.current) return;
+    const params = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    const confirmCode = params.get('confirm_code');
+    const requestId = params.get('request_id');
+    const decision = params.get('decision');
+    if (confirmCode === null || requestId === null || decision === null) return;
+    returningRef.current = true;
+    setTab('production');
+    const nonce = sessionStorage.getItem(`secret-crud-nonce:${requestId}`);
+    window.history.replaceState(null, '', window.location.pathname);
+    if (nonce === null) {
+      toast.error('Approval nonce missing in this browser tab; start the approval again');
+      return;
+    }
+    sessionStorage.removeItem(`secret-crud-nonce:${requestId}`);
+    const input = { requestId, approvalNonce: nonce, confirmationCode: confirmCode };
+    if (decision === 'approve') approve.mutate(input);
+    else if (decision === 'reject') reject.mutate(input);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // An open blind-write slot exists only in this page's memory: leaving loses it.
+  useEffect(() => {
+    if (openSlotEntries.length === 0) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [openSlotEntries.length]);
+
   return (
     <AdminPage
       breadcrumbs={
@@ -97,7 +152,10 @@ export default function AdminSecretsPage() {
               )
               .join('; ')}
             . The one-shot token is held only in this page — return to PRODUCTION and submit the
-            value before it expires; it cannot be shown again.
+            value before it expires; it cannot be shown again.{' '}
+            <Button size="sm" variant="outline" onClick={() => setSlots({})}>
+              Discard open slot
+            </Button>
           </div>
         ) : null}
         {tab === 'dev' ? (
@@ -387,9 +445,8 @@ function ProdTab({
   const submit = useMutation(
     trpc.admin.secrets.submitRequest.mutationOptions(onDone('Request submitted (0/2 approvals)'))
   );
-  const approve = useMutation(
-    trpc.admin.secrets.approve.mutationOptions(onDone('Approval recorded'))
-  );
+  // While any slot is open, UTS approval navigation would abandon its one-shot token.
+  const hasOpenSlot = Object.values(slots).some(slot => slot.expiresAt > Date.now());
   const approvalChallenge = useMutation(
     trpc.admin.secrets.approvalChallenge.mutationOptions({
       onSuccess: (data, variables) => {
@@ -402,30 +459,6 @@ function ProdTab({
       },
     })
   );
-  const returningRef = useRef(false);
-  useEffect(() => {
-    if (returningRef.current) return;
-    // The confirmation code returns in the URL fragment (never the query): read it,
-    // scrub the address bar, and only then spend it.
-    const params = new URLSearchParams(window.location.hash.replace(/^#/, ''));
-    const confirmCode = params.get('confirm_code');
-    const requestId = params.get('request_id');
-    const decision = params.get('decision');
-    if (confirmCode === null || requestId === null || decision === null) return;
-    returningRef.current = true;
-    const nonce = sessionStorage.getItem(`secret-crud-nonce:${requestId}`);
-    window.history.replaceState(null, '', window.location.pathname);
-    if (nonce === null) {
-      toast.error('Approval nonce missing in this browser tab; start the approval again');
-      return;
-    }
-    sessionStorage.removeItem(`secret-crud-nonce:${requestId}`);
-    const input = { requestId, approvalNonce: nonce, confirmationCode: confirmCode };
-    if (decision === 'approve') approve.mutate(input);
-    else if (decision === 'reject') reject.mutate(input);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-  const reject = useMutation(trpc.admin.secrets.reject.mutationOptions(onDone('Request rejected')));
   const executeDelete = useMutation(
     trpc.admin.secrets.executeDelete.mutationOptions({
       ...onDone('Delete executed'),
@@ -628,6 +661,7 @@ function ProdTab({
               <>
                 <Button
                   size="sm"
+                  disabled={hasOpenSlot}
                   onClick={() =>
                     approvalChallenge.mutate({
                       requestId: request.id,
@@ -640,6 +674,7 @@ function ProdTab({
                 <Button
                   size="sm"
                   variant="destructive"
+                  disabled={hasOpenSlot}
                   onClick={() =>
                     approvalChallenge.mutate({
                       requestId: request.id,
@@ -649,6 +684,11 @@ function ProdTab({
                 >
                   Reject
                 </Button>
+                {hasOpenSlot ? (
+                  <span className="text-xs">
+                    Finish or discard your open blind-write slot before confirming another request
+                  </span>
+                ) : null}
               </>
             ) : null}
             {request.status === 'approved_awaiting_write' && request.operation !== 'delete' ? (

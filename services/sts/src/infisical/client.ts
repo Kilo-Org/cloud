@@ -251,20 +251,23 @@ export class InfisicalClient {
     private readonly signLoginJwt: () => Promise<string>
   ) {}
 
-  private login(): Promise<string> {
+  private login(deadlineMs?: number): Promise<string> {
     const cached = this.token;
     if (cached !== null && cached.expiresAt - TOKEN_EXPIRY_MARGIN_MS > Date.now()) {
       return Promise.resolve(cached.value);
     }
     if (this.pendingLogin !== null) return this.pendingLogin;
-    const pending = this.performLogin().finally(() => {
+    const pending = this.performLogin(deadlineMs).finally(() => {
       this.pendingLogin = null;
     });
     this.pendingLogin = pending;
     return pending;
   }
 
-  private async performLogin(): Promise<string> {
+  private async performLogin(deadlineMs?: number): Promise<string> {
+    if (deadlineMs !== undefined && deadlineMs - Date.now() <= 0) {
+      throw new ManagerUnreachableError('manager operation deadline exceeded', null);
+    }
     let jwt: string;
     try {
       jwt = await this.signLoginJwt();
@@ -272,11 +275,15 @@ export class InfisicalClient {
       throw new ManagerUnreachableError('login JWT could not be signed', null);
     }
     // https://infisical.com/docs/api-reference/endpoints/jwt-auth/login
-    const response = await managerFetch(`${this.config.baseUrl}/api/v1/auth/jwt-auth/login`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ identityId: this.config.identityId, jwt }),
-    });
+    const response = await managerFetch(
+      `${this.config.baseUrl}/api/v1/auth/jwt-auth/login`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ identityId: this.config.identityId, jwt }),
+      },
+      deadlineMs
+    );
     if (!response.ok) throw unreachableFor(response, 'login');
     const parsed = LoginResponseSchema.safeParse(await response.json().catch(() => null));
     if (!parsed.success) {
@@ -341,7 +348,7 @@ export class InfisicalClient {
    */
   async listProjectEnvironmentsForCrud(deadlineMs?: number): Promise<CrudEnvironmentsRead> {
     try {
-      const token = await this.login();
+      const token = await this.login(deadlineMs);
       const response = await managerFetch(
         `${this.config.baseUrl}/api/v1/projects/${encodeURIComponent(this.config.projectId)}`,
         { headers: { authorization: `Bearer ${token}` } },
@@ -447,7 +454,7 @@ export class InfisicalClient {
     deadlineMs?: number
   ): Promise<SecretImport[] | null> {
     try {
-      const token = await this.login();
+      const token = await this.login(deadlineMs);
       // v2: v1 omits `importEnv.projectId`, which the delete gate matches on.
       const url = new URL(`${this.config.baseUrl}/api/v2/secret-imports`);
       url.searchParams.set('projectId', this.config.projectId);
@@ -527,7 +534,7 @@ export class InfisicalClient {
     deadlineMs?: number
   ): Promise<string[] | null> {
     try {
-      const token = await this.login();
+      const token = await this.login(deadlineMs);
       const url = new URL(`${this.config.baseUrl}/api/v1/folders`);
       url.searchParams.set('workspaceId', this.config.projectId);
       url.searchParams.set('environment', environmentSlug);
@@ -597,7 +604,7 @@ export class InfisicalClient {
   }): Promise<CrudFolderRead> {
     const { folder, recursive, environmentSlug, viewValues } = params;
     try {
-      const token = await this.login();
+      const token = await this.login(params.deadlineMs);
       const url = new URL(`${this.config.baseUrl}/api/v4/secrets`);
       url.searchParams.set('projectId', this.config.projectId);
       url.searchParams.set('environment', environmentSlug);
@@ -692,7 +699,7 @@ export class InfisicalClient {
     }
   ): Promise<CrudWriteResult> {
     try {
-      const token = await this.login();
+      const token = await this.login(params.deadlineMs);
       const response = await managerFetch(
         `${this.config.baseUrl}/api/v4/secrets/${encodeURIComponent(params.key)}`,
         {

@@ -154,6 +154,10 @@ export class SecretCrudDO extends DurableObject<Env> {
           request_id TEXT NOT NULL,
           expires_at INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS active_writes (
+          write_id TEXT PRIMARY KEY,
+          expires_at INTEGER NOT NULL
+        );
       `);
       // Any object created before the decision was recorded with the challenge gains it
       // here; SQLite has no ADD COLUMN IF NOT EXISTS, so a duplicate add is expected once.
@@ -543,22 +547,51 @@ export class SecretCrudDO extends DurableObject<Env> {
    * land (a write racing the scan could create the very reference the scan just cleared).
    * One row, bounded TTL; re-acquiring by the same request refreshes it.
    */
-  acquireDeleteFence(params: { requestId: string; now: number }): boolean {
+  acquireDeleteFence(params: {
+    requestId: string;
+    now: number;
+  }): 'acquired' | 'delete_in_progress' | 'write_in_progress' {
     const current = this.#fenceRow();
     if (
       current !== null &&
       current.expires_at > params.now &&
       current.request_id !== params.requestId
     ) {
-      return false;
+      return 'delete_in_progress';
     }
+    // The other half of the RW lock: a write already admitted (its Infisical call may
+    // land at any moment) blocks the fence until it settles and releases its claim.
+    this.ctx.storage.sql.exec('DELETE FROM active_writes WHERE expires_at <= ?', params.now);
+    const active = this.ctx.storage.sql
+      .exec<{ write_id: string }>('SELECT write_id FROM active_writes LIMIT 1')
+      .toArray();
+    if (active.length > 0) return 'write_in_progress';
     this.ctx.storage.sql.exec('DELETE FROM delete_fence');
     this.ctx.storage.sql.exec(
       'INSERT INTO delete_fence (request_id, expires_at) VALUES (?, ?)',
       params.requestId,
       params.now + DELETE_FENCE_TTL_MS
     );
+    return 'acquired';
+  }
+
+  /**
+   * Claims one in-flight write slot. Refused while a delete fence is held; held from
+   * before the Infisical call until it settles, so a delete can never fence (and scan)
+   * around a write that was already admitted. Same TTL bound as the fence.
+   */
+  acquireWriteClaim(params: { writeId: string; now: number }): boolean {
+    if (this.deleteInProgress({ now: params.now })) return false;
+    this.ctx.storage.sql.exec(
+      'INSERT INTO active_writes (write_id, expires_at) VALUES (?, ?) ON CONFLICT(write_id) DO UPDATE SET expires_at = excluded.expires_at',
+      params.writeId,
+      params.now + DELETE_FENCE_TTL_MS
+    );
     return true;
+  }
+
+  releaseWriteClaim(params: { writeId: string }): void {
+    this.ctx.storage.sql.exec('DELETE FROM active_writes WHERE write_id = ?', params.writeId);
   }
 
   releaseDeleteFence(params: { requestId: string }): void {

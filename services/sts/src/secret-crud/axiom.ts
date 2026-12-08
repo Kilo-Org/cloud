@@ -63,6 +63,29 @@ export function relaySignalsApl(stsEnvironment: string): string {
   ].join(' ');
 }
 
+/**
+ * The relay's latest hourly hole sweep, from its Worker logs: fresh (inside 2 h) only
+ * counts when the newest sweep itself is clean — zero check failures and zero retained
+ * custody for STS bundle streams (parked manual-resend records, Axiom-owed rows,
+ * unresolved sequence holes), as counted authoritatively from the relay's registry and
+ * per-stream objects at sweep time. A missing field is not a zero (`toint` of an absent
+ * key is null), so a sweep that could not read custody never reads as clean.
+ */
+export function relaySweepApl(): string {
+  return [
+    `['cloudflare-logpush']`,
+    `| where _time > ago(2h)`,
+    `| where ScriptName == 'audit-relay'`,
+    `| project Logs`,
+    `| mv-expand Logs`,
+    `| extend event = parse_json(tostring(Logs.Message[0]))`,
+    `| where tostring(event.event) == 'audit_relay.hole_sweep'`,
+    `| top 1 by _time desc`,
+    `| extend clean = toint(event.failures) == 0 and toint(event.hot_copy_parked) == 0 and toint(event.dead_letter_axiom_owed) == 0 and toint(event.sequence_holes) == 0`,
+    `| summarize fresh_clean_sweeps = countif(clean)`,
+  ].join(' ');
+}
+
 export function watermarkApl(stsEnvironment: string): string {
   return [
     `['kilo-audit']`,
@@ -95,6 +118,14 @@ export function readsFromAxiomResponse(body: unknown): number | null {
   if (rows === null || rows.length !== 1) return null;
   const reads = rows[0].reads;
   return typeof reads === 'number' && Number.isFinite(reads) && reads >= 0 ? reads : null;
+}
+
+/** The one explicit `fresh_clean_sweeps` aggregate, or null when not exactly it. */
+export function freshCleanSweepsFromAxiomResponse(body: unknown): number | null {
+  const rows = tabularRows(body);
+  if (rows === null || rows.length !== 1) return null;
+  const sweeps = rows[0].fresh_clean_sweeps;
+  return typeof sweeps === 'number' && Number.isFinite(sweeps) && sweeps >= 0 ? sweeps : null;
 }
 
 /** The one explicit `signals` aggregate, or null when the answer does not carry exactly it. */
@@ -159,8 +190,9 @@ export async function checkAxiomZeroReads(params: {
   let reads: number | null;
   let watermark: number | null;
   let signals: number | null;
+  let freshCleanSweeps: number | null;
   try {
-    const [readsBody, watermarkBody, signalsBody] = await Promise.all([
+    const [readsBody, watermarkBody, signalsBody, sweepBody] = await Promise.all([
       aplQuery(
         params.endpoint,
         params.token,
@@ -185,14 +217,16 @@ export async function checkAxiomZeroReads(params: {
         fetcher,
         params.deadlineMs
       ),
+      aplQuery(params.endpoint, params.token, relaySweepApl(), window, fetcher, params.deadlineMs),
     ]);
     reads = readsFromAxiomResponse(readsBody);
     watermark = watermarkFromAxiomResponse(watermarkBody);
     signals = signalsFromAxiomResponse(signalsBody);
+    freshCleanSweeps = freshCleanSweepsFromAxiomResponse(sweepBody);
   } catch {
     return { ok: false, reason: 'axiom_unavailable' };
   }
-  if (reads === null || watermark === null || signals === null) {
+  if (reads === null || watermark === null || signals === null || freshCleanSweeps === null) {
     return { ok: false, reason: 'axiom_unavailable' };
   }
   if (now - watermark > FRESH_WATERMARK_MS) return { ok: false, reason: 'axiom_unavailable' };
@@ -201,5 +235,9 @@ export async function checkAxiomZeroReads(params: {
   // in Axiom, so zero reads here cannot prove the key is dead. Fail closed; an operator
   // verifies the archive before this delete can proceed.
   if (signals > 0) return { ok: false, reason: 'axiom_unavailable' };
+  // And the relay's newest custody sweep must be fresh and clean: no sweep inside 2 h,
+  // a failed check, or any retained STS-bundle custody (legacy parked rows included)
+  // means the archive side is unverified, so the delete stays closed.
+  if (freshCleanSweeps !== 1) return { ok: false, reason: 'axiom_unavailable' };
   return { ok: true, reads: 0, watermarkMs: watermark };
 }

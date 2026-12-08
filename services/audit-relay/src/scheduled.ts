@@ -1,3 +1,4 @@
+import { getRegistryDOStub } from './dos/RegistryDO';
 import { getVerifierCoordinatorStub, getVerifierDOStub } from './dos/VerifierDO';
 import type { Env } from './env';
 import { runInfisicalAuditExport } from './infisical-audit-export';
@@ -70,5 +71,29 @@ export async function handleScheduled(controller: ScheduledController, env: Env)
     if (cursor === undefined) break;
   }
   await getVerifierCoordinatorStub(env).writeSweepCursor(cursor);
-  console.log(JSON.stringify({ event: 'audit_relay.hole_sweep', checked, failures }));
+  // The STS delete gate verifies this line: custody counts come from the registry's
+  // authoritative per-stream read. A failed read omits every count (never a false zero),
+  // which the gate treats as unverified and fails closed.
+  let custody: {
+    hot_copy_parked: number;
+    dead_letter_axiom_owed: number;
+    sequence_holes: number;
+    sts_bundle_streams: number;
+  } | null = null;
+  try {
+    const totals = await getRegistryDOStub(env).stsBundleCustody();
+    custody = {
+      hot_copy_parked: totals.hotCopyParked,
+      dead_letter_axiom_owed: totals.deadLetterAxiomOwed,
+      sequence_holes: totals.sequenceHoles,
+      sts_bundle_streams: totals.streamsChecked,
+    };
+  } catch (error) {
+    console.error(
+      JSON.stringify({ event: 'audit_relay.custody_check_failed', error: errorName(error) })
+    );
+  }
+  console.log(
+    JSON.stringify({ event: 'audit_relay.hole_sweep', checked, failures, ...(custody ?? {}) })
+  );
 }

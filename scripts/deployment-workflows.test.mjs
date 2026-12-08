@@ -18,9 +18,7 @@ import { runInNewContext } from 'node:vm';
 
 import { load } from 'js-yaml';
 
-import externalWorkloads from '../services/sts/test/repo/external-workloads.json' with {
-  type: 'json',
-};
+import externalWorkloads from '../services/sts/test/repo/external-workloads.json' with { type: 'json' };
 import { jsoncToJson } from './jsonc.mjs';
 
 function workflow(name) {
@@ -4063,6 +4061,32 @@ function serviceWorkerConfigs() {
 }
 
 /**
+ * Wrangler resolves a manifest before the audited `wrangler.jsonc`: a `wrangler.json` (or any
+ * `wrangler*.json`) or `wrangler*.toml` in the service directory or a parent, and a committed
+ * `.wrangler/deploy/config.json` redirect. Any of them would deploy bindings no test here reads,
+ * so the checkout holds none (services/sts/test/repo/worker-configs.test.ts holds the same fence).
+ */
+test('no Wrangler manifest wins over the audited wrangler*.jsonc', () => {
+  const tracked = execFileSync('git', ['ls-files', '-z', '--cached'], {
+    cwd: fileURLToPath(new URL('..', import.meta.url)),
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+  })
+    .split('\0')
+    .filter(Boolean);
+  assert.deepEqual(
+    tracked.filter(path => /^(services\/([^/]+\/)?)?wrangler[^/]*\.(json|toml)$/.test(path)),
+    [],
+    'a wrangler*.json or wrangler*.toml manifest is resolved before the audited wrangler*.jsonc'
+  );
+  assert.deepEqual(
+    tracked.filter(path => /^(services\/([^/]+\/)?)?\.wrangler(\/|$)/.test(path)),
+    [],
+    'a .wrangler deploy config redirects the deploy away from the audited manifests'
+  );
+});
+
+/**
  * The Wrangler blocks that can carry service bindings: the top level, a named env block, and the
  * `previews` block of either. A preview runs unreviewed code, so the test rejects any STS binding
  * there rather than validating its props.
@@ -4071,6 +4095,7 @@ function stsBlocks(config) {
   const block = (where, env, value) => ({
     where,
     env,
+    raw: value,
     preview: where.endsWith(' previews'),
     services: value?.services ?? [],
   });
@@ -4096,12 +4121,20 @@ function expectedStsTarget(file, env) {
 
 /** Worker names reserved to another repository; worker-configs.ts reads the same JSON file. */
 function reservedCallerNames() {
-  const names = [
-    ...Object.keys(externalWorkloads.workloads),
-    ...Object.keys(externalWorkloads.deploymentNames),
-  ];
-  assert.ok(names.length >= 2, 'the shared external caller list was not empty');
-  return new Set(names);
+  const stringMap = (name, value) => {
+    assert.ok(
+      value !== null &&
+        typeof value === 'object' &&
+        !Array.isArray(value) &&
+        Object.values(value).every(entry => typeof entry === 'string'),
+      `external-workloads.json ${name} must be an object of repository strings`
+    );
+    return Object.keys(value);
+  };
+  return new Set([
+    ...stringMap('workloads', externalWorkloads.workloads),
+    ...stringMap('deploymentNames', externalWorkloads.deploymentNames),
+  ]);
 }
 
 test('every STS SecretsBroker binding names a caller its own service directory owns', () => {
@@ -4134,6 +4167,11 @@ test('every STS SecretsBroker binding names a caller its own service directory o
   for (const { directory, file, path, config } of configs) {
     const callers = ownCallers(directory);
     for (const block of stsBlocks(config)) {
+      assert.equal(
+        block.raw?.unsafe,
+        undefined,
+        `${path} (${block.where}) sets unsafe; raw bindings bypass the audited services arrays`
+      );
       for (const binding of block.services) {
         if (!/^sts(-|$)/.test(binding.service)) continue;
         stsBindings += 1;

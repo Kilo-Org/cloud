@@ -8,3 +8,5 @@
 /packages/verify/                           @Kilo-Org/cloud-codeowners
 # A Worker config binds STS and other Workers through caller props, so every one is reviewed.
 **/wrangler*.jsonc                         @Kilo-Org/cloud-codeowners
+**/wrangler*.json                          @Kilo-Org/cloud-codeowners
+**/wrangler*.toml                          @Kilo-Org/cloud-codeowners

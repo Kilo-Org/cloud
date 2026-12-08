@@ -974,6 +974,7 @@ export const AdminActionAuditAction = z.enum([
   'user.blocked_at.backfill',
   'user.uts_account.import',
   'user.uts_account.retire',
+  'user.uts_account.recovery_clear',
   'uts.signing_key.revoke',
   'user.api_token_pepper.backfill',
   'organization.credit_expiration.force_check',

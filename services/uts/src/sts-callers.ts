@@ -23,6 +23,7 @@ import {
   UTS_EXCHANGE_POLICY,
   UTS_PREVIEW_SESSION_ISSUE_SCOPE,
   UTS_PREVIEW_SESSION_VERIFY_SCOPE,
+  UTS_RECOVERY_CLEAR_SCOPE,
   UTS_RUNTIME_HANDLE_ISSUE_SCOPE,
   UTS_RUNTIME_HANDLE_VERIFY_SCOPE,
   UTS_SANDBOX_GRANT_ISSUE_SCOPE,
@@ -147,9 +148,10 @@ function internalAdmission(
   if (routeScope === UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE) {
     return workload === PRODUCTION_WEB_WORKLOAD && tokenScope === routeScope;
   }
-  // The emergency signing-key removal is a staff action on production keys: only the admin
-  // console's workload, in production, with exactly this scope.
-  if (routeScope === UTS_KEYS_REVOKE_KID_SCOPE) {
+  // The staff writes on the identity store — the emergency signing-key removal and the
+  // credential-recovery clear — are production emergency actions: only the admin console's
+  // workload, in production, with exactly that scope.
+  if (routeScope === UTS_KEYS_REVOKE_KID_SCOPE || routeScope === UTS_RECOVERY_CLEAR_SCOPE) {
     return (
       environment === 'production' &&
       workload === PRODUCTION_WEB_WORKLOAD &&
@@ -190,6 +192,7 @@ const UTS_STS_SCOPES = [
     UTS_RUNTIME_HANDLE_VERIFY_SCOPE,
     UTS_PREVIEW_SESSION_ISSUE_SCOPE,
     UTS_PREVIEW_SESSION_VERIFY_SCOPE,
+    UTS_RECOVERY_CLEAR_SCOPE,
     SESSION_INGEST_RUNTIME_MINT_STS_SCOPE,
     ...discordStreamScopes,
     UTS_WORKFLOW_TOKEN_MINT_SCOPE,

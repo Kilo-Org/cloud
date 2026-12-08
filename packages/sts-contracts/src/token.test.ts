@@ -293,6 +293,7 @@ describe('STS scope registry', () => {
           'uts:ci-bot-account.provision',
           'uts:workflow-token.mint',
           'uts:keys.revoke-kid',
+          'uts:recovery.clear',
           'uts:work-grant.revoke',
           'uts:work-grant.derive',
           'uts:work-grant.runtime',

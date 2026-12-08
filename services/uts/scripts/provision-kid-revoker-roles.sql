@@ -56,6 +56,13 @@ BEGIN
     ) IS NOT NULL THEN
       EXECUTE 'GRANT EXECUTE ON FUNCTION uts.revoke_signing_key(text, text, timestamp with time zone, text, integer, double precision, text) TO uts_kid_revoker';
     END IF;
+    -- The credential-recovery clear (0051) rides the same capability role, so one Hyperdrive
+    -- config and one login pair serve both staff emergency writes and no rotation is needed.
+    IF to_regprocedure(
+      'uts.clear_credential_recovery(text, text, uuid, bigint, text, text)'
+    ) IS NOT NULL THEN
+      EXECUTE 'GRANT EXECUTE ON FUNCTION uts.clear_credential_recovery(text, text, uuid, bigint, text, text) TO uts_kid_revoker';
+    END IF;
   END IF;
 END
 $kid_revoker_grants$;

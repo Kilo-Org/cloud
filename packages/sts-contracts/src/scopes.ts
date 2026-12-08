@@ -887,6 +887,16 @@ export const STS_UTS_KEYS_REVOKE_KID = {
   scope: 'uts:keys.revoke-kid',
 } as const;
 
+/**
+ * The web admin console lifts one account's credential-recovery quarantine
+ * (`POST /internal/recovery/clear`, 0051) after a passkey step-up. Only the production `web`
+ * workload is granted it; UTS checks the workload, the scope and the environment again.
+ */
+export const STS_UTS_RECOVERY_CLEAR = {
+  audience: 'uts',
+  scope: 'uts:recovery.clear',
+} as const;
+
 /** Hash-only PAT lookup on the UTS issuer; workload grants are separate. */
 export const STS_UTS_PAT_LOOKUP = { audience: 'uts', scope: 'uts:pats.lookup' } as const;
 /** Hash-only org bot key lookup on the UTS issuer; workload grants are separate. */
@@ -1046,6 +1056,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       'uts:ci-bot-account.provision',
       'uts:workflow-token.mint',
       STS_UTS_KEYS_REVOKE_KID.scope,
+      STS_UTS_RECOVERY_CLEAR.scope,
       'uts:work-grant.revoke',
       'uts:work-grant.derive',
       'uts:work-grant.runtime',

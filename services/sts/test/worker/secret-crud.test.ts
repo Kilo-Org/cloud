@@ -670,8 +670,10 @@ describe('secret-crud serve flow', () => {
       deliveryTail: async () => ({
         deliveriesNamingKey: 0,
         unrelayed: 0,
+        unrelayedCount: 0,
         scannedAll: true,
         producerHighSeq: 0,
+        producerLastEventAt: null,
         scannedFromSeq: 1,
         scannedMaxSeq: 0,
       }),
@@ -988,7 +990,7 @@ describe('secret-crud serve flow', () => {
   });
 
   /** Answers both Axiom queries of the delete gate with zero reads and a fresh watermark. */
-  function stubAxiomOk(): void {
+  function stubAxiomOk(maxSeqByWorkload: Record<string, number> = {}): void {
     const tabular = (field: string, value: unknown) =>
       JSON.stringify({
         status: { isPartial: false },
@@ -1000,6 +1002,22 @@ describe('secret-crud serve flow', () => {
         typeof parsedBody === 'object' && parsedBody !== null && 'apl' in parsedBody
           ? String(parsedBody.apl)
           : '';
+      if (apl.includes('axiom_max_seq')) {
+        const workloads = Object.keys(maxSeqByWorkload);
+        return new Response(
+          JSON.stringify({
+            status: { isPartial: false },
+            tables: [
+              {
+                name: '0',
+                fields: [{ name: 'workload' }, { name: 'axiom_max_seq' }],
+                columns: [workloads, workloads.map(w => maxSeqByWorkload[w])],
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
       return new Response(
         apl.includes('fresh_clean_sweeps')
           ? tabular('fresh_clean_sweeps', 1)
@@ -1044,8 +1062,10 @@ describe('secret-crud serve flow', () => {
       return {
         deliveriesNamingKey: 0,
         unrelayed: 0,
+        unrelayedCount: 0,
         scannedAll: true,
         producerHighSeq: 0,
+        producerLastEventAt: null,
         scannedFromSeq: 1,
         scannedMaxSeq: 0,
       };
@@ -1079,8 +1099,10 @@ describe('secret-crud serve flow', () => {
       return {
         deliveriesNamingKey: 0,
         unrelayed: 0,
+        unrelayedCount: 0,
         scannedAll: true,
         producerHighSeq: 0,
+        producerLastEventAt: null,
         scannedFromSeq: 1,
         scannedMaxSeq: 0,
       };
@@ -1116,6 +1138,66 @@ describe('secret-crud serve flow', () => {
         d
       )
     ).resolves.toEqual({ status: 'refused', reason: 'still_referenced_in_policy' });
+  });
+
+  it('a retired workload idle past 720h passes delete on its own producer stamp', async () => {
+    const d = deps([entry('/shared', 'RETIRED_KEY', 'stale-value')], {
+      knownWorkloads: ['gone-app'],
+    });
+    d.axiomToken = 't';
+    d.deliveryTail = async () => ({
+      deliveriesNamingKey: 0,
+      unrelayed: 0,
+      unrelayedCount: 0,
+      scannedAll: true,
+      producerHighSeq: 50,
+      producerLastEventAt: NOW - 721 * 60 * 60 * 1000,
+      scannedFromSeq: 51,
+      scannedMaxSeq: 50,
+    });
+    // In-window Axiom max(seq) is 0 for every workload: silence, not a dropped suffix.
+    stubAxiomOk();
+    try {
+      const requestId = await approvedDelete(d, '/shared', 'RETIRED_KEY');
+      const result = await serveSecretCrud(
+        STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+        { requestId },
+        staff('requester-delete'),
+        d
+      );
+      expect(result.status).toBe('ok');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('an active workload with a dropped suffix still fails the delete gate closed', async () => {
+    const d = deps([entry('/workloads/fly-app', 'ACTIVE_KEY', 'stale-value')]);
+    d.axiomToken = 't';
+    d.deliveryTail = async () => ({
+      deliveriesNamingKey: 0,
+      unrelayed: 0,
+      unrelayedCount: 0,
+      scannedAll: true,
+      producerHighSeq: 50,
+      producerLastEventAt: NOW - 60_000,
+      scannedFromSeq: 51,
+      scannedMaxSeq: 50,
+    });
+    stubAxiomOk({ 'fly-app': 49 });
+    try {
+      const requestId = await approvedDelete(d, '/workloads/fly-app', 'ACTIVE_KEY');
+      await expect(
+        serveSecretCrud(
+          STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+          { requestId },
+          staff('requester-delete'),
+          d
+        )
+      ).resolves.toEqual({ status: 'refused', reason: 'axiom_unavailable' });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('delete refuses when another folder imports the target folder', async () => {

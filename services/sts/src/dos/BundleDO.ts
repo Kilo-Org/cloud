@@ -108,7 +108,14 @@ export class BundleDO extends DurableObject<Env> {
 
   /** The secret-CRUD delete gate's local tail for this workload's delivery stream. */
   secretCrudDeliveryTail(key: string, sinceMs: number) {
-    return this.#audit.deliveryTail(key, sinceMs);
+    const tail = this.#audit.deliveryTail(key, sinceMs);
+    return {
+      ...tail,
+      unrelayedCount: tail.unrelayed,
+      // Stamped on every delivery append and never pruned with the audit rows, so an
+      // idle workload can prove its own silence across the whole 720 h proof window.
+      producerLastEventAt: this.ctx.storage.kv.get<number>('producer_last_event_at') ?? null,
+    };
   }
 
   async getBundle(
@@ -220,6 +227,7 @@ export class BundleDO extends DurableObject<Env> {
           run: parsedRun.data,
         })
       );
+      this.ctx.storage.kv.put('producer_last_event_at', Date.now());
     } catch (error) {
       console.error('sts: delivery audit append failed; the read is refused', {
         workload: target.workload,

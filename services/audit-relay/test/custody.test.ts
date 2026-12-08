@@ -118,19 +118,23 @@ it('a pre-existing stream stays pending through its 720h rollout warm-up, then s
   expect(healed.directAxiomPending).toBe(before.directAxiomPending - 1);
 });
 
-it('a brand-new stream acked before its first sweep seeds clean with no warm-up', async () => {
+it('a brand-new stream swept mid-flight clears the instant its receipt lands', async () => {
   const stream = uniqueStream('custody-new-stream');
   const registry = getRegistryDOStub(env);
   const before = await registry.stsBundleCustody();
   await writeDirectBatch(env.AUDIT_ARCHIVE, auditBatch(1, 5, stream));
-  await registry.noteAxiomAcked(stream, 1, 3);
-  await registry.noteAxiomAcked(stream, 4, 5);
   const verifier = getVerifierDOStub(env, stream);
   await runInDurableObject(verifier, async (_instance, state) => {
     const holes: HoleScanState = { legacyFloor: 0, highSeq: 5, holes: [], next: 'forward' };
     await state.storage.put('sequence_holes', holes);
     await state.storage.put('scan_complete', true);
   });
+  // The sweep runs between the R2 write and the Axiom receipt: baseline seeded at the
+  // head, real watermark still at the floor, custody pending.
+  const midFlight = await registry.stsBundleCustody();
+  expect(midFlight.directAxiomPending).toBe(before.directAxiomPending + 1);
+  // The receipt lands and reaches the baseline: warm-up clears immediately, no 720h wait.
+  await registry.noteAxiomAcked(stream, 1, 5);
   const after = await registry.stsBundleCustody();
   expect(after.directAxiomPending).toBe(before.directAxiomPending);
   const ack = await runInDurableObject(registry, async (_instance, state) =>

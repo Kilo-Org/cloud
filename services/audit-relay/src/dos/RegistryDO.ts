@@ -156,11 +156,15 @@ export class RegistryDO extends DurableObject<Env> {
         ...current.ahead,
         [fromSeq, toSeq] as [number, number],
       ]);
+      // Real receipts reaching the baseline retire the warm-up immediately: the whole
+      // pre-rollout range is now proven by receipts, not by age.
+      const baselineSeq = current.baselineSeq ?? floor;
+      const baselineReached = current.baselineSeeded && through >= baselineSeq;
       kv.put(key, {
         through,
         ahead: ahead.slice(0, 64),
-        baselineSeq: current.baselineSeq ?? floor,
-        baselineAt: current.baselineAt ?? 0,
+        baselineSeq: baselineReached ? floor : baselineSeq,
+        baselineAt: baselineReached ? 0 : (current.baselineAt ?? 0),
         baselineSeeded: current.baselineSeeded ?? false,
       });
     });
@@ -194,11 +198,13 @@ export class RegistryDO extends DurableObject<Env> {
         kv.put(key, seeded);
         return seeded;
       }
+      // An unproved range is actually skipped: record the baseline separately and keep
+      // the REAL watermark where the receipts left it — jumping `through` to the
+      // baseline would forge receipts for batches that were never acked.
       const baselineSeq = holes.highSeq;
-      const refolded = foldAck(Math.max(existingThrough, baselineSeq), folded.ahead);
       const seeded: AxiomAckState = {
-        through: refolded.through,
-        ahead: refolded.ahead,
+        through: existingThrough,
+        ahead: folded.ahead,
         baselineSeq,
         baselineAt: baselineSeq > floor ? Date.now() : 0,
         baselineSeeded: true,
@@ -269,8 +275,8 @@ export class RegistryDO extends DurableObject<Env> {
         // First sight of a pre-existing stream: seed its one-time rollout baseline at
         // the verifier's archived head — in one atomic storage turn that re-reads the
         // freshest ack row (receipts may have landed while the verifier RPCs above were
-        // in flight) and folds every ahead range into the new watermark, discarding
-        // none. Post-baseline acks then advance contiguously from there.
+        // in flight) and merges them, discarding none. The real watermark never jumps
+        // to the baseline; receipts advance it contiguously from where they left it.
         // Seeding waits for a complete scan: a truncated first sweep must not persist
         // a baseline at a head the archive has not yet proven.
         const ackState = holes.complete
@@ -284,9 +290,16 @@ export class RegistryDO extends DurableObject<Env> {
             });
         const baselineSeq = ackState.baselineSeeded ? ackState.baselineSeq : holes.legacyFloor;
         const baselineAt = ackState.baselineSeeded ? ackState.baselineAt : 0;
+        // The baseline counts as covered only once it has aged out of the 720 h proof
+        // window; until then only real receipts (which clear it on reaching it) count.
         const baselineWarming =
-          baselineSeq > holes.legacyFloor && Date.now() - baselineAt < ROLLOUT_BASELINE_WARMUP_MS;
-        if (ackState.through < holes.highSeq || ackState.ahead.length > 0 || baselineWarming) {
+          baselineSeq > holes.legacyFloor &&
+          ackState.through < baselineSeq &&
+          Date.now() - baselineAt < ROLLOUT_BASELINE_WARMUP_MS;
+        const effective = baselineWarming
+          ? { through: ackState.through, ahead: ackState.ahead }
+          : foldAck(Math.max(ackState.through, baselineSeq), ackState.ahead);
+        if (effective.through < holes.highSeq || effective.ahead.length > 0 || baselineWarming) {
           directAxiomPending += 1;
         }
       }

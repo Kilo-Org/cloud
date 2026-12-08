@@ -96,11 +96,13 @@ export function relaySweepApl(): string {
  * Highest producer sequence per workload that Axiom has ingested, from the `seq` the
  * relay stamps on its Axiom copies. Together with each BundleDO's local scanned suffix
  * this proves no producer suffix (or pruned prefix) fell between the local log and Axiom.
+ * Deliberately NOT bounded to the 720 h read window: a legacy idle workload (no producer
+ * stamp yet) whose last deliveries predate the window still proves coverage from its
+ * full-retention max(seq); the caller queries it over the full dataset window.
  */
 export function axiomMaxSeqApl(stsEnvironment: string): string {
   return [
     `['kilo-audit']`,
-    `| where _time > ago(720h)`,
     `| where source == 'kilo:sts:${stsEnvironment}'`,
     `| where type == 'ai.kilo.sts.bundle.delivered'`,
     `| summarize axiom_max_seq = max(toint(column_ifexists('seq', 0))) by workload = tostring(column_ifexists('data.attributes.workload', ''))`,
@@ -262,7 +264,8 @@ export async function checkAxiomZeroReads(params: {
             params.endpoint,
             params.token,
             axiomMaxSeqApl(params.stsEnvironment),
-            window,
+            // Full-retention window, separate from the 720 h read-count window above.
+            { start: new Date(0).toISOString(), end: window.end },
             fetcher,
             params.deadlineMs
           )

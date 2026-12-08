@@ -100,8 +100,10 @@ export type SecretCrudDeps = {
   ) => Promise<{
     deliveriesNamingKey: number;
     unrelayed: number;
+    unrelayedCount: number;
     scannedAll: boolean;
     producerHighSeq: number;
+    producerLastEventAt: number | null;
     scannedFromSeq: number;
     scannedMaxSeq: number;
   } | null>;
@@ -556,11 +558,21 @@ export async function serveSecretCrud(
             if (tail === null || !tail.scannedAll) return release(refused('axiom_unavailable'));
             if (tail.deliveriesNamingKey > 0) return release(refused('recent_reads_in_axiom'));
             if (tail.producerHighSeq > 0) {
-              const axiomMaxSeq = axiom.axiomMaxSeqByWorkload[wave[index]] ?? 0;
-              const covered =
-                axiomMaxSeq >= tail.scannedFromSeq - 1 &&
-                Math.max(axiomMaxSeq, tail.scannedMaxSeq) >= tail.producerHighSeq;
-              if (!covered) return release(refused('axiom_unavailable'));
+              // A retired workload proves itself: its producer stamp (never pruned with
+              // the audit rows) is older than the whole 720 h proof window and nothing
+              // is left unrelayed, so no in-window delivery can exist — Axiom's in-window
+              // max(seq) being 0 is exactly what silence looks like, not a dropped suffix.
+              const producerIdle =
+                tail.producerLastEventAt !== null &&
+                tail.producerLastEventAt < now() - 720 * 60 * 60 * 1000 &&
+                tail.unrelayedCount === 0;
+              if (!producerIdle) {
+                const axiomMaxSeq = axiom.axiomMaxSeqByWorkload[wave[index]] ?? 0;
+                const covered =
+                  axiomMaxSeq >= tail.scannedFromSeq - 1 &&
+                  Math.max(axiomMaxSeq, tail.scannedMaxSeq) >= tail.producerHighSeq;
+                if (!covered) return release(refused('axiom_unavailable'));
+              }
             }
           }
         }

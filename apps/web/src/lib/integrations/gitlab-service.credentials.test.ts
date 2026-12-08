@@ -4663,7 +4663,7 @@ describe('GitLab encrypted credential persistence', () => {
 
     await expect(
       getOrCreateProjectAccessToken(integration, 42, { userId: user.id })
-    ).rejects.toMatchObject({ code: 'UNAUTHORIZED', message: GITLAB_RECONNECT_REQUIRED_MESSAGE });
+    ).rejects.toThrow('GitLab integration changed while storing project credential');
     const [switched] = await db
       .select()
       .from(platform_integrations)

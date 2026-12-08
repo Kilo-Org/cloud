@@ -27,14 +27,19 @@ const NATIVE_ONLY_PATHS: Record<string, true> = {
   'organizations.vercelCompute.remove': true,
   'organizations.vercelCompute.retrySetup': true,
   'organizations.vercelCompute.upgradeRuntime': true,
-  // AWS onboarding issues signed launch links and binds a customer role in the app only.
+  // AWS onboarding issues signed launch links and binds a customer role in the app only. Stack
+  // update commands and disconnect work with the bound customer role behind in-app confirmation.
   'awsCompute.prepare': true,
   'awsCompute.instructions': true,
   'awsCompute.validate': true,
+  'awsCompute.updateInstructions': true,
+  'awsCompute.disconnect': true,
   'awsCompute.discardDraft': true,
   'organizations.awsCompute.prepare': true,
   'organizations.awsCompute.instructions': true,
   'organizations.awsCompute.validate': true,
+  'organizations.awsCompute.updateInstructions': true,
+  'organizations.awsCompute.disconnect': true,
   'organizations.awsCompute.discardDraft': true,
   // Org admins set MCP guardrail policy in the app only. Clients read the policy and report
   // connections through /api/organizations/[id]/guardrails, which is not part of the tRPC catalog.

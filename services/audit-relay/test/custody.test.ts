@@ -4,6 +4,7 @@ import worker from '../src';
 import { getRegistryDOStub } from '../src/dos/RegistryDO';
 import { getStreamDOStub } from '../src/dos/StreamDO';
 import { getVerifierDOStub } from '../src/dos/VerifierDO';
+import type { Env } from '../src/env';
 import { deliverBatch, writeDirectBatch } from '../src/relay/direct-archive';
 import type { HoleScanState } from '../src/relay/holes';
 import { auditBatch, axiomOk, captureLogs, env, recordingFetch, uniqueStream } from './helpers';
@@ -117,6 +118,72 @@ it('a pre-existing stream stays pending through its 720h rollout warm-up, then s
   expect(healed.directAxiomPending).toBe(before.directAxiomPending - 1);
 });
 
+it('a brand-new stream acked before its first sweep seeds clean with no warm-up', async () => {
+  const stream = uniqueStream('custody-new-stream');
+  const registry = getRegistryDOStub(env);
+  const before = await registry.stsBundleCustody();
+  await writeDirectBatch(env.AUDIT_ARCHIVE, auditBatch(1, 5, stream));
+  await registry.noteAxiomAcked(stream, 1, 3);
+  await registry.noteAxiomAcked(stream, 4, 5);
+  const verifier = getVerifierDOStub(env, stream);
+  await runInDurableObject(verifier, async (_instance, state) => {
+    const holes: HoleScanState = { legacyFloor: 0, highSeq: 5, holes: [], next: 'forward' };
+    await state.storage.put('sequence_holes', holes);
+    await state.storage.put('scan_complete', true);
+  });
+  const after = await registry.stsBundleCustody();
+  expect(after.directAxiomPending).toBe(before.directAxiomPending);
+  const ack = await runInDurableObject(registry, async (_instance, state) =>
+    state.storage.get<{ through: number; baselineAt: number; baselineSeeded: boolean }>(
+      `axiom_acked:${stream}`
+    )
+  );
+  expect(ack).toMatchObject({ through: 5, baselineAt: 0, baselineSeeded: true });
+});
+
+it('a truncated first sweep does not seed the baseline; a complete one seeds the true head', async () => {
+  const stream = uniqueStream('custody-truncated-seed');
+  await writeDirectBatch(env.AUDIT_ARCHIVE, auditBatch(1, 1, stream));
+  const registry = getRegistryDOStub(env);
+  const readAck = () =>
+    runInDurableObject(registry, async (_instance, state) =>
+      state.storage.get<{ baselineSeeded: boolean; baselineSeq: number }>(`axiom_acked:${stream}`)
+    );
+  // Verifier reports an incomplete scan: custody must not seed from its head.
+  await runInDurableObject(registry, async instance => {
+    const wrapped = {
+      ...env,
+      AUDIT_VERIFIER: {
+        ...env.AUDIT_VERIFIER,
+        getByName: (name: string) => {
+          const real = env.AUDIT_VERIFIER.getByName(name);
+          if (!name.endsWith(stream)) return real;
+          return {
+            check: () => real.check(stream),
+            holeCustody: async () => ({
+              complete: false,
+              unresolvedHoles: 0,
+              highSeq: 50,
+              legacyFloor: 0,
+            }),
+          };
+        },
+      },
+    };
+    Object.defineProperty(instance, 'env', { value: wrapped });
+    try {
+      const totals = await instance.stsBundleCustody();
+      expect(totals.incompleteScans).toBeGreaterThanOrEqual(1);
+    } finally {
+      Object.defineProperty(instance, 'env', { value: env });
+    }
+  });
+  expect((await readAck())?.baselineSeeded).not.toBe(true);
+  // A subsequent complete sweep seeds at the true archived head.
+  await registry.stsBundleCustody();
+  expect(await readAck()).toMatchObject({ baselineSeeded: true, baselineSeq: 1 });
+});
+
 it('deliverBatch notes the Axiom ack only after ingestion succeeds', async () => {
   const stream = uniqueStream('custody-deliver-ack');
   vi.stubGlobal('fetch', recordingFetch(axiomOk).impl);
@@ -125,6 +192,25 @@ it('deliverBatch notes the Axiom ack only after ingestion succeeds', async () =>
     state.storage.get(`axiom_acked:${stream}`)
   );
   expect(acked).toMatchObject({ through: 2 });
+});
+
+it('deliverBatch refuses to settle when the ack note cannot be persisted', async () => {
+  const stream = uniqueStream('custody-note-fails');
+  vi.stubGlobal('fetch', recordingFetch(axiomOk).impl);
+  const failing: Env = {
+    ...env,
+    AUDIT_REGISTRY: {
+      ...env.AUDIT_REGISTRY,
+      getByName: () => ({
+        noteAxiomAcked: async () => {
+          throw new Error('registry unavailable');
+        },
+      }),
+    } as unknown as Env['AUDIT_REGISTRY'],
+  };
+  await expect(deliverBatch(failing, auditBatch(1, 1, stream))).rejects.toMatchObject({
+    kind: 'unavailable',
+  });
 });
 
 it('aggregates STS bundle custody in the registry and the hourly sweep log', async () => {

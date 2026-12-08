@@ -524,12 +524,14 @@ export class SecretCrudDO extends DurableObject<Env> {
     deadlineMs: number;
     now: number;
   }): CrudDoResult | { ok: false; deadlineExceeded: true } {
-    // The ledger's own clock decides: a claim that only executes after the caller's
-    // deadline must not move the row at all.
-    if (Date.now() >= params.deadlineMs) return { ok: false, deadlineExceeded: true };
-    const row = this.#load(params.requestId, params.now);
+    // ONE authoritative ledger timestamp for the deadline, the approval/slot expiry
+    // check and the transition: a stale caller-supplied `now` can never claim an
+    // approval this object's own clock already sees as expired.
+    const now = Date.now();
+    if (now >= params.deadlineMs) return { ok: false, deadlineExceeded: true };
+    const row = this.#load(params.requestId, now);
     if (row === null) return { ok: false, reason: 'not_found' };
-    const result = applyClaimDelete(row, params.requesterSub, params.now, params.attemptId);
+    const result = applyClaimDelete(row, params.requesterSub, now, params.attemptId);
     if (!result.ok) return result;
     this.#save(result.row);
     return { ok: true, request: toView(result.row) };

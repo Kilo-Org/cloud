@@ -64,8 +64,9 @@ type AxiomAckState = {
 };
 
 /**
- * Notes one Axiom-acked batch in the registry. A failed note is logged, never thrown:
- * the delivery already succeeded, and a lost note only keeps custody conservative.
+ * Notes one Axiom-acked batch in the registry. Failures PROPAGATE: the caller must not
+ * settle the delivery while its ack receipt is unpersisted — the queue retries the
+ * batch (R2 create-only + Axiom at-least-once make that safe) until the note lands.
  */
 export async function noteAxiomAcked(
   env: Pick<Env, 'AUDIT_REGISTRY'>,
@@ -73,11 +74,26 @@ export async function noteAxiomAcked(
   fromSeq: number,
   toSeq: number
 ): Promise<void> {
-  try {
-    await getRegistryDOStub(env).noteAxiomAcked(stream, fromSeq, toSeq);
-  } catch {
-    console.error(JSON.stringify({ event: 'audit_relay.axiom_ack_note_failed', stream }));
+  await getRegistryDOStub(env).noteAxiomAcked(stream, fromSeq, toSeq);
+}
+
+/** Folds acked ranges into a contiguous watermark, merging overlaps; pure and total. */
+function foldAck(
+  through: number,
+  ranges: readonly [number, number][]
+): { through: number; ahead: [number, number][] } {
+  const sorted = [...ranges].sort((a, b) => a[0] - b[0]);
+  const ahead: [number, number][] = [];
+  for (const [from, to] of sorted) {
+    if (from <= through + 1) {
+      through = Math.max(through, to);
+    } else {
+      const last = ahead[ahead.length - 1];
+      if (last !== undefined && from <= last[1] + 1) last[1] = Math.max(last[1], to);
+      else ahead.push([from, to]);
+    }
   }
+  return { through, ahead };
 }
 
 /** The old registry's last archived sequence seeds the read-only hole check. */
@@ -136,20 +152,10 @@ export class RegistryDO extends DurableObject<Env> {
         baselineSeeded: false,
       };
       if (toSeq <= current.through) return;
-      let { through } = current;
-      const ranges = [...current.ahead, [fromSeq, toSeq] as [number, number]].sort(
-        (a, b) => a[0] - b[0]
-      );
-      const ahead: [number, number][] = [];
-      for (const [from, to] of ranges) {
-        if (from <= through + 1) {
-          through = Math.max(through, to);
-        } else {
-          const last = ahead[ahead.length - 1];
-          if (last !== undefined && from <= last[1] + 1) last[1] = Math.max(last[1], to);
-          else ahead.push([from, to]);
-        }
-      }
+      const { through, ahead } = foldAck(current.through, [
+        ...current.ahead,
+        [fromSeq, toSeq] as [number, number],
+      ]);
       kv.put(key, {
         through,
         ahead: ahead.slice(0, 64),
@@ -163,8 +169,10 @@ export class RegistryDO extends DurableObject<Env> {
   /**
    * The atomic baseline seed: runs in one synchronous storage turn, after every remote
    * call for the stream has finished, so the row it merges is the freshest — a receipt
-   * that landed mid-sweep is folded in, never overwritten. Already-seeded rows are
-   * returned untouched.
+   * that landed mid-sweep is folded in, never overwritten. The 720 h warm-up starts
+   * only when seeding actually skips an unproved range: when the already-folded acks
+   * reach the archived head, the baseline is the legacy floor and the stream is clean
+   * immediately. Already-seeded rows are returned untouched.
    */
   #seedBaseline(stream: string, holes: { highSeq: number; legacyFloor: number }): AxiomAckState {
     return this.ctx.storage.transactionSync(() => {
@@ -172,25 +180,27 @@ export class RegistryDO extends DurableObject<Env> {
       const key = `axiom_acked:${stream}`;
       const current = kv.get<AxiomAckState>(key);
       if (current !== undefined && current.baselineSeeded) return current;
-      const baselineSeq = holes.highSeq > holes.legacyFloor ? holes.highSeq : holes.legacyFloor;
-      let through = Math.max(current?.through ?? holes.legacyFloor, baselineSeq);
-      const ranges = [...(current?.ahead ?? [])].sort((a, b) => a[0] - b[0]);
-      const ahead: [number, number][] = [];
-      for (const [from, to] of ranges) {
-        if (to <= through) continue;
-        if (from <= through + 1) {
-          through = Math.max(through, to);
-        } else {
-          const last = ahead[ahead.length - 1];
-          if (last !== undefined && from <= last[1] + 1) last[1] = Math.max(last[1], to);
-          else ahead.push([from, to]);
-        }
+      const floor = holes.legacyFloor;
+      const folded = foldAck(current?.through ?? floor, current?.ahead ?? []);
+      const existingThrough = folded.through;
+      if (existingThrough >= holes.highSeq) {
+        const seeded: AxiomAckState = {
+          through: existingThrough,
+          ahead: folded.ahead,
+          baselineSeq: floor,
+          baselineAt: 0,
+          baselineSeeded: true,
+        };
+        kv.put(key, seeded);
+        return seeded;
       }
+      const baselineSeq = holes.highSeq;
+      const refolded = foldAck(Math.max(existingThrough, baselineSeq), folded.ahead);
       const seeded: AxiomAckState = {
-        through,
-        ahead,
+        through: refolded.through,
+        ahead: refolded.ahead,
         baselineSeq,
-        baselineAt: baselineSeq > holes.legacyFloor ? Date.now() : 0,
+        baselineAt: baselineSeq > floor ? Date.now() : 0,
         baselineSeeded: true,
       };
       kv.put(key, seeded);
@@ -261,7 +271,17 @@ export class RegistryDO extends DurableObject<Env> {
         // freshest ack row (receipts may have landed while the verifier RPCs above were
         // in flight) and folds every ahead range into the new watermark, discarding
         // none. Post-baseline acks then advance contiguously from there.
-        const ackState = this.#seedBaseline(stream, holes);
+        // Seeding waits for a complete scan: a truncated first sweep must not persist
+        // a baseline at a head the archive has not yet proven.
+        const ackState = holes.complete
+          ? this.#seedBaseline(stream, holes)
+          : ((await this.ctx.storage.get<AxiomAckState>(`axiom_acked:${stream}`)) ?? {
+              through: holes.legacyFloor,
+              ahead: [],
+              baselineSeq: holes.legacyFloor,
+              baselineAt: 0,
+              baselineSeeded: false,
+            });
         const baselineSeq = ackState.baselineSeeded ? ackState.baselineSeq : holes.legacyFloor;
         const baselineAt = ackState.baselineSeeded ? ackState.baselineAt : 0;
         const baselineWarming =

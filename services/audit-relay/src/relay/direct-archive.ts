@@ -144,7 +144,13 @@ export async function deliverBatch(
   const archive = await writeDirectBatch(env.AUDIT_ARCHIVE, batch, envelope);
   const archivedAt = Date.now();
   await deliverAxiom(env, batch);
-  await noteAxiomAcked(env, batch.stream, batch.fromSeq, batch.toSeq);
+  try {
+    await noteAxiomAcked(env, batch.stream, batch.fromSeq, batch.toSeq);
+  } catch (error) {
+    // The batch is in R2 and Axiom, but its ack receipt is not durable: retry the whole
+    // delivery (both sinks are idempotent) rather than settle with a lost receipt.
+    throw new AxiomDeliveryError('unavailable', `ack note: ${errorName(error)}`);
+  }
   return { archive, r2Ms: archivedAt - started, axiomMs: Date.now() - archivedAt };
 }
 

@@ -21,6 +21,7 @@ import { loadPolicies } from '../../src/policy/load';
 import {
   checkAxiomZeroReads,
   readsFromAxiomResponse,
+  relaySignalsApl,
   watermarkFromAxiomResponse,
 } from '../../src/secret-crud/axiom';
 import {
@@ -422,6 +423,13 @@ describe('secret-crud approval state machine', () => {
 });
 
 describe('axiom delete gate', () => {
+  it('keys the 720h signal query only on terminal relay events, never recovered retries', () => {
+    const apl = relaySignalsApl('production');
+    expect(apl).toContain('audit_relay.batch_delivery_dropped');
+    expect(apl).toContain('audit_relay.dead_letter_axiom_owed');
+    expect(apl).not.toContain('audit_relay.batch_delivery_failed');
+  });
+
   const NOW = Date.parse('2026-12-08T12:00:00.000Z');
   const tabular = (field: string, value: unknown) =>
     JSON.stringify({
@@ -1333,6 +1341,43 @@ describe('secret-crud serve flow', () => {
     const after = await d.ledger.target({ requestId, now: currentNow });
     expect(after?.status).toBe('approved_awaiting_write');
     expect(after?.claimAttemptId).toBeNull();
+  });
+
+  it('a stale caller clock cannot claim an approval the ledger clock sees as expired', async () => {
+    const d = deps([entry('/workloads/fly-app', 'CLOCK_KEY', 'stale-value')]);
+    const currentNow = Date.now() - 20 * 60 * 1000;
+    d.now = () => currentNow;
+    const submitted = await serveSecretCrud(
+      STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+      {
+        environment: 'production',
+        operation: 'delete',
+        folder: '/workloads/fly-app',
+        key: 'CLOCK_KEY',
+        reasonCode: 'decommission',
+        ticketRef: 'PR#13',
+      },
+      staff('requester-delete'),
+      d
+    );
+    if (submitted.status !== 'ok' || submitted.request === undefined) {
+      throw new Error('clock submit failed');
+    }
+    const requestId = submitted.request.id;
+    const pastStaff = (sub: string): StaffIdentity => ({
+      ...staff(sub, 'sts:secret-crud.approve'),
+      authTimeSeconds: Math.floor(currentNow / 1000) - 30,
+    });
+    await approveVia(d, 'admin-1', requestId, pastStaff('admin-1'));
+    await approveVia(d, 'admin-2', requestId, pastStaff('admin-2'));
+    const claimed = await d.ledger.claimDelete({
+      requestId,
+      requesterSub: 'requester-delete',
+      attemptId: 'attempt-stale-clock',
+      deadlineMs: Date.now() + 60_000,
+      now: currentNow,
+    });
+    expect(claimed).toEqual({ ok: false, reason: 'slot_expired' });
   });
 
   it('answers not_configured when the CRUD identity is unset', async () => {

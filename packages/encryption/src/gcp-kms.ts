@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import type { webcrypto } from 'node:crypto';
 import type { GcpAccessTokenSource, GcpFetch } from './gcp-kms-auth';
 import {
   GcpKmsAuthError,
@@ -204,13 +203,19 @@ const encryptResponseSchema = z.object({
 const decryptResponseSchema = z.object({
   plaintext: base64Schema.min(1),
   plaintextCrc32c: crc32cTextSchema,
-  verifiedAdditionalAuthenticatedDataCrc32c: z.literal(true),
 });
+
+function assertWellFormed(value: string, label: string): void {
+  if (!value.isWellFormed()) {
+    throw new GcpKmsConfigurationError(`${label} is not well-formed UTF-16`);
+  }
+}
 
 function aadBytes(aad: string): Uint8Array<ArrayBuffer> {
   if (typeof aad !== 'string' || aad.length === 0) {
     throw new GcpKmsConfigurationError('AAD must be a non-empty string');
   }
+  assertWellFormed(aad, 'AAD');
   const bytes = new TextEncoder().encode(aad);
   if (bytes.length > AAD_MAX_BYTES) {
     throw new GcpKmsConfigurationError('AAD exceeds the 64 KiB Cloud KMS limit');
@@ -414,10 +419,7 @@ function createKmsTransport(options: GcpKmsCommonOptions): KmsTransport {
   return { keyName, call };
 }
 
-async function importAesKey(
-  dek: Uint8Array<ArrayBuffer>,
-  usage: 'encrypt' | 'decrypt'
-): Promise<webcrypto.CryptoKey> {
+async function importAesKey(dek: Uint8Array<ArrayBuffer>, usage: 'encrypt' | 'decrypt') {
   return globalThis.crypto.subtle.importKey('raw', dek, { name: 'AES-GCM' }, false, [usage]);
 }
 
@@ -492,12 +494,21 @@ function createDekCache(options: GcpKmsDekCacheOptions): DekCache {
   }
   const { ttlMs, maxEntries } = parsed.data;
   const entries = new Map<string, { dek: Uint8Array<ArrayBuffer>; expiresAt: number }>();
+  let sweepTimer: ReturnType<typeof setInterval> | undefined;
+  let unrefSupported: boolean | undefined;
+
+  function cancelSweepIfEmpty(): void {
+    if (entries.size > 0 || sweepTimer === undefined) return;
+    clearInterval(sweepTimer);
+    sweepTimer = undefined;
+  }
 
   function drop(key: string): void {
     const entry = entries.get(key);
     if (!entry) return;
     entry.dek.fill(0);
     entries.delete(key);
+    cancelSweepIfEmpty();
   }
 
   function sweep(): void {
@@ -507,16 +518,24 @@ function createDekCache(options: GcpKmsDekCacheOptions): DekCache {
     }
   }
 
-  const sweepInterval = setInterval(sweep, Math.min(ttlMs, DEK_CACHE_SWEEP_MAX_MS));
-  const unref: unknown =
-    typeof sweepInterval === 'object' && sweepInterval !== null
-      ? Reflect.get(sweepInterval, 'unref')
-      : undefined;
-  if (typeof unref === 'function') {
-    Reflect.apply(unref, sweepInterval, []);
-  } else {
-    // A Worker has no unref; its request-scoped cache expires lazily on access.
-    clearInterval(sweepInterval);
+  /**
+   * Start the sweep only while the cache holds an entry. A runtime without
+   * `unref` (Cloudflare Workers) gets no cross-request timer at all; entries
+   * still expire lazily on access and are wiped by TTL.
+   */
+  function scheduleSweep(): void {
+    if (sweepTimer !== undefined || entries.size === 0 || unrefSupported === false) return;
+    const timer = setInterval(sweep, Math.min(ttlMs, DEK_CACHE_SWEEP_MAX_MS));
+    const unref: unknown =
+      typeof timer === 'object' && timer !== null ? Reflect.get(timer, 'unref') : undefined;
+    if (typeof unref !== 'function') {
+      unrefSupported = false;
+      clearInterval(timer);
+      return;
+    }
+    Reflect.apply(unref, timer, []);
+    unrefSupported = true;
+    sweepTimer = timer;
   }
 
   return {
@@ -539,6 +558,7 @@ function createDekCache(options: GcpKmsDekCacheOptions): DekCache {
         if (!oldest.done) drop(oldest.value);
       }
       entries.set(key, { dek: dek.slice(), expiresAt: Date.now() + ttlMs });
+      scheduleSweep();
     },
   };
 }
@@ -556,6 +576,7 @@ export function createGcpKmsEncrypter(options: GcpKmsCommonOptions): GcpKmsEncry
       if (typeof plaintext !== 'string') {
         throw new GcpKmsConfigurationError('Plaintext must be a string');
       }
+      assertWellFormed(plaintext, 'Plaintext');
       const boundAad = aadBytes(aad);
       const dek = globalThis.crypto.getRandomValues(new Uint8Array(DEK_BYTES));
       const iv = globalThis.crypto.getRandomValues(new Uint8Array(GCP_KMS_IV_BYTES));

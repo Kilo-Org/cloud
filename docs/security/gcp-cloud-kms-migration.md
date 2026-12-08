@@ -106,10 +106,16 @@ Each CryptoKey is created with `--purpose=encryption --rotation-period=90d`
 (software protection, Google symmetric encryption). Automatic rotation keeps old
 versions ENABLED; stored envelopes pin their version, so no row is stranded.
 
-A reused key is validated before any IAM binding: `ENCRYPT_DECRYPT` purpose,
-`SOFTWARE` protection, a `7776000s` (90-day) rotation period, and an `ENABLED`
-primary version. Every binding is re-read from the effective IAM policy after it
-is added.
+Service-account email syntax is validated before the dry-run/live split, so both
+branches reject the same inputs. A reused key is validated before any IAM
+binding: `ENCRYPT_DECRYPT` purpose, `SOFTWARE` protection, a `7776000s` (90-day)
+rotation period, and an `ENABLED` primary version. Every binding is re-read from
+the key policy with an exact role/member match, and forbidden roles are rejected.
+The script then asks Cloud KMS, as each principal, whether every required and
+forbidden operation is allowed (`gcloud kms keys test-iam-permissions
+--impersonate-service-account`), which catches project-level inherited roles that
+a key policy cannot show. `VERIFY_EFFECTIVE_IAM=0` skips that check only after a
+manual verification; the script prints the exact commands.
 
 Verify with:
 
@@ -142,13 +148,18 @@ Never ship the KMS writer and the KMS reader in the same deploy. Deploy order:
    Zero rows updated means a concurrent write won; re-read the row. Never
    overwrite a newer ciphertext with a re-wrap of an older one.
 
-5. **Verify:** for each column, classify every stored value and every nested
-   leaf (section 6). The legacy count must be zero, and the KMS audit log must
-   show the expected decrypt principals.
+5. **Verify:** for each column, validate and unwrap every stored value and every
+   nested leaf (section 6). The legacy count must be zero, and the KMS audit log
+   must show the expected decrypt principals.
 6. **Contract:** after the agreed quiet period with zero legacy rows and a
-   visible audit trail, remove the RSA private key from the reader
-   configuration, then delete the retired key material. Removing keys before
-   every row and leaf is re-wrapped makes those rows unreadable permanently.
+   visible audit trail, remove the RSA private key from each migrated reader's
+   configuration, then delete the retired key material. Do **not** destroy
+   `AGENT_ENV_VARS_PRIVATE_KEY` after Wave 2: `apps/web/src/lib/kiloclaw/encryption.ts`
+   encrypts KiloClaw secrets with the same public key, and
+   `services/kiloclaw/src/gateway/env.ts` decrypts them with the same private
+   key. Retire only the migrated readers' access to the shared keypair until
+   KiloClaw migrates. Removing keys before every row and leaf is re-wrapped
+   makes those rows unreadable permanently.
 
 ### Audit-log gate
 
@@ -200,7 +211,7 @@ scoped decrypter exception, because its reader is still `apps/web`.
 | `byoc_connections.credentials_encrypted` | `byoc-credentials` | keyed envelope object | write-time BYOC purpose AAD |
 | `cloud_agent_environment_vars.value` | `cloud-agent-env` | serialized envelope string, or `{ "network": <envelope> }` | `agent-env-var:v1:<environment_id>:<key>` or `agent-network-secret:v1:<environment_id>:<key>` |
 | `agent_environment_profile_vars.value` | `cloud-agent-env` | serialized envelope string, or `{ "network": <envelope> }` | `agent-profile-var:v1:<profile_id>:<key>` or `agent-profile-network-secret:v1:<profile_id>:<key>` |
-| `agent_environment_profile_mcp_servers.config` | `cloud-agent-env` | jsonb with nested `environment`/`headers` leaves | `agent-profile-mcp:v1:<profile_id>:<server_name>:<section>:<leaf>` |
+| `agent_environment_profile_mcp_servers.config` | `cloud-agent-env` | jsonb with nested `environment`/`headers` leaves | `agent-profile-mcp:v1:<profile_id>:<server_id>:<section>:<leaf>` |
 
 The environment/profile/network/MCP writers currently call
 `encryptWithPublicKey(value, key)` with **no AAD** and store the raw envelope or
@@ -235,17 +246,25 @@ that repeats the same row.
 ## 6. Validation of every storage shape (retirement gate)
 
 A table is ready to retire RSA only when every known shape and every nested leaf
-classifies as `gcp-kms`. The gate must:
+passes a strict schema check **and a real unwrap test**, not merely a scheme
+marker. `classifyEnvelope` routes a value; it is not evidence that the value was
+migrated (a forged `scheme` with garbage fields classifies as `gcp-kms` and then
+fails decryption). The gate must:
 
 1. Parse the column according to its writer: raw serialized envelope string,
-   keyed envelope object, or `{ "network": <envelope> }` wrapper.
-2. For MCP jsonb, walk `environment` and `headers` and classify each value that
+   keyed envelope object, `{ "network": <envelope> }` wrapper, or a
+   `{ "aws": <ref> }` SSM reference.
+2. Validate a `{ "aws": ... }` value against `awsNetworkSecretRefSchema` and
+   count it as a valid SSM reference, **not** as a blocker. EC2 network secrets
+   are not envelopes and must not fail the gate.
+3. For MCP jsonb, walk `environment` and `headers` and inspect each value that
    is not a plain string.
-3. Block retirement on any `legacy-rsa` leaf **and on any `unknown` leaf**. An
-   unrecognized shape is not "already migrated"; it is a format the gate cannot
-   prove.
-4. Record the count per table and per leaf path, so a later writer cannot
-   reintroduce a legacy envelope unnoticed.
+4. For every envelope leaf, run the real description (strict Zod shape, then
+   decrypt with the row's AAD). Block retirement on any `legacy-rsa` leaf, any
+   `unknown` leaf, and any shape that validates but cannot unwrap. An
+   unrecognized shape is not "already migrated".
+5. Record the count per table, per shape, and per leaf path, so a later writer
+   cannot reintroduce a legacy envelope unnoticed.
 
 ## 7. Tests
 

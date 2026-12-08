@@ -193,7 +193,6 @@ function createKmsMock(): KmsMock {
     return json({
       plaintext: encodeBase64(dek),
       plaintextCrc32c: crcText(dek),
-      verifiedAdditionalAuthenticatedDataCrc32c: true,
     });
   };
 
@@ -352,6 +351,17 @@ describe('GCP KMS envelope round trip', () => {
     const raw = await encrypt.encrypt('value', AAD);
     await expect(decrypter(mock).decrypt(raw, '')).rejects.toBeInstanceOf(GcpKmsConfigurationError);
   });
+
+  test.each([
+    { name: 'plaintext', value: '\uD800', aad: AAD },
+    { name: 'AAD', value: 'value', aad: '\uDFFF' },
+  ])('rejects a lone surrogate in the $name before any KMS call', async ({ value, aad }) => {
+    const mock = createKmsMock();
+    await expect(encrypter(mock).encrypt(value, aad)).rejects.toBeInstanceOf(
+      GcpKmsConfigurationError
+    );
+    expect(mock.calls).toHaveLength(0);
+  });
 });
 
 describe('CRC32C integrity', () => {
@@ -399,7 +409,6 @@ describe('CRC32C integrity', () => {
         ? json({
             plaintext: encodeBase64(new Uint8Array(32)),
             plaintextCrc32c: '1',
-            verifiedAdditionalAuthenticatedDataCrc32c: true,
           })
         : undefined
     );

@@ -68,7 +68,12 @@ jest.mock('./integrations/platforms/gitlab/forge-grant', () => ({
 }));
 jest.mock('./integrations/platforms/github/forge-grant', () => ({
   ...jest.requireActual('./integrations/platforms/github/forge-grant'),
-  boundGitHubForgeGrant: (...args: unknown[]) => mockBoundGrant(...args),
+  resolveGitHubForgeGrant: async (...args: unknown[]) => {
+    const grantId = await mockBoundGrant(...args);
+    return typeof grantId === 'string'
+      ? { kind: 'bound', grantId }
+      : { kind: 'not_connected' };
+  },
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   readBrowserAuthority: (...args: unknown[]) => mockBrowserAuthority(...args),

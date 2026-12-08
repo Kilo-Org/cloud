@@ -34,6 +34,9 @@ jest.mock('../git-forge-grants', () => ({
   createGitForgeGrant: (...args: unknown[]) => mockCreateGrant(...args),
   endBitbucketCodeReviewWorkflowGrant: (...args: unknown[]) => mockEndGrant(...args),
   mintGitForgeToken: (...args: unknown[]) => mockMint(...args),
+  isUnenrolledGitForgeFallbackEnabled: () =>
+    process.env.UTS_FORGE_GRANT_UNENROLLED_FALLBACK !== 'off',
+  logUnenrolledGitForgeFallback: () => {},
 }));
 
 const SCOPES = [
@@ -232,6 +235,9 @@ it.each(['disable', 'disconnect'] as const)(
 
     mockMint.mockClear();
     const fetchSpy = jest.spyOn(globalThis, 'fetch');
+    // The kill switch keeps the never-enrolled arm strict here; the fallback has its own tests.
+    const previousFallback = process.env.UTS_FORGE_GRANT_UNENROLLED_FALLBACK;
+    process.env.UTS_FORGE_GRANT_UNENROLLED_FALLBACK = 'off';
     try {
       await expect(
         deleteBitbucketWorkspaceWebhooksFromTokenService({
@@ -244,6 +250,8 @@ it.each(['disable', 'disconnect'] as const)(
       expect(mockMint).not.toHaveBeenCalled();
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
+      if (previousFallback === undefined) delete process.env.UTS_FORGE_GRANT_UNENROLLED_FALLBACK;
+      else process.env.UTS_FORGE_GRANT_UNENROLLED_FALLBACK = previousFallback;
       fetchSpy.mockRestore();
     }
   }

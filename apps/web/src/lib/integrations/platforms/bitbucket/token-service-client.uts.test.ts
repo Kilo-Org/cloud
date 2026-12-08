@@ -1,18 +1,22 @@
 import type * as ServerConfig from '@kilocode/web-shared/lib/config.server';
 
-const mockLiveGrant = jest.fn();
+const mockResolveGrant = jest.fn();
 const mockMint = jest.fn();
 const mockAuth = jest.fn();
+const mockFallbackEnabled = { value: true };
+const mockLogFallback = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<typeof ServerConfig>('@kilocode/web-shared/lib/config.server'),
   GIT_TOKEN_SERVICE_API_URL: 'https://git-token-service.example.test',
 }));
 jest.mock('./code-review-grant', () => ({
-  liveBitbucketCodeReviewGrant: (...args: unknown[]) => mockLiveGrant(...args),
+  resolveBitbucketCodeReviewGrant: (...args: unknown[]) => mockResolveGrant(...args),
 }));
 jest.mock('../git-forge-grants', () => ({
   mintGitForgeToken: (...args: unknown[]) => mockMint(...args),
+  isUnenrolledGitForgeFallbackEnabled: () => mockFallbackEnabled.value,
+  logUnenrolledGitForgeFallback: (...args: unknown[]) => mockLogFallback(...args),
 }));
 jest.mock('../git-token-service-auth', () => ({
   gitTokenServiceAuth: (...args: unknown[]) => mockAuth(...args),
@@ -99,7 +103,10 @@ let tokens = 0;
 beforeEach(() => {
   tokens = 0;
   mockAuth.mockResolvedValue({ headers: { 'x-fixture': 'auth' }, redirect: 'error' });
-  mockLiveGrant.mockResolvedValue({ grantId });
+  mockResolveGrant.mockReset();
+  mockResolveGrant.mockResolvedValue({ kind: 'bound', grantId });
+  mockFallbackEnabled.value = true;
+  mockLogFallback.mockReset();
   mockMint.mockImplementation(async () => ({ kind: 'ok', token: `uts-token-${++tokens}` }));
   fetchSpy = jest
     .spyOn(globalThis, 'fetch')
@@ -116,7 +123,7 @@ it('mints each operation its own scope from the grant, once per call, as the Cod
     await operation.call();
     await operation.call();
   }
-  expect(mockLiveGrant).toHaveBeenCalledWith(
+  expect(mockResolveGrant).toHaveBeenCalledWith(
     expect.objectContaining({ organizationId, workspace })
   );
   expect(mockMint.mock.calls.map(([input]) => input)).toEqual(
@@ -140,15 +147,55 @@ it('mints each operation its own scope from the grant, once per call, as the Cod
 });
 
 it.each(operations)(
-  'refuses $path without a live grant before any mint or request',
+  'refuses $path with a revoked grant before any mint or request',
   async operation => {
-    mockLiveGrant.mockResolvedValue(null);
+    mockResolveGrant.mockResolvedValue({ kind: 'revoked' });
     await expect(operation.call()).resolves.toEqual({
       success: false,
       reason: 'authorization_required',
     });
     expect(mockMint).not.toHaveBeenCalled();
     expect(fetchSpy).not.toHaveBeenCalled();
+  }
+);
+
+it.each(operations)(
+  'sends $path with the STS and Ed25519 assertion for an unenrolled connection',
+  async operation => {
+    mockResolveGrant.mockResolvedValue({ kind: 'unenrolled' });
+
+    await operation.call();
+
+    expect(mockMint).not.toHaveBeenCalled();
+    expect(mockLogFallback).toHaveBeenCalledWith({
+      platform: 'bitbucket_code_review',
+      resourceId: workspace.integrationId,
+    });
+    expect(mockAuth).toHaveBeenCalledWith(
+      operation.path,
+      bot,
+      organizationId,
+      expect.any(String),
+      undefined
+    );
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  }
+);
+
+it.each(operations)(
+  'refuses $path for an unenrolled connection when the fallback switch is off',
+  async operation => {
+    mockResolveGrant.mockResolvedValue({ kind: 'unenrolled' });
+    mockFallbackEnabled.value = false;
+
+    await expect(operation.call()).resolves.toEqual({
+      success: false,
+      reason: 'authorization_required',
+    });
+    expect(mockMint).not.toHaveBeenCalled();
+    expect(mockAuth).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(mockLogFallback).not.toHaveBeenCalled();
   }
 );
 
@@ -179,7 +226,7 @@ it.each([401, 403])(
 );
 
 it('answers temporarily_unavailable when the grant read fails, with no mint', async () => {
-  mockLiveGrant.mockRejectedValue(new Error('database unavailable'));
+  mockResolveGrant.mockRejectedValue(new Error('database unavailable'));
   for (const operation of operations) {
     await expect(operation.call()).resolves.toEqual({
       success: false,

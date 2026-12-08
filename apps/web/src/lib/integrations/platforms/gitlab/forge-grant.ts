@@ -20,7 +20,13 @@ import {
 } from '@kilocode/worker-utils/gitlab-credential';
 import type { AgentConfigOwner } from '@/lib/agent-config/db/agent-configs';
 import { getUnblockedBotUserForOrg } from '@/lib/bot-users/bot-user-service';
-import { createGitForgeGrant, mintGitForgeToken } from '../git-forge-grants';
+import {
+  createGitForgeGrant,
+  hasForgeGrantMetadataKey,
+  isUnenrolledGitForgeFallbackEnabled,
+  logUnenrolledGitForgeFallback,
+  mintGitForgeToken,
+} from '../git-forge-grants';
 
 /** The actor a GitLab credential or forge-grant request is resolved for. */
 export type GitLabCredentialActor = {
@@ -35,6 +41,30 @@ const selectionSchema = z.looseObject({
     .array(z.looseObject({ id: z.number().int().positive() }))
     .catch([]),
 });
+
+const projectIdSchema = z.union([z.number().int().positive(), z.string().regex(/^[1-9][0-9]*$/)]);
+
+/**
+ * The stored config's repository selection as a runtime authorization reads it. `all` authorizes
+ * every project; `selected` authorizes the union of the selected and manually added repositories,
+ * exactly as runtime admission treats a manual repository as selected. Stored ids may have been
+ * written as numbers or decimal strings, so both forms are accepted.
+ */
+const runtimeSelectionSchema = z.looseObject({
+  repository_selection_mode: z.enum(['all', 'selected']),
+  selected_repository_ids: z.array(projectIdSchema).catch([]),
+  manually_added_repositories: z.array(z.looseObject({ id: projectIdSchema })).catch([]),
+});
+
+function configAuthorizesProject(config: unknown, projectId: string): boolean {
+  const selection = runtimeSelectionSchema.safeParse(config);
+  if (!selection.success) return false;
+  if (selection.data.repository_selection_mode === 'all') return true;
+  return [
+    ...selection.data.selected_repository_ids,
+    ...selection.data.manually_added_repositories.map(repository => repository.id),
+  ].some(id => String(id) === projectId);
+}
 
 type GitLabForgeGrantEnrollment =
   | 'off'
@@ -277,6 +307,7 @@ export async function gitLabForgeBearer(
     .select({
       account: platform_integrations.platform_account_id,
       metadata: platform_integrations.metadata,
+      config: agent_configs.config,
       configId: agent_configs.id,
       configRevision: agent_configs.config_revision,
     })
@@ -303,6 +334,19 @@ export async function gitLabForgeBearer(
       )
     );
   if (!integration) return { kind: 'refused' } as const;
+  // A connection that never carried a binding cannot have revoked one, so it keeps the
+  // pre-enrolment STS + Ed25519 assertion for the projects its live config authorizes. Any
+  // binding value — malformed, mismatched or revoked — stays on the strict UTS answer.
+  if (!hasForgeGrantMetadataKey(integration.metadata, GITLAB_FORGE_GRANT_METADATA_KEY)) {
+    if (
+      !isUnenrolledGitForgeFallbackEnabled() ||
+      !configAuthorizesProject(integration.config, projectId)
+    ) {
+      return { kind: 'refused' } as const;
+    }
+    logUnenrolledGitForgeFallback({ platform: 'gitlab', resourceId: integrationId });
+    return { kind: 'unenrolled' } as const;
+  }
   const binding = readGitLabForgeGrantBinding(integration.metadata);
   if (
     !binding ||

@@ -33,6 +33,38 @@ export async function liveBitbucketCodeReviewGrant(input: {
   return row ?? null;
 }
 
+export type BitbucketCodeReviewGrantResolution =
+  | { kind: 'bound'; grantId: string }
+  | { kind: 'revoked' }
+  | { kind: 'unenrolled' };
+
+/**
+ * The grant state for exactly this organization, integration and workspace: a live row is the
+ * binding, a revoked-only history means the organization unenrolled this connection, and no row at
+ * all means it never enrolled. A revoked row is final; only the never-enrolled state may fall back.
+ */
+export async function resolveBitbucketCodeReviewGrant(input: {
+  organizationId: string;
+  workspace: BitbucketCodeReviewWorkspaceIdentity;
+}): Promise<BitbucketCodeReviewGrantResolution> {
+  const rows = await db
+    .select({
+      grantId: bitbucket_code_review_grants.grant_id,
+      revokedAt: bitbucket_code_review_grants.revoked_at,
+    })
+    .from(bitbucket_code_review_grants)
+    .where(
+      and(
+        eq(bitbucket_code_review_grants.organization_id, input.organizationId),
+        eq(bitbucket_code_review_grants.platform_integration_id, input.workspace.integrationId),
+        eq(bitbucket_code_review_grants.workspace_uuid, input.workspace.workspaceUuid)
+      )
+    );
+  const live = rows.find(row => row.revokedAt === null);
+  if (live) return { kind: 'bound', grantId: live.grantId };
+  return rows.length === 0 ? { kind: 'unenrolled' } : { kind: 'revoked' };
+}
+
 export type BitbucketCodeReviewEnrollment =
   | { kind: 'enrolled' }
   | { kind: 'denied' }

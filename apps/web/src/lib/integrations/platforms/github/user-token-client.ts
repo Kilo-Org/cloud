@@ -3,8 +3,12 @@ import 'server-only';
 import { z } from 'zod';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
 import { gitTokenServiceAuth } from '../git-token-service-auth';
-import { mintGitForgeToken } from '../git-forge-grants';
-import { GITHUB_USER_TOKEN_SCOPE, boundGitHubForgeGrant } from './forge-grant';
+import {
+  isUnenrolledGitForgeFallbackEnabled,
+  logUnenrolledGitForgeFallback,
+  mintGitForgeToken,
+} from '../git-forge-grants';
+import { GITHUB_USER_TOKEN_SCOPE, resolveGitHubForgeGrant } from './forge-grant';
 
 export const GitHubUserAccessTokenOpSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('fetch') }).strict(),
@@ -107,20 +111,33 @@ async function callTokenService(
   const path = '/internal/github-user-authorizations/token';
   const requestBody = JSON.stringify(body);
   // The user assertion is a token minted from the user's `git-forge` grant; every refusal is the
-  // answer, never a retry on a legacy credential.
-  const grantId = await boundGitHubForgeGrant(userId).catch(() => undefined);
-  if (grantId === undefined) return { status: 'temporarily_unavailable' };
-  if (grantId === null) return { status: 'disconnected', reason: 'not_connected' };
-  const mint = await mintGitForgeToken({
-    grantId,
-    scope: GITHUB_USER_TOKEN_SCOPE,
-    userId,
-    org: null,
-    destination: GIT_TOKEN_SERVICE_API_URL,
-  });
-  if (mint.kind === 'refused') return { status: 'disconnected', reason: 'revoked' };
-  if (mint.kind !== 'ok') return { status: 'temporarily_unavailable' };
-  const utsBearer: string = mint.token;
+  // answer, never a retry on a legacy credential. The one exception is a connection that never
+  // enrolled: it keeps the Web STS caller token plus the Ed25519 web user assertion.
+  const resolution = await resolveGitHubForgeGrant(userId).catch(() => undefined);
+  if (resolution === undefined) return { status: 'temporarily_unavailable' };
+  if (resolution.kind === 'not_connected')
+    return { status: 'disconnected', reason: 'not_connected' };
+  let utsBearer: string | undefined;
+  if (resolution.kind === 'bound') {
+    const mint = await mintGitForgeToken({
+      grantId: resolution.grantId,
+      scope: GITHUB_USER_TOKEN_SCOPE,
+      userId,
+      org: null,
+      destination: GIT_TOKEN_SERVICE_API_URL,
+    });
+    if (mint.kind === 'refused') return { status: 'disconnected', reason: 'revoked' };
+    if (mint.kind !== 'ok') return { status: 'temporarily_unavailable' };
+    utsBearer = mint.token;
+  } else {
+    if (!isUnenrolledGitForgeFallbackEnabled()) {
+      return { status: 'disconnected', reason: 'not_connected' };
+    }
+    logUnenrolledGitForgeFallback({
+      platform: 'github',
+      resourceId: resolution.authorizationId,
+    });
+  }
   let response: Response;
   try {
     const { headers, redirect } = await gitTokenServiceAuth(

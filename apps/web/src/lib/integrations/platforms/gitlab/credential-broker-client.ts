@@ -115,8 +115,12 @@ export async function fetchGitLabCredential(
       );
       if (bearer.kind === 'refused') return { status: 'reconnect_required' };
       if (bearer.kind === 'unavailable') return { status: 'temporarily_unavailable' };
-      sender = bearer.actor;
-      utsBearer = bearer.token;
+      // An unenrolled connection keeps the caller as the sender and sends no UTS bearer, so the
+      // call rides the Web STS caller token plus the Ed25519 web user assertion.
+      if (bearer.kind === 'token') {
+        sender = bearer.actor;
+        utsBearer = bearer.token;
+      }
     }
     const { headers } = await gitTokenServiceAuth(
       path,

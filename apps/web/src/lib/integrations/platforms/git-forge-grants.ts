@@ -28,6 +28,7 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { readWebSessionPepper } from '@kilocode/web-shared/lib/web-session-revocation';
+import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { webStsDeployment } from '@/lib/internal-api-auth';
 
 /**
@@ -37,10 +38,54 @@ import { webStsDeployment } from '@/lib/internal-api-auth';
  * The forge's connect flow creates a grant from the user's live UTS browser session and binds it
  * to the connection; every call then mints a 5-minute token from that grant and sends it as the
  * user assertion beside the web app's STS workload token. A refused or unavailable mint is the
- * call's answer; there is no fallback to the legacy credential.
+ * call's answer, never a fallback to the legacy credential.
+ *
+ * The one exception is a connection that never enrolled: a binding key that has never existed on
+ * the connection cannot have been revoked, so the call may keep the pre-enrolment STS + Ed25519
+ * web user assertion until the connection enrols. A binding that exists in any form — malformed,
+ * mismatched or revoked — stays on the strict UTS answer.
  */
 /** The workload that mints from `git-forge` grants: the web app itself. */
 const FORGE_WORKLOAD = UTS_WORKFLOW_PURPOSES['git-forge'];
+
+/**
+ * Whether a connection with no `git-forge` grant binding at all may fall back to the STS +
+ * Ed25519 web user assertion. `off` is the kill switch; every other value (including unset) keeps
+ * the fallback for unenrolled connections only.
+ */
+export function isUnenrolledGitForgeFallbackEnabled(): boolean {
+  return process.env.UTS_FORGE_GRANT_UNENROLLED_FALLBACK !== 'off';
+}
+
+/**
+ * Records one fallback the unenrolled rule allowed. The identifiers are the connection's own
+ * internal ids; no account, subject or token value is logged.
+ */
+export function logUnenrolledGitForgeFallback(input: {
+  platform: 'gitlab' | 'github' | 'bitbucket_code_review' | 'bitbucket_workspace';
+  resourceId: string;
+}): void {
+  logExceptInTest(
+    JSON.stringify({
+      event: 'forge_grant.unenrolled',
+      platform: input.platform,
+      resourceId: input.resourceId,
+    })
+  );
+}
+
+/**
+ * Whether a connection's JSON metadata carries `key` strictly. Anything that is not a JSON object
+ * (null, an array, a scalar) carries no key, so the connection never enrolled.
+ */
+export function hasForgeGrantMetadataKey(metadata: unknown, key: string): boolean {
+  return (
+    typeof metadata === 'object' &&
+    metadata !== null &&
+    !Array.isArray(metadata) &&
+    Object.hasOwn(metadata, key)
+  );
+}
 
 export type GitForgeGrantCreation =
   | { kind: 'created'; grantId: string }

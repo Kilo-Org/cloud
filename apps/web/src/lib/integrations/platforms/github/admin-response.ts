@@ -1,25 +1,77 @@
 import type { ZodType } from 'zod';
 
 const MAX_ERROR_BODY_BYTES = 512;
-const MAX_ERROR_MESSAGE_CHARS = 200;
+const ERROR_BODY_TIMEOUT_MS = 500;
 
-function stripControlChars(value: string): string {
-  let cleaned = '';
-  for (const char of value) {
-    const codePoint = char.codePointAt(0) ?? 0;
-    cleaned += codePoint < 0x20 || codePoint === 0x7f ? ' ' : char;
+/**
+ * Safe, fixed reasons for a failed GitHub admin call. Only these values reach the
+ * log: response text is classified here and the raw body is never logged.
+ */
+type GitHubErrorReason =
+  | 'resource_not_accessible_by_integration'
+  | 'user_agent_required'
+  | 'ip_allow_list'
+  | 'saml_enforcement'
+  | 'rate_limit_exceeded'
+  | 'secondary_rate_limit'
+  | 'bad_credentials'
+  | 'installation_suspended'
+  | 'not_found'
+  | 'unrecognized_error'
+  | 'body_read_failed'
+  | 'body_read_timeout';
+
+const GITHUB_ERROR_REASON_MATCHERS: readonly (readonly [string, GitHubErrorReason])[] = [
+  ['secondary rate limit', 'secondary_rate_limit'],
+  ['api rate limit exceeded', 'rate_limit_exceeded'],
+  ['resource not accessible by integration', 'resource_not_accessible_by_integration'],
+  ['user-agent', 'user_agent_required'],
+  ['ip allow list', 'ip_allow_list'],
+  ['saml', 'saml_enforcement'],
+  ['bad credentials', 'bad_credentials'],
+  ['installation suspended', 'installation_suspended'],
+  ['not found', 'not_found'],
+];
+
+const BODY_READ_TIMED_OUT = Symbol('body_read_timeout');
+
+function classifyGitHubErrorReason(message: string | null): GitHubErrorReason {
+  if (message === null) return 'unrecognized_error';
+  const normalized = message.toLowerCase();
+  for (const [needle, reason] of GITHUB_ERROR_REASON_MATCHERS) {
+    if (normalized.includes(needle)) return reason;
   }
-  return cleaned.trim();
+  return 'unrecognized_error';
 }
 
-async function readBoundedBody(response: Response): Promise<string> {
+function extractErrorMessage(bodyText: string): string | null {
+  const trimmed = bodyText.trim();
+  if (trimmed.length === 0) return null;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (parsed !== null && typeof parsed === 'object' && 'message' in parsed) {
+      return typeof parsed.message === 'string' ? parsed.message : null;
+    }
+  } catch {
+    // Plain text (or a truncated JSON body): classify the snippet.
+  }
+  return trimmed;
+}
+
+/**
+ * Reads at most `MAX_ERROR_BODY_BYTES` of the diagnostic body within a fixed
+ * deadline. A failed or stuck stream yields a reason instead of an error.
+ */
+async function readErrorBody(
+  response: Response
+): Promise<{ text: string } | { failure: 'body_read_failed' | 'body_read_timeout' }> {
   const body = response.body;
-  if (!body) return '';
+  if (!body) return { text: '' };
 
   const reader = body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
+  const reading = (async () => {
+    const chunks: Uint8Array[] = [];
+    let total = 0;
     while (total < MAX_ERROR_BODY_BYTES) {
       const { done, value } = await reader.read();
       if (done) break;
@@ -29,46 +81,44 @@ async function readBoundedBody(response: Response): Promise<string> {
       chunks.push(chunk);
       total += chunk.byteLength;
     }
-  } finally {
     await reader.cancel().catch(() => undefined);
-  }
-
-  const buffer = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    buffer.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return new TextDecoder().decode(buffer);
-}
-
-function extractErrorMessage(bodyText: string): string | null {
-  const trimmed = bodyText.trim();
-  if (trimmed.length === 0) return null;
-
-  let raw = trimmed;
-  try {
-    const parsed: unknown = JSON.parse(trimmed);
-    if (parsed !== null && typeof parsed === 'object' && 'message' in parsed) {
-      const message = parsed.message;
-      if (typeof message !== 'string') return null;
-      raw = message;
+    const buffer = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      buffer.set(chunk, offset);
+      offset += chunk.byteLength;
     }
-  } catch {
-    // Plain text (or a truncated JSON body): fall back to the snippet.
-  }
+    return new TextDecoder().decode(buffer);
+  })();
 
-  const cleaned = stripControlChars(raw).slice(0, MAX_ERROR_MESSAGE_CHARS);
-  return cleaned.length > 0 ? cleaned : null;
+  const timedOut = Promise.withResolvers<typeof BODY_READ_TIMED_OUT>();
+  const timer = setTimeout(() => timedOut.resolve(BODY_READ_TIMED_OUT), ERROR_BODY_TIMEOUT_MS);
+
+  try {
+    const result = await Promise.race([reading, timedOut.promise]);
+    if (result === BODY_READ_TIMED_OUT) {
+      reading.catch(() => undefined);
+      void reader.cancel().catch(() => undefined);
+      return { failure: 'body_read_timeout' };
+    }
+    return { text: result };
+  } catch {
+    void reader.cancel().catch(() => undefined);
+    return { failure: 'body_read_failed' };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
-/** Logs a failed GitHub admin call without leaking auth headers or tokens. */
+/** Logs a failed GitHub admin call without leaking auth headers, tokens, or response text. */
 export async function logGitHubAdminFailure(response: Response, operation: string): Promise<void> {
-  const githubMessage = extractErrorMessage(await readBoundedBody(response));
+  const body = await readErrorBody(response);
+  const githubErrorReason: GitHubErrorReason =
+    'failure' in body ? body.failure : classifyGitHubErrorReason(extractErrorMessage(body.text));
   console.warn('GitHub admin request failed', {
     status: response.status,
     operation,
-    githubMessage,
+    githubErrorReason,
     requestId: response.headers.get('x-github-request-id'),
   });
 }

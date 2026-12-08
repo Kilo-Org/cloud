@@ -85,6 +85,17 @@ function jsonResponse(body: unknown, status = 200): Response {
   } as Response;
 }
 
+function rejectingBodyResponse(status: number): Response {
+  return new Response(
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.error(new Error('synthetic-body-stream-failure'));
+      },
+    }),
+    { status }
+  );
+}
+
 async function insertContributor(input: { login: string; allTimeContributions: number }) {
   const rows = await db
     .insert(contributor_champion_contributors)
@@ -341,8 +352,46 @@ describe('contributor champions service', () => {
         expect.objectContaining({
           status: 403,
           operation: 'search PRs',
-          githubMessage: 'Bad credentials',
+          githubErrorReason: 'bad_credentials',
           requestId: 'EFGH:9876',
+        })
+      );
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('keeps the null email fallback when the commit error body stream rejects', async () => {
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    mockedFetchWithBackoff
+      .mockResolvedValueOnce(
+        Response.json({
+          total_count: 1,
+          items: [
+            {
+              number: 7301,
+              html_url: 'https://github.com/Kilo-Org/kilocode/pull/7301',
+              title: 'Synthetic stream failure PR',
+              pull_request: { merged_at: daysAgo(1) },
+              user: { login: 'stream-failure-author', id: 999004, type: 'User' },
+            },
+          ],
+        })
+      )
+      .mockResolvedValueOnce(rejectingBodyResponse(403));
+    try {
+      const sync = await syncContributorChampionData();
+      expect(sync.fetchedMergedPullRequests).toBe(1);
+      const events = await db.select().from(contributor_champion_events);
+      expect(events).toHaveLength(1);
+      expect(events[0]?.github_author_login).toBe('stream-failure-author');
+      expect(events[0]?.github_author_email).toBeNull();
+      expect(warnSpy).toHaveBeenCalledWith(
+        'GitHub admin request failed',
+        expect.objectContaining({
+          status: 403,
+          operation: 'list PR commits',
+          githubErrorReason: 'body_read_failed',
         })
       );
     } finally {

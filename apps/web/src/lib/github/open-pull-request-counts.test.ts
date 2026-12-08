@@ -39,6 +39,34 @@ function orgMembersResponse(logins: string[]): Response {
   return mockGithubJsonResponse(logins.map(login => ({ login })));
 }
 
+function rejectingBodyResponse(status: number): Response {
+  return new Response(
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.error(new Error('synthetic-body-stream-failure'));
+      },
+    }),
+    { status }
+  );
+}
+
+async function capturePullCountFailureWarning(response: Response): Promise<unknown> {
+  const { getKilocodeRepoOpenPullRequestCounts } = await importModule();
+  const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  const fetchMock = jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(response);
+  try {
+    await expect(getKilocodeRepoOpenPullRequestCounts({ ttlMs: 0 })).rejects.toHaveProperty(
+      'message',
+      'GitHub list pulls failed: 403'
+    );
+    const lastCall = warnSpy.mock.calls[warnSpy.mock.calls.length - 1];
+    return lastCall?.[1];
+  } finally {
+    fetchMock.mockRestore();
+    warnSpy.mockRestore();
+  }
+}
+
 it('rejects a malformed selected admin token before the GitHub request', async () => {
   const originalReader = globalThis.__kilocodeServerSecretRead;
   const fetchSpy = jest.spyOn(globalThis, 'fetch');
@@ -94,80 +122,100 @@ it('sends the kilo-cloud-web User-Agent on each admin stats request', async () =
   }
 });
 
-it('logs the sanitized GitHub error reason and request id on a non-2xx response', async () => {
-  const { getKilocodeRepoOpenPullRequestCounts } = await importModule();
-  const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
-  const fetchMock = jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
-    new Response(
-      JSON.stringify({ message: 'API rate limit exceeded for installation\u0000\u001b' }),
-      {
-        status: 403,
-        headers: { 'x-github-request-id': 'ABCD:1234:5678' },
-      }
-    )
+it('logs the classified GitHub error reason and request id on a non-2xx response', async () => {
+  const details = await capturePullCountFailureWarning(
+    new Response(JSON.stringify({ message: 'API rate limit exceeded for installation ID 42' }), {
+      status: 403,
+      headers: { 'x-github-request-id': 'ABCD:1234:5678' },
+    })
   );
-  try {
-    await expect(getKilocodeRepoOpenPullRequestCounts({ ttlMs: 0 })).rejects.toHaveProperty(
-      'message',
-      'GitHub list pulls failed: 403'
-    );
-    expect(warnSpy).toHaveBeenCalledWith(
-      'GitHub admin request failed',
-      expect.objectContaining({
-        status: 403,
-        operation: 'list pulls',
-        githubMessage: 'API rate limit exceeded for installation',
-        requestId: 'ABCD:1234:5678',
-      })
-    );
-  } finally {
-    fetchMock.mockRestore();
-    warnSpy.mockRestore();
-  }
+  expect(details).toEqual(
+    expect.objectContaining({
+      status: 403,
+      operation: 'list pulls',
+      githubErrorReason: 'rate_limit_exceeded',
+      requestId: 'ABCD:1234:5678',
+    })
+  );
 });
 
 it.each([
   [
-    'plain text',
-    () =>
-      new Response('synthetic-admin-provider-body', {
-        status: 403,
-        statusText: 'synthetic-admin-provider-status',
-      }),
-    'synthetic-admin-provider-body',
+    'resource not accessible by integration',
+    'Resource not accessible by integration',
+    'resource_not_accessible_by_integration',
   ],
   [
-    'a non-string message',
-    () => Response.json({ message: { nested: 'synthetic-provider-body' } }, { status: 403 }),
-    null,
+    'ip allow list',
+    'Your request was blocked because the organization has an IP allow list enabled.',
+    'ip_allow_list',
   ],
+  [
+    'user-agent',
+    'Request forbidden by administrative rules. Please make sure your request has a User-Agent header.',
+    'user_agent_required',
+  ],
+  ['rate limit', 'API rate limit exceeded for installation ID 42.', 'rate_limit_exceeded'],
 ] as const)(
-  'logs a sanitized %s GitHub error body without leaking headers',
-  async (_case, makeResponse, githubMessage) => {
-    const { getKilocodeRepoOpenPullRequestCounts } = await importModule();
-    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
-    const fetchMock = jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(makeResponse());
-    try {
-      await expect(getKilocodeRepoOpenPullRequestCounts({ ttlMs: 0 })).rejects.toHaveProperty(
-        'message',
-        'GitHub list pulls failed: 403'
-      );
-      const lastCall = warnSpy.mock.calls[warnSpy.mock.calls.length - 1];
-      const details = lastCall?.[1];
-      expect(details).toEqual(
-        expect.objectContaining({
-          status: 403,
-          operation: 'list pulls',
-          githubMessage,
-        })
-      );
-      expect(JSON.stringify(details)).not.toContain('test-token');
-    } finally {
-      fetchMock.mockRestore();
-      warnSpy.mockRestore();
-    }
+  'classifies a known GitHub 403 (%s) into a safe reason',
+  async (_case, message, githubErrorReason) => {
+    const details = await capturePullCountFailureWarning(
+      Response.json({ message }, { status: 403 })
+    );
+    expect(details).toEqual(
+      expect.objectContaining({
+        status: 403,
+        operation: 'list pulls',
+        githubErrorReason,
+      })
+    );
   }
 );
+
+it('logs an unrecognized GitHub error without any response text', async () => {
+  const details = await capturePullCountFailureWarning(
+    new Response(JSON.stringify({ message: 'Token ghs_echoed_secret_123 cannot be used' }), {
+      status: 403,
+      headers: { 'x-github-request-id': 'SECRET:1' },
+    })
+  );
+  expect(details).toEqual(
+    expect.objectContaining({
+      status: 403,
+      operation: 'list pulls',
+      githubErrorReason: 'unrecognized_error',
+      requestId: 'SECRET:1',
+    })
+  );
+  const serialized = JSON.stringify(details);
+  expect(serialized).not.toContain('ghs_echoed_secret_123');
+  expect(serialized).not.toContain('Token');
+});
+
+it('reads at most 512 bytes of an oversized error body', async () => {
+  const details = await capturePullCountFailureWarning(
+    new Response(`${'x'.repeat(600)} API rate limit exceeded`, { status: 403 })
+  );
+  expect(details).toEqual(
+    expect.objectContaining({
+      status: 403,
+      operation: 'list pulls',
+      githubErrorReason: 'unrecognized_error',
+    })
+  );
+  expect(JSON.stringify(details)).not.toContain('xxxx');
+});
+
+it('preserves the HTTP error when the error body stream rejects', async () => {
+  const details = await capturePullCountFailureWarning(rejectingBodyResponse(403));
+  expect(details).toEqual(
+    expect.objectContaining({
+      status: 403,
+      operation: 'list pulls',
+      githubErrorReason: 'body_read_failed',
+    })
+  );
+});
 
 it.each([
   [

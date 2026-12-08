@@ -17,7 +17,9 @@ import type { IdentityStore } from '../db/client';
 import { accounts, orgMemberships } from '../db/schema';
 import type { FeedEntry } from '../revocation/entries';
 import type { ImportContinuity } from './import-continuity';
+import type { SsoAuthority } from '../sso-authority/ports';
 import { abortedImport, importAccountRows } from './account-import';
+import { resolveUnmirroredWorkos, unmirroredWorkosOf } from './credential-authority';
 import { syncCredentialRemoval } from './credential-removal';
 import { authorityHold } from './hold-store';
 import { syncPrimaryEmail } from './mailbox-sync';
@@ -142,6 +144,13 @@ export type SubjectAccess = <Result>(
   work: (store: SubjectStore) => Promise<Result>
 ) => Promise<Result>;
 
+/**
+ * The live authority the subject statements read before a transaction for a WorkOS method the
+ * mirror does not hold: the answers decide whether such a method keeps the account usable. Without
+ * one, an unmirrored method that matters is a retry, never a guess.
+ */
+export type SubjectAuthorityPorts = { sso?: SsoAuthority | null };
+
 /** The providers the bulk import statement admits without an additional-provider setting. */
 const BULK_BASE_PROVIDERS: Readonly<Record<string, true>> = {
   google: true,
@@ -158,7 +167,8 @@ export function identityStoreSubjects(
   store: IdentityStore,
   continuity?: ImportContinuity,
   additionalBulkProviders?: readonly string[],
-  requireFreshHold = false
+  requireFreshHold = false,
+  ports: SubjectAuthorityPorts = {}
 ): SubjectStore {
   return {
     applyOperation: input =>
@@ -237,9 +247,12 @@ export function identityStoreSubjects(
       }
     },
 
-    syncPrimaryEmail: input =>
-      store.transaction(async tx => {
-        const result = await syncPrimaryEmail(tx, input);
+    syncPrimaryEmail: async input => {
+      // The unmirrored answers are read before the transaction, so no lock spans a Web call.
+      const connections = await store.drizzle(db => unmirroredWorkosOf(db, input.subject));
+      const unmirrored = await resolveUnmirroredWorkos(ports.sso ?? null, connections);
+      return await store.transaction(async tx => {
+        const result = await syncPrimaryEmail(tx, input, unmirrored);
         if (input.workload === 'web' && input.move === 'unconfirmed' && 'feedEntries' in result)
           await advanceWebInvalidationFloor(
             tx,
@@ -248,11 +261,14 @@ export function identityStoreSubjects(
             input.operationId
           );
         return result;
-      }),
+      });
+    },
 
-    syncCredentialRemoval: input =>
-      store.transaction(async tx => {
-        const result = await syncCredentialRemoval(tx, input);
+    syncCredentialRemoval: async input => {
+      const connections = await store.drizzle(db => unmirroredWorkosOf(db, input.request.subject));
+      const unmirrored = await resolveUnmirroredWorkos(ports.sso ?? null, connections);
+      return await store.transaction(async tx => {
+        const result = await syncCredentialRemoval(tx, input, undefined, unmirrored);
         if (input.workload === 'web' && 'feedEntries' in result)
           await advanceWebInvalidationFloor(
             tx,
@@ -261,7 +277,8 @@ export function identityStoreSubjects(
             input.request.operation_id
           );
         return result;
-      }),
+      });
+    },
 
     syncMembership: input =>
       store.transaction(async tx => {

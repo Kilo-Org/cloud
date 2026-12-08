@@ -8,6 +8,7 @@ import { registerPasskey } from '../../src/signin/passkey/store';
 import { identityStoreSubjects, type SubjectStore } from '../../src/subjects/store';
 import { runWebMirrorImport } from '../../src/subjects/operations';
 import { insertBrowserSession, insertGatePass, sqlStateOf, TestDatabase } from './harness';
+import { mirrorOrgsDirectory, mirrorSsoAuthority } from './sso-stub';
 
 type Snapshot = Exclude<WebMirrorImportRequest, { status: 'deleted' }>;
 const linkedAt = '2024-01-01T00:00:00.000Z';
@@ -547,7 +548,11 @@ it('binds a WorkOS subject to the matching verified domain, connection and membe
       )
     ).rows
   ).toEqual([{ sso_connection_id: bound.id, org_id: org, status: 'active', role: 'member' }]);
-  const methods = identityStoreProviderSignIn(new IdentityStore(await db.connect('uts_app_a')));
+  const methods = identityStoreProviderSignIn(
+    new IdentityStore(await db.connect('uts_app_a')),
+    mirrorSsoAuthority(owner),
+    { orgs: mirrorOrgsDirectory(owner) }
+  );
   const stateHash = randomBytes(32);
   const binderHash = randomBytes(32);
   const environment = 'development';
@@ -918,7 +923,9 @@ it.each([
       [subject, provider, key]
     );
     const appStore = new IdentityStore(await db.connect('uts_app_a'));
-    const methods = identityStoreProviderSignIn(appStore);
+    const methods = identityStoreProviderSignIn(appStore, mirrorSsoAuthority(owner), {
+      orgs: mirrorOrgsDirectory(owner),
+    });
     expect(await methods.localSignInOwner(provider, key)).toBe(subject);
     expect(
       await identityStoreSubjects(appStore).syncCredentialRemoval({
@@ -1089,7 +1096,11 @@ it('keeps a native passkey through an exact lazy replay', async () => {
       )
     ).rows
   ).toEqual([{ name: 'Native key', imported_at: null }]);
-  const methods = identityStoreProviderSignIn(new IdentityStore(await db.connect('uts_app_a')));
+  const methods = identityStoreProviderSignIn(
+    new IdentityStore(await db.connect('uts_app_a')),
+    mirrorSsoAuthority(owner),
+    { orgs: mirrorOrgsDirectory(owner) }
+  );
   const stateHash = randomBytes(32);
   const binderHash = randomBytes(32);
   const environment = 'development';

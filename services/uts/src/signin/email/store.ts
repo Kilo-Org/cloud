@@ -2,7 +2,13 @@ import { and, desc, eq, gt, inArray, lte, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { UtsDb } from '../../db/client';
 import { emailCodeLimits, emailCodes } from '../../db/schema';
-import { bytes, col, requireInputs, signInWithMethod, ssoRequired } from '../identity-settlement';
+import {
+  type SsoDecision,
+  bytes,
+  col,
+  requireInputs,
+  signInWithMethod,
+} from '../identity-settlement';
 import type {
   EmailLinkInput,
   EmailLinkRead,
@@ -48,8 +54,6 @@ export async function startEmail(tx: UtsDb, input: StartEmailInput): Promise<Sta
   if (!counted.allowed) {
     return { outcome: 'rate_limited', retryAfterSeconds: counted.retryAfterSeconds };
   }
-  if (await ssoRequired(tx, input.email)) return { outcome: 'sso_required' };
-
   const hash = bytes(input.emailHash);
   const l = emailCodeLimits;
   await tx.execute(sql`
@@ -110,7 +114,8 @@ export async function startEmail(tx: UtsDb, input: StartEmailInput): Promise<Sta
 
 export async function verifyEmailCode(
   tx: UtsDb,
-  input: VerifyCodeInput
+  input: VerifyCodeInput,
+  sso: SsoDecision
 ): Promise<VerifyCodeResult> {
   requireInputs(input.environment, input.emailHash, input.codeHash, input.sessionTokenHash);
   const ip = input.network.clientIp;
@@ -194,7 +199,7 @@ export async function verifyEmailCode(
   await tx.update(c).set({ status: 'consumed', consumedAt: now }).where(eq(c.id, row.id));
   if (input.redeemOnly)
     return { outcome: 'redeemed_email', email: proof.email, returnTo: proof.returnTo };
-  return finishEmailSignIn(tx, input, proof, 'email_code');
+  return finishEmailSignIn(tx, input, proof, 'email_code', undefined, sso);
 }
 
 function emailLinkFilter(hash: Uint8Array) {
@@ -213,7 +218,8 @@ export async function readEmailLink(tx: UtsDb, hash: Uint8Array): Promise<EmailL
 
 export async function completeEmailLink(
   tx: UtsDb,
-  input: EmailLinkInput
+  input: EmailLinkInput,
+  sso: SsoDecision
 ): Promise<EmailLinkResult> {
   requireInputs(input.environment, input.linkHash, input.otherBrowser, input.sessionTokenHash);
   const [row] = await tx
@@ -235,7 +241,7 @@ export async function completeEmailLink(
     .where(eq(emailCodes.id, row.id));
   if (input.redeemOnly)
     return { outcome: 'redeemed_email', email: proof.email, returnTo: proof.returnTo };
-  return finishEmailSignIn(tx, input, proof, 'email_link');
+  return finishEmailSignIn(tx, input, proof, 'email_link', undefined, sso);
 }
 
 export async function finishEmailSignIn(
@@ -243,7 +249,8 @@ export async function finishEmailSignIn(
   input: Pick<VerifyCodeInput, 'environment' | 'sessionTokenHash' | 'network'>,
   proof: { email: string; returnTo: string },
   method: 'email_code' | 'email_link',
-  expectedAccount?: string
+  expectedAccount: string | undefined,
+  sso: SsoDecision
 ) {
   const result = await signInWithMethod(
     tx,
@@ -253,9 +260,13 @@ export async function finishEmailSignIn(
       subject: proof.email,
       email: proof.email,
       connectionId: null,
+      workosOrganizationId: null,
     },
     method,
-    expectedAccount
+    expectedAccount,
+    sso,
+    null,
+    null
   );
   return result.outcome === 'signed_in'
     ? {

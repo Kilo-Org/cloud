@@ -3,9 +3,8 @@ import {
   isGatewayCiBotAccountId,
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
   type UtsEnvironment,
-  utsScopeEntry,
 } from '@kilocode/uts-contracts';
-import { and, eq, sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
 import {
   IdentityStoreError,
@@ -13,7 +12,7 @@ import {
   type WaitUntil,
   withIdentityStore,
 } from '../db/client';
-import { accounts, orgMemberships } from '../db/schema';
+import { accounts } from '../db/schema';
 import { lockSubject } from '../subjects/authority-locks';
 import { botAccountRevoked } from './revocation';
 
@@ -62,30 +61,16 @@ export function identityStoreBotTokens(store: IdentityStore): BotTokenStore {
         const [state] = await tx
           .select({
             accountStatus: accounts.status,
-            membershipStatus: orgMemberships.status,
-            role: orgMemberships.role,
             ciRevoked: ciBot ? botAccountRevoked(tx, input.accountId) : sql<boolean>`false`,
           })
           .from(accounts)
-          .leftJoin(
-            orgMemberships,
-            and(eq(orgMemberships.orgId, input.orgId), eq(orgMemberships.accountId, accounts.id))
-          )
           .where(eq(accounts.id, input.accountId));
-        const subjects = utsScopeEntry(input.scope)?.subjects;
-        const role = state?.role ?? null;
         const denial =
           state?.accountStatus !== 'active' || state.ciRevoked
             ? 'account_inactive'
-            : (ciBot &&
-                  (gatewayCiBotAccountId(input.workload) !== input.accountId ||
-                    input.orgId.toLowerCase() !== KILO_CI_BOT_PAYER_ORGANIZATION_ID ||
-                    role !== 'member')) ||
-                state.membershipStatus !== 'active' ||
-                (role !== 'owner' && role !== 'member') ||
-                (subjects?.kind === 'org_member' &&
-                  subjects.roles !== 'any' &&
-                  !subjects.roles.includes(role))
+            : ciBot &&
+                (gatewayCiBotAccountId(input.workload) !== input.accountId ||
+                  input.orgId.toLowerCase() !== KILO_CI_BOT_PAYER_ORGANIZATION_ID)
               ? 'membership_denied'
               : null;
         const result: BotTokenResult =
@@ -105,7 +90,7 @@ export function identityStoreBotTokens(store: IdentityStore): BotTokenStore {
           attributes: {
             grantType: 'bot_token',
             org: input.orgId.toLowerCase(),
-            orgRole: role,
+            orgRole: null,
             scopes: [input.scope],
             audiences: [input.scope.slice(0, input.scope.indexOf(':'))],
             ...(issued

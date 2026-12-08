@@ -418,6 +418,8 @@ export const signInMethods = uts.table(
     legacyCredentialRef: sha256('legacy_credential_ref'),
     providerFlowHash: sha256('provider_flow_hash'),
     emailCodeId: uuid('email_code_id'),
+    // Added last so the declaration order is the catalog's own (ALTER TABLE appends a column).
+    workosConnectionId: text('workos_connection_id'),
   },
   table => [
     index('sign_in_methods_account_idx').using('btree', table.accountId),
@@ -426,11 +428,6 @@ export const signInMethods = uts.table(
       foreignColumns: [accounts.id],
       name: 'sign_in_methods_account_id_fkey',
     }).onDelete('cascade'),
-    foreignKey({
-      columns: [table.ssoConnectionId],
-      foreignColumns: [ssoConnections.id],
-      name: 'sign_in_methods_sso_connection_id_fkey',
-    }),
     foreignKey({
       columns: [table.gatePassId, table.accountId, table.gatePassAction],
       foreignColumns: [gatePasses.id, gatePasses.accountId, gatePasses.action],
@@ -446,7 +443,11 @@ export const signInMethods = uts.table(
     ),
     check(
       'sign_in_methods_sso_shape',
-      sql`((provider = 'workos'::uts.sign_in_provider) = (sso_connection_id IS NOT NULL))`
+      sql`((provider = 'workos'::uts.sign_in_provider) = (COALESCE(workos_connection_id, (sso_connection_id)::text) IS NOT NULL))`
+    ),
+    check(
+      'sign_in_methods_workos_id_check',
+      sql`((workos_connection_id IS NULL) OR ((length(workos_connection_id) >= 1) AND (length(workos_connection_id) <= 255)))`
     ),
   ]
 );
@@ -1813,6 +1814,9 @@ export const signInFlows = uts.table(
     consumedAt: timestamp('consumed_at', { withTimezone: true, mode: 'string' }),
     selectedSsoActivation: uuid('selected_sso_activation'),
     methodProofHash: sha256('method_proof_hash'),
+    workosConnectionId: text('workos_connection_id'),
+    workosOrganizationId: text('workos_organization_id'),
+    appOrganizationId: uuid('app_organization_id'),
   },
   table => [
     index('sign_in_flows_expires_idx').using('btree', table.expiresAt),
@@ -1835,11 +1839,6 @@ export const signInFlows = uts.table(
       foreignColumns: [gatePasses.id],
       name: 'sign_in_flows_gate_pass_id_fkey',
     }).onDelete('cascade'),
-    foreignKey({
-      columns: [table.ssoConnectionId],
-      foreignColumns: [ssoConnections.id],
-      name: 'sign_in_flows_sso_connection_id_fkey',
-    }).onDelete('cascade'),
     check(
       'sign_in_flows_provider_check',
       sql`((provider <> 'email'::uts.sign_in_provider) OR (intent = 'sign_in'::uts.sign_in_intent))`
@@ -1858,7 +1857,11 @@ export const signInFlows = uts.table(
     ),
     check(
       'sign_in_flows_sso_shape',
-      sql`((provider = 'workos'::uts.sign_in_provider) = (sso_connection_id IS NOT NULL))`
+      sql`((provider = 'workos'::uts.sign_in_provider) = (COALESCE(workos_connection_id, (sso_connection_id)::text) IS NOT NULL))`
+    ),
+    check(
+      'sign_in_flows_workos_shape',
+      sql`((workos_organization_id IS NULL) OR (workos_connection_id IS NOT NULL))`
     ),
     check(
       'sign_in_flows_status_shape',

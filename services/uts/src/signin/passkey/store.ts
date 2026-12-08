@@ -10,12 +10,14 @@ import {
   webauthnChallenges,
 } from '../../db/schema';
 import {
+  type SsoDecision,
   accountSignInDenied,
+  authorityUnavailable,
   bytes,
   col,
   lockAccount,
   openBrowserSession,
-  ssoRequired,
+  ssoDomain,
 } from '../identity-settlement';
 import type {
   AssertionInput,
@@ -223,7 +225,11 @@ async function usePasskey(tx: UtsDb, input: PasskeyUse, rpId: string, account?: 
   return updated?.accountId;
 }
 
-export async function completeSignIn(tx: UtsDb, input: SignInInput): Promise<SignInResult> {
+export async function completeSignIn(
+  tx: UtsDb,
+  input: SignInInput,
+  sso: SsoDecision
+): Promise<SignInResult> {
   const [challenge] = await tx
     .update(c)
     .set({ status: 'consumed', consumedAt: now })
@@ -237,7 +243,11 @@ export async function completeSignIn(tx: UtsDb, input: SignInInput): Promise<Sig
     .from(accounts)
     .where(eq(accounts.id, accountId));
   if (account?.status !== 'active') return { outcome: 'account_inactive' };
-  if (await ssoRequired(tx, account.email)) {
+  // The policy was read before the account's lock. Its mailbox is the gate, so the current
+  // domain must still be the one that was checked; a change is a retry, never an admission.
+  if (sso.checkedAccountId !== accountId || ssoDomain(account.email) !== sso.checkedDomain)
+    throw authorityUnavailable();
+  if (sso.required) {
     await accountSignInDenied(tx, input.environment, accountId, 'sso_required', {
       method: 'passkey',
       passkeyId: input.passkeyId,

@@ -20,6 +20,7 @@ import {
   lockCredentialMailbox,
   passkeyRef,
   remainingMethods,
+  type UnmirroredWorkos,
 } from './credential-authority';
 import {
   beginAuthorityEffect,
@@ -38,7 +39,8 @@ const recoveryError = 'credential_recovery_required';
 export async function syncCredentialRemoval(
   tx: UtsDb,
   input: CredentialRemovalInput,
-  mirroredLegacyRef?: Buffer
+  mirroredLegacyRef?: Buffer,
+  unmirrored: UnmirroredWorkos = new Map()
 ): Promise<SyncRow> {
   const { request, workload, environment } = input;
   const { subject, actor, credential, source_version: version } = request;
@@ -153,7 +155,7 @@ export async function syncCredentialRemoval(
         }
       }
     }
-    const methods = await remainingMethods(tx, subject, account.email);
+    const methods = await remainingMethods(tx, subject, account.email, unmirrored);
     if (method === 'passkey' && !methods.passkey) strongestClassLost = 'passkey';
     else if (method === 'workos' && (methods.ssoRequired || !methods.passkey) && !methods.sso)
       strongestClassLost = 'sso';

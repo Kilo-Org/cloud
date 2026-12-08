@@ -46,6 +46,12 @@ const receive = (request: AccountImportRequest) =>
   importer.importAccount({ ...caller, request, rpId: 'localhost' });
 
 async function signIn(email: string, provider: 'google' | 'email', methodSubject: string) {
+  const [method] = (
+    await owner.query<{ account_id: string }>(
+      `select account_id from uts.sign_in_methods where provider = $1 and provider_subject = $2`,
+      [provider, methodSubject]
+    )
+  ).rows;
   const result = await signInWithMethod(
     createUtsDb(owner),
     {
@@ -53,8 +59,22 @@ async function signIn(email: string, provider: 'google' | 'email', methodSubject
       network: { userAgent: null, clientIp: null, asn: null, country: null, city: null },
       sessionTokenHash: randomBytes(32),
     },
-    { provider, subject: methodSubject, email, connectionId: null },
-    provider === 'email' ? 'email_code' : 'oauth'
+    {
+      provider,
+      subject: methodSubject,
+      email,
+      connectionId: null,
+      workosOrganizationId: null,
+    },
+    provider === 'email' ? 'email_code' : 'oauth',
+    undefined,
+    {
+      checkedAccountId: method?.account_id ?? null,
+      checkedDomain: email.slice(email.lastIndexOf('@') + 1).toLowerCase(),
+      required: false,
+    },
+    null,
+    null
   );
   return result.outcome === 'signed_in'
     ? { outcome: result.outcome, session_account: result.signedIn.accountId }

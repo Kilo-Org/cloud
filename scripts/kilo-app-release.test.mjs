@@ -2757,7 +2757,7 @@ test('21 uploads in the window hold the release; a different now sees none', () 
     );
     assert.equal(
       lines[1],
-      'kilo-app release upload cap: HOLD - nothing is built; the oldest upload in the window (kilo-app-upload/2026-09-23-000, 2026-09-23T00:00:00Z) frees a slot at 2026-09-24T00:00:00Z; the next run (a push, or the hourly schedule) picks the release up'
+      'kilo-app release upload cap: HOLD - nothing is built; 21 of 10 slots used, the oldest upload in the window (kilo-app-upload/2026-09-23-000, 2026-09-23T00:00:00Z) frees a slot at 2026-09-24T00:00:00Z'
     );
     assert.equal(lines[2], 'allowed=false');
 

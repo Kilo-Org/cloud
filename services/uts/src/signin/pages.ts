@@ -987,7 +987,8 @@ function formActionFor(redirectUri: string): string {
 
 /** What the consent screen shows (design 5.9): the client, its metadata URL, the access, the org. */
 export type OrganizationPicker = {
-  organizations: readonly { id: string }[];
+  /** The account's organizations, each with the name the picker shows. */
+  organizations: readonly { id: string; name: string }[];
   selected: string | null;
   allowPersonal: boolean;
 };
@@ -998,9 +999,9 @@ function organizationPicker(
 ): string {
   if (picker.organizations.length === 0) return '';
   const options = picker.organizations
-    .map(({ id }) => {
+    .map(({ id, name }) => {
       const binding = bindings?.get(id);
-      return `<option value="${escapeHtml(id)}"${picker.selected === id ? ' selected' : ''}${binding === undefined ? '' : ` data-approval-binding="${escapeHtml(binding)}"`}>${escapeHtml(id)}</option>`;
+      return `<option value="${escapeHtml(id)}"${picker.selected === id ? ' selected' : ''}${binding === undefined ? '' : ` data-approval-binding="${escapeHtml(binding)}"`}>${escapeHtml(name.length > 0 ? name : id)}</option>`;
     })
     .join('');
   const empty = picker.allowPersonal

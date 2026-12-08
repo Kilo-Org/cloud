@@ -6,7 +6,9 @@ import type { AUTH_METHODS, WEBAUTHN_CEREMONIES } from '../db/enums';
 import type { DeviceContext, ProofBinding } from '../grants/store';
 import type { FeedEntry } from '../revocation/entries';
 import type { ScopeRegistry } from '../scopes/policy';
+import type { SsoAuthority } from '../sso-authority/ports';
 import { selectedCliOrgAuthority, selectedOrgSsoFromBrowser } from '../subjects/selected-sso';
+import { ssoRequiredForSignIn } from './identity-settlement';
 import { exchangeDeviceCode } from './device/exchange-store';
 import { createDeviceCode, decideDeviceCode, readDeviceCode } from './device/store';
 import { consumeEmailChallenge, createEmailChallenge } from './native/email-challenge';
@@ -336,14 +338,34 @@ export type SignInAccess = <Result>(
   work: (store: SignInStore) => Promise<Result>
 ) => Promise<Result>;
 
+/**
+ * The live authorities beside the store's own statements. `freshSso` is the authority every
+ * settlement reads without a memoized answer, so a policy that changed on Web's side since a page
+ * was served is observed at once; the default is the same port, which is correct for a caller
+ * that passes an uncached one.
+ */
+export type SignInPorts = { freshSso?: SsoAuthority | null };
+
 /** Each call opens one identity-store connection for its work and closes it in the background. */
-export function signInAccess(connectionString: string, context: WaitUntil): SignInAccess {
+export function signInAccess(
+  connectionString: string,
+  context: WaitUntil,
+  sso: SsoAuthority | null,
+  ports: SignInPorts = {}
+): SignInAccess {
   return work =>
-    withIdentityStore(connectionString, context, store => work(identityStoreSignIn(store)));
+    withIdentityStore(connectionString, context, store =>
+      work(identityStoreSignIn(store, sso, ports))
+    );
 }
 
 /** Every sign-in statement over one identity-store connection. */
-export function identityStoreSignIn(store: IdentityStore): SignInStore {
+export function identityStoreSignIn(
+  store: IdentityStore,
+  sso: SsoAuthority | null,
+  ports: SignInPorts = {}
+): SignInStore {
+  const freshSso = ports.freshSso ?? sso;
   return {
     readSession: (sessionTokenHash, selectedOrganization) =>
       store.transaction(tx => readIssuerBrowserSession(tx, sessionTokenHash, selectedOrganization)),
@@ -379,7 +401,12 @@ export function identityStoreSignIn(store: IdentityStore): SignInStore {
     countEmailStartAttestationAttempt: clientIp =>
       store.drizzle(db => countEmailStartAttestationAttempt(db, clientIp)),
     readAssertion: input => store.drizzle(db => readAssertion(db, input)),
-    completeSignIn: input => store.transaction(tx => completeSignIn(tx, input)),
+    completeSignIn: async input => {
+      const decision = await store.drizzle(db =>
+        ssoRequiredForSignIn(db, freshSso, { kind: 'passkey', passkeyId: input.passkeyId })
+      );
+      return await store.transaction(tx => completeSignIn(tx, input, decision));
+    },
     completeStepUp: input => store.transaction(tx => completeStepUp(tx, input)),
     createSecretCrudConfirmation: input =>
       store.transaction(tx => createSecretCrudConfirmation(tx, input)),

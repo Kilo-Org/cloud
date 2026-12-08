@@ -1073,7 +1073,12 @@ describe('SSO routes', () => {
 describe('IdP-initiated SSO', () => {
   const CONNECTION = 'conn_01E4ZCR3C56J083X43JQXF3JK5';
   const DOMAIN = 'corp.example';
-  const card = { connectionId: CONNECTION, organizationId: 'org_1', domains: [DOMAIN] };
+  const card = {
+    connectionId: CONNECTION,
+    organizationId: 'org_1',
+    domains: [DOMAIN],
+    appOrganizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+  };
   const SESSION_COOKIE = 'A'.repeat(43);
 
   /** The `kilo-web` authorization request a tile click's sign-in endpoint forwards. */
@@ -1234,7 +1239,12 @@ describe('IdP-initiated SSO', () => {
   });
 
   it('re-renders the card when the connection organization changed between the card and the POST', async () => {
-    const current = { connectionId: CONNECTION, organizationId: 'org_1', domains: [DOMAIN] };
+    const current = {
+      connectionId: CONNECTION,
+      organizationId: 'org_1',
+      domains: [DOMAIN],
+      appOrganizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    };
     const { handoff, calls } = handoffWith({
       ssoConnectionCard: async () => current,
       startFlow: async () => {
@@ -1751,7 +1761,12 @@ describe('IdP-initiated SSO', () => {
   });
 
   it('re-renders the card when authority sync changed the connection before the start', async () => {
-    const changed = { connectionId: CONNECTION, organizationId: 'org_2', domains: ['new.example'] };
+    const changed = {
+      connectionId: CONNECTION,
+      organizationId: 'org_2',
+      domains: ['new.example'],
+      appOrganizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    };
     let cardReads = 0;
     const { handoff, calls } = handoffWith({
       ssoConnectionCard: async () => {

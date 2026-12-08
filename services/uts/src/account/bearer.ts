@@ -53,6 +53,7 @@ export type BearerCheck =
   | { status: 'missing' }
   | { status: 'invalid' }
   | { status: 'insufficient_scope' }
+  | { status: 'invalid_scope' }
   /** The scope registry does not allow the token's client for the route's scope. */
   | { status: 'client_not_allowed' }
   | { status: 'unavailable' };
@@ -199,6 +200,9 @@ export async function checkAccountBearer(
   const grantId = claims.data.sid;
   if (grantId === undefined) return { status: 'invalid' };
   if (claims.data.scope !== requiredScope) return { status: 'insufficient_scope' };
+  // An organization scope acts for the organization its token names; a token without one cannot
+  // reach the route at all, so the request fails before any store statement runs.
+  if (entry.requiresOrgClaim && claims.data.org === undefined) return { status: 'invalid_scope' };
   const clientId = claims.data.client_id;
   if (
     !entry.allowedClients.includes(clientId) &&
@@ -207,7 +211,11 @@ export async function checkAccountBearer(
       identifyClient(clientId).kind === 'third_party'
     )
   ) {
-    return { status: 'client_not_allowed' };
+    // An organization scope is mintable only by the web BFF, so a token of another client cannot
+    // validly carry it: its scope is what the route refuses, not the client alone.
+    return entry.requiresOrgClaim
+      ? { status: 'insufficient_scope' }
+      : { status: 'client_not_allowed' };
   }
   return {
     status: 'ok',

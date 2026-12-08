@@ -4,13 +4,14 @@ import { IdentityStoreError, type UtsDb } from '../db/client';
 import {
   accounts,
   browserSessions,
-  orgMemberships,
-  orgSsoPolicies,
+  emailCodes,
+  passkeyCredentials,
   signInMethods,
-  ssoConnections,
-  ssoDomains,
+  signInPendingSignups,
 } from '../db/schema';
 import { recordBrowserSignIn } from '../notices/sign-in';
+import type { OrgAuthority, SsoAuthority } from '../sso-authority/ports';
+import { proofMatches, ssoAuthorityForDomain } from '../sso-authority/ports';
 import { mailboxDomain } from '../subjects/credential-authority';
 import type { AccountRefusal, SignedIn } from './providers/store';
 import type { AuthMethod, NetworkContext } from './store';
@@ -26,6 +27,8 @@ type Identity = {
   subject: string;
   email: string | null;
   connectionId: string | null;
+  /** The WorkOS organization the profile named; null for every other provider. */
+  workosOrganizationId: string | null;
 };
 type SessionInput = {
   environment: UtsEnvironment;
@@ -57,21 +60,141 @@ export function ssoDomain(email: string | null) {
   return at === -1 ? '' : email.slice(at + 1).toLowerCase();
 }
 
-export async function ssoRequired(tx: UtsDb, email: string | null) {
+/** A live authority read that failed: the caller may retry the whole request. */
+export function authorityUnavailable() {
+  return new IdentityStoreError('retryable', {
+    sqlState: '40001',
+    constraint: undefined,
+    table: undefined,
+    systemCode: undefined,
+  });
+}
+
+/**
+ * Whether the organization whose policy holds `email`'s domain requires SSO, read from the live
+ * authority before the caller's transaction. A failed read throws retryable, and a policy the
+ * authority refuses to apply (`misconfigured`) requires SSO too: a domain whose organization
+ * demands it is never admitted a weaker method because the provider side is broken.
+ */
+export async function ssoRequiredForDomain(
+  sso: SsoAuthority | null,
+  email: string | null
+): Promise<boolean> {
   if (email === null) return false;
-  const match = await tx
-    .select({ orgId: ssoDomains.orgId })
-    .from(ssoDomains)
-    .innerJoin(orgSsoPolicies, eq(orgSsoPolicies.orgId, ssoDomains.orgId))
-    .where(
-      and(
-        eq(ssoDomains.domain, ssoDomain(email)),
-        eq(ssoDomains.status, 'verified'),
-        eq(orgSsoPolicies.enforcement, 'required')
-      )
-    )
-    .limit(1);
-  return match.length !== 0;
+  if (sso === null) throw authorityUnavailable();
+  const authority = await ssoAuthorityForDomain(sso, ssoDomain(email));
+  if (authority.kind === 'unavailable') throw authorityUnavailable();
+  if (authority.kind === 'misconfigured') return true;
+  return authority.kind === 'ok' && authority.enforcement === 'required';
+}
+
+/**
+ * The SSO admission a sign-in carried into its transaction: the account whose primary email
+ * domain the pre-transaction read checked, and whether that domain's organization requires SSO.
+ * The transaction re-reads the account under its lock and refuses when the domain changed, so a
+ * concurrent mailbox change never signs in on the stale pre-lock decision.
+ */
+export type SsoDecision = {
+  /** The account whose primary email domain was checked; null when no account matched. */
+  checkedAccountId: string | null;
+  /** That account's primary email domain, lower case; '' when it holds none. */
+  checkedDomain: string;
+  /** Whether the organization whose policy holds that domain requires SSO. */
+  required: boolean;
+};
+
+/**
+ * What the settlement knows about an imported account's live organization membership, read from
+ * Web's organization list before the transaction. `unavailable` refuses with a retry: a removed
+ * member must never keep signing in through an identity provider that still accepts them.
+ */
+export type MembershipCheck = { kind: 'member' } | { kind: 'not_member' } | { kind: 'unavailable' };
+
+/** The sign-in an SSO gate applies to: the account it would open a session for, however found. */
+export type SignInSubject =
+  | { kind: 'method'; provider: Provider; subject: string }
+  | { kind: 'email_code'; emailHash: Uint8Array }
+  | { kind: 'email_link'; linkHash: Uint8Array }
+  | { kind: 'passkey'; passkeyId: string }
+  | { kind: 'signup'; id: string };
+
+/**
+ * The account a sign-in would open a session for, and its primary email, read before the caller's
+ * transaction: the account and address the organization SSO policy applies to. Null when no
+ * account matches, which every caller treats as no policy to apply.
+ */
+async function signInAccount(
+  db: UtsDb,
+  subject: SignInSubject
+): Promise<{ id: string; email: string | null } | null> {
+  const m = signInMethods;
+  const ofMethod = async (provider: Provider, methodSubject: string) => {
+    const [row] = await db
+      .select({ id: accounts.id, email: accounts.primaryEmail })
+      .from(m)
+      .innerJoin(accounts, eq(accounts.id, m.accountId))
+      .where(and(eq(m.provider, provider), eq(m.providerSubject, methodSubject)));
+    return row ?? null;
+  };
+  switch (subject.kind) {
+    case 'method':
+      return await ofMethod(subject.provider, subject.subject);
+    case 'email_code':
+    case 'email_link': {
+      const hash = subject.kind === 'email_code' ? subject.emailHash : subject.linkHash;
+      const [row] = await db
+        .select({ email: emailCodes.email })
+        .from(emailCodes)
+        .where(
+          and(
+            eq(
+              subject.kind === 'email_code' ? emailCodes.emailHash : emailCodes.linkHash,
+              bytes(hash)
+            ),
+            eq(emailCodes.purpose, 'sign_in')
+          )
+        )
+        .orderBy(sql`${emailCodes.createdAt} desc`)
+        .limit(1);
+      return row?.email == null ? null : await ofMethod('email', row.email);
+    }
+    case 'passkey': {
+      const [row] = await db
+        .select({ id: accounts.id, email: accounts.primaryEmail })
+        .from(passkeyCredentials)
+        .innerJoin(accounts, eq(accounts.id, passkeyCredentials.accountId))
+        .where(eq(passkeyCredentials.id, subject.passkeyId));
+      return row ?? null;
+    }
+    case 'signup': {
+      const [row] = await db
+        .select({ provider: signInPendingSignups.provider, subject: signInPendingSignups.subject })
+        .from(signInPendingSignups)
+        .where(eq(signInPendingSignups.id, subject.id));
+      return row === undefined ? null : await ofMethod(row.provider, row.subject);
+    }
+  }
+}
+
+/**
+ * The SSO admission of the sign-in account, resolved from the live authority before the caller's
+ * transaction: the account and domain it checked, and whether that domain's organization requires
+ * SSO. A failed authority read throws retryable, so a sign-in method the organization may refuse
+ * never runs on a guess.
+ */
+export async function ssoRequiredForSignIn(
+  db: UtsDb,
+  sso: SsoAuthority | null,
+  subject: SignInSubject
+): Promise<SsoDecision> {
+  const account = await signInAccount(db, subject);
+  if (account === null) return { checkedAccountId: null, checkedDomain: '', required: false };
+  const domain = ssoDomain(account.email);
+  return {
+    checkedAccountId: account.id,
+    checkedDomain: domain,
+    required: domain === '' ? false : await ssoRequiredForDomain(sso, account.email),
+  };
 }
 
 export async function lockAccount(tx: UtsDb, accountId: string) {
@@ -152,12 +275,17 @@ export async function openBrowserSession(
 async function insertMethod(tx: UtsDb, input: Omit<Method, 'lastUsedAt'>, flowHash: Uint8Array) {
   const m = signInMethods;
   const gate = input.gatePassId ?? null;
+  // PR 2a compatibility: a method that names a live mirror connection keeps its uuid too, so the
+  // grant and consent paths that still read `sso_connection_id` (until PR 2b) see the link at once.
   const { rows } = await tx.execute<{ id: string }>(sql`
     insert into ${m} (${col(m.accountId)}, ${col(m.provider)}, ${col(m.providerSubject)},
-      ${col(m.verifiedEmail)}, ${col(m.ssoConnectionId)}, ${col(m.gatePassId)}, ${col(m.lastUsedAt)},
-      ${col(m.providerFlowHash)})
+      ${col(m.verifiedEmail)}, ${col(m.ssoConnectionId)}, ${col(m.workosConnectionId)},
+      ${col(m.gatePassId)}, ${col(m.lastUsedAt)}, ${col(m.providerFlowHash)})
     values (${input.accountId}, ${input.provider}, ${input.providerSubject}, ${input.verifiedEmail ?? null},
-      ${input.ssoConnectionId ?? null}, ${gate}, case when ${gate}::uuid is null then now() end,
+      (select connection.id from uts.sso_connections as connection
+        where connection.workos_connection_id = ${input.workosConnectionId ?? null}
+          and connection.status = 'active'),
+      ${input.workosConnectionId ?? null}, ${gate}, case when ${gate}::uuid is null then now() end,
       ${bytes(flowHash)})
     returning ${m.id}
   `);
@@ -196,7 +324,10 @@ export async function signInWithMethod(
   input: SessionInput,
   identity: Identity,
   method: AuthMethod,
-  expectedAccount?: string
+  expectedAccount: string | undefined,
+  sso: SsoDecision,
+  authority: OrgAuthority | null,
+  membership: MembershipCheck | null
 ): Promise<Result> {
   const { environment } = input;
   const m = signInMethods;
@@ -217,7 +348,7 @@ export async function signInWithMethod(
     .select({
       status: accounts.status,
       email: accounts.primaryEmail,
-      ssoConnectionId: m.ssoConnectionId,
+      workosConnectionId: m.workosConnectionId,
       verifiedEmail: m.verifiedEmail,
       importedAt: accounts.importedAt,
     })
@@ -226,7 +357,7 @@ export async function signInWithMethod(
     .where(and(eq(m.id, located.id), eq(m.accountId, accountId), matchingMethod));
   if (
     !known ||
-    (identity.provider === 'workos' && known.ssoConnectionId !== identity.connectionId) ||
+    (identity.provider === 'workos' && known.workosConnectionId !== identity.connectionId) ||
     (identity.provider === 'email' && known.verifiedEmail !== identity.subject)
   )
     return { outcome: 'link_required' };
@@ -236,30 +367,34 @@ export async function signInWithMethod(
     return { outcome: 'account_blocked' };
   }
   if (known.importedAt !== null && identity.provider === 'workos') {
-    const membership = orgMemberships;
-    const connection = ssoConnections;
-    const [current] = await tx
-      .select({ orgId: membership.orgId })
-      .from(membership)
-      .innerJoin(connection, eq(membership.orgId, connection.orgId))
-      .where(
-        and(
-          eq(membership.accountId, accountId),
-          eq(membership.status, 'active'),
-          eq(connection.id, sql`${identity.connectionId}`),
-          eq(connection.status, 'active')
-        )
-      );
     if (
-      !current ||
+      !proofMatches(authority ?? { kind: 'absent' }, {
+        connection: identity.connectionId,
+        organization: identity.workosOrganizationId,
+      }) ||
       identity.email === null ||
       mailboxDomain(known.email) !== mailboxDomain(identity.email)
     )
       return { outcome: 'sso_required' };
+    // A WorkOS identity provider keeps accepting a person the organization removed. The live
+    // organization list is the authority, read before this transaction: no active membership
+    // means no session, and a list that could not be read is a retry.
+    if (membership === null || membership.kind === 'unavailable') throw authorityUnavailable();
+    if (membership.kind === 'not_member') {
+      await accountSignInDenied(tx, environment, accountId, 'sso_required', attributes);
+      return { outcome: 'sso_required' };
+    }
   }
-  if (identity.provider !== 'workos' && (await ssoRequired(tx, known.email))) {
-    await accountSignInDenied(tx, environment, accountId, 'sso_required', attributes);
-    return { outcome: 'sso_required' };
+  if (identity.provider !== 'workos') {
+    // The policy decision was read before the lock. The account's mailbox is the gate, so its
+    // current domain proves the decision still applies; a change (or an account the read did not
+    // find) is a retry, never an admission on the stale answer.
+    if (sso.checkedAccountId !== accountId || ssoDomain(known.email) !== sso.checkedDomain)
+      throw authorityUnavailable();
+    if (sso.required) {
+      await accountSignInDenied(tx, environment, accountId, 'sso_required', attributes);
+      return { outcome: 'sso_required' };
+    }
   }
   await tx
     .update(m)

@@ -2,6 +2,7 @@ import { type WaitUntil, withIdentityStore } from '../db/client';
 import type { Env, UtsConfig } from '../env';
 import { identityStoreBinding } from '../grants/binding';
 import { feedPublisher } from '../revocation/publish';
+import { stsSsoAuthority } from '../sso-authority/sts';
 import type { ImportContinuity } from './import-continuity';
 import type { SubjectDeps } from './operations';
 import { identityStoreSubjects } from './store';
@@ -48,7 +49,11 @@ function connectSubjectDeps(
     rpId: config.relyingParty.rpId,
     subjects: work =>
       withIdentityStore(connectionString, context, store =>
-        work(identityStoreSubjects(store, importContinuity, additionalBulkProviders, true))
+        work(
+          identityStoreSubjects(store, importContinuity, additionalBulkProviders, true, {
+            sso: stsSsoAuthority(env.STS, config, context),
+          })
+        )
       ),
     publish: feedPublisher(env, config, context),
   };

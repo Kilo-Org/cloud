@@ -16,6 +16,7 @@ import {
   type RegistrationInput,
   identityStoreSignIn,
 } from '../../src/signin/store';
+import { memoizeSsoAuthority, resetSsoAuthorityCache } from '../../src/sso-authority/cache';
 import { type TicketStore, identityStoreTickets } from '../../src/tickets/store';
 import {
   TestDatabase,
@@ -25,6 +26,7 @@ import {
   sqlStateOf,
   waitForLockWaiters,
 } from './harness';
+import { mirrorSsoAuthority } from './sso-stub';
 
 /**
  * The sign-in, device-grant and ticket functions (migration 0008) through the Worker's own
@@ -47,7 +49,7 @@ beforeAll(async () => {
   owner = await db.connectAsOwner();
   app = await db.connect('uts_app_a');
   const store = new IdentityStore(app);
-  signIn = identityStoreSignIn(store);
+  signIn = identityStoreSignIn(store, mirrorSsoAuthority(owner));
   grants = identityStoreGrants(store);
   tickets = identityStoreTickets(store);
 });
@@ -409,6 +411,52 @@ describe('passkey sign-in', () => {
     ]);
     expect(sessions.rows).toEqual([]);
     expect(await auditTypes(accountId)).toEqual(['ai.kilo.uts.sign_in.denied']);
+  });
+
+  it('refuses a passkey settlement from the live authority when the domain becomes required inside the absence window', async () => {
+    resetSsoAuthorityCache();
+    const accountId = await insertAccount(owner);
+    const orgId = randomUUID();
+    const domain = `${randomBytes(4).toString('hex')}.example.org`;
+    await owner.query(
+      `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
+       VALUES ($1, $2, $3)`,
+      [orgId, `conn_${randomBytes(6).toString('hex')}`, `org_${randomBytes(6).toString('hex')}`]
+    );
+    const email = `member@${domain}`;
+    await owner.query('UPDATE uts.accounts SET primary_email = $2 WHERE id = $1', [
+      accountId,
+      email,
+    ]);
+    const cached = memoizeSsoAuthority(mirrorSsoAuthority(owner));
+    const fresh = identityStoreSignIn(new IdentityStore(app), cached, {
+      freshSso: mirrorSsoAuthority(owner),
+    });
+    // A page served before the policy existed memoizes the absence for 15 seconds.
+    expect(await cached({ kind: 'domain', domain })).toEqual({ outcome: 'not_found' });
+    await owner.query(
+      `INSERT INTO uts.sso_domains (org_id, domain, status, dns_challenge_hash, verified_at)
+       VALUES ($1, $2, 'verified', $3, now())`,
+      [orgId, domain, randomBytes(32)]
+    );
+    await owner.query(
+      `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'required', 1)`,
+      [orgId]
+    );
+    const passkey = await storedPasskey(accountId, 7);
+    const { hash } = await challenge('sign_in');
+    expect(
+      await fresh.completeSignIn({
+        environment,
+        challengeHash: hash,
+        passkeyId: passkey.id,
+        previousCount: 7n,
+        newCount: 8n,
+        backedUp: false,
+        sessionTokenHash: sha256(token()),
+        network,
+      })
+    ).toEqual({ outcome: 'sso_required', email });
   });
 
   it('knows no passkey of another relying party, and writes one refusal row per minute', async () => {
@@ -906,7 +954,10 @@ describe('device grant', () => {
       );
       const guesses = Promise.all(
         connections.map((connection, index) =>
-          identityStoreSignIn(new IdentityStore(connection)).readDeviceCode({
+          identityStoreSignIn(
+            new IdentityStore(connection),
+            mirrorSsoAuthority(owner)
+          ).readDeviceCode({
             userCodeHash: randomBytes(32),
             sessionTokenHash: index === 0 ? first.hash : second.hash,
             clientIp,

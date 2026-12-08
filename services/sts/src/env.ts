@@ -207,10 +207,10 @@ export const EnvVarsSchema = z.object({
   /** Axiom query token for the delete gate's 30-day zero-read proof; empty fails deletes closed. */
   AXIOM_QUERY_TOKEN: z.string().optional().default(''),
   /**
-   * Supported Axiom edge query endpoint (the legacy `_apl` API path retires 2026-12-31).
-   * US: `kilo-audit` and `cloudflare-logpush` live on api.axiom.co (audit-relay's AXIOM_URL).
+   * Supported Axiom regional edge query endpoint (the legacy `/v1/datasets/_apl` path retires 2026-12-31).
+   * US: `kilo-audit` and `cloudflare-logpush` live in Axiom US (`us-east-1.aws.edge.axiom.co`).
    */
-  AXIOM_EDGE_URL: z.url().optional().default('https://api.axiom.co/v1/query/_apl'),
+  AXIOM_EDGE_URL: z.url().optional().default('https://us-east-1.aws.edge.axiom.co/v1/query/_apl'),
   /**
    * Explicit delete-gate Axiom dataset / relay script overrides. Empty: derived from
    * the deployment (`kilo-audit`/`audit-relay`, suffixed per environment). Local and

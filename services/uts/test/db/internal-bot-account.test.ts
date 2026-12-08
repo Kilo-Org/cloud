@@ -16,9 +16,10 @@ import { TestDatabase } from './harness';
 
 /**
  * The internal bot ensure (`src/bot-token/ci-account.ts`) run as the app login: only the fixed
- * bots (the two internal bots and the ten per-job CI bots), exactly one active direct `member`
- * membership, no change to any conflicting row, and one audit event per call. The RLS policies
- * admit only those exact identities, so this also proves the custom migration.
+ * bots (the two internal bots and the ten per-job CI bots), the account alone (PR 2a removed the
+ * membership write, and UTS no longer mirrors one), no change to a conflicting account row, and
+ * one audit event per call. The RLS policies admit only those exact identities, so this also
+ * proves the custom migration.
  */
 
 let db: TestDatabase;
@@ -97,7 +98,7 @@ async function reset() {
 describe('uts.ensure_internal_bot_account', () => {
   beforeEach(reset);
 
-  it.each(BOTS)('creates $bot once as a direct member and retries safely', async bot => {
+  it.each(BOTS)('creates $bot once and retries safely', async bot => {
     expect(await memberships(bot.userId)).toEqual([]);
     expect(await auditTypes(bot.userId)).toEqual([]);
     const first = await ensure(bot.bot);
@@ -105,7 +106,7 @@ describe('uts.ensure_internal_bot_account', () => {
     expect(InternalBotAccountResponseSchema.parse(await first.json())).toEqual({
       outcome: 'ensured',
       accountCreated: true,
-      membershipCreated: true,
+      membershipCreated: false,
     });
     const retry = await ensure(bot.bot);
     expect(retry.status).toBe(200);
@@ -114,16 +115,15 @@ describe('uts.ensure_internal_bot_account', () => {
       accountCreated: false,
       membershipCreated: false,
     });
-    expect(await memberships(bot.userId)).toEqual([
-      { org_id: bot.organizationId, role: 'member', status: 'active' },
-    ]);
+    // The account is the whole effect: no membership row is written or read.
+    expect(await memberships(bot.userId)).toEqual([]);
     expect(await auditTypes(bot.userId)).toEqual([
       'ai.kilo.uts.internal_bot_account.ensured',
       'ai.kilo.uts.internal_bot_account.ensured',
     ]);
   });
 
-  it('preserves an existing membership in another organization without copying it', async () => {
+  it('leaves an existing membership untouched and writes none of its own', async () => {
     const other = randomUUID();
     await owner.query('INSERT INTO uts.accounts (id, primary_email) VALUES ($1, $2)', [
       BENCHMARK.userId,
@@ -134,32 +134,13 @@ describe('uts.ensure_internal_bot_account', () => {
       [other, BENCHMARK.userId, 'owner']
     );
     expect((await ensure(BENCHMARK.bot)).status).toBe(200);
-    expect(await memberships(BENCHMARK.userId)).toEqual(
-      expect.arrayContaining([
-        { org_id: other, role: 'owner', status: 'active' },
-        { org_id: BENCHMARK.organizationId, role: 'member', status: 'active' },
-      ])
-    );
-    expect(await memberships(BENCHMARK.userId)).toHaveLength(2);
+    expect(await memberships(BENCHMARK.userId)).toEqual([
+      { org_id: other, role: 'owner', status: 'active' },
+    ]);
     expect(await memberships(WATCH.userId)).toEqual([]);
   });
 
   it.each([
-    [
-      'an owner membership',
-      'UPDATE uts.org_memberships SET role = $2 WHERE account_id = $1',
-      'owner',
-    ],
-    [
-      'an admin membership',
-      'UPDATE uts.org_memberships SET role = $2 WHERE account_id = $1',
-      'admin',
-    ],
-    [
-      'a removed membership',
-      'UPDATE uts.org_memberships SET status = $2, removed_at = now() WHERE account_id = $1',
-      'removed',
-    ],
     [
       'a blocked account',
       'UPDATE uts.accounts SET status = $2, blocked_at = now() WHERE id = $1',
@@ -170,11 +151,7 @@ describe('uts.ensure_internal_bot_account', () => {
     expect((await ensure(WATCH.bot)).status).toBe(200);
     await owner.query(change, [WATCH.userId, value]);
     const state = () =>
-      owner.query(
-        `SELECT a.status, a.primary_email, m.role, m.status AS m_status
-         FROM uts.accounts a JOIN uts.org_memberships m ON m.account_id = a.id WHERE a.id = $1`,
-        [WATCH.userId]
-      );
+      owner.query('SELECT status, primary_email FROM uts.accounts WHERE id = $1', [WATCH.userId]);
     const before = await state();
     const response = await ensure(WATCH.bot);
     expect(response.status).toBe(409);

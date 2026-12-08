@@ -136,6 +136,7 @@ describe('POST /api/auth/magic-link', () => {
       status: 'required',
       domain: 'example.com',
       sourceOrganizationId: 'sso-organization-id',
+      workosOrganizationId: null,
     });
 
     const response = await POST(createRequest({ email: 'user@example.com' }));
@@ -156,6 +157,7 @@ describe('POST /api/auth/magic-link', () => {
       status: 'required',
       domain: 'example.com',
       sourceOrganizationId: 'sso-organization-id',
+      workosOrganizationId: null,
     });
     mockGetWorkOSOrganization.mockResolvedValue(null);
 
@@ -179,6 +181,7 @@ describe('POST /api/auth/magic-link', () => {
       status: 'required',
       domain: 'company.com',
       sourceOrganizationId: 'sso-organization-id',
+      workosOrganizationId: null,
     });
 
     const response = await POST(createRequest({ email: 'user@personal.example' }));

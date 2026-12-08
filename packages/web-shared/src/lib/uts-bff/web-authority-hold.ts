@@ -38,10 +38,6 @@ import {
   withWebAuthorityWriter,
   type UserAuthorityEvent,
 } from './web-authority-outbox';
-import {
-  runHeldWebOrganizationAuthorityMutation,
-  type OrganizationAuthorityMutation,
-} from './web-organization-authority-hold';
 import { withWebAuthorityReadiness } from './web-authority-readiness';
 
 type Effect = AuthorityHoldPrepare['effects'][number];
@@ -195,7 +191,6 @@ async function prepareHold(
   const send = async <T>(call: (deadline: AbortSignal) => Promise<T>) =>
     requireReadiness
       ? ((await withWebAuthorityReadiness(signal, call, {
-          stream: 'user',
           intentId: request.intent_id,
         })) ?? null)
       : call(signal);
@@ -271,10 +266,9 @@ function matchesReceipt(
 }
 
 export async function runHeldWebAuthorityMutation<Result>(
-  mutation: SourceMutation<Result> | OrganizationAuthorityMutation<Result>,
+  mutation: SourceMutation<Result>,
   suppliedTransport?: WebAuthorityHoldTransport
 ): Promise<Result | null> {
-  if ('organizationId' in mutation) return runHeldWebOrganizationAuthorityMutation(mutation);
   if (!webAuthorityHoldEnabled()) throw new WebAuthorityHoldUnavailable();
   const transport = suppliedTransport ?? configuredTransport();
   if (!transport) throw new WebAuthorityHoldUnavailable();

@@ -640,7 +640,7 @@ describe('durable Web authority hold', () => {
               batch_digest: digest,
               applied_count: 0,
             }),
-            { stream: 'user', intentId: request.intent_id },
+            { intentId: request.intent_id },
             async () => undefined,
             async (_signal, heartbeat) => {
               const { rows } = await db.execute<{ renewal_id: string }>(sql`

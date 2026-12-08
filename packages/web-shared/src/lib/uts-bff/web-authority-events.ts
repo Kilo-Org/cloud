@@ -1,9 +1,6 @@
 import {
   CredentialRemovalRequestSchema,
   EmailSyncRequestSchema,
-  MembershipSyncRequestSchema,
-  OperationActorSchema,
-  SsoOrganizationSyncRequestSchema,
   SubjectOperationRequestSchema,
   UTS_SUBJECT_OPERATIONS,
   type SubjectOperation,
@@ -12,44 +9,6 @@ import { z } from 'zod';
 import { webAccountCopyEnabled } from './account-import-config';
 
 const common = { operation_id: true, subject: true, source_version: true } as const;
-
-const ssoAuthorityIntentShape = z.strictObject({
-  actor: OperationActorSchema,
-  domains: z.array(z.string()),
-  released: z.boolean(),
-  organizationDeleted: z.literal(true).optional(),
-  workosOrganizationId: z.string().optional(),
-});
-
-const legacySsoAuthorityIntentShape = z.strictObject({
-  actor: OperationActorSchema,
-  domain: z.string().nullable(),
-  released: z.boolean(),
-  organizationDeleted: z.literal(true).optional(),
-  workosOrganizationId: z.string().optional(),
-});
-
-export type SsoAuthorityIntent = z.infer<typeof ssoAuthorityIntentShape>;
-export type SsoAuthorityIntentInput =
-  | z.input<typeof ssoAuthorityIntentShape>
-  | z.input<typeof legacySsoAuthorityIntentShape>;
-
-/**
- * Reads the intent shape this deployment enqueues and the single-domain shape
- * the previous deployment left queued: `{ domain }` becomes `{ domains }`.
- */
-function normalizeSsoAuthorityIntent(input: unknown): unknown {
-  if (typeof input !== 'object' || input === null || Array.isArray(input)) return input;
-  const record = input as Record<string, unknown>;
-  if (!('domain' in record) || 'domains' in record) return input;
-  const { domain, ...rest } = record;
-  return { ...rest, domains: typeof domain === 'string' ? [domain] : [] };
-}
-
-export const ssoAuthorityIntentSchema = z.preprocess(
-  normalizeSsoAuthorityIntent,
-  ssoAuthorityIntentShape
-);
 
 export const webAuthorityPayloads = {
   revoke: SubjectOperationRequestSchema.omit(common).extend({
@@ -68,17 +27,7 @@ export const webAuthorityPayloads = {
     reason: z.enum(UTS_SUBJECT_OPERATIONS['revoke-api-credentials'].reasons),
   }),
   email: EmailSyncRequestSchema.omit(common),
-  membership: MembershipSyncRequestSchema.omit(common),
   'credential-removal': CredentialRemovalRequestSchema.omit(common),
-  'sso-organization': z.union([
-    SsoOrganizationSyncRequestSchema.omit({
-      operation_id: true,
-      source_version: true,
-      app_organization_id: true,
-    }),
-    ssoAuthorityIntentShape,
-    legacySsoAuthorityIntentShape,
-  ]),
 };
 
 type WebAuthorityKind = keyof typeof webAuthorityPayloads;
@@ -113,8 +62,6 @@ export function invalidatesWebAccountCopy(
       return true;
     case 'email':
       return event.body.move?.kind === 'unconfirmed';
-    case 'membership':
-      return event.body.role === null;
     default:
       return false;
   }

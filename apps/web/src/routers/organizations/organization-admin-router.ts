@@ -59,10 +59,6 @@ import { successResult } from '@kilocode/web-shared/lib/maybe-result';
 import { getMostRecentSeatPurchase } from '@kilocode/web-shared/lib/organizations/organization-seat-purchases';
 import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { lockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
-import {
-  assertNoHeldOrganizationAuthority,
-  WebOrganizationAuthorityHoldUnavailable,
-} from '@kilocode/web-shared/lib/uts-bff/web-organization-authority-hold';
 import { deleteGitHubReviewRepositoryAssignmentsForLeavingOrganization } from '@/lib/integrations/github/review-repository-assignments';
 import { disconnectLeavingFamilyReviewLinks } from '@/lib/integrations/github/review-family-cleanup';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
@@ -457,12 +453,6 @@ export const organizationAdminRouter = createTRPCRouter({
             lockedDomainRows.map(row => row.domain)
           );
 
-          // Moving an enrolled organization, or a domain inherited from an
-          // enrolled old/new root, changes the authority UTS advertises while it
-          // still expects the previous one. #13514's writer takes every
-          // canonical lock but reserves no hold, so it refuses instead.
-          await assertNoHeldOrganizationAuthority(tx, candidateOrganizationIds);
-
           const parentAnthropicUserProfileId = input.parentOrganizationId
             ? await getParentAnthropicUserProfileId(tx, input.parentOrganizationId)
             : null;
@@ -495,13 +485,6 @@ export const organizationAdminRouter = createTRPCRouter({
           return before;
         });
       } catch (error) {
-        if (error instanceof WebOrganizationAuthorityHoldUnavailable) {
-          throw new TRPCError({
-            code: 'SERVICE_UNAVAILABLE',
-            message: error.message,
-            cause: error,
-          });
-        }
         if (error instanceof Error && error.message === KILO_PASS_ORG_HIERARCHY_ALLOCATION_ERROR) {
           throw new TRPCError({
             code: 'BAD_REQUEST',

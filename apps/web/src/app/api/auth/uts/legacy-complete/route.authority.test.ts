@@ -255,6 +255,7 @@ test.each(['BLOCKED', 'SSO-REQUIRED'] as const)(
       status: 'required',
       domain: 'example.test',
       sourceOrganizationId: authority.generation,
+      workosOrganizationId: null,
     });
     const response = await complete();
     expect(response.status).toBe(403);

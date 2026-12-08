@@ -94,6 +94,7 @@ describe('POST /api/auth/passkey/management/approve', () => {
       status: 'required',
       domain: 'example.com',
       sourceOrganizationId: ORGANIZATION_ID,
+      workosOrganizationId: null,
     });
   });
 

@@ -36,7 +36,7 @@ jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => {
 import { createHash, randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { TRPCError } from '@trpc/server';
-import { and, eq } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import type { Session } from 'next-auth';
 import {
   kilocode_users,
@@ -45,7 +45,6 @@ import {
   passkey_credentials,
   session_step_up_proofs,
   type User,
-  uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import type * as DrizzleModule from '@kilocode/web-shared/lib/drizzle';
@@ -665,61 +664,46 @@ describe('account and SSO policy', () => {
     expect(uts.touches()).toBe(1);
   });
 
-  test('a domain that requires SSO admits only the WorkOS organization the authority sync bound', async () => {
+  test('a domain that requires SSO admits only the organization WorkOS binding', async () => {
     const owner = await insertTestUser();
     const domain = `sso-${randomUUID().slice(0, 8)}.example`;
     const workOsOrganization = `org_${randomUUID().replaceAll('-', '')}`;
     const organization = await createTestOrganization(`SSO ${domain}`, owner.id, 0);
-    // As in production: the SSO backfill records the WorkOS binding; no directory sync ever set
-    // `external_org_id`, and a stale one must not decide the session.
-    await db
-      .update(organizations)
-      .set({ external_org_id: 'org_directory_mapping' })
-      .where(eq(organizations.id, organization.id));
     await db.insert(organization_sso_domains).values({ organization_id: organization.id, domain });
-    const binding = { stream: 'organization', subject: organization.id.toLowerCase() };
     const member = await insertTestUser({ google_user_email: `person@${domain}` });
     const sso = { amr: ['sso'], sso_connection: 'conn_1', sso_organization: workOsOrganization };
-    try {
-      // No binding yet: the decision refuses rather than trusting the session.
-      expect(await callbackThroughUts(member.id, sso)).toMatchObject({
-        kind: 'failed',
-        code: 'sso_organization_mismatch',
-      });
-      await db.insert(uts_web_authority_versions).values({
-        ...binding,
-        source_version: 1,
-        workos_organization_id: workOsOrganization,
-      });
-      expect(await callbackThroughUts(member.id)).toMatchObject({
-        kind: 'failed',
-        reason: 'account_refused',
-        code: 'sso_required',
-        userId: member.id,
-      });
-      expect(
-        await callbackThroughUts(member.id, {
-          amr: ['sso'],
-          sso_connection: 'conn_1',
-          sso_organization: 'org_directory_mapping',
-        })
-      ).toMatchObject({ kind: 'failed', code: 'sso_organization_mismatch' });
+    const bind = (externalOrgId: string | null) =>
+      db
+        .update(organizations)
+        .set({ external_org_id: externalOrgId })
+        .where(eq(organizations.id, organization.id));
 
-      const cookie = await signInThroughUts(member, sso);
-      requestWith(cookie);
-      const result = await getUserFromAuth({ adminOnly: false });
-      expect(result.user?.id).toBe(member.id);
-      expect(result.ssoSourceOrganizationId).toBe(organization.id);
-    } finally {
-      await db
-        .delete(uts_web_authority_versions)
-        .where(
-          and(
-            eq(uts_web_authority_versions.stream, binding.stream),
-            eq(uts_web_authority_versions.subject, binding.subject)
-          )
-        );
-    }
+    // No binding on the claiming organization: the decision refuses rather than trusting
+    // the session's own WorkOS organization.
+    expect(await callbackThroughUts(member.id, sso)).toMatchObject({
+      kind: 'failed',
+      code: 'sso_organization_mismatch',
+    });
+    // A binding to some other WorkOS organization refuses too.
+    await bind('org_directory_mapping');
+    expect(await callbackThroughUts(member.id, sso)).toMatchObject({
+      kind: 'failed',
+      code: 'sso_organization_mismatch',
+    });
+    expect(await callbackThroughUts(member.id)).toMatchObject({
+      kind: 'failed',
+      reason: 'account_refused',
+      code: 'sso_required',
+      userId: member.id,
+    });
+
+    // Only the organization's own binding admits the session.
+    await bind(workOsOrganization);
+    const cookie = await signInThroughUts(member, sso);
+    requestWith(cookie);
+    const result = await getUserFromAuth({ adminOnly: false });
+    expect(result.user?.id).toBe(member.id);
+    expect(result.ssoSourceOrganizationId).toBe(organization.id);
   });
 });
 

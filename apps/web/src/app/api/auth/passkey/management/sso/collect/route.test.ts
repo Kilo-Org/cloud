@@ -71,6 +71,7 @@ describe('POST /api/auth/passkey/management/sso/collect', () => {
       status: 'required',
       domain: 'example.com',
       sourceOrganizationId: ORGANIZATION_ID,
+      workosOrganizationId: null,
     });
   });
 
@@ -143,7 +144,12 @@ describe('POST /api/auth/passkey/management/sso/collect', () => {
     ['no longer requires SSO', { status: 'not_required', domain: 'example.com' } as const],
     [
       'requires another organization',
-      { status: 'required', domain: 'example.com', sourceOrganizationId: 'org_other' } as const,
+      {
+        status: 'required',
+        domain: 'example.com',
+        sourceOrganizationId: 'org_other',
+        workosOrganizationId: null,
+      } as const,
     ],
   ])('refuses collection once the domain %s', async (_label, authority) => {
     const user = await insertTestUser();

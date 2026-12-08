@@ -14,28 +14,18 @@ import {
 } from '@kilocode/web-shared/lib/drizzle';
 import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 import {
-  enqueueSsoAuthority,
   enqueueUserAuthority,
   primaryEmailAuthorityEvent,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
-import { AUTHORITY_HOLD_MAX_EFFECTS } from '@kilocode/uts-contracts';
 import {
   requiresWebAuthorityHold,
   runHeldWebAuthorityMutation,
   WebAuthorityHoldUnavailable,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
-import {
-  assertNoHeldOrganizationAuthority,
-  lockOrganizationAuthorityBinding,
-  readOrganizationAuthorityBinding,
-  requiresWebOrganizationAuthorityHold,
-  WebOrganizationAuthorityHoldUnavailable,
-} from '@kilocode/web-shared/lib/uts-bff/web-organization-authority-hold';
-import { lookupSso } from '@/lib/organizations/workos-authority';
 import { lockAndFindConflictingPrimaryMailbox } from '@kilocode/web-shared/lib/mailbox-claim';
 import { getLowerDomainFromEmail, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import {
   lockOrganizationHierarchyMutations,
@@ -51,7 +41,6 @@ import {
   lockOrganizationMembershipMutation,
   markOrganizationAsDeleted,
 } from '@kilocode/web-shared/lib/organizations/organizations';
-import type { OrganizationAuthorityEffect } from '@kilocode/web-shared/lib/uts-bff/web-organization-authority-hold';
 import { and, eq, inArray, isNotNull, isNull, ne, type SQL } from 'drizzle-orm';
 
 import { getWorkOsClient } from '@/lib/workos';
@@ -116,6 +105,28 @@ function directoryOwner(directoryId: string): SQL | undefined {
     isNull(organizations.parent_organization_id),
     liveOrganization
   );
+}
+
+/**
+ * The SSO facts a held mailbox move revalidates under its locks: the
+ * organization's recorded SSO domains, sorted, and its WorkOS binding. A domain
+ * captured, released, or a provider mapping replaced between the proof and the
+ * apply changes the digest, so the stale authorization cannot be bound to the
+ * new state.
+ */
+async function organizationAuthorityDigest(
+  dbOrTx: DrizzleConnection,
+  organizationId: string,
+  externalOrgId: string | null
+): Promise<string> {
+  const rows = await dbOrTx
+    .select({ domain: organization_sso_domains.domain })
+    .from(organization_sso_domains)
+    .where(eq(organization_sso_domains.organization_id, organizationId))
+    .orderBy(organization_sso_domains.domain);
+  return createHash('sha256')
+    .update(`${rows.map(row => row.domain).join(',')}|${externalOrgId ?? ''}`)
+    .digest('hex');
 }
 
 /**
@@ -551,11 +562,7 @@ async function captureDirectoryDomain(
       : null;
   };
 
-  const apply = async (
-    tx: DrizzleTransaction,
-    choice: DirectoryAuthorityChoice,
-    capture: boolean
-  ) => {
+  const apply = async (tx: DrizzleTransaction, choice: DirectoryAuthorityChoice) => {
     if (bindDirectoryId) {
       await tx
         .update(organizations)
@@ -581,64 +588,10 @@ async function captureDirectoryDomain(
       organization_id: organizationId,
       tx,
     });
-    if (capture)
-      await enqueueSsoAuthority(tx, organizationId, {
-        actor: 'system:scim-domain-capture',
-        domains: choice.domains,
-        released: false,
-      });
   };
-  if (!(await requiresWebOrganizationAuthorityHold(organizationId))) {
-    await withWebAuthorityWriter(async tx => {
-      const choice = await select(tx);
-      if (choice) await apply(tx, choice, true);
-    });
-    return;
-  }
-  const authority = await lookupSso(organizationId);
-  if (!authority) throw new WebAuthorityHoldUnavailable();
-  let planned: { choice: DirectoryAuthorityChoice; effect: OrganizationAuthorityEffect } | null =
-    null;
-  await runHeldWebAuthorityMutation({
-    organizationId,
-    async plan(tx) {
-      const choice = await select(tx);
-      if (!choice) return null;
-      const { domains, providerId } = choice;
-      if (
-        providerId !== authority.id ||
-        !domains.every(domain => authority.verifiedDomains.includes(domain))
-      ) {
-        throw new WebAuthorityHoldUnavailable();
-      }
-      planned = {
-        choice,
-        effect: {
-          kind: 'sync',
-          actor: 'system:scim-domain-capture',
-          workos_organization_id: authority.id,
-          workos_connection_ids: authority.connectionIds,
-          verified_domains: domains,
-          enforcement: domains.length > 0 ? 'required' : 'optional',
-        },
-      };
-      return {
-        domains,
-        effect: planned.effect,
-        mutation: [
-          'scim-domain',
-          choice.directoryId,
-          bindDirectoryId ?? null,
-          choice.capturedDomain,
-          authority.id,
-        ],
-      };
-    },
-    async apply(tx) {
-      if (!planned) throw new WebAuthorityHoldUnavailable();
-      await apply(tx, planned.choice, false);
-      return { value: undefined, effect: planned.effect, workosOrganizationId: authority.id };
-    },
+  await withWebAuthorityWriter(async tx => {
+    const choice = await select(tx);
+    if (choice) await apply(tx, choice);
   });
 }
 
@@ -771,22 +724,6 @@ export async function bindDirectorySubOrganization(
         'directory_group_already_bound',
         `Directory group ${input.directoryGroupId} is already bound to organization ${conflict.id}`
       );
-    }
-
-    if (
-      child.parent_organization_id !== newParent.id ||
-      child.directory_id !== input.directoryId ||
-      child.directory_idp_id !== input.directoryIdpId
-    ) {
-      try {
-        await assertNoHeldOrganizationAuthority(tx, candidateOrganizationIds);
-      } catch (error) {
-        if (!(error instanceof WebOrganizationAuthorityHoldUnavailable)) throw error;
-        throw new DirectorySyncConflictError(
-          'held_organization_rebind_unsupported',
-          'Cannot rebind a directory group with enrolled SSO authority; an operator must resolve the binding'
-        );
-      }
     }
 
     const { rowCount } = await tx
@@ -1232,7 +1169,7 @@ async function applyDirectoryUserChanges(
           owner.id,
           owner.domain,
           owner.externalOrgId,
-          proof.sourceVersion ?? null,
+          proof.authorityDigest ?? null,
           externalId,
           bound.email,
           input.email,
@@ -1333,8 +1270,8 @@ async function assertDirectoryOwnsEmailDomain(
     );
   }
 
-  const sourceVersion = requireStable
-    ? ((await readOrganizationAuthorityBinding(owner.id))?.sourceVersion ?? null)
+  const authorityDigest = requireStable
+    ? await organizationAuthorityDigest(db, owner.id, owner.externalOrgId)
     : undefined;
   const policy = await resolveEffectiveOrganizationSsoPolicy(owner.id);
   if (policy.status === 'misconfigured') {
@@ -1351,7 +1288,7 @@ async function assertDirectoryOwnsEmailDomain(
     return {
       ownerId: owner.id,
       ownerDomain: policy.domains[0] ?? null,
-      sourceVersion,
+      authorityDigest,
       externalOrgId: owner.externalOrgId,
       verifiedDomains: [],
       emailDomain,
@@ -1408,6 +1345,7 @@ async function assertDirectoryOwnsEmailDomain(
     return {
       ownerId: owner.id,
       ownerDomain: policy.status === 'required' ? (policy.domains[0] ?? null) : null,
+      authorityDigest,
       externalOrgId: owner.externalOrgId,
       verifiedDomains: verified,
       emailDomain,
@@ -1432,7 +1370,8 @@ export type DirectoryMailboxProof = {
   ownerDomain: string | null;
   externalOrgId: string | null;
   verifiedDomains: readonly string[];
-  sourceVersion?: number | null;
+  /** The SSO facts at proof time, revalidated under the writer locks. */
+  authorityDigest?: string;
   emailDomain: string;
 };
 
@@ -1458,10 +1397,9 @@ export async function assertDirectoryMailboxProof(
   ) {
     throw new WebAuthorityHoldUnavailable();
   }
-  if (proof.sourceVersion !== undefined) {
-    const source = await lockOrganizationAuthorityBinding(tx, lockedOwner.id);
-    if ((source?.sourceVersion ?? null) !== proof.sourceVersion)
-      throw new WebAuthorityHoldUnavailable();
+  if (proof.authorityDigest !== undefined) {
+    const digest = await organizationAuthorityDigest(tx, lockedOwner.id, lockedOwner.externalOrgId);
+    if (digest !== proof.authorityDigest) throw new WebAuthorityHoldUnavailable();
   }
   await assertPrimaryMailboxAvailable(tx, subject, email);
 }
@@ -1756,7 +1694,7 @@ export async function revokeAllDirectoryMemberships(
           eq(organization_memberships.kilo_user_id, user.id)
         )
       );
-  const lockAndRead = async (tx: DrizzleTransaction, held = false) => {
+  const lockAndRead = async (tx: DrizzleTransaction) => {
     const [bound] = await tx
       .select({ externalId: kilocode_users.external_id })
       .from(kilocode_users)
@@ -1765,16 +1703,6 @@ export async function revokeAllDirectoryMemberships(
     if (bound?.externalId !== externalId) return { current: [], groups: [], parents: [] };
 
     const candidates = await readMemberships(tx);
-    if (
-      held &&
-      candidates.filter(row => row.directoryGroupId !== null || row.parent === null).length >
-        AUTHORITY_HOLD_MAX_EFFECTS
-    ) {
-      throw new DirectorySyncConflictError(
-        'held_membership_removal_limit_exceeded',
-        'Directory membership removal exceeds the supported hold size; an operator must resolve the memberships'
-      );
-    }
     const ids = [
       ...new Set(candidates.flatMap(row => (row.parent ? [row.id, row.parent] : [row.id]))),
     ].sort();
@@ -1833,8 +1761,7 @@ export async function revokeAllDirectoryMemberships(
   // of the loop; it runs once per organization after commit.
   const revoke = async (
     txn: DrizzleTransaction,
-    { groups, parents }: { groups: readonly string[]; parents: readonly string[] },
-    captureAuthority: boolean
+    { groups, parents }: { groups: readonly string[]; parents: readonly string[] }
   ) => {
     const revoked: string[] = [];
 
@@ -1843,54 +1770,16 @@ export async function revokeAllDirectoryMemberships(
         organizationId,
         user.id,
         undefined,
-        txn,
-        captureAuthority
+        txn
       );
       if ((rowCount ?? 0) > 0) revoked.push(organizationId);
     }
 
     return revoked;
   };
-  const effects = (ids: readonly string[]) =>
-    ids.map(id => ({
-      kind: 'membership' as const,
-      body: { app_organization_id: id, role: null, actor: 'system:membership-removed' },
-    }));
-  let heldPlan: { groups: readonly string[]; parents: readonly string[] } | undefined;
-  const revokedOrganizationIds = (await requiresWebAuthorityHold(user.id))
-    ? ((await runHeldWebAuthorityMutation({
-        subject: user.id,
-        async plan(tx) {
-          const plan = await lockAndRead(tx, true);
-          const ids = [...plan.groups, ...plan.parents];
-          if (ids.length > AUTHORITY_HOLD_MAX_EFFECTS) {
-            throw new DirectorySyncConflictError(
-              'held_membership_removal_limit_exceeded',
-              'Directory membership removal exceeds the supported hold size; an operator must resolve the memberships'
-            );
-          }
-          heldPlan = plan;
-          return ids.length
-            ? {
-                mutation: [
-                  'scim-revoke-all',
-                  externalId,
-                  input.directoryId,
-                  ...plan.current
-                    .toSorted((a, b) => a.id.localeCompare(b.id))
-                    .flatMap(row => [row.id, row.parent, row.directoryGroupId]),
-                ],
-                effects: effects(ids),
-              }
-            : null;
-        },
-        async apply(tx) {
-          if (!heldPlan) throw new WebAuthorityHoldUnavailable();
-          const value = await revoke(tx, heldPlan, false);
-          return { value, effects: effects(value) };
-        },
-      })) ?? [])
-    : await withWebAuthorityWriter(async tx => revoke(tx, await lockAndRead(tx), true));
+  const revokedOrganizationIds = await withWebAuthorityWriter(async tx =>
+    revoke(tx, await lockAndRead(tx))
+  );
 
   // Best-effort, after commit: a network call must not run inside the
   // transaction, and `removeUserFromOrganization` skipped it for every removal

@@ -1,11 +1,7 @@
 import 'server-only';
 import { randomUUID } from 'node:crypto';
 import { sql } from 'drizzle-orm';
-import {
-  uts_web_authority_intents,
-  uts_web_authority_outbox,
-  uts_web_organization_authority_intents,
-} from '@kilocode/db/schema';
+import { uts_web_authority_intents, uts_web_authority_outbox } from '@kilocode/db/schema';
 import {
   UTS_SUBJECT_OPERATIONS,
   UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS,
@@ -54,7 +50,7 @@ export async function renewWebAuthorityReadiness(
 export async function withWebAuthorityReadiness<T>(
   signal: AbortSignal,
   guarded: (leaseDeadline: AbortSignal) => Promise<T>,
-  allowed?: { stream: 'organization' | 'user'; intentId: string },
+  allowed?: { intentId: string },
   verifyScopes = checkSenderScopes,
   heartbeat = sendUtsAuthorityHeartbeat
 ): Promise<T | undefined> {
@@ -63,12 +59,9 @@ export async function withWebAuthorityReadiness<T>(
   const renewal = await db.transaction(async tx => {
     await lockWebAuthoritySenderFence(tx);
     if (signal.aborted) return undefined;
-    const exclude = (
-      stream: 'organization' | 'user',
-      intent:
-        | typeof uts_web_authority_intents.intent_id
-        | typeof uts_web_organization_authority_intents.intent_id
-    ) => (allowed?.stream === stream ? sql`WHERE ${intent} <> ${allowed.intentId}` : sql``);
+    const exclude = allowed
+      ? sql`WHERE ${uts_web_authority_intents.intent_id} <> ${allowed.intentId}`
+      : sql``;
     // Start the monotonic budget before reading the primary clock. The DB floors
     // that clock to milliseconds, so subtract one millisecond conservatively.
     const deadlineAt = performance.now() + heartbeatWindowMs - 1;
@@ -79,8 +72,7 @@ export async function withWebAuthorityReadiness<T>(
     }>(sql`
       SELECT NOT (
         EXISTS (SELECT 1 FROM ${uts_web_authority_outbox}) OR
-        EXISTS (SELECT 1 FROM ${uts_web_authority_intents} ${exclude('user', uts_web_authority_intents.intent_id)}) OR
-        EXISTS (SELECT 1 FROM ${uts_web_organization_authority_intents} ${exclude('organization', uts_web_organization_authority_intents.intent_id)})
+        EXISTS (SELECT 1 FROM ${uts_web_authority_intents} ${exclude})
       ) AS settled, txid_current()::text AS generation,
         (floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint + ${heartbeatWindowMs})::text AS accept_by
     `);

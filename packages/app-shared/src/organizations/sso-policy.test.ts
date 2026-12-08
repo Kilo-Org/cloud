@@ -29,7 +29,13 @@ function authority(
   matchedDomain: string,
   parentOrganizationId: string | null = null
 ): SsoAuthorityRow {
-  return { id, domain: matchedDomain, matchedDomain, parentOrganizationId };
+  return {
+    id,
+    domain: matchedDomain,
+    matchedDomain,
+    parentOrganizationId,
+    workosOrganizationId: null,
+  };
 }
 
 function input(

@@ -18,11 +18,14 @@ export type InfisicalAuditCursor = {
   dailyProgress: {
     day: string;
     hours: Record<string, { key: string; digest: string; events: number; posted: boolean }>;
+    gaps: string[];
   } | null;
   /** Consecutive budget deferrals of the oldest hourly window. */
   hourlyDeferredAttempts: number;
   /** An hourly R2 object written but not yet confirmed by Axiom. */
   pendingHourly: { hourStart: string; key: string; digest: string } | null;
+  /** Hours that could never be exported (size at the floor or archive caps). */
+  hourlyGaps: string[];
 };
 
 const INFISICAL_AUDIT_CURSOR = 'infisical-audit:cursor';
@@ -57,8 +60,11 @@ export class RegistryDO extends DurableObject<Env> {
         dailyProgress: null,
         hourlyDeferredAttempts: 0,
         pendingHourly: null,
+        hourlyGaps: [],
       };
     }
+    const readStringArray = (value: unknown): string[] =>
+      Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
     const readHours = (
       hours: unknown
     ): Record<string, { key: string; digest: string; events: number; posted: boolean }> => {
@@ -96,6 +102,7 @@ export class RegistryDO extends DurableObject<Env> {
       dailyProgress?: unknown;
       hourlyDeferredAttempts?: unknown;
       pendingHourly?: unknown;
+      hourlyGaps?: unknown;
     };
     const iso = (candidate: unknown): string | null =>
       typeof candidate === 'string' ? candidate : null;
@@ -113,6 +120,7 @@ export class RegistryDO extends DurableObject<Env> {
         ? {
             day: (progress as { day: string }).day,
             hours: readHours((progress as { hours?: unknown }).hours),
+            gaps: readStringArray((progress as { gaps?: unknown }).gaps),
           }
         : null;
     const pending = value.pendingHourly;
@@ -142,6 +150,7 @@ export class RegistryDO extends DurableObject<Env> {
           ? value.hourlyDeferredAttempts
           : 0,
       pendingHourly,
+      hourlyGaps: readStringArray(value.hourlyGaps),
     };
   }
 

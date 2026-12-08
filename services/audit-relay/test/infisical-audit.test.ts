@@ -92,6 +92,7 @@ async function resetCursor(): Promise<void> {
     dailyProgress: null,
     hourlyDeferredAttempts: 0,
     pendingHourly: null,
+    hourlyGaps: [],
   });
 }
 
@@ -346,5 +347,60 @@ describe('runInfisicalAuditExport', () => {
     // The floor is a 56,250 ms leaf plus the 1 s overlap; never a full minute.
     const floorRequests = hourRequests.filter(request => request.end - request.start <= 61_000);
     expect(floorRequests.length).toBeGreaterThan(0);
+  });
+
+  it('records an unexportable hour as a durable gap and keeps later hours moving', async () => {
+    const registry = getRegistryDOStub(env);
+    await registry.writeInfisicalAuditCursor({
+      hourlyThrough: '2026-12-08T08:00:00.000Z',
+      hourlyAnchor: '2026-12-08T08:00:00.000Z',
+      dailyThrough: null,
+      dailyAnchor: null,
+      axiomDigests: {},
+      dailyProgress: null,
+      hourlyDeferredAttempts: 0,
+      pendingHourly: null,
+      hourlyGaps: [],
+    });
+
+    // 2000 events inside the 09:10 minute: the 56.25 s leaf is still a full
+    // page, which is a permanent size failure at the floor.
+    const START = Date.parse('2026-12-08T09:10:00.000Z');
+    const fixture = Array.from({ length: 2000 }, (_, index) =>
+      rawLog(
+        `44444444-4444-4444-8444-${String(index).padStart(12, '0')}`,
+        new Date(START + Math.floor((index * 56_000) / 2000)).toISOString()
+      )
+    );
+    const impl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.hostname === 'axiom.test') {
+        const body = JSON.parse(String(init?.body ?? '[]')) as unknown[];
+        return Response.json({ ingested: body.length, failed: 0 });
+      }
+      const start = Date.parse(url.searchParams.get('startDate') ?? '');
+      const end = Date.parse(url.searchParams.get('endDate') ?? '');
+      const offset = Number(url.searchParams.get('offset') ?? '0');
+      const limit = Number(url.searchParams.get('limit') ?? '1000');
+      const inRange = fixture.filter(log => {
+        const at = Date.parse(log.createdAt);
+        return at >= start && at < end;
+      });
+      return Response.json({ auditLogs: inRange.slice(offset, offset + limit) });
+    };
+
+    const result = await runInfisicalAuditExport(
+      testEnv(TOKEN),
+      new Date('2026-12-08T12:10:00.000Z'),
+      impl
+    );
+    expect(result).toMatchObject({ status: 'ok', hours: 2 });
+    const cursor = await registry.readInfisicalAuditCursor();
+    expect(cursor.hourlyGaps).toContain('2026-12-08T09:00:00.000Z');
+    expect(cursor.hourlyThrough).toBe('2026-12-08T11:00:00.000Z');
+    const hourly = await listObjectKeys(INFISICAL_AUDIT_EXPORT_PREFIXES.hourly);
+    expect(hourly.some(key => key.includes('/2026-12-08T10-'))).toBe(true);
+    expect(hourly.some(key => key.includes('/2026-12-08T11-'))).toBe(true);
+    expect(hourly.some(key => key.includes('/2026-12-08T09-'))).toBe(false);
   });
 });

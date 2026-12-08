@@ -84,8 +84,13 @@ step-up and held only by a browser session of the admin console. No static secre
    curl -fsS https://uts-feed.kiloapps.io/.well-known/jwks.json | jq -r '.keys[].kid'
    ```
 
-3. Remove the current key, then the next key if signer storage is exposed. Remove the next key
-   **first** and the current key second, and wait 5 minutes 17 seconds between the two calls.
+3. **Single-key compromise:** remove that one `kid` (current or next). If it was the current key,
+   the signer promotes its published next key and creates a fresh next key; verify the fresh next
+   `kid` appears on the feed before treating the rotation as settled.
+4. **Exposed signer storage:** ALWAYS remove `next` first. Wait 5 minutes 17 seconds and verify
+   the fresh replacement next `kid` is listed at
+   `https://uts-feed.kiloapps.io/.well-known/jwks.json`; only then remove `current` (the second
+   removal signs with the replacement created by the first). Never remove current first.
 
    ```sh
    # Direct UTS call; the guarded Web admin path from PR #14255 makes this call for you.
@@ -359,9 +364,14 @@ revoke the old login only after the app and every Worker read the new value.
 1. Create a replacement login (or reset the password of a new dedicated login) in Supabase. Store
    it directly in Infisical; never in a shell history or the incident record.
 2. Publish the replacement DSN in Infisical EU `/shared/POSTGRES_URL` (and the replica URLs only
-   if their passwords changed), wait ≤10 minutes for the STS bundle, and verify live traffic on
-   the replacement login: `/api/health` is green and Axiom shows no `password authentication
-   failed`.
+   if their passwords changed), wait ≤10 minutes for the STS bundle, and verify on **fresh**
+   connections before disabling anything: `/api/health` is green and a real DB-backed request
+   succeeds, Axiom shows no `password authentication failed`, and the database reports live
+   connections under the replacement login:
+
+   ```sh
+   psql -X -c "select count(*) from pg_stat_activity where usename = '$NEW_LOGIN';"
+   ```
 3. Disable the compromised login before ending its sessions:
 
    ```sh
@@ -374,10 +384,11 @@ revoke the old login only after the app and every Worker read the new value.
    psql -X -c \
      "select pg_terminate_backend(pid) from pg_stat_activity where usename = '$COMPROMISED_LOGIN' and pid <> pg_backend_pid();"
    ```
-5. Verify a reconnect with the old credential now fails (`psql` exits with `28P01` invalid
-   password) and the app still serves on the replacement. Only then revoke the old secret in
-   Infisical. If a Worker holds a pooled connection, redeploy it; a stale instance must not keep
-   serving on the disabled login.
+5. Verify a fresh connection with the old credential fails: a wrong password is SQLSTATE `28P01`
+   (`invalid_password`), while a `NOLOGIN` role fails with `role "$COMPROMISED_LOGIN" is not
+   permitted to log in` (SQLSTATE `28000`); `psql` exits with status 2 in both cases. The app must
+   still serve on the replacement. Only then revoke the old secret in Infisical. If a Worker holds
+   a pooled connection, redeploy it; a stale instance must not keep serving on the disabled login.
 6. If the leak included the read replica, rotate `kilo_lease_replica_admin` from the Supabase SQL
    editor and update its dynamic secret configuration; the replica sweeper picks it up on its next
    run.

@@ -290,10 +290,12 @@ async function ensureDailyPart(
   const digest = await sha256Hex(new TextEncoder().encode(jsonl));
   const key = dailyPartKey(day, label, digest);
   await putJsonl(env, key, jsonl, budget);
-  const progress: { day: string; hours: Record<string, PartEntry> } = cursor.dailyProgress ?? {
-    day: day.toISOString(),
-    hours: {},
-  };
+  const progress: { day: string; hours: Record<string, PartEntry>; gaps: string[] } =
+    cursor.dailyProgress ?? {
+      day: day.toISOString(),
+      hours: {},
+      gaps: [],
+    };
   progress.hours[label] = {
     key,
     digest,
@@ -328,8 +330,9 @@ async function finishDay(
       digest: entry.digest,
       events: entry.events,
     }));
-  if (hours.length !== 24) throw new Error('daily_progress_incomplete');
-  const manifest = JSON.stringify({ day: dayKey(day), hours }, null, 0);
+  const gaps = [...new Set(progress.gaps)].sort();
+  if (hours.length + gaps.length !== 24) throw new Error('daily_progress_incomplete');
+  const manifest = JSON.stringify({ day: dayKey(day), hours, gaps }, null, 0);
   const digest = await sha256Hex(new TextEncoder().encode(manifest));
   const key = manifestKey(day, digest);
   assertDeadline(budget);
@@ -340,6 +343,9 @@ async function finishDay(
     'application/json'
   );
   if (stored === 'existing') await verifyExisting(env, key, manifest, 'json');
+  // A day's failed hours stay durable in the global gap list after its progress
+  // entry is cleared.
+  for (const gap of gaps) cursor.hourlyGaps = addGap(cursor.hourlyGaps, gap);
   cursor.dailyThrough = day.toISOString();
   cursor.dailyProgress = null;
   await getRegistryDOStub(env).writeInfisicalAuditCursor(cursor);
@@ -364,6 +370,28 @@ function logFailure(window: string, from: Date, error: unknown): void {
   console.error(
     JSON.stringify({
       event: 'infisical_audit.export_failed',
+      window,
+      from: from.toISOString(),
+      error: infisicalExportErrorDetail(error),
+    })
+  );
+}
+
+/** A window that can never be exported: size at the floor, or an archive cap. */
+function isPermanentWindowFailure(error: unknown): boolean {
+  return error instanceof InfisicalAuditFetchError && error.stage === 'size';
+}
+
+/** Durable gap list: deduplicated and bounded, newest kept. */
+function addGap(gaps: string[], iso: string): string[] {
+  if (!gaps.includes(iso)) gaps.push(iso);
+  return gaps.length > MAX_DIGEST_HISTORY ? gaps.slice(-MAX_DIGEST_HISTORY) : gaps;
+}
+
+function logGap(window: 'hourly' | 'daily', from: Date, error: unknown): void {
+  console.error(
+    JSON.stringify({
+      event: 'infisical_audit.window_gap',
       window,
       from: from.toISOString(),
       error: infisicalExportErrorDetail(error),
@@ -506,6 +534,17 @@ export async function runInfisicalAuditExport(
       nextHour = windowEnd;
     } catch (error) {
       logFailure('hourly', nextHour, error);
+      if (isPermanentWindowFailure(error)) {
+        // Keep the gap durably and move past this hour: one unexportable window
+        // must not freeze every later hour and day.
+        cursor.hourlyGaps = addGap(cursor.hourlyGaps, nextHour.toISOString());
+        logGap('hourly', nextHour, error);
+        cursor.hourlyThrough = nextHour.toISOString();
+        cursor.hourlyDeferredAttempts = 0;
+        await registry.writeInfisicalAuditCursor(cursor);
+        nextHour = windowEnd;
+        continue;
+      }
       if (isBudget(error)) {
         cursor.hourlyDeferredAttempts += 1;
         await registry.writeInfisicalAuditCursor(cursor);
@@ -546,20 +585,20 @@ export async function runInfisicalAuditExport(
     const dayEnd = addUtcDays(nextDay, 1);
     try {
       if (cursor.dailyProgress === null || cursor.dailyProgress.day !== nextDay.toISOString()) {
-        cursor.dailyProgress = { day: nextDay.toISOString(), hours: {} };
+        cursor.dailyProgress = { day: nextDay.toISOString(), hours: {}, gaps: [] };
         await registry.writeInfisicalAuditCursor(cursor);
       }
       for (let at = nextDay.getTime(); at < dayEnd.getTime(); at += 60 * 60 * 1000) {
-        await ensureDailyPart(
-          env,
-          token,
-          baseUrl,
-          nextDay,
-          new Date(at),
-          cursor,
-          http,
-          dailyBudget
-        );
+        const hour = new Date(at);
+        try {
+          await ensureDailyPart(env, token, baseUrl, nextDay, hour, cursor, http, dailyBudget);
+        } catch (error) {
+          if (!isPermanentWindowFailure(error)) throw error;
+          if (cursor.dailyProgress === null) throw error;
+          cursor.dailyProgress.gaps = addGap(cursor.dailyProgress.gaps, hour.toISOString());
+          logGap('daily', hour, error);
+          await registry.writeInfisicalAuditCursor(cursor);
+        }
       }
       const finished = await finishDay(env, nextDay, cursor, dailyBudget);
       console.log(

@@ -4,6 +4,10 @@ import type { Config } from 'jest';
 
 const config: Config = {
   testEnvironment: 'node',
+  // Watchman is optional for Jest. Disabling it stops Jest from registering a
+  // persistent watch root for every git worktree and leaves the built-in
+  // crawler in charge of file discovery.
+  watchman: false,
   transform: {
     '^.+\\.(t|j)sx?$': [
       '@swc/jest',

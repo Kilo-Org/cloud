@@ -19,6 +19,7 @@ const databaseBackedSuites = [
 /** @type {import('jest').Config} */
 export default {
   testEnvironment: 'node',
+  watchman: false,
   transform: {
     '^.+\\.(t|j)sx?$': [
       '@swc/jest',

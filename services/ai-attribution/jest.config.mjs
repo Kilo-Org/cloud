@@ -3,6 +3,7 @@
 // transpiles the tests without one; `tsgo --noEmit` remains the type check.
 export default {
   testEnvironment: 'node',
+  watchman: false,
   testMatch: ['**/*.test.ts'],
   moduleNameMapper: {
     '^(\\.{1,2}/.*)\\.js$': '$1',

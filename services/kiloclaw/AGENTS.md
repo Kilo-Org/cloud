@@ -165,6 +165,42 @@ The alarm runs for ALL statuses (not just `running`). `destroying` short-circuit
 | `INTERNAL_API_SECRET` | Platform API auth key |
 | `GATEWAY_TOKEN_SECRET` | HMAC secret for per-user gateway tokens |
 
+### Shared core secrets and their exit path
+
+`kiloclaw` holds no STS policy, so these two values arrive as plain `wrangler secret put` copies of
+the core Kilo Cloud secrets. Both are live production readers, so neither can be dropped without a
+cutover. The exact paths:
+
+| Secret | Production readers |
+|---|---|
+| `NEXTAUTH_SECRET` | `authMiddleware` verifies the user's HS256 Kilo JWT, then the account's `api_token_pepper` against Postgres (`src/auth/middleware.ts:23`); `access-gateway` verifies the same family for instance access (`src/routes/access-gateway.ts:335,433`); `buildEnvVars` passes the signer to every Fly machine's env (`src/durable-objects/kiloclaw-instance/config.ts:100,146`); `validateRequiredEnv` refuses to serve without it (`src/index.ts:128`). |
+| `INTERNAL_API_SECRET` | `internalApiMiddleware` compares `x-internal-api-key` on `/api/platform/*` (`src/auth/middleware.ts:120-133`); the controller check-in and scheduled action notices send it to the backend (`src/routes/controller.ts:453`, `src/scheduled/scheduled-action-notices.ts:258,438,449`); inbound callers are `gmail-push`, `kiloclaw-billing` and `kiloclaw-inbound-email`, each of which is granted the same value over STS. |
+
+Cutover, in the order that keeps every caller working:
+
+1. `NEXTAUTH_SECRET` track: add an STS read over the `SecretsBroker` binding (`workload:
+   kiloclaw`, `identity: worker-binding`, `secrets: [NEXTAUTH_SECRET]`, resolving from `/shared`)
+   plus that binding in `wrangler.jsonc` (`props.caller: kiloclaw`), and read the signer through
+   it. That keeps the JWT contract while removing the plain copy from the Worker's own bindings;
+   the value still lives in `/shared` and is rotated once for every legacy verifier.
+   The end state is UTS access tokens (`@kilocode/verify` / `@kilocode/worker-uts-auth`), which
+   removes the signer from `kiloclaw` entirely; `access-gateway` and `authMiddleware` change to the
+   UTS gate in that step.
+2. `INTERNAL_API_SECRET` track: replace the raw `x-internal-api-key` compare with
+   `createInternalServiceReceiver` (STS service tokens, one scope per route family) and move the
+   outbound backend calls to STS service tokens. The three inbound callers already run STS
+   workloads, so they mint the token instead of sending the shared key. Only then does `kiloclaw`
+   stop reading the shared internal key; a plain copy of it is not a de-privileging step, because
+   the value would still be the core secret.
+3. Deploy with both credential families accepted (`INTERNAL_CREDENTIAL_ACCEPT` pinned off in
+   production, as the other receivers do), prove one `/api/platform/*` call per caller and the STS
+   proof route, then remove the plain `wrangler secret put` values and the reads.
+4. `validateRequiredEnv` checks the STS binding instead of the plain variable at that point, and
+   rotating either core value in `/shared` no longer requires touching `kiloclaw`.
+
+Do not delete the plain bindings or the reads before the replacement is live: every path above is a
+production path, and a missing value answers 500 to every user request.
+
 ### Optional
 
 | Variable | Purpose |

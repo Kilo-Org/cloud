@@ -23,6 +23,7 @@ import {
   GITLAB_PROJECT_ACCESS_TOKEN_ENVELOPE_SCHEME,
   buildGitLabPersonalAccessTokenAad,
   buildGitLabProjectAccessTokenAad,
+  readGitLabForgeGrantBinding,
 } from '@kilocode/worker-utils/gitlab-credential';
 import type * as GitLabAdapter from '@/lib/integrations/platforms/gitlab/adapter';
 import {
@@ -3627,7 +3628,8 @@ describe('GitLab encrypted credential persistence', () => {
     expect(integration.suspended_at).toBeNull();
     expect(integration.suspended_by).toBeNull();
     expect(isPlatformIntegrationSuspended(integration)).toBe(false);
-    expect(integration.metadata).not.toHaveProperty('uts_forge_grant');
+    expect(integration.metadata).toHaveProperty('uts_forge_grant', null);
+    expect(readGitLabForgeGrantBinding(integration.metadata)).toBeNull();
   });
 
   it('discards the previous instance cache when the repository list cannot be loaded', async () => {

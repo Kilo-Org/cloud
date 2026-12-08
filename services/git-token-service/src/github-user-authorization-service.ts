@@ -247,7 +247,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
         ? { connected: false, reason: 'not_connected' }
         : 'grant_not_bound';
     }
-    if (grantId === undefined) {
+    if (grantId === undefined && authorization.connection_generation !== null) {
       // STS fallback: the credential is released only while the connection carries no grant
       // binding for its live generation. An enrollment, reconnect or replacement that lands
       // between the Web read and this dispatch closes the fallback here.
@@ -257,10 +257,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
         .where(
           and(
             eq(user_github_forge_grants.authorization_id, authorization.id),
-            eq(
-              user_github_forge_grants.connection_generation,
-              authorization.connection_generation
-            )
+            eq(user_github_forge_grants.connection_generation, authorization.connection_generation)
           )
         )
         .limit(1);

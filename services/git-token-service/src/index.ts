@@ -2215,24 +2215,26 @@ export default {
         target: { integrationId: string; workspaceUuid: string; workspaceSlug: string },
         repository?: { repositoryUuid: string; repositoryFullName: string }
       ) =>
-        (admission.kind === 'uts'
-          ? admission.grantId === null ||
-            !(await isLiveBitbucketCodeReviewGrant(env, {
-              grantId: admission.grantId,
-              organizationId: owner.orgId,
-              kiloUserId: owner.userId,
-              integrationId: target.integrationId,
-              workspaceUuid: target.workspaceUuid,
-              workspaceSlug: target.workspaceSlug,
-              ...(repository === undefined ? {} : { repository }),
-            }))
-          : !(await isUnenrolledBitbucketCodeReviewAllowed(env, {
-              organizationId: owner.orgId,
-              integrationId: target.integrationId,
-              workspaceUuid: target.workspaceUuid,
-              workspaceSlug: target.workspaceSlug,
-              ...(repository === undefined ? {} : { repository }),
-            })))
+        (
+          admission.kind === 'uts'
+            ? admission.grantId === null ||
+              !(await isLiveBitbucketCodeReviewGrant(env, {
+                grantId: admission.grantId,
+                organizationId: owner.orgId,
+                kiloUserId: owner.userId,
+                integrationId: target.integrationId,
+                workspaceUuid: target.workspaceUuid,
+                workspaceSlug: target.workspaceSlug,
+                ...(repository === undefined ? {} : { repository }),
+              }))
+            : !(await isUnenrolledBitbucketCodeReviewAllowed(env, {
+                organizationId: owner.orgId,
+                integrationId: target.integrationId,
+                workspaceUuid: target.workspaceUuid,
+                workspaceSlug: target.workspaceSlug,
+                ...(repository === undefined ? {} : { repository }),
+              }))
+        )
           ? Response.json({ error: 'grant_inactive' }, { status: 403 })
           : null;
 

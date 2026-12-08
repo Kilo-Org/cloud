@@ -6,6 +6,7 @@ import { decryptKeyedEnvelope } from '@kilocode/encryption';
 import {
   GITLAB_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
   buildGitLabOAuthCredentialAad,
+  readGitLabForgeGrantBinding,
 } from '@kilocode/worker-utils/gitlab-credential';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -902,7 +903,8 @@ describe('GitLab OAuth integration writer', () => {
     expect(reconnected.integration_status).toBe('active');
     expect(reconnected.auth_invalid_at).toBeNull();
     expect(reconnected.auth_invalid_reason).toBeNull();
-    expect(reconnected.metadata).not.toHaveProperty('uts_forge_grant');
+    expect(reconnected.metadata).toHaveProperty('uts_forge_grant', null);
+    expect(readGitLabForgeGrantBinding(reconnected.metadata)).toBeNull();
   });
 
   it('keeps a kept project token when the reconnect grants no api scope', async () => {

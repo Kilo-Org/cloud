@@ -122,10 +122,7 @@ async function handleDevTicketRedeem(
  * it for the read-only hints and keeps this raw port for the paths that must read Web's current
  * answer.
  */
-function devAuthority(
-  env: DevEnv,
-  ctx: ExecutionContext
-): Pick<MintOptions, 'ssoAuthority' | 'orgsDirectory'> {
+function devAuthority(env: DevEnv): Pick<MintOptions, 'ssoAuthority' | 'orgsDirectory'> {
   const binding = identityStoreBinding(env);
   if (binding.kind !== 'ready') return {};
   return {
@@ -386,7 +383,7 @@ export async function handleDevRequest(
       serviceTokens: developmentServiceTokens,
       botTokenCallers: developmentServiceTokens,
       stsCallers,
-      ...devAuthority(env, ctx),
+      ...devAuthority(env),
       metadataFetcher: devMetadataFetcher(env) ?? ((url, init) => fetch(url, init)),
       runtimeDelegationCallers: async (authorization, scope) => {
         const bearer = authorization?.match(/^Bearer (\S+)$/)?.[1];

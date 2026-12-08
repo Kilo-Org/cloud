@@ -20,9 +20,7 @@ export function lockOrganizationAuthorityShared(tx: UtsDb, orgId: string) {
 
 export function lockSsoDomain(tx: UtsDb, domain: string, mode: 'shared' | 'exclusive') {
   const lock = mode === 'shared' ? sql`pg_advisory_xact_lock_shared` : sql`pg_advisory_xact_lock`;
-  return tx.execute(
-    sql`select ${lock}(hashtextextended('uts.sso_domain:' || ${domain}::text, 0))`
-  );
+  return tx.execute(sql`select ${lock}(hashtextextended('uts.sso_domain:' || ${domain}::text, 0))`);
 }
 
 type RowLockMode = 'key share' | 'share' | 'no key update' | 'update';

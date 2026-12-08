@@ -562,9 +562,7 @@ it('binds a WorkOS subject to the matching verified domain and connection', asyn
     ).rows
   ).toEqual([{ workos_connection_id: connection, sso_connection_id: null }]);
   await expect(
-    owner.query('select 1 from uts.org_memberships where account_id = $1', [
-      snapshot.app_user_id,
-    ])
+    owner.query('select 1 from uts.org_memberships where account_id = $1', [snapshot.app_user_id])
   ).resolves.toMatchObject({ rowCount: 0 });
   const methods = identityStoreProviderSignIn(
     new IdentityStore(await db.connect('uts_app_a')),

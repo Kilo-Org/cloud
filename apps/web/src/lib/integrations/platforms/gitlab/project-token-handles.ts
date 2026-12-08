@@ -35,47 +35,85 @@ const GitLabUnrevokedProjectTokenIdsSchema = z
   .object({ unrevoked_project_token_ids: z.record(z.string(), z.unknown()).optional() })
   .passthrough();
 
-function readUnrevokedProjectTokenIdRecord(metadata: unknown): Record<string, number[]> {
+const RetainedProjectTokenHandleSchema = z.strictObject({
+  tokenId: z.number().int().positive(),
+  instanceUrl: z.string(),
+});
+
+/** A created token whose compensating revocation failed, with the instance it lives on. */
+export type RetainedProjectTokenHandle = { tokenId: number; instanceUrl: string };
+
+function retainedHandleKey(handle: RetainedProjectTokenHandle): string {
+  return `${handle.tokenId}\u0000${handle.instanceUrl}`;
+}
+
+function readRetainedProjectTokenHandleRecord(
+  metadata: unknown
+): Record<string, RetainedProjectTokenHandle[]> {
   const parsed = GitLabUnrevokedProjectTokenIdsSchema.safeParse(metadata);
   if (!parsed.success) return {};
   const entries = parsed.data.unrevoked_project_token_ids;
   if (typeof entries !== 'object' || entries === null) return {};
-  const record: Record<string, number[]> = {};
-  for (const [projectId, rawIds] of Object.entries(entries)) {
-    if (!/^[1-9][0-9]*$/.test(projectId) || !Array.isArray(rawIds)) continue;
-    const ids = rawIds.filter(
-      (id): id is number => typeof id === 'number' && Number.isSafeInteger(id) && id > 0
-    );
-    if (ids.length > 0) record[projectId] = [...new Set(ids)];
+  const record: Record<string, RetainedProjectTokenHandle[]> = {};
+  for (const [projectId, rawHandles] of Object.entries(entries)) {
+    if (!/^[1-9][0-9]*$/.test(projectId) || !Array.isArray(rawHandles)) continue;
+    const handles: RetainedProjectTokenHandle[] = [];
+    const seen = new Set<string>();
+    for (const raw of rawHandles) {
+      const handle = RetainedProjectTokenHandleSchema.safeParse(raw);
+      if (!handle.success) continue;
+      let instanceUrl: string;
+      try {
+        instanceUrl = normalizeGitLabInstanceUrl(handle.data.instanceUrl);
+      } catch {
+        continue;
+      }
+      const key = `${handle.data.tokenId}\u0000${instanceUrl}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      handles.push({ tokenId: handle.data.tokenId, instanceUrl });
+    }
+    if (handles.length > 0) record[projectId] = handles;
   }
   return record;
 }
 
-/** Token ids whose compensating revocation failed, still live on the provider. */
-export function readUnrevokedProjectTokenIds(metadata: unknown, projectId: string): number[] {
-  return readUnrevokedProjectTokenIdRecord(metadata)[projectId] ?? [];
+/** Token handles whose compensating revocation failed and are still live on the provider. */
+export function readUnrevokedProjectTokenHandles(
+  metadata: unknown,
+  projectId: string
+): RetainedProjectTokenHandle[] {
+  return readRetainedProjectTokenHandleRecord(metadata)[projectId] ?? [];
 }
 
 /**
- * Durably records a created token whose compensating revocation failed. Only the numeric provider
- * id lives in metadata, so a later cleanup can revoke it without a secret.
+ * Durably records a created token whose compensating revocation failed, with the canonical
+ * instance it was minted on. Only the numeric provider id and origin live in metadata.
  */
 export async function retainUnrevokedProjectTokenId(
   integrationId: string,
   projectId: string,
-  tokenId: number
+  tokenId: number,
+  instanceUrl: string
 ): Promise<void> {
   const projectIdStr = requireGitLabProjectId(projectId);
+  const canonicalInstanceUrl = normalizeGitLabInstanceUrl(instanceUrl);
   await db.transaction(async tx => {
     await mutateGitLabMetadataInTransaction(tx, integrationId, current => {
-      const record = readUnrevokedProjectTokenIdRecord(current);
+      const record = readRetainedProjectTokenHandleRecord(current);
       const existing = record[projectIdStr] ?? [];
-      if (existing.includes(tokenId)) return {};
+      if (
+        existing.some(
+          handle => handle.tokenId === tokenId && handle.instanceUrl === canonicalInstanceUrl
+        )
+      ) {
+        return {};
+      }
       return {
         set: {
           unrevoked_project_token_ids: {
             ...record,
-            [projectIdStr]: [...existing, tokenId],
+            [projectIdStr]: [...existing, { tokenId, instanceUrl: canonicalInstanceUrl }],
           },
         },
       };
@@ -217,7 +255,7 @@ export async function listProjectIdsWithStoredTokens(
     }
   }
 
-  for (const projectId of Object.keys(readUnrevokedProjectTokenIdRecord(integration.metadata))) {
+  for (const projectId of Object.keys(readRetainedProjectTokenHandleRecord(integration.metadata))) {
     projectIds.add(projectId);
   }
 
@@ -258,7 +296,7 @@ export function hasStoredProjectTokenHandle(
     storedCredential !== null ||
     readLegacyProjectTokenId(integration.metadata, projectId) !== null ||
     hasLegacyProjectTokenEntry(integration.metadata, projectId) ||
-    readUnrevokedProjectTokenIds(integration.metadata, projectId).length > 0
+    readUnrevokedProjectTokenHandles(integration.metadata, projectId).length > 0
   );
 }
 
@@ -538,34 +576,49 @@ export async function removeStoredProjectAccessToken(
     expectedCredential === undefined
       ? await db.transaction(tx => readGitLabMetadataInTransaction(tx, integration.id))
       : integration.metadata;
-  const unrevokedIds =
+  const storedInstance = readStoredInstanceUrl(effectiveMetadata);
+  if (!storedInstance.ok) {
+    logExceptInTest(
+      '[removeStoredProjectAccessToken] Stored instance unusable; keeping stored project credential',
+      { projectId }
+    );
+    return { outcome: 'retained', retryable: false, reason: 'stored_instance_unusable' };
+  }
+  const retainedHandles =
     expectedCredential === undefined
-      ? readUnrevokedProjectTokenIds(effectiveMetadata, projectIdStr)
+      ? readUnrevokedProjectTokenHandles(effectiveMetadata, projectIdStr)
       : [];
+  // Never send a delete for a handle minted on another instance, and never prune it here: it
+  // stays visible until an operator or the matching instance settles it.
+  const sameInstanceHandles = retainedHandles.filter(
+    handle => handle.instanceUrl === storedInstance.url
+  );
+  const foreignInstanceHandles = retainedHandles.filter(
+    handle => handle.instanceUrl !== storedInstance.url
+  );
   const tokenIds = [
     ...new Set(
       [
         storedCredential?.tokenId,
         readLegacyProjectTokenId(effectiveMetadata, projectIdStr),
-        ...unrevokedIds,
+        ...sameInstanceHandles.map(handle => handle.tokenId),
       ].filter((tokenId): tokenId is number => tokenId !== null && tokenId !== undefined)
     ),
   ];
   if (tokenIds.length === 0) {
+    if (foreignInstanceHandles.length > 0) {
+      logExceptInTest(
+        '[removeStoredProjectAccessToken] Retained handles belong to another instance',
+        { projectId, tokenIds: foreignInstanceHandles.map(handle => handle.tokenId) }
+      );
+      return { outcome: 'retained', retryable: false, reason: 'provider_unconfirmed' };
+    }
     const dropped = await dropUnrevokableProjectTokenEntry(
       integration,
       projectIdStr,
       storedCredential
     );
     return { outcome: dropped ? 'scrubbed' : 'absent' };
-  }
-  const storedInstance = readStoredInstanceUrl(effectiveMetadata);
-  if (!storedInstance.ok) {
-    logExceptInTest(
-      '[removeStoredProjectAccessToken] Stored instance unusable; keeping stored project credential',
-      { projectId, tokenIds }
-    );
-    return { outcome: 'retained', retryable: false, reason: 'stored_instance_unusable' };
   }
 
   try {
@@ -606,13 +659,16 @@ export async function removeStoredProjectAccessToken(
     tokenIds,
   });
 
-  if (unrevokedIds.length > 0) {
-    // Prune only the ids this attempt revoked. An id appended concurrently stays for the next
-    // cleanup instead of being lost with the metadata write.
+  if (sameInstanceHandles.length > 0) {
+    // Prune only the handles this attempt revoked on this instance. A handle appended
+    // concurrently, or one minted on another instance, stays for a later matching cleanup.
+    const revokedKeys = new Set(sameInstanceHandles.map(retainedHandleKey));
     await db.transaction(async tx => {
       await mutateGitLabMetadataInTransaction(tx, integration.id, current => {
-        const record = readUnrevokedProjectTokenIdRecord(current);
-        const remaining = (record[projectIdStr] ?? []).filter(id => !unrevokedIds.includes(id));
+        const record = readRetainedProjectTokenHandleRecord(current);
+        const remaining = (record[projectIdStr] ?? []).filter(
+          handle => !revokedKeys.has(retainedHandleKey(handle))
+        );
         const next = { ...record };
         if (remaining.length === 0) delete next[projectIdStr];
         else next[projectIdStr] = remaining;
@@ -651,6 +707,15 @@ export async function removeStoredProjectAccessToken(
   logExceptInTest('[removeStoredProjectAccessToken] Token removed from metadata', {
     projectId,
   });
+
+  if (foreignInstanceHandles.length > 0) {
+    // The current-instance handles settled, but handles minted on another instance remain stored.
+    logExceptInTest('[removeStoredProjectAccessToken] Foreign-instance handles remain', {
+      projectId,
+      tokenIds: foreignInstanceHandles.map(handle => handle.tokenId),
+    });
+    return { outcome: 'retained', retryable: false, reason: 'provider_unconfirmed' };
+  }
 
   return { outcome: 'removed' };
 }

@@ -466,7 +466,8 @@ describe('GitLabCredentialService workflow grant reads', () => {
 
   function serviceFor(
     parent: Partial<Parameters<typeof parentWith>[0]> = {},
-    markUsed: (fence: GitLabCredentialFence) => Promise<boolean> = async () => true
+    markUsed: (fence: GitLabCredentialFence) => Promise<boolean> = async () => true,
+    expiresOn = '2027-07-13'
   ) {
     const fixture = encryptedProjectTokenFixture();
     const store: GitLabCredentialStore = {
@@ -483,7 +484,7 @@ describe('GitLabCredentialService workflow grant reads', () => {
           authorized_by_user_id: null,
           provider_metadata: {
             providerCredentialId: '9',
-            expiresOn: '2027-07-13',
+            expiresOn,
             authorizedAccountId: '77',
           },
           provider_scopes: null,
@@ -609,6 +610,19 @@ describe('GitLabCredentialService workflow grant reads', () => {
       hasForgeGrantKey: false,
       projectSelected: false,
     });
+    await expect(
+      service.getCredential({ userId: 'user-1' }, project, undefined, {
+        unenrolledFallback: true,
+      })
+    ).resolves.toEqual({ status: 'reconnect_required' });
+  });
+
+  it('refuses an expired project fallback credential', async () => {
+    const service = serviceFor(
+      { forgeGrant: null, hasForgeGrantKey: false, projectSelected: true },
+      async () => true,
+      '2026-01-01'
+    );
     await expect(
       service.getCredential({ userId: 'user-1' }, project, undefined, {
         unenrolledFallback: true,

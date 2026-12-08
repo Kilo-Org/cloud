@@ -216,6 +216,13 @@ export class GitLabCredentialService {
       ) {
         return { status: 'reconnect_required' };
       }
+      if (
+        options.unenrolledFallback === true &&
+        credential.provider_metadata.expiresOn <= new Date().toISOString().slice(0, 10)
+      ) {
+        // Direct fallback reads must never release an already-expired credential.
+        return { status: 'reconnect_required' };
+      }
       const source = grant?.projects[selector.projectId];
       if (
         source &&

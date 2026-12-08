@@ -1248,19 +1248,26 @@ async function provisionGitLabProjectAccessToken(
       // Don't try to rotate - fall through to create new token below
     } else if (unenrolledFence !== undefined) {
       // The stored token is already expired. The fallback must never release it, not even when a
-      // probe is inconclusive, and must never rotate it destructively: drop the local row and
-      // create a fenced replacement below.
+      // probe is inconclusive, and must never rotate it destructively. Settle it through the
+      // replacement path so a distinct legacy project token is revoked too, then create a fenced
+      // replacement below.
       logExceptInTest('[getOrCreateProjectAccessToken] Expired fallback token replaced', {
         projectId,
         tokenId: storedCredential.tokenId,
         expiresAt: storedCredential.expiresAt,
       });
       assertLeaseOwned?.();
-      await deleteStoredProjectCredential({
-        integrationId: integration.id,
-        projectId: projectIdStr,
-        credential: storedCredential,
+      const userToken = await getValidGitLabToken(integration, actor);
+      const removal = await settleReplacedProjectCredential(integration, projectIdStr, {
+        userToken,
+        expectedCredential: storedCredential,
       });
+      if (removal.outcome === 'retained') {
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message: describeProjectTokenReplacementBlocker(removal.reason),
+        });
+      }
       createPrecondition = 'absent';
       storedCredential = null;
     } else {
@@ -1436,7 +1443,12 @@ async function provisionGitLabProjectAccessToken(
         );
         // Keep the live orphan reachable for the next cleanup without touching the credential row.
         try {
-          await retainUnrevokedProjectTokenId(integration.id, projectIdStr, newToken.id);
+          await retainUnrevokedProjectTokenId(
+            integration.id,
+            projectIdStr,
+            newToken.id,
+            instanceUrl
+          );
         } catch (retainError) {
           logExceptInTest(
             '[getOrCreateProjectAccessToken] Failed to retain an unrevoked orphaned token',

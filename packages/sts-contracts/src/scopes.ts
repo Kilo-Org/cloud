@@ -1188,6 +1188,9 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD.scope,
     ],
   },
+  // STS's own internal secret-CRUD routes (`secret-crud.ts`); only the `web` workload's
+  // production grant may mint it, and STS verifies the token on those routes itself.
+  sts: { scopes: ['sts:secret-crud'] },
 };
 
 /** Whether `scope` is registered under `audience`. Inherited object keys never match. */

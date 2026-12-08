@@ -153,6 +153,7 @@ environmentGrants:
       - git-token-service
       - github-egress-rest
       - github-egress-git
+      - sts
     scopes:
       - byok-kms:envelope.create
       - byok-kms:envelope.decrypt
@@ -231,6 +232,9 @@ environmentGrants:
       - git-token-service:bitbucket.webhooks.delete
       - github-egress-rest:web
       - github-egress-git:web
+      # Self-serve secret CRUD (Step 14): `/admin/secrets` calls STS's internal secret-crud
+      # routes with this scope alone; STS verifies the token and the staff actor metadata.
+      - sts:secret-crud
     dynamic:
       - grant: github-app-token
         installation: kilo-maintainer

@@ -2868,6 +2868,50 @@ unchecked.
    read that run's `Notify Slack` step and log first. Fix the webhook or the receipt chain only
    when they show no delivery.
 
+## Self-serve secret CRUD (Step 14)
+
+The web app's `/admin/secrets` page is a thin BFF over STS's internal secret-CRUD routes
+(`POST /v1/internal/secret-crud/*`, contracts in `@kilocode/sts-contracts` `secret-crud.ts`).
+STS is the only side that talks to Infisical EU and the only side that decides identity:
+
+- Every route requires two credentials: the scoped `web` STS service token (audience `sts`,
+  scope `sts:secret-crud`, granted only to production `web` in `policy/web.yaml`) and the staff
+  member's own UTS access token in `X-Uts-Staff-Authorization` (same audience/scope, minted by
+  the BFF from the live staff browser session, five minutes, session-bound), verified here
+  against the UTS key set (`src/secret-crud/staff-token.ts`). A compromised web app therefore
+  cannot forge a staff identity or an approval.
+- The production approval ledger lives in `SecretCrudDO` (one EU object per environment), not
+  in App Postgres, where the web app holds full DML. A request moves
+  `pending_approvals` → `approved_awaiting_write` → `executed` (or `expired`/`rejected`/
+  `failed`). Every production Create/Update/Delete needs two distinct super-admin approvals:
+  neither approver may be the requester, each approver's UTS subject must sit on
+  `SECRET_CRUD_SUPER_ADMINS`, and their token must carry a passkey `amr` with `auth_time`
+  at most 10 minutes old.
+- The second approval opens a single-use blind-write slot of 15 minutes, bound to the
+  requester; only the slot token's SHA-256 is stored. The requester pastes the value once in
+  the admin page; it transits the BFF in memory, is written to Infisical here, and only its
+  blind SHA-256 fingerprint and the new Infisical version are kept. There is no production
+  value-read route anywhere. A delete executes only after re-verifying zero references in the
+  live compiled production policies and Infisical `${...}` values, plus a server-side Axiom
+  query proving zero deliveries of the key in 720 h (`AXIOM_QUERY_TOKEN`; absent or unreachable
+  fails deletes closed). Create/Update re-checks that the key is declared in the effective
+  production policy of the folder's canonical owner (`/workloads/<w>`, `/shared`, `/ci/<w>`)
+  and compares the candidate's blind hash against `/shared` in memory
+  (`duplicate_of_shared` unless acknowledged). `/ci/minting` is hard-blocked in code on every
+  route, on top of the Infisical role's own deny.
+- The isolated `dev` Infisical environment (slug `dev`, no link to `production`) gets 1-click
+  CRUD plus reveal for any verified staff UTS token, with no approval step; the admin page
+  exports `.env.local` keys from it.
+- All Infisical work uses the dedicated CRUD machine identity `CRUD_MANAGER_IDENTITY_ID`
+  (login subject `sts:<environment>:crud`). While it is empty every route answers
+  `503 not_configured`, so deploying ahead of provisioning is safe. Provisioning checklist:
+  create the Infisical machine identity with JWT Auth against the manager key set (as the
+  refresher's, subject `sts:production:crud`), grant its role read/create/update/delete on
+  `/workloads`, `/shared` and `/ci` in both `production` and `dev` with an explicit inverted
+  deny on `/ci/minting` and everything below it, set `CRUD_MANAGER_IDENTITY_ID`,
+  `SECRET_CRUD_SUPER_ADMINS` (comma list of UTS subjects) and the `AXIOM_QUERY_TOKEN` secret
+  in `wrangler.jsonc`, deploy, then verify a dev write and a rejected `/ci/minting` request.
+
 ## Infisical setup, per environment
 
 **Machine identity with JWT Auth** (https://infisical.com/docs/documentation/platform/identities/jwt-auth;

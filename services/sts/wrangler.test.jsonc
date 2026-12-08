@@ -46,6 +46,7 @@
       { "name": "STS_DEPLOY_TOKEN_DO", "class_name": "DeployTokenDO" },
       { "name": "STS_GITHUB_APP_TOKEN_DO", "class_name": "GithubAppTokenDO" },
       { "name": "STS_DB_MIGRATION_LEASE_DO", "class_name": "DbMigrationLeaseDO" },
+      { "name": "STS_SECRET_CRUD_DO", "class_name": "SecretCrudDO" },
     ],
   },
   "migrations": [
@@ -56,5 +57,6 @@
     { "tag": "v5", "new_sqlite_classes": ["TokenKeySetDO"] },
     { "tag": "v6", "new_sqlite_classes": ["GithubAppTokenDO"] },
     { "tag": "v7", "new_sqlite_classes": ["DbMigrationLeaseDO"] },
+    { "tag": "v8", "new_sqlite_classes": ["SecretCrudDO"] },
   ],
 }

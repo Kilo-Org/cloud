@@ -1193,6 +1193,13 @@ export const AdminActionAuditAction = z.enum([
   'user.invoices.view',
   'code_review.export_data.view',
   'user_deletion.substack_credential.view',
+  'secret_change.requested',
+  'secret_change.approved',
+  'secret_change.rejected',
+  'secret_change.executed',
+  'secret_crud.dev_write',
+  'secret_crud.dev_delete',
+  'secret_crud.dev_reveal',
 ]);
 
 export type AdminActionAuditAction = z.infer<typeof AdminActionAuditAction>;

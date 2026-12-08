@@ -1,0 +1,403 @@
+'use client';
+
+import { useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { toast } from 'sonner';
+import AdminPage from '@/app/admin/components/AdminPage';
+import { BreadcrumbItem, BreadcrumbPage } from '@/components/ui/breadcrumb';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { useTRPC } from '@/lib/trpc/utils';
+
+type EnvTab = 'dev' | 'production';
+
+const REASON_CODES = [
+  'new_integration',
+  'key_rotation',
+  'incident_remediation',
+  'decommission',
+  'config_fix',
+] as const;
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : 'Request failed';
+}
+
+export default function AdminSecretsPage() {
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  const [tab, setTab] = useState<EnvTab>('dev');
+
+  const invalidateAll = () => {
+    void queryClient.invalidateQueries({ queryKey: trpc.admin.secrets.devList.queryKey() });
+    void queryClient.invalidateQueries({ queryKey: trpc.admin.secrets.prodList.queryKey() });
+    void queryClient.invalidateQueries({ queryKey: trpc.admin.secrets.listRequests.queryKey() });
+  };
+
+  return (
+    <AdminPage
+      breadcrumbs={
+        <BreadcrumbItem>
+          <BreadcrumbPage>Secrets</BreadcrumbPage>
+        </BreadcrumbItem>
+      }
+    >
+      <div className="flex w-full flex-col gap-y-4">
+        <h2 className="text-2xl font-bold">Secrets</h2>
+        <div
+          className={
+            tab === 'dev'
+              ? 'rounded-md border border-green-600 bg-green-50 px-4 py-3 text-green-900'
+              : 'rounded-md border border-red-600 bg-red-50 px-4 py-3 text-red-900'
+          }
+          role="alert"
+        >
+          <strong>{tab === 'dev' ? 'DEV' : 'PRODUCTION'}</strong>{' '}
+          {tab === 'dev'
+            ? '— isolated dev environment. Self-serve CRUD is immediate and never touches production.'
+            : '— metadata only. Every change needs 2 distinct super-admin approvals; values are blind-written and can never be read here.'}
+        </div>
+        <div className="flex gap-2">
+          <Button
+            variant={tab === 'dev' ? 'default' : 'outline'}
+            onClick={() => setTab('dev')}
+            className={tab === 'dev' ? 'bg-green-700 hover:bg-green-800' : ''}
+          >
+            DEV
+          </Button>
+          <Button
+            variant={tab === 'production' ? 'default' : 'outline'}
+            onClick={() => setTab('production')}
+            className={tab === 'production' ? 'bg-red-700 hover:bg-red-800' : ''}
+          >
+            PRODUCTION
+          </Button>
+        </div>
+        {tab === 'dev' ? <DevTab onChanged={invalidateAll} /> : <ProdTab onChanged={invalidateAll} />}
+      </div>
+    </AdminPage>
+  );
+}
+
+function DevTab({ onChanged }: { onChanged: () => void }) {
+  const trpc = useTRPC();
+  const [folder, setFolder] = useState('/workloads/web');
+  const [key, setKey] = useState('');
+  const [value, setValue] = useState('');
+  const [revealed, setRevealed] = useState<string | null>(null);
+
+  const list = useQuery(trpc.admin.secrets.devList.queryOptions());
+  const write = useMutation(
+    trpc.admin.secrets.devWrite.mutationOptions({
+      onSuccess: () => {
+        toast.success('Dev secret written');
+        setValue('');
+        onChanged();
+      },
+      onError: error => toast.error(errorMessage(error)),
+    })
+  );
+  const remove = useMutation(
+    trpc.admin.secrets.devDelete.mutationOptions({
+      onSuccess: () => {
+        toast.success('Dev secret deleted');
+        onChanged();
+      },
+      onError: error => toast.error(errorMessage(error)),
+    })
+  );
+  const read = useMutation(
+    trpc.admin.secrets.devRead.mutationOptions({
+      onSuccess: data => setRevealed(data.value),
+      onError: error => toast.error(errorMessage(error)),
+    })
+  );
+
+  const secrets = list.data?.secrets ?? [];
+  const envSnippet = secrets.map(secret => `${secret.key}=`).join('\n');
+
+  return (
+    <div className="flex flex-col gap-4">
+      <form
+        className="grid grid-cols-1 gap-2 md:grid-cols-4"
+        onSubmit={event => {
+          event.preventDefault();
+          const exists = secrets.some(s => s.folder === folder && s.key === key);
+          write.mutate({ folder, key, value, operation: exists ? 'update' : 'create' });
+        }}
+      >
+        <Input value={folder} onChange={e => setFolder(e.target.value)} placeholder="/workloads/web" aria-label="Folder" />
+        <Input value={key} onChange={e => setKey(e.target.value)} placeholder="MY_SECRET" aria-label="Key" />
+        <Input
+          value={value}
+          onChange={e => setValue(e.target.value)}
+          placeholder="Value"
+          type="password"
+          autoComplete="off"
+          aria-label="Value"
+        />
+        <Button type="submit" disabled={write.isPending || key === '' || value === ''}>
+          Create / update
+        </Button>
+      </form>
+
+      {list.isLoading ? <p>Loading dev secrets…</p> : null}
+      {list.isError ? <p className="text-red-700">Failed to load: {errorMessage(list.error)}</p> : null}
+      {!list.isLoading && secrets.length === 0 ? <p>No dev secrets yet.</p> : null}
+      {secrets.length > 0 ? (
+        <table className="w-full text-left text-sm">
+          <thead>
+            <tr>
+              <th>Folder</th>
+              <th>Key</th>
+              <th>Version</th>
+              <th>Updated</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {secrets.map(secret => (
+              <tr key={`${secret.folder}/${secret.key}`} className="border-t">
+                <td>{secret.folder}</td>
+                <td className="font-mono">{secret.key}</td>
+                <td>{secret.version}</td>
+                <td>{secret.updatedAt ?? '—'}</td>
+                <td className="flex gap-2 py-1">
+                  <Button size="sm" variant="outline" onClick={() => read.mutate({ folder: secret.folder, key: secret.key })}>
+                    Reveal
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="destructive"
+                    onClick={() => remove.mutate({ folder: secret.folder, key: secret.key })}
+                  >
+                    Delete
+                  </Button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : null}
+      {revealed !== null ? (
+        <div className="rounded-md border p-3">
+          <p className="font-mono break-all">{revealed}</p>
+          <Button size="sm" variant="outline" onClick={() => setRevealed(null)}>
+            Hide
+          </Button>
+        </div>
+      ) : null}
+      {secrets.length > 0 ? (
+        <div>
+          <h3 className="font-semibold">.env.local export (dev only)</h3>
+          <pre className="rounded-md border p-3 font-mono text-xs whitespace-pre-wrap">{envSnippet}</pre>
+          <p className="text-xs">Keys only above; reveal a value to copy it into your local file.</p>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function ProdTab({ onChanged }: { onChanged: () => void }) {
+  const trpc = useTRPC();
+  const [folder, setFolder] = useState('/workloads/web');
+  const [key, setKey] = useState('');
+  const [operation, setOperation] = useState<'create' | 'update' | 'delete'>('create');
+  const [reasonCode, setReasonCode] = useState<(typeof REASON_CODES)[number]>('new_integration');
+  const [ticketRef, setTicketRef] = useState('');
+  const [slotToken, setSlotToken] = useState<string | null>(null);
+  const [slotRequestId, setSlotRequestId] = useState<string | null>(null);
+  const [blindValue, setBlindValue] = useState('');
+  const [ackDuplicate, setAckDuplicate] = useState(false);
+
+  const list = useQuery(trpc.admin.secrets.prodList.queryOptions());
+  const requests = useQuery(trpc.admin.secrets.listRequests.queryOptions());
+  const onDone = (message: string) => ({
+    onSuccess: () => {
+      toast.success(message);
+      onChanged();
+    },
+    onError: (error: Error) => toast.error(errorMessage(error)),
+  });
+  const submit = useMutation(trpc.admin.secrets.submitRequest.mutationOptions(onDone('Request submitted (0/2 approvals)')));
+  const approve = useMutation(trpc.admin.secrets.approve.mutationOptions(onDone('Approval recorded')));
+  const reject = useMutation(trpc.admin.secrets.reject.mutationOptions(onDone('Request rejected')));
+  const executeDelete = useMutation(trpc.admin.secrets.executeDelete.mutationOptions(onDone('Delete executed')));
+  const openSlot = useMutation(
+    trpc.admin.secrets.openSlot.mutationOptions({
+      onSuccess: (data, variables) => {
+        setSlotToken(data.slotToken);
+        setSlotRequestId(variables.requestId);
+      },
+      onError: error => toast.error(errorMessage(error)),
+    })
+  );
+  const executeWrite = useMutation(
+    trpc.admin.secrets.executeWrite.mutationOptions({
+      onSuccess: () => {
+        toast.success('Blind write executed');
+        setBlindValue('');
+        setSlotToken(null);
+        setSlotRequestId(null);
+        onChanged();
+      },
+      onError: error => toast.error(errorMessage(error)),
+    })
+  );
+
+  const secrets = list.data?.secrets ?? [];
+  const allRequests = requests.data?.requests ?? [];
+  const pending = allRequests.filter(
+    r => r.status === 'pending_approvals' || r.status === 'approved_awaiting_write'
+  );
+  const history = allRequests.filter(
+    r => r.status !== 'pending_approvals' && r.status !== 'approved_awaiting_write'
+  );
+
+  return (
+    <div className="flex flex-col gap-6">
+      <section>
+        <h3 className="font-semibold">Production inventory (metadata only — no reveal)</h3>
+        {list.isLoading ? <p>Loading production metadata…</p> : null}
+        {list.isError ? <p className="text-red-700">Failed to load: {errorMessage(list.error)}</p> : null}
+        {secrets.length > 0 ? (
+          <table className="w-full text-left text-sm">
+            <thead>
+              <tr>
+                <th>Folder</th>
+                <th>Key</th>
+                <th>Version</th>
+                <th>Updated</th>
+              </tr>
+            </thead>
+            <tbody>
+              {secrets.map(secret => (
+                <tr key={`${secret.folder}/${secret.key}`} className="border-t">
+                  <td>{secret.folder}</td>
+                  <td className="font-mono">{secret.key}</td>
+                  <td>{secret.version}</td>
+                  <td>{secret.updatedAt ?? '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ) : null}
+      </section>
+
+      <section>
+        <h3 className="font-semibold">Request a production change</h3>
+        <form
+          className="grid grid-cols-1 gap-2 md:grid-cols-3"
+          onSubmit={event => {
+            event.preventDefault();
+            submit.mutate({ folder, key, operation, reasonCode, ticketRef });
+          }}
+        >
+          <Input value={folder} onChange={e => setFolder(e.target.value)} aria-label="Folder" placeholder="/workloads/web" />
+          <Input value={key} onChange={e => setKey(e.target.value)} aria-label="Key" placeholder="MY_SECRET" />
+          <select value={operation} onChange={e => setOperation(e.target.value as typeof operation)} aria-label="Operation" className="rounded-md border px-2 py-2">
+            <option value="create">Create</option>
+            <option value="update">Update</option>
+            <option value="delete">Delete</option>
+          </select>
+          <select value={reasonCode} onChange={e => setReasonCode(e.target.value as typeof reasonCode)} aria-label="Reason code" className="rounded-md border px-2 py-2">
+            {REASON_CODES.map(code => (
+              <option key={code} value={code}>
+                {code}
+              </option>
+            ))}
+          </select>
+          <Input value={ticketRef} onChange={e => setTicketRef(e.target.value)} aria-label="Ticket or PR reference" placeholder="PR#1234" />
+          <Button type="submit" disabled={submit.isPending || key === '' || ticketRef === ''}>
+            Submit for 2 super-admin approvals
+          </Button>
+        </form>
+      </section>
+
+      <section>
+        <h3 className="font-semibold">Pending approvals</h3>
+        {pending.length === 0 ? <p>No pending requests.</p> : null}
+        {pending.map(request => (
+          <div key={request.id} className="flex flex-wrap items-center gap-2 border-t py-2 text-sm">
+            <span className="font-mono">
+              {request.operation} {request.folder}/{request.key}
+            </span>
+            <span>
+              {request.approvals}/2 approvals · {request.status}
+              {request.slotExpiresAt ? ` · slot until ${request.slotExpiresAt}` : ''}
+            </span>
+            <span className="text-xs">
+              {request.reasonCode} · {request.ticketRef}
+            </span>
+            {request.status === 'pending_approvals' ? (
+              <>
+                <Button size="sm" onClick={() => approve.mutate({ requestId: request.id })}>
+                  Approve (super-admin)
+                </Button>
+                <Button size="sm" variant="destructive" onClick={() => reject.mutate({ requestId: request.id })}>
+                  Reject
+                </Button>
+              </>
+            ) : null}
+            {request.status === 'approved_awaiting_write' && request.operation !== 'delete' ? (
+              <Button size="sm" onClick={() => openSlot.mutate({ requestId: request.id })}>
+                Open 15-min blind-write slot
+              </Button>
+            ) : null}
+            {request.status === 'approved_awaiting_write' && request.operation === 'delete' ? (
+              <Button size="sm" variant="destructive" onClick={() => executeDelete.mutate({ requestId: request.id })}>
+                Execute delete
+              </Button>
+            ) : null}
+          </div>
+        ))}
+        {slotToken !== null && slotRequestId !== null ? (
+          <form
+            className="flex flex-col gap-2 rounded-md border border-red-600 p-3"
+            onSubmit={event => {
+              event.preventDefault();
+              executeWrite.mutate({
+                requestId: slotRequestId,
+                slotToken,
+                value: blindValue,
+                acknowledgeDuplicateOfShared: ackDuplicate,
+              });
+            }}
+          >
+            <strong>Blind write — value is sent once to STS and never stored or shown again.</strong>
+            <Input
+              value={blindValue}
+              onChange={e => setBlindValue(e.target.value)}
+              type="password"
+              autoComplete="off"
+              placeholder="Paste the secret value"
+              aria-label="Secret value"
+            />
+            <label className="flex gap-2 text-sm">
+              <input type="checkbox" checked={ackDuplicate} onChange={e => setAckDuplicate(e.target.checked)} />
+              Proceed even if a /shared secret already holds the same value
+            </label>
+            <Button type="submit" disabled={blindValue === '' || executeWrite.isPending}>
+              Submit blind write (single use)
+            </Button>
+          </form>
+        ) : null}
+      </section>
+
+      <section>
+        <h3 className="font-semibold">Audit history</h3>
+        {history.length === 0 ? <p>No completed requests yet.</p> : null}
+        {history.map(request => (
+          <div key={request.id} className="border-t py-1 text-sm">
+            <span className="font-mono">
+              {request.operation} {request.folder}/{request.key}
+            </span>{' '}
+            · {request.status} · {request.reasonCode} · {request.ticketRef}
+            {request.infisicalVersion !== null ? ` · v${request.infisicalVersion}` : ''}
+            {request.failureCode !== null ? ` · ${request.failureCode}` : ''}
+          </div>
+        ))}
+      </section>
+    </div>
+  );
+}

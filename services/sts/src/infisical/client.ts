@@ -24,6 +24,7 @@ const SecretSchema = z.object({
   type: z.string(),
   secretPath: z.string().optional(),
   secretValueHidden: z.boolean(),
+  updatedAt: z.string().optional(),
 });
 
 const ListResponseSchema = z.object({ secrets: z.array(SecretSchema) });
@@ -37,12 +38,24 @@ export type ManagerEntry = {
   id: string;
   version: number;
   value: string;
+  updatedAt?: string | null;
 };
 
 export type FolderRead =
   | { status: 'fresh'; entries: ManagerEntry[]; hidden: number; etag: string | null }
   | { status: 'not_modified' }
   | { status: 'unreachable'; detail: string; retryAfterMs: number | null };
+
+/** Outcome of one secret-CRUD write or delete; values never ride along. */
+export type CrudWriteResult =
+  | { status: 'ok'; version: number }
+  | { status: 'conflict' }
+  | { status: 'not_found' }
+  | { status: 'unreachable'; detail: string };
+
+const CrudWriteResponseSchema = z.looseObject({
+  secret: z.looseObject({ version: z.number().int().nonnegative() }).optional(),
+});
 
 /** Tokens are reused until this long before they expire (design 4.2: they live 10 minutes). */
 const TOKEN_EXPIRY_MARGIN_MS = 60_000;
@@ -185,15 +198,94 @@ export class InfisicalClient {
     return { status: 'ok', value: entry.value };
   }
 
+  /**
+   * Reads every CRUD root (`/workloads`, `/shared`, `/ci`) of one environment for secret CRUD.
+   * `/ci/minting` entries are dropped by `performRead` as on every non-minting read.
+   */
+  async readAllForCrud(environmentSlug: string): Promise<FolderRead> {
+    try {
+      const entries: ManagerEntry[] = [];
+      let hidden = 0;
+      for (const root of ['/workloads', '/shared', '/ci'] as const) {
+        const read = await this.performRead(root, true, null, environmentSlug);
+        if (read.status !== 'fresh') {
+          return { status: 'unreachable', detail: 'manager answered 304', retryAfterMs: null };
+        }
+        entries.push(...read.entries);
+        hidden += read.hidden;
+      }
+      return { status: 'fresh', entries, hidden, etag: null };
+    } catch (error) {
+      if (error instanceof ManagerUnreachableError) {
+        return { status: 'unreachable', detail: error.detail, retryAfterMs: error.retryAfterMs };
+      }
+      throw error;
+    }
+  }
+
+  /** Creates (`POST`) or updates (`PATCH`) one secret; the value is never returned or logged. */
+  async writeSecretForCrud(params: {
+    environmentSlug: string;
+    folder: string;
+    key: string;
+    value: string;
+    operation: 'create' | 'update';
+  }): Promise<CrudWriteResult> {
+    return this.crudMutation(params.operation === 'create' ? 'POST' : 'PATCH', params);
+  }
+
+  async deleteSecretForCrud(params: {
+    environmentSlug: string;
+    folder: string;
+    key: string;
+  }): Promise<CrudWriteResult> {
+    return this.crudMutation('DELETE', params);
+  }
+
+  private async crudMutation(
+    method: 'POST' | 'PATCH' | 'DELETE',
+    params: { environmentSlug: string; folder: string; key: string; value?: string }
+  ): Promise<CrudWriteResult> {
+    try {
+      const token = await this.login();
+      const response = await managerFetch(
+        `${this.config.baseUrl}/api/v4/secrets/${encodeURIComponent(params.key)}`,
+        {
+          method,
+          headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+          body: JSON.stringify({
+            projectId: this.config.projectId,
+            environment: params.environmentSlug,
+            secretPath: params.folder,
+            type: 'shared',
+            ...(params.value === undefined ? {} : { secretValue: params.value }),
+          }),
+        }
+      );
+      if (response.status === 401 || response.status === 403) this.token = null;
+      if (response.status === 404) return { status: 'not_found' };
+      if (response.status === 409) return { status: 'conflict' };
+      if (!response.ok) throw unreachableFor(response, 'crud write');
+      const parsed = CrudWriteResponseSchema.safeParse(await response.json().catch(() => ({})));
+      return { status: 'ok', version: parsed.success ? (parsed.data.secret?.version ?? 0) : 0 };
+    } catch (error) {
+      if (error instanceof ManagerUnreachableError) {
+        return { status: 'unreachable', detail: error.detail };
+      }
+      throw error;
+    }
+  }
+
   private async performRead(
     folder: string,
     recursive: boolean,
-    ifNoneMatch: string | null
+    ifNoneMatch: string | null,
+    environmentSlug: string = this.config.environmentSlug
   ): Promise<FolderRead> {
     const token = await this.login();
     const url = new URL(`${this.config.baseUrl}/api/v4/secrets`);
     url.searchParams.set('projectId', this.config.projectId);
-    url.searchParams.set('environment', this.config.environmentSlug);
+    url.searchParams.set('environment', environmentSlug);
     url.searchParams.set('secretPath', folder);
     url.searchParams.set('recursive', String(recursive));
     url.searchParams.set('expandSecretReferences', 'false');
@@ -241,6 +333,7 @@ export class InfisicalClient {
         id: secret.id,
         version: secret.version,
         value: secret.secretValue,
+        updatedAt: secret.updatedAt ?? null,
       });
     }
     return { status: 'fresh', entries, hidden, etag: response.headers.get('etag') };

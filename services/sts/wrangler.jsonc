@@ -58,6 +58,9 @@
     "MANAGER_IDENTITY_ID": "c531ad9b-eec9-4f93-b173-e14d3d94f6ef",
     // The identity that reads /ci/minting (README "Cloudflare deploy tokens").
     "MINTING_MANAGER_IDENTITY_ID": "8b68c33e-49fe-4588-9fe8-9c4242337b42",
+    // Self-serve secret CRUD identity + approver allowlist (Step 14); empty = routes answer not_configured / nobody approves.
+    "CRUD_MANAGER_IDENTITY_ID": "",
+    "SECRET_CRUD_SUPER_ADMINS": "",
     // Durable Objects hold secret material, so production and staging pin them to the EU.
     "DO_JURISDICTION": "eu",
     // Emergency removal of a service-token signing key: comma list of kids (README runbook).
@@ -93,6 +96,7 @@
       { "name": "STS_DEPLOY_TOKEN_DO", "class_name": "DeployTokenDO" },
       { "name": "STS_GITHUB_APP_TOKEN_DO", "class_name": "GithubAppTokenDO" },
       { "name": "STS_DB_MIGRATION_LEASE_DO", "class_name": "DbMigrationLeaseDO" },
+      { "name": "STS_SECRET_CRUD_DO", "class_name": "SecretCrudDO" },
     ],
   },
   "migrations": [
@@ -105,6 +109,7 @@
     { "tag": "v7", "new_sqlite_classes": ["GithubAppTokenDO"] },
     { "tag": "v8", "new_sqlite_classes": ["DbMigrationLeaseDO"] },
     { "tag": "v9", "deleted_classes": ["LeaseDO"] },
+    { "tag": "v10", "new_sqlite_classes": ["SecretCrudDO"] },
   ],
   "env": {
     "staging": {
@@ -129,6 +134,9 @@
         "MANAGER_IDENTITY_ID": "5bb6ddef-1c61-4bb2-ba3f-8af511fed4f4",
         // The identity that reads /ci/minting (README "Cloudflare deploy tokens").
         "MINTING_MANAGER_IDENTITY_ID": "bf38ee5d-6a46-4f64-8536-f40dbbe126b6",
+        // Self-serve secret CRUD identity + approver allowlist (Step 14); empty = routes answer not_configured / nobody approves.
+        "CRUD_MANAGER_IDENTITY_ID": "",
+        "SECRET_CRUD_SUPER_ADMINS": "",
         "DO_JURISDICTION": "eu",
         "TOKEN_SIGNING_KIDS_REVOKED": "",
         "GITHUB_APP_RELAY_URL": "",
@@ -159,6 +167,7 @@
           { "name": "STS_DEPLOY_TOKEN_DO", "class_name": "DeployTokenDO" },
           { "name": "STS_GITHUB_APP_TOKEN_DO", "class_name": "GithubAppTokenDO" },
           { "name": "STS_DB_MIGRATION_LEASE_DO", "class_name": "DbMigrationLeaseDO" },
+          { "name": "STS_SECRET_CRUD_DO", "class_name": "SecretCrudDO" },
         ],
       },
     },
@@ -180,6 +189,9 @@
         "MANAGER_IDENTITY_ID": "sts-local",
         // A local-only placeholder: local mints nothing, so this login is never used.
         "MINTING_MANAGER_IDENTITY_ID": "sts-local-minting",
+        // Self-serve secret CRUD identity + approver allowlist (Step 14); empty = routes answer not_configured / nobody approves.
+        "CRUD_MANAGER_IDENTITY_ID": "",
+        "SECRET_CRUD_SUPER_ADMINS": "",
         // workerd enforces no data residency, so local development keeps objects unscoped.
         "DO_JURISDICTION": "none",
         "TOKEN_SIGNING_KIDS_REVOKED": "",
@@ -201,6 +213,7 @@
           { "name": "STS_DEPLOY_TOKEN_DO", "class_name": "DeployTokenDO" },
           { "name": "STS_GITHUB_APP_TOKEN_DO", "class_name": "GithubAppTokenDO" },
           { "name": "STS_DB_MIGRATION_LEASE_DO", "class_name": "DbMigrationLeaseDO" },
+          { "name": "STS_SECRET_CRUD_DO", "class_name": "SecretCrudDO" },
         ],
       },
     },

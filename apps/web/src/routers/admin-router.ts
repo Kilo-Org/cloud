@@ -102,6 +102,7 @@ import { adminMaintenanceRouter } from '@/routers/admin/maintenance-router';
 import { adminActionAuditLogsRouter } from '@/routers/admin/admin-action-audit-logs-router';
 import { adminShellSecurityContentRouter } from '@/routers/admin/shell-security-content-router';
 import { adminWebhookTriggersRouter } from '@/routers/admin-webhook-triggers-router';
+import { adminSecretsRouter } from '@/routers/admin-secrets-router';
 import { adminAlertingRouter } from '@/routers/admin-alerting-router';
 import { adminBotRequestsRouter } from '@/routers/admin-bot-requests-router';
 import { adminModelTrafficRouter } from '@/routers/admin/model-traffic-router';
@@ -695,6 +696,7 @@ export const adminRouter = createTRPCRouter({
   utsAccount: adminUtsAccountRouter,
   impactReferrals: adminImpactReferralsRouter,
   webhookTriggers: adminWebhookTriggersRouter,
+  secrets: adminSecretsRouter,
   github: createTRPCRouter({
     lookupOrganizationInstallation: adminProcedure
       .meta({

@@ -121,6 +121,7 @@ const adminAreaPolicies: Record<string, AdminAreaPolicy> = {
   requestLoggingOptIns: platform,
   salesDemo: { read: 'platform_read', write: 'sensitive_write', target: 'user' },
   serviceFeeRollback: { read: 'platform_read', write: 'sensitive_write', target: 'none' },
+  secrets: { read: 'platform_read', write: 'worker_admin', target: 'service' },
   securityAdvisorContent: support,
   sessionTraces: { read: 'support_read', write: 'support_write', target: 'user' },
   supportAccess: support,

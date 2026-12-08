@@ -167,6 +167,8 @@ const ACCOUNT_MINT_SCOPES: ReadonlySet<string> = new Set([
   'ai-attribution:attributions.write',
   'git-token-service:github-user-authorizations.disconnect',
   'git-token-service:bitbucket.repositories.read',
+  // Staff secret CRUD: forwarded to STS, which verifies the staff member itself (Step 14).
+  'sts:secret-crud',
 ]);
 
 /**

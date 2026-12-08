@@ -393,7 +393,7 @@ export function VercelComputeSettings({
                 ref={connectionTitleRef}
                 className="text-base"
                 role="heading"
-                aria-level={2}
+                aria-level={5}
                 tabIndex={-1}
               >
                 {hasTeams ? 'Choose a project' : 'Connect your account'}

@@ -602,7 +602,8 @@ function HowAwsComputeWorks() {
       </PopoverTrigger>
       <PopoverContent
         align="end"
-        className="w-[min(40rem,calc(100vw-2rem))] space-y-3 p-4"
+        collisionPadding={16}
+        className="max-h-[min(36rem,var(--radix-popover-content-available-height))] w-[min(40rem,calc(100vw-2rem))] space-y-3 overflow-y-auto p-4"
         aria-label="How AWS compute works"
       >
         <div className="space-y-1">

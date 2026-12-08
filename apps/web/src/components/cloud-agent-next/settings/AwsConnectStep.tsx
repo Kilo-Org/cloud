@@ -53,6 +53,12 @@ export function AwsConnectStep({
         ? 'running'
         : 'todo';
   const tlsRow: TimelineState = enrolled && checking ? 'running' : 'todo';
+  const stackLabel =
+    stackRow === 'done'
+      ? 'CloudFormation stack detected'
+      : stackRow === 'failed'
+        ? 'CloudFormation stack not found'
+        : 'Waiting for CloudFormation stack';
 
   return (
     <div className="space-y-4">
@@ -108,9 +114,7 @@ export function AwsConnectStep({
         <TimelineRow state="done" label="Setup prepared in Kilo" meta={accountId} monoMeta />
         <TimelineRow
           state={stackRow}
-          label={
-            stackDetected ? 'CloudFormation stack detected' : 'Waiting for CloudFormation stack'
-          }
+          label={stackLabel}
           meta={
             !enrolled
               ? 'Not checked'

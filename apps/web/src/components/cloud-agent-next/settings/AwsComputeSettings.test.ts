@@ -512,6 +512,15 @@ describe('AWS connect step', () => {
     expect(markup).toContain('Discard setup');
   });
 
+  it('keeps the stack row consistent when a check fails after detection', () => {
+    const markup = renderConnect({ checkFailed: true });
+
+    expect(markup).toContain('Connection check did not pass');
+    expect(markup).toContain('CloudFormation stack detected');
+    expect(markup).toContain('Detected');
+    expect(markup).not.toContain('Waiting for CloudFormation stack');
+  });
+
   it('shows the checking state', () => {
     const markup = renderConnect({ checking: true });
 

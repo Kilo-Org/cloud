@@ -8,6 +8,7 @@ import {
   UtsSsoResolveResponseSchema,
 } from '@kilocode/uts-contracts';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
+import type { WaitUntil } from '../db/client';
 import type { Env, UtsConfig } from '../env';
 import type { PrincipalMintBinding } from '../workflow-grants/security-principal';
 import type { OrgsDirectory, SsoAuthority } from './ports';
@@ -58,7 +59,7 @@ function logAuthorityFailed(
 async function readWebAnswer(
   binding: Env['STS'],
   config: UtsConfig,
-  context: ExecutionContext,
+  context: WaitUntil,
   call: { scope: string; path: string; body: unknown },
   event: 'uts.sso_authority.failed' | 'uts.orgs_directory.failed'
 ): Promise<unknown> {
@@ -148,7 +149,7 @@ async function readWebAnswer(
 export function stsSsoAuthority(
   binding: Env['STS'],
   config: UtsConfig,
-  context: ExecutionContext
+  context: WaitUntil
 ): SsoAuthority {
   return async input => {
     const body = await readWebAnswer(
@@ -176,7 +177,7 @@ export function stsSsoAuthority(
 export function stsOrgsDirectory(
   binding: Env['STS'],
   config: UtsConfig,
-  context: ExecutionContext
+  context: WaitUntil
 ): OrgsDirectory {
   return async input => {
     const body = await readWebAnswer(

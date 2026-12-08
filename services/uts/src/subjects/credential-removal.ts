@@ -12,6 +12,7 @@ import {
   subjectTombstones,
 } from '../db/schema';
 import { feedEntriesOfTransaction } from '../revocation/store';
+import type { SsoAuthority } from '../sso-authority/ports';
 import { lockAccount, lockSubject } from './authority-locks';
 import {
   containCredentialRecovery,
@@ -38,7 +39,8 @@ const recoveryError = 'credential_recovery_required';
 export async function syncCredentialRemoval(
   tx: UtsDb,
   input: CredentialRemovalInput,
-  mirroredLegacyRef?: Buffer
+  mirroredLegacyRef?: Buffer,
+  ssoAuthority: SsoAuthority | null = null
 ): Promise<SyncRow> {
   const { request, workload, environment } = input;
   const { subject, actor, credential, source_version: version } = request;
@@ -153,7 +155,7 @@ export async function syncCredentialRemoval(
         }
       }
     }
-    const methods = await remainingMethods(tx, subject, account.email);
+    const methods = await remainingMethods(tx, subject, account.email, ssoAuthority);
     if (method === 'passkey' && !methods.passkey) strongestClassLost = 'passkey';
     else if (method === 'workos' && (methods.ssoRequired || !methods.passkey) && !methods.sso)
       strongestClassLost = 'sso';

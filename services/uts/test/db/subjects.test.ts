@@ -44,7 +44,9 @@ beforeAll(async () => {
   owner = await db.connectAsOwner();
   app = await db.connect('uts_app_a');
   const store = new IdentityStore(app);
-  subjects = identityStoreSubjects(store);
+  subjects = identityStoreSubjects(store, undefined, undefined, false, {
+    sso: mirrorSsoAuthority(owner),
+  });
   const importer = identityStoreSubjects(new IdentityStore(await db.connect('uts_import')));
   subjects.importAccount = importer.importAccount;
   signIn = identityStoreSignIn(store, mirrorSsoAuthority(owner));
@@ -670,7 +672,7 @@ describe('credential removal authority', () => {
     }
   });
 
-  it('counts a WorkOS method that stores only its WorkOS connection id', async () => {
+  it('counts a mirrored WorkOS method that stores only its WorkOS connection id', async () => {
     const org = randomUUID();
     const workosOrg = `org_${randomUUID()}`;
     const connection = `conn_${randomUUID()}`;
@@ -705,18 +707,119 @@ describe('credential removal authority', () => {
     );
     expect(await removal(request.app_user_id, google, 10)).toMatchObject({ outcome: 'applied' });
     expect(await accountRow(request.app_user_id)).toMatchObject({ status: 'active' });
+  });
 
-    // An unmirrored connection names no organization, but its method still signs a person in.
-    const plain = identity('google');
-    const unmirrored = importRequest({ verified_identities: [imported(plain)] });
-    expect(await importAccount(unmirrored)).toEqual({ outcome: 'imported' });
+  it('never counts an inactive mirrored WorkOS connection when the last other credential goes', async () => {
+    const org = randomUUID();
+    const workosOrg = `org_${randomUUID()}`;
+    const connection = `conn_${randomUUID()}`;
     await owner.query(
-      `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, workos_connection_id)
-       VALUES ($1, 'workos', $2, $3)`,
-      [unmirrored.app_user_id, randomUUID(), `conn_${randomUUID()}`]
+      `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
+       VALUES ($1, $2, $3)`,
+      [org, connection, workosOrg]
     );
-    expect(await removal(unmirrored.app_user_id, plain, 2)).toMatchObject({ outcome: 'applied' });
-    expect(await accountRow(unmirrored.app_user_id)).toMatchObject({ status: 'active' });
+    const google = identity('google');
+    const email = `${randomBytes(5).toString('hex')}@example.com`;
+    const request = importRequest({
+      primary_email: email,
+      source_version: 9,
+      verified_identities: [
+        imported(google),
+        {
+          ...imported(identity('workos')),
+          workos_connection_id: connection,
+          verified_email: email,
+        },
+      ],
+      sso_authority: {
+        app_organization_id: org,
+        workos_organization_id: workosOrg,
+        workos_connection_id: connection,
+        role: 'member',
+      },
+    });
+    expect(await importAccount(request)).toEqual({ outcome: 'imported' });
+    await owner.query(
+      `UPDATE uts.sso_connections SET status = 'inactive' WHERE workos_connection_id = $1`,
+      [connection]
+    );
+    // The mirror knows the connection and says it is not active, so the live list may not revive it.
+    expect(await removal(request.app_user_id, google, 10)).toMatchObject({
+      outcome: 'refused',
+      error: 'credential_recovery_required',
+    });
+    expect(await accountRow(request.app_user_id)).toMatchObject({ status: 'blocked' });
+  });
+
+  it('counts an unmirrored WorkOS method only when the live authority serves its connection', async () => {
+    const storeServing = (connection: string) =>
+      identityStoreSubjects(new IdentityStore(app), undefined, undefined, false, {
+        sso: async () => ({
+          outcome: 'ok',
+          appOrganizationId: randomUUID(),
+          orgName: 'Organization fixture',
+          workosOrganizationId: `org_${randomUUID()}`,
+          workosConnectionIds: [connection],
+          workosConnectionId: connection,
+          verifiedDomains: ['example.com'],
+          enforcement: 'off',
+        }),
+      });
+    const removeWith = (
+      store: SubjectStore,
+      subject: string,
+      credential: CredentialRemovalRequest['credential'],
+      source_version: number
+    ) =>
+      store.syncCredentialRemoval({
+        environment,
+        workload,
+        request: {
+          operation_id: randomUUID(),
+          subject,
+          credential,
+          source_version,
+          actor,
+          assurance: { kind: 'not_attested' },
+        },
+      });
+    const unmirroredAccount = async (connection: string) => {
+      const google = identity('google');
+      const request = importRequest({
+        primary_email: `${randomBytes(5).toString('hex')}@example.com`,
+        source_version: 9,
+        verified_identities: [imported(google)],
+      });
+      expect(await importAccount(request)).toEqual({ outcome: 'imported' });
+      await owner.query(
+        `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, workos_connection_id)
+         VALUES ($1, 'workos', $2, $3)`,
+        [request.app_user_id, randomUUID(), connection]
+      );
+      return { subject: request.app_user_id, google };
+    };
+
+    const served = `conn_${randomUUID()}`;
+    const kept = await unmirroredAccount(served);
+    expect(await removeWith(storeServing(served), kept.subject, kept.google, 10)).toMatchObject({
+      outcome: 'applied',
+    });
+    expect(await accountRow(kept.subject)).toMatchObject({ status: 'active' });
+
+    const rejected = await unmirroredAccount(served);
+    expect(
+      await removeWith(storeServing(`conn_${randomUUID()}`), rejected.subject, rejected.google, 10)
+    ).toMatchObject({ outcome: 'refused', error: 'credential_recovery_required' });
+    expect(await accountRow(rejected.subject)).toMatchObject({ status: 'blocked' });
+
+    // A failed live read never decides: the removal retries instead of admitting or quarantining.
+    const unread = await unmirroredAccount(served);
+    const unavailable = identityStoreSubjects(new IdentityStore(app), undefined, undefined, false, {
+      sso: async () => ({ outcome: 'retry' }),
+    });
+    await expect(removeWith(unavailable, unread.subject, unread.google, 10)).rejects.toMatchObject({
+      sqlState: '40001',
+    });
   });
 
   it.each([false, true])(

@@ -4,7 +4,9 @@ SET LOCAL ROLE uts_owner;
 -- The cold-login SSO paths stop reading the organization mirror (PR 2, expand-only). The two
 -- transitional triggers below fill the new text ids on rows an old worker writes between this
 -- migration and the worker deploy, so both shapes stay valid and no flow or method loses its
--- authority. PR 4 drops them with the mirror.
+-- authority. The flow trigger also fires on an update, so consuming a row an earlier worker
+-- inserted with only the mirror uuid fills its text ids before the callback's proof guards read
+-- them. PR 4 drops them with the mirror.
 --
 -- The method trigger also fires when the Web account mirror changes `sso_connection_id` (its
 -- import update), so a re-bound WorkOS method keeps the text id its connection names. A statement
@@ -51,7 +53,7 @@ BEGIN
 END
 $$;
 --> statement-breakpoint
-CREATE TRIGGER fill_flow_workos_ids BEFORE INSERT ON uts.sign_in_flows
+CREATE TRIGGER fill_flow_workos_ids BEFORE INSERT OR UPDATE ON uts.sign_in_flows
   FOR EACH ROW WHEN (current_user <> 'uts_owner') EXECUTE FUNCTION uts.fill_flow_workos_ids();
 --> statement-breakpoint
 REVOKE ALL ON FUNCTION uts.fill_method_workos_id(), uts.fill_flow_workos_ids() FROM PUBLIC;
@@ -124,7 +126,11 @@ BEGIN
   IF num_nonnulls(OLD.sso_connection_id, OLD.sso_organization_id, OLD.selected_sso_activation) <> 0
     OR NOT EXISTS (
       SELECT 1 FROM uts.browser_sessions AS session
-      JOIN uts.sign_in_flows AS flow ON flow.workos_connection_id = NEW.sso_connection_id
+      JOIN uts.sign_in_flows AS flow
+        ON COALESCE(flow.workos_connection_id, (
+          SELECT connection.workos_connection_id FROM uts.sso_connections AS connection
+          WHERE connection.id = flow.sso_connection_id
+        )) = NEW.sso_connection_id
       WHERE session.id = OLD.id AND session.xmin = pg_current_xact_id()::xid AND session.created_at = now()
         AND session.token_hash IS NOT NULL AND 'sso' = ANY (session.amr)
         AND flow.provider = 'workos' AND flow.intent = 'sign_in'
@@ -172,7 +178,13 @@ BEGIN
   ELSIF NEW.email_code_id IS NULL AND EXISTS (
     SELECT 1 FROM uts.sign_in_flows AS f JOIN uts.accounts AS a ON a.id = NEW.account_id AND a.status = 'active'
     WHERE f.state_hash = NEW.provider_flow_hash AND f.provider = NEW.provider
-      AND f.workos_connection_id IS NOT DISTINCT FROM NEW.workos_connection_id
+      AND COALESCE(f.workos_connection_id, (
+        SELECT connection.workos_connection_id FROM uts.sso_connections AS connection
+        WHERE connection.id = f.sso_connection_id
+      )) IS NOT DISTINCT FROM COALESCE(NEW.workos_connection_id, (
+        SELECT connection.workos_connection_id FROM uts.sso_connections AS connection
+        WHERE connection.id = NEW.sso_connection_id
+      ))
       AND f.method_proof_hash = sha256(convert_to(jsonb_build_array(NEW.provider_subject, NEW.verified_email::text)::text, 'UTF8'))
       AND f.status = 'consumed' AND f.consumed_at = now() AND f.expires_at > now() AND f.xmin = pg_current_xact_id()::xid
       AND f.intent = 'link' AND EXISTS (

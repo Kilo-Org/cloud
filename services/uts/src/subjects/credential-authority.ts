@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { and, eq, exists, isNotNull, or, sql } from 'drizzle-orm';
-import type { UtsDb } from '../db/client';
+import { and, eq, exists, isNotNull, isNull, or, sql } from 'drizzle-orm';
+import { IdentityStoreError, type UtsDb } from '../db/client';
 import {
   accounts,
   orgSsoPolicies,
@@ -9,11 +9,23 @@ import {
   ssoConnections,
   ssoDomains,
 } from '../db/schema';
+import type { SsoAuthority } from '../sso-authority/ports';
+import { ssoAuthorityForDomain } from '../sso-authority/ports';
 import { lockSsoDomain } from './authority-locks';
 import { rejectAuthorityEffect } from './held-effects';
 import { blockInFeed, revokeEverything } from './revoke-store';
 
 export const mailboxDomain = (email: string) => email.slice(email.indexOf('@') + 1);
+
+/** A live authority read that failed: the removal may retry rather than decide on a guess. */
+function remainingAuthorityUnavailable() {
+  return new IdentityStoreError('retryable', {
+    sqlState: '40001',
+    constraint: undefined,
+    table: undefined,
+    systemCode: undefined,
+  });
+}
 
 export function identityRef(provider: string, subject: string) {
   return createHash('sha256').update(`identity:${provider}:${subject}`).digest();
@@ -78,7 +90,12 @@ export function qualifyingSsoMethod(tx: UtsDb, email: string) {
   );
 }
 
-export async function remainingMethods(tx: UtsDb, subject: string, email: string) {
+export async function remainingMethods(
+  tx: UtsDb,
+  subject: string,
+  email: string,
+  ssoAuthority: SsoAuthority | null = null
+) {
   const ssoRequired = (await requiredSsoOrganization(tx, email)) !== undefined;
   const passkey = tx
     .select({ id: passkeyCredentials.id })
@@ -102,28 +119,53 @@ export async function remainingMethods(tx: UtsDb, subject: string, email: string
       )
     )
     .where(and(eq(signInMethods.accountId, subject), qualifyingSsoMethod(tx, email)));
-  // An unmirrored connection names no organization to qualify, but its method is still a
-  // credential a person can sign in with, so it keeps the account out of credential recovery.
-  const workos = tx
-    .select({ id: signInMethods.id })
+  // A method whose connection the mirror knows, by either id, never falls back to the list below:
+  // an inactive mirrored connection keeps no authority even if Web still serves it.
+  const unmirrored = await tx
+    .select({
+      connectionId: signInMethods.workosConnectionId,
+      verifiedEmail: signInMethods.verifiedEmail,
+    })
     .from(signInMethods)
+    .leftJoin(
+      ssoConnections,
+      or(
+        eq(ssoConnections.id, signInMethods.ssoConnectionId),
+        eq(ssoConnections.workosConnectionId, signInMethods.workosConnectionId)
+      )
+    )
     .where(
       and(
         eq(signInMethods.accountId, subject),
         eq(signInMethods.provider, 'workos'),
-        isNotNull(signInMethods.workosConnectionId)
+        isNotNull(signInMethods.workosConnectionId),
+        isNull(ssoConnections.id)
       )
     );
+  // A genuinely unmirrored connection names no local organization to qualify, so only the live
+  // authority can say it serves the method's address. A read that failed is a retry, never a
+  // guess, and an authority that does not list the connection keeps the method unusable.
+  let unmirroredUsable = false;
+  for (const candidate of unmirrored) {
+    if (unmirroredUsable || candidate.connectionId === null) break;
+    if (ssoAuthority === null) throw remainingAuthorityUnavailable();
+    const authority = await ssoAuthorityForDomain(
+      ssoAuthority,
+      mailboxDomain(candidate.verifiedEmail ?? email)
+    );
+    if (authority.kind === 'unavailable') throw remainingAuthorityUnavailable();
+    unmirroredUsable =
+      authority.kind === 'ok' && authority.workosConnectionIds.includes(candidate.connectionId);
+  }
   const {
     rows: [found],
-  } = await tx.execute<{ passkey: boolean; method: boolean; sso: boolean; workos: boolean }>(sql`
-    SELECT ${exists(passkey)} AS passkey, ${exists(method)} AS method, ${exists(sso)} AS sso,
-      ${exists(workos)} AS workos
+  } = await tx.execute<{ passkey: boolean; method: boolean; sso: boolean }>(sql`
+    SELECT ${exists(passkey)} AS passkey, ${exists(method)} AS method, ${exists(sso)} AS sso
   `);
   return {
     ...found,
     ssoRequired,
-    usable: found.sso || (!ssoRequired && (found.passkey || found.method || found.workos)),
+    usable: found.sso || (!ssoRequired && (found.passkey || found.method || unmirroredUsable)),
   };
 }
 

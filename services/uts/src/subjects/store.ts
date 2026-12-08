@@ -17,6 +17,7 @@ import type { IdentityStore } from '../db/client';
 import { accounts, orgMemberships } from '../db/schema';
 import type { FeedEntry } from '../revocation/entries';
 import type { ImportContinuity } from './import-continuity';
+import type { SsoAuthority } from '../sso-authority/ports';
 import { abortedImport, importAccountRows } from './account-import';
 import { syncCredentialRemoval } from './credential-removal';
 import { authorityHold } from './hold-store';
@@ -142,6 +143,12 @@ export type SubjectAccess = <Result>(
   work: (store: SubjectStore) => Promise<Result>
 ) => Promise<Result>;
 
+/**
+ * The live authority a settlement reads when a WorkOS method names a connection the mirror does
+ * not hold. A settlement without one retries that method instead of guessing whether it is usable.
+ */
+export type SubjectAuthorityPorts = { sso?: SsoAuthority | null };
+
 /** The providers the bulk import statement admits without an additional-provider setting. */
 const BULK_BASE_PROVIDERS: Readonly<Record<string, true>> = {
   google: true,
@@ -158,7 +165,8 @@ export function identityStoreSubjects(
   store: IdentityStore,
   continuity?: ImportContinuity,
   additionalBulkProviders?: readonly string[],
-  requireFreshHold = false
+  requireFreshHold = false,
+  ports: SubjectAuthorityPorts = {}
 ): SubjectStore {
   return {
     applyOperation: input =>
@@ -239,7 +247,7 @@ export function identityStoreSubjects(
 
     syncPrimaryEmail: input =>
       store.transaction(async tx => {
-        const result = await syncPrimaryEmail(tx, input);
+        const result = await syncPrimaryEmail(tx, input, ports.sso ?? null);
         if (input.workload === 'web' && input.move === 'unconfirmed' && 'feedEntries' in result)
           await advanceWebInvalidationFloor(
             tx,
@@ -252,7 +260,7 @@ export function identityStoreSubjects(
 
     syncCredentialRemoval: input =>
       store.transaction(async tx => {
-        const result = await syncCredentialRemoval(tx, input);
+        const result = await syncCredentialRemoval(tx, input, undefined, ports.sso ?? null);
         if (input.workload === 'web' && 'feedEntries' in result)
           await advanceWebInvalidationFloor(
             tx,

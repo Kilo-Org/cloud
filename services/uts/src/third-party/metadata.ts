@@ -41,10 +41,12 @@ export const CLIENT_METADATA_FETCH_BUDGET = 120;
 export const CLIENT_METADATA_FETCH_BUDGET_WINDOW_MS = 60_000;
 
 /**
- * Per isolate: the outbound fetch budget of the CIMD resolver. `take` either starts one fetch or
- * names the seconds until the window resets.
+ * Per isolate: the outbound fetch budget of the CIMD resolver. `peek` reports whether one fetch
+ * fits now without counting it, so a caller can order its other refusals first; `take` either
+ * starts one fetch or names the seconds until the window resets.
  */
 export type ClientMetadataFetchBudget = {
+  peek(now: number): { status: 'available' } | { status: 'spent'; retryAfterSeconds: number };
   take(now: number): { status: 'taken' } | { status: 'spent'; retryAfterSeconds: number };
 };
 
@@ -56,6 +58,14 @@ export function clientMetadataFetchBudget(
   let windowStart: number | null = null;
   let used = 0;
   return {
+    peek(now) {
+      if (windowStart === null || now - windowStart >= windowMs) return { status: 'available' };
+      if (used >= limit) {
+        const retryAfterSeconds = Math.ceil((windowStart + windowMs - now) / 1000);
+        return { status: 'spent', retryAfterSeconds: Math.max(1, retryAfterSeconds) };
+      }
+      return { status: 'available' };
+    },
     take(now) {
       if (windowStart === null || now - windowStart >= windowMs) {
         windowStart = now;

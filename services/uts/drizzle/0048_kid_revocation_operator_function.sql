@@ -4,6 +4,14 @@
 -- inserts or extends the `kid` entry and writes its audit row together, and nothing else. Running
 -- as `uts_owner` satisfies the guard on its own insert; a direct `uts_app` insert still raises
 -- SQLSTATE 42501.
+--
+-- The app login may execute this routine, so its word is never enough: before any write, the
+-- routine re-reads the claimed operator session with the very predicates `readStaffStepUp`
+-- (src/keys/revoke-store.ts) applies for the route — a live `uts.browser_sessions` row, by its id
+-- and for the named account, active and unexpired, its account active and not revoked since the
+-- handle was issued (`subjectNotRevoked`, including the account's own `revoked_before` cutoff),
+-- signed in with a passkey within the last 10 minutes. No such session raises 42501, so a forged
+-- caller can neither revoke a key nor attribute the audit row to an arbitrary account.
 CREATE FUNCTION uts.revoke_signing_key(
   p_environment text,
   p_kid text,
@@ -30,6 +38,36 @@ BEGIN
   END IF;
   IF p_actor_account_id IS NULL OR length(p_actor_account_id) NOT BETWEEN 1 AND 255 THEN
     RAISE EXCEPTION 'an operator account is required' USING ERRCODE = '22023';
+  END IF;
+  IF p_staff_session_id IS NULL
+     OR p_staff_session_id !~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' THEN
+    RAISE EXCEPTION 'no live stepped-up operator session' USING ERRCODE = '42501';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1
+      FROM uts.browser_sessions AS s
+      JOIN uts.accounts AS a ON a.id = s.account_id
+     WHERE s.id = p_staff_session_id::uuid
+       AND s.account_id = p_actor_account_id
+       AND s.status = 'active'
+       AND s.idle_expires_at > now()
+       AND s.expires_at > now()
+       AND a.status = 'active'
+       AND s.handle_amr @> array['passkey']::uts.auth_method[]
+       AND s.handle_auth_time > now() - interval '10 minutes'
+       AND NOT EXISTS (
+         SELECT 1 FROM uts.revocations AS r
+          WHERE r.kind = 'subject'
+            AND r.subject_id = s.account_id
+            AND r.revoked_before >= s.handle_issued_at
+       )
+       AND NOT EXISTS (
+         SELECT 1 FROM uts.accounts AS cutoff
+          WHERE cutoff.id = s.account_id
+            AND cutoff.revoked_before >= s.handle_issued_at
+       )
+  ) THEN
+    RAISE EXCEPTION 'no live stepped-up operator session' USING ERRCODE = '42501';
   END IF;
 
   -- A repeat inside the window changes nothing; the select below still returns the live row.

@@ -147,8 +147,15 @@ export function thirdPartyClients(deps: ThirdPartyClientsDeps): ThirdPartyClient
       }
       const running = deps.inFlight.get(clientId);
       if (running !== undefined) return await running;
-      // The requesting network's own allowance goes first: a network that spent it starts no
-      // fetch, so it never draws down the shared budget other networks depend on.
+      // The shared budget is only peeked at first: its refusal must not burn the requesting
+      // network's own allowance (`fetchRetryAfter` counts the fetch it allows). The network's
+      // allowance goes next — a network that spent it starts no fetch, so it never draws down
+      // the shared budget other networks depend on — and the budget is taken last, once both
+      // checks passed, in the same synchronous run so the peek cannot go stale in between.
+      const budgetCheck = deps.budget.peek(deps.now());
+      if (budgetCheck.status === 'spent') {
+        return { kind: 'rate_limited', retryAfterSeconds: budgetCheck.retryAfterSeconds };
+      }
       const retryAfter = deps.fetchRetryAfter(address);
       if (retryAfter !== null) return { kind: 'rate_limited', retryAfterSeconds: retryAfter };
       const budget = deps.budget.take(deps.now());

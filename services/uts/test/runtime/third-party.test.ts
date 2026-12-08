@@ -226,9 +226,16 @@ describe('the third-party client resolver', () => {
         () => now
       )
     );
-    expect(await resolve(CLIENT_ID, ADDRESS)).toEqual({ kind: 'unavailable' });
+    expect(await resolve(CLIENT_ID, ADDRESS)).toEqual({
+      kind: 'unavailable',
+      retryAfterSeconds: FAILED_FETCH_PAUSE_MS / 1000,
+    });
     now += FAILED_FETCH_PAUSE_MS - 1;
-    expect(await resolve(CLIENT_ID, ADDRESS)).toEqual({ kind: 'unavailable' });
+    // The cached outage answers with the cooldown that remains, here its last second.
+    expect(await resolve(CLIENT_ID, ADDRESS)).toEqual({
+      kind: 'unavailable',
+      retryAfterSeconds: 1,
+    });
     expect(fetches).toBe(1);
     // The first pause ended: one more fetch, and the next pause is twice as long.
     now += 1;
@@ -271,6 +278,32 @@ describe('the third-party client resolver', () => {
     expect(fetches).toBe(1);
   });
 
+  it('a spent shared budget refuses before counting against the requesting network', async () => {
+    const asked: (string | null)[] = [];
+    const store = fakeStore({
+      readClient: async () => null,
+      saveClient: async () => activeClient(true),
+    });
+    const resolve = thirdPartyClients(
+      resolverDeps(
+        store.access,
+        async () => Response.json(metadataDocument),
+        undefined,
+        address => {
+          asked.push(address);
+          return null;
+        },
+        clientMetadataFetchBudget(1)
+      )
+    );
+    expect((await resolve(CLIENT_ID, ADDRESS)).kind).toBe('client');
+    expect(asked).toEqual([ADDRESS]);
+    // The budget is spent now: this network never gets counted for a fetch that cannot start.
+    const other = await resolve('https://other.example.com/oauth/client.json', '198.51.100.99');
+    expect(other).toEqual({ kind: 'rate_limited', retryAfterSeconds: 60 });
+    expect(asked).toEqual([ADDRESS]);
+  });
+
   it('runs one fetch for concurrent requests of one client id', async () => {
     let fetches = 0;
     const { promise: gate, resolve: release } = Promise.withResolvers<void>();
@@ -303,6 +336,7 @@ describe('the third-party client resolver', () => {
       await thirdPartyClients(resolverDeps(store.access, unusedFetch))(CLIENT_ID, ADDRESS)
     ).toEqual({
       kind: 'unavailable',
+      retryAfterSeconds: FAILED_FETCH_PAUSE_MS / 1000,
     });
   });
 

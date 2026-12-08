@@ -726,7 +726,22 @@ export async function handleRequest(
       removeKid: async kid => {
         const signer = signerOfTokenKid(kid);
         if (signer === null) return { status: 'unknown_kid' };
-        return await getSignerStub(env, config, signer).removeKid(kid);
+        // A signer object that never answers must not hold the emergency route open: after
+        // 5 seconds the race rejects, `handleRevokeKid` logs it and answers its retryable 503,
+        // and a retry is safe because `removeKid` answers the same removal receipt. A late
+        // rejection of the abandoned call is observed here so it can never surface unhandled.
+        const removal = getSignerStub(env, config, signer).removeKid(kid);
+        void removal.catch(() => undefined);
+        const deadline = Promise.withResolvers<never>();
+        const timer = setTimeout(
+          () => deadline.reject(new Error('signer removeKid timed out')),
+          5_000
+        );
+        try {
+          return await Promise.race([removal, deadline.promise]);
+        } finally {
+          clearTimeout(timer);
+        }
       },
       record: (kid, removal, staff) =>
         withIdentityStore(

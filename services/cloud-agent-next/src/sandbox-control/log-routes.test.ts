@@ -8,6 +8,7 @@ import { mintControlLogUploadGrant } from './sandbox-transfer-grant.js';
 const logging = vi.hoisted(() => {
   const calls: Record<string, unknown>[] = [];
   const logger = {
+    withTags: vi.fn(() => logger),
     withFields: vi.fn((fields: Record<string, unknown>) => {
       calls.push(fields);
       return logger;
@@ -102,14 +103,42 @@ describe('control log authorization failures', () => {
     expect(rejectionReasons()).toEqual(['reservation_unknown']);
   });
 
-  it('logs storage_unavailable when the log store fails', async () => {
-    const f = fixture();
-    f.put.mockRejectedValueOnce(new Error('bucket unavailable'));
-    const response = await f.upload();
-    expect(response.status).toBe(503);
-    expect(await response.text()).toBe('Log storage unavailable');
-    expect(rejectionReasons()).toEqual(['storage_unavailable']);
-  });
+  it.each(['archive', 'batch'] as const)(
+    'logs storage_unavailable for a failed %s write',
+    async kind => {
+      const f = fixture();
+      f.put.mockRejectedValueOnce(new Error('bucket unavailable (10001)'));
+      const response =
+        kind === 'archive'
+          ? await f.upload()
+          : await f.app.request(
+              `http://worker.test/sandbox-logs/${identity.sandboxId}/${identity.allocationId}/${identity.wrapperInstanceId}/${batchId}`,
+              {
+                method: 'PUT',
+                headers: {
+                  Authorization: `Bearer ${mintControlLogUploadGrant(identity, secret)}`,
+                  'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                  version: 1,
+                  sequence: 0,
+                  droppedRecords: 0,
+                  records: [
+                    { timestamp: 100, event: 'wrapper.lifecycle', fields: { phase: 'starting' } },
+                  ],
+                }),
+              },
+              f.env
+            );
+      expect(response.status).toBe(503);
+      expect(await response.text()).toBe('Log storage unavailable');
+      expect(rejectionReasons()).toEqual(['storage_unavailable']);
+      expect(logging.logger.withTags).toHaveBeenCalledWith({ path: 'control-log-upload' });
+      expect(logging.calls).toContainEqual(
+        expect.objectContaining({ kind, reason: 'r2_10001', errorCode: 10001 })
+      );
+    }
+  );
 
   it('records the grant rejection reason without any credential', async () => {
     const f = fixture();

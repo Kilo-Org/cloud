@@ -2,6 +2,7 @@ import { describe, expect, it, jest, beforeAll, beforeEach, afterAll } from '@je
 import { inspect } from 'node:util';
 import jwt from 'jsonwebtoken';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { SessionReadUnavailableError } from '@kilocode/web-shared/lib/trpc/session-read-unavailable';
 import { DrizzleQueryError } from 'drizzle-orm';
 import type * as TrpcInitModule from '@kilocode/web-shared/lib/trpc/init';
 import type { createWorktreeChat as CreateWorktreeChat } from '@/lib/cloud-agent-next/worktree-chat';
@@ -122,6 +123,7 @@ const mockGetMessageResult = jest.fn<CloudAgentNextClient['getMessageResult']>()
 const mockGetEgressAudit =
   jest.fn<(input: CloudAgentClientModule.GetEgressAuditInput) => Promise<unknown>>();
 const mockGetSessionMessagesPage = jest.fn<CloudAgentNextClient['getSessionMessagesPage']>();
+const mockListWorkspaceArtifacts = jest.fn<CloudAgentNextClient['listWorkspaceArtifacts']>();
 const mockCreateWorktreeChat = jest.fn<typeof CreateWorktreeChat>();
 
 const mockCancelQueuedMessage =
@@ -158,6 +160,7 @@ const mockCreateCloudAgentNextClient = jest.fn((_authToken: string) => ({
   getMessageResult: mockGetMessageResult,
   getEgressAudit: mockGetEgressAudit,
   getSessionMessagesPage: mockGetSessionMessagesPage,
+  listWorkspaceArtifacts: mockListWorkspaceArtifacts,
   getPendingInteractions: mockGetPendingInteractions,
   cancelQueuedMessage: mockCancelQueuedMessage,
   answerQuestion: mockAnswerQuestion,
@@ -436,6 +439,10 @@ let createCaller: (ctx: {
       organizationId: string;
     }
   ) => ReturnType<CloudAgentNextClient['getSessionMessagesPage']>;
+  listWorkspaceArtifacts: (input: {
+    organizationId: string;
+    cloudAgentSessionId: string;
+  }) => ReturnType<CloudAgentNextClient['listWorkspaceArtifacts']>;
   getSandboxSelectionOptions: (input: {
     organizationId: string;
     devcontainer?: boolean;
@@ -697,6 +704,137 @@ describe('organizationCloudAgentNextRouter.getSessionMessagesPage', () => {
       })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(mockGetSessionMessagesPage).not.toHaveBeenCalled();
+  });
+});
+
+describe('organizationCloudAgentNextRouter.listWorkspaceArtifacts', () => {
+  const user = { id: 'oauth/org-artifacts-owner', is_admin: false } as User;
+  const cloudAgentSessionId = 'workspace_12345678-1234-4234-9234-123456789abc';
+  const input = { organizationId: ORGANIZATION_ID, cloudAgentSessionId };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockVerifyOrgOwnsSessionV2ByCloudAgentId
+      .mockReset()
+      .mockResolvedValue({ kiloSessionId: 'ses_12345678901234567890123456' });
+    mockListWorkspaceArtifacts.mockReset();
+  });
+
+  it('answers a not-yet-registered session as the typed retryable error', async () => {
+    const message = 'Workspace artifacts are temporarily unavailable';
+    mockListWorkspaceArtifacts.mockRejectedValueOnce(
+      new TRPCClientError(message, {
+        result: {
+          error: { message, code: -32003, data: { code: 'SERVICE_UNAVAILABLE', httpStatus: 503 } },
+        },
+      })
+    );
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+
+    const thrown = await createCaller({ user })
+      .listWorkspaceArtifacts(input)
+      .then(
+        () => undefined,
+        (error: unknown) => error
+      );
+
+    expect(thrown).toBeInstanceOf(SessionReadUnavailableError);
+    expect(thrown).toMatchObject({ code: 'SERVICE_UNAVAILABLE', message });
+    expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({
+      type: 'session_read_unavailable',
+      path: 'listWorkspaceArtifacts',
+      causeClass: 'worker_unavailable',
+    });
+    log.mockRestore();
+  });
+
+  it('keeps an older Worker not-found answer retryable', async () => {
+    mockListWorkspaceArtifacts.mockRejectedValueOnce(
+      new TRPCClientError('Worker NOT_FOUND', {
+        result: {
+          error: {
+            message: 'Worker NOT_FOUND',
+            code: -32603,
+            data: { code: 'NOT_FOUND', httpStatus: 404 },
+          },
+        },
+      })
+    );
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+
+    const thrown = await createCaller({ user })
+      .listWorkspaceArtifacts(input)
+      .then(
+        () => undefined,
+        (error: unknown) => error
+      );
+
+    expect(thrown).toBeInstanceOf(SessionReadUnavailableError);
+    expect(thrown).toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Workspace artifacts are temporarily unavailable. Try again.',
+    });
+    expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({
+      type: 'session_read_unavailable',
+      path: 'listWorkspaceArtifacts',
+      causeClass: 'worker_unavailable',
+    });
+    log.mockRestore();
+  });
+
+  it.each([
+    [
+      'an older Worker not-found',
+      () =>
+        new TRPCClientError('Worker NOT_FOUND', {
+          result: {
+            error: {
+              message: 'Worker NOT_FOUND',
+              code: -32603,
+              data: { code: 'NOT_FOUND', httpStatus: 404 },
+            },
+          },
+        }),
+      'Workspace artifacts are temporarily unavailable. Try again.',
+    ],
+    [
+      'a not-yet-registered Worker answer',
+      () =>
+        new TRPCClientError('Workspace artifacts are temporarily unavailable', {
+          result: {
+            error: {
+              message: 'Workspace artifacts are temporarily unavailable',
+              code: -32003,
+              data: { code: 'SERVICE_UNAVAILABLE', httpStatus: 503 },
+            },
+          },
+        }),
+      'Workspace artifacts are temporarily unavailable',
+    ],
+  ])('answers %s on artifacts as an HTTP 503', async (_label, createError, message) => {
+    const { organizationCloudAgentNextRouter } =
+      await import('./organization-cloud-agent-next-router');
+    mockListWorkspaceArtifacts.mockRejectedValueOnce(createError());
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    const url = new URL('http://localhost/api/trpc/listWorkspaceArtifacts');
+    url.searchParams.set('input', JSON.stringify(input));
+
+    const response = await fetchRequestHandler({
+      endpoint: '/api/trpc',
+      req: new Request(url),
+      router: organizationCloudAgentNextRouter,
+      createContext: async () => ({ user }),
+    });
+    const body = (await response.json()) as { error: { message: string; data: { code: string } } };
+    const counted = log.mock.calls
+      .map(([line]) => String(line))
+      .filter(line => line.includes('session_read_unavailable'));
+
+    expect(response.status).toBe(503);
+    expect(body.error.data.code).toBe('SERVICE_UNAVAILABLE');
+    expect(body.error.message).toBe(message);
+    expect(counted).toHaveLength(1);
+    log.mockRestore();
   });
 });
 

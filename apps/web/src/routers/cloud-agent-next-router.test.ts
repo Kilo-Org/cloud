@@ -2,6 +2,7 @@ import { describe, expect, it, jest, beforeAll, beforeEach, afterAll } from '@je
 import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
 import jwt from 'jsonwebtoken';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { SessionReadUnavailableError } from '@kilocode/web-shared/lib/trpc/session-read-unavailable';
 import {
   cli_sessions_v2,
   cloud_agent_pending_uploads,
@@ -109,6 +110,7 @@ const mockGetMessageResult = jest.fn<CloudAgentNextClient['getMessageResult']>()
 const mockGetEgressAudit =
   jest.fn<(input: CloudAgentClientModule.GetEgressAuditInput) => Promise<unknown>>();
 const mockGetSessionMessagesPage = jest.fn<CloudAgentNextClient['getSessionMessagesPage']>();
+const mockListWorkspaceArtifacts = jest.fn<CloudAgentNextClient['listWorkspaceArtifacts']>();
 const mockCreateWorktreeChat = jest.fn<typeof CreateWorktreeChat>();
 
 const mockCancelQueuedMessage =
@@ -151,6 +153,7 @@ const mockCreateCloudAgentNextClient = jest.fn((_authToken: string) => ({
   getMessageResult: mockGetMessageResult,
   getEgressAudit: mockGetEgressAudit,
   getSessionMessagesPage: mockGetSessionMessagesPage,
+  listWorkspaceArtifacts: mockListWorkspaceArtifacts,
   cancelQueuedMessage: mockCancelQueuedMessage,
   answerQuestion: mockAnswerQuestion,
   rejectQuestion: mockRejectQuestion,
@@ -357,6 +360,7 @@ let createCaller: (ctx: {
   interruptSession: (input: { sessionId: string }) => Promise<unknown>;
   getSession: (input: { cloudAgentSessionId: string }) => Promise<unknown>;
   getSessionMessagesPage: CloudAgentNextClient['getSessionMessagesPage'];
+  listWorkspaceArtifacts: (input: { cloudAgentSessionId: string }) => Promise<unknown>;
   getSandboxSelectionOptions: (input: {
     devcontainer?: boolean;
   }) => Promise<SandboxSelectionCapabilities>;
@@ -666,6 +670,7 @@ describe('cloudAgentNextRouter session read failures', () => {
       .mockResolvedValue({ kiloSessionId: 'ses_12345678901234567890123456' });
     mockGetSession.mockReset();
     mockGetSessionMessagesPage.mockReset();
+    mockListWorkspaceArtifacts.mockReset();
   });
 
   it.each([
@@ -719,6 +724,104 @@ describe('cloudAgentNextRouter session read failures', () => {
     await expect(createCaller({ user }).getSession({ cloudAgentSessionId })).rejects.toMatchObject({
       code: 'INTERNAL_SERVER_ERROR',
     });
+  });
+
+  it('answers a not-yet-registered session artifacts read as the typed retryable error', async () => {
+    const message = 'Workspace artifacts are temporarily unavailable';
+    mockListWorkspaceArtifacts.mockRejectedValueOnce(
+      new TRPCClientError(message, {
+        result: {
+          error: { message, code: -32003, data: { code: 'SERVICE_UNAVAILABLE', httpStatus: 503 } },
+        },
+      })
+    );
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+
+    const thrown = await createCaller({ user })
+      .listWorkspaceArtifacts({ cloudAgentSessionId })
+      .then(
+        () => undefined,
+        (error: unknown) => error
+      );
+
+    expect(thrown).toBeInstanceOf(SessionReadUnavailableError);
+    expect(thrown).toMatchObject({ code: 'SERVICE_UNAVAILABLE', message });
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({
+      type: 'session_read_unavailable',
+      path: 'listWorkspaceArtifacts',
+      causeClass: 'worker_unavailable',
+    });
+    log.mockRestore();
+  });
+
+  it('keeps an older Worker not-found artifacts answer retryable', async () => {
+    mockListWorkspaceArtifacts.mockRejectedValueOnce(workerTrpcError('NOT_FOUND', 404, false));
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+
+    const thrown = await createCaller({ user })
+      .listWorkspaceArtifacts({ cloudAgentSessionId })
+      .then(
+        () => undefined,
+        (error: unknown) => error
+      );
+
+    expect(thrown).toBeInstanceOf(SessionReadUnavailableError);
+    expect(thrown).toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Workspace artifacts are temporarily unavailable. Try again.',
+    });
+    expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({
+      type: 'session_read_unavailable',
+      path: 'listWorkspaceArtifacts',
+      causeClass: 'worker_unavailable',
+    });
+    log.mockRestore();
+  });
+
+  it.each([
+    [
+      'an older Worker not-found',
+      () => workerTrpcError('NOT_FOUND', 404, false),
+      'Workspace artifacts are temporarily unavailable. Try again.',
+    ],
+    [
+      'a not-yet-registered Worker answer',
+      () =>
+        new TRPCClientError('Workspace artifacts are temporarily unavailable', {
+          result: {
+            error: {
+              message: 'Workspace artifacts are temporarily unavailable',
+              code: -32003,
+              data: { code: 'SERVICE_UNAVAILABLE', httpStatus: 503 },
+            },
+          },
+        }),
+      'Workspace artifacts are temporarily unavailable',
+    ],
+  ])('answers %s on artifacts as an HTTP 503', async (_label, createError, message) => {
+    const { cloudAgentNextRouter } = await import('./cloud-agent-next-router');
+    mockListWorkspaceArtifacts.mockRejectedValueOnce(createError());
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    const url = new URL('http://localhost/api/trpc/listWorkspaceArtifacts');
+    url.searchParams.set('input', JSON.stringify({ cloudAgentSessionId }));
+
+    const response = await fetchRequestHandler({
+      endpoint: '/api/trpc',
+      req: new Request(url),
+      router: cloudAgentNextRouter,
+      createContext: async () => ({ user }),
+    });
+    const body = (await response.json()) as { error: { message: string; data: { code: string } } };
+    const counted = log.mock.calls
+      .map(([line]) => String(line))
+      .filter(line => line.includes('session_read_unavailable'));
+
+    expect(response.status).toBe(503);
+    expect(body.error.data.code).toBe('SERVICE_UNAVAILABLE');
+    expect(body.error.message).toBe(message);
+    expect(counted).toHaveLength(1);
+    log.mockRestore();
   });
 
   it('answers a spent mobile budget on the messages page retryably without reading', async () => {

@@ -159,7 +159,7 @@ import {
   WORKER_CALL_REPLAY_DEADLINE_MS,
   type WorkerCallBudget,
 } from '@/lib/cloud-agent-next/worker-call-scope';
-import { sessionReadTrpcError } from '@/lib/session-trpc-errors';
+import { sessionReadNotRegisteredError, sessionReadTrpcError } from '@/lib/session-trpc-errors';
 
 /**
  * Retryable copy for a cloud-agent read that did not settle inside the mobile
@@ -168,6 +168,8 @@ import { sessionReadTrpcError } from '@/lib/session-trpc-errors';
 const SESSION_STATE_UNAVAILABLE_MESSAGE = 'Session state is temporarily unavailable. Try again.';
 const SESSION_MESSAGES_UNAVAILABLE_MESSAGE =
   'Session messages are temporarily unavailable. Try again.';
+const WORKSPACE_ARTIFACTS_UNAVAILABLE_MESSAGE =
+  'Workspace artifacts are temporarily unavailable. Try again.';
 const SESSION_NOT_FOUND_MESSAGE = 'Session not found';
 const BRANCH_LISTING_UNAVAILABLE_MESSAGE = 'Repository branches took too long to load. Try again.';
 
@@ -748,7 +750,26 @@ export const cloudAgentNextRouter = createTRPCRouter({
       await assertUserOwnsSession(ctx.user.id, input.cloudAgentSessionId);
       const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
       const client = createCloudAgentNextClient(authToken);
-      return await client.listWorkspaceArtifacts(input.cloudAgentSessionId);
+      const readStartedAt = performance.now();
+      try {
+        return await client.listWorkspaceArtifacts(input.cloudAgentSessionId);
+      } catch (error) {
+        throw (
+          sessionReadNotRegisteredError(error, WORKSPACE_ARTIFACTS_UNAVAILABLE_MESSAGE, {
+            path: ctx.trpcPath,
+            startedAt: readStartedAt,
+          }) ??
+          sessionReadTrpcError(
+            error,
+            {
+              notFound: SESSION_NOT_FOUND_MESSAGE,
+              unavailable: WORKSPACE_ARTIFACTS_UNAVAILABLE_MESSAGE,
+            },
+            { path: ctx.trpcPath, startedAt: readStartedAt }
+          ) ??
+          error
+        );
+      }
     }),
 
   getWorkspaceArtifactDownloadUrl: baseProcedure

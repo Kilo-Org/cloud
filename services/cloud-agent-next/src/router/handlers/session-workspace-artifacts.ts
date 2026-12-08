@@ -1,5 +1,6 @@
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
+import { SESSION_READ_UNAVAILABLE_MESSAGES } from '@kilocode/app-shared/cloud-agent-error';
 import { createR2Client } from '@kilocode/worker-utils/r2-client';
 import {
   deleteWorkspaceArtifactOutputSchema,
@@ -58,7 +59,8 @@ export type RetiredSharedArtifactReason =
 
 type WorkspaceArtifactSandbox =
   | { kind: 'ready'; sandboxId: string }
-  | { kind: 'retired-shared'; sandboxId: string; reason: RetiredSharedArtifactReason };
+  | { kind: 'retired-shared'; sandboxId: string; reason: RetiredSharedArtifactReason }
+  | { kind: 'unregistered' };
 
 async function resolveWorkspaceArtifactSandbox(
   env: Env,
@@ -85,7 +87,11 @@ async function resolveWorkspaceArtifactSandbox(
       )
     : await getSandboxSessionStub(env, userId, cloudAgentSessionId).getMetadata();
   if (!metadata) {
-    throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
+    // Access came from the database, so this session exists. Its Durable
+    // Object has no metadata until preparation registers it, which a later
+    // read settles. Answering "not found" would make a temporary state look
+    // permanent.
+    return { kind: 'unregistered' };
   }
   if (
     metadata.identity.userId !== userId ||
@@ -116,6 +122,11 @@ async function resolveWorkspaceArtifactSandbox(
 }
 
 function requireWorkspaceArtifactSandboxId(sandbox: WorkspaceArtifactSandbox): string {
+  if (sandbox.kind === 'unregistered') {
+    // A download or delete is user-initiated after a successful list, so this
+    // keeps the existing not-found refusal rather than the list's retry copy.
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
+  }
   if (sandbox.kind === 'retired-shared') {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Workspace artifacts are unavailable' });
   }
@@ -195,6 +206,14 @@ export function createSessionWorkspaceArtifactsHandlers() {
             ctx.cloudAgentAuthority?.organizationId,
             createDOReplayBudget(signal)
           );
+          if (sandbox.kind === 'unregistered') {
+            // The database granted access, so preparation is still registering
+            // the session in its Durable Object. The panel retries this read.
+            throw new TRPCError({
+              code: 'SERVICE_UNAVAILABLE',
+              message: SESSION_READ_UNAVAILABLE_MESSAGES.listWorkspaceArtifacts,
+            });
+          }
           if (sandbox.kind === 'retired-shared') {
             // A retired shared key can carry identifying data, and the caller's
             // identity and session are not this event's to keep. Report only

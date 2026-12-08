@@ -36,7 +36,7 @@ Use a 15-minute range after rollout, then widen it. A high write count names the
 
 ## Canceled deliveries with their own matching line
 
-A write made by the wake that is then canceled stays with that record, so this is the direct attribution. It counts the record once, also when its line repeats. It counts only a line whose `replacedAt` equals the record's `Event.ScheduledTimeMs`, because that is the instant the write replaced. The two queries do not overlap: this one needs a matching line, and the next one excludes every record that carries a line.
+A write made by the wake that is then canceled stays with that record, so this is the direct attribution. It counts the record once, also when its line repeats. It counts only a line whose `replacedAt` equals the record's `Event.ScheduledTimeMs`, because that is the instant the write replaced. The two queries do not overlap: this one needs a matching line, and the next one keeps a candidate only when its single delivery has no line.
 
 ```apl
 ['cloudflare-logpush']
@@ -55,16 +55,17 @@ A write made by the wake that is then canceled stays with that record, so this i
 
 ## Canceled deliveries without a line: candidates only
 
-A canceled record that carries no `alarm_schedule` line can still be matched to a write from another request by the instant. The result is a candidate, not proof. The query keeps a match only when the instant belongs to exactly one canceled record and exactly one write for that entrypoint, so a second object that chose the same millisecond leaves the group unattributed. `candidateDeliveries` counts deliveries, not instants.
+A canceled record that carries no `alarm_schedule` line can still be matched to a write from another request by the instant. The result is a candidate, not proof. The query first counts every canceled delivery at the instant, including one that carries its own line, and every write for that instant. It returns a candidate only when the instant has exactly one delivery, that delivery has no line, and exactly one write. A directly attributed delivery at the same instant therefore cannot lend its write to another delivery, and two writes stay unattributed also when one object emitted both. `candidateDeliveries` counts deliveries, not instants.
 
 A record that carries a line naming a different instant is in neither query. A high `cold_start` count alone is not a cancellation either: the write must land while that delivery is due.
 
 ```apl
 (['cloudflare-logpush']
     | where ScriptName == 'cloud-agent-next' and EventType == 'alarm' and Outcome == 'canceled'
-    | where tostring(Logs) !has_cs 'alarm_schedule'
     | project alarmKey=strcat(tostring(Entrypoint), '|', tostring(tolong(['Event.ScheduledTimeMs']))),
-        record=tostring(_time), entrypoint=tostring(Entrypoint))
+        alarmEntrypoint=tostring(Entrypoint),
+        lined=tostring(Logs) has_cs 'alarm_schedule'
+    | summarize deliveries=count(), lined=countif(lined == true) by alarmEntrypoint, alarmKey)
 | join kind=inner (
     ['cloudflare-logpush']
     | where ScriptName == 'cloud-agent-next'
@@ -72,15 +73,14 @@ A record that carries a line naming a different instant is in neither query. A h
     | project Logs
     | mv-expand Logs
     | extend r = parse_json(tostring(Logs.Message[0]))
-    | where tostring(r.diagnosticEvent) == 'alarm_schedule'
-    | where tolong(r.replacedAt) > 0
+    | where tostring(r.diagnosticEvent) == 'alarm_schedule' and tolong(r.replacedAt) > 0
     | project writeKey=strcat(tostring(r.entrypoint), '|', tostring(tolong(r.replacedAt))),
-        objectName=tostring(r.objectName), source=tostring(r.source)
-) on $left.alarmKey == $right.writeKey
-| summarize records=dcount(record), objects=dcount(objectName), sources=dcount(source),
-    objectName=take_any(objectName), source=take_any(source)
-    by entrypoint, alarmKey
-| where records == 1 and objects == 1 and sources == 1
-| summarize candidateDeliveries=count() by entrypoint, objectName, source
+        writeEntrypoint=tostring(r.entrypoint), objectName=tostring(r.objectName),
+        source=tostring(r.source)
+    | summarize writes=count(), objectName=take_any(objectName), source=take_any(source)
+        by writeEntrypoint, writeKey)
+on $left.alarmKey == $right.writeKey
+| where deliveries == 1 and lined == 0 and writes == 1
+| summarize candidateDeliveries=sum(deliveries) by entrypoint=alarmEntrypoint, objectName, source
 | order by candidateDeliveries desc
 ```

@@ -648,15 +648,15 @@ export async function handleRequest(
       pathname === UTS_ACCOUNT_IMPORT_PATH ||
       pathname === BULK_READINESS_PATH ||
       pathname === BULK_HEARTBEAT_PATH
-        ? bulkReadinessDeps(env, config, ctx, importContinuity)
+        ? bulkReadinessDeps(env, config, ctx, importContinuity, mint.ssoAuthority)
         : null,
     importSsoPolicyEnabled: config.accountImportSsoPolicy === true,
     serviceTokens: mint.serviceTokens,
     canary,
-    subjects: subjectDeps(env, ctx, config),
+    subjects: subjectDeps(env, ctx, config, mint.ssoAuthority),
     importSubjects:
       pathname === UTS_ACCOUNT_IMPORT_PATH
-        ? accountImportDeps(env, ctx, config, importContinuity)
+        ? accountImportDeps(env, ctx, config, importContinuity, undefined, mint.ssoAuthority)
         : null,
     readImportContinuity: importContinuity.read,
   });

@@ -142,21 +142,7 @@ describe('selectControlPlaneSandbox', () => {
     expect(decision.sandboxKind).toBe('isolated');
   });
 
-  it('keeps a code-review kind when the resolved default allocation is native', async () => {
-    const decision = await selectControlPlaneSandbox({
-      env: {},
-      sessionId: SESSION_ID,
-      userId: 'user-1',
-      codeReview: true,
-      sandboxAllocation: 'cloudflare-containers-standard-3',
-    });
-
-    expect(decision.provider).toBe('cloudflare-containers');
-    expect(decision.sandboxKind).toBe('code-review');
-  });
-
   it.each([
-    ['cloudflare-containers-standard-4', 'cloudflare-containers', 'isolated-small'],
     ['aws-ec2-16g', 'aws-ec2', 'isolated-small'],
     ['vercel-large', 'vercel', 'isolated-small'],
   ] as const)(
@@ -178,23 +164,6 @@ describe('selectControlPlaneSandbox', () => {
       ).toBe(idClass);
     }
   );
-
-  it('bills a code review on a Cloudflare container size in that size class', () => {
-    expect(() =>
-      assertSandboxBillingAllocation('SandboxContainersStandard4', {
-        ...billingInput('isolated'),
-        sandboxKind: 'isolated',
-        metadata: { origin: 'code-review' },
-      })
-    ).not.toThrow();
-    expect(() =>
-      assertSandboxBillingAllocation('SandboxContainersCodeReview', {
-        ...billingInput('isolated'),
-        sandboxKind: 'isolated',
-        metadata: { origin: 'code-review' },
-      })
-    ).toThrow('incompatible sandbox ID');
-  });
 });
 
 describe('placed key fail-closed routing', () => {

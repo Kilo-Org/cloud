@@ -777,6 +777,69 @@ describe('review offer eligibility', () => {
     ]);
   });
 
+  it('keeps the policy refusal when billing fails for an organization with no selection', async () => {
+    const getBillingMode = vi.fn().mockRejectedValue(new Error('unavailable'));
+    const env = {
+      ...configured,
+      SANDBOX_SELECTION_IDS: '',
+      BYOC_VERCEL_IDS: '',
+      BYOC_AWS_IDS: '',
+      CONTAINER_USAGE_METER: { getBillingMode },
+    } as unknown as Env;
+
+    await expect(
+      getSandboxSelectionCapabilities(env, admin, { capability: 'review' })
+    ).resolves.toMatchObject({ enabled: false, options: [] });
+    await expect(
+      assertSandboxAllocationAvailable(
+        env,
+        admin,
+        'cloudflare-containers-standard-3',
+        'github',
+        'review'
+      )
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Sandbox selection is not enabled for this owner',
+    });
+    expect(getBillingMode).not.toHaveBeenCalled();
+  });
+
+  it('keeps the hosted-size policy reason for a review when billing fails', async () => {
+    const getBillingMode = vi.fn().mockRejectedValue(new Error('unavailable'));
+    const env = {
+      ...configured,
+      SANDBOX_SELECTION_IDS: orgId,
+      CONTAINER_USAGE_METER: { getBillingMode },
+    } as unknown as Env;
+
+    const capabilities = await getSandboxSelectionCapabilities(env, admin, {
+      capability: 'review',
+    });
+
+    for (const allocation of [
+      'cloudflare-containers-standard-3',
+      'cloudflare-containers-standard-4',
+    ] as const) {
+      const option = capabilities.options.find(
+        candidate => getSandboxAllocation(candidate.allocation) === allocation
+      );
+      expect(option?.unavailableReason).toBe(KILO_HOSTED_REVIEW_ALLOCATION_MESSAGE);
+    }
+    expect(getBillingMode).not.toHaveBeenCalled();
+
+    // General Cloud Agent offers keep the billing check.
+    const generalEnv = {
+      ...configured,
+      SANDBOX_SELECTION_IDS: '',
+      CONTAINER_USAGE_METER: { getBillingMode },
+    } as unknown as Env;
+    await expect(getSandboxSelectionCapabilities(generalEnv, admin)).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    expect(getBillingMode).toHaveBeenCalledTimes(4);
+  });
+
   it('never grants a review to a personal owner', async () => {
     const env = { ...configured, SANDBOX_SELECTION_IDS: '*' } as Env;
 

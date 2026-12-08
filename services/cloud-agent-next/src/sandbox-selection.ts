@@ -209,8 +209,13 @@ export async function getSandboxSelectionCapabilities(
         unavailableReason = 'AWS compute setup is not ready';
       }
       const instance = getSandboxAllocationInstance(allocation);
+      // A review never runs on a Kilo-hosted container size, so its policy reason
+      // is final. A billing lookup would replace that reason and a billing outage
+      // would fail the whole offer, including the trusted ledger prepare that
+      // drops the saved size to the default.
       // Billing enrollment is service-scoped; use the same identity as usage recording.
       if (
+        capability !== 'review' &&
         !selectionAllowed &&
         instance !== undefined &&
         (await billingModeForOwner(env, owner, containersBillingIdentity(instance).service)) !==

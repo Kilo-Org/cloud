@@ -9708,6 +9708,62 @@ describe('code-review compute allocation', () => {
     expect(createdMetadata(doStub)?.workspace?.sandboxAllocation).toBeUndefined();
   });
 
+  it.each(['cloudflare-containers-standard-3', 'cloudflare-containers-standard-4'] as const)(
+    'runs a trusted code review on the default when billing fails for %s',
+    async allocation => {
+      generateSessionIdMock.mockReturnValue(WORKSPACE_SESSION_ID);
+      const doStub = makeDoStub();
+      const ctx = trustedContext(doStub);
+      const getBillingMode = vi.fn().mockRejectedValue(new Error('unavailable'));
+      Object.assign(ctx.env, {
+        SANDBOX_SELECTION_IDS: '',
+        BYOC_VERCEL_IDS: '',
+        BYOC_AWS_IDS: '',
+        CONTAINER_USAGE_METER: {
+          getBillingMode,
+        },
+      });
+      getPgDbMock.mockReturnValue(
+        makeDb([[{ id: 'member' }], [], [{ email: 'test@example.com' }], [{ id: 'member' }]])
+      );
+      admitOperationMock.mockResolvedValue({
+        admission: 'admitted',
+        row: makeLedgerRow({ organization_id: ORG_ID }),
+      });
+
+      await expect(
+        createSessionWithLedger(
+          makeRequest({
+            runtime: { sandboxAllocation: allocation },
+            options: {
+              operationKey: OPERATION_KEY,
+              createdOnPlatform: 'code-review',
+              kilocodeOrganizationId: ORG_ID,
+            },
+          }),
+          ctx,
+          { ...CREATE_OPTIONS, billingOrigin: 'code-review' }
+        )
+      ).resolves.toMatchObject({ cloudAgentSessionId: WORKSPACE_SESSION_ID });
+
+      expect(getBillingMode).not.toHaveBeenCalled();
+      expect(logging.entries).toContainEqual({
+        level: 'warn',
+        message: 'Code review compute allocation is unavailable; using the default',
+        fields: expect.objectContaining({
+          orgId: ORG_ID,
+          sandboxAllocation: allocation,
+          reason: 'Sandbox allocation is unavailable',
+        }),
+      });
+      expect(createdMetadata(doStub)?.workspace).toMatchObject({
+        sandboxKind: 'code-review',
+        sandboxProvider: 'cloudflare-containers',
+      });
+      expect(createdMetadata(doStub)?.workspace?.sandboxAllocation).toBeUndefined();
+    }
+  );
+
   it('runs a code review on the default when the saved allocation is unavailable', async () => {
     generateSessionIdMock.mockReturnValue(WORKSPACE_SESSION_ID);
     const doStub = makeDoStub();

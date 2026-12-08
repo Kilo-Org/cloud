@@ -172,11 +172,15 @@ async function fetchGitLab(
  */
 async function withDeadline<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   if (signal.aborted) {
+    void work.catch(() => undefined);
     throw signal.reason;
   }
 
   const { promise, reject } = Promise.withResolvers<never>();
-  const onAbort = (): void => reject(signal.reason);
+  const onAbort = (): void => {
+    void work.catch(() => undefined);
+    reject(signal.reason);
+  };
   signal.addEventListener('abort', onAbort, { once: true });
   try {
     return await Promise.race([work, promise]);
@@ -194,6 +198,9 @@ async function fetchGitLabOnce(
     budget && init?.signal
       ? AbortSignal.any([budget.signal, init.signal])
       : (budget?.signal ?? init?.signal ?? undefined);
+  if (dnsSignal?.aborted) {
+    throw dnsSignal.reason;
+  }
   const resolvedUrl = dnsSignal
     ? await withDeadline(resolveGitLabUrlSafely(url), dnsSignal)
     : await resolveGitLabUrlSafely(url);

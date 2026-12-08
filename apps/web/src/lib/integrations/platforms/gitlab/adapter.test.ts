@@ -1670,6 +1670,24 @@ describe('revokeProjectAccessToken', () => {
     await expect(pending).rejects.toThrow('settlement deadline elapsed');
     expect(mockFetch).not.toHaveBeenCalled();
   });
+
+  it('skips DNS lookup when the caller signal is already aborted', async () => {
+    mockLookup.mockClear();
+    const controller = new AbortController();
+    controller.abort(new Error('already elapsed'));
+
+    await expect(
+      revokeProjectAccessToken(
+        'user-token',
+        42,
+        601,
+        'https://gitlab.self-hosted.example',
+        controller.signal
+      )
+    ).rejects.toThrow('already elapsed');
+    expect(mockLookup).not.toHaveBeenCalled();
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
 });
 
 describe('validatePersonalAccessToken', () => {

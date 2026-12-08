@@ -1,7 +1,6 @@
 'use client';
-import { useEffect, useId, useState, type FormEvent } from 'react';
-import { ArrowLeftRight, Check, ExternalLink, Loader2 } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { useEffect, useId, useState, type FormEvent, type ReactNode } from 'react';
+import { ExternalLink, Info, Loader2 } from 'lucide-react';
 import { useAwsComputeData } from '@/hooks/useAwsComputeData';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import {
@@ -19,105 +18,48 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { awsAccessPortalLink } from '@/lib/byoc/aws-access-portal';
-import { AwsAccessPortalFields, useAwsAccessPortal } from './AwsAccessPortalFields';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { cn } from '@/lib/utils';
+import { useAwsAccessPortal } from './AwsAccessPortalFields';
+import { AwsComputeArchitecture } from './AwsComputeArchitecture';
+import { AwsConnectStep } from './AwsConnectStep';
+import { AwsLaunchStep } from './AwsLaunchStep';
+import { AwsSignInStep } from './AwsSignInStep';
+import {
+  canContinueToLaunch,
+  pendingSetupStep,
+  portalLaunchUrlFor,
+  type AwsSetupStep,
+  type AwsSignInMode,
+} from './aws-compute-setup';
 
 /** Kilo checks a launched stack this often, for this long, before it asks the user to check again. */
 const POLL_INTERVAL_MS = 15_000;
 const POLL_WINDOW_MS = 20 * 60_000;
 
-type SetupStepState = 'done' | 'current' | 'next';
-type SetupPlacement = 'In Kilo' | 'In AWS';
-
-function SetupStep({
-  step,
-  title,
-  placement,
-  state,
-  children,
-}: {
-  step: number;
-  title: string;
-  placement: SetupPlacement;
-  state: SetupStepState;
-  children: ReactNode;
-}) {
-  return (
-    <li aria-current={state === 'current' ? 'step' : undefined} className="flex gap-3">
-      <span
-        aria-hidden
-        className={
-          state === 'done'
-            ? 'bg-primary text-primary-foreground flex size-6 shrink-0 items-center justify-center rounded-full text-xs font-medium'
-            : state === 'current'
-              ? 'border-primary text-primary flex size-6 shrink-0 items-center justify-center rounded-full border text-xs font-medium'
-              : 'bg-muted text-muted-foreground flex size-6 shrink-0 items-center justify-center rounded-full text-xs font-medium'
-        }
-      >
-        {state === 'done' ? <Check className="size-3.5" /> : step}
-      </span>
-      <div className="min-w-0 flex-1 space-y-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <p className="text-sm font-medium">{title}</p>
-          <Badge variant="outline">{placement}</Badge>
-          {state === 'current' && <Badge variant="secondary">Current step</Badge>}
-        </div>
-        {children}
-      </div>
-    </li>
-  );
-}
-
-/** Where Cloud Agent sessions run, with only the placement that the deployed architecture verifies. */
-function ComputeTopologyDiagram() {
-  const id = useId();
-  return (
-    <figure aria-labelledby={`${id}-topology`} className="bg-muted/30 rounded-md p-3">
-      <figcaption id={`${id}-topology`} className="text-sm font-medium">
-        Kilo and your AWS account
-      </figcaption>
-      <div className="mt-3 grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] sm:items-center">
-        <div className="min-w-0">
-          <p className="text-xs font-medium">Kilo control plane</p>
-          <ul className="text-muted-foreground mt-1 list-disc space-y-0.5 pl-4 text-xs">
-            <li>Sessions, messages and approvals</li>
-            <li>Sandbox scheduling and lifecycle</li>
-            <li>Connection checks</li>
-          </ul>
-        </div>
-        <div className="text-muted-foreground flex items-center justify-center gap-1.5 text-xs sm:flex-col">
-          <ArrowLeftRight aria-hidden className="size-4" />
-          <span className="text-center">Outbound TLS</span>
-        </div>
-        <div className="min-w-0">
-          <p className="text-xs font-medium">Your AWS account</p>
-          <ul className="text-muted-foreground mt-1 list-disc space-y-0.5 pl-4 text-xs">
-            <li>One private EC2 VM per workspace</li>
-            <li>Stack proxy with a static egress IP</li>
-            <li>Encrypted disks, images, secrets and artifacts</li>
-          </ul>
-        </div>
-      </div>
-      <p className="text-muted-foreground mt-2 text-xs">
-        The stack opens the connection outbound, so no inbound ports open. Workspace disks, images
-        and artifacts stay in your AWS account. Session messages and model requests go to Kilo, and
-        all egress leaves through your stack proxy.
-      </p>
-    </figure>
-  );
-}
+const SETUP_STEPS: { step: AwsSetupStep; label: string }[] = [
+  { step: 1, label: '1. Account' },
+  { step: 2, label: '2. Sign-in' },
+  { step: 3, label: '3. Launch' },
+  { step: 4, label: '4. Connect' },
+];
 
 export function AwsComputeSettings({ organizationId }: { organizationId?: string }) {
   return <AwsComputeForm key={organizationId ?? 'personal'} organizationId={organizationId} />;
 }
+
 function AwsComputeForm({ organizationId }: { organizationId?: string }) {
   const id = useId();
   const [accountId, setAccountId] = useState('');
   const [accountTouched, setAccountTouched] = useState(false);
+  const [signInMode, setSignInMode] = useState<AwsSignInMode | null>(null);
+  const [signInSubmitted, setSignInSubmitted] = useState(false);
+  const [step, setStep] = useState<AwsSetupStep | null>(null);
   const [discardOpen, setDiscardOpen] = useState(false);
   const data = useAwsComputeData(organizationId);
   const status = data.status.data;
-  const pending = status?.state === 'pending';
+  const draft = status?.state === 'pending' ? status : null;
+  const pending = draft !== null;
   // A background poll of a pending draft must not disable the setup controls every 15 seconds.
   const busy =
     data.prepare.isPending ||
@@ -126,9 +68,10 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
     data.discard.isPending;
   const enrolled = data.enrollment.data?.enrolled === true;
   const available = data.enrollment.data?.available === true;
-  const error = [data.prepare, data.instructions, data.validate, data.discard].sort(
+  const actionError = [data.prepare, data.instructions, data.discard].sort(
     (a, b) => b.submittedAt - a.submittedAt
   )[0]?.error;
+  const validateError = data.validate.error;
   const validAccount = /^\d{12}$/.test(accountId.trim());
   const accountError = accountTouched && !validAccount ? 'Enter a 12-digit AWS account ID.' : null;
   const candidate = data.instructions.data;
@@ -139,13 +82,7 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
       ? candidate
       : undefined;
   const [portal, setPortal] = useAwsAccessPortal();
-  const portalLaunchUrl =
-    launch &&
-    awsAccessPortalLink({
-      ...portal,
-      accountId: launch.accountId,
-      destination: launch.launchUrl,
-    });
+  const portalLaunchUrl = portalLaunchUrlFor({ mode: signInMode, portal, launch });
 
   // Poll a pending draft until its stack completes. A failed check stops polling until the user
   // checks again, so a final error stays visible after AWS deletes the rolled-back role.
@@ -189,16 +126,30 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
     if (pending && enrolled && needsLaunchLink && !instructionsBlocked) instructionsMutate();
   }, [pending, enrolled, needsLaunchLink, instructionsBlocked, instructionsMutate]);
   const waitingReason = data.validate.data?.state === 'waiting' ? data.validate.data.reason : null;
+  const stackDetected = waitingReason === 'stack_in_progress';
+  const checkFailed = data.validate.isError;
 
-  // The setup flow has one current step. Kilo owns account prep and checks; AWS owns the stack.
-  // An expired poll window needs the same manual retry as a failed check.
-  const stage: 'account' | 'launch' | 'wait' | 'recover' = !pending
-    ? 'account'
-    : data.validate.isError || pollUntil === null
-      ? 'recover'
-      : waitingReason === 'stack_in_progress'
-        ? 'wait'
-        : 'launch';
+  // A failed or expired check is only actionable on Connect. Open it as soon as it happens.
+  useEffect(() => {
+    if (pending && (checkFailed || pollUntil === null)) setStep(4);
+  }, [pending, checkFailed, pollUntil]);
+
+  // The flow has one current step. A saved draft resumes at Connect while AWS works on the stack,
+  // and otherwise at the sign-in choice so the user can adjust it before launching.
+  const currentStep: AwsSetupStep = !pending
+    ? 1
+    : (step ??
+      pendingSetupStep({
+        enrolled,
+        stackInProgress: stackDetected,
+        checkFailed,
+        pollExpired: pollUntil === null,
+      }));
+
+  function selectStep(next: AwsSetupStep) {
+    if (!pending) return;
+    setStep(next);
+  }
 
   async function prepare(event: FormEvent) {
     event.preventDefault();
@@ -207,32 +158,58 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
     try {
       // The pending draft fetches its launch link by itself.
       await data.prepare.mutateAsync(accountId.trim());
+      setStep(2);
     } catch {
       /* The mutation displays the fixed server error. */
     }
   }
-  function validate(event: FormEvent) {
-    event.preventDefault();
-    data.validate.mutate();
+
+  function continueToLaunch() {
+    setSignInSubmitted(true);
+    if (!canContinueToLaunch({ mode: signInMode, portal })) return;
+    setStep(3);
   }
+
+  function launchStack() {
+    setStep(4);
+    checkAgain();
+  }
+
+  function retryCheck() {
+    setStep(4);
+    checkAgain();
+  }
+
+  const signInLabel =
+    signInMode === 'portal'
+      ? `Portal · ${portal.roleName.trim() || 'role not set'}`
+      : signInMode === 'console'
+        ? 'AWS Console'
+        : 'Not set';
 
   return (
     <Card className="min-w-0">
       <CardHeader>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <CardTitle className="text-base" role="heading" aria-level={4}>
-            AWS compute
-          </CardTitle>
-          <Badge variant="secondary">
-            {status?.state === 'ready' ? 'Connected' : status ? 'Setup pending' : 'Not connected'}
-          </Badge>
+        <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <CardTitle className="text-base" role="heading" aria-level={4}>
+                AWS compute
+              </CardTitle>
+              <Badge variant={status?.state === 'ready' ? 'new' : 'secondary'}>
+                {status?.state === 'ready'
+                  ? 'Connected'
+                  : status
+                    ? 'Setup pending'
+                    : 'Not connected'}
+              </Badge>
+            </div>
+            <CardDescription>One private EC2 VM per workspace in your AWS account.</CardDescription>
+          </div>
+          <HowAwsComputeWorks />
         </div>
-        <CardDescription>
-          Run each sandbox on a private EC2 instance in your AWS account.
-        </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
-        <ComputeTopologyDiagram />
         {data.status.isPending || data.enrollment.isPending ? (
           <p className="text-muted-foreground text-sm" role="status">
             Loading AWS settings…
@@ -256,12 +233,12 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
           </Alert>
         ) : (
           <>
-            {error && (
-              <Alert variant="destructive" role="alert">
-                <AlertDescription id={`${id}-error`}>{error.message}</AlertDescription>
+            {actionError && (
+              <Alert variant="destructive">
+                <AlertDescription>{actionError.message}</AlertDescription>
               </Alert>
             )}
-            {!enrolled && (
+            {!enrolled && !pending && (
               <p className="text-muted-foreground text-sm">
                 {status
                   ? 'This connection remains saved. Contact Kilo to enable AWS compute.'
@@ -269,202 +246,90 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
               </p>
             )}
             {status?.state === 'ready' ? (
-              <>
-                <dl className="grid min-w-0 grid-cols-1 gap-x-4 gap-y-1 text-sm sm:grid-cols-[auto_minmax(0,1fr)]">
-                  <dt className="text-muted-foreground">Account</dt>
-                  <dd className="min-h-11 font-mono sm:min-h-9">{status.accountId}</dd>
-                  <dt className="text-muted-foreground">Role</dt>
-                  <dd className="min-w-0 font-mono break-all">{status.roleArn}</dd>
-                  <dt className="text-muted-foreground">Region</dt>
-                  <dd className="font-mono">{status.region}</dd>
-                  <dt className="text-muted-foreground">Egress IP</dt>
-                  <dd className="font-mono">{status.egressIp}</dd>
-                  <dt className="text-muted-foreground">Release</dt>
-                  <dd>Template {status.templateVersion}</dd>
-                  <dt className="text-muted-foreground">Last checked</dt>
-                  <dd>{new Date(status.lastVerifiedAt).toLocaleString()}</dd>
-                </dl>
-                <form onSubmit={validate} className="flex flex-wrap gap-2">
-                  <Button
-                    className="min-h-11 sm:min-h-9"
-                    variant="outline"
-                    disabled={busy || !enrolled}
-                    type="submit"
-                  >
-                    {data.validate.isPending && <Loader2 className="size-4 animate-spin" />}
-                    {data.validate.isPending ? 'Checking connection…' : 'Check connection'}
-                  </Button>
-                  <Button className="min-h-11 sm:min-h-9" asChild variant="ghost">
-                    <a
-                      href={`https://${status.region}.console.aws.amazon.com/cloudformation/home?region=${status.region}#/stacks/stackinfo?stackId=${encodeURIComponent(status.stackId)}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      Open AWS stack
-                      <ExternalLink className="size-4" />
-                    </a>
-                  </Button>
-                </form>
-                {data.validate.isSuccess && (
-                  <p role="status" className="text-muted-foreground text-sm">
-                    Connection check passed.
-                  </p>
+              <ConnectedSummary
+                status={status}
+                busy={busy}
+                enrolled={enrolled}
+                checking={data.validate.isPending}
+                checked={data.validate.isSuccess}
+                onCheck={() => data.validate.mutate()}
+              />
+            ) : pending && draft ? (
+              <div className="space-y-4">
+                <SetupProgress current={currentStep} enabled onSelect={selectStep} />
+                {currentStep >= 2 && (
+                  <SetupBreadcrumbs
+                    current={currentStep}
+                    accountId={draft.accountId}
+                    signInLabel={signInLabel}
+                    onSelect={selectStep}
+                  />
                 )}
-              </>
-            ) : status?.state === 'pending' ? (
-              <>
-                <p className="text-muted-foreground text-sm">
-                  Your setup is saved. You can close this page and return to Compute to continue.
-                </p>
-                <ol className="space-y-4" aria-label="AWS setup steps">
-                  <SetupStep
-                    step={1}
-                    title="Enter your AWS account"
-                    placement="In Kilo"
-                    state="done"
-                  >
-                    <p className="text-muted-foreground text-sm break-all">
-                      Account <span className="font-mono">{status.accountId}</span> · Stack{' '}
-                      <span className="font-mono">{status.stackName}</span>
+                {currentStep === 1 && (
+                  <div className="space-y-3">
+                    <StepHeading
+                      title="AWS account"
+                      description="Cloud Agent runs sandboxes in the account of this saved setup."
+                    />
+                    <p className="bg-background rounded-md border px-3 py-2 font-mono text-sm break-all">
+                      {draft.accountId}
                     </p>
-                  </SetupStep>
-                  <SetupStep
-                    step={2}
-                    title="Create the stack in AWS"
-                    placement="In AWS"
-                    state={stage === 'launch' ? 'current' : stage === 'wait' ? 'done' : 'next'}
-                  >
-                    <p className="text-sm">
-                      AWS creates the stack in account{' '}
-                      <span className="font-mono">{status.accountId}</span> with the console session
-                      in this browser. Use a role that can create IAM roles, such as
-                      AdministratorAccess.
+                    <p className="text-muted-foreground text-xs">
+                      To use a different account, discard this setup and start again.
                     </p>
-                    <p className="text-muted-foreground text-sm">
-                      If your company uses AWS IAM Identity Center, enter your access portal and
-                      role. Launch stack then signs you in first. Kilo keeps these values in this
-                      browser only. Otherwise, sign in to the AWS console in this browser now.
-                    </p>
-                    <AwsAccessPortalFields portal={portal} onChange={setPortal} disabled={busy} />
-                    <div className="flex flex-wrap gap-2">
-                      {launch ? (
-                        <>
-                          <Button className="min-h-11 sm:min-h-9" asChild>
-                            <a
-                              href={portalLaunchUrl ?? launch.launchUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              onClick={checkAgain}
-                            >
-                              {portalLaunchUrl ? 'Sign in and launch stack' : 'Launch stack'}
-                              <ExternalLink className="size-4" />
-                            </a>
-                          </Button>
-                          {portalLaunchUrl && (
-                            <Button className="min-h-11 sm:min-h-9" variant="outline" asChild>
-                              <a
-                                href={launch.launchUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                onClick={checkAgain}
-                              >
-                                Launch stack without the portal
-                                <ExternalLink className="size-4" />
-                              </a>
-                            </Button>
-                          )}
-                        </>
-                      ) : (
-                        <Button
-                          className="min-h-11 sm:min-h-9"
-                          disabled={busy || !enrolled}
-                          onClick={() => data.instructions.mutate()}
-                        >
-                          {data.instructions.isPending && (
-                            <Loader2 className="size-4 animate-spin" />
-                          )}
-                          {data.instructions.isPending
-                            ? 'Preparing launch link…'
-                            : 'Prepare launch link'}
-                        </Button>
-                      )}
-                    </div>
-                    <p className="text-muted-foreground text-sm">
-                      AWS opens with every value filled in. At the bottom of the page, select the
-                      IAM acknowledgement, then select Create stack. If AWS shows a sign-in page,
-                      complete the sign-in above and launch the stack again.
-                    </p>
-                  </SetupStep>
-                  <SetupStep
-                    step={3}
-                    title="Verify the connection in Kilo"
-                    placement="In Kilo"
-                    state={stage === 'wait' || stage === 'recover' ? 'current' : 'next'}
-                  >
-                    {!enrolled ? (
-                      <p className="text-muted-foreground text-sm">
-                        Kilo cannot check this saved setup until AWS compute is enabled.
-                      </p>
-                    ) : data.validate.isError ? (
-                      <div className="space-y-2">
-                        <p className="text-sm">
-                          The last check did not pass. Fix the problem described above, then check
-                          again.
-                        </p>
-                        <Button
-                          className="min-h-11 sm:min-h-9"
-                          disabled={busy || !enrolled}
-                          onClick={checkAgain}
-                        >
-                          Check connection again
-                        </Button>
-                      </div>
-                    ) : data.validate.isPending ? (
-                      <p role="status" className="text-muted-foreground flex gap-2 text-sm">
-                        <Loader2 className="mt-0.5 size-4 shrink-0 animate-spin" />
-                        Checking the stack in Kilo…
-                      </p>
-                    ) : pollUntil === null ? (
-                      <div className="space-y-2">
-                        <p className="text-muted-foreground text-sm">
-                          Kilo did not find a finished stack in 20 minutes. Make sure the stack
-                          exists in this account and shows CREATE_COMPLETE in AWS.
-                        </p>
-                        <Button
-                          className="min-h-11 sm:min-h-9"
-                          disabled={busy || !enrolled}
-                          onClick={checkAgain}
-                        >
-                          Check connection again
-                        </Button>
-                      </div>
-                    ) : waitingReason === 'stack_in_progress' ? (
-                      <p role="status" className="text-muted-foreground flex gap-2 text-sm">
-                        <Loader2 className="mt-0.5 size-4 shrink-0 animate-spin" />
-                        AWS is creating the stack. This usually takes about 4 minutes. Kilo checks
-                        every 15 seconds.
-                      </p>
-                    ) : waitingReason === 'stack_missing' ? (
-                      <p className="text-muted-foreground text-sm">
-                        Kilo has not found this stack yet. Finish step 2, then Kilo connects
-                        automatically.
-                      </p>
-                    ) : (
-                      <p className="text-muted-foreground text-sm">
-                        Kilo checks the stack every 15 seconds for up to 20 minutes after you launch
-                        it.
-                      </p>
-                    )}
-                  </SetupStep>
-                </ol>
-                <Button
-                  className="min-h-11 sm:min-h-9"
-                  variant="ghost"
-                  disabled={busy}
-                  onClick={() => setDiscardOpen(true)}
-                >
-                  Discard setup
-                </Button>
+                    <Button
+                      className="min-h-11 sm:min-h-9"
+                      variant="ghost"
+                      disabled={busy}
+                      onClick={() => setDiscardOpen(true)}
+                    >
+                      Discard setup
+                    </Button>
+                  </div>
+                )}
+                {currentStep === 2 && (
+                  <AwsSignInStep
+                    accountId={draft.accountId}
+                    mode={signInMode}
+                    onModeChange={mode => {
+                      setSignInMode(mode);
+                      setSignInSubmitted(false);
+                    }}
+                    portal={portal}
+                    onPortalChange={setPortal}
+                    showPortalErrors={signInSubmitted}
+                    disabled={busy}
+                    onContinue={continueToLaunch}
+                  />
+                )}
+                {currentStep === 3 && (
+                  <AwsLaunchStep
+                    accountId={draft.accountId}
+                    launch={launch}
+                    portalLaunchUrl={portalLaunchUrl}
+                    enrolled={enrolled}
+                    instructionsFailed={data.instructions.isError}
+                    instructionsPending={data.instructions.isPending}
+                    busy={busy}
+                    onLaunch={launchStack}
+                    onRetry={() => data.instructions.mutate()}
+                  />
+                )}
+                {currentStep === 4 && (
+                  <AwsConnectStep
+                    accountId={draft.accountId}
+                    enrolled={enrolled}
+                    checking={data.validate.isPending}
+                    stackDetected={stackDetected}
+                    checkFailed={checkFailed}
+                    pollExpired={pollUntil === null}
+                    errorMessage={validateError?.message}
+                    busy={busy}
+                    onCheckAgain={retryCheck}
+                    onReopenLaunch={() => setStep(3)}
+                    onDiscard={() => setDiscardOpen(true)}
+                  />
+                )}
                 <AlertDialog open={discardOpen} onOpenChange={setDiscardOpen}>
                   <AlertDialogContent>
                     <AlertDialogHeader>
@@ -479,7 +344,7 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
                       <AlertDialogAction
                         disabled={data.discard.isPending}
                         onClick={() =>
-                          data.discard.mutate(status.generation, {
+                          data.discard.mutate(draft.generation, {
                             onSettled: () => setDiscardOpen(false),
                           })
                         }
@@ -489,70 +354,59 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
                     </AlertDialogFooter>
                   </AlertDialogContent>
                 </AlertDialog>
-              </>
+              </div>
             ) : enrolled && available ? (
-              <ol className="space-y-4" aria-label="AWS setup steps">
-                <SetupStep
-                  step={1}
-                  title="Enter your AWS account"
-                  placement="In Kilo"
-                  state="current"
-                >
-                  <form onSubmit={prepare} className="space-y-3">
-                    <p className="text-muted-foreground text-sm">
-                      Enter the AWS account enabled for this preview. You need permission to create
-                      the stack resources, including IAM roles.
+              <div className="space-y-4">
+                <SetupProgress current={1} enabled={false} onSelect={selectStep} />
+                <form onSubmit={prepare} className="space-y-4">
+                  <StepHeading
+                    title="Enter your AWS account ID"
+                    description="Identify the AWS account where Cloud Agent will run your sandboxes."
+                  />
+                  <div className="max-w-sm space-y-1.5">
+                    <Label htmlFor={`${id}-account`}>AWS account ID</Label>
+                    <Input
+                      id={`${id}-account`}
+                      className="min-h-11 font-mono sm:min-h-9"
+                      inputMode="numeric"
+                      autoComplete="off"
+                      maxLength={12}
+                      value={accountId}
+                      onChange={event => {
+                        setAccountId(event.target.value.replace(/\D/g, '').slice(0, 12));
+                        data.prepare.reset();
+                      }}
+                      onBlur={() => setAccountTouched(true)}
+                      placeholder="123456789012"
+                      disabled={busy}
+                      required
+                      aria-invalid={Boolean(accountError)}
+                      aria-describedby={
+                        accountError
+                          ? `${id}-account-hint ${id}-account-error`
+                          : `${id}-account-hint`
+                      }
+                    />
+                    <p id={`${id}-account-hint`} className="text-muted-foreground text-xs">
+                      12 digits, no dashes. Find it in the top-right account menu of the AWS
+                      Console.
                     </p>
-                    <div className="space-y-1.5">
-                      <Label htmlFor={`${id}-account`}>AWS account ID</Label>
-                      <Input
-                        id={`${id}-account`}
-                        className="min-h-11 sm:min-h-9"
-                        inputMode="numeric"
-                        autoComplete="off"
-                        maxLength={12}
-                        value={accountId}
-                        onChange={event => {
-                          setAccountId(event.target.value);
-                          data.prepare.reset();
-                        }}
-                        onBlur={() => setAccountTouched(true)}
-                        placeholder="123456789012"
-                        disabled={busy}
-                        required
-                        aria-invalid={Boolean(accountError)}
-                        aria-describedby={accountError ? `${id}-account-error` : undefined}
-                      />
-                      {accountError && (
-                        <p id={`${id}-account-error`} className="text-destructive text-sm">
-                          {accountError}
-                        </p>
-                      )}
-                    </div>
-                    <Button className="min-h-11 sm:min-h-9" type="submit" disabled={busy}>
-                      {data.prepare.isPending && <Loader2 className="size-4 animate-spin" />}
-                      {data.prepare.isPending ? 'Preparing setup…' : 'Prepare AWS stack'}
-                    </Button>
-                  </form>
-                </SetupStep>
-                <SetupStep step={2} title="Create the stack in AWS" placement="In AWS" state="next">
-                  <p className="text-muted-foreground text-sm">
-                    AWS opens the stack page with every value filled in. Sign in with a role that
-                    can create IAM roles, accept the IAM acknowledgement, then create the stack.
+                    {accountError && (
+                      <p id={`${id}-account-error`} className="text-destructive text-sm">
+                        {accountError}
+                      </p>
+                    )}
+                  </div>
+                  <p className="bg-background text-muted-foreground rounded-md border px-3 py-2 text-xs">
+                    Your setup progress is saved automatically. You can close settings and come back
+                    to Compute anytime.
                   </p>
-                </SetupStep>
-                <SetupStep
-                  step={3}
-                  title="Verify the connection in Kilo"
-                  placement="In Kilo"
-                  state="next"
-                >
-                  <p className="text-muted-foreground text-sm">
-                    Kilo checks the stack every 15 seconds for up to 20 minutes after you launch it,
-                    then connects automatically.
-                  </p>
-                </SetupStep>
-              </ol>
+                  <Button className="min-h-11 sm:min-h-9" type="submit" disabled={busy}>
+                    {data.prepare.isPending && <Loader2 className="size-4 animate-spin" />}
+                    {data.prepare.isPending ? 'Preparing setup…' : 'Continue'}
+                  </Button>
+                </form>
+              </div>
             ) : enrolled ? (
               <p className="text-muted-foreground text-sm">
                 AWS setup is unavailable. Try again later.
@@ -566,5 +420,200 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
         )}
       </CardContent>
     </Card>
+  );
+}
+
+function StepHeading({ title, description }: { title: string; description: string }) {
+  return (
+    <div className="space-y-1">
+      <h5 className="text-sm font-medium">{title}</h5>
+      <p className="text-muted-foreground text-sm">{description}</p>
+    </div>
+  );
+}
+
+function SetupProgress({
+  current,
+  enabled,
+  onSelect,
+}: {
+  current: AwsSetupStep;
+  enabled: boolean;
+  onSelect: (step: AwsSetupStep) => void;
+}) {
+  return (
+    <nav aria-label="AWS setup progress" className="grid grid-cols-4 gap-2">
+      {SETUP_STEPS.map(({ step, label }) => {
+        const state = step === current ? 'active' : step < current ? 'done' : 'todo';
+        return (
+          <button
+            key={step}
+            type="button"
+            aria-current={step === current ? 'step' : undefined}
+            disabled={!enabled || step === current}
+            onClick={() => onSelect(step)}
+            className="flex flex-col gap-1.5 text-left disabled:cursor-default pointer-coarse:min-h-11 pointer-coarse:justify-end"
+          >
+            <span
+              aria-hidden
+              className={cn(
+                'h-0.5 rounded-full',
+                state === 'active' ? 'bg-primary' : state === 'done' ? 'bg-primary/60' : 'bg-muted'
+              )}
+            />
+            <span
+              className={cn(
+                'text-xs font-medium',
+                state === 'active'
+                  ? 'text-foreground'
+                  : state === 'done'
+                    ? 'text-muted-foreground'
+                    : 'text-muted-foreground/60'
+              )}
+            >
+              {label}
+            </span>
+          </button>
+        );
+      })}
+    </nav>
+  );
+}
+
+function SetupBreadcrumbs({
+  current,
+  accountId,
+  signInLabel,
+  onSelect,
+}: {
+  current: AwsSetupStep;
+  accountId: string;
+  signInLabel: string;
+  onSelect: (step: AwsSetupStep) => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <BreadcrumbPill onClick={() => onSelect(1)}>
+        Account <span className="text-foreground font-mono font-medium">{accountId}</span>
+      </BreadcrumbPill>
+      {current >= 3 && (
+        <BreadcrumbPill onClick={() => onSelect(2)}>
+          Sign-in <span className="text-foreground font-medium">{signInLabel}</span>
+        </BreadcrumbPill>
+      )}
+    </div>
+  );
+}
+
+function BreadcrumbPill({ children, onClick }: { children: ReactNode; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="bg-background text-muted-foreground hover:text-foreground hover:border-border-strong focus-visible:ring-ring/50 pointer-coarse:min-h-11 inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs outline-none focus-visible:ring-[3px]"
+    >
+      {children}
+    </button>
+  );
+}
+
+function ConnectedSummary({
+  status,
+  busy,
+  enrolled,
+  checking,
+  checked,
+  onCheck,
+}: {
+  status: {
+    accountId: string;
+    roleArn: string;
+    region: string;
+    egressIp: string;
+    templateVersion: number;
+    lastVerifiedAt: string;
+    stackId: string;
+  };
+  busy: boolean;
+  enrolled: boolean;
+  checking: boolean;
+  checked: boolean;
+  onCheck: () => void;
+}) {
+  return (
+    <>
+      <dl className="bg-background grid min-w-0 grid-cols-1 gap-x-4 gap-y-2 rounded-lg border p-4 text-sm sm:grid-cols-[auto_minmax(0,1fr)]">
+        <dt className="text-muted-foreground">Account</dt>
+        <dd className="min-h-11 font-mono sm:min-h-9">{status.accountId}</dd>
+        <dt className="text-muted-foreground">Role</dt>
+        <dd className="min-w-0 font-mono break-all">{status.roleArn}</dd>
+        <dt className="text-muted-foreground">Region</dt>
+        <dd className="font-mono">{status.region}</dd>
+        <dt className="text-muted-foreground">Egress IP</dt>
+        <dd className="font-mono">{status.egressIp}</dd>
+        <dt className="text-muted-foreground">Release</dt>
+        <dd>Template {status.templateVersion}</dd>
+        <dt className="text-muted-foreground">Last checked</dt>
+        <dd>{new Date(status.lastVerifiedAt).toLocaleString()}</dd>
+      </dl>
+      <div className="flex flex-wrap gap-2">
+        <Button
+          className="min-h-11 sm:min-h-9"
+          variant="outline"
+          disabled={busy || !enrolled}
+          onClick={onCheck}
+        >
+          {checking && <Loader2 className="size-4 animate-spin" />}
+          {checking ? 'Checking connection…' : 'Check connection'}
+        </Button>
+        <Button className="min-h-11 sm:min-h-9" asChild variant="ghost">
+          <a
+            href={`https://${status.region}.console.aws.amazon.com/cloudformation/home?region=${status.region}#/stacks/stackinfo?stackId=${encodeURIComponent(status.stackId)}`}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Open AWS stack
+            <ExternalLink className="size-4" />
+          </a>
+        </Button>
+      </div>
+      {checked && (
+        <p role="status" className="text-muted-foreground text-sm">
+          Connection check passed.
+        </p>
+      )}
+    </>
+  );
+}
+
+function HowAwsComputeWorks() {
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button
+          type="button"
+          variant="link"
+          size="sm"
+          className="min-h-11 shrink-0 px-0 sm:min-h-8"
+        >
+          <Info className="size-4" />
+          How AWS compute works
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="end"
+        className="w-[min(40rem,calc(100vw-2rem))] space-y-3 p-4"
+        aria-label="How AWS compute works"
+      >
+        <div className="space-y-1">
+          <p className="text-sm font-medium">How AWS compute works</p>
+          <p className="text-muted-foreground text-xs">
+            Kilo orchestrates sessions. Code, virtual machines, disks and egress stay in your AWS
+            account.
+          </p>
+        </div>
+        <AwsComputeArchitecture />
+      </PopoverContent>
+    </Popover>
   );
 }

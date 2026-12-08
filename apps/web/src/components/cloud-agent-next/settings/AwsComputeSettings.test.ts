@@ -2,7 +2,12 @@ import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import React, { createElement } from 'react';
 Object.assign(globalThis, { React });
 import { renderToStaticMarkup } from 'react-dom/server';
+import type { AwsComputeArchitecture as AwsComputeArchitectureComponent } from './AwsComputeArchitecture';
 import type { AwsComputeSettings as AwsComputeSettingsComponent } from './AwsComputeSettings';
+import type { AwsConnectStep as AwsConnectStepComponent } from './AwsConnectStep';
+import type { AwsLaunchStep as AwsLaunchStepComponent } from './AwsLaunchStep';
+import type { AwsSignInStep as AwsSignInStepComponent } from './AwsSignInStep';
+import { canContinueToLaunch, pendingSetupStep, portalLaunchUrlFor } from './aws-compute-setup';
 
 const mockData = jest.fn();
 jest.mock('@/hooks/useAwsComputeData', () => ({ useAwsComputeData: () => mockData() }));
@@ -10,9 +15,27 @@ jest.mock('@/hooks/useAwsComputeData', () => ({ useAwsComputeData: () => mockDat
 const { AwsComputeSettings } = jest.requireActual<{
   AwsComputeSettings: typeof AwsComputeSettingsComponent;
 }>('./AwsComputeSettings');
+const { AwsComputeArchitecture } = jest.requireActual<{
+  AwsComputeArchitecture: typeof AwsComputeArchitectureComponent;
+}>('./AwsComputeArchitecture');
+const { AwsSignInStep } = jest.requireActual<{
+  AwsSignInStep: typeof AwsSignInStepComponent;
+}>('./AwsSignInStep');
+const { AwsLaunchStep } = jest.requireActual<{
+  AwsLaunchStep: typeof AwsLaunchStepComponent;
+}>('./AwsLaunchStep');
+const { AwsConnectStep } = jest.requireActual<{
+  AwsConnectStep: typeof AwsConnectStepComponent;
+}>('./AwsConnectStep');
 
 const accountId = '123456789012';
 const stackName = `kilo-${'a'.repeat(32)}`;
+const launch = {
+  launchUrl: 'https://example.com/cloudformation',
+  accountId,
+  stackName,
+  templateVersion: 1,
+};
 const pendingStatus = {
   isPending: false,
   isError: false,
@@ -40,11 +63,11 @@ const readyStatus = {
     lastVerifiedAt: '2026-01-01T00:00:00.000Z',
   },
 };
-const launch = {
-  launchUrl: 'https://example.com/cloudformation',
-  accountId,
-  stackName,
-  templateVersion: 1,
+const enrolled = {
+  isPending: false,
+  isError: false,
+  isSuccess: true,
+  data: { enrolled: true, available: true },
 };
 
 function mutation(overrides: Record<string, unknown> = {}) {
@@ -65,13 +88,7 @@ function mutation(overrides: Record<string, unknown> = {}) {
 
 function data(overrides: Record<string, unknown> = {}) {
   return {
-    enrollment: {
-      isPending: false,
-      isError: false,
-      isSuccess: true,
-      data: { enrolled: false, available: false },
-      refetch: jest.fn(),
-    },
+    enrollment: enrolled,
     status: {
       isPending: false,
       isError: false,
@@ -87,8 +104,63 @@ function data(overrides: Record<string, unknown> = {}) {
   };
 }
 
+type SignInProps = React.ComponentProps<typeof AwsSignInStep>;
+type LaunchProps = React.ComponentProps<typeof AwsLaunchStep>;
+type ConnectProps = React.ComponentProps<typeof AwsConnectStep>;
+
 function render(): string {
   return renderToStaticMarkup(createElement(AwsComputeSettings));
+}
+
+function renderSignIn(overrides: Partial<SignInProps> = {}): string {
+  return renderToStaticMarkup(
+    createElement(AwsSignInStep, {
+      accountId,
+      mode: null,
+      onModeChange: jest.fn(),
+      portal: { portalUrl: '', roleName: '' },
+      onPortalChange: jest.fn(),
+      showPortalErrors: false,
+      disabled: false,
+      onContinue: jest.fn(),
+      ...overrides,
+    })
+  );
+}
+
+function renderLaunch(overrides: Partial<LaunchProps> = {}): string {
+  return renderToStaticMarkup(
+    createElement(AwsLaunchStep, {
+      accountId,
+      launch: { launchUrl: launch.launchUrl },
+      portalLaunchUrl: null,
+      enrolled: true,
+      instructionsFailed: false,
+      instructionsPending: false,
+      busy: false,
+      onLaunch: jest.fn(),
+      onRetry: jest.fn(),
+      ...overrides,
+    })
+  );
+}
+
+function renderConnect(overrides: Partial<ConnectProps> = {}): string {
+  return renderToStaticMarkup(
+    createElement(AwsConnectStep, {
+      accountId,
+      enrolled: true,
+      checking: false,
+      stackDetected: false,
+      checkFailed: false,
+      pollExpired: false,
+      busy: false,
+      onCheckAgain: jest.fn(),
+      onReopenLaunch: jest.fn(),
+      onDiscard: jest.fn(),
+      ...overrides,
+    })
+  );
 }
 
 beforeEach(() => {
@@ -96,102 +168,57 @@ beforeEach(() => {
 });
 
 describe('AWS compute settings', () => {
-  it('explains the verified split without a fixed size or region claim', () => {
+  it('shows the card summary and the architecture explainer trigger', () => {
+    mockData.mockReturnValue(
+      data({ enrollment: { ...enrolled, data: { enrolled: false, available: false } } })
+    );
+    const markup = render();
+
+    expect(markup).toContain('AWS compute');
+    expect(markup).toContain('Not connected');
+    expect(markup).toContain('One private EC2 VM per workspace in your AWS account.');
+    expect(markup).toContain('How AWS compute works');
+  });
+
+  it('starts an eligible owner at the account step', () => {
     mockData.mockReturnValue(data());
     const markup = render();
 
-    expect(markup).toContain('Kilo and your AWS account');
-    expect(markup).toContain('Kilo control plane');
-    expect(markup).toContain('Your AWS account');
-    expect(markup).toContain('One private EC2 VM per workspace');
-    expect(markup).toContain('Outbound TLS');
-    expect(markup).toContain('Workspace disks, images and artifacts stay in your AWS account.');
-    expect(markup).toContain('Session messages and model requests go to Kilo');
-    expect(markup).toContain('AWS compute is not enabled. Contact Kilo.');
-    expect(markup).not.toContain('2 vCPUs');
-    expect(markup).not.toContain('8 GiB');
-    expect(markup).not.toContain('N. Virginia');
-    expect(markup).not.toContain('us-east-1');
-  });
-
-  it('starts an eligible owner at step one in Kilo', () => {
-    mockData.mockReturnValue(
-      data({
-        enrollment: {
-          isPending: false,
-          isError: false,
-          isSuccess: true,
-          data: { enrolled: true, available: true },
-        },
-      })
-    );
-    const markup = render();
-
-    expect(markup).toContain('Enter your AWS account');
-    expect(markup).toContain('Create the stack in AWS');
-    expect(markup).toContain('Verify the connection in Kilo');
-    expect(markup).toContain('Prepare AWS stack');
+    expect(markup).toContain('1. Account');
+    expect(markup).toContain('2. Sign-in');
+    expect(markup).toContain('3. Launch');
+    expect(markup).toContain('4. Connect');
+    expect(markup).toContain('Enter your AWS account ID');
+    expect(markup).toContain('12 digits, no dashes.');
+    expect(markup).toContain('Your setup progress is saved automatically.');
+    expect(markup).toContain('Continue');
+    expect(markup).not.toContain('How do you sign in to AWS?');
+    expect(markup).not.toContain('Create the stack in AWS');
     expect(markup.match(/aria-current="step"/g)).toHaveLength(1);
     expect(markup.indexOf('aria-current="step"')).toBeLessThan(
-      markup.indexOf('Create the stack in AWS')
+      markup.indexOf('Enter your AWS account ID')
     );
   });
 
-  it('guides a pending setup with a launch action and saved progress', () => {
-    mockData.mockReturnValue(
-      data({
-        enrollment: {
-          isPending: false,
-          isError: false,
-          isSuccess: true,
-          data: { enrolled: true, available: true },
-        },
-        status: pendingStatus,
-        instructions: mutation({ isSuccess: true, data: launch }),
-      })
-    );
+  it('opens a saved draft at the sign-in step', () => {
+    mockData.mockReturnValue(data({ status: pendingStatus }));
     const markup = render();
 
-    expect(markup).toContain('Your setup is saved.');
-    expect(markup).toContain('Launch stack');
-    expect(markup).toContain('AWS IAM Identity Center');
-    expect(markup).toContain('Access portal URL (optional)');
-    expect(markup).toContain('Kilo checks the stack every 15 seconds for up to 20 minutes');
-    expect(markup).not.toContain('Role ARN');
+    expect(markup).toContain('How do you sign in to AWS?');
+    expect(markup).toContain('AWS Access Portal (SSO)');
+    expect(markup).toContain('AWS Console directly');
+    expect(markup).toContain('Continue to launch');
+    expect(markup).toContain('Account');
+    expect(markup).toContain(accountId);
+    expect(markup).not.toContain('Create the stack in AWS');
     expect(markup.match(/aria-current="step"/g)).toHaveLength(1);
-    expect(markup.indexOf('aria-current="step"')).toBeLessThan(
-      markup.indexOf('Verify the connection in Kilo')
-    );
+    expect(markup.indexOf('aria-current="step"')).toBeGreaterThan(markup.indexOf('1. Account'));
+    expect(markup.indexOf('aria-current="step"')).toBeLessThan(markup.indexOf('2. Sign-in'));
   });
 
-  it('shows that Kilo is preparing the launch link', () => {
+  it('opens a saved draft at Connect while AWS creates the stack', () => {
     mockData.mockReturnValue(
       data({
-        enrollment: {
-          isPending: false,
-          isError: false,
-          isSuccess: true,
-          data: { enrolled: true, available: true },
-        },
-        status: pendingStatus,
-        instructions: mutation({ isPending: true }),
-      })
-    );
-    const markup = render();
-
-    expect(markup).toContain('Preparing launch link…');
-    expect(markup).not.toContain('Prepare launch link');
-  });
-
-  it('shows AWS creating the stack while Kilo waits', () => {
-    mockData.mockReturnValue(
-      data({
-        enrollment: {
-          isPending: false,
-          isError: false,
-          isSuccess: true,
-          data: { enrolled: true, available: true },
-        },
         status: pendingStatus,
         instructions: mutation({ isSuccess: true, data: launch }),
         validate: mutation({
@@ -202,23 +229,21 @@ describe('AWS compute settings', () => {
     );
     const markup = render();
 
-    expect(markup).toContain('AWS is creating the stack.');
-    expect(markup).toContain('This usually takes about 4 minutes.');
+    expect(markup).toContain('AWS is creating your stack');
+    expect(markup).toContain('CloudFormation stack detected');
+    expect(markup).toContain('Provisioning VPC, IAM roles &amp; stack proxy');
+    expect(markup).toContain('Verifying AWS setup');
+    expect(markup).toContain('~4 min');
+    expect(markup).toContain('Re-open AWS link');
+    expect(markup).not.toContain('How do you sign in to AWS?');
     expect(markup.match(/aria-current="step"/g)).toHaveLength(1);
-    expect(markup.indexOf('aria-current="step"')).toBeGreaterThan(
-      markup.indexOf('Create the stack in AWS')
-    );
+    expect(markup.indexOf('aria-current="step"')).toBeGreaterThan(markup.indexOf('3. Launch'));
+    expect(markup.indexOf('aria-current="step"')).toBeLessThan(markup.indexOf('4. Connect'));
   });
 
-  it('shows a failed check with a retry action', () => {
+  it('shows a failed check with the server error and a retry', () => {
     mockData.mockReturnValue(
       data({
-        enrollment: {
-          isPending: false,
-          isError: false,
-          isSuccess: true,
-          data: { enrolled: true, available: true },
-        },
         status: pendingStatus,
         instructions: mutation({ isSuccess: true, data: launch }),
         validate: mutation({
@@ -236,19 +261,14 @@ describe('AWS compute settings', () => {
     expect(markup).toContain(
       'The AWS stack failed or was deleted. Delete any failed stack, then restart setup.'
     );
-    expect(markup).toContain('The last check did not pass.');
+    expect(markup).toContain('Connection check did not pass');
     expect(markup).toContain('Check connection again');
+    expect(markup).toContain('Discard setup');
   });
 
   it('shows the connected state with its real region and controls', () => {
     mockData.mockReturnValue(
       data({
-        enrollment: {
-          isPending: false,
-          isError: false,
-          isSuccess: true,
-          data: { enrolled: true, available: true },
-        },
         status: readyStatus,
         validate: mutation({ isSuccess: true }),
       })
@@ -257,29 +277,28 @@ describe('AWS compute settings', () => {
 
     expect(markup).toContain('Connected');
     expect(markup).toContain('eu-west-1');
+    expect(markup).toContain(`arn:aws:iam::${accountId}:role/kilo-example`);
+    expect(markup).toContain('203.0.113.10');
+    expect(markup).toContain('Template 3');
     expect(markup).toContain('Check connection');
     expect(markup).toContain('Open AWS stack');
     expect(markup).toContain('Connection check passed.');
-    expect(markup).not.toContain('Prepare AWS stack');
+    expect(markup).not.toContain('Continue');
+    expect(markup).not.toContain('1. Account');
   });
 
   it('keeps a saved pending setup visible when the owner is not enrolled', () => {
     mockData.mockReturnValue(
       data({
-        enrollment: {
-          isPending: false,
-          isError: false,
-          isSuccess: true,
-          data: { enrolled: false, available: false },
-        },
+        enrollment: { ...enrolled, data: { enrolled: false, available: false } },
         status: pendingStatus,
       })
     );
     const markup = render();
 
-    expect(markup).toContain('This connection remains saved. Contact Kilo to enable AWS compute.');
+    expect(markup).toContain('Setup saved in Kilo');
+    expect(markup).toContain('Contact Kilo to enable AWS compute.');
     expect(markup).toContain('Kilo cannot check this saved setup until AWS compute is enabled.');
-    expect(markup).toContain('Prepare launch link');
   });
 
   it('shows the API loading state before the AWS settings arrive', () => {
@@ -291,5 +310,288 @@ describe('AWS compute settings', () => {
     const markup = render();
 
     expect(markup).toContain('Loading AWS settings…');
+  });
+
+  it('shows the load error with a retry', () => {
+    mockData.mockReturnValue(
+      data({
+        status: { isPending: false, isError: true, isSuccess: false, data: undefined },
+      })
+    );
+    const markup = render();
+
+    expect(markup).toContain('AWS settings could not be loaded.');
+    expect(markup).toContain('Retry');
+  });
+
+  it('explains why AWS setup is disabled for an owner that is not enabled', () => {
+    mockData.mockReturnValue(
+      data({
+        enrollment: { ...enrolled, data: { enrolled: false, available: false } },
+      })
+    );
+    expect(render()).toContain('AWS compute is not enabled. Contact Kilo.');
+  });
+
+  it('shows the unavailable setup state for an enrolled owner', () => {
+    mockData.mockReturnValue(
+      data({
+        enrollment: { ...enrolled, data: { enrolled: true, available: false } },
+      })
+    );
+    expect(render()).toContain('AWS setup is unavailable. Try again later.');
+  });
+});
+
+describe('AWS architecture explainer', () => {
+  const markup = () => renderToStaticMarkup(createElement(AwsComputeArchitecture));
+
+  it('places the controller role inside the AWS boundary and opens no inbound ports', () => {
+    const html = markup();
+
+    expect(html).toContain('KILO');
+    expect(html).toContain('Control Plane');
+    expect(html).toContain('Chat &amp; Approvals');
+    expect(html).toContain('Sandbox Scheduler');
+    expect(html).toContain('Connection Checks');
+    expect(html).toContain('STS AssumeRole');
+    expect(html).toContain('Outbound TLS');
+    expect(html).toContain('No public inbound ports');
+    expect(html).toContain('Your Account (Isolated VPC)');
+    expect(html).toContain('Stack Proxy');
+    expect(html).toContain('Static Egress IP');
+    expect(html).toContain('Private EC2 VMs');
+    expect(html).toContain('1 VM per workspace');
+    expect(html).toContain('Private subnet only');
+    expect(html).toContain('Controller Role');
+    expect(html).toContain('Created by stack');
+    expect(html).toContain('Encrypted Data');
+    expect(html).toContain('EBS workspace disks');
+    expect(html).toContain('Stays in your AWS account');
+    expect(html).toContain('Handled by Kilo');
+
+    const awsBox = html.indexOf('Your Account (Isolated VPC)');
+    expect(awsBox).toBeGreaterThan(html.indexOf('Control Plane'));
+    expect(html.indexOf('Controller Role')).toBeGreaterThan(awsBox);
+  });
+
+  it('shows only example network values, with no fixed size or region claim', () => {
+    const html = markup();
+
+    expect(html).toContain('203.0.113.10');
+    expect(html).not.toContain('2 vCPUs');
+    expect(html).not.toContain('8 GiB');
+    expect(html).not.toContain('us-east-1');
+    expect(html).not.toContain('N. Virginia');
+  });
+});
+
+describe('AWS sign-in step', () => {
+  it('offers the portal and console choices before a choice is made', () => {
+    const markup = renderSignIn();
+
+    expect(markup).toContain('How do you sign in to AWS?');
+    expect(markup).toContain('AWS Access Portal (SSO)');
+    expect(markup).toContain('AWS Console directly');
+    expect(markup).not.toContain('This is your sign-in role, not a role for Kilo.');
+    expect(markup).not.toContain('Before launching:');
+  });
+
+  it('explains the portal role in monochrome and warns about insufficient roles', () => {
+    const markup = renderSignIn({
+      mode: 'portal',
+      portal: {
+        portalUrl: 'https://d-1234567890.awsapps.com/start',
+        roleName: 'AdministratorAccess',
+      },
+    });
+
+    expect(markup).toContain('Access portal URL');
+    expect(markup).toContain('Browser-only');
+    expect(markup).toContain('Your portal role name');
+    expect(markup).toContain('This is your sign-in role, not a role for Kilo.');
+    expect(markup).toContain('Which role to pick:');
+    expect(markup).toContain('PowerUserAccess');
+    expect(markup).toContain('ReadOnlyAccess');
+    expect(markup).toContain('iam:CreateRole');
+    expect(markup).toContain('The template creates two IAM roles.');
+    expect(markup).toContain('AdministratorAccess');
+    expect(markup).toContain('Copy name');
+  });
+
+  it('reminds a console user about the account and the required permissions', () => {
+    const markup = renderSignIn({ mode: 'console' });
+
+    expect(markup).toContain('Before launching:');
+    expect(markup).toContain('account');
+    expect(markup).toContain(accountId);
+    expect(markup).toContain('You do not need to create an IAM role for Kilo.');
+    expect(markup).toContain('PowerUserAccess');
+    expect(markup).not.toContain('Access portal URL');
+  });
+
+  it('shows required portal errors when validation fails', () => {
+    const markup = renderSignIn({ mode: 'portal', showPortalErrors: true });
+
+    expect(markup).toContain(
+      'Enter the portal URL, such as https://d-1234567890.awsapps.com/start.'
+    );
+    expect(markup).toContain(
+      'Enter the role name your access portal shows, such as AdministratorAccess.'
+    );
+  });
+});
+
+describe('AWS launch step', () => {
+  it('launches with the portal shortcut when the portal link is ready', () => {
+    const markup = renderLaunch({
+      accountId,
+      launch,
+      portalLaunchUrl:
+        'https://d-1234567890.awsapps.com/start/#/console?account_id=123456789012&role_name=AdministratorAccess',
+    });
+
+    expect(markup).toContain('Create the stack in AWS');
+    expect(markup).toContain('Leave all parameters as-is.');
+    expect(markup).toContain('IAM acknowledgement');
+    expect(markup).toContain('Create stack');
+    expect(markup).toContain('Sign in &amp; launch stack in AWS');
+    expect(markup).toContain('Launch without portal');
+    expect(markup).toContain(accountId);
+  });
+
+  it('launches directly when no portal link is ready', () => {
+    const markup = renderLaunch();
+
+    expect(markup).toContain('Launch stack in AWS');
+    expect(markup).not.toContain('Launch without portal');
+    expect(markup).not.toContain('Sign in &amp; launch stack in AWS');
+  });
+
+  it('shows the preparing state while the launch link builds', () => {
+    const markup = renderLaunch({ launch: undefined, instructionsPending: true });
+
+    expect(markup).toContain('Preparing launch link…');
+    expect(markup).not.toContain('Retry launch link');
+  });
+
+  it('offers to prepare the launch link when none was requested yet', () => {
+    const markup = renderLaunch({ launch: undefined });
+
+    expect(markup).toContain('Prepare launch link');
+    expect(markup).not.toContain('Preparing launch link…');
+  });
+
+  it('offers a retry when the launch link failed', () => {
+    const markup = renderLaunch({ launch: undefined, instructionsFailed: true });
+
+    expect(markup).toContain('Retry launch link');
+    expect(markup).not.toContain('Preparing launch link…');
+  });
+
+  it('explains that an unenrolled owner cannot prepare a launch link', () => {
+    const markup = renderLaunch({ launch: undefined, enrolled: false });
+
+    expect(markup).toContain('Kilo cannot prepare the launch link until AWS compute is enabled.');
+    expect(markup).not.toContain('Preparing launch link…');
+  });
+});
+
+describe('AWS connect step', () => {
+  it('shows the waiting timeline with the prepared account', () => {
+    const markup = renderConnect();
+
+    expect(markup).toContain('Waiting for stack launch in AWS…');
+    expect(markup).toContain('Kilo checks every 15 seconds.');
+    expect(markup).toContain('Setup prepared in Kilo');
+    expect(markup).toContain('Waiting for CloudFormation stack');
+    expect(markup).toContain('Provisioning VPC, IAM roles &amp; stack proxy');
+    expect(markup).toContain('Verifying AWS setup');
+    expect(markup).toContain(accountId);
+    expect(markup).toContain('Re-open AWS link');
+    expect(markup).toContain('Discard setup');
+  });
+
+  it('shows the checking state', () => {
+    const markup = renderConnect({ checking: true });
+
+    expect(markup).toContain('Checking the stack in Kilo…');
+    expect(markup).toContain('Kilo reads the stack, its launch template and its egress address.');
+    expect(markup).toContain('Checking now');
+  });
+
+  it('shows the expired 20-minute window with a manual retry', () => {
+    const markup = renderConnect({ pollExpired: true });
+
+    expect(markup).toContain('Kilo stopped checking');
+    expect(markup).toContain('Kilo did not find a finished stack in 20 minutes.');
+    expect(markup).toContain('Check connection again');
+    expect(markup).toContain('Not found');
+  });
+
+  it('stops the timeline for an owner that is not enrolled', () => {
+    const markup = renderConnect({ enrolled: false });
+
+    expect(markup).toContain('Setup saved in Kilo');
+    expect(markup).toContain('Kilo cannot check this saved setup until AWS compute is enabled.');
+    expect(markup).not.toContain('Check connection again');
+  });
+});
+
+describe('AWS setup transitions', () => {
+  it('resumes a saved draft at Connect while AWS works on the stack', () => {
+    const base = { enrolled: true, stackInProgress: false, checkFailed: false, pollExpired: false };
+    expect(pendingSetupStep(base)).toBe(2);
+    expect(pendingSetupStep({ ...base, stackInProgress: true })).toBe(4);
+    expect(pendingSetupStep({ ...base, checkFailed: true })).toBe(4);
+    expect(pendingSetupStep({ ...base, pollExpired: true })).toBe(4);
+    expect(pendingSetupStep({ ...base, enrolled: false })).toBe(4);
+  });
+
+  it('continues to launch for console sign-in and only for a complete portal', () => {
+    const emptyPortal = { portalUrl: '', roleName: '' };
+    const portal = {
+      portalUrl: 'https://d-1234567890.awsapps.com/start',
+      roleName: 'AdministratorAccess',
+    };
+
+    expect(canContinueToLaunch({ mode: null, portal: emptyPortal })).toBe(false);
+    expect(canContinueToLaunch({ mode: 'console', portal: emptyPortal })).toBe(true);
+    expect(canContinueToLaunch({ mode: 'portal', portal })).toBe(true);
+    expect(canContinueToLaunch({ mode: 'portal', portal: emptyPortal })).toBe(false);
+    expect(canContinueToLaunch({ mode: 'portal', portal: { ...portal, roleName: '' } })).toBe(
+      false
+    );
+    expect(
+      canContinueToLaunch({ mode: 'portal', portal: { ...portal, portalUrl: 'example.com' } })
+    ).toBe(false);
+  });
+
+  it('ignores saved portal values when the user chooses the AWS Console', () => {
+    const portal = {
+      portalUrl: 'https://d-1234567890.awsapps.com/start',
+      roleName: 'AdministratorAccess',
+    };
+
+    expect(portalLaunchUrlFor({ mode: 'console', portal, launch })).toBeNull();
+    expect(portalLaunchUrlFor({ mode: null, portal, launch })).toBeNull();
+    expect(portalLaunchUrlFor({ mode: 'portal', portal, launch: undefined })).toBeNull();
+    expect(portalLaunchUrlFor({ mode: 'portal', portal, launch })).toContain(
+      'https://d-1234567890.awsapps.com/start/#/console'
+    );
+  });
+
+  it('launches directly when the console user has saved portal values', () => {
+    const portal = {
+      portalUrl: 'https://d-1234567890.awsapps.com/start',
+      roleName: 'AdministratorAccess',
+    };
+    const markup = renderLaunch({
+      portalLaunchUrl: portalLaunchUrlFor({ mode: 'console', portal, launch }),
+    });
+
+    expect(markup).toContain('Launch stack in AWS');
+    expect(markup).not.toContain('Launch without portal');
+    expect(markup).not.toContain('Sign in &amp; launch stack in AWS');
   });
 });

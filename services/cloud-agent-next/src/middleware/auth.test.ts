@@ -1123,10 +1123,12 @@ describe('UTS environment build-read admission', () => {
       path = '/trpc/getEnvironmentBuildStatus',
       method = 'GET',
       overrides = {},
+      headers = {},
     }: {
       path?: string;
       method?: string;
       overrides?: Partial<Env>;
+      headers?: Record<string, string>;
     } = {}
   ) {
     const secret = { get: vi.fn(async () => 'synthetic-legacy-secret') };
@@ -1152,7 +1154,7 @@ describe('UTS environment build-read admission', () => {
     } as Env;
     const response = await app.request(
       path,
-      { method, headers: { authorization: `Bearer ${token}` } },
+      { method, headers: { authorization: `Bearer ${token}`, ...headers } },
       env,
       {
         waitUntil: promise => void pending.push(promise),
@@ -1196,6 +1198,19 @@ describe('UTS environment build-read admission', () => {
     expect(calls).toEqual(before);
     expect(findKiloUserPepper).toHaveBeenCalledWith('postgres://fixture', claims.sub);
     expect(validateKiloToken).not.toHaveBeenCalled();
+  });
+
+  it('ignores an organization header on a personal build read without consulting SSO', async () => {
+    const organization = '11111111-1111-4111-8111-111111111111';
+    // A policy that would refuse every organization credential: the personal route must not ask.
+    admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    const { response, read } = await request(await mint(), {
+      headers: { 'x-kilocode-organizationid': organization },
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ scoped: claims.sub, hasToken: false });
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
   });
 
   it.each<[string, Partial<FixtureClaims>, number]>([

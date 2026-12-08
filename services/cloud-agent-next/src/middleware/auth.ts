@@ -904,15 +904,23 @@ export const authMiddleware = createMiddleware<HonoContext>(
             );
           }
           // An interactive user token acting for an organization answers to that organization's
-          // live SSO policy. The effective tenant is the one the handler acts for: the token's
-          // organization, or the request's organization a forwarded `kilo-api` grant selects.
-          // Personal routes, and the runtime and bot grants admitted before this block, are
-          // unaffected.
-          const effectiveOrganization =
+          // live SSO policy. Only the routes that bind a session organization reach it: the
+          // token's organization, or the request's organization a forwarded `kilo-api` grant
+          // selects. A personal-only route never reads `utsSessionReaderOrganizationId`, so an
+          // extra organization header cannot become its tenant and does not reach the policy.
+          const sessionReaderOrganization =
             kiloApiBaseRoute === 'sessions.prepare' ? org : (org ?? requestOrg ?? null);
+          const ssoOrganizationId =
+            offersRead ||
+            scopedDelete ||
+            personalDelete !== null ||
+            environmentBuildRead !== undefined ||
+            personalRoute !== null
+              ? org
+              : sessionReaderOrganization;
           const ssoRefused = await organizationSsoRefusal(
             c,
-            effectiveOrganization,
+            ssoOrganizationId,
             decision.claims,
             procedureName ?? undefined
           );

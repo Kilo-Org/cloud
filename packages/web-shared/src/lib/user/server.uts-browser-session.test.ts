@@ -70,6 +70,7 @@ import {
   browserSessionSetup,
   completeBrowserSignIn,
   endBrowserSession,
+  resetBrowserSessionReadCacheForTest,
   startBrowserSignIn,
   type BrowserCallbackOutcome,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
@@ -97,6 +98,7 @@ let uts: FakeUts;
 let fetchSpy: jest.SpyInstance;
 
 beforeEach(async () => {
+  resetBrowserSessionReadCacheForTest();
   mockHeaders.mockReset();
   mockGetServerSession.mockReset();
   mockRedirect.mockClear();
@@ -656,6 +658,8 @@ describe('account and SSO policy', () => {
     await getUserFromAuth({ adminOnly: false });
     expect(uts.touches()).toBe(0);
     uts.ageIdle(11 * 60);
+    // The short per-request reuse has expired by the next page load.
+    resetBrowserSessionReadCacheForTest();
     await getUserFromAuth({ adminOnly: false });
     expect(uts.touches()).toBe(1);
   });

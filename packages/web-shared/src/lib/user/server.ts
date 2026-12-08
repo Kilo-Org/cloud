@@ -380,7 +380,7 @@ async function resolveUtsBrowserSession(
   );
   if (loaded === null) return unavailable(UTS_RETRY_AFTER_SECONDS);
   const { bff, setup } = loaded;
-  const read = await bff.readBrowserSession(setup, cookieHeader);
+  const read = await bff.readBrowserSessionForRequest(setup, cookieHeader);
   if (read.status === 'unavailable') {
     warnExceptInTest(`UTS browser session read unavailable: ${read.reason}`);
     return unavailable(read.retryAfterSeconds);

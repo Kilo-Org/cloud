@@ -470,7 +470,7 @@ describe('reading usage_daily', () => {
     }
   });
 
-  test('keeps hour granularity on usage_hourly', async () => {
+  test('keeps statements that group by hour on usage_hourly, and reads usage_daily for the rest of an hourly view', async () => {
     for (const day of ['2026-11-10', '2026-11-11', '2026-11-12']) {
       for (const hour of [4, 10, 22]) {
         await insertUsageHourly({
@@ -485,7 +485,6 @@ describe('reading usage_daily', () => {
     }
     const window = { startDate: '2026-11-10T00:00:00.000Z', endDate: '2026-11-13T00:00:00.000Z' };
     const hourly = async () => ({
-      summary: await callerFor().getSummary({ ...window, granularity: 'hour' }),
       timeseries: await callerFor().getTimeseries({
         ...window,
         granularity: 'hour',
@@ -498,14 +497,32 @@ describe('reading usage_daily', () => {
         groupBy: ['model', 'feature'],
       }),
     });
+    const totals = async () => ({
+      summary: (await callerFor().getSummary({ ...window, granularity: 'hour' })).requestCount,
+      breakdown: (
+        await callerFor().getBreakdown({
+          ...window,
+          granularity: 'hour',
+          dimension: 'feature',
+          metric: 'requests',
+        })
+      ).totalValue,
+    });
     const expected = await hourly();
-    expect(expected.summary.requestCount).toBe(3 * (4 + 10 + 22));
     expect(expected.table.rows).toHaveLength(9);
+    await expect(totals()).resolves.toEqual({
+      summary: 3 * (4 + 10 + 22),
+      breakdown: 3 * (4 + 10 + 22),
+    });
 
     await buildDailyDays(['2026-11-10', '2026-11-11', '2026-11-12']);
     await tamperDaily();
 
     await expect(hourly()).resolves.toEqual(expected);
+    await expect(totals()).resolves.toEqual({
+      summary: 3 * (4 + 10 + 22) * 1_000,
+      breakdown: 3 * (4 + 10 + 22) * 1_000,
+    });
     await expect(requestCount({ granularity: 'day' })).resolves.toBe(3 * (4 + 10 + 22) * 1_000);
   });
 

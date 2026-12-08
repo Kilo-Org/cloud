@@ -557,8 +557,7 @@ it('binds a WorkOS subject to the matching verified domain and connection', asyn
       )
     ).rows
   ).toEqual([{ workos_connection_id: connection }]);
-  expect(authorityFixture.membershipsOf(snapshot.app_user_id)).toEqual([]);
-  // Web is the authority the ports answer with; the import copies no membership of its own.
+  // Web is the authority the ports answer with; the following flow reads this membership live.
   authorityFixture.member(snapshot.app_user_id, org, 'member');
   const methods = identityStoreProviderSignIn(
     new IdentityStore(await db.connect('uts_app_a')),

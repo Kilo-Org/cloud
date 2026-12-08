@@ -209,8 +209,6 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
     status: 200,
     body: { account_id: workos.app_user_id, outcome: 'imported' },
   });
-  // The import leaves organization membership to Web: UTS keeps no membership to copy.
-  expect(authorityFixture.membershipsOf(workos.app_user_id)).toEqual([]);
 
   for (const lockType of ['advisory', 'transactionid'] as const) {
     const renewed = heartbeat();

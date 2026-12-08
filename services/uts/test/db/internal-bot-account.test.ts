@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { AuditEventSchema } from '@kilocode/sts-contracts';
 import {
   BOUNCER_WATCH_BOT,
@@ -13,7 +12,6 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { ensureInternalBotAccount, handleInternalBotAccount } from '../../src/bot-token/ci-account';
 import { TestDatabase } from './harness';
-import { AuthorityFixture } from './sso-stub';
 
 /**
  * The internal bot ensure (`src/bot-token/ci-account.ts`) run as the app login: only the fixed
@@ -25,8 +23,6 @@ import { AuthorityFixture } from './sso-stub';
 
 let db: TestDatabase;
 let owner: pg.Client;
-
-const authorityFixture = new AuthorityFixture();
 
 beforeAll(async () => {
   db = await TestDatabase.create();
@@ -69,10 +65,6 @@ async function ensure(bot: EnsurableInternalBot) {
   return response;
 }
 
-async function memberships(accountId: string) {
-  return authorityFixture.membershipsOf(accountId);
-}
-
 async function auditTypes(accountId: string) {
   const rows = await owner.query(
     'SELECT event_type, event FROM uts.audit_events WHERE account_id = $1 ORDER BY id',
@@ -86,7 +78,6 @@ async function auditTypes(accountId: string) {
 
 async function reset() {
   for (const { userId } of BOTS) {
-    authorityFixture.forgetMember(userId);
     await owner.query('DELETE FROM uts.subject_tombstones WHERE subject = $1', [userId]);
     await owner.query('DELETE FROM uts.revocations WHERE subject_id = $1', [userId]);
     await owner.query('DELETE FROM uts.accounts WHERE id = $1', [userId]);
@@ -97,7 +88,6 @@ describe('uts.ensure_internal_bot_account', () => {
   beforeEach(reset);
 
   it.each(BOTS)('creates $bot once and retries safely', async bot => {
-    expect(await memberships(bot.userId)).toEqual([]);
     expect(await auditTypes(bot.userId)).toEqual([]);
     const first = await ensure(bot.bot);
     expect(first.status).toBe(200);
@@ -113,24 +103,24 @@ describe('uts.ensure_internal_bot_account', () => {
       accountCreated: false,
       membershipCreated: false,
     });
-    // The account is the whole effect: no membership row is written or read.
-    expect(await memberships(bot.userId)).toEqual([]);
     expect(await auditTypes(bot.userId)).toEqual([
       'ai.kilo.uts.internal_bot_account.ensured',
       'ai.kilo.uts.internal_bot_account.ensured',
     ]);
   });
 
-  it('leaves an existing membership untouched and writes none of its own', async () => {
-    const other = randomUUID();
+  it('leaves an existing account untouched and reports no membership change', async () => {
     await owner.query('INSERT INTO uts.accounts (id, primary_email) VALUES ($1, $2)', [
       BENCHMARK.userId,
       'benchmark-internal-bot@kilocode.internal',
     ]);
-    authorityFixture.member(BENCHMARK.userId, other, 'owner');
-    expect((await ensure(BENCHMARK.bot)).status).toBe(200);
-    expect(await memberships(BENCHMARK.userId)).toEqual([{ orgId: other, role: 'owner' }]);
-    expect(await memberships(WATCH.userId)).toEqual([]);
+    const response = await ensure(BENCHMARK.bot);
+    expect(response.status).toBe(200);
+    expect(InternalBotAccountResponseSchema.parse(await response.json())).toEqual({
+      outcome: 'ensured',
+      accountCreated: false,
+      membershipCreated: false,
+    });
   });
 
   it.each([
@@ -170,7 +160,6 @@ describe('uts.ensure_internal_bot_account', () => {
     expect(
       (await owner.query('SELECT id FROM uts.accounts WHERE id = $1', [BENCHMARK.userId])).rows
     ).toEqual([]);
-    expect(await memberships(BENCHMARK.userId)).toEqual([]);
   });
 });
 

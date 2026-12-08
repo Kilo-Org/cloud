@@ -1,5 +1,5 @@
 {
-  "id": "72744c1d-237a-4fc2-a6d6-ba13f6eb05fa",
+  "id": "f06f6815-a6b6-4c0c-a20f-48ffd5e3b05e",
   "prevId": "292ca708-c9ae-4419-aaa6-7d3820cc9fca",
   "version": "7",
   "dialect": "postgresql",
@@ -47392,6 +47392,12 @@
           "primaryKey": false,
           "notNull": true,
           "default": false
+        },
+        "workos_organization_id": {
+          "name": "workos_organization_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         },
         "deleted": {
           "name": "deleted",

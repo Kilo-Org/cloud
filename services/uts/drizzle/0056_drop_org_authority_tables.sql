@@ -7,13 +7,15 @@
 -- fails the migration.
 SET LOCAL ROLE uts_owner;
 --> statement-breakpoint
+-- Every statement below takes an ACCESS EXCLUSIVE lock. Fail fast rather than queue behind a slow
+-- reader and block sign-in traffic while the lock request waits.
+SET LOCAL lock_timeout = '5s';
+--> statement-breakpoint
 
 -- The transitional fill triggers copied the text ids out of the mirror columns. The columns go, so
--- the triggers have nothing left to read.
-DROP TRIGGER fill_method_workos_id ON uts.sign_in_methods;
---> statement-breakpoint
-DROP FUNCTION uts.fill_method_workos_id();
---> statement-breakpoint
+-- the triggers have nothing left to read. Every flow trigger goes before the method trigger:
+-- `completeFlow` locks `sign_in_flows` and then `sign_in_methods`, and this migration must take
+-- those tables in the same order or the two deadlock.
 DROP TRIGGER fill_flow_workos_ids ON uts.sign_in_flows;
 --> statement-breakpoint
 DROP FUNCTION uts.fill_flow_workos_ids();
@@ -29,6 +31,10 @@ DROP FUNCTION uts.pin_selected_sso_activation();
 DROP TRIGGER sign_in_flows_fence_workos_organization_hold ON uts.sign_in_flows;
 --> statement-breakpoint
 DROP FUNCTION uts.fence_workos_callback_during_organization_hold();
+--> statement-breakpoint
+DROP TRIGGER fill_method_workos_id ON uts.sign_in_methods;
+--> statement-breakpoint
+DROP FUNCTION uts.fill_method_workos_id();
 --> statement-breakpoint
 
 -- The method proof compares the flow's own text connection id with the method's, with no mirror

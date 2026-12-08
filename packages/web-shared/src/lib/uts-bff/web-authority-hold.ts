@@ -224,7 +224,11 @@ export async function runHeldWebAuthorityMutation<Result>(
     const plan = await mutation.plan(tx);
     if (!plan) return null;
     const [version] = await tx
-      .select()
+      .select({
+        hold_required: uts_web_authority_versions.hold_required,
+        deleted: uts_web_authority_versions.deleted,
+        source_version: uts_web_authority_versions.source_version,
+      })
       .from(uts_web_authority_versions)
       .where(subjectVersion(mutation.subject))
       .for('update');
@@ -364,7 +368,11 @@ export async function runHeldWebAuthorityMutation<Result>(
     if (!actual || mutationDigest(actual) !== request.mutation_digest)
       throw new WebAuthorityHoldUnavailable();
     const [version] = await tx
-      .select()
+      .select({
+        hold_required: uts_web_authority_versions.hold_required,
+        deleted: uts_web_authority_versions.deleted,
+        source_version: uts_web_authority_versions.source_version,
+      })
       .from(uts_web_authority_versions)
       .where(subjectVersion(mutation.subject))
       .for('update');

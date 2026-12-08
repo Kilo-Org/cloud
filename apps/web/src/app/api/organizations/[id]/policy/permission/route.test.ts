@@ -386,6 +386,16 @@ localConsentE2e(
 
     await store.connect();
     try {
+      // Membership lives in Web, which UTS authorizes against live. Remove the Web row the
+      // fixture seeded so the first authorize is refused; it is re-added after profile discovery.
+      await db
+        .delete(organization_memberships)
+        .where(
+          and(
+            eq(organization_memberships.organization_id, organizationId),
+            eq(organization_memberships.kilo_user_id, member.id)
+          )
+        );
       const otherOrganization = await createOrganization();
       await addMember(member, otherOrganization);
       await setAllowlist();
@@ -431,11 +441,9 @@ localConsentE2e(
           organizations: expect.arrayContaining([{ id: organizationId, managed: true }]),
         },
       });
-      const projected = await store.query(
-        'SELECT role, status FROM uts.org_memberships WHERE account_id = $1 AND org_id = $2',
-        [member.id, organizationId]
-      );
-      expect(projected.rows).toEqual([{ role: 'member', status: 'active' }]);
+      // UTS reads the membership Web holds: restoring the Web row is what admits this member,
+      // and the consent page below proves the live read picked it up.
+      await addMember(member, organizationId);
       const readConfirmation = async () => {
         const consent = await fetch(authorizeUrl, { ...requestOptions(), headers });
         expect(consent.status).toBe(200);

@@ -352,9 +352,10 @@ jobs:
           echo "The suite runs in this workflow instead."
 
   # The in-workflow suite runs when the lookup found no run to reuse, and when
-  # the run the gate waited for ended without a pass — a failure, or a
-  # cancellation, which carries no verdict. A skipped need would skip this job,
-  # and a bare `!` starts a YAML tag, so the status function is explicit.
+  # the gate's single read cannot confirm a completed pass: the run moved on
+  # after the lookup, its conclusion is a failure or a cancellation, or the read
+  # itself failed. A skipped need would skip this job, and a bare `!` starts a
+  # YAML tag, so the status function is explicit.
   validate:
     needs: [check-changes, reuse]
     if: ${{ !cancelled() && needs.check-changes.result == 'success' && needs.check-changes.outputs.should_build == 'true' && needs.check-changes.outputs.allowed == 'true' && (needs.check-changes.outputs.reuse == 'false' || needs.reuse.outputs.suite == 'fallback') && github.repository == 'Kilo-Org/cloud' }}

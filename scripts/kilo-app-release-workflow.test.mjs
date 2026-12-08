@@ -109,33 +109,15 @@ function validate(workflow) {
   );
   assert.equal(workflow.on.push, undefined, 'a push must never release');
   assert.notEqual(workflow.on.workflow_dispatch, undefined, 'a manual run must stay available');
-  assert.equal(workflow.on.schedule?.length, 1, 'exactly one schedule must resume a hold');
-  const [scheduleEntry] = workflow.on.schedule;
-  // GitHub runs `cron` in UTC. A `timezone` field would move both runs off the
-  // off-peak minute every reader of this file assumes, so it must stay absent.
+  // The exact off-peak twice-daily cron: 06:41 and 18:41 UTC. One assertion pins
+  // the minute, the two hours and their 12-hour spacing, and it rejects a
+  // top-of-the-hour minute, shifted or uneven hours, a third run, another
+  // schedule entry, and a `timezone` override (GitHub cron is always UTC).
   assert.deepEqual(
-    Object.keys(scheduleEntry),
-    ['cron'],
-    'the schedule must carry the cron alone, never a timezone override'
+    workflow.on.schedule,
+    [{ cron: '41 6,18 * * *' }],
+    'the release must run at 06:41 and 18:41 UTC'
   );
-  const cron = String(scheduleEntry.cron ?? '')
-    .trim()
-    .split(/\s+/);
-  assert.equal(cron.length, 5, 'the schedule must be a 5-field cron');
-  const [minute, hours, ...dayFields] = cron;
-  assert.match(minute, /^(?:[0-9]|[1-5][0-9])$/, 'the schedule minute must be one numeric minute');
-  const hourList = hours.split(',');
-  assert.equal(hourList.length, 2, 'the schedule must run twice a day');
-  for (const hour of hourList) {
-    assert.match(hour, /^(?:[0-9]|1[0-9]|2[0-3])$/, 'the schedule hour must be one numeric hour');
-  }
-  assert.equal(new Set(hourList).size, 2, 'the two scheduled hours must differ');
-  assert.equal(
-    Math.abs(Number(hourList[1]) - Number(hourList[0])),
-    12,
-    'the two scheduled runs must be 12 hours apart'
-  );
-  assert.deepEqual(dayFields, ['*', '*', '*'], 'the schedule must run every day');
   assert.deepEqual(workflow.permissions, {}, 'top-level permissions must grant no write default');
 
   const checkChanges = workflow.jobs['check-changes'];
@@ -328,7 +310,7 @@ function validate(workflow) {
   assert.match(
     suite.run,
     /echo "reuse=true" >> "\$GITHUB_OUTPUT"[\s\S]*echo "suite_run=\$ID" >> "\$GITHUB_OUTPUT"/,
-    'the step must publish the run the gate waits for'
+    'the step must publish the run the gate reads'
   );
 
   // The gate publishes whether the run settled the validation, and the
@@ -344,7 +326,7 @@ function validate(workflow) {
   assert.match(
     reuseJob.if,
     /needs\.check-changes\.outputs\.reuse == 'true'/,
-    'the reuse gate must run only for a suite run it can wait for'
+    'the reuse gate must run only for a suite run it can reuse'
   );
   assert.equal(
     reuseJob.permissions?.actions,
@@ -2040,6 +2022,15 @@ const mutations = {
   },
   'schedule runs once a day': workflow => {
     workflow.on.schedule = [{ cron: '41 6 * * *' }];
+  },
+  'schedule runs at the top of the hour': workflow => {
+    workflow.on.schedule = [{ cron: '0 6,18 * * *' }];
+  },
+  'schedule hours are shifted': workflow => {
+    workflow.on.schedule = [{ cron: '41 7,19 * * *' }];
+  },
+  'a second schedule entry is added': workflow => {
+    workflow.on.schedule = [{ cron: '41 6,18 * * *' }, { cron: '41 6,18 * * *' }];
   },
   'an unexpected trigger is added': workflow => {
     workflow.on.pull_request = {};

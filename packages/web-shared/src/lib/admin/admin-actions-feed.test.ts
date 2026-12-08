@@ -48,7 +48,10 @@ function fetchCalls(): [string, RequestInit | undefined][] {
 }
 
 function slackPost(): { text: string; blocks: unknown[] } {
-  return JSON.parse(String(fetchCalls()[0]?.[1]?.body)) as {
+  const rawBody = fetchCalls()[0]?.[1]?.body;
+  expect(typeof rawBody).toBe('string');
+  if (typeof rawBody !== 'string') throw new Error('expected a JSON string body');
+  return JSON.parse(rawBody) as {
     text: string;
     blocks: unknown[];
   };

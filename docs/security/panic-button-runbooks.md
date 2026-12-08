@@ -262,15 +262,20 @@ That is expected and acceptable during a compromise.
    printed, and never placed on a command line. The project, environment and path are explicit:
 
    ```sh
+   set -euo pipefail
    openssl rand -base64 48 \
      | jq -Rs '{workspaceId: env.INFISICAL_PROJECT_ID, environment: "prod", secretPath: "/shared",
                 secretValue: ., type: "shared"}' \
-     | curl -fsS -X PATCH \
+     | curl -fsS --fail-with-body -X PATCH \
          "https://eu.infisical.com/api/v3/secrets/raw/NEXTAUTH_SECRET" \
          -H "Authorization: Bearer $INFISICAL_TOKEN" \
          -H 'content-type: application/json' --data-binary @- \
-     | jq '{id: .secret.id, version: .secret.version}'
+     | jq -e '(.secret | select(.id != null and .version != null)) | {id: .id, version: .version}'
    ```
+
+   `set -euo pipefail` plus `curl --fail-with-body` makes any non-2xx response exit non-zero,
+   and the `jq -e` fails an approval-only or partial response. The last stage prints only the
+   secret id and version.
 
    Use PATCH (update), not create-only POST. The final `jq` prints only the secret id and version:
    `secretValue` never appears on stdout or in the incident record.

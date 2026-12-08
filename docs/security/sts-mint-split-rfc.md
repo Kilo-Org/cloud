@@ -131,11 +131,14 @@ Steps:
 4. **Drain.** After the last request to the old routes, wait one token TTL plus the audit relay
    window (at least 1 h) before removing the classes. The old objects' streams relay their final
    rows; the audit queue is the record after that.
-5. **Delete the old classes** from `sts` (`deleted_classes` in the migration tag) and remove
-   `DeployTokenDO`/`GithubAppTokenDO`/`DbMigrationLeaseDO` and the minting identity from the `sts`
-   policy/worker vars. Until this point, a rollback is a URL switch back.
-6. **Remove the old routes** from `sts` in the same change that deletes the classes, so no caller
-   can hit a half-removed route.
+5. **Short-drain cleanup.** Delete only `DeployTokenDO` and `GithubAppTokenDO` from `sts`
+   (`deleted_classes`) and remove their routes and minting credentials. Keep `DbMigrationLeaseDO`,
+   its routes, its policy grant and the old minting identity in place: an owed or `unconfirmed`
+   lease can outlive the short drain, and its revoke path must keep working.
+6. **Lease cleanup, separately.** Once an explicit database proof shows every issued role and
+   session dropped and every owed/`unconfirmed` lease row closed, delete `DbMigrationLeaseDO` and
+   its remaining credential grant in their own change. Until this point, a rollback of the other
+   two classes is a URL switch; the lease object is deliberately the last to go.
 
 Cloudflare's `transferred_classes` migration **does** preserve the Durable Object's storage: the
 object moves with its data to the receiving Worker, and the sending Worker must stop using the

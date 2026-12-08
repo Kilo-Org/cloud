@@ -199,10 +199,33 @@ describe('runInfisicalAuditExport', () => {
     const daily = await listObjectKeys(INFISICAL_AUDIT_EXPORT_PREFIXES.daily);
     expect(hourly).toHaveLength(1);
     expect(hourly[0]).toMatch(/^infisical-audit\/hourly\/2026-12-08T09-[0-9a-f]{64}\.jsonl\.gz$/);
-    expect(daily).toHaveLength(2);
-    expect(
-      daily.some(key => /^infisical-audit\/daily\/2026-12-07-[0-9a-f]{64}\.jsonl\.gz$/.test(key))
-    ).toBe(true);
+    // 24 hourly parts + 1 manifest per day, 50 objects across the two days.
+    expect(daily).toHaveLength(50);
+    expect(daily.filter(key => /\/manifest-[0-9a-f]{64}\.json$/.test(key))).toHaveLength(2);
+    expect(daily.filter(key => /\/hour-\d{2}-[0-9a-f]{64}\.jsonl\.gz$/.test(key))).toHaveLength(48);
+    const manifestKey = daily.find(key =>
+      /^infisical-audit\/daily\/2026-12-07\/manifest-[0-9a-f]{64}\.json$/.test(key)
+    );
+    if (manifestKey === undefined) throw new Error('missing daily manifest');
+    const manifestObject = await env.AUDIT_ARCHIVE.get(manifestKey);
+    if (manifestObject === null) throw new Error('missing manifest object');
+    const manifest = JSON.parse(await new Response(manifestObject.body).text()) as {
+      day: string;
+      hours: { hour: string; key: string; digest: string; events: number }[];
+    };
+    expect(manifest.day).toBe('2026-12-07');
+    expect(manifest.hours.map(hour => hour.hour)).toEqual(
+      Array.from({ length: 24 }, (_, index) => String(index).padStart(2, '0'))
+    );
+    expect(manifest.hours.every(hour => daily.includes(hour.key))).toBe(true);
+    expect(manifest.hours[0]?.events).toBe(1);
+    const firstPart = await env.AUDIT_ARCHIVE.get(manifest.hours[0]?.key ?? '');
+    if (firstPart === null) throw new Error('missing referenced daily part');
+    const firstPartText = await new Response(
+      firstPart.body.pipeThrough(new DecompressionStream('gzip'))
+    ).text();
+    expect(firstPartText.trim().split('\n')).toHaveLength(1);
+    expect(firstPartText).toContain(LOG_A);
 
     const object = await env.AUDIT_ARCHIVE.get(hourly[0]);
     if (object === null) throw new Error('missing hourly archive');
@@ -265,30 +288,34 @@ describe('runInfisicalAuditExport', () => {
     expect(mock.requests).toEqual([]);
   });
 
-  it('pages a window until the last short page', async () => {
+  it('shrinks a dense window by time and reads the 1-minute floor completely', async () => {
     await resetCursor();
-    const fullPage = Array.from({ length: 1000 }, (_, index) =>
+    const START = Date.parse('2026-12-08T13:10:00.000Z');
+    // 1500 events spread over two minutes: the hour splits until 1-minute
+    // windows, each under one page, and the floor succeeds.
+    const fixture = Array.from({ length: 1500 }, (_, index) =>
       rawLog(
         `33333333-3333-4333-8333-${String(index).padStart(12, '0')}`,
-        '2026-12-08T13:10:00.000Z'
+        new Date(START + Math.floor((index * 120_000) / 1500)).toISOString()
       )
     );
-    const pages: Record<string, unknown[]> = {
-      '0': fullPage,
-      '1000': [rawLog(LOG_A, '2026-12-08T13:11:00.000Z')],
-    };
+    const requests: { start: number; end: number }[] = [];
     const impl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = new URL(input instanceof Request ? input.url : String(input));
       if (url.hostname === 'axiom.test') {
         const body = JSON.parse(String(init?.body ?? '[]')) as unknown[];
         return Response.json({ ingested: body.length, failed: 0 });
       }
-      // Only the 13:00 hour carries the fixture.
-      if (url.searchParams.get('startDate') !== '2026-12-08T13:00:00.000Z') {
-        return Response.json({ auditLogs: [] });
-      }
-      const offset = url.searchParams.get('offset') ?? '0';
-      return Response.json({ auditLogs: pages[offset] ?? [] });
+      const start = Date.parse(url.searchParams.get('startDate') ?? '');
+      const end = Date.parse(url.searchParams.get('endDate') ?? '');
+      requests.push({ start, end });
+      const offset = Number(url.searchParams.get('offset') ?? '0');
+      const limit = Number(url.searchParams.get('limit') ?? '1000');
+      const inRange = fixture.filter(log => {
+        const at = Date.parse(log.createdAt);
+        return at >= start && at < end;
+      });
+      return Response.json({ auditLogs: inRange.slice(offset, offset + limit) });
     };
     const result = await runInfisicalAuditExport(
       testEnv(TOKEN),
@@ -296,6 +323,7 @@ describe('runInfisicalAuditExport', () => {
       impl
     );
     expect(result).toMatchObject({ status: 'ok', hours: 1 });
+
     const hourly = await listObjectKeys(INFISICAL_AUDIT_EXPORT_PREFIXES.hourly);
     const object = await env.AUDIT_ARCHIVE.get(
       hourly.find(key => key.includes('/2026-12-08T13-')) ?? ''
@@ -304,6 +332,16 @@ describe('runInfisicalAuditExport', () => {
     const text = await new Response(
       object.body.pipeThrough(new DecompressionStream('gzip'))
     ).text();
-    expect(text.trim().split('\n')).toHaveLength(1001);
+    expect(text.trim().split('\n')).toHaveLength(1500);
+
+    // The hour was split (several start dates) down to 1-minute ranges; the
+    // floor request carries the 1-second overlap.
+    const hourRequests = requests.filter(
+      request =>
+        request.start >= Date.parse('2026-12-08T13:00:00.000Z') &&
+        request.start < Date.parse('2026-12-08T14:00:00.000Z')
+    );
+    expect(new Set(hourRequests.map(request => request.start)).size).toBeGreaterThan(1);
+    expect(hourRequests.some(request => request.end - request.start === 61_000)).toBe(true);
   });
 });

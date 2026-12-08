@@ -298,10 +298,12 @@ async function ensureDailyPart(
     events: fetched.logs.length,
     posted: axiom !== 'skipped' || fetched.logs.length === 0,
   };
-  if (cursor.dailyProgress === null) {
-    cursor.dailyProgress = { day: day.toISOString(), hours: {} };
-  }
-  cursor.dailyProgress.hours[label] = entry;
+  const progress: { day: string; hours: Record<string, PartEntry> } = cursor.dailyProgress ?? {
+    day: day.toISOString(),
+    hours: {},
+  };
+  progress.hours[label] = entry;
+  cursor.dailyProgress = progress;
   await getRegistryDOStub(env).writeInfisicalAuditCursor(cursor);
 }
 
@@ -311,7 +313,7 @@ async function finishDay(
   day: Date,
   cursor: InfisicalAuditCursor,
   budget: FetchBudget
-): Promise<void> {
+): Promise<{ key: string; events: number }> {
   const progress = cursor.dailyProgress;
   if (progress === null || progress.day !== day.toISOString()) {
     throw new Error('daily_progress_missing');
@@ -339,6 +341,7 @@ async function finishDay(
   cursor.dailyThrough = day.toISOString();
   cursor.dailyProgress = null;
   await getRegistryDOStub(env).writeInfisicalAuditCursor(cursor);
+  return { key, events: hours.reduce((total, hour) => total + hour.events, 0) };
 }
 
 function logHour(from: Date, result: WindowExport): void {
@@ -404,11 +407,13 @@ export async function runInfisicalAuditExport(
   const baseUrl = env.INFISICAL_AUDIT_URL ?? INFISICAL_AUDIT_DEFAULT_URL;
   const previousHour = addUtcHours(utcHourStart(now), -1);
   const yesterday = addUtcDays(utcDayStart(now), -1);
-  const budget: FetchBudget = createFetchBudget();
+  // Independent budgets: hourly work can never starve the daily reconciliation.
+  const hourlyBudget: FetchBudget = createFetchBudget(100, 4 * 60 * 1000);
 
   let hours = 0;
   let days = 0;
   let deferred = false;
+  let dailyDeferred = false;
   let failure: string | null = null;
 
   if (cursor.hourlyAnchor === null) {
@@ -427,7 +432,7 @@ export async function runInfisicalAuditExport(
         nextHour,
         windowEnd,
         http,
-        budget
+        hourlyBudget
       );
       const result = await archiveHour(
         env,
@@ -436,7 +441,7 @@ export async function runInfisicalAuditExport(
         fetched.bytes,
         cursor,
         http,
-        budget
+        hourlyBudget
       );
       logHour(nextHour, result);
       hours += 1;
@@ -478,8 +483,10 @@ export async function runInfisicalAuditExport(
         : storedDay.getTime() < reconcileFrom.getTime()
           ? addUtcDays(storedDay, 1)
           : reconcileFrom;
-  // The daily reconciliation is independent: an hourly failure must not block it.
-  while (!deferred && days < MAX_DAYS_PER_RUN) {
+  // The daily reconciliation has its own 4-minute clock, started now: hourly
+  // work can neither starve it nor consume its deadline.
+  const dailyBudget: FetchBudget = createFetchBudget(100, 4 * 60 * 1000);
+  while (!dailyDeferred && days < MAX_DAYS_PER_RUN) {
     if (nextDay.getTime() > yesterday.getTime()) break;
     const dayEnd = addUtcDays(nextDay, 1);
     try {
@@ -488,15 +495,35 @@ export async function runInfisicalAuditExport(
         await registry.writeInfisicalAuditCursor(cursor);
       }
       for (let at = nextDay.getTime(); at < dayEnd.getTime(); at += 60 * 60 * 1000) {
-        await ensureDailyPart(env, token, baseUrl, nextDay, new Date(at), cursor, http, budget);
+        await ensureDailyPart(
+          env,
+          token,
+          baseUrl,
+          nextDay,
+          new Date(at),
+          cursor,
+          http,
+          dailyBudget
+        );
       }
-      await finishDay(env, nextDay, cursor, budget);
+      const finished = await finishDay(env, nextDay, cursor, dailyBudget);
+      console.log(
+        JSON.stringify({
+          event: 'infisical_audit.window_exported',
+          window: 'daily',
+          from: nextDay.toISOString(),
+          parts: 24,
+          events: finished.events,
+          archive: 'written',
+          axiom: 'ok',
+        })
+      );
       days += 1;
       nextDay = dayEnd;
     } catch (error) {
       logFailure('daily', nextDay, error);
       if (isBudget(error)) {
-        deferred = true;
+        dailyDeferred = true;
         break;
       }
       failure = failure ?? infisicalExportErrorDetail(error);
@@ -505,7 +532,7 @@ export async function runInfisicalAuditExport(
   }
 
   if (failure !== null) return { status: 'failed', detail: failure };
-  return { status: 'ok', hours, days, deferred };
+  return { status: 'ok', hours, days, deferred: deferred || dailyDeferred };
 }
 
 /** The WORM key prefixes a test or operator reads back. */

@@ -282,7 +282,8 @@ async function readBoundedBody(response: Response, limit: number): Promise<Uint8
   const declared = response.headers.get('content-length');
   if (declared !== null && Number(declared) > limit) {
     await response.body?.cancel().catch(() => undefined);
-    throw new InfisicalAuditFetchError('body');
+    // An oversized (but well-formed) page is split by time; malformed bytes are body errors.
+    throw new InfisicalAuditFetchError('size');
   }
   if (response.body === null) return new Uint8Array();
   // The platform types the body as `ReadableStream<unknown>`; the reader yields
@@ -302,7 +303,7 @@ async function readBoundedBody(response: Response, limit: number): Promise<Uint8
       total += value.byteLength;
       if (total > limit) {
         await reader.cancel();
-        throw new InfisicalAuditFetchError('body');
+        throw new InfisicalAuditFetchError('size');
       }
       chunks.push(value);
     }
@@ -394,7 +395,7 @@ async function fetchRange(
   queryEndMs: number,
   http: typeof fetch,
   budget: FetchBudget,
-  singlePage: boolean
+  spent: { bytes: number }
 ): Promise<RangeResult> {
   const logs: SanitizedInfisicalAuditLog[] = [];
   let bytes = 0;
@@ -409,17 +410,16 @@ async function fetchRange(
       budget
     );
     bytes += result.bytes;
-    if (bytes > INFISICAL_AUDIT_MAX_RESPONSE_BYTES * 2) {
-      // The payload is too large for one bounded range: split by time.
+    // Charge the shared window budget page by page, before any merge.
+    spent.bytes += result.bytes;
+    if (spent.bytes > INFISICAL_AUDIT_MAX_WINDOW_BYTES) {
       throw new InfisicalAuditFetchError('size');
     }
     logs.push(...result.logs);
     if (!result.more) return { logs, bytes };
     // A range above one page is shrunk by time instead of walking a large
-    // offset window, so a concurrent append cannot skip an event. At the
-    // 1-minute floor the remaining pages are read with id dedupe.
-    if (singlePage) throw new InfisicalAuditFetchError('split');
-    if (page === INFISICAL_AUDIT_MAX_PAGES - 1) throw new InfisicalAuditFetchError('budget');
+    // offset window, so a concurrent append cannot skip an event.
+    throw new InfisicalAuditFetchError('split');
   }
   throw new InfisicalAuditFetchError('budget');
 }
@@ -431,33 +431,25 @@ async function fetchAdaptive(
   toMs: number,
   windowEndMs: number,
   http: typeof fetch,
-  budget: FetchBudget
+  budget: FetchBudget,
+  spent: { bytes: number }
 ): Promise<RangeResult> {
   const queryEndMs = Math.min(toMs + INFISICAL_AUDIT_OVERLAP_MS, windowEndMs);
   const spanMs = toMs - fromMs;
   try {
-    return await fetchRange(
-      baseUrl,
-      token,
-      fromMs,
-      queryEndMs,
-      http,
-      budget,
-      spanMs > INFISICAL_AUDIT_MIN_SPAN_MS
-    );
+    return await fetchRange(baseUrl, token, fromMs, queryEndMs, http, budget, spent);
   } catch (error) {
     const stage = error instanceof InfisicalAuditFetchError ? error.stage : null;
     const splittable = stage === 'split' || stage === 'size';
     if (!splittable) throw error;
     if (spanMs <= INFISICAL_AUDIT_MIN_SPAN_MS) {
-      // A one-minute slice cannot be shrunk further. A size refusal is a hard
-      // cap failure (visible); a page refusal at the floor pages with dedupe.
-      if (stage === 'size') throw new InfisicalAuditFetchError('size');
-      return await fetchRange(baseUrl, token, fromMs, queryEndMs, http, budget, false);
+      // A one-minute slice cannot be shrunk and still fills a page, so offset
+      // pagination could skip an event. Fail visibly instead of advancing.
+      throw new InfisicalAuditFetchError('size');
     }
     const mid = fromMs + Math.floor((toMs - fromMs) / 2);
-    const left = await fetchAdaptive(baseUrl, token, fromMs, mid, windowEndMs, http, budget);
-    const right = await fetchAdaptive(baseUrl, token, mid, toMs, windowEndMs, http, budget);
+    const left = await fetchAdaptive(baseUrl, token, fromMs, mid, windowEndMs, http, budget, spent);
+    const right = await fetchAdaptive(baseUrl, token, mid, toMs, windowEndMs, http, budget, spent);
     return { logs: [...left.logs, ...right.logs], bytes: left.bytes + right.bytes };
   }
 }
@@ -477,6 +469,7 @@ export async function fetchInfisicalAuditWindow(
   http: typeof fetch = fetch,
   budget: FetchBudget = createFetchBudget()
 ): Promise<InfisicalWindow> {
+  const spent = { bytes: 0 };
   const fetched = await fetchAdaptive(
     baseUrl,
     token,
@@ -484,14 +477,12 @@ export async function fetchInfisicalAuditWindow(
     to.getTime(),
     to.getTime(),
     http,
-    budget
+    budget,
+    spent
   );
-  if (fetched.bytes > INFISICAL_AUDIT_MAX_WINDOW_BYTES) {
-    throw new InfisicalAuditFetchError('size');
-  }
   const byId = new Map<string, SanitizedInfisicalAuditLog>();
   for (const log of fetched.logs) if (!byId.has(log.id)) byId.set(log.id, log);
-  return { logs: [...byId.values()], bytes: fetched.bytes };
+  return { logs: [...byId.values()], bytes: spent.bytes };
 }
 
 const SanitizedLogSchema = z.object({

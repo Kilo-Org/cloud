@@ -1,30 +1,19 @@
 import { getWorkOsClient } from '@/lib/workos';
-import {
-  organization_sso_domains,
-  organizations,
-  uts_web_authority_outbox,
-  uts_web_authority_versions,
-} from '@kilocode/db/schema';
-import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
-import { type DrizzleConnection, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { organization_sso_domains, organizations } from '@kilocode/db/schema';
+import { and, eq, isNull, sql } from 'drizzle-orm';
+import { type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
-import {
-  enqueueSsoAuthority,
-  webAuthorityEnabled,
-  withWebAuthorityWriter,
-} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 
-const ACTOR = 'system:link-workos';
 const ORGANIZATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** The provider calls run inside the move's transaction, so each one gets a short budget. */
-const WORKOS_BUDGET = { timeout: 5_000, maxRetries: 0 } as const;
+export const WORKOS_LINK_BUDGET = { timeout: 5_000, maxRetries: 0 } as const;
 
 export type LinkWorkosRefusal =
   | 'previous_org_requires_sso'
-  | 'authority_hold'
-  | 'authority_outbox_disabled'
-  | 'organization_sync_pending'
-  | 'target_missing';
+  | 'target_missing'
+  | 'binding_conflict'
+  | 'directory_bound';
 
 export class LinkWorkosRefused extends Error {
   constructor(
@@ -36,11 +25,19 @@ export class LinkWorkosRefused extends Error {
   }
 }
 
-type OrganizationRow = { id: string; domains: string[]; deleted_at: string | null };
+type OrganizationRow = {
+  id: string;
+  domains: string[];
+  deleted_at: string | null;
+  external_org_id: string | null;
+  directory_id: string | null;
+};
 
 function organizationColumns() {
   return {
     id: organizations.id,
+    external_org_id: organizations.external_org_id,
+    directory_id: organizations.directory_id,
     domains: sql<
       string[]
     >`COALESCE((SELECT array_agg(${organization_sso_domains.domain}) FROM ${organization_sso_domains} WHERE ${organization_sso_domains.organization_id} = ${organizations.id}), '{}'::text[])`,
@@ -71,111 +68,24 @@ async function lockOrganizationRow(
 }
 
 /**
- * Every organization UTS records as bound to this WorkOS organization, other than the target.
- * A predecessor that was never synced has no row and no UTS binding, so nothing to release.
+ * One operation at a time per WorkOS organization. Two runs A→B and B→A must not interleave
+ * between the provider read and the provider write, and a local delete that must prove the
+ * provider no longer names its organization takes the same lock.
  */
-async function recordedPredecessors(
-  connection: DrizzleConnection,
-  workosOrgId: string,
-  targetId: string
-): Promise<string[]> {
-  const rows = await connection
-    .select({ subject: uts_web_authority_versions.subject })
-    .from(uts_web_authority_versions)
-    .where(
-      and(
-        eq(uts_web_authority_versions.stream, 'organization'),
-        eq(uts_web_authority_versions.workos_organization_id, workosOrgId),
-        eq(uts_web_authority_versions.deleted, false),
-        ne(uts_web_authority_versions.subject, targetId)
-      )
-    );
-  return rows.map(row => row.subject);
-}
-
-async function heldOrganization(
-  connection: DrizzleConnection,
-  subjects: readonly string[]
-): Promise<{ subject: string } | undefined> {
-  const [held] = await connection
-    .select({ subject: uts_web_authority_versions.subject })
-    .from(uts_web_authority_versions)
-    .where(
-      and(
-        eq(uts_web_authority_versions.stream, 'organization'),
-        eq(uts_web_authority_versions.hold_required, true),
-        eq(uts_web_authority_versions.deleted, false),
-        inArray(uts_web_authority_versions.subject, [...subjects])
-      )
-    )
-    .limit(1);
-  return held;
-}
-
-/** Any organization UTS tracks for this WorkOS organization, whether or not it holds a lock. */
-async function trackedOrganization(
-  connection: DrizzleConnection,
-  subjects: readonly string[]
-): Promise<{ subject: string } | undefined> {
-  const [tracked] = await connection
-    .select({ subject: uts_web_authority_versions.subject })
-    .from(uts_web_authority_versions)
-    .where(
-      and(
-        eq(uts_web_authority_versions.stream, 'organization'),
-        eq(uts_web_authority_versions.deleted, false),
-        inArray(uts_web_authority_versions.subject, [...subjects])
-      )
-    )
-    .limit(1);
-  return tracked;
-}
-
-/**
- * One move at a time per WorkOS organization: two runs A→B and B→A must not interleave between the
- * provider read and the provider write.
- */
-function lockWorkosMove(tx: DrizzleTransaction, workosOrgId: string) {
-  return tx.execute(
+export async function lockOrganizationWorkosLink(
+  tx: DrizzleTransaction,
+  workosOrgId: string
+): Promise<void> {
+  // A provider call inside these locks must never pin them for the SDK's default budget.
+  await tx.execute(sql`SET LOCAL lock_timeout = '5s'`);
+  await tx.execute(
     sql`SELECT pg_advisory_xact_lock(hashtextextended(${`link-workos:${workosOrgId}`}, 0))`
   );
 }
 
-/** An unsettled SSO event for one of these organizations, ignoring a replaceable conflict proof. */
-async function pendingOrganizationSync(
-  connection: DrizzleConnection,
-  subjects: readonly string[]
-): Promise<{ subject: string } | undefined> {
-  if (subjects.length === 0) return undefined;
-  const [pending] = await connection
-    .select({ subject: uts_web_authority_outbox.subject })
-    .from(uts_web_authority_outbox)
-    .where(
-      and(
-        eq(uts_web_authority_outbox.stream, 'organization'),
-        eq(uts_web_authority_outbox.kind, 'sso-organization'),
-        inArray(uts_web_authority_outbox.subject, [...subjects]),
-        isNull(uts_web_authority_outbox.dead_reason),
-        sql`NOT (${uts_web_authority_outbox.body} ? 'prewrite_domain_conflict'
-          OR ${uts_web_authority_outbox.body} ? 'prewrite_connection_conflict')`
-      )
-    )
-    .limit(1);
-  return pending;
-}
-
-function refusePendingSync(pending: { subject: string } | undefined) {
-  if (!pending) return;
-  throw new LinkWorkosRefused(
-    'organization_sync_pending',
-    `Organization ${pending.subject} has an SSO sync waiting to settle. Wait for it to finish ` +
-      'before moving the WorkOS organization.'
-  );
-}
-
 /**
- * A live organization that still requires SSO must keep its WorkOS binding: releasing the binding
- * would let UTS admit non-SSO methods for a domain Web still requires SSO on.
+ * A live organization that still requires SSO must keep its WorkOS binding: moving the WorkOS
+ * organization away would leave the organization's SSO policy without the provider it enforces.
  */
 function refuseSsoRequired(livePredecessors: readonly OrganizationRow[]) {
   const requiring = livePredecessors.find(row => row.deleted_at === null && row.domains.length > 0);
@@ -187,62 +97,65 @@ function refuseSsoRequired(livePredecessors: readonly OrganizationRow[]) {
   );
 }
 
-function refuseHeld(held: { subject: string } | undefined) {
-  if (!held) return;
-  throw new LinkWorkosRefused(
-    'authority_hold',
-    `Organization ${held.subject} holds a UTS authority hold. Resolve or clear it before moving a ` +
-      'WorkOS organization.'
-  );
-}
-
 /**
- * The outbox is off but UTS already tracks an organization, so the move would silently strand it.
+ * The binding is unique over live organizations, so only the target and the organization this move
+ * empties can hold it. A live holder that also keeps SSO domains already refused above; any other
+ * holder would either collide with the target or lose a binding it still needs.
  */
-function refuseOutboxDisabled(tracked: { subject: string } | undefined) {
-  if (!tracked || webAuthorityEnabled()) return;
+function refuseForeignBinding(staleHolderIds: readonly string[], workosOrgId: string) {
+  const foreign = staleHolderIds[0];
+  if (foreign === undefined) return;
   throw new LinkWorkosRefused(
-    'authority_outbox_disabled',
-    `Organization ${tracked.subject} holds UTS authority, but the Web authority outbox is off. ` +
-      'Enable it before moving a WorkOS organization, or UTS keeps the old binding.'
+    'binding_conflict',
+    `Organization ${foreign} already holds WorkOS organization ${workosOrgId}. Clear its ` +
+      'binding before moving the WorkOS organization to another organization.'
   );
 }
 
 /**
- * Point a WorkOS organization at an app organization, and resync the SSO tie UTS holds.
+ * Point a WorkOS organization at an app organization.
  *
  * The WorkOS organization's externalId names its app organization, so moving it changes the SSO
- * meaning of the organization that loses it and of the one that gains it. Each affected
- * organization gets the same `sso-organization` event every SSO writer enqueues: every
- * predecessor is released, and the target syncs its own SSO domains (optional SSO when it has
- * none).
+ * meaning of the organization that loses it and of the one that gains it.
  *
- * Predecessors come from the provider itself and from the bindings UTS already recorded, so a run
- * whose provider write succeeded and whose transaction failed still finds the real predecessor on
- * its next run without an operator naming it, and can never release an unrelated organization.
- *
- * The provider read, the policy checks, the provider write and the enqueue all run under one
- * advisory lock for this WorkOS organization and under row locks on the affected organizations, so
- * concurrent runs cannot interleave out of provider order and no Web writer can set a predecessor's
- * SSO domains mid-move.
+ * The provider read, the policy checks and the provider write all run under one advisory lock for
+ * this WorkOS organization and under row locks on the affected organizations, so concurrent runs
+ * cannot interleave out of provider order and no Web writer can set a predecessor's SSO domains
+ * mid-move.
  */
 export async function linkWorkos(organizationId: string, workosOrgId: string) {
   const target = await getOrganizationById(organizationId);
   if (!target) return null;
   const targetId = target.id.toLowerCase();
-  const workos = await getWorkOsClient(WORKOS_BUDGET);
+  const workos = await getWorkOsClient(WORKOS_LINK_BUDGET);
 
   const previousExternalId = await withWebAuthorityWriter(async tx => {
-    // A provider call inside these locks must never pin them for the SDK's default budget.
-    await tx.execute(sql`SET LOCAL lock_timeout = '5s'`);
-    await lockWorkosMove(tx, workosOrgId);
+    await lockOrganizationWorkosLink(tx, workosOrgId);
     const observed = (await workos.organizations.getOrganization(workosOrgId)).externalId;
     const observedId = observed === null ? null : observed.toLowerCase();
-    const predecessorIds = new Set(await recordedPredecessors(tx, workosOrgId, targetId));
-    if (observedId !== null && observedId !== targetId) predecessorIds.add(observedId);
+    // WorkOS can name a subject that is not one of our organizations. It owns no binding here, so
+    // it never reaches a UUID comparison or query.
+    const predecessorId =
+      observedId !== null && observedId !== targetId && ORGANIZATION_ID.test(observedId)
+        ? observedId
+        : null;
+    // WorkOS already naming the target means an earlier attempt moved the provider and its local
+    // transaction rolled back, so one live holder may still carry the binding this run settles.
+    const retrying = observedId === targetId;
+
+    const holders = (
+      await tx
+        .select({ id: organizations.id })
+        .from(organizations)
+        .where(
+          and(eq(organizations.external_org_id, workosOrgId), isNull(organizations.deleted_at))
+        )
+    ).map(holder => holder.id);
 
     // Lock every affected organization in one sorted order so concurrent runs cannot deadlock.
-    const ids = [...new Set([targetId, ...predecessorIds])].sort();
+    const ids = [
+      ...new Set([targetId, ...(predecessorId === null ? [] : [predecessorId]), ...holders]),
+    ].sort();
     const locked: OrganizationRow[] = [];
     for (const id of ids) {
       const row = await lockOrganizationRow(tx, id);
@@ -256,13 +169,54 @@ export async function linkWorkos(organizationId: string, workosOrgId: string) {
           'resynced. Restore the target organization and rerun.'
       );
     refuseSsoRequired(locked.filter(row => row.id !== targetId));
-    refuseHeld(await heldOrganization(tx, ids));
-    refuseOutboxDisabled(await trackedOrganization(tx, ids));
-    // Every predecessor must be settled before the move: one still in flight cannot be recovered
-    // from the recorded binding, and its late delivery would collide with the target. The target's
-    // own pending sync is not a blocker: it retries until this move records the WorkOS binding, and
-    // refusing on it would deadlock an organization that already requires SSO before linking.
-    refusePendingSync(await pendingOrganizationSync(tx, [...predecessorIds]));
+
+    if (lockedTarget.external_org_id !== null && lockedTarget.external_org_id !== workosOrgId) {
+      throw new LinkWorkosRefused(
+        'binding_conflict',
+        `Organization ${targetId} is already linked to WorkOS organization ` +
+          `${lockedTarget.external_org_id}. Clear its binding before moving another one onto it.`
+      );
+    }
+
+    const staleHolders = holders.filter(id => id !== targetId && id !== predecessorId);
+    if (retrying && staleHolders.length > 1)
+      throw new LinkWorkosRefused(
+        'binding_conflict',
+        `WorkOS organization ${workosOrgId} is still linked to ${staleHolders.join(', ')}. Clear ` +
+          'those bindings before rerunning.'
+      );
+    if (!retrying) refuseForeignBinding(staleHolders, workosOrgId);
+    const clearedIds = retrying ? staleHolders : predecessorId === null ? [] : [predecessorId];
+
+    // A directory keeps its WorkOS binding: clearing it would leave the directory attached to an
+    // organization no WorkOS organization names.
+    for (const id of clearedIds) {
+      const row = locked.find(candidate => candidate.id === id);
+      if (
+        row &&
+        row.deleted_at === null &&
+        row.directory_id !== null &&
+        row.external_org_id === workosOrgId
+      )
+        throw new LinkWorkosRefused(
+          'directory_bound',
+          `Organization ${id} still has a directory attached. Detach its directory before ` +
+            'moving the WorkOS organization away from it.'
+        );
+    }
+
+    // The binding is one live row per WorkOS organization: empty the holder before the target
+    // takes it, so a backfilled legacy binding never trips the unique index. Naming the WorkOS
+    // organization means an unrelated binding on the same row is never cleared.
+    for (const id of clearedIds)
+      await tx
+        .update(organizations)
+        .set({ external_org_id: null })
+        .where(and(eq(organizations.id, id), eq(organizations.external_org_id, workosOrgId)));
+    await tx
+      .update(organizations)
+      .set({ external_org_id: workosOrgId })
+      .where(eq(organizations.id, targetId));
 
     // Exact equality: an uppercase externalId is repaired to the canonical id.
     if (observed !== targetId)
@@ -270,21 +224,6 @@ export async function linkWorkos(organizationId: string, workosOrgId: string) {
         organization: workosOrgId,
         externalId: targetId,
       });
-
-    // Release first: the target's sync lists the connection a predecessor still holds.
-    for (const id of [...predecessorIds].sort())
-      await enqueueSsoAuthority(tx, id, {
-        actor: ACTOR,
-        domains: [],
-        released: true,
-        workosOrganizationId: workosOrgId,
-      });
-    await enqueueSsoAuthority(tx, targetId, {
-      actor: ACTOR,
-      domains: lockedTarget.domains,
-      released: false,
-      workosOrganizationId: workosOrgId,
-    });
 
     return observedId === targetId ? null : observedId;
   });

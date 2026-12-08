@@ -57,7 +57,7 @@ const mint = async (scope: string) => {
     .sign(key);
 };
 const send = createWebAuthoritySender({ issuer, mint });
-const drain = (deliver = send) => drainWebAuthority({ send: deliver, lookupSso: async () => null });
+const drain = (deliver = send) => drainWebAuthority({ send: deliver });
 
 async function importAccount(body: object) {
   const response = await fetch(`${issuer}/internal/accounts/import`, {
@@ -370,22 +370,12 @@ proof('signed Web authority mailbox retries', () => {
     }
   );
 
-  it.each(['account_recovery', 'account_reset', 'credential-removal', 'membership'] as const)(
+  it.each(['account_recovery', 'account_reset', 'credential-removal'] as const)(
     'dispatches %s without dropping or redelivering the retrying mailbox',
     async effect => {
       const { user, conflicting, move, queued, due, receiver } = await fixture({
         github: effect === 'credential-removal',
       });
-      const org = randomUUID();
-      if (effect === 'membership') {
-        await withWebAuthorityWriter(tx =>
-          enqueueUserAuthority(tx, user.id, {
-            kind: 'membership',
-            body: { actor, app_organization_id: org, role: 'member' },
-          })
-        );
-        await expect(drain()).resolves.toMatchObject({ done: 1 });
-      }
       receiver(`INSERT INTO uts.browser_sessions
         (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at)
         VALUES (:'subject', sha256(convert_to(gen_random_uuid()::text, 'UTF8')), now(), '{sso}',
@@ -402,13 +392,10 @@ proof('signed Web authority mailbox retries', () => {
         });
       } else {
         await withWebAuthorityWriter(tx =>
-          enqueueUserAuthority(
-            tx,
-            user.id,
-            effect === 'membership'
-              ? { kind: 'membership', body: { actor, app_organization_id: org, role: null } }
-              : { kind: 'revoke', body: { actor, reason: 'account_reset' } }
-          )
+          enqueueUserAuthority(tx, user.id, {
+            kind: 'revoke',
+            body: { actor, reason: 'account_reset' },
+          })
         );
       }
       const [, securityEffect] = await queued();
@@ -422,11 +409,7 @@ proof('signed Web authority mailbox retries', () => {
       expect(receiver(mailbox)).toBe(user.google_user_email);
       const remaining = await queued();
       expect(remaining[0]).toMatchObject({ operation_id: first.operation_id, attempts: 1 });
-      if (effect === 'membership') {
-        expect(
-          receiver(`SELECT status FROM uts.org_memberships WHERE account_id = :'subject';`)
-        ).toBe('removed');
-      } else if (effect === 'credential-removal') {
+      if (effect === 'credential-removal') {
         expect(
           receiver(
             `SELECT count(*) FROM uts.sign_in_methods WHERE account_id = :'subject' AND provider = 'github';`
@@ -602,26 +585,23 @@ proof('signed Web authority mailbox retries', () => {
     await expect(drain()).resolves.toMatchObject({ retry: 1 });
   });
 
-  it('does not bypass an add or unblock, or reorder security effects behind them', async () => {
+  it('does not bypass a queued unblock, or reorder security effects behind it', async () => {
     const { user, conflicting, correction, move } = await fixture();
     await move(conflicting);
     await expect(drain()).resolves.toMatchObject({ retry: 1 });
-    const app_organization_id = randomUUID();
     await withWebAuthorityWriter(tx =>
       enqueueUserAuthority(
         tx,
         user.id,
-        { kind: 'membership', body: { actor, app_organization_id, role: 'member' } },
         { kind: 'unblock', body: { actor, reason: 'access_unblock' } },
-        { kind: 'membership', body: { actor, app_organization_id, role: null } }
+        { kind: 'end-browser-sessions', body: { actor, reason: 'staff_signout' } }
       )
     );
     await expect(drain()).resolves.toMatchObject({ claimed: 0 });
     await move(correction);
     for (const [kind, expectedBody] of [
-      ['membership', { role: 'member' }],
       ['unblock', { reason: 'access_unblock' }],
-      ['membership', { role: null }],
+      ['end-browser-sessions', { reason: 'staff_signout' }],
       ['email', { primary_email: correction }],
     ] as const) {
       await expect(
@@ -799,17 +779,16 @@ proof('signed Web authority mailbox retries', () => {
     }
   );
 
-  it('keeps a positive membership effect ahead of an explicit session revocation', async () => {
+  it('keeps a queued unblock ahead of an explicit session revocation', async () => {
     const f = await fixture();
     const { user, correction, move, queued, receiver } = f;
     const { browser } = receiverCredentials(receiver);
     const first = await retryingMailbox(f);
-    const org = randomUUID();
     await withWebAuthorityWriter(tx =>
       enqueueUserAuthority(
         tx,
         user.id,
-        { kind: 'membership', body: { actor, app_organization_id: org, role: 'member' } },
+        { kind: 'unblock', body: { actor, reason: 'access_unblock' } },
         { kind: 'end-browser-sessions', body: { actor, reason: 'staff_signout' } }
       )
     );
@@ -826,9 +805,6 @@ proof('signed Web authority mailbox retries', () => {
         return send(row);
       })
     ).resolves.toMatchObject({ claimed: 1, done: 1 });
-    expect(receiver(`SELECT status FROM uts.org_memberships WHERE account_id = :'subject';`)).toBe(
-      'active'
-    );
     expect(receiverState(receiver)).toMatchObject({ browser: 'active' });
     await deliverAndReadReceipt(f, signout, [['session', browser]]);
     expect(receiverState(receiver)).toMatchObject({ browser: 'staff_signout' });

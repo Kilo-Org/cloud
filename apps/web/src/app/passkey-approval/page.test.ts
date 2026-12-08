@@ -60,6 +60,7 @@ describe('passkey approval page', () => {
       status: 'required',
       domain: 'example.com',
       sourceOrganizationId: ORGANIZATION_ID,
+      workosOrganizationId: null,
     });
   });
 

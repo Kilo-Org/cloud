@@ -1,9 +1,7 @@
-import { eq, and, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import {
   kilocode_users,
-  organization_memberships,
-  organizations,
   uts_account_import_outbox as copyOutbox,
   uts_web_authority_outbox as authorityOutbox,
   uts_web_authority_versions as versions,
@@ -15,11 +13,6 @@ import {
   insertTestUserAndGoogleAuth,
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { clearUtsCopyFixtures } from '@/tests/helpers/uts-copy-fixtures';
-import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
-import {
-  addUserToOrganization,
-  updateUserRoleInOrganization,
-} from '@kilocode/web-shared/lib/organizations/organizations';
 import { unblockBulkBlockedUsers } from '@/lib/abuse/bulkBlock';
 import { UTS_ENDPOINTS, SubjectOperationRequestSchema } from '@kilocode/uts-contracts';
 import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
@@ -35,7 +28,6 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
 import {
   advanceUserAuthorityVersion,
-  enqueueSsoAuthority,
   enqueueUserAuthority,
   readUserAuthorityVersion,
   withWebAuthorityWriter,
@@ -184,7 +176,7 @@ it.each([
       .update(authorityOutbox)
       .set({ due_at: sql`now()` })
       .where(eq(authorityOutbox.operation_id, operation_id));
-    await expect(drainWebAuthority({ lookupSso: async () => null })).resolves.toMatchObject({
+    await expect(drainWebAuthority()).resolves.toMatchObject({
       done: 1,
     });
     expect(stsServiceToken).toHaveBeenCalledWith(environment, {
@@ -253,7 +245,7 @@ it('does not let completion of a claimed copy erase a newer committed marker', a
   }
 });
 
-it('claims a pending copy despite a dead non-membership effect but waits for a live one', async () => {
+it('claims a pending copy despite a dead blocking effect but waits for a live one', async () => {
   const { id } = await insertTestUser();
   await withWebAuthorityWriter(tx => advanceUserAuthorityVersion(tx, id));
   const [effect] = await db
@@ -310,56 +302,6 @@ it('leaves bulk unblock behind an unsettled block and keeps the invalidation flo
     .where(eq(authorityOutbox.subject, id))
     .orderBy(authorityOutbox.source_version);
   expect(effects.map(row => row.kind)).toEqual(['revoke', 'unblock']);
-});
-
-it('captures a real membership role change and an org-wide SSO update atomically', async () => {
-  const owner = await insertTestUser();
-  const member = await insertTestUser();
-  const org = await createTestOrganization('Copy fixture', owner.id, 0);
-  fixtures.add(org.id);
-  const domain = 'sso-copy.example.test';
-  const memberWhere = and(
-    eq(organization_memberships.organization_id, org.id),
-    eq(organization_memberships.kilo_user_id, member.id)
-  );
-  await expect(
-    withWebAuthorityWriter(async tx => {
-      await addUserToOrganization(org.id, member.id, 'admin', tx);
-      await tx
-        .update(organizations)
-        .set({ sso_domain: domain })
-        .where(eq(organizations.id, org.id));
-      await enqueueSsoAuthority(tx, org.id, { actor: 'system:fixture', domain, released: false });
-      throw new Error('abort organization policy');
-    })
-  ).rejects.toThrow('abort organization policy');
-  expect(await db.query.organization_memberships.findFirst({ where: memberWhere })).toBeUndefined();
-  expect(
-    await db.query.uts_account_import_outbox.findFirst({ where: eq(copyOutbox.user_id, member.id) })
-  ).toBeUndefined();
-  expect(
-    await db.query.uts_web_authority_versions.findFirst({ where: eq(versions.subject, org.id) })
-  ).toBeUndefined();
-
-  await withWebAuthorityWriter(async tx => {
-    await addUserToOrganization(org.id, member.id, 'admin', tx);
-    await tx.update(organizations).set({ sso_domain: domain }).where(eq(organizations.id, org.id));
-    await enqueueSsoAuthority(tx, org.id, { actor: 'system:fixture', domain, released: false });
-  });
-  const memberAdded = await db.transaction(tx => readUserAuthorityVersion(tx, member.id));
-  expect(memberAdded?.lastInvalidatingVersion).toBeNull();
-  await updateUserRoleInOrganization(org.id, member.id, 'member');
-  const memberChanged = await db.transaction(tx => readUserAuthorityVersion(tx, member.id));
-  expect(memberChanged?.version).toBeGreaterThan(memberAdded?.version ?? 0);
-  expect(memberChanged?.lastInvalidatingVersion).toBe(memberChanged?.version);
-  expect(
-    await db.query.uts_web_authority_outbox.findFirst({
-      where: eq(authorityOutbox.subject, org.id),
-    })
-  ).toMatchObject({ stream: 'organization', kind: 'sso-organization', body: { domain } });
-  expect(
-    await db.query.uts_account_import_outbox.findFirst({ where: eq(copyOutbox.user_id, owner.id) })
-  ).toBeUndefined();
 });
 
 it('holds a claimed copy until its pending session end settles', async () => {

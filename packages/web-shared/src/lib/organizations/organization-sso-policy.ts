@@ -42,6 +42,7 @@ async function loadLiveDomainAuthorities(
       domain: organization_sso_domains.domain,
       matchedDomain: sql<string>`lower(${organization_sso_domains.domain})`,
       parentOrganizationId: organizations.parent_organization_id,
+      workosOrganizationId: organizations.external_org_id,
     })
     .from(organization_sso_domains)
     .innerJoin(organizations, eq(organizations.id, organization_sso_domains.organization_id))
@@ -126,6 +127,7 @@ export async function resolveSsoAuthoritiesForDomains(
                 status: 'required',
                 domain: normalized,
                 sourceOrganizationId: match.sourceOrganizationId,
+                workosOrganizationId: match.workosOrganizationId,
               };
     for (const raw of raws) authorities.set(raw, authority);
   }

@@ -19,10 +19,6 @@ import {
 } from '@kilocode/db/schema';
 import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
-import {
-  enqueueUserAuthorities,
-  membershipAuthorityEvent,
-} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 
 import { demoOrganizationSettings } from './sales-demo-settings';
 import { populateSalesDemoUsage } from './sales-demo-usage';
@@ -222,9 +218,6 @@ export async function createSalesDemoOrganization(args: {
     role: 'owner',
     invited_by: adminUser.id,
   });
-  await enqueueUserAuthorities(txn, [
-    membershipAuthorityEvent(targetUser.id, organization.id, 'owner', `admin:${adminUser.id}`),
-  ]);
 
   const demoIds = await ensureSalesDemoUsers(txn);
   for (const demoId of demoIds) {

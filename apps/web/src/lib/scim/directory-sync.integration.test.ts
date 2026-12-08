@@ -15,7 +15,7 @@ import {
 import type { DirectorySyncDeleteResult } from '@kilocode/scim-contracts';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { createAnthropicUserProfile } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/api';
@@ -614,6 +614,63 @@ describe('upsertDirectoryOrganization', () => {
     }
   );
 
+  test('does not adopt an organization whose binding WorkOS maps to another one', async () => {
+    const stale = await createOrganization(`Stale binding ${suffix}`, null);
+    trackOrganization(stale.id);
+    await db
+      .update(organizations)
+      .set({ external_org_id: workOSOrganizationId })
+      .where(eq(organizations.id, stale.id));
+    const named = await createOrganization(`WorkOS named ${suffix}`, null);
+    trackOrganization(named.id);
+    getWorkOsOrganization.mockResolvedValue({ id: workOSOrganizationId, externalId: named.id });
+
+    const failure = await upsertDirectoryOrganization(directoryId, {
+      workOSOrganizationId,
+      name: `Directory ${suffix}`,
+    }).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(DirectorySyncConflictError);
+    expect((failure as DirectorySyncConflictError).code).toBe(
+      'directory_organization_binding_conflict'
+    );
+    const [row] = await db
+      .select({ directory_id: organizations.directory_id })
+      .from(organizations)
+      .where(eq(organizations.id, stale.id));
+    expect(row.directory_id).toBeNull();
+    await expect(
+      db
+        .select({ id: organizations.id })
+        .from(organizations)
+        .where(eq(organizations.directory_id, directoryId))
+    ).resolves.toEqual([]);
+  });
+
+  test('does not adopt an organization whose binding WorkOS does not have', async () => {
+    const stale = await createOrganization(`Missing binding ${suffix}`, null);
+    trackOrganization(stale.id);
+    await db
+      .update(organizations)
+      .set({ external_org_id: workOSOrganizationId })
+      .where(eq(organizations.id, stale.id));
+
+    const failure = await upsertDirectoryOrganization(directoryId, {
+      workOSOrganizationId,
+      name: `Directory ${suffix}`,
+    }).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(DirectorySyncConflictError);
+    expect((failure as DirectorySyncConflictError).code).toBe(
+      'directory_organization_binding_conflict'
+    );
+    const [row] = await db
+      .select({ directory_id: organizations.directory_id })
+      .from(organizations)
+      .where(eq(organizations.id, stale.id));
+    expect(row.directory_id).toBeNull();
+  });
+
   test('captures the event domain as the SSO domain, and re-audits nothing on replay', async () => {
     const domain = `integrator-${suffix}.okta.com`;
     const upsert = async () =>
@@ -794,12 +851,14 @@ describe('upsertDirectorySubOrganization', () => {
     expect(child.name).toBe(`kilo-admins-${suffix}`);
   });
 
-  test('refuses to rebind a group under an enrolled directory root', async () => {
-    const rootId = await seedOrganizationWithDomain(`held-${suffix}.test`);
+  test('rebinds a group under an enrolled directory root', async () => {
+    const rootId = await seedOrganizationWithDomain(`enrolled-${suffix}.test`);
     const childId = await seedSubOrganization();
     const previous = process.env;
     process.env = { ...previous, UTS_WEB_AUTHORITY_SCRUB: 'on', UTS_WEB_AUTHORITY_OUTBOX: 'on' };
     try {
+      // A version row a previous release wrote for the retired organization stream. Nothing
+      // reads it now, so it must not refuse the rebind.
       await db.insert(uts_web_authority_versions).values({
         stream: 'organization',
         subject: rootId,
@@ -814,13 +873,10 @@ describe('upsertDirectorySubOrganization', () => {
         }),
         { params: Promise.resolve({ directoryGroupId }) }
       );
-      expect(response.status).toBe(409);
-      await expect(response.json()).resolves.toMatchObject({
-        code: 'held_organization_rebind_unsupported',
-      });
+      expect(response.status).toBe(200);
       const [child] = await db.select().from(organizations).where(eq(organizations.id, childId));
       expect(child.parent_organization_id).toBe(rootId);
-      expect(child.directory_idp_id).toBe(directoryIdpId);
+      expect(child.directory_idp_id).toBe(`idp_rebind_${suffix}`);
     } finally {
       process.env = previous;
       await db
@@ -2703,5 +2759,44 @@ describe('SCIM mailbox authority proof', () => {
         assertDirectoryMailboxProof(tx, proof, lockedOwner, subject.id, destination)
       )
     ).rejects.toMatchObject({ code: 'address_held_by_another_account' });
+  });
+
+  test('rejects a proof whose SSO domain facts changed under the lock', async () => {
+    const domain = `digest-${suffix}.test`;
+    const ownerId = await seedOrganizationWithDomain(domain);
+    const [owner] = await db
+      .select({ externalOrgId: organizations.external_org_id })
+      .from(organizations)
+      .where(eq(organizations.id, ownerId));
+    if (!owner?.externalOrgId) throw new Error('missing directory provider mapping');
+    const subject = await insertTestUser();
+    createdUserIds.push(subject.id);
+    const destination = `digest-${suffix}@${domain}`;
+    const digestOf = (domains: string[], externalOrgId: string) =>
+      createHash('sha256')
+        .update(`${[...domains].sort().join(',')}|${externalOrgId}`)
+        .digest('hex');
+    const proof = {
+      ownerId,
+      ownerDomain: domain,
+      externalOrgId: owner.externalOrgId,
+      verifiedDomains: [],
+      emailDomain: domain,
+      authorityDigest: digestOf([domain], owner.externalOrgId),
+    };
+    const lockedOwner = { id: ownerId, domain, externalOrgId: owner.externalOrgId };
+    const assert = () =>
+      db.transaction(tx =>
+        assertDirectoryMailboxProof(tx, proof, lockedOwner, subject.id, destination)
+      );
+
+    await expect(assert()).resolves.toBeUndefined();
+
+    // A domain captured between the proof and the apply changes the authority the held
+    // authorization was bound to, even though the owner row itself did not move.
+    await db
+      .insert(organization_sso_domains)
+      .values({ organization_id: ownerId, domain: `late-${suffix}.test` });
+    await expect(assert()).rejects.toThrow();
   });
 });

@@ -173,7 +173,7 @@ cutover. The exact paths:
 
 | Secret | Production readers |
 |---|---|
-| `NEXTAUTH_SECRET` | `authMiddleware` verifies the user's HS256 Kilo JWT, then the account's `api_token_pepper` against Postgres (`src/auth/middleware.ts:23`); `access-gateway` verifies the same family for instance access (`src/routes/access-gateway.ts:335,433`); `validateRequiredEnv` refuses to serve without it (`src/index.ts:128`). It is also the signer for every per-user `KILOCODE_API_KEY`: `mintFreshApiKey` signs a Kilo token for the machine (`src/durable-objects/kiloclaw-instance/config.ts:91-124`), `buildUserEnvVars` mints at startup and on every config rebuild (`config.ts:131-190`), `gateway/env.ts:178-180` injects it as `KILOCODE_API_KEY`, and the reconciler mints a fresh key when one approaches expiry (`reconcile.ts:282-303`). |
+| `NEXTAUTH_SECRET` | `authMiddleware` verifies the user's HS256 Kilo JWT, then the account's `api_token_pepper` against Postgres (`src/auth/middleware.ts:23`); `access-gateway` verifies the same family for instance access (`src/routes/access-gateway.ts:335,433`) and signs the legacy auth cookie in `redeemCodeAndSetCookie`; `validateRequiredEnv` refuses to serve without it (`src/index.ts:128`). It is also the signer for every per-user `KILOCODE_API_KEY`: `mintFreshApiKey` signs a Kilo token for the machine (`src/durable-objects/kiloclaw-instance/config.ts:91-124`), `buildUserEnvVars` mints at startup and on every config rebuild (`config.ts:131-190`), `gateway/env.ts:178-180` injects it as `KILOCODE_API_KEY`, and the reconciler mints a fresh key when one approaches expiry (`reconcile.ts:282-303`). |
 | `INTERNAL_API_SECRET` | `internalApiMiddleware` compares `x-internal-api-key` on `/api/platform/*` (`src/auth/middleware.ts:120-133`); the controller check-in and scheduled action notices send it to the backend (`src/routes/controller.ts:453`, `src/scheduled/scheduled-action-notices.ts:258,438,449`). Inbound senders are `gmail-push` (`status` and `gmail-oidc-email` lookups), `kiloclaw-billing` (`billing-side-effects` and machine requests), `kiloclaw-inbound-email` (`inbound-email`), and Web's `KiloClawInternalClient` (`apps/web/src/lib/kiloclaw/kiloclaw-internal-client.ts:134-166`), which calls `/api/platform/*` with the same header. Each sender is a live production caller. |
 
 Cutover, in the order that keeps every caller working:
@@ -187,8 +187,9 @@ Cutover, in the order that keeps every caller working:
    removes the signer from `kiloclaw` entirely. That step must also replace the **machine API-key
    mint**, not only request auth: `mintFreshApiKey` has no UTS alternative today, so startup and
    the reconciler refresh keep signing with `NEXTAUTH_SECRET` until they mint from UTS (or the
-   machine identity is cut over). Do not delete the signer while any of `config.ts`, `env.ts` or
-   `reconcile.ts` still calls it.
+   machine identity is cut over). The **access-gateway** legacy cookie mint is a third reader that
+   must migrate with them. Do not delete the signer while any of `config.ts`, `env.ts`,
+   `reconcile.ts` or `routes/access-gateway.ts` still calls it.
 2. `INTERNAL_API_SECRET` track: replace the raw `x-internal-api-key` compare with
    `createInternalServiceReceiver` (STS service tokens, one scope per route family) and move the
    outbound backend calls to STS service tokens. All four inbound senders already run STS
@@ -205,6 +206,10 @@ Cutover, in the order that keeps every caller working:
 4. `validateRequiredEnv` (`src/index.ts:126-138`) and the platform branch of `requireEnvVars`
    (`src/index.ts:327-353`) must check the STS binding instead of the plain variables at that
    point, and rotating either core value in `/shared` no longer requires touching `kiloclaw`.
+
+The `access-gateway` routes are mounted before `requireEnvVars`, so they never reach that check:
+`redeemCodeAndSetCookie` answers `500 Server configuration error.` when `NEXTAUTH_SECRET` is absent
+and keeps the legacy auth-cookie mint on the signer until it moves to UTS.
 
 Until then, a missing value answers `503` with `Retry-After: 5` and
 `{ "error": "Configuration error" }` from `requireEnvVars`: for a platform route the check names

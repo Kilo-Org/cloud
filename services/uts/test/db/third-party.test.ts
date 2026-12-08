@@ -1582,7 +1582,12 @@ describe('the development organization directory', () => {
       const enforcement = new Map(list.organizations.map(row => [row.id, row.ssoEnforcement]));
       expect(enforcement.get(offOrg)).toBe('off');
       expect(enforcement.get(requiredOrg)).toBe('required');
-      expect(list.organizations.map(row => row.role)).toEqual(['member', 'admin']);
+      expect(new Map(list.organizations.map(row => [row.id, row.role]))).toEqual(
+        new Map([
+          [offOrg, 'member'],
+          [requiredOrg, 'admin'],
+        ])
+      );
     } finally {
       setDevOrganizations([]);
     }

@@ -116,12 +116,15 @@ rotation period, and an `ENABLED` primary version. Every binding is re-read from
 the key policy with an exact role/member match, and forbidden roles are rejected.
 The script then checks the full 3 principals x 4 keys x 2 operations matrix
 through the Cloud KMS REST `:testIamPermissions` endpoint, as each principal,
-which catches project-level inherited roles that a key policy cannot show. Newly
-granted allows are retried for `IAM_PROPAGATION_TIMEOUT_SECONDS`; a probe that is
-still denied exits 20 as "IAM has not converged", while a token/API/JSON error
-fails immediately. `VERIFY_EFFECTIVE_IAM=0` skips the matrix only after a manual
-verification; the script prints the exact matrix. `MODE=verify-only` runs every
-validation without creating keys or bindings.
+which catches project-level inherited roles that a key policy cannot show. The
+impersonated bearer token reaches `curl` on stdin (`--config -`), so it never
+appears in process argv or an xtrace. Newly granted allows are retried for
+`IAM_PROPAGATION_TIMEOUT_SECONDS`; remaining time caps both each probe's
+`--max-time` and each sleep, and a probe that is still denied exits 20 as "IAM
+has not converged", while a token/API/JSON error fails immediately.
+`VERIFY_EFFECTIVE_IAM=0` skips the matrix only after a manual verification; the
+script prints the exact matrix. `MODE=verify-only` runs every validation without
+creating keys or bindings.
 
 Verify with:
 
@@ -248,12 +251,13 @@ smaller batch and the same conditional update.
 The optional DEK cache (`dekCache: { ttlMs, maxEntries }`) is off by default. Its
 key is the full `(kmsKeyVersionName, wrappedDek, sha256(AAD))` identity, so a
 different AAD or version always forces a fresh unwrap. Entries are wiped on
-expiry and eviction; the sweep timer runs only while the cache is non-empty and
-is `unref()`ed. The cache **requires** a runtime whose `setInterval` supports
-`unref()`; on Cloudflare Workers the decrypter refuses `dekCache` rather than
-retaining a raw DEK without a sweep. Keep the cache off there, or create a
-request-scoped decrypter without it. Enable it only for a read-heavy path that
-repeats the same row on a runtime with unref support.
+expiry and eviction; one `unref()`ed `setTimeout` is armed for the earliest
+expiry and rescheduled when an earlier entry is stored. The cache **requires** a
+runtime whose `setTimeout` supports `unref()`; on Cloudflare Workers the
+decrypter refuses `dekCache` rather than retaining a raw DEK without a timer.
+Keep the cache off there, or create a request-scoped decrypter without it.
+Enable it only for a read-heavy path that repeats the same row on a runtime with
+unref support.
 
 ## 6. Validation of every storage shape (retirement gate)
 

@@ -36,7 +36,6 @@ const KMS_MAX_ATTEMPTS = 3;
 const KMS_BASE_RETRY_DELAY_MS = 100;
 const KMS_MAX_RETRY_DELAY_MS = 5_000;
 const KMS_MAX_RESPONSE_CHARS = 1_048_576;
-const DEK_CACHE_SWEEP_MAX_MS = 60_000;
 
 const RESOURCE_COMPONENT = '[A-Za-z0-9_-]+';
 const CRYPTO_KEY_NAME_PATTERN = new RegExp(
@@ -488,13 +487,13 @@ function cacheKeyOf(versionName: string, wrappedDek: string, aadSha256: string):
 }
 
 function assertTimerUnrefSupport(): void {
-  const probe = setInterval(() => undefined, 2 ** 30);
+  const probe = setTimeout(() => undefined, 2 ** 30);
   const unref: unknown =
     typeof probe === 'object' && probe !== null ? Reflect.get(probe, 'unref') : undefined;
-  clearInterval(probe);
+  clearTimeout(probe);
   if (typeof unref !== 'function') {
     throw new GcpKmsConfigurationError(
-      'DEK cache requires setInterval(...).unref(); keep dekCache disabled on this runtime'
+      'DEK cache requires setTimeout(...).unref(); keep dekCache disabled on this runtime'
     );
   }
 }
@@ -509,12 +508,48 @@ function createDekCache(options: GcpKmsDekCacheOptions): DekCache {
   assertTimerUnrefSupport();
   const { ttlMs, maxEntries } = parsed.data;
   const entries = new Map<string, { dek: Uint8Array<ArrayBuffer>; expiresAt: number }>();
-  let sweepTimer: ReturnType<typeof setInterval> | undefined;
+  let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+  let expiryDeadline: number | undefined;
 
-  function cancelSweepIfEmpty(): void {
-    if (entries.size > 0 || sweepTimer === undefined) return;
-    clearInterval(sweepTimer);
-    sweepTimer = undefined;
+  function cancelTimer(): void {
+    if (expiryTimer === undefined) return;
+    clearTimeout(expiryTimer);
+    expiryTimer = undefined;
+    expiryDeadline = undefined;
+  }
+
+  function armTimer(deadline: number): void {
+    const delay = Math.min(Math.max(0, deadline - Date.now()), 2_147_483_647);
+    const timer = setTimeout(sweep, delay);
+    const unref: unknown =
+      typeof timer === 'object' && timer !== null ? Reflect.get(timer, 'unref') : undefined;
+    if (typeof unref !== 'function') {
+      clearTimeout(timer);
+      throw new GcpKmsConfigurationError('DEK cache timer lost unref support');
+    }
+    Reflect.apply(unref, timer, []);
+    expiryTimer = timer;
+    expiryDeadline = deadline;
+  }
+
+  /**
+   * One unref'ed timeout armed for the earliest expiry. Construction proved
+   * `unref` support, so no entry is strongly referenced past its TTL.
+   */
+  function ensureTimer(): void {
+    if (entries.size === 0) {
+      cancelTimer();
+      return;
+    }
+    let earliest = Number.POSITIVE_INFINITY;
+    for (const entry of entries.values()) {
+      if (entry.expiresAt < earliest) earliest = entry.expiresAt;
+    }
+    if (expiryTimer !== undefined && expiryDeadline !== undefined && expiryDeadline <= earliest) {
+      return;
+    }
+    cancelTimer();
+    armTimer(earliest);
   }
 
   function drop(key: string): void {
@@ -522,32 +557,16 @@ function createDekCache(options: GcpKmsDekCacheOptions): DekCache {
     if (!entry) return;
     entry.dek.fill(0);
     entries.delete(key);
-    cancelSweepIfEmpty();
   }
 
   function sweep(): void {
+    expiryTimer = undefined;
+    expiryDeadline = undefined;
     const now = Date.now();
     for (const [key, entry] of entries) {
       if (entry.expiresAt <= now) drop(key);
     }
-  }
-
-  /**
-   * Start the sweep only while the cache holds an entry. Construction already
-   * proved `unref` support, so a long-lived isolate cannot retain a DEK past
-   * its TTL without an active, unref'ed timer.
-   */
-  function scheduleSweep(): void {
-    if (sweepTimer !== undefined || entries.size === 0) return;
-    const timer = setInterval(sweep, Math.min(ttlMs, DEK_CACHE_SWEEP_MAX_MS));
-    const unref: unknown =
-      typeof timer === 'object' && timer !== null ? Reflect.get(timer, 'unref') : undefined;
-    if (typeof unref !== 'function') {
-      clearInterval(timer);
-      throw new GcpKmsConfigurationError('DEK cache timer lost unref support');
-    }
-    Reflect.apply(unref, timer, []);
-    sweepTimer = timer;
+    ensureTimer();
   }
 
   return {
@@ -556,6 +575,7 @@ function createDekCache(options: GcpKmsDekCacheOptions): DekCache {
       if (!entry) return undefined;
       if (entry.expiresAt <= Date.now()) {
         drop(key);
+        ensureTimer();
         return undefined;
       }
       // Refresh insertion order so the bound evicts the least recently used.
@@ -570,7 +590,7 @@ function createDekCache(options: GcpKmsDekCacheOptions): DekCache {
         if (!oldest.done) drop(oldest.value);
       }
       entries.set(key, { dek: dek.slice(), expiresAt: Date.now() + ttlMs });
-      scheduleSweep();
+      ensureTimer();
     },
   };
 }
@@ -580,7 +600,8 @@ function createDekCache(options: GcpKmsDekCacheOptions): DekCache {
  * write new credentials but cannot read existing rows through this object.
  */
 export function createGcpKmsEncrypter(options: GcpKmsCommonOptions): GcpKmsEncrypter {
-  const { keyName, call } = createKmsTransport(options);
+  const transport = createKmsTransport(options);
+  const { keyName } = transport;
 
   return Object.freeze({
     scheme: GCP_KMS_ENVELOPE_SCHEME,
@@ -595,7 +616,7 @@ export function createGcpKmsEncrypter(options: GcpKmsCommonOptions): GcpKmsEncry
 
       try {
         const sealed = await sealPayload(dek, iv, boundAad, plaintext);
-        const response = await call('encrypt', keyName, {
+        const response = await transport.call('encrypt', keyName, {
           plaintext: encodeBase64(dek),
           plaintextCrc32c: crc32cText(dek),
           additionalAuthenticatedData: encodeBase64(boundAad),
@@ -637,7 +658,8 @@ export function createGcpKmsEncrypter(options: GcpKmsCommonOptions): GcpKmsEncry
  * only the keys its service account may decrypt.
  */
 export function createGcpKmsDecrypter(options: GcpKmsDecrypterOptions): GcpKmsDecrypter {
-  const { keyName, call } = createKmsTransport(options);
+  const transport = createKmsTransport(options);
+  const { keyName } = transport;
   const cache = options.dekCache ? createDekCache(options.dekCache) : undefined;
 
   return Object.freeze({
@@ -663,7 +685,7 @@ export function createGcpKmsDecrypter(options: GcpKmsDecrypterOptions): GcpKmsDe
 
       if (!dek) {
         // Symmetric decrypt takes the CryptoKey, never a CryptoKeyVersion.
-        const response = await call('decrypt', keyName, {
+        const response = await transport.call('decrypt', keyName, {
           ciphertext: envelope.wrappedDek,
           ciphertextCrc32c: crc32cText(base64Bytes(envelope.wrappedDek)),
           additionalAuthenticatedData: encodeBase64(boundAad),

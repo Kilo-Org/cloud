@@ -836,7 +836,7 @@ describe('bounded DEK cache', () => {
 
   test('refuses a DEK cache when the runtime timer cannot unref', () => {
     const mock = createKmsMock();
-    vi.stubGlobal('setInterval', () => 42 as unknown as ReturnType<typeof setInterval>);
+    vi.stubGlobal('setTimeout', () => 42 as unknown as ReturnType<typeof setTimeout>);
     try {
       expect(() =>
         createGcpKmsDecrypter({

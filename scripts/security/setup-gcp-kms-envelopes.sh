@@ -39,7 +39,6 @@ GIT_TOKEN_SERVICE_REFRESH_WRITES="${GIT_TOKEN_SERVICE_REFRESH_WRITES:-0}"
 VERIFY_EFFECTIVE_IAM="${VERIFY_EFFECTIVE_IAM:-1}"
 MODE="${MODE:-provision}"
 IAM_PROPAGATION_TIMEOUT_SECONDS="${IAM_PROPAGATION_TIMEOUT_SECONDS:-60}"
-IAM_PROPAGATION_MAX_ATTEMPTS=6
 
 SERVICE_ACCOUNT_PATTERN='^[^@[:space:]]+@[^@[:space:]]+\.iam\.gserviceaccount\.com$'
 
@@ -208,38 +207,86 @@ assert_key_config() {
     fail "$key has no usable primary CryptoKeyVersion (state ${primary:-none})"
 }
 
-# Match one role and one member inside the same binding object of the key's
-# effective policy JSON. A flattened listing cannot prove that pairing.
-binding_present() {
-  local key="$1" role="$2" member="$3" policy
-  policy="$(gcloud kms keys get-iam-policy "$key" \
+# Read and validate a key's IAM policy once. An API or JSON/schema failure
+# returns its own code; callers abort instead of treating it as absence.
+read_key_policy() {
+  local key="$1" policy code=0
+  if ! policy="$(gcloud kms keys get-iam-policy "$key" \
     --project="$PROJECT" --location="$LOCATION" --keyring="$KEYRING" \
-    --format=json)"
+    --format=json 2>/dev/null)"; then
+    return 11
+  fi
   printf '%s' "$policy" | python3 -c '
 import json
 import sys
 
-policy = json.load(sys.stdin)
+try:
+    policy = json.load(sys.stdin)
+except Exception:
+    sys.exit(13)
+if not isinstance(policy, dict):
+    sys.exit(14)
+bindings = policy.get("bindings", [])
+if not isinstance(bindings, list):
+    sys.exit(14)
+for binding in bindings:
+    if not isinstance(binding, dict):
+        sys.exit(14)
+    members = binding.get("members", [])
+    if not isinstance(members, list) or not all(isinstance(item, str) for item in members):
+        sys.exit(14)
+sys.exit(0)
+' || code=$?
+  [ "$code" -eq 0 ] || return "$code"
+  printf '%s' "$policy"
+}
+
+# stdin: validated policy JSON. Exit 0 bound, 10 not bound, 13/14 invalid.
+policy_binding_state() {
+  python3 -c '
+import json
+import sys
+
+try:
+    policy = json.load(sys.stdin)
+except Exception:
+    sys.exit(13)
+if not isinstance(policy, dict):
+    sys.exit(14)
+bindings = policy.get("bindings", [])
+if not isinstance(bindings, list):
+    sys.exit(14)
 role, member = sys.argv[1], sys.argv[2]
-for binding in policy.get("bindings") or []:
-    if binding.get("role") == role and member in (binding.get("members") or []):
+for binding in bindings:
+    if not isinstance(binding, dict):
+        sys.exit(14)
+    members = binding.get("members", [])
+    if not isinstance(members, list) or not all(isinstance(item, str) for item in members):
+        sys.exit(14)
+    if binding.get("role") == role and member in members:
         sys.exit(0)
-sys.exit(1)
-' "$role" "serviceAccount:$member"
+sys.exit(10)
+' "$1" "serviceAccount:$2"
 }
 
-assert_binding() {
-  local key="$1" role="$2" member="$3"
-  if ! binding_present "$key" "$role" "$member"; then
-    fail "$key is missing $role for serviceAccount:$member"
-  fi
+require_binding() {
+  local policy="$1" key="$2" role="$3" member="$4" code=0
+  printf '%s' "$policy" | policy_binding_state "$role" "$member" || code=$?
+  case "$code" in
+    0) ;;
+    10) fail "$key is missing $role for serviceAccount:$member" ;;
+    *) fail "cannot validate the IAM policy for $key (exit $code)" ;;
+  esac
 }
 
-assert_no_binding() {
-  local key="$1" role="$2" member="$3"
-  if binding_present "$key" "$role" "$member"; then
-    fail "$key grants forbidden $role to serviceAccount:$member"
-  fi
+forbid_binding() {
+  local policy="$1" key="$2" role="$3" member="$4" code=0
+  printf '%s' "$policy" | policy_binding_state "$role" "$member" || code=$?
+  case "$code" in
+    0) fail "$key grants forbidden $role to serviceAccount:$member" ;;
+    10) ;;
+    *) fail "cannot validate the IAM policy for $key (exit $code)" ;;
+  esac
 }
 
 bind_key() {
@@ -257,11 +304,16 @@ bind_key() {
 # project-level inherited roles that a key policy cannot show.
 # Exit codes: 0 granted, 10 denied, 11 token, 12 transport/API, 13/14 JSON.
 kms_permission_probe() {
-  local key="$1" member="$2" permission="$3" token url payload response
+  local key="$1" member="$2" permission="$3" max_time="$4"
+  local token url payload response curl_config
+  { set +x; } 2>/dev/null
   if ! token="$(gcloud auth print-access-token \
     --impersonate-service-account="$member" 2>/dev/null)"; then
     return 11
   fi
+  case "$token" in
+    *[[:space:]\"]*) return 11 ;;
+  esac
   if ! payload="$(python3 -c '
 import json
 import sys
@@ -270,11 +322,13 @@ print(json.dumps({"permissions": [sys.argv[1]]}))
     return 13
   fi
   url="https://cloudkms.googleapis.com/v1/projects/${PROJECT}/locations/${LOCATION}/keyRings/${KEYRING}/cryptoKeys/${key}:testIamPermissions"
-  if ! response="$(curl -fsS --max-time 20 -X POST "$url" \
-    -H "Authorization: Bearer $token" \
-    -H "Content-Type: application/json" \
-    -H "Accept: application/json" \
-    --data "$payload" 2>/dev/null)"; then
+  # Keep the bearer token out of argv and out of xtrace: headers come from
+  # curl's config stdin.
+  curl_config="header = \"Authorization: Bearer $token\"
+header = \"Content-Type: application/json\"
+header = \"Accept: application/json\""
+  if ! response="$(printf '%s\n' "$curl_config" | curl -fsS --config - \
+    --max-time "$max_time" -X POST "$url" --data "$payload" 2>/dev/null)"; then
     return 12
   fi
   printf '%s' "$response" | python3 -c '
@@ -285,23 +339,35 @@ try:
     body = json.load(sys.stdin)
 except Exception:
     sys.exit(13)
-permitted = body.get("permissions")
+if not isinstance(body, dict):
+    sys.exit(14)
+# ProtoJSON omits an empty repeated field, so a denied response is often just {}.
+permitted = body.get("permissions", [])
 if not isinstance(permitted, list) or not all(isinstance(item, str) for item in permitted):
     sys.exit(14)
 sys.exit(0 if sys.argv[1] in permitted else 10)
 ' "$permission"
 }
 
-# Newly granted IAM can take time to appear at the API. Retry only an expected
-# allow; a denial after the bound exits 20 as "has not converged". Probe errors
-# (token, transport, JSON, schema) always fail with their own message.
+# One real deadline, no attempt cap. A newly granted allow is retried until the
+# deadline; each retry probe, its --max-time, and its sleep are capped by the
+# remaining time. Probe errors always fail with their own message.
 assert_effective_permission() {
   local key="$1" member="$2" permission="$3" expectation="$4"
   local deadline=$((SECONDS + IAM_PROPAGATION_TIMEOUT_SECONDS))
-  local attempt=1 delay=1 code
+  local delay=1 attempts=0
   while :; do
-    code=0
-    kms_permission_probe "$key" "$member" "$permission" || code=$?
+    local remaining=$((deadline - SECONDS))
+    if [ "$attempts" -gt 0 ] && [ "$remaining" -le 0 ]; then
+      fail_convergence "$member is not yet allowed $permission on $key; IAM has not converged within ${IAM_PROPAGATION_TIMEOUT_SECONDS}s"
+    fi
+    local max_time=$remaining
+    if [ "$max_time" -gt 20 ]; then max_time=20; fi
+    if [ "$max_time" -lt 1 ]; then max_time=1; fi
+    attempts=$((attempts + 1))
+
+    local code=0
+    kms_permission_probe "$key" "$member" "$permission" "$max_time" || code=$?
     case "$code" in
       0)
         [ "$expectation" = "allowed" ] ||
@@ -314,13 +380,14 @@ assert_effective_permission() {
           printf '  denied:  %s %s %s\n' "$permission" "$key" "$member"
           return 0
         fi
-        if [ "$attempt" -ge "$IAM_PROPAGATION_MAX_ATTEMPTS" ] ||
-          [ "$SECONDS" -ge "$deadline" ]; then
-          fail_convergence "$member is not yet allowed $permission on $key; IAM has not converged within ${IAM_PROPAGATION_TIMEOUT_SECONDS}s (attempt $attempt)"
+        remaining=$((deadline - SECONDS))
+        if [ "$remaining" -le 0 ]; then
+          fail_convergence "$member is not yet allowed $permission on $key; IAM has not converged within ${IAM_PROPAGATION_TIMEOUT_SECONDS}s"
         fi
-        printf '  waiting: %s %s %s (attempt %s)\n' "$permission" "$key" "$member" "$attempt"
-        sleep "$delay"
-        attempt=$((attempt + 1))
+        local sleep_for=$delay
+        if [ "$sleep_for" -gt "$remaining" ]; then sleep_for=$remaining; fi
+        printf '  waiting: %s %s %s (%ss remaining)\n' "$permission" "$key" "$member" "$remaining"
+        sleep "$sleep_for"
         if [ "$delay" -lt 8 ]; then delay=$((delay * 2)); fi
         ;;
       *)
@@ -331,21 +398,30 @@ assert_effective_permission() {
 }
 
 check_direct_bindings() {
-  local key
+  local key policy code
   for key in "${KEYS[@]}"; do
-    assert_binding "$key" roles/cloudkms.cryptoKeyEncrypter "$WEB_SA_EMAIL"
-    assert_no_binding "$key" roles/cloudkms.cryptoKeyDecrypter "$WEB_SA_EMAIL"
+    code=0
+    policy="$(read_key_policy "$key")" || code=$?
+    [ "$code" -eq 0 ] || fail "cannot read the IAM policy for $key (exit $code)"
+
+    require_binding "$policy" "$key" roles/cloudkms.cryptoKeyEncrypter "$WEB_SA_EMAIL"
+    forbid_binding "$policy" "$key" roles/cloudkms.cryptoKeyDecrypter "$WEB_SA_EMAIL"
+
+    case "$key" in
+      scm-oauth)
+        require_binding "$policy" "$key" roles/cloudkms.cryptoKeyDecrypter "$GIT_TOKEN_SERVICE_SA_EMAIL"
+        if [ "$GIT_TOKEN_SERVICE_REFRESH_WRITES" = "1" ]; then
+          require_binding "$policy" "$key" roles/cloudkms.cryptoKeyEncrypter "$GIT_TOKEN_SERVICE_SA_EMAIL"
+        else
+          forbid_binding "$policy" "$key" roles/cloudkms.cryptoKeyEncrypter "$GIT_TOKEN_SERVICE_SA_EMAIL"
+        fi
+        ;;
+      byoc-credentials | cloud-agent-env)
+        require_binding "$policy" "$key" roles/cloudkms.cryptoKeyDecrypter "$CLOUD_AGENT_NEXT_SA_EMAIL"
+        forbid_binding "$policy" "$key" roles/cloudkms.cryptoKeyEncrypter "$CLOUD_AGENT_NEXT_SA_EMAIL"
+        ;;
+    esac
   done
-  assert_binding scm-oauth roles/cloudkms.cryptoKeyDecrypter "$GIT_TOKEN_SERVICE_SA_EMAIL"
-  assert_binding byoc-credentials roles/cloudkms.cryptoKeyDecrypter "$CLOUD_AGENT_NEXT_SA_EMAIL"
-  assert_binding cloud-agent-env roles/cloudkms.cryptoKeyDecrypter "$CLOUD_AGENT_NEXT_SA_EMAIL"
-  assert_no_binding byoc-credentials roles/cloudkms.cryptoKeyEncrypter "$CLOUD_AGENT_NEXT_SA_EMAIL"
-  assert_no_binding cloud-agent-env roles/cloudkms.cryptoKeyEncrypter "$CLOUD_AGENT_NEXT_SA_EMAIL"
-  if [ "$GIT_TOKEN_SERVICE_REFRESH_WRITES" = "1" ]; then
-    assert_binding scm-oauth roles/cloudkms.cryptoKeyEncrypter "$GIT_TOKEN_SERVICE_SA_EMAIL"
-  else
-    assert_no_binding scm-oauth roles/cloudkms.cryptoKeyEncrypter "$GIT_TOKEN_SERVICE_SA_EMAIL"
-  fi
 }
 
 check_effective_matrix() {

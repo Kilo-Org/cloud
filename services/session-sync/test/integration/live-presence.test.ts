@@ -1463,20 +1463,32 @@ describe('Cloud Agent presence runner tickets', () => {
         binding = env,
         overrides,
         raw,
-      }: { proof?: boolean; binding?: Env; overrides?: Partial<Env>; raw?: string } = {}
-    ) =>
-      app.fetch(
-        new Request(`https://session-sync.test${path}`, {
-          method: 'POST',
-          headers: {
-            authorization: `Bearer ${handle}`,
-            'content-type': 'application/json',
-            ...(proof ? { 'x-kilo-runtime-proxy-origin': ORIGIN_PROOF } : {}),
-          },
-          body: raw ?? JSON.stringify(body),
-        }),
-        { ...binding, ...overrides }
-      );
+        clientIp,
+        cf,
+        ctx,
+      }: {
+        proof?: boolean;
+        binding?: Env;
+        overrides?: Partial<Env>;
+        raw?: string;
+        clientIp?: string;
+        cf?: unknown;
+        ctx?: ExecutionContext;
+      } = {}
+    ) => {
+      const incoming = new Request(`https://session-sync.test${path}`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${handle}`,
+          'content-type': 'application/json',
+          ...(proof ? { 'x-kilo-runtime-proxy-origin': ORIGIN_PROOF } : {}),
+          ...(clientIp === undefined ? {} : { 'CF-Connecting-IP': clientIp }),
+        },
+        body: raw ?? JSON.stringify(body),
+      });
+      if (cf !== undefined) Object.defineProperty(incoming, 'cf', { value: cf });
+      return app.fetch(incoming, { ...binding, ...overrides }, ctx);
+    };
     return {
       userID,
       instanceID,
@@ -1604,24 +1616,46 @@ describe('Cloud Agent presence runner tickets', () => {
     }
   );
 
-  it('returns 429 and records a denial without credential or identity data', async () => {
+  it('returns 429 and records a keyed denial without credential or address data', async () => {
     const h = await hosted();
     const warn = vi.spyOn(console, 'warn');
     try {
+      const pending: Promise<unknown>[] = [];
       const response = await h.request(
         '/v1/presence/ticket',
         { role: 'runner' },
         {
-          overrides: { USER_REQUEST_LIMITER: { limit: async () => ({ success: false }) } },
+          overrides: {
+            USER_REQUEST_LIMITER: { limit: async () => ({ success: false }) },
+            CLIENT_GEO_HASH_KEY: 'synthetic-client-geo-key',
+          },
+          clientIp: '203.0.113.77',
+          cf: { asn: 64512, country: 'US' },
+          ctx: {
+            waitUntil: (work: Promise<unknown>) => void pending.push(work),
+          } as unknown as ExecutionContext,
         }
       );
       expect(response.status).toBe(429);
       expect(await response.json()).toMatchObject({ error: { code: 'rate_limited' } });
-      expect(warn).toHaveBeenCalledWith({
-        event: 'cloud_agent_presence_runner_denied',
+      await Promise.allSettled(pending);
+      const logged = warn.mock.calls
+        .map(([value]) => value)
+        .find(
+          (value): value is Record<string, unknown> =>
+            typeof value === 'object' &&
+            value !== null &&
+            'event' in value &&
+            value.event === 'cloud_agent_presence_runner_denied'
+        );
+      expect(logged).toMatchObject({
         code: 'rate_limited',
         status: 429,
+        cfAsn: 64512,
+        cfCountry: 'US',
       });
+      expect(logged?.clientIpHash).toMatch(/^[0-9a-f]{16}$/);
+      expect(JSON.stringify(logged)).not.toContain('203.0.113.77');
     } finally {
       warn.mockRestore();
     }

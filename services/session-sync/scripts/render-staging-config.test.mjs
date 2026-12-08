@@ -88,6 +88,13 @@ for (const [cachingDisabled, utsFeedIsolated, error] of [
             binding => binding.store_id === manifest.secretsStoreID
           )
         );
+        // Staging reads the geo key through its own direct binding, so the renderer must bind it.
+        assert.deepEqual(config.secrets_store_secrets.map(binding => binding.binding).sort(), [
+          'CLIENT_GEO_HASH_KEY',
+          'INTERNAL_API_SECRET_PROD',
+          'NEXTAUTH_SECRET',
+          'SESSION_SYNC_SECRET',
+        ]);
         assert.equal(config.env, undefined);
         assert.equal(config.routes, undefined);
         assert.equal(config.vars.USER_TENANT_SESSIONS, '10000');

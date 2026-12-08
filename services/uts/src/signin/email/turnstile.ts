@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { ClientGeoContext } from '@kilocode/worker-utils/client-geo';
 import type { TurnstileSettings } from '../providers/config';
 
 /**
@@ -35,7 +36,9 @@ export type TurnstileCheck = (
   token: string | null,
   clientIp: string | null,
   /** The form's `data-action`; defaults to the email start's, so a token cannot cross forms. */
-  action?: string
+  action?: string,
+  /** Where the request came from, already privacy-safe; logged with the outcome and nothing else. */
+  geo?: ClientGeoContext
 ) => Promise<TurnstileOutcome>;
 
 const SiteverifySchema = z.object({
@@ -48,13 +51,33 @@ const SiteverifySchema = z.object({
 const SECRET_ERRORS: readonly string[] = ['missing-input-secret', 'invalid-input-secret'];
 const ERROR_CODE = /^[a-z-]{1,40}$/;
 
-function settle(outcome: TurnstileOutcome, reason: string, errorCodes: readonly string[] = []) {
-  const line = JSON.stringify({
+/**
+ * The log line for one check, as a value so a test can assert its shape without the console. The
+ * token, the secret, the address and the hostname never appear: only the fixed outcome, reason,
+ * Cloudflare error codes and the privacy-safe client context.
+ */
+export function turnstileLogLine(
+  outcome: TurnstileOutcome,
+  reason: string,
+  errorCodes: readonly string[] = [],
+  geo?: ClientGeoContext
+): Record<string, unknown> {
+  return {
     event: 'uts.signin.turnstile',
     outcome,
     reason,
     errorCodes: errorCodes.filter(code => ERROR_CODE.test(code)).slice(0, 5),
-  });
+    ...(geo ?? {}),
+  };
+}
+
+function settle(
+  outcome: TurnstileOutcome,
+  reason: string,
+  errorCodes: readonly string[] = [],
+  geo?: ClientGeoContext
+) {
+  const line = JSON.stringify(turnstileLogLine(outcome, reason, errorCodes, geo));
   if (outcome === 'passed') console.log(line);
   else console.error(line);
   return outcome;
@@ -66,9 +89,9 @@ export function turnstileCheck(
   expectedHostname: string,
   fetcher: typeof fetch
 ): TurnstileCheck {
-  return async (token, clientIp, action = TURNSTILE_ACTION) => {
+  return async (token, clientIp, action = TURNSTILE_ACTION, geo) => {
     if (token === null || token.length === 0 || token.length > MAX_TOKEN_LENGTH) {
-      return settle('refused', 'no_token');
+      return settle('refused', 'no_token', [], geo);
     }
     const body = new URLSearchParams({ secret: settings.secretKey, response: token });
     if (clientIp !== null) body.set('remoteip', clientIp);
@@ -80,26 +103,27 @@ export function turnstileCheck(
         signal: AbortSignal.timeout(TURNSTILE_TIMEOUT_MS),
       });
     } catch {
-      return settle('retryable', 'unreachable');
+      return settle('retryable', 'unreachable', [], geo);
     }
     if (!response.ok) {
       await response.body?.cancel();
-      return settle('retryable', `status_${response.status}`);
+      return settle('retryable', `status_${response.status}`, [], geo);
     }
     const answer = SiteverifySchema.safeParse(await response.json().catch(() => undefined));
-    if (!answer.success) return settle('retryable', 'invalid_answer');
+    if (!answer.success) return settle('retryable', 'invalid_answer', [], geo);
     const errorCodes = answer.data['error-codes'];
     if (!answer.data.success) {
       if (errorCodes.some(code => SECRET_ERRORS.includes(code))) {
-        return settle('misconfigured', 'secret_refused', errorCodes);
+        return settle('misconfigured', 'secret_refused', errorCodes, geo);
       }
       if (errorCodes.includes('internal-error')) {
-        return settle('retryable', 'internal_error', errorCodes);
+        return settle('retryable', 'internal_error', errorCodes, geo);
       }
-      return settle('refused', 'not_passed', errorCodes);
+      return settle('refused', 'not_passed', errorCodes, geo);
     }
-    if (answer.data.action !== action) return settle('refused', 'other_action');
-    if (answer.data.hostname !== expectedHostname) return settle('refused', 'other_hostname');
-    return settle('passed', 'passed');
+    if (answer.data.action !== action) return settle('refused', 'other_action', [], geo);
+    if (answer.data.hostname !== expectedHostname)
+      return settle('refused', 'other_hostname', [], geo);
+    return settle('passed', 'passed', [], geo);
   };
 }

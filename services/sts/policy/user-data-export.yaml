@@ -13,6 +13,7 @@ identity:
   kind: worker-binding
 secrets:
   - NEXTAUTH_SECRET
+  - CLIENT_GEO_HASH_KEY
   - R2_ACCESS_KEY_ID
   - R2_SECRET_ACCESS_KEY
 audiences:

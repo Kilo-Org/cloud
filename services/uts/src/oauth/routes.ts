@@ -193,6 +193,7 @@ export function oauthService(
   const buildSecretDeps = async (): Promise<SecretDeps> => {
     const read = await secrets();
     const settings = signInConfigFor(env, read, config);
+    const geoHashKey = read.status === 'read' ? read.values.CLIENT_GEO_HASH_KEY : undefined;
     const resolve = signInResolver(env.STS, config, ctx);
     const create = signUpCreator(env.STS, config, ctx);
     const signIn: SignInDeps = {
@@ -204,6 +205,7 @@ export function oauthService(
         store: methodStore,
         resolve,
         create,
+        ...(geoHashKey === undefined ? {} : { clientGeoHashKey: geoHashKey }),
         ...(settings.mail.status === 'on'
           ? {
               turnstile: turnstileCheck(

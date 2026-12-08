@@ -14,6 +14,7 @@ import {
 const BINDINGS = {
   NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
   SESSION_SYNC_SECRET: 'SESSION_SYNC_SECRET',
+  CLIENT_GEO_HASH_KEY: 'CLIENT_GEO_HASH_KEY',
 } as const;
 
 export type SessionSyncSecretName = keyof typeof BINDINGS;
@@ -62,4 +63,23 @@ export async function readSessionSyncSecret(
 
   const binding = env.STS;
   return workerSecretsFor(binding).get(name, ctx);
+}
+
+/**
+ * The key of the privacy-safe client network hash. Absent until the secret is provisioned (and
+ * granted in services/sts/policy/session-sync.yaml): the log line then omits `clientIpHash`
+ * rather than falling back to a publicly enumerable digest. A local or staging binding reads the
+ * same value; a missing one never fails the request it describes.
+ */
+export async function clientGeoHashKey(
+  env: SessionSyncSecretsEnv,
+  ctx?: SecretsExecutionContext
+): Promise<string | undefined> {
+  const direct = env.CLIENT_GEO_HASH_KEY;
+  if (typeof direct === 'string' && direct.length > 0) return direct;
+  try {
+    return await readSessionSyncSecret(env, 'CLIENT_GEO_HASH_KEY', ctx);
+  } catch {
+    return undefined;
+  }
 }

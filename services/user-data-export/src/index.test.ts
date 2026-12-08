@@ -842,3 +842,44 @@ describe('export download signing', () => {
     }
   });
 });
+
+describe('client context on the unauthorized export log', () => {
+  it('logs the ASN, country and network hash, never the address', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const request = new Request('https://worker.test/internal/exports/download', {
+        headers: { 'cf-connecting-ip': '203.0.113.77' },
+      });
+      Object.defineProperty(request, 'cf', { value: { asn: 64512, country: 'US' } });
+      const pending: Promise<unknown>[] = [];
+      const response = await worker.fetch(
+        request,
+        exportEnv({
+          STS: testSts({ INTERNAL_API_SECRET: 'stored-value', NEXTAUTH_SECRET: 'assertion-key' }),
+          CLIENT_GEO_HASH_KEY: 'geo-test-key',
+        }),
+        {
+          waitUntil: (work: Promise<unknown>) => void pending.push(work),
+        } as unknown as ExecutionContext
+      );
+      expect(response.status).toBe(401);
+      await Promise.allSettled(pending);
+      const line = warn.mock.calls
+        .map(([value]) => String(value))
+        .find(value => value.includes('export_http_unauthorized'));
+      expect(line).toBeDefined();
+      const record = JSON.parse(line ?? '{}');
+      expect(record).toMatchObject({
+        event: 'export_http_unauthorized',
+        method: 'GET',
+        path: '/internal/exports/download',
+        cfAsn: 64512,
+        cfCountry: 'US',
+      });
+      expect(record.clientIpHash).toMatch(/^[0-9a-f]{16}$/);
+      expect(line).not.toContain('203.0.113.77');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});

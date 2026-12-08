@@ -1255,6 +1255,94 @@ describe('GitTokenRPCEntrypoint.getTokenForRepositoryId', () => {
   });
 });
 
+describe('GitTokenRPCEntrypoint authority receipts', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  const receiptLine = (spy: { mock: { calls: unknown[][] } }): string | undefined =>
+    spy.mock.calls
+      .map(call => String(call[0]))
+      .find(line => line.includes('"event":"authority_receipt"'));
+
+  it('records an allowed repository-ID receipt without the token, the login or the repository name', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    serviceMocks.findInstallationForRepositoryId.mockResolvedValue({
+      success: true,
+      installationId: '123',
+      accountLogin: 'private-owner',
+      githubAppType: 'standard',
+    });
+    serviceMocks.getTokenForRepositoryIds.mockResolvedValue('ghs_private_token_value');
+
+    await createService().getTokenForRepositoryId({
+      repositoryId: 4242,
+      userId: 'user-1',
+      expectedIntegrationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    });
+
+    const line = receiptLine(log);
+    expect(line).toBeDefined();
+    const receipt = JSON.parse(line ?? '{}');
+    expect(receipt).toMatchObject({
+      event: 'authority_receipt',
+      operation: 'getTokenForRepositoryId',
+      outcome: 'allowed',
+      workload: 'git-token-service',
+      caller: 'worker-binding',
+      repositoryId: 4242,
+      permissionScope: 'repository',
+    });
+    expect(receipt.installationIdHash).toMatch(/^[0-9a-f]{16}$/);
+    expect(receipt.installationIdHash).not.toBe('123');
+    expect(receipt.durationMs).toBeGreaterThanOrEqual(0);
+    expect(line).not.toContain('ghs_private_token_value');
+    expect(line).not.toContain('private-owner');
+  });
+
+  it('records a denied receipt with the operation reason code', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    serviceMocks.findInstallationForRepositoryId.mockResolvedValue({
+      success: false,
+      reason: 'integration_mismatch',
+    });
+
+    await createService().getTokenForRepositoryId({
+      repositoryId: 4242,
+      userId: 'user-1',
+      expectedIntegrationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    });
+
+    expect(JSON.parse(receiptLine(log) ?? '{}')).toMatchObject({
+      event: 'authority_receipt',
+      operation: 'getTokenForRepositoryId',
+      outcome: 'denied',
+      reason: 'integration_mismatch',
+    });
+  });
+
+  it('records an error receipt when the operation throws', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    serviceMocks.assertActiveAssociationForInstallation.mockRejectedValue(
+      new GitHubTokenGenerationError(403)
+    );
+
+    await expect(
+      createService().getToken('123', 'standard', 'integration-1', true)
+    ).rejects.toBeInstanceOf(GitHubTokenGenerationError);
+
+    const receipt = JSON.parse(receiptLine(error) ?? '{}');
+    expect(receipt).toMatchObject({
+      event: 'authority_receipt',
+      operation: 'getToken',
+      outcome: 'error',
+      workload: 'git-token-service',
+    });
+    expect(receipt.installationIdHash).toMatch(/^[0-9a-f]{16}$/);
+    expect(receiptLine(error)).not.toContain('provider rejected the request');
+  });
+});
+
 describe('GitTokenRPCEntrypoint.getRepositoryToken', () => {
   beforeEach(() => {
     vi.clearAllMocks();

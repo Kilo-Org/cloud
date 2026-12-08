@@ -668,6 +668,7 @@ export class RefresherDO extends DurableObject<Env> {
         current,
         previousAliases,
         currentAliases: aliases,
+        attribution: this.#config.buildAttribution,
       }),
     ]);
     this.ctx.storage.transactionSync(() => {

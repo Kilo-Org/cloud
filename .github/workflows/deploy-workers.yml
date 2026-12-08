@@ -1632,6 +1632,14 @@ jobs:
           if [ -f wrangler.runtime-generated.json ]; then config=wrangler.runtime-generated.json; fi
           node "$GITHUB_WORKSPACE/scripts/ci/inherit-secret-bindings.mjs" "$config" "$TARGET_ENVIRONMENT"
 
+      # The job checks out `source_sha` (the CI-green commit the production caller passed), which
+      # can differ from this workflow event's `github.sha`. Attribution reads the checkout itself.
+      - name: Resolve the checked-out commit
+        id: source
+        if: steps.bundle.outputs.deploy != 'false'
+        working-directory: services/sts
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
       - name: Deploy sts
         id: deploy
         if: steps.bundle.outputs.deploy != 'false'
@@ -1642,7 +1650,9 @@ jobs:
           workingDirectory: services/sts
           preCommands: |
             if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
-          command: deploy ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}
+          # `--tag` stays the bundle fingerprint (skip logic reads it); the checked-out commit
+          # travels as the explicit var the STS policy-change audit row attributes itself to.
+          command: deploy ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }} --var STS_BUILD_GIT_SHA:${{ steps.source.outputs.sha }}
 
       - name: Deploy sts (retry)
         if: steps.deploy.outcome == 'failure'
@@ -1652,7 +1662,9 @@ jobs:
           workingDirectory: services/sts
           preCommands: |
             if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
-          command: deploy ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}
+          # `--tag` stays the bundle fingerprint (skip logic reads it); the checked-out commit
+          # travels as the explicit var the STS policy-change audit row attributes itself to.
+          command: deploy ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }} --var STS_BUILD_GIT_SHA:${{ steps.source.outputs.sha }}
 
       # Also after a failed or cancelled deploy, with a fresh OIDC token. A token that is not
       # revoked stays valid until STS deletes it at its expiry.

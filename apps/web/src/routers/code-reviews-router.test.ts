@@ -90,6 +90,7 @@ jest.mock('@/lib/integrations/gitlab-service', () => ({
   getValidGitLabToken: (...args: unknown[]) => mockGetValidGitLabToken(...args),
   isGitLabCredentialConnected: (...args: unknown[]) => mockIsGitLabCredentialConnected(...args),
   enrollSelectedGitLabProjects: jest.fn(),
+  repairGitLabForgeGrantEnrollment: jest.fn(),
 }));
 
 jest.mock('@/lib/r2/cli-sessions', () => ({

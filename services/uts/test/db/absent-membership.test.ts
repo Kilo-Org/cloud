@@ -4,6 +4,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
 import { identityStoreSubjects, type SubjectStore } from '../../src/subjects/store';
 import { insertAccount, TestDatabase } from './harness';
+import { mirrorSsoAuthority } from './sso-stub';
 
 let db: TestDatabase;
 let owner: pg.Client;
@@ -14,8 +15,24 @@ const caller = { environment: 'development', workload: 'web' } as const;
 beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
-  subjects = identityStoreSubjects(new IdentityStore(await db.connect('uts_app_a')));
-  importer = identityStoreSubjects(new IdentityStore(await db.connect('uts_import')));
+  subjects = identityStoreSubjects(
+    new IdentityStore(await db.connect('uts_app_a')),
+    undefined,
+    undefined,
+    false,
+    {
+      sso: mirrorSsoAuthority(owner),
+    }
+  );
+  importer = identityStoreSubjects(
+    new IdentityStore(await db.connect('uts_import')),
+    undefined,
+    undefined,
+    false,
+    {
+      sso: mirrorSsoAuthority(owner),
+    }
+  );
 });
 afterAll(() => db.drop());
 

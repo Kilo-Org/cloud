@@ -7,7 +7,10 @@ import {
   withIdentityStore,
 } from '../db/client';
 import { accounts, revocations, sessionIngestRuntimeParents } from '../db/schema';
-import { lockAccount, lockMembership, lockSessionIngestParent } from '../subjects/authority-locks';
+import { runtimeParentBinding } from '../sso-authority/prefetch';
+import { resolveOrgAuthorityOrNull, type AuthorityPorts } from '../sso-authority/ports';
+import { lockAccount, lockSessionIngestParent } from '../subjects/authority-locks';
+import { orgAuthorityIsMember } from '../subjects/selected-sso';
 
 const parents = sessionIngestRuntimeParents;
 
@@ -34,9 +37,17 @@ export type RuntimeTokenResult =
 
 export type RuntimeTokenStore = (input: RuntimeTokenInput) => Promise<RuntimeTokenResult>;
 
-export function identityStoreRuntimeTokens(store: IdentityStore): RuntimeTokenStore {
-  return input =>
-    store.transaction<RuntimeTokenResult>(async tx => {
+export function identityStoreRuntimeTokens(
+  store: IdentityStore,
+  ports: AuthorityPorts
+): RuntimeTokenStore {
+  return async input => {
+    const binding = await store.drizzle(db => runtimeParentBinding(db, input.parentId));
+    const authority =
+      binding === null
+        ? null
+        : await resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId);
+    return store.transaction<RuntimeTokenResult>(async tx => {
       if (
         !Number.isInteger(input.maxLifetimeSeconds) ||
         input.maxLifetimeSeconds < 1 ||
@@ -90,10 +101,7 @@ export function identityStoreRuntimeTokens(store: IdentityStore): RuntimeTokenSt
         return { outcome: 'binding_mismatch' };
       if (account?.status !== 'active' || parent.revoked) return { outcome: 'account_inactive' };
 
-      if (parent.orgId !== null) {
-        const [membership] = await lockMembership(tx, parent.orgId, parent.accountId, 'share');
-        if (membership?.status !== 'active') return { outcome: 'membership_denied' };
-      }
+      if (!orgAuthorityIsMember(authority)) return { outcome: 'membership_denied' };
 
       const deadline = sql`date_trunc('second', least(
         clock_timestamp() + make_interval(secs => ${input.maxLifetimeSeconds}::integer),
@@ -119,10 +127,17 @@ export function identityStoreRuntimeTokens(store: IdentityStore): RuntimeTokenSt
             expiresAt: token.expiresAt,
           };
     });
+  };
 }
 
 /** Each call opens one identity-store connection and closes it in the background. */
-export function runtimeTokenStore(connectionString: string, context: WaitUntil): RuntimeTokenStore {
+export function runtimeTokenStore(
+  connectionString: string,
+  context: WaitUntil,
+  ports: AuthorityPorts
+): RuntimeTokenStore {
   return input =>
-    withIdentityStore(connectionString, context, store => identityStoreRuntimeTokens(store)(input));
+    withIdentityStore(connectionString, context, store =>
+      identityStoreRuntimeTokens(store, ports)(input)
+    );
 }

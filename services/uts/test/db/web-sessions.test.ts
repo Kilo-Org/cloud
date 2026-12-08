@@ -23,6 +23,7 @@ import {
   insertGatePass,
   sqlStateOf,
 } from './harness';
+import { mirrorAuthorityPorts, mirrorSsoAuthority } from './sso-stub';
 
 /**
  * The browser-session statements of the web BFF (migration 0013) through the Worker's own
@@ -43,10 +44,12 @@ beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
   app = await db.connect('uts_app_a');
-  sessions = identityStoreWebSessions(new IdentityStore(app));
-  grants = identityStoreGrants(new IdentityStore(app));
-  subjects = identityStoreSubjects(new IdentityStore(app));
-  tickets = identityStoreTickets(new IdentityStore(app));
+  sessions = identityStoreWebSessions(new IdentityStore(app), mirrorAuthorityPorts(owner));
+  grants = identityStoreGrants(new IdentityStore(app), mirrorAuthorityPorts(owner));
+  subjects = identityStoreSubjects(new IdentityStore(app), undefined, undefined, false, {
+    sso: mirrorSsoAuthority(owner),
+  });
+  tickets = identityStoreTickets(new IdentityStore(app), mirrorAuthorityPorts(owner));
 });
 afterAll(() => db.drop());
 
@@ -91,7 +94,7 @@ type WebCode = { code: string; verifier: string; challenge: string };
 async function issueWebCode(
   accountId: string,
   browserSessionId: string,
-  options: { authTime?: Date; codeChallenge?: string } = {}
+  options: { authTime?: Date; codeChallenge?: string; orgId?: string } = {}
 ): Promise<WebCode> {
   const code = token();
   const verifier = token();
@@ -105,12 +108,12 @@ async function issueWebCode(
     redirectUri: REDIRECT,
     audiences: ['uts'],
     scopes: [SCOPE],
-    orgId: null,
+    orgId: options.orgId ?? null,
     codeChallenge: challenge,
     authTime: options.authTime ?? new Date(Date.now() - 120_000),
     amr: ['oauth'],
   });
-  expect(outcome).toEqual({ outcome: 'issued', orgRole: null });
+  expect(outcome).toMatchObject({ outcome: 'issued' });
   return { code, verifier, challenge };
 }
 
@@ -958,6 +961,36 @@ describe('an organization-bound token from the browser session', () => {
     await proveSso(sessionId, first.proof);
     expect((await mint(handle, ORG_SCOPE, first.orgId)).outcome).toBe('issued');
     expect((await mint(handle, ORG_SCOPE, second.orgId)).outcome).toBe('org_denied');
+  });
+
+  it('refuses a removed member’s organization mint, code exchange and ticket', async () => {
+    const { accountId, sessionId, handle } = await webSession();
+    const orgId = await joinOrg(accountId, 'member');
+    expect((await mint(handle, ORG_SCOPE, orgId)).outcome).toBe('issued');
+    const code = await issueWebCode(accountId, sessionId, { orgId });
+    const ticketHash = sha256(token());
+    expect(
+      await sessions.issueTicket({
+        ...handleInput(handle),
+        ticketHash,
+        purpose: 'stream',
+        audience: 'cloud-agent-stream',
+        resource: 'stream:org',
+        scope: 'cloud-agent-next:stream',
+        orgId,
+      })
+    ).toMatchObject({ outcome: 'issued' });
+    await owner.query(
+      `UPDATE uts.org_memberships SET status = 'removed', removed_at = now(), event_version = 2
+       WHERE org_id = $1 AND account_id = $2`,
+      [orgId, accountId]
+    );
+    // The membership alone admitted the member before: every organization-bound step now refuses.
+    expect((await mint(handle, ORG_SCOPE, orgId)).outcome).toBe('org_denied');
+    expect((await exchange(code, token())).outcome).toBe('invalid_grant');
+    expect(
+      await tickets.redeem(environment, ticketHash, 'cloud-agent-stream', 'stream', 'stream:org')
+    ).toEqual({ outcome: 'unknown' });
   });
 
   it('holds a role-limited scope to its roles, with or without an organization', async () => {

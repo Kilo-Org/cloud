@@ -18,6 +18,7 @@ import {
 } from '../db/schema';
 import type { DelegatedExchangeInput, DelegatedExchangeResult } from '../grants/store';
 import { selectedOrgMcpGrantIsCurrent } from '../grants/third-party-refresh';
+import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import { selectedOrgAuthorityIsCurrent } from '../subjects/selected-sso';
 import { claimDeniedAudit } from './denied-audit';
 
@@ -72,7 +73,8 @@ function thirdParty(tx: UtsDb, input: DelegatedExchangeInput) {
 
 export async function exchangeDelegated(
   tx: UtsDb,
-  input: DelegatedExchangeInput
+  input: DelegatedExchangeInput,
+  authority: OrgAuthorityAnswer | null
 ): Promise<DelegatedExchangeResult> {
   const { environment, accountId, clientKind, grantId, actor, scope, subjectScope } = input;
   if (
@@ -80,7 +82,14 @@ export async function exchangeDelegated(
     (clientKind !== 'third_party' ||
       actor !== 'kilo-mcp' ||
       subjectScope !== KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE ||
-      !(await selectedOrgMcpGrantIsCurrent(tx, accountId, grantId, input.clientId, input.orgId)))
+      !(await selectedOrgMcpGrantIsCurrent(
+        tx,
+        authority,
+        accountId,
+        grantId,
+        input.clientId,
+        input.orgId
+      )))
   ) {
     return { outcome: 'invalid_grant' };
   }
@@ -101,7 +110,7 @@ export async function exchangeDelegated(
           eq(grant.orgId, orgId)
         )
       );
-    if (!source || !(await selectedOrgAuthorityIsCurrent(tx, accountId, orgId, source)))
+    if (!source || !selectedOrgAuthorityIsCurrent(authority, source))
       return { outcome: 'invalid_grant' };
   }
   if (
@@ -116,11 +125,11 @@ export async function exchangeDelegated(
       systemCode: undefined,
     });
   }
-  const [authority] = await (clientKind === 'third_party'
+  const [grantState] = await (clientKind === 'third_party'
     ? thirdParty(tx, input)
     : firstParty(tx, input));
   let refusal: 'invalid_grant' | 'invalid_scope' | undefined;
-  if (!authority?.live) {
+  if (!grantState?.live) {
     refusal = 'invalid_grant';
   } else {
     const [revoked] = await tx
@@ -139,8 +148,8 @@ export async function exchangeDelegated(
       .limit(1);
     if (revoked) refusal = 'invalid_grant';
     else if (
-      !authority.held ||
-      !authority.consented ||
+      !grantState.held ||
+      !grantState.consented ||
       !utsScopeEntry(subjectScope)?.delegatesTo.includes(scope)
     ) {
       refusal = 'invalid_scope';

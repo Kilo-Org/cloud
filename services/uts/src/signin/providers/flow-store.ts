@@ -1,21 +1,15 @@
 import { and, eq, gt, sql } from 'drizzle-orm';
 import type { UtsDb } from '../../db/client';
-import {
-  accounts,
-  browserSessions,
-  gatePasses,
-  signInFlows,
-  signInMethods,
-  ssoConnections,
-} from '../../db/schema';
+import { accounts, browserSessions, gatePasses, signInFlows, signInMethods } from '../../db/schema';
 import {
   type OrgAuthority,
+  type OrgAuthorityAnswer,
   type SsoAuthority,
   ssoAuthorityForConnection,
   ssoAuthorityForDomain,
 } from '../../sso-authority/ports';
 import { lockOrganizationAuthorityShared } from '../../subjects/authority-locks';
-import { selectedCliOrgAuthority } from '../../subjects/selected-sso';
+import { localSsoActivation, selectedCliOrgAuthority } from '../../subjects/selected-sso';
 import {
   addSignInMethod,
   bytes,
@@ -156,33 +150,11 @@ export function stillConfirmed(
   );
 }
 
-/**
- * The activation marker and uuid of a live connection, read from the organization mirror. The
- * marker binds a flow to its session and its grants locally; the uuid keeps an old callback
- * Worker (rolling deploy or rollback) able to complete the flow this Worker started. Both are
- * written only while the mirror row exists: a connection Web serves that UTS never mirrored
- * starts a flow with the text ids alone.
- */
-async function ssoMirrorOf(
-  tx: UtsDb,
-  workosConnectionId: string
-): Promise<{ id: string; activation: string | null } | null> {
-  const [row] = await tx
-    .select({ id: ssoConnections.id, activation: ssoConnections.selectedSsoActivation })
-    .from(ssoConnections)
-    .where(
-      and(
-        eq(ssoConnections.workosConnectionId, workosConnectionId),
-        eq(ssoConnections.status, 'active')
-      )
-    );
-  return row ?? null;
-}
-
 export async function startFlow(
   tx: UtsDb,
   input: StartFlowInput,
-  authority: OrgAuthority | null
+  authority: OrgAuthority | null,
+  cliAuthority: OrgAuthorityAnswer | null
 ): Promise<StartFlowResult> {
   let connection:
     | {
@@ -194,10 +166,13 @@ export async function startFlow(
   const cliOrgSso = input.intent.kind === 'sign_in' ? input.intent.cliOrgSso : undefined;
   if (cliOrgSso !== undefined) {
     if (input.provider !== 'workos') return { outcome: 'sso_changed' };
-    const source = await cliOrgSsoSource(tx, cliOrgSso);
+    const source = await cliOrgSsoSource(tx, cliOrgSso, cliAuthority);
     if (!source) return { outcome: 'sso_changed' };
     connection = {
-      appOrganizationId: cliOrgSso.orgId,
+      // The flow records the policy source that owns the connection: a child organization that
+      // inherits its parent's policy names the parent here, while the child stays bound on the
+      // continuation and the live membership check.
+      appOrganizationId: source.authority.appOrganizationId,
       workosConnectionId: source.authority.connection,
       workosOrganizationId: source.authority.organization,
     };
@@ -247,26 +222,44 @@ export async function startFlow(
     sessionId = live.id;
     gatePassId = input.intent.gatePassId;
   }
-  const mirror =
-    connection === undefined ? null : await ssoMirrorOf(tx, connection.workosConnectionId);
+  // The marker binds this flow to its session and its grants locally; it is compared only against
+  // other UTS rows. No WorkOS flow writes one of its own: the mirror's pin trigger fills the
+  // marker from the connection whenever a mirror row serves it (the PR 2a callback still reads
+  // that) and leaves it null when the connection is unmirrored. A CLI flow carries the marker its
+  // preflight answered only for its own start check, never into this row.
   await tx.execute(sql`
     insert into ${f} (${col(f.stateHash)}, ${col(f.provider)}, ${col(f.binderHash)}, ${col(f.intent)},
       ${col(f.linkSessionId)}, ${col(f.gatePassId)}, ${col(f.ssoConnectionId)},
       ${col(f.workosConnectionId)}, ${col(f.workosOrganizationId)}, ${col(f.appOrganizationId)},
       ${col(f.selectedSsoActivation)}, ${col(f.returnTo)}, ${col(f.expiresAt)})
     values (${bytes(input.stateHash)}, ${input.provider}, ${bytes(input.binderHash)}, ${input.intent.kind},
-      ${sessionId}, ${gatePassId}, ${mirror?.id ?? null}, ${connection?.workosConnectionId ?? null},
+      ${sessionId}, ${gatePassId}, ${null}, ${connection?.workosConnectionId ?? null},
       ${connection?.workosOrganizationId ?? null}, ${connection?.appOrganizationId ?? null},
-      ${mirror?.activation ?? null}, ${input.returnTo}, now() + interval '10 minutes')
+      ${null}, ${input.returnTo}, now() + interval '10 minutes')
   `);
   return { outcome: 'started', workosConnectionId: connection?.workosConnectionId ?? null };
 }
 
-async function cliOrgSsoSource(tx: UtsDb, binding: NonNullable<CompleteFlowInput['cliOrgSso']>) {
+async function cliOrgSsoSource(
+  tx: UtsDb,
+  binding: NonNullable<CompleteFlowInput['cliOrgSso']>,
+  cliAuthority: OrgAuthorityAnswer | null
+) {
   const live = await liveBrowserSession(tx, binding.sessionTokenHash);
   if (live?.id !== binding.sessionId) return;
-  const authority = await selectedCliOrgAuthority(tx, live.accountId, binding.orgId);
-  if (authority.kind !== 'required' || authority.activation !== binding.activation) return;
+  const authority = selectedCliOrgAuthority(cliAuthority);
+  if (authority.kind !== 'required') return;
+  // A session that already proved this organization answers its own marker; the start must echo
+  // exactly that (its local derived marker when the flow pinned none). Before the session proves
+  // it, the marker comes from the signed continuation the preflight answered: a PR 2b local marker
+  // or a PR 2a mirror marker both stand, and the flow row keeps neither (the pin trigger decides).
+  if (
+    live.ssoConnectionId === authority.connection &&
+    live.ssoOrganizationId === authority.organization
+  ) {
+    const marker = live.selectedSsoActivation ?? localSsoActivation(live.id, binding.orgId);
+    if (binding.activation !== marker) return;
+  }
   return { accountId: live.accountId, authority };
 }
 
@@ -301,7 +294,8 @@ export async function readFlow(
 
 export async function completeFlow(
   tx: UtsDb,
-  input: CompleteFlowInput
+  input: CompleteFlowInput,
+  cliAuthority: OrgAuthorityAnswer | null
 ): Promise<CompleteFlowResult> {
   const { provider, identity, environment } = input;
   requireInputs(
@@ -338,14 +332,13 @@ export async function completeFlow(
   const { returnTo } = flow;
   let expectedAccount = input.expectedAccount;
   if (input.cliOrgSso !== undefined) {
-    const source = await cliOrgSsoSource(tx, input.cliOrgSso);
+    const source = await cliOrgSsoSource(tx, input.cliOrgSso, cliAuthority);
     if (
       provider !== 'workos' ||
       flow.intent !== 'sign_in' ||
       !source ||
       flow.workosConnectionId !== source.authority.connection ||
       flow.workosOrganizationId !== source.authority.organization ||
-      flow.activation !== source.authority.activation ||
       identity.workosConnectionId !== source.authority.connection ||
       identity.workosOrganizationId !== source.authority.organization
     )

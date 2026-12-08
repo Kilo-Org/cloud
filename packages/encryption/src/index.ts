@@ -86,3 +86,19 @@ export {
 } from './gcp-kms-errors';
 
 export type { GcpKmsErrorKind } from './gcp-kms-errors';
+
+export {
+  SshSigningError,
+  parseOpenSshEd25519PrivateKey,
+  generateOpenSshEd25519KeyPair,
+  validateGitCommitForSigning,
+  signGitCommitSshSig,
+} from './ssh-signing';
+
+export type {
+  ParsedOpenSshEd25519PrivateKey,
+  SshSigningFailureReason,
+  GitCommitValidationFailureReason,
+  GitCommitValidationOptions,
+  GitCommitValidationResult,
+} from './ssh-signing';

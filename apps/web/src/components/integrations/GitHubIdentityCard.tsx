@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { UserRound } from 'lucide-react';
+import { KeyRound, UserRound } from 'lucide-react';
 import { toast } from 'sonner';
 import { useTRPC, useRawTRPCClient } from '@/lib/trpc/utils';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/components/ui/card';
@@ -23,6 +23,328 @@ const TOKEN_ERRORS: Record<string, string> = {
   disconnect_existing_identity_first:
     'Disconnect the current GitHub account before connecting another account.',
 };
+
+const SIGNING_KEY_ERRORS: Record<string, string> = {
+  invalid_signing_key:
+    'That is not an unencrypted OpenSSH ed25519 private key. Generate one with ssh-keygen -t ed25519.',
+  not_connected: 'Connect your GitHub identity before adding a signing key.',
+  reconnect_required: 'Reconnect GitHub to enable commit signing.',
+  connection_conflict: 'Your GitHub connection changed. Reload its status and try again.',
+};
+
+type StoredSigningKey = {
+  publicKey: string;
+  updatedAt: string | null;
+};
+
+/**
+ * The optional personal commit-signing key. It renders only behind the rollout
+ * flag, which PR 1 leaves off: no user should be invited to store a key before
+ * Cloud Agent can use it.
+ */
+function CommitSigningKeyCard({
+  authorizationId,
+  signingKeyVersion,
+  signingKey,
+  commitEmail,
+  connected,
+  reconnectRequired,
+  featureEnabled,
+  invalidate,
+}: {
+  authorizationId: string;
+  signingKeyVersion: number;
+  signingKey: StoredSigningKey | null;
+  commitEmail: string | null;
+  connected: boolean;
+  reconnectRequired: boolean;
+  featureEnabled: boolean;
+  invalidate: () => Promise<void>;
+}) {
+  const trpc = useTRPC();
+  const client = useRawTRPCClient();
+  const confirm = useConfirm();
+  const [showPrivateKey, setShowPrivateKey] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [copied, setCopied] = useState<'idle' | 'copied' | 'failed'>('idle');
+  // The private key stays in the textarea element. React Query never retains it.
+  const privateKeyInput = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    const input = privateKeyInput.current;
+    return () => {
+      if (input) input.value = '';
+    };
+  }, [showPrivateKey]);
+
+  const expectation = { authorizationId, signingKeyVersion };
+  const generate = useMutation(
+    trpc.githubApps.generateUserSigningKey.mutationOptions({
+      onSuccess: () => {
+        setError(null);
+        void invalidate();
+        toast.success('Signing key generated');
+      },
+      onError: failure => {
+        setError(SIGNING_KEY_ERRORS[failure.message] ?? 'The signing key could not be generated.');
+        void invalidate();
+      },
+    })
+  );
+  const remove = useMutation(
+    trpc.githubApps.removeUserSigningKey.mutationOptions({
+      onSuccess: () => {
+        setError(null);
+        void invalidate();
+        toast.success('Signing key removed');
+      },
+      onError: failure => {
+        setError(SIGNING_KEY_ERRORS[failure.message] ?? 'The signing key could not be removed.');
+        void invalidate();
+      },
+    })
+  );
+  const busy = submitting || generate.isPending || remove.isPending;
+
+  async function generateKey() {
+    if (!featureEnabled || !connected || reconnectRequired) return;
+    if (
+      signingKey &&
+      !(await confirm({
+        title: 'Replace your signing key?',
+        description:
+          'Active sandboxes lose signing immediately. GitHub shows commits as Verified only after you add the new public key as a Signing Key on your account.',
+        confirmLabel: 'Generate new key',
+        destructive: true,
+      }))
+    )
+      return;
+    generate.mutate({ expected: expectation });
+  }
+
+  async function removeKey() {
+    if (
+      await confirm({
+        title: 'Remove your signing key?',
+        description: 'Active sandboxes lose signing immediately.',
+        confirmLabel: 'Remove key',
+        destructive: true,
+      })
+    )
+      remove.mutate({ expected: expectation });
+  }
+
+  async function submitPrivateKey(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!privateKeyInput.current || busy) return;
+    if (
+      signingKey &&
+      !(await confirm({
+        title: 'Replace your signing key?',
+        description:
+          'Active sandboxes lose signing immediately. GitHub shows commits as Verified only after you add the new public key as a Signing Key on your account.',
+        confirmLabel: 'Save replacement key',
+        destructive: true,
+      }))
+    )
+      return;
+    // Read and clear before awaiting: no later render, error, or devtool may retain the key.
+    const privateKey = privateKeyInput.current.value;
+    privateKeyInput.current.value = '';
+    setSubmitting(true);
+    setError(null);
+    try {
+      await client.githubApps.setUserSigningKey.mutate(
+        { privateKey, expected: expectation },
+        { context: { skipBatch: true } }
+      );
+      setShowPrivateKey(false);
+      await invalidate();
+      toast.success('Signing key saved');
+    } catch (failure) {
+      // Fixed copy only. A transport error can retain submitted input.
+      const message = failure instanceof Error ? failure.message : '';
+      setError(SIGNING_KEY_ERRORS[message] ?? 'That signing key could not be saved. Try again.');
+      await invalidate();
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function copyPublicKey() {
+    if (!signingKey) return;
+    try {
+      if (!navigator.clipboard) throw new Error('clipboard unavailable');
+      await navigator.clipboard.writeText(signingKey.publicKey);
+      setCopied('copied');
+    } catch {
+      setCopied('failed');
+    }
+  }
+
+  return (
+    <div className="space-y-3 rounded-md border p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="flex items-center gap-2 text-sm font-medium">
+          <KeyRound className="size-4" />
+          Commit signing key (optional)
+        </p>
+        <Badge variant={signingKey ? 'default' : 'secondary'}>
+          {signingKey ? 'Key stored' : 'No key'}
+        </Badge>
+      </div>
+      <p className="text-muted-foreground text-sm">
+        Kilo can sign commits that eligible Cloud Agent sessions make with your GitHub identity.
+        GitHub shows a commit as Verified only after you add the matching public key as a Signing
+        Key on your GitHub account.
+      </p>
+      {signingKey ? (
+        // Session replay must not record the account-derived committer address
+        // or the key, but the user still sees and copies both.
+        <div className="ph-no-capture space-y-2 text-sm" data-ph-no-capture>
+          <div className="flex flex-wrap items-start gap-2">
+            <code className="min-w-0 flex-1 break-all font-mono text-xs">
+              {signingKey.publicKey}
+            </code>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onClick={() => void copyPublicKey()}
+            >
+              {copied === 'copied' ? 'Copied' : 'Copy'}
+            </Button>
+          </div>
+          {copied === 'failed' && (
+            <p className="text-destructive text-xs">
+              Copy failed. Select the key text and copy it.
+            </p>
+          )}
+          {commitEmail && (
+            <p>
+              Committer email: <span className="font-mono text-xs">{commitEmail}</span>
+            </p>
+          )}
+          {signingKey.updatedAt && (
+            <p className="text-muted-foreground">
+              Updated {new Date(signingKey.updatedAt).toLocaleString()}
+            </p>
+          )}
+          <p className="text-muted-foreground">
+            <a
+              className="underline"
+              href="https://github.com/settings/ssh/new"
+              target="_blank"
+              rel="noreferrer"
+            >
+              Add this public key on GitHub
+            </a>{' '}
+            with Key type <strong>Signing Key</strong> so commits show as Verified.
+          </p>
+        </div>
+      ) : (
+        <p className="text-muted-foreground text-sm">
+          {featureEnabled
+            ? 'No signing key is stored. Generate one, or paste an unencrypted OpenSSH ed25519 private key.'
+            : 'Commit signing is not enabled for this account.'}
+        </p>
+      )}
+      {featureEnabled && !connected && (
+        <p className="text-muted-foreground text-sm">
+          Connect your GitHub identity to generate or replace the signing key. You can still remove
+          the stored key.
+        </p>
+      )}
+      {featureEnabled && connected && reconnectRequired && (
+        <p className="text-muted-foreground text-sm">
+          Reconnect GitHub to enable commit signing. Disconnect, then connect your identity again.
+        </p>
+      )}
+      {!featureEnabled && signingKey && (
+        <p className="text-muted-foreground text-sm">
+          Commit signing is not enabled for this account. You can still remove the stored key.
+        </p>
+      )}
+      <div className="flex flex-wrap gap-3">
+        {featureEnabled && connected && !reconnectRequired && (
+          <Button variant="default" disabled={busy} onClick={() => void generateKey()}>
+            {generate.isPending
+              ? 'Generating…'
+              : signingKey
+                ? 'Generate new key'
+                : 'Generate signing key'}
+          </Button>
+        )}
+        {featureEnabled && connected && !reconnectRequired && !showPrivateKey && (
+          <Button variant="outline" disabled={busy} onClick={() => setShowPrivateKey(true)}>
+            {signingKey ? 'Paste replacement key' : 'Provide your own key'}
+          </Button>
+        )}
+        {signingKey && (
+          <Button variant="outline" disabled={busy} onClick={() => void removeKey()}>
+            {remove.isPending ? 'Removing…' : 'Remove key'}
+          </Button>
+        )}
+      </div>
+      {featureEnabled && connected && !reconnectRequired && showPrivateKey && (
+        <form
+          onSubmit={event => void submitPrivateKey(event)}
+          className="space-y-3"
+          data-ph-no-capture
+        >
+          <Label htmlFor="github-signing-key">Unencrypted OpenSSH ed25519 private key</Label>
+          <textarea
+            id="github-signing-key"
+            ref={privateKeyInput}
+            rows={4}
+            autoComplete="off"
+            autoFocus
+            spellCheck={false}
+            maxLength={4096}
+            required
+            disabled={busy}
+            aria-describedby="github-signing-key-help github-signing-key-error"
+            className="border-input w-full rounded-md border bg-transparent p-2 font-mono text-xs"
+            data-private
+            data-ph-no-capture
+          />
+          <p id="github-signing-key-help" className="text-muted-foreground text-sm">
+            The key is encrypted before storage and never returned to the browser. It must be
+            unencrypted ed25519: Kilo does not support passphrases, RSA, ECDSA, or GPG keys.
+          </p>
+          <div className="flex flex-wrap gap-3">
+            <Button type="submit" disabled={busy}>
+              {submitting ? 'Saving…' : 'Save key'}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={busy}
+              onClick={() => {
+                if (privateKeyInput.current) privateKeyInput.current.value = '';
+                setShowPrivateKey(false);
+                setError(null);
+              }}
+            >
+              Cancel
+            </Button>
+          </div>
+        </form>
+      )}
+      {error && (
+        <p id="github-signing-key-error" role="alert" className="text-destructive text-sm">
+          {error}
+        </p>
+      )}
+      <p className="text-muted-foreground text-xs">
+        While a sandbox is live, any process inside it can ask Kilo to sign a commit as this
+        identity for any repository it can reach, not only one repository or chat. Use a dedicated
+        signing key.
+      </p>
+    </div>
+  );
+}
 
 export function GitHubIdentityCard({ isInstalled }: { isInstalled: boolean }) {
   const trpc = useTRPC();
@@ -258,6 +580,23 @@ export function GitHubIdentityCard({ isInstalled }: { isInstalled: boolean }) {
               : 'Cloud Agent also needs repository access through a personal or organization Kilo GitHub App installation.'}
           </p>
         )}
+        {identity?.authorizationId &&
+          (identity.connected
+            ? identity.signingKeyEnabled || identity.signingKey
+            : identity.signingKey !== null) && (
+            <CommitSigningKeyCard
+              authorizationId={identity.authorizationId}
+              signingKeyVersion={identity.signingKeyVersion}
+              signingKey={identity.signingKey}
+              commitEmail={identity.commitEmail}
+              connected={identity.connected}
+              reconnectRequired={identity.reconnectRequired}
+              featureEnabled={identity.signingKeyEnabled}
+              invalidate={async () => {
+                await invalidate();
+              }}
+            />
+          )}
       </CardContent>
     </Card>
   );

@@ -15,6 +15,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { withIdentityStore, type WaitUntil } from '../db/client';
 import type { UtsConfig } from '../env';
+import { resolveOrgAuthorityOrNull, type AuthorityPorts } from '../sso-authority/ports';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
 import { readBoundedText } from '../request-body';
 import { jsonResponse } from '../responses';
@@ -30,6 +31,7 @@ export type WorkspaceGrantDeps = {
   config: UtsConfig;
   connectionString: string;
   ctx: WaitUntil;
+  ports: AuthorityPorts;
 };
 
 export async function readWorkspaceBrowserAdmission(
@@ -99,8 +101,13 @@ export async function handleWorktreeRuntimeGrant(
       if (verified.status !== 'valid') return invalidGrant();
       source = verified.source;
     }
+    const authority = await resolveOrgAuthorityOrNull(
+      deps.ports,
+      destination.ownerId,
+      destination.organizationId
+    );
     const row = await withIdentityStore(deps.connectionString, deps.ctx, store =>
-      worktreeGrant(store, deps.config.environment, input, destination, source)
+      worktreeGrant(store, deps.config.environment, input, destination, source, authority)
     );
     if (input.action === 'revoke') return new Response(null, { status: 204 });
     const now = Math.floor(Date.now() / 1000);

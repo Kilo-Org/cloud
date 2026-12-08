@@ -123,7 +123,7 @@ describe.each(['send', 'sendMessageV2', 'initiateFromKilocodeSessionV2'] as cons
       for (const stub of [f.first, f.replay, f.second, f.secondReplay]) {
         expect(stub.getMetadata).toHaveBeenCalledOnce();
       }
-      f.expectScopedAcquisitions(prepared ? 5 : 4);
+      f.expectScopedAcquisitions(prepared ? 6 : 4);
       expect(f.result.getMessageResult).toHaveBeenCalledTimes(prepared ? 1 : 0);
       expect(f.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ messageId }));
     });
@@ -154,6 +154,65 @@ describe.each(['send', 'sendMessageV2', 'initiateFromKilocodeSessionV2'] as cons
     });
   }
 );
+
+function preparedAdmissionFixture(firstAdmissionRead: MetadataRead, replayRead?: MetadataRead) {
+  const f = createRouteFixture();
+  const metadataRead = f.makeStub();
+  const messageResult = f.makeStub();
+  const modelPreflight = f.makeStub();
+  const admission = f.makeStub(firstAdmissionRead);
+  const admissionReplay = f.makeStub(replayRead);
+  f.get
+    .mockReturnValueOnce(metadataRead)
+    .mockReturnValueOnce(messageResult)
+    .mockReturnValueOnce(modelPreflight)
+    .mockReturnValueOnce(admission)
+    .mockReturnValueOnce(admissionReplay);
+  return { ...f, metadataRead, messageResult, modelPreflight, admission, admissionReplay };
+}
+
+describe('prepared admission metadata replay', () => {
+  it('reads the stored initial turn again after a confirmed read fault', async () => {
+    const f = preparedAdmissionFixture(fail(internal));
+    const result = f.caller
+      .initiateFromKilocodeSessionV2({ cloudAgentSessionId })
+      .catch((error: unknown) => error);
+    await vi.runAllTimersAsync();
+    expect(await result).toMatchObject({ messageId, delivery: 'queued' });
+    expect(f.admission.getMetadata).toHaveBeenCalledOnce();
+    expect(f.admissionReplay.getMetadata).toHaveBeenCalledOnce();
+    f.expectScopedAcquisitions(5);
+    expect(f.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ messageId }));
+  });
+
+  it('returns the typed retryable failure when the admission read keeps failing', async () => {
+    const f = preparedAdmissionFixture(fail(internal), fail(internal));
+    const result = f.caller
+      .initiateFromKilocodeSessionV2({ cloudAgentSessionId })
+      .catch((error: unknown) => error);
+    await vi.runAllTimersAsync();
+    expect(await result).toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Session metadata is temporarily unavailable',
+    });
+    expect(f.admissionReplay.getMetadata).toHaveBeenCalledOnce();
+    f.expectScopedAcquisitions(5);
+    expect(f.send).not.toHaveBeenCalled();
+  });
+
+  it('does not replay an application failure in the admission read', async () => {
+    const error = new Error('application failure');
+    const f = preparedAdmissionFixture(fail(error));
+    const result = f.caller
+      .initiateFromKilocodeSessionV2({ cloudAgentSessionId })
+      .catch((cause: unknown) => cause);
+    await vi.runAllTimersAsync();
+    expect(await result).toMatchObject({ code: 'INTERNAL_SERVER_ERROR', cause: error });
+    f.expectScopedAcquisitions(4);
+    expect(f.admissionReplay.getMetadata).not.toHaveBeenCalled();
+    expect(f.send).not.toHaveBeenCalled();
+  });
+});
 
 describe('prepared initiation message result replay', () => {
   const alreadyAdmitted: MessageResultRPCResponse = {

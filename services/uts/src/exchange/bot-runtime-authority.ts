@@ -5,16 +5,18 @@ import type { UtsDb } from '../db/client';
 import {
   accounts,
   botRuntimeDelegations as leases,
-  orgMemberships,
-  orgSsoPolicies,
   revocations,
   runtimeDelegationPepperGenerations as peppers,
   runtimeDelegationRevokedKeys as revokedKeys,
-  ssoConnections,
-  webOrganizationAuthorityHolds as holds,
   workflowGrants,
   workSources,
 } from '../db/schema';
+import type { OrgAuthorityAnswer } from '../sso-authority/ports';
+import {
+  orgAuthorityIsMember,
+  orgAuthorityRole,
+  selectedOrgAuthorityIsCurrent,
+} from '../subjects/selected-sso';
 
 const grants = alias(workflowGrants, 'grant_row');
 
@@ -37,7 +39,8 @@ export async function botRuntimeSource(
   tx: UtsDb,
   environment: string,
   grantId: string,
-  launchScope: string
+  launchScope: string,
+  authority: OrgAuthorityAnswer | null
 ) {
   const binding = Object.entries(BOT_LAUNCH_PURPOSES).find(([scope]) => scope === launchScope);
   if (binding === undefined) return null;
@@ -52,37 +55,18 @@ export async function botRuntimeSource(
     .from(grants)
     .where(identity);
   if (candidate === undefined) return null;
-  const { organizationId } = candidate;
-  if (organizationId !== null) {
-    const {
-      rows: [lock],
-    } = await tx.execute<{ acquired: boolean }>(sql`
-      select pg_try_advisory_xact_lock_shared(hashtextextended('uts.organization:' || ${organizationId}::uuid::text, 0)) as acquired
-    `);
-    if (!lock?.acquired) return null;
-    const [hold] = await tx
-      .select({ orgId: holds.orgId })
-      .from(holds)
-      .where(and(eq(holds.orgId, organizationId), eq(holds.state, 'prepared')))
-      .limit(1);
-    if (hold !== undefined) return null;
-  }
   const [source] = await tx
     .select({
       subject: grants.accountId,
       organizationId: grants.orgId,
       purpose: grants.purpose,
       target: workSources.target,
-      role: orgMemberships.role,
+      ssoConnectionId: workSources.ssoConnectionId,
+      ssoOrganizationId: workSources.ssoOrganizationId,
     })
     .from(grants)
     .innerJoin(workSources, eq(workSources.grantId, grants.id))
     .innerJoin(accounts, eq(accounts.id, grants.accountId))
-    .leftJoin(
-      orgMemberships,
-      and(eq(orgMemberships.orgId, grants.orgId), eq(orgMemberships.accountId, grants.accountId))
-    )
-    .leftJoin(orgSsoPolicies, eq(orgSsoPolicies.orgId, grants.orgId))
     .where(
       and(
         identity,
@@ -105,24 +89,27 @@ export async function botRuntimeSource(
                 sql`${revocations.revokedBefore} >= ${grants.createdAt}`
               )
             )
-        ),
-        sql`(${grants.orgId} is null or (
-        ${orgMemberships.status} = 'active' and (${orgSsoPolicies.enforcement} is distinct from 'required' or exists (
-          select 1 from ${ssoConnections} where ${ssoConnections.orgId} = ${grants.orgId}
-            and ${ssoConnections.status} = 'active' and ${ssoConnections.workosConnectionId} = ${workSources.ssoConnectionId}
-            and ${ssoConnections.workosOrganizationId} = ${workSources.ssoOrganizationId}
-        ))
-      ))`
+        )
       )
     )
     .for('share', { of: grants });
   if (source === undefined) return null;
+  if (
+    source.organizationId !== null &&
+    (!orgAuthorityIsMember(authority) ||
+      !selectedOrgAuthorityIsCurrent(authority, {
+        connection: source.ssoConnectionId,
+        organization: source.ssoOrganizationId,
+      }))
+  )
+    return null;
   const requirement = utsScopeEntry(launchScope)?.subjects;
+  const role = orgAuthorityRole(authority);
   if (
     source.organizationId !== null &&
     requirement?.kind === 'org_member' &&
     requirement.roles !== 'any' &&
-    (source.role === null || !requirement.roles.some(role => role === source.role))
+    (role === null || !requirement.roles.some(allowed => allowed === role))
   )
     return null;
   return {
@@ -133,7 +120,12 @@ export async function botRuntimeSource(
   };
 }
 
-export async function liveBotRuntimeLease(tx: UtsDb, environment: string, id: string) {
+export async function liveBotRuntimeLease(
+  tx: UtsDb,
+  environment: string,
+  id: string,
+  authority: OrgAuthorityAnswer | null
+) {
   const pepperGeneration = await lockRuntimePepper(tx, environment);
   if (pepperGeneration === null) return null;
   const [lease] = await tx
@@ -157,7 +149,7 @@ export async function liveBotRuntimeLease(tx: UtsDb, environment: string, id: st
     )
     .for('share');
   if (lease === undefined) return null;
-  const source = await botRuntimeSource(tx, environment, lease.grantId, lease.scope);
+  const source = await botRuntimeSource(tx, environment, lease.grantId, lease.scope, authority);
   if (source === null) return null;
   const [live] = await tx
     .select({ id: accounts.id })

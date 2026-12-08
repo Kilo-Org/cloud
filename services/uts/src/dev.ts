@@ -91,7 +91,13 @@ async function handleDevTicketRedeem(
     return jsonResponse({ error: 'invalid_request' }, 400);
   }
   const result = await redeemTicket(
-    { config, tickets: ticketAccess(binding.connectionString, ctx) },
+    {
+      config,
+      tickets: ticketAccess(binding.connectionString, ctx, {
+        orgs: devOrgsDirectory(binding.connectionString, ctx),
+        sso: devSsoAuthority(binding.connectionString, ctx),
+      }),
+    },
     'uts-ticket-test',
     body.data.ticket,
     body.data.audience,

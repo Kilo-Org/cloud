@@ -5499,6 +5499,15 @@ export const user_github_app_tokens = pgTable(
     revoked_at: timestamp({ withTimezone: true, mode: 'string' }),
     revocation_reason: text(),
     last_used_at: timestamp({ withTimezone: true, mode: 'string' }),
+    // Optional personal SSH commit signing key, encrypted only for git-token-service. The
+    // private key never leaves Web's write path and the token service's read path.
+    signing_key_encrypted: text(),
+    signing_public_key: text(),
+    signing_key_updated_at: timestamp({ withTimezone: true, mode: 'string' }),
+    // Optimistic-lock and grant-binding revision for signing-key writes. It is deliberately
+    // separate from credential_version: OAuth refresh discards its rotated token unless
+    // credential_version is still the one it read.
+    signing_key_version: integer().notNull().default(0),
     created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
     updated_at: timestamp({ withTimezone: true, mode: 'string' })
       .defaultNow()
@@ -5525,6 +5534,17 @@ export const user_github_app_tokens = pgTable(
         AND ${table.github_app_type} = 'standard'
         AND ${table.refresh_token_encrypted} IS NULL
         AND ${table.refresh_token_expires_at} IS NULL)`
+    ),
+    check(
+      'user_github_app_tokens_signing_key_check',
+      sql`(${table.signing_key_encrypted} IS NULL
+        AND ${table.signing_public_key} IS NULL
+        AND ${table.signing_key_updated_at} IS NULL)
+        OR (${table.github_app_type} = 'standard'
+        AND ${table.signing_key_encrypted} IS NOT NULL
+        AND ${table.signing_public_key} IS NOT NULL
+        AND ${table.signing_key_updated_at} IS NOT NULL
+        AND ${table.signing_key_version} > 0)`
     ),
   ]
 );

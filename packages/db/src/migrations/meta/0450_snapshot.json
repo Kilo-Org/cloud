@@ -1,5 +1,5 @@
 {
-  "id": "6fd8455a-4af8-4f06-9488-26acca487935",
+  "id": "7cb898eb-06bd-4cbe-ac05-adaaa7dc890d",
   "prevId": "af8bcaf4-fb67-48f1-bf8e-5ae19b16fcee",
   "version": "7",
   "dialect": "postgresql",
@@ -45632,6 +45632,31 @@
           "primaryKey": false,
           "notNull": false
         },
+        "signing_key_encrypted": {
+          "name": "signing_key_encrypted",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "signing_public_key": {
+          "name": "signing_public_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "signing_key_updated_at": {
+          "name": "signing_key_updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "signing_key_version": {
+          "name": "signing_key_version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -45717,6 +45742,10 @@
         "user_github_app_tokens_source_check": {
           "name": "user_github_app_tokens_source_check",
           "value": "(\"user_github_app_tokens\".\"credential_source\" = 'github_app'\n        AND \"user_github_app_tokens\".\"access_token_expires_at\" IS NOT NULL\n        AND \"user_github_app_tokens\".\"refresh_token_encrypted\" IS NOT NULL\n        AND \"user_github_app_tokens\".\"refresh_token_expires_at\" IS NOT NULL)\n        OR (\"user_github_app_tokens\".\"credential_source\" = 'provided_token'\n        AND \"user_github_app_tokens\".\"github_app_type\" = 'standard'\n        AND \"user_github_app_tokens\".\"refresh_token_encrypted\" IS NULL\n        AND \"user_github_app_tokens\".\"refresh_token_expires_at\" IS NULL)"
+        },
+        "user_github_app_tokens_signing_key_check": {
+          "name": "user_github_app_tokens_signing_key_check",
+          "value": "(\"user_github_app_tokens\".\"signing_key_encrypted\" IS NULL\n        AND \"user_github_app_tokens\".\"signing_public_key\" IS NULL\n        AND \"user_github_app_tokens\".\"signing_key_updated_at\" IS NULL)\n        OR (\"user_github_app_tokens\".\"github_app_type\" = 'standard'\n        AND \"user_github_app_tokens\".\"signing_key_encrypted\" IS NOT NULL\n        AND \"user_github_app_tokens\".\"signing_public_key\" IS NOT NULL\n        AND \"user_github_app_tokens\".\"signing_key_updated_at\" IS NOT NULL\n        AND \"user_github_app_tokens\".\"signing_key_version\" > 0)"
         }
       },
       "isRLSEnabled": false

@@ -1,4 +1,5 @@
 import { type WaitUntil, withIdentityStore } from '../db/client';
+import type { AuthorityPorts } from '../sso-authority/ports';
 import { type GrantsAccess, identityStoreGrants } from './store';
 
 /**
@@ -34,7 +35,11 @@ export function operatorStoreBinding(env: {
 }
 
 /** Each call opens one identity-store connection for its work and closes it in the background. */
-export function grantsAccess(connectionString: string, context: WaitUntil): GrantsAccess {
+export function grantsAccess(
+  connectionString: string,
+  context: WaitUntil,
+  ports: AuthorityPorts
+): GrantsAccess {
   return work =>
-    withIdentityStore(connectionString, context, store => work(identityStoreGrants(store)));
+    withIdentityStore(connectionString, context, store => work(identityStoreGrants(store, ports)));
 }

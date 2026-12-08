@@ -90,7 +90,7 @@ import { handleInternalRequest } from './subjects/routes';
 import { selectedOrganizationMcpCurrent } from './subjects/selected-organization-mcp';
 import { selectedOrganizationMobileCurrent } from './subjects/selected-organization';
 import type { ServiceTokenVerifier } from './subjects/service-tokens';
-import type { OrgsDirectory, SsoAuthority } from './sso-authority/ports';
+import type { AuthorityPorts, OrgsDirectory, SsoAuthority } from './sso-authority/ports';
 import type { MetadataFetcher } from './third-party/metadata';
 import { type SignerAccess, signerAccess } from './token/mint';
 import { WORKTREE_GRANT_PATH } from '@kilocode/worker-utils/worktree-runtime-grant';
@@ -186,6 +186,23 @@ const delegationWindows = {
 const workflowWindows: HandleWindows = new Map();
 
 /**
+ * The live authority ports for a route whose request never reaches the oauth service, which is
+ * the case only while the identity store is unprovisioned; those routes answer 503 first. The
+ * ports stay unmemoized here rather than growing a second per-request cache.
+ */
+function fallbackPorts(
+  env: Env,
+  ctx: ExecutionContext,
+  config: UtsConfig,
+  mint: MintOptions
+): AuthorityPorts {
+  return {
+    orgs: mint.orgsDirectory ?? stsOrgsDirectory(env.STS, config, ctx),
+    sso: mint.ssoAuthority ?? stsSsoAuthority(env.STS, config, ctx),
+  };
+}
+
+/**
  * The bot-token mint of this environment's `BOT_TOKEN_POLICIES` (src/bot-token/). Its store
  * waits for the identity store's primary config; until then a call from a listed workload
  * answers 503.
@@ -223,14 +240,18 @@ function sandboxRouteDeps(
   env: Env,
   ctx: ExecutionContext,
   config: UtsConfig,
-  mint: MintOptions
+  mint: MintOptions,
+  ports: AuthorityPorts | null
 ): SandboxRouteDeps {
   const binding = identityStoreBinding(env);
   return {
     config,
     callers: mint.serviceTokens,
     sign: mint.signer ?? signerAccess(env, config),
-    grants: binding.kind === 'ready' ? sandboxGrantAccess(binding.connectionString, ctx) : null,
+    grants:
+      binding.kind === 'ready' && ports !== null
+        ? sandboxGrantAccess(binding.connectionString, ctx, ports)
+        : null,
     publish: feedPublisher(env, config, ctx),
     now: () => Date.now(),
   };
@@ -244,14 +265,18 @@ function runtimeTokenDeps(
   env: Env,
   ctx: ExecutionContext,
   config: UtsConfig,
-  mint: MintOptions
+  mint: MintOptions,
+  ports: AuthorityPorts | null
 ): RuntimeTokenDeps {
   const binding = identityStoreBinding(env);
   return {
     config,
     callers: mint.botTokenCallers,
     sign: mint.signer ?? signerAccess(env, config),
-    mint: binding.kind === 'ready' ? runtimeTokenStore(binding.connectionString, ctx) : null,
+    mint:
+      binding.kind === 'ready' && ports !== null
+        ? runtimeTokenStore(binding.connectionString, ctx, ports)
+        : null,
     nowSeconds: () => Math.floor(Date.now() / 1000),
   };
 }
@@ -265,16 +290,23 @@ function workflowGrantDeps(
   env: Env,
   ctx: ExecutionContext,
   config: UtsConfig,
-  mint: MintOptions
+  mint: MintOptions,
+  ports: AuthorityPorts | null
 ): WorkflowGrantDeps {
   const binding = identityStoreBinding(env);
   return {
     config,
     keys: () => webClientKeys(env),
-    grants: binding.kind === 'ready' ? workflowGrantAccess(binding.connectionString, ctx) : null,
+    grants:
+      binding.kind === 'ready' && ports !== null
+        ? workflowGrantAccess(binding.connectionString, ctx, ports)
+        : null,
     ...(config.environment !== 'staging'
       ? {
-          workSources: binding.kind === 'ready' ? workSources(binding.connectionString, ctx) : null,
+          workSources:
+            binding.kind === 'ready' && ports !== null
+              ? workSources(binding.connectionString, ctx, ports)
+              : null,
         }
       : {}),
     scopes: mint.scopes,
@@ -289,7 +321,8 @@ function workflowTokenDeps(
   env: Env,
   ctx: ExecutionContext,
   config: UtsConfig,
-  mint: MintOptions
+  mint: MintOptions,
+  ports: AuthorityPorts | null
 ): WorkflowTokenDeps {
   const binding = identityStoreBinding(env);
   return {
@@ -297,7 +330,10 @@ function workflowTokenDeps(
     callers: mint.botTokenCallers,
     scopes: mint.scopes,
     sign: mint.signer ?? signerAccess(env, config),
-    grants: binding.kind === 'ready' ? workflowGrantAccess(binding.connectionString, ctx) : null,
+    grants:
+      binding.kind === 'ready' && ports !== null
+        ? workflowGrantAccess(binding.connectionString, ctx, ports)
+        : null,
     policies: workflowTokenPolicies(env, mint.scopes),
     nowSeconds: () => Math.floor(Date.now() / 1000),
   };
@@ -427,7 +463,8 @@ export async function handleRequest(
       binding.connectionString,
       ctx,
       mint.serviceTokens,
-      botRuntimeLinkValidator(env.STS, config, ctx)
+      botRuntimeLinkValidator(env.STS, config, ctx),
+      fallbackPorts(env, ctx, config, mint)
     );
   }
 
@@ -457,6 +494,9 @@ export async function handleRequest(
     },
     secrets
   );
+  // The oauth service's own memoized ports serve the remaining org-bound routes too: one answer
+  // per account and organization per isolate, whichever route asks.
+  const authorityPorts: AuthorityPorts | null = oauth.kind === 'ready' ? oauth.deps.ports : null;
   const delegationOperation =
     pathname === UTS_RUNTIME_DELEGATION_PATHS.renew
       ? 'renew'
@@ -474,7 +514,18 @@ export async function handleRequest(
       binding?.kind === 'ready'
         ? {
             config,
-            store: botRuntimeDelegations(binding.connectionString, ctx, workspaceRuntimeEnabled),
+            store:
+              authorityPorts === null
+                ? botRuntimeDelegations(binding.connectionString, ctx, workspaceRuntimeEnabled, {
+                    orgs: mint.orgsDirectory ?? stsOrgsDirectory(env.STS, config, ctx),
+                    sso: mint.ssoAuthority ?? stsSsoAuthority(env.STS, config, ctx),
+                  })
+                : botRuntimeDelegations(
+                    binding.connectionString,
+                    ctx,
+                    workspaceRuntimeEnabled,
+                    authorityPorts
+                  ),
             validateLink: workspaceRuntimeEnabled
               ? botRuntimeLinkValidator(env.STS, config, ctx)
               : async () => 'invalid' as const,
@@ -535,6 +586,10 @@ export async function handleRequest(
       config,
       connectionString: binding.connectionString,
       ctx,
+      ports: authorityPorts ?? {
+        orgs: mint.orgsDirectory ?? stsOrgsDirectory(env.STS, config, ctx),
+        sso: mint.ssoAuthority ?? stsSsoAuthority(env.STS, config, ctx),
+      },
     });
   }
   if (pathname === UTS_AUTHORIZATION_SERVER_METADATA_PATH) {
@@ -581,11 +636,19 @@ export async function handleRequest(
         : undefined,
     selectedOrganizationMcpCurrent:
       mcpOrgPendingEnabled && pathname === UTS_SELECTED_ORGANIZATION_MCP_CURRENT_PATH
-        ? selectedOrganizationMcpCurrent(env, ctx)
+        ? selectedOrganizationMcpCurrent(
+            env,
+            ctx,
+            authorityPorts ?? fallbackPorts(env, ctx, config, mint)
+          )
         : undefined,
     selectedOrganizationMobileCurrent:
       mobileOrgPendingEnabled && pathname === UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH
-        ? selectedOrganizationMobileCurrent(env, ctx)
+        ? selectedOrganizationMobileCurrent(
+            env,
+            ctx,
+            authorityPorts ?? fallbackPorts(env, ctx, config, mint)
+          )
         : undefined,
     bulk:
       pathname === UTS_ACCOUNT_IMPORT_PATH ||
@@ -644,7 +707,7 @@ export async function handleRequest(
     const sandbox = await handleSandboxRequest(
       request,
       pathname,
-      sandboxRouteDeps(env, ctx, config, mint)
+      sandboxRouteDeps(env, ctx, config, mint, authorityPorts)
     );
     if (sandbox !== null) return sandbox;
   }
@@ -655,6 +718,7 @@ export async function handleRequest(
       context: ctx,
       callers: mint.serviceTokens,
       connectionString: binding.kind === 'ready' ? binding.connectionString : null,
+      ports: authorityPorts ?? fallbackPorts(env, ctx, config, mint),
     });
   }
   if (pathname === UTS_PREVIEW_SESSION_PATH || pathname === UTS_PREVIEW_SESSION_VERIFY_PATH) {
@@ -664,30 +728,37 @@ export async function handleRequest(
       context: ctx,
       callers: mint.serviceTokens,
       connectionString: binding.kind === 'ready' ? binding.connectionString : null,
+      ports: authorityPorts ?? fallbackPorts(env, ctx, config, mint),
     });
   }
   if (pathname === SESSION_INGEST_RUNTIME_TOKEN_PATH) {
-    return await handleRuntimeTokenRequest(request, runtimeTokenDeps(env, ctx, config, mint));
+    return await handleRuntimeTokenRequest(
+      request,
+      runtimeTokenDeps(env, ctx, config, mint, authorityPorts)
+    );
   }
   if (pathname === UTS_WORKFLOW_GRANTS_PATH) {
     return await handleWorkflowGrantRequest(
       request,
       pathname,
-      workflowGrantDeps(env, ctx, config, mint)
+      workflowGrantDeps(env, ctx, config, mint, authorityPorts)
     );
   }
   if (pathname === UTS_WORKFLOW_TOKENS_PATH) {
-    return await handleWorkflowTokenRequest(request, workflowTokenDeps(env, ctx, config, mint));
+    return await handleWorkflowTokenRequest(
+      request,
+      workflowTokenDeps(env, ctx, config, mint, authorityPorts)
+    );
   }
   if (pathname === UTS_BITBUCKET_WORKSPACE_ACCESS_TOKEN_GRANT_REVOKE_PATH) {
     return await handleBitbucketWorkspaceAccessTokenGrantRevoke(request, {
-      ...workflowTokenDeps(env, ctx, config, mint),
+      ...workflowTokenDeps(env, ctx, config, mint, authorityPorts),
       publish: feedPublisher(env, config, ctx),
     });
   }
   if (pathname === UTS_BITBUCKET_CODE_REVIEW_GRANT_REVOKE_PATH) {
     return await handleBitbucketCodeReviewGrantRevoke(request, {
-      ...workflowTokenDeps(env, ctx, config, mint),
+      ...workflowTokenDeps(env, ctx, config, mint, authorityPorts),
       publish: feedPublisher(env, config, ctx),
     });
   }
@@ -697,7 +768,11 @@ export async function handleRequest(
     return await handleWorkSourceDerive(request, {
       config,
       callers: mint.serviceTokens,
-      store: workSources(binding.connectionString, ctx),
+      store: workSources(
+        binding.connectionString,
+        ctx,
+        authorityPorts ?? fallbackPorts(env, ctx, config, mint)
+      ),
       validateLink: workGrantLinkValidator(env.STS, config, ctx),
     });
   }
@@ -794,7 +869,11 @@ export async function handleRequest(
     return await handleWorkSourceRevoke(request, {
       config,
       callers: mint.serviceTokens,
-      store: workSources(binding.connectionString, ctx),
+      store: workSources(
+        binding.connectionString,
+        ctx,
+        authorityPorts ?? fallbackPorts(env, ctx, config, mint)
+      ),
       publish: feedPublisher(env, config, ctx),
       validateWebRevocation: workGrantLinkValidator(env.STS, config, ctx),
       revokeGitForgeGrant: (grantId: string, scope: string) =>

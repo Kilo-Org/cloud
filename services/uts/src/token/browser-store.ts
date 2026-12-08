@@ -10,13 +10,19 @@ import { writeAuditEvent } from '../audit/write';
 import { acceptClientAssertion, byteaParameter, liveWebSession } from '../bff/session-queries';
 import type { MintInput, MintResult } from '../bff/store';
 import type { UtsDb } from '../db/client';
-import { browserSessions, orgMemberships, secretCrudConfirmations } from '../db/schema';
+import { browserSessions, secretCrudConfirmations } from '../db/schema';
 import { roleAllowsScopes } from '../grants/refresh-queries';
-import { browserSessionSatisfiesOrgSso, lockSelectedOrgAuthority } from '../subjects/selected-sso';
+import type { OrgAuthorityAnswer } from '../sso-authority/ports';
+import {
+  browserSessionSatisfiesInheritedOrgSso,
+  browserSessionSatisfiesOrgSso,
+  lockSelectedOrgAuthority,
+  orgAuthorityIsMember,
+  orgAuthorityRole,
+} from '../subjects/selected-sso';
 import { accessTokenLifetimeSeconds } from './mint';
 
 const session = browserSessions;
-const membership = orgMemberships;
 const now = sql`now()`;
 const touchBefore = sql`now() - interval '5 minutes'`;
 const trustedAmr = ['oauth', 'sso', 'email_link', 'email_code', 'passkey', 'access_code'];
@@ -25,7 +31,11 @@ const ClockRow = z.object({ mint_time: z.string() });
 
 const FreshnessRow = z.object({ needs_touch: z.boolean(), fresh_passkey: z.boolean() });
 
-export async function mintBrowserToken(tx: UtsDb, input: MintInput): Promise<MintResult> {
+export async function mintBrowserToken(
+  tx: UtsDb,
+  input: MintInput,
+  authority: OrgAuthorityAnswer | null
+): Promise<MintResult> {
   const { environment, scope, orgId, assertion, inheritedMembership } = input;
   const { rows } = await tx.execute(sql`select now()::text as mint_time, ${scope}::uts.scope`);
   const mintTime = new Date(ClockRow.parse(rows[0]).mint_time);
@@ -76,26 +86,13 @@ export async function mintBrowserToken(tx: UtsDb, input: MintInput): Promise<Min
   if (inheritedMembership !== undefined) {
     const { role } = inheritedMembership;
     if (orgId === null || (role !== 'admin' && role !== 'owner')) return { outcome: 'org_denied' };
-    if (!(await browserSessionSatisfiesOrgSso(tx, live.id, live.accountId, orgId))) {
-      return { outcome: 'org_denied' };
-    }
+    if (!browserSessionSatisfiesInheritedOrgSso(authority, live)) return { outcome: 'org_denied' };
     orgRole = role;
   } else if (orgId !== null) {
     await lockSelectedOrgAuthority(tx, live.accountId, orgId);
-    const [member] = await tx
-      .select({ role: membership.role })
-      .from(membership)
-      .where(
-        and(
-          eq(membership.orgId, orgId),
-          eq(membership.accountId, live.accountId),
-          eq(membership.status, 'active')
-        )
-      );
-    if (!member || !(await browserSessionSatisfiesOrgSso(tx, live.id, live.accountId, orgId))) {
+    if (!orgAuthorityIsMember(authority) || !browserSessionSatisfiesOrgSso(authority, live))
       return { outcome: 'org_denied' };
-    }
-    orgRole = member.role;
+    orgRole = orgAuthorityRole(authority);
   }
   const scopes = [scope];
   if (!roleAllowsScopes(scopes, orgRole)) return { outcome: 'org_denied' };

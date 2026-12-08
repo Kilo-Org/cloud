@@ -53,17 +53,25 @@ async function entry() {
   };
   const resource = previewTicketResource(binding);
   const issued = await new IdentityStore(app).transaction(tx =>
-    issueWebSessionTicket(tx, {
-      environment: 'development',
-      handleHash: handle,
-      assertion: { jkt: randomHash(), jti: randomUUID(), expiresAt: new Date(Date.now() + 60_000) },
-      ticketHash: ticket,
-      purpose: 'preview',
-      audience: UTS_PREVIEW_TICKET_AUDIENCE,
-      resource,
-      scope: 'cloud-agent-next:sessions.preview',
-      orgId: null,
-    })
+    issueWebSessionTicket(
+      tx,
+      {
+        environment: 'development',
+        handleHash: handle,
+        assertion: {
+          jkt: randomHash(),
+          jti: randomUUID(),
+          expiresAt: new Date(Date.now() + 60_000),
+        },
+        ticketHash: ticket,
+        purpose: 'preview',
+        audience: UTS_PREVIEW_TICKET_AUDIENCE,
+        resource,
+        scope: 'cloud-agent-next:sessions.preview',
+        orgId: null,
+      },
+      null
+    )
   );
   expect(issued.outcome).toBe('issued');
   return { userId, browserId: browser.id, binding, ticket, resource };
@@ -73,12 +81,20 @@ it('inspects without consuming and issues only once', async () => {
   const { userId, browserId, ticket, resource, binding } = await entry();
   const cookieHash = randomHash();
   const store = new IdentityStore(app);
-  const inspect = () => store.drizzle(db => inspectPreviewEntry(db, ticket, resource));
+  const inspect = () => store.drizzle(db => inspectPreviewEntry(db, ticket, resource, null));
   const mint = (hash: Buffer, input: typeof binding) =>
     store.transaction(tx =>
-      issuePreviewSession(tx, 'development', ticket, hash, PreviewSessionBindingSchema.parse(input))
+      issuePreviewSession(
+        tx,
+        'development',
+        ticket,
+        hash,
+        PreviewSessionBindingSchema.parse(input),
+        null
+      )
     );
-  const read = (host: string) => store.drizzle(db => verifyPreviewSession(db, cookieHash, host));
+  const read = (host: string) =>
+    store.drizzle(db => verifyPreviewSession(db, cookieHash, host, null));
   expect(await inspect()).toEqual({ userId });
   expect(await mint(cookieHash, { ...binding, port: 30001 })).toBeNull();
   expect(await inspect()).toEqual({ userId });
@@ -111,14 +127,14 @@ it('redeems the ticket once and bounds the deadline at the parent session and on
   );
   const store = new IdentityStore(app);
   const expiry = await store.transaction(tx =>
-    issuePreviewSession(tx, 'development', ticket, randomHash(), binding)
+    issuePreviewSession(tx, 'development', ticket, randomHash(), binding, null)
   );
   expect(expiry).toBeGreaterThan(Math.floor(Date.now() / 1000));
   expect(expiry).toBeLessThanOrEqual(Math.floor(Date.now() / 1000) + 3600);
   // Issuance consumes the ticket, so it issues at most once.
   expect(
     await store.transaction(tx =>
-      issuePreviewSession(tx, 'development', ticket, randomHash(), binding)
+      issuePreviewSession(tx, 'development', ticket, randomHash(), binding, null)
     )
   ).toBeNull();
 });

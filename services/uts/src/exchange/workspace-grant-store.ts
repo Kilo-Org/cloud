@@ -13,13 +13,13 @@ import type { IdentityStore, UtsDb } from '../db/client';
 import {
   accounts,
   browserSessions,
-  orgMemberships,
   revocations,
   runtimeDelegationRevokedKeys,
   workspaceSidebarGrants as sidebar,
   worktreeRuntimeGrants as worktrees,
   worktreeRuntimeGrantRevocations as retired,
 } from '../db/schema';
+import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import { lockSubject } from '../subjects/authority-locks';
 import { browserSessionSatisfiesOrgSso } from '../subjects/selected-sso';
 
@@ -34,21 +34,19 @@ async function browserDeadline(
   orgId: string | null,
   id: string,
   issuedAt: string | Date,
-  kid: string
+  kid: string,
+  authority: OrgAuthorityAnswer | null
 ) {
   const issued = sql`${issuedAt instanceof Date ? issuedAt.toISOString() : issuedAt}::timestamptz`;
   const session = browserSessions;
   const [source] = await tx
-    .select({ deadline: session.expiresAt })
+    .select({
+      deadline: session.expiresAt,
+      ssoConnectionId: session.ssoConnectionId,
+      ssoOrganizationId: session.ssoOrganizationId,
+    })
     .from(session)
     .innerJoin(accounts, eq(accounts.id, session.accountId))
-    .leftJoin(
-      orgMemberships,
-      and(
-        eq(orgMemberships.accountId, session.accountId),
-        sql`${orgMemberships.orgId} = ${orgId}::uuid`
-      )
-    )
     .where(
       and(
         eq(session.id, id),
@@ -75,13 +73,11 @@ async function browserDeadline(
             .select({ kid: runtimeDelegationRevokedKeys.kid })
             .from(runtimeDelegationRevokedKeys)
             .where(eq(runtimeDelegationRevokedKeys.kid, kid))
-        ),
-        orgId === null ? undefined : eq(orgMemberships.status, 'active')
+        )
       )
     );
   if (source === undefined) return undefined;
-  if (orgId !== null && !(await browserSessionSatisfiesOrgSso(tx, id, ownerId, orgId)))
-    return undefined;
+  if (orgId !== null && !browserSessionSatisfiesOrgSso(authority, source)) return undefined;
   return source.deadline;
 }
 
@@ -90,7 +86,8 @@ export function worktreeGrant(
   environment: string,
   input: WorktreeRequest,
   destination: Destination,
-  source: Admission | null
+  source: Admission | null,
+  authority: OrgAuthorityAnswer | null
 ) {
   return store.transaction(async tx => {
     const { action, binding } = input;
@@ -124,7 +121,8 @@ export function worktreeGrant(
         organizationId,
         source.id,
         source.issuedAt,
-        source.kid
+        source.kid,
+        authority
       );
       if (deadline === undefined) return null;
       const {
@@ -174,7 +172,8 @@ export function worktreeGrant(
         stored.orgId,
         stored.browser_session_id,
         stored.subjectIssuedAt,
-        stored.subjectKid
+        stored.subjectKid,
+        authority
       )) === undefined
     )
       return null;
@@ -208,7 +207,8 @@ export function sidebarGrant(
   store: IdentityStore,
   environment: string,
   input: SidebarRequest,
-  source: Admission | undefined
+  source: Admission | undefined,
+  authority: OrgAuthorityAnswer | null
 ) {
   return store.transaction(async tx => {
     const { action, parent } = input;
@@ -226,7 +226,8 @@ export function sidebarGrant(
         organizationId,
         source.id,
         source.issuedAt,
-        source.kid
+        source.kid,
+        authority
       );
       if (deadline === undefined) return null;
       const cutoff = sql`to_timestamp(${parent.deadline}::double precision)`;
@@ -297,7 +298,8 @@ export function sidebarGrant(
         stored.orgId,
         stored.browserSessionId,
         stored.subjectIssuedAt,
-        stored.subjectKid
+        stored.subjectKid,
+        authority
       )) === undefined
     )
       return null;

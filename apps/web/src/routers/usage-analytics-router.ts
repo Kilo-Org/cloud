@@ -211,6 +211,22 @@ async function isSalesDemoScope(organizationIds: string[]): Promise<boolean> {
   return result.rows[0]?.sales_demo === true;
 }
 
+/**
+ * Runs a lookup that does not depend on access alongside the access check, and
+ * returns its result only once access is granted. A denied caller gets the
+ * denial even when the lookup fails first.
+ */
+async function alongsideAccess<T>(access: Promise<void>, lookup: Promise<T> | T): Promise<T> {
+  const settled = Promise.resolve(lookup).then(
+    value => ({ ok: true as const, value }),
+    (error: unknown) => ({ ok: false as const, error })
+  );
+  await access;
+  const result = await settled;
+  if (!result.ok) throw result.error;
+  return result.value;
+}
+
 // A refusal rechecks coverage this fresh, so a caller retrying from the start
 // one instance advertised is not refused by another's older cached window.
 const COVERAGE_MAX_AGE_FOR_REFUSAL_MS = 30_000;
@@ -287,12 +303,10 @@ async function authorizeAndPlan(
   route: string
 ): Promise<UsagePlan | null> {
   const organizationIds = scopeOrganizationIds(filters);
-  // The sales demo lookup does not depend on access, so it runs alongside the
-  // check, and its result is only used once access is granted.
-  const [, salesDemo] = await Promise.all([
+  const salesDemo = await alongsideAccess(
     ensureScopeAccess(ctx, filters),
-    organizationIds ? isSalesDemoScope(organizationIds) : false,
-  ]);
+    organizationIds ? isSalesDemoScope(organizationIds) : false
+  );
   if (organizationIds && salesDemo) {
     const window = resolveHourWindow(filters, liveUsageCoverage(Date.now()));
     return window && { mode: 'live', window, organizationIds };
@@ -660,12 +674,10 @@ export const usageAnalyticsRouter = createTRPCRouter({
         }
       };
 
-      // The sales demo lookup does not depend on access, so it runs alongside
-      // the check, and its result is only used once access is granted.
-      const [, salesDemo] = await Promise.all([
+      const salesDemo = await alongsideAccess(
         ensureAccess(),
-        organizationIds ? isSalesDemoScope(organizationIds) : false,
-      ]);
+        organizationIds ? isSalesDemoScope(organizationIds) : false
+      );
       if (salesDemo) {
         return { ...liveUsageCoverage(Date.now()), historyIncomplete: false };
       }

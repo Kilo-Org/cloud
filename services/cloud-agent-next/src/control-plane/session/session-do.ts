@@ -445,7 +445,11 @@ import type {
   ControlRuntimeCredentialProxyFenceScope,
 } from '../sandbox/sandbox-do.js';
 import type { ScopeGrantView } from '../sandbox/scope-view.js';
-import { diagnosticCause, logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
+import {
+  diagnosticCause,
+  logAlarmSchedule,
+  logControlDiagnostic,
+} from '../../sandbox-control/diagnostics.js';
 import { readSentryIdentity } from '../../sentry-identity.js';
 
 /** Where a committed message transition came from (legacy diagnostic field). */
@@ -4370,7 +4374,16 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       if (existing !== null) await this.ctx.storage.deleteAlarm();
       return;
     }
-    if (existing !== nextAt) await this.ctx.storage.setAlarm(nextAt);
+    if (existing !== nextAt) {
+      await this.ctx.storage.setAlarm(nextAt);
+      logAlarmSchedule({
+        entrypoint: 'SandboxSession',
+        objectName: this.sessionId,
+        source: 'arm',
+        alarmAt: nextAt,
+        replacedAt: existing,
+      });
+    }
     if (
       (statusDueAt !== null && statusDueAt <= Date.now()) ||
       (harnessDueAt !== null && harnessDueAt <= Date.now())

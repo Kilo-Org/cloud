@@ -474,6 +474,7 @@ async function captureRouteFailures<T>(
 }
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   await reset();
 });
@@ -2753,6 +2754,11 @@ describe('SandboxControlV2 allocation lifecycle', () => {
 });
 
 describe('SandboxControlV2 cold-start alarm', () => {
+  const alarmScheduleLines = (spy: { mock: { calls: unknown[][] } }) =>
+    spy.mock.calls
+      .map(([fields]) => fields as { diagnosticEvent?: string })
+      .filter(fields => fields.diagnosticEvent === 'alarm_schedule');
+
   it('keeps an earlier pending alarm instead of re-arming it', async () => {
     const provider = createFakeProvider();
     const stub = await startAllocation(provider, {
@@ -2764,11 +2770,15 @@ describe('SandboxControlV2 cold-start alarm', () => {
     // constructor re-arm would move the alarm later and cancel its delivery.
     const pending = Date.now() + 10_000;
     await runInDurableObject(stub, (_instance, state) => state.storage.setAlarm(pending));
+    const scheduled = vi.spyOn(logger, 'withFields');
 
     await evictDurableObject(stub);
     await readState(stub);
 
     expect(await readAlarm(stub)).toBe(pending);
+    // A cold start that keeps the pending alarm writes nothing, so the
+    // diagnostic stays at one line per write.
+    expect(alarmScheduleLines(scheduled)).toEqual([]);
   });
 
   it('arms a missing alarm on a cold start', async () => {
@@ -2778,11 +2788,50 @@ describe('SandboxControlV2 cold-start alarm', () => {
     const armed = await readAlarm(stub);
     expect(armed).not.toBeNull();
     await runInDurableObject(stub, (_instance, state) => state.storage.deleteAlarm());
+    const scheduled = vi.spyOn(logger, 'withFields');
 
     await evictDurableObject(stub);
     await readState(stub);
 
     expect(await readAlarm(stub)).toBe(armed);
+    expect(alarmScheduleLines(scheduled)).toEqual([
+      expect.objectContaining({
+        entrypoint: 'SandboxControl',
+        objectName: SANDBOX_ID,
+        source: 'cold_start',
+        alarmAt: armed,
+        replacedAt: null,
+      }),
+    ]);
+  });
+
+  it('records a task arm with the object and both instants', async () => {
+    const provider = createFakeProvider();
+    const stub = await startAllocation(provider, { preparingRoute: 'waiting' });
+    await awaitStarting(provider, stub);
+    const scheduled = vi.spyOn(logger, 'withFields');
+
+    const written = await runInDurableObject(stub, async (instance, state) => {
+      const stopped = initialAllocationState();
+      await instance['writeAllocation'](stopped);
+      const later = Date.now() + 5 * MINUTE;
+      await state.storage.setAlarm(later);
+      const replacedAt = await state.storage.getAlarm();
+      await instance['armAlarm'](stopped);
+      return { replacedAt, alarmAt: await state.storage.getAlarm() };
+    });
+
+    expect(written.replacedAt).not.toBeNull();
+    expect(written.alarmAt).not.toBe(written.replacedAt);
+    expect(alarmScheduleLines(scheduled)).toEqual([
+      expect.objectContaining({
+        entrypoint: 'SandboxControl',
+        objectName: SANDBOX_ID,
+        source: 'arm',
+        alarmAt: written.alarmAt,
+        replacedAt: written.replacedAt,
+      }),
+    ]);
   });
 
   it('keeps a stopped allocation retry across a cold start and starts it on the alarm', async () => {

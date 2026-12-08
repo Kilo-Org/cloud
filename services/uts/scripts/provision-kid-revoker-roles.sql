@@ -30,25 +30,35 @@ BEGIN
     EXECUTE format('ALTER ROLE %I SET statement_timeout = %L', login_role, '5s');
     EXECUTE format('ALTER ROLE %I SET transaction_timeout = %L', login_role, '10s');
     -- `uts.end_long_transactions()` runs as the owner and ends a login's session; PostgreSQL
-    -- lets a role signal only the sessions of roles whose privileges it has.
-    EXECUTE format('GRANT %I TO uts_owner WITH INHERIT TRUE, SET FALSE', login_role);
+    -- lets a role signal only the sessions of roles whose privileges it has. Guarded: on a
+    -- cluster where 0000 has not run yet there is no `uts_owner` to grant to, and a re-run
+    -- after 0000 applies it.
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'uts_owner') THEN
+      EXECUTE format('GRANT %I TO uts_owner WITH INHERIT TRUE, SET FALSE', login_role);
+    END IF;
   END LOOP;
 END
 $kid_revoker_role$;
 --> statement-breakpoint
+BEGIN;
 DO $kid_revoker_grants$
 BEGIN
-  -- Only where the schema and routine already exist (a re-run after 0048); before 0048 the
-  -- migration's own conditional grant applies them instead.
-  IF EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = 'uts') THEN
-    GRANT USAGE ON SCHEMA uts TO uts_kid_revoker;
-  END IF;
-  IF EXISTS (
-    SELECT 1 FROM pg_catalog.pg_proc
-     WHERE oid::regprocedure::text =
-       'uts.revoke_signing_key(text,text,timestamp with time zone,text,integer,double precision,text)'
-  ) THEN
-    GRANT EXECUTE ON FUNCTION uts.revoke_signing_key(text, text, timestamp with time zone, text, integer, double precision, text) TO uts_kid_revoker;
+  -- Only where the owner, schema and routine already exist (a re-run after 0000/0048); before
+  -- them the migration's own conditional grant applies USAGE/EXECUTE instead. The provisioning
+  -- login is a non-superuser admin holding `uts_owner` with INHERIT FALSE, SET TRUE (0000), so
+  -- it must act as `uts_owner` for this transaction to grant privileges on owner-owned objects.
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'uts_owner')
+     AND EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = 'uts') THEN
+    EXECUTE 'SET LOCAL ROLE uts_owner';
+    EXECUTE 'GRANT USAGE ON SCHEMA uts TO uts_kid_revoker';
+    IF EXISTS (
+      SELECT 1 FROM pg_catalog.pg_proc
+       WHERE oid::regprocedure::text =
+         'uts.revoke_signing_key(text,text,timestamp with time zone,text,integer,double precision,text)'
+    ) THEN
+      EXECUTE 'GRANT EXECUTE ON FUNCTION uts.revoke_signing_key(text, text, timestamp with time zone, text, integer, double precision, text) TO uts_kid_revoker';
+    END IF;
   END IF;
 END
 $kid_revoker_grants$;
+COMMIT;

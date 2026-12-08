@@ -33,15 +33,17 @@ export default async function setup(project: TestProject): Promise<() => Promise
   const template = new pg.Client({ connectionString: databaseUrl(TEMPLATE_DATABASE) });
   await template.connect();
   try {
+    await applyMigrations(template, await loadMigrations());
     // Operator-provisioned cluster roles (0048 is lease-compatible and creates none): run the
-    // provisioning script once, before migrations, so its conditional grants land in the
-    // template exactly as a provisioned cluster's would.
+    // provisioning script once, after migrations — `uts_owner` exists only once 0000_roles has
+    // run, and the script's grant block then acts as it (SET LOCAL ROLE) through this same
+    // non-superuser admin login, exactly as a provisioned cluster's operator run would. Its
+    // conditional grants land in the template before the logins get this run's password.
     const provision = await readFile(
       new URL('../../scripts/provision-kid-revoker-roles.sql', import.meta.url),
       'utf8'
     );
     await template.query(provision.replaceAll('--> statement-breakpoint', ''));
-    await applyMigrations(template, await loadMigrations());
     for (const login of LOGIN_ROLES) {
       await template.query(
         `ALTER ROLE ${pg.escapeIdentifier(login)} PASSWORD ${pg.escapeLiteral(loginPassword)}`

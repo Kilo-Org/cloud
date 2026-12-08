@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Env } from '../src/env';
 import {
   INFISICAL_AUDIT_EXPORT_PREFIXES,
@@ -536,14 +536,55 @@ describe('runInfisicalAuditExport', () => {
     expect(afterFirst.dailyThrough).toBeNull();
     expect(afterFirst.dailyScannedThrough).toBe('2026-12-09T00:00:00.000Z');
 
+    // Recovery is proven by real events, not an empty page.
+    const recovery = Array.from({ length: 10 }, (_, index) =>
+      rawLog(
+        `66666666-6666-4666-8666-${String(index).padStart(12, '0')}`,
+        new Date(Date.parse('2026-12-08T00:10:00.000Z') + index * 1000).toISOString()
+      )
+    );
     const recovered = await runInfisicalAuditExport(
       testEnv(TOKEN),
       new Date('2026-12-10T12:10:00.000Z'),
-      rangeStub([])
+      rangeStub(recovery)
     );
     expect(recovered).toMatchObject({ status: 'ok' });
     const afterRecovery = await registry.readInfisicalAuditCursor();
     expect(afterRecovery.dailyGaps).toEqual([]);
     expect(afterRecovery.dailyThrough).toBe('2026-12-09T00:00:00.000Z');
+  });
+
+  it('keeps a size gap when its retry returns no events', async () => {
+    const registry = getRegistryDOStub(env);
+    await registry.writeInfisicalAuditCursor({
+      hourlyThrough: '2026-12-10T08:00:00.000Z',
+      hourlyScannedThrough: '2026-12-10T08:00:00.000Z',
+      hourlyAnchor: '2026-12-10T08:00:00.000Z',
+      dailyThrough: null,
+      dailyScannedThrough: null,
+      dailyAnchor: null,
+      axiomDigests: {},
+      dailyProgress: null,
+      hourlyDeferredAttempts: 0,
+      pendingHourly: null,
+      hourlyGaps: ['2026-12-10T09:00:00.000Z'],
+      dailyGaps: [],
+    });
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const result = await runInfisicalAuditExport(
+      testEnv(TOKEN),
+      new Date('2026-12-10T12:10:00.000Z'),
+      rangeStub([])
+    );
+    expect(result).toMatchObject({ status: 'incomplete', gaps: 1 });
+    const cursor = await registry.readInfisicalAuditCursor();
+    expect(cursor.hourlyGaps).toEqual(['2026-12-10T09:00:00.000Z']);
+    expect(cursor.hourlyThrough).toBe('2026-12-10T08:00:00.000Z');
+    expect(
+      logged.mock.calls.some(call =>
+        String(call[0]).includes('infisical_audit.gap_unrecoverable_empty')
+      )
+    ).toBe(true);
+    logged.mockRestore();
   });
 });

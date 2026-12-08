@@ -27,7 +27,10 @@ import type {
   IntrospectInput,
   IntrospectResult,
 } from './store';
-import { selectedOrgMcpGrantIsCurrent } from './third-party-refresh';
+import {
+  deviceFamilyOrgAuthorityIsCurrent,
+  selectedOrgMcpGrantIsCurrent,
+} from './third-party-refresh';
 
 const selectedOrgProof = {
   accountId: refreshGrants.accountId,
@@ -180,6 +183,9 @@ export async function introspectRefresh(
   if (input.proof === null) {
     const grant = await readThirdPartyRefresh(tx, input.tokenHash, false);
     if (!grant?.live || grant.clientId !== input.clientId) return { outcome: 'inactive' };
+    if (!(await deviceFamilyOrgAuthorityIsCurrent(tx, grant))) {
+      return { outcome: 'inactive' };
+    }
     if (
       grant.orgId !== null &&
       grant.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) &&

@@ -31,8 +31,8 @@
     // `development` (local `wrangler dev`, through .dev.vars.example) read the
     // Secrets Store bindings. Any other value refuses every read.
     "WORKER_ENV": "production",
-    // Stage 1: deploy legacy export/freeze protocol; flip to "sqlite" in Stage 2 only after 100% rollout + >=5 min (default deferred DO update window).
-    "NOTIFICATION_CHANNEL_BACKEND": "legacy",
+    // Stage 2: route all channels to SQLite-backed NotificationChannelSqlDO (v2), draining legacy KV state on first touch behind the Stage 1 freeze fence.
+    "NOTIFICATION_CHANNEL_BACKEND": "sqlite",
     "KILO_WEB_API_BASE_URL": "https://app.kilo.ai",
     "INTERNAL_CREDENTIAL_ACCEPT": "sts-only",
     // The AI Gateway's low-balance push is its own STS-only contract on
@@ -175,7 +175,7 @@
       "vars": {
         "WORKER_ENV": "staging",
         "NOTIFICATIONS_PUSH_ENABLED": "false",
-        "NOTIFICATION_CHANNEL_BACKEND": "legacy",
+        "NOTIFICATION_CHANNEL_BACKEND": "sqlite",
       },
       // The staging database, cache disabled; never the production config.
       "hyperdrive": [

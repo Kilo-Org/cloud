@@ -104,7 +104,7 @@ describe('notifications wrangler.jsonc', () => {
     expect(production.vars).not.toHaveProperty('GLANCEABLE_SNAPSHOT_SENDER_AUTH');
     expect(production.vars).toMatchObject({
       WORKER_ENV: 'production',
-      NOTIFICATION_CHANNEL_BACKEND: 'legacy',
+      NOTIFICATION_CHANNEL_BACKEND: 'sqlite',
       KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
       INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
       LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT: 'sts-only',
@@ -173,7 +173,7 @@ describe('notifications wrangler.jsonc', () => {
     expect(staging.vars).toEqual({
       WORKER_ENV: 'staging',
       NOTIFICATIONS_PUSH_ENABLED: 'false',
-      NOTIFICATION_CHANNEL_BACKEND: 'legacy',
+      NOTIFICATION_CHANNEL_BACKEND: 'sqlite',
     });
     // The current `workers.dev` and preview URL settings, pinned so a deploy
     // neither re-enables nor adds ingress; no route and no custom domain.

@@ -1,0 +1,42 @@
+import { sql } from 'drizzle-orm';
+import type { UtsDb } from '../db/client';
+import { thirdPartyGrantFamilies, thirdPartyRefreshTokens } from '../db/schema';
+
+type NewFamily = Pick<
+  typeof thirdPartyGrantFamilies.$inferInsert,
+  | 'accountId'
+  | 'clientId'
+  | 'consentId'
+  | 'scopes'
+  | 'orgId'
+  | 'authTime'
+  | 'selectedSsoBrowserSessionId'
+  | 'selectedSsoConnection'
+  | 'selectedSsoOrganization'
+> & { id: string; amr: readonly string[] };
+
+export async function createThirdPartyFamily(tx: UtsDb, family: NewFamily) {
+  await tx.execute(sql`
+    INSERT INTO ${thirdPartyGrantFamilies} (
+      id, account_id, client_id, consent_id, scopes, org_id, auth_time, amr, expires_at,
+      selected_sso_browser_session_id, selected_sso_connection, selected_sso_organization
+    ) VALUES (
+      ${family.id}, ${family.accountId}, ${family.clientId}, ${family.consentId},
+      ${sql.param(family.scopes)}::text[], ${family.orgId}, ${family.authTime},
+      array(select distinct method from unnest(${sql.param(family.amr)}::uts.auth_method[]) method order by method),
+      now() + interval '90 days', ${family.selectedSsoBrowserSessionId},
+      ${family.selectedSsoConnection}, ${family.selectedSsoOrganization}
+    )
+  `);
+}
+
+export async function createThirdPartyRefresh(tx: UtsDb, familyId: string, tokenHash: Uint8Array) {
+  const {
+    rows: [token],
+  } = await tx.execute<{ deadline: string }>(sql`
+    INSERT INTO ${thirdPartyRefreshTokens} (family_id, token_hash, idle_expires_at)
+    VALUES (${familyId}, ${tokenHash}, now() + interval '30 days')
+    RETURNING idle_expires_at::text AS deadline
+  `);
+  return token.deadline;
+}

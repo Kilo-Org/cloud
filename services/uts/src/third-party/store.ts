@@ -1,22 +1,35 @@
 import {
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   type UtsEnvironment,
+  UTS_GRANT_TYPES,
 } from '@kilocode/uts-contracts';
-import { and, desc, eq, gt, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, isNotNull, sql } from 'drizzle-orm';
 import {
   IdentityStoreError,
   type IdentityStore,
   type WaitUntil,
   withIdentityStore,
 } from '../db/client';
-import { accounts, browserSessions, thirdPartyClients, thirdPartyConsents } from '../db/schema';
+import {
+  accounts,
+  browserSessions,
+  orgMemberships,
+  thirdPartyClients,
+  thirdPartyConsents,
+} from '../db/schema';
 import type { FeedEntry } from '../revocation/entries';
 import { selectedOrgSsoFromBrowser } from '../subjects/selected-sso';
 import { grantConsent, withdrawConsent } from './consent-store';
 import type { ClientMetadata } from './metadata';
 
 /** A cached third-party client that may authorize. */
-export type ThirdPartyClientRecord = { clientId: string; name: string; redirectUris: string[] };
+export type ThirdPartyClientRecord = {
+  clientId: string;
+  name: string;
+  redirectUris: string[];
+  authorizationCode: boolean;
+  deviceGrant: boolean;
+};
 
 export type CachedClient =
   | { status: 'blocked' }
@@ -45,7 +58,11 @@ export type GrantConsentInput = {
 };
 
 export type GrantConsentResult =
-  | { outcome: 'granted'; consentId: string }
+  | {
+      outcome: 'granted';
+      consentId: string;
+      selectedSso?: { connection: string; organization: string; activation: string };
+    }
   | { outcome: 'no_session' | 'unknown_client' | 'org_denied' | 'gate_required' };
 
 export type FindConsentInput = {
@@ -87,6 +104,11 @@ export type ThirdPartyStore = {
   saveClient(input: SaveClientInput): Promise<CachedClient>;
   /** Moves the cache time of a document its host revalidated with `304`. */
   extendClient(clientId: string, cacheSeconds: number): Promise<void>;
+  /** Active memberships and the most recent active organization consent for this client. */
+  consentOrganizations(
+    accountId: string,
+    clientId: string
+  ): Promise<{ id: string; lastConsented: boolean }[]>;
   /** The active consent of the account that covers every scope, or null. */
   findConsent(input: FindConsentInput): Promise<string | null>;
   grantConsent(input: GrantConsentInput): Promise<GrantConsentResult>;
@@ -99,11 +121,15 @@ export type ThirdPartyAccess = <Result>(
   work: (store: ThirdPartyStore) => Promise<Result>
 ) => Promise<Result>;
 
+export const declaresDeviceGrant = sql<boolean>`${thirdPartyClients.document} @> ${JSON.stringify({ grant_types: [UTS_GRANT_TYPES.deviceCode] })}::jsonb`;
+
 const clientFields = {
   status: thirdPartyClients.status,
   name: thirdPartyClients.clientName,
   redirectUris: thirdPartyClients.redirectUris,
   etag: thirdPartyClients.etag,
+  authorizationCode: sql<boolean>`NOT (${thirdPartyClients.document} ? 'grant_types') OR ${thirdPartyClients.document} @> ${JSON.stringify({ grant_types: [UTS_GRANT_TYPES.authorizationCode] })}::jsonb`,
+  deviceGrant: declaresDeviceGrant,
 };
 
 const clientFresh = gt(thirdPartyClients.cacheExpiresAt, sql`now()`);
@@ -128,12 +154,20 @@ function cachedClient(
   row: Pick<typeof thirdPartyClients.$inferSelect, 'status' | 'redirectUris' | 'etag'> & {
     name: string;
     fresh: boolean;
+    authorizationCode: boolean;
+    deviceGrant: boolean;
   }
 ): CachedClient {
   if (row.status === 'blocked') return { status: 'blocked' };
   return {
     status: 'active',
-    record: { clientId, name: row.name, redirectUris: row.redirectUris },
+    record: {
+      clientId,
+      name: row.name,
+      redirectUris: row.redirectUris,
+      authorizationCode: row.authorizationCode,
+      deviceGrant: row.deviceGrant,
+    },
     etag: row.etag,
     fresh: row.fresh,
   };
@@ -178,6 +212,9 @@ export function identityStoreThirdParty(store: IdentityStore): ThirdPartyStore {
             status: 'active',
             name: metadata.client_name,
             redirectUris: metadata.redirect_uris,
+            authorizationCode:
+              metadata.grant_types?.includes(UTS_GRANT_TYPES.authorizationCode) ?? true,
+            deviceGrant: metadata.grant_types?.includes(UTS_GRANT_TYPES.deviceCode) ?? false,
             etag,
             fresh: true,
           });
@@ -241,6 +278,32 @@ export function identityStoreThirdParty(store: IdentityStore): ThirdPartyStore {
           .orderBy(desc(thirdPartyConsents.grantedAt))
           .limit(1);
         return row?.id ?? null;
+      });
+    },
+
+    async consentOrganizations(accountId, clientId) {
+      return store.drizzle(db => {
+        const lastOrganization = db
+          .select({ id: thirdPartyConsents.orgId })
+          .from(thirdPartyConsents)
+          .where(
+            and(
+              eq(thirdPartyConsents.accountId, accountId),
+              eq(thirdPartyConsents.clientId, clientId),
+              eq(thirdPartyConsents.status, 'active'),
+              isNotNull(thirdPartyConsents.orgId)
+            )
+          )
+          .orderBy(desc(thirdPartyConsents.grantedAt), desc(thirdPartyConsents.id))
+          .limit(1);
+        return db
+          .select({
+            id: orgMemberships.orgId,
+            lastConsented: sql<boolean>`coalesce(${orgMemberships.orgId} = (${lastOrganization}), false)`,
+          })
+          .from(orgMemberships)
+          .where(and(eq(orgMemberships.accountId, accountId), eq(orgMemberships.status, 'active')))
+          .orderBy(orgMemberships.orgId);
       });
     },
 

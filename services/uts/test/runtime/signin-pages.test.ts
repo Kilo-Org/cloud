@@ -264,6 +264,48 @@ describe('device sign-in markup', () => {
     expect(other).not.toContain('device_code');
     expect(other).not.toContain('device-code-handoff');
   });
+
+  it('refuses an organization-only device request with no eligible organization', async () => {
+    const request = {
+      ...device,
+      clientId: 'https://client.example.com/oauth/client.json',
+      scopes: ['kilo-mcp:catalog.read'],
+    };
+    const thirdParty = {
+      deviceCodeId: 'device-code',
+      page: 'p'.repeat(43),
+      deny: 'd'.repeat(43),
+      personal: undefined,
+      organizations: new Map<string, string>(),
+      lines: [{ scope: 'kilo-mcp:catalog.read', text: 'Read the catalog' }],
+      picker: { organizations: [], selected: null, allowPersonal: false },
+    };
+    const refused = await deviceApprovalPage(
+      'ABCD-EFGH',
+      'typed',
+      'Example',
+      request,
+      RP_ID,
+      APPROVAL_SESSION,
+      thirdParty
+    ).text();
+    expect(refused).toContain('Your account has no organization this app can use.');
+    expect(refused).not.toContain('id="device-approve"');
+    expect(refused).not.toContain('id="consent-organization"');
+    expect(refused).not.toContain('name="consent"');
+    // Deny still needs the page's denial binding.
+    expect(refused).toContain('data-denial-binding="dddd');
+    expect(refused).toContain('id="device-deny"');
+    expect(refused).toContain('id="device-sign-out"');
+    expect(refused).toContain('kilo-mcp:catalog.read');
+    // A request that allows a personal account still offers Approve.
+    expect(
+      await deviceApprovalPage('ABCD-EFGH', 'typed', 'Example', request, RP_ID, APPROVAL_SESSION, {
+        ...thirdParty,
+        picker: { ...thirdParty.picker, allowPersonal: true },
+      }).text()
+    ).toContain('id="device-approve"');
+  });
 });
 
 /** Every provider configured, with synthetic values. */

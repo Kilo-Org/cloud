@@ -12,7 +12,11 @@ import {
   thirdPartyRotatedTokens,
 } from '../db/schema';
 import { feedEntriesOfTransaction, liveFeedEntries } from '../revocation/store';
-import { selectedOrgSsoFromBrowser } from '../subjects/selected-sso';
+import {
+  browserSessionSatisfiesOrgSso,
+  selectedOrgSsoFromBrowser,
+  selectedOrgSsoRequirement,
+} from '../subjects/selected-sso';
 import { base64url } from '../token/credentials';
 import { claimDeniedAudit } from '../token/denied-audit';
 import { accessTokenLifetimeSeconds } from '../token/mint';
@@ -102,6 +106,35 @@ async function rotatedFamily(tx: UtsDb, tokenHash: Uint8Array, lock: boolean) {
   return row;
 }
 
+/**
+ * Whether a device-approved family still holds its selected organization's SSO authority. The
+ * family carries no activation of its own, so it binds to the browser session that approved it:
+ * rotating the organization's current activation then invalidates the family.
+ */
+export async function deviceFamilyOrgAuthorityIsCurrent(
+  tx: UtsDb,
+  family: {
+    accountId: string;
+    orgId: string | null;
+    amr: string[];
+    browserSessionId: string | null;
+  }
+): Promise<boolean> {
+  if (family.orgId === null || !family.amr.includes('device_grant')) return true;
+  const requirement = await selectedOrgSsoRequirement(tx, family.accountId, family.orgId);
+  if (requirement === 'not_member') return false;
+  if (requirement !== 'required') return true;
+  return (
+    family.browserSessionId !== null &&
+    (await browserSessionSatisfiesOrgSso(
+      tx,
+      family.browserSessionId,
+      family.accountId,
+      family.orgId
+    ))
+  );
+}
+
 export async function refreshThirdParty(
   tx: UtsDb,
   input: ThirdPartyRefreshInput
@@ -164,6 +197,8 @@ export async function refreshThirdParty(
     return { outcome: 'reuse_detected', feedEntries: await feedEntriesOfTransaction(tx) };
   }
   if (!grant.live || grant.clientId !== input.clientId)
+    return { outcome: 'invalid_grant', feedEntries: [] };
+  if (!(await deviceFamilyOrgAuthorityIsCurrent(tx, grant)))
     return { outcome: 'invalid_grant', feedEntries: [] };
   const chosen = selectTokenScopes(grant.scopes, input, null);
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };

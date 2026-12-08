@@ -316,6 +316,13 @@
       "when": 1796515202000,
       "tag": "0044_drop_dead_uts_objects",
       "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1796515203000,
+      "tag": "0045_third_party_device_grants",
+      "breakpoints": true
     }
   ]
 }

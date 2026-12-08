@@ -1,10 +1,12 @@
-import { UTS_DEVICE_VERIFICATION_PATH } from '@kilocode/uts-contracts';
+import { UTS_DEVICE_VERIFICATION_PATH, UTS_MAX_TOKENS_PER_CALL } from '@kilocode/uts-contracts';
+import { timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { identifyClient } from '../../oauth/clients';
 import { classifyFailure } from '../../oauth/errors';
 import { readForm } from '../../oauth/params';
 import type { FeedPublish } from '../../revocation/publish';
 import { jsonResponse } from '../../responses';
+import { consentLines, consentOrganizationPicker } from '../../third-party/consent';
 import { base64url, sha256 } from '../../token/credentials';
 import type { SignInDeps } from '../deps';
 import { signInChoices } from '../flows';
@@ -20,9 +22,15 @@ import {
 import { isSameOriginPost, readSameOriginJson } from '../requests';
 import { endSessionCookie, sessionCookieValue } from '../session';
 import type { UserCodeSource } from '../store';
-import type { DeviceDeps } from './authorization';
+import { type DeviceDeps, resolveDeviceClient } from './authorization';
 import { continuationOf, newContinuation } from './continuation';
-import { formatUserCode, importUserCodeKey, normalizeUserCode, userCodeHash } from './user-code';
+import {
+  type UserCodeKey,
+  formatUserCode,
+  importUserCodeKey,
+  normalizeUserCode,
+  userCodeHash,
+} from './user-code';
 
 /**
  * The device verification page (RFC 8628 section 3.3) and its decision. The user signs in on the
@@ -38,11 +46,22 @@ import { formatUserCode, importUserCodeKey, normalizeUserCode, userCodeHash } fr
  * and sends the decision again.
  */
 
+const BindingSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+
 const DecisionSchema = z.strictObject({
   user_code: z.string().max(32),
   source: z.enum(['typed', 'link']),
   approval_session: z.string().length(43),
   approve: z.boolean(),
+  third_party: z
+    .strictObject({
+      device_code_id: z.uuid(),
+      page_binding: BindingSchema,
+      binding: BindingSchema,
+      organization: z.uuid().nullable(),
+      consent: z.array(z.string()).max(UTS_MAX_TOKENS_PER_CALL),
+    })
+    .optional(),
 });
 
 const UNKNOWN_CODE = 'That code is unknown or has expired. Check the code on your device.';
@@ -51,6 +70,27 @@ const TOO_MANY = 'Too many wrong codes. Try again in an hour.';
 // Tie approval and sign-out to the displayed sign-in without exposing the cookie or its store hash.
 async function approvalSession(cookie: string): Promise<string> {
   return base64url(await sha256(`uts-device-approval:${cookie}`));
+}
+
+type ApprovalContext = {
+  cookie: string;
+  code: string;
+  source: UserCodeSource;
+  deviceCodeId: string;
+};
+
+async function approvalBinding(
+  key: UserCodeKey,
+  context: ApprovalContext,
+  page: string,
+  choice: string | null
+): Promise<string> {
+  return base64url(
+    await userCodeHash(
+      key,
+      JSON.stringify(['uts-third-party-device-choice', context, page, choice])
+    )
+  );
 }
 
 /** GET /device shows the code entry page; POST /device, from that page, looks the code up. */
@@ -163,6 +203,61 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
           await approvalSession(cookie)
         );
       }
+      case 'pending_third_party': {
+        if (deps.thirdParty === undefined) return deviceCodeEntryPage(UNKNOWN_CODE, null);
+        const client = await resolveDeviceClient(
+          deps.thirdParty.clients,
+          read.clientId,
+          entry.clientIp
+        );
+        if (client instanceof Response) {
+          return client.status === 503 || client.status === 429
+            ? unavailablePage(true)
+            : deviceCodeEntryPage(UNKNOWN_CODE, null);
+        }
+        const lines = consentLines(read.scopes, deps.scopes);
+        if (lines === null) return deviceCodeEntryPage(UNKNOWN_CODE, null);
+        const picker = await consentOrganizationPicker(
+          deps.thirdParty.store,
+          read.accountId,
+          read.clientId,
+          read.scopes,
+          deps.scopes,
+          null
+        );
+        const context = { cookie, code: normalized, source, deviceCodeId: read.deviceCodeId };
+        // A choice proof authenticates the displayed set, so the browser only has to echo the
+        // chosen proof, not every organization on the page.
+        const options = picker.organizations.map(org => org.id);
+        const page = base64url(
+          await userCodeHash(
+            key,
+            JSON.stringify(['uts-third-party-device-page', context, options, picker.allowPersonal])
+          )
+        );
+        const [deny, personal, ...organizations] = await Promise.all([
+          approvalBinding(key, context, page, 'deny'),
+          picker.allowPersonal ? approvalBinding(key, context, page, null) : undefined,
+          ...options.map(async id => [id, await approvalBinding(key, context, page, id)] as const),
+        ]);
+        return deviceApprovalPage(
+          formatUserCode(normalized),
+          source,
+          client.name,
+          read,
+          deps.config.relyingParty.rpId,
+          await approvalSession(cookie),
+          {
+            deviceCodeId: read.deviceCodeId,
+            page,
+            deny,
+            personal,
+            organizations: new Map(organizations),
+            lines,
+            picker,
+          }
+        );
+      }
       case 'no_session':
         return Response.redirect(entryPage, 303);
       case 'unknown_code':
@@ -217,11 +312,14 @@ const DECISION_STATUS = {
   unknown_code: 404,
   too_many_attempts: 429,
   gate_required: 403,
+  consent_required: 400,
+  org_denied: 403,
+  client_denied: 404,
 } as const;
 
 /** POST /device/decision from the approval page. */
 export async function handleDeviceDecision(request: Request, deps: DeviceDeps): Promise<Response> {
-  const body = await readSameOriginJson(request, DecisionSchema, 1024);
+  const body = await readSameOriginJson(request, DecisionSchema, 4096);
   if (body instanceof Response) return body;
   const cookie = sessionCookieValue(request);
   if (cookie === null) return jsonResponse({ error: 'no_session' }, 401);
@@ -231,7 +329,27 @@ export async function handleDeviceDecision(request: Request, deps: DeviceDeps): 
     if (body.approval_session !== (await approvalSession(cookie))) {
       return jsonResponse({ error: 'session_changed' }, 409);
     }
+    const consent = body.third_party;
     const key = await importUserCodeKey(deps.userCodeSecret);
+    if (consent !== undefined) {
+      if (deps.thirdParty === undefined) return jsonResponse({ error: 'client_denied' }, 404);
+      const context = {
+        cookie,
+        code: normalized,
+        source: body.source,
+        deviceCodeId: consent.device_code_id,
+      };
+      const expected = await approvalBinding(
+        key,
+        context,
+        consent.page_binding,
+        body.approve ? consent.organization : 'deny'
+      );
+      const encoder = new TextEncoder();
+      if (!timingSafeEqual(encoder.encode(consent.binding), encoder.encode(expected))) {
+        return jsonResponse({ error: 'client_denied' }, 404);
+      }
+    }
     const codeHash = await userCodeHash(key, normalized);
     const sessionHash = await sha256(cookie);
     const outcome = await deps.signIn(store =>
@@ -242,6 +360,14 @@ export async function handleDeviceDecision(request: Request, deps: DeviceDeps): 
         clientIp: requestNetwork(request).clientIp,
         source: body.source,
         approve: body.approve,
+        ...(consent !== undefined && {
+          thirdParty: {
+            deviceCodeId: consent.device_code_id,
+            orgId: consent.organization,
+            consent: consent.consent,
+            scopes: deps.scopes,
+          },
+        }),
       })
     );
     const status = DECISION_STATUS[outcome];

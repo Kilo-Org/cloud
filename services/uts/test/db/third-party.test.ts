@@ -4,6 +4,8 @@ import {
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   type SelectedOrganizationMcpCurrentRequest,
+  UTS_GRANT_TYPES,
+  UTS_SCOPE_REGISTRY,
 } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -18,6 +20,7 @@ import {
   identityStoreGrants,
 } from '../../src/grants/store';
 import { refreshThirdParty } from '../../src/grants/third-party-refresh';
+import { identityStoreSignIn, type SignInStore } from '../../src/signin/store';
 import { selectedOrganizationMcpCurrent } from '../../src/subjects/selected-organization-mcp';
 import { withdrawConsent } from '../../src/third-party/consent-store';
 import { type ThirdPartyStore, identityStoreThirdParty } from '../../src/third-party/store';
@@ -34,6 +37,7 @@ let owner: pg.Client;
 let app: pg.Client;
 let grants: GrantStore;
 let thirdParty: ThirdPartyStore;
+let signIn: SignInStore;
 
 beforeAll(async () => {
   db = await TestDatabase.create();
@@ -42,6 +46,7 @@ beforeAll(async () => {
   const store = new IdentityStore(app);
   grants = identityStoreGrants(store);
   thirdParty = identityStoreThirdParty(store);
+  signIn = identityStoreSignIn(store);
 });
 afterAll(() => db.drop());
 
@@ -76,20 +81,343 @@ async function browserSession(accountId: string, minutesAgo = 1): Promise<Buffer
   return hash;
 }
 
-async function client(): Promise<string> {
+async function client(deviceGrant = false): Promise<string> {
   const clientId = `https://client.example.com/${randomUUID()}/client.json`;
   await thirdParty.saveClient({
     clientId,
     metadata: {
       client_id: clientId,
       client_name: 'Example MCP client',
-      redirect_uris: ['https://client.example.com/callback'],
+      redirect_uris: deviceGrant ? [] : ['https://client.example.com/callback'],
+      ...(deviceGrant && { grant_types: [UTS_GRANT_TYPES.deviceCode] }),
     },
     etag: '"v1"',
     cacheSeconds: 600,
   });
   return clientId;
 }
+
+describe('third-party device approval and redemption', () => {
+  it.each(['refresh_token', 'device_code', 'withdrawal'] as const)(
+    'ends the device family on %s',
+    async action => {
+      const accountId = await insertAccount(owner);
+      const sessionTokenHash = await browserSession(accountId);
+      const clientId = await client(true);
+      const userCodeHash = randomBytes(32);
+      const deviceCodeHash = randomBytes(32);
+      expect(
+        await signIn.createDeviceCode({
+          deviceCodeHash,
+          userCodeHash,
+          clientId,
+          scopes: [SCOPE],
+          network: { clientIp: null, userAgent: null, asn: null, city: null, country: null },
+        })
+      ).toMatchObject({ outcome: 'created' });
+      const exchange = {
+        environment,
+        clientId,
+        deviceCodeHash,
+        refreshTokenHash: sha256(token()),
+        scopes: null,
+        resources: null,
+      };
+      expect(await signIn.exchangeDeviceCode(exchange)).toMatchObject({
+        outcome: 'authorization_pending',
+      });
+      const orgId = randomUUID();
+      await owner.query(
+        "INSERT INTO uts.org_memberships (account_id, org_id, role, event_version) VALUES ($1, $2, 'member', 1)",
+        [accountId, orgId]
+      );
+      const pending = await signIn.readDeviceCode({
+        userCodeHash,
+        sessionTokenHash,
+        clientIp: null,
+      });
+      if (pending.outcome !== 'pending_third_party')
+        throw new Error('expected a pending third-party code');
+      const approve = {
+        environment,
+        userCodeHash,
+        sessionTokenHash,
+        source: 'typed' as const,
+        clientIp: null,
+        approve: true,
+        thirdParty: {
+          deviceCodeId: pending.deviceCodeId,
+          orgId: null,
+          consent: [SCOPE],
+          scopes: (name: string) => UTS_SCOPE_REGISTRY[name] ?? null,
+        },
+      };
+      expect(
+        await signIn.decideDeviceCode({
+          ...approve,
+          thirdParty: { ...approve.thirdParty, deviceCodeId: randomUUID() },
+        })
+      ).toBe('unknown_code');
+      expect(await signIn.decideDeviceCode({ ...approve, source: 'link' })).toBe('gate_required');
+      expect(
+        await signIn.decideDeviceCode({
+          ...approve,
+          thirdParty: { ...approve.thirdParty, consent: [] },
+        })
+      ).toBe('consent_required');
+      await owner.query(
+        "UPDATE uts.org_memberships SET status = 'removed', removed_at = now(), event_version = 2 WHERE account_id = $1 AND org_id = $2",
+        [accountId, orgId]
+      );
+      expect(
+        await signIn.decideDeviceCode({ ...approve, thirdParty: { ...approve.thirdParty, orgId } })
+      ).toBe('org_denied');
+      expect(await signIn.decideDeviceCode(approve)).toBe('approved');
+      const { rows } = await owner.query<{
+        id: string;
+        consent_id: string;
+        tier: string;
+        action: string;
+      }>(
+        `SELECT family.id, family.consent_id, gate.tier, gate.action
+        FROM uts.third_party_grant_families AS family
+        JOIN uts.third_party_consents AS consent ON consent.id = family.consent_id AND consent.status = 'active'
+        JOIN uts.gate_passes AS gate ON gate.id = consent.gate_pass_id AND gate.status = 'consumed'
+        WHERE family.account_id = $1 AND family.client_id = $2`,
+        [accountId, clientId]
+      );
+      expect(rows).toEqual([
+        {
+          id: expect.any(String),
+          consent_id: expect.any(String),
+          tier: 'b',
+          action: 'third_party_approve',
+        },
+      ]);
+      const [{ id, consent_id: consentId }] = rows;
+      const refresh = {
+        environment,
+        clientId,
+        tokenHash: exchange.refreshTokenHash,
+        newTokenHash: sha256(token()),
+        scopes: null,
+        resources: null,
+      };
+      if (action === 'withdrawal') {
+        const withdrawn = await thirdParty.withdrawConsent({
+          environment,
+          sessionTokenHash,
+          consentId,
+        });
+        expect(withdrawn).toMatchObject({ outcome: 'withdrawn', endedFamilies: 1 });
+        expect(await signIn.exchangeDeviceCode(exchange)).toMatchObject({
+          outcome: 'invalid_grant',
+        });
+      } else {
+        expect(await signIn.exchangeDeviceCode(exchange)).toMatchObject({
+          outcome: 'issued',
+          grantId: id,
+          subjectId: accountId,
+          scopes: [SCOPE],
+        });
+        if (action === 'device_code') {
+          expect(await signIn.exchangeDeviceCode(exchange)).toMatchObject({
+            outcome: 'invalid_grant',
+            feedEntries: [expect.objectContaining({ id, kind: 'third_party_family' })],
+          });
+          expect(await grants.refreshThirdParty(refresh)).toMatchObject({
+            outcome: 'invalid_grant',
+          });
+        } else {
+          expect(await grants.refreshThirdParty(refresh)).toMatchObject({
+            outcome: 'issued',
+            familyId: id,
+          });
+          expect(await grants.refreshThirdParty(refresh)).toMatchObject({
+            outcome: 'reuse_detected',
+            feedEntries: [expect.objectContaining({ id, kind: 'third_party_family' })],
+          });
+          expect(
+            await grants.refreshThirdParty({
+              ...refresh,
+              tokenHash: refresh.newTokenHash,
+              newTokenHash: sha256(token()),
+            })
+          ).toMatchObject({ outcome: 'invalid_grant' });
+        }
+      }
+    }
+  );
+
+  it('refuses an SSO sign-in of another organization on approval', async () => {
+    const accountId = await insertAccount(owner);
+    const sessionTokenHash = await browserSession(accountId);
+    const clientId = await client(true);
+    const orgA = randomUUID();
+    const orgB = randomUUID();
+    await owner.query(
+      `INSERT INTO uts.org_memberships (account_id, org_id, role, event_version)
+       VALUES ($1, $2, 'member', 1), ($1, $3, 'member', 1)`,
+      [accountId, orgA, orgB]
+    );
+    const connectionOf = new Map<string, { connection: string; organization: string }>();
+    for (const orgId of [orgA, orgB]) {
+      await owner.query(
+        `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version)
+         VALUES ($1, 'required', 1)`,
+        [orgId]
+      );
+      const { rows } = await owner.query<{
+        connection: string;
+        organization: string;
+      }>(
+        `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
+         VALUES ($1, $2, $3)
+         RETURNING workos_connection_id AS connection, workos_organization_id AS organization`,
+        [orgId, `conn_${randomUUID()}`, `org_${randomUUID()}`]
+      );
+      connectionOf.set(orgId, rows[0]);
+    }
+    // The session signed in with organization A; an `sso` AMR alone must not admit B.
+    const signedInWith = connectionOf.get(orgA);
+    if (signedInWith === undefined) throw new Error('missing organization A connection');
+    await owner.query(
+      `UPDATE uts.browser_sessions
+       SET amr = '{sso}', sso_connection_id = $2, sso_organization_id = $3,
+         selected_sso_activation = (SELECT selected_sso_activation FROM uts.sso_connections
+           WHERE org_id = $4 AND workos_connection_id = $2)
+       WHERE token_hash = $1`,
+      [sessionTokenHash, signedInWith.connection, signedInWith.organization, orgA]
+    );
+    const userCodeHash = randomBytes(32);
+    const deviceCodeHash = randomBytes(32);
+    expect(
+      await signIn.createDeviceCode({
+        deviceCodeHash,
+        userCodeHash,
+        clientId,
+        scopes: [SCOPE],
+        network: { clientIp: null, userAgent: null, asn: null, city: null, country: null },
+      })
+    ).toMatchObject({ outcome: 'created' });
+    const pending = await signIn.readDeviceCode({ userCodeHash, sessionTokenHash, clientIp: null });
+    if (pending.outcome !== 'pending_third_party')
+      throw new Error('expected a pending third-party code');
+    const approve = {
+      environment,
+      userCodeHash,
+      sessionTokenHash,
+      source: 'typed' as const,
+      clientIp: null,
+      approve: true,
+      thirdParty: {
+        deviceCodeId: pending.deviceCodeId,
+        orgId: null,
+        consent: [SCOPE],
+        scopes: (name: string) => UTS_SCOPE_REGISTRY[name] ?? null,
+      },
+    };
+    expect(
+      await signIn.decideDeviceCode({
+        ...approve,
+        thirdParty: { ...approve.thirdParty, orgId: orgB },
+      })
+    ).toBe('org_denied');
+    expect(
+      await signIn.decideDeviceCode({
+        ...approve,
+        thirdParty: { ...approve.thirdParty, orgId: orgA },
+      })
+    ).toBe('approved');
+    // The approval persisted organization A's proof, so a non-MCP scope redeems and refreshes.
+    const refreshTokenHash = sha256(token());
+    expect(
+      await signIn.exchangeDeviceCode({
+        environment,
+        clientId,
+        deviceCodeHash,
+        refreshTokenHash,
+        scopes: null,
+        resources: null,
+      })
+    ).toMatchObject({ outcome: 'issued', orgId: orgA, orgRole: 'member', scopes: [SCOPE] });
+    const refreshedTokenHash = sha256(token());
+    expect(
+      await grants.refreshThirdParty({
+        environment,
+        clientId,
+        tokenHash: refreshTokenHash,
+        newTokenHash: refreshedTokenHash,
+        scopes: null,
+        resources: null,
+      })
+    ).toMatchObject({ outcome: 'issued', familyId: pending.deviceCodeId });
+    expect(
+      await grants.introspect({ tokenHash: refreshedTokenHash, clientId, proof: null })
+    ).toMatchObject({ outcome: 'active' });
+    // Re-enabling the connection rotates its activation while keeping its ids, so the device
+    // refresh must stop minting without a new SSO approval.
+    for (const status of ['inactive', 'active']) {
+      await owner.query('UPDATE uts.sso_connections SET status = $2 WHERE org_id = $1', [
+        orgA,
+        status,
+      ]);
+    }
+    expect(
+      await grants.refreshThirdParty({
+        environment,
+        clientId,
+        tokenHash: refreshedTokenHash,
+        newTokenHash: sha256(token()),
+        scopes: null,
+        resources: null,
+      })
+    ).toEqual({ outcome: 'invalid_grant', feedEntries: [] });
+    expect(
+      await grants.introspect({ tokenHash: refreshedTokenHash, clientId, proof: null })
+    ).toEqual({ outcome: 'inactive' });
+  });
+});
+
+it('reads the latest consent for the same account and client as the organization default', async () => {
+  const accountId = await insertAccount(owner);
+  const sessionTokenHash = await browserSession(accountId);
+  const clientId = await client();
+  const otherClient = await client();
+  const older = randomUUID();
+  const latest = randomUUID();
+  expect(await thirdParty.consentOrganizations(accountId, clientId)).toEqual([]);
+  for (const org of [older, latest]) {
+    await owner.query(
+      `INSERT INTO uts.org_memberships (account_id, org_id, role, event_version) VALUES ($1, $2, 'member', 1)`,
+      [accountId, org]
+    );
+    expect(
+      await thirdParty.grantConsent({
+        environment,
+        sessionTokenHash,
+        clientId,
+        orgId: org,
+        scopes: [SCOPE],
+      })
+    ).toMatchObject({ outcome: 'granted' });
+  }
+  expect(
+    await thirdParty.grantConsent({
+      environment,
+      sessionTokenHash,
+      clientId: otherClient,
+      orgId: older,
+      scopes: [SCOPE],
+    })
+  ).toMatchObject({ outcome: 'granted' });
+  expect(await thirdParty.consentOrganizations(accountId, clientId)).toEqual(
+    expect.arrayContaining([
+      { id: older, lastConsented: false },
+      { id: latest, lastConsented: true },
+    ])
+  );
+});
 
 async function consentCode(
   accountId: string,
@@ -212,6 +540,8 @@ describe('client metadata cache', () => {
         clientId,
         name: 'Example MCP client',
         redirectUris: ['https://client.example.com/callback'],
+        authorizationCode: true,
+        deviceGrant: false,
       },
       etag: '"v1"',
       fresh: true,

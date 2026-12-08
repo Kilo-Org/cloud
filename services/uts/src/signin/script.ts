@@ -242,10 +242,13 @@ const SCRIPT = `'use strict';
     too_many_attempts: 'Too many wrong codes. Try again in an hour.',
     session_changed: 'Your sign-in changed. Go back and enter the code again.',
     gate_required: 'This sign-in needs a passkey check first. Try again.',
+    consent_required: 'Tick each box to allow this access.',
+    org_denied: 'You cannot approve access for that organization. Check your selection and sign-in.',
+    client_denied: 'This app can no longer use this sign-in request. Start again on your device.',
     server_error: 'The decision did not go through. Try again.',
     temporarily_unavailable: 'The decision did not go through. Try again in a moment.',
   };
-  const DECISION_SETTLED = ['no_session', 'unknown_code', 'too_many_attempts', 'session_changed'];
+  const DECISION_SETTLED = ['no_session', 'unknown_code', 'too_many_attempts', 'session_changed', 'client_denied'];
   const decisionFailure = data => {
     const code = typeof data.error === 'string' ? data.error : 'failed';
     const error = new Error(DECISION_ERRORS[code] || 'The decision did not go through.');
@@ -261,6 +264,25 @@ const SCRIPT = `'use strict';
       approval_session: element.dataset.approvalSession,
       approve,
     };
+    const consent = document.getElementById('device-consent');
+    if (consent) {
+      const boxes = [...consent.querySelectorAll('input[name="consent"]')];
+      const org = document.getElementById('consent-organization');
+      if (approve && boxes.some(box => !box.checked)) throw decisionFailure({ error: 'consent_required' });
+      if (approve && org && org.required && !org.value) throw decisionFailure({ error: 'org_denied' });
+      const organization = approve ? org?.value || null : null;
+      const binding = !approve ? consent.dataset.denialBinding : organization === null
+        ? consent.dataset.personalBinding
+        : org.selectedOptions[0].dataset.approvalBinding;
+      if (!binding) throw decisionFailure({ error: 'org_denied' });
+      decision.third_party = {
+        device_code_id: consent.dataset.deviceCodeId,
+        page_binding: consent.dataset.pageBinding,
+        binding,
+        organization,
+        consent: boxes.filter(box => box.checked).map(box => box.value),
+      };
+    }
     let result = await post(DECISION, decision);
     if (!result.ok && result.data.error === 'gate_required') {
       status('Confirm with your passkey.');

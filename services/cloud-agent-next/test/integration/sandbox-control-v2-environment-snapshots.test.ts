@@ -606,6 +606,61 @@ describe('environment snapshot launch', () => {
     expect(peer.routeUpdatesFor(SESSION).some(update => update.state === 'failed')).toBe(false);
   });
 
+  it('keeps a storage failure on the snapshot relaunch read inside the create budget', async () => {
+    const sandboxId = 'sbx__repo_relaunch_storage';
+    const provider = createFakeProvider({
+      launches: [
+        { startSource: 'repository', snapshotFailed: true, snapshotFailureReason: 'transient' },
+        { startSource: 'repository' },
+      ],
+    });
+    let reads = 0;
+    const { stub, peer } = await setup(sandboxId, provider, {
+      ...WITH_SNAPSHOT,
+      SANDBOX_CONTAINERS: FAKE_SANDBOX_CONTAINMENT_NAMESPACE,
+      RUNTIME_RELEASE_BUCKET: {
+        async head() {
+          reads += 1;
+          // The initial preflight reads both artifacts; the relaunch read fails.
+          if (reads === 3) {
+            throw new Error('head: We encountered an internal error. Please try again. (10001)');
+          }
+          return { size: 1 };
+        },
+      },
+    });
+    await stub.prepare({
+      ...prepareInput(BUILD),
+      sandboxSelection: { provider: 'cloudflare-containers' },
+    });
+
+    // The relaunch read fails after a provider create and launch, so the episode
+    // keeps the ordinary one-retry budget instead of the storage window.
+    await waitFor(async () => {
+      const state = await stub.getAllocationState();
+      expect(state.kind).toBe('creating');
+      expect(state.createAttempt).toBe(1);
+      expect(state.createStorageRetry).toBeNull();
+      expect((state.createDeadlineAt ?? Infinity) - Date.now()).toBeLessThanOrEqual(
+        CONTROL_PLANE_TIMERS.sandbox.providerCreateRetryMs
+      );
+    });
+    await runInDurableObject(stub, async (instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      await db
+        .update(allocationTable)
+        .set({ create_deadline_at: Date.now() - 1 })
+        .where(eq(allocationTable.id, 'current'));
+      await instance.alarm();
+    });
+
+    await waitFor(() => expect(provider.createIntents).toHaveLength(2));
+    await waitFor(() => expect(provider.launchEnvs).toHaveLength(2));
+    await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('starting'));
+    expect((await stub.getAllocationState()).createStorageRetry).toBeNull();
+    expect(peer.routeUpdatesFor(SESSION).some(update => update.state === 'failed')).toBe(false);
+  });
+
   it('offers a message retry after a repeated transient failure, without an image launch', async () => {
     const fields = vi.spyOn(logger, 'withFields');
     const provider = createFakeProvider({

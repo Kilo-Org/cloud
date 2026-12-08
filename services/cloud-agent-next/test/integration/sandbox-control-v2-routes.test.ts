@@ -1,4 +1,10 @@
-import { env, evictAllDurableObjects, reset, runInDurableObject } from 'cloudflare:test';
+import {
+  env,
+  evictAllDurableObjects,
+  evictDurableObject,
+  reset,
+  runInDurableObject,
+} from 'cloudflare:test';
 import { generateKeyPairSync } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
@@ -30,6 +36,7 @@ import {
   CONTROL_PLANE_PROTOCOL_VERSION,
   type ControlPlaneRouteSpec,
   type ControlPlaneRouteView,
+  type ControlPlaneWrapperFrame,
 } from '../../src/shared/control-plane-protocol.js';
 import type { createSandboxNotificationDispatcher } from '../../src/control-plane/sandbox/notifications.js';
 import { CONTROL_PLANE_TIMERS } from '../../src/shared/control-plane-timers.js';
@@ -257,6 +264,56 @@ async function setRouteDeadline(
 
 async function runAlarm(stub: DurableObjectStub<SandboxControlV2>): Promise<void> {
   await runInDurableObject(stub, instance => instance.alarm());
+}
+
+/**
+ * Waits for the storage pause at `retries` and returns the instant it was
+ * scheduled for, so the test can drive the clock to the real alarm.
+ */
+async function waitForStoragePause(
+  stub: DurableObjectStub<SandboxControlV2>,
+  retries: number
+): Promise<number> {
+  let alarm: number | null = null;
+  await waitFor(async () => {
+    expect((await readState(stub)).createStorageRetry).toMatchObject({ retries, paused: true });
+    alarm = await readAlarm(stub);
+    expect(alarm).not.toBeNull();
+  });
+  if (alarm === null) throw new Error('Missing storage pause alarm');
+  return alarm;
+}
+
+/** Waits until no create call runs, so a forced alarm cannot drop its effect. */
+async function waitForCreateIdle(stub: DurableObjectStub<SandboxControlV2>): Promise<void> {
+  await waitFor(() =>
+    runInDurableObject(stub, instance => {
+      expect((instance as unknown as { createInFlight: boolean }).createInFlight).toBe(false);
+    })
+  );
+}
+
+/**
+ * Replaces the runtime-release bucket so the reads the test still wants to fail
+ * throw the transient storage error R2 returns during an internal-error burst.
+ * The predicate lives in the test, so it survives a Durable Object eviction that
+ * discards the instance and its fake env.
+ */
+async function failRuntimeReleaseReads(
+  stub: DurableObjectStub<SandboxControlV2>,
+  shouldFail: () => boolean
+): Promise<void> {
+  await runInDurableObject(stub, instance => {
+    const target = instance.env as unknown as Record<string, unknown>;
+    target.RUNTIME_RELEASE_BUCKET = {
+      async head() {
+        if (shouldFail()) {
+          throw new Error('head: We encountered an internal error. Please try again. (10001)');
+        }
+        return { size: 1 };
+      },
+    };
+  });
 }
 
 function readAlarm(stub: DurableObjectStub<SandboxControlV2>): Promise<number | null> {
@@ -1541,6 +1598,208 @@ describe('SandboxControlV2 routes and forwarding', () => {
       }
     }
   );
+  it('completes the same preparation once a 186 s storage outage ends, across a restart', async () => {
+    const provider = createFakeProvider();
+    const first = await setup(provider);
+    const start = Date.now();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(start);
+      const outageUntil = start + 186_000;
+      const reads: number[] = [];
+      const shouldFail = () => {
+        reads.push(Date.now());
+        return Date.now() < outageUntil;
+      };
+      await failRuntimeReleaseReads(first.stub, shouldFail);
+      await first.stub.prepare(prepareInput(SESSION));
+      const attemptId = (await readRouteRow(first.stub, SESSION))?.attempt_id;
+
+      // The first storage failure pauses until the first scheduled retry.
+      const firstPause = await waitForStoragePause(first.stub, 1);
+      expect(firstPause - start).toBeGreaterThanOrEqual(10_000);
+      expect(firstPause - start).toBeLessThan(11_000);
+
+      // A restart keeps the ladder position, the window end and the alarm.
+      await evictDurableObject(first.stub);
+      const restoredState = await readState(first.stub);
+      expect(restoredState.createStorageRetry).toMatchObject({ retries: 1, paused: true });
+      expect(restoredState.createStorageRetry?.until).toBe(
+        start + TIMERS.createStorageRetryWindowMs
+      );
+      expect(await readAlarm(first.stub)).toBe(firstPause);
+      const restored = await setup(provider);
+      await failRuntimeReleaseReads(restored.stub, shouldFail);
+
+      // Drive every remaining retry at the instant it was scheduled for. The
+      // last one runs after the outage ended and creates once.
+      const pauses = [firstPause];
+      const runPause = async (alarm: number) => {
+        await waitForCreateIdle(restored.stub);
+        vi.setSystemTime(alarm);
+        await runAlarm(restored.stub);
+      };
+      await runPause(firstPause);
+      for (const retries of [2, 3, 4] as const) {
+        const alarm = await waitForStoragePause(restored.stub, retries);
+        pauses.push(alarm);
+        await runPause(alarm);
+        if (retries < 4) expect(provider.createCalls).toBe(0);
+      }
+      // The pauses keep the ladder's 10, 20, 60 and 120 s spacing.
+      expect(pauses.slice(1).map((at, index) => at - pauses[index])).toEqual([
+        20_000, 60_000, 120_000,
+      ]);
+      await waitFor(() => expect(provider.createCalls).toBe(1));
+      await waitFor(async () => expect((await readState(restored.stub)).kind).toBe('starting'));
+
+      // One dispatch for the original attempt reaches readiness.
+      const { wrapper } = await connectAndHello(provider);
+      const dispatch = await wrapper.nextSkipping(['worktree.snapshot', 'session.credentials']);
+      expect(dispatch).toMatchObject({ type: 'session.prepare', spec: { sessionId: SESSION } });
+      const afterReady: ControlPlaneWrapperFrame[] = [];
+      const stop = wrapper.onFrame(frame => afterReady.push(frame));
+      wrapper.send({ type: 'session.ready', sessionId: SESSION });
+      await waitFor(() =>
+        expect(
+          restored.peer.routeUpdatesFor(SESSION).filter(update => update.state === 'ready')
+        ).toEqual([expect.objectContaining({ attemptId })])
+      );
+      stop();
+      expect(afterReady.filter(frame => frame.type === 'session.prepare')).toEqual([]);
+      expect(restored.peer.routeUpdatesFor(SESSION).some(update => update.state === 'failed')).toBe(
+        false
+      );
+      expect(reads).toHaveLength(6);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the provider retry after a storage retry', async () => {
+    const provider = createFakeProvider({ failCreates: 1 });
+    const { stub, peer } = await setup(provider);
+    let reads = 0;
+    await failRuntimeReleaseReads(stub, () => {
+      reads += 1;
+      return reads === 1;
+    });
+    await stub.prepare(prepareInput(SESSION));
+
+    // Attempt 1 fails in the storage preflight and pauses; the provider is not
+    // reached and the ordinary create budget is untouched.
+    await waitFor(async () =>
+      expect((await readState(stub)).createStorageRetry).toMatchObject({
+        retries: 1,
+        paused: true,
+      })
+    );
+    expect(provider.createCalls).toBe(0);
+    await waitForCreateIdle(stub);
+    await setAllocationField(stub, { create_deadline_at: Date.now() - 1 });
+    await runAlarm(stub);
+
+    // The storage retry reaches the provider, whose first create fails: the one
+    // provider retry is still available because the storage retry did not spend
+    // it. The window stays open and is not restarted.
+    await waitFor(async () => {
+      expect(provider.createCalls).toBe(1);
+      const state = await readState(stub);
+      expect(state.createAttempt).toBe(1);
+      expect(state.createStorageRetry).toMatchObject({ retries: 1, paused: false });
+    });
+    await waitForCreateIdle(stub);
+    await setAllocationField(stub, { create_deadline_at: Date.now() - 1 });
+    await runAlarm(stub);
+
+    await waitFor(() => expect(provider.createCalls).toBe(2));
+    await waitFor(async () => expect((await readState(stub)).kind).toBe('starting'));
+    expect((await readState(stub)).createAttempt).toBe(2);
+    expect(peer.routeUpdatesFor(SESSION).some(update => update.state === 'failed')).toBe(false);
+  });
+
+  it('fails the route after the bounded storage-retry ladder is spent', async () => {
+    const provider = createFakeProvider();
+    const { stub, peer } = await setup(provider);
+    const start = Date.now();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(start);
+      let reads = 0;
+      await failRuntimeReleaseReads(stub, () => {
+        reads += 1;
+        return true;
+      });
+      await stub.prepare(prepareInput(SESSION));
+      const attemptId = (await readRouteRow(stub, SESSION))?.attempt_id;
+
+      // Four pauses, then the fifth preflight failure ends the episode at the
+      // last scheduled retry, 210 s after the first failure.
+      const pauses: number[] = [];
+      for (const retries of [1, 2, 3, 4] as const) {
+        const alarm = await waitForStoragePause(stub, retries);
+        pauses.push(alarm);
+        await waitForCreateIdle(stub);
+        vi.setSystemTime(alarm);
+        await runAlarm(stub);
+        expect(provider.createCalls).toBe(0);
+      }
+      // The pauses keep the ladder's 10, 20, 60 and 120 s spacing.
+      expect(pauses[0] - start).toBeGreaterThanOrEqual(10_000);
+      expect(pauses[0] - start).toBeLessThan(11_000);
+      expect(pauses.slice(1).map((at, index) => at - pauses[index])).toEqual([
+        20_000, 60_000, 120_000,
+      ]);
+
+      await waitFor(async () =>
+        expect(peer.routeUpdatesFor(SESSION)).toContainEqual({
+          state: 'failed',
+          attemptId,
+          reason: 'sandbox_create_failed',
+        })
+      );
+      const stopped = await readState(stub);
+      expect(stopped.kind).toBe('stopped');
+      expect(stopped.createStorageRetry).toBeNull();
+      expect(provider.createCalls).toBe(0);
+      // One release read per attempt: the first plus four retries.
+      expect(reads).toBe(5);
+      // The episode ends at the last scheduled retry, 210 s after the first
+      // failure. Polling advances the fake clock, so allow one poll interval.
+      const elapsed = Date.now() - start;
+      expect(elapsed).toBeGreaterThanOrEqual(210_000);
+      expect(elapsed).toBeLessThan(211_000);
+      expect(await readAlarm(stub)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('fails a missing runtime release at once instead of retrying it', async () => {
+    const provider = createFakeProvider();
+    const { stub } = await setup(provider);
+    let reads = 0;
+    await runInDurableObject(stub, instance => {
+      const target = instance.env as unknown as Record<string, unknown>;
+      target.RUNTIME_RELEASE_BUCKET = {
+        async head() {
+          reads += 1;
+          return null;
+        },
+      };
+    });
+    await stub.prepare(prepareInput(SESSION));
+
+    await waitFor(async () => {
+      const route = await readRouteRow(stub, SESSION);
+      expect(route).toMatchObject({ state: 'failed', reason: 'invalid_configuration' });
+    });
+    expect(provider.createCalls).toBe(0);
+    expect((await readState(stub)).createStorageRetry).toBeNull();
+    expect((await readState(stub)).kind).toBe('stopped');
+    // A permanent configuration failure is not retried at all.
+    expect(reads).toBe(1);
+  });
 
   it('sends every attachment its own workspace configuration', async () => {
     const provider = createFakeProvider();

@@ -9,6 +9,7 @@ import m0006 from './0006_third_silhouette.sql';
 import m0007 from './0007_workspace_artifacts.sql';
 import m0008 from './0008_sharp_dragon_man.sql';
 import m0009 from './0009_route_failure_subtype.sql';
+import m0010 from './0010_mute_doctor_doom.sql';
 
 export default {
   journal,
@@ -23,5 +24,6 @@ export default {
     m0007,
     m0008,
     m0009,
+    m0010,
   },
 };

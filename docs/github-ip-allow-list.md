@@ -128,9 +128,10 @@ There is no customer setting and no admin mutation for this enrollment. Only a K
 operator changes it. To enroll or remove an organization, change `GITHUB_EGRESS_ORG_IDS`
 and deploy the workloads.
 
-Set the `KILO_GITHUB_EGRESS_ORG_IDS` secret in the GitHub Actions `production` environment
-for `git-token-service` and `cloud-agent-next`. The Worker deployment workflow applies it as
-the `GITHUB_EGRESS_ORG_IDS` runtime variable for both Workers.
+For production, set `GITHUB_EGRESS_ORG_IDS` as a Text variable in Cloudflare for
+`git-token-service`, `cloud-agent-next`, `cloudflare-security-sync`, and
+`security-auto-analysis`. Wrangler sets the origin and retains dashboard variables
+omitted from its configuration. Set both variables in Vercel for the production web app.
 
 ## Troubleshooting
 

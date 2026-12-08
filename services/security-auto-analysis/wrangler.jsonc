@@ -3,6 +3,8 @@
   "name": "security-auto-analysis",
   "account_id": "e115e769bcdd4c3d66af59d3332cb394",
   "main": "src/index.ts",
+  // Preserve the GitHub egress organization list set in the Worker dashboard.
+  "keep_vars": true,
   "compatibility_date": "2026-02-26",
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": false,
@@ -37,6 +39,7 @@
   ],
   "vars": {
     "ENVIRONMENT": "production",
+    "GITHUB_EGRESS_ORIGIN": "https://ghe.kiloapps.io",
     "STS_ENVIRONMENT": "production",
     "STS_RESOURCE_ORIGIN": "https://security-auto-analysis.kilosessions.ai",
     "KILOCODE_BACKEND_BASE_URL": "https://api.kilo.ai",

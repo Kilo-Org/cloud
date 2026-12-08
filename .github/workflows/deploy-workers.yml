@@ -79,10 +79,6 @@ on:
       pinned_reason:
         description: Reason for the pinned deployment from worker-version-deploy.yml
         type: string
-    secrets:
-      KILO_GITHUB_EGRESS_ORG_IDS:
-        description: Pilot enrollment from the production environment
-        required: false
     outputs:
       matrix:
         value: ${{ jobs.detect-changes.outputs.matrix }}
@@ -623,13 +619,6 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
         run: node scripts/ci/preserve-kiloclaw-image.mjs
 
-      - name: Configure GitHub egress enrollment
-        if: inputs.target_environment == 'production' && (inputs.worker == 'services/git-token-service' || inputs.worker == 'services/cloud-agent-next')
-        env:
-          GITHUB_EGRESS_ORG_IDS: ${{ secrets.KILO_GITHUB_EGRESS_ORG_IDS }}
-          DEPLOY_WORKER: ${{ inputs.worker }}
-        run: node scripts/ci/configure-github-egress.mjs "$DEPLOY_WORKER"
-
       # The deployed version is a function of the uploaded script, the config
       # beside it and the routes, custom domains and cron triggers the deploy
       # applies, so a Worker that matches all three buys nothing from an upload:
@@ -911,13 +900,6 @@ jobs:
         env:
           STS_ENVIRONMENT: ${{ inputs.target_environment }}
         run: bash scripts/ci/sts-deploy-token.sh mint
-
-      - name: Configure GitHub egress enrollment
-        if: inputs.target_environment == 'production' && (matrix.worker == 'services/git-token-service' || matrix.worker == 'services/cloud-agent-next')
-        env:
-          GITHUB_EGRESS_ORG_IDS: ${{ secrets.KILO_GITHUB_EGRESS_ORG_IDS }}
-          DEPLOY_WORKER: ${{ matrix.worker }}
-        run: node scripts/ci/configure-github-egress.mjs "$DEPLOY_WORKER"
 
       # The deployed version is a function of the uploaded script, the config
       # beside it and the routes, custom domains and cron triggers the deploy
@@ -1453,12 +1435,6 @@ jobs:
         env:
           STS_ENVIRONMENT: ${{ inputs.target_environment }}
         run: bash scripts/ci/sts-deploy-token.sh mint
-
-      - name: Configure GitHub egress enrollment
-        if: inputs.target_environment == 'production'
-        env:
-          GITHUB_EGRESS_ORG_IDS: ${{ secrets.KILO_GITHUB_EGRESS_ORG_IDS }}
-        run: node scripts/ci/configure-github-egress.mjs services/cloud-agent-next
 
       # The deployed version is a function of the uploaded script, the config
       # beside it and the routes, custom domains and cron triggers the deploy

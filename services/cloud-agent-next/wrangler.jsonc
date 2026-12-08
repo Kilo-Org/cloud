@@ -7,6 +7,8 @@
   "name": "cloud-agent-next",
   "account_id": "e115e769bcdd4c3d66af59d3332cb394",
   "main": "src/index.ts",
+  // Preserve the GitHub egress organization list set in the Worker dashboard.
+  "keep_vars": true,
   "compatibility_date": "2026-10-01",
   "compatibility_flags": ["nodejs_compat", "enable_request_signal"],
   "preview_urls": false,
@@ -103,9 +105,9 @@
     // shared secret, and the Hono `/internal/*` routes take only STS in production and have no
     // selector here. src/internal-route-auth.ts and src/internal-service-auth.ts.
     "INTERNAL_CREDENTIAL_ACCEPT": "sts-only",
+    "GITHUB_EGRESS_ORIGIN": "https://ghe.kiloapps.io",
     // The one STS environment (`env` claim and issuer) service tokens must carry. The `/internal`
     // metadata document answers only while a guard above admits STS.
-    "GITHUB_EGRESS_ORIGIN": "https://ghe.kiloapps.io",
     "STS_ENVIRONMENT": "production",
     "CALLBACK_SENDER_AUTH_WEB": "sts",
     "CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST": "sts",

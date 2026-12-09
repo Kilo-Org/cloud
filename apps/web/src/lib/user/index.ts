@@ -3148,10 +3148,9 @@ export async function prepareUnlinkAccountCopy(
 }
 
 /**
- * Whether the account still holds the mirror version the delivery settled. Both rows are locked
- * for the rest of the delete transaction, so a concurrent authority writer serializes with the
- * check and the removal instead of moving the version between them. The user row is locked first,
- * the order every other authority writer takes.
+ * Whether the account still holds the mirror version the delivery settled. The caller locked the
+ * user row before this check, so the version row's lock completes the serialization: a concurrent
+ * authority writer cannot move the version between the check and the removal.
  */
 async function mirrorIsCurrent(
   tx: DrizzleTransaction,
@@ -3161,8 +3160,7 @@ async function mirrorIsCurrent(
   const [user] = await tx
     .select({ updatedAt: kilocode_users.updated_at })
     .from(kilocode_users)
-    .where(eq(kilocode_users.id, kiloUserId))
-    .for('update');
+    .where(eq(kilocode_users.id, kiloUserId));
   const [version] = await tx
     .select({ version: uts_web_authority_versions.source_version })
     .from(uts_web_authority_versions)
@@ -3323,6 +3321,13 @@ export async function unlinkAuthProviderFromUser(
       })) ?? [];
   } else if (webAuthorityEnabled() || provider === 'discord') {
     const outcome = await withWebAuthorityWriter(async tx => {
+      // Every unlink of one account takes this row first, fenced or not, so the mirror fence and
+      // the account-code lock can never be acquired in opposite orders by two concurrent unlinks.
+      await tx
+        .select({ id: kilocode_users.id })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, kiloUserId))
+        .for('update');
       // The removal applies to the mirror the delivery settled. A concurrent authority write
       // leaves that snapshot stale, so refuse instead of deleting against it.
       if (

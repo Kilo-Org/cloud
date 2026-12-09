@@ -138,16 +138,16 @@ export const POLICY_SETTING_VALUE_DEFAULTS = {
 } as const satisfies Partial<Record<AutoPolicySettingKey, PolicySettingValue>>;
 
 /**
- * Per-router default shrinkage strength (`k`) for pooling each pair's route
- * accuracy toward its all-route accuracy before ranking; 0 disables pooling.
- * Kept outside `POLICY_SETTING_KEYS` so `PolicySettingsStateSchema` stays
- * wire-compatible across worker-before-web deploys; overridable through
- * `policyOverrides.accuracyShrinkK`.
+ * Fixed per-router shrinkage strength (`k`) for pooling each pair's route
+ * accuracy toward its all-route accuracy before ranking, like
+ * `deciderRepetitions`. Kept outside `POLICY_SETTING_KEYS` so
+ * `PolicySettingsStateSchema` stays wire-compatible across worker-before-web
+ * deploys.
  */
-export const ACCURACY_SHRINK_K_DEFAULTS = {
+export const ACCURACY_SHRINK_K_DEFAULTS: Readonly<Record<AutoRouter, number>> = {
   efficient: 15,
   frontier: 30,
-} as const satisfies Record<AutoRouter, number>;
+};
 
 const VALUE = POLICY_SETTING_VALUE_SCHEMAS;
 
@@ -171,10 +171,9 @@ function autoSettingShape<T>(
 }
 
 /** Sparse admin overrides. A missing key (or an explicit null) means "no override". */
-export const PolicySettingOverridesSchema = z.object({
-  ...autoSettingShape(key => VALUE[key].nullable().optional()),
-  accuracyShrinkK: z.number().min(0).nullable().optional(),
-});
+export const PolicySettingOverridesSchema = z.object(
+  autoSettingShape(key => VALUE[key].nullable().optional())
+);
 export type PolicySettingOverrides = z.infer<typeof PolicySettingOverridesSchema>;
 
 function computedRecordSchema<T extends z.ZodType>(value: T) {
@@ -320,7 +319,7 @@ export function resolveEffectivePolicy(config: PolicySettingSource): PolicySetti
     classifierRepetitions: value('classifierRepetitions'),
     deciderRepetitions: value('deciderRepetitions'),
     classifierMaxP95LatencyMs: value('classifierMaxP95LatencyMs'),
-    accuracyShrinkK: overrides?.accuracyShrinkK ?? ACCURACY_SHRINK_K_DEFAULTS[config.router],
+    accuracyShrinkK: ACCURACY_SHRINK_K_DEFAULTS[config.router],
   } satisfies PolicySettingValues;
 }
 

@@ -78,14 +78,15 @@ export async function getBenchmarkConfig(
 export async function saveBenchmarkConfig(
   db: D1Database,
   config: BenchmarkConfig,
-  updatedBy: string | null,
-  options?: { preserveOmittedAccuracyShrinkK?: boolean }
+  updatedBy: string | null
 ): Promise<BenchmarkConfig> {
   const updatedAt = new Date().toISOString();
   const stamped: BenchmarkConfig = { ...config, updatedAt, updatedBy };
+  const existing = await getBenchmarkConfig(db, config.router);
+
   const deciderModelRows = toDeciderModelRows(config.deciderModels);
 
-  const committed = await replaceConfig(
+  await replaceConfig(
     db,
     {
       min_accuracy: config.minAccuracy,
@@ -100,17 +101,9 @@ export async function saveBenchmarkConfig(
     },
     config.classifierModels,
     deciderModelRows,
-    config.router,
-    options
+    config.router
   );
 
-  // Read committed overrides and server-owned `policyComputed` directly from
-  // the write batch's RETURNING row without a second post-commit read.
-  return {
-    ...stamped,
-    ...(committed
-      ? { policyOverrides: parseStoredPolicyOverrides(committed.policy_overrides) }
-      : {}),
-    policyComputed: committed ? parseStoredPolicyComputed(committed.policy_computed) : null,
-  };
+  // The computed map is server-owned: an admin save must not clear it.
+  return { ...stamped, policyComputed: existing?.policyComputed ?? null };
 }

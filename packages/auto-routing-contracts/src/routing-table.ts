@@ -164,9 +164,7 @@ export function linkedAvgCostUsd(
 export const RankedCandidateSchema = z
   .object({
     model: z.string().trim().min(1),
-    // Accuracy in [0, 1] for this taxonomy route that ranking, thresholds and
-    // sticky routing read: the measured route accuracy, or the pooled estimate
-    // when the table pools accuracy across routes (`accuracyShrinkK` > 0).
+    // Benchmark accuracy in [0, 1] for this taxonomy route.
     accuracy: z.number().min(0).max(1),
     cases: z.number().int().nonnegative().nullable().optional(),
     // Average observed OpenRouter cost per benchmark case, in USD credits.

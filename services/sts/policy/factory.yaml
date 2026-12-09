@@ -1,0 +1,10 @@
+# The factory edge + control Worker (Kilo-Org/factory) reads its production CSRF and review
+# signing keys over the `STS` SecretsBroker binding from /workloads/factory.
+workload: factory
+environments:
+  - production
+identity:
+  kind: worker-binding
+secrets:
+  - FACTORY_CSRF_KEY
+  - FACTORY_REVIEW_SIGNING_KEY

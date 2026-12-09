@@ -3,10 +3,8 @@ import { type NextRequest } from 'next/server';
 import { getTranscriptionProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
 import { debugSaveLog, debugSaveProxyRequest } from '@kilocode/web-shared/lib/debugUtils';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import {
-  countAndStoreTranscriptionUsage,
-  invalidRequestResponse,
-} from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+import { invalidRequestResponse } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
+import { countAndStoreTranscriptionUsage } from '@kilocode/web-shared/lib/ai-gateway/usage-accounting';
 import { providerPreferencesSchema } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import {

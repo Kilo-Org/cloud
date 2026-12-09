@@ -1,5 +1,5 @@
 import type { ProviderResponseTransforms } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
-import { getOutputHeaders } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+import { getOutputHeaders } from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
 import type {
   ChatCompletionChunk,
   OpenRouterUsage,

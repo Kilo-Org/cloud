@@ -68,14 +68,16 @@ import { isByokPrivateModelId } from '@kilocode/web-shared/lib/ai-gateway/byok-p
 import type { getEffectiveProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
 import { isDataCollectionExplicitlyDisallowed } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import {
+  paidModelAuthRequiredResponse,
+  temporarilyUnavailableResponse,
+} from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
+import {
   autoRoutingUnavailableResponse,
   customRouterErrorResponse,
   invalidAutoDecisionResponse,
   noFreeModelsAvailableResponse,
   organizationAutoConfigurationResponse,
-  paidModelAuthRequiredResponse,
-  temporarilyUnavailableResponse,
-} from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+} from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
 import { logMicrodollarUsage } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
 import type {
   AnswerRoutingUsage,

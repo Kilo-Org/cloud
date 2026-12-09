@@ -72,23 +72,6 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
 }));
 
 import {
-  captureProxyError,
-  countAndStoreFimUsage,
-  countAndStoreEmbeddingUsage,
-  countAndStoreTranscriptionUsage,
-  extractEmbeddingPromptInfo,
-  extractHeaderAndLimitLength,
-  extractReasoningSetting,
-  extractInferenceRegion,
-  getOrganizationProviderPrivacy,
-  getOutputHeaders,
-  lastUserPromptText,
-  makeErrorReadable,
-  parseEmbeddingUsageFromResponse,
-  parseTranscriptionUsageFromResponse,
-  requestedLogprobs,
-  requestedSamples,
-  accountFreeModelLimitResponse,
   claudeBillingReconnectResponse,
   claudeBillingUnavailableResponse,
   byokKiloCreditsFallbackRefusedResponse,
@@ -96,7 +79,28 @@ import {
   chatGptReconnectResponse,
   credentialUnreadableResponse,
   kiloCreditsFallbackHint,
-} from './llm-proxy-helpers';
+} from './byok-error-responses';
+import { accountFreeModelLimitResponse } from './access-limit-responses';
+import { makeErrorReadable } from './upstream-error-rewrite';
+import { getOutputHeaders } from './upstream-response-headers';
+import {
+  countAndStoreFimUsage,
+  countAndStoreEmbeddingUsage,
+  countAndStoreTranscriptionUsage,
+  parseEmbeddingUsageFromResponse,
+  parseTranscriptionUsageFromResponse,
+} from './usage-accounting';
+import { captureProxyError } from './proxy-error-capture';
+import { extractHeaderAndLimitLength } from './request-headers';
+import {
+  extractEmbeddingPromptInfo,
+  extractReasoningSetting,
+  extractInferenceRegion,
+  lastUserPromptText,
+  requestedLogprobs,
+  requestedSamples,
+} from './request-body-signals';
+import { getOrganizationProviderPrivacy } from './provider-privacy';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import type { ByokUnservableReason } from './providers/routing-decision';
 import { createControlledClock } from '@kilocode/web-shared/tests/helpers/timed-body.helper';

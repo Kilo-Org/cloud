@@ -11,14 +11,16 @@ import {
   type providerPrivacySchema,
 } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
 import {
-  extractHeaderAndLimitLength,
-  extractParentSessionId,
   invalidRequestResponse,
   malformedJsonResponse,
-  modelDoesNotExistResponse,
   providerOptionsNotSupportedResponse,
   storeAndPreviousResponseIdIsNotSupported,
-} from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+} from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
+import { modelDoesNotExistResponse } from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
+import {
+  extractHeaderAndLimitLength,
+  extractParentSessionId,
+} from '@kilocode/web-shared/lib/ai-gateway/request-headers';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 
 export type LlmProxyPath = '/chat/completions' | '/responses' | '/messages';

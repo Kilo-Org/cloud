@@ -81,7 +81,7 @@ import {
   publicCustomLlmDefinition,
 } from '@kilocode/web-shared/tests/helpers/custom-llm.helper';
 import { isCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
-import { extractReasoningSetting } from './llm-proxy-helpers';
+import { extractReasoningSetting } from './request-body-signals';
 import { fetchGeneration } from './providers/upstream-request';
 import {
   createUserOpenRouterProvider,

@@ -67,11 +67,9 @@ import {
   resolveOpenRouterModelAlias,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { emitApiMetricsForResponse } from '@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server';
-import {
-  accountForMicrodollarUsage,
-  INVALID_TOKEN_CODE,
-  RESOLVED_MODEL_HEADER,
-} from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+import { INVALID_TOKEN_CODE } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
+import { RESOLVED_MODEL_HEADER } from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
+import { accountForMicrodollarUsage } from '@kilocode/web-shared/lib/ai-gateway/usage-accounting';
 import {
   ReasoningDetailsTransform,
   type Provider,
@@ -402,7 +400,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server', () => (
 jest.mock('@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse', () => {
   const actual = jest.requireActual('@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse');
   const { wrapInSafeNextResponse } = jest.requireActual(
-    '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers'
+    '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers'
   );
   return {
     ...actual,
@@ -461,11 +459,17 @@ jest.mock('@kilocode/web-shared/lib/redis', () => {
     getDeferredRedisClient: async () => client,
   };
 });
-jest.mock('@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers', () => {
-  const actual = jest.requireActual('@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers');
+jest.mock('@kilocode/web-shared/lib/ai-gateway/usage-accounting', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/lib/ai-gateway/usage-accounting');
   return {
     ...actual,
     accountForMicrodollarUsage: jest.fn(),
+  };
+});
+jest.mock('@kilocode/web-shared/lib/ai-gateway/proxy-error-capture', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/lib/ai-gateway/proxy-error-capture');
+  return {
+    ...actual,
     captureProxyError: jest.fn(),
   };
 });
@@ -10084,7 +10088,7 @@ describe('Enkrypt output guardrail', () => {
     let enkryptCallsAtRewrite: number | undefined;
     const { wrapInSafeNextResponse } = jest.requireActual<{
       wrapInSafeNextResponse: (response: Response) => NextResponse;
-    }>('@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers');
+    }>('@kilocode/web-shared/lib/ai-gateway/upstream-response-headers');
     mockedRewriteModelResponse.mockImplementationOnce(async ({ response }) => {
       enkryptCallsAtRewrite = fetchSpy.mock.calls.length;
       return wrapInSafeNextResponse(response);

@@ -5,25 +5,20 @@ import {
   EnkryptInputDetectorsSchema,
   EnkryptInputDetectorsUpdateSchema,
   EnkryptOutputDetectorsSchema,
-  EnkryptOutputDetectorsUpdateSchema,
   type EnkryptDetectorId,
   type EnkryptInputDetectors,
-  type EnkryptOutputDetectors,
   type EnkryptPolicyRule,
 } from '@kilocode/db/schema-types';
 import {
   blockingEnkryptDetectorIds,
-  blockingEnkryptOutputDetectorIds,
   buildEnkryptDetectRequestDetectors,
   createEmptyEnkryptOutputDetectors,
-  createKiloDefaultEnkryptInputDetectors,
+  createDefaultEnkryptInputDetectors,
   enabledEnkryptDetectorIds,
-  enabledEnkryptOutputDetectorIds,
   ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS,
   ENKRYPT_DETECTOR_TYPES,
   ENKRYPT_SUMMARY_DETECTORS,
   enforcedEnkryptInputDetectors,
-  enkryptOutputDetectorsAsInputDetectors,
   storableEnkryptInputDetectors,
 } from './detectors';
 
@@ -65,8 +60,8 @@ function issueMessages(input: unknown, schema: z.ZodType = EnkryptInputDetectors
 }
 
 describe('EnkryptInputDetectorsSchema', () => {
-  it('accepts Kilo Default and a configuration with every detector enabled', () => {
-    expect(issueMessages(createKiloDefaultEnkryptInputDetectors())).toEqual([]);
+  it('accepts the defaults and a configuration with every detector enabled', () => {
+    expect(issueMessages(createDefaultEnkryptInputDetectors())).toEqual([]);
     expect(issueMessages(allEnabled())).toEqual([]);
   });
 
@@ -168,7 +163,7 @@ describe('EnkryptInputDetectorsSchema', () => {
   });
 
   it('ignores missing settings on disabled detectors', () => {
-    const detectors = createKiloDefaultEnkryptInputDetectors();
+    const detectors = createDefaultEnkryptInputDetectors();
     detectors.pii = { enabled: false, action: 'log', entities: [] };
     expect(issueMessages(detectors)).toEqual([]);
   });
@@ -223,35 +218,37 @@ describe('EnkryptInputDetectorsSchema', () => {
   });
 });
 
-describe('policy rule cap', () => {
-  const rules = (count: number) =>
-    Array.from({ length: count }, (_, index) => ({ ...rule, id: `rule-${index}` }));
-  const ruleIssue = { path: 'policy_violation.rules', message: 'Add up to 5 rules.' };
-
-  it('caps saved input and output policies at five rules', () => {
-    const input = allEnabled();
-    input.policy_violation.rules = rules(5);
-    expect(issueMessages(input, EnkryptInputDetectorsUpdateSchema)).toEqual([]);
-    input.policy_violation.rules = rules(6);
-    expect(issueMessages(input, EnkryptInputDetectorsUpdateSchema)).toEqual([ruleIssue]);
-
-    const output = allOutputEnabled();
-    output.policy_violation.rules = rules(5);
-    expect(issueMessages(output, EnkryptOutputDetectorsUpdateSchema)).toEqual([]);
-    output.policy_violation.rules = rules(6);
-    expect(issueMessages(output, EnkryptOutputDetectorsUpdateSchema)).toEqual([ruleIssue]);
+describe('EnkryptInputDetectorsUpdateSchema', () => {
+  it('accepts personal data and credentials as PII entities', () => {
+    const detectors = allEnabled();
+    detectors.pii.entities = ['pii', 'secrets'];
+    expect(issueMessages(detectors, EnkryptInputDetectorsUpdateSchema)).toEqual([]);
   });
 
-  it('keeps reading policies saved with more rules before the cap, so they stay enforced', () => {
+  it('rejects PII entities admins cannot select', () => {
+    const detectors = allEnabled();
+    detectors.pii.entities = ['secrets', 'ip_address', 'url'];
+    expect(issueMessages(detectors, EnkryptInputDetectorsUpdateSchema)).toEqual([
+      { path: 'pii.entities.1', message: 'Select personal data, credentials, or both.' },
+      { path: 'pii.entities.2', message: 'Select personal data, credentials, or both.' },
+    ]);
+  });
+
+  it('keeps reading saved detectors with entities that are no longer offered', () => {
+    expect(issueMessages(allEnabled())).toEqual([]);
+  });
+
+  it('keeps reading policies saved with up to the saved rule limit', () => {
+    const rules = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({ ...rule, id: `rule-${index}` }));
     const input = allEnabled();
     input.policy_violation.rules = rules(50);
     expect(issueMessages(input)).toEqual([]);
     input.policy_violation.rules = rules(51);
-    expect(issueMessages(input)).toContainEqual(ruleIssue);
-
-    const output = allOutputEnabled();
-    output.policy_violation.rules = rules(50);
-    expect(issueMessages(output, EnkryptOutputDetectorsSchema)).toEqual([]);
+    expect(issueMessages(input)).toContainEqual({
+      path: 'policy_violation.rules',
+      message: 'Add up to 5 rules.',
+    });
   });
 });
 
@@ -260,19 +257,45 @@ describe('enforcedEnkryptInputDetectors', () => {
     const detectors = allEnabled();
     const enforced = enforcedEnkryptInputDetectors(detectors);
 
-    expect(enabledEnkryptDetectorIds(enforced)).toEqual(['injection_attack', 'policy_violation']);
-    expect(enforced.policy_violation).toBe(detectors.policy_violation);
+    expect(enabledEnkryptDetectorIds(enforced)).toEqual(['injection_attack', 'pii']);
+    expect(enforced.injection_attack).toBe(detectors.injection_attack);
     const configurable: readonly EnkryptDetectorId[] = ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS;
     for (const id of ENKRYPT_DETECTOR_IDS.filter(id => !configurable.includes(id))) {
-      expect(enforced[id]).toEqual(createKiloDefaultEnkryptInputDetectors()[id]);
+      expect(enforced[id]).toEqual(createDefaultEnkryptInputDetectors()[id]);
       expect(enforced[id].enabled).toBe(false);
     }
+  });
+
+  it('never enforces a saved policy violation detector', () => {
+    const detectors = createDefaultEnkryptInputDetectors();
+    detectors.policy_violation = allEnabled().policy_violation;
+    const enforced = enforcedEnkryptInputDetectors(detectors);
+
+    expect(enforced.policy_violation.enabled).toBe(false);
+    expect(buildEnkryptDetectRequestDetectors(enforced)).not.toHaveProperty('policy_violation');
+  });
+
+  it('keeps the saved PII action and only the entities admins can select', () => {
+    const detectors = allEnabled();
+    detectors.pii = { enabled: true, action: 'log', entities: ['ip_address', 'secrets', 'url'] };
+    const enforced = enforcedEnkryptInputDetectors(detectors);
+
+    expect(enforced.pii).toEqual({ enabled: true, action: 'log', entities: ['secrets'] });
+  });
+
+  it('turns PII detection off when no selectable entity is saved', () => {
+    const detectors = allEnabled();
+    detectors.pii = { enabled: true, action: 'block', entities: ['ip_address', 'url'] };
+    const enforced = enforcedEnkryptInputDetectors(detectors);
+
+    expect(enforced.pii).toEqual({ enabled: false, action: 'block', entities: [] });
+    expect(enabledEnkryptDetectorIds(enforced)).toEqual(['injection_attack']);
   });
 
   it('scans nothing when the saved configurable detectors are off', () => {
     const detectors = allEnabled();
     detectors.injection_attack.enabled = false;
-    detectors.policy_violation.enabled = false;
+    detectors.pii.enabled = false;
     const enforced = enforcedEnkryptInputDetectors(detectors);
 
     expect(buildEnkryptDetectRequestDetectors(enforced)).toEqual({});
@@ -282,8 +305,8 @@ describe('enforcedEnkryptInputDetectors', () => {
 
 describe('default detector objects', () => {
   it('gives the input detectors a fresh object per call, so one caller cannot change the next', () => {
-    const expected = structuredClone(createKiloDefaultEnkryptInputDetectors());
-    const detectors = createKiloDefaultEnkryptInputDetectors();
+    const expected = structuredClone(createDefaultEnkryptInputDetectors());
+    const detectors = createDefaultEnkryptInputDetectors();
     detectors.injection_attack.action = 'block';
     detectors.pii.enabled = true;
     detectors.pii.entities.push('url');
@@ -291,10 +314,10 @@ describe('default detector objects', () => {
     detectors.topic_detector.topic.push('weapons');
     detectors.policy_violation.rules.push(rule);
 
-    expect(createKiloDefaultEnkryptInputDetectors()).toEqual(expected);
+    expect(createDefaultEnkryptInputDetectors()).toEqual(expected);
   });
 
-  it('gives the output detectors a fresh object per call too', () => {
+  it('gives the unused output detectors a fresh object per call too', () => {
     const expected = structuredClone(createEmptyEnkryptOutputDetectors());
     const detectors = createEmptyEnkryptOutputDetectors();
     detectors.nsfw.action = 'log';
@@ -319,58 +342,85 @@ describe('detector metadata', () => {
 
 describe('blockingEnkryptDetectorIds', () => {
   it('blocks only on enabled configurable detectors set to block', () => {
-    expect(blockingEnkryptDetectorIds(allEnabled())).toEqual([
-      'injection_attack',
-      'policy_violation',
-    ]);
+    expect(blockingEnkryptDetectorIds(allEnabled())).toEqual(['injection_attack', 'pii']);
   });
 
-  it('logs prompt injection without blocking for Kilo Default', () => {
-    const detectors = createKiloDefaultEnkryptInputDetectors();
+  it('logs prompt injection without blocking for the defaults, with PII detection off', () => {
+    const detectors = createDefaultEnkryptInputDetectors();
 
+    expect(detectors.pii.enabled).toBe(false);
+    expect(detectors.pii.entities).toEqual(['pii', 'secrets']);
     expect(enabledEnkryptDetectorIds(detectors)).toEqual(['injection_attack']);
     expect(blockingEnkryptDetectorIds(detectors)).toEqual([]);
   });
 
   it('only logs configurable detectors set to log only', () => {
-    const detectors = createKiloDefaultEnkryptInputDetectors();
-    detectors.policy_violation = { ...allEnabled().policy_violation, action: 'log' };
+    const detectors = createDefaultEnkryptInputDetectors();
+    detectors.pii = { enabled: true, action: 'log', entities: ['pii', 'secrets'] };
 
-    expect(enabledEnkryptDetectorIds(detectors)).toEqual(['injection_attack', 'policy_violation']);
+    expect(enabledEnkryptDetectorIds(detectors)).toEqual(['injection_attack', 'pii']);
+    expect(blockingEnkryptDetectorIds(detectors)).toEqual([]);
+  });
+
+  it('never blocks on detectors that are not configurable', () => {
+    const detectors = allEnabled();
+    detectors.injection_attack.action = 'log';
+    detectors.pii.action = 'log';
+
     expect(blockingEnkryptDetectorIds(detectors)).toEqual([]);
   });
 });
 
+/** The detectors as `storableEnkryptInputDetectors` saves and the schema reads them back. */
+function asSaved(detectors: EnkryptInputDetectors): EnkryptInputDetectors {
+  return {
+    ...detectors,
+    pii: {
+      ...detectors.pii,
+      entities: detectors.pii.entities.filter(entity => entity === 'pii' || entity === 'secrets'),
+    },
+    policy_violation: { ...detectors.policy_violation, enabled: false },
+  };
+}
+
 describe('storableEnkryptInputDetectors', () => {
-  it('saves blocking configurable detectors in the shape read before the action existed', () => {
+  it('saves blocking prompt injection in the shape read before the action existed', () => {
     const detectors = allEnabled();
     const stored = storableEnkryptInputDetectors(detectors);
 
     expect(stored.injection_attack).toEqual({ enabled: true });
-    expect(stored.policy_violation).not.toHaveProperty('action');
+    expect(stored.pii).toEqual({ ...detectors.pii, entities: ['pii', 'secrets'] });
     expect(stored.toxicity).toEqual(detectors.toxicity);
-    expect(EnkryptInputDetectorsSchema.parse(stored)).toEqual(detectors);
+    expect(EnkryptInputDetectorsSchema.parse(stored)).toEqual(asSaved(detectors));
   });
 
-  it('saves log only configurable detectors with their action', () => {
+  it('saves policy violation off, since its support was removed', () => {
+    const detectors = allEnabled();
+    expect(detectors.policy_violation.enabled).toBe(true);
+
+    expect(storableEnkryptInputDetectors(detectors).policy_violation).toEqual({
+      ...detectors.policy_violation,
+      enabled: false,
+    });
+  });
+
+  it('saves log only prompt injection and PII detection with their action', () => {
     const detectors = allEnabled();
     detectors.injection_attack.action = 'log';
-    detectors.policy_violation.action = 'log';
+    detectors.pii.action = 'log';
     const stored = storableEnkryptInputDetectors(detectors);
 
     expect(stored.injection_attack).toEqual({ enabled: true, action: 'log' });
-    expect(stored.policy_violation).toHaveProperty('action', 'log');
-    expect(EnkryptInputDetectorsSchema.parse(stored)).toEqual(detectors);
+    expect(stored.pii).toHaveProperty('action', 'log');
+    expect(EnkryptInputDetectorsSchema.parse(stored)).toEqual(asSaved(detectors));
   });
 
-  it('drops the log only action from a detector turned off', () => {
+  it('drops the log only action from prompt injection turned off', () => {
     const detectors = allEnabled();
     detectors.injection_attack = { enabled: false, action: 'log' };
-    detectors.policy_violation = { ...detectors.policy_violation, enabled: false, action: 'log' };
     const stored = storableEnkryptInputDetectors(detectors);
 
     expect(stored.injection_attack).toEqual({ enabled: false });
-    expect(stored.policy_violation).not.toHaveProperty('action');
     expect(EnkryptInputDetectorsSchema.parse(stored).injection_attack).toEqual({
       enabled: false,
       action: 'block',
@@ -379,8 +429,8 @@ describe('storableEnkryptInputDetectors', () => {
 });
 
 describe('buildEnkryptDetectRequestDetectors', () => {
-  it('sends only prompt injection for Kilo Default', () => {
-    expect(buildEnkryptDetectRequestDetectors(createKiloDefaultEnkryptInputDetectors())).toEqual({
+  it('sends only prompt injection for the defaults', () => {
+    expect(buildEnkryptDetectRequestDetectors(createDefaultEnkryptInputDetectors())).toEqual({
       injection_attack: { enabled: true, need_explanation: false },
     });
   });
@@ -404,7 +454,7 @@ describe('buildEnkryptDetectRequestDetectors', () => {
   });
 
   it('sends policy text when that format is selected and omits empty rule names', () => {
-    const detectors = createKiloDefaultEnkryptInputDetectors();
+    const detectors = createDefaultEnkryptInputDetectors();
     detectors.policy_violation = {
       enabled: true,
       action: 'block',
@@ -438,7 +488,7 @@ describe('buildEnkryptDetectRequestDetectors', () => {
   });
 
   it('omits disabled detectors', () => {
-    const detectors = createKiloDefaultEnkryptInputDetectors();
+    const detectors = createDefaultEnkryptInputDetectors();
     detectors.injection_attack.enabled = false;
     detectors.pii.enabled = false;
     detectors.nsfw.enabled = false;
@@ -446,98 +496,11 @@ describe('buildEnkryptDetectRequestDetectors', () => {
   });
 });
 
-function allOutputEnabled(): EnkryptOutputDetectors {
-  return {
-    pii: { enabled: true, action: 'block', entities: ['pii', 'secrets'] },
-    keyword_detector: { enabled: true, action: 'log', banned_keywords: ['Project Phoenix'] },
-    topic_detector: { enabled: true, action: 'block', topic: ['weapons'] },
-    policy_violation: {
-      enabled: true,
-      action: 'log',
-      format: 'policy_text',
-      policy_text: 'Do not share customer data.',
-      rules: [rule],
-    },
-    toxicity: { enabled: true, action: 'block' },
-    nsfw: { enabled: true, action: 'log' },
-    bias: { enabled: true, action: 'block' },
-  };
-}
-
 describe('createEmptyEnkryptOutputDetectors', () => {
   it('is a valid configuration with no detector enabled', () => {
     const detectors = createEmptyEnkryptOutputDetectors();
 
     expect(EnkryptOutputDetectorsSchema.safeParse(detectors).success).toBe(true);
-    expect(enabledEnkryptOutputDetectorIds(detectors)).toEqual([]);
-    expect(blockingEnkryptOutputDetectorIds(detectors)).toEqual([]);
-  });
-
-  it('accepts every output detector enabled', () => {
-    expect(EnkryptOutputDetectorsSchema.safeParse(allOutputEnabled()).success).toBe(true);
-  });
-});
-
-describe('enabledEnkryptOutputDetectorIds', () => {
-  it('lists enabled output detectors in detector order', () => {
-    const detectors = allOutputEnabled();
-    detectors.keyword_detector.enabled = false;
-    detectors.nsfw.enabled = false;
-
-    expect(enabledEnkryptOutputDetectorIds(detectors)).toEqual([
-      'pii',
-      'topic_detector',
-      'policy_violation',
-      'toxicity',
-      'bias',
-    ]);
-  });
-});
-
-describe('blockingEnkryptOutputDetectorIds', () => {
-  it('blocks only on enabled detectors set to block', () => {
-    const detectors = allOutputEnabled();
-    detectors.bias.enabled = false;
-
-    expect(blockingEnkryptOutputDetectorIds(detectors)).toEqual([
-      'pii',
-      'topic_detector',
-      'toxicity',
-    ]);
-  });
-});
-
-describe('enkryptOutputDetectorsAsInputDetectors', () => {
-  it('keeps each output detector setting and disables prompt-only detectors', () => {
-    const detectors = allOutputEnabled();
-    const input = enkryptOutputDetectorsAsInputDetectors(detectors);
-
-    expect(EnkryptInputDetectorsSchema.safeParse(input).success).toBe(true);
-    expect(input).toEqual({
-      injection_attack: { enabled: false, action: 'block' },
-      pii: detectors.pii,
-      keyword_detector: detectors.keyword_detector,
-      topic_detector: { enabled: true, topic: ['weapons'] },
-      policy_violation: {
-        enabled: true,
-        action: 'log',
-        format: 'policy_text',
-        policy_text: 'Do not share customer data.',
-        rules: [rule],
-      },
-      toxicity: { enabled: true },
-      nsfw: { enabled: true },
-      bias: detectors.bias,
-      sponge_attack: { enabled: false },
-    });
-    expect(enabledEnkryptDetectorIds(input)).toEqual(enabledEnkryptOutputDetectorIds(detectors));
-  });
-
-  it('keeps disabled output detectors disabled', () => {
-    expect(
-      enabledEnkryptDetectorIds(
-        enkryptOutputDetectorsAsInputDetectors(createEmptyEnkryptOutputDetectors())
-      )
-    ).toEqual([]);
+    expect(Object.values(detectors).some(detector => detector.enabled)).toBe(false);
   });
 });

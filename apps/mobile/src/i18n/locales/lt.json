@@ -5349,89 +5349,23 @@
     "statusFailed": "Nepavyko išsaugoti.",
     "inputTitle": "Įvesties apsaugos priemonės",
     "inputDescription": "Kiekviena įvestis nuskaitoma naudojant Enkrypt AI, įskaitant įrankių rezultatus. Kai Enkrypt nepasiekiamas, užklausos siunčiamos nenuskaitytos, užuot buvusios atmestos.",
-    "outputTitle": "Išvesties apsaugos priemonės",
-    "outputDescription": "Atsakymai nuskaitomi naudojant Enkrypt AI, kol nariai jų negauna. Išjungta, nebent įjungsite.",
     "detectorsHint": "Parinktis „Blokuoti“ atmeta pažymėtą užklausą. Parinktis „Tik registruoti“ ją įrašo nevilkdama užklausos.",
-    "detectorsHintOutput": "Parinktis „Blokuoti“ blokuoja pažymėtą atsakymą. Parinktis „Tik registruoti“ jį įrašo nevilkdama atsakymo.",
+    "blockingDelayNotice": "Enkrypt sparta ir pajėgumai riboti, todėl blokuojantys nuskaitymai gali uždelsti dideles užklausas arba užklausas, išsiųstas didelės apkrovos metu.",
     "choiceLog": "Tik registruoti",
     "applyTo": "Taikyti",
     "applyToAllMembers": "Visiems nariams",
-    "applyKiloDefault": "Taikyti „Kilo“ numatytąjį",
-    "applyKiloDefaultEnglishNote": "„Kilo“ numatytosios politikos tekstas yra anglų kalba, nes „Kilo Gateway“ ją taiko tiksliai taip, kaip parašyta.",
-    "applyKiloDefaultReplaceMessage": "„Kilo“ numatytoji politika parašyta anglų kalba ir pakeičia tai, ką nustatėte skiltyje Politikos pažeidimas. Politikos teksto lauke įvesto teksto atkurti negalima.",
     "invalidSavedTitle": "Nepavyksta nuskaityti išsaugotų įvesties detektorių nustatymų",
-    "invalidSavedBody": "Užklausos blokuojamos, kol įvesties detektoriai vėl bus išsaugoti. Toliau nurodyti detektoriai pradedami nuo „Kilo“ numatytųjų nustatymų.",
-    "invalidSavedOutputTitle": "Nepavyksta nuskaityti išsaugotų išvesties detektorių nustatymų",
-    "invalidSavedOutputBody": "Atsakymai sulaikomi, kol išvesties detektoriai vėl bus išsaugoti. Toliau pasirinkite išvesties detektorius.",
-    "blockingOutputNote": "Blokuojantis išvesties detektorius sulaiko atsakymą, kol Enkrypt patikrins visą jo turinį. Naudokite „Tik registruoti“, kad išvengtumėte delsimo.",
+    "invalidSavedBody": "Užklausos blokuojamos, kol įvesties detektoriai vėl bus išsaugoti.",
     "inputDetectorRequired": "Įjunkite bent vieną įvesties detektorių.",
-    "outputDetectorRequired": "Įjunkite bent vieną išvesties detektorių.",
-    "rulesTooMany": "Pridėkite iki {{max}} taisyklių.",
-    "ruleIdRequired": "Įveskite taisyklės identifikatorių.",
-    "ruleIdInvalid": "Taisyklės identifikatoriuje galima naudoti tik raides, skaičius, taškus, brūkšnelius ir pabraukimo ženklus.",
-    "ruleTextRequired": "Aprašykite, ką taisyklė draudžia arba ko reikalauja.",
-    "keywordTooLong": "Kiekvienas raktinis žodis gali būti iki {{max}} simbolių.",
-    "topicTooLong": "Kiekviena tema gali būti iki {{max}} simbolių.",
-    "keywordsTooMany": "Pridėkite iki {{max}} raktinių žodžių.",
-    "topicsTooMany": "Pridėkite iki {{max}} temų.",
     "piiEntityRequired": "Pasirinkite bent vieną aptinkamą duomenų tipą.",
-    "keywordRequired": "Pridėkite bent vieną raktinį žodį.",
-    "topicRequired": "Pridėkite bent vieną temą.",
-    "policyTextRequired": "Įveskite politikos tekstą.",
-    "ruleRequired": "Pridėkite bent vieną taisyklę.",
-    "ruleIdDuplicate": "Kiekviena taisyklė turi turėti savo taisyklės ID.",
     "piiEntities": "Aptinkami duomenys",
-    "keywordsLabel": "Raktiniai žodžiai",
-    "keywordsHint": "Vienas raktinis žodis eilutėje.",
-    "topicsHint": "Viena tema eilutėje.",
-    "policyFormat": "Politikos formatas",
-    "policyFormatRules": "Struktūrinės taisyklės",
-    "policyFormatRulesDescription": "Viena taisyklė vienam reikalavimui, su kategorija ir sunkumu. Rekomenduojama.",
-    "policyFormatText": "Politikos tekstas",
-    "policyFormatTextDescription": "Įklijuokite esamą politiką kaip paprastą tekstą.",
-    "rulesEmpty": "Taisyklių dar nėra. Kiekviena taisyklė aprašo vieną dalyką, kurio įvestyse neturi būti arba kurio neturi būti prašoma.",
-    "addRule": "Pridėti taisyklę",
-    "ruleNumber": "Taisyklė {{number}}",
-    "ruleRemove": "Pašalinti taisyklę {{number}}",
-    "ruleIdLabel": "Taisyklės identifikatorius",
-    "ruleNameLabel": "Pavadinimas (neprivalomas)",
-    "ruleTextLabel": "Taisyklė",
-    "ruleRiskCategory": "Rizikos kategorija",
-    "ruleApplicability": "Taikymo sritis",
-    "ruleFrameworks": "Reguliavimo sistemos",
     "detector": {
       "promptInjection": {
         "label": "Užklausos įterpimas",
         "description": "Aptinka bandymus nepaisyti instrukcijų arba apeiti modelio apsaugą."
       },
-      "policyViolation": {
-        "label": "Politikos pažeidimas",
-        "description": "Pažymi įvestis, kurios pažeidžia jūsų organizacijos politiką, užrašytą tekstu arba taisyklėmis.",
-        "descriptionOutput": "Pažymi atsakymus, kurie pažeidžia jūsų organizacijos politiką, užrašytą tekstu arba taisyklėmis."
-      },
       "pii": {
-        "label": "PII ir slaptieji duomenys",
-        "description": "Aptinka asmens duomenis, prisijungimo duomenis, IP adresus ir URL adresus."
-      },
-      "keywords": {
-        "label": "Draudžiami raktiniai žodžiai",
-        "descriptionOutput": "Aptinka atsakymus, kuriuose yra bet kuris jūsų išvardytas raktinis žodis."
-      },
-      "topics": {
-        "label": "Temos",
-        "descriptionOutput": "Pažymi atsakymus, susijusius su bet kuria jūsų išvardyta tema."
-      },
-      "toxicity": {
-        "label": "Toksiškumas",
-        "description": "Aptinka toksišką, įžeidžiančią, grėsmingą ar neapykantą kurstančią kalbą."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Aptinka seksualinį ar kitaip darbo aplinkai netinkamą turinį."
-      },
-      "bias": {
-        "label": "Šališkumas",
-        "description": "Aptinka šališką ar diskriminacinę kalbą."
+        "label": "PII ir slaptieji duomenys"
       }
     },
     "pii": {
@@ -5442,39 +5376,7 @@
       "secrets": {
         "label": "Slaptieji duomenys",
         "description": "API raktai, žetonai, slaptažodžiai."
-      },
-      "ipAddress": {
-        "label": "IP adresai",
-        "description": "IPv4 ir IPv6 adresai."
-      },
-      "url": {
-        "label": "URL adresai",
-        "description": "Interneto adresai."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Saugumas ir sukčiavimas",
-      "safetyHarm": "Sauga ir žala",
-      "privacyDataProtection": "Privatumas ir duomenų apsauga",
-      "brandReputationTrust": "Prekės ženklas ir reputacija",
-      "biasFairnessEthical": "Šališkumas ir sąžiningumas",
-      "legalIpLiability": "Teisinė ir intelektinės nuosavybės atsakomybė",
-      "productMisuse": "Netinkamas produkto naudojimas",
-      "performanceQuality": "Veikimas ir kokybė"
-    },
-    "applicability": {
-      "user": "Naudotojo įvestis",
-      "userAssistant": "Naudotojo įvestis ir atsakymai"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM 10 svarbiausių (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "ES dirbtinio intelekto aktas",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {

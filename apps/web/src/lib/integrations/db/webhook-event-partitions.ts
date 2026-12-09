@@ -19,6 +19,7 @@ type PartitionDb = PartitionExecutor & {
   transaction<T>(run: (tx: PartitionExecutor) => Promise<T>): Promise<T>;
 };
 
+/** Matches the webhook events R2 bucket's lifecycle rule; change both together. */
 export const WEBHOOK_EVENTS_RETENTION_DAYS = 60;
 export const PARTITION_DAYS_AHEAD = 7;
 export const SIGNATURE_PRUNE_BATCH_SIZE = 5_000;

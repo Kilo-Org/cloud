@@ -18,6 +18,7 @@ import {
   getStripePriceIdForKiloPass,
 } from '@kilocode/web-shared/lib/kilo-pass/stripe-price-ids.server';
 import { isSeatLineItem } from '@kilocode/web-shared/lib/organizations/stripe-seat-line-items';
+import { getOrganizationPaymentTrustMetadata } from '@/lib/organizations/organization-billing';
 import {
   handleKiloPassInvoiceCreated,
   SERVICE_FEE_FAILURE_APPLICATION,
@@ -1177,6 +1178,9 @@ export async function createOrganizationKiloPassCheckout(input: {
   const cadence = intervalToCadence(seatItem.price.recurring?.interval);
   const paidSeats = seatItem.quantity ?? 0;
   const period = periodForItem(seatItem);
+  // Read before any durable side effect: a failed read must not leave a staged fee item or an
+  // agreement that blocks the retry.
+  const trustMetadata = await getOrganizationPaymentTrustMetadata(input.organizationId);
 
   // Persist agreement and allocation intent before Stripe changes the subscription.
   const pending = await createPendingAgreement({
@@ -1244,6 +1248,7 @@ export async function createOrganizationKiloPassCheckout(input: {
         tier: input.tier,
         cadence,
         paid_credit_policy: getPaidCreditTerms('pass'),
+        ...trustMetadata,
       },
       expand: ['latest_invoice.confirmation_secret', 'latest_invoice.lines'],
     });

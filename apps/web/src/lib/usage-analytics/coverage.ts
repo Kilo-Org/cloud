@@ -81,6 +81,46 @@ export async function getUsageCoverage({
   return coverage;
 }
 
+/**
+ * The unbroken run of hours recorded in `auto_routing_usage_hourly_hours`,
+ * under the same rules as general usage coverage. Read fresh, without the
+ * general coverage cache. Label/identity availability for an org is a
+ * separate measure.
+ */
+export async function getRoutingUsageCoverage(): Promise<UsageCoverage | null> {
+  const [row] = await timedUsageQuery(
+    {
+      db: readDb,
+      route: 'usageAnalytics.coverage',
+      queryLabel: 'routing_usage_coverage',
+      scope: 'user',
+      period: null,
+      omitErrorMessage: true,
+    },
+    async tx => {
+      const result = await tx.execute<{ start_hour: string | null; end_hour: string | null }>(sql`
+        WITH recorded AS (
+          SELECT hour, lag(hour) OVER (ORDER BY hour) AS previous_hour
+          FROM auto_routing_usage_hourly_hours
+          WHERE hour >= ${USAGE_HOURLY_START}::timestamptz
+        )
+        SELECT
+          to_char(
+            max(hour) FILTER (
+              WHERE previous_hour IS NULL OR previous_hour <> hour - interval '1 hour'
+            ) AT TIME ZONE 'UTC',
+            ${ISO_HOUR_FORMAT}
+          ) AS start_hour,
+          to_char((max(hour) + interval '1 hour') AT TIME ZONE 'UTC', ${ISO_HOUR_FORMAT}) AS end_hour
+        FROM recorded
+      `);
+      return result.rows;
+    }
+  );
+  if (!row?.start_hour || !row.end_hour) return null;
+  return { startDate: row.start_hour, endDate: row.end_hour };
+}
+
 export function clearUsageCoverageCacheForTest(): void {
   cached = null;
 }

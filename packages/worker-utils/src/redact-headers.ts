@@ -24,6 +24,9 @@ const SENSITIVE_HEADERS = new Set([
   'private-token',
   'x-hub-signature',
   'x-hub-signature-256',
+  // Vercel adds the function's OIDC token to every incoming request.
+  'x-vercel-oidc-token',
+  'x-vercel-protection-bypass',
 ]);
 
 /**

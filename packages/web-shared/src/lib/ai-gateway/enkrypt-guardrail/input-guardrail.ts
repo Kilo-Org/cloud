@@ -165,8 +165,7 @@ function verdictCacheStore(signal: AbortSignal, stop: AbortSignal): EnkryptVerdi
  *
  * The input guardrail's Enkrypt calls run strictly one at a time, so its scans never hold more than
  * one call of the shared Enkrypt service: the blocking scan's first, then the log-only scan's, which
- * starts only once the blocking scan finished. This covers the input guardrail only: the output
- * guardrail scans separately, and can overlap with log-only input calls still running. The request waits only for the blocking scan, so
+ * starts only once the blocking scan finished. The request waits only for the blocking scan, so
  * running it first means log-only work never delays the verdict. All calls share one deadline,
  * started once the scan is prepared, so the log-only scan gets what
  * the blocking scan leaves of it; a call with no time left is not made and fails, like any call that

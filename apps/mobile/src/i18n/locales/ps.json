@@ -5161,89 +5161,23 @@
     "statusFailed": "خوندي نشو.",
     "inputTitle": "د ننوتلو ساتونکي",
     "inputDescription": "هر ننوتل د Enkrypt AI سره څېړي، چې د وسیلې پایلې هم شاملې دي. کله چې Enkrypt شته نه وي، غوښتنې د ردولو پر ځای بې له څېړنې لیږل کېږي.",
-    "outputTitle": "د وتلو ساتونکي",
-    "outputDescription": "د Enkrypt AI سره ځوابونه څېړي مخکې لدې چې غړي یې ترلاسه کړي. بند دي تر څو چې تاسو یې فعال نه کړئ.",
     "detectorsHint": "بندول یوه نښه شوې غوښتنه ردوي. یوازې ثبت یې کوي پرته له دې چې غوښتنه وځنډوي.",
-    "detectorsHintOutput": "بندول یو نښه شوی ځواب ناکاموي. یوازې ثبت یې کوي پرته له دې چې ځواب وځنډوي.",
+    "blockingDelayNotice": "Enkrypt د سرعت او ظرفیت محدودیتونه لري، نو د بندولو څېړنې کولای شي لویې غوښتنې یا هغه غوښتنې وځنډوي چې د ګڼې ګوڼې پر وخت لیږل کېږي.",
     "choiceLog": "یوازې ثبت",
     "applyTo": "پلي کول په",
     "applyToAllMembers": "ټول غړي",
-    "applyKiloDefault": "د Kilo بنسټیز پلي کړه",
-    "applyKiloDefaultEnglishNote": "د Kilo بنسټیزې پالیسۍ متن په انګلیسي ژبه کې دی، ځکه Kilo Gateway یې سم لکه چې لیکل شوی پلي کوي.",
-    "applyKiloDefaultReplaceMessage": "د Kilo بنسټیزه پالیسي په انګلیسي ژبه لیکل شوې او هغه څه بدلوي چې په پالیسۍ سرغړونه کې مو ټاکلي. هغه متن چې په پالیسۍ د متن ساحه کې مو داخل کړی بېرته نشي راوستل کېدای.",
     "invalidSavedTitle": "د خوندي شوو ننوتلو کشف کوونکو تنظیمات لوستل نشي",
-    "invalidSavedBody": "غوښتنې بندې دي تر څو چې د ننوتلو کشف کوونکي بیا خوندي شي. لاندې کشف کوونکي د Kilo بنسټیز څخه پیلېږي.",
-    "invalidSavedOutputTitle": "د خوندي شوو وتلو کشف کوونکو تنظیمات لوستل نشي",
-    "invalidSavedOutputBody": "ځوابونه بند ساتل کېږي تر څو چې د وتلو کشف کوونکي بیا خوندي شي. لاندې د وتلو کشف کوونکي وټاکئ.",
-    "blockingOutputNote": "یو بندوونکی د وتلو کشف کوونکی ځواب ساتي تر څو چې Enkrypt ټول کتنه وکړي. د ځنډ مخنیوي لپاره یوازې ثبت وکاروئ.",
+    "invalidSavedBody": "غوښتنې بندې دي تر څو چې د ننوتلو کشف کوونکي بیا خوندي شي.",
     "inputDetectorRequired": "لږ تر لږه یو د ننوتلو کشف کوونکی فعال کړئ.",
-    "outputDetectorRequired": "لږ تر لږه یو د وتلو کشف کوونکی فعال کړئ.",
-    "rulesTooMany": "تر {{max}} قاعدو پورې اضافه کړئ.",
-    "ruleIdRequired": "د قاعده پېژندونکی ولیکئ.",
-    "ruleIdInvalid": "د قاعده پېژندونکی یوازې توري، شمېرې، نقطې، لنډې کرښې او لاندې کرښې کارولی شي.",
-    "ruleTextRequired": "تشریح کړئ چې قاعده څه منع کوي یا څه غواړي.",
-    "keywordTooLong": "هره کلیدي کلمه تر {{max}} تورو پورې اوږده کېدای شي.",
-    "topicTooLong": "هره موضوع تر {{max}} تورو پورې اوږده کېدای شي.",
-    "keywordsTooMany": "تر {{max}} کلیدي کلمو پورې اضافه کړئ.",
-    "topicsTooMany": "تر {{max}} موضوعاتو پورې اضافه کړئ.",
     "piiEntityRequired": "لږ تر لږه د کشفولو وړ معلوماتو یو ډول وټاکئ.",
-    "keywordRequired": "لږ تر لږه یوه کلیدي کلمه اضافه کړئ.",
-    "topicRequired": "لږ تر لږه یوه موضوع اضافه کړئ.",
-    "policyTextRequired": "د پالیسۍ متن ولیکئ.",
-    "ruleRequired": "لږ تر لږه یوه قاعده اضافه کړئ.",
-    "ruleIdDuplicate": "هره قاعده خپل د قاعدې ID ته اړتیا لري.",
     "piiEntities": "د کشفولو وړ معلومات",
-    "keywordsLabel": "کلیدي کلمې",
-    "keywordsHint": "په هرې کرښې کې یوه کلیدي کلمه.",
-    "topicsHint": "په هرې کرښې کې یوه موضوع.",
-    "policyFormat": "د پالیسۍ بڼه",
-    "policyFormatRules": "جوړښت لرونکې قاعدې",
-    "policyFormatRulesDescription": "هرې اړتیا لپاره یوه قاعده، د یوې کټګورۍ او شدت سره. وړاندیز شوی.",
-    "policyFormatText": "د پالیسۍ متن",
-    "policyFormatTextDescription": "شته پالیسي د ساده متن په بڼه ولګوه.",
-    "rulesEmpty": "تر اوسه هېڅ قاعده نشته. هره قاعده یو شی بیانوي چې ننوتل باید هغه ونه لري یا یې غوښتنه ونه کړي.",
-    "addRule": "قاعده اضافه کړه",
-    "ruleNumber": "قاعده {{number}}",
-    "ruleRemove": "قاعده {{number}} لرې کړه",
-    "ruleIdLabel": "د قاعده پېژندونکی",
-    "ruleNameLabel": "نوم (اختیاري)",
-    "ruleTextLabel": "قاعده",
-    "ruleRiskCategory": "د خطر کټګوري",
-    "ruleApplicability": "حدوده",
-    "ruleFrameworks": "چوکاټونه",
     "detector": {
       "promptInjection": {
         "label": "د لارښوونې داخلول",
         "description": "د لارښوونو د لغوه کولو یا ماډل له محدودیتونو د وتلو هڅې کشفوي."
       },
-      "policyViolation": {
-        "label": "د پالیسۍ سرغړونه",
-        "description": "هغه ننوتل په نښه کوي چې ستاسو د سازمان پالیسي ماتوي، که د متن یا قاعدو په بڼه لیکل شوې وي.",
-        "descriptionOutput": "هغه ځوابونه په نښه کوي چې ستاسو د سازمان پالیسي ماتوي، که د متن یا قاعدو په بڼه لیکل شوې وي."
-      },
       "pii": {
-        "label": "PII او رازونه",
-        "description": "شخصي معلومات، د اعتبار اسناد، د انټرنېټ پروتوکول پتې او URLونه کشفوي."
-      },
-      "keywords": {
-        "label": "منع شوې کلیدي کلمې",
-        "descriptionOutput": "هغه ځوابونه کشفوي چې ستاسو د لېست شوو کلیدي کلمو څخه هر یوه ولري."
-      },
-      "topics": {
-        "label": "موضوعات",
-        "descriptionOutput": "هغه ځوابونه په نښه کوي چې ستاسو د لېست شوو موضوعاتو څخه هر یوې په اړه وي."
-      },
-      "toxicity": {
-        "label": "زهرجنتیا",
-        "description": "زهرجن، سپکاوی کوونکی، ګواښوونکی یا کرکه لرونکی ژبه کشفوي."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "جنسي یا په بل ډول د کار لپاره ناامن منځپانګې کشفوي."
-      },
-      "bias": {
-        "label": "تعصب",
-        "description": "تعصب لرونکې یا تبعیضي ژبه کشفوي."
+        "label": "PII او رازونه"
       }
     },
     "pii": {
@@ -5254,39 +5188,7 @@
       "secrets": {
         "label": "رازونه",
         "description": "د API کیلي، د لاسرسي نښې، پټنومونه."
-      },
-      "ipAddress": {
-        "label": "د انټرنېټ پروتوکول پتې",
-        "description": "IPv4 او IPv6 پتې."
-      },
-      "url": {
-        "label": "URLونه",
-        "description": "وېب پتې."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "امنیت او درغلي",
-      "safetyHarm": "خوندیتوب او زیان",
-      "privacyDataProtection": "محرمیت او د معلوماتو ساتنه",
-      "brandReputationTrust": "نښه او شهرت",
-      "biasFairnessEthical": "تعصب او انصاف",
-      "legalIpLiability": "قانوني او د معنوي مالکیت مسؤلیت",
-      "productMisuse": "د محصول ناوړه کارونه",
-      "performanceQuality": "کارکرد او کیفیت"
-    },
-    "applicability": {
-      "user": "د کارونکي ننوتل",
-      "userAssistant": "د کارونکي ننوتل او ځوابونه"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM Top 10 (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "EU AI Act",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {

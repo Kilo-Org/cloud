@@ -93,6 +93,9 @@ async function revokeMailboxAccess(tx: UtsDb, subject: string) {
       gatePassId: null,
       authTime: null,
       amr: null,
+      selectedSsoConnection: null,
+      selectedSsoOrganization: null,
+      selectedSsoActivation: null,
     })
     .where(
       and(eq(dc.accountId, subject), eq(dc.status, 'approved'), sql`${dc.amr} && ${emailAmr}`)

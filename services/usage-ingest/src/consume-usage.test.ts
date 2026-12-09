@@ -76,9 +76,11 @@ describe('usage consumer', () => {
     const { fetch } = setup();
     fetch.mockImplementation(async () => acknowledgement());
     const legacy = structuredClone(usage);
+    delete (legacy.metadata as Record<string, unknown>).client_request_id;
     for (const key of Object.keys(RoutingUsageMetadataSchema.shape)) {
       delete (legacy.metadata as Record<string, unknown>)[key];
     }
+    expect(legacy.metadata).not.toHaveProperty('client_request_id');
     for (const body of [
       legacy,
       {
@@ -122,6 +124,7 @@ describe('usage consumer', () => {
       return JSON.parse(init.body);
     });
     expect(bodies[0].metadata).toMatchObject(RoutingUsageMetadataSchema.parse({}));
+    expect(bodies[0].metadata.client_request_id).toBeNull();
     expect(bodies[1].metadata).toMatchObject({
       routing_mode_setting: 3,
       fresh_pick_mode: 2,
@@ -150,6 +153,7 @@ describe('usage consumer', () => {
       parent_session_id: 'parent/local',
     });
     for (const body of bodies) expect(body.metadata).not.toHaveProperty('sticky');
+    expect(bodies[0].metadata).toHaveProperty('client_request_id', null);
     expect(bodies.map(body => body.core.cost)).toEqual([usage.core.cost, usage.core.cost]);
   });
   it('nulls malformed reporting fields independently while preserving billing', async () => {
@@ -180,6 +184,20 @@ describe('usage consumer', () => {
       model_switched: false,
       routing_candidate_count: 0,
     });
+  });
+
+  it('forwards an actual client request id to the writer', async () => {
+    const { fetch } = setup();
+    fetch.mockImplementation(async () => acknowledgement());
+    const clientRequestId = 'request/from-client';
+    const msg = message({
+      ...usage,
+      metadata: { ...usage.metadata, client_request_id: clientRequestId },
+    });
+    await worker.queue(batch([msg]), env);
+    const body = fetch.mock.calls[0]?.[1]?.body;
+    if (typeof body !== 'string') throw new Error('Expected JSON writer body');
+    expect(JSON.parse(body).metadata.client_request_id).toBe(clientRequestId);
   });
   it('captures handler entry and slot wait for a later mixed-batch message', async () => {
     const { fetch, processingLogs } = setup();

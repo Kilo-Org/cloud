@@ -178,6 +178,7 @@ import {
   passkey_sign_in_tickets,
   session_step_up_challenges,
   session_step_up_proofs,
+  auto_routing_usage_hourly,
 } from '@kilocode/db/schema';
 import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 
@@ -3966,6 +3967,75 @@ describe('User', () => {
   });
 
   describe('softDeleteUser', () => {
+    it('unlinks only the erased user from routing usage, keeping organization totals and labels', async () => {
+      const erased = await insertTestUser();
+      const control = await insertTestUser();
+      const hour = '2001-02-03T04:00:00.000Z';
+      const organizationNumericId = 900_000_000 + Math.floor(Math.random() * 1_000_000);
+      const row = (userNumericId: number, taskType: number, subtaskType: number) => ({
+        hour,
+        user_numeric_id: userNumericId,
+        organization_numeric_id: organizationNumericId,
+        task_type: taskType,
+        subtask_type: subtaskType,
+        input_tokens: 10,
+        output_tokens: 20,
+        cache_write_tokens: 0,
+        cache_hit_tokens: 0,
+        cost_microdollars: 1_000,
+        market_cost_microdollars: 1_200,
+        latency_ms_sum: 0,
+        generation_time_ms_sum: 0,
+        request_count: 3,
+        error_count: 0,
+        cancelled_count: 0,
+        latency_count: 0,
+        generation_time_count: 0,
+      });
+      const scope = and(
+        eq(auto_routing_usage_hourly.hour, hour),
+        eq(auto_routing_usage_hourly.organization_numeric_id, organizationNumericId)
+      );
+      const organizationTotal = async () => {
+        const [total] = await db
+          .select({
+            requests: sql<number>`sum(${auto_routing_usage_hourly.request_count})::int`,
+            cost: sql<number>`sum(${auto_routing_usage_hourly.cost_microdollars})::bigint::int`,
+          })
+          .from(auto_routing_usage_hourly)
+          .where(scope);
+        return total;
+      };
+      await db
+        .insert(auto_routing_usage_hourly)
+        .values([row(erased.user_numeric_id, 1, 11), row(control.user_numeric_id, 2, 21)]);
+      try {
+        const before = await organizationTotal();
+
+        await softDeleteUser(erased.id);
+
+        const rows = await db
+          .select({
+            user_numeric_id: auto_routing_usage_hourly.user_numeric_id,
+            task_type: auto_routing_usage_hourly.task_type,
+            subtask_type: auto_routing_usage_hourly.subtask_type,
+          })
+          .from(auto_routing_usage_hourly)
+          .where(scope);
+        expect(rows).toHaveLength(2);
+        expect(rows).toEqual(
+          expect.arrayContaining([
+            { user_numeric_id: null, task_type: 1, subtask_type: 11 },
+            { user_numeric_id: control.user_numeric_id, task_type: 2, subtask_type: 21 },
+          ])
+        );
+        expect(await organizationTotal()).toEqual(before);
+        expect(before).toEqual({ requests: 6, cost: 2_000 });
+      } finally {
+        await db.delete(auto_routing_usage_hourly).where(scope);
+      }
+    });
+
     it('anonymizes bot consent while retaining its revocation record', async () => {
       const user = await insertTestUser();
       const grantId = randomUUID();

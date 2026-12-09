@@ -102,7 +102,7 @@ exports[`privileged inventory covers discovered tRPC procedures the guarded proc
   "admin.alerting.listTtfbConfigs query [admin] -> trpc.admin.alerting",
   "admin.alerting.updateConfig mutation [admin] -> trpc.admin.alerting",
   "admin.alerting.updateTtfbConfig mutation [admin] -> trpc.admin.alerting",
-  "admin.apiRequestLog.getSummary query [admin,api_request_log_exporter] -> trpc.admin.apiRequestLog",
+  "admin.apiRequestLog.checkAccess query [admin,api_request_log_exporter] -> trpc.admin.apiRequestLog",
   "admin.autoFreeConfig.get query [admin] -> trpc.admin.autoFreeConfig",
   "admin.autoFreeConfig.set mutation [admin] -> trpc.admin.autoFreeConfig",
   "admin.blacklistDomains.get query [admin] -> trpc.admin.blacklistDomains",

@@ -172,7 +172,7 @@ overrides:
   yaml: 2.9.1
   undici@^7: 7.30.1
   path-to-regexp: 8.4.2
-  ip-address: 10.7.1
+  ip-address: 10.7.4
   image-size@^1: npm:image-size-next@1.2.2
   image-size@^2: npm:image-size-next@2.1.1
   drizzle-orm: 0.45.4
@@ -194,7 +194,7 @@ overrides:
   ajv@^8: 8.20.0
   minimatch@^10: 11.0.10
   minimatch@^11: 11.0.10
-  basic-ftp: 6.2.4
+  basic-ftp: 6.2.6
   '@vercel/backends>srvx': 0.11.22
   zod@>=4.0.0 <4.6.6: 4.6.7
   lightningcss: 1.30.1
@@ -220,6 +220,7 @@ overrides:
   expo-constants: 58.0.16
   '@expo/spawn-async': 1.8.0
   cross-spawn: 7.1.1
+  eas-cli@27.9.0>ts-deepmerge: 8.0.0
 
 packageExtensionsChecksum: sha256-4VOdk6qTUHv8033DHUo0mVKYsDsR7hVjr+J4jX+smuo=
 
@@ -230,6 +231,7 @@ patchedDependencies:
   '@expo/ui@58.0.28': b35675a75ff6182ace064378cc454a3ffec42e92d2f3b85fae9ccfd59174967f
   '@sentry/cloudflare@10.69.0': 7849f81a47b4a4f38cc8efdc44b3e3bc7f399f0e8de027355ba30608c33f5980
   '@shopify/flash-list@2.3.3': fb36de69e91c6d4bfd824a5f7f54281ed084da51f979169e3c8216a75260adf5
+  eas-cli@27.9.0: c3f24e15c4ec8b5842f449f37fbd99380ea17cbe2209fa0923b9d8f97614831c
   expo-dev-launcher@58.0.20: 7ba3ff7110dbe4563648e254e484f69ad1e550adc93f6ac1436f5ebf222000ac
   expo-modules-autolinking@58.1.0: e71b820244f5318be036266aec0760ab6db134827f76458bb538833c7bfd1195
   expo-modules-core@58.1.0: b5de0ecedbbbe839cf9b2a8ea1ca22588981fb765435ed21bd62b8e792d39a47
@@ -931,7 +933,7 @@ importers:
         version: 0.31.11
       eas-cli:
         specifier: 27.9.0
-        version: 27.9.0(@swc/core@1.15.18(@swc/helpers@0.5.23))(@types/node@24.12.4)(bufferutil@4.2.0)(typescript@7.0.2)(utf-8-validate@6.0.6)
+        version: 27.9.0(patch_hash=c3f24e15c4ec8b5842f449f37fbd99380ea17cbe2209fa0923b9d8f97614831c)(@swc/core@1.15.18(@swc/helpers@0.5.23))(@types/node@24.12.4)(bufferutil@4.2.0)(typescript@7.0.2)(utf-8-validate@6.0.6)
       knip:
         specifier: 6.41.0
         version: 6.41.0
@@ -956,9 +958,6 @@ importers:
       '@tanstack/react-query':
         specifier: 'catalog:'
         version: 5.104.3(react@19.2.6)
-      clsx:
-        specifier: 2.1.1
-        version: 2.1.1
       lucide-react:
         specifier: 0.552.0
         version: 0.552.0(react@19.2.6)
@@ -974,9 +973,6 @@ importers:
       react-dom:
         specifier: 19.2.6
         version: 19.2.6(react@19.2.6)
-      tailwind-merge:
-        specifier: 3.5.0
-        version: 3.5.0
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -1185,9 +1181,6 @@ importers:
       '@octokit/auth-app':
         specifier: 'catalog:'
         version: 8.2.0
-      '@octokit/oauth-methods':
-        specifier: 6.0.2
-        version: 6.0.2
       '@octokit/rest':
         specifier: 22.0.1
         version: 22.0.1
@@ -1368,9 +1361,6 @@ importers:
       fflate:
         specifier: 0.8.3
         version: 0.8.3
-      form-data:
-        specifier: 4.0.6
-        version: 4.0.6
       ghostty-web:
         specifier: 0.4.0-next.21.g640db46
         version: 0.4.0-next.21.g640db46
@@ -2490,6 +2480,9 @@ importers:
       '@kilocode/encryption':
         specifier: workspace:*
         version: link:../encryption
+      '@kilocode/organization-entitlement':
+        specifier: workspace:*
+        version: link:../organization-entitlement
       '@kilocode/service-token-client':
         specifier: workspace:*
         version: link:../service-token-client
@@ -14162,8 +14155,8 @@ packages:
     engines: {node: '>=6.0.0'}
     hasBin: true
 
-  basic-ftp@6.2.4:
-    resolution: {integrity: sha512-6ACKOQxSlv5xka4i03ujfncNr9qp5yZNK3u0+yUFTAU4HfG5AeztCC9+R1I9dm8oq+1vt4RZ7cIRTBrdHqL2mw==}
+  basic-ftp@6.2.6:
+    resolution: {integrity: sha512-0EjZCaodOz6yiokv2JA1VyKGNdGxULZ+GGlPgG9tm4d+T/bHtX1hUch8CumDneBfpIbiSdn7TaCGwpM+gwsOlw==}
     engines: {node: '>=10.0.0'}
 
   before-after-hook@4.0.0:
@@ -17125,8 +17118,8 @@ packages:
   invariant@2.2.4:
     resolution: {integrity: sha512-phJfQVBuaJM5raOpJjSfkiD6BpbCE4Ns//LaXl6wGYtUBY83nWS6Rf9tXm2e8VaK60JEjYldbPif/A2B1C2gNA==}
 
-  ip-address@10.7.1:
-    resolution: {integrity: sha512-4OUAqU9Z1i3vCnS05hzGiFnEMDpQ+62pAD/MVQOp83fYyNC8GleCqaS0QikQBmcWCrKFiUs/B8ztRRiYOAXuCA==}
+  ip-address@10.7.4:
+    resolution: {integrity: sha512-DWBMKyeM25D70nrIiTkgQth59/G+naKOTep6huF9j+GmeK3DMD60Zvxg5d5qQnz+38AHgou6ean2LECX+lrKDg==}
     engines: {node: '>= 12'}
 
   ipaddr.js@1.9.1:
@@ -21562,8 +21555,8 @@ packages:
     resolution: {integrity: sha512-q5W7tVM71e2xjHZTlgfTDoPF/SmqKG5hddq9SzR49CH2hayqRKJtQ4mtRlSxKaJlR/+9rEM+mnBHf7I2/BQcpQ==}
     engines: {node: '>=6.10'}
 
-  ts-deepmerge@6.2.0:
-    resolution: {integrity: sha512-2qxI/FZVDPbzh63GwWIZYE7daWKtwXZYuyc8YNq0iTmMUwn4mL0jRLsp6hfFlgbdRSR4x2ppe+E86FnvEpN7Nw==}
+  ts-deepmerge@8.0.0:
+    resolution: {integrity: sha512-133O+10nJmVI8w5xeVZPEv5PIrv7iaUae07wv1aH8XJH95Ur6YIhWAPhPyP1YPlbPS9fCVcNIZTu7m8urRVF0A==}
     engines: {node: '>=14.13.1'}
 
   ts-interface-checker@0.1.13:
@@ -34033,7 +34026,7 @@ snapshots:
 
   baseline-browser-mapping@2.11.20: {}
 
-  basic-ftp@6.2.4: {}
+  basic-ftp@6.2.6: {}
 
   before-after-hook@4.0.0: {}
 
@@ -35282,7 +35275,7 @@ snapshots:
 
   duplexer@0.1.2: {}
 
-  eas-cli@27.9.0(@swc/core@1.15.18(@swc/helpers@0.5.23))(@types/node@24.12.4)(bufferutil@4.2.0)(typescript@7.0.2)(utf-8-validate@6.0.6):
+  eas-cli@27.9.0(patch_hash=c3f24e15c4ec8b5842f449f37fbd99380ea17cbe2209fa0923b9d8f97614831c)(@swc/core@1.15.18(@swc/helpers@0.5.23))(@types/node@24.12.4)(bufferutil@4.2.0)(typescript@7.0.2)(utf-8-validate@6.0.6):
     dependencies:
       '@expo/apple-utils': 2.3.0
       '@expo/code-signing-certificates': 0.0.5
@@ -35369,7 +35362,7 @@ snapshots:
       tar: 7.5.24
       tar-stream: 3.1.7
       terminal-link: 2.1.1
-      ts-deepmerge: 6.2.0
+      ts-deepmerge: 8.0.0
       tslib: 2.6.2
       turndown: 7.1.2
       untildify: 4.0.0
@@ -36683,7 +36676,7 @@ snapshots:
   express-rate-limit@8.3.1(express@5.2.1):
     dependencies:
       express: 5.2.1
-      ip-address: 10.7.1
+      ip-address: 10.7.4
 
   express@5.2.1:
     dependencies:
@@ -37168,7 +37161,7 @@ snapshots:
 
   get-uri@6.0.5:
     dependencies:
-      basic-ftp: 6.2.4
+      basic-ftp: 6.2.6
       data-uri-to-buffer: 6.0.2
       debug: 4.4.3(supports-color@8.1.1)
     transitivePeerDependencies:
@@ -37669,7 +37662,7 @@ snapshots:
     dependencies:
       loose-envify: 1.4.0
 
-  ip-address@10.7.1: {}
+  ip-address@10.7.4: {}
 
   ipaddr.js@1.9.1: {}
 
@@ -43225,7 +43218,7 @@ snapshots:
 
   socks@2.8.10:
     dependencies:
-      ip-address: 10.7.1
+      ip-address: 10.7.4
       smart-buffer: 4.2.0
 
   sonic-boom@4.2.1:
@@ -43863,7 +43856,7 @@ snapshots:
 
   ts-dedent@2.2.0: {}
 
-  ts-deepmerge@6.2.0: {}
+  ts-deepmerge@8.0.0: {}
 
   ts-interface-checker@0.1.13: {}
 

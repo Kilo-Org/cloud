@@ -52,7 +52,10 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { OrganizationRoleSchema } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { hasVisibleText } from '@kilocode/app-shared/text';
-import { getOrCreateStripeCustomerIdForOrganization } from '@/lib/organizations/organization-billing';
+import {
+  getOrCreateStripeCustomerIdForOrganization,
+  syncOrganizationStripeRootMetadata,
+} from '@/lib/organizations/organization-billing';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { TRPCError } from '@trpc/server';
 import { successResult } from '@kilocode/web-shared/lib/maybe-result';
@@ -497,6 +500,10 @@ export const organizationAdminRouter = createTRPCRouter({
       if (leftFamily) {
         await disconnectLeavingFamilyReviewLinks(leftFamily);
       }
+
+      // The customer's family root changed with the hierarchy; best-effort, the backfill repairs it.
+      await syncOrganizationStripeRootMetadata(input.organizationId);
+
       await recordAdminAction(ctx, {
         action: 'organization.parent.set',
         target: organizationActionTarget(input.organizationId),

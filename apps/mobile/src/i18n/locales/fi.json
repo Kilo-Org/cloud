@@ -5161,89 +5161,23 @@
     "statusFailed": "Tallennus epäonnistui.",
     "inputTitle": "Syötteen suojakaiteet",
     "inputDescription": "Tarkistaa jokaisen syötteen Enkrypt AI:lla, myös työkalujen tulokset. Kun Enkrypt ei ole käytettävissä, pyynnöt lähetetään tarkistamatta sen sijaan, että ne hylättäisiin.",
-    "outputTitle": "Tulosteen suojakaiteet",
-    "outputDescription": "Tarkistaa vastaukset Enkrypt AI:lla ennen kuin jäsenet saavat ne. Ei käytössä, ellet ota sitä käyttöön.",
     "detectorsHint": "Estä hylkää merkityn pyynnön. Vain kirjaus tallentaa sen viivästyttämättä pyyntöä.",
-    "detectorsHintOutput": "Estä hylkää merkityn vastauksen. Vain kirjaus tallentaa sen viivästyttämättä vastausta.",
+    "blockingDelayNotice": "Enkryptin nopeus ja kapasiteetti ovat rajallisia, joten estävät tarkistukset voivat viivästyttää suuria pyyntöjä tai ruuhka-aikoina lähetettyjä pyyntöjä.",
     "choiceLog": "Vain kirjaus",
     "applyTo": "Koskee",
     "applyToAllMembers": "Kaikki jäsenet",
-    "applyKiloDefault": "Käytä Kilo-oletusta",
-    "applyKiloDefaultEnglishNote": "Kilon oletuskäytännön teksti on englanniksi, koska Kilo Gateway soveltaa sitä täsmälleen sellaisena kuin se on kirjoitettu.",
-    "applyKiloDefaultReplaceMessage": "Kilon oletuskäytäntö on kirjoitettu englanniksi ja korvaa sen, mitä asetit kohtaan Käytäntörikkomus. Käytäntötekstin kenttään syöttämääsi tekstiä ei voi palauttaa.",
     "invalidSavedTitle": "Tallennettuja syötetunnistimien asetuksia ei voi lukea",
-    "invalidSavedBody": "Pyynnöt estetään, kunnes syötetunnistimet tallennetaan uudelleen. Alla olevat tunnistimet perustuvat Kilo-oletukseen.",
-    "invalidSavedOutputTitle": "Tallennettuja tulostetunnistimien asetuksia ei voi lukea",
-    "invalidSavedOutputBody": "Vastaukset pidätetään, kunnes tulostetunnistimet tallennetaan uudelleen. Valitse tulostetunnistimet alta.",
-    "blockingOutputNote": "Estävä tulostetunnistin pidättää vastauksen, kunnes Enkrypt on tarkistanut sen kokonaan. Vältä viive valitsemalla Vain kirjaus.",
+    "invalidSavedBody": "Pyynnöt estetään, kunnes syötetunnistimet tallennetaan uudelleen.",
     "inputDetectorRequired": "Ota käyttöön vähintään yksi syötetunnistin.",
-    "outputDetectorRequired": "Ota käyttöön vähintään yksi tulostetunnistin.",
-    "rulesTooMany": "Lisää enintään {{max}} sääntöä.",
-    "ruleIdRequired": "Anna säännön tunnus.",
-    "ruleIdInvalid": "Säännön tunnuksessa voi käyttää vain kirjaimia, numeroita, pisteitä, yhdysmerkkejä ja alaviivoja.",
-    "ruleTextRequired": "Kuvaa, mitä sääntö kieltää tai edellyttää.",
-    "keywordTooLong": "Kunkin avainsanan enimmäispituus on {{max}} merkkiä.",
-    "topicTooLong": "Kunkin aiheen enimmäispituus on {{max}} merkkiä.",
-    "keywordsTooMany": "Lisää enintään {{max}} avainsanaa.",
-    "topicsTooMany": "Lisää enintään {{max}} aihetta.",
     "piiEntityRequired": "Valitse vähintään yksi tunnistettava tietotyyppi.",
-    "keywordRequired": "Lisää vähintään yksi avainsana.",
-    "topicRequired": "Lisää vähintään yksi aihe.",
-    "policyTextRequired": "Syötä käytäntöteksti.",
-    "ruleRequired": "Lisää vähintään yksi sääntö.",
-    "ruleIdDuplicate": "Jokaisella säännöllä on oltava oma sääntö-ID.",
     "piiEntities": "Tunnistettavat tiedot",
-    "keywordsLabel": "Avainsanat",
-    "keywordsHint": "Yksi avainsana riviä kohden.",
-    "topicsHint": "Yksi aihe riviä kohden.",
-    "policyFormat": "Käytännön muoto",
-    "policyFormatRules": "Jäsennellyt säännöt",
-    "policyFormatRulesDescription": "Yksi sääntö kutakin vaatimusta kohden, luokan ja vakavuuden kera. Suositeltu.",
-    "policyFormatText": "Käytäntöteksti",
-    "policyFormatTextDescription": "Liitä olemassa oleva käytäntö pelkkänä tekstinä.",
-    "rulesEmpty": "Ei vielä sääntöjä. Kukin sääntö kuvaa yhden asian, jota syötteet eivät saa sisältää tai pyytää.",
-    "addRule": "Lisää sääntö",
-    "ruleNumber": "Sääntö {{number}}",
-    "ruleRemove": "Poista sääntö {{number}}",
-    "ruleIdLabel": "Säännön tunnus",
-    "ruleNameLabel": "Nimi (valinnainen)",
-    "ruleTextLabel": "Sääntö",
-    "ruleRiskCategory": "Riskiluokka",
-    "ruleApplicability": "Soveltamisala",
-    "ruleFrameworks": "Viitekehykset",
     "detector": {
       "promptInjection": {
         "label": "Kehoteinjektio",
         "description": "Tunnistaa yritykset ohittaa ohjeet tai murtaa mallin rajoitukset (jailbreak)."
       },
-      "policyViolation": {
-        "label": "Käytäntörikkomus",
-        "description": "Merkitsee syötteet, jotka rikkovat organisaatiosi tekstinä tai sääntöinä kirjoitettua käytäntöä.",
-        "descriptionOutput": "Merkitsee vastaukset, jotka rikkovat organisaatiosi tekstinä tai sääntöinä kirjoitettua käytäntöä."
-      },
       "pii": {
-        "label": "Henkilötiedot ja salaisuudet",
-        "description": "Tunnistaa henkilötiedot, kirjautumistiedot, IP-osoitteet ja URL-osoitteet."
-      },
-      "keywords": {
-        "label": "Kielletyt avainsanat",
-        "descriptionOutput": "Tunnistaa vastaukset, jotka sisältävät jonkin luettelemistasi avainsanoista."
-      },
-      "topics": {
-        "label": "Aiheet",
-        "descriptionOutput": "Merkitsee vastaukset, jotka käsittelevät jotakin luettelemistasi aiheista."
-      },
-      "toxicity": {
-        "label": "Toksisuus",
-        "description": "Tunnistaa toksisen, loukkaavan, uhkaavan tai vihamielisen kielen."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Tunnistaa seksuaalisen tai muuten työympäristöön sopimattoman sisällön."
-      },
-      "bias": {
-        "label": "Puolueellisuus",
-        "description": "Tunnistaa puolueellisen tai syrjivän kielen."
+        "label": "Henkilötiedot ja salaisuudet"
       }
     },
     "pii": {
@@ -5254,39 +5188,7 @@
       "secrets": {
         "label": "Salaisuudet",
         "description": "API-avaimet, tokenit, salasanat."
-      },
-      "ipAddress": {
-        "label": "IP-osoitteet",
-        "description": "IPv4- ja IPv6-osoitteet."
-      },
-      "url": {
-        "label": "URL-osoitteet",
-        "description": "Verkko-osoitteet."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Tietoturva ja petokset",
-      "safetyHarm": "Turvallisuus ja vahingot",
-      "privacyDataProtection": "Yksityisyys ja tietosuoja",
-      "brandReputationTrust": "Brändi ja maine",
-      "biasFairnessEthical": "Puolueellisuus ja reiluus",
-      "legalIpLiability": "Oikeudellinen vastuu ja immateriaalioikeudet",
-      "productMisuse": "Tuotteen väärinkäyttö",
-      "performanceQuality": "Suorituskyky ja laatu"
-    },
-    "applicability": {
-      "user": "Käyttäjän syöte",
-      "userAssistant": "Käyttäjän syöte ja vastaukset"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM Top 10 (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "EU:n tekoälysäädös",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {

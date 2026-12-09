@@ -5161,89 +5161,23 @@
     "statusFailed": "Salvestamine ebaõnnestus.",
     "inputTitle": "Sisendi kaitsepiirangud",
     "inputDescription": "Kontrollib Enkrypt AI abil iga sisendit, sh tööriistade tulemusi. Kui Enkrypt pole saadaval, saadetakse päringud kontrollimata, mitte ei lükata neid tagasi.",
-    "outputTitle": "Väljundi kaitsepiirangud",
-    "outputDescription": "Kontrollib vastuseid Enkrypt AI abil enne, kui liikmed need kätte saavad. On välja lülitatud, kuni selle sisse lülitad.",
     "detectorsHint": "„Blokeeri” lükkab märgitud päringu tagasi. „Ainult logi” salvestab selle logisse päringut viivitamata.",
-    "detectorsHintOutput": "„Blokeeri” nurjab märgitud vastuse. „Ainult logi” salvestab selle logisse vastust viivitamata.",
+    "blockingDelayNotice": "Enkrypti kiirus ja läbilaskevõime on piiratud, seega võivad blokeerivad kontrollid viivitada suuri päringuid või tipptundidel saadetud päringuid.",
     "choiceLog": "Ainult logi",
     "applyTo": "Kehtib",
     "applyToAllMembers": "Kõigile liikmetele",
-    "applyKiloDefault": "Rakenda Kilo vaikesätted",
-    "applyKiloDefaultEnglishNote": "Kilo vaikepoliitika tekst on inglise keeles, sest Kilo Gateway rakendab seda täpselt nii, nagu see on kirjutatud.",
-    "applyKiloDefaultReplaceMessage": "Kilo vaikepoliitika on kirjutatud inglise keeles ja asendab selle, mille määrasite jaotises Poliitika rikkumine. Poliitika teksti väljale sisestatud teksti ei saa taastada.",
     "invalidSavedTitle": "Salvestatud sisendidetektorite sätteid ei saa lugeda",
-    "invalidSavedBody": "Päringud on blokeeritud, kuni sisendidetektorid uuesti salvestatakse. Allolevad detektorid lähtuvad Kilo vaikesätetest.",
-    "invalidSavedOutputTitle": "Salvestatud väljunddetektorite sätteid ei saa lugeda",
-    "invalidSavedOutputBody": "Vastuseid hoitakse kinni, kuni väljunddetektorid uuesti salvestatakse. Vali allpool väljunddetektorid.",
-    "blockingOutputNote": "Blokeeriv väljunddetektor hoiab vastust kinni, kuni Enkrypt on selle täielikult kontrollinud. Viivituse vältimiseks kasuta valikut „Ainult logi”.",
+    "invalidSavedBody": "Päringud on blokeeritud, kuni sisendidetektorid uuesti salvestatakse.",
     "inputDetectorRequired": "Lülita sisse vähemalt üks sisendidetektor.",
-    "outputDetectorRequired": "Lülita sisse vähemalt üks väljunddetektor.",
-    "rulesTooMany": "Lisada saab kuni {{max}} reeglit.",
-    "ruleIdRequired": "Sisesta reegli ID.",
-    "ruleIdInvalid": "Reegli ID võib sisaldada ainult tähti, numbreid, punkte, sidekriipse ja alakriipse.",
-    "ruleTextRequired": "Kirjelda, mida reegel keelab või nõuab.",
-    "keywordTooLong": "Iga märksõna võib olla kuni {{max}} märki pikk.",
-    "topicTooLong": "Iga teema võib olla kuni {{max}} märki pikk.",
-    "keywordsTooMany": "Lisa kuni {{max}} märksõna.",
-    "topicsTooMany": "Lisa kuni {{max}} teemat.",
     "piiEntityRequired": "Vali vähemalt üks tuvastatav andmetüüp.",
-    "keywordRequired": "Lisa vähemalt üks märksõna.",
-    "topicRequired": "Lisa vähemalt üks teema.",
-    "policyTextRequired": "Sisesta poliitika tekst.",
-    "ruleRequired": "Lisa vähemalt üks reegel.",
-    "ruleIdDuplicate": "Igal reeglil peab olema oma reegli ID.",
     "piiEntities": "Tuvastatavad andmed",
-    "keywordsLabel": "Märksõnad",
-    "keywordsHint": "Üks märksõna rea kohta.",
-    "topicsHint": "Üks teema rea kohta.",
-    "policyFormat": "Poliitika vorming",
-    "policyFormatRules": "Struktureeritud reeglid",
-    "policyFormatRulesDescription": "Iga nõude kohta üks reegel koos kategooria ja raskusastmega. Soovitatav.",
-    "policyFormatText": "Poliitika tekst",
-    "policyFormatTextDescription": "Kleebi olemasolev poliitika lihttekstina.",
-    "rulesEmpty": "Reegleid veel pole. Iga reegel kirjeldab üht asja, mida sisendid ei tohi sisaldada ega küsida.",
-    "addRule": "Lisa reegel",
-    "ruleNumber": "Reegel {{number}}",
-    "ruleRemove": "Eemalda reegel {{number}}",
-    "ruleIdLabel": "Reegli ID",
-    "ruleNameLabel": "Nimi (valikuline)",
-    "ruleTextLabel": "Reegel",
-    "ruleRiskCategory": "Riskikategooria",
-    "ruleApplicability": "Ulatus",
-    "ruleFrameworks": "Raamistikud",
     "detector": {
       "promptInjection": {
         "label": "Viibasüst",
         "description": "Tuvastab katseid juhiseid üle kirjutada või mudeli piiranguid murda."
       },
-      "policyViolation": {
-        "label": "Poliitika rikkumine",
-        "description": "Märgib sisendid, mis rikuvad sinu organisatsiooni tekstina või reeglitena kirja pandud poliitikat.",
-        "descriptionOutput": "Märgib vastused, mis rikuvad sinu organisatsiooni tekstina või reeglitena kirja pandud poliitikat."
-      },
       "pii": {
-        "label": "Isikuandmed ja saladused",
-        "description": "Tuvastab isikuandmeid, mandaate, IP-aadresse ja URL-e."
-      },
-      "keywords": {
-        "label": "Keelatud märksõnad",
-        "descriptionOutput": "Tuvastab vastused, mis sisaldavad mõnda sinu loetletud märksõna."
-      },
-      "topics": {
-        "label": "Teemad",
-        "descriptionOutput": "Märgib vastused, mis käsitlevad mõnda sinu loetletud teemat."
-      },
-      "toxicity": {
-        "label": "Toksilisus",
-        "description": "Tuvastab toksilist, solvavat, ähvardavat või vaenulikku keelekasutust."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Tuvastab seksuaalset või muul viisil tööks sobimatut sisu."
-      },
-      "bias": {
-        "label": "Kallutatus",
-        "description": "Tuvastab kallutatud või diskrimineerivat keelekasutust."
+        "label": "Isikuandmed ja saladused"
       }
     },
     "pii": {
@@ -5254,39 +5188,7 @@
       "secrets": {
         "label": "Saladused",
         "description": "API-võtmed, tokenid, paroolid."
-      },
-      "ipAddress": {
-        "label": "IP-aadressid",
-        "description": "IPv4- ja IPv6-aadressid."
-      },
-      "url": {
-        "label": "URL-id",
-        "description": "Veebiaadressid."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Turvalisus ja pettused",
-      "safetyHarm": "Ohutus ja kahju",
-      "privacyDataProtection": "Privaatsus ja andmekaitse",
-      "brandReputationTrust": "Bränd ja maine",
-      "biasFairnessEthical": "Kallutatus ja õiglus",
-      "legalIpLiability": "Õiguslik ja intellektuaalomandi vastutus",
-      "productMisuse": "Toote väärkasutus",
-      "performanceQuality": "Jõudlus ja kvaliteet"
-    },
-    "applicability": {
-      "user": "Kasutaja sisend",
-      "userAssistant": "Kasutaja sisend ja vastused"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM Top 10 (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "ELi tehisintellekti määrus",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {

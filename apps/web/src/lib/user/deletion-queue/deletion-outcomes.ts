@@ -19,6 +19,7 @@ import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { lockGitHubIdentityWrites } from '@kilocode/db/github-identity';
 import { anonymizeCloudUserData } from '@/lib/user';
+import { lockAccountErasure } from '@/lib/usage-analytics/routing-usage-lock';
 import { disableUserAccessForDeletion } from '@/lib/user/deletion-queue/deletion-access';
 import { catalogEntryFor, teardownStepKeys } from '@/lib/user/deletion-queue/deletion-catalog';
 import { deletionRequestAuditHmac } from '@/lib/user/deletion-queue/deletion-hmac';
@@ -166,6 +167,7 @@ async function persistAnonymizeSuccessTx(params: {
     }
 
     await tx.execute(sql.raw(`SET LOCAL statement_timeout = ${Math.floor(timeoutMs)}`));
+    await lockAccountErasure(tx);
     // GitHub identity writers take this lock before the user row. Keep the same order.
     await lockGitHubIdentityWrites(tx, userId);
     const [user] = await tx

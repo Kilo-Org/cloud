@@ -8184,6 +8184,40 @@ describe('createSessionWithLedger clone allocation outcomes', () => {
     expect(doStub.createSessionWithInitialAdmission).not.toHaveBeenCalled();
   });
 
+  it('replays a completed create instead of refusing on the source read again', async () => {
+    const request = cloneRequest();
+    const row = makeLedgerRow({
+      status: 'completed',
+      canonical_result: {
+        cloudAgentSessionId: SANDBOX_SESSION_ID,
+        kiloSessionId: KILO_SESSION_ID,
+        [SESSION_CREATE_INTENT_FINGERPRINT_KEY]: await sessionCreateIntentFingerprint(request),
+      },
+    });
+    const doStub = makeDoStub();
+    const ctx = makeContext(doStub);
+    // The first attempt has no ledger row: the refused fork reaches the same
+    // refusal. The retry finds the completed row and replays it.
+    getPgDbMock.mockReturnValue(makeDb([[], [row]]));
+    readCloneSourceRuntimeMock.mockResolvedValueOnce({ status: 'retired' });
+    readCloneSourceRuntimeMock.mockResolvedValueOnce({ status: 'retired' });
+    admitOperationMock.mockResolvedValue({ admission: 'duplicate_settled', row });
+
+    await expect(runCreate(ctx, request)).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+      message: KILO_V1_RUNTIME_RETIRED_MESSAGE,
+    });
+    expect(admitOperationMock).not.toHaveBeenCalled();
+
+    await expect(runCreate(ctx, request)).resolves.toEqual({
+      cloudAgentSessionId: SANDBOX_SESSION_ID,
+      kiloSessionId: KILO_SESSION_ID,
+      replayed: true,
+    });
+    expect(createCliSessionMock).not.toHaveBeenCalled();
+    expect(createSessionReportMock).not.toHaveBeenCalled();
+  });
+
   it('forwards the clone cut into the ingest call and the stored metadata', async () => {
     const cut = 'msg_018f1e2d3c4bAbCdEfGhIjKlMn';
     createCliSessionMock.mockResolvedValue({

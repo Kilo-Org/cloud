@@ -2882,11 +2882,24 @@ export async function createSessionWithLedger(
     { billingOrigin: options.billingOrigin },
     trustedCodeReviewAllocation(ctx)
   );
-  // A refused fork must not admit an operation row: a same-key retry then
-  // reaches the same refusal instead of an in-flight creation conflict.
-  await assertCloneSourceAllowed(rawInput, ctx);
-  await assertSandboxAllocationMembership(rawInput, ctx);
   const db = getPgDb(ctx.env);
+  // A refused fork must not admit an operation row: a same-key retry then
+  // reaches the same refusal instead of an in-flight creation conflict. A row
+  // that already completed replays its recorded session, so a source that is
+  // now unreadable (or retired) must not replace that result.
+  try {
+    await assertCloneSourceAllowed(rawInput, ctx);
+  } catch (error) {
+    const recorded = await findOperationLedgerRow(db, ctx.userId, options.operationKey).catch(
+      () => undefined
+    );
+    const replayable =
+      recorded !== undefined &&
+      recorded.status === 'completed' &&
+      new Date(recorded.expires_at).getTime() > Date.now();
+    if (!replayable) throw error;
+  }
+  await assertSandboxAllocationMembership(rawInput, ctx);
   let input = options.resolveSavedAllocationBeforeAdmission
     ? await withSavedSandboxAllocation(rawInput, savedAllocationArgs(ctx, options))
     : rawInput;

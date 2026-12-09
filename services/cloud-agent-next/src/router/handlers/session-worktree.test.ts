@@ -1801,6 +1801,37 @@ describe('createWorktreeChat ownership failures', () => {
     expect(settleOperationMock).not.toHaveBeenCalled();
     expect(destinationStub.registerSessionFromMetadata).not.toHaveBeenCalled();
   });
+
+  it('keeps the ledger row claimable so a transient source read can be retried', async () => {
+    const { caller, input, destinationStub, source } = fixture();
+    // Source ownership, then the retry's own source read and destination lookup.
+    const db = makeDb([[source], [source], []]);
+    getPgDbMock.mockReturnValue(db);
+    createSessionForCloudAgentMock.mockResolvedValueOnce({
+      status: 'rejected',
+      code: 'source_history_unavailable',
+    });
+
+    await expect(caller.createWorktreeChat(input)).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'source_history_unavailable',
+    });
+    expect(settleOperationMock).not.toHaveBeenCalled();
+    expect(markReconcilePendingMock).toHaveBeenCalledExactlyOnceWith(db, { rowId: LEDGER_ROW_ID });
+    expect(destinationStub.registerSessionFromMetadata).not.toHaveBeenCalled();
+
+    const progress = recordOperationProgressMock.mock.calls[0]?.[2] as Record<string, unknown>;
+    admitOperationMock.mockResolvedValueOnce({
+      admission: 'duplicate_reconcile_pending',
+      row: ledgerRow({ status: 'reconcile_pending', canonical_result: progress }),
+    });
+
+    await expect(caller.createWorktreeChat(input)).resolves.toMatchObject({
+      cloudAgentSessionId: progress.cloudAgentSessionId,
+      kiloSessionId: progress.kiloSessionId,
+    });
+    expect(destinationStub.registerSessionFromMetadata).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('createWorktreeChat registration rollback and unknown-outcome reconciliation', () => {

@@ -12,6 +12,7 @@ import {
 } from '../../src/control-plane/sandbox/sqlite-schema.js';
 import { readScopeGrant } from '../../src/control-plane/sandbox/scope-grants.js';
 import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
+import { KILO_V1_ATTRIBUTION_UNAVAILABLE_MESSAGE } from '../../src/control-plane/session/session-do.js';
 import type { CloudAgentQueueReport } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import type { CallbackJob } from '../../src/callbacks/types.js';
 import {
@@ -54,6 +55,7 @@ import {
 } from '../../src/session/preparation-history.js';
 import { createPreparationProgressRecorder } from '../../src/session/preparation-progress.js';
 import { sessionDoName } from '../../src/session-identity.js';
+import { readHistoryHydration } from '../../src/control-plane/session/history-hydration.js';
 import type { SessionIngestBinding } from '../../src/session-ingest-binding.js';
 import { logger } from '../../src/logger.js';
 import { SESSION_CREDENTIAL_UPGRADE_REQUIRED_MESSAGE } from '../../src/sandbox-control/session-credentials.js';
@@ -477,6 +479,93 @@ describe('retired control-plane runtime recovery', () => {
     });
   });
 
+  it('treats a completed root hydration that omitted rows as undecided, not Kilo v2', async () => {
+    const sessionId = newSessionId();
+    const sandboxId = isolatedSandboxId();
+    const stub = sessions.getByName(sessionDoName(SESSION_OWNER_ID, sessionId));
+    const peer = new FakeSandboxPeer();
+    const registered = registration(sandboxId, sessionId);
+    const kiloId = registered.spec.kiloSessionId;
+    await seedRegistrationBeforeHydration(stub, registered);
+    await installPeer(stub, peer);
+    await runInDurableObject(stub, async (instance, state) => {
+      const metadata = parseSessionMetadata({
+        metadataSchemaVersion: 2,
+        identity: { userId: SESSION_OWNER_ID, sessionId },
+        auth: { kilocodeToken: NATIVE_KILO_TOKEN },
+        workspace: { sandboxId, sandboxProvider: 'cloudflare-containers' },
+        lifecycle: { version: 1, timestamp: 1 },
+      });
+      Object.assign(instance, { metadata });
+      await state.storage.put('session_metadata', metadata);
+    });
+    const messageId = 'ingest_omitted_v1';
+    await withIngest(stub, omittedRootIngest({ sessionId, kiloSessionId: kiloId }), async () => {
+      await expect(stub.send(promptPayload(messageId))).resolves.toEqual({ type: 'ok' });
+    });
+    // An omitted row may hold the v1 transcript, so nothing may start.
+    expect(await messageStatus(stub, messageId)).toBe('queued');
+    expect(peer.prepareCalls).toEqual([]);
+    expect(peer.deliverCalls).toEqual([]);
+    await runInDurableObject(stub, async (_instance, state) => {
+      expect(readHistoryHydration(state.storage)).toMatchObject({
+        phase: 'complete',
+        omittedItemCount: 1,
+      });
+    });
+  });
+
+  it('fails queued work with the attribution reason when the history verdict never settles', async () => {
+    const sessionId = newSessionId();
+    const sandboxId = isolatedSandboxId();
+    const stub = sessions.getByName(sessionDoName(SESSION_OWNER_ID, sessionId));
+    const peer = new FakeSandboxPeer();
+    const registered = registration(sandboxId, sessionId);
+    const kiloId = registered.spec.kiloSessionId;
+    await seedRegistrationBeforeHydration(stub, registered);
+    await installPeer(stub, peer);
+    await runInDurableObject(stub, async (instance, state) => {
+      const metadata = parseSessionMetadata({
+        metadataSchemaVersion: 2,
+        identity: { userId: SESSION_OWNER_ID, sessionId },
+        auth: { kilocodeToken: NATIVE_KILO_TOKEN },
+        workspace: { sandboxId, sandboxProvider: 'cloudflare-containers' },
+        lifecycle: { version: 1, timestamp: 1 },
+      });
+      Object.assign(instance, { metadata });
+      await state.storage.put('session_metadata', metadata);
+    });
+    const messageId = 'ingest_undecided_v1';
+    const ingest = v1RootIngest({ sessionId, kiloSessionId: kiloId, state: { up: false } });
+    await withIngest(stub, ingest, async () => {
+      await expect(stub.send(promptPayload(messageId))).resolves.toEqual({ type: 'ok' });
+      // An unreadable history is undecided, so no runtime work starts.
+      expect(await messageStatus(stub, messageId)).toBe('queued');
+      expect(peer.prepareCalls).toEqual([]);
+      // Spend the whole bounded recovery window, then run the alarm that ends it.
+      const now = Date.now();
+      const timers = resolveControlPlaneTimers(
+        env as unknown as Record<string, string | undefined>
+      ).session;
+      const recovery = {
+        since: now - timers.transportRecoveryWindowMs - 1,
+        dueAt: now - 1,
+      };
+      await runInDurableObject(stub, async (instance, state) => {
+        await state.storage.put('control_plane_transport_recovery_at', recovery);
+        Object.assign(instance, { transportRecovery: recovery });
+      });
+      // The Sandbox answers with no live route, so the pass must prepare.
+      peer.prepareView = { state: 'unknown' };
+      await runSessionAlarm(stub);
+      expect(await messageStatus(stub, messageId)).toBe('failed');
+      expect(await readMessageReason(stub, messageId)).toBe(
+        KILO_V1_ATTRIBUTION_UNAVAILABLE_MESSAGE
+      );
+      expect(peer.prepareCalls).toEqual([]);
+    });
+  });
+
   it('keeps the prompt queued while ingest is unavailable and refuses it after recovery', async () => {
     const sessionId = newSessionId();
     const sandboxId = isolatedSandboxId();
@@ -731,6 +820,40 @@ function v1RootIngest(input: {
         },
       };
     },
+  } as unknown as SessionIngestBinding;
+}
+
+/**
+ * A session-ingest double whose root history omits one row and returns no
+ * messages, like a page whose only message is larger than the frame cap.
+ */
+function omittedRootIngest(input: {
+  sessionId: string;
+  kiloSessionId: string;
+}): SessionIngestBinding {
+  return {
+    getCloudAgentRootSessionSnapshot: async () => ({
+      kiloSessionId: input.kiloSessionId,
+      cloudAgentSessionId: input.sessionId,
+      snapshot: {
+        kind: 'value',
+        info: {
+          id: input.kiloSessionId,
+          slug: 'legacy',
+          projectID: 'project',
+          directory: '/workspace/legacy',
+          title: 'Legacy transcript',
+          version: '1',
+          time: { created: 1, updated: 2 },
+        },
+        byteLength: 1,
+      },
+    }),
+    getCloudAgentRootSessionMessages: async () => ({
+      kiloSessionId: input.kiloSessionId,
+      cloudAgentSessionId: input.sessionId,
+      history: { messages: [], nextCursor: null, omittedItemCount: 1 },
+    }),
   } as unknown as SessionIngestBinding;
 }
 

@@ -485,7 +485,7 @@ const SANDBOX_UNREACHABLE = 'sandbox_unreachable';
  * The root history read has not decided whether Sync or Restack may create a
  * sandbox. It is retryable: the next attempt rejoins the bounded hydration.
  */
-const KILO_V1_ATTRIBUTION_UNAVAILABLE_MESSAGE =
+export const KILO_V1_ATTRIBUTION_UNAVAILABLE_MESSAGE =
   'Session history could not be read. Retry the operation.';
 const sandboxUnreachableStatusSchema = z.object({
   cloudStatus: z.object({ type: z.literal('error'), message: z.literal(SANDBOX_UNREACHABLE) }),
@@ -853,6 +853,8 @@ type TransportPass = {
   scheduleRecovery: boolean;
   recovery?: TransportRecovery;
   outcome?: 'answered' | 'unanswered';
+  /** The specific reason queued work fails with when this pass exhausts the window. */
+  unansweredReason?: string;
 };
 
 function markAnswered(pass: TransportPass): void {
@@ -5832,6 +5834,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       return;
     }
     if (harness === 'unknown') {
+      pass.unansweredReason = KILO_V1_ATTRIBUTION_UNAVAILABLE_MESSAGE;
       await this.scheduleTransportRecovery(pass);
       return;
     }
@@ -5986,9 +5989,13 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (readConversationSource({ queries: this.eventQueries, kiloSessionId }) !== undefined)
       return 'kilo2';
     if (this.eventQueries.hasKiloV1RootMessage(this.sessionId, kiloSessionId)) return 'kilo';
-    // A completed root hydration is authoritative: a session created here has
-    // no ingest history, and an ingested one would have imported its rows.
-    return readHistoryHydration(this.ctx.storage)?.phase === 'complete' ? 'kilo2' : undefined;
+    // A completed root hydration decides only when it imported every row: a
+    // session created here has no ingest history, and an ingested one would
+    // have imported its rows. An omitted row may hold the v1 transcript.
+    const hydration = readHistoryHydration(this.ctx.storage);
+    return hydration?.phase === 'complete' && hydration.omittedItemCount === 0
+      ? 'kilo2'
+      : undefined;
   }
 
   /**
@@ -6045,6 +6052,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     // Undecided history may still be Kilo v1: retry through the bounded
     // recovery window instead of starting a runtime that could hide it.
     if (harness === 'unknown') {
+      pass.unansweredReason = KILO_V1_ATTRIBUTION_UNAVAILABLE_MESSAGE;
       await this.scheduleTransportRecovery(pass);
       return null;
     }
@@ -6220,7 +6228,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       next === null ? 'warn' : 'info'
     );
     if (next === null) {
-      await this.failUnansweredQueued();
+      await this.failUnansweredQueued(pass.unansweredReason);
       return;
     }
     await this.ctx.storage.put(TRANSPORT_RECOVERY_KEY, next);
@@ -6231,9 +6239,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   /**
    * Fails queued work when recovery passes stayed unanswered for the whole
    * window. Accepted work keeps its own backstop: the runtime may still own it.
+   * `reason` names the condition that used up the window; the default is a
+   * Sandbox that never answered.
    */
-  private async failUnansweredQueued(): Promise<void> {
-    const reason = SANDBOX_UNREACHABLE;
+  private async failUnansweredQueued(reason = SANDBOX_UNREACHABLE): Promise<void> {
     if (this.route.state === 'preparing') {
       this.finalizeAttempt(this.route.attemptId, { status: 'failed', safeError: reason });
     }

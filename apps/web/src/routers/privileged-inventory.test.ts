@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ZodEnum } from 'zod';
+import { isGuardedMcpTarget } from '@kilocode/uts-contracts';
 import { rootRouter } from './root-router';
 import { appShellProceduresRouter } from './app-shell-procedures-router';
 import {
@@ -882,6 +883,13 @@ const privilegedProcedures = discoveredProcedures.filter(
 );
 
 describe('privileged inventory covers discovered tRPC procedures', () => {
+  test('the MCP issuer refuses all mounted staff-guarded paths', () => {
+    const unblocked = privilegedProcedures
+      .map(procedure => procedure.path)
+      .filter(path => !isGuardedMcpTarget(path));
+    expect(unblocked).toEqual([]);
+  });
+
   test('every mounted admin area has a checked-in policy', () => {
     const areas = new Set(
       adminProcedures

@@ -1372,7 +1372,8 @@ describe('the consent screen', () => {
     const page = await handoff(new Request(authorizeUrl), invoke, session);
     if (page.status !== 'interaction') throw new Error('expected new write consent');
     const html = await page.response.text();
-    expect(html).toContain('change your profile, agent profiles, and model preferences');
+    expect(html).toContain('Let this app use the full Kilo API through Kilo MCP');
+    expect(html).toContain('Admin and debug actions are excluded.');
     expect(html).toContain(`name="consent" value="${KILO_MCP_CATALOG_INVOKE_SCOPE}" required`);
     const confirmation = confirmationOf(html);
     const readOnly = await handoff(

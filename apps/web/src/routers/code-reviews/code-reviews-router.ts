@@ -10,6 +10,7 @@ import { createTRPCRouter, baseProcedure } from '@kilocode/web-shared/lib/trpc/i
 import {
   organizationMemberProcedure,
   ensureOrganizationAccess,
+  assertSignedOrganizationScope,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { TRPCError } from '@trpc/server';
 import { captureException } from '@sentry/nextjs';
@@ -364,6 +365,7 @@ export const codeReviewRouter = createTRPCRouter({
           canSeeRawIds = callerRole === 'owner' || callerRole === 'admin';
         } else if (review.owned_by_user_id) {
           // Personal review: verify user owns it
+          assertSignedOrganizationScope(ctx, undefined);
           if (review.owned_by_user_id !== ctx.user.id) {
             throw new TRPCError({
               code: 'FORBIDDEN',
@@ -538,6 +540,7 @@ export const codeReviewRouter = createTRPCRouter({
         await ensureOrganizationAccess(ctx, review.owned_by_organization_id);
       } else if (review.owned_by_user_id) {
         // Personal review: verify user owns it
+        assertSignedOrganizationScope(ctx, undefined);
         if (review.owned_by_user_id !== ctx.user.id) {
           throw new TRPCError({
             code: 'FORBIDDEN',
@@ -646,6 +649,7 @@ export const codeReviewRouter = createTRPCRouter({
           await ensureOrganizationAccess(ctx, review.owned_by_organization_id);
         } else if (review.owned_by_user_id) {
           // Personal review: verify user owns it
+          assertSignedOrganizationScope(ctx, undefined);
           if (review.owned_by_user_id !== ctx.user.id) {
             throw new TRPCError({
               code: 'FORBIDDEN',
@@ -763,6 +767,7 @@ export const codeReviewRouter = createTRPCRouter({
         if (review.owned_by_organization_id) {
           await ensureOrganizationAccess(ctx, review.owned_by_organization_id);
         } else if (review.owned_by_user_id) {
+          assertSignedOrganizationScope(ctx, undefined);
           if (review.owned_by_user_id !== ctx.user.id) {
             throw new TRPCError({
               code: 'FORBIDDEN',
@@ -825,6 +830,7 @@ export const codeReviewRouter = createTRPCRouter({
         if (review.owned_by_organization_id) {
           await ensureOrganizationAccess(ctx, review.owned_by_organization_id);
         } else if (review.owned_by_user_id) {
+          assertSignedOrganizationScope(ctx, undefined);
           if (review.owned_by_user_id !== ctx.user.id) {
             throw new TRPCError({
               code: 'FORBIDDEN',

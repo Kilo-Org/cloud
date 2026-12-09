@@ -40,7 +40,10 @@ import {
   withOwnerCopyTurn,
   type CopiedSessionBlobUrls,
 } from '@/lib/cli-sessions/session-copies';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  assertSignedOrganizationScope,
+  ensureOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
 import { getCodeReviewById } from '@/lib/code-reviews/db/code-reviews';
 import { KNOWN_PLATFORMS } from '@kilocode/app-shared/platforms';
 
@@ -517,6 +520,7 @@ export const cliSessionsRouter = createTRPCRouter({
 
     if (input.parent_session_id) {
       const parentSession = await getSessionWithExistsCheck(input.parent_session_id, ctx.user.id);
+      assertSignedOrganizationScope(ctx, parentSession.organization_id ?? undefined);
 
       if (parentSession.organization_id) {
         await ensureOrganizationAccess(ctx, parentSession.organization_id);
@@ -544,6 +548,7 @@ export const cliSessionsRouter = createTRPCRouter({
 
     if (input.parent_session_id) {
       const parentSession = await getSessionWithExistsCheck(input.parent_session_id, ctx.user.id);
+      assertSignedOrganizationScope(ctx, parentSession.organization_id ?? undefined);
 
       if (parentSession.organization_id) {
         await ensureOrganizationAccess(ctx, parentSession.organization_id);
@@ -574,6 +579,7 @@ export const cliSessionsRouter = createTRPCRouter({
     const { session_id, ...fields } = input;
 
     const existingSession = await getSessionWithExistsCheck(session_id, ctx.user.id);
+    assertSignedOrganizationScope(ctx, existingSession.organization_id ?? undefined);
 
     if (existingSession.organization_id) {
       await ensureOrganizationAccess(ctx, existingSession.organization_id);

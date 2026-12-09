@@ -4568,6 +4568,7 @@ describe('SessionIngestRPC hosted workspace catalog', () => {
       userId: 'usr_owner',
       organizationId: null,
       deletionState: 'active',
+      sandboxId: null,
       activeSessionCount: 2,
       deletion: {
         started: false,
@@ -4722,6 +4723,7 @@ describe('SessionIngestRPC hosted workspace catalog', () => {
       userId: 'usr_owner',
       organizationId: null,
       deletionState: 'deleted',
+      sandboxId: null,
       activeSessionCount: 0,
       deletion: {
         started: true,

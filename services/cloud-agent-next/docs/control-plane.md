@@ -1217,6 +1217,48 @@ Delivery is best effort; clients also refetch on view open, focus and reconnect.
   frame only after its write succeeds. It reports itself connected (and starts heartbeats) only after
   the whole flush succeeds; a failed flush is a failed connect attempt and keeps the unsent suffix.
 
+### Workspace-first runtime (`sandbox_v1`)
+
+A workspace can be prepared, inspected and used before any chat exists. Its state lives in the
+Sandbox DO's `workspace_spec` row, not in a route: contract (`sandbox_v1` or
+`legacy_chat_workspace`), pinned harness (`kilo2`), origin, mode, placement, payer, directory,
+idle timeout, and the preparation journal (`spec_revision`, `allocation_generation`,
+`prepare_attempt`, `prepare_deadline_at`, `ready_generation`, `setup_executed_generation`,
+`last_error`). The idle check reads that row first, so a workspace timeout wins over every
+origin-derived default; snapshots use its owner, so capture and restore do not wait for a route.
+
+- Capability: a wrapper that runs the workspace-first runtime advertises `sandboxV1: true` in
+  `hello`; the DO echoes it in `welcome`. A `sandbox_v1` workspace refuses a wrapper without it,
+  answers `shutdown { reason: 'sandbox_runtime_outdated' }`, and closes 1008, so an old wrapper
+  never runs a partially supported workspace. The hello fallback ladder drops `sandboxV1` before
+  the older capability sets, so an old Worker still accepts a new wrapper.
+- `sandbox.prepare` carries the workspace id, the reserved `workspace_<uuid>` first-chat identity,
+  the directory, `/workspace` alias, mode, spec revision, repositories or snapshot, env, and
+  setup/start commands. It carries git credentials only: no Kilo token, because no chat holds
+  inference authority yet. The wrapper restores, clones, or creates the workspace, runs setup and
+  starts, and stamps it. A later `session.prepare` of the first chat sees the same stamp and skips
+  duplicate setup. A blank workspace stamps beside its directory.
+- Processes: `sandbox.process.start|signal|credit|output|exit|output.read` are durable handles. The
+  wrapper appends each process's output to a bounded private ring file (`4 MiB` per process,
+  `16 MiB` aggregate) and streams only under the DO's byte credit, so heavy stdout never grows
+  wrapper memory and never delays control frames. The DO persists the process row in
+  `sandbox_processes` and reconciles it from the inventory in `hello` and every heartbeat, so an
+  eviction cannot invent or forget a live process; the idle and snapshot fences read SQLite. A
+  `sandbox.process.output` or `sandbox.file.data` frame bypasses the serial lifecycle queue.
+- Files: `sandbox.file.op|write.begin|write.chunk|write.end` and `sandbox.file.data`. The wrapper
+  resolves every path segment by segment from a pinned workspace `dirfd` with
+  `openat(O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC)`, and runs the leaf read/write/mkdir/rename/unlink
+  relative to the pinned parent with `O_NOFOLLOW|O_NONBLOCK` plus a regular-file `fstat`. Writes
+  publish through a temp file and `renameat` in the same parent. Symlinks, special files and root
+  deletion are refused; listing is paginated and recursive delete is bounded. Decoded content is
+  capped at `10 MiB` per file and `16 MiB` in flight per DO.
+- Workload environment: processes inherit a minimal base plus the caller's non-reserved names.
+  Platform control variables, inherited Git credentials and Git configuration overrides never
+  reach a workload. The wrapper image has no separate workload user yet, so processes run as the
+  wrapper's user; a `uid`/`gid` seam is in place for an image that adds one.
+- `sandbox.changes` serves `git diff` for a workspace with no chat; a blank workspace answers
+  `sandbox_has_no_repository`.
+
 ### Preparation (`session.prepare`, idempotent per session)
 
 The route `directory` is the working directory (cwd): where Kilo starts and setup runs. The frame's

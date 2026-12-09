@@ -869,6 +869,12 @@ export type CloudAgentWorkspaceStatus = {
   userId: string;
   organizationId: string | null;
   deletionState: 'active' | 'deleting' | 'deleted';
+  /**
+   * The sandbox whose Durable Object owns this workspace's compute, or null
+   * before the workspace is placed. Set for a workspace with no chat, whose
+   * status cannot be read through a Session DO.
+   */
+  sandboxId: string | null;
   /** Hosted root or descendant sessions whose stored turn status is not idle. */
   activeSessionCount: number;
   deletion: {

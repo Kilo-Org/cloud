@@ -510,6 +510,11 @@ export async function captureIdleWorkspaceSnapshot(input: {
   read(): Promise<CaptureContext>;
   enqueue<T>(operation: () => Promise<T>): Promise<T>;
   eligible(route: RouteRecord): boolean;
+  /**
+   * A workspace-first sandbox has no chat route yet, and its persisted spec
+   * owns the disk identity, so it is a capture candidate on its own.
+   */
+  allowNoRoutes?: boolean;
   stored(): Promise<void>;
 }): Promise<void> {
   if (!input.provider.capture) return;
@@ -551,7 +556,7 @@ export async function captureIdleWorkspaceSnapshot(input: {
     const idleMs = typeof input.idleMs === 'function' ? input.idleMs() : input.idleMs;
     if (Date.now() < workspaceSnapshotIdleAt(state, disk) + idleMs) return reject('not_idle');
     if (!capable) return reject('not_capable');
-    if (live.length === 0) return reject('no_routes');
+    if (live.length === 0 && input.allowNoRoutes !== true) return reject('no_routes');
     if (live.some(route => route.state !== 'ready')) return reject('route_not_ready');
     if (!workspaceSnapshotRoutesEligible(routes, route => input.eligible(route)))
       return reject('route_ineligible');

@@ -61,6 +61,7 @@ function createFakeConnection(): {
       wrapperId: 'wrapper_test',
       snapshot: () => ({ phase: 'idle', attempt: 0, outboxBytes: 0 }),
       supportsTransferGrants: () => false,
+      supportsSandboxV1: () => false,
       start: () => {
         started += 1;
       },
@@ -182,6 +183,7 @@ describe('workspace session attachment', () => {
       preparingCount: () => 0,
       sessionCount: () => 0,
       installCredentials: async () => undefined,
+      prepareSandbox: async () => ({ outcome: 'blank', setupExecuted: false, commandFailures: 0 }),
     };
     const dispatch = createControlPlaneFrameDispatcher({
       preparation: { current: preparation },

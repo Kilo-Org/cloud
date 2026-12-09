@@ -32,6 +32,7 @@ import {
   type WrapperSentryReporter,
 } from '../sentry.js';
 import { createControlPlaneConnection, type ControlPlaneConnection } from './connection.js';
+import { createSandboxRuntime, type SandboxRuntime } from './sandbox-runtime.js';
 import {
   cleanupStaleKiloPidfiles,
   createKiloRuntimes,
@@ -337,6 +338,7 @@ export type ControlPlaneFrameDispatcherDeps = {
   previewTunnel?: { current?: Pick<PreviewTunnelClient, 'demand'> };
   historyRequests?: { current?: ReturnType<typeof createHistoryRequests> };
   transferGrants?: { current?: ReturnType<typeof createTransferGrantRequests> };
+  sandbox?: { current?: SandboxRuntime };
   send: (frame: ControlPlaneWrapperFrame) => void;
   log: (message: string) => void;
 };
@@ -345,6 +347,7 @@ export function createControlPlaneFrameDispatcher(
   deps: ControlPlaneFrameDispatcherDeps
 ): (frame: ControlPlaneWrapperFrame) => void {
   return function onFrame(frame: ControlPlaneWrapperFrame): void {
+    if (deps.sandbox?.current?.handle(frame) === true) return;
     switch (frame.type) {
       case 'wakeup.result':
         deps.wakeups?.result(frame);
@@ -593,6 +596,7 @@ async function main(
   // Wrapper-initiated Cloud history reads answer over the same connection.
   const historyRequestsRef: { current?: ReturnType<typeof createHistoryRequests> } = {};
   const transferClientRef: { current?: ReturnType<typeof createSandboxTransferClient> } = {};
+  const sandboxRef: { current?: SandboxRuntime } = {};
   const artifactSyncRef: { current?: WorkspaceArtifactSync } = {};
   const artifactDiagnostic = (message: string): void => {
     logToFile(message);
@@ -653,7 +657,16 @@ async function main(
     timers,
     log: logToFile,
     onNativeDiagnostic: projector,
-    getHeartbeat: host.getHeartbeat,
+    getHeartbeat: () => {
+      const heartbeat = host.getHeartbeat();
+      return {
+        ...heartbeat,
+        ...(connection.supportsSandboxV1()
+          ? { processes: sandboxRef.current?.inventory() ?? [] }
+          : {}),
+        workspaceBusy: heartbeat.workspaceBusy === true || sandboxRef.current?.busy() === true,
+      };
+    },
     onFrame: createControlPlaneFrameDispatcher({
       wakeups,
       preparation: preparationRef,
@@ -667,6 +680,7 @@ async function main(
       previewTunnel: previewTunnelRef,
       historyRequests: historyRequestsRef,
       transferGrants: transferGrantsRef,
+      sandbox: sandboxRef,
       send: frame => connection.send(frame),
       log: logToFile,
     }),
@@ -758,6 +772,11 @@ async function main(
     log: logToFile,
     inheritedEnv: env,
     spawnSetup: createSetupSpawn(workload),
+  });
+  sandboxRef.current = createSandboxRuntime({
+    preparation: preparationRef,
+    send: frame => connection.send(frame),
+    log: logToFile,
   });
   // The runtime holds the exact prepared environment: per-worktree HOME, the
   // pinned credential helper and the profile values. Never the raw wrapper env.
@@ -879,6 +898,7 @@ async function main(
     exit: code => process.exit(code),
     log: logToFile,
     stop: async () => {
+      await sandboxRef.current?.shutdown();
       await artifactSyncRef.current?.stop();
       transferGrantsRef.current?.disconnected();
       transferClientRef.current?.stop();

@@ -93,3 +93,54 @@ export const workspaceArtifactOrphans = sqliteTable('workspace_artifact_orphans'
   object_key: text('object_key').primaryKey(),
   queued_at: integer('queued_at').notNull(),
 });
+
+/**
+ * The workspace the sandbox serves, independent of any chat route. A workspace
+ * that has no chat yet has no route, so placement, harness, origin, idle
+ * timeout and the preparation journal must live here. `id` is always `current`:
+ * one sandbox serves exactly one workspace.
+ */
+export const workspaceSpec = sqliteTable('workspace_spec', {
+  id: text('id').primaryKey(),
+  workspace_id: text('workspace_id').notNull(),
+  /** `sandbox_v1` (zero-chat allowed) or `legacy_chat_workspace`. */
+  contract: text('contract').notNull(),
+  /** The runtime harness pinned for this workspace; `kilo2` only. */
+  harness: text('harness').notNull(),
+  origin: text('origin'),
+  idle_timeout_ms: integer('idle_timeout_ms'),
+  /** JSON of the admitted workspace placement, payer and mode. */
+  spec_json: text('spec_json').notNull(),
+  spec_revision: integer('spec_revision').notNull().default(0),
+  desired_state: text('desired_state').notNull().default('stopped'),
+  allocation_generation: text('allocation_generation'),
+  prepare_attempt: integer('prepare_attempt').notNull().default(0),
+  prepare_deadline_at: integer('prepare_deadline_at'),
+  ready_generation: text('ready_generation'),
+  setup_executed_generation: text('setup_executed_generation'),
+  last_error: text('last_error'),
+  updated_at: integer('updated_at').notNull(),
+});
+
+/**
+ * Durable process handles. The wrapper owns the live processes and their disk
+ * rings; this table is the eviction-proof record the DO reconciles from the
+ * wrapper's hello/heartbeat inventory. The idle check reads it, never memory.
+ */
+export const sandboxProcesses = sqliteTable('sandbox_processes', {
+  pid: text('pid').primaryKey(),
+  idempotency_key: text('idempotency_key'),
+  request_sha256: text('request_sha256'),
+  argv_json: text('argv_json').notNull(),
+  cwd: text('cwd'),
+  status: text('status').notNull(),
+  allocation_generation: text('allocation_generation'),
+  started_at: integer('started_at'),
+  ended_at: integer('ended_at'),
+  exit_code: integer('exit_code'),
+  signal: text('signal'),
+  last_seq: integer('last_seq').notNull().default(0),
+  pending_signal: text('pending_signal'),
+  pending_signal_expires_at: integer('pending_signal_expires_at'),
+  updated_at: integer('updated_at').notNull(),
+});

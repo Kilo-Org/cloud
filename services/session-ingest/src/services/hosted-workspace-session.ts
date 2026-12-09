@@ -117,6 +117,7 @@ export async function lockAndAssertWorkspaceRootSurvives(
       deletionStartedAt: cloud_agent_worktrees.deletion_started_at,
       organizationId: cloud_agent_worktrees.organization_id,
       ownerId: cloud_agent_worktrees.kilo_user_id,
+      workspaceContract: cloud_agent_worktrees.workspace_contract,
     })
     .from(cloud_agent_worktrees)
     .where(eq(cloud_agent_worktrees.worktree_id, workspaceId))
@@ -157,7 +158,10 @@ export async function lockAndAssertWorkspaceRootSurvives(
   ) {
     throw new HostedWorkspaceSessionDeleteError(WORKSPACE_IDENTITY_CONFLICT);
   }
-  if (roots.length < 2) {
+  if (roots.length < 2 && worktree?.workspaceContract !== 'sandbox_v1') {
+    // A sandbox_v1 workspace exists before its first chat and outlives its last
+    // one; deleting the last chat keeps the workspace and its compute. Legacy
+    // chat workspaces keep the confirmation-and-delete behavior unchanged.
     throw new HostedWorkspaceSessionDeleteError(WORKSPACE_REQUIRES_ROOT_SESSION);
   }
   return workspaceId;

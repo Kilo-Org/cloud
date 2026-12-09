@@ -34,6 +34,18 @@ const cloudAgentWorktreeIdSchema = z.templateLiteral(['worktree_', z.uuid()]);
 
 export const CONTROL_PLANE_PROTOCOL_VERSION = 3;
 
+/** Upper bound on the live-process inventory a hello or heartbeat reports. */
+export const SANDBOX_PROCESS_INVENTORY_MAX = 64;
+
+/** One `sandbox.process.output` frame carries at most this many decoded bytes. */
+export const SANDBOX_PROCESS_OUTPUT_CHUNK_BYTES = 16 * 1024;
+
+/** One `sandbox.file.data` frame carries at most this many decoded bytes. */
+export const SANDBOX_FILE_CHUNK_BYTES = 64 * 1024;
+
+/** Largest file the workspace file API accepts in one write or returns in one read. */
+export const SANDBOX_FILE_MAX_BYTES = 10 * 1024 * 1024;
+
 export const nativeBillingStopRequestSchema = z
   .object({
     allocationRef: z.string().min(1),
@@ -1368,6 +1380,26 @@ export const controlPlaneSessionCredentialsPayloadSchema = z
   })
   .strict();
 
+/**
+ * One process the wrapper reports in its authoritative inventory. The Sandbox
+ * DO reconciles its SQLite `sandbox_processes` rows from this list after every
+ * reconnect, so eviction never invents or forgets a live process.
+ */
+export const SANDBOX_PROCESS_STATUSES = ['running', 'exited'] as const;
+export type SandboxProcessStatus = (typeof SANDBOX_PROCESS_STATUSES)[number];
+
+export const sandboxProcessInventoryEntrySchema = z
+  .object({
+    processId: z.string().min(1).max(128),
+    status: z.enum(SANDBOX_PROCESS_STATUSES),
+  })
+  .strict();
+export type SandboxProcessInventoryEntry = z.infer<typeof sandboxProcessInventoryEntrySchema>;
+
+const sandboxProcessInventorySchema = z
+  .array(sandboxProcessInventoryEntrySchema)
+  .max(SANDBOX_PROCESS_INVENTORY_MAX);
+
 const controlPlaneHelloFrameSchema = z
   .object({
     type: z.literal('hello'),
@@ -1377,6 +1409,15 @@ const controlPlaneHelloFrameSchema = z
     heartbeatAck: z.literal(true).optional(),
     workspaceSnapshots: z.literal(true).optional(),
     snapshotRestoreConfirmed: z.literal(true).optional(),
+    /**
+     * Optional capability: the wrapper runs the workspace-first `sandbox.prepare`
+     * and the `sandbox.process.*` / `sandbox.file.*` frames. A workspace that
+     * needs this capability refuses a wrapper that does not advertise it
+     * (`sandbox_runtime_outdated`) instead of silently running a partial runtime.
+     */
+    sandboxV1: z.literal(true).optional(),
+    /** Authoritative live-process inventory, sent once after the handshake. */
+    processes: sandboxProcessInventorySchema.optional(),
     /**
      * Retired capability from wrappers built before workspace snapshots. The
      * schema is strict, so it stays accepted until those wrappers retire; the
@@ -1426,6 +1467,8 @@ const controlPlaneWelcomeFrameSchema = z
     protocolVersion: z.literal(CONTROL_PLANE_PROTOCOL_VERSION),
     heartbeatAck: z.literal(true).optional(),
     workspaceSnapshots: z.literal(true).optional(),
+    /** The Worker advertises the sandbox-v1 runtime; the wrapper sends its frames only then. */
+    sandboxV1: z.literal(true).optional(),
   })
   .strict();
 
@@ -1442,6 +1485,11 @@ const controlPlaneHeartbeatFrameSchema = z
     workspaceBusy: z.boolean().optional(),
     active: z.boolean(),
     degraded: z.boolean(),
+    /**
+     * Live-process inventory. Present only on a connection that negotiated
+     * `sandboxV1`; the DO reconciles SQLite from it on every heartbeat.
+     */
+    processes: sandboxProcessInventorySchema.optional(),
   })
   .strict();
 
@@ -2048,6 +2096,260 @@ const controlPlaneHistoryResultFrameSchema = z.discriminatedUnion('ok', [
     .strict(),
 ]);
 
+/**
+ * Workspace-first preparation. The Sandbox DO sends this for a `sandbox_v1`
+ * workspace that has no chat route yet; the wrapper restores, clones or creates
+ * the workspace, runs setup, and stamps it. It starts no model runtime, because
+ * no chat holds inference authority until one attaches.
+ */
+export const SANDBOX_WORKSPACE_MODES = ['blank', 'repository', 'environment'] as const;
+export type SandboxWorkspaceMode = (typeof SANDBOX_WORKSPACE_MODES)[number];
+
+export const sandboxPrepareSpecSchema = z
+  .object({
+    workspaceId: cloudAgentWorktreeIdSchema,
+    /** Session identity reserved for the workspace's first chat. */
+    sessionId: z.templateLiteral(['workspace_', z.uuid()]),
+    directory: z.string().min(1).max(1024),
+    /** Canonical root alias for relative paths and the default process cwd. */
+    rootAlias: z.literal('/workspace'),
+    mode: z.enum(SANDBOX_WORKSPACE_MODES),
+    specRevision: z.number().int().nonnegative(),
+    attemptId: z.string().min(1).max(128),
+    environmentSetupCommandCount: environmentSetupCommandCountSchema.optional(),
+    git: controlPlaneRouteGitSchema.optional(),
+    branch: z.string().min(1).max(256).optional(),
+    branchMode: z.literal('working').optional(),
+    baseBranch: z.string().min(1).max(256).optional(),
+    baseSha: z
+      .string()
+      .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
+      .optional(),
+    roots: z.array(controlPlaneWorkspaceRootSchema).min(1).max(100).optional(),
+    workspaceSnapshot: z
+      .object({
+        sourceAllocationId: z.string().min(1).max(256),
+        workspaceId: cloudAgentWorktreeIdSchema,
+        directory: z.string().min(1).max(1024),
+      })
+      .strict()
+      .optional(),
+    env: z.record(z.string().max(256), z.string().max(10000)).optional(),
+    setupCommands: setupCommandsSchema.optional(),
+    startCommands: setupCommandsSchema.optional(),
+  })
+  .strict();
+export type SandboxPrepareSpec = z.infer<typeof sandboxPrepareSpecSchema>;
+
+export const sandboxPrepareOutcomeSchema = z.enum(['cloned', 'same', 'adopted', 'blank']);
+export type SandboxPrepareOutcome = z.infer<typeof sandboxPrepareOutcomeSchema>;
+
+/**
+ * Git and network-secret material for one workspace preparation. A sandbox
+ * preparation never carries model inference authority: there is no `kilo` token
+ * until a chat attaches.
+ */
+export const sandboxPrepareCredentialsSchema = z
+  .object({
+    sessionId: z.templateLiteral(['workspace_', z.uuid()]),
+    git: z
+      .object({
+        token: z.string().min(1).max(4096),
+        platform: z.enum(CONTROL_PLANE_GIT_PLATFORMS).optional(),
+      })
+      .strict()
+      .optional(),
+    gitCredentials: z.array(controlPlaneGitHostCredentialSchema).min(1).optional(),
+  })
+  .strict();
+export type SandboxPrepareCredentials = z.infer<typeof sandboxPrepareCredentialsSchema>;
+
+const controlPlaneSandboxPrepareFrameSchema = z
+  .object({
+    type: z.literal('sandbox.prepare'),
+    requestId: z.string().min(1).max(128),
+    spec: sandboxPrepareSpecSchema,
+    credentials: sandboxPrepareCredentialsSchema.optional(),
+  })
+  .strict();
+
+export const SANDBOX_PROCESS_SIGNALS = ['TERM', 'KILL', 'INT'] as const;
+export type SandboxProcessSignal = (typeof SANDBOX_PROCESS_SIGNALS)[number];
+
+const sandboxBase64Schema = z
+  .string()
+  .max(24 * 1024)
+  .regex(/^[A-Za-z0-9+/]*={0,2}$/);
+
+/** The workspace-level diff, for a sandbox that has no chat route. */
+const controlPlaneSandboxChangesFrameSchema = z
+  .object({
+    type: z.literal('sandbox.changes'),
+    requestId: z.string().min(1).max(128),
+  })
+  .strict();
+
+const controlPlaneSandboxProcessStartFrameSchema = z
+  .object({
+    type: z.literal('sandbox.process.start'),
+    requestId: z.string().min(1).max(128),
+    processId: z.string().min(1).max(128),
+    argv: z.array(z.string().min(1).max(8192)).min(1).max(256),
+    cwd: z.string().min(1).max(1024).optional(),
+    env: z.record(z.string().max(256), z.string().max(8192)).optional(),
+    stdin: z
+      .string()
+      .max(64 * 1024)
+      .optional(),
+    /** Zero means no timeout; the DO enforces its own detached-process cap. */
+    timeoutMs: z.number().int().nonnegative().max(86_400_000),
+    detached: z.literal(true).optional(),
+  })
+  .strict();
+
+const controlPlaneSandboxProcessSignalFrameSchema = z
+  .object({
+    type: z.literal('sandbox.process.signal'),
+    requestId: z.string().min(1).max(128),
+    processId: z.string().min(1).max(128),
+    signal: z.enum(SANDBOX_PROCESS_SIGNALS),
+  })
+  .strict();
+
+/** Byte credit the DO grants a process ring; the wrapper never exceeds it. */
+const controlPlaneSandboxProcessCreditFrameSchema = z
+  .object({
+    type: z.literal('sandbox.process.credit'),
+    processId: z.string().min(1).max(128),
+    bytes: z
+      .number()
+      .int()
+      .nonnegative()
+      .max(4 * 1024 * 1024),
+  })
+  .strict();
+
+/** Replays a process ring from a sequence, for a consumer that reconnected. */
+const controlPlaneSandboxProcessOutputReadFrameSchema = z
+  .object({
+    type: z.literal('sandbox.process.output.read'),
+    requestId: z.string().min(1).max(128),
+    processId: z.string().min(1).max(128),
+    fromSeq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+    maxBytes: z
+      .number()
+      .int()
+      .min(1)
+      .max(1024 * 1024),
+  })
+  .strict();
+
+const controlPlaneSandboxProcessOutputFrameSchema = z
+  .object({
+    type: z.literal('sandbox.process.output'),
+    processId: z.string().min(1).max(128),
+    seq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+    stream: z.enum(['stdout', 'stderr']),
+    data: sandboxBase64Schema,
+  })
+  .strict();
+
+const controlPlaneSandboxProcessExitFrameSchema = z
+  .object({
+    type: z.literal('sandbox.process.exit'),
+    processId: z.string().min(1).max(128),
+    exitCode: z.number().int().min(-1).max(255).optional(),
+    signal: z.string().min(1).max(32).optional(),
+    timedOut: z.boolean().optional(),
+    error: z.string().min(1).max(1024).optional(),
+  })
+  .strict();
+
+/**
+ * One workspace file operation. `read` streams `sandbox.file.data` frames before
+ * its result; every other operation answers with the result alone.
+ */
+export const SANDBOX_FILE_OPERATIONS = ['read', 'list', 'remove', 'mkdir', 'rename'] as const;
+export type SandboxFileOperation = (typeof SANDBOX_FILE_OPERATIONS)[number];
+
+const controlPlaneSandboxFileOperationFrameSchema = z
+  .object({
+    type: z.literal('sandbox.file.op'),
+    requestId: z.string().min(1).max(128),
+    op: z.enum(SANDBOX_FILE_OPERATIONS),
+    path: z.string().min(1).max(1024),
+    /** Destination of `rename`. */
+    to: z.string().min(1).max(1024).optional(),
+    /** `list` pagination: opaque entry offset and page size. */
+    cursor: z.string().max(1024).optional(),
+    limit: z.number().int().min(1).max(1000).optional(),
+  })
+  .strict();
+
+const controlPlaneSandboxFileWriteBeginFrameSchema = z
+  .object({
+    type: z.literal('sandbox.file.write.begin'),
+    requestId: z.string().min(1).max(128),
+    path: z.string().min(1).max(1024),
+    size: z.number().int().nonnegative().max(SANDBOX_FILE_MAX_BYTES),
+    mode: z.number().int().min(0).max(0o777).optional(),
+  })
+  .strict();
+
+const controlPlaneSandboxFileWriteChunkFrameSchema = z
+  .object({
+    type: z.literal('sandbox.file.write.chunk'),
+    requestId: z.string().min(1).max(128),
+    seq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+    data: z
+      .string()
+      .max(96 * 1024)
+      .regex(/^[A-Za-z0-9+/]*={0,2}$/),
+  })
+  .strict();
+
+const controlPlaneSandboxFileWriteEndFrameSchema = z
+  .object({
+    type: z.literal('sandbox.file.write.end'),
+    requestId: z.string().min(1).max(128),
+  })
+  .strict();
+
+const controlPlaneSandboxFileDataFrameSchema = z
+  .object({
+    type: z.literal('sandbox.file.data'),
+    requestId: z.string().min(1).max(128),
+    seq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+    data: z
+      .string()
+      .max(96 * 1024)
+      .regex(/^[A-Za-z0-9+/]*={0,2}$/),
+  })
+  .strict();
+
+/**
+ * The one result frame for every `sandbox.*` request. `isCorrelatedResultFrame`
+ * in the Sandbox DO settles a pending request from it off the serial queue.
+ */
+const controlPlaneSandboxResultFrameSchema = z.discriminatedUnion('ok', [
+  z
+    .object({
+      type: z.literal('sandbox.result'),
+      requestId: z.string().min(1).max(128),
+      ok: z.literal(true),
+      result: z.unknown(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('sandbox.result'),
+      requestId: z.string().min(1).max(128),
+      ok: z.literal(false),
+      error: controlPlaneRequestErrorSchema,
+    })
+    .strict(),
+]);
+
 export const controlPlaneWrapperFrameSchema = z.discriminatedUnion('type', [
   z
     .object({
@@ -2110,6 +2412,20 @@ export const controlPlaneWrapperFrameSchema = z.discriminatedUnion('type', [
   controlPlaneHistoryPageFrameSchema,
   controlPlaneHistoryRecentFrameSchema,
   controlPlaneHistoryResultFrameSchema,
+  controlPlaneSandboxPrepareFrameSchema,
+  controlPlaneSandboxChangesFrameSchema,
+  controlPlaneSandboxProcessStartFrameSchema,
+  controlPlaneSandboxProcessSignalFrameSchema,
+  controlPlaneSandboxProcessOutputReadFrameSchema,
+  controlPlaneSandboxProcessCreditFrameSchema,
+  controlPlaneSandboxProcessOutputFrameSchema,
+  controlPlaneSandboxProcessExitFrameSchema,
+  controlPlaneSandboxFileOperationFrameSchema,
+  controlPlaneSandboxFileWriteBeginFrameSchema,
+  controlPlaneSandboxFileWriteChunkFrameSchema,
+  controlPlaneSandboxFileWriteEndFrameSchema,
+  controlPlaneSandboxFileDataFrameSchema,
+  controlPlaneSandboxResultFrameSchema,
 ]);
 
 export type ControlPlaneRouteGit = z.infer<typeof controlPlaneRouteGitSchema>;
@@ -2230,4 +2546,49 @@ export type ControlPlaneTransferGrantResultFrame = z.infer<
 export type ControlPlaneHistoryPageFrame = z.infer<typeof controlPlaneHistoryPageFrameSchema>;
 export type ControlPlaneHistoryRecentFrame = z.infer<typeof controlPlaneHistoryRecentFrameSchema>;
 export type ControlPlaneHistoryResultFrame = z.infer<typeof controlPlaneHistoryResultFrameSchema>;
+export type ControlPlaneSandboxPrepareFrame = z.infer<typeof controlPlaneSandboxPrepareFrameSchema>;
+export type ControlPlaneSandboxChangesFrame = z.infer<typeof controlPlaneSandboxChangesFrameSchema>;
+export type ControlPlaneSandboxProcessStartFrame = z.infer<
+  typeof controlPlaneSandboxProcessStartFrameSchema
+>;
+export type ControlPlaneSandboxProcessSignalFrame = z.infer<
+  typeof controlPlaneSandboxProcessSignalFrameSchema
+>;
+export type ControlPlaneSandboxProcessOutputReadFrame = z.infer<
+  typeof controlPlaneSandboxProcessOutputReadFrameSchema
+>;
+export type ControlPlaneSandboxProcessCreditFrame = z.infer<
+  typeof controlPlaneSandboxProcessCreditFrameSchema
+>;
+export type ControlPlaneSandboxProcessOutputFrame = z.infer<
+  typeof controlPlaneSandboxProcessOutputFrameSchema
+>;
+export type ControlPlaneSandboxProcessExitFrame = z.infer<
+  typeof controlPlaneSandboxProcessExitFrameSchema
+>;
+export type ControlPlaneSandboxFileOperationFrame = z.infer<
+  typeof controlPlaneSandboxFileOperationFrameSchema
+>;
+export type ControlPlaneSandboxFileWriteBeginFrame = z.infer<
+  typeof controlPlaneSandboxFileWriteBeginFrameSchema
+>;
+export type ControlPlaneSandboxFileWriteChunkFrame = z.infer<
+  typeof controlPlaneSandboxFileWriteChunkFrameSchema
+>;
+export type ControlPlaneSandboxFileWriteEndFrame = z.infer<
+  typeof controlPlaneSandboxFileWriteEndFrameSchema
+>;
+export type ControlPlaneSandboxFileDataFrame = z.infer<
+  typeof controlPlaneSandboxFileDataFrameSchema
+>;
+export type ControlPlaneSandboxResultFrame = z.infer<typeof controlPlaneSandboxResultFrameSchema>;
+export type ControlPlaneSandboxRequestFrame =
+  | ControlPlaneSandboxPrepareFrame
+  | ControlPlaneSandboxChangesFrame
+  | ControlPlaneSandboxProcessStartFrame
+  | ControlPlaneSandboxProcessSignalFrame
+  | ControlPlaneSandboxProcessOutputReadFrame
+  | ControlPlaneSandboxFileOperationFrame
+  | ControlPlaneSandboxFileWriteBeginFrame
+  | ControlPlaneSandboxFileWriteEndFrame;
 export type ControlPlaneWrapperFrame = z.infer<typeof controlPlaneWrapperFrameSchema>;

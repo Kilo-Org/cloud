@@ -1200,6 +1200,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
         profileId: sql<
           string | null
         >`(array_agg(${cli_sessions_v2.profile_id} order by ${cli_sessions_v2.created_at}, ${cli_sessions_v2.session_id}) filter (where ${cli_sessions_v2.profile_id} is not null))[1]`,
+        sandboxId: cloud_agent_worktrees.sandbox_id,
         deletionStartedAt: cloud_agent_worktrees.deletion_started_at,
         createdAt: sql<string>`coalesce(
           ${cloud_agent_worktrees.created_at},
@@ -1459,6 +1460,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
     const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
     const [row] = await db
       .select({
+        sandboxId: cloud_agent_worktrees.sandbox_id,
         deletionStartedAt: cloud_agent_worktrees.deletion_started_at,
         deletionCompletedAt: cloud_agent_worktrees.deletion_completed_at,
         deletionManifest: cloud_agent_worktrees.deletion_manifest,
@@ -1511,6 +1513,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
       userId: workspace.userId,
       organizationId: workspace.organizationId,
       deletionState: workspace.deletionState,
+      sandboxId: row?.sandboxId ?? null,
       activeSessionCount: Number(activity?.activeSessionCount ?? 0),
       deletion: {
         started: row?.deletionStartedAt != null,

@@ -21,12 +21,21 @@ import {
   type ControlPlaneSetupCommandKind,
   type ControlPlaneWorkspaceOutcome,
   type ControlPlaneWrapperFrame,
+  type SandboxPrepareCredentials,
+  type SandboxPrepareOutcome,
+  type SandboxPrepareSpec,
   type WorkspaceConfig,
   type WorkspaceHistorySession,
 } from '../../../src/shared/control-plane-protocol.js';
 import type { ControlPlaneTimers } from '../../../src/shared/control-plane-timers.js';
 import type { ControlDiagnosticReporter } from '../../../src/shared/control-diagnostics.js';
-import { commitReadTimeoutSubtypeEnabled } from '../../../src/shared/runtime-environment.js';
+import {
+  RESERVED_ENV_VARS,
+  RESERVED_ENV_VAR_PREFIXES,
+  SYSTEM_GIT_CONFIG_ENV,
+  commitReadTimeoutSubtypeEnabled,
+  isStrippedGitConfigEnvVar,
+} from '../../../src/shared/runtime-environment.js';
 import type { Harness } from './harness.js';
 import { isPermanentRulesetFailure, SessionRulesetError } from '../kilo-api.js';
 import {
@@ -53,6 +62,7 @@ import {
   type ReviewCheckoutTimings,
 } from '../git-review-ref.js';
 import {
+  INHERITED_GIT_CREDENTIALS,
   buildWorktreeKiloEnvironment,
   type WorktreeKiloAuth,
 } from '../control/worktree-runtime.js';
@@ -217,6 +227,27 @@ type PreparingRoute = {
   pendingCredentials?: ControlPlaneSessionCredentialsPayload;
 };
 
+/** What one workspace-first preparation produced. */
+export type PrepareSandboxResult = {
+  outcome: SandboxPrepareOutcome;
+  /** True when this preparation ran the workspace's setup/start commands. */
+  setupExecuted: boolean;
+  commandFailures: number;
+};
+
+/** A workspace-first preparation refusal, mapped to the wire error by the caller. */
+export class SandboxPrepareError extends Error {
+  constructor(
+    readonly reason: 'workspace_setup_failed' | 'aborted',
+    readonly subtype: string | undefined,
+    readonly retryable: boolean,
+    message: string
+  ) {
+    super(message);
+    this.name = 'SandboxPrepareError';
+  }
+}
+
 export type PreparationManager = {
   prepare(
     spec: ControlPlaneRouteSpec,
@@ -243,6 +274,17 @@ export type PreparationManager = {
   /** Prepared sessions, for the native status line. */
   sessionCount(): number;
   installCredentials(credentials: ControlPlaneSessionCredentialsPayload): Promise<void>;
+  /**
+   * Prepares a workspace that has no chat: restore, clone or create it, run
+   * setup, and stamp it. It starts no model runtime and issues no inference
+   * authority. A later `session.prepare` of the first chat reuses the stamp and
+   * skips the duplicate setup.
+   */
+  prepareSandbox(
+    spec: SandboxPrepareSpec,
+    credentials?: SandboxPrepareCredentials,
+    signal?: AbortSignal
+  ): Promise<PrepareSandboxResult>;
 };
 
 function defaultSleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -993,7 +1035,13 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
      * The roots the stored prepared route already prepared, when this
      * preparation re-prepares that route. Empty for a fresh preparation.
      */
-    preparedRoots: readonly RouteRoot[] = []
+    preparedRoots: readonly RouteRoot[] = [],
+    /**
+     * Where setup progress events go. A chat preparation reports them as
+     * `session.events`; a zero-chat workspace preparation must not create a
+     * Session DO, so it passes a no-op.
+     */
+    report: (frame: ControlPlaneWrapperFrame) => void = deps.emit
   ): Promise<{
     outcome: ControlPlaneWorkspaceOutcome;
     deferredStamps: Array<{ directory: string; commit: string; workspacePrepared?: false }> | null;
@@ -1186,7 +1234,8 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         env,
         redact,
         commandFailures,
-        signal
+        signal,
+        report
       );
       await runPreparationCommands(
         spec,
@@ -1195,7 +1244,8 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         env,
         redact,
         commandFailures,
-        signal
+        signal,
+        report
       );
     }
     // The callback reports whether the recovery steps actually applied. A clone
@@ -1251,7 +1301,8 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     env: Record<string, string>,
     redact: (text: string) => string,
     failures: ControlPlaneCommandFailure[],
-    signal: AbortSignal
+    signal: AbortSignal,
+    report: (frame: ControlPlaneWrapperFrame) => void = deps.emit
   ): Promise<void> {
     if (commands.length === 0) return;
     // The setup events create the kind-specific preparation phase; a generic
@@ -1266,7 +1317,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       signal,
       continueOnFailure: true,
       onEvent: event =>
-        deps.emit({ type: 'session.events', sessionId: spec.sessionId, events: [event] }),
+        report({ type: 'session.events', sessionId: spec.sessionId, events: [event] }),
       logContext: `sessionId=${spec.sessionId} kiloSessionId=${spec.kiloSessionId} attemptId=${spec.attemptId} kind=${kind}`,
     });
     failures.push(...reported);
@@ -1951,7 +2002,135 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     }
   }
 
+  /**
+   * The environment a zero-chat workspace preparation and its setup commands
+   * see. It carries the home layout and the platform git helper, and no model
+   * credential: no chat holds inference authority yet.
+   */
+  function sandboxWorkloadEnvironment(
+    spec: ControlPlaneRouteSpec,
+    home: string
+  ): Record<string, string> {
+    const reserved = new Set<string>(RESERVED_ENV_VARS);
+    const isRuntimeOwned = (name: string): boolean =>
+      reserved.has(name) || RESERVED_ENV_VAR_PREFIXES.some(prefix => name.startsWith(prefix));
+    const env: Record<string, string> = {};
+    for (const [name, value] of Object.entries(inheritedEnv)) {
+      if (
+        value !== undefined &&
+        !isRuntimeOwned(name) &&
+        !INHERITED_GIT_CREDENTIALS.has(name) &&
+        !isStrippedGitConfigEnvVar(name)
+      ) {
+        env[name] = value;
+      }
+    }
+    for (const [name, value] of Object.entries(spec.env ?? {})) {
+      if (!isRuntimeOwned(name) && !isStrippedGitConfigEnvVar(name)) env[name] = value;
+    }
+    return {
+      ...env,
+      PWD: spec.directory,
+      HOME: home,
+      XDG_DATA_HOME: path.join(home, '.local', 'share'),
+      XDG_CONFIG_HOME: path.join(home, '.config'),
+      XDG_CACHE_HOME: path.join(home, '.cache'),
+      XDG_STATE_HOME: path.join(home, '.local', 'state'),
+      XDG_RUNTIME_DIR: path.join(home, '.run'),
+      KILO_PLATFORM: 'cloud-agent',
+      ...SYSTEM_GIT_CONFIG_ENV,
+      GIT_TERMINAL_PROMPT: '0',
+    };
+  }
+
+  async function prepareSandbox(
+    input: SandboxPrepareSpec,
+    credentials: SandboxPrepareCredentials | undefined,
+    externalSignal?: AbortSignal
+  ): Promise<PrepareSandboxResult> {
+    const routeSpec: ControlPlaneRouteSpec = {
+      sessionId: input.sessionId,
+      kiloSessionId: input.sessionId,
+      directory: input.directory,
+      createdOnPlatform: 'sandbox-v1',
+      attemptId: input.attemptId,
+      ...(input.git === undefined ? {} : { git: input.git }),
+      ...(input.branch === undefined ? {} : { branch: input.branch }),
+      ...(input.branchMode === undefined ? {} : { branchMode: input.branchMode }),
+      ...(input.baseBranch === undefined ? {} : { baseBranch: input.baseBranch }),
+      ...(input.baseSha === undefined ? {} : { baseSha: input.baseSha }),
+      ...(input.roots === undefined ? {} : { roots: input.roots }),
+      ...(input.workspaceSnapshot === undefined
+        ? {}
+        : { workspaceSnapshot: input.workspaceSnapshot }),
+      ...(input.env === undefined ? {} : { env: input.env }),
+      ...(input.setupCommands === undefined ? {} : { setupCommands: input.setupCommands }),
+      ...(input.startCommands === undefined ? {} : { startCommands: input.startCommands }),
+      ...(input.environmentSetupCommandCount === undefined
+        ? {}
+        : { environmentSetupCommandCount: input.environmentSetupCommandCount }),
+    };
+    const home = routeHome(routeSpec, homeRoots);
+    const roots = prepareRoots(routeSpec, credentials);
+    const env = sandboxWorkloadEnvironment(routeSpec, home);
+    const redact = createSecretRedactor(
+      inheritedEnv,
+      [
+        input.env ?? {},
+        ...(credentials?.git?.token === undefined ? [] : [{ GIT_TOKEN: credentials.git.token }]),
+      ],
+      []
+    );
+    const controller = new AbortController();
+    const signal =
+      externalSignal === undefined
+        ? controller.signal
+        : AbortSignal.any([externalSignal, controller.signal]);
+    log(`control-plane sandbox prepare received directory=${input.directory} mode=${input.mode}`);
+    try {
+      await mkdir(input.directory);
+      const result = await withWorkspaceLock(input.directory, () =>
+        prepareWorkspace(
+          routeSpec,
+          roots,
+          home,
+          additionalHostCredentials(credentials?.gitCredentials),
+          env,
+          redact,
+          () => undefined,
+          signal,
+          undefined,
+          [],
+          () => undefined
+        )
+      );
+      const commands = (input.setupCommands?.length ?? 0) + (input.startCommands?.length ?? 0);
+      return {
+        outcome: input.mode === 'blank' ? 'blank' : result.outcome,
+        setupExecuted: result.outcome !== 'same' && commands > 0,
+        commandFailures: result.commandFailures.length,
+      };
+    } catch (error) {
+      signal.throwIfAborted();
+      if (error instanceof WrapperBootstrapError) {
+        throw new SandboxPrepareError(
+          'workspace_setup_failed',
+          error.subtype,
+          error.retryable,
+          error.message
+        );
+      }
+      throw new SandboxPrepareError(
+        'workspace_setup_failed',
+        undefined,
+        true,
+        error instanceof Error ? error.message : 'workspace preparation failed'
+      );
+    }
+  }
+
   return {
+    prepareSandbox,
     workspaceConfiguration(spec, offered) {
       const key = workspaceConfigRuntimeKey(spec);
       const retained =

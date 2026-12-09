@@ -8,6 +8,7 @@ import {
   billingAdmissionFailureFromError,
   billingCapacityForSandboxClass,
   buildSandboxBillingInput,
+  buildWorkspaceSandboxBillingInput,
   parseSandboxBillingInput,
   CONTAINERS_BILLING_CAPACITIES,
   containersBillingIdentity,
@@ -441,7 +442,7 @@ describe('container usage context', () => {
         actor: { type: 'user', id: 'user_isolated' },
         metadata: { origin: 'cloud-agent' },
       })
-    ).toThrow('Isolated sandbox billing requires session attribution');
+    ).toThrow('Isolated sandbox billing requires session or workspace attribution');
   });
 
   it.each(['SandboxContainment'] as const)(
@@ -467,7 +468,7 @@ describe('container usage context', () => {
         actor: { type: 'user', id: 'user_standard' },
         metadata: { origin: 'webhook' },
       })
-    ).toThrow('Isolated sandbox billing requires session attribution');
+    ).toThrow('Isolated sandbox billing requires session or workspace attribution');
   });
 
   it('rejects unsupported isolated origins at the sandbox RPC boundary', () => {
@@ -505,6 +506,41 @@ describe('container usage context', () => {
       })
     ).toThrow('SandboxSmallContainment billing received an incompatible sandbox ID');
   });
+  it('attributes a workspace with no chat by workspace id and sandbox-v1 origin', () => {
+    const input = buildWorkspaceSandboxBillingInput({
+      sandboxId: `sbx-${'a'.repeat(48)}`,
+      workspaceId: 'worktree_11111111-1111-4111-8111-111111111111',
+      subject: { type: 'org', id: 'org_1' },
+      actor: { type: 'user', id: 'user_1' },
+      origin: 'sandbox-v1',
+      sandboxKind: 'isolated',
+    });
+    expect(input).toMatchObject({
+      workspaceId: 'worktree_11111111-1111-4111-8111-111111111111',
+      subject: { type: 'org', id: 'org_1' },
+      metadata: { origin: 'sandbox-v1' },
+      sandboxKind: 'isolated',
+    });
+    expect(input.sessionId).toBeUndefined();
+    expect(parseSandboxBillingInput(input)).toEqual(input);
+    expect(
+      assertSandboxBillingAllocation('SandboxContainersStandard3', input)
+    ).toBeUndefined();
+  });
+
+  it('keeps normalized origin sandbox-v1 instead of collapsing it to other', () => {
+    expect(
+      parseSandboxBillingInput({
+        sandboxId: `sbx-${'a'.repeat(48)}`,
+        subject: { type: 'user', id: 'user_1' },
+        actor: { type: 'user', id: 'user_1' },
+        workspaceId: 'worktree_11111111-1111-4111-8111-111111111111',
+        metadata: { origin: 'sandbox-v1' },
+        sandboxKind: 'isolated',
+      }).metadata
+    ).toEqual({ origin: 'sandbox-v1' });
+  });
+
   it('drops the retired enforcement flag from persisted billing input', () => {
     const input = {
       sandboxId: 'ses-abcdef',

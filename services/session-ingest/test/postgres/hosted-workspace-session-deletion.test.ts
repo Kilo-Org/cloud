@@ -61,7 +61,8 @@ beforeAll(async () => {
       tab_order text[] NOT NULL DEFAULT '{}',
       updated_at timestamptz NOT NULL DEFAULT now(),
       deletion_started_at timestamptz,
-      deletion_sole_root_session_id text
+      deletion_sole_root_session_id text,
+      workspace_contract text
     );
     CREATE TEMP TABLE cli_sessions_v2 (
       session_id text NOT NULL,
@@ -238,6 +239,33 @@ describe('deleteHostedWorkspaceSessionRows', () => {
       code: WORKSPACE_REQUIRES_ROOT_SESSION,
     });
     expect(await readSessionIds()).toEqual([rootKiloSessionId]);
+  });
+
+  it('deletes the last chat of a sandbox_v1 workspace and keeps the workspace', async () => {
+    await client.db.execute(sql`
+      UPDATE pg_temp.cloud_agent_worktrees
+      SET workspace_contract = 'sandbox_v1'
+      WHERE worktree_id = ${workspaceId}
+    `);
+    // Delete the sibling first so the root is the last chat.
+    await deleteHostedWorkspaceSessionRows(client.db as unknown as WorkerDb, {
+      kiloUserId: userId,
+      workspaceId,
+      sessionId: siblingKiloSessionId,
+      cloudAgentSessionId: siblingCloudSessionId,
+    });
+    const outcome = await deleteHostedWorkspaceSessionRows(client.db as unknown as WorkerDb, {
+      kiloUserId: userId,
+      workspaceId,
+      sessionId: rootKiloSessionId,
+      cloudAgentSessionId: rootCloudSessionId,
+    });
+    expect(outcome.deleted).toBe(true);
+    expect(await readSessionIds()).toEqual([]);
+    const worktrees = await client.db.execute<{ worktree_id: string }>(sql`
+      SELECT worktree_id FROM pg_temp.cloud_agent_worktrees
+    `);
+    expect(worktrees.rows).toEqual([{ worktree_id: workspaceId }]);
   });
 
   it('rejects a session that does not belong to the requested workspace', async () => {

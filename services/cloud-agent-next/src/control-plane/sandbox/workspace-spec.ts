@@ -1,0 +1,322 @@
+import { eq } from 'drizzle-orm';
+import type { drizzle } from 'drizzle-orm/durable-sqlite';
+import { z } from 'zod';
+import type { WorkspaceSnapshotIdentity } from './workspace-snapshot.js';
+import { workspaceSpec as workspaceSpecTable } from './sqlite-schema.js';
+
+export type WorkspaceSpecDatabase = ReturnType<typeof drizzle>;
+
+/** The one row id: one sandbox serves exactly one workspace. */
+export const WORKSPACE_SPEC_ROW_ID = 'current';
+
+export const WORKSPACE_CONTRACTS = ['sandbox_v1', 'legacy_chat_workspace'] as const;
+export type WorkspaceContract = (typeof WORKSPACE_CONTRACTS)[number];
+
+export const WORKSPACE_DESIRED_STATES = ['stopped', 'preparing', 'ready', 'deleted'] as const;
+export type WorkspaceDesiredState = (typeof WORKSPACE_DESIRED_STATES)[number];
+
+export const WORKSPACE_MODES = ['blank', 'repository', 'environment'] as const;
+
+/** The runtime harness a workspace is pinned to. Kilo v2 is the only harness. */
+export const WORKSPACE_HARNESS_KILO2 = 'kilo2';
+
+export const WORKSPACE_IDLE_TIMEOUT_MIN_MS = 60_000;
+export const WORKSPACE_IDLE_TIMEOUT_MAX_MS = 1_800_000;
+
+const workspacePayerSchema = z
+  .object({
+    type: z.enum(['user', 'org']),
+    id: z.string().min(1).max(128),
+  })
+  .strict();
+
+const workspaceOwnerSchema = z
+  .object({
+    userId: z.string().min(1).max(128),
+    orgId: z.string().min(1).max(128).nullable(),
+  })
+  .strict();
+
+const workspaceRepositorySchema = z
+  .object({
+    fullName: z.string().min(1).max(500),
+    branch: z.string().min(1).max(256).optional(),
+  })
+  .strict();
+
+/**
+ * The admitted workspace placement and identity. It is written once when the
+ * workspace is created (or adopted by its first chat) and never derived from a
+ * chat afterwards, so a zero-chat workspace still has payer, provider binding
+ * and mode.
+ */
+export const workspaceSpecPayloadSchema = z
+  .object({
+    mode: z.enum(WORKSPACE_MODES),
+    directory: z.string().min(1).max(1024),
+    owner: workspaceOwnerSchema,
+    /** Public provider; the internal binding stays opaque to this table. */
+    provider: z.enum(['aws-ec2', 'vercel', 'kilo-managed']),
+    providerBinding: z.unknown(),
+    allocation: z.string().min(1).max(128),
+    payer: workspacePayerSchema,
+    repositories: z.array(workspaceRepositorySchema).max(100).default([]),
+    environmentId: z.string().min(1).max(128).nullable().default(null),
+    profileId: z.string().min(1).max(128).nullable().default(null),
+    label: z.string().max(200).nullable().default(null),
+    listed: z.boolean().default(true),
+    idleTimeoutMs: z
+      .number()
+      .int()
+      .min(WORKSPACE_IDLE_TIMEOUT_MIN_MS)
+      .max(WORKSPACE_IDLE_TIMEOUT_MAX_MS)
+      .nullable()
+      .default(null),
+  })
+  .strict();
+export type WorkspaceSpecPayload = z.infer<typeof workspaceSpecPayloadSchema>;
+
+export type WorkspaceSpecRecord = {
+  workspaceId: string;
+  contract: WorkspaceContract;
+  harness: string;
+  origin: string | null;
+  idleTimeoutMs: number | null;
+  spec: WorkspaceSpecPayload;
+  /** Serialized payload, for revision comparison. */
+  specJson: string;
+  specRevision: number;
+  desiredState: WorkspaceDesiredState;
+  allocationGeneration: string | null;
+  prepareAttempt: number;
+  prepareDeadlineAt: number | null;
+  readyGeneration: string | null;
+  setupExecutedGeneration: string | null;
+  lastError: string | null;
+  updatedAt: number;
+};
+
+type WorkspaceSpecRow = typeof workspaceSpecTable.$inferSelect;
+
+function toRecord(row: WorkspaceSpecRow): WorkspaceSpecRecord | null {
+  const parsed = workspaceSpecPayloadSchema.safeParse(JSON.parse(row.spec_json) as unknown);
+  if (!parsed.success) return null;
+  return {
+    workspaceId: row.workspace_id,
+    contract: row.contract as WorkspaceContract,
+    harness: row.harness,
+    origin: row.origin,
+    idleTimeoutMs: row.idle_timeout_ms,
+    spec: parsed.data,
+    specJson: row.spec_json,
+    specRevision: row.spec_revision,
+    desiredState: row.desired_state as WorkspaceDesiredState,
+    allocationGeneration: row.allocation_generation,
+    prepareAttempt: row.prepare_attempt,
+    prepareDeadlineAt: row.prepare_deadline_at,
+    readyGeneration: row.ready_generation,
+    setupExecutedGeneration: row.setup_executed_generation,
+    lastError: row.last_error,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function readWorkspaceSpec(db: WorkspaceSpecDatabase): WorkspaceSpecRecord | null {
+  const row = db
+    .select()
+    .from(workspaceSpecTable)
+    .where(eq(workspaceSpecTable.id, WORKSPACE_SPEC_ROW_ID))
+    .get();
+  return row === undefined ? null : toRecord(row);
+}
+
+export type AdoptWorkspaceInput = {
+  workspaceId: string;
+  contract: WorkspaceContract;
+  origin: string | null;
+  spec: WorkspaceSpecPayload;
+  /** First preparation generation, when the caller already knows it. */
+  allocationGeneration?: string | null;
+};
+
+export class WorkspaceSpecConflictError extends Error {
+  constructor(readonly existingWorkspaceId: string) {
+    super('The sandbox already serves another workspace');
+    this.name = 'WorkspaceSpecConflictError';
+  }
+}
+
+/**
+ * Writes the workspace row. A sandbox serves one workspace for its whole life:
+ * adopting a different workspace is refused instead of silently replacing the
+ * record and misattributing compute, billing or snapshots.
+ */
+export function adoptWorkspaceSpec(
+  db: WorkspaceSpecDatabase,
+  input: AdoptWorkspaceInput
+): WorkspaceSpecRecord {
+  const existing = readWorkspaceSpec(db);
+  const now = Date.now();
+  if (existing !== null && existing.workspaceId !== input.workspaceId) {
+    throw new WorkspaceSpecConflictError(existing.workspaceId);
+  }
+  const specJson = JSON.stringify(input.spec);
+  const revision =
+    existing === null || existing.specJson !== specJson
+      ? (existing?.specRevision ?? 0) + 1
+      : existing.specRevision;
+  const row: WorkspaceSpecRow = {
+    id: WORKSPACE_SPEC_ROW_ID,
+    workspace_id: input.workspaceId,
+    contract: input.contract,
+    harness: WORKSPACE_HARNESS_KILO2,
+    origin: input.origin,
+    idle_timeout_ms: input.spec.idleTimeoutMs,
+    spec_json: specJson,
+    spec_revision: revision,
+    desired_state: existing?.desiredState ?? 'stopped',
+    allocation_generation: input.allocationGeneration ?? existing?.allocationGeneration ?? null,
+    prepare_attempt: existing?.prepareAttempt ?? 0,
+    prepare_deadline_at: existing?.prepareDeadlineAt ?? null,
+    ready_generation: existing?.readyGeneration ?? null,
+    setup_executed_generation: existing?.setupExecutedGeneration ?? null,
+    last_error: existing?.lastError ?? null,
+    updated_at: now,
+  };
+  db.insert(workspaceSpecTable)
+    .values(row)
+    .onConflictDoUpdate({ target: workspaceSpecTable.id, set: row })
+    .run();
+  return toRecord(row) as WorkspaceSpecRecord;
+}
+
+/** The workspace a legacy chat route implies, written once on its first prepare. */
+export function adoptLegacyWorkspaceSpec(
+  db: WorkspaceSpecDatabase,
+  input: {
+    workspaceId: string;
+    origin: string | null;
+    directory: string;
+    owner: { userId: string; orgId: string | null };
+    payer: { type: 'user' | 'org'; id: string };
+    provider: 'aws-ec2' | 'vercel' | 'kilo-managed';
+  }
+): WorkspaceSpecRecord {
+  return adoptWorkspaceSpec(db, {
+    workspaceId: input.workspaceId,
+    contract: 'legacy_chat_workspace',
+    origin: input.origin,
+    spec: {
+      mode: 'repository',
+      directory: input.directory,
+      owner: input.owner,
+      provider: input.provider,
+      providerBinding: null,
+      allocation: 'legacy',
+      payer: input.payer,
+      repositories: [],
+      environmentId: null,
+      profileId: null,
+      label: null,
+      listed: true,
+      idleTimeoutMs: null,
+    },
+  });
+}
+
+function update(
+  db: WorkspaceSpecDatabase,
+  set: Partial<WorkspaceSpecRow>
+): WorkspaceSpecRecord | null {
+  db.update(workspaceSpecTable)
+    .set({ ...set, updated_at: Date.now() })
+    .where(eq(workspaceSpecTable.id, WORKSPACE_SPEC_ROW_ID))
+    .run();
+  return readWorkspaceSpec(db);
+}
+
+/** Starts one preparation attempt and returns its journal. */
+export function beginWorkspacePrepare(
+  db: WorkspaceSpecDatabase,
+  input: { allocationGeneration: string; deadlineAt: number }
+): WorkspaceSpecRecord | null {
+  const existing = readWorkspaceSpec(db);
+  if (existing === null) return null;
+  return update(db, {
+    desired_state: 'preparing',
+    allocation_generation: input.allocationGeneration,
+    prepare_attempt: existing.prepareAttempt + 1,
+    prepare_deadline_at: input.deadlineAt,
+    last_error: null,
+  });
+}
+
+export function markWorkspacePrepared(
+  db: WorkspaceSpecDatabase,
+  input: { allocationGeneration: string; setupExecuted: boolean }
+): WorkspaceSpecRecord | null {
+  return update(db, {
+    desired_state: 'ready',
+    ready_generation: input.allocationGeneration,
+    setup_executed_generation: input.setupExecuted
+      ? input.allocationGeneration
+      : (readWorkspaceSpec(db)?.setupExecutedGeneration ?? null),
+    prepare_deadline_at: null,
+    last_error: null,
+  });
+}
+
+export function markWorkspacePrepareFailed(
+  db: WorkspaceSpecDatabase,
+  input: { error: string }
+): WorkspaceSpecRecord | null {
+  return update(db, {
+    desired_state: 'stopped',
+    prepare_deadline_at: null,
+    last_error: input.error.slice(0, 1024),
+  });
+}
+
+export function markWorkspaceStopped(db: WorkspaceSpecDatabase): WorkspaceSpecRecord | null {
+  return update(db, {
+    desired_state: 'stopped',
+    prepare_deadline_at: null,
+  });
+}
+
+export function markWorkspaceDeleted(db: WorkspaceSpecDatabase): WorkspaceSpecRecord | null {
+  return update(db, { desired_state: 'deleted', prepare_deadline_at: null });
+}
+
+/**
+ * The workspace idle timeout wins over every origin-derived default: a caller
+ * that asked for 30 minutes must not be stopped after 60 seconds because the
+ * workspace has not attached a chat yet.
+ */
+export function workspaceIdleTimeoutMs(record: WorkspaceSpecRecord | null): number | null {
+  if (record === null) return null;
+  return record.idleTimeoutMs ?? record.spec.idleTimeoutMs;
+}
+
+/** True when the workspace holds no chat route and must keep its own identity. */
+export function isSandboxV1Workspace(record: WorkspaceSpecRecord | null): boolean {
+  return record?.contract === 'sandbox_v1';
+}
+
+/**
+ * The snapshot owner a zero-chat workspace already has. Snapshot capture and
+ * restore must not wait for `routes`: the workspace spec carries the identity.
+ */
+export function workspaceSpecSnapshotOwner(
+  sandboxId: string,
+  record: WorkspaceSpecRecord | null
+): WorkspaceSnapshotIdentity | null {
+  if (record === null) return null;
+  return {
+    sandboxId,
+    directory: record.spec.directory,
+    workspaceId: record.workspaceId as WorkspaceSnapshotIdentity['workspaceId'],
+    userId: record.spec.owner.userId,
+    ...(record.spec.owner.orgId === null ? {} : { orgId: record.spec.owner.orgId }),
+  };
+}

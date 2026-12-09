@@ -261,6 +261,10 @@ export type SandboxIdlePolicy = 'interactive' | 'unattended';
  * prepare could reuse.
  */
 export function sandboxIdlePolicyForOrigins(origins: readonly unknown[]): SandboxIdlePolicy {
+  // A sandbox-v1 workspace is created and used by scripts, not by a person
+  // watching a Web UI, so it gets the unattended window. Its own
+  // `idle_timeout_ms` still wins over both policies.
+  if (origins.some(origin => origin === 'sandbox-v1')) return 'unattended';
   return origins.length === 0 ||
     origins.some(
       origin => origin === 'cloud-agent-web' || origin === 'desktop' || origin === 'agent-manager'

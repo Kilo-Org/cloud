@@ -38,10 +38,21 @@ const RECONNECT_JITTER_DIVISOR = 4;
  * Older Workers reject unknown hello fields with their strict frame schema, so a
  * capability-bearing hello is retried with the previous capability set first, then
  * with the original hello that every supported Worker accepts. The first fallback
- * keeps every capability that predates `supportsGitSigning`, so a Worker without
- * signing still serves worktree Git, transfers, previews and startup commands.
+ * drops only sandboxV1. The next also drops supportsGitSigning so older Workers
+ * keep worktree Git, transfers, previews and startup commands.
  */
 const FALLBACK_HELLO_CAPABILITIES = [
+  {
+    heartbeatAck: true,
+    workspaceSnapshots: true,
+    redactsNamedSecrets: true,
+    installsSkillsSh: true,
+    startCommands: true,
+    worktreeGit: true,
+    transferGrants: true,
+    previewTunnel: true,
+    supportsGitSigning: true,
+  },
   {
     heartbeatAck: true,
     workspaceSnapshots: true,
@@ -66,17 +77,22 @@ const FALLBACK_HELLO_CAPABILITIES = [
  * Spec §7 Connection: events are evicted first, then display-only route progress. Route
  * transitions, outcomes and request results are never evicted; at capacity the newest is rejected.
  */
-type OutboxKind = 'event' | 'progress' | 'critical';
+type OutboxKind = 'event' | 'progress' | 'bulk' | 'critical';
 
 const OUTBOX_EVICTABLE_BY: Record<OutboxKind, readonly OutboxKind[]> = {
-  event: ['event'],
-  progress: ['event', 'progress'],
-  critical: ['event', 'progress'],
+  event: ['bulk', 'event'],
+  progress: ['bulk', 'event', 'progress'],
+  bulk: ['bulk'],
+  critical: ['bulk', 'event', 'progress'],
 };
 
 function outboxKindOf(frame: ControlPlaneWrapperFrame): OutboxKind {
   if (frame.type === 'session.events') return 'event';
   if (frame.type === 'session.progress') return 'progress';
+  // Bulk runtime data is evictable before any state or request frame, so a
+  // busy stdout or file transfer can never delay a heartbeat or a control
+  // request.
+  if (frame.type === 'sandbox.process.output' || frame.type === 'sandbox.file.data') return 'bulk';
   return 'critical';
 }
 
@@ -85,7 +101,13 @@ type WebSocketWithHeadersCtor = new (
   options?: { headers?: Record<string, string>; proxy?: string }
 ) => WebSocket;
 
-export type ControlPlaneHeartbeat = { active: boolean; degraded: boolean; workspaceBusy?: boolean };
+export type ControlPlaneHeartbeat = {
+  active: boolean;
+  degraded: boolean;
+  workspaceBusy?: boolean;
+  /** Live-process inventory, sent only on a `sandboxV1` connection. */
+  processes?: Array<{ processId: string; status: 'running' | 'exited' }>;
+};
 
 /** The live connection phase, derived from the shared tuple so it cannot drift. */
 export type ControlPlaneConnectionPhase = NativeConnectionPhase;
@@ -129,6 +151,8 @@ export type ControlPlaneConnection = {
    * `transferGrants` capability. A fallback hello means renewal is unavailable.
    */
   supportsTransferGrants(): boolean;
+  /** True when the Worker negotiated the workspace-first runtime. */
+  supportsSandboxV1(): boolean;
   start(): void;
   send(frame: ControlPlaneWrapperFrame): void;
   sendWakeupRequest(frame: Extract<ControlPlaneWrapperFrame, { type: 'wakeup.request' }>): boolean;
@@ -187,6 +211,7 @@ export function createControlPlaneConnection(
   let heartbeatAck = false;
   let helloTransferGrants = false;
   let transferGrantsSupported = false;
+  let sandboxV1Supported = false;
   const outbox: OutboxEntry[] = [];
   let outboxBytes = 0;
   let droppedEvents = 0;
@@ -300,14 +325,15 @@ export function createControlPlaneConnection(
     negotiationTimer = setTimeout(() => {
       if (socket !== target || phase !== 'awaiting_welcome') return;
       negotiationTimer = undefined;
-      helloTransferGrants = false;
+      const capabilities = FALLBACK_HELLO_CAPABILITIES[index] ?? {};
+      helloTransferGrants = 'transferGrants' in capabilities;
       if (
         !writeRaw(target, {
           type: 'hello',
           wrapperId,
           allocationId: options.allocationId,
           protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
-          ...(FALLBACK_HELLO_CAPABILITIES[index] ?? {}),
+          ...capabilities,
           ...(options.snapshotRestoreConfirmed ? { snapshotRestoreConfirmed: true } : {}),
         })
       )
@@ -329,7 +355,8 @@ export function createControlPlaneConnection(
   function startHeartbeat(
     target: WebSocket,
     acknowledged: boolean,
-    workspaceSnapshots: boolean
+    workspaceSnapshots: boolean,
+    sandboxV1: boolean
   ): void {
     stopHeartbeat();
     heartbeatAck = acknowledged;
@@ -341,6 +368,9 @@ export function createControlPlaneConnection(
         type: 'heartbeat',
         active: heartbeat.active,
         ...(workspaceSnapshots ? { workspaceBusy: heartbeat.workspaceBusy ?? false } : {}),
+        ...(sandboxV1 && heartbeat.processes !== undefined
+          ? { processes: heartbeat.processes }
+          : {}),
         degraded: heartbeat.degraded,
       });
     }, options.timers.wrapper.heartbeatIntervalMs);
@@ -366,6 +396,7 @@ export function createControlPlaneConnection(
     stopHeartbeat();
     helloTransferGrants = false;
     transferGrantsSupported = false;
+    sandboxV1Supported = false;
     const previous = socket;
     socket = null;
     phase = 'idle';
@@ -389,6 +420,7 @@ export function createControlPlaneConnection(
     stopHeartbeat();
     helloTransferGrants = false;
     transferGrantsSupported = false;
+    sandboxV1Supported = false;
     if (phase === 'closed') return;
     if (wasConnected) reportDisconnectEpisode('closed');
     else if (wasConnecting) reportDisconnectEpisode('connect_attempt');
@@ -430,9 +462,15 @@ export function createControlPlaneConnection(
       if (!flushOutbox(target)) return;
       phase = 'connected';
       transferGrantsSupported = helloTransferGrants;
+      sandboxV1Supported = frame.sandboxV1 === true;
       disconnectEpisodeReported = false;
       attempt = 0;
-      startHeartbeat(target, frame.heartbeatAck === true, frame.workspaceSnapshots === true);
+      startHeartbeat(
+        target,
+        frame.heartbeatAck === true,
+        frame.workspaceSnapshots === true,
+        sandboxV1Supported
+      );
       options.onConnected?.();
       return;
     }
@@ -454,6 +492,7 @@ export function createControlPlaneConnection(
     phase = 'connecting';
     helloTransferGrants = false;
     transferGrantsSupported = false;
+    sandboxV1Supported = false;
     let target: WebSocket;
     try {
       target = new WebSocketWithHeaders(options.url, {
@@ -516,6 +555,7 @@ export function createControlPlaneConnection(
           transferGrants: true,
           previewTunnel: true,
           supportsGitSigning: true,
+          sandboxV1: true,
         })
       )
         return;
@@ -563,6 +603,7 @@ export function createControlPlaneConnection(
     phase = 'closed';
     helloTransferGrants = false;
     transferGrantsSupported = false;
+    sandboxV1Supported = false;
     if (reconnectTimer !== undefined) {
       clearTimeout(reconnectTimer);
       reconnectTimer = undefined;
@@ -584,6 +625,7 @@ export function createControlPlaneConnection(
     wrapperId,
     snapshot: () => ({ phase, attempt, outboxBytes }),
     supportsTransferGrants: () => transferGrantsSupported,
+    supportsSandboxV1: () => sandboxV1Supported,
     start,
     send,
     sendWakeupRequest,

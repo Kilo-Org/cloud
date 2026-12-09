@@ -39,10 +39,15 @@ function hostOf(url: string): string | undefined {
  * the one the grant holds for another host. Without one a root clones with no
  * alias, as a launch repository with no grant does.
  */
+export type PrepareCredentials = Pick<
+  ControlPlaneSessionCredentialsPayload,
+  'git' | 'gitCredentials'
+>;
+
 function aliasForHost(
   host: string | undefined,
   spec: ControlPlaneRouteSpec,
-  credentials: ControlPlaneSessionCredentialsPayload | undefined
+  credentials: PrepareCredentials | undefined
 ): string | undefined {
   if (host === undefined) return undefined;
   if (spec.git && hostOf(spec.git.url) === host) return spec.git.token ?? credentials?.git?.token;
@@ -56,7 +61,7 @@ function aliasForHost(
  */
 export function prepareRoots(
   spec: ControlPlaneRouteSpec,
-  credentials: ControlPlaneSessionCredentialsPayload | undefined
+  credentials: PrepareCredentials | undefined
 ): PrepareRoot[] {
   // Each root has its own branch and base; the route's belong to the launch repository.
   const {

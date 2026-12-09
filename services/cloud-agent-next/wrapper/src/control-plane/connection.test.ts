@@ -266,6 +266,7 @@ it('advertises worktree support without changing the strict legacy hello', () =>
       transferGrants: true,
       previewTunnel: true,
       supportsGitSigning: true,
+      sandboxV1: true,
     });
     socket.receive({ type: 'welcome', protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION });
     expect(connection.supportsTransferGrants()).toBe(true);
@@ -416,33 +417,34 @@ describe('acknowledged heartbeat', () => {
       expect(startCommandsPredatingWorkerHelloSchema.safeParse(socket.frames[0]).success).toBe(
         false
       );
-      // A Worker that predates signing accepts every capability the merge-base
-      // wrapper negotiated, so the first retry keeps worktree Git, transfer
-      // renewal, previews and startup commands.
       await waitFor(() => socket.frames.length === 2);
-      expect(preSigningWorkerHelloSchema.safeParse(socket.frames[1]).success).toBe(true);
-      expect(socket.frames[1]).toMatchObject({
+      expect(socket.frames[1]).toMatchObject({ supportsGitSigning: true });
+      expect(socket.frames[1]).not.toHaveProperty('sandboxV1');
+      // The next retry keeps capabilities that predate signing.
+      await waitFor(() => socket.frames.length === 3);
+      expect(preSigningWorkerHelloSchema.safeParse(socket.frames[2]).success).toBe(true);
+      expect(socket.frames[2]).toMatchObject({
         startCommands: true,
         worktreeGit: true,
         transferGrants: true,
         previewTunnel: true,
       });
-      await waitFor(() => socket.frames.length === 3);
-      expect(startCommandsPredatingWorkerHelloSchema.safeParse(socket.frames[2]).success).toBe(
+      await waitFor(() => socket.frames.length === 4);
+      expect(startCommandsPredatingWorkerHelloSchema.safeParse(socket.frames[3]).success).toBe(
         true
       );
-      expect(socket.frames[2]).toMatchObject({ workspaceSnapshots: true });
-      expect(socket.frames[2]).not.toHaveProperty('startCommands');
-      await waitFor(() => socket.frames.length === 4);
-      expect(previousWorkerHelloSchema.safeParse(socket.frames[3]).success).toBe(true);
+      expect(socket.frames[3]).toMatchObject({ workspaceSnapshots: true });
+      expect(socket.frames[3]).not.toHaveProperty('startCommands');
       await waitFor(() => socket.frames.length === 5);
-      expect(socket.frames[4]).toEqual({
+      expect(previousWorkerHelloSchema.safeParse(socket.frames[4]).success).toBe(true);
+      await waitFor(() => socket.frames.length === 6);
+      expect(socket.frames[5]).toEqual({
         type: 'hello',
         wrapperId: socket.frames[0].type === 'hello' ? socket.frames[0].wrapperId : '',
         allocationId: 'alloc-1',
         protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
       });
-      expect(legacyWorkerHelloSchema.safeParse(socket.frames[4]).success).toBe(true);
+      expect(legacyWorkerHelloSchema.safeParse(socket.frames[5]).success).toBe(true);
       socket.receive({ type: 'welcome', protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION });
       await Bun.sleep(120);
       expect(connection.snapshot().phase).toBe('connected');
@@ -472,18 +474,18 @@ describe('acknowledged heartbeat', () => {
 
   it('keeps prior capabilities when the peer only predates workspaceSnapshots', async () => {
     await withTestSocket(async (connection, socket, disconnected) => {
-      await waitFor(() => socket.frames.length === 4);
-      expect(previousWorkerHelloSchema.safeParse(socket.frames[3]).success).toBe(true);
-      expect(socket.frames[3]).toMatchObject({
+      await waitFor(() => socket.frames.length === 5);
+      expect(previousWorkerHelloSchema.safeParse(socket.frames[4]).success).toBe(true);
+      expect(socket.frames[4]).toMatchObject({
         heartbeatAck: true,
         redactsNamedSecrets: true,
         installsSkillsSh: true,
       });
-      expect(socket.frames[3]).not.toHaveProperty('workspaceSnapshots');
+      expect(socket.frames[4]).not.toHaveProperty('workspaceSnapshots');
       socket.receive({ type: 'welcome', protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION });
       await Bun.sleep(120);
       expect(connection.snapshot().phase).toBe('connected');
-      expect(socket.frames.filter(frame => frame.type === 'hello')).toHaveLength(4);
+      expect(socket.frames.filter(frame => frame.type === 'hello')).toHaveLength(5);
       expect(disconnected).toEqual([]);
       expect(TestSocket.instances).toHaveLength(1);
     });
@@ -969,7 +971,11 @@ function createFakeSandbox(): FakeSandbox {
         connections += 1;
         sockets.add(socket);
         socket.send(
-          JSON.stringify({ type: 'welcome', protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION })
+          JSON.stringify({
+            type: 'welcome',
+            protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
+            sandboxV1: true,
+          })
         );
       },
       message(_socket, raw) {
@@ -1147,7 +1153,9 @@ describe('createControlPlaneConnection', () => {
         transferGrants: true,
         previewTunnel: true,
         supportsGitSigning: true,
+        sandboxV1: true,
       });
+      expect(connection.supportsSandboxV1()).toBe(true);
       expect(sandbox.authorizations[0]).toBe('Bearer secret-credential');
 
       sandbox.send({ type: 'shutdown', reason: 'hello_rejected' });

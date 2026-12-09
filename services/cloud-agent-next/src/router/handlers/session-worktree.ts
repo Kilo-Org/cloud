@@ -308,7 +308,7 @@ function canonicalRepositoryUrl(repository: WorktreeSource['repository']): strin
 
 /** Original source origins for each endpoint; inherited child origins are additive. */
 const LEGACY_WORKTREE_SOURCE_ORIGINS = new Set(['cloud-agent-web']);
-const HOSTED_WORKSPACE_SOURCE_ORIGINS = new Set(['cloud-agent-web', 'agent-manager']);
+const HOSTED_WORKSPACE_SOURCE_ORIGINS = new Set(['cloud-agent-web', 'agent-manager', 'sandbox-v1']);
 
 type SourceRequirements = {
   organizationId: string | undefined;

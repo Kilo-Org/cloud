@@ -452,6 +452,11 @@ export const STS_SESSION_INGEST_SESSION_RENAME_NOTIFY = {
   scope: 'session-ingest:session-rename.notify',
 } as const;
 
+export const STS_SESSION_INGEST_WORKSPACE_UPDATES_NOTIFY = {
+  audience: 'session-ingest',
+  scope: 'session-ingest:workspace-updates.notify',
+} as const;
+
 export const STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ = {
   audience: 'session-ingest',
   scope: 'session-ingest:security-analysis.result.read',
@@ -1184,6 +1189,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_SESSION_INGEST_ACCOUNT_ERASURE.scope,
       STS_SESSION_INGEST_ACTIVE_SESSIONS_READ.scope,
       STS_SESSION_INGEST_SESSION_RENAME_NOTIFY.scope,
+      STS_SESSION_INGEST_WORKSPACE_UPDATES_NOTIFY.scope,
       STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ.scope,
     ],
   },

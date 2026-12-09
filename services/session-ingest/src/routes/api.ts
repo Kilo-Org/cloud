@@ -6,6 +6,7 @@ import { getWorkerDb } from '@kilocode/db/client';
 import {
   cli_session_retirements,
   cli_sessions_v2,
+  cloud_agent_worktrees,
   organization_memberships,
   organizations,
   user_deletion_requests,
@@ -100,6 +101,8 @@ import {
 import {
   lockAndAssertWorkspaceRootSurvives,
   HostedWorkspaceSessionDeleteError,
+  removeWorkspaceSessionTabs,
+  lockSessionWorkspaces,
 } from '../services/hosted-workspace-session';
 import { lockScopedUploadAccess } from '../ingest/scoped-upload';
 import {
@@ -107,6 +110,7 @@ import {
   runtimeSessionAllowed,
   runtimeTenantCondition,
 } from '../runtime-ingest';
+import { WorkspaceUpdateIdsSchema } from '../types/user-connection-protocol';
 
 export type ApiContext = {
   Bindings: Env;
@@ -187,6 +191,7 @@ function notifySessionDeleted(
   row: Pick<
     SessionDeleteRow,
     | 'session_id'
+    | 'cloud_agent_worktree_id'
     | 'parent_session_id'
     | 'organization_id'
     | 'git_url'
@@ -204,6 +209,7 @@ function notifySessionDeleted(
       data: {
         source: 'v2',
         sessionId: row.session_id,
+        worktreeId: row.cloud_agent_worktree_id,
         parentSessionId: row.parent_session_id,
         organizationId: row.organization_id,
         gitUrl: row.git_url,
@@ -247,6 +253,7 @@ function ownedSessionTree(kiloUserId: string, sessionId: string, maxDepth?: numb
 type SessionDeletedRow = Pick<
   SessionDeleteRow,
   | 'session_id'
+  | 'cloud_agent_worktree_id'
   | 'parent_session_id'
   | 'organization_id'
   | 'git_url'
@@ -600,6 +607,9 @@ async function deleteOwnedLeafSession(
       let leaf: SessionDeleteRow | undefined;
       if (candidate.kind === 'checked') {
         const existing = candidate.row;
+        if (existing?.cloud_agent_worktree_id != null) {
+          await lockSessionWorkspaces(tx, kiloUserId, [existing]);
+        }
         if (existing?.cloud_agent_session_scope_id) {
           await tx
             .select({ sessionId: cli_sessions_v2.session_id })
@@ -688,6 +698,9 @@ async function deleteOwnedLeafSession(
       if (child) return { kind: 'not_leaf' } as const;
 
       await tx.delete(cli_sessions_v2).where(ownedSession);
+      if (leaf.cloud_agent_worktree_id != null) {
+        await removeWorkspaceSessionTabs(tx, kiloUserId, leaf);
+      }
       return { kind: 'deleted', kiloUserId, leaf } as const;
     });
 
@@ -760,6 +773,61 @@ const ingestVersionSchema = z.coerce.number().int().nonnegative().catch(0);
 class RuntimeTenantRefused extends Error {}
 
 class SessionDeletedDuringCreate extends Error {}
+
+async function notifyWorkspaceUpdates(
+  c: Context<ApiContext>,
+  organizationId: string | null,
+  worktreeIds: readonly string[]
+) {
+  if (worktreeIds.length === 0) return c.json({ delivered: 0 }, 200);
+  const kiloUserId = c.get('user_id');
+  const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
+  const workspaces = await db
+    .select({ worktreeId: cloud_agent_worktrees.worktree_id })
+    .from(cloud_agent_worktrees)
+    .leftJoin(
+      organization_memberships,
+      organizationMembershipJoinCondition({
+        kiloUserId,
+        organizationIdColumn: cloud_agent_worktrees.organization_id,
+      })
+    )
+    .leftJoin(organizations, activeOrganizationJoinCondition(cloud_agent_worktrees.organization_id))
+    .leftJoin(parentOrganizationsTable, parentOrganizationJoinCondition())
+    .leftJoin(
+      parentOrganizationMembershipsTable,
+      parentOrganizationMembershipJoinCondition(kiloUserId)
+    )
+    .where(
+      and(
+        inArray(cloud_agent_worktrees.worktree_id, worktreeIds),
+        eq(cloud_agent_worktrees.kilo_user_id, kiloUserId),
+        organizationId === null
+          ? isNull(cloud_agent_worktrees.organization_id)
+          : eq(cloud_agent_worktrees.organization_id, organizationId),
+        personalOrInheritedOrganizationCondition(cloud_agent_worktrees.organization_id)
+      )
+    );
+  if (new Set(workspaces.map(workspace => workspace.worktreeId)).size !== worktreeIds.length) {
+    console.warn({ event: 'workspace_update_notify_refused', count: worktreeIds.length });
+    return c.json({ success: false, error: 'workspace_not_found' }, 404);
+  }
+
+  const result = await getUserConnectionDO(c.env, { kiloUserId }).notifyWorkspaceUpdates(
+    worktreeIds
+  );
+  return c.json({ delivered: result.delivered }, 200);
+}
+
+const workspaceNotifyScopeSchema = z.object({ organizationId: z.uuid().nullable() });
+
+api.post('/workspaces/notify', bodyLimit({ maxSize: 16 * 1024 }), async c => {
+  const body = workspaceNotifyScopeSchema
+    .extend({ worktreeIds: WorkspaceUpdateIdsSchema })
+    .safeParse(await c.req.json().catch(() => null));
+  if (!body.success) return c.json({ success: false, error: 'Invalid body' }, 400);
+  return notifyWorkspaceUpdates(c, body.data.organizationId, body.data.worktreeIds);
+});
 
 api.post('/session', zodJsonValidator(createSessionSchema), async c => {
   const body = c.req.valid('json');
@@ -1052,6 +1120,13 @@ api.delete('/session/:sessionId', async c => {
       )?.cloud_agent_session_scope_id;
       const deletionTarget = deletedRows.find(row => row.session_id === parsed.data);
 
+      const workspaceSessions = deletedRows.filter(row => row.cloud_agent_worktree_id != null);
+      if (workspaceSessions.length > 0) {
+        await lockSessionWorkspaces(tx, kiloUserId, workspaceSessions);
+        for (const row of workspaceSessions) {
+          await removeWorkspaceSessionTabs(tx, kiloUserId, row);
+        }
+      }
       if (deletionTarget) {
         await lockAndAssertWorkspaceRootSurvives(tx, {
           kiloUserId,

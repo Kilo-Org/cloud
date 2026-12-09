@@ -1774,7 +1774,13 @@ export async function anonymizeCloudUserData(
   await tx.delete(cloud_agent_pr_watches).where(eq(cloud_agent_pr_watches.kilo_user_id, userId));
   await tx
     .update(cloud_agent_worktrees)
-    .set({ name: null, folder_id: null })
+    .set({
+      name: null,
+      folder_id: null,
+      closed_session_ids: [],
+      tab_order: [],
+      last_activity_at: null,
+    })
     .where(eq(cloud_agent_worktrees.kilo_user_id, userId));
   await tx.delete(enrichment_data).where(eq(enrichment_data.user_id, userId));
   await tx.delete(user_admin_notes).where(eq(user_admin_notes.kilo_user_id, userId));

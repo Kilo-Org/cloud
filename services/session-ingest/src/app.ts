@@ -209,6 +209,7 @@ app.on(
   selectRuntimeIngestRoute('POST')
 );
 app.on('GET', '/api/session/:sessionId/export', selectRuntimeIngestRoute('GET'));
+app.on('POST', '/api/workspaces/notify', requireWebRouteCredential('workspaceUpdates', 'POST'));
 app.use('/api/*', rejectUnscopedUtsBearer, kiloJwtAuthMiddleware);
 app.route('/api', tenantInterruptApi);
 app.route('/api', api);

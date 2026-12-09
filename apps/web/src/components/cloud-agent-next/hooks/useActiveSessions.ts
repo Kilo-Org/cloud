@@ -13,6 +13,7 @@ import {
 } from '@kilocode/cloud-agent-sdk/schemas';
 import { useUserWebConnection } from '../CloudAgentProvider';
 import { activeSessionsListOptions } from '../active-sessions-query';
+import { WORKSPACE_STALE_STATUS_MS } from '@/lib/cloud-agent/workspace-activity';
 
 /**
  * A live row as the sidebar needs it: the connection wire shape plus the
@@ -21,6 +22,7 @@ import { activeSessionsListOptions } from '../active-sessions-query';
  * the live-row filters read `createdOnPlatform` and `organizationId`.
  */
 export type ActiveSession = ActiveSessionWithConnectionData & {
+  worktreeId?: string;
   createdOnPlatform?: string;
   organizationId?: string | null;
   createdAt?: string;
@@ -78,6 +80,7 @@ function getCliConnectionPayload(value: unknown): CliConnectionPayload | null {
  * `cli_sessions_v2` and a connection payload never carries.
  */
 const ENRICHED_FIELDS = [
+  'worktreeId',
   'createdOnPlatform',
   'createdAt',
   'updatedAt',
@@ -185,6 +188,19 @@ type ActiveSessionsQueryData = {
   sessions: ActiveSession[];
 };
 
+export function getActiveSessionsRefetchInterval(
+  sessions: readonly Pick<ActiveSession, 'status' | 'updatedAt' | 'statusUpdatedAt'>[],
+  now = Date.now()
+): number | false {
+  return sessions.some(session => {
+    if (session.status !== 'busy' && session.status !== 'retry') return false;
+    const updatedAt = session.updatedAt ?? session.statusUpdatedAt;
+    return !updatedAt || now - Date.parse(updatedAt) < WORKSPACE_STALE_STATUS_MS;
+  })
+    ? 10_000
+    : false;
+}
+
 export function useActiveSessions({
   organizationId,
   tenant,
@@ -214,9 +230,11 @@ export function useActiveSessions({
       ? (count, error) => count < 2 && error.data?.code === 'SERVICE_UNAVAILABLE'
       : undefined,
     refetchInterval: query =>
-      scoped && query.state.error && query.state.error.data?.code !== 'SERVICE_UNAVAILABLE'
-        ? false
-        : 10_000,
+      scoped
+        ? query.state.error && query.state.error.data?.code !== 'SERVICE_UNAVAILABLE'
+          ? false
+          : 10_000
+        : getActiveSessionsRefetchInterval(query.state.data?.sessions ?? []),
     staleTime: 5_000,
   });
   const rosterError =

@@ -191,6 +191,7 @@ environmentGrants:
       - session-ingest:account-erasure.delete-leaf
       - session-ingest:active-sessions.read
       - session-ingest:session-rename.notify
+      - session-ingest:workspace-updates.notify
       - security-sync:manual-sync.enqueue
       - security-sync:dismiss-finding.enqueue
       - security-auto-analysis:internal.call

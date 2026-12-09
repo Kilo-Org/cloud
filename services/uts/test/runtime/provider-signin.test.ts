@@ -1295,12 +1295,13 @@ describe('SSO routes', () => {
         workosOrganizationId: 'org_1',
       },
     });
+    const reads: Uint8Array[] = [];
     const { methods } = methodsWith({
       readFlow: async () => flow,
-      readRenewalSession: async () => ({
-        sessionId: binding.sessionId,
-        accountId: binding.accountId,
-      }),
+      readRenewalSession: async tokenHash => {
+        reads.push(tokenHash);
+        return { sessionId: binding.sessionId, accountId: binding.accountId };
+      },
       ssoAuthorityOf: async () => authority,
       completeFlow: async () => refusedResult,
     });
@@ -1347,6 +1348,10 @@ describe('SSO routes', () => {
     );
     if (cancelled === null) throw new Error('expected the callback page');
     await expectRecovery(cancelled);
+    // The read is by the cookie's hash, never the raw cookie.
+    const expectedHash = await sha256(session);
+    expect(reads.length).toBeGreaterThan(0);
+    for (const read of reads) expect(read).toEqual(expectedHash);
 
     // Another tab's session on this callback gets no form bound to it: only the plain way back.
     const { methods: otherTab } = methodsWith({
@@ -1371,6 +1376,30 @@ describe('SSO routes', () => {
     expect(strangerHtml).not.toContain('action="/device/sign-out"');
     expect(strangerHtml).not.toContain('name="approval_session"');
     expect(strangerHtml).toContain('class="back-link"');
+
+    // A store read that failed cannot verify the session: neither a form bound to whoever holds
+    // the cookie nor a way back into the loop this renewal came from.
+    const { methods: brokenStore } = methodsWith({
+      readFlow: async () => flow,
+      readRenewalSession: async () => {
+        throw new Error('store read failed');
+      },
+      ssoAuthorityOf: async () => authority,
+      completeFlow: async () => refusedResult,
+    });
+    const broken = await finishFlow(
+      new Request(`${ISSUER}/signin/sso/callback?code=c&state=${state}`, {
+        headers: { Cookie: cookie },
+      }),
+      brokenStore,
+      'workos',
+      state,
+      identityOf
+    );
+    const brokenHtml = await broken.text();
+    expect(brokenHtml).not.toContain('action="/device/sign-out"');
+    expect(brokenHtml).not.toContain('name="approval_session"');
+    expect(brokenHtml).not.toContain('class="back-link"');
   });
 
   it('keeps the tab code on an ordinary WorkOS sign-in that returns to /device', async () => {

@@ -819,23 +819,32 @@ export async function cancelledFlowPage(
 }
 
 /**
- * The proof a failure page may offer for a renewal: only while the browser still carries the
- * session the renewal was bound to. Another tab's session (or a revoked one) gets no form.
+ * What a renewal's failure page may do about the session it was bound to: offer the sign-out form
+ * only for that exact session, and keep the bare `/device` link away from a session the page could
+ * not verify (or one that is the renewal's own), since either would start the same sign-in again.
  */
+type RenewalRecovery = { recovery: string | null; suppressBack: boolean };
+
 async function renewalRecovery(
   methods: SignInMethods,
   binding: DeviceRenewalBinding,
   cookie: string
-): Promise<string | null> {
+): Promise<RenewalRecovery> {
   const tokenHash = await sha256(cookie);
-  const live = await methods
-    .store(async store =>
-      store.readRenewalSession === undefined ? null : await store.readRenewalSession(tokenHash)
-    )
-    .catch(() => null);
-  if (live === null || live.sessionId !== binding.sessionId || live.accountId !== binding.accountId)
-    return null;
-  return await approvalSession(cookie);
+  let live: { sessionId: string; accountId: string } | null | undefined;
+  try {
+    live = await methods.store(async store =>
+      store.readRenewalSession === undefined ? undefined : await store.readRenewalSession(tokenHash)
+    );
+  } catch {
+    // Unverifiable: no form, and no way back into the loop this renewal came from.
+    return { recovery: null, suppressBack: true };
+  }
+  if (live === undefined) return { recovery: null, suppressBack: true };
+  if (live === null) return { recovery: null, suppressBack: false };
+  if (live.sessionId !== binding.sessionId || live.accountId !== binding.accountId)
+    return { recovery: null, suppressBack: false };
+  return { recovery: await approvalSession(cookie), suppressBack: true };
 }
 
 /**
@@ -865,7 +874,8 @@ export async function deviceRecoveryOfRequest(
   }
   if (binding === null) return null;
   const cookie = sessionCookieValue(request);
-  return cookie === null ? null : await renewalRecovery(methods, binding, cookie);
+  if (cookie === null) return null;
+  return (await renewalRecovery(methods, binding, cookie)).recovery;
 }
 
 /**
@@ -954,12 +964,13 @@ export async function finishFlow(
   // sign in again. Only that session's cookie may be offered: another tab's session must not be
   // signed out by a page this renewal did not start.
   const binding = renewal?.kind === 'bound' ? renewal.binding : null;
-  const deviceRecovery =
+  const bound =
     binding !== null && currentSession !== null
       ? await renewalRecovery(methods, binding, currentSession)
-      : null;
+      : { recovery: null, suppressBack: false };
+  const deviceRecovery = bound.recovery;
   const pageBack = (path: string | null) =>
-    deviceRecovery === null && path !== null ? plainReturnPath(path) : null;
+    bound.suppressBack || path === null ? null : plainReturnPath(path);
   if (renewal?.kind === 'invalid')
     return withCleared(refusalPage('invalid_state', pageBack(storedReturnTo), deviceRecovery));
   if (renewal?.kind === 'bound' && currentSession === null)

@@ -1511,20 +1511,26 @@ export const userRouter = createTRPCRouter({
 
   signOutBrowserSessions: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
-    .mutation(async ({ ctx }) => {
+    .input(z.object({ attemptId: z.uuid().optional() }).optional())
+    .mutation(async ({ ctx, input }) => {
       const revocation = await auditAuthProcedure(
         ctx,
         { action: 'auth.sessions.revoke_all', userId: ctx.user.id, method: ctx.credential },
         async () => {
           if (requiresUtsSignOutConfirmation()) {
             // UTS ends the account's sessions before the pepper rotates: an unconfirmed end leaves
-            // the pepper untouched, so the app's retry repeats the same sign-out. The primary
+            // the pepper untouched, so the app's retry repeats the same sign-out. The app sends
+            // one `attemptId` per confirmation, so its retry names the exact batch the first
+            // attempt committed while a second, independent confirmation names a new one and ends
+            // the sessions that appeared in between. Without it (an older app), the primary
             // pepper keys the operation, never the request's replica snapshot: after a rotation
             // that replica may lag, and a later sign-out must end its own batch instead of
             // replaying one an earlier sign-out already ended. The `mobile:` prefix keeps this
             // batch distinct from a staff or web sign-out that named the same pepper.
-            const primaryPepper = await readWebSessionPepper(ctx.user.id);
-            const endedSession = `mobile:pepper:${primaryPepper ?? 'none'}`;
+            const endedSession =
+              input?.attemptId === undefined
+                ? `mobile:pepper:${(await readWebSessionPepper(ctx.user.id)) ?? 'none'}`
+                : `mobile:attempt:${input.attemptId}`;
             const environment = utsSignOutEnvironment();
             if (
               environment === null ||

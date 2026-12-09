@@ -22,6 +22,7 @@ const currentUser = vi.hoisted(() => ({
 vi.mock('react-native', () => ({
   View: 'View',
 }));
+vi.mock('expo-crypto', () => ({ randomUUID: () => '00000000-0000-4000-8000-000000000001' }));
 vi.mock('expo-router', () => ({
   useRouter: () => ({ push }),
 }));
@@ -237,7 +238,9 @@ describe('AccountSettingsScreen', () => {
     act(() => {
       asked.onConfirm();
     });
-    expect(signOutWeb).toHaveBeenCalledTimes(1);
+    expect(signOutWeb).toHaveBeenCalledWith({
+      attemptId: '00000000-0000-4000-8000-000000000001',
+    });
   });
 
   it('reserves the rows with skeletons while the account read is pending', async () => {

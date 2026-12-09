@@ -170,6 +170,36 @@ describe('performStepUpReauth', () => {
     });
   });
 
+  it('finishes locally when the confirmed answer already cleared the cookies', async () => {
+    const signOut = jest.fn(async (_options: BrowserSignOutOptions) => {});
+    const assign = jest.fn();
+    const setItem = jest.fn();
+    Object.assign(globalThis, {
+      window: { location: { assign }, localStorage: { setItem } },
+    });
+    try {
+      await performStepUpReauth({
+        mode: 'nextauth',
+        pathname: '/admin',
+        revoke: () =>
+          Promise.resolve(
+            Response.json(
+              { success: true, revoked: true },
+              { headers: { 'x-kilo-session-cleared': '1' } }
+            )
+          ),
+        signOut,
+      });
+
+      // A second NextAuth sign-out would be unbound and could discard the newer session's cookie.
+      expect(signOut).not.toHaveBeenCalled();
+      expect(setItem).toHaveBeenCalledTimes(1);
+      expect(assign).toHaveBeenCalledWith('/users/sign_in?callbackPath=%2Fadmin');
+    } finally {
+      Reflect.deleteProperty(globalThis, 'window');
+    }
+  });
+
   it('marks a 2xx that proved no live session as a local-only sign-out', async () => {
     const signOut = jest.fn(async (_options: BrowserSignOutOptions) => {});
     await performStepUpReauth({

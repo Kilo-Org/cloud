@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -18,11 +18,15 @@ import { toast } from 'sonner';
 
 export default function SignOutBrowserSessionsButton({ userId }: { userId: string }) {
   const [isDialogOpen, setDialogOpen] = useState(false);
+  // One id per confirmation: retrying a failed publication repeats the same batch, while the
+  // next distinct sign-out gets a new id and ends any session that appeared in between.
+  const attemptId = useRef<string | undefined>(undefined);
   const trpc = useTRPC();
 
   const signOutBrowserSessionsMutation = useMutation(
     trpc.admin.users.signOutBrowserSessions.mutationOptions({
       onSuccess: () => {
+        attemptId.current = undefined;
         toast.success('Browser sessions were successfully signed out!');
         setDialogOpen(false);
       },
@@ -53,7 +57,10 @@ export default function SignOutBrowserSessionsButton({ userId }: { userId: strin
           </DialogClose>
           <Button
             variant="destructive"
-            onClick={() => signOutBrowserSessionsMutation.mutate({ userId })}
+            onClick={() => {
+              attemptId.current ??= crypto.randomUUID();
+              signOutBrowserSessionsMutation.mutate({ userId, attemptId: attemptId.current });
+            }}
             disabled={signOutBrowserSessionsMutation.isPending}
           >
             {signOutBrowserSessionsMutation.isPending

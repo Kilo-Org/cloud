@@ -18,6 +18,7 @@ import {
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import {
+  assertSignedOrganizationScope,
   ensureOrganizationAccess,
   ensureOrganizationsAccess,
   getOrganizationsAccessRoles,
@@ -124,6 +125,12 @@ function isOrgScope(filters: UsageAnalyticsFilters): boolean {
 }
 
 async function ensureScopeAccess(ctx: TRPCContext, filters: UsageAnalyticsFilters): Promise<void> {
+  // The account-wide scope names no organization, and a credential bound to one acts only in
+  // it. A named scope is decided by the organization checks below.
+  if (!filters.organizationId && (filters.organizationIds?.length ?? 0) === 0) {
+    assertSignedOrganizationScope(ctx, undefined);
+  }
+
   const userId = ctx.user.id;
 
   // Multi-org aggregate ("All Organizations"): always org-wide, and the caller

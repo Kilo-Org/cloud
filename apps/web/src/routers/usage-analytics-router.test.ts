@@ -1159,6 +1159,74 @@ describe('scopes', () => {
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 
+  test('an account-wide scope refuses a bearer signed for an organization', async () => {
+    // No organization filter means the caller's personal usage, or that plus every
+    // organization it belongs to. Neither is the organization the credential signs.
+    for (const personalScope of ['personal-only', 'include-orgs'] as const) {
+      await expect(
+        utsCallerFor(user, { signedOrganizationId: orgA.id }).getSummary({
+          ...baseInput,
+          personalScope,
+        })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Organization does not match the credential',
+      });
+    }
+
+    // An unbound caller keeps the account-wide breakdown.
+    await expect(summaryRequests({ personalScope: 'include-orgs' })).resolves.toBe(135);
+    await expect(
+      utsCallerFor(user, { signedOrganizationId: orgA.id }).getBreakdown({
+        ...baseInput,
+        dimension: 'organization',
+        metric: 'requests',
+        limit: 100,
+        personalScope: 'include-orgs',
+      })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+  });
+
+  test('reads the organization usage spelled in either case', async () => {
+    const lowerSummary = await callerFor().getSummary({
+      ...baseInput,
+      organizationId: orgA.id,
+      viewAs: 'org-wide',
+    });
+    const upperSummary = await callerFor().getSummary({
+      ...baseInput,
+      organizationId: orgA.id.toUpperCase(),
+      viewAs: 'org-wide',
+    });
+
+    expect(lowerSummary.requestCount).toBe(10);
+    expect(upperSummary).toEqual(lowerSummary);
+
+    const breakdownQuery = {
+      ...baseInput,
+      dimension: 'organization' as const,
+      metric: 'requests' as const,
+      limit: 100,
+    };
+    const lowerBreakdown = await callerFor().getBreakdown({
+      ...breakdownQuery,
+      organizationIds: [orgA.id, orgB.id],
+    });
+    const upperBreakdown = await callerFor().getBreakdown({
+      ...breakdownQuery,
+      organizationIds: [orgA.id.toUpperCase(), orgB.id.toUpperCase()],
+    });
+
+    expect(lowerBreakdown.totalValue).toBe(14);
+    expect(upperBreakdown).toEqual(lowerBreakdown);
+    expect(
+      Object.fromEntries(upperBreakdown.breakdown.map(item => [item.key, item.value]))
+    ).toEqual({ [orgA.id]: 10, [orgB.id]: 4 });
+  });
+
   test('resolveOrgUsers refuses a signed bearer for an organization it does not sign', async () => {
     const signed = utsCallerFor(user, { signedOrganizationId: orgA.id });
 

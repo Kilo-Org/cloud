@@ -4,6 +4,7 @@ import React from 'react';
 import { useEffect, useRef, useState } from 'react';
 import {
   SignOutUnfinishedError,
+  finishConfirmedSignOut,
   retryAfterSeconds,
   revocationOutcome,
   signOutBrowser,
@@ -44,9 +45,11 @@ export function scrubbedReauthUrl(pathname: string, search: string, hash: string
  * Revoke every web session, then sign out this browser into a fresh sign-in.
  *
  * `nextauth`: a revocation that answers 2xx with `revoked: true` or `revoked: false` is settled,
- * and only then does this browser sign out. A transport failure, a non-2xx answer, or a 2xx that
- * names neither is unfinished: the server session was not confirmed gone, so neither this browser
- * nor its cookies may be discarded before the operator retries.
+ * and only then does this browser sign out. A `revoked: true` whose response already cleared this
+ * session's cookies finishes locally instead of asking NextAuth for a second, unbound sign-out. A
+ * transport failure, a non-2xx answer, or a 2xx that names neither is unfinished: the server
+ * session was not confirmed gone, so neither this browser nor its cookies may be discarded before
+ * the operator retries.
  * `uts`: the sign-out itself revokes and must have the revocation confirmed before it ends this
  * browser's session or leaves the page; an unconfirmed step throws with the page and every cookie
  * in place.
@@ -76,6 +79,7 @@ export async function performStepUpReauth(deps: {
   // A 2xx naming `revoked: false` proves this cookie had no live session: the sign-out is local
   // only, and the callback says so instead of passing for a confirmed global revocation.
   let localOnly = false;
+  let serverClearedSession = false;
   if (revoked instanceof Response) {
     // A scoped browser (409) or any other unconfirmed withdrawal (500, 503, …) must not be
     // followed by a raw sign-out: that would destroy this browser's proof while the account's
@@ -88,6 +92,14 @@ export async function performStepUpReauth(deps: {
     const outcome = revocationOutcome(body);
     if (outcome === null) throw new SignOutUnfinishedError(null);
     localOnly = outcome === false;
+    // The route expired this session's cookies in the same confirmed response, so a second,
+    // unbound NextAuth sign-out could discard whatever a newer sign-in holds.
+    serverClearedSession =
+      outcome === true && revoked.headers.get('x-kilo-session-cleared') === '1';
+  }
+  if (serverClearedSession) {
+    finishConfirmedSignOut(callbackUrl);
+    return;
   }
   await deps.signOut({
     callbackUrl: localOnly ? withLocalSignOutNotice(callbackUrl) : callbackUrl,

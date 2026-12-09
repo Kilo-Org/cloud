@@ -1,4 +1,5 @@
 import { useMutation } from '@tanstack/react-query';
+import { randomUUID } from 'expo-crypto';
 import { type Href, useRouter } from 'expo-router';
 import {
   Ban,
@@ -12,7 +13,7 @@ import {
   Smartphone,
   UserRound,
 } from '@/components/ui/icons';
-import { type ReactNode } from 'react';
+import { type ReactNode, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 import { toast } from 'sonner-native';
@@ -70,9 +71,15 @@ export function AccountSettingsScreen({ settingsTarget }: Readonly<{ settingsTar
       ? `${t('common.device')} · ${languageEndonym}`
       : languageEndonym;
 
+  // One id per confirmation: a retry after a failed publication republishes that exact batch,
+  // while the next distinct sign-out gets a new id and ends any session that appeared since.
+  const signOutAttemptId = useRef<string | undefined>(undefined);
   const signOutWeb = useMutation(
     trpc.user.signOutBrowserSessions.mutationOptions({
-      onSuccess: () => announcingToast.success(t('profile.signOutWeb.signedOut')),
+      onSuccess: () => {
+        signOutAttemptId.current = undefined;
+        announcingToast.success(t('profile.signOutWeb.signedOut'));
+      },
       onError: error => toast.error(error.message),
     })
   );
@@ -214,7 +221,8 @@ export function AccountSettingsScreen({ settingsTarget }: Readonly<{ settingsTar
                 message: t('profile.signOutWeb.confirmMessage'),
                 confirmLabel: t('common.signOut'),
                 onConfirm: () => {
-                  signOutWeb.mutate(undefined);
+                  signOutAttemptId.current ??= randomUUID();
+                  signOutWeb.mutate({ attemptId: signOutAttemptId.current });
                 },
               });
             }}

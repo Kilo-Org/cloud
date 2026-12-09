@@ -14,8 +14,9 @@ jest.mock('next-auth/react', () => ({ signOut: jest.fn(async () => undefined) })
 const mockViewer: {
   status: 'authenticated' | 'unauthenticated' | 'loading';
   identityPending: boolean;
+  id: string | undefined;
   kiloUserId: string | undefined;
-} = { status: 'authenticated', identityPending: false, kiloUserId: undefined };
+} = { status: 'authenticated', identityPending: false, id: undefined, kiloUserId: undefined };
 jest.mock('@/components/auth/UtsSessionProvider', () => ({
   useBrowserViewer: () => mockViewer,
 }));
@@ -178,12 +179,18 @@ function installLinkedomDom(): { cleanup: () => void; container: HTMLElement } {
   };
 }
 
-function mountNotice(): { container: HTMLElement; root: Root; cleanup: () => void } {
+function mountNotice(props: { expectedUserId?: string } = {}): {
+  container: HTMLElement;
+  root: Root;
+  cleanup: () => void;
+} {
   const dom = installLinkedomDom();
   let root!: Root;
   act(() => {
     root = createRoot(dom.container);
-    root.render(React.createElement(SsoAccountMismatchNotice, { mismatch, searchParams }));
+    root.render(
+      React.createElement(SsoAccountMismatchNotice, { mismatch, searchParams, ...props })
+    );
   });
 
   return {
@@ -219,6 +226,7 @@ describe('SsoAccountMismatchNotice sign-out failure', () => {
     mockedSignOut.mockResolvedValue(undefined);
     mockViewer.status = 'authenticated';
     mockViewer.identityPending = false;
+    mockViewer.id = undefined;
     mockViewer.kiloUserId = undefined;
     global.fetch = jest.fn(
       async () =>
@@ -327,6 +335,7 @@ describe('SsoAccountMismatchNotice account binding', () => {
     global.fetch = originalFetch;
     mockViewer.status = 'authenticated';
     mockViewer.identityPending = false;
+    mockViewer.id = undefined;
     mockViewer.kiloUserId = undefined;
   });
 
@@ -365,6 +374,76 @@ describe('SsoAccountMismatchNotice account binding', () => {
       // An unbound sign-out could revoke whatever account signed in after this page rendered.
       expect(global.fetch).not.toHaveBeenCalled();
       expect(mockedSignOut).not.toHaveBeenCalled();
+    } finally {
+      mounted.cleanup();
+    }
+  });
+});
+
+describe('SsoAccountMismatchNotice server-rendered account', () => {
+  const originalFetch = global.fetch;
+
+  beforeEach(() => {
+    mockedSignOut.mockReset();
+    mockedSignOut.mockResolvedValue(undefined);
+    global.fetch = jest.fn(
+      async () =>
+        new Response(JSON.stringify({ success: true, revoked: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+    ) as typeof fetch;
+  });
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+    mockViewer.status = 'authenticated';
+    mockViewer.identityPending = false;
+    mockViewer.id = undefined;
+    mockViewer.kiloUserId = undefined;
+  });
+
+  test('binds the action to the account the server rendered, not the newer viewer', async () => {
+    // Another account signed in after this page rendered. The card must not revoke it.
+    mockViewer.id = 'sub-b';
+    mockViewer.kiloUserId = 'kilo-user-b';
+    const mounted = mountNotice({ expectedUserId: 'kilo-user-a' });
+    try {
+      await act(async () => {
+        actionButton(mounted.container).click();
+      });
+      await flush();
+
+      const fetchMock = jest.mocked(global.fetch);
+      const [path, init] = fetchMock.mock.calls[0] ?? [];
+      expect(path).toBe('/api/auth/revoke-web-session');
+      expect(JSON.parse(String(init?.body))).toEqual({ expectedUserId: 'kilo-user-a' });
+      expect(mockedSignOut).toHaveBeenCalledTimes(1);
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  test('a session_changed refusal leaves the newer account signed in', async () => {
+    mockViewer.id = 'sub-b';
+    mockViewer.kiloUserId = 'kilo-user-b';
+    global.fetch = jest.fn(async () =>
+      Response.json({ error: 'session_changed' }, { status: 409 })
+    ) as unknown as typeof fetch;
+    const mounted = mountNotice({ expectedUserId: 'kilo-user-a' });
+    try {
+      await act(async () => {
+        actionButton(mounted.container).click();
+      });
+      await flush();
+
+      // The revocation named the rendered account, so the route refused before touching the
+      // newer one. NextAuth's sign-out never runs, so B's cookie stays.
+      expect(JSON.parse(String(jest.mocked(global.fetch).mock.calls[0]?.[1]?.body))).toEqual({
+        expectedUserId: 'kilo-user-a',
+      });
+      expect(mockedSignOut).not.toHaveBeenCalled();
+      expect(mounted.container.querySelector('[data-sign-out-error]')).not.toBeNull();
     } finally {
       mounted.cleanup();
     }

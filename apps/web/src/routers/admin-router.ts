@@ -381,6 +381,11 @@ const ResetAPIKeySchema = z.object({
   userId: z.string(),
 });
 
+const SignOutBrowserSessionsSchema = z.object({
+  userId: z.string(),
+  attemptId: z.uuid().optional(),
+});
+
 const CheckKiloPassSchema = z.object({
   userId: z.string(),
 });
@@ -888,7 +893,7 @@ export const adminRouter = createTRPCRouter({
 
     signOutBrowserSessions: adminProcedure
       .meta({ adminAudit: { kind: 'handler', actions: ['user.browser_sessions.revoke'] } })
-      .input(ResetAPIKeySchema)
+      .input(SignOutBrowserSessionsSchema)
       .mutation(async ({ input, ctx }) => {
         setAdminAuditTarget(userActionTarget(input.userId));
         // UTS ends the account's browser sessions before the pepper rotates and before the
@@ -897,23 +902,26 @@ export const adminRouter = createTRPCRouter({
         // UTS sessions to end, so only a deployment with none skips the confirmation.
         if (requiresUtsSignOutConfirmation()) {
           const environment = utsSignOutEnvironment();
-          // The primary pepper keys the operation, exactly as the web and mobile sign-outs do:
-          // while UTS is unconfirmed the pepper has not rotated, so every retry names the batch
-          // the first attempt committed and UTS republishes it. The `staff:` prefix keeps this
-          // batch distinct from a mobile or web sign-out on the same pepper, and the admin
-          // keeps a staff sign-out of the same pepper from colliding with another admin's.
-          const primaryPepper = await readWebSessionPepper(input.userId);
+          // One `attemptId` per staff confirmation keys the exact batch that confirmation
+          // committed, so its retry republishes that batch while a separate sign-out names a new
+          // one and ends any session that appeared in between. Without it (an older client), the
+          // primary pepper keys the operation, exactly as the web and mobile sign-outs do: while
+          // UTS is unconfirmed the pepper has not rotated, so every retry names the batch the
+          // first attempt committed and UTS republishes it. The `staff:` prefix keeps this batch
+          // distinct from a mobile or web sign-out on the same pepper, and the admin keeps a staff
+          // sign-out of the same pepper from colliding with another admin's.
+          const endedSession =
+            input.attemptId === undefined
+              ? `staff:${ctx.user.id}:pepper:${
+                  (await readWebSessionPepper(input.userId)) ?? 'none'
+                }`
+              : `staff:${ctx.user.id}:attempt:${input.attemptId}`;
           if (
             environment === null ||
-            !(await endUtsBrowserSessionsOf(
-              environment,
-              input.userId,
-              `staff:${ctx.user.id}:pepper:${primaryPepper ?? 'none'}`,
-              {
-                actor: `admin:${ctx.user.id}`,
-                reason: 'staff_signout',
-              }
-            ))
+            !(await endUtsBrowserSessionsOf(environment, input.userId, endedSession, {
+              actor: `admin:${ctx.user.id}`,
+              reason: 'staff_signout',
+            }))
           ) {
             throw new TRPCError({
               code: 'SERVICE_UNAVAILABLE',

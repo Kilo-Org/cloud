@@ -4,6 +4,7 @@ import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocati
 import {
   browserSessionSetup,
   isAppOriginSubmission,
+  retiredNextAuthSessionCookies,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
@@ -69,6 +70,21 @@ async function endUtsBrowserSessionsFor(
   if (!requiresUtsSignOutConfirmation()) return true;
   const target = environment ?? utsSignOutEnvironment();
   return target !== null && (await endUtsBrowserSessionsOf(target, userId, endedSession));
+}
+
+/**
+ * The confirmed revocation's answer also expires this request's NextAuth session cookies, so the
+ * caller needs no second, unbound NextAuth sign-out request: between the two requests another tab
+ * could sign in, and the second request would then discard that newer session's cookie. The
+ * `x-kilo-session-cleared` header tells a current caller the cookie is already gone.
+ */
+function revokedBrowserSessionResponse(cookieHeader: string | null): NextResponse {
+  const response = NextResponse.json(successResult({ revoked: true }));
+  for (const setCookie of retiredNextAuthSessionCookies(cookieHeader)) {
+    response.headers.append('set-cookie', setCookie);
+  }
+  response.headers.set('x-kilo-session-cleared', '1');
+  return response;
 }
 
 export async function POST(request: Request) {
@@ -152,7 +168,7 @@ export async function POST(request: Request) {
           }
           delete attempt.failureReason;
           attempt.userId = auth.user.id;
-          return NextResponse.json(successResult({ revoked: true }));
+          return revokedBrowserSessionResponse(cookie);
         } catch {
           return refused();
         }
@@ -200,7 +216,7 @@ export async function POST(request: Request) {
           attempt.failureReason = 'no_session';
           return NextResponse.json(successResult({ revoked: false }));
         }
-        return NextResponse.json(successResult({ revoked: true }));
+        return revokedBrowserSessionResponse(cookie);
       }
       // No live session existed to revoke; answer `revoked: false` so callers distinguish an empty
       // revocation from a confirmed global sign-out.

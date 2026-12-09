@@ -253,7 +253,9 @@ export const gitlabRouter = createTRPCRouter({
   regenerateWebhookSecret: baseProcedure.mutation(async ({ ctx }) => {
     // Self-only: resolve the caller's own owner directly. The org
     // surface uses `organizations.reviewAgent.rotateGitLabWebhookSecret`
-    // with `organizationBillingMutationProcedure` gating.
+    // with `organizationBillingMutationProcedure` gating. A credential
+    // bound to an organization never covers that personal owner.
+    assertSignedOrganizationScope(ctx, undefined);
     const owner = { type: 'user' as const, id: ctx.user.id };
 
     // Generate the new secret here so we can re-sync the Kilo-managed

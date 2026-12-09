@@ -169,7 +169,12 @@ async function finishBrowserEnd(receipt: string, callbackUrl: string): Promise<v
   finishConfirmedSignOut(callbackUrl);
 }
 
-function finishConfirmedSignOut(callbackUrl: string): void {
+/**
+ * Tell this origin's other tabs, then leave for `callbackUrl`. Every confirmed sign-out ends here:
+ * the server has settled the session, so no further request may discard whatever cookie a newer
+ * sign-in holds.
+ */
+export function finishConfirmedSignOut(callbackUrl: string): void {
   notifyPeerTabsOfSignOut();
   window.location.assign(callbackUrl);
 }
@@ -177,12 +182,13 @@ function finishConfirmedSignOut(callbackUrl: string): void {
 /**
  * Signs this browser out, then loads `callbackUrl`.
  *
- * `nextauth`: exactly the NextAuth sign-out of before, after the revocation when asked for. A
- * revocation that answers 2xx with `revoked: true` or `revoked: false` is settled, and only then
- * does this browser sign out. A transport failure, a non-2xx answer, or a 2xx that names neither
- * keeps every cookie so the server session is never left live behind a discarded browser; a 503
- * or a lost reply resumes automatically only when the call was bound to an account
- * (`expectedUserId`).
+ * `nextauth`: the revocation when asked for, then the NextAuth sign-out. A revocation that
+ * answers 2xx with `revoked: true` or `revoked: false` is settled, and only then does this browser
+ * sign out: a `revoked: true` that already cleared the cookies completes locally without a second
+ * request, and every other settled answer uses NextAuth's own sign-out. A transport failure, a
+ * non-2xx answer, or a 2xx that names neither keeps every cookie so the server session is never
+ * left live behind a discarded browser; a 503 or a lost reply resumes automatically only when the
+ * call was bound to an account (`expectedUserId`).
  *
  * `uts`: a cookie-free prepare pins the original browser authority. Commit and retry present
  * only that receipt; they never choose another account from the browser's newer cookies.
@@ -249,6 +255,13 @@ export async function signOutBrowser(
     // proven-local answer is marked, so a later page can tell it from a confirmed global sign-out.
     const outcome = revocationOutcome(body);
     if (outcome === null) throw new SignOutUnfinishedError(null);
+    // The route already expired this request's NextAuth cookies in the same response. A second
+    // NextAuth sign-out would be unbound: a tab that signed in since could have its cookie
+    // discarded, or the request could fail after the server session was already gone.
+    if (outcome && response.headers.get('x-kilo-session-cleared') === '1') {
+      finishConfirmedSignOut(callbackUrl);
+      return;
+    }
     await signOut({ callbackUrl: outcome ? callbackUrl : withLocalSignOutNotice(callbackUrl) });
     return;
   }

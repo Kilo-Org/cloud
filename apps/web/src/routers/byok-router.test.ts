@@ -78,7 +78,11 @@ import { eq, and, inArray, sql } from 'drizzle-orm';
 import type { User, Organization } from '@kilocode/db/schema';
 import type { BYOKApiKeyEnvelope } from '@kilocode/db/schema-types';
 import { decryptApiKey } from '@kilocode/web-shared/lib/ai-gateway/byok/encryption';
-import { byokOwner, getByokKeyStates } from '@kilocode/web-shared/lib/ai-gateway/byok';
+import {
+  byokOwner,
+  decryptByokRow,
+  getByokKeyStates,
+} from '@kilocode/web-shared/lib/ai-gateway/byok';
 import {
   isFakeByokKmsRequest,
   TEST_BYOK_DATA_KEY,
@@ -119,7 +123,7 @@ const BEDROCK_API_KEY_CREDENTIALS = {
 };
 
 describe('BYOK Router', () => {
-  useFakeByokKms();
+  const byokKms = useFakeByokKms();
 
   let ownerUser: User;
   let memberUser: User;
@@ -2942,6 +2946,60 @@ describe('BYOK Router', () => {
       await expect(ownerCaller.byok.delete({ organizationId, id: ownerKey.id })).resolves.toEqual({
         success: true,
       });
+    });
+  });
+
+  // An organization UUID may arrive in either case. It is the KMS owner binding and is compared
+  // against the row's PostgreSQL-canonical spelling, so both spellings must name one owner.
+  describe('organization UUID canonicalization', () => {
+    test('creates, reads, updates and decrypts a key named in upper case', async () => {
+      const signed = utsCaller({ signedOrganizationId: organizationA.id });
+
+      const created = await signed.byok.create({
+        organizationId: organizationA.id.toUpperCase(),
+        provider_id: 'anthropic',
+        api_key: 'upper-case-key',
+      });
+
+      const [row] = await db.select().from(byok_api_keys).where(eq(byok_api_keys.id, created.id));
+      expect(row.organization_id).toBe(organizationA.id);
+      // The data key is bound to the canonical owner, not to the caller's spelling.
+      expect(byokKms.requests.find(request => request.path === '/data-key')?.body).toMatchObject({
+        owner_type: 'organization',
+        owner_id: organizationA.id,
+      });
+      await expect(decryptByokRow(row)).resolves.toMatchObject({
+        decryptedAPIKey: 'upper-case-key',
+      });
+
+      // Both spellings read the same key.
+      for (const organizationId of [organizationA.id, organizationA.id.toUpperCase()]) {
+        const listed = await signed.byok.list({ organizationId });
+        expect(listed.map(key => key.id)).toEqual([created.id]);
+      }
+
+      // Both spellings replace the same key; an upper-case owner used to find no row.
+      for (const [organizationId, apiKey] of [
+        [organizationA.id, 'lower-case-update'],
+        [organizationA.id.toUpperCase(), 'upper-case-update'],
+      ] as const) {
+        await expect(
+          signed.byok.update({ organizationId, id: created.id, api_key: apiKey })
+        ).resolves.toMatchObject({ id: created.id });
+      }
+
+      const [updated] = await db
+        .select()
+        .from(byok_api_keys)
+        .where(eq(byok_api_keys.id, created.id));
+      await expect(decryptByokRow(updated)).resolves.toMatchObject({
+        decryptedAPIKey: 'upper-case-update',
+      });
+
+      // Every KMS binding of create, update and decrypt names the canonical owner.
+      for (const request of byokKms.requests) {
+        expect(request.body.owner_id).toBe(organizationA.id);
+      }
     });
   });
 });

@@ -700,6 +700,39 @@ describe('session and API token reset mutations', () => {
     expect(endedSessions[2]).toBe(endedSessions[3]);
   });
 
+  it('reuses one attempt id for a retry and gives a separate confirmation its own batch', async () => {
+    const endSessions = jest.mocked(endUtsBrowserSessionsOf);
+    endSessions.mockReset();
+    endSessions.mockResolvedValue(true);
+    const user = await insertNoticeRecipient({ web_session_pepper: 'pepper-before-sign-out' });
+    const caller = await createCallerForUser(user.id);
+    const attemptA = '00000000-0000-4000-8000-00000000000a';
+    const attemptB = '00000000-0000-4000-8000-00000000000b';
+
+    // Two confirmations fail to publish while the pepper stays unchanged.
+    endSessions.mockResolvedValueOnce(false);
+    await expect(caller.user.signOutBrowserSessions({ attemptId: attemptA })).rejects.toMatchObject(
+      { code: 'SERVICE_UNAVAILABLE' }
+    );
+    endSessions.mockResolvedValueOnce(false);
+    await expect(caller.user.signOutBrowserSessions({ attemptId: attemptB })).rejects.toMatchObject(
+      { code: 'SERVICE_UNAVAILABLE' }
+    );
+    expect((await findRequiredUser(user.id)).web_session_pepper).toBe('pepper-before-sign-out');
+
+    // The retry of the first confirmation republishes that exact batch; the second confirmation
+    // named its own, so a session that appeared between the two is not replayed away.
+    await caller.user.signOutBrowserSessions({ attemptId: attemptA });
+    const endedSessions = endSessions.mock.calls.map(call => call[2]);
+    expect(endedSessions).toEqual([
+      `mobile:attempt:${attemptA}`,
+      `mobile:attempt:${attemptB}`,
+      `mobile:attempt:${attemptA}`,
+    ]);
+    expect(endedSessions[2]).toBe(endedSessions[0]);
+    expect(endedSessions[1]).not.toBe(endedSessions[0]);
+  });
+
   it('keeps the pepper when UTS does not confirm the mobile browser sign-out', async () => {
     const user = await insertNoticeRecipient({ web_session_pepper: 'web-session-pepper-before' });
     const caller = await createCallerForUser(user.id);

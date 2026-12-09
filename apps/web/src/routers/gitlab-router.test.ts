@@ -1,6 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
 import { platform_integrations, type Organization, type User } from '@kilocode/db/schema';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   addUserToOrganization,
@@ -325,5 +325,109 @@ describe('gitlabRouter.connectWithPAT credential-organization binding', () => {
       'https://gitlab.com',
       billingManager.id
     );
+  });
+});
+
+// `regenerateWebhookSecret` constructs the caller's personal owner directly instead of going
+// through resolveOwner, so it carries its own tenant guard. A credential signed for an
+// organization must not rotate the personal integration while an organization integration is
+// also present.
+describe('gitlabRouter.regenerateWebhookSecret credential-organization binding', () => {
+  let organizationA: Organization;
+  let signedUser: User;
+
+  beforeAll(async () => {
+    const owner = await insertTestUser();
+    signedUser = await insertTestUser();
+    organizationA = await createOrganization(`GitLab webhook ${crypto.randomUUID()}`, owner.id);
+    await addUserToOrganization(organizationA.id, signedUser.id, 'billing_manager');
+    await db.insert(platform_integrations).values([
+      {
+        owned_by_user_id: signedUser.id,
+        owned_by_organization_id: null,
+        platform: 'gitlab',
+        integration_type: 'pat',
+        integration_status: 'active',
+        repository_access: 'all',
+        metadata: { gitlab_instance_url: 'https://gitlab.com', auth_type: 'pat' },
+      },
+      {
+        owned_by_user_id: null,
+        owned_by_organization_id: organizationA.id,
+        platform: 'gitlab',
+        integration_type: 'pat',
+        integration_status: 'active',
+        repository_access: 'all',
+        metadata: { gitlab_instance_url: 'https://gitlab.com', auth_type: 'pat' },
+      },
+    ]);
+  });
+
+  afterAll(async () => {
+    await db
+      .delete(platform_integrations)
+      .where(
+        and(
+          eq(platform_integrations.platform, 'gitlab'),
+          eq(platform_integrations.owned_by_user_id, signedUser.id)
+        )
+      );
+    await db
+      .delete(platform_integrations)
+      .where(
+        and(
+          eq(platform_integrations.platform, 'gitlab'),
+          eq(platform_integrations.owned_by_organization_id, organizationA.id)
+        )
+      );
+  });
+
+  function personalIntegration() {
+    return db
+      .select()
+      .from(platform_integrations)
+      .where(
+        and(
+          eq(platform_integrations.platform, 'gitlab'),
+          eq(platform_integrations.owned_by_user_id, signedUser.id)
+        )
+      );
+  }
+
+  it('refuses the personal rotation for a signed credential and leaves the secret untouched', async () => {
+    const caller = createCallerFactory(rootRouter)({
+      user: signedUser,
+      authViaToken: true,
+      credential: 'human_bearer',
+      signedOrganizationId: organizationA.id,
+    });
+
+    await expect(caller.gitlab.regenerateWebhookSecret()).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+
+    const [personal] = await personalIntegration();
+    expect(personal?.metadata).not.toHaveProperty('webhook_secret');
+  });
+
+  it('rotates the personal secret for an unbound credential', async () => {
+    const caller = await createCallerForUser(signedUser.id);
+
+    const result = await caller.gitlab.regenerateWebhookSecret();
+
+    expect(result.webhookSecret).toMatch(/^[0-9a-f]{64}$/);
+    const [personal] = await personalIntegration();
+    expect(personal?.metadata).toMatchObject({ webhook_secret: result.webhookSecret });
+    const [organization] = await db
+      .select()
+      .from(platform_integrations)
+      .where(
+        and(
+          eq(platform_integrations.platform, 'gitlab'),
+          eq(platform_integrations.owned_by_organization_id, organizationA.id)
+        )
+      );
+    expect(organization?.metadata).not.toHaveProperty('webhook_secret');
   });
 });

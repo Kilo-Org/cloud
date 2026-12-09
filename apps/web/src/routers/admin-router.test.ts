@@ -422,6 +422,41 @@ describe('admin action audit logging', () => {
     ).toHaveLength(2);
   });
 
+  test('reuses one attempt id for a retry and gives a separate staff confirmation its own batch', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const user = await insertTestUser({ web_session_pepper: 'pepper-before-sign-out' });
+    const caller = await createSessionCallerForUser(admin.id);
+    const endSessions = jest.mocked(endUtsBrowserSessionsOf);
+    endSessions.mockReset();
+    endSessions.mockResolvedValue(true);
+    const attemptA = '00000000-0000-4000-8000-00000000000a';
+    const attemptB = '00000000-0000-4000-8000-00000000000b';
+
+    // Two staff confirmations fail to publish while the target's pepper stays unchanged.
+    endSessions.mockResolvedValueOnce(false);
+    await expect(
+      caller.admin.users.signOutBrowserSessions({ userId: user.id, attemptId: attemptA })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    endSessions.mockResolvedValueOnce(false);
+    await expect(
+      caller.admin.users.signOutBrowserSessions({ userId: user.id, attemptId: attemptB })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect(
+      (await db.query.kilocode_users.findFirst({ where: eq(kilocode_users.id, user.id) }))
+        ?.web_session_pepper
+    ).toBe('pepper-before-sign-out');
+
+    await caller.admin.users.signOutBrowserSessions({ userId: user.id, attemptId: attemptA });
+    const endedSessions = endSessions.mock.calls.map(call => call[2]);
+    expect(endedSessions).toEqual([
+      `staff:${admin.id}:attempt:${attemptA}`,
+      `staff:${admin.id}:attempt:${attemptB}`,
+      `staff:${admin.id}:attempt:${attemptA}`,
+    ]);
+    expect(endedSessions[2]).toBe(endedSessions[0]);
+    expect(endedSessions[1]).not.toBe(endedSessions[0]);
+  });
+
   test('balance recompute is recorded against the target user', async () => {
     const admin = await insertTestUser({ is_admin: true });
     const user = await insertTestUser();

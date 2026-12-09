@@ -238,6 +238,19 @@ describe('NextAuth mode keeps the sign-out of before', () => {
     });
   });
 
+  test('a revocation that already cleared the cookies finishes locally', async () => {
+    fetchSpy.mockResolvedValueOnce(answer(200, { 'x-kilo-session-cleared': '1' }));
+    await signOutBrowser('nextauth', {
+      callbackUrl: '/users/sign_in',
+      revokeAllBrowsers: true,
+    });
+    // No second, unbound NextAuth sign-out can discard a session that signed in since.
+    expect(mockSignOut).not.toHaveBeenCalled();
+    expect(postedPaths()).toEqual([REVOKE]);
+    expect(assign).toHaveBeenCalledWith('/users/sign_in');
+    expect(setItem).toHaveBeenCalledTimes(1);
+  });
+
   test('a 2xx that names no revocation outcome keeps the cookies and never signs out', async () => {
     fetchSpy.mockResolvedValueOnce(Response.json({ success: true }, { status: 200 }));
     await expect(

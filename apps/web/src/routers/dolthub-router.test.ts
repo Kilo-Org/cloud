@@ -644,4 +644,133 @@ describe('dolthubRouter', () => {
       expect(fetchSpy).not.toHaveBeenCalled();
     });
   });
+
+  // disconnect resolves the caller's own owner when organizationId is omitted. A credential
+  // signed for an organization must not reach that personal owner, with a personal integration
+  // and an organization integration both present to tell the two apart.
+  describe('disconnect credential-organization binding', () => {
+    let organizationA: Organization;
+    let signedUser: User;
+
+    beforeAll(async () => {
+      const owner = await insertTestUser();
+      signedUser = await insertTestUser();
+      organizationA = await createTestOrganization(
+        `DoltHub disconnect ${crypto.randomUUID()}`,
+        owner.id,
+        0
+      );
+      await db.insert(organization_memberships).values({
+        organization_id: organizationA.id,
+        kilo_user_id: signedUser.id,
+        role: 'billing_manager',
+      });
+      await db.insert(platform_integrations).values([
+        {
+          owned_by_user_id: signedUser.id,
+          owned_by_organization_id: null,
+          platform: PLATFORM.DOLTHUB,
+          integration_type: 'oauth',
+          integration_status: INTEGRATION_STATUS.ACTIVE,
+          metadata: { access_token: 'personal-token' },
+          installed_at: new Date().toISOString(),
+        },
+        {
+          owned_by_user_id: null,
+          owned_by_organization_id: organizationA.id,
+          platform: PLATFORM.DOLTHUB,
+          integration_type: 'oauth',
+          integration_status: INTEGRATION_STATUS.ACTIVE,
+          metadata: { access_token: 'organization-token' },
+          installed_at: new Date().toISOString(),
+        },
+      ]);
+    });
+
+    afterAll(async () => {
+      await db
+        .delete(platform_integrations)
+        .where(
+          and(
+            eq(platform_integrations.platform, PLATFORM.DOLTHUB),
+            eq(platform_integrations.owned_by_user_id, signedUser.id)
+          )
+        );
+      await db
+        .delete(platform_integrations)
+        .where(
+          and(
+            eq(platform_integrations.platform, PLATFORM.DOLTHUB),
+            eq(platform_integrations.owned_by_organization_id, organizationA.id)
+          )
+        );
+      await db
+        .delete(organization_memberships)
+        .where(eq(organization_memberships.organization_id, organizationA.id));
+      await db.delete(organizations).where(eq(organizations.id, organizationA.id));
+    });
+
+    test('refuses an omitted organization for a signed credential and deletes neither row', async () => {
+      const caller = createCallerFactory(rootRouter)({
+        user: signedUser,
+        authViaToken: true,
+        credential: 'human_bearer',
+        signedOrganizationId: organizationA.id,
+      });
+
+      await expect(caller.dolthub.disconnect()).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Organization does not match the credential',
+      });
+
+      const [personal] = await db
+        .select()
+        .from(platform_integrations)
+        .where(
+          and(
+            eq(platform_integrations.platform, PLATFORM.DOLTHUB),
+            eq(platform_integrations.owned_by_user_id, signedUser.id)
+          )
+        );
+      expect(personal).toBeDefined();
+      const [organization] = await db
+        .select()
+        .from(platform_integrations)
+        .where(
+          and(
+            eq(platform_integrations.platform, PLATFORM.DOLTHUB),
+            eq(platform_integrations.owned_by_organization_id, organizationA.id)
+          )
+        );
+      expect(organization).toBeDefined();
+    });
+
+    test('disconnects the personal integration for an unbound credential', async () => {
+      const caller = await createCallerForUser(signedUser.id);
+
+      await expect(caller.dolthub.disconnect()).resolves.toEqual({ success: true });
+
+      const personalRows = await db
+        .select()
+        .from(platform_integrations)
+        .where(
+          and(
+            eq(platform_integrations.platform, PLATFORM.DOLTHUB),
+            eq(platform_integrations.owned_by_user_id, signedUser.id)
+          )
+        );
+      expect(personalRows).toHaveLength(0);
+      // The organization's integration is untouched by the personal disconnect.
+      const [organization] = await db
+        .select()
+        .from(platform_integrations)
+        .where(
+          and(
+            eq(platform_integrations.platform, PLATFORM.DOLTHUB),
+            eq(platform_integrations.owned_by_organization_id, organizationA.id)
+          )
+        );
+      expect(organization).toBeDefined();
+    });
+  });
 });

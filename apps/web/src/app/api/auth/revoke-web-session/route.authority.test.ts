@@ -183,6 +183,9 @@ test('a revocation bound to another account is refused without revoking either',
   expect(changed.status).toBe(409);
   expect(await changed.json()).toEqual({ error: 'session_changed' });
   expect(revokeWebSessions).not.toHaveBeenCalled();
+  // A refusal touches neither session nor cookie: the newer account stays signed in.
+  expect(changed.headers.getSetCookie()).toEqual([]);
+  expect(changed.headers.get('x-kilo-session-cleared')).toBeNull();
 });
 
 test('a revocation bound to the current account revokes it', async () => {
@@ -198,6 +201,12 @@ test('a revocation bound to the current account revokes it', async () => {
   expect(await revoked.json()).toEqual({ success: true, revoked: true });
   expect(endUtsBrowserSessionsOf).toHaveBeenCalledWith('staging', user.id, expect.any(String));
   expect(revokeWebSessions).toHaveBeenCalledWith(user.id);
+  // The confirmed answer clears this request's NextAuth cookie, so the caller needs no second,
+  // unbound NextAuth sign-out request to discard its proof.
+  expect(revoked.headers.get('x-kilo-session-cleared')).toBe('1');
+  expect(revoked.headers.getSetCookie()).toEqual([
+    'next-auth.session-token=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax',
+  ]);
 });
 
 test('distinct browser sessions end UTS under distinct operation keys', async () => {

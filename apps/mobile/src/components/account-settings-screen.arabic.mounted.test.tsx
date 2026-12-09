@@ -22,6 +22,7 @@ const setLanguagePickerBridge = vi.hoisted(() => vi.fn());
 vi.mock('react-native', () => ({
   View: 'View',
 }));
+vi.mock('expo-crypto', () => ({ randomUUID: () => '00000000-0000-4000-8000-000000000001' }));
 vi.mock('expo-router', () => ({
   useRouter: () => ({ push }),
 }));

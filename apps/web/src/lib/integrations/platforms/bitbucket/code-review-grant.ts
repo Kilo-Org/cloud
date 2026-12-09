@@ -163,10 +163,7 @@ export async function enrollBitbucketCodeReviewGrant(input: {
       .where(
         and(
           eq(bitbucket_code_review_grants.organization_id, input.organizationId),
-          eq(
-            bitbucket_code_review_grants.platform_integration_id,
-            input.workspace.integrationId
-          ),
+          eq(bitbucket_code_review_grants.platform_integration_id, input.workspace.integrationId),
           isNull(bitbucket_code_review_grants.revoked_at)
         )
       )
@@ -253,9 +250,7 @@ export async function enrollUnenrolledBitbucketCodeReviewGrant(input: {
     await tx.execute(
       sql`SELECT pg_advisory_xact_lock(hashtextextended(${bitbucketCodeReviewerLifecycleLockKey(input.integrationId)}, 0))`
     );
-    if (
-      !(await hasDirectOrganizationManagerRole(tx, input.organizationId, input.userId))
-    ) {
+    if (!(await hasDirectOrganizationManagerRole(tx, input.organizationId, input.userId))) {
       return 'skipped';
     }
     const [config] = await tx

@@ -130,10 +130,7 @@ async function deferredRedis(): Promise<Redis | null> {
   }
 }
 
-type WindowClaim =
-  | { kind: 'claimed'; redis: Redis }
-  | { kind: 'owned' }
-  | { kind: 'unavailable' };
+type WindowClaim = { kind: 'claimed'; redis: Redis } | { kind: 'owned' } | { kind: 'unavailable' };
 
 /**
  * Claims this user's debounce window. Unlike the grants themselves, the pass is opportunistic:
@@ -144,11 +141,10 @@ async function claimAutoEnrollWindow(userId: string): Promise<WindowClaim> {
   const redis = await deferredRedis();
   if (redis === null) return { kind: 'unavailable' };
   try {
-    const claimed = await redis.set(
-      `${AUTO_ENROLL_WINDOW_KEY_PREFIX}${userId}`,
-      '1',
-      { nx: true, ex: AUTO_ENROLL_WINDOW_SECONDS }
-    );
+    const claimed = await redis.set(`${AUTO_ENROLL_WINDOW_KEY_PREFIX}${userId}`, '1', {
+      nx: true,
+      ex: AUTO_ENROLL_WINDOW_SECONDS,
+    });
     return claimed === null ? { kind: 'owned' } : { kind: 'claimed', redis };
   } catch {
     return { kind: 'unavailable' };
@@ -375,10 +371,7 @@ export async function enrollUnenrolledGitForgeGrants(input: {
   };
 
   let candidates = 0;
-  const run = async (
-    platform: Surface,
-    enroll: () => Promise<PlatformResult>
-  ): Promise<void> => {
+  const run = async (platform: Surface, enroll: () => Promise<PlatformResult>): Promise<void> => {
     if (Date.now() >= context.deadlineAt) return;
     try {
       const result = await enroll();
@@ -400,9 +393,7 @@ export async function enrollUnenrolledGitForgeGrants(input: {
   return summary;
 }
 
-async function enrollBitbucketWorkspace(
-  context: AutoEnrollContext
-): Promise<PlatformResult> {
+async function enrollBitbucketWorkspace(context: AutoEnrollContext): Promise<PlatformResult> {
   const counts = zeroCounts();
   if (context.managerOrganizationIds.length === 0) return { counts, candidates: 0 };
   if (Date.now() >= context.deadlineAt) return { counts, candidates: 0 };
@@ -487,9 +478,7 @@ async function enrollBitbucketWorkspace(
   return { counts, candidates };
 }
 
-async function enrollBitbucketCodeReview(
-  context: AutoEnrollContext
-): Promise<PlatformResult> {
+async function enrollBitbucketCodeReview(context: AutoEnrollContext): Promise<PlatformResult> {
   const counts = zeroCounts();
   if (context.managerOrganizationIds.length === 0) return { counts, candidates: 0 };
   if (Date.now() >= context.deadlineAt) return { counts, candidates: 0 };

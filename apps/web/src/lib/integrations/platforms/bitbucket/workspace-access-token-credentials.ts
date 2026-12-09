@@ -693,7 +693,8 @@ export async function enrollUnenrolledBitbucketWorkspaceAccessTokenGrant(input: 
     // A contended lock must fail within the pass budget instead of waiting it out.
     await tx.execute(sql`SET LOCAL lock_timeout = '3000ms'`);
     await acquireOrganizationCredentialLock(tx, organizationId);
-    if (!(await hasDirectOrganizationManagerRole(tx, organizationId, input.userId))) return 'skipped';
+    if (!(await hasDirectOrganizationManagerRole(tx, organizationId, input.userId)))
+      return 'skipped';
     const [current] = await tx
       .select({ metadata: platform_integrations.metadata })
       .from(platform_integrations)

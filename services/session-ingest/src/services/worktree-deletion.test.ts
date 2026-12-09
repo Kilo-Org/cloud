@@ -716,7 +716,9 @@ describe('durable worktree deletion journal', () => {
 
       // The refresh is held, yet delivery is already registered.
       expect(cacheCalls).toBe(2);
-      expect(f.notifications).toHaveLength(1);
+      // The deletion event is registered before the held refresh settles; the derived
+      // workspace.updated can land in the same batch.
+      expect(f.notifications.map(row => row.event.type)).toContain('session.deleted');
       expect(f.pendingNotifications).toHaveLength(1);
 
       refresh.resolve(undefined);

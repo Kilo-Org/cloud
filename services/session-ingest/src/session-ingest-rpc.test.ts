@@ -2,7 +2,6 @@ import type * as DrizzleOrm from 'drizzle-orm';
 import type * as PersonalSessionTree from './services/personal-session-tree';
 import type * as HostedWorkspaceSession from './services/hosted-workspace-session';
 import type * as HostedDeleteLedger from './services/hosted-delete-ledger';
-import type * as PersonalSessionTree from './services/personal-session-tree';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -2964,6 +2963,7 @@ describe('SessionIngestRPC.eraseManagedPersonalSession', () => {
       kind: 'deleted',
       ids: [],
       rows: [],
+      bindings: [],
     });
     const queryError = Object.assign(
       new Error(`erase worklist query failed for ${ownerId} / ${sessionId}`),

@@ -239,7 +239,6 @@ type DeletedSessionRow = Pick<
   | 'parent_session_id'
   | 'organization_id'
   | 'cloud_agent_session_id'
-  | 'cloud_agent_worktree_id'
   | 'git_url'
   | 'git_branch'
   | 'created_on_platform'

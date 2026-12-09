@@ -1149,7 +1149,10 @@ export function setResolvedModelHeader<T extends Response>(
   return response;
 }
 
-/** Upstream response headers passed through to the caller; all others are dropped. */
+/**
+ * Upstream response headers passed through to the caller; all others are dropped.
+ * `apps/ai-gateway-secure-proxy/src/lib/secure-proxy.ts` keeps a copy of this list.
+ */
 const FORWARDED_UPSTREAM_HEADERS = ['date', 'content-type', 'request-id', ...RETRY_HEADERS];
 
 export function getOutputHeaders(response: Response) {

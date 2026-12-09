@@ -722,22 +722,23 @@ describe('provider routes', () => {
       expect(recovery).toContain('<input type="hidden" name="route" value="email">');
       expect(recovery).toContain('<input id="recovery-email" name="email" type="email"');
       expect(calls).toEqual([]);
-      expect(resolve).toHaveBeenCalledExactlyOnceWith(
-        provider === 'workos'
-          ? {
-              provider,
-              subject: 'unknown-subject',
-              connection,
-              organization,
-              domain: 'example.test',
-              email,
-              appOrganizationId,
-              clientId: 'client_workos',
-              clientIp: undefined,
-            }
-          : { provider, subject: 'unknown-subject', emailHint: email },
-        provider === 'workos' ? undefined : { providerClientId: undefined }
-      );
+      if (provider === 'workos')
+        expect(resolve).toHaveBeenCalledExactlyOnceWith({
+          provider,
+          subject: 'unknown-subject',
+          connection,
+          organization,
+          domain: 'example.test',
+          email,
+          appOrganizationId,
+          clientId: 'client_workos',
+          clientIp: undefined,
+        });
+      else
+        expect(resolve).toHaveBeenCalledExactlyOnceWith(
+          { provider, subject: 'unknown-subject', emailHint: email },
+          { providerClientId: undefined }
+        );
     }
   );
 

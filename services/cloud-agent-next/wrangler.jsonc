@@ -165,6 +165,11 @@
       "entrypoint": "GitTokenRPCEntrypoint",
     },
     {
+      "binding": "GIT_COMMIT_SIGNER",
+      "service": "git-token-service",
+      "entrypoint": "GitCommitSigningRPCEntrypoint",
+    },
+    {
       "binding": "SECURITY_AUTO_ANALYSIS",
       "service": "security-auto-analysis",
       "props": { "caller": "cloud-agent-next" },
@@ -498,6 +503,11 @@
           "binding": "GIT_TOKEN_SERVICE",
           "service": "git-token-service-dev",
           "entrypoint": "GitTokenRPCEntrypoint",
+        },
+        {
+          "binding": "GIT_COMMIT_SIGNER",
+          "service": "git-token-service-dev",
+          "entrypoint": "GitCommitSigningRPCEntrypoint",
         },
         {
           "binding": "NOTIFICATIONS",

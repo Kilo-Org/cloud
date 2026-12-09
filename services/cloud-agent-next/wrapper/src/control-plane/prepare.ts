@@ -1530,7 +1530,11 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
           spec.env ?? {},
           inheritedEnv,
           spec.mcp,
-          { ...spec, ...(cloudAgentMcp === undefined ? {} : { cloudAgentMcp }) }
+          {
+            ...spec,
+            ...(cloudAgentMcp === undefined ? {} : { cloudAgentMcp }),
+            gitSigning: credentials?.git?.signing,
+          }
         ),
         spec
       );
@@ -1912,7 +1916,11 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         route.spec.env ?? {},
         inheritedEnv,
         route.spec.mcp,
-        { ...route.spec, ...(cloudAgentMcp === undefined ? {} : { cloudAgentMcp }) }
+        {
+          ...route.spec,
+          ...(cloudAgentMcp === undefined ? {} : { cloudAgentMcp }),
+          gitSigning: credentials.git?.signing,
+        }
       ),
       route.spec
     );

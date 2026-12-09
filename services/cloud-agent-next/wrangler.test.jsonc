@@ -145,4 +145,11 @@
       },
     ],
   },
+  "services": [
+    {
+      "binding": "GIT_COMMIT_SIGNER",
+      "service": "git-token-service-dev",
+      "entrypoint": "GitCommitSigningRPCEntrypoint",
+    },
+  ],
 }

@@ -5,6 +5,7 @@ import { CONTROL_SANDBOX_PROVIDER_ENV } from '../shared/sandbox-provider.js';
 import {
   CONTROL_PLANE_SUPERVISOR,
   GIT_CREDENTIAL_HELPER,
+  GIT_SIGNING_HELPER,
   RUNTIME_DISTRIBUTION,
   RUNTIME_PROCESS_PATH,
   RUNTIME_RESERVED_ROOT,
@@ -36,6 +37,8 @@ const aliases = [
   runtimeInstallPath(CONTROL_PLANE_SUPERVISOR.installName),
   GIT_CREDENTIAL_HELPER.realPath,
   GIT_CREDENTIAL_HELPER.linkPath,
+  GIT_SIGNING_HELPER.realPath,
+  GIT_SIGNING_HELPER.linkPath,
 ];
 
 // Only launch-owned values cross into host tools and the selected runtime.
@@ -313,8 +316,13 @@ async function install() {
   atomicLink(release, path.join(C.root, 'active'));
   for (const alias of C.aliases) {
     realDirectory(path.dirname(alias));
-    const relative = alias === C.credentialHelperLink ? C.credentialHelper.slice(1) : alias.slice(1);
-    atomicLink(path.join(C.root, 'active', 'control', relative), alias);
+    const helper =
+      alias === C.credentialHelperLink
+        ? C.credentialHelper
+        : alias === C.gitSignHelperLink
+          ? C.gitSignHelper
+          : alias;
+    atomicLink(path.join(C.root, 'active', 'control', helper.slice(1)), alias);
   }
   collect(previous ? [release, previous] : [release]);
   process.stdout.write(safePath(cli, C.descriptor.cliExecutable));
@@ -404,6 +412,8 @@ export function renderRuntimeBootstrap(input: {
     maxExpandedBytes: RUNTIME_HARD_MAX_EXPANDED_BYTES,
     credentialHelper: GIT_CREDENTIAL_HELPER.realPath,
     credentialHelperLink: GIT_CREDENTIAL_HELPER.linkPath,
+    gitSignHelper: GIT_SIGNING_HELPER.realPath,
+    gitSignHelperLink: GIT_SIGNING_HELPER.linkPath,
   });
   const environment = [
     '/usr/bin/env',

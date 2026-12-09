@@ -1305,6 +1305,20 @@ export const controlPlaneGitHostCredentialSchema = z
   .strict();
 
 /**
+ * Personal commit signing for the workspace runtime. It is projected only to a
+ * wrapper that advertised `supportsGitSigning`, and only when every live route
+ * and every managed repository root in the sandbox agreed on this identity.
+ */
+export const controlPlaneGitSigningSchema = z
+  .object({
+    publicKey: z.string().min(1).max(1024),
+    email: z.string().min(1).max(320),
+    signUrl: z.string().url().max(2048),
+  })
+  .strict();
+export type ControlPlaneGitSigning = z.infer<typeof controlPlaneGitSigningSchema>;
+
+/**
  * The production MCP endpoint, or a development endpoint the sandbox can reach: a local one for
  * Docker, or the dev quick tunnel (`dev/local/scripts/start-public-tunnels.ts`) for remote VMs.
  */
@@ -1323,6 +1337,7 @@ export const controlPlaneSessionCredentialsPayloadSchema = z
       .object({
         token: z.string().min(1).max(4096),
         platform: z.enum(CONTROL_PLANE_GIT_PLATFORMS).optional(),
+        signing: controlPlaneGitSigningSchema.optional(),
       })
       .strict()
       .optional(),
@@ -1397,6 +1412,11 @@ const controlPlaneHelloFrameSchema = z
      * `preview.tunnel` frame. A wrapper without it has no preview.
      */
     previewTunnel: z.literal(true).optional(),
+    /**
+     * Optional capability: the wrapper builds the pinned personal commit-signing
+     * Git environment. A wrapper without it never receives `git.signing`.
+     */
+    supportsGitSigning: z.literal(true).optional(),
   })
   .strict();
 

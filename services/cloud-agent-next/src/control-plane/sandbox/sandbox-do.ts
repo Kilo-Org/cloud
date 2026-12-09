@@ -39,6 +39,8 @@ import {
   runtimeProxyOriginAdmitted,
   runtimeProxyOriginStatus,
 } from './runtime-proxy-origin-gate.js';
+import { admitGitSigningAttempt } from './git-sign-quota.js';
+import { gitCommitSigningFacadeUrl } from '../../runtime-credential-proxy.js';
 import { DurableObject } from 'cloudflare:workers';
 import { markRetryable } from '../../utils/retryable-registry.js';
 import { admitVercelScmForward } from '../../scm-broker/vercel-admission.js';
@@ -211,10 +213,14 @@ import type { NetworkSecretResolution } from '../../network-secrets/contract.js'
 import { parseControlPlaneCredential } from '../../shared/control-plane-credential.js';
 import { CLOUD_AGENT_SESSION_SYNC_ORIGIN } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import {
+  grantGitSigning,
   hasRuntimeCredentialProxy,
   prepareCredentialGrant,
+  refreshScmCapability,
   resolveSessionCredential,
+  sessionCredentialGrantSchema,
   sessionCredentialsPayloadFromGrant,
+  unanimousWorkspaceGitSigning,
   type SessionCredentialGrant,
 } from '../../sandbox-control/session-credentials.js';
 import {
@@ -340,6 +346,7 @@ import {
   controlPlanePrepareInputSchema,
   controlPlaneRouteSpecSchema,
   controlPlaneSessionCredentialsPayloadSchema,
+  type ControlPlaneGitSigning,
   controlPlaneSessionRefPayloadSchema,
   controlPlaneReleasePayloadSchema,
   controlPlaneTerminalInputSchema,
@@ -649,6 +656,7 @@ const wrapperSocketAttachmentSchema = z.object({
   startCommands: z.literal(true).optional(),
   transferGrants: z.literal(true).optional(),
   previewTunnel: z.literal(true).optional(),
+  supportsGitSigning: z.literal(true).optional(),
   workspaceConfiguration: z.literal(true).optional(),
   runtimeInstructions: z.literal(true).optional(),
   runtimeWebSearch: z.literal(true).optional(),
@@ -927,6 +935,33 @@ export type ControlRuntimeCredentialProxyFenceScope = ControlRuntimeCredentialPr
   scopeView?: ScopeGrantView;
   scopeViewUnavailable?: RuntimeProxyScopeViewUnavailableReason;
 };
+
+/** Why `/api/git-sign` refused to authorize one attempt. Never contains payload data. */
+export type GitCommitSigningDenialReason =
+  | 'provider_unsupported'
+  | 'runtime_binding_changed'
+  | 'origin_unverified'
+  | 'wrapper_unsupported'
+  | 'session_not_live'
+  | 'workspace_mixed'
+  | 'signing_grant_unavailable'
+  | 'quota_exceeded';
+
+/** The capability one admitted signing attempt uses, plus its logging context. */
+export type GitCommitSigningAuthorization =
+  | {
+      type: 'authorized';
+      capability: string;
+      outboundContainerId: string;
+      sandboxId: string;
+      provider: AgentSandboxProvider;
+    }
+  | {
+      type: 'denied';
+      reason: GitCommitSigningDenialReason;
+      sandboxId: string;
+      provider: AgentSandboxProvider;
+    };
 
 /** The adopted-handle state a scope is already serving, if any. */
 type CanonicalHandleState = CanonicalHandleMint & {
@@ -3092,6 +3127,152 @@ export class SandboxControlV2 extends DurableObject<Env> {
     }
   }
 
+  /**
+   * Authorizes one personal commit-signing attempt for a routed session. The
+   * caller is the Worker facade behind the strict origin gate: the request must
+   * prove it left this allocation's egress, the wrapper must have negotiated
+   * signing, every live route must agree on one personal identity, and the
+   * sandbox must still have attempts left for the current UTC day.
+   */
+  async authorizeGitCommitSigning(input: {
+    sessionId: string;
+    fence: ControlRuntimeCredentialProxyFence;
+    originProof?: string;
+  }): Promise<GitCommitSigningAuthorization> {
+    await this.initialized;
+    return this.enqueue<GitCommitSigningAuthorization>(async () => {
+      const provider = this.currentProvider();
+      const deny = (reason: GitCommitSigningDenialReason): GitCommitSigningAuthorization => {
+        logger
+          .withFields({
+            logTag: 'cloud_agent_git_commit_sign_denied',
+            reason,
+            sessionId: input.sessionId,
+            sandboxId: this.sandboxId,
+            provider,
+          })
+          .warn('Personal commit signing denied');
+        return { type: 'denied', reason, sandboxId: this.sandboxId, provider };
+      };
+      const state = await this.readAllocation();
+      const fence = this.runtimeProxyFenceFor(state);
+      if (fence === null || !sameRuntimeProxyControlBinding(input.fence, fence)) {
+        return deny('runtime_binding_changed');
+      }
+      // The strict gate: no rollout allowlist, no local-facade bypass and no
+      // unmarked-allocation fallback. An unsupported provider fails closed.
+      if (!PROVIDER_DESCRIPTORS[provider].addsRuntimeProxyOriginProof) {
+        return deny('provider_unsupported');
+      }
+      const origin = await runtimeProxyOriginStatus({
+        storage: this.ctx.storage.kv,
+        env: this.env,
+        ctx: this.ctx,
+        owner: { userId: (await this.requireOwner()) ?? undefined },
+        provider,
+        allocationId: fence.allocationId,
+        outboundId: this.outboundContainerIdFor(),
+        presented: typeof input.originProof === 'string' ? input.originProof : undefined,
+      });
+      if (origin !== 'verified') return deny('origin_unverified');
+      const socket = this.boundWrapperSocket(state);
+      if (socket === null || !this.wrapperSupportsGitSigning(socket)) {
+        return deny('wrapper_unsupported');
+      }
+      const route = await readRoute(this.db, input.sessionId);
+      if (
+        route === null ||
+        route.state === 'failed' ||
+        route.grant === null ||
+        !hasRuntimeCredentialProxy(route.grant)
+      ) {
+        return deny('session_not_live');
+      }
+      // A route lease outlives the three-hour SCM capability cache. The git
+      // credential proxy refreshes a stale capability on demand, so signing
+      // refreshes it here instead of failing until the route is renewed.
+      const refreshedGrant = await this.refreshedScmCapabilityForSigning(route.grant);
+      if (refreshedGrant === null) return deny('signing_grant_unavailable');
+      const grants = (await listRoutes(this.db))
+        .filter(candidate => candidate.state !== 'failed' && candidate.grant !== null)
+        .map(candidate => candidate.grant as SessionCredentialGrant);
+      if (unanimousWorkspaceGitSigning(grants) === null) return deny('workspace_mixed');
+      const capability = refreshedGrant.scm?.capability;
+      const outboundContainerId = refreshedGrant.outboundContainerId;
+      if (
+        refreshedGrant.scm?.purpose !== 'github' ||
+        capability === undefined ||
+        outboundContainerId === undefined ||
+        capability.outboundContainerId !== outboundContainerId ||
+        capability.expiresAt <= Date.now()
+      ) {
+        return deny('signing_grant_unavailable');
+      }
+      // One durable record beside the allocation; the check and increment run
+      // in this serial queue, so concurrent attempts cannot overrun the cap.
+      if (!admitGitSigningAttempt(this.ctx.storage.kv, Date.now())) return deny('quota_exceeded');
+      return {
+        type: 'authorized',
+        capability: capability.credential,
+        outboundContainerId,
+        sandboxId: this.sandboxId,
+        provider,
+      };
+    });
+  }
+
+  /**
+   * The route's grant with a current SCM capability. A capability is reused only
+   * while it is current for this container; otherwise it is reissued and written
+   * back to the scope grant, exactly as the git credential proxy path does. The
+   * personal signing identity must not change: a refreshed capability that seals
+   * a new key version is refused, so a rotated key cannot sign under the old
+   * grant's authorization.
+   */
+  private async refreshedScmCapabilityForSigning(
+    grant: SessionCredentialGrant
+  ): Promise<SessionCredentialGrant | null> {
+    const outboundContainerId = grant.outboundContainerId;
+    const repository = grant.repository;
+    if (outboundContainerId === undefined || repository === undefined || repository.type === 'git')
+      return grant;
+    const capability = grant.scm?.capability;
+    if (
+      capability !== undefined &&
+      capability.outboundContainerId === outboundContainerId &&
+      capability.expiresAt > Date.now()
+    ) {
+      return grant;
+    }
+    const originalSigning = grantGitSigning(grant);
+    if (originalSigning === null) return null;
+    try {
+      const scm = await refreshScmCapability(
+        this.env,
+        grant,
+        repository,
+        outboundContainerId,
+        Date.now(),
+        grant.scm
+      );
+      const refreshed = sessionCredentialGrantSchema.safeParse({ ...grant, scm });
+      if (!refreshed.success) return null;
+      const refreshedSigning = grantGitSigning(refreshed.data);
+      if (
+        refreshedSigning === null ||
+        refreshedSigning.publicKey !== originalSigning.publicKey ||
+        refreshedSigning.email !== originalSigning.email ||
+        refreshedSigning.signingKeyVersion !== originalSigning.signingKeyVersion
+      ) {
+        return null;
+      }
+      writeScopeGrant(this.db, refreshed.data);
+      return refreshed.data;
+    } catch {
+      return null;
+    }
+  }
+
   /** Binds a verified runtime credential proxy handle to the route's grant. */
   async bindRuntimeCredentialProxyHandle(input: {
     ownerId: string;
@@ -4890,7 +5071,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
     // re-issue still sends the frame even when the handle string did not change.
     // The canonical handoff runs separately in `runDeliver` maintenance.
     const payload = controlPlaneSessionCredentialsPayloadSchema.parse({
-      ...sessionCredentialsPayloadFromGrant(issued.grant, route.sessionId),
+      ...sessionCredentialsPayloadFromGrant(
+        issued.grant,
+        route.sessionId,
+        this.gitSigningFor(socket, await this.workspaceGitSigning())
+      ),
       ...(cloudAgentMcp ? { cloudAgentMcp } : {}),
     });
     if (this.trySendFrame(socket, { type: 'session.credentials', ...payload })) {
@@ -5125,6 +5310,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     if (grant.kilo.runtimeProxy === undefined) return;
     const socket = this.boundWrapperSocket(state);
     if (socket === null) return;
+    const gitSigning = this.gitSigningFor(socket, await this.workspaceGitSigning());
     const scopeKey = scopeGrantId(grant);
     for (const route of await listRoutes(this.db)) {
       if (route.state !== 'ready' && route.state !== 'preparing') continue;
@@ -5136,7 +5322,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       if (lastSent !== null && constantTimeEqual(lastSent, digest)) continue;
       const sent = this.trySendFrame(socket, {
         type: 'session.credentials',
-        ...sessionCredentialsPayloadFromGrant(grant, route.sessionId),
+        ...sessionCredentialsPayloadFromGrant(grant, route.sessionId, gitSigning),
       });
       if (sent && route.state === 'ready') {
         await markLastSentHandle(this.ctx.storage, route.sessionId, digest);
@@ -5193,7 +5379,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
     if (
       this.trySendFrame(socket, {
         type: 'session.credentials',
-        ...sessionCredentialsPayloadFromGrant(grant, sessionId),
+        ...sessionCredentialsPayloadFromGrant(
+          grant,
+          sessionId,
+          this.gitSigningFor(socket, await this.workspaceGitSigning())
+        ),
       })
     ) {
       await markLastSentHandle(this.ctx.storage, sessionId, digest);
@@ -5678,6 +5868,41 @@ export class SandboxControlV2 extends DurableObject<Env> {
     return this.readAttachment(socket)?.installsSkillsSh === true;
   }
 
+  /** Whether the bound wrapper builds the personal commit-signing Git environment. */
+  private wrapperSupportsGitSigning(socket: WebSocket): boolean {
+    return this.readAttachment(socket)?.supportsGitSigning === true;
+  }
+
+  /**
+   * The workspace's signing identity, or null. Every live route must hold a
+   * grant whose managed roots agree on one personal identity: the runtime, HOME
+   * and Git configuration are shared, so a partial or mixed workspace signs
+   * nothing. The facade URL is the same value the shim posts to.
+   */
+  private async workspaceGitSigning(): Promise<ControlPlaneGitSigning | null> {
+    const signUrl = gitCommitSigningFacadeUrl(this.env.WORKER_URL);
+    if (signUrl === null) return null;
+    const grants = (await listRoutes(this.db))
+      .filter(route => route.state !== 'failed' && route.grant !== null)
+      .map(route => route.grant as SessionCredentialGrant);
+    const signing = unanimousWorkspaceGitSigning(grants);
+    return signing === null
+      ? null
+      : { publicKey: signing.publicKey, email: signing.email, signUrl };
+  }
+
+  /**
+   * The signing projection for one frame: only a wrapper that advertised the
+   * capability receives it, so an older strict-schema wrapper never sees a
+   * field it would reject.
+   */
+  private gitSigningFor(
+    socket: WebSocket,
+    signing: ControlPlaneGitSigning | null
+  ): ControlPlaneGitSigning | undefined {
+    return signing !== null && this.wrapperSupportsGitSigning(socket) ? signing : undefined;
+  }
+
   private wrapperAcceptsWorkspaceConfiguration(socket: WebSocket): boolean {
     return this.readAttachment(socket)?.workspaceConfiguration === true;
   }
@@ -5815,10 +6040,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
   private prepareCredentials(
     grant: SessionCredentialGrant,
-    sessionId: string
+    sessionId: string,
+    signing: ControlPlaneGitSigning | undefined
   ): ControlPlaneSessionCredentialsPayload {
     return controlPlaneSessionCredentialsPayloadSchema.parse(
-      sessionCredentialsPayloadFromGrant(grant, sessionId)
+      sessionCredentialsPayloadFromGrant(grant, sessionId, signing)
     );
   }
 
@@ -5983,13 +6209,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
         )
           return true;
         const socket = this.boundWrapperSocket(current);
-        return (
-          socket !== null &&
-          this.trySendFrame(socket, {
-            type: 'session.credentials',
-            ...sessionCredentialsPayloadFromGrant(latest.grant, route.sessionId),
-          })
-        );
+        if (socket === null) return false;
+        const gitSigning = this.gitSigningFor(socket, await this.workspaceGitSigning());
+        return this.trySendFrame(socket, {
+          type: 'session.credentials',
+          ...sessionCredentialsPayloadFromGrant(latest.grant, route.sessionId, gitSigning),
+        });
       });
       if (!sent) nextRetry.push(retryRoute);
     }
@@ -6214,7 +6439,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
     }
 
     const credentials = controlPlaneSessionCredentialsPayloadSchema.parse({
-      ...this.prepareCredentials(sendRoute.grant, sessionId),
+      ...this.prepareCredentials(
+        sendRoute.grant,
+        sessionId,
+        this.gitSigningFor(socket, await this.workspaceGitSigning())
+      ),
       ...(cloudAgentMcp ? { cloudAgentMcp } : {}),
     });
     const sent = this.trySendFrame(socket, { ...frame, credentials });
@@ -6521,7 +6750,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const current = await readRoute(this.db, route.sessionId);
     if (socket === null || current?.state !== 'ready' || current.grant === null) return;
     const payload = controlPlaneSessionCredentialsPayloadSchema.parse({
-      ...sessionCredentialsPayloadFromGrant(current.grant, route.sessionId),
+      ...sessionCredentialsPayloadFromGrant(
+        current.grant,
+        route.sessionId,
+        this.gitSigningFor(socket, await this.workspaceGitSigning())
+      ),
       cloudAgentMcp: grant,
     });
     if (this.trySendFrame(socket, { type: 'session.credentials', ...payload })) {
@@ -8594,6 +8827,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       ...(frame.worktreeGit ? { worktreeGit: true } : {}),
       ...(frame.transferGrants ? { transferGrants: true } : {}),
       ...(frame.previewTunnel ? { previewTunnel: true } : {}),
+      ...(frame.supportsGitSigning ? { supportsGitSigning: true } : {}),
       ...(attachment?.workspaceConfiguration ? { workspaceConfiguration: true } : {}),
       ...(attachment?.runtimeInstructions ? { runtimeInstructions: true } : {}),
       ...(attachment?.runtimeWebSearch ? { runtimeWebSearch: true } : {}),

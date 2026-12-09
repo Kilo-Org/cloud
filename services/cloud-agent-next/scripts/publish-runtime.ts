@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 import {
   CONTROL_PLANE_SUPERVISOR,
   GIT_CREDENTIAL_HELPER,
+  GIT_SIGNING_HELPER,
   WRAPPER_BUNDLES,
   runtimeInstallPath,
 } from '../src/shared/runtime-distribution.js';
@@ -182,6 +183,11 @@ export async function controlBundleEntries(packageRoot: string): Promise<TarEntr
       path: normalizeBundlePath(GIT_CREDENTIAL_HELPER.realPath),
       mode: 0o100755,
       local: path.resolve(packageRoot, GIT_CREDENTIAL_HELPER.packagePath),
+    },
+    {
+      path: normalizeBundlePath(GIT_SIGNING_HELPER.realPath),
+      mode: 0o100755,
+      local: path.resolve(packageRoot, GIT_SIGNING_HELPER.packagePath),
     },
   ];
   return Promise.all(

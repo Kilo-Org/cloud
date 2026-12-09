@@ -98,6 +98,9 @@ import {
 } from './kilo/runtime-credential-proxy-routes.js';
 import { runtimeTokenFitsDestination } from './session/runtime-authorization-persistence.js';
 import { readBoundedBody } from './utils/read-bounded-body.js';
+import { consumeBoundedRequestBodyBytes } from './bounded-request-body.js';
+import { validateGitCommitForSigning } from '@kilocode/encryption';
+import type { SessionGitCommitSigningAuthorization } from './control-plane/session/session-do.js';
 import {
   encodeCloudAgentSessionScopeV2ViewHeaders,
   forwardCloudAgentSessionScopeRequest,
@@ -372,6 +375,11 @@ app.use('*', async (c: Context<HonoContext>, next: Next) => {
   const claims = await verifyRuntimeProxyIngress(c, handle, facadeBase);
   if (claims instanceof Response) return claims;
   if (!claims) return next();
+  // Personal commit signing is served here, before any generic facade rewrite.
+  if (path === GIT_SIGN_PATH) {
+    if (c.req.method !== 'POST') return c.text('Method not allowed', 405);
+    return handleGitCommitSigning(c, handle, claims);
+  }
   const route = inferRuntimeCredentialProxyRoute(path);
   if (!route) return c.text('Not found', 404);
   return forwardRuntimeCredentialProxy(c, handle, claims, route, path);
@@ -652,6 +660,143 @@ function sanitizeRuntimeProxyResponse(response: Response): Response {
     status: response.status,
     statusText: response.statusText,
     headers,
+  });
+}
+
+const GIT_SIGN_PATH = '/api/git-sign';
+const GIT_SIGN_MAX_COMMIT_BYTES = 1_048_576;
+const GIT_SIGN_BODY_READ_DEADLINE_MS = 15_000;
+
+type GitSignLogFields = {
+  logTag: 'cloud_agent_git_commit_sign_denied' | 'cloud_agent_git_commit_sign_failed';
+  reason: string;
+  sessionId: string;
+  sandboxId?: string;
+  provider?: string;
+};
+
+/** One structured line per refused or failed signing attempt. Never key or payload bytes. */
+function logGitSign(fields: GitSignLogFields): void {
+  logger
+    .withFields({
+      logTag: fields.logTag,
+      reason: fields.reason,
+      sessionId: fields.sessionId,
+      ...(fields.sandboxId === undefined ? {} : { sandboxId: fields.sandboxId }),
+      ...(fields.provider === undefined ? {} : { provider: fields.provider }),
+    })
+    .warn('Personal commit signing request failed');
+}
+
+/**
+ * Signs one raw commit object with the user's personal key. The bytes are read
+ * and validated before any quota is consumed, the identity comes only from the
+ * sealed capability, and every refusal has a fixed status and a structured log.
+ */
+async function handleGitCommitSigning(
+  c: Context<HonoContext>,
+  handle: string,
+  claims: RuntimeProxyHandleClaims
+): Promise<Response> {
+  if (!isControlSession(claims.sessionId)) return c.text('Unauthorized', 401);
+  const commitBytes = await consumeBoundedRequestBodyBytes(
+    c.req.raw,
+    GIT_SIGN_MAX_COMMIT_BYTES,
+    GIT_SIGN_BODY_READ_DEADLINE_MS
+  );
+  if (commitBytes === undefined) {
+    logGitSign({
+      logTag: 'cloud_agent_git_commit_sign_denied',
+      reason: 'payload_unreadable',
+      sessionId: claims.sessionId,
+    });
+    return c.text('Invalid request', 400);
+  }
+  // A malformed commit or a tag object must cost no quota and reach no signer.
+  const validation = validateGitCommitForSigning(commitBytes);
+  if (!validation.ok) {
+    logGitSign({
+      logTag: 'cloud_agent_git_commit_sign_denied',
+      reason: validation.reason,
+      sessionId: claims.sessionId,
+    });
+    return c.text('Invalid request', 400);
+  }
+  const originProof = parseRuntimeProxyOriginProof(c.req.header(RUNTIME_PROXY_ORIGIN_HEADER));
+  let authorization: SessionGitCommitSigningAuthorization;
+  try {
+    authorization = await getSandboxSessionStub(
+      c.env,
+      claims.userId,
+      claims.sessionId
+    ).authorizeGitCommitSigning(handle, originProof);
+  } catch {
+    logGitSign({
+      logTag: 'cloud_agent_git_commit_sign_failed',
+      reason: 'session_authorization_unavailable',
+      sessionId: claims.sessionId,
+    });
+    return c.text('Signing unavailable', 503);
+  }
+  if (authorization.type === 'unavailable') {
+    logGitSign({
+      logTag: 'cloud_agent_git_commit_sign_failed',
+      reason: 'sandbox_authorization_unavailable',
+      sessionId: claims.sessionId,
+    });
+    return c.text('Signing unavailable', 503);
+  }
+  if (authorization.type === 'denied') {
+    // Sandbox-level denials already logged with their provider and sandbox ids.
+    if (
+      authorization.reason === 'handle_invalid' ||
+      authorization.reason === 'runtime_binding_changed'
+    ) {
+      logGitSign({
+        logTag: 'cloud_agent_git_commit_sign_denied',
+        reason: authorization.reason,
+        sessionId: claims.sessionId,
+        ...(authorization.sandboxId === undefined ? {} : { sandboxId: authorization.sandboxId }),
+      });
+    }
+    return c.text(
+      authorization.reason === 'quota_exceeded' ? 'Signing quota exceeded' : 'Signing denied',
+      authorization.reason === 'quota_exceeded' ? 429 : 403,
+      { 'Cache-Control': 'no-store' }
+    );
+  }
+  let result: Awaited<ReturnType<Env['GIT_COMMIT_SIGNER']['signGitCommit']>>;
+  try {
+    result = await c.env.GIT_COMMIT_SIGNER.signGitCommit({
+      capability: authorization.capability,
+      outboundContainerId: authorization.outboundContainerId,
+      commitBytes,
+    });
+  } catch {
+    logGitSign({
+      logTag: 'cloud_agent_git_commit_sign_failed',
+      reason: 'signer_unavailable',
+      sessionId: claims.sessionId,
+      sandboxId: authorization.sandboxId,
+      provider: authorization.provider,
+    });
+    return c.text('Signing unavailable', 503);
+  }
+  if (!result.success) {
+    logGitSign({
+      logTag: 'cloud_agent_git_commit_sign_failed',
+      reason: result.reason,
+      sessionId: claims.sessionId,
+      sandboxId: authorization.sandboxId,
+      provider: authorization.provider,
+    });
+    return c.text('Signing denied', result.reason === 'signing_unavailable' ? 503 : 403, {
+      'Cache-Control': 'no-store',
+    });
+  }
+  return c.text(result.signature, 200, {
+    'Content-Type': 'text/plain; charset=utf-8',
+    'Cache-Control': 'no-store',
   });
 }
 

@@ -435,14 +435,13 @@ describe('glanceableDeliveryDeps widget targets', () => {
 
     try {
       await deps.sendIosWidgetHints?.('user-1', null);
+      expect(vi.mocked(sendWidgetApns).mock.calls[0]?.[0].tokens).toEqual([]);
+      expect(fakeDb.retired).toEqual([]);
+      expect(warn).toHaveBeenCalledWith('notifications_widget_grant_check_unavailable');
     } finally {
       fakeDb.rows = [];
       warn.mockRestore();
     }
-
-    expect(vi.mocked(sendWidgetApns).mock.calls[0]?.[0].tokens).toEqual([]);
-    expect(fakeDb.retired).toEqual([]);
-    expect(warn).toHaveBeenCalledWith('notifications_widget_grant_check_unavailable');
   });
 
   it('asks about each grant once when several installations share it', async () => {

@@ -447,6 +447,7 @@ describe('the HTTPS key-set source', () => {
       body: { keys: [] },
       age: null,
       oldestAge: null,
+      incompleteSigners: null,
     });
     expect(seen).toEqual(['https://sts.test/.well-known/jwks.json']);
   });
@@ -485,15 +486,16 @@ describe('the HTTPS key-set source', () => {
   it('never follows a redirect: the cache keeps the last good set', async () => {
     const issuer = await createIssuer(UTS_ISSUER, UTS_TOKEN_KID);
     const elsewhere = await createIssuer(UTS_ISSUER, UTS_TOKEN_KID);
+    const feed = await createIssuer(UTS_ISSUER, UTS_FEED_KID);
     const ages = { age: '0', [KEY_SET_OLDEST_AGE_HEADER]: '0' };
     let moved = false;
     const modes: string[] = [];
     // Once moved, a manual request gets the 302 and a followed one the other origin's valid set.
     const source = httpJwksSource(UTS_ISSUER, async (_url, init) => {
       modes.push(init.redirect);
-      if (!moved) return Response.json({ keys: [issuer.jwk] }, { headers: ages });
+      if (!moved) return Response.json({ keys: [issuer.jwk, feed.jwk] }, { headers: ages });
       if (init.redirect === 'manual') return redirect();
-      return Response.json({ keys: [elsewhere.jwk] }, { headers: ages });
+      return Response.json({ keys: [elsewhere.jwk, feed.jwk] }, { headers: ages });
     });
     const keySet = createKeySetCache(source, 'uts');
     expect(await keySet.key(issuer.kid, newCallScope())).toMatchObject({ status: 'key' });

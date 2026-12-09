@@ -221,15 +221,26 @@ async function allowsOnlyVercelProviders(
   return true;
 }
 
-/** Whether Kilo's routing config sends the model to Vercel: the model is not opted out. Vercel must still serve the model. */
+/**
+ * Whether Kilo's routing config sends the model to Vercel. The opt-out list only moves a model to
+ * OpenRouter, so it applies only to models OpenRouter serves; a model only Vercel serves stays on
+ * Vercel. While OpenRouter's model list is unavailable, the opt-out applies. Vercel must still serve
+ * the model.
+ */
 export async function isVercelRoutingEnabledForModel(requestedModel: string) {
   const routingConfig = await getRuntimeGatewayRoutingConfig();
-  if (routingConfig.vercelOptOutModels.has(requestedModel)) {
-    console.debug(`[shouldRouteToVercel] model ${requestedModel} opted out of Vercel routing`);
-    return false;
+  if (!routingConfig.vercelOptOutModels.has(requestedModel)) {
+    return true;
+  }
+  if (!(await isValidOpenRouterModelId(requestedModel))) {
+    console.debug(
+      `[shouldRouteToVercel] ignoring the Vercel opt-out of ${requestedModel} because OpenRouter does not serve it`
+    );
+    return true;
   }
 
-  return true;
+  console.debug(`[shouldRouteToVercel] model ${requestedModel} opted out of Vercel routing`);
+  return false;
 }
 
 /**

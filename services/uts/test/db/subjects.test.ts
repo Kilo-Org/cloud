@@ -2169,6 +2169,49 @@ describe('round-2 review fixes', () => {
     }
   );
 
+  it('revokes an account holding an approved SSO-organization device code', async () => {
+    const accountId = await insertAccount(owner);
+    const deviceCodeHash = randomBytes(32);
+    await owner.query(
+      `INSERT INTO uts.device_codes
+         (device_code_hash, user_code_hash, client_id, scopes, expires_at, status, account_id,
+          gate_pass_id, approved_at, auth_time, amr, org_id, selected_sso_connection,
+          selected_sso_organization, selected_sso_activation)
+       VALUES ($1, $2, 'kilo-cli', '{kilo-api:permission-policy.read}',
+               now() + interval '10 minutes', 'approved', $3, $4, now(), now(),
+               '{sso,device_grant}', $5, 'conn_1', 'org_1', $6)`,
+      [
+        deviceCodeHash,
+        randomBytes(32),
+        accountId,
+        await insertGatePass(owner, accountId, 'device_approve'),
+        randomUUID(),
+        randomUUID(),
+      ]
+    );
+    expect(await operation('revoke', accountId, 'access_block', 1)).toMatchObject({
+      outcome: 'applied',
+    });
+    const stored = await owner.query<{
+      status: string;
+      selected_sso_connection: string | null;
+      selected_sso_organization: string | null;
+      selected_sso_activation: string | null;
+    }>(
+      `SELECT status, selected_sso_connection, selected_sso_organization, selected_sso_activation
+       FROM uts.device_codes WHERE device_code_hash = $1`,
+      [deviceCodeHash]
+    );
+    expect(stored.rows).toEqual([
+      {
+        status: 'denied',
+        selected_sso_connection: null,
+        selected_sso_organization: null,
+        selected_sso_activation: null,
+      },
+    ]);
+  });
+
   it('refuses a code approved before a subject reset and lets a fresh sign-in through', async () => {
     const accountId = await insertAccount(owner);
     const redirectUri = 'http://127.0.0.1:4100/callback';

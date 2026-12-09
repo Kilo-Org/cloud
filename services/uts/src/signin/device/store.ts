@@ -186,6 +186,8 @@ function organizationOf(
   const requirement = selectedOrgSsoRequirement(authority);
   const member = orgAuthorityIsMember(authority);
   const role = orgAuthorityRole(authority);
+  const roleAllowed =
+    member && orgScopeRefusal(code.scopes, code.orgId, role, utsScopeEntry) === null;
   const ssoSatisfied = browserSessionSatisfiesOrgSso(authority, session);
   const cli = isCliOrgPermissionPolicy(code.clientId, code.orgId, code.scopes)
     ? selectedCliOrgAuthority(authority)
@@ -197,17 +199,14 @@ function organizationOf(
     id: code.orgId,
     name: authority.kind === 'member' ? authority.organization.name : null,
     member,
+    roleDenied: member && !roleAllowed,
     ssoRequired: requirement === 'required',
     eligible:
-      member &&
-      ssoSatisfied &&
-      orgScopeRefusal(code.scopes, code.orgId, role, utsScopeEntry) === null &&
-      cli?.kind !== 'not_member' &&
-      cli?.kind !== 'invalid_sso',
-    // The recovery is the selected-organization flow, which the same authority starts: only a
-    // requirement it can satisfy offers it.
+      roleAllowed && ssoSatisfied && cli?.kind !== 'not_member' && cli?.kind !== 'invalid_sso',
+    // The recovery is the selected-organization flow, which the same authority starts: only an
+    // eligible role and a requirement it can satisfy offer it.
     canStartSso:
-      member && requirement === 'required' && !ssoSatisfied && recovery.kind === 'required',
+      roleAllowed && requirement === 'required' && !ssoSatisfied && recovery.kind === 'required',
   };
 }
 
@@ -414,8 +413,7 @@ export async function decideDeviceCode(
       if (selectedSso === null) return 'org_denied';
       if (
         cli?.kind === 'required' &&
-        (selectedSso.connection !== cli.connection ||
-          selectedSso.organization !== cli.organization)
+        (selectedSso.connection !== cli.connection || selectedSso.organization !== cli.organization)
       ) {
         return 'org_denied';
       }

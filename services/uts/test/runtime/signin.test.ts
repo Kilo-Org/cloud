@@ -17,6 +17,7 @@ import { type DeviceDeps, handleDeviceAuthorization } from '../../src/signin/dev
 import { deviceCodeGrant } from '../../src/signin/device/grant';
 import { handleDeviceDecision, handleDevicePage } from '../../src/signin/device/verification';
 import { signInHandoff } from '../../src/signin/handoff';
+import { cliOrgSsoReturnTo } from '../../src/signin/cli-org-continuation';
 import { handlePasskeyOptions, handlePasskeyVerify } from '../../src/signin/passkey/ceremonies';
 import { type SignInMethods } from '../../src/signin/flows';
 import { readSignInConfig } from '../../src/signin/providers/config';
@@ -1239,6 +1240,7 @@ describe('device verification page', () => {
           id: ORGANIZATION,
           name: 'Acme',
           member: true,
+          roleDenied: false,
           ssoRequired: false,
           eligible: true,
           canStartSso: false,
@@ -1263,6 +1265,7 @@ describe('device verification page', () => {
           id: ORGANIZATION,
           name: null,
           member: true,
+          roleDenied: false,
           ssoRequired: true,
           eligible: false,
           canStartSso: true,
@@ -1289,6 +1292,7 @@ describe('device verification page', () => {
           id: ORGANIZATION,
           name: null,
           member: false,
+          roleDenied: false,
           ssoRequired: false,
           eligible: false,
           canStartSso: false,
@@ -1317,6 +1321,36 @@ describe('device verification page', () => {
     );
     expect(response.status).toBe(403);
     expect(store.calls).toEqual([]);
+  });
+
+  it('consumes the signed organization SSO outcome on the entry page', async () => {
+    const location = (outcome: 'verified' | 'denied' | 'refused' | 'unavailable') =>
+      `${config.endpoints.issuer}${cliOrgSsoReturnTo('/device', COOKIE, outcome)}`;
+    const navigate = (url: string) =>
+      handleDevicePage(
+        new Request(url, { headers: { Cookie: `__Host-uts_session=${COOKIE}` } }),
+        deviceDeps(fakeSignIn({ readSession: async () => session() }).deps)
+      );
+    const verified = await navigate(location('verified'));
+    expect(verified.status).toBe(303);
+    expect(verified.headers.get('Location')).toBe('/device');
+    const entry = await handleDevicePage(
+      new Request(`${config.endpoints.issuer}/device`, {
+        headers: { Cookie: `__Host-uts_session=${COOKIE}` },
+      }),
+      deviceDeps(fakeSignIn({ readSession: async () => session() }).deps)
+    );
+    expect(await entry.text()).toContain('id="user-code-1"');
+    for (const outcome of ['denied', 'refused'] as const) {
+      const response = await navigate(location(outcome));
+      expect(response.status).toBe(403);
+      expect(await response.text()).toContain('did not complete the sign-in');
+    }
+    const retry = await navigate(location('unavailable'));
+    expect(retry.status).toBe(503);
+    expect(await retry.text()).toContain('href="/device"');
+    const tampered = await navigate(location('verified').replace('verified.', 'verified0.'));
+    expect(tampered.status).toBe(403);
   });
 
   it('offers the typed code to a recent link page without an SSO read', async () => {

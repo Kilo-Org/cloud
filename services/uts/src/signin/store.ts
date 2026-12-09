@@ -213,6 +213,8 @@ export type DeviceOrganization = {
   name: string | null;
   /** Whether the session's account is an active member of the organization. */
   member: boolean;
+  /** Whether the member's role is excluded from the requested scopes. */
+  roleDenied: boolean;
   /** Whether the organization's policy requires SSO. */
   ssoRequired: boolean;
   /** Whether this session may approve the code: member, and its required SSO is satisfied. */

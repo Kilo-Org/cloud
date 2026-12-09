@@ -1455,6 +1455,21 @@ describe('relation privileges', () => {
         .sort()
     ).toEqual(expected.map(key).sort());
   });
+
+  it('lets the import role clear a device organization proof', async () => {
+    const admin = await db.connect();
+    const result = await admin.query<{
+      importer: boolean;
+      app: boolean;
+    }>(
+      `SELECT
+         bool_and(has_column_privilege('uts_import', 'uts.device_codes', column_name, 'UPDATE')) AS importer,
+         bool_and(has_column_privilege('uts_app', 'uts.device_codes', column_name, 'UPDATE')) AS app
+       FROM unnest(ARRAY['selected_sso_connection', 'selected_sso_organization',
+         'selected_sso_activation']) AS column_name`
+    );
+    expect(result.rows).toEqual([{ importer: true, app: true }]);
+  });
 });
 
 describe('functions', () => {

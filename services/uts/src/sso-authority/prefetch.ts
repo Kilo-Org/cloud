@@ -367,7 +367,9 @@ export async function deviceFamilyBinding(
 ): Promise<OrgBinding | null> {
   const [row] = await db
     .select({
-      accountId: sql<string | null>`coalesce(${thirdPartyGrantFamilies.accountId}, ${deviceCodes.accountId})`,
+      accountId: sql<
+        string | null
+      >`coalesce(${thirdPartyGrantFamilies.accountId}, ${deviceCodes.accountId})`,
       orgId: sql<string | null>`coalesce(${thirdPartyGrantFamilies.orgId}, ${deviceCodes.orgId})`,
       scopes: sql<string[]>`coalesce(${thirdPartyGrantFamilies.scopes}, ${deviceCodes.scopes})`,
     })

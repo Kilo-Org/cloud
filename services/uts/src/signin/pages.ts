@@ -854,6 +854,7 @@ export type DeviceOrganizationView = {
   id: string;
   name: string | null;
   member: boolean;
+  roleDenied: boolean;
   ssoRequired: boolean;
   eligible: boolean;
   ssoAvailable: boolean;
@@ -962,9 +963,11 @@ export function deviceApprovalPage(
       : `<p class="notice notice-warning" id="device-no-first-party-organization">${
           !organization.member
             ? 'Your account is not a member of this organization. Deny this request, or sign in with another account.'
-            : organization.ssoRequired
-              ? 'Approving this device asks for your organization&#39;s single sign-on. Continue with your organization, then type the code from your device.'
-              : 'Your account cannot approve this device for this organization. Deny this request, or sign in with another account.'
+            : organization.roleDenied
+              ? 'Your role in this organization cannot approve the requested access. Deny this request, or ask an organization owner to change your role.'
+              : organization.ssoRequired
+                ? 'Approving this device asks for your organization&#39;s single sign-on. Continue with your organization, then type the code from your device.'
+                : 'Your account cannot approve this device for this organization. Deny this request, or sign in with another account.'
         }</p>${
           organization.ssoAvailable
             ? `<form method="post" action="${UTS_DEVICE_VERIFICATION_PATH}" id="device-organization-sso-form">

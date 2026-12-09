@@ -275,6 +275,7 @@ describe('device sign-in markup', () => {
       id: '3f1a2b3c-4d5e-4f60-8a7b-9c0d1e2f3a4b',
       name: 'Acme <Org> & Co',
       member: true,
+      roleDenied: false,
       ssoRequired: false,
       eligible: true,
       ssoAvailable: false,
@@ -304,6 +305,7 @@ describe('device sign-in markup', () => {
       id: '3f1a2b3c-4d5e-4f60-8a7b-9c0d1e2f3a4b',
       name: null,
       member: true,
+      roleDenied: false,
       ssoRequired: true,
       eligible: false,
       ssoAvailable: true,
@@ -335,6 +337,7 @@ describe('device sign-in markup', () => {
       id: '3f1a2b3c-4d5e-4f60-8a7b-9c0d1e2f3a4b',
       name: null,
       member: false,
+      roleDenied: false,
       ssoRequired: false,
       eligible: false,
       ssoAvailable: false,
@@ -357,6 +360,35 @@ describe('device sign-in markup', () => {
     expect(html).not.toContain('device-organization-sso-form');
     expect(html).not.toContain('id="device-approve"');
     expect(html).toContain('id="device-deny"');
+  });
+
+  it('names a role that cannot approve and offers no SSO recovery', async () => {
+    const organization = {
+      id: '3f1a2b3c-4d5e-4f60-8a7b-9c0d1e2f3a4b',
+      name: null,
+      member: true,
+      roleDenied: true,
+      ssoRequired: true,
+      eligible: false,
+      ssoAvailable: false,
+    };
+    const html = await deviceApprovalPage(
+      'ABCD-EFGH',
+      'typed',
+      'Kilo',
+      device,
+      RP_ID,
+      APPROVAL_SESSION,
+      false,
+      undefined,
+      undefined,
+      organization
+    ).text();
+    expect(html).toContain(
+      'Your role in this organization cannot approve the requested access. Deny this request, or ask an organization owner to change your role.'
+    );
+    expect(html).not.toContain('device-organization-sso-form');
+    expect(html).not.toContain('id="device-approve"');
   });
 
   it('escapes the signed-in account email as text', async () => {

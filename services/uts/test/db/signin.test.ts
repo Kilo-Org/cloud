@@ -1643,10 +1643,7 @@ describe('device grant with an organization', () => {
     const stored = await owner.query<{
       org_id: string;
       selected_sso_connection: string | null;
-    }>(
-      `SELECT org_id, selected_sso_connection FROM uts.refresh_grants WHERE id = $1`,
-      [grantId]
-    );
+    }>(`SELECT org_id, selected_sso_connection FROM uts.refresh_grants WHERE id = $1`, [grantId]);
     expect(stored.rows).toEqual([{ org_id: orgId, selected_sso_connection: null }]);
     expect(
       await grants.refreshFirstParty({
@@ -1696,9 +1693,10 @@ describe('device grant with an organization', () => {
 
   it('needs the organization SSO proof when the policy requires it', async () => {
     const accountId = await insertAccount(owner);
-    await owner.query(`UPDATE uts.accounts SET primary_email = 'member@corp.example' WHERE id = $1`, [
-      accountId,
-    ]);
+    await owner.query(
+      `UPDATE uts.accounts SET primary_email = 'member@corp.example' WHERE id = $1`,
+      [accountId]
+    );
     const orgId = randomUUID();
     const connection = authorityFixture.connection(orgId, {
       workosConnectionId: `conn_${randomUUID()}`,
@@ -1848,7 +1846,12 @@ describe('device grant with an organization', () => {
       })
     ).toMatchObject({
       outcome: 'pending',
-      organization: { member: true, eligible: false },
+      organization: {
+        member: true,
+        roleDenied: true,
+        eligible: false,
+        canStartSso: false,
+      },
     });
     expect(await decide(first)).toBe('org_denied');
 

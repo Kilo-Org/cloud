@@ -9,6 +9,7 @@ import { jsonResponse } from '../../responses';
 import { localSsoActivation } from '../../subjects/selected-sso';
 import { consentLines, consentOrganizationPicker } from '../../third-party/consent';
 import { base64url, sha256 } from '../../token/credentials';
+import { CLI_ORG_SSO_CONTINUATION, cliOrgSsoContinuation } from '../cli-org-continuation';
 import type { SignInDeps } from '../deps';
 import { beginConnectionFlow, signInChoices } from '../flows';
 import { requestSession } from '../handoff';
@@ -263,7 +264,37 @@ function queryLinkRedirect(request: Request, fromUrl: string): Response {
  * One statement.
  */
 async function showEntryPage(request: Request, deps: DeviceDeps): Promise<Response> {
-  const fromUrl = new URL(request.url).searchParams.get('user_code');
+  const url = new URL(request.url);
+  // The selected-organization SSO callback returns here with its signed outcome. A verified
+  // sign-in shows the entry page with the updated session; a refusal says so; an unavailable
+  // start offers the page again.
+  const cookie = sessionCookieValue(request);
+  const outcome = url.searchParams.has(CLI_ORG_SSO_CONTINUATION)
+    ? cookie === null
+      ? null
+      : cliOrgSsoContinuation(url, cookie)
+    : undefined;
+  if (outcome !== undefined) {
+    if (outcome === null || outcome === 'denied' || outcome === 'refused') {
+      return deviceMessagePage(
+        'Your organization did not complete the sign-in. Start again from your device.',
+        403
+      );
+    }
+    if (outcome === 'unavailable') {
+      return unavailablePage(true, UTS_DEVICE_VERIFICATION_PATH);
+    }
+    const clean = new URL(request.url);
+    clean.searchParams.delete(CLI_ORG_SSO_CONTINUATION);
+    return new Response(null, {
+      status: 303,
+      headers: {
+        Location: `${clean.pathname}${clean.search}`,
+        'Cache-Control': 'no-store',
+      },
+    });
+  }
+  const fromUrl = url.searchParams.get('user_code');
   if (fromUrl !== null) return queryLinkRedirect(request, fromUrl);
   const continuation = continuationOf(request);
   const handoff = continuation?.code ?? null;

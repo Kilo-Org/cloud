@@ -1883,7 +1883,9 @@ describe('the apps page', () => {
     expect(html).toContain(`cursor=${encode(boundary.grantedAt, boundary.consentId)}`);
     expect(html).toContain(`account=${ACCOUNT_A}`);
     const second = await handleAppsPage(
-      getApps(`${APPS_URL}?account=${ACCOUNT_A}&cursor=${encode(boundary.grantedAt, boundary.consentId)}`),
+      getApps(
+        `${APPS_URL}?account=${ACCOUNT_A}&cursor=${encode(boundary.grantedAt, boundary.consentId)}`
+      ),
       deps(store.access)
     );
     expect(second.status).toBe(200);
@@ -1907,7 +1909,9 @@ describe('the apps page', () => {
     });
     const page = await handleAppsPage(withdrawPost(CONSENT_ID), deps(store.access));
     const html = await page.text();
-    expect(html).toContain('That access was withdrawn. The app still has other access you allowed.');
+    expect(html).toContain(
+      'That access was withdrawn. The app still has other access you allowed.'
+    );
     expect(html).not.toContain('can no longer act for you');
   });
 });

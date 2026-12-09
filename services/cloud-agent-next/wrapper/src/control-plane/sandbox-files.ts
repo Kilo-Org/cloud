@@ -49,6 +49,20 @@ const LINUX_FLAGS: PlatformFlags = {
   AT_REMOVEDIR: 0x200,
 };
 
+/**
+ * Linux AArch64 (asm-generic) uses different O_DIRECTORY/O_NOFOLLOW values than
+ * x86-64. The runtime image is built for both architectures.
+ */
+const LINUX_ARM64_FLAGS: PlatformFlags = {
+  O_DIRECTORY: 0o40000,
+  O_NOFOLLOW: 0o100000,
+  O_CLOEXEC: 0o2000000,
+  O_NONBLOCK: 0o4000,
+  O_CREAT: 0o100,
+  O_EXCL: 0o200,
+  AT_REMOVEDIR: 0x200,
+};
+
 const DARWIN_FLAGS: PlatformFlags = {
   O_DIRECTORY: 0x100000,
   O_NOFOLLOW: 0x100,
@@ -64,6 +78,8 @@ const O_WRONLY = 1;
 
 type Libc = {
   openat(dirfd: number, name: Buffer, flags: number, mode: number): number;
+  fchown(fd: number, uid: number, gid: number): number;
+  fchownat(dirfd: number, name: Buffer, uid: number, gid: number, flags: number): number;
   fchmod(fd: number, mode: number): number;
   mkdirat(dirfd: number, name: Buffer, mode: number): number;
   renameat(oldDirFd: number, oldName: Buffer, newDirFd: number, newName: Buffer): number;
@@ -90,6 +106,14 @@ export function loadLibc(): Libc | null {
         },
         fchmod: {
           args: [FFIType.i32, FFIType.u32],
+          returns: FFIType.i32,
+        },
+        fchown: {
+          args: [FFIType.i32, FFIType.u32, FFIType.u32],
+          returns: FFIType.i32,
+        },
+        fchownat: {
+          args: [FFIType.i32, FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.i32],
           returns: FFIType.i32,
         },
         mkdirat: {
@@ -185,9 +209,141 @@ export function sandboxFileError(error: unknown): ControlPlaneRequestError {
   }
 }
 
+export type ResolvedWorkspacePath = { segments: string[]; relative: string };
+
+/**
+ * Normalizes a caller path to segments beneath the workspace root. It is shared
+ * by file operations and by the process cwd pin so both refuse the same inputs.
+ */
+export function resolveWorkspacePath(input: string, maxDepth = 64): ResolvedWorkspacePath {
+  if (input.length > 1024) throw new SandboxFileError('EINVAL', 'Invalid workspace path');
+  if (input.includes('\0') || input.includes('\\'))
+    throw new SandboxFileError('EINVAL', 'Invalid workspace path');
+  let value = input;
+  if (value.startsWith('/')) {
+    if (value === WORKSPACE_ROOT_ALIAS || value === '/') value = '';
+    else if (value.startsWith(`${WORKSPACE_ROOT_ALIAS}/`))
+      value = value.slice(WORKSPACE_ROOT_ALIAS.length + 1);
+    else throw new SandboxFileError('EACCES', 'The path is outside the workspace');
+  }
+  const segments = value.split('/').filter(segment => segment !== '');
+  for (const segment of segments) {
+    if (segment === '.' || segment === '..')
+      throw new SandboxFileError('EACCES', 'The path is outside the workspace');
+  }
+  if (segments.length > maxDepth) throw new SandboxFileError('EACCES', 'The path is too deep');
+  return { segments, relative: segments.join('/') };
+}
+
+export type WorkspaceDirectoryPin = { cwd: string; close: () => void };
+
+/**
+ * Opens a workspace directory through pinned descriptors and returns a path the
+ * kernel resolves to that exact directory. On Linux the path is `/proc/self/fd`
+ * and an intermediate directory swapped for a symlink after the walk cannot
+ * redirect it; on Darwin (tests only) the pinned inode is verified and the
+ * lexical path is returned because devfs has no path-through-fd.
+ */
+export function pinWorkspaceDirectory(
+  root: string,
+  input: string | undefined,
+  maxDepth = 64
+): WorkspaceDirectoryPin | null {
+  const openFlags = flagsForArch();
+  let resolved: ResolvedWorkspacePath;
+  try {
+    resolved = resolveWorkspacePath(input ?? '', maxDepth);
+  } catch {
+    return null;
+  }
+  let rootFd: number;
+  try {
+    rootFd = fs.openSync(
+      path.resolve(root),
+      O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW
+    );
+  } catch {
+    return null;
+  }
+  let current = rootFd;
+  const closeAll = () => {
+    if (current !== rootFd) {
+      try {
+        fs.closeSync(current);
+      } catch {
+        // Already closed.
+      }
+    }
+    try {
+      fs.closeSync(rootFd);
+    } catch {
+      // Already closed.
+    }
+  };
+  try {
+    const libc = loadLibc();
+    if (libc === null) {
+      closeAll();
+      return null;
+    }
+    const walk = openFlags;
+    for (const segment of resolved.segments) {
+      const next = libc.openat(
+        current,
+        cstring(segment),
+        O_RDONLY | walk.O_DIRECTORY | walk.O_NOFOLLOW | walk.O_CLOEXEC,
+        0
+      );
+      if (next < 0) {
+        closeAll();
+        return null;
+      }
+      if (current !== rootFd) fs.closeSync(current);
+      current = next;
+    }
+    if (process.platform === 'darwin') {
+      const lexical =
+        resolved.relative === ''
+          ? path.resolve(root)
+          : path.join(path.resolve(root), resolved.relative);
+      closeAll();
+      return { cwd: lexical, close: () => undefined };
+    }
+    const fd = current;
+    return {
+      cwd: `/proc/self/fd/${fd}`,
+      close: () => {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          // Already closed.
+        }
+        if (fd !== rootFd) {
+          try {
+            fs.closeSync(rootFd);
+          } catch {
+            // Already closed.
+          }
+        }
+      },
+    };
+  } catch {
+    closeAll();
+    return null;
+  }
+}
+
+function flagsForArch(): PlatformFlags {
+  if (process.platform === 'darwin') return DARWIN_FLAGS;
+  if (process.arch === 'arm64') return LINUX_ARM64_FLAGS;
+  return LINUX_FLAGS;
+}
+
 export type SandboxFilesOptions = {
   /** Absolute workspace root the service may touch. */
   root: string;
+  /** Owner of every created file and directory, when the workload is separate. */
+  owner?: { uid: number; gid: number } | null;
   maxBytes?: number;
   maxDepth?: number;
   /**
@@ -299,6 +455,8 @@ export class SandboxFiles {
         fs.closeSync(fd);
         throw new SandboxFileError('EACCES', 'The file mode could not be set');
       }
+      const owner = this.options.owner;
+      if (owner !== undefined && owner !== null) this.libc().fchown(fd, owner.uid, owner.gid);
     }
     return fd;
   }
@@ -379,7 +537,11 @@ export class SandboxFiles {
 
   /** Size of a regular file, opened relative to its pinned parent. */
   private fileSizeAt(dirfd: number, name: string): number {
-    const fd = this.openLeafAt(dirfd, name, O_RDONLY | this.flags.O_NOFOLLOW);
+    const fd = this.openLeafAt(
+      dirfd,
+      name,
+      O_RDONLY | this.flags.O_NOFOLLOW | this.flags.O_NONBLOCK
+    );
     try {
       return fs.fstatSync(fd).size;
     } finally {
@@ -524,7 +686,12 @@ export class SandboxFiles {
       listFd = rootFd;
     } else {
       pin = this.pinParent(resolved);
-      listFd = this.openDirAt(pin.parentFd, resolved.segments.at(-1) as string);
+      try {
+        listFd = this.openDirAt(pin.parentFd, resolved.segments.at(-1) as string);
+      } catch (error) {
+        this.releasePin(pin);
+        throw error;
+      }
     }
     try {
       await this.waitHook(resolved);
@@ -584,6 +751,9 @@ export class SandboxFiles {
       const existed = this.entryTypeAt(pin.parentFd, leaf) !== null;
       if (this.libc().mkdirat(pin.parentFd, cstring(leaf), 0o755) !== 0)
         throw new SandboxFileError(existed ? 'EEXIST' : 'EACCES', 'The directory was not created');
+      const owner = this.options.owner;
+      if (owner !== undefined && owner !== null)
+        this.libc().fchownat(pin.parentFd, cstring(leaf), owner.uid, owner.gid, 0);
       return ok(requestId, null);
     } catch (error) {
       return refuse(requestId, sandboxFileError(error));
@@ -727,12 +897,15 @@ export class SandboxFiles {
     try {
       pin = this.pinParent(resolved);
       const leaf = resolved.segments.at(-1) as string;
-      if (this.entryTypeAt(pin.parentFd, leaf) === 'directory')
+      if (this.entryTypeAt(pin.parentFd, leaf) === 'directory') {
+        this.releasePin(pin);
+        pin = null;
         return refuse(requestId, {
           code: 'invalid_path',
           message: 'The path is a directory',
           retryable: false,
         });
+      }
       tempName = `.kilo-upload-${crypto.randomUUID()}`;
       const fd = this.openLeafAt(
         pin.parentFd,

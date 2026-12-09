@@ -6,7 +6,13 @@ import type {
 } from '../../../src/shared/control-plane-protocol.js';
 import type { PreparationManager } from './prepare.js';
 import { SandboxExec } from './sandbox-exec.js';
-import { SandboxFiles } from './sandbox-files.js';
+import { SandboxFiles, pinWorkspaceDirectory } from './sandbox-files.js';
+import {
+  ensureWorkloadHome,
+  handOverWorkspace,
+  protectWrapperState,
+  type WorkloadIdentity,
+} from './workload-identity.js';
 
 export type SandboxRuntime = {
   /** Handles one `sandbox.*` frame; false when the frame belongs elsewhere. */
@@ -19,6 +25,8 @@ export type SandboxRuntime = {
 
 export type SandboxRuntimeOptions = {
   preparation: { current?: PreparationManager };
+  /** The unprivileged workload identity; null refuses exec and spawn. */
+  workload: WorkloadIdentity | null;
   send: (frame: ControlPlaneWrapperFrame) => void;
   log?: (message: string) => void;
   /** Largest decoded diff the changes call returns. */
@@ -61,6 +69,9 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
       directory = directoryValue;
       exec = new SandboxExec({
         workspaceRoot: directoryValue,
+        workload: options.workload,
+        ...(options.workload === null ? {} : { home: options.workload.home }),
+        resolveCwd: input => pinWorkspaceDirectory(directoryValue, input),
         send: frame => {
           options.send(frame);
           return true;
@@ -77,7 +88,13 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
         },
         log: options.log,
       });
-      files = new SandboxFiles({ root: directoryValue });
+      files = new SandboxFiles({
+        root: directoryValue,
+        owner:
+          options.workload === null
+            ? null
+            : { uid: options.workload.uid, gid: options.workload.gid },
+      });
     }
     return { exec, files };
   }
@@ -96,6 +113,19 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
     }
     const outcome = await manager.prepareSandbox(spec, credentials);
     ensure(spec.directory);
+    const workload = options.workload;
+    if (workload !== null) {
+      ensureWorkloadHome(workload);
+      try {
+        await handOverWorkspace(workload, spec.directory);
+        await protectWrapperState([outcome.home]);
+      } catch (error) {
+        options.log?.('sandbox_workload_handover_failed');
+        // A workspace the workload cannot write is not prepared: fail instead
+        // of returning a sandbox whose exec will fail every write.
+        throw error;
+      }
+    }
     options.log?.(
       `sandbox prepare finished directory=${spec.directory} outcome=${outcome.outcome}`
     );
@@ -260,8 +290,8 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
         case 'sandbox.file.write.chunk': {
           try {
             files?.writeChunk(frame);
-          } catch (error) {
-            options.log?.(`sandbox file chunk rejected: ${messageOf(error)}`);
+          } catch {
+            options.log?.('sandbox_file_chunk_rejected');
           }
           return true;
         }

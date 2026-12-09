@@ -523,9 +523,7 @@ describe('container usage context', () => {
     });
     expect(input.sessionId).toBeUndefined();
     expect(parseSandboxBillingInput(input)).toEqual(input);
-    expect(
-      assertSandboxBillingAllocation('SandboxContainersStandard3', input)
-    ).toBeUndefined();
+    expect(assertSandboxBillingAllocation('SandboxContainersStandard3', input)).toBeUndefined();
   });
 
   it('keeps normalized origin sandbox-v1 instead of collapsing it to other', () => {

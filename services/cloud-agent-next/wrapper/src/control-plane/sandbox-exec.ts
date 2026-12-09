@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import type { WorkloadIdentity } from './workload-identity.js';
 import type {
   SandboxProcessInventoryEntry,
   ControlPlaneSandboxProcessCreditFrame,
@@ -25,6 +26,8 @@ export const SANDBOX_EXEC_CHUNK_BYTES = 16 * 1024;
 export const SANDBOX_EXEC_KILL_GRACE_MS = 5_000;
 /** Detached processes are capped independently of the workspace idle timeout. */
 export const SANDBOX_EXEC_DETACHED_MAX_LIFETIME_MS = 24 * 60 * 60_000;
+/** Bound on draining the output streams after the child exits. */
+export const SANDBOX_EXEC_DRAIN_MS = 5_000;
 
 const INHERITED_GIT_CREDENTIALS = new Set([
   'GH_TOKEN',
@@ -51,15 +54,20 @@ export type SandboxProcessExit = {
 
 export type SandboxExecOptions = {
   workspaceRoot: string;
-  /** HOME the workload processes see. Defaults to a private directory. */
+  /** The unprivileged identity every command runs under. Null refuses execution. */
+  workload: WorkloadIdentity | null;
+  /** HOME the workload processes see. Defaults to the identity's home. */
   home?: string;
   /** Byte-credit default granted when the DO has not granted any. */
   initialCreditBytes?: number;
   perProcessRingBytes?: number;
   aggregateRingBytes?: number;
   defaultTimeoutMs?: number;
-  /** Optional unprivileged identity; omitted when the image has no workload user. */
-  workload?: { uid: number; gid: number } | null;
+  /**
+   * Resolves a cwd to an already-pinned directory and a path the runtime can
+   * open. Null refuses the start; it never falls back to the workspace root.
+   */
+  resolveCwd?: (input: string | undefined) => { cwd: string; close: () => void } | null;
   log?: (message: string) => void;
 } & SandboxExecPorts;
 
@@ -80,6 +88,7 @@ type ProcessState = {
   timer: ReturnType<typeof setTimeout> | null;
   killTimer: ReturnType<typeof setTimeout> | null;
   detached: boolean;
+  pumps: Promise<void>[];
 };
 
 const BASE_ENV = ['PATH', 'LANG', 'LC_ALL', 'TERM', 'TZ'] as const;
@@ -167,8 +176,12 @@ export class SandboxExec {
     return root;
   }
 
-  /** Normalizes `cwd` to a directory beneath the workspace root. */
-  private resolveCwd(input: string | undefined): string {
+  /**
+   * Lexical fallback for a runtime that provides no pinned resolver. An
+   * absolute path outside the workspace is refused; it is never replaced by the
+   * workspace root.
+   */
+  private workspaceCwd(input: string | undefined): string {
     const root = path.resolve(this.options.workspaceRoot);
     if (input === undefined || input === '' || input === '/workspace' || input === '/workspace/')
       return root;
@@ -178,7 +191,8 @@ export class SandboxExec {
         ? path.resolve(input)
         : path.resolve(root, input);
     const relative = path.relative(root, candidate);
-    if (relative.startsWith('..') || path.isAbsolute(relative)) return root;
+    if (relative.startsWith('..') || path.isAbsolute(relative))
+      throw new Error('The working directory is outside the workspace');
     return candidate;
   }
 
@@ -191,34 +205,71 @@ export class SandboxExec {
   ): { ok: true; processId: string } | { ok: false; code: string; message: string } {
     if (this.processes.has(frame.processId))
       return { ok: false, code: 'conflict', message: 'The process already exists' };
-    const cwd = this.resolveCwd(frame.cwd);
-    const home = this.options.home ?? path.join(this.root(), 'home');
-    fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+    const identity = this.options.workload;
+    if (identity === null) {
+      this.options.log?.('sandbox_exec_isolation_unavailable');
+      return {
+        ok: false,
+        code: 'unavailable',
+        message: 'Workload isolation is unavailable in this sandbox image',
+      };
+    }
+    let resolved: { cwd: string; close: () => void } | null;
+    try {
+      resolved = this.options.resolveCwd
+        ? this.options.resolveCwd(frame.cwd)
+        : { cwd: this.workspaceCwd(frame.cwd), close: () => undefined };
+    } catch {
+      resolved = null;
+    }
+    if (resolved === null) {
+      return { ok: false, code: 'invalid_path', message: 'The working directory is not allowed' };
+    }
+    const home = this.options.home ?? identity.home;
+    try {
+      fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+    } catch (error) {
+      resolved.close();
+      this.options.log?.(`sandbox_exec_home_unavailable: ${messageOf(error)}`);
+      return { ok: false, code: 'unavailable', message: 'The workload home is unavailable' };
+    }
     const timeoutMs =
       frame.timeoutMs > 0
         ? frame.timeoutMs
         : frame.detached === true
           ? SANDBOX_EXEC_DETACHED_MAX_LIFETIME_MS
           : (this.options.defaultTimeoutMs ?? 0);
+    // Open the ring before the child exists: a failed ring must not leave a
+    // process with no record, timeout or cleanup.
+    const ringPath = path.join(this.root(), `${encodeURIComponent(frame.processId)}.ring`);
+    let ringFd: number;
+    try {
+      ringFd = fs.openSync(ringPath, 'w+', 0o600);
+    } catch (error) {
+      resolved.close();
+      this.options.log?.(`sandbox_exec_ring_unavailable: ${messageOf(error)}`);
+      return { ok: false, code: 'unavailable', message: 'The output ring is unavailable' };
+    }
     let child: ReturnType<typeof Bun.spawn>;
     try {
       child = Bun.spawn({
         cmd: frame.argv,
-        cwd,
+        cwd: resolved.cwd,
         env: workloadEnvironment(frame.env, process.env, home),
         stdin: frame.stdin === undefined ? 'ignore' : new Blob([frame.stdin]),
         stdout: 'pipe',
         stderr: 'pipe',
-        ...(this.options.workload === null || this.options.workload === undefined
-          ? {}
-          : { uid: this.options.workload.uid, gid: this.options.workload.gid }),
+        uid: identity.uid,
+        gid: identity.gid,
       });
     } catch (error) {
-      this.options.log?.(`sandbox exec start failed: ${messageOf(error)}`);
+      fs.closeSync(ringFd);
+      fs.rmSync(ringPath, { force: true });
+      this.options.log?.(`sandbox_exec_spawn_failed: ${messageOf(error)}`);
       return { ok: false, code: 'unavailable', message: 'The process could not start' };
+    } finally {
+      resolved.close();
     }
-    const ringPath = path.join(this.root(), `${encodeURIComponent(frame.processId)}.ring`);
-    const ringFd = fs.openSync(ringPath, 'w+', 0o600);
     const state: ProcessState = {
       processId: frame.processId,
       child,
@@ -234,6 +285,7 @@ export class SandboxExec {
       timer: null,
       killTimer: null,
       detached: frame.detached === true,
+      pumps: [],
     };
     this.processes.set(frame.processId, state);
     if (timeoutMs > 0) {
@@ -242,10 +294,11 @@ export class SandboxExec {
         this.terminate(state, 'TERM');
       }, timeoutMs);
     }
-    void this.pump(state, 'stdout', child.stdout as ReadableStream<Uint8Array>);
-    void this.pump(state, 'stderr', child.stderr as ReadableStream<Uint8Array>);
+    state.pumps.push(
+      this.pump(state, 'stdout', child.stdout as ReadableStream<Uint8Array>),
+      this.pump(state, 'stderr', child.stderr as ReadableStream<Uint8Array>)
+    );
     void this.awaitExit(state);
-    this.flush(state);
     return { ok: true, processId: frame.processId };
   }
 
@@ -279,6 +332,9 @@ export class SandboxExec {
       state.nextSeq += 1;
       state.lastSeq = record.seq;
       this.appendRing(state, record);
+      // Stream already-granted credit before the process exits; a busy stdout
+      // must not wait for the next credit frame.
+      if (state.credit > 0) this.flush(state);
     }
   }
 
@@ -316,19 +372,31 @@ export class SandboxExec {
     );
   }
 
-  /** Drops the oldest half of a ring, keeping the newest bounded tail. */
+  /**
+   * Drops the oldest records until the tail fits half the cap. The bound is by
+   * bytes, never by sequence number, so a long-lived process with few records
+   * is not trimmed just because its sequence numbers are large. Unsent records
+   * are kept while the ring is under its cap.
+   */
   private trimRing(state: ProcessState): void {
-    const keepFrom = Math.max(state.sentSeq, state.nextSeq - Math.floor(state.nextSeq / 2));
-    const records = this.readRing(state).filter(record => record.seq >= keepFrom);
+    const cap = this.perProcessCap();
+    const records = this.readRing(state);
+    const keep: RingRecord[] = [];
+    let bytes = 0;
+    for (let index = records.length - 1; index >= 0; index -= 1) {
+      const record = records[index];
+      if (record === undefined) continue;
+      const size = Buffer.byteLength(`${JSON.stringify(record)}\n`);
+      const unsent = record.seq >= state.sentSeq;
+      if (!unsent && bytes + size > cap / 2) break;
+      if (bytes + size > cap) break;
+      keep.unshift(record);
+      bytes += size;
+    }
     const temporary = `${state.ringPath}.tmp`;
     const fd = fs.openSync(temporary, 'w+', 0o600);
-    let bytes = 0;
     try {
-      for (const record of records) {
-        const line = `${JSON.stringify(record)}\n`;
-        fs.writeSync(fd, line);
-        bytes += Buffer.byteLength(line);
-      }
+      for (const record of keep) fs.writeSync(fd, `${JSON.stringify(record)}\n`);
     } finally {
       fs.closeSync(fd);
     }
@@ -429,17 +497,26 @@ export class SandboxExec {
     } catch {
       exitCode = null;
     }
+    // The child's exit does not mean its pipes are drained: a large final write
+    // can still be in flight. Drain with a bound, then flush what the current
+    // credit allows before the terminal frame.
+    await Promise.race([
+      Promise.allSettled(state.pumps),
+      new Promise(resolve => {
+        const timer = setTimeout(resolve, SANDBOX_EXEC_DRAIN_MS);
+        timer.unref?.();
+      }),
+    ]);
     state.exited = true;
     if (state.timer !== null) clearTimeout(state.timer);
     if (state.killTimer !== null) clearTimeout(state.killTimer);
+    const signaled = state.child.signalCode ?? null;
     const exit: SandboxProcessExit = state.exit ?? {
       exitCode,
-      signal: null,
+      signal: signaled === null ? null : typeof signaled === 'string' ? signaled : String(signaled),
       timedOut: false,
     };
     state.exit = exit;
-    // Stream only what the current credit allows; the rest stays in the ring for
-    // a reconnect read. Credit is never invented at exit.
     this.flush(state);
     this.options.sendExit(state.processId, exit);
     this.closeRing(state);

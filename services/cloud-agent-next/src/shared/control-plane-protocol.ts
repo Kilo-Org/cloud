@@ -2160,6 +2160,18 @@ export const sandboxPrepareCredentialsSchema = z
       .strict()
       .optional(),
     gitCredentials: z.array(controlPlaneGitHostCredentialSchema).min(1).optional(),
+    /**
+     * Encrypted network-secret envelopes for this workspace's egress. The DO
+     * stores the minted grant snapshot and never a plaintext value.
+     */
+    networkSecrets: z
+      .record(z.string().min(1).max(128), z.unknown())
+      .refine(secrets => Object.keys(secrets).length <= 100, {
+        message: 'At most 100 network secrets are allowed',
+      })
+      .optional(),
+    /** The caller's bound for this grant; the DO caps it at credentialGrantMs. */
+    expiresAt: z.number().int().positive().optional(),
   })
   .strict();
 export type SandboxPrepareCredentials = z.infer<typeof sandboxPrepareCredentialsSchema>;

@@ -85,6 +85,13 @@
       "when": 1796776474014,
       "tag": "0011_condemned_mercury",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1796781611850,
+      "tag": "0012_parallel_magma",
+      "breakpoints": true
     }
   ]
 }

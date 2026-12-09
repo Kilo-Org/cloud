@@ -6,6 +6,7 @@ import path from 'node:path';
 import {
   SandboxFiles,
   loadLibc,
+  pinWorkspaceDirectory,
   sandboxFileError,
   type SandboxFilesOptions,
 } from './sandbox-files.js';
@@ -297,5 +298,15 @@ describe('intermediate-directory swap (TOCTOU)', () => {
 describe('pinned traversal availability', () => {
   it('loads the libc bindings on this platform', () => {
     expect(loadLibc()).not.toBeNull();
+  });
+
+  it('pins a workspace directory and refuses an escape', async () => {
+    await fs.mkdir(path.join(workspace, 'sub'), { recursive: true });
+    const pin = pinWorkspaceDirectory(workspace, 'sub');
+    expect(pin).not.toBeNull();
+    pin?.close();
+    expect(pinWorkspaceDirectory(workspace, '../outside')).toBeNull();
+    await fs.symlink(outside, path.join(workspace, 'escape-dir'));
+    expect(pinWorkspaceDirectory(workspace, 'escape-dir')).toBeNull();
   });
 });

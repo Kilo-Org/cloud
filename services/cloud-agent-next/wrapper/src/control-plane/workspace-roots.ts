@@ -73,12 +73,20 @@ export function prepareRoots(
     ...route
   } = spec;
   if (roots === undefined) {
+    // A private repository prepared without `roots` still needs the offered
+    // credential: clone reads `spec.git.token`, so it must be applied here.
+    const single =
+      spec.git !== undefined &&
+      spec.git.token === undefined &&
+      credentials?.git?.token !== undefined
+        ? { ...spec, git: { ...spec.git, token: credentials.git.token } }
+        : spec;
     return [
       {
         directory: spec.directory,
         repoFullName: undefined,
         namesRepositoryInProgress: false,
-        spec,
+        spec: single,
       },
     ];
   }

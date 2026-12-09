@@ -329,6 +329,11 @@ export function abandonSandboxProcesses(
   return pids;
 }
 
+/** Removes one process row, so a failed start cannot be replayed as success. */
+export function deleteSandboxProcess(db: SandboxProcessDatabase, pid: string): void {
+  db.delete(sandboxProcessesTable).where(eq(sandboxProcessesTable.pid, pid)).run();
+}
+
 export function deleteSandboxProcesses(db: SandboxProcessDatabase): void {
   db.delete(sandboxProcessesTable).where(isNotNull(sandboxProcessesTable.pid)).run();
 }

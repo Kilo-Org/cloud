@@ -38,6 +38,12 @@ function harness(options: { initialCreditBytes?: number } = {}): Harness {
   const exits: Array<{ processId: string; exit: SandboxProcessExit }> = [];
   const exec = new SandboxExec({
     workspaceRoot: workspace,
+    workload: {
+      uid: process.getuid?.() ?? 0,
+      gid: process.getgid?.() ?? 0,
+      user: 'test-workload',
+      home: path.join(root, 'workload-home'),
+    },
     initialCreditBytes: options.initialCreditBytes ?? 1024 * 1024,
     send: frame => {
       output.push(frame);
@@ -165,6 +171,24 @@ describe('processes', () => {
     ).toBe(true);
     await waitFor(() => test.exits.length === 1);
     expect(test.exits[0]?.exit.exitCode).not.toBe(0);
+    expect(test.exits[0]?.exit.signal).toBe('SIGTERM');
+    await test.exec.abortAll();
+  });
+
+  it('drains stdout and stderr before publishing exit', async () => {
+    const test = harness();
+    expect(
+      start(test, [
+        'sh',
+        '-c',
+        'dd if=/dev/zero bs=1024 count=256 2>/dev/null | tr "\\0" b; printf tail',
+      ]).ok
+    ).toBe(true);
+    await waitFor(() => test.exits.length === 1, 15_000);
+    const text = test.text();
+    expect(text.endsWith('tail')).toBe(true);
+    expect(text).toHaveLength(256 * 1024 + 4);
+    expect(test.output.length).toBeGreaterThan(0);
     await test.exec.abortAll();
   });
 
@@ -194,11 +218,18 @@ describe('processes', () => {
     await test.exec.abortAll();
   });
 
-  it('runs the process inside the workspace root for a relative cwd', async () => {
+  it('runs the process inside the workspace root for the canonical alias', async () => {
     const test = harness();
-    expect(start(test, ['sh', '-c', 'pwd'], { cwd: '/' }).ok).toBe(true);
+    expect(start(test, ['sh', '-c', 'pwd'], { cwd: '/workspace' }).ok).toBe(true);
     await waitFor(() => test.exits.length === 1);
     expect(test.text().trim()).toBe(fsSync.realpathSync(workspace));
+    await test.exec.abortAll();
+  });
+
+  it('refuses a cwd outside the workspace instead of substituting the root', async () => {
+    const test = harness();
+    expect(start(test, ['sh', '-c', 'pwd'], { cwd: '/tmp' }).ok).toBe(false);
+    expect(test.exec.liveProcesses).toBe(0);
     await test.exec.abortAll();
   });
 

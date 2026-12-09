@@ -183,7 +183,12 @@ describe('workspace session attachment', () => {
       preparingCount: () => 0,
       sessionCount: () => 0,
       installCredentials: async () => undefined,
-      prepareSandbox: async () => ({ outcome: 'blank', setupExecuted: false, commandFailures: 0 }),
+      prepareSandbox: async () => ({
+        outcome: 'blank',
+        setupExecuted: false,
+        commandFailures: 0,
+        home: '/tmp/test-home',
+      }),
     };
     const dispatch = createControlPlaneFrameDispatcher({
       preparation: { current: preparation },

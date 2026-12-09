@@ -515,6 +515,11 @@ export async function captureIdleWorkspaceSnapshot(input: {
    * owns the disk identity, so it is a capture candidate on its own.
    */
   allowNoRoutes?: boolean;
+  /**
+   * A stop capture ignores the idle clock and the idle-connection marker: the
+   * caller is about to release compute and must know whether the disk is safe.
+   */
+  stopCapture?: boolean;
   stored(): Promise<void>;
 }): Promise<void> {
   if (!input.provider.capture) return;
@@ -552,9 +557,11 @@ export async function captureIdleWorkspaceSnapshot(input: {
     if (state.lastActivityAt === null) return reject('no_activity');
     if (disk === undefined) return reject('untracked');
     if (disk.allocationId !== state.allocationId) return reject('allocation_mismatch');
-    if (disk.idleConnectionId !== state.connectionId) return reject('idle_connection_mismatch');
+    if (input.stopCapture !== true && disk.idleConnectionId !== state.connectionId)
+      return reject('idle_connection_mismatch');
     const idleMs = typeof input.idleMs === 'function' ? input.idleMs() : input.idleMs;
-    if (Date.now() < workspaceSnapshotIdleAt(state, disk) + idleMs) return reject('not_idle');
+    if (input.stopCapture !== true && Date.now() < workspaceSnapshotIdleAt(state, disk) + idleMs)
+      return reject('not_idle');
     if (!capable) return reject('not_capable');
     if (live.length === 0 && input.allowNoRoutes !== true) return reject('no_routes');
     if (live.some(route => route.state !== 'ready')) return reject('route_not_ready');

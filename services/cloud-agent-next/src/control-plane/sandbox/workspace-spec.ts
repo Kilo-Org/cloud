@@ -1,6 +1,8 @@
 import { eq } from 'drizzle-orm';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import { z } from 'zod';
+import { environmentReferenceSchema } from '../../environment-build/reference.js';
+import { sandboxKindSchema } from '../../sandbox-placement.js';
 import type { WorkspaceSnapshotIdentity } from './workspace-snapshot.js';
 import { workspaceSpec as workspaceSpecTable } from './sqlite-schema.js';
 
@@ -37,6 +39,21 @@ const workspaceOwnerSchema = z
   })
   .strict();
 
+const workspacePlacementSchema = z
+  .object({
+    provider: z.enum(['aws-ec2', 'vercel', 'kilo-managed']).optional(),
+    allocationName: z.string().min(1).max(128).optional(),
+    sandboxKind: sandboxKindSchema.optional(),
+    byoc: z.unknown().optional(),
+    configuration: z.unknown().optional(),
+    locator: z.unknown().optional(),
+    egressMode: z.enum(['allowlist', 'unrestricted']).optional(),
+    egressAllowlist: z.array(z.string().min(1).max(512)).max(100).optional(),
+    egressAudit: z.boolean().optional(),
+  })
+  .strict()
+  .default({});
+
 const workspaceRepositorySchema = z
   .object({
     fullName: z.string().min(1).max(500),
@@ -60,7 +77,11 @@ export const workspaceSpecPayloadSchema = z
     providerBinding: z.unknown(),
     allocation: z.string().min(1).max(128),
     payer: workspacePayerSchema,
+    /** The exact input that establishes the provider pin on first launch. */
+    placement: workspacePlacementSchema,
     repositories: z.array(workspaceRepositorySchema).max(100).default([]),
+    environment: environmentReferenceSchema.nullable().default(null),
+    environmentSetupCommandCount: z.number().int().nonnegative().max(100).default(0),
     environmentId: z.string().min(1).max(128).nullable().default(null),
     profileId: z.string().min(1).max(128).nullable().default(null),
     label: z.string().max(200).nullable().default(null),
@@ -85,6 +106,8 @@ export type WorkspaceSpecRecord = {
   spec: WorkspaceSpecPayload;
   /** Serialized payload, for revision comparison. */
   specJson: string;
+  /** Serialized first preparation input, without env or credentials. */
+  prepareSpecJson: string | null;
   specRevision: number;
   desiredState: WorkspaceDesiredState;
   allocationGeneration: string | null;
@@ -109,6 +132,7 @@ function toRecord(row: WorkspaceSpecRow): WorkspaceSpecRecord | null {
     idleTimeoutMs: row.idle_timeout_ms,
     spec: parsed.data,
     specJson: row.spec_json,
+    prepareSpecJson: row.prepare_spec_json,
     specRevision: row.spec_revision,
     desiredState: row.desired_state as WorkspaceDesiredState,
     allocationGeneration: row.allocation_generation,
@@ -173,6 +197,7 @@ export function adoptWorkspaceSpec(
     origin: input.origin,
     idle_timeout_ms: input.spec.idleTimeoutMs,
     spec_json: specJson,
+    prepare_spec_json: existing?.prepareSpecJson ?? null,
     spec_revision: revision,
     desired_state: existing?.desiredState ?? 'stopped',
     allocation_generation: input.allocationGeneration ?? existing?.allocationGeneration ?? null,
@@ -214,7 +239,10 @@ export function adoptLegacyWorkspaceSpec(
       providerBinding: null,
       allocation: 'legacy',
       payer: input.payer,
+      placement: {},
       repositories: [],
+      environment: null,
+      environmentSetupCommandCount: 0,
       environmentId: null,
       profileId: null,
       label: null,
@@ -249,6 +277,56 @@ export function beginWorkspacePrepare(
     prepare_deadline_at: input.deadlineAt,
     last_error: null,
   });
+}
+
+/** Stores the non-secret first preparation input used to re-prepare on wake. */
+export function recordWorkspacePrepareSpec(
+  db: WorkspaceSpecDatabase,
+  specJson: string
+): WorkspaceSpecRecord | null {
+  return update(db, { prepare_spec_json: specJson });
+}
+
+export function workspacePrepareDeadlineAt(record: WorkspaceSpecRecord | null): number | null {
+  if (record === null || record.desiredState !== 'preparing') return null;
+  return record.prepareDeadlineAt;
+}
+
+/**
+ * Completes exactly the attempt that is still current. A late reply from a
+ * superseded attempt, a Stop or a Delete never overwrites the newer state.
+ */
+export function completeWorkspacePrepare(
+  db: WorkspaceSpecDatabase,
+  input: { attempt: number; allocationGeneration: string; setupExecuted: boolean }
+): WorkspaceSpecRecord | null {
+  const existing = readWorkspaceSpec(db);
+  if (
+    existing === null ||
+    existing.desiredState !== 'preparing' ||
+    existing.prepareAttempt !== input.attempt ||
+    existing.allocationGeneration !== input.allocationGeneration
+  )
+    return null;
+  return markWorkspacePrepared(db, {
+    allocationGeneration: input.allocationGeneration,
+    setupExecuted: input.setupExecuted,
+  });
+}
+
+export function failWorkspacePrepare(
+  db: WorkspaceSpecDatabase,
+  input: { attempt: number; allocationGeneration: string; error: string }
+): WorkspaceSpecRecord | null {
+  const existing = readWorkspaceSpec(db);
+  if (
+    existing === null ||
+    existing.desiredState !== 'preparing' ||
+    existing.prepareAttempt !== input.attempt ||
+    existing.allocationGeneration !== input.allocationGeneration
+  )
+    return null;
+  return markWorkspacePrepareFailed(db, { error: input.error });
 }
 
 export function markWorkspacePrepared(

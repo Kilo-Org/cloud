@@ -133,6 +133,7 @@ import { eq, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import {
+  buildWorkspaceSandboxBillingInput,
   parseSandboxBillingInput,
   SANDBOX_USAGE_SKUS,
   type SandboxBillingInput,
@@ -203,6 +204,7 @@ import {
 } from '../../sandbox-control/startup-failure.js';
 import type { GrantDiagnostic } from '../../sandbox-control/grant-diagnostic.js';
 import {
+  networkSecretSnapshot,
   routeNetworkSecretSnapshot,
   deleteNetworkSecretSnapshot,
 } from './network-secret-snapshot.js';
@@ -476,6 +478,7 @@ import {
 } from './repository-launch.js';
 import {
   environmentLaunchCandidate,
+  workspaceEnvironmentLaunchCandidate,
   environmentSnapshotDecision,
   environmentSnapshotStartBlock,
   ENVIRONMENT_SNAPSHOT_MESSAGES,
@@ -554,13 +557,16 @@ import {
   WorkspaceSpecConflictError,
   adoptWorkspaceSpec,
   beginWorkspacePrepare,
+  completeWorkspacePrepare,
+  failWorkspacePrepare,
   isSandboxV1Workspace,
   markWorkspaceDeleted,
   markWorkspacePrepareFailed,
-  markWorkspacePrepared,
   markWorkspaceStopped,
   readWorkspaceSpec,
+  recordWorkspacePrepareSpec,
   workspaceIdleTimeoutMs,
+  workspacePrepareDeadlineAt,
   workspaceSpecSnapshotOwner,
   workspaceSpecPayloadSchema,
   type WorkspaceSpecPayload,
@@ -569,7 +575,7 @@ import {
 import {
   abandonSandboxProcesses,
   clearSandboxProcessSignal,
-  type SandboxProcessRecord,
+  deleteSandboxProcess,
   deleteSandboxProcesses,
   listSandboxProcesses,
   liveSandboxProcesses,
@@ -580,8 +586,15 @@ import {
   recordSandboxProcessSignal,
   recordSandboxProcessStart,
   reconcileSandboxProcesses,
+  type SandboxProcessRecord,
 } from './sandbox-processes.js';
 import { SandboxFileTransfers } from './sandbox-files.js';
+import {
+  issueWorkspacePrepareGrant,
+  readWorkspacePrepareGrant,
+  revokeWorkspacePrepareGrant,
+  workspacePrepareGrantExpired,
+} from './workspace-grant.js';
 import {
   createSharedWorktreeChanges,
   worktreeSubscriberKey,
@@ -1214,6 +1227,24 @@ type RouteRenewal =
   | { kind: 'released' }
   | { kind: 'failed' };
 
+function safeGitHost(url: string | undefined): string | null {
+  if (url === undefined) return null;
+  try {
+    return new URL(url).host;
+  } catch {
+    return null;
+  }
+}
+
+function parsePersistedPrepareSpec(value: string): SandboxPrepareSpec | null {
+  try {
+    const parsed = sandboxPrepareSpecSchema.safeParse(JSON.parse(value));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
 const sandboxPrepareResultSchema = z
   .object({
     outcome: sandboxPrepareOutcomeSchema,
@@ -1325,6 +1356,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
   private sandboxWrapperSocket: WebSocket | null = null;
   /** Assembled read frames and bounded write windows for the workspace file API. */
   private sandboxFileTransfersInstance: SandboxFileTransfers | null = null;
+  /** The preparation attempt currently dispatching to the wrapper, if any. */
+  private workspacePrepareFlight: { attempt: number; generation: string } | null = null;
   /** Output collected for the in-flight `exec` calls, keyed by process id. */
   private readonly sandboxExecOutput = new Map<
     string,
@@ -1333,6 +1366,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
       stderr: string[];
       bytes: number;
       truncated: boolean;
+      timedOut: boolean;
+      exitSignal: string | null;
+      exitError: string | null;
       settle: (() => void) | null;
     }
   >();
@@ -2257,15 +2293,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
     // decision. No provider call here.
     const handoff = await this.enqueue(async () => {
       await this.initializeOwner(parsed.kiloUserId);
-      const routes = await listRoutes(this.db);
-      if (deleteWorkspaceSnapshot(this.db, parsed.worktreeId, 'workspace_deleted'))
-        this.broadcastStatusSnapshots(await this.readAllocation());
-      deleteNetworkSecretSnapshot(this.db, parsed.worktreeId);
-      this.fenceWorkspaceSnapshot('workspace_deleted');
-      const target = worktreeOwnedRoutes(routes, parsed);
-      // A sandbox that has a stored workspace binding is exclusive only to that
-      // workspace. A zero-route sandbox must prove its binding before any
-      // destructive teardown; `routes.length === 0` alone cannot.
+      // Prove the stored binding before any snapshot, secret or compute
+      // cleanup. `routes.length === 0` alone cannot show which workspace a
+      // zero-chat sandbox serves.
       const workspace = this.workspaceSpec();
       if (workspace !== null && workspace.workspaceId !== parsed.worktreeId) {
         logControlDiagnostic(
@@ -2280,6 +2310,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
         );
         throw new Error('Sandbox workspace binding does not match the deleted worktree');
       }
+      const routes = await listRoutes(this.db);
+      if (deleteWorkspaceSnapshot(this.db, parsed.worktreeId, 'workspace_deleted'))
+        this.broadcastStatusSnapshots(await this.readAllocation());
+      deleteNetworkSecretSnapshot(this.db, parsed.worktreeId);
+      this.fenceWorkspaceSnapshot('workspace_deleted');
+      const target = worktreeOwnedRoutes(routes, parsed);
       const state = await this.readAllocation();
       const exclusive =
         routes.length === target.length &&
@@ -3799,7 +3835,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
     if (this.isStatusSocket(ws)) return;
     // Bulk data frames never enter the serial lifecycle queue: a long stdout or
     // file transfer must not delay a heartbeat, a grant renewal or a prepare.
-    if (ws === this.sandboxWrapperSocket && this.handleSandboxDataFrame(message)) return;
+    // The bound socket is resolved from the durable allocation and attachment,
+    // not an in-memory field that a hibernation clears.
+    if ((await this.boundSandboxSocket()) === ws) {
+      this.sandboxWrapperSocket = ws;
+      if (this.handleSandboxDataFrame(message)) return;
+    }
     // Resolve an outstanding control request before the serial queue so the
     // queued request that awaits it cannot block its own reply.
     this.resolvePendingControlResult(ws, message);
@@ -3962,6 +4003,17 @@ export class SandboxControlV2 extends DurableObject<Env> {
           await this.runAlarmObligation(SANDBOX_ALARM_OBLIGATIONS.readyRuntimeRefresh, async () => {
             this.launchReadyRuntimeRefresh(await this.readAllocation());
           });
+          await this.runAlarmObligation(
+            SANDBOX_ALARM_OBLIGATIONS.workspacePrepareDeadline,
+            async () => this.reconcileWorkspacePrepareDeadline()
+          );
+          await this.runAlarmObligation(
+            SANDBOX_ALARM_OBLIGATIONS.workspaceProcessSignals,
+            async () => this.reconcileWorkspaceProcessSignals()
+          );
+          await this.runAlarmObligation(SANDBOX_ALARM_OBLIGATIONS.workspacePrepareGrant, async () =>
+            this.expireWorkspacePrepareGrant()
+          );
         } finally {
           await this.armAlarm(await this.readAllocation());
         }
@@ -7876,18 +7928,25 @@ export class SandboxControlV2 extends DurableObject<Env> {
     launchDeadlineAt: number
   ): Promise<{ options: ProviderLaunchOptions; selection: SnapshotStartSelection | null }> {
     const routes = await listRoutes(this.db);
-    const selected = environmentLaunchCandidate(routes);
+    const workspace = this.workspaceSpec();
+    const specOwned = routes.length === 0 && isSandboxV1Workspace(workspace);
+    const selected = specOwned
+      ? workspaceEnvironmentLaunchCandidate(workspace)
+      : environmentLaunchCandidate(routes);
     const log = (fields: Record<string, string | number | boolean | undefined>) =>
       logControlDiagnostic('snapshot_launch', {
         sandboxId: this.sandboxId,
         allocationId,
         ...fields,
       });
-    const environmentId = routes.find(route => route.state === 'preparing')?.environment
-      ?.environmentId;
-    const buildCommands = routes
-      .filter(route => route.state === 'preparing')
-      .reduce((max, route) => Math.max(max, route.spec.environmentSetupCommandCount ?? 0), 0);
+    const environmentId = specOwned
+      ? (workspace?.spec.environment?.environmentId ?? undefined)
+      : routes.find(route => route.state === 'preparing')?.environment?.environmentId;
+    const buildCommands = specOwned
+      ? (workspace?.spec.environmentSetupCommandCount ?? 0)
+      : routes
+          .filter(route => route.state === 'preparing')
+          .reduce((max, route) => Math.max(max, route.spec.environmentSetupCommandCount ?? 0), 0);
     if (buildCommands > 0) {
       // Build commands run only in an environment build. When no environment
       // snapshot can serve this start, rebuilding cannot help: fail at once.
@@ -9014,6 +9073,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
       connectionId,
       wrapperId: frame.wrapperId,
     });
+    // Only after the connection is committed may the DO send frames that can
+    // produce an immediate reply (a signal can exit the process).
+    this.reconcileWorkspaceProcessSignals();
     await confirmRepositoryLaunch(this.ctx.storage, frame.allocationId);
     if (admittedAllocation.providerRef !== null && this.provider.confirmAdmission) {
       this.ctx.waitUntil(
@@ -9079,6 +9141,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
         return;
       }
       if (this.requiresSandboxV1() && frame.sandboxV1 !== true) {
+        if (this.workspaceSpec()?.desiredState === 'preparing')
+          markWorkspacePrepareFailed(this.db, { error: 'sandbox_runtime_outdated' });
         logControlDiagnostic(
           'sandbox_v1_runtime_outdated',
           { sandboxId: this.sandboxId, wrapperId: frame.wrapperId, reason: 'capability_missing' },
@@ -9139,6 +9203,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     if (frame.type === 'heartbeat') {
       const state = currentState;
       if (!connectionMatches(state, attachment.allocationId, attachment.connectionId)) return;
+      this.sandboxWrapperSocket = ws;
       const at = Date.now();
       await this.applyEvent({
         type: 'heartbeat',
@@ -9147,6 +9212,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         connectionId: attachment.connectionId,
         active: frame.active,
       });
+      this.reconcileWorkspaceProcessSignals();
       if (frame.processes !== undefined) {
         const reconciliation = reconcileSandboxProcesses(this.db, frame.processes);
         if (reconciliation.adopted.length > 0 || reconciliation.lost.length > 0)
@@ -9216,7 +9282,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
           signal: frame.signal ?? null,
           endedAt: Date.now(),
         });
-        this.sandboxExecOutput.get(frame.processId)?.settle?.();
+        const settled = this.sandboxExecOutput.get(frame.processId);
+        if (settled !== undefined) {
+          settled.timedOut = frame.timedOut === true;
+          settled.exitSignal = frame.signal ?? null;
+          settled.exitError = frame.error ?? null;
+          settled.settle?.();
+        }
         logControlDiagnostic('sandbox_v1_process_exited', {
           sandboxId: this.sandboxId,
           processId: frame.processId,
@@ -10170,6 +10242,18 @@ export class SandboxControlV2 extends DurableObject<Env> {
         obligations: [SANDBOX_ALARM_OBLIGATIONS.workspaceArtifactSweep],
         at: this.nextWorkspaceArtifactOrphanSweepAt(),
       },
+      {
+        obligations: [SANDBOX_ALARM_OBLIGATIONS.workspacePrepareDeadline],
+        at: workspacePrepareDeadlineAt(this.workspaceSpec()),
+      },
+      {
+        obligations: [SANDBOX_ALARM_OBLIGATIONS.workspaceProcessSignals],
+        at: this.nextWorkspaceProcessSignalAt(),
+      },
+      {
+        obligations: [SANDBOX_ALARM_OBLIGATIONS.workspacePrepareGrant],
+        at: readWorkspacePrepareGrant(this.db)?.expiresAt ?? null,
+      },
     ];
   }
 
@@ -10260,6 +10344,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }): Promise<{ specRevision: number }> {
     await this.initialized;
     const parsed = workspaceSpecPayloadSchema.parse(input.spec);
+    await this.initializeOwner(parsed.owner.userId);
     return this.enqueue(async () => {
       if (parsed.directory !== this.workspaceDirectory(input.workspaceId, parsed.owner)) {
         logControlDiagnostic('sandbox_v1_adopt_refused', {
@@ -10346,6 +10431,100 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   /**
+   * The placement the workspace owns. Every launch path (adopt, prepare, wake,
+   * status) resolves it from this record, so waking a BYOC workspace cannot
+   * replace its stored provider with the default pool.
+   */
+  private workspacePlacementInput(): EnsureAllocationInput {
+    const workspace = this.workspaceSpec();
+    if (workspace === null || !isSandboxV1Workspace(workspace)) return {};
+    const placement = workspace.spec.placement;
+    const payer = workspace.spec.payer;
+    const owner = workspace.spec.owner;
+    const provider =
+      placement.provider === undefined || placement.provider === 'kilo-managed'
+        ? placement.provider === 'kilo-managed'
+          ? ('cloudflare-containers' as const)
+          : undefined
+        : placement.provider;
+    return {
+      ...(provider === undefined ? {} : { provider }),
+      ...(placement.allocationName === undefined
+        ? {}
+        : { allocationName: placement.allocationName }),
+      ...(placement.sandboxKind === undefined ? {} : { sandboxKind: placement.sandboxKind }),
+      ...(placement.byoc === undefined ? {} : { byoc: placement.byoc as ByocVercelSource }),
+      ...(placement.configuration === undefined
+        ? {}
+        : { configuration: placement.configuration as SandboxProviderConfiguration }),
+      ...(placement.locator === undefined
+        ? {}
+        : { locator: placement.locator as VercelProviderLocator }),
+      ...(placement.egressMode === undefined ? {} : { egressMode: placement.egressMode }),
+      ...(placement.egressAllowlist === undefined
+        ? {}
+        : { egressAllowlist: placement.egressAllowlist }),
+      ...(placement.egressAudit === undefined ? {} : { egressAudit: placement.egressAudit }),
+      billing: buildWorkspaceSandboxBillingInput({
+        sandboxId: this.sandboxId as SandboxBillingInput['sandboxId'],
+        workspaceId: workspace.workspaceId,
+        subject: { type: payer.type, id: payer.id },
+        actor: { type: 'user', id: owner.userId },
+        origin: 'sandbox-v1',
+        ...(placement.sandboxKind === undefined ? {} : { sandboxKind: placement.sandboxKind }),
+      }),
+    };
+  }
+
+  /**
+   * Merges a caller's ensure input into the workspace placement. A caller may
+   * add a field the record does not carry, but it may never change the stored
+   * provider, kind or physical name.
+   */
+  private mergeWorkspaceEnsure(input: EnsureAllocationInput | undefined): EnsureAllocationInput {
+    const base = this.workspacePlacementInput();
+    if (input === undefined) return base;
+    const conflict = (field: string): never => {
+      logControlDiagnostic(
+        'sandbox_v1_placement_conflict',
+        { sandboxId: this.sandboxId, workspaceId: this.workspaceSpec()?.workspaceId, field },
+        'warn'
+      );
+      throw new Error('The sandbox placement conflicts with the workspace record');
+    };
+    if (
+      base.provider !== undefined &&
+      input.provider !== undefined &&
+      input.provider !== base.provider
+    )
+      conflict('provider');
+    if (
+      base.sandboxKind !== undefined &&
+      input.sandboxKind !== undefined &&
+      input.sandboxKind !== base.sandboxKind
+    )
+      conflict('sandboxKind');
+    if (
+      base.allocationName !== undefined &&
+      input.allocationName !== undefined &&
+      input.allocationName !== base.allocationName
+    )
+      conflict('allocationName');
+    return {
+      ...base,
+      ...input,
+      ...(base.billing === undefined ? {} : { billing: base.billing }),
+    };
+  }
+
+  private requireLiveWorkspace(): WorkspaceSpecRecord {
+    const workspace = this.workspaceSpec();
+    if (workspace === null) throw new Error('The workspace has no persisted spec');
+    if (workspace.desiredState === 'deleted') throw new Error('The workspace is deleted');
+    return workspace;
+  }
+
+  /**
    * The two-phase workspace preparation. It adopts the placement, starts
    * compute, journals the attempt, and dispatches `sandbox.prepare` when the
    * wrapper binds. It returns at once with the generation; the caller polls the
@@ -10358,8 +10537,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }): Promise<{ state: 'preparing'; generation: string; specRevision: number }> {
     await this.initialized;
     const spec = sandboxPrepareSpecSchema.parse(input.spec);
-    const workspace = this.workspaceSpec();
-    if (workspace === null) throw new Error('The workspace has no persisted spec');
+    const workspace = this.requireLiveWorkspace();
     if (workspace.workspaceId !== spec.workspaceId)
       throw new Error('The workspace spec names another workspace');
     if (spec.directory !== workspace.spec.directory) {
@@ -10370,9 +10548,43 @@ export class SandboxControlV2 extends DurableObject<Env> {
       });
       throw new Error('The workspace directory does not match its record');
     }
+    const ensure = this.mergeWorkspaceEnsure(input.ensure);
     const generation = crypto.randomUUID();
     const deadlineAt = Date.now() + this.sandboxTimers().routePreparationMs;
+    if (input.credentials !== undefined && input.credentials.sessionId !== spec.sessionId)
+      throw new Error('The preparation credential names another workspace identity');
+    if (input.credentials?.expiresAt !== undefined && input.credentials.expiresAt <= Date.now())
+      throw new Error('The preparation credential has expired');
+    if (input.credentials !== undefined) {
+      await this.enqueue(async () => {
+        const credentialGrantMs = this.sandboxTimers().credentialGrantMs;
+        const now = Date.now();
+        const expiresAt = Math.min(
+          input.credentials?.expiresAt ?? now + credentialGrantMs,
+          now + credentialGrantMs
+        );
+        issueWorkspacePrepareGrant(this.db, {
+          workspaceId: workspace.workspaceId,
+          gitHost: safeGitHost(input.spec.git?.url),
+          networkSecretNames: Object.keys(input.credentials?.networkSecrets ?? {}),
+          issuedAt: now,
+          expiresAt,
+        });
+        if (input.credentials?.networkSecrets !== undefined) {
+          networkSecretSnapshot(this.db, {
+            scopeId: workspace.workspaceId,
+            sandboxId: this.sandboxId,
+            secrets: input.credentials.networkSecrets,
+            excludedUrls: [],
+          });
+        }
+      });
+    }
+    // The persisted input carries no env and no credentials: a wake re-prepare
+    // uses the restored disk and the stamp, never a secret.
+    const persisted = JSON.stringify({ ...spec, env: undefined });
     const attempt = await this.enqueue(async () => {
+      recordWorkspacePrepareSpec(this.db, persisted);
       const record = beginWorkspacePrepare(this.db, {
         allocationGeneration: generation,
         deadlineAt,
@@ -10387,21 +10599,35 @@ export class SandboxControlV2 extends DurableObject<Env> {
       return record?.prepareAttempt ?? 0;
     });
     if ((await this.readAllocation()).kind === 'stopped') {
-      await this.ensureAllocation(input.ensure ?? {});
+      await this.ensureAllocation(ensure);
     }
-    // The provider launch and wrapper handshake must run outside the caller's
-    // RPC: a DO never starts waitUntil work that the open RPC itself waits on.
+    this.startSandboxPrepare({
+      spec,
+      credentials: input.credentials,
+      generation,
+      attempt,
+      deadlineAt,
+      workspaceId: workspace.workspaceId,
+    });
+    return { state: 'preparing', generation, specRevision: workspace.specRevision };
+  }
+
+  /** Starts the background preparation and records the in-flight fence. */
+  private startSandboxPrepare(input: {
+    spec: SandboxPrepareSpec;
+    credentials?: SandboxPrepareCredentials;
+    generation: string;
+    attempt: number;
+    deadlineAt: number;
+    workspaceId: string;
+  }): void {
+    this.workspacePrepareFlight = { attempt: input.attempt, generation: input.generation };
     this.ctx.waitUntil(
-      this.runSandboxPrepare({
-        spec,
-        ...(input.credentials === undefined ? {} : { credentials: input.credentials }),
-        generation,
-        attempt,
-        deadlineAt,
-        workspaceId: workspace.workspaceId,
+      this.runSandboxPrepare(input).finally(() => {
+        if (this.workspacePrepareFlight?.attempt === input.attempt)
+          this.workspacePrepareFlight = null;
       })
     );
-    return { state: 'preparing', generation, specRevision: workspace.specRevision };
   }
 
   private async runSandboxPrepare(input: {
@@ -10413,7 +10639,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
     workspaceId: string;
   }): Promise<void> {
     const fail = async (reason: string, error?: ControlPlaneRequestError) => {
-      await this.enqueue(async () => markWorkspacePrepareFailed(this.db, { error: reason }));
+      await this.enqueue(async () =>
+        failWorkspacePrepare(this.db, {
+          attempt: input.attempt,
+          allocationGeneration: input.generation,
+          error: reason,
+        })
+      );
       logControlDiagnostic(
         'sandbox_v1_prepare_failed',
         { sandboxId: this.sandboxId, workspaceId: input.workspaceId, reason },
@@ -10433,6 +10665,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       await fail('sandbox_start_timeout');
       return;
     }
+    const dispatchedConnectionId = this.readAttachment(socket)?.connectionId ?? null;
     const result = await this.requestSandbox(
       {
         type: 'sandbox.prepare',
@@ -10446,13 +10679,25 @@ export class SandboxControlV2 extends DurableObject<Env> {
       await fail(result.error.code, result.error);
       return;
     }
+    // A reply from a superseded connection belongs to an attempt the workspace
+    // no longer has; it must not complete the newer record.
+    const currentConnectionId = (await this.readAllocation()).connectionId;
+    if (
+      dispatchedConnectionId !== null &&
+      currentConnectionId !== null &&
+      currentConnectionId !== dispatchedConnectionId
+    ) {
+      await fail('connection_changed');
+      return;
+    }
     const parsed = sandboxPrepareResultSchema.safeParse(result.result);
     if (!parsed.success) {
       await fail('invalid_prepare_result');
       return;
     }
     const record = await this.enqueue(async () =>
-      markWorkspacePrepared(this.db, {
+      completeWorkspacePrepare(this.db, {
+        attempt: input.attempt,
         allocationGeneration: input.generation,
         setupExecuted: parsed.data.setupExecuted,
       })
@@ -10465,6 +10710,137 @@ export class SandboxControlV2 extends DurableObject<Env> {
       attempt: input.attempt,
       specRevision: record?.specRevision ?? input.spec.specRevision,
     });
+  }
+
+  /** Marks an expired preparation failed, unless its dispatch is still running. */
+  private reconcileWorkspacePrepareDeadline(): void {
+    const workspace = this.workspaceSpec();
+    const deadline = workspacePrepareDeadlineAt(workspace);
+    if (deadline === null || workspace === null || Date.now() < deadline) return;
+    if (
+      this.workspacePrepareFlight !== null &&
+      this.workspacePrepareFlight.attempt === workspace.prepareAttempt
+    )
+      return;
+    failWorkspacePrepare(this.db, {
+      attempt: workspace.prepareAttempt,
+      allocationGeneration: workspace.allocationGeneration ?? '',
+      error: 'prepare_timeout',
+    });
+    logControlDiagnostic(
+      'sandbox_v1_prepare_failed',
+      { sandboxId: this.sandboxId, workspaceId: workspace.workspaceId, reason: 'prepare_timeout' },
+      'warn'
+    );
+  }
+
+  /** Drops an expired setup/Git grant and records why a retry needs new input. */
+  private expireWorkspacePrepareGrant(): void {
+    const grant = readWorkspacePrepareGrant(this.db);
+    if (grant === null || !workspacePrepareGrantExpired(grant, Date.now())) return;
+    revokeWorkspacePrepareGrant(this.db);
+    logControlDiagnostic('workspace_credential_expired', {
+      sandboxId: this.sandboxId,
+      workspaceId: grant.workspaceId,
+      reason: 'credential_grant_expired',
+    });
+  }
+
+  private nextWorkspaceProcessSignalAt(): number | null {
+    const pending = listSandboxProcesses(this.db).filter(
+      record => record.pendingSignal !== null && record.status === 'running'
+    );
+    if (pending.length === 0) return null;
+    const expiries = pending
+      .map(record => record.pendingSignalExpiresAt)
+      .filter((value): value is number => value !== null);
+    return expiries.length === 0 ? Date.now() + 10_000 : Math.min(...expiries);
+  }
+
+  /**
+   * Delivers a signal whose first dispatch may have been interrupted, and
+   * clears one whose delivery window expired. A reconnect or heartbeat calls
+   * this, so an eviction cannot leave a stop request undelivered.
+   */
+  private reconcileWorkspaceProcessSignals(): void {
+    const socket = this.sandboxWrapperSocket;
+    const now = Date.now();
+    for (const record of listSandboxProcesses(this.db)) {
+      if (record.pendingSignal === null) continue;
+      if (record.status !== 'running' && record.status !== 'starting') {
+        clearSandboxProcessSignal(this.db, record.pid);
+        continue;
+      }
+      if (record.pendingSignalExpiresAt !== null && record.pendingSignalExpiresAt <= now) {
+        clearSandboxProcessSignal(this.db, record.pid);
+        logControlDiagnostic('sandbox_v1_signal_expired', {
+          sandboxId: this.sandboxId,
+          processId: record.pid,
+          signal: record.pendingSignal,
+        });
+        continue;
+      }
+      if (socket !== null && socket.readyState === WebSocket.OPEN) {
+        this.trySendFrame(socket, {
+          type: 'sandbox.process.signal',
+          requestId: crypto.randomUUID(),
+          processId: record.pid,
+          signal: record.pendingSignal as 'TERM' | 'KILL' | 'INT',
+        });
+        logControlDiagnostic('sandbox_v1_signal_redelivered', {
+          sandboxId: this.sandboxId,
+          processId: record.pid,
+          signal: record.pendingSignal,
+        });
+      }
+    }
+  }
+
+  /** The provider name the durable deletion journal records for this sandbox. */
+  private providerForLocation(): 'cloudflare' | 'cloudflare-containers' | 'vercel' | 'aws' {
+    const provider = this.currentProvider();
+    return provider === 'aws-ec2' ? 'aws' : provider;
+  }
+
+  /** Confirms a durable capture before the workspace stop releases compute. */
+  private async captureWorkspaceBeforeStop(): Promise<'captured' | 'skipped' | 'failed'> {
+    const provider = this.provider.workspaceSnapshots;
+    const state = await this.readAllocation();
+    if (provider?.capture === undefined) return 'skipped';
+    if (state.kind !== 'connected') return 'skipped';
+    const socket = this.boundWrapperSocket(state);
+    if (socket === null || !this.workspaceCaptureCapable(socket)) return 'skipped';
+    try {
+      await captureIdleWorkspaceSnapshot({
+        db: this.db,
+        sandboxId: this.sandboxId,
+        provider,
+        idleMs: 0,
+        stopCapture: true,
+        allowNoRoutes: true,
+        enqueue: operation =>
+          this.enqueue(async () => {
+            const result = await operation();
+            await this.armAlarm(await this.readAllocation());
+            return result;
+          }),
+        eligible: route => this.workspaceSnapshotRouteEligible(route),
+        stored: async () => undefined,
+        read: async () => ({
+          state,
+          routes: await listRoutes(this.db),
+          capable: this.pendingControlRequests.size === 0,
+        }),
+      });
+      return 'captured';
+    } catch (error) {
+      logControlDiagnostic(
+        'sandbox_v1_stop_capture_failed',
+        { sandboxId: this.sandboxId, error: error instanceof Error ? error.name : 'unknown' },
+        'warn'
+      );
+      return 'failed';
+    }
   }
 
   private async waitForWrapperSocket(deadlineAt: number): Promise<WebSocket | null> {
@@ -10524,7 +10900,20 @@ export class SandboxControlV2 extends DurableObject<Env> {
       };
     }
     if (recorded.kind === 'replayed') {
-      return { ok: true, processId: recorded.record.pid, replayed: true };
+      const previous = recorded.record;
+      if (
+        previous.status === 'lost' ||
+        (previous.status === 'starting' && previous.startedAt === null)
+      )
+        return {
+          ok: false,
+          error: {
+            code: 'unavailable',
+            message: 'The previous start did not complete; retry with a new request',
+            retryable: true,
+          },
+        };
+      return { ok: true, processId: previous.pid, replayed: true };
     }
     const result = await this.requestSandbox({
       type: 'sandbox.process.start',
@@ -10540,13 +10929,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
       ...(input.detached === true ? { detached: true } : {}),
     });
     if (!result.ok) {
-      await this.enqueue(async () =>
-        recordSandboxProcessExit(this.db, {
-          pid: input.processId,
-          exitCode: null,
-          signal: null,
-          endedAt: Date.now(),
-        })
+      await this.enqueue(async () => deleteSandboxProcess(this.db, input.processId));
+      logControlDiagnostic(
+        'sandbox_v1_process_start_failed',
+        { sandboxId: this.sandboxId, processId: input.processId, code: result.error.code },
+        'warn'
       );
       return { ok: false, error: result.error };
     }
@@ -10572,21 +10959,35 @@ export class SandboxControlV2 extends DurableObject<Env> {
         expiresAt: Date.now() + 30_000,
       })
     );
-    const result = await this.requestSandbox({
+    // Delivery is durable, not request/response: the pending row drives
+    // redelivery after a reconnect, and the exit frame is the acknowledgement.
+    // Awaiting the wrapper's reply would hold a lost signal for the full request
+    // timeout and block eviction.
+    const socket = await this.boundSandboxSocket();
+    if (socket === null)
+      return {
+        ok: false,
+        error: { code: 'not_ready', message: 'The sandbox is not connected', retryable: true },
+      };
+    this.sandboxWrapperSocket = socket;
+    const sent = this.trySendFrame(socket, {
       type: 'sandbox.process.signal',
       requestId: crypto.randomUUID(),
       processId: input.processId,
       signal: input.signal,
     });
-    if (result.ok)
-      await this.enqueue(async () => clearSandboxProcessSignal(this.db, input.processId));
     logControlDiagnostic('sandbox_v1_process_signalled', {
       sandboxId: this.sandboxId,
       processId: input.processId,
       signal: input.signal,
-      ok: result.ok,
+      delivered: sent,
     });
-    return result.ok ? { ok: true } : { ok: false, error: result.error };
+    return sent
+      ? { ok: true }
+      : {
+          ok: false,
+          error: { code: 'not_ready', message: 'The signal was not delivered', retryable: true },
+        };
   }
 
   async getWorkspaceProcesses(): Promise<SandboxProcessRecord[]> {
@@ -10643,6 +11044,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     stdout: string;
     stderr: string;
     truncated: boolean;
+    exitError?: string;
     error?: ControlPlaneRequestError;
   }> {
     await this.initialized;
@@ -10652,6 +11054,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
       stderr: [] as string[],
       bytes: 0,
       truncated: false,
+      timedOut: false,
+      exitSignal: null as string | null,
+      exitError: null as string | null,
       settle: null as (() => void) | null,
     };
     this.sandboxExecOutput.set(input.processId, collector);
@@ -10709,11 +11114,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
       ok: true,
       processId: input.processId,
       exitCode: record?.exitCode ?? null,
-      signal: record?.signal ?? null,
-      timedOut: exit === 'lost' && record?.exitCode === null,
+      signal: collector.exitSignal ?? record?.signal ?? null,
+      timedOut: collector.timedOut,
       stdout,
       stderr,
       truncated: collector.truncated,
+      ...(collector.exitError === null ? {} : { exitError: collector.exitError }),
     };
   }
 
@@ -10724,7 +11130,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   /** The workspace file API, confined by the wrapper to the workspace root. */
-  private sandboxFiles(): SandboxFileTransfers | null {
+  private async sandboxFiles(): Promise<SandboxFileTransfers | null> {
+    const socket = await this.boundSandboxSocket();
+    if (socket !== null) this.sandboxWrapperSocket = socket;
     if (this.sandboxFileTransfersInstance !== null) return this.sandboxFileTransfersInstance;
     this.sandboxFileTransfersInstance = new SandboxFileTransfers({
       send: frame => {
@@ -10738,8 +11146,28 @@ export class SandboxControlV2 extends DurableObject<Env> {
     return this.sandboxFileTransfersInstance;
   }
 
+  private fileRefusal(
+    reason: 'sandbox_not_running' | 'invalid_path' | 'payload_too_large' | 'busy'
+  ): { ok: false; error: ControlPlaneRequestError } {
+    logControlDiagnostic('sandbox_v1_file_refused', { sandboxId: this.sandboxId, reason });
+    const messages = {
+      sandbox_not_running: 'The sandbox is not running',
+      invalid_path: 'The path is not allowed',
+      payload_too_large: 'Files are at most 10 MiB',
+      busy: 'Too many file transfers are in progress',
+    } as const;
+    return {
+      ok: false,
+      error: {
+        code: reason,
+        message: messages[reason],
+        retryable: reason === 'sandbox_not_running' || reason === 'busy',
+      },
+    };
+  }
+
   async readWorkspaceFile(path: string) {
-    const files = this.sandboxFiles();
+    const files = await this.sandboxFiles();
     if (files === null)
       return {
         ok: false as const,
@@ -10749,7 +11177,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   async writeWorkspaceFile(path: string, content: Uint8Array, mode?: number) {
-    const files = this.sandboxFiles();
+    const files = await this.sandboxFiles();
     if (files === null)
       return {
         ok: false as const,
@@ -10759,7 +11187,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   async listWorkspaceFiles(path: string, cursor?: string, limit?: number) {
-    const files = this.sandboxFiles();
+    const files = await this.sandboxFiles();
     if (files === null)
       return {
         ok: false as const,
@@ -10769,7 +11197,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   async removeWorkspacePath(path: string) {
-    const files = this.sandboxFiles();
+    const files = await this.sandboxFiles();
     if (files === null)
       return {
         ok: false as const,
@@ -10779,7 +11207,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   async mkdirWorkspacePath(path: string) {
-    const files = this.sandboxFiles();
+    const files = await this.sandboxFiles();
     if (files === null)
       return {
         ok: false as const,
@@ -10789,7 +11217,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   async renameWorkspacePath(from: string, to: string) {
-    const files = this.sandboxFiles();
+    const files = await this.sandboxFiles();
     if (files === null)
       return {
         ok: false as const,
@@ -10838,10 +11266,42 @@ export class SandboxControlV2 extends DurableObject<Env> {
         };
   }
 
-  /** Stops compute while keeping the workspace record and its disk identity. */
-  async stopWorkspaceSandbox(): Promise<{ generation: string; stopRequested: true }> {
+  /**
+   * Stops compute while keeping the workspace record and its disk identity. A
+   * durable provider confirms a disk capture before the stop; a capture failure
+   * refuses the stop instead of reporting a durable disk that was lost.
+   */
+  async stopWorkspaceSandbox(): Promise<{
+    generation: string;
+    stopRequested: boolean;
+    error?: ControlPlaneRequestError;
+  }> {
     await this.initialized;
+    const workspace = this.workspaceSpec();
+    if (workspace === null)
+      return {
+        generation: '',
+        stopRequested: false,
+        error: { code: 'not_found', message: 'The workspace does not exist', retryable: false },
+      };
+    if (workspace.desiredState === 'deleted')
+      return {
+        generation: '',
+        stopRequested: false,
+        error: { code: 'workspace_deleted', message: 'The workspace is deleted', retryable: false },
+      };
     const generation = crypto.randomUUID();
+    const capture = await this.captureWorkspaceBeforeStop();
+    if (capture === 'failed')
+      return {
+        generation,
+        stopRequested: false,
+        error: {
+          code: 'capture_failed',
+          message: 'The workspace disk could not be captured; the stop was not started',
+          retryable: true,
+        },
+      };
     await this.enqueue(async () => {
       abandonSandboxProcesses(this.db);
       markWorkspaceStopped(this.db);
@@ -10851,52 +11311,111 @@ export class SandboxControlV2 extends DurableObject<Env> {
         reason: 'sandbox_stopped',
       });
     });
+    logControlDiagnostic('sandbox_v1_stop_requested', {
+      sandboxId: this.sandboxId,
+      workspaceId: workspace.workspaceId,
+      capture,
+      generation,
+    });
     return { generation, stopRequested: true };
   }
 
-  /** Starts or resumes compute for an adopted workspace. */
+  /**
+   * Starts or resumes compute for an adopted workspace and re-establishes the
+   * workspace preparation. A fresh wrapper refuses exec and files until it
+   * receives `sandbox.prepare`, so a wake without it leaves a running sandbox
+   * that cannot serve the workspace.
+   */
   async wakeWorkspaceSandbox(input: {
     ensure?: EnsureAllocationInput;
-  }): Promise<{ generation: string }> {
+  }): Promise<{ generation: string; preparing: boolean }> {
     await this.initialized;
+    const workspace = this.requireLiveWorkspace();
+    const ensure = this.mergeWorkspaceEnsure(input.ensure);
     const generation = crypto.randomUUID();
-    await this.ensureAllocation(input.ensure ?? {});
+    await this.ensureAllocation(ensure);
+    if (workspacePrepareGrantExpired(readWorkspacePrepareGrant(this.db), Date.now()))
+      logControlDiagnostic('workspace_credential_expired', {
+        sandboxId: this.sandboxId,
+        workspaceId: workspace.workspaceId,
+        reason: 'workspace_woken_without_grant',
+      });
+    const persisted = workspace.prepareSpecJson;
+    let preparing = false;
+    if (persisted !== null) {
+      const parsed = parsePersistedPrepareSpec(persisted);
+      if (parsed !== null) {
+        const deadlineAt = Date.now() + this.sandboxTimers().routePreparationMs;
+        const attempt = await this.enqueue(async () => {
+          const record = beginWorkspacePrepare(this.db, {
+            allocationGeneration: generation,
+            deadlineAt,
+          });
+          return record?.prepareAttempt ?? 0;
+        });
+        this.startSandboxPrepare({
+          spec: parsed,
+          generation,
+          attempt,
+          deadlineAt,
+          workspaceId: workspace.workspaceId,
+        });
+        preparing = true;
+      }
+    }
     logControlDiagnostic('sandbox_v1_wake_requested', {
       sandboxId: this.sandboxId,
-      workspaceId: this.workspaceSpec()?.workspaceId,
+      workspaceId: workspace.workspaceId,
       generation,
+      preparing,
     });
-    return { generation };
+    return { generation, preparing };
   }
 
   /**
-   * Deletes the workspace record and its compute. The caller proves ownership
-   * before this RPC; the DO proves the stored workspace binding so a teardown
-   * can never destroy another workspace's data.
+   * Deletes the workspace through the durable deletion journal. The caller
+   * proves ownership before this RPC; the DO proves the stored workspace
+   * binding before any snapshot, secret or compute cleanup, fences later wake
+   * and prepare, and reports whether the runtime cleanup already completed.
    */
-  async deleteWorkspaceSandbox(input: { workspaceId: string }): Promise<{ deleted: true }> {
+  async deleteWorkspaceSandbox(input: {
+    workspaceId: string;
+    kiloUserId: string;
+  }): Promise<{ deleted: true; cleanup: 'complete' | 'pending' }> {
     await this.initialized;
+    const workspace = this.requireLiveWorkspace();
+    if (workspace.workspaceId !== input.workspaceId)
+      throw new Error('The stored workspace does not match the deleted workspace');
     await this.enqueue(async () => {
-      const workspace = this.workspaceSpec();
-      if (workspace === null) throw new Error('The sandbox has no workspace record');
-      if (workspace.workspaceId !== input.workspaceId)
-        throw new Error('The stored workspace does not match the deleted workspace');
       abandonSandboxProcesses(this.db);
-      deleteSandboxProcesses(this.db);
-      await this.clearWorkspaceArtifactsForDeletion();
-      await this.applyEvent({
-        type: 'stop-requested',
-        at: Date.now(),
-        reason: 'sandbox_stopped',
-      });
-      clearWorkspaceSnapshotAllocation(this.db);
+      revokeWorkspacePrepareGrant(this.db);
+      deleteNetworkSecretSnapshot(this.db, workspace.workspaceId);
       markWorkspaceDeleted(this.db);
-      logControlDiagnostic('sandbox_v1_workspace_deleted', {
-        sandboxId: this.sandboxId,
-        workspaceId: input.workspaceId,
-      });
     });
-    return { deleted: true };
+    logControlDiagnostic('sandbox_v1_workspace_delete_started', {
+      sandboxId: this.sandboxId,
+      workspaceId: workspace.workspaceId,
+    });
+    try {
+      await this.deleteWorktreeResources({
+        worktreeId: workspace.workspaceId as ControlPlaneWorktreeDeletionInput['worktreeId'],
+        kiloUserId: input.kiloUserId,
+        location: { sandboxId: this.sandboxId, provider: this.providerForLocation() },
+        sessionIds: [],
+      });
+      await this.enqueue(async () => deleteSandboxProcesses(this.db));
+      return { deleted: true, cleanup: 'complete' };
+    } catch (error) {
+      if (error instanceof WorktreeDeletionIncompleteError) {
+        logControlDiagnostic(
+          'sandbox_v1_workspace_delete_pending',
+          { sandboxId: this.sandboxId, workspaceId: workspace.workspaceId },
+          'warn'
+        );
+        return { deleted: true, cleanup: 'pending' };
+      }
+      throw error;
+    }
   }
 
   /** Passive status for a workspace that may have no chat route. */

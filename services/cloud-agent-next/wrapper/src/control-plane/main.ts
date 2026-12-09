@@ -33,6 +33,7 @@ import {
 } from '../sentry.js';
 import { createControlPlaneConnection, type ControlPlaneConnection } from './connection.js';
 import { createSandboxRuntime, type SandboxRuntime } from './sandbox-runtime.js';
+import { resolveWorkloadIdentity } from './workload-identity.js';
 import {
   cleanupStaleKiloPidfiles,
   createKiloRuntimes,
@@ -661,6 +662,7 @@ async function main(
       const heartbeat = host.getHeartbeat();
       return {
         ...heartbeat,
+        active: heartbeat.active || sandboxRef.current?.busy() === true,
         ...(connection.supportsSandboxV1()
           ? { processes: sandboxRef.current?.inventory() ?? [] }
           : {}),
@@ -775,6 +777,7 @@ async function main(
   });
   sandboxRef.current = createSandboxRuntime({
     preparation: preparationRef,
+    workload: resolveWorkloadIdentity(env),
     send: frame => connection.send(frame),
     log: logToFile,
   });

@@ -5852,3 +5852,36 @@ describe('release cleanup with no live runtime client', () => {
     expect(abortCalls).toHaveLength(0);
   });
 });
+
+describe('workspace-first preparation reuse', () => {
+  it('prepares a blank workspace and skips duplicate setup for the first chat', async () => {
+    const harness = createHarness(FAST_TIMERS);
+    const workspaceId = 'worktree_11111111-1111-4111-8111-111111111111';
+    const sessionId = `workspace_${workspaceId.slice('worktree_'.length)}` as `workspace_${string}`;
+    const directory = '/tmp/workspace-first-reuse';
+    const prepared = await harness.manager.prepareSandbox({
+      workspaceId,
+      sessionId,
+      directory,
+      rootAlias: '/workspace',
+      mode: 'blank',
+      specRevision: 1,
+      attemptId: 'sandbox-attempt-1',
+      setupCommands: ['echo first-setup'],
+    });
+    expect(prepared.outcome).toBe('blank');
+    expect(prepared.setupExecuted).toBe(true);
+    expect(harness.setupCalls).toEqual(['echo first-setup']);
+
+    await harness.manager.prepare(
+      routeSpec({
+        sessionId,
+        directory,
+        setupCommands: ['echo first-setup'],
+      })
+    );
+    // The workspace stamp proves this allocation already ran setup, so the
+    // first chat prepare reuses it instead of running the command again.
+    expect(harness.setupCalls).toEqual(['echo first-setup']);
+  });
+});

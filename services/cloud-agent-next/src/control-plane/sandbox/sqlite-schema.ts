@@ -111,6 +111,8 @@ export const workspaceSpec = sqliteTable('workspace_spec', {
   idle_timeout_ms: integer('idle_timeout_ms'),
   /** JSON of the admitted workspace placement, payer and mode. */
   spec_json: text('spec_json').notNull(),
+  /** Non-secret first preparation input, for a wake re-prepare. */
+  prepare_spec_json: text('prepare_spec_json'),
   spec_revision: integer('spec_revision').notNull().default(0),
   desired_state: text('desired_state').notNull().default('stopped'),
   allocation_generation: text('allocation_generation'),
@@ -120,6 +122,18 @@ export const workspaceSpec = sqliteTable('workspace_spec', {
   setup_executed_generation: text('setup_executed_generation'),
   last_error: text('last_error'),
   updated_at: integer('updated_at').notNull(),
+});
+
+/** The least-privilege credential grant for a zero-chat preparation. */
+export const workspacePrepareGrant = sqliteTable('workspace_prepare_grant', {
+  id: text('id').primaryKey(),
+  workspace_id: text('workspace_id').notNull(),
+  issued_at: integer('issued_at').notNull(),
+  expires_at: integer('expires_at').notNull(),
+  /** Git host the grant authorizes; the token itself is never stored. */
+  git_host: text('git_host'),
+  /** Names (not values) of the network secrets the grant authorizes. */
+  network_secret_names: text('network_secret_names').notNull(),
 });
 
 /**

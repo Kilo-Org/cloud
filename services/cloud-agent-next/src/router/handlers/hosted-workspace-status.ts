@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { getPgDb } from '../../db/pg.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { getSandboxControlStub } from '../../sandbox-control/stub.js';
+import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
 import type { ControlPlaneSandboxPeer } from '../../control-plane/session/session-do.js';
 import {
   SandboxLifecycleStatusSchema,
@@ -184,6 +185,11 @@ async function readWorkspaceRuntime(
     } catch {
       // Fall through to the session projection; a transient DO error must not
       // turn a legible workspace into an error page.
+      logControlDiagnostic(
+        'hosted_workspace_status_fallback',
+        { sandboxId, reason: 'sandbox_do_unavailable' },
+        'warn'
+      );
     }
   }
   let fallback: WorkspaceRuntimeStatus | null = null;

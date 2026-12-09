@@ -299,6 +299,10 @@ export function buildSandboxBillingInput(
 export function parseSandboxBillingInput(input: unknown): SandboxBillingInput {
   const parsed = sandboxBillingInputEnvelopeSchema.parse(input);
   delete parsed.enforcementRequested;
+  // Validate the attribution fields together before either is stripped: the
+  // usage schema sees one of them only, so the mutual exclusion is enforced here.
+  if (parsed.sessionId !== undefined && parsed.workspaceId !== undefined)
+    throw new Error('Usage is attributed to a session or a workspace, never both');
   const { sandboxId, sandboxKind, workspaceId, ...usageInput } = parsed;
   const validated = usageContextSchema.parse({
     service: USAGE_SERVICE_ROOT,

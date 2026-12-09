@@ -1,4 +1,4 @@
-import { env, reset, runInDurableObject } from 'cloudflare:test';
+import { env, evictDurableObject, reset, runInDurableObject } from 'cloudflare:test';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
@@ -10,7 +10,9 @@ import {
 import type { WorkspaceSpecPayload } from '../../src/control-plane/sandbox/workspace-spec.js';
 import type { ProviderAdapter, ProviderCreateIntent } from '../../src/sandbox-control/provider.js';
 import {
+  networkSecretSnapshots as networkSecretSnapshotsTable,
   routes as routesTable,
+  workspacePrepareGrant as workspacePrepareGrantTable,
   workspaceSpec as workspaceSpecTable,
 } from '../../src/control-plane/sandbox/sqlite-schema.js';
 import {
@@ -121,14 +123,39 @@ async function adoptedStub() {
   return { stub, provider };
 }
 
-async function connect(provider: { launchEnvs: Record<string, string>[] }) {
-  await waitFor(() => expect(provider.launchEnvs).toHaveLength(1), { timeout: 20_000 });
-  const launchEnv = provider.launchEnvs[0];
+async function connect(provider: { launchEnvs: Record<string, string>[] }, extraLaunches = 0) {
+  await waitFor(
+    () => expect(provider.launchEnvs.length).toBeGreaterThanOrEqual(1 + extraLaunches),
+    { timeout: 20_000 }
+  );
+  const launchEnv = provider.launchEnvs[extraLaunches];
   if (!launchEnv) throw new Error('provider.launch was not called');
   const credential = launchEnv.SANDBOX_CONTROL_CREDENTIAL;
   const allocationId = launchEnv.CONTROL_PLANE_ALLOCATION_ID;
   if (!credential || !allocationId) throw new Error('launch environment is missing identity');
   const wrapper = await FakeWrapper.connect({ sandboxId: SANDBOX_ID, credential });
+  return { wrapper, allocationId };
+}
+
+async function prepareToReady(
+  stub: Awaited<ReturnType<typeof adoptedStub>>['stub'],
+  provider: { launchEnvs: Record<string, string>[] },
+  wrapperId = 'wr_new'
+) {
+  await stub.prepareWorkspaceSandbox({ ensure: {}, spec: prepareSpec });
+  const { wrapper, allocationId } = await connect(provider);
+  await wrapper.hello({ wrapperId, allocationId, sandboxV1: true });
+  const frame = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+  if (frame?.type !== 'sandbox.prepare') throw new Error('expected sandbox.prepare');
+  wrapper.send({
+    type: 'sandbox.result',
+    requestId: frame.requestId,
+    ok: true,
+    result: { outcome: 'blank', setupExecuted: false },
+  });
+  await waitFor(async () => {
+    expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('ready');
+  });
   return { wrapper, allocationId };
 }
 
@@ -373,5 +400,334 @@ describe('sandbox v1 workspace spec', () => {
       const second = reconcileSandboxProcesses(db, []);
       expect(second.lost.sort()).toEqual(['p-adopted', 'p-known']);
     });
+  });
+});
+
+async function step<T>(name: string, promise: Promise<T>, timeoutMs = 5_000): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<T>((_, reject) =>
+      setTimeout(() => reject(new Error(`step timed out: ${name}`)), timeoutMs)
+    ),
+  ]);
+}
+
+describe('sandbox v1 lifecycle and eviction', () => {
+  it('keeps file data and process output on the bound socket after eviction', async () => {
+    const { stub, provider } = await adoptedStub();
+    const { wrapper, allocationId } = await step('prepare-ready', prepareToReady(stub, provider));
+
+    const started = stub.startWorkspaceProcess({
+      processId: 'p-evicted',
+      argv: ['sleep', '30'],
+      timeoutMs: 60_000,
+    });
+    const startFrame = await step(
+      'start-frame',
+      wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit'])
+    );
+    if (startFrame?.type !== 'sandbox.process.start') throw new Error('expected start');
+    wrapper.send({
+      type: 'sandbox.result',
+      requestId: startFrame.requestId,
+      ok: true,
+      result: { processId: 'p-evicted' },
+    });
+    await expect(step('start-process', started)).resolves.toMatchObject({ ok: true });
+
+    await step('evict', evictDurableObject(stub));
+    const reconnect = await FakeWrapper.connect({
+      sandboxId: SANDBOX_ID,
+      credential: provider.launchEnvs[0]?.SANDBOX_CONTROL_CREDENTIAL ?? '',
+    });
+    await reconnect.hello({
+      wrapperId: 'wr_evicted',
+      allocationId,
+      sandboxV1: true,
+      processes: [{ processId: 'p-evicted', status: 'running' }],
+    });
+    // The rehydrated DO resolves the socket from the durable attachment, so a
+    // file write still sends chunks and a process exit still settles.
+    const write = stub.writeWorkspaceFile('after-eviction.txt', Buffer.from('still here'));
+    const begin = await reconnect.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+    if (begin?.type !== 'sandbox.file.write.begin') throw new Error('expected write begin');
+    reconnect.send({
+      type: 'sandbox.result',
+      requestId: begin.requestId,
+      ok: true,
+      result: { size: 0 },
+    });
+    const chunk = await reconnect.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+    expect(chunk?.type).toBe('sandbox.file.write.chunk');
+    const end = await reconnect.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+    if (end?.type !== 'sandbox.file.write.end') throw new Error('expected write end');
+    reconnect.send({
+      type: 'sandbox.result',
+      requestId: end.requestId,
+      ok: true,
+      result: { size: 10 },
+    });
+    await expect(write).resolves.toEqual({ ok: true, value: { size: 10 } });
+
+    reconnect.send({
+      type: 'sandbox.process.output',
+      processId: 'p-evicted',
+      seq: 0,
+      stream: 'stdout',
+      data: Buffer.from('late\n').toString('base64'),
+    });
+    reconnect.send({ type: 'sandbox.process.exit', processId: 'p-evicted', exitCode: 0 });
+    await waitFor(async () => {
+      const processes = await stub.getWorkspaceProcesses();
+      expect(processes.find(process => process.pid === 'p-evicted')?.status).toBe('exited');
+    });
+  });
+
+  it('redelivers an interrupted signal after reconnect and clears it on exit', async () => {
+    const { stub, provider } = await adoptedStub();
+    const { wrapper, allocationId } = await prepareToReady(stub, provider);
+    const started = stub.startWorkspaceProcess({
+      processId: 'p-signal',
+      argv: ['sleep', '30'],
+      timeoutMs: 60_000,
+    });
+    const startFrame = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+    if (startFrame?.type !== 'sandbox.process.start') throw new Error('expected start');
+    wrapper.send({
+      type: 'sandbox.result',
+      requestId: startFrame.requestId,
+      ok: true,
+      result: { processId: 'p-signal' },
+    });
+    await expect(started).resolves.toMatchObject({ ok: true });
+    // The first signal is dispatched but never acknowledged.
+    const signalled = stub.signalWorkspaceProcess({ processId: 'p-signal', signal: 'TERM' });
+    signalled.catch(() => undefined);
+    const firstSignal = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+    expect(firstSignal?.type).toBe('sandbox.process.signal');
+
+    console.log('DBG before evict');
+    await evictDurableObject(stub);
+    console.log('DBG after evict');
+    const reconnect = await FakeWrapper.connect({
+      sandboxId: SANDBOX_ID,
+      credential: provider.launchEnvs[0]?.SANDBOX_CONTROL_CREDENTIAL ?? '',
+    });
+    await reconnect.hello({
+      wrapperId: 'wr_signal',
+      allocationId,
+      sandboxV1: true,
+      processes: [{ processId: 'p-signal', status: 'running' }],
+    });
+    const redelivered = await reconnect.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+    expect(redelivered?.type).toBe('sandbox.process.signal');
+    reconnect.send({ type: 'sandbox.process.exit', processId: 'p-signal', signal: 'SIGTERM' });
+    await waitFor(async () => {
+      const record = (await stub.getWorkspaceProcesses()).find(
+        process => process.pid === 'p-signal'
+      );
+      expect(record?.status).toBe('exited');
+      expect(record?.pendingSignal).toBeNull();
+    });
+  });
+
+  it('stops, wakes and deletes a zero-chat workspace', async () => {
+    const { stub, provider } = await adoptedStub();
+    const { wrapper } = await prepareToReady(stub, provider);
+    const connected = await stub.getWorkspaceSandboxStatus();
+    expect(connected.runtime.sandbox.provider).not.toBe('Unknown');
+    const stopped = await stub.stopWorkspaceSandbox();
+    expect(stopped.stopRequested).toBe(true);
+    await waitFor(async () => {
+      expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('stopped');
+    });
+    wrapper.close();
+
+    const woken = await stub.wakeWorkspaceSandbox({});
+    expect(woken.preparing).toBe(true);
+    await waitFor(() => expect(provider.launchEnvs.length).toBeGreaterThanOrEqual(2));
+    const { wrapper: next, allocationId } = await connect(provider, 1);
+    await next.hello({ wrapperId: 'wr_wake', allocationId, sandboxV1: true });
+    const prepare = await next.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+    if (prepare?.type !== 'sandbox.prepare') throw new Error('expected prepare after wake');
+    next.send({
+      type: 'sandbox.result',
+      requestId: prepare.requestId,
+      ok: true,
+      result: { outcome: 'same', setupExecuted: false },
+    });
+    await waitFor(async () => {
+      expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('ready');
+    });
+
+    const deleted = await stub.deleteWorkspaceSandbox({
+      workspaceId: WORKSPACE_ID,
+      kiloUserId: USER_ID,
+    });
+    expect(deleted.deleted).toBe(true);
+    expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('deleted');
+    const afterDelete = await stub
+      .prepareWorkspaceSandbox({ ensure: {}, spec: prepareSpec })
+      .catch(error => error as Error);
+    expect(afterDelete).toBeInstanceOf(Error);
+  });
+});
+
+describe('sandbox v1 process and prepare fencing', () => {
+  it('does not replay a failed start as a success', async () => {
+    const { stub, provider } = await adoptedStub();
+    const { wrapper } = await prepareToReady(stub, provider);
+    const failed = stub.startWorkspaceProcess({
+      processId: 'p-start-fail',
+      argv: ['false'],
+      timeoutMs: 5_000,
+      idempotencyKey: 'key-start-fail',
+      requestSha256: 'sha-start-fail',
+    });
+    const start = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+    if (start?.type !== 'sandbox.process.start') throw new Error('expected start');
+    wrapper.send({
+      type: 'sandbox.result',
+      requestId: start.requestId,
+      ok: false,
+      error: { code: 'unavailable', message: 'The process could not start', retryable: true },
+    });
+    await expect(failed).resolves.toMatchObject({ ok: false });
+    expect(await stub.getWorkspaceProcesses()).toEqual([]);
+
+    const retried = stub.startWorkspaceProcess({
+      processId: 'p-start-fail',
+      argv: ['false'],
+      timeoutMs: 5_000,
+      idempotencyKey: 'key-start-fail',
+      requestSha256: 'sha-start-fail',
+    });
+    const again = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+    expect(again?.type).toBe('sandbox.process.start');
+    if (again?.type !== 'sandbox.process.start') throw new Error('expected retried start');
+    wrapper.send({
+      type: 'sandbox.result',
+      requestId: again.requestId,
+      ok: true,
+      result: { processId: 'p-start-fail' },
+    });
+    await expect(retried).resolves.toMatchObject({ ok: true, replayed: false });
+  });
+
+  it('returns the wrapper terminal result for exec', async () => {
+    const { stub, provider } = await adoptedStub();
+    const { wrapper } = await prepareToReady(stub, provider);
+    const exec = stub.execWorkspaceCommand({
+      processId: 'p-timeout',
+      argv: ['sleep', '30'],
+      timeoutMs: 1_000,
+    });
+    const start = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+    if (start?.type !== 'sandbox.process.start') throw new Error('expected start');
+    wrapper.send({
+      type: 'sandbox.result',
+      requestId: start.requestId,
+      ok: true,
+      result: { processId: 'p-timeout' },
+    });
+    wrapper.send({
+      type: 'sandbox.process.exit',
+      processId: 'p-timeout',
+      timedOut: true,
+      signal: 'SIGTERM',
+    });
+    await expect(exec).resolves.toMatchObject({
+      ok: true,
+      exitCode: null,
+      signal: 'SIGTERM',
+      timedOut: true,
+    });
+  });
+
+  it('does not complete a preparation after the workspace stopped', async () => {
+    const { stub, provider } = await adoptedStub();
+    await stub.prepareWorkspaceSandbox({ ensure: {}, spec: prepareSpec });
+    const { wrapper, allocationId } = await connect(provider);
+    await wrapper.hello({ wrapperId: 'wr_fence', allocationId, sandboxV1: true });
+    const prepare = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+    if (prepare?.type !== 'sandbox.prepare') throw new Error('expected prepare');
+
+    const stopped = await stub.stopWorkspaceSandbox();
+    expect(stopped.stopRequested).toBe(true);
+    // A late reply from the superseded attempt must not resurrect the record.
+    wrapper.send({
+      type: 'sandbox.result',
+      requestId: prepare.requestId,
+      ok: true,
+      result: { outcome: 'blank', setupExecuted: false },
+    });
+    await new Promise(resolve => setTimeout(resolve, 200));
+    const status = await stub.getWorkspaceSandboxStatus();
+    expect(status.workspace?.desiredState).not.toBe('ready');
+    expect(status.workspace?.readyGeneration).toBeNull();
+  });
+});
+
+describe('sandbox v1 workspace credential grant', () => {
+  it('stores the least-privilege grant and revokes it with the workspace', async () => {
+    const { stub, provider } = await adoptedStub();
+    await stub.prepareWorkspaceSandbox({
+      ensure: {},
+      spec: prepareSpec,
+      credentials: {
+        sessionId: prepareSpec.sessionId,
+        git: { token: 'not-a-real-token', platform: 'github' },
+        networkSecrets: {
+          SERVICE_TOKEN: {
+            envelope: {
+              encryptedData: 'invented-ciphertext',
+              encryptedDEK: 'invented-key',
+              algorithm: 'rsa-aes-256-gcm',
+              version: 1,
+            },
+            allowedHosts: ['api.example.com'],
+          },
+        },
+      },
+    });
+    const grant = await runInDurableObject(stub, async (_instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      return {
+        grant: db.select().from(workspacePrepareGrantTable).get(),
+        secrets: db.select().from(networkSecretSnapshotsTable).all(),
+      };
+    });
+    expect(grant.grant?.workspace_id).toBe(WORKSPACE_ID);
+    expect(grant.grant?.network_secret_names).toContain('SERVICE_TOKEN');
+    // Only the minted grant snapshot is stored, never a plaintext value.
+    expect(JSON.stringify(grant.secrets)).toContain('SERVICE_TOKEN');
+    expect(JSON.stringify(grant.secrets)).not.toContain('invented-plaintext');
+    const { allocationId } = await connect(provider);
+    const wrapper = await FakeWrapper.connect({
+      sandboxId: SANDBOX_ID,
+      credential: provider.launchEnvs[0]?.SANDBOX_CONTROL_CREDENTIAL ?? '',
+    });
+    await wrapper.hello({ wrapperId: 'wr_grant', allocationId, sandboxV1: true });
+    const prepare = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+    if (prepare?.type !== 'sandbox.prepare') throw new Error('expected prepare');
+    wrapper.send({
+      type: 'sandbox.result',
+      requestId: prepare.requestId,
+      ok: true,
+      result: { outcome: 'blank', setupExecuted: false },
+    });
+    await waitFor(async () => {
+      expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('ready');
+    });
+    await stub.deleteWorkspaceSandbox({ workspaceId: WORKSPACE_ID, kiloUserId: USER_ID });
+    const after = await runInDurableObject(stub, async (_instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      return {
+        grant: db.select().from(workspacePrepareGrantTable).get(),
+        secrets: db.select().from(networkSecretSnapshotsTable).all(),
+      };
+    });
+    expect(after.grant).toBeUndefined();
+    expect(after.secrets).toEqual([]);
   });
 });

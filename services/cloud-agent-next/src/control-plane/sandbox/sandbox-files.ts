@@ -2,6 +2,7 @@ import {
   SANDBOX_FILE_CHUNK_BYTES,
   SANDBOX_FILE_MAX_BYTES,
   type ControlPlaneControlResult,
+  type ControlPlaneRequestError,
   type ControlPlaneSandboxFileDataFrame,
   type ControlPlaneSandboxFileOperationFrame,
   type ControlPlaneSandboxFileWriteBeginFrame,
@@ -155,6 +156,7 @@ function parseList(value: unknown): SandboxFileList | null {
  */
 export class SandboxFileTransfers {
   private readonly reads = new Map<string, { chunks: Uint8Array[]; bytes: number }>();
+  private readonly readRefusals = new Map<string, ControlPlaneRequestError['code']>();
   private inFlight = new Map<string, number>();
 
   constructor(private readonly ports: SandboxFileTransferPorts) {}
@@ -174,10 +176,22 @@ export class SandboxFileTransfers {
     const pending = this.reads.get(frame.requestId);
     if (pending === undefined) return;
     const bytes = decodeBase64(frame.data);
+    // The aggregate budget covers accepted read bytes, not just the initial
+    // reservation: four 10 MiB reads must not buffer 40 MiB in the Durable Object.
+    if (this.inFlightBytes + bytes.byteLength > SANDBOX_FILE_MAX_IN_FLIGHT_BYTES) {
+      this.reads.delete(frame.requestId);
+      this.readRefusals.set(frame.requestId, 'busy');
+      return;
+    }
+    this.inFlight.set(
+      frame.requestId,
+      (this.inFlight.get(frame.requestId) ?? 0) + bytes.byteLength
+    );
     pending.chunks.push(bytes);
     pending.bytes += bytes.byteLength;
     if (pending.bytes > SANDBOX_FILE_MAX_BYTES) {
       this.reads.delete(frame.requestId);
+      this.readRefusals.set(frame.requestId, 'payload_too_large');
     }
   }
 
@@ -193,6 +207,7 @@ export class SandboxFileTransfers {
   private release(requestId: string): void {
     this.inFlight.delete(requestId);
     this.reads.delete(requestId);
+    this.readRefusals.delete(requestId);
   }
 
   async readFile(path: string): Promise<SandboxFileResult<Uint8Array>> {
@@ -207,6 +222,15 @@ export class SandboxFileTransfers {
       );
       if (!result.ok) return { ok: false, error: wrapperFailure(result) };
       const size = parseSize(result.result);
+      const refused = this.readRefusals.get(requestId);
+      if (refused !== undefined)
+        return {
+          ok: false,
+          error:
+            refused === 'busy'
+              ? failure('busy', 'Too many file bytes in flight', true)
+              : failure('payload_too_large', 'Files are at most 10 MiB'),
+        };
       const pending = this.reads.get(requestId);
       if (size === null || pending === undefined)
         return { ok: false, error: failure('protocol_error', 'Invalid file read result') };

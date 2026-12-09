@@ -233,6 +233,8 @@ export type PrepareSandboxResult = {
   /** True when this preparation ran the workspace's setup/start commands. */
   setupExecuted: boolean;
   commandFailures: number;
+  /** The wrapper-private HOME the preparation used. */
+  home: string;
 };
 
 /** A workspace-first preparation refusal, mapped to the wire error by the caller. */
@@ -2109,6 +2111,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         outcome: input.mode === 'blank' ? 'blank' : result.outcome,
         setupExecuted: result.outcome !== 'same' && commands > 0,
         commandFailures: result.commandFailures.length,
+        home,
       };
     } catch (error) {
       signal.throwIfAborted();

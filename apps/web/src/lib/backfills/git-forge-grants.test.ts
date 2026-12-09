@@ -308,6 +308,13 @@ async function insertGitlabConfig(input: {
   };
 }
 
+/** The OAuth credential a fixture connection holds unless it is a PAT connection. */
+function requireOAuthCredential(credentialId: string | null): string {
+  if (credentialId === null)
+    throw new Error('fixture GitLab connection holds no OAuth credential');
+  return credentialId;
+}
+
 async function insertGitlabPatCredential(
   integrationId: string,
   authorizedByUserId: string
@@ -877,10 +884,12 @@ describe('runGitForgeGrantsBackfill — GitLab Code Reviewer', () => {
 
   it('enrols through an OAuth refresh that advances the credential version in place', async () => {
     const user = await insertTestUser();
-    const { integrationId, oauthCredentialId } = await insertGitlabConfig({
-      owner: { type: 'user', id: user.id },
-      createdByUserId: user.id,
-    });
+    const { integrationId, oauthCredentialId: fixtureOAuthCredentialId } =
+      await insertGitlabConfig({
+        owner: { type: 'user', id: user.id },
+        createdByUserId: user.id,
+      });
+    const oauthCredentialId = requireOAuthCredential(fixtureOAuthCredentialId);
     const { store, entries } = testIntentStore();
     const grantId = randomUUID();
     mockMigrateGitForgeGrant.mockImplementation(async () => {
@@ -931,10 +940,12 @@ describe('runGitForgeGrantsBackfill — GitLab Code Reviewer', () => {
 
   it('replays the same idempotency key across an OAuth refresh between ticks', async () => {
     const user = await insertTestUser();
-    const { integrationId, oauthCredentialId } = await insertGitlabConfig({
-      owner: { type: 'user', id: user.id },
-      createdByUserId: user.id,
-    });
+    const { integrationId, oauthCredentialId: fixtureOAuthCredentialId } =
+      await insertGitlabConfig({
+        owner: { type: 'user', id: user.id },
+        createdByUserId: user.id,
+      });
+    const oauthCredentialId = requireOAuthCredential(fixtureOAuthCredentialId);
     const { store, entries } = testIntentStore();
     const dependencies = { ...testDependencies(), intentStore: store };
     mockEnrollSelectedGitLabProjects.mockImplementation(

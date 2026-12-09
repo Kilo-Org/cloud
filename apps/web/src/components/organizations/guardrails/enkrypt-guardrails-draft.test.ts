@@ -57,6 +57,17 @@ describe('draft conversion', () => {
   });
 });
 
+describe('saved PII entities the form no longer offers', () => {
+  it('drops IP addresses and URLs so the draft can be saved', () => {
+    const detectors = createKiloDefaultEnkryptInputDetectors();
+    detectors.pii = { enabled: true, action: 'block', entities: ['ip_address', 'secrets', 'url'] };
+    const draft = toDraft({ enabled: true, group_id: null, detectors });
+
+    expect(draft.detectors.pii.entities).toEqual(['secrets']);
+    expect(getEnkryptGuardrailsIssues(draft).size).toBe(0);
+  });
+});
+
 describe('draftsEqual', () => {
   it('ignores key order and list formatting that would save the same configuration', () => {
     const draft = enabledDraft();

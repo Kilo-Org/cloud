@@ -1,4 +1,5 @@
 import {
+  ENKRYPT_CONFIGURABLE_PII_ENTITIES,
   EnkryptInputDetectorsUpdateSchema,
   type EnkryptInputDetectors,
 } from '@kilocode/db/schema-types';
@@ -40,9 +41,22 @@ export function parseLineList(text: string): string[] {
   return [...new Set(items)];
 }
 
+/**
+ * The old form also offered IP addresses and URLs, which saves now reject and the gateway no longer
+ * detects, so the draft drops them; otherwise the form could not save at all.
+ */
+function configurablePiiEntities(
+  entities: EnkryptInputDetectors['pii']['entities']
+): EnkryptInputDetectors['pii']['entities'] {
+  return entities.filter(entity =>
+    ENKRYPT_CONFIGURABLE_PII_ENTITIES.some(configurable => configurable === entity)
+  );
+}
+
 export function toDraftDetectors(detectors: EnkryptInputDetectors): EnkryptInputDetectorsDraft {
   return {
     ...detectors,
+    pii: { ...detectors.pii, entities: configurablePiiEntities(detectors.pii.entities) },
     keyword_detector: {
       ...detectors.keyword_detector,
       banned_keywords: detectors.keyword_detector.banned_keywords.join('\n'),

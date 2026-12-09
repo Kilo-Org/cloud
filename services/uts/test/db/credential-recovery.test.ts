@@ -437,7 +437,7 @@ describe('the credential-recovery clear', () => {
   it('waits on the subject lock before it locks the account row', async () => {
     const account = await insertQuarantined();
     // What `syncCredentialRemoval` holds while it rewrites the subject's authority.
-    const subjectLock = await db.connect('uts_app_a');
+    const subjectLock = await db.connectAsOwner();
     await subjectLock.query('BEGIN');
     await subjectLock.query('SELECT uts.lock_subject($1)', [account.subject]);
     const { rows } = await subjectLock.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');

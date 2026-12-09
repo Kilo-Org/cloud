@@ -247,9 +247,16 @@ export async function syncPrimaryEmail(
       .select({ recovery: ops.credentialRecoveryRequired })
       .from(ops)
       .where(eq(ops.operationId, operationId));
+    let feedEntries = repeated;
+    if (repeated.some(entry => entry.kind === 'blocked_account')) {
+      const [current] = await tx.select({ status: a.status }).from(a).where(eq(a.id, subject));
+      if (current?.status === 'active') {
+        feedEntries = repeated.filter(entry => entry.kind !== 'blocked_account');
+      }
+    }
     result = settledMailbox(
       receipt.recovery ? 'refused' : 'already_applied',
-      repeated,
+      feedEntries,
       false,
       null
     );

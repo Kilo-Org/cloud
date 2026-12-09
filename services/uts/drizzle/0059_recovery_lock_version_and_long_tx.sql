@@ -315,20 +315,30 @@ $$;
 --> statement-breakpoint
 
 -- Repair any pre-existing out-of-range revocation timestamps before tightening the guard so
--- backfill wire parsing (`PositiveInt` epoch seconds) never fails on historical rows.
+-- backfill wire parsing (`PositiveInt` epoch milliseconds) never fails on historical rows.
+-- Repair `feed_expires_at` first (preserving the 24h+5s signing-key safety window for `kid` rows
+-- and staying strictly past any finite `revoked_before`), then repair `revoked_before`.
+UPDATE uts.revocations
+   SET feed_expires_at = CASE
+     WHEN kind = 'kid' THEN greatest(revoked_at + interval '10 minutes', now() + interval '24 hours 5 seconds')
+     WHEN revoked_before IS NOT NULL AND isfinite(revoked_before) THEN greatest(
+       revoked_at + interval '10 minutes',
+       now() + interval '10 minutes',
+       revoked_before + interval '1 second'
+     )
+     ELSE greatest(revoked_at + interval '10 minutes', now() + interval '10 minutes')
+   END
+ WHERE NOT isfinite(feed_expires_at)
+    OR feed_expires_at < '1970-01-01T00:00:00.001Z'::timestamptz
+    OR feed_expires_at > '9999-12-31T23:59:59Z'::timestamptz;
+--> statement-breakpoint
 UPDATE uts.revocations
    SET revoked_before = '1970-01-01T00:00:01Z'::timestamptz
  WHERE revoked_before IS NOT NULL
-   AND (NOT isfinite(revoked_before) OR revoked_before <= '1970-01-01T00:00:00Z'::timestamptz);
+   AND (NOT isfinite(revoked_before) OR revoked_before < '1970-01-01T00:00:00.001Z'::timestamptz);
 --> statement-breakpoint
-UPDATE uts.revocations
-   SET feed_expires_at = greatest(revoked_at + interval '10 minutes', now() + interval '10 minutes')
- WHERE NOT isfinite(feed_expires_at)
-    OR feed_expires_at <= '1970-01-01T00:00:00Z'::timestamptz
-    OR feed_expires_at > '9999-12-31T23:59:59Z'::timestamptz;
---> statement-breakpoint
--- Reject non-finite, pre-epoch, or unrepresentable revocation timestamps at the database boundary
--- so a single malformed timestamp cannot fail feed backfill parsing across both feed objects.
+-- Reject non-finite, sub-millisecond/pre-epoch, or unrepresentable revocation timestamps at the
+-- database boundary so a single malformed timestamp cannot fail feed backfill parsing.
 CREATE OR REPLACE FUNCTION uts.guard_revocation_progress() RETURNS trigger
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -336,13 +346,13 @@ SET search_path = pg_catalog, pg_temp
 AS $$
 BEGIN
   IF NOT isfinite(NEW.feed_expires_at)
-    OR NEW.feed_expires_at <= '1970-01-01T00:00:00Z'::timestamptz
+    OR NEW.feed_expires_at < '1970-01-01T00:00:00.001Z'::timestamptz
     OR NEW.feed_expires_at > '9999-12-31T23:59:59Z'::timestamptz
     OR (
       NEW.revoked_before IS NOT NULL
       AND (
         NOT isfinite(NEW.revoked_before)
-        OR NEW.revoked_before <= '1970-01-01T00:00:00Z'::timestamptz
+        OR NEW.revoked_before < '1970-01-01T00:00:00.001Z'::timestamptz
       )
     )
   THEN
@@ -405,18 +415,20 @@ BEGIN
   END IF;
   IF p_feed_expires_at IS NULL
     OR NOT isfinite(p_feed_expires_at)
-    OR p_feed_expires_at <= '1970-01-01T00:00:00Z'::timestamptz
+    OR p_feed_expires_at < '1970-01-01T00:00:00.001Z'::timestamptz
     OR p_feed_expires_at > '9999-12-31T23:59:59Z'::timestamptz
   THEN
     RAISE EXCEPTION 'revocation expiry must be a finite positive timestamp' USING ERRCODE = '22023';
   END IF;
 
-  -- A repeat inside the window changes nothing; the select below still returns the live row.
+  -- A late first write inside the final 10 minutes of the receipt window still satisfies the
+  -- table's 10-minute lifetime check on INSERT; an identical retry compares against the stable
+  -- `p_feed_expires_at` so repeating the same receipt never slides an existing row forward.
   INSERT INTO uts.revocations (kind, subject_id, feed_expires_at)
-  VALUES ('kid', p_kid, p_feed_expires_at)
+  VALUES ('kid', p_kid, greatest(p_feed_expires_at, now() + interval '10 minutes'))
   ON CONFLICT ON CONSTRAINT revocations_kind_subject_key DO UPDATE
-    SET feed_expires_at = excluded.feed_expires_at
-    WHERE uts.revocations.feed_expires_at < excluded.feed_expires_at;
+    SET feed_expires_at = p_feed_expires_at
+    WHERE uts.revocations.feed_expires_at < p_feed_expires_at;
 
   INSERT INTO uts.audit_events (event_id, event_type, account_id, event)
   VALUES (

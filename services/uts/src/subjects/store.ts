@@ -209,7 +209,9 @@ export function identityStoreSubjects(
               unmirrored: await resolveUnmirroredWorkos(sso, [
                 ...(await store.drizzle(db => unmirroredWorkosOf(db, request.app_user_id))),
                 ...request.verified_identities.flatMap(identity =>
-                  identity.provider === 'workos' && identity.workos_connection_id !== null
+                  identity.provider === 'workos' &&
+                  identity.workos_connection_id !== null &&
+                  identity.workos_connection_id !== request.sso_authority?.workos_connection_id
                     ? [identity.workos_connection_id]
                     : []
                 ),

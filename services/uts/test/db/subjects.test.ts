@@ -2595,19 +2595,22 @@ describe('round-3 review fixes', () => {
   });
 
   it('strips stale blocked_account when replaying a credential removal after staff clear', async () => {
-    const subject = randomUUID();
-    const email = `${subject}@example.test`;
     const googleSubject = randomUUID();
-    await owner.query(
-      `INSERT INTO uts.accounts (id, primary_email, status, status_version, imported_at, credential_import_version)
-       VALUES ($1, $2, 'active', 1, now(), 1)`,
-      [subject, email]
-    );
-    await owner.query(
-      `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, verified_email, legacy_credential_ref)
-       VALUES ($1, 'google', $2, $3, $4)`,
-      [subject, googleSubject, email, randomBytes(32)]
-    );
+    const request = importRequest({
+      verified_identities: [
+        {
+          provider: 'google',
+          provider_subject: googleSubject,
+          verified_email: null,
+          workos_connection_id: null,
+          linked_at: '2025-01-02T03:04:05Z',
+        },
+      ],
+      passkeys: [],
+      source_version: 1,
+    });
+    const subject = request.app_user_id;
+    expect(await importAccount(request)).toEqual({ outcome: 'imported' });
     const opId = randomUUID();
     const removalRequest = {
       operation_id: opId,
@@ -2629,7 +2632,7 @@ describe('round-3 review fixes', () => {
     if (first.outcome !== 'refused') throw new Error(`expected refused, got ${first.outcome}`);
     expect(first.feedEntries.some(entry => entry.kind === 'blocked_account')).toBe(true);
     await owner.query(
-      `UPDATE uts.accounts SET status = 'active', credential_recovery_required = false WHERE id = $1`,
+      `UPDATE uts.accounts SET status = 'active', blocked_at = NULL, credential_recovery_required = false WHERE id = $1`,
       [subject]
     );
     const replay = await subjects.syncCredentialRemoval({

@@ -561,6 +561,25 @@ export async function runInfisicalAuditExport(
 
   const registry = getRegistryDOStub(env);
   const cursor = await registry.readInfisicalAuditCursor();
+  if (
+    cursor.dailyProgress !== null &&
+    cursor.dailyProgress.gaps.length > 0 &&
+    cursor.dailyThrough !== null &&
+    cursor.dailyThrough >= cursor.dailyProgress.day
+  ) {
+    const gapDays = [
+      ...cursor.dailyGaps.map(gapDay => `${gapDay}T00:00:00.000Z`),
+      cursor.dailyProgress.day,
+    ];
+    cursor.dailyThrough = coalesceThrough(
+      cursor.dailyAnchor,
+      null,
+      cursor.dailyScannedThrough,
+      gapDays,
+      stepDay
+    );
+    await registry.writeInfisicalAuditCursor(cursor);
+  }
   const baseUrl = env.INFISICAL_AUDIT_URL ?? INFISICAL_AUDIT_DEFAULT_URL;
   const previousHour = addUtcHours(utcHourStart(now), -1);
   const yesterday = addUtcDays(utcDayStart(now), -1);
@@ -762,6 +781,13 @@ export async function runInfisicalAuditExport(
   }
 
   if (failure !== null) return { status: 'failed', detail: failure };
+  const pendingDailyGap =
+    cursor.dailyProgress !== null &&
+    cursor.dailyProgress.gaps.length > 0 &&
+    cursor.dailyGaps.length < MAX_GAPS &&
+    !cursor.dailyGaps.includes(dayKey(new Date(cursor.dailyProgress.day)))
+      ? 1
+      : 0;
   if (
     incomplete ||
     cursor.hourlyGaps.length > 0 ||
@@ -772,7 +798,7 @@ export async function runInfisicalAuditExport(
       status: 'incomplete',
       hours,
       days,
-      gaps: cursor.hourlyGaps.length + cursor.dailyGaps.length,
+      gaps: cursor.hourlyGaps.length + cursor.dailyGaps.length + pendingDailyGap,
     };
   }
   return { status: 'ok', hours, days, deferred: deferred || dailyDeferred };

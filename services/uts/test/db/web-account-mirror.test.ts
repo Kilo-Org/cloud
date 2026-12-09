@@ -1249,7 +1249,7 @@ it('refuses a first enrollment that drops the SSO strength a removal fence recor
   ).toMatchObject({ outcome: 'imported' });
 });
 
-it('succeeds via validated authority.connection when the second unmirrored SSO lookup returns retry', async () => {
+it('reuses validated authority.connection for an absent-account SSO fence without a second lookup', async () => {
   const subject = randomUUID();
   expect(
     await authority.syncCredentialRemoval({
@@ -1276,17 +1276,14 @@ it('succeeds via validated authority.connection when the second unmirrored SSO l
     .domain(orgId, domain, 'verified')
     .connection(orgId, { workosConnectionId: connId, workosOrganizationId: workosOrgId });
   let connectionCalls = 0;
-  const flakyStore = identityStoreSubjects(
+  const countingStore = identityStoreSubjects(
     new IdentityStore(await db.connect('uts_import')),
     undefined,
     undefined,
     false,
     {
       sso: async input => {
-        if (input.kind === 'connection') {
-          connectionCalls += 1;
-          if (connectionCalls > 1) return { outcome: 'retry' };
-        }
+        if (input.kind === 'connection') connectionCalls += 1;
         return await authorityFixture.sso(input);
       },
     }
@@ -1312,8 +1309,8 @@ it('succeeds via validated authority.connection when the second unmirrored SSO l
       },
     ],
   };
-  expect(await flakyStore.reconcileWebAccount(snapshot, 'development', rpId)).toMatchObject({
+  expect(await countingStore.reconcileWebAccount(snapshot, 'development', rpId)).toMatchObject({
     outcome: 'imported',
   });
-  expect(connectionCalls).toBe(2);
+  expect(connectionCalls).toBe(1);
 });

@@ -250,10 +250,11 @@ describe('heads and lists that do not count', () => {
     expect(await pending).toMatchObject({ ok: true });
   });
 
-  it('gives a changed-list fetch its own timeout budget after a slow head fail-over', async () => {
-    // Seed a warm feed first, then publish a changed list whose head and list fetches each take
-    // 1.3 s (2.6 s combined > one 2.5 s signal). Each step gets its own AbortSignal, so the
-    // background refresh completes and adopts the new revocation instead of aborting the list.
+  it('gives a changed-list fetch its own timeout budget so the waiting caller gets the fresh list', async () => {
+    // Seed a warm feed first, age past FEED_WAIT_AFTER_MS so the next request waits on refresh,
+    // then publish a changed list whose head and list fetches each take 1.3 s (2.6 s combined >
+    // one 2.5 s head budget). The attempt extends its deadline when the list stage starts, so the
+    // original waiting request itself returns the new revocation instead of 503.
     expect(await verify()).toMatchObject({ ok: true });
     h.feed.list = { ...emptyList(), revokedSids: new Set(['grant-1']) };
     const headEntered = Promise.withResolvers<void>();
@@ -280,9 +281,7 @@ describe('heads and lists that do not count', () => {
     await listEntered.promise;
     advance(1_300);
     listGate.resolve();
-    await pending;
-    await drain(h.background);
-    expect(await verify()).toMatchObject({ ok: false, reason: 'revoked_session' });
+    expect(await pending).toMatchObject({ ok: false, reason: 'revoked_session' });
   });
 
   it.each<[string, (h: Harness) => Promise<void> | void]>([

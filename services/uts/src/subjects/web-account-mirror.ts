@@ -331,28 +331,17 @@ export async function reconcileWebAccount(
       fences.some(fence => fence.legacyClass === 'sso') &&
       (passkeys.length === 0 || ssoRequired)
     ) {
-      let sawRetry = false;
+      // Lines 233-252 already guaranteed every WorkOS identity matches `sso.workos_connection_id`
+      // and `authority.connection.kind === 'ok'`, so reuse the validated connection directly.
       const qualified = identities.filter(identity => {
-        if (identity.provider !== 'workos' || identity.workos_connection_id === null) return false;
-        const mailbox = mailboxDomain(identity.verified_email ?? email);
-        if (
-          sso !== null &&
-          identity.workos_connection_id === sso.workos_connection_id &&
-          authority.connection?.kind === 'ok'
-        ) {
-          return authority.connection.verifiedDomains.includes(mailbox);
-        }
-        const answer = authority.unmirrored.get(identity.workos_connection_id);
-        if (answer === undefined || answer.kind === 'retry') {
-          sawRetry = true;
+        if (identity.provider !== 'workos' || sso === null || authority.connection?.kind !== 'ok') {
           return false;
         }
-        return answer.kind === 'ok' && answer.verifiedDomains.has(mailbox);
+        return authority.connection.verifiedDomains.includes(
+          mailboxDomain(identity.verified_email ?? email)
+        );
       });
-      if (qualified.length === 0) {
-        if (sawRetry) return { outcome: 'retry_later', error: 'sso_connection_unknown' };
-        return refuse('credential_recovery_required');
-      }
+      if (qualified.length === 0) return refuse('credential_recovery_required');
     }
   }
 
@@ -481,7 +470,11 @@ export async function reconcileWebAccount(
     )
       return conflict;
     await adoptMethods();
-    return { outcome: 'already_imported', feedEntries: replay.feedEntries };
+    const feedEntries =
+      account.status === 'active'
+        ? replay.feedEntries.filter(entry => entry.kind !== 'blocked_account')
+        : replay.feedEntries;
+    return { outcome: 'already_imported', feedEntries };
   }
 
   const lastStatus = tombstones.find(

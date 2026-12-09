@@ -95,8 +95,7 @@ export async function recordKidRevocation(
 ): Promise<FeedEntry[]> {
   const expiresAt = Math.max(
     input.removal.revokeUntil,
-    input.removal.removedAt + KID_REVOCATION_MIN_LIFETIME_MS,
-    Date.now() + 15 * 60_000
+    input.removal.removedAt + KID_REVOCATION_MIN_LIFETIME_MS
   );
   const { rows } = await tx.execute(sql`
     select kind, id, revoked_before, revoked_at, expires_at

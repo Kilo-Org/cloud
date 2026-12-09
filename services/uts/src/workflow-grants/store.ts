@@ -340,6 +340,14 @@ export async function migrateGitForgeGrant(
     role = orgAuthorityRole(authority);
   }
   if (!allowsScopes(scopes, role)) return { outcome: 'org_denied' };
+  // A retirement that ran while no grant row existed left this cancellation tombstone: a delayed
+  // or replayed mint must never create the grant the backfill already abandoned.
+  const [tombstone] = await tx
+    .select({ id: revocations.id })
+    .from(revocations)
+    .where(and(eq(revocations.kind, 'workflow_grant'), eq(revocations.subjectId, grantId)))
+    .limit(1);
+  if (tombstone !== undefined) return { outcome: 'subject_revoked' };
   const [existing] = await tx
     .select({
       accountId: workflowGrants.accountId,
@@ -506,7 +514,9 @@ async function revokeBitbucketGrant(tx: UtsDb, input: BitbucketRevocation, codeR
  * Ends one migration grant for the caller that abandoned its backfill. The grant must be the
  * `git-forge` grant of the named account, and its transaction must hold the creation audit event
  * the migration wrote: a grant a browser consented to has a session instead and is never ended
- * here. A second call answers the live feed entry of the already ended grant.
+ * here. A second call answers the live feed entry of the already ended grant. A retirement that
+ * finds no row leaves a cancellation tombstone, so a delayed mint can never create that grant
+ * afterwards. The subject lock serializes the retirement against the mint it may cancel.
  */
 async function revokeMigratedGitForgeGrant(tx: UtsDb, input: MigratedGitForgeGrantRevocation) {
   let grantId: string;
@@ -525,20 +535,35 @@ async function revokeMigratedGitForgeGrant(tx: UtsDb, input: MigratedGitForgeGra
       idempotencyKey: input.idempotencyKey,
     });
   }
+  await lockSubject(tx, input.accountId);
   const g = workflowGrants;
   const [grant] = await tx
-    .select({ accountId: g.accountId, status: g.status, createdAt: g.createdAt })
+    .select({
+      accountId: g.accountId,
+      purpose: g.purpose,
+      requestingWorkload: g.requestingWorkload,
+      status: g.status,
+      createdAt: g.createdAt,
+    })
     .from(g)
-    .where(
-      and(
-        eq(g.id, grantId),
-        eq(g.accountId, input.accountId),
-        eq(g.purpose, 'git-forge'),
-        eq(g.requestingWorkload, 'web')
-      )
-    )
+    .where(eq(g.id, grantId))
     .for('update');
-  if (grant === undefined) return [];
+  if (grant === undefined) {
+    // No row yet: a delayed or crashed mint may still create this exact grant, so the
+    // abandonment is recorded as a cancellation tombstone the mint refuses to cross.
+    await tx.execute(sql`
+      insert into ${revocations} (kind, subject_id, feed_expires_at)
+      values ('workflow_grant', ${grantId}, now() + interval '20 minutes')
+      on conflict (kind, subject_id) do nothing
+    `);
+    return [];
+  }
+  if (
+    grant.accountId !== input.accountId ||
+    grant.purpose !== 'git-forge' ||
+    grant.requestingWorkload !== 'web'
+  )
+    return [];
   if (!(await isServerMigrationGrant(tx, grantId, grant.accountId, grant.createdAt))) return [];
   if (grant.status === 'active') {
     await revokeWorkflowGrant(tx, grantId, grant.accountId);

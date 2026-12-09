@@ -151,12 +151,19 @@ export type GitForgeMigrationIntentRead =
 export type GitForgeMigrationIntentRetirement = 'retiring' | 'missing' | 'mismatch' | 'unavailable';
 
 /**
- * The durable per-connection intent queue. The default is a Redis hash; a test replaces it. Every
+ * The deployment's pending-mint queue. The default is a Redis hash; a test replaces it. Every
  * mutation is one atomic command, and every read keeps a missing entry apart from an unreachable
  * cache so a binder fails closed instead of committing over an unknown intent.
  */
 export type GitForgeMigrationIntentStore = {
-  list(): Promise<GitForgeMigrationIntent[]>;
+  /**
+   * One bounded page of the hash, at an opaque cursor a previous page returned, so reconciliation
+   * never reads the whole hash into memory. `null` means the cache could not answer.
+   */
+  scanPage(
+    cursor: string,
+    count: number
+  ): Promise<{ nextCursor: string; intents: GitForgeMigrationIntent[] } | null>;
   read(connectionKey: string): Promise<GitForgeMigrationIntentRead>;
   /** Writes `intent` only while the connection has no entry, and answers the entry that exists. */
   claim(intent: GitForgeMigrationIntent): Promise<GitForgeMigrationIntentClaim>;
@@ -397,16 +404,19 @@ const RETIREMENT_ANSWERS: readonly GitForgeMigrationIntentRetirement[] = [
 
 /**
  * The deployment's pending-mint queue: a hash field per connection, so an ambiguous mint is
- * replayed under its own key and a lost race is retired. Listing fails open (a drain is
- * best-effort), while every write and read a binder depends on fails closed: an unreachable cache
- * is never mistaken for an absent or non-retiring intent.
+ * replayed under its own key and a lost race is retired. A drain reads one bounded `HSCAN` page
+ * per tick and fails open (a drain is best-effort), while every write and read a binder depends
+ * on fails closed: an unreachable cache is never mistaken for an absent or non-retiring intent.
  */
 const redisIntentStore: GitForgeMigrationIntentStore = {
-  async list() {
+  async scanPage(cursor, count) {
     try {
       const redis = await getDeferredRedisClient();
-      const raw: unknown = await redis.hgetall(MIGRATION_INTENTS_KEY);
-      // The cache client runs with automatic deserialization off, so HGETALL arrives as the
+      const answer: unknown = await redis.hscan(MIGRATION_INTENTS_KEY, cursor, { count });
+      if (!Array.isArray(answer) || answer.length < 2) return null;
+      const [nextCursor, raw] = answer;
+      if (typeof nextCursor !== 'string' && typeof nextCursor !== 'number') return null;
+      // The cache client runs with automatic deserialization off, so the page arrives as the
       // alternating field/value entries the server sends; a plain object supplies its values.
       const stored: unknown[] = Array.isArray(raw)
         ? raw.filter((_entry, index) => index % 2 === 1)
@@ -418,10 +428,10 @@ const redisIntentStore: GitForgeMigrationIntentStore = {
         const parsed = parseIntent(value);
         if (parsed !== null) intents.push(parsed);
       }
-      return intents;
+      return { nextCursor: String(nextCursor), intents };
     } catch {
-      // No cache (or an outage): nothing to reconcile this tick.
-      return [];
+      // No cache (or an outage): the drain leaves its cursor where it was.
+      return null;
     }
   },
   async read(connectionKey) {
@@ -879,17 +889,25 @@ async function isConnectionStillEligibleForIntent(
  * lock after this call wrote the state reads `retire` and refuses to commit, while a binder that
  * committed first is found bound here and the grant is never revoked. A retirement UTS does not
  * confirm stays queued for the next tick, so an orphan never stays live because one call failed.
+ *
+ * `minted` names the one case the queued entry cannot cover: this call just received a `created`
+ * mint, and the entry another tick already deleted or superseded can no longer carry the
+ * revocation. That exact grant is still checked against Postgres and revoked, and a retirement
+ * UTS does not confirm is queued under the grant's own key for the next tick.
  */
 async function retireIntentSafely(
   store: GitForgeMigrationIntentStore,
-  intent: GitForgeMigrationIntent
+  intent: GitForgeMigrationIntent,
+  options?: { minted?: boolean }
 ): Promise<boolean> {
   try {
     const marked = await store.markRetiring(intent.connectionKey, intent.idempotencyKey);
     // Cannot persist `retire`: revoking now could still race a binder, so leave it for a later tick.
     if (marked === 'unavailable') return false;
-    // Gone, or superseded by a newer attempt: this intent owns nothing left to revoke.
-    if (marked === 'missing' || marked === 'mismatch') return true;
+    // Gone, or superseded by a newer attempt. Nothing is queued for this attempt: without a mint
+    // in this very call there is nothing left to revoke, while a delayed mint may still have
+    // committed before the entry left, so its exact grant is checked and revoked below.
+    if ((marked === 'missing' || marked === 'mismatch') && options?.minted !== true) return true;
     const bound = await db.transaction(async tx => {
       await lockMigrationGrant(tx, intent.grantId);
       return await isGrantCurrentlyBound(tx, intent);
@@ -902,6 +920,9 @@ async function retireIntentSafely(
       await store.remove(intent.connectionKey, intent.idempotencyKey);
       return true;
     }
+    // A retirement that lost its queued entry must not vanish with the failed call: the exact
+    // grant is queued under its own key so reconciliation retries until UTS confirms it.
+    if (marked !== 'retiring') await queueOrphanRevocation(store, intent);
     console.error(
       JSON.stringify({
         event: 'forge_grant_backfill.orphan_revoke_failed',
@@ -924,18 +945,62 @@ async function retireIntentSafely(
   }
 }
 
+/** Queues the exact grant of a mint no queued entry owns any more, for reconciliation to retire. */
+async function queueOrphanRevocation(
+  store: GitForgeMigrationIntentStore,
+  intent: GitForgeMigrationIntent
+): Promise<void> {
+  const connectionKey = `orphan:${intent.grantId}`;
+  const queued = await store.claim({
+    ...intent,
+    connectionKey,
+    idempotencyKey: `${connectionKey}:${randomUUID()}`,
+    state: 'retire',
+    createdAt: Date.now(),
+  });
+  if (queued.kind === 'unavailable')
+    console.error(
+      JSON.stringify({
+        event: 'forge_grant_backfill.orphan_queue_failed',
+        platform: intent.platform,
+        grantId: intent.grantId,
+      })
+    );
+}
+
+/**
+ * Drops a final refusal's intent. A brand-new key was never sent, so UTS holds no grant for it. A
+ * replay may have committed before the membership, role or SSO changed, so its exact grant is
+ * retired first and the intent leaves only once UTS confirms it is gone.
+ */
+async function abandonRefusedIntent(
+  store: GitForgeMigrationIntentStore,
+  claimed: { intent: GitForgeMigrationIntent; isReplay: boolean }
+): Promise<void> {
+  if (!claimed.isReplay) {
+    await store.remove(claimed.intent.connectionKey, claimed.intent.idempotencyKey);
+    return;
+  }
+  await retireIntentSafely(store, claimed.intent);
+}
+
 /**
  * The intent this tick mints from: a fresh `in_flight` entry claimed atomically BEFORE the mint,
  * carrying the exact grant id its request derives, or the entry an earlier tick left behind (so a
- * lost response or a crashed tick replays the same UTS grant idempotently). Each intent names its
- * grant even when no mint response arrived. `null` means this tick must not mint: the cache
- * cannot confirm the claim, or an earlier attempt's grant could not be retired.
+ * lost response or a crashed tick replays the same UTS grant idempotently) with `isReplay` naming
+ * that reuse. Each intent names its grant even when no mint response arrived. `deferred` means
+ * this tick must not mint: the cache cannot confirm the claim, or an earlier attempt's grant could
+ * not be retired.
  */
+type ClaimedMigrationIntent =
+  | { kind: 'ready'; intent: GitForgeMigrationIntent; isReplay: boolean }
+  | { kind: 'deferred' };
+
 async function claimMigrationIntent(input: {
   store: GitForgeMigrationIntentStore;
   environment: UtsEnvironment;
   base: Omit<GitForgeMigrationIntent, 'idempotencyKey' | 'state' | 'createdAt' | 'grantId'>;
-}): Promise<GitForgeMigrationIntent | null> {
+}): Promise<ClaimedMigrationIntent> {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const idempotencyKey = `${input.base.connectionKey}:${randomUUID()}`;
     const candidate: GitForgeMigrationIntent = {
@@ -952,22 +1017,24 @@ async function claimMigrationIntent(input: {
       createdAt: Date.now(),
     };
     const claimed = await input.store.claim(candidate);
-    if (claimed.kind === 'unavailable') return null;
-    if (claimed.kind === 'claimed') return claimed.intent;
-    if (claimed.intent.state === 'in_flight') return claimed.intent;
+    if (claimed.kind === 'unavailable') return { kind: 'deferred' };
+    if (claimed.kind === 'claimed')
+      return { kind: 'ready', intent: claimed.intent, isReplay: false };
+    if (claimed.intent.state === 'in_flight')
+      return { kind: 'ready', intent: claimed.intent, isReplay: true };
     // The connection's earlier attempt lost its binding: retire it before minting under a new key.
-    if (!(await retireIntentSafely(input.store, claimed.intent))) return null;
+    if (!(await retireIntentSafely(input.store, claimed.intent))) return { kind: 'deferred' };
   }
-  return null;
+  return { kind: 'deferred' };
 }
 
 /**
  * Settles the intents earlier ticks left behind. A grant found bound in Postgres is dropped from
  * the queue without a revocation; an `in_flight` intent whose connection is still eligible is
  * left for its platform pass to replay under the same key; everything else is retired in UTS.
- * The pass is bounded by count and time, and its persisted cursor resumes past the keys it
- * already examined, so a block of still-pending `in_flight` intents never starves the
- * disconnected connections sorted after them.
+ * Each tick reads one bounded page of the hash at the persisted cursor, and the page position is
+ * saved only once the whole page was examined, so a block of still-pending `in_flight` intents
+ * never starves the disconnected connections sorted after them.
  */
 async function reconcilePendingIntents(input: {
   store: GitForgeMigrationIntentStore;
@@ -976,22 +1043,16 @@ async function reconcilePendingIntents(input: {
   deadlineAt: number;
 }): Promise<void> {
   if (input.batchSize <= 0) return;
-  const cursor = await input.cursorStore.read();
-  const tail = (await input.store.list())
-    .filter(intent => cursor === null || intent.connectionKey > cursor)
-    .sort((left, right) =>
-      left.connectionKey < right.connectionKey
-        ? -1
-        : left.connectionKey > right.connectionKey
-          ? 1
-          : 0
-    );
-  let examinedCount = 0;
-  let lastExaminedKey: string | null = null;
-  for (const intent of tail) {
-    if (examinedCount >= input.batchSize || Date.now() >= input.deadlineAt) break;
-    examinedCount += 1;
-    lastExaminedKey = intent.connectionKey;
+  const cursor = (await input.cursorStore.read()) ?? '0';
+  const page = await input.store.scanPage(cursor, Math.max(1, input.batchSize));
+  // A cache that cannot answer leaves the cursor where it was: the next tick resumes this page.
+  if (page === null) return;
+  let completed = true;
+  for (const intent of page.intents) {
+    if (Date.now() >= input.deadlineAt) {
+      completed = false;
+      break;
+    }
     try {
       if (intent.state === 'in_flight' && (await isGrantCurrentlyBound(db, intent))) {
         await input.store.remove(intent.connectionKey, intent.idempotencyKey);
@@ -1011,12 +1072,10 @@ async function reconcilePendingIntents(input: {
       );
     }
   }
-  // An empty page past the last key wrapped the pass, and a pass that examined its whole tail
-  // reached the end: the next pass starts from the first key again. Otherwise the cursor keeps
-  // the position of the last examined key, even when that intent stays pending.
-  if (tail.length === 0 && cursor !== null) await input.cursorStore.write(null);
-  else if (examinedCount > 0 && examinedCount === tail.length) await input.cursorStore.write(null);
-  else if (lastExaminedKey !== null) await input.cursorStore.write(lastExaminedKey);
+  // A page the deadline cut short keeps its position, so the entries this tick never reached are
+  // revisited. A completed page advances past it, and the last page restarts the pass.
+  if (!completed) return;
+  await input.cursorStore.write(page.nextCursor === '0' ? null : page.nextCursor);
 }
 
 /**
@@ -1219,7 +1278,7 @@ async function runGithubBackfill(input: {
         counts.deferred += 1;
         continue;
       }
-      intent = await claimMigrationIntent({
+      const claimed = await claimMigrationIntent({
         store: input.intentStore,
         environment,
         base: {
@@ -1231,10 +1290,11 @@ async function runGithubBackfill(input: {
           org: null,
         },
       });
-      if (intent === null) {
+      if (claimed.kind === 'deferred') {
         counts.deferred += 1;
         continue;
       }
+      intent = claimed.intent;
       // The intent's key is replayed exactly: a lost response or a crashed tick reuses the
       // audited grant UTS already wrote, so a deferred row never mints a second one.
       const created = await migrateGitForgeGrant({
@@ -1245,15 +1305,14 @@ async function runGithubBackfill(input: {
       });
       if (created.kind === 'subject_revoked') {
         counts.deferred += 1;
-        await input.intentStore.remove(connectionKey, intent.idempotencyKey);
+        await abandonRefusedIntent(input.intentStore, claimed);
         continue;
       }
       if (created.kind !== 'created') {
         counts.failed += 1;
         // A final refusal minted nothing. An ambiguous timeout keeps the intent in flight so the
         // next eligible pass replays the same key instead of revoking a grant it never saw.
-        if (created.kind === 'denied')
-          await input.intentStore.remove(connectionKey, intent.idempotencyKey);
+        if (created.kind === 'denied') await abandonRefusedIntent(input.intentStore, claimed);
         continue;
       }
       mintedGrantId = created.grantId;
@@ -1353,7 +1412,7 @@ async function runGithubBackfill(input: {
       if (outcome === 'retire') {
         counts.deferred += 1;
         mintedGrantId = null;
-        await retireIntentSafely(input.intentStore, intent);
+        await retireIntentSafely(input.intentStore, intent, { minted: true });
         continue;
       }
       counts.enrolled += 1;
@@ -1363,7 +1422,11 @@ async function runGithubBackfill(input: {
       counts.failed += 1;
       logItemError('github', row.id, error);
       if (intent !== null && mintedGrantId !== null) {
-        await retireIntentSafely(input.intentStore, { ...intent, grantId: mintedGrantId });
+        await retireIntentSafely(
+          input.intentStore,
+          { ...intent, grantId: mintedGrantId },
+          { minted: true }
+        );
         mintedGrantId = null;
       }
     }
@@ -1470,7 +1533,7 @@ async function runBitbucketWorkspaceBackfill(input: {
         counts.deferred += 1;
         continue;
       }
-      intent = await claimMigrationIntent({
+      const claimed = await claimMigrationIntent({
         store: input.intentStore,
         environment,
         base: {
@@ -1482,11 +1545,12 @@ async function runBitbucketWorkspaceBackfill(input: {
           org: organizationId,
         },
       });
-      if (intent === null) {
+      if (claimed.kind === 'deferred') {
         counts.deferred += 1;
         continue;
       }
-      const prepared = intent;
+      intent = claimed.intent;
+      const prepared = claimed.intent;
 
       const created = await migrateGitForgeGrant({
         userId: prepared.userId,
@@ -1497,13 +1561,12 @@ async function runBitbucketWorkspaceBackfill(input: {
       });
       if (created.kind === 'subject_revoked') {
         counts.deferred += 1;
-        await input.intentStore.remove(connectionKey, prepared.idempotencyKey);
+        await abandonRefusedIntent(input.intentStore, claimed);
         continue;
       }
       if (created.kind !== 'created') {
         counts.failed += 1;
-        if (created.kind === 'denied')
-          await input.intentStore.remove(connectionKey, prepared.idempotencyKey);
+        if (created.kind === 'denied') await abandonRefusedIntent(input.intentStore, claimed);
         continue;
       }
       mintedGrantId = created.grantId;
@@ -1548,7 +1611,7 @@ async function runBitbucketWorkspaceBackfill(input: {
       if (outcome === 'retire') {
         counts.deferred += 1;
         mintedGrantId = null;
-        await retireIntentSafely(input.intentStore, prepared);
+        await retireIntentSafely(input.intentStore, prepared, { minted: true });
         continue;
       }
       counts.enrolled += 1;
@@ -1558,7 +1621,11 @@ async function runBitbucketWorkspaceBackfill(input: {
       counts.failed += 1;
       logItemError('bitbucket_workspace', row.id, error);
       if (intent !== null && mintedGrantId !== null) {
-        await retireIntentSafely(input.intentStore, { ...intent, grantId: mintedGrantId });
+        await retireIntentSafely(
+          input.intentStore,
+          { ...intent, grantId: mintedGrantId },
+          { minted: true }
+        );
         mintedGrantId = null;
       }
     }
@@ -1690,7 +1757,7 @@ async function runBitbucketCodeReviewBackfill(input: {
       const authorizedAt = new Date(row.configCreatedAt).toISOString();
       const workspaceUuid = row.workspaceUuid;
       const connectionKey = bitbucketCodeReviewConnectionKey(row.configId, row.integrationId);
-      intent = await claimMigrationIntent({
+      const claimed = await claimMigrationIntent({
         store: input.intentStore,
         environment,
         base: {
@@ -1703,11 +1770,12 @@ async function runBitbucketCodeReviewBackfill(input: {
           org: organizationId,
         },
       });
-      if (intent === null) {
+      if (claimed.kind === 'deferred') {
         counts.deferred += 1;
         continue;
       }
-      const prepared = intent;
+      intent = claimed.intent;
+      const prepared = claimed.intent;
 
       const created = await migrateGitForgeGrant({
         userId: prepared.userId,
@@ -1718,13 +1786,12 @@ async function runBitbucketCodeReviewBackfill(input: {
       });
       if (created.kind === 'subject_revoked') {
         counts.deferred += 1;
-        await input.intentStore.remove(connectionKey, prepared.idempotencyKey);
+        await abandonRefusedIntent(input.intentStore, claimed);
         continue;
       }
       if (created.kind !== 'created') {
         counts.failed += 1;
-        if (created.kind === 'denied')
-          await input.intentStore.remove(connectionKey, prepared.idempotencyKey);
+        if (created.kind === 'denied') await abandonRefusedIntent(input.intentStore, claimed);
         continue;
       }
       mintedGrantId = created.grantId;
@@ -1793,7 +1860,7 @@ async function runBitbucketCodeReviewBackfill(input: {
       if (outcome === 'retire') {
         counts.deferred += 1;
         mintedGrantId = null;
-        await retireIntentSafely(input.intentStore, prepared);
+        await retireIntentSafely(input.intentStore, prepared, { minted: true });
         continue;
       }
       counts.enrolled += 1;
@@ -1803,7 +1870,11 @@ async function runBitbucketCodeReviewBackfill(input: {
       counts.failed += 1;
       logItemError('bitbucket_code_review', row.integrationId, error);
       if (intent !== null && mintedGrantId !== null) {
-        await retireIntentSafely(input.intentStore, { ...intent, grantId: mintedGrantId });
+        await retireIntentSafely(
+          input.intentStore,
+          { ...intent, grantId: mintedGrantId },
+          { minted: true }
+        );
         mintedGrantId = null;
       }
     }
@@ -1968,43 +2039,50 @@ async function runGitLabBackfill(input: {
         credentialVersion: credential.credentialVersion,
         allowTombstone: false,
       };
-      intent = await claimMigrationIntent({
-        store: input.intentStore,
-        environment,
-        base: {
-          connectionKey,
-          platform: 'gitlab',
-          resourceId: row.configId,
-          integrationId: row.integrationId,
-          userId: subjectUserId,
-          scopes: [GITLAB_CREDENTIALS_READ_SCOPE],
-          org: organizationId,
-        },
-      });
-      if (intent === null) {
-        counts.deferred += 1;
-        continue;
-      }
-      const prepared = intent;
+      // The intent is claimed only inside `createGrant`, right before the mint: an enrolment that
+      // finds no usable project, or refuses for its own reasons, never writes one.
+      let prepared: GitForgeMigrationIntent | null = null;
+      let claimDeferred = false;
 
       const outcome = await enrollSelectedGitLabProjects(
         owner,
-        prepared.userId,
+        subjectUserId,
         undefined,
         undefined,
         async request => {
+          const claimed = await claimMigrationIntent({
+            store: input.intentStore,
+            environment,
+            base: {
+              connectionKey,
+              platform: 'gitlab',
+              resourceId: row.configId,
+              integrationId: row.integrationId,
+              userId: subjectUserId,
+              scopes: [GITLAB_CREDENTIALS_READ_SCOPE],
+              org: organizationId,
+            },
+          });
+          if (claimed.kind === 'deferred') {
+            claimDeferred = true;
+            return { kind: 'unavailable' };
+          }
+          const claimedIntent = claimed.intent;
+          prepared = claimedIntent;
+          intent = claimedIntent;
           const created = await migrateGitForgeGrant({
-            userId: prepared.userId,
+            userId: claimedIntent.userId,
             scopes: request.scopes,
             authorizedAt,
-            idempotencyKey: prepared.idempotencyKey,
+            idempotencyKey: claimedIntent.idempotencyKey,
             ...(request.org === undefined ? {} : { org: request.org }),
           });
           if (created.kind === 'created') {
             mintedGrantId = created.grantId;
           } else if (created.kind === 'denied' || created.kind === 'subject_revoked') {
-            // A final refusal minted nothing: drop the intent so the row mints cleanly later.
-            await input.intentStore.remove(connectionKey, prepared.idempotencyKey);
+            // A refused replay may have committed before the subject lost its consent: that
+            // grant is retired before the intent can leave.
+            await abandonRefusedIntent(input.intentStore, claimed);
           }
           return created;
         },
@@ -2015,19 +2093,28 @@ async function runGitLabBackfill(input: {
           // Inside the enrolment's short binding transaction: the per-grant lock orders it
           // against this grant's retirement, and the durable `retire` state decides the winner.
           beforeCommitInTx: async (tx, grantId) => {
+            // A commit path the mint never entered holds no intent to bind.
+            if (prepared === null) return false;
             await lockMigrationGrant(tx, grantId);
             return await intentAllowsBind(input.intentStore, prepared);
           },
           onAbandonedGrant: async grantId => {
             mintedGrantId = null;
-            await retireIntentSafely(input.intentStore, { ...prepared, grantId });
+            if (prepared === null) return;
+            await retireIntentSafely(input.intentStore, { ...prepared, grantId }, { minted: true });
           },
         }
       );
+      // A claim the cache could not confirm minted nothing: the row retries on a later tick.
+      if (claimDeferred) {
+        counts.deferred += 1;
+        continue;
+      }
+      const claimedIntent = prepared;
       // The exact transaction outcome decides the counter: never a guess from the signal.
-      if (outcome === 'enrolled') {
+      if (outcome === 'enrolled' && claimedIntent !== null) {
         counts.enrolled += 1;
-        await input.intentStore.remove(connectionKey, prepared.idempotencyKey);
+        await input.intentStore.remove(connectionKey, claimedIntent.idempotencyKey);
       } else if (outcome === 'denied' || outcome === 'unavailable') counts.failed += 1;
       else counts.deferred += 1;
       mintedGrantId = null;
@@ -2035,7 +2122,11 @@ async function runGitLabBackfill(input: {
       counts.failed += 1;
       logItemError('gitlab', row.integrationId, error);
       if (intent !== null && mintedGrantId !== null) {
-        await retireIntentSafely(input.intentStore, { ...intent, grantId: mintedGrantId });
+        await retireIntentSafely(
+          input.intentStore,
+          { ...intent, grantId: mintedGrantId },
+          { minted: true }
+        );
         mintedGrantId = null;
       }
     }

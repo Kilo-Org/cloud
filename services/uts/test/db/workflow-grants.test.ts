@@ -1,6 +1,9 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { AuditEventSchema } from '@kilocode/sts-contracts';
-import { BITBUCKET_CODE_REVIEW_SCOPES } from '@kilocode/uts-contracts';
+import {
+  BITBUCKET_CODE_REVIEW_SCOPES,
+  deriveMigratedGitForgeGrantId,
+} from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
@@ -887,6 +890,54 @@ describe('the audited git-forge migration revocation', () => {
         org: null,
       })
     ).toEqual([]);
+  });
+
+  it('cancels a grant that never existed so a late mint cannot create it', async () => {
+    const accountId = await member();
+    const idempotencyKey = `backfill-${randomUUID()}`;
+    const grantId = await deriveMigratedGitForgeGrantId({
+      environment,
+      accountId,
+      org: ORG,
+      scopes: [GITLAB_SCOPE],
+      idempotencyKey,
+    });
+
+    // The retirement reaches the store before the delayed mint created any row.
+    expect(
+      await grants.revokeMigratedGitForgeGrant({
+        environment,
+        accountId,
+        revokedByWorkload: 'web',
+        idempotencyKey,
+        scopes: [GITLAB_SCOPE],
+        org: ORG,
+      })
+    ).toEqual([]);
+    const tombstones = await owner.query<{ kind: string; subject_id: string }>(
+      `SELECT kind, subject_id FROM uts.revocations
+       WHERE kind = 'workflow_grant' AND subject_id = $1`,
+      [grantId]
+    );
+    expect(tombstones.rows).toEqual([{ kind: 'workflow_grant', subject_id: grantId }]);
+
+    // The mint that arrives late refuses the tombstoned grant and creates no row.
+    expect(
+      await grants.migrateGitForgeGrant({
+        environment,
+        accountId,
+        scopes: [GITLAB_SCOPE],
+        org: ORG,
+        authorizedAt: AUTHORIZED_AT,
+        idempotencyKey,
+        migratedByWorkload: 'web',
+      })
+    ).toEqual({ outcome: 'subject_revoked' });
+    const rows = await owner.query<{ count: number }>(
+      'SELECT count(*)::integer AS count FROM uts.workflow_grants WHERE account_id = $1',
+      [accountId]
+    );
+    expect(rows.rows[0].count).toBe(0);
   });
 
   it('never resurrects a revoked migration grant when its checkpoint key replays', async () => {

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
   classifyAssistantFailure,
   NATIVE_CHATGPT_USAGE_LIMIT_TYPE,
+  variantUnavailableSelection,
 } from '../../../src/shared/assistant-failure.js';
 
 export const nativeErrorSchema = z.object({
@@ -72,12 +73,22 @@ export function nativeTurnError(error: z.infer<typeof nativeErrorSchema>) {
   });
   // V1 lets specific message text override structured errors. Canonicalize only
   // the v2 adapter's stronger signal, keeping BYOK ownership and honest fallback.
+  // The raw-message classification is the one that sees the kernel's variant
+  // text; the structured classification above only reads type, status and name.
+  const rejectedVariant =
+    message.reason === 'variant_unsupported'
+      ? variantUnavailableSelection(error.message)
+      : undefined;
   return {
     name,
     data: {
       ...data,
       message:
         structured.reason === 'unknown' ? error.message : `${byokPrefix}${structured.safeMessage}`,
+      // The rejected pair is separate from the display message so a caller can
+      // clear exactly the selection the runtime refused. The safe message drops
+      // the model and variant names the kernel reported.
+      ...(rejectedVariant === undefined ? {} : { rejectedVariant }),
     },
   };
 }

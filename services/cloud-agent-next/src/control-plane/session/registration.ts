@@ -428,5 +428,8 @@ export function buildControlPlaneSessionRegistration(
     credentials,
     sandboxSelection: { ...sandboxSelection, containment },
     ...(metadata.environment ? { environment: metadata.environment } : {}),
+    // The registration intent is immutable; the effective selection can be
+    // cleared after a variant recovery, and an exact replay must still match.
+    ...(metadata.agent ? { agent: metadata.agent } : {}),
   };
 }

@@ -16,6 +16,16 @@ import type { ControlDiagnosticReporter } from '../../../src/shared/control-diag
 export class UnsupportedOperationError extends Error {}
 
 export type HarnessSession = { sessionId: string; directory: string; signal?: AbortSignal };
+/**
+ * The explicit variant one submit or command applied. `dropped` means the
+ * wrapper omitted it before the native model switch because the runtime model
+ * catalog does not list it.
+ */
+export type HarnessVariantSelection = {
+  model: string;
+  variant: string;
+  dropped: boolean;
+};
 export type HarnessPrompt = HarnessSession & {
   messageId: string;
   prompt?: string;
@@ -120,7 +130,12 @@ export type Harness = {
       };
     }
   ): Promise<boolean>;
-  submit(input: HarnessPrompt): Promise<void>;
+  /**
+   * Resolves to the explicit variant this call applied. `undefined` means the
+   * call carried no explicit variant. The result belongs to this call only, so
+   * sibling chats and failed calls cannot exchange it.
+   */
+  submit(input: HarnessPrompt): Promise<HarnessVariantSelection | undefined>;
   command(
     input: HarnessSession & {
       command: string;
@@ -130,7 +145,7 @@ export type Harness = {
       model?: string;
       variant?: string;
     }
-  ): Promise<void>;
+  ): Promise<HarnessVariantSelection | undefined>;
   compact(
     input: HarnessSession & {
       /** Native message identity for Kilo v2; the Kilo v1 summarize API cannot accept an ID. */

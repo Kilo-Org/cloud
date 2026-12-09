@@ -924,6 +924,21 @@ it.each([
   ).toEqual({ responsibility: owner, reason });
 });
 
+it.each([
+  ['Variant unavailable for kilo/example: instant', { model: 'example', variant: 'instant' }],
+  [
+    'SessionRunnerModel.VariantUnavailableError: Variant unavailable for kilo/nvidia/example:free: instant',
+    { model: 'nvidia/example:free', variant: 'instant' },
+  ],
+  ['Variant unavailable for kilo/example', undefined],
+  ['Variant unavailable for kilo/example:', undefined],
+])('keeps the rejected variant pair from %s', (message, expected) => {
+  const translated = nativeTurnError({ type: 'provider.no-route', message });
+  expect(classifyAssistantFailure(translated).reason).toBe('variant_unsupported');
+  if (expected === undefined) expect(translated.data).not.toHaveProperty('rejectedVariant');
+  else expect(translated.data).toMatchObject({ rejectedVariant: expected });
+});
+
 it('restricts step starts to their message and emits each pending permission once', async () => {
   const directory = '/workspace';
   const sessionID = 'ses_local';

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import {
   CONTROL_PLANE_REVIEW_PUBLICATION_RESULT_EVENT,
+  CONTROL_PLANE_VARIANT_RECOVERY_EVENT,
   type ControlPlanePromptPayload,
   type ControlPlaneRouteSpec,
   type ControlPlaneWrapperFrame,
@@ -8,7 +9,7 @@ import {
 import { CONTROL_PLANE_TIMERS } from '../../../src/shared/control-plane-timers.js';
 import { DrainSessionError, type WrapperKiloClient } from '../kilo-api.js';
 import { DEFAULT_CONDENSE_TIMEOUT_MS } from '../condense-on-complete.js';
-import type { Harness } from './harness.js';
+import type { Harness, HarnessVariantSelection } from './harness.js';
 import { createKiloHarness } from './kilo-harness.js';
 import { kilo2MessageSchema } from './kilo2-api.js';
 import { kilo2MessageActivity } from './kilo2-message-activity.js';
@@ -105,6 +106,7 @@ function createFakeClient(
   const questionRejections: RejectCall[] = [];
   const permissionAnswers: PermissionCall[] = [];
   const drains: DrainCall[] = [];
+  let variantSelection: HarnessVariantSelection | undefined;
   let promptImpl: (opts: PromptCall) => Promise<void> = async () => undefined;
   let commandImpl: (opts: CommandCall) => Promise<unknown> = async () => ({});
   let summaryImpl: (opts: SummaryCall) => Promise<boolean> = async () => true;
@@ -172,15 +174,28 @@ function createFakeClient(
     probeMessagePart: (...args: Parameters<NonNullable<WrapperKiloClient['probeMessagePart']>>) =>
       probeImpl?.(...args) ?? Promise.resolve(null),
   } as unknown as WrapperKiloClient;
+  const base = createKiloHarness({
+    client,
+    server: { url: 'http://127.0.0.1:1' },
+    directory: DIRECTORY,
+  });
   return {
     client: {
-      ...createKiloHarness({
-        client,
-        server: { url: 'http://127.0.0.1:1' },
-        directory: DIRECTORY,
-      }),
+      ...base,
       // The native v2 capability is explicit; the real v1 adapter never exposes it.
       ...(nativeDrain ? { drainSession: client.drainSession } : {}),
+      async submit(input: Parameters<Harness['submit']>[0]) {
+        await base.submit(input);
+        const selection = variantSelection;
+        variantSelection = undefined;
+        return selection;
+      },
+      async command(input: Parameters<Harness['command']>[0]) {
+        await base.command(input);
+        const selection = variantSelection;
+        variantSelection = undefined;
+        return selection;
+      },
     },
     prompts,
     summaries,
@@ -190,6 +205,14 @@ function createFakeClient(
     questionRejections,
     permissionAnswers,
     drains,
+    setVariantFallback: (
+      selection:
+        | (Pick<HarnessVariantSelection, 'model' | 'variant'> &
+            Partial<Omit<HarnessVariantSelection, 'model' | 'variant'>>)
+        | undefined
+    ) => {
+      variantSelection = selection === undefined ? undefined : { dropped: true, ...selection };
+    },
     setPermissionImpl: (impl: () => Promise<boolean>) => {
       permissionImpl = impl;
     },
@@ -6415,5 +6438,181 @@ describe('native feed gaps', () => {
     h.setState(KILO_SESSION, executionState(1));
     h.manager.refreshActivity(DIRECTORY);
     expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'failed', reason: 'no_outcome' }]);
+  });
+});
+
+describe('turn manager variant recovery', () => {
+  const variantPayload = (messageId: string): ControlPlanePromptPayload => ({
+    ...promptPayload(messageId),
+    agent: { mode: 'code', model: 'test/model', variant: 'instant' },
+  });
+  const variantRecoveryFrames = (frames: ControlPlaneWrapperFrame[]) =>
+    eventFrames(frames).filter(event => event.type === CONTROL_PLANE_VARIANT_RECOVERY_EVENT);
+
+  it('reports a pre-flight fallback once and keeps every original message id', async () => {
+    const h = createHarness({ nativeDrain: false });
+    const spec = routeSpec();
+    h.registerRoute(spec);
+    const client = h.client(spec);
+
+    client.setVariantFallback({ model: 'test/model', variant: 'instant' });
+    h.manager.submit(SESSION_ID, variantPayload('m1'));
+    await settle();
+    client.setVariantFallback({ model: 'test/model', variant: 'instant' });
+    h.manager.submit(SESSION_ID, variantPayload('m2'));
+    await settle();
+
+    expect(variantRecoveryFrames(h.frames)).toEqual([
+      {
+        type: CONTROL_PLANE_VARIANT_RECOVERY_EVENT,
+        properties: {
+          model: 'test/model',
+          variant: 'instant',
+          outcome: 'preflight_dropped',
+        },
+      },
+    ]);
+    expect(client.prompts.map(prompt => prompt.messageId)).toEqual(['m1', 'm2']);
+    expect(client.prompts.filter(prompt => prompt.messageId === 'm1')).toHaveLength(1);
+    expect(outcomeFrames(h.frames)).toEqual([]);
+
+    h.manager.observeKiloEvent(kiloEvent('session.idle', { sessionID: KILO_SESSION }));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed', lastMessageId: 'm2' }]);
+  });
+
+  it('clears a rejected variant through the session DO and keeps the failure', async () => {
+    const h = createHarness({ nativeDrain: false });
+    const spec = routeSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, variantPayload('m1'));
+    await settle();
+
+    h.manager.observeKiloEvent(
+      kiloEvent('session.turn.close', {
+        sessionID: KILO_SESSION,
+        reason: 'error',
+        error: {
+          name: 'UnknownError',
+          data: {
+            message: 'The selected model does not support the selected variant',
+            rejectedVariant: { model: 'test/model', variant: 'instant' },
+          },
+        },
+      })
+    );
+    await settle();
+
+    expect(variantRecoveryFrames(h.frames)).toEqual([
+      {
+        type: CONTROL_PLANE_VARIANT_RECOVERY_EVENT,
+        properties: {
+          model: 'test/model',
+          variant: 'instant',
+          outcome: 'rejected_cleared',
+        },
+      },
+    ]);
+    expect(outcomeFrames(h.frames)).toMatchObject([
+      { status: 'failed', assistantReason: 'variant_unsupported', lastMessageId: 'm1' },
+    ]);
+    // No retry: the runtime has no resume route, so the prompt is admitted once.
+    expect(h.client(spec).prompts).toHaveLength(1);
+  });
+
+  it('clears the pair named by the rejection, not a queued follow-up selection', async () => {
+    const h = createHarness({ nativeDrain: false });
+    const spec = routeSpec();
+    h.registerRoute(spec);
+    h.client(spec).setVariantFallback({ model: 'test/model', variant: 'instant', dropped: false });
+    h.manager.submit(SESSION_ID, variantPayload('m1'));
+    await settle();
+    h.client(spec).setVariantFallback({ model: 'test/model', variant: 'newer', dropped: false });
+    h.manager.submit(SESSION_ID, {
+      ...promptPayload('m2'),
+      agent: { mode: 'code', model: 'test/model', variant: 'newer' },
+    });
+    await settle();
+
+    h.manager.observeKiloEvent(
+      kiloEvent('session.turn.close', {
+        sessionID: KILO_SESSION,
+        reason: 'error',
+        error: {
+          name: 'UnknownError',
+          data: {
+            message: 'The selected model does not support the selected variant',
+            rejectedVariant: { model: 'test/model', variant: 'instant' },
+          },
+        },
+      })
+    );
+    await settle();
+
+    expect(variantRecoveryFrames(h.frames)).toEqual([
+      {
+        type: CONTROL_PLANE_VARIANT_RECOVERY_EVENT,
+        properties: {
+          model: 'test/model',
+          variant: 'instant',
+          outcome: 'rejected_cleared',
+        },
+      },
+    ]);
+    expect(outcomeFrames(h.frames)).toMatchObject([
+      { status: 'failed', assistantReason: 'variant_unsupported' },
+    ]);
+  });
+
+  it('keeps the failure without clearing when the rejection names no pair', async () => {
+    const h = createHarness({ nativeDrain: false });
+    const spec = routeSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, variantPayload('m1'));
+    await settle();
+
+    h.manager.observeKiloEvent(
+      kiloEvent('session.turn.close', {
+        sessionID: KILO_SESSION,
+        reason: 'error',
+        error: {
+          name: 'UnknownError',
+          data: { message: 'The selected model does not support the selected variant' },
+        },
+      })
+    );
+    await settle();
+
+    expect(variantRecoveryFrames(h.frames)).toEqual([]);
+    expect(outcomeFrames(h.frames)).toMatchObject([
+      { status: 'failed', assistantReason: 'variant_unsupported', lastMessageId: 'm1' },
+    ]);
+  });
+
+  it('does not clear the stored selection for an unrelated failure', async () => {
+    const h = createHarness({ nativeDrain: false });
+    const spec = routeSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, variantPayload('m1'));
+    await settle();
+
+    h.manager.observeKiloEvent(
+      kiloEvent('session.turn.close', {
+        sessionID: KILO_SESSION,
+        reason: 'error',
+        error: {
+          name: 'APIError',
+          data: { message: 'Rate limit reached', statusCode: 429 },
+        },
+      })
+    );
+    await settle();
+
+    expect(variantRecoveryFrames(h.frames)).toEqual([]);
+    expect(outcomeFrames(h.frames)).toMatchObject([
+      { status: 'failed', assistantReason: 'rate_limited', lastMessageId: 'm1' },
+    ]);
   });
 });

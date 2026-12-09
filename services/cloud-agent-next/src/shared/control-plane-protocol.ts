@@ -97,6 +97,19 @@ export type GitLabReviewRecoveryWarning = z.infer<typeof gitLabReviewRecoveryWar
 export const CONTROL_PLANE_REVIEW_PUBLICATION_RESULT_EVENT = 'review_publication_result';
 
 /**
+ * Event name the wrapper uses inside `session.events` when the selected model
+ * variant is unavailable. `preflight_dropped` means the wrapper omitted the
+ * variant before the native model switch; `rejected_cleared` means the runtime
+ * rejected it after admission. The Session DO clears the persisted pair only
+ * when it still matches and resumes no work, so a failed turn keeps its failure.
+ */
+export const CONTROL_PLANE_VARIANT_RECOVERY_EVENT = 'variant_recovery';
+
+/** Outcomes the wrapper reports for one variant recovery decision. */
+export const VARIANT_RECOVERY_OUTCOMES = ['preflight_dropped', 'rejected_cleared'] as const;
+export type VariantRecoveryOutcome = (typeof VARIANT_RECOVERY_OUTCOMES)[number];
+
+/**
  * Countable publish signal of a GitHub code review. `verified` means the publish
  * tool confirmed the summary, `error` means it returned one of its terminal
  * codes, and `absent` means neither was observed.

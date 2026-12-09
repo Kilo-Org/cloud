@@ -22,7 +22,9 @@ afterEach(async () => {
   await Promise.all(startedServers.splice(0).map(server => server.stop(true)));
 });
 
-function startStub(handle: (request: Request, url: URL, requests: RecordedRequest[]) => Response) {
+function startStub(
+  handle: (request: Request, url: URL, requests: RecordedRequest[]) => Response | Promise<Response>
+) {
   const requests: RecordedRequest[] = [];
   const server = Bun.serve({
     port: 0,
@@ -174,6 +176,275 @@ describe('Kilo v2 model lookup before native model calls', () => {
     await rejects(harness.submit({ ...input, signal: controller.signal }), /Stopped/);
     expect(requests.filter(request => request.pathname === '/api/model')).toHaveLength(1);
     expect(requests.some(request => request.pathname.endsWith('/prompt'))).toBe(false);
+  });
+});
+
+describe('Kilo v2 variant pre-flight', () => {
+  const input = {
+    sessionId: `ses_${'d'.repeat(26)}`,
+    directory,
+    messageId: `msg_${'e'.repeat(26)}`,
+    model: 'test-model',
+    prompt: 'hello',
+  };
+  const modelPath = `/api/session/${input.sessionId}/model`;
+  const promptPath = `/api/session/${input.sessionId}/prompt`;
+
+  function modelRequest(requests: RecordedRequest[]) {
+    return requests.find(request => request.pathname === modelPath);
+  }
+
+  function catalogStub(catalog: unknown, onRead?: () => void) {
+    return startStub((_request, url) => {
+      if (url.pathname !== '/api/model') return new Response(null, { status: 204 });
+      onRead?.();
+      return Response.json({ data: catalog });
+    });
+  }
+
+  it('drops a variant the ready catalog excludes and admits one prompt', async () => {
+    let reads = 0;
+    const { url, requests } = catalogStub(
+      [{ providerID: 'kilo', id: 'test-model', variants: [{ id: 'supported' }] }],
+      () => {
+        reads += 1;
+      }
+    );
+    const harness = createHarness(url, async () => undefined);
+
+    const fallback = await harness.submit({ ...input, variant: 'unsupported' });
+
+    expect(modelRequest(requests)?.body).toEqual({
+      model: { providerID: 'kilo', id: 'test-model' },
+    });
+    expect(requests.filter(request => request.pathname === promptPath)).toHaveLength(1);
+    expect(requests.find(request => request.pathname === promptPath)?.body).toMatchObject({
+      id: input.messageId,
+    });
+    // The readiness read is reused for the check; the turn adds no second read.
+    expect(reads).toBe(1);
+    // The result belongs to this call; a later call gets its own result.
+    const dropped = { model: 'test-model', variant: 'unsupported', dropped: true };
+    expect(fallback).toEqual(dropped);
+    expect(
+      await harness.submit({
+        ...input,
+        messageId: `msg_${'l'.repeat(26)}`,
+        variant: 'unsupported',
+      })
+    ).toEqual(dropped);
+  });
+
+  it('keeps a variant the ready catalog lists', async () => {
+    const { url, requests } = catalogStub([
+      { providerID: 'kilo', id: 'test-model', variants: [{ id: 'instant' }] },
+    ]);
+    const harness = createHarness(url, async () => undefined);
+
+    const fallback = await harness.submit({ ...input, variant: 'instant' });
+
+    expect(modelRequest(requests)?.body).toEqual({
+      model: { providerID: 'kilo', id: 'test-model', variant: 'instant' },
+    });
+    expect(fallback).toEqual({ model: 'test-model', variant: 'instant', dropped: false });
+  });
+
+  it('keeps a catalog-listed private-looking variant for dispatch', async () => {
+    const identifier = 'user-1-example.com';
+    const { url, requests } = catalogStub([
+      { providerID: 'kilo', id: 'test-model', variants: [{ id: identifier }] },
+    ]);
+    const harness = createHarness(url, async () => undefined);
+
+    const selection = await harness.submit({ ...input, variant: identifier });
+
+    expect(modelRequest(requests)?.body).toEqual({
+      model: { providerID: 'kilo', id: 'test-model', variant: identifier },
+    });
+    expect(selection).toEqual({ model: 'test-model', variant: identifier, dropped: false });
+  });
+
+  it.each([
+    ['no Kilo entry', [{ providerID: 'other', id: 'test-model', variants: [{ id: 'other' }] }]],
+    ['no variant list', [{ providerID: 'kilo', id: 'test-model' }]],
+  ])('keeps the selection on an inconclusive catalog (%s)', async (_label, catalog) => {
+    const { url, requests } = catalogStub(catalog);
+    const harness = createHarness(url, async () => undefined);
+
+    const fallback = await harness.submit({ ...input, variant: 'unsupported' });
+
+    expect(modelRequest(requests)?.body).toEqual({
+      model: { providerID: 'kilo', id: 'test-model', variant: 'unsupported' },
+    });
+    expect(fallback).toEqual({
+      model: 'test-model',
+      variant: 'unsupported',
+      dropped: false,
+    });
+    expect(requests.filter(request => request.pathname === promptPath)).toHaveLength(1);
+  });
+
+  it('keeps the selection when the warm-turn lookup fails', async () => {
+    let failReads = false;
+    let reads = 0;
+    const { url, requests } = startStub((_request, url) => {
+      if (url.pathname !== '/api/model') return new Response(null, { status: 204 });
+      reads += 1;
+      return failReads
+        ? new Response(null, { status: 503 })
+        : Response.json({
+            data: [{ providerID: 'kilo', id: 'test-model', variants: [{ id: 'supported' }] }],
+          });
+    });
+    const harness = createHarness(url, async () => undefined);
+
+    await harness.submit({ ...input, messageId: `msg_${'f'.repeat(26)}` });
+    failReads = true;
+    const fallback = await harness.submit({
+      ...input,
+      messageId: `msg_${'g'.repeat(26)}`,
+      variant: 'unsupported',
+    });
+
+    expect(reads).toBe(2);
+    const modelCalls = requests.filter(request => request.pathname === modelPath);
+    expect(modelCalls.at(-1)?.body).toEqual({
+      model: { providerID: 'kilo', id: 'test-model', variant: 'unsupported' },
+    });
+    expect(fallback).toEqual({
+      model: 'test-model',
+      variant: 'unsupported',
+      dropped: false,
+    });
+    expect(requests.filter(request => request.pathname === promptPath)).toHaveLength(2);
+  });
+
+  it('does not read the catalog on a warm turn without a variant', async () => {
+    let reads = 0;
+    const { url } = catalogStub(
+      [{ providerID: 'kilo', id: 'test-model', variants: [{ id: 'supported' }] }],
+      () => {
+        reads += 1;
+      }
+    );
+    const harness = createHarness(url, async () => undefined);
+
+    await harness.submit({ ...input, messageId: `msg_${'h'.repeat(26)}` });
+    await harness.submit({ ...input, messageId: `msg_${'i'.repeat(26)}` });
+
+    expect(reads).toBe(1);
+  });
+
+  it('honors cancellation during the warm-turn lookup', async () => {
+    const controller = new AbortController();
+    const warmRead = Promise.withResolvers<Response>();
+    let reads = 0;
+    const { url, requests } = startStub((_request, url) => {
+      if (url.pathname !== '/api/model') return new Response(null, { status: 204 });
+      reads += 1;
+      if (reads === 1)
+        return Response.json({
+          data: [{ providerID: 'kilo', id: 'test-model', variants: [{ id: 'supported' }] }],
+        });
+      controller.signal.addEventListener('abort', () => warmRead.resolve(new Response(null)), {
+        once: true,
+      });
+      return warmRead.promise;
+    });
+    const harness = createHarness(url, async () => undefined);
+
+    await harness.submit({ ...input, messageId: `msg_${'j'.repeat(26)}` });
+    const pending = harness.submit({
+      ...input,
+      messageId: `msg_${'k'.repeat(26)}`,
+      variant: 'unsupported',
+      signal: controller.signal,
+    });
+    controller.abort(new Error('Stopped'));
+
+    await rejects(pending, /Stopped/);
+    expect(requests.filter(request => request.pathname === promptPath)).toHaveLength(1);
+  });
+
+  it('does not hand a failed submission’s fallback to the next call', async () => {
+    let failPrompt = false;
+    const { url, requests } = startStub((_request, url) => {
+      if (url.pathname === '/api/model')
+        return Response.json({
+          data: [{ providerID: 'kilo', id: 'test-model', variants: [{ id: 'supported' }] }],
+        });
+      if (url.pathname === promptPath && failPrompt) return new Response(null, { status: 503 });
+      return new Response(null, { status: 204 });
+    });
+    const harness = createHarness(url, async () => undefined);
+
+    await harness.submit({ ...input, messageId: `msg_${'m'.repeat(26)}` });
+    failPrompt = true;
+    await rejects(
+      harness.submit({ ...input, messageId: `msg_${'n'.repeat(26)}`, variant: 'unsupported' }),
+      /HTTP 503/
+    );
+    failPrompt = false;
+
+    expect(await harness.submit({ ...input, messageId: `msg_${'o'.repeat(26)}` })).toBeUndefined();
+    expect(requests.filter(request => request.pathname === promptPath)).toHaveLength(3);
+  });
+
+  it('does not cancel a sibling chat when one warm lookup is aborted', async () => {
+    const stopped = new AbortController();
+    const pendingReads: Array<(response: Response) => void> = [];
+    const bothReadsStarted = Promise.withResolvers<void>();
+    let blockReads = false;
+    let reads = 0;
+    const { url } = startStub((_request, url) => {
+      if (url.pathname !== '/api/model') return new Response(null, { status: 204 });
+      reads += 1;
+      if (!blockReads)
+        return Response.json({
+          data: [{ providerID: 'kilo', id: 'test-model', variants: [{ id: 'supported' }] }],
+        });
+      const response = new Promise<Response>(resolve => {
+        pendingReads.push(resolve);
+        if (pendingReads.length === 2) bothReadsStarted.resolve();
+      });
+      return response;
+    });
+    const harness = createHarness(url, async () => undefined);
+
+    await harness.submit({ ...input, messageId: `msg_${'p'.repeat(26)}` });
+    blockReads = true;
+    const aborted = harness.submit({
+      ...input,
+      sessionId: `ses_${'q'.repeat(26)}`,
+      messageId: `msg_${'r'.repeat(26)}`,
+      variant: 'unsupported',
+      signal: stopped.signal,
+    });
+    const sibling = harness.submit({
+      ...input,
+      sessionId: `ses_${'s'.repeat(26)}`,
+      messageId: `msg_${'t'.repeat(26)}`,
+      variant: 'unsupported',
+    });
+    await bothReadsStarted.promise;
+
+    stopped.abort(new Error('Stopped'));
+    // The aborted chat's read answers with a failure; the sibling's own read
+    // still completes and reports its fallback.
+    pendingReads[0]!(new Response(null, { status: 503 }));
+    pendingReads[1]!(
+      Response.json({
+        data: [{ providerID: 'kilo', id: 'test-model', variants: [{ id: 'supported' }] }],
+      })
+    );
+
+    await rejects(aborted, /Stopped/);
+    expect(await sibling).toEqual({
+      model: 'test-model',
+      variant: 'unsupported',
+      dropped: true,
+    });
+    expect(reads).toBe(3);
   });
 });
 
@@ -399,12 +670,12 @@ describe('Kilo v2 harness compaction', () => {
         status === 409 ? 'replayed' : 'executed'
       );
       expect(requests.map(request => [request.method, request.pathname, request.body])).toEqual([
+        ['GET', '/api/model', undefined],
         [
           'POST',
           `/api/session/${sessionId}/model`,
           { model: { providerID: 'kilo', id: input.model } },
         ],
-        ['GET', '/api/model', undefined],
         [
           'PUT',
           `/api/experimental/session/${sessionId}/instructions/entries/cloud-agent-context`,

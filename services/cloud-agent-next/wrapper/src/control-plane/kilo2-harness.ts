@@ -5,7 +5,7 @@ import { createMessageId } from '../../../src/shared/message-id.js';
 import { fetchKiloServer, type KiloServer } from '../kilo-server-auth.js';
 import { DrainSessionError, isKiloServerUnreachableError } from '../kilo-api.js';
 import { logToFile } from '../utils.js';
-import type { Harness, HarnessSession } from './harness.js';
+import type { Harness, HarnessSession, HarnessVariantSelection } from './harness.js';
 import { readSessionSnapshot } from './session-snapshot.js';
 import { createKilo2Api, Kilo2HttpError, kilo2FormSchema, kilo2SessionPath } from './kilo2-api.js';
 import { createKilo2Reads, kilo2LocationQuery as locationQuery } from './kilo2-reads.js';
@@ -20,7 +20,20 @@ const MCP_SERVER_NAME = 'kilo-cloud-agent';
 const MODEL_NOT_FOUND_RETRY_DELAYS_MS = [
   1_000, 2_000, 2_000, 2_000, 2_000, 3_000, 3_000, 3_000, 3_000, 3_000, 3_000, 3_000,
 ];
-const modelCatalogSchema = z.array(z.object({ id: z.string(), providerID: z.string() }));
+/** A warm-turn variant lookup must never delay a prompt; an unanswered read is inconclusive. */
+const VARIANT_CATALOG_TIMEOUT_MS = 2_000;
+const modelCatalogSchema = z.array(
+  z.object({
+    id: z.string(),
+    providerID: z.string(),
+    // A catalog without a usable variant list is inconclusive, never an omission.
+    variants: z
+      .array(z.object({ id: z.string() }).passthrough())
+      .optional()
+      .catch(undefined),
+  })
+);
+type ModelCatalogEntry = z.infer<typeof modelCatalogSchema>[number];
 const mcpServerSchema = z.object({
   name: z.string(),
   status: z.object({ status: z.string() }),
@@ -48,13 +61,48 @@ export function createKilo2Harness(options: {
   const wakeupEntry = (sessionId: string) =>
     `/api/experimental/session/${encodeURIComponent(sessionId)}/instructions/entries/cloud-wakeup`;
   // A harness lives for one runtime. After a location's catalog matched or its
-  // retries ran out, its plugins have started; later turns skip the lookup.
+  // retries ran out, its plugins have started; later turns skip the readiness
+  // lookup. The same readiness read is the variant check's source on a cold start.
   const startedModelLocations = new Set<string>();
-  // The catalog can be incomplete while location plugins start. Retry the
-  // lookup, not the native call, which Kilo accepts before reporting a missing model.
-  async function waitForModel(input: HarnessSession, model: string): Promise<void> {
-    if (startedModelLocations.has(input.directory)) return;
-    const path = `/api/model?${locationQuery(input.directory)}`;
+  const modelCatalogPath = (directory: string) => `/api/model?${locationQuery(directory)}`;
+  const explicitVariant = (variant: string | undefined): variant is string =>
+    variant !== undefined && variant !== '' && variant !== 'default';
+  // The warm-turn lookup is one short best-effort read. A failure or timeout is
+  // inconclusive: the caller keeps the selection the user asked for. The read
+  // belongs to one turn, so one chat's Stop cannot abort a sibling's lookup.
+  async function readWarmVariantCatalog(
+    input: HarnessSession
+  ): Promise<ModelCatalogEntry[] | undefined> {
+    try {
+      const timeout = AbortSignal.timeout(VARIANT_CATALOG_TIMEOUT_MS);
+      const signal =
+        input.signal === undefined ? timeout : AbortSignal.any([input.signal, timeout]);
+      return modelCatalogSchema.parse(
+        await api.data(modelCatalogPath(input.directory), { signal })
+      );
+    } catch {
+      // The turn's own cancellation is not a catalog result.
+      input.signal?.throwIfAborted();
+      return undefined;
+    }
+  }
+  /**
+   * The catalog a variant decision may trust. A cold start runs the readiness
+   * lookup, which also seeds the first check. A warm turn reads once, and only
+   * when the turn carries an explicit non-default variant; an inconclusive read
+   * returns undefined so the selection stays unchanged.
+   */
+  async function readyVariantCatalog(
+    input: HarnessSession & { variant?: string },
+    model: string
+  ): Promise<ModelCatalogEntry[] | undefined> {
+    if (startedModelLocations.has(input.directory)) {
+      if (!explicitVariant(input.variant)) return undefined;
+      return await readWarmVariantCatalog(input);
+    }
+    // The catalog can be incomplete while location plugins start. Retry the
+    // lookup, not the native call, which Kilo accepts before reporting a missing model.
+    const path = modelCatalogPath(input.directory);
     for (let attempt = 0; ; attempt++) {
       input.signal?.throwIfAborted();
       const catalog = modelCatalogSchema.parse(await api.data(path, { signal: input.signal }));
@@ -65,7 +113,7 @@ export function createKilo2Harness(options: {
         catalog.some(entry => entry.providerID === 'kilo' && entry.id === model)
       ) {
         startedModelLocations.add(input.directory);
-        return;
+        return catalog;
       }
       options.log?.(
         `kilo2 model_not_found sessionId=${input.sessionId} attempt=${attempt + 1} retryInMs=${delay}`
@@ -75,7 +123,7 @@ export function createKilo2Harness(options: {
   }
   async function select(
     input: HarnessSession & { agent?: string; model?: string; variant?: string }
-  ) {
+  ): Promise<HarnessVariantSelection | undefined> {
     await options.lifecycle.waitForInterrupt(input.sessionId, input.signal);
     if (input.agent)
       await post(
@@ -83,7 +131,12 @@ export function createKilo2Harness(options: {
         { agent: input.agent },
         input.signal
       );
-    if (input.model) {
+    if (!input.model) return undefined;
+    // The readiness read precedes the model switch, so a dropped variant is
+    // never applied to the native session and the prompt is admitted once. A
+    // warm turn reads the catalog only for an explicit variant.
+    const catalog = await readyVariantCatalog(input, input.model);
+    if (!explicitVariant(input.variant)) {
       await post(
         `${kilo2SessionPath(input.sessionId)}/model`,
         {
@@ -95,8 +148,26 @@ export function createKilo2Harness(options: {
         },
         input.signal
       );
-      await waitForModel(input, input.model);
+      return undefined;
     }
+    const entry = catalog?.find(item => item.providerID === 'kilo' && item.id === input.model);
+    // Omit the variant only when the ready catalog lists the exact Kilo model
+    // with a usable variant list that excludes it. A missing catalog, model or
+    // list keeps the requested selection unchanged.
+    const dropped =
+      entry?.variants !== undefined && !entry.variants.some(item => item.id === input.variant);
+    await post(
+      `${kilo2SessionPath(input.sessionId)}/model`,
+      {
+        model: {
+          providerID: 'kilo',
+          id: input.model,
+          ...(dropped ? {} : { variant: input.variant }),
+        },
+      },
+      input.signal
+    );
+    return { model: input.model, variant: input.variant, dropped };
   }
   async function interrupt(input: HarnessSession) {
     const signal = input.signal ?? AbortSignal.timeout(10_000);
@@ -233,7 +304,7 @@ export function createKilo2Harness(options: {
       return true;
     },
     async submit(input) {
-      await select(input);
+      const variantSelection = await select(input);
       await options.lifecycle.waitForInterrupt(input.sessionId, input.signal);
       await replaceCloudAgentContext(input, input.context);
       if (input.wakeup) {
@@ -261,9 +332,10 @@ export function createKilo2Harness(options: {
         },
         input.signal
       );
+      return variantSelection;
     },
     async command(input) {
-      await select(input);
+      const variantSelection = await select(input);
       await options.lifecycle.waitForInterrupt(input.sessionId, input.signal);
       await replaceCloudAgentContext(input);
       // The native command API has no message id; the command creates its own user message.
@@ -272,6 +344,7 @@ export function createKilo2Harness(options: {
         { name: input.command, text: input.args ?? '' },
         input.signal
       );
+      return variantSelection;
     },
     compact,
     async condense(input) {

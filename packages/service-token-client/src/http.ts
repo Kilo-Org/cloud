@@ -245,11 +245,17 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Serv
       // tokens for instead of serving tokens a rejected identity minted.
       try {
         const second = await mintWith(request, deadline);
+        if (second.result.status === 'unavailable') {
+          // A valid 503 on the retry is still downstream of an explicit identity_rejected:
+          // returning it as an ordinary outage would keep serving held tokens.
+          throw new PendingIdentityDenialError(second.result.retryAfterSeconds);
+        }
         if (second.result.status === 'identity_rejected') {
           await invalidatedBefore(identity, second.token, deadline);
         }
         return { result: second.result, httpStatus: second.httpStatus };
-      } catch {
+      } catch (cause) {
+        if (cause instanceof PendingIdentityDenialError) throw cause;
         throw new PendingIdentityDenialError();
       }
     },

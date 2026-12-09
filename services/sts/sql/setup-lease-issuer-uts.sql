@@ -72,6 +72,65 @@ BEGIN
       RAISE EXCEPTION 'log_min_duration_sample=% cannot be disabled', v;
     END;
   END IF;
+  v := pg_catalog.current_setting('log_parameter_max_length_on_error');
+  IF v <> '0' THEN
+    BEGIN
+      EXECUTE 'SET LOCAL log_parameter_max_length_on_error = 0';
+    EXCEPTION WHEN insufficient_privilege THEN
+      RAISE EXCEPTION 'log_parameter_max_length_on_error=% cannot be disabled', v;
+    END;
+  END IF;
+  -- pg_stat_statements can record utility statement text, including the password-bearing
+  -- CREATE/ALTER ROLE below. Nothing is tracked while `track = none`.
+  -- `top` (the stock default) records only top-level statements, so the nested CREATE ROLE /
+  -- ALTER ROLE inside the DO block below is not tracked. Only `all` with utility tracking on
+  -- captures it.
+  IF pg_catalog.current_setting('pg_stat_statements.track', true) = 'all'
+    AND COALESCE(pg_catalog.current_setting('pg_stat_statements.track_utility', true), 'off') = 'on'
+  THEN
+    BEGIN
+      EXECUTE 'SET LOCAL pg_stat_statements.track = none';
+    EXCEPTION WHEN insufficient_privilege THEN
+      RAISE EXCEPTION 'pg_stat_statements.track=all cannot be disabled';
+    END;
+  END IF;
+  IF pg_catalog.current_setting('debug_print_parse') <> 'off' THEN
+    BEGIN
+      EXECUTE 'SET LOCAL debug_print_parse = off';
+    EXCEPTION WHEN insufficient_privilege THEN
+      RAISE EXCEPTION 'debug_print_parse=% cannot be disabled',
+        pg_catalog.current_setting('debug_print_parse');
+    END;
+  END IF;
+  IF pg_catalog.current_setting('debug_print_rewritten') <> 'off' THEN
+    BEGIN
+      EXECUTE 'SET LOCAL debug_print_rewritten = off';
+    EXCEPTION WHEN insufficient_privilege THEN
+      RAISE EXCEPTION 'debug_print_rewritten=% cannot be disabled',
+        pg_catalog.current_setting('debug_print_rewritten');
+    END;
+  END IF;
+  IF pg_catalog.current_setting('debug_print_plan') <> 'off' THEN
+    BEGIN
+      EXECUTE 'SET LOCAL debug_print_plan = off';
+    EXCEPTION WHEN insufficient_privilege THEN
+      RAISE EXCEPTION 'debug_print_plan=% cannot be disabled',
+        pg_catalog.current_setting('debug_print_plan');
+    END;
+  END IF;
+  -- auto_explain only logs when its threshold permits it and its sample rate is non-zero;
+  -- verbosity does not matter at log_min_duration = -1, so leave it untouched.
+  IF pg_catalog.current_setting('auto_explain.log_min_duration', true) IS NOT NULL
+    AND pg_catalog.current_setting('auto_explain.log_min_duration') <> '-1'
+    AND COALESCE(pg_catalog.current_setting('auto_explain.sample_rate', true), '1')::numeric > 0
+  THEN
+    BEGIN
+      EXECUTE 'SET LOCAL auto_explain.log_min_duration = -1';
+    EXCEPTION WHEN insufficient_privilege THEN
+      RAISE EXCEPTION 'auto_explain.log_min_duration=% cannot be disabled',
+        pg_catalog.current_setting('auto_explain.log_min_duration');
+    END;
+  END IF;
   IF pg_catalog.current_setting('pgaudit.log', true) IS NOT NULL
     AND pg_catalog.current_setting('pgaudit.log') <> 'none' THEN
     BEGIN
@@ -100,6 +159,34 @@ BEGIN
     AND pg_catalog.current_setting('log_statement_sample_rate') <> '0' THEN
     RAISE EXCEPTION 'sampled duration logging is enabled (log_min_duration_sample=%)',
       pg_catalog.current_setting('log_min_duration_sample');
+  END IF;
+  IF pg_catalog.current_setting('log_parameter_max_length_on_error') <> '0' THEN
+    RAISE EXCEPTION 'error parameter logging is enabled (log_parameter_max_length_on_error=%)',
+      pg_catalog.current_setting('log_parameter_max_length_on_error');
+  END IF;
+  IF pg_catalog.current_setting('pg_stat_statements.track', true) = 'all'
+    AND COALESCE(pg_catalog.current_setting('pg_stat_statements.track_utility', true), 'off') = 'on'
+  THEN
+    RAISE EXCEPTION 'pg_stat_statements tracks nested utility statements (track=all, track_utility=on)';
+  END IF;
+  IF pg_catalog.current_setting('debug_print_parse') <> 'off' THEN
+    RAISE EXCEPTION 'utility parse trees are logged (debug_print_parse=%)',
+      pg_catalog.current_setting('debug_print_parse');
+  END IF;
+  IF pg_catalog.current_setting('debug_print_rewritten') <> 'off' THEN
+    RAISE EXCEPTION 'rewritten parse trees are logged (debug_print_rewritten=%)',
+      pg_catalog.current_setting('debug_print_rewritten');
+  END IF;
+  IF pg_catalog.current_setting('debug_print_plan') <> 'off' THEN
+    RAISE EXCEPTION 'execution plans are logged (debug_print_plan=%)',
+      pg_catalog.current_setting('debug_print_plan');
+  END IF;
+  IF pg_catalog.current_setting('auto_explain.log_min_duration', true) IS NOT NULL
+    AND pg_catalog.current_setting('auto_explain.log_min_duration') <> '-1'
+    AND COALESCE(pg_catalog.current_setting('auto_explain.sample_rate', true), '1')::numeric > 0
+  THEN
+    RAISE EXCEPTION 'auto_explain is enabled (log_min_duration=%)',
+      pg_catalog.current_setting('auto_explain.log_min_duration');
   END IF;
   IF COALESCE(pg_catalog.current_setting('pgaudit.log', true), 'none') <> 'none' THEN
     RAISE EXCEPTION 'pgaudit logging is enabled (pgaudit.log=%)',
@@ -146,19 +233,33 @@ DO $$
 DECLARE
   pw text;
   pg_ver int := pg_catalog.current_setting('server_version_num')::int;
+  state text;
 BEGIN
   SELECT password INTO STRICT pw FROM kilo_mig_lease_secret;
-  IF to_regrole('kilo_lease_issuer') IS NULL THEN
-    EXECUTE format(
-      'CREATE ROLE kilo_lease_issuer LOGIN NOINHERIT NOCREATEDB CREATEROLE CONNECTION LIMIT 6 PASSWORD %L',
-      pw
-    );
-  ELSE
-    EXECUTE format(
-      'ALTER ROLE kilo_lease_issuer LOGIN NOINHERIT NOCREATEDB CREATEROLE CONNECTION LIMIT 6 PASSWORD %L',
-      pw
-    );
-  END IF;
+  BEGIN
+    IF to_regrole('kilo_lease_issuer') IS NULL THEN
+      EXECUTE format(
+        'CREATE ROLE kilo_lease_issuer LOGIN NOINHERIT NOCREATEDB CREATEROLE CONNECTION LIMIT 6 PASSWORD %L',
+        pw
+      );
+    ELSE
+      EXECUTE format(
+        'ALTER ROLE kilo_lease_issuer LOGIN NOINHERIT NOCREATEDB CREATEROLE CONNECTION LIMIT 6 PASSWORD %L',
+        pw
+      );
+    END IF;
+  EXCEPTION
+    WHEN query_canceled THEN
+      -- `WHEN OTHERS` does not catch query_canceled. Catch it here so a timeout or operator
+      -- cancel cannot surface the password-bearing statement in the client error context.
+      RAISE EXCEPTION 'kilo_lease_issuer role setup was canceled' USING ERRCODE = '57014';
+    WHEN OTHERS THEN
+      -- A caught error is not reported to the client, so Postgres never logs the failing
+      -- password-bearing statement under log_min_error_statement. Re-raise without SQLERRM.
+      GET STACKED DIAGNOSTICS state = RETURNED_SQLSTATE;
+      RAISE EXCEPTION 'kilo_lease_issuer role setup failed (SQLSTATE %)', btrim(state)
+        USING ERRCODE = btrim(state);
+  END;
   IF EXISTS (
     SELECT 1 FROM pg_catalog.pg_roles
     WHERE rolname = 'kilo_lease_issuer' AND (rolsuper OR rolreplication OR rolbypassrls)

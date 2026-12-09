@@ -36,7 +36,7 @@ dynamic:
     scriptTags: { sts: '1c85818c62ee49379f27b2592db9330a' }
     # sts.kiloapps.io is a Custom Domain, not a route pattern: the deploy attaches no route.
     intendedRoutes: []
-    ttlSeconds: 3600
-    maxActive: 1
-    maxPerHour: 6
+    ttlSeconds: 1800
+    maxActive: 2
+    maxPerHour: 12
     maxPerRun: 2

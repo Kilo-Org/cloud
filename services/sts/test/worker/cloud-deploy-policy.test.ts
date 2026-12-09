@@ -258,6 +258,9 @@ describe('Kilo-Org/cloud deploy policies', () => {
         tag: '1c85818c62ee49379f27b2592db9330a',
         permissionSet: 'cloud-sts-deploy',
         queues: true,
+        ttlSeconds: 1800,
+        maxActive: 2,
+        maxPerHour: 12,
       },
       {
         workload: 'ci-deploy-uts',
@@ -281,7 +284,11 @@ describe('Kilo-Org/cloud deploy policies', () => {
       'Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main',
       'Kilo-Org/cloud/.github/workflows/worker-version-deploy.yml@refs/heads/main',
     ];
-    for (const { workload, workflow, script, tag, permissionSet, queues } of dedicated) {
+    for (const entry of dedicated) {
+      const { workload, workflow, script, tag, permissionSet, queues } = entry;
+      const ttlSeconds = 'ttlSeconds' in entry ? entry.ttlSeconds : 3600;
+      const maxActive = 'maxActive' in entry ? entry.maxActive : 1;
+      const maxPerHour = 'maxPerHour' in entry ? entry.maxPerHour : 6;
       const policy = policyIndex.get('production', workload);
       if (policy?.identity.kind !== 'github-oidc') throw new Error(`${workload} is github-oidc`);
       expect(policy.identity).toMatchObject({
@@ -296,9 +303,9 @@ describe('Kilo-Org/cloud deploy policies', () => {
         zones: [KILOAPPS_ZONE],
         intendedScripts: [script],
         intendedRoutes: [],
-        ttlSeconds: 3600,
-        maxActive: 1,
-        maxPerHour: 6,
+        ttlSeconds,
+        maxActive,
+        maxPerHour,
         maxPerRun: 2,
       });
       if (grant?.grant !== 'cloudflare-deploy') throw new Error(`${workload} deploy grant`);

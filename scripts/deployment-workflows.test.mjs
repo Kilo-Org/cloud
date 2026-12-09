@@ -5174,15 +5174,36 @@ test('the dedicated workflows gate the upload on the built bundle unless a pin i
     );
   }
   // An sts pin can never roll back past the first release that bundled ci-deploy-sts.yaml:
-  // the pin reads the version's creation time from Cloudflare and refuses older versions
-  // before any deploy runs.
+  // the pin reads the version's creation time (at `metadata.created_on`, as wrangler and the
+  // Cloudflare API both shape it) from the same `versions view` capture and refuses older
+  // versions before any deploy runs. No second API call, and no token on a command line.
   const stsPin = workflow('deploy-sts').jobs.deploy.steps.find(step => step.id === 'pin');
-  assert.match(stsPin.run, /workers\/scripts\/sts\/versions\/\$version_id/);
+  assert.doesNotMatch(stsPin.run, /curl/);
+  assert.doesNotMatch(stsPin.run, /Authorization: Bearer/);
   assert.match(stsPin.run, /2026-12-09T20:07:00/);
   assert.ok(
     stsPin.run.indexOf('2026-12-09T20:07:00') < stsPin.run.indexOf('versions deploy'),
     'the rollback floor is checked before the pinned deploy'
   );
+  const filter = stsPin.run.match(/jq -ers '([^']+)' <<<"\$version_json"/)?.[1];
+  assert.ok(
+    filter,
+    'the pin extracts created_on with one jq filter over the versions view capture'
+  );
+  const createdOn = body => spawnSync('jq', ['-ers', filter], { input: body, encoding: 'utf8' });
+  const above = createdOn(
+    '{"id":"v1","number":7,"metadata":{"created_on":"2026-12-10T00:00:00.000Z","author_email":"ci@example.invalid","source":"wrangler"},"resources":{}}'
+  );
+  assert.equal(above.status, 0, above.stderr);
+  assert.equal(above.stdout.trim(), '2026-12-10T00:00:00.000Z');
+  const below = createdOn(
+    '{"success":true,"result":{"id":"v0","metadata":{"created_on":"2026-12-09T19:00:00.000Z"}}}'
+  );
+  assert.equal(below.status, 0, below.stderr);
+  assert.equal(below.stdout.trim(), '2026-12-09T19:00:00.000Z');
+  assert.ok(below.stdout.trim() < '2026-12-09T20:07:00Z', 'below-floor fixture predates the floor');
+  const missing = createdOn('{"id":"v2","metadata":{"author_email":"ci@example.invalid"}}');
+  assert.notEqual(missing.status, 0, 'a version without metadata.created_on fails the extraction');
 });
 
 test('the gate and the upload receive one definition of the deploy arguments', () => {

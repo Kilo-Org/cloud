@@ -116,8 +116,8 @@ export class BundleDO extends DurableObject<Env> {
   }
 
   /** The secret-CRUD delete gate's local tail for this workload's delivery stream. */
-  secretCrudDeliveryTail(key: string, sinceMs: number) {
-    const tail = this.#audit.deliveryTail(key, sinceMs);
+  secretCrudDeliveryTail(key: string, sinceMs: number, ownFolderOnly = false) {
+    const tail = this.#audit.deliveryTail(key, sinceMs, ownFolderOnly);
     const kv = this.ctx.storage.kv;
     // Stamped on every delivery append and never pruned with the audit rows, so an
     // idle workload can prove its own silence across the whole 720 h proof window.
@@ -219,7 +219,24 @@ export class BundleDO extends DurableObject<Env> {
     const stale = row.stale || Date.now() - Date.parse(row.fetchedAt) > STALE_AFTER_MS;
     if (served.kind === 'not_modified' || ifNoneMatch === etag) {
       await this.#recordNotModified();
-      await this.#auditRevalidation(row, served, etag, stale, target.workload, parsedRun.data);
+      const revalidation = await this.#auditRevalidation(
+        row,
+        served,
+        etag,
+        stale,
+        target.workload,
+        parsedRun.data
+      );
+      if (revalidation === 'failed') {
+        // A due revalidation sample that could not be written must not answer a quiet 304:
+        // the delete gate would lose this reader. Refuse retryably, like a full delivery
+        // whose audit append failed; the client keeps its held bundle and retries.
+        return {
+          status: 'unavailable',
+          reason: 'audit_write_failed',
+          retryAfterSeconds: AUDIT_RETRY_AFTER_SECONDS,
+        };
+      }
       return { status: 'not_modified', etag, stale, fetchedAt: row.fetchedAt };
     }
 
@@ -497,6 +514,15 @@ export class BundleDO extends DurableObject<Env> {
         .values(row)
         .onConflictDoUpdate({ target: schema.bundle.id, set: row })
         .run();
+      // One throttle marker per ETag ever served would accumulate without bound: a new
+      // bundle version retires every earlier version's marker in the same commit.
+      for (const [oldKey] of this.ctx.storage.kv.list({
+        prefix: REVALIDATION_AUDIT_KEY_PREFIX,
+      })) {
+        if (oldKey !== `${REVALIDATION_AUDIT_KEY_PREFIX}${etag}`) {
+          this.ctx.storage.kv.delete(oldKey);
+        }
+      }
       return { status: 'stored', row, changed: existing?.etag !== etag };
     });
   }
@@ -561,9 +587,10 @@ export class BundleDO extends DurableObject<Env> {
   /**
    * The delete gate's visibility into a client that only revalidates: at most once per
    * `REVALIDATION_AUDIT_INTERVAL_MS` per ETag, a 304 appends the same `bundle.delivered`
-   * row a full delivery writes (secret names and versions, never values). A failure here
-   * never refuses the 304 — the client already holds the bundle — and leaves the throttle
-   * unset so the next revalidation retries the row.
+   * row a full delivery writes (secret names and versions, never values). When a sample is
+   * due but cannot be written, the caller refuses the 304 retryably instead of answering
+   * quietly — an unrecorded reader is exactly what the gate must never see. The throttle
+   * marker advances only on a confirmed append, so the next revalidation retries the row.
    */
   async #auditRevalidation(
     row: BundleRow,
@@ -572,13 +599,13 @@ export class BundleDO extends DurableObject<Env> {
     stale: boolean,
     workload: WorkloadName,
     run: GithubRun | null
-  ): Promise<void> {
+  ): Promise<'recorded' | 'throttled' | 'failed'> {
     const kv = this.ctx.storage.kv;
     const key = `${REVALIDATION_AUDIT_KEY_PREFIX}${etag}`;
     const now = Date.now();
-    if (now - (kv.get<number>(key) ?? 0) < REVALIDATION_AUDIT_INTERVAL_MS) return;
+    if (now - (kv.get<number>(key) ?? 0) < REVALIDATION_AUDIT_INTERVAL_MS) return 'throttled';
     const contents = served.kind === 'narrowed' ? served : await this.#open(row);
-    if (contents === null) return;
+    if (contents === null) return 'failed';
     try {
       await this.#audit.append(
         this.#stream(workload),
@@ -598,15 +625,16 @@ export class BundleDO extends DurableObject<Env> {
         })
       );
     } catch (error) {
-      console.warn('sts: revalidation audit append failed; the next 304 retries it', {
+      console.warn('sts: revalidation audit append failed; the 304 is refused', {
         workload,
         reason: errorName(error),
       });
-      return;
+      return 'failed';
     }
     kv.put(key, now);
     kv.put('producer_last_event_at', now);
     await this.#scheduleRelay();
+    return 'recorded';
   }
 
   async #scheduleRelay(): Promise<void> {

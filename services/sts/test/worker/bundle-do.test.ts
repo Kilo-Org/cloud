@@ -1047,6 +1047,53 @@ describe('bundle audit relay', () => {
     expect((await auditRows(stub)).count).toBe(1);
   });
 
+  it('refuses a due 304 whose revalidation sample cannot be written, then retries it', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const stub = getBundleStub(env, config, 'o11y');
+    const pushed = await putBundle(
+      stub,
+      await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } })
+    );
+    if (pushed.status !== 'stored') throw new Error('expected stored bundle');
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(
+        `CREATE TRIGGER audit_append_fails BEFORE INSERT ON audit_event BEGIN SELECT RAISE(ABORT, 'audit store unavailable'); END`
+      );
+    });
+    expect(await read(stub, pushed.etag)).toEqual({
+      status: 'unavailable',
+      reason: 'audit_write_failed',
+      retryAfterSeconds: 30,
+    });
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec('DROP TRIGGER audit_append_fails');
+    });
+    expect((await read(stub, pushed.etag)).status).toBe('not_modified');
+    expect((await auditRows(stub)).count).toBe(1);
+  });
+
+  it('retires the previous ETag revalidation marker when a new bundle version is stored', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    const first = await putBundle(
+      stub,
+      await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } })
+    );
+    if (first.status !== 'stored') throw new Error('expected stored bundle');
+    expect((await read(stub, first.etag)).status).toBe('not_modified');
+    const markers = () =>
+      runInDurableObject(stub, (_instance, state) =>
+        [...state.storage.kv.list({ prefix: 'revalidation-audit:' })].map(([key]) => key).sort()
+      );
+    expect(await markers()).toEqual([`revalidation-audit:${first.etag}`]);
+    const second = await putBundle(
+      stub,
+      await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 2 } })
+    );
+    if (second.status !== 'stored') throw new Error('expected stored bundle');
+    expect(second.etag).not.toBe(first.etag);
+    expect(await markers()).toEqual([]);
+  });
+
   it('does not overwrite an earlier alarm scheduled during audit relay', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const stub = getBundleStub(env, config, 'o11y');
@@ -1198,5 +1245,30 @@ describe('secret-crud producer stamps', () => {
     expect(await read(stub)).toMatchObject({ status: 'ok' });
     const tail = await stub.secretCrudDeliveryTail('ANY_KEY', 0);
     expect(tail.producerLastEventAt).toBeGreaterThanOrEqual(before);
+  });
+
+  it('counts only own-provenance entries for an own-folder tail, legacy rows included', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    const now = Date.now();
+    await runInDurableObject(stub, (_instance, state) => {
+      const insert = (attributes: Record<string, unknown>) =>
+        state.storage.sql.exec(
+          'INSERT INTO audit_event (event, created_at) VALUES (?, ?)',
+          JSON.stringify({ type: 'ai.kilo.sts.bundle.delivered', data: { attributes } }),
+          now
+        );
+      insert({
+        secrets: ['SHARED_KEY:1', 'OWN_KEY:1', 'LEGACY_KEY:1'],
+        sources: ['ref:/shared/SHARED_KEY', 'own'],
+      });
+      insert({ secrets: ['NOPROV_KEY:1'] });
+    });
+    // The shared-sourced entry reads /shared's copy, never this folder's own copy.
+    expect((await stub.secretCrudDeliveryTail('SHARED_KEY', 0, true)).deliveriesNamingKey).toBe(0);
+    expect((await stub.secretCrudDeliveryTail('SHARED_KEY', 0, false)).deliveriesNamingKey).toBe(1);
+    expect((await stub.secretCrudDeliveryTail('OWN_KEY', 0, true)).deliveriesNamingKey).toBe(1);
+    // Short or missing provenance counts (fail closed) for an own-folder target.
+    expect((await stub.secretCrudDeliveryTail('LEGACY_KEY', 0, true)).deliveriesNamingKey).toBe(1);
+    expect((await stub.secretCrudDeliveryTail('NOPROV_KEY', 0, true)).deliveriesNamingKey).toBe(1);
   });
 });

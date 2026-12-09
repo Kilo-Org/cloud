@@ -18,6 +18,9 @@ import {
 import { AuditLog, scheduleAlarmAt } from '../audit/log';
 import { RELAY_DELAY_MS } from '../constants';
 import { readConfig, type Env, type StsConfig } from '../env';
+import { policyIndex } from '../policy';
+import type { PolicyIndex } from '../policy/load';
+import { checkProductionWriteTarget, checkZeroPolicyRefs } from '../secret-crud/gates';
 import { errorName } from './common';
 import {
   applyApproval,
@@ -121,6 +124,8 @@ function parseCursor(cursor: string | undefined): { createdAt: number; id: strin
 }
 
 export class SecretCrudDO extends DurableObject<Env> {
+  /** Test-only policy index for synthetic workloads; production reads the compiled index. */
+  static policyIndexOverride: PolicyIndex | null = null;
   readonly #config: StsConfig;
   readonly #audit: AuditLog;
 
@@ -356,6 +361,26 @@ export class SecretCrudDO extends DurableObject<Env> {
     return this.#config.crud === null;
   }
 
+  /** This object's own compiled production policies, for the claim-time target gate. */
+  #policies() {
+    const index = (this.constructor as typeof SecretCrudDO).policyIndexOverride ?? policyIndex;
+    return index.forEnvironment('production');
+  }
+
+  /**
+   * Authorizes one dev reveal/export/write/delete against this object's own config: the
+   * emergency disable and the staff list decide here, not in the calling isolate, so a
+   * stale or direct caller cannot widen either. Denial auditing (`recordAudit`) stays
+   * available while disabled so refusals still land in the stream.
+   */
+  async authorizeDev(params: {
+    staffSub: string;
+  }): Promise<{ ok: true } | { ok: false; reason: SecretCrudRefusalReason }> {
+    if (this.#crudDisabled()) return { ok: false, reason: 'not_configured' };
+    if (!this.#staff().includes(params.staffSub)) return { ok: false, reason: 'not_staff' };
+    return { ok: true };
+  }
+
   /**
    * Loads a row with lazy expiry applied, persisted, and audited, so no caller sees a
    * stale slot and no expiry or interrupted execution leaves the stream silently.
@@ -401,7 +426,10 @@ export class SecretCrudDO extends DurableObject<Env> {
       )
       .toArray()
       .map(fromStored)
-      .filter(row => expireIfStale(row, params.now).status !== 'expired');
+      .filter(row => {
+        const current = expireIfStale(row, params.now);
+        return current.status !== 'expired' && current.status !== 'failed';
+      });
     if (pending.length > 0) return { ok: false, reason: 'duplicate_pending_request' };
     const activeMine = this.ctx.storage.sql
       .exec<StoredRow>(
@@ -781,6 +809,11 @@ export class SecretCrudDO extends DurableObject<Env> {
       superAdmins
     );
     if (!result.ok) return result;
+    // Re-run the production write gate against this object's compiled policies at claim
+    // time: a stale HTTP isolate serving an older policy view cannot claim a write to a
+    // target the current policy no longer declares.
+    const writeGate = checkProductionWriteTarget(this.#policies(), row.folder, row.key);
+    if (!writeGate.ok) return { ok: false, reason: writeGate.reason };
     // The claim and its audit row commit atomically BEFORE the Worker may call
     // Infisical, so a mid-flight crash still leaves an attributable attempt. Neither
     // the slot token nor its hash ever enters the record.
@@ -815,6 +848,10 @@ export class SecretCrudDO extends DurableObject<Env> {
       this.#superAdmins()
     );
     if (!result.ok) return result;
+    // Same claim-time policy re-check for deletes: a key the current compiled policy again
+    // references cannot be claimed for deletion by a stale isolate.
+    const deleteGate = checkZeroPolicyRefs(this.#policies(), row.folder, row.key);
+    if (!deleteGate.ok) return { ok: false, reason: deleteGate.reason };
     await this.#commitAudit(
       [this.#rowRecord('production_delete_claimed', params.requesterSub, result.row, 'success')],
       () => this.#save(result.row)

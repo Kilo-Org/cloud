@@ -150,20 +150,28 @@ jobs:
           printf '::stop-commands::%s\n' "$commands_token"
           trap 'printf "::%s::\n" "$commands_token"' EXIT
           printf 'Deploying sts version %s at 100%%. Reason: %s\n' "$version_id" "$PINNED_REASON"
-          if ! "$wrangler" versions view "$version_id" --name sts --json | \
-            jq -es --arg id "$version_id" 'length == 1 and .[0].id == $id' >/dev/null; then
+          version_json=$("$wrangler" versions view "$version_id" --name sts --json) \
+            || { echo 'Could not read the requested version for sts' >&2; exit 1; }
+          if ! jq -es --arg id "$version_id" 'length == 1 and .[0].id == $id' >/dev/null <<<"$version_json"; then
             echo 'Could not verify that the requested version exists for sts' >&2
             exit 1
           fi
           # Rollback floor: a version created before the first release that bundled
           # ci-deploy-sts.yaml (d1598e05-9a5b-4883-bf6b-cae3a2f668d1) cannot verify this
           # workflow's ci-deploy-sts token, so pinning it would strand STS without a deploy path.
+          # Wrangler (and the Cloudflare API it wraps) carries the creation time at
+          # `metadata.created_on`, never at the version's top level.
           created_on=$(
-            curl -fsS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
-              "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/sts/versions/$version_id" \
-              | jq -er '.result.created_on // empty'
+            jq -ers 'map(.metadata.created_on // .result.metadata.created_on // .result.created_on // empty) | map(select(type == "string" and length > 0)) | first // empty' <<<"$version_json"
           ) || { echo 'Could not read the requested sts version creation time' >&2; exit 1; }
-          if [[ "${created_on:0:19}" < "2026-12-09T20:07:00" ]]; then
+          if [[ ! $created_on =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2} ]]; then
+            echo "sts version $version_id creation time is not an ISO-8601 timestamp: $created_on" >&2
+            exit 1
+          fi
+          created_epoch=$(date -u -d "$created_on" +%s) \
+            || { echo "sts version $version_id creation time is unparsable: $created_on" >&2; exit 1; }
+          floor_epoch=$(date -u -d '2026-12-09T20:07:00Z' +%s)
+          if (( created_epoch < floor_epoch )); then
             echo "::error::sts version $version_id was created at $created_on, before the ci-deploy-sts rollback floor 2026-12-09T20:07:00Z" >&2
             exit 1
           fi

@@ -80,6 +80,7 @@ export type SecretCrudLedger = Pick<
   | 'markExecuted'
   | 'markFailed'
   | 'recordAudit'
+  | 'authorizeDev'
 >;
 
 export type SecretCrudDeps = {
@@ -107,7 +108,8 @@ export type SecretCrudDeps = {
   deliveryTail: (
     workload: string,
     key: string,
-    sinceMs: number
+    sinceMs: number,
+    ownFolderOnly: boolean
   ) => Promise<{
     deliveriesNamingKey: number;
     unrelayed: number;
@@ -842,7 +844,11 @@ async function serveSecretCrudRoutes(
           if (now() > deadlineMs) return release(refused('axiom_unavailable'));
           const wave = tailWorkloads.slice(at, at + DELETE_TAIL_CONCURRENCY);
           const tails = await withDeadline(
-            Promise.all(wave.map(workload => deps.deliveryTail(workload, target.key, tailSinceMs))),
+            Promise.all(
+              wave.map(workload =>
+                deps.deliveryTail(workload, target.key, tailSinceMs, target.folder !== '/shared')
+              )
+            ),
             deadlineMs,
             now
           );
@@ -923,6 +929,8 @@ async function serveSecretCrudRoutes(
       const parsed = SecretCrudDevReadRequestSchema.safeParse(body);
       if (!parsed.success) return INVALID;
       if (isMintingFolder(parsed.data.folder)) return refused('minting_folder_blocked');
+      const devAuth = await deps.ledger.authorizeDev({ staffSub: staff.sub });
+      if (!devAuth.ok) return refused(devAuth.reason);
       const read = await client.readFolderForCrud(DEV_ENVIRONMENT_SLUG, parsed.data.folder);
       if (read.status !== 'fresh') return UNAVAILABLE;
       const entry = read.entries.find(
@@ -936,6 +944,8 @@ async function serveSecretCrudRoutes(
       const parsed = SecretCrudDevExportRequestSchema.safeParse(body);
       if (!parsed.success) return INVALID;
       if (isMintingFolder(parsed.data.folder)) return refused('minting_folder_blocked');
+      const devAuth = await deps.ledger.authorizeDev({ staffSub: staff.sub });
+      if (!devAuth.ok) return refused(devAuth.reason);
       const read = await client.readFolderForCrud(DEV_ENVIRONMENT_SLUG, parsed.data.folder);
       if (read.status !== 'fresh') return UNAVAILABLE;
       return {
@@ -955,6 +965,8 @@ async function serveSecretCrudRoutes(
       if (parsed.data.value.includes('${')) return refused('reference_not_allowed');
       // The attempt is durably audited BEFORE the mutation reaches Infisical, so even
       // a Worker crash or a failed settled-outcome audit cannot hide that it was sent.
+      const devAuth = await deps.ledger.authorizeDev({ staffSub: staff.sub });
+      if (!devAuth.ok) return refused(devAuth.reason);
       await deps.ledger.recordAudit({
         action: 'dev_write_attempted',
         actorSub: staff.sub,
@@ -983,6 +995,8 @@ async function serveSecretCrudRoutes(
       const parsed = SecretCrudDevDeleteRequestSchema.safeParse(body);
       if (!parsed.success) return INVALID;
       if (isMintingFolder(parsed.data.folder)) return refused('minting_folder_blocked');
+      const devAuth = await deps.ledger.authorizeDev({ staffSub: staff.sub });
+      if (!devAuth.ok) return refused(devAuth.reason);
       await deps.ledger.recordAudit({
         action: 'dev_delete_attempted',
         actorSub: staff.sub,

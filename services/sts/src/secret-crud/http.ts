@@ -169,9 +169,13 @@ export async function handleSecretCrudRequest(params: {
     client: clientFor(env, config),
     ledger: getSecretCrudStub(env, config),
     freshLedger: () => getSecretCrudStub(env, config),
-    deliveryTail: async (workload, key, sinceMs) => {
+    deliveryTail: async (workload, key, sinceMs, ownFolderOnly) => {
       try {
-        return await getBundleStub(env, config, workload).secretCrudDeliveryTail(key, sinceMs);
+        return await getBundleStub(env, config, workload).secretCrudDeliveryTail(
+          key,
+          sinceMs,
+          ownFolderOnly
+        );
       } catch {
         return null;
       }

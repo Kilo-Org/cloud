@@ -641,6 +641,18 @@ dynamic:
         'ci-deploy-sts.yaml': deploy('ci-deploy-sts', 'deploy-sts.yml', 'sts', tag),
       })
     ).not.toThrow();
+    // The dedicated tag VALUES are pinned too: another workload may not borrow the sts
+    // production tag under a different script name, in any environment.
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-a.yaml': deploy(
+          'ci-deploy-a',
+          'deploy-a.yml',
+          'web-a',
+          '1c85818c62ee49379f27b2592db9330a'
+        ),
+      })
+    ).toThrow(/reserved for ci-deploy-sts/);
   });
 
   it('moves the policy hash when a migration lease statement timeout changes', async () => {

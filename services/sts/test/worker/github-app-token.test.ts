@@ -1489,7 +1489,10 @@ environmentGrants:
 
   it('refuses a write the grant carries, even when the request narrows it to read', async () => {
     fake();
-    const writing = { ...grant(), permissions: { members: 'read', pull_requests: 'write' } };
+    const writing: GithubAppTokenGrant = {
+      ...grant(),
+      permissions: { members: 'read', pull_requests: 'write' },
+    };
     GithubAppTokenDO.policyIndexOverride = grantIndex('web', writing);
     expect(
       await mintVercel({

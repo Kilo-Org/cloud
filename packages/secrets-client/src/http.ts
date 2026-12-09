@@ -89,6 +89,12 @@ export function createHttpSecrets(options: HttpSecretsOptions): Secrets {
         throw new SecretTransportError('timeout', RETRY_DEADLINE_MESSAGE);
       }
       const second = await postBundle(fetchFn, url, request, fresh, deadline);
+      if (second.result.status === 'unavailable') {
+        // A valid 503 on the retry is still downstream of an explicit identity_rejected:
+        // returning it as an ordinary outage would keep serving the held bundle. Carry
+        // STS's retry delay into the pending denial instead.
+        throw new PendingIdentityDenialError(second.result.retryAfterSeconds);
+      }
       if (second.result.status === 'denied' && second.result.reason === 'identity_rejected') {
         // A source that dropped the first token and still confirms dropping this one has nothing
         // left STS would accept, and one that never answers may still drop it: the refusal stays

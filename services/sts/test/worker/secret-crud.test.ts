@@ -78,7 +78,7 @@ import {
 import { resetSecretCrudObject } from './reset';
 import { config, env } from './test-env';
 
-const policies = loadPolicies({
+const policiesIndex = loadPolicies({
   'fly-app.yaml': `
 workload: fly-app
 environments: [production]
@@ -90,7 +90,8 @@ identity:
   appId: '2222'
 secrets: [APP_SECRET, SHARED_KEY, ORPHAN_CANDIDATE, BROKER_KEY, SCOPE_KEY, APPROVE_SCOPE_KEY, REVOKED_APPROVER_KEY]
 `,
-}).forEnvironment('production');
+});
+const policies = policiesIndex.forEnvironment('production');
 
 const entry = (path: string, name: string, value: string): CrudEntry => ({
   path,
@@ -705,10 +706,18 @@ describe('axiom delete gate', () => {
   it('scopes an own-folder delete gate to the owning workload, never for /shared', () => {
     const own = deleteGateApl('/workloads/fly-app', 'POSTGRES_URL', 'production', null, 'fly-app');
     expect(own).toContain(`data.attributes.workload', '')) == 'fly-app'`);
+    // Secrets and sources are matched pairwise: a shared-sourced entry does not count, a
+    // short sources array pads to 'unknown' (which still counts, fail closed), and the
+    // scanned window carries the 24 h revalidation-sample margin on top of 720 h.
+    expect(own).toContain('zip(secrets_arr, sources_padded)');
+    expect(own).toContain(`repeat('unknown'`);
+    expect(own).toContain(`tostring(pair[1]) != 'shared'`);
+    expect(own).toContain('ago(744h)');
     const unscoped = deleteGateApl('/workloads/fly-app', 'POSTGRES_URL', 'production');
     expect(unscoped).not.toContain('data.attributes.workload');
     const shared = deleteGateApl('/shared', 'POSTGRES_URL', 'production', null, 'fly-app');
     expect(shared).not.toContain('data.attributes.workload');
+    expect(shared).not.toContain('zip(');
   });
 
   const NOW = Date.parse('2026-12-08T12:00:00.000Z');
@@ -1045,6 +1054,7 @@ describe('secret-crud serve flow', () => {
   // The ledger is shared across this file; clearing it per test keeps the DO's
   // per-requester active-request cap from counting another test's leftovers.
   beforeEach(async () => {
+    SecretCrudDO.policyIndexOverride = policiesIndex;
     await resetSecretCrudObject(getSecretCrudStub(env, config));
   });
 
@@ -1190,6 +1200,8 @@ describe('secret-crud serve flow', () => {
         real.markFailed(params),
       recordAudit: (params: Parameters<SecretCrudDeps['ledger']['recordAudit']>[0]) =>
         real.recordAudit(params),
+      authorizeDev: (params: Parameters<SecretCrudDeps['ledger']['authorizeDev']>[0]) =>
+        real.authorizeDev(params),
       ...overrides,
     } as unknown as SecretCrudDeps['ledger'];
   }
@@ -2577,6 +2589,76 @@ describe('secret-crud serve flow', () => {
     expect(refusal).toEqual({ ok: false, reason: 'requester_limit_reached' });
   });
 
+  it('the ledger re-checks the write target against its own policies at claim time', async () => {
+    const entries: CrudEntry[] = [entry('/shared', 'SHARED_KEY', 'shared-value')];
+    const d = deps(entries);
+    const submitted = await serveSecretCrud(
+      STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+      {
+        environment: 'production',
+        operation: 'update',
+        folder: '/workloads/fly-app',
+        key: 'APP_SECRET',
+        reasonCode: 'key_rotation',
+        ticketRef: 'PR#77',
+      },
+      staff('requester-serve'),
+      d
+    );
+    if (submitted.status !== 'ok' || submitted.request === undefined) {
+      throw new Error('gate submit failed');
+    }
+    const requestId = submitted.request.id;
+    await approveVia(d, 'admin-1', requestId);
+    await approveVia(d, 'admin-2', requestId);
+    const slot = await serveSecretCrud(
+      STS_SECRET_CRUD_OPEN_SLOT_PATH,
+      { requestId },
+      staff('requester-serve'),
+      d
+    );
+    if (slot.status !== 'ok' || slot.slotToken === undefined) throw new Error('gate slot failed');
+    // The DO's compiled policies no longer declare the target: the claim itself refuses,
+    // whatever policy view the calling isolate holds.
+    SecretCrudDO.policyIndexOverride = loadPolicies({});
+    const consumed = await getSecretCrudStub(env, config).consumeSlot({
+      requestId,
+      requesterSub: 'requester-serve',
+      slotTokenHash: await sha256Hex(slot.slotToken),
+      now: Date.now(),
+    });
+    expect(consumed).toEqual({ ok: false, reason: 'folder_not_canonical_owner' });
+  });
+
+  it('the ledger authorizes dev operations from its own staff list and disable switch', async () => {
+    const stub = getSecretCrudStub(env, config);
+    await expect(stub.authorizeDev({ staffSub: 'requester-serve' })).resolves.toEqual({
+      ok: true,
+    });
+    await expect(stub.authorizeDev({ staffSub: 'ordinary-customer' })).resolves.toEqual({
+      ok: false,
+      reason: 'not_staff',
+    });
+    const disabled = await runInDurableObject(stub, async (_instance, state) =>
+      new SecretCrudDO(state, { ...env, CRUD_MANAGER_IDENTITY_ID: '' }).authorizeDev({
+        staffSub: 'requester-serve',
+      })
+    );
+    expect(disabled).toEqual({ ok: false, reason: 'not_configured' });
+    // A dev reveal through serve is refused by the ledger for a subject serve admits but
+    // the DO's own staff list does not hold.
+    const d = deps([entry('/workloads/fly-app', 'APP_SECRET', 'dev-value')]);
+    d.staff = ['dev-only-serve-staff'];
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_DEV_READ_PATH,
+        { environment: 'dev', folder: '/workloads/fly-app', key: 'APP_SECRET' },
+        staff('dev-only-serve-staff'),
+        d
+      )
+    ).resolves.toEqual({ status: 'refused', reason: 'not_staff' });
+  });
+
   it('routes every declared path type', () => {
     const paths: SecretCrudPath[] = [...SECRET_CRUD_PATHS];
     expect(paths).toContain('/v1/internal/secret-crud/dev-export');
@@ -2605,7 +2687,7 @@ describe('secret-crud serve flow', () => {
     const entries: CrudEntry[] = [entry('/workloads/audit-app', 'AUDIT_MAIN_KEY', 'old-value')];
     const d = deps(entries);
     // A workload no other test touches, so no earlier pending request can collide.
-    d.policies = loadPolicies({
+    const auditIndex = loadPolicies({
       'audit-app.yaml': `
 workload: audit-app
 environments: [production]
@@ -2617,7 +2699,9 @@ identity:
   appId: '4444'
 secrets: [AUDIT_MAIN_KEY, AUDIT_REJECT_KEY, AUDIT_SELF_KEY]
 `,
-    }).forEnvironment('production');
+    });
+    d.policies = auditIndex.forEnvironment('production');
+    SecretCrudDO.policyIndexOverride = auditIndex;
     const secretValue = 'audit-must-never-carry-this-value';
 
     // A full approved blind write: created, approved twice, slot opened, executed.

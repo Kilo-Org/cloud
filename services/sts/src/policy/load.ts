@@ -272,36 +272,46 @@ export function loadPolicies(
     }
   }
 
-  // One Cloudflare script tag names one Worker: two policies of one environment mapping the
-  // same tag would let either identity mint a token scoped to that script. The identity
-  // Workers' tags stay exclusive to their dedicated deploy policies, so the shared deploy
-  // identity can never mint for sts, uts or uts-feed again.
+  // One Cloudflare script tag names one Worker in the one account every environment shares:
+  // two policies mapping the same tag — in any environments — would let either identity mint
+  // a token scoped to that script. The identity Workers' scripts and their exact production
+  // tag values stay exclusive to their dedicated deploy policies, so no other identity (and
+  // no staging policy borrowing a production tag under another name) can mint for sts, uts
+  // or uts-feed.
   const DEDICATED_SCRIPT_OWNERS: Readonly<Record<string, string>> = {
     sts: 'ci-deploy-sts',
     uts: 'ci-deploy-uts',
     'uts-feed': 'ci-deploy-uts-feed',
   };
-  for (const environment of STS_ENVIRONMENTS) {
-    const tagOwners = new Map<string, string>();
-    for (const policy of policies) {
-      if (!policy.environments.includes(environment)) continue;
-      const grant = cloudflareDeployGrant(policy);
-      if (grant?.scriptTags === undefined) continue;
-      for (const [script, tag] of Object.entries(grant.scriptTags)) {
-        const dedicated = DEDICATED_SCRIPT_OWNERS[script];
-        if (dedicated !== undefined && policy.workload !== dedicated) {
-          throw new Error(
-            `workload ${policy.workload} maps the ${script} script tag in ${environment}; only ${dedicated} may`
-          );
-        }
-        const existing = tagOwners.get(tag);
-        if (existing !== undefined && existing !== policy.workload) {
-          throw new Error(
-            `workloads ${existing} and ${policy.workload} map the same Cloudflare script tag in ${environment}`
-          );
-        }
-        tagOwners.set(tag, policy.workload);
+  const DEDICATED_TAG_OWNERS: Readonly<Record<string, string>> = {
+    '1c85818c62ee49379f27b2592db9330a': 'ci-deploy-sts',
+    b9f7077af4ae4addbe235d82385fe75f: 'ci-deploy-uts',
+    '944c7e786101476f93d024c78517d17b': 'ci-deploy-uts-feed',
+  };
+  const tagOwners = new Map<string, string>();
+  for (const policy of policies) {
+    const grant = cloudflareDeployGrant(policy);
+    if (grant?.scriptTags === undefined) continue;
+    for (const [script, tag] of Object.entries(grant.scriptTags)) {
+      const dedicated = DEDICATED_SCRIPT_OWNERS[script];
+      if (dedicated !== undefined && policy.workload !== dedicated) {
+        throw new Error(
+          `workload ${policy.workload} maps the ${script} script tag; only ${dedicated} may`
+        );
       }
+      const reserved = DEDICATED_TAG_OWNERS[tag];
+      if (reserved !== undefined && policy.workload !== reserved) {
+        throw new Error(
+          `workload ${policy.workload} maps a script tag value reserved for ${reserved}`
+        );
+      }
+      const existing = tagOwners.get(tag);
+      if (existing !== undefined && existing !== policy.workload) {
+        throw new Error(
+          `workloads ${existing} and ${policy.workload} map the same Cloudflare script tag`
+        );
+      }
+      tagOwners.set(tag, policy.workload);
     }
   }
 

@@ -427,6 +427,42 @@ describe('createHttpSecrets', () => {
     expect(await secrets.get(SECRET)).toBe('fresh');
   });
 
+  it('drops the held bundle when the retry after a dropped identity answers a valid 503', async () => {
+    let identities = 0;
+    const invalidate = vi.fn(async () => true);
+    const getIdentityToken = Object.assign(() => `identity-${++identities}`, { invalidate });
+    const fetchFn = vi.fn<typeof fetch>();
+    fetchFn
+      .mockResolvedValueOnce(json(ok()))
+      .mockResolvedValueOnce(json({ status: 'denied', reason: 'identity_rejected' }, 401))
+      .mockResolvedValueOnce(
+        json({ status: 'unavailable', reason: 'internal', retryAfterSeconds: 30 }, 503)
+      )
+      .mockResolvedValueOnce(json(ok('fresh', ETAG_2)));
+    const secrets = createHttpSecrets({ stsUrl: STS_URL, getIdentityToken, fetch: fetchFn });
+
+    expect(await secrets.get(SECRET)).toBe('ae-token');
+    await advance(301);
+    await secrets.get(SECRET).catch(() => undefined);
+    // The retry's valid 503 does not resurrect the held bundle: the denial stands, with
+    // STS's own 30 s delay carried into the pending-denial backoff.
+    const error = await secrets.get(SECRET).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(SecretUnavailableError);
+    expect(error).toMatchObject({
+      reason: 'unavailable',
+      retryable: true,
+      code: 'upstream_unavailable',
+      retryAfterSeconds: 30,
+    });
+    expect(fetchFn).toHaveBeenCalledTimes(3);
+    await advance(29);
+    await secrets.get(SECRET).catch(() => undefined);
+    expect(fetchFn).toHaveBeenCalledTimes(3);
+    await advance(2);
+    expect(await secrets.get(SECRET)).toBe('fresh');
+    expect(fetchFn).toHaveBeenCalledTimes(4);
+  });
+
   it('keeps the held bundle when a retry that never saw identity_rejected fails in transport', async () => {
     const fetchFn = vi.fn<typeof fetch>();
     fetchFn.mockResolvedValueOnce(json(ok())).mockRejectedValueOnce(new Error('STS unreachable'));

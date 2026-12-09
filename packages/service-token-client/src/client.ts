@@ -35,9 +35,13 @@ export type MintTransport = (request: MintRequest) => Promise<MintResult | MintA
  * again after one backoff with whatever identity the source answers.
  */
 export class PendingIdentityDenialError extends Error {
-  constructor() {
+  /** STS's retry delay from the retry's `unavailable` answer, when it named one. */
+  readonly retryAfterSeconds: number | undefined;
+
+  constructor(retryAfterSeconds?: number) {
     super('STS refused the identity and the retry with a fresh identity failed');
     this.name = 'PendingIdentityDenialError';
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 }
 
@@ -157,7 +161,7 @@ type Entry = {
 type CallOutcome =
   | { kind: 'issued'; token: IssuedToken }
   | { kind: 'denied'; reason: ServiceTokenDeniedReason }
-  | { kind: 'pending_denial'; cause: unknown }
+  | { kind: 'pending_denial'; cause: unknown; retryAfterMs: number }
   | {
       kind: 'failed';
       retryAfterMs: number;
@@ -258,7 +262,7 @@ export function createServiceTokens(
       entry.appliedId = attempt.id;
       entry.held = null;
       entry.denied = null;
-      fail(entry, attempt, at, 0, outcome.cause, 'upstream_unavailable');
+      fail(entry, attempt, at, outcome.retryAfterMs, outcome.cause, 'upstream_unavailable');
       return;
     }
     if (outcome.kind === 'failed') {
@@ -554,7 +558,11 @@ async function mint(transport: MintTransport, request: MintRequest): Promise<Cal
     raw = await transport(request);
   } catch (cause) {
     if (cause instanceof PendingIdentityDenialError) {
-      return all({ kind: 'pending_denial', cause });
+      return all({
+        kind: 'pending_denial',
+        cause,
+        retryAfterMs: (cause.retryAfterSeconds ?? 0) * 1000,
+      });
     }
     return all({
       kind: 'failed',

@@ -84,6 +84,26 @@ beforeAll(async () => {
       erase_root_session_id text NOT NULL,
       erase_after timestamptz,
       PRIMARY KEY (kilo_user_id, session_id)
+    );
+    CREATE TEMP TABLE operation_ledgers (
+      id uuid PRIMARY KEY DEFAULT pg_catalog.gen_random_uuid(),
+      kilo_user_id text NOT NULL,
+      domain text NOT NULL,
+      intent text NOT NULL,
+      operation_key text NOT NULL,
+      resource_key text,
+      provider_ref text,
+      organization_id uuid,
+      taxonomy text NOT NULL DEFAULT 'safe-retry',
+      canonical_result jsonb,
+      status text NOT NULL DEFAULT 'admitted',
+      outcome_code text,
+      admitted_at timestamptz NOT NULL DEFAULT now(),
+      settled_at timestamptz,
+      lease_expires_at timestamptz NOT NULL DEFAULT now() + interval '2 minutes',
+      expires_at timestamptz NOT NULL DEFAULT now() + interval '30 days',
+      created_at timestamptz NOT NULL DEFAULT now(),
+      UNIQUE (kilo_user_id, domain, operation_key)
     )
   `);
 });
@@ -94,7 +114,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await client.db.execute(sql`
-    TRUNCATE pg_temp.cli_sessions_v2, pg_temp.cloud_agent_worktrees, pg_temp.cli_session_retirements
+    TRUNCATE pg_temp.cli_sessions_v2, pg_temp.cloud_agent_worktrees, pg_temp.cli_session_retirements, pg_temp.operation_ledgers
   `);
   await client.db.execute(sql`
     INSERT INTO pg_temp.cloud_agent_worktrees (worktree_id, kilo_user_id, organization_id)

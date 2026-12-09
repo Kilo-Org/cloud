@@ -130,10 +130,9 @@ export async function tombstoneSessionSyncSession(input: {
     cleanup: { mode: 'authorized_journal', cloudAgentSessionId: input.cloudAgentSessionId },
   });
   if (result.ok) return 'deleted';
-  // A session that never reached Session Sync, or a plain local row, has no hosted state to
-  // remove. Anything else is a refusal the deletion must not silence.
-  if (result.code === 'session_not_found' || result.code === 'session_type_conflict')
-    return 'missing';
+  // A session that never reached Session Sync has no hosted state to remove. A type conflict,
+  // source conflict or any other refusal is a mismatch the deletion must not silence.
+  if (result.code === 'session_not_found') return 'missing';
   logLifecycleFailure('delete', failureCode(result));
   return 'failed';
 }

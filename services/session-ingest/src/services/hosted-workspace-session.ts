@@ -14,6 +14,7 @@ import {
   type DeleteHostedWorkspaceSessionParams,
 } from '@kilocode/session-ingest-contracts';
 import { removeDeletedSessionsFromManifests } from './worktree-session-manifest';
+import { recordHostedDeleteBindings } from './hosted-delete-ledger';
 import { lockSessionRetirement } from './session-row';
 import { SessionDeleteRaceError } from './session-delete-serialization';
 
@@ -354,6 +355,19 @@ export async function deleteHostedWorkspaceSessionRows(
         cloud_agent_worktree_id: params.workspaceId,
       }))
     );
+    const organizationId = params.organizationId ?? row.organization_id;
+    await recordHostedDeleteBindings(tx, {
+      kiloUserId: params.kiloUserId,
+      sessionId: params.sessionId,
+      organizationId,
+      bindings: [
+        {
+          kiloSessionId: params.sessionId,
+          organizationId,
+          cloudAgentSessionId: params.cloudAgentSessionId,
+        },
+      ],
+    });
 
     return { deleted: true, deletedSessionIds: orderedSessionIds, rows };
   });

@@ -40,6 +40,7 @@ import { createDrizzleClient, getWorkerDb } from '@kilocode/db/client';
 import type { Env } from '../../src/env';
 import { api } from '../../src/routes/api';
 import { clearSessionLocalState } from '../../src/services/session-local-state';
+import { replayHostedDeletes } from '../../src/services/hosted-delete-ledger';
 import { tombstoneSessionSyncSession } from '../../src/services/session-sync-hosted-lifecycle';
 
 const owner = 'oauth/managed-delete-owner';
@@ -229,5 +230,47 @@ describe('managed personal delete settlement', () => {
 
     expect(response.status).toBe(200);
     expect(await ledgerStatus()).toBe('completed');
+  });
+
+  it('replays a committed hosted-delete record on the scheduled sweep', async () => {
+    const deletedSessionId = 'ses_replayreplayreplayreplay1';
+    const deletedCloudId = 'workspace_55555555-5555-4555-8555-555555555555';
+    const operationKey = `delete_hosted:${deletedSessionId}`;
+    await client.db.execute(sql`
+      INSERT INTO operation_ledgers (
+        kilo_user_id, domain, intent, operation_key, resource_key, organization_id,
+        canonical_result, status, lease_expires_at
+      ) VALUES (
+        ${owner}, 'session', 'delete_hosted_session', ${operationKey}, ${deletedCloudId}, NULL,
+        ${JSON.stringify({
+          hostedBindings: [
+            {
+              kiloSessionId: deletedSessionId,
+              organizationId: null,
+              cloudAgentSessionId: deletedCloudId,
+            },
+          ],
+        })}::jsonb,
+        'reconcile_pending', now() - interval '1 minute'
+      )
+    `);
+    vi.mocked(tombstoneSessionSyncSession).mockResolvedValue('deleted');
+
+    await replayHostedDeletes(boundEnv(), Date.now() + 1_000);
+
+    expect(tombstoneSessionSyncSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kiloUserId: owner,
+        organizationId: null,
+        kiloSessionId: deletedSessionId,
+        cloudAgentSessionId: deletedCloudId,
+      })
+    );
+    const [record] = (
+      await client.db.execute<{ status: string }>(sql`
+        SELECT status FROM operation_ledgers WHERE operation_key = ${operationKey}
+      `)
+    ).rows;
+    expect(record?.status).toBe('completed');
   });
 });

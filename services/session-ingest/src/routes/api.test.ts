@@ -3261,8 +3261,6 @@ describe('api routes', () => {
     vi.mocked(getWorkerDb).mockReturnValue(db);
     // The worktree lookup finds no workspace to check.
     fns.selectResult.mockResolvedValueOnce([{ worktreeId: null, scopeId: null }]);
-    // The hosted-root lookup finds no verified Session Sync binding.
-    fns.selectResult.mockResolvedValueOnce([]);
     fns.executeResult.mockResolvedValueOnce({
       rows: [{ session_id: sessionId, has_access: true }],
     });
@@ -3753,9 +3751,8 @@ describe('api routes', () => {
           cloudAgentSessionScopeId: null,
         },
       ])
-      // Delete: the worktree lookup, the hosted-root lookup, then the deleted rows.
+      // Delete: the worktree lookup, then the deleted rows.
       .mockResolvedValueOnce([{ worktreeId: null, scopeId: null }])
-      .mockResolvedValueOnce([])
       .mockResolvedValueOnce([
         {
           session_id: sessionId,
@@ -3857,9 +3854,7 @@ describe('api routes', () => {
     });
     fns.selectResult
       .mockResolvedValueOnce([{ worktreeId: null, scopeId: 'cloud-agent-session-scope-1' }])
-      .mockResolvedValueOnce([{ worktreeId: null }])
-      // The hosted-root lookup finds no verified Session Sync binding.
-      .mockResolvedValueOnce([]);
+      .mockResolvedValueOnce([{ worktreeId: null }]);
     // Rows selected for session.deleted events
     fns.selectResult.mockResolvedValueOnce([
       {
@@ -3980,7 +3975,7 @@ describe('api routes', () => {
     });
   });
 
-  it('tombstones a verified hosted root before the generic tree delete', async () => {
+  it('records a verified hosted binding and tombstones it after the generic tree delete', async () => {
     const sessionId = 'ses_12345678901234567890123456';
     const cloudAgentSessionId = 'workspace_11111111-1111-4111-8111-111111111111';
     const { db, fns } = makeDbFakes();
@@ -3990,7 +3985,6 @@ describe('api routes', () => {
     });
     fns.selectResult
       .mockResolvedValueOnce([{ worktreeId: null, scopeId: null }])
-      .mockResolvedValueOnce([{ cloudAgentSessionId, organizationId: null }])
       .mockResolvedValueOnce([
         {
           session_id: sessionId,
@@ -4002,6 +3996,20 @@ describe('api routes', () => {
           git_branch: null,
           created_on_platform: null,
           cloud_agent_session_scope_id: null,
+        },
+      ])
+      .mockResolvedValueOnce([
+        {
+          status: 'admitted',
+          canonical_result: {
+            hostedBindings: [
+              {
+                kiloSessionId: sessionId,
+                organizationId: null,
+                cloudAgentSessionId,
+              },
+            ],
+          },
         },
       ]);
     vi.mocked(getSessionAccessCacheDO).mockReturnValue({
@@ -4016,6 +4024,7 @@ describe('api routes', () => {
     const res = await makeApiApp().fetch(legacyDeleteRequest(sessionId), makeTestEnv());
 
     expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ success: true });
     expect(tombstoneSessionSyncMock).toHaveBeenCalledWith(
       expect.objectContaining({
         kiloUserId: 'usr_test',
@@ -4026,23 +4035,120 @@ describe('api routes', () => {
     );
   });
 
-  it('keeps a hosted row when its tombstone fails, so the retry can remove it', async () => {
+  it('reports pending cleanup when the recorded hosted tombstone is refused', async () => {
     const sessionId = 'ses_12345678901234567890123456';
     const cloudAgentSessionId = 'workspace_11111111-1111-4111-8111-111111111111';
     const { db, fns } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);
+    fns.executeResult.mockResolvedValueOnce({
+      rows: [{ session_id: sessionId, has_access: true }],
+    });
     fns.selectResult
       .mockResolvedValueOnce([{ worktreeId: null, scopeId: null }])
-      .mockResolvedValueOnce([{ cloudAgentSessionId, organizationId: null }]);
+      .mockResolvedValueOnce([
+        {
+          session_id: sessionId,
+          parent_session_id: null,
+          organization_id: null,
+          cloud_agent_session_id: cloudAgentSessionId,
+          cloud_agent_worktree_id: null,
+          git_url: null,
+          git_branch: null,
+          created_on_platform: null,
+          cloud_agent_session_scope_id: null,
+        },
+      ])
+      .mockResolvedValueOnce([
+        {
+          status: 'admitted',
+          canonical_result: {
+            hostedBindings: [
+              {
+                kiloSessionId: sessionId,
+                organizationId: null,
+                cloudAgentSessionId,
+              },
+            ],
+          },
+        },
+      ]);
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      remove: vi.fn(async () => undefined),
+    } as never);
+    vi.mocked(getSessionIngestDO).mockReturnValue({
+      markDeleted: vi.fn(async () => undefined),
+      clear: vi.fn(async () => undefined),
+    } as never);
     tombstoneSessionSyncMock.mockResolvedValue('failed');
 
     const res = await makeApiApp().fetch(legacyDeleteRequest(sessionId), makeTestEnv());
 
-    expect(res.status).toBe(503);
-    await expect(res.json()).resolves.toEqual({
-      success: false,
-      error: 'session_sync_tombstone_pending',
+    // The PostgreSQL delete committed; only the hosted transcript is pending and replayable.
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({ success: true, cleanupPending: true });
+    expect(fns.deleteWhere).toHaveBeenCalled();
+  });
+
+  it('rejects a revoked organization member before any hosted tombstone', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    fns.executeResult.mockResolvedValueOnce({
+      rows: [{ session_id: sessionId, has_access: false }],
     });
+    fns.selectResult.mockResolvedValueOnce([{ worktreeId: null, scopeId: null }]);
+
+    const res = await makeApiApp().fetch(legacyDeleteRequest(sessionId), makeTestEnv());
+
+    expect(res.status).toBe(404);
+    expect(tombstoneSessionSyncMock).not.toHaveBeenCalled();
+    expect(fns.deleteWhere).not.toHaveBeenCalled();
+  });
+
+  it('rejects deleting the final workspace root before any hosted tombstone', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    const cloudAgentSessionId = 'workspace_11111111-1111-4111-8111-111111111111';
+    const worktreeId = 'worktree_11111111-1111-4111-8111-111111111111';
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    fns.executeResult.mockResolvedValueOnce({
+      rows: [{ session_id: sessionId, has_access: true }],
+    });
+    fns.selectResult
+      // isWorktreeSessionDeleting: the session names a workspace, and the workspace is live.
+      .mockResolvedValueOnce([{ worktreeId, scopeId: null }])
+      .mockResolvedValueOnce([{ started: null }])
+      // The rows selected for deletion, including the verified hosted binding.
+      .mockResolvedValueOnce([
+        {
+          session_id: sessionId,
+          parent_session_id: null,
+          organization_id: null,
+          cloud_agent_session_id: cloudAgentSessionId,
+          cloud_agent_worktree_id: worktreeId,
+          git_url: null,
+          git_branch: null,
+          created_on_platform: null,
+          cloud_agent_session_scope_id: null,
+        },
+      ])
+      // lockAndAssertWorkspaceRootSurvives: the live workspace row, then only itself as a root.
+      .mockResolvedValueOnce([
+        { deletionStartedAt: null, organizationId: null, ownerId: 'usr_test' },
+      ])
+      .mockResolvedValueOnce([
+        {
+          sessionId,
+          cloudAgentSessionId,
+          worktreeId,
+          parentSessionId: null,
+        },
+      ]);
+
+    const res = await makeApiApp().fetch(legacyDeleteRequest(sessionId), makeTestEnv());
+
+    expect(res.status).toBe(409);
+    expect(tombstoneSessionSyncMock).not.toHaveBeenCalled();
     expect(fns.deleteWhere).not.toHaveBeenCalled();
   });
 

@@ -125,154 +125,80 @@ const root: HostedRootCandidate = {
 };
 
 describe('reconcileHostedRoot', () => {
-  function hooks() {
-    const calls: string[] = [];
-    return {
-      calls,
-      recordObligation: async () => {
-        calls.push('record');
-      },
-      clearObligation: async () => {
-        calls.push('clear');
-      },
-    };
-  }
-
   it('never adopts a root deleted before the Session Sync call', async () => {
     const calls: string[] = [];
     const result = await reconcileHostedRoot({
       ...root,
-      ...hooks(),
       readLiveness: async () => 'deleted',
       precreate: async () => {
         calls.push('precreate');
         return { ok: true, created: true, adopted: false };
       },
-      deleteHosted: async () => ({ ok: true }),
     });
     expect(result).toEqual({ outcome: 'skipped_deleted' });
     expect(calls).toEqual([]);
   });
 
-  it('compensates an adoption when the root is deleted during the call', async () => {
-    const callLog: string[] = [];
+  it('counts a deletion that landed after the precreate as skipped', async () => {
     let live: 'live' | 'deleted' = 'live';
     const result = await reconcileHostedRoot({
       ...root,
-      recordObligation: async () => void callLog.push('record'),
-      clearObligation: async () => void callLog.push('clear'),
       readLiveness: async () => live,
       precreate: async () => {
-        callLog.push('precreate');
         live = 'deleted';
         return { ok: true, created: false, adopted: true };
       },
-      deleteHosted: async () => {
-        callLog.push('delete');
-        return { ok: true };
-      },
     });
+    // The authorized deletion tombstones the adopted row; the server-side fence closes the
+    // reverse order, so the backfill needs no compensating delete.
     expect(result).toEqual({ outcome: 'skipped_deleted' });
-    expect(callLog).toEqual(['record', 'precreate', 'delete', 'clear']);
   });
 
-  it('compensates an uncertain precreate on a root deleted meanwhile', async () => {
-    const callLog: string[] = [];
+  it('fails an uncertain precreate even when the root disappeared meanwhile', async () => {
     let live: 'live' | 'deleted' = 'live';
-    const result = await reconcileHostedRoot({
-      ...root,
-      recordObligation: async () => void callLog.push('record'),
-      clearObligation: async () => void callLog.push('clear'),
-      readLiveness: async () => live,
-      precreate: async () => {
-        callLog.push('precreate');
-        live = 'deleted';
-        return { ok: false, code: 'transport_error' };
-      },
-      deleteHosted: async () => {
-        callLog.push('delete');
-        return { ok: true };
-      },
-    });
-    // A lost reply may have committed the adoption, so the exact tombstone still runs.
-    expect(result).toEqual({ outcome: 'skipped_deleted' });
-    expect(callLog).toEqual(['record', 'precreate', 'delete', 'clear']);
-  });
-
-  it('keeps the obligation when compensation fails, and stops on an expired token', async () => {
-    let live: 'live' | 'deleted' = 'live';
-    const failed = await reconcileHostedRoot({
-      ...root,
-      recordObligation: async () => undefined,
-      clearObligation: async () => {
-        throw new Error('a failed compensation must not clear its obligation');
-      },
-      readLiveness: async () => live,
-      precreate: async () => {
-        live = 'deleted';
-        return { ok: true, created: true, adopted: false };
-      },
-      deleteHosted: async () => ({ ok: false, code: '500:internal_error' }),
-    });
-    expect(failed).toEqual({
-      outcome: 'failed',
-      failureCode: 'deletion_compensation_failed:500:internal_error',
-    });
-
-    let liveAfterRefusal: 'live' | 'deleted' = 'live';
-    const expired = await reconcileHostedRoot({
-      ...root,
-      recordObligation: async () => undefined,
-      clearObligation: async () => undefined,
-      readLiveness: async () => liveAfterRefusal,
-      precreate: async () => {
-        liveAfterRefusal = 'deleted';
-        return { ok: false, code: '401:invalid_token', authRefused: true };
-      },
-      deleteHosted: async () => ({ ok: true }),
-    });
-    expect(expired).toEqual({
-      outcome: 'failed',
-      failureCode: '401:invalid_token',
-      authRefused: true,
-    });
-  });
-
-  it('skips session_deleted without a compensating delete', async () => {
-    let live: 'live' | 'deleted' = 'live';
-    const calls: string[] = [];
     await expect(
       reconcileHostedRoot({
         ...root,
-        recordObligation: async () => void calls.push('record'),
-        clearObligation: async () => void calls.push('clear'),
+        readLiveness: async () => live,
+        precreate: async () => {
+          live = 'deleted';
+          return { ok: false, code: 'transport_error' };
+        },
+      })
+    ).resolves.toEqual({ outcome: 'failed', failureCode: 'transport_error' });
+  });
+
+  it('skips session_deleted only when PostgreSQL confirms the binding is gone', async () => {
+    let live: 'live' | 'deleted' = 'live';
+    await expect(
+      reconcileHostedRoot({
+        ...root,
         readLiveness: async () => live,
         precreate: async () => {
           live = 'deleted';
           return { ok: false, code: '410:session_deleted' };
         },
-        deleteHosted: async () => {
-          calls.push('delete');
-          return { ok: true };
-        },
       })
     ).resolves.toEqual({ outcome: 'skipped_deleted' });
-    expect(calls).toEqual(['record', 'clear']);
-  });
 
-  it('keeps a live refusal as a failure and clears its obligation', async () => {
-    const calls: string[] = [];
+    // A tombstone on a live root is a mismatch the operator must see.
     await expect(
       reconcileHostedRoot({
         ...root,
-        recordObligation: async () => void calls.push('record'),
-        clearObligation: async () => void calls.push('clear'),
+        readLiveness: async () => 'live',
+        precreate: async () => ({ ok: false, code: '410:session_deleted' }),
+      })
+    ).resolves.toEqual({ outcome: 'failed', failureCode: '410:session_deleted' });
+  });
+
+  it('keeps a live refusal as a failure', async () => {
+    await expect(
+      reconcileHostedRoot({
+        ...root,
         readLiveness: async () => 'live',
         precreate: async () => ({ ok: false, code: '409:source_conflict' }),
-        deleteHosted: async () => ({ ok: true }),
       })
     ).resolves.toEqual({ outcome: 'failed', failureCode: '409:source_conflict' });
-    expect(calls).toEqual(['record', 'clear']);
   });
 });
 

@@ -45,6 +45,8 @@ function precreateRequest(
     cloudAgentSessionId: string;
     createdOnPlatform: string;
     title: string;
+    adoptExisting: boolean;
+    lastActivityAt: number;
   }> = {}
 ) {
   return { version: 1 as const, principal, ...overrides };
@@ -1105,12 +1107,23 @@ describe('hosted retention and deletion', () => {
       sessionID: localID,
       request: { version: 1, sourceID: crypto.randomUUID() },
     });
+    // An authorized PostgreSQL deletion binds an unbound native row to this exact id and
+    // tombstones it in one step; a different id is a mismatch.
     expect(
       await local.deleteHostedSession({
         sessionID: localID,
         request: journal(owner, 'cloud-journal'),
       })
-    ).toMatchObject({ ok: false, error: { code: 'session_type_conflict' } });
+    ).toMatchObject({
+      ok: true,
+      value: { session: { deleted: true, cloudAgentSessionId: 'cloud-journal' } },
+    });
+    expect(
+      await local.deleteHostedSession({
+        sessionID: localID,
+        request: journal(owner, 'cloud-other'),
+      })
+    ).toMatchObject({ ok: false, error: { code: 'source_conflict' } });
 
     // A hosted session without a Cloud Agent binding cannot serve an authorized journal delete.
     const unbound = await precreated(owner);
@@ -1120,6 +1133,76 @@ describe('hosted retention and deletion', () => {
         request: journal(owner, 'cloud-journal'),
       })
     ).toMatchObject({ ok: false, error: { code: 'source_conflict' } });
+  });
+
+  it('fences an unbound native row so a delayed adoption fails closed', async () => {
+    const principal = personal(`hosted-native-fence-${crypto.randomUUID()}`);
+    const sessionID = newSessionID();
+    const stub = getSessionSyncDOStub(testEnv, { tenant: principal.tenant, sessionID });
+    const sourceID = crypto.randomUUID();
+    await stub.register({ principal, sessionID, request: { version: 1, sourceID } });
+    const journal = {
+      version: 1 as const,
+      principal,
+      cleanup: { mode: 'authorized_journal' as const, cloudAgentSessionId: 'cloud-native-fence' },
+    };
+
+    // Delete first: the authorized PostgreSQL binding binds the native row and tombstones it.
+    expect(await stub.deleteHostedSession({ sessionID, request: journal })).toMatchObject({
+      ok: true,
+      value: { session: { deleted: true, cloudAgentSessionId: 'cloud-native-fence' } },
+    });
+    // A delayed adoption of the same chat must not resurrect the deleted native row.
+    expect(
+      await stub.precreateHostedSession({
+        sessionID,
+        request: precreateRequest(principal, {
+          cloudAgentSessionId: 'cloud-native-fence',
+          adoptExisting: true,
+        }),
+      })
+    ).toMatchObject({ ok: false, error: { code: 'session_deleted' } });
+    // An exact replay succeeds; a different binding is refused.
+    expect(await stub.deleteHostedSession({ sessionID, request: journal })).toMatchObject({
+      ok: true,
+      value: { session: { deleted: true } },
+    });
+    expect(
+      await stub.deleteHostedSession({
+        sessionID,
+        request: {
+          ...journal,
+          cleanup: { mode: 'authorized_journal', cloudAgentSessionId: 'cloud-native-other' },
+        },
+      })
+    ).toMatchObject({ ok: false, error: { code: 'source_conflict' } });
+  });
+
+  it('tombstones an adopted native row through the exact journal binding', async () => {
+    const principal = personal(`hosted-native-adopt-${crypto.randomUUID()}`);
+    const sessionID = newSessionID();
+    const stub = getSessionSyncDOStub(testEnv, { tenant: principal.tenant, sessionID });
+    const sourceID = crypto.randomUUID();
+    await stub.register({ principal, sessionID, request: { version: 1, sourceID } });
+    expect(
+      await stub.precreateHostedSession({
+        sessionID,
+        request: precreateRequest(principal, {
+          cloudAgentSessionId: 'cloud-native-adopt',
+          adoptExisting: true,
+        }),
+      })
+    ).toMatchObject({ ok: true, value: { adopted: true } });
+    expect(
+      await stub.deleteHostedSession({
+        sessionID,
+        request: {
+          version: 1,
+          principal,
+          cleanup: { mode: 'authorized_journal', cloudAgentSessionId: 'cloud-native-adopt' },
+        },
+      })
+    ).toMatchObject({ ok: true, value: { session: { deleted: true } } });
   });
 
   it('fences a journal delete that arrives before the delayed precreate', async () => {

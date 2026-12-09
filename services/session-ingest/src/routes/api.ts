@@ -104,6 +104,11 @@ import {
   removeDeletedSessionsFromManifests,
 } from '../services/worktree-session-manifest';
 import {
+  loadHostedDeleteRecord,
+  recordHostedDeleteBindings,
+  tombstoneHostedDeleteRecord,
+} from '../services/hosted-delete-ledger';
+import {
   commitPersonalSessionErase,
   settleManagedPersonalSessionErase,
   type HostedDeleteBinding,
@@ -1122,39 +1127,6 @@ api.delete('/session/:sessionId', async c => {
     return c.json({ success: false, error: 'session_not_found', cleanup: 'done' }, 404);
   }
 
-  // A verified hosted root is tombstoned before PostgreSQL removes it, so the row itself is the
-  // durable retry record: a refusal leaves the row in place for the client's retry. A native
-  // session names no hosted binding and takes the unchanged path.
-  const [hostedRoot] = await db
-    .select({
-      cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
-      organizationId: cli_sessions_v2.organization_id,
-    })
-    .from(cli_sessions_v2)
-    .where(
-      and(
-        eq(cli_sessions_v2.kilo_user_id, kiloUserId),
-        eq(cli_sessions_v2.session_id, parsed.data),
-        isNull(cli_sessions_v2.parent_session_id)
-      )
-    )
-    .limit(1);
-  const expectedHostedCloudSessionId = hostedRoot?.cloudAgentSessionId ?? null;
-  if (expectedHostedCloudSessionId !== null) {
-    enterStage('session_sync_tombstone');
-    const tombstone = await tombstoneSessionSyncSession({
-      env: c.env,
-      ctx: getOptionalExecutionContext(c),
-      kiloUserId,
-      organizationId: hostedRoot?.organizationId ?? null,
-      kiloSessionId: parsed.data,
-      cloudAgentSessionId: expectedHostedCloudSessionId,
-    });
-    if (tombstone === 'failed') {
-      return c.json({ success: false, error: 'session_sync_tombstone_pending' }, 503);
-    }
-  }
-
   let deleted;
   try {
     enterStage('delete_transaction');
@@ -1214,16 +1186,7 @@ api.delete('/session/:sessionId', async c => {
         row => row.session_id === parsed.data
       )?.cloud_agent_session_scope_id;
       const deletionTarget = deletedRows.find(row => row.session_id === parsed.data);
-      // The tombstone above named the root's exact hosted binding. A row that changed identity
-      // meanwhile (or appeared as a hosted root) must be retried so its own binding is removed.
-      if (
-        deletionTarget === undefined ||
-        (expectedHostedCloudSessionId === null
-          ? deletionTarget.cloud_agent_session_id != null
-          : deletionTarget.cloud_agent_session_id !== expectedHostedCloudSessionId)
-      ) {
-        throw new SessionDeleteRaceError();
-      }
+      if (deletionTarget === undefined) throw new SessionDeleteRaceError();
 
       const workspaceSessions = deletedRows.filter(row => row.cloud_agent_worktree_id != null);
       if (workspaceSessions.length > 0) {
@@ -1276,7 +1239,26 @@ api.delete('/session/:sessionId', async c => {
           );
       }
       await removeDeletedSessionsFromManifests(tx, deletedRows);
-      return { orderedSessionIds, deletedRows };
+      // Only a tree root can carry its own hosted binding; a child's scope id names the root and
+      // is never a binding of its own.
+      const hostedBindings = deletedRows.flatMap(row =>
+        row.parent_session_id === null && row.cloud_agent_session_id != null
+          ? [
+              {
+                kiloSessionId: row.session_id,
+                organizationId: row.organization_id,
+                cloudAgentSessionId: row.cloud_agent_session_id,
+              },
+            ]
+          : []
+      );
+      await recordHostedDeleteBindings(tx, {
+        kiloUserId,
+        sessionId: parsed.data,
+        organizationId: deletionTarget.organization_id,
+        bindings: hostedBindings,
+      });
+      return { orderedSessionIds, deletedRows, hosted: hostedBindings.length > 0 };
     });
   } catch (error) {
     if (error instanceof HostedWorkspaceSessionDeleteError) {
@@ -1288,10 +1270,36 @@ api.delete('/session/:sessionId', async c => {
     throw error;
   }
   if (!deleted) {
+    // An authenticated retry with no row replays the committed hosted-delete record, so the
+    // tombstone finishes even after PostgreSQL and the local cleanup are gone.
+    const hostedRecord = await loadHostedDeleteRecord(db, {
+      kiloUserId,
+      sessionId: parsed.data,
+    });
+    if (hostedRecord !== undefined) {
+      const outcome = await tombstoneHostedDeleteRecord(db, c.env, getOptionalExecutionContext(c), {
+        kiloUserId,
+        sessionId: parsed.data,
+      });
+      return outcome === 'pending'
+        ? c.json({ success: true, cleanupPending: true }, 200)
+        : c.json({ success: true }, 200);
+    }
     return (
       (await resumePersonalSessionEraseIfRetired(c, kiloUserId, parsed.data, enterStage)) ??
       c.json({ success: false, error: 'session_not_found' }, 404)
     );
+  }
+  let hostedCleanupPending = false;
+  if (deleted.hosted) {
+    enterStage('session_sync_tombstone');
+    hostedCleanupPending =
+      (await tombstoneHostedDeleteRecord(
+        getWorkerDb(c.env.HYPERDRIVE.connectionString),
+        c.env,
+        getOptionalExecutionContext(c),
+        { kiloUserId, sessionId: parsed.data }
+      )) === 'pending';
   }
   enterStage('durable_object_cleanup');
   const confirmation = await confirmDeletedSessionState(c, kiloUserId, deleted.orderedSessionIds);
@@ -1302,9 +1310,9 @@ api.delete('/session/:sessionId', async c => {
     deleted.deletedRows,
     confirmation.evictionIncomplete
   );
-  return confirmation.confirmed
-    ? c.json({ success: true }, 200)
-    : c.json({ success: true, cleanupPending: true }, 200);
+  return !confirmation.confirmed || hostedCleanupPending
+    ? c.json({ success: true, cleanupPending: true }, 200)
+    : c.json({ success: true }, 200);
 });
 
 api.post('/session/:sessionId/ingest', async c => {

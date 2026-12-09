@@ -2,6 +2,7 @@ import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { STS_SESSION_SYNC_HOSTED_LIFECYCLE_WRITE } from '@kilocode/sts-contracts';
 import {
   createSessionSyncInternalClient,
+  type SessionSyncInternalClient,
   type SessionSyncInternalResult,
 } from '@kilocode/worker-utils/session-sync-internal-client';
 import type {
@@ -87,19 +88,26 @@ function failureCode(failure: Extract<SessionSyncInternalResult<unknown>, { ok: 
 }
 
 /**
- * The typed client for one call. It returns null when the deployment does not bind Session Sync
- * or STS: a non-production profile keeps the existing ingest-only behavior and records the gap.
+ * The typed client for one call. `unconfigured` means the deployment binds no Session Sync or
+ * STS, so the caller keeps its ingest-only behavior. `failed` means the bindings exist and the
+ * token could not be minted: a transient dependency failure a recovery path must retry, never a
+ * reason to forget its pending work.
  */
+type LifecycleClientResolution =
+  | { kind: 'client'; client: SessionSyncInternalClient }
+  | { kind: 'unconfigured' }
+  | { kind: 'failed'; code: string };
+
 async function lifecycleClient(
   env: HostedLifecycleEnv,
   operation: LifecycleOperation,
   ctx?: SecretsExecutionContext,
   identity?: HostedSessionIdentity
-) {
+): Promise<LifecycleClientResolution> {
   const binding = env.SESSION_SYNC;
   if (binding === undefined || env.STS === undefined) {
     logFailure(operation, 'binding_missing', identity);
-    return null;
+    return { kind: 'unconfigured' };
   }
   const read = await readStsToken(
     env.STS,
@@ -111,13 +119,16 @@ async function lifecycleClient(
   );
   if (read.kind !== 'token') {
     logFailure(operation, read.reason, identity);
-    return null;
+    return { kind: 'failed', code: read.reason };
   }
-  return createSessionSyncInternalClient({
-    origin: SESSION_SYNC_ORIGIN,
-    token: read.token,
-    fetch: (input, init) => binding.fetch(input, init),
-  });
+  return {
+    kind: 'client',
+    client: createSessionSyncInternalClient({
+      origin: SESSION_SYNC_ORIGIN,
+      token: read.token,
+      fetch: (input, init) => binding.fetch(input, init),
+    }),
+  };
 }
 
 /**
@@ -139,7 +150,8 @@ export async function precreateHostedSession(
   input: HostedSessionIdentity & { createdOnPlatform?: string | null; title?: string }
 ): Promise<HostedPrecreateResult> {
   const sync = await lifecycleClient(env, 'precreate', ctx, input);
-  if (sync === null) return 'unconfigured';
+  if (sync.kind === 'unconfigured') return 'unconfigured';
+  if (sync.kind === 'failed') return 'failed';
   const request: HostedPrecreateRequest = {
     version: 1,
     principal: hostedPrincipal(input.userId, input.organizationId),
@@ -147,7 +159,7 @@ export async function precreateHostedSession(
     ...(input.createdOnPlatform ? { createdOnPlatform: input.createdOnPlatform } : {}),
     ...(input.title ? { title: input.title } : {}),
   };
-  const result = await sync.precreateHostedSession(input.kiloSessionId, request);
+  const result = await sync.client.precreateHostedSession(input.kiloSessionId, request);
   if (result.ok) return result.value.created ? 'created' : 'already_hosted';
   logFailure('precreate', failureCode(result), input);
   // The tombstone proves that no hosted row exists, so retrying it forever cannot help.
@@ -170,8 +182,13 @@ async function readHostedBinding(
   input: HostedSessionIdentity
 ): Promise<BindingRead> {
   const sync = await lifecycleClient(env, 'precreate', ctx, input);
-  if (sync === null) return { kind: 'unavailable', code: 'binding_missing' };
-  const result = await sync.precreateHostedSession(input.kiloSessionId, {
+  if (sync.kind !== 'client') {
+    return {
+      kind: 'unavailable',
+      code: sync.kind === 'unconfigured' ? 'binding_missing' : sync.code,
+    };
+  }
+  const result = await sync.client.precreateHostedSession(input.kiloSessionId, {
     version: 1,
     principal: hostedPrincipal(input.userId, input.organizationId),
     cloudAgentSessionId: input.cloudAgentSessionId,
@@ -217,9 +234,15 @@ export async function advanceHostedLease(
   }
 ): Promise<LeaseAdvanceOutcome> {
   const sync = await lifecycleClient(env, 'advance_lease', ctx, input);
-  if (sync === null) return { ok: false, kind: 'unavailable', code: 'binding_missing' };
+  if (sync.kind !== 'client') {
+    return {
+      ok: false,
+      kind: 'unavailable',
+      code: sync.kind === 'unconfigured' ? 'binding_missing' : sync.code,
+    };
+  }
   const advance = (expectedEpoch: number) =>
-    sync.advanceProducerLease(input.kiloSessionId, {
+    sync.client.advanceProducerLease(input.kiloSessionId, {
       version: 1,
       principal: hostedPrincipal(input.userId, input.organizationId),
       expectedEpoch,
@@ -239,8 +262,13 @@ export async function advanceHostedLease(
     // then commit this incarnation's deterministic transition, so a replay returns epoch 1
     // instead of advancing a live wrapper a second time.
     const created = await lifecycleClient(env, 'precreate', ctx, input);
-    if (created === null) return { ok: false, kind: 'unavailable', code: first.code };
-    const createdResult = await created.precreateHostedSession(input.kiloSessionId, {
+    if (created.kind !== 'client')
+      return {
+        ok: false,
+        kind: 'unavailable',
+        code: created.kind === 'unconfigured' ? first.code : created.code,
+      };
+    const createdResult = await created.client.precreateHostedSession(input.kiloSessionId, {
       version: 1,
       principal: hostedPrincipal(input.userId, input.organizationId),
       cloudAgentSessionId: input.cloudAgentSessionId,
@@ -286,8 +314,8 @@ export async function updateHostedSessionMetadata(
 ): Promise<boolean> {
   if (input.status === undefined && input.activityAt === undefined) return true;
   const sync = await lifecycleClient(env, 'metadata', ctx, input);
-  if (sync === null) return false;
-  const result = await sync.updateHostedMetadata(input.kiloSessionId, {
+  if (sync.kind !== 'client') return false;
+  const result = await sync.client.updateHostedMetadata(input.kiloSessionId, {
     version: 1,
     principal: hostedPrincipal(input.userId, input.organizationId),
     ...(input.status === undefined ? {} : { status: input.status }),

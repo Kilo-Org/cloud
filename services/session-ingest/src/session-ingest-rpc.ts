@@ -149,6 +149,7 @@ import {
 } from './services/hosted-workspace-session';
 import { clearSessionLocalState } from './services/session-local-state';
 import { drainSessionErases } from './services/session-erasure';
+import { tombstoneHostedDeleteRecord } from './services/hosted-delete-ledger';
 import {
   lockWorktreeManifests,
   removeDeletedSessionsFromManifests,
@@ -1915,33 +1916,14 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
       throw error;
     }
 
-    // Session Sync owns the session transcript, so the deleted chats are tombstoned before the
-    // delete reports success. The PostgreSQL row may already be gone on a retry; the caller's
-    // binding still proves which session the authorized deletion targets, so the root tombstone
-    // always runs. A child session that no longer exists has no retry of its own and stays
-    // best-effort.
-    const organizationId = parsed.organizationId ?? outcome.rows[0]?.organization_id ?? null;
-    assertTombstoneSettled(
-      await tombstoneSessionSyncSession({
-        env: this.env,
-        ctx: this.ctx,
-        kiloUserId: parsed.kiloUserId,
-        organizationId,
-        kiloSessionId: parsed.sessionId,
-        cloudAgentSessionId: parsed.cloudAgentSessionId,
-      })
-    );
-    for (const row of outcome.rows) {
-      if (row.cloud_agent_session_id === null || row.session_id === parsed.sessionId) continue;
-      await tombstoneSessionSyncSession({
-        env: this.env,
-        ctx: this.ctx,
-        kiloUserId: parsed.kiloUserId,
-        organizationId: row.organization_id,
-        kiloSessionId: row.session_id,
-        cloudAgentSessionId: row.cloud_agent_session_id,
-      });
-    }
+    // Session Sync owns the session transcript. The committed delete recorded the exact binding
+    // and its tenant in PostgreSQL, so the tombstone replays even on a retry with no rows and no
+    // caller-supplied organization. A refusal does not hold back the notifications or the local
+    // cleanup below; the durable record and the scheduled sweep finish it.
+    const hostedCleanup = await tombstoneHostedDeleteRecord(db, this.env, this.ctx, {
+      kiloUserId: parsed.kiloUserId,
+      sessionId: parsed.sessionId,
+    });
 
     if (outcome.deleted) {
       const deletedAt = new Date().toISOString();
@@ -1984,6 +1966,10 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
         await clearSessionLocalState(this.env, parsed.kiloUserId, sessionId);
       }
     }
+
+    // The rows, notifications and local cleanup are complete; only the hosted copy is pending and
+    // replayable from its durable record.
+    if (hostedCleanup === 'pending') throw new Error('session_sync_tombstone_pending');
 
     return {
       success: true,

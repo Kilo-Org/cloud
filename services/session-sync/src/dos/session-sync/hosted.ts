@@ -240,6 +240,22 @@ export function requireJournalBinding(meta: Meta, cloudAgentSessionId: string): 
 }
 
 /**
+ * Binds the exact Cloud Agent id an authorized PostgreSQL deletion names to an unbound native
+ * `idle_90d` row. It runs in the same transaction as the tombstone, so a later `adoptExisting`
+ * precreate sees the tombstone and fails with `session_deleted` instead of adopting a deleted
+ * chat. A row already bound to another id is a mismatch, never a silent rebind.
+ */
+export function bindNativeJournal(db: Db, meta: Meta, cloudAgentSessionId: string): void {
+  if (meta.cloud_agent_session_id !== null) {
+    if (meta.cloud_agent_session_id !== cloudAgentSessionId) {
+      raise('source_conflict', 'The authorized deletion does not match this session');
+    }
+    return;
+  }
+  update(db, { cloud_agent_session_id: cloudAgentSessionId });
+}
+
+/**
  * Hosted metadata authority: a rename, a status transition and an activity mark. `title` takes
  * precedence over the CLI's auto-generated entity title and `null`/empty clears it again. Only a
  * status transition or a rename emits a notification; an activity-only mark is silent.

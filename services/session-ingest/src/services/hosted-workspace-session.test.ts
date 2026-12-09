@@ -101,6 +101,9 @@ function createDb(options: { deleteRows: boolean }) {
   const tx = {
     select: vi.fn(() => builders[selectIndex++]),
     execute: vi.fn(() => Promise.resolve({ rows: [{ session_id: kiloSessionId, depth: 0 }] })),
+    insert: vi.fn(() => ({
+      values: vi.fn(() => ({ onConflictDoUpdate: vi.fn(async () => undefined) })),
+    })),
     delete: vi.fn(() => ({ where: vi.fn(() => Promise.resolve()) })),
     update: vi.fn(() => ({
       set: vi.fn(() => ({ where: vi.fn(() => Promise.resolve()) })),

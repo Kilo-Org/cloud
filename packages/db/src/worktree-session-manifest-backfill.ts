@@ -141,81 +141,41 @@ export type HostedPrecreateAnswer =
   | { ok: true; created: boolean; adopted: boolean }
   | { ok: false; code: string; authRefused?: boolean };
 
-/** The exact binding one cleanup obligation removes; never only the session id. */
-export type HostedCleanupObligation = {
-  sessionId: string;
-  kiloUserId: string;
-  organizationId: string | null;
-  cloudAgentSessionId: string;
-};
-
 /**
  * Reconciles one PostgreSQL-verified hosted root, coordinated with the root's lifetime.
  *
  * A deletion can commit between the scan and the Session Sync call. The pre-check skips a root
- * that is already gone. Before the call, `recordObligation` writes the exact binding to a durable
- * journal, so a lost reply or a failed compensation can be replayed after a restart. The
- * post-check clears the obligation only when the root is still live or the compensating delete
- * succeeded.
+ * that is already gone. The server-side tombstone fence handles the other order: an authorized
+ * deletion binds and tombstones the exact cloud id in Session Sync, so a delayed adoption fails
+ * with `session_deleted` and no client-side compensation delete is needed.
  *
- * Only `session_deleted` proves that the precreate did not commit and needs no compensation. For
- * every other non-auth error on a root that disappeared meanwhile, the exact tombstone runs: an
- * uncertain reply may have created or adopted the hosted row.
+ * `session_deleted` counts as skipped only when PostgreSQL confirms the binding is gone or its
+ * workspace is deleting; a tombstone on a live root is a failure. Every other refusal is a
+ * failure, including an uncertain reply.
  */
 export async function reconcileHostedRoot(input: {
   sessionId: string;
   cloudAgentSessionId: string;
   readLiveness: () => Promise<HostedRootLiveness>;
-  recordObligation: () => Promise<void>;
-  clearObligation: () => Promise<void>;
   precreate: () => Promise<HostedPrecreateAnswer>;
-  deleteHosted: () => Promise<{ ok: boolean; code?: string; authRefused?: boolean }>;
-}): Promise<{ outcome: HostedReconciliationOutcome; failureCode?: string; authRefused?: boolean }> {
+}): Promise<{ outcome: HostedReconciliationOutcome; failureCode?: string }> {
   if ((await input.readLiveness()) === 'deleted') return { outcome: 'skipped_deleted' };
-  await input.recordObligation();
   const answer = await input.precreate();
-  const deleted = async () => (await input.readLiveness()) === 'deleted';
   if (!answer.ok) {
-    if (answer.authRefused)
-      return { outcome: 'failed', failureCode: answer.code, authRefused: true };
     if (answer.code.endsWith('session_deleted')) {
-      await input.clearObligation();
-      return (await deleted())
+      return (await input.readLiveness()) === 'deleted'
         ? { outcome: 'skipped_deleted' }
         : { outcome: 'failed', failureCode: answer.code };
     }
-    if (!(await deleted())) {
-      await input.clearObligation();
-      return { outcome: 'failed', failureCode: answer.code };
-    }
-    const removed = await input.deleteHosted();
-    if (!removed.ok) {
-      return {
-        outcome: 'failed',
-        failureCode: `deletion_compensation_failed:${removed.code}`,
-        ...(removed.authRefused ? { authRefused: true } : {}),
-      };
-    }
-    await input.clearObligation();
-    return { outcome: 'skipped_deleted' };
+    return { outcome: 'failed', failureCode: answer.code };
   }
   const classified = classifyHostedPrecreate({
     ok: true,
     value: { created: answer.created, adopted: answer.adopted },
   });
-  if (await deleted()) {
-    const removed = await input.deleteHosted();
-    if (!removed.ok) {
-      return {
-        outcome: 'failed',
-        failureCode: `deletion_compensation_failed:${removed.code}`,
-        ...(removed.authRefused ? { authRefused: true } : {}),
-      };
-    }
-    await input.clearObligation();
-    return { outcome: 'skipped_deleted' };
-  }
-  await input.clearObligation();
+  // A deletion that landed after the precreate owns the tombstone; report it as skipped, not as a
+  // created row, so the rollout gate never counts a deleted chat as hosted.
+  if ((await input.readLiveness()) === 'deleted') return { outcome: 'skipped_deleted' };
   return classified;
 }
 

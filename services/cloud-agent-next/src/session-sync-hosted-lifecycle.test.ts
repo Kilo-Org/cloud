@@ -119,6 +119,16 @@ describe('hosted precreate', () => {
     });
     expect(requests[0]?.body).not.toHaveProperty('allocationID');
   });
+
+  it('keeps a transient STS failure retryable and only a missing binding unconfigured', async () => {
+    const { env } = envWith(() => ({}));
+    env.STS.mintTokens = async () => ({ status: 'refused', reason: 'unavailable' }) as never;
+    await expect(precreateHostedSession(env, undefined, identity)).resolves.toBe('failed');
+
+    await expect(
+      precreateHostedSession({ SESSION_SYNC: undefined, STS: undefined }, undefined, identity)
+    ).resolves.toBe('unconfigured');
+  });
 });
 
 describe('hosted lease advance', () => {

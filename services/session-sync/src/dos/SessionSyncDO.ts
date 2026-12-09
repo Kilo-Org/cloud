@@ -1262,20 +1262,38 @@ export class SessionSyncDO extends DurableObject<Env> {
     const erased = await this.serial(async () => {
       // Every call, including a replay after the tombstone, must prove the same authority; only
       // the recovery alarm depends on a new tombstone. A refused replay never reaches cleanup.
+      // The binding and the tombstone share one transaction, so a native row can never be bound
+      // without also being deleted, or deleted without the exact id an adoption would check.
       const authorized = this.tx(() => {
         const meta = session.load(this.db);
+        let resolvedKind = kind;
+        let live = false;
         if (meta !== undefined) {
           session.visible(this.db, principal, sessionID);
-          if (kind === 'local') session.requireLocal(meta);
+          live = meta.deleted_at === null;
+          if (journal !== undefined) {
+            // An authorized PostgreSQL deletion may name a native row. A hosted row must match
+            // its committed binding; an unbound native row binds this exact id first.
+            if (session.isHosted(meta)) {
+              session.requireHosted(meta);
+              hosted.requireJournalBinding(meta, journal.cloudAgentSessionId);
+              resolvedKind = 'hosted';
+            } else {
+              session.requireLocal(meta);
+              hosted.bindNativeJournal(this.db, meta, journal.cloudAgentSessionId);
+              resolvedKind = 'local';
+            }
+          } else if (kind === 'local') session.requireLocal(meta);
           else session.requireHosted(meta);
-          if (journal !== undefined)
-            hosted.requireJournalBinding(meta, journal.cloudAgentSessionId);
         }
-        return meta !== undefined && meta.deleted_at === null;
+        return {
+          tombstone: erase.tombstone(this.db, principal, sessionID, Date.now(), resolvedKind),
+          live,
+        };
       });
       if (!authorized.ok) return authorized;
-      if (authorized.value) await this.armDeletionRecovery();
-      return this.tx(() => erase.tombstone(this.db, principal, sessionID, Date.now(), kind));
+      if (authorized.value.live) await this.armDeletionRecovery();
+      return ok(authorized.value.tombstone);
     });
     if (erased.ok) this.notify(principal.userID, erased.value.notification);
     return erased;

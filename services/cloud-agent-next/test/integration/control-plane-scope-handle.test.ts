@@ -1564,11 +1564,9 @@ describe('hosted precreate recovery', () => {
         return 'failed';
       };
       const registered = await instance.registerSessionFromMetadata(input);
-      await (
-        instance as unknown as { retryHostedPrecreate: () => Promise<void> }
-      ).retryHostedPrecreate();
-      // The retry keeps the pending flag and backs off; make the replay immediate for the test.
+      // The alarm is the public recovery path. The first pass keeps the pending flag.
       state.storage.kv.put('hosted_precreate_retry_at', 0);
+      await instance.alarm();
       return {
         registered,
         pending: state.storage.kv.get('hosted_precreate_pending'),
@@ -1589,9 +1587,8 @@ describe('hosted precreate recovery', () => {
         return 'created';
       };
       const registered = await instance.registerSessionFromMetadata(input);
-      await (
-        instance as unknown as { retryHostedPrecreate: () => Promise<void> }
-      ).retryHostedPrecreate();
+      state.storage.kv.put('hosted_precreate_retry_at', 0);
+      await instance.alarm();
       return {
         registered,
         pending: state.storage.kv.get('hosted_precreate_pending'),

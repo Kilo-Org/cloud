@@ -5,6 +5,7 @@ import { once } from 'node:events';
 import { connect as connectTls } from 'node:tls';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  AWS_STACK_PROXY_MAX_GRAPHQL_BODY_BYTES,
   AWS_STACK_PROXY_PROTOCOL_VERSION,
   type AwsStackProxyGrant,
   type AwsStackProxyMessage,
@@ -342,6 +343,161 @@ describe('stack proxy link', () => {
     await expect(
       lease.forwardScm(new Request('https://example.com/'), new AbortController().signal)
     ).rejects.toThrow();
+    lease.release();
+    await f.stop();
+  });
+
+  it('carries a GitHub GraphQL JSON body to the Worker and forwards it upstream', async () => {
+    const f = link();
+    const [socket] = f.sockets;
+    await handshake(socket);
+    authorizeScm(socket, { kind: 'forward', headers: [['authorization', 'token real']] });
+    const lease = await f.stack.grants.acquire(
+      '10.0.1.20',
+      'api.github.com',
+      () => {},
+      new AbortController().signal
+    );
+    const payload = JSON.stringify({
+      query: 'query { repository(owner: "o", name: "r") { id } }',
+    });
+    const response = await lease.forwardScm(
+      new Request('https://api.github.com/graphql', {
+        method: 'POST',
+        headers: { authorization: 'Bearer placeholder', 'content-type': 'application/json' },
+        body: payload,
+      }),
+      new AbortController().signal
+    );
+    expect(await response.text()).toBe('git-response');
+    expect(socket.sent.find(message => message.type === 'scm')).toMatchObject({
+      method: 'POST',
+      url: 'https://api.github.com/graphql',
+      body: {
+        contentType: 'application/json',
+        base64: Buffer.from(payload).toString('base64'),
+      },
+    });
+    const [request] = f.upstream.mock.calls[0];
+    expect(request.headers.get('authorization')).toBe('token real');
+    expect(await request.text()).toBe(payload);
+    lease.release();
+    await f.stop();
+  });
+
+  it('keeps a non-GraphQL SCM body off the link and streams it upstream', async () => {
+    const f = link();
+    const [socket] = f.sockets;
+    await handshake(socket);
+    authorizeScm(socket, { kind: 'forward', headers: [['authorization', 'token real']] });
+    const lease = await f.stack.grants.acquire(
+      '10.0.1.20',
+      'api.github.com',
+      () => {},
+      new AbortController().signal
+    );
+    const payload = JSON.stringify({ body: 'reviewed' });
+    await lease.forwardScm(
+      new Request('https://api.github.com/repos/o/r/issues/1/comments', {
+        method: 'POST',
+        headers: { authorization: 'Bearer placeholder', 'content-type': 'application/json' },
+        body: payload,
+      }),
+      new AbortController().signal
+    );
+    const scm = socket.sent.find(message => message.type === 'scm');
+    expect(scm).toBeDefined();
+    expect(scm).not.toHaveProperty('body');
+    const [request] = f.upstream.mock.calls[0];
+    expect(await request.text()).toBe(payload);
+    lease.release();
+    await f.stop();
+  });
+
+  it('omits a GitHub GraphQL body over the cap and still asks the Worker', async () => {
+    const f = link();
+    const [socket] = f.sockets;
+    await handshake(socket);
+    authorizeScm(socket, { kind: 'forward', headers: [['authorization', 'token real']] });
+    const lease = await f.stack.grants.acquire(
+      '10.0.1.20',
+      'api.github.com',
+      () => {},
+      new AbortController().signal
+    );
+    const oversized = AWS_STACK_PROXY_MAX_GRAPHQL_BODY_BYTES + 1;
+    const response = await lease.forwardScm(
+      new Request('https://api.github.com/graphql', {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer placeholder',
+          'content-type': 'application/json',
+          'content-length': String(oversized),
+        },
+        body: new Uint8Array(oversized),
+      }),
+      new AbortController().signal
+    );
+    expect(await response.text()).toBe('git-response');
+    const scm = socket.sent.find(message => message.type === 'scm');
+    expect(scm).toBeDefined();
+    expect(scm).not.toHaveProperty('body');
+    const [request] = f.upstream.mock.calls[0];
+    expect(request.headers.get('content-length')).toBe(String(oversized));
+    lease.release();
+    await f.stop();
+  });
+
+  it('fails closed when an undeclared GitHub GraphQL body exceeds the cap', async () => {
+    const f = link();
+    const [socket] = f.sockets;
+    await handshake(socket);
+    authorizeScm(socket, { kind: 'forward', headers: [['authorization', 'token real']] });
+    const lease = await f.stack.grants.acquire(
+      '10.0.1.20',
+      'api.github.com',
+      () => {},
+      new AbortController().signal
+    );
+    const response = await lease.forwardScm(
+      new Request('https://api.github.com/graphql', {
+        method: 'POST',
+        headers: { authorization: 'Bearer placeholder', 'content-type': 'application/json' },
+        body: new Uint8Array(AWS_STACK_PROXY_MAX_GRAPHQL_BODY_BYTES + 1),
+      }),
+      new AbortController().signal
+    );
+    expect(response.status).toBe(502);
+    expect(socket.sent.some(message => message.type === 'scm')).toBe(false);
+    expect(f.upstream).not.toHaveBeenCalled();
+    expect(socket.closed).toBeUndefined();
+    lease.release();
+    await f.stop();
+  });
+
+  it('returns a denial for a GitHub GraphQL body it carried', async () => {
+    const f = link();
+    const [socket] = f.sockets;
+    await handshake(socket);
+    authorizeScm(socket, { kind: 'deny', status: 403 });
+    const lease = await f.stack.grants.acquire(
+      '10.0.1.20',
+      'api.github.com',
+      () => {},
+      new AbortController().signal
+    );
+    const response = await lease.forwardScm(
+      new Request('https://api.github.com/graphql', {
+        method: 'POST',
+        headers: { authorization: 'Bearer placeholder', 'content-type': 'application/json' },
+        body: JSON.stringify({
+          query: 'mutation { createCommitOnBranch(input: {}) { commit { oid } } }',
+        }),
+      }),
+      new AbortController().signal
+    );
+    expect(response.status).toBe(403);
+    expect(f.upstream).not.toHaveBeenCalled();
     lease.release();
     await f.stop();
   });

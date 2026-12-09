@@ -4,6 +4,7 @@ import { AWS_EGRESS_CONTROL_TIMEOUT_MS } from '@kilocode/worker-utils/aws-egress
 import {
   AWS_STACK_PROXY_FRESHNESS_MS,
   AWS_STACK_PROXY_HEARTBEAT_MS,
+  AWS_STACK_PROXY_MAX_GRAPHQL_BODY_BYTES,
   AWS_STACK_PROXY_PROTOCOL_VERSION,
   AWS_STACK_PROXY_SCM_CREDENTIAL_HEADERS,
   awsStackProxyInstallationIdSchema,
@@ -71,6 +72,80 @@ export function workerOrigin(value: string): URL {
   )
     throw new Error('Invalid Kilo origin');
   return origin;
+}
+
+/**
+ * The body the token service's GitHub policy inspects, for the one request kind that needs it.
+ * Only a GitHub GraphQL POST qualifies; every other SCM request keeps streaming upstream.
+ */
+type DecisionBody =
+  /** The policy reads no body. */
+  | { kind: 'none' }
+  /** The body is carried with the decision. */
+  | { kind: 'body'; contentType: string; bytes: Uint8Array<ArrayBuffer> }
+  /** The policy needs the body but the link cannot carry it; the stream is still intact. */
+  | { kind: 'omitted' }
+  /** Reading consumed the stream, so the request cannot be forwarded. */
+  | { kind: 'unreadable' };
+
+function isGitHubGraphqlPost(request: Request, target: URL): boolean {
+  return (
+    request.method === 'POST' &&
+    target.hostname === 'api.github.com' &&
+    target.pathname === '/graphql'
+  );
+}
+
+async function readBodyBounded(
+  body: ReadableStream<Uint8Array>,
+  maxBytes: number
+): Promise<Uint8Array<ArrayBuffer> | undefined> {
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) return undefined;
+      chunks.push(value);
+    }
+  } catch {
+    return undefined;
+  } finally {
+    reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
+}
+
+/**
+ * Reads the JSON body of a GitHub GraphQL POST so the Worker can apply the capability's
+ * repository-binding policy. A declared body over the cap stays on the stream: the Worker decides
+ * without it, and a managed capability fails closed while an unmanaged request forwards intact.
+ */
+async function decisionBody(request: Request, target: URL): Promise<DecisionBody> {
+  if (!isGitHubGraphqlPost(request, target)) return { kind: 'none' };
+  const contentType = request.headers.get('content-type');
+  if (contentType?.split(';', 1)[0].trim().toLowerCase() !== 'application/json')
+    return { kind: 'none' };
+  if (!request.body) return { kind: 'omitted' };
+  const declared = request.headers.get('content-length');
+  if (
+    declared !== null &&
+    (!/^[0-9]+$/.test(declared) || Number(declared) > AWS_STACK_PROXY_MAX_GRAPHQL_BODY_BYTES)
+  )
+    return { kind: 'omitted' };
+  const bytes = await readBodyBounded(request.body, AWS_STACK_PROXY_MAX_GRAPHQL_BODY_BYTES);
+  return bytes === undefined ? { kind: 'unreadable' } : { kind: 'body', contentType, bytes };
 }
 
 /**
@@ -278,6 +353,11 @@ export function createStackLink(input: {
       const value = request.headers.get(name);
       return value === null ? [] : [[name, value] as [typeof name, string]];
     });
+    const body = await decisionBody(request, target);
+    if (body.kind === 'unreadable') {
+      await request.body?.cancel();
+      return new Response(null, { status: 502 });
+    }
     const reply = await ask(
       'scm_result',
       id => ({
@@ -288,6 +368,14 @@ export function createStackLink(input: {
         method: request.method,
         url: target.href,
         headers: credentials,
+        ...(body.kind === 'body'
+          ? {
+              body: {
+                contentType: body.contentType,
+                base64: Buffer.from(body.bytes).toString('base64'),
+              },
+            }
+          : {}),
       }),
       signal
     ).catch((error: unknown) => {
@@ -305,7 +393,7 @@ export function createStackLink(input: {
     const options: RequestInit & { duplex: 'half' } = {
       method: request.method,
       headers,
-      body: request.body,
+      body: body.kind === 'body' ? body.bytes : request.body,
       duplex: 'half',
       redirect: 'manual',
       signal,

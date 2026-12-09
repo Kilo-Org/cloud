@@ -22,7 +22,11 @@ import type { Env } from '../types.js';
 import { answerStackProxyRequest } from './stack-proxy-requests.js';
 
 const LINK_TAG = 'link';
-const MAX_MESSAGE_BYTES = 256 * 1024;
+/**
+ * One GitHub GraphQL SCM decision carries a base64 body of the 6 MiB policy cap, so the JSON
+ * message is larger than every other link message.
+ */
+const MAX_MESSAGE_BYTES = 9 * 1024 * 1024;
 const MAX_UNPROVEN_LINKS = 4;
 /** Durable Object storage accepts at most 128 keys per delete call. */
 const DELETE_BATCH = 128;

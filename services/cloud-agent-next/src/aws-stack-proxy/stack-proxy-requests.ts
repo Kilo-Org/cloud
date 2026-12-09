@@ -45,6 +45,13 @@ function owner(env: Env, grant: AwsStackProxyGrant) {
   };
 }
 
+function decodeBase64(value: string): Uint8Array {
+  const binary = atob(value);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+  return bytes;
+}
+
 async function decideScm(
   env: Env,
   grant: AwsStackProxyGrant,
@@ -67,7 +74,16 @@ async function decideScm(
   if (admission.authority.type === 'unmanaged')
     return { kind: 'forward', headers: message.headers };
   const redeemed = await redeemScmCapabilityHeaders(
-    { method: message.method, url: message.url },
+    {
+      method: message.method,
+      url: message.url,
+      ...(message.body === undefined
+        ? {}
+        : {
+            contentType: message.body.contentType,
+            body: decodeBase64(message.body.base64),
+          }),
+    },
     env.GIT_TOKEN_SERVICE,
     { provider: admission.authority.provider, capability: admission.authority.capability },
     admission.authority.outboundContainerId

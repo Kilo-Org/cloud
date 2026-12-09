@@ -129,6 +129,25 @@ describe('AWS stack proxy DO', () => {
     await expect(link.prove()).rejects.toThrow('Link closed with 4401');
   });
 
+  it('accepts a GitHub GraphQL SCM decision larger than the former small-message cap', async () => {
+    await proxy.configure(stack);
+    const link = await connect(proxy);
+    await link.prove();
+    link.send({
+      type: 'scm',
+      id: crypto.randomUUID(),
+      sandboxId: 'sbx-stack-proxy-test',
+      allocationId: crypto.randomUUID(),
+      method: 'POST',
+      url: 'https://api.github.com/graphql',
+      headers: [['authorization', 'Bearer placeholder']],
+      body: { contentType: 'application/json', base64: 'a'.repeat(1024 * 1024) },
+    });
+    expect(await link.next('scm_result')).toMatchObject({
+      result: { kind: 'deny', status: 403 },
+    });
+  });
+
   it('reports a revoke as done only after the proxy acknowledges it', async () => {
     const sandbox = grant();
     await proxy.configure(stack);

@@ -84,16 +84,23 @@ export async function handlePasskeyStepUpPage(
   // The validated return target is also where a failed load retries, so it is read first.
   const url = new URL(request.url);
   const returnTo = stepUpReturnUrl(deps.config.environment, url.searchParams.get('return_to'));
+  // The Web session that started this flow must be the issuer session behind the cookie.
+  const expectedSessionId = url.searchParams.get('session_id');
   let session: BrowserSession | null;
   try {
     session = await requestSession(request, deps);
   } catch (error) {
-    const retry = `${UTS_PASSKEY_STEP_UP_PATH}?${new URLSearchParams({ return_to: returnTo }).toString()}`;
-    return unavailablePage(classifyFailure(error, 'passkey_step_up_page') === 'retryable', retry);
+    // A retry keeps every validated parameter, so it reaches the same page and the same binding.
+    const retryQuery = new URLSearchParams({ return_to: returnTo });
+    if (expectedSessionId !== null && SESSION_ID.test(expectedSessionId)) {
+      retryQuery.set('session_id', expectedSessionId);
+    }
+    return unavailablePage(
+      classifyFailure(error, 'passkey_step_up_page') === 'retryable',
+      `${UTS_PASSKEY_STEP_UP_PATH}?${retryQuery.toString()}`
+    );
   }
   if (session === null || session.hasHandle !== true) return recoveryPage(deps);
-  // The Web session that started this flow must be the issuer session behind the cookie.
-  const expectedSessionId = url.searchParams.get('session_id');
   if (
     expectedSessionId !== null &&
     (!SESSION_ID.test(expectedSessionId) ||

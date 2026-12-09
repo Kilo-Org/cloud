@@ -201,6 +201,7 @@ const SCRIPT = `'use strict';
     const options = await post(OPTIONS, {
       ceremony,
       ...(request.mediation === 'conditional' ? { autofill: true } : {}),
+      ...(typeof request.expectedSessionId === 'string' ? { expectedSessionId: request.expectedSessionId } : {}),
     });
     if (!options.ok) throw failure(options.data);
     stopIfAborted();

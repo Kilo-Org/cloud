@@ -1,10 +1,11 @@
 import { UTS_PASSKEY_STEP_UP_PATH, resourceOriginOf } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 import { IdentityStoreError } from '../../src/db/client';
+import { handlePasskeyOptions, handlePasskeyVerify } from '../../src/signin/passkey/ceremonies';
 import { handlePasskeyStepUpPage, stepUpReturnUrl } from '../../src/signin/passkey-step-up';
 import type { BrowserSession } from '../../src/signin/store';
 import { randomCredential } from '../../src/token/credentials';
-import { ORIGIN, fakeSignIn } from './signin-support';
+import { ORIGIN, fakeSignIn, pageJson } from './signin-support';
 
 const COOKIE = randomCredential();
 const STEP_UP_PATH = UTS_PASSKEY_STEP_UP_PATH;
@@ -140,8 +141,11 @@ describe('passkey step-up page', () => {
       },
     });
     const webOrigin = resourceOriginOf(deps.config.environment, 'kilo-api');
+    const sessionId = crypto.randomUUID();
     const response = await handlePasskeyStepUpPage(
-      pageRequest(`?return_to=${encodeURIComponent('/admin/signing-keys')}`),
+      pageRequest(
+        `?return_to=${encodeURIComponent('/admin/signing-keys')}&session_id=${sessionId}`
+      ),
       deps
     );
     expect(response.status).toBe(503);
@@ -149,6 +153,52 @@ describe('passkey step-up page', () => {
     const html = await response.text();
     expect(html).toContain('Sign-in is not available right now. Try again in a moment.');
     const retry = `${webOrigin}/admin/signing-keys`;
-    expect(html).toContain(`href="${STEP_UP_PATH}?return_to=${encodeURIComponent(retry)}"`);
+    expect(html).toContain(`return_to=${encodeURIComponent(retry)}&amp;session_id=${sessionId}`);
+  });
+
+  it('refuses passkey options for a session the page did not name', async () => {
+    const live = session();
+    const { deps, calls } = fakeSignIn({ readSession: async () => live });
+    const response = await handlePasskeyOptions(
+      pageJson(
+        '/signin/passkey/options',
+        { ceremony: 'step_up', expectedSessionId: crypto.randomUUID() },
+        { cookie: COOKIE }
+      ),
+      deps
+    );
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'session_mismatch' });
+    expect(calls.map(call => call.method)).toEqual(['readSession']);
+  });
+
+  it('refuses passkey verification for a session the page did not name', async () => {
+    const live = session();
+    const { deps, calls } = fakeSignIn({ readSession: async () => live });
+    const response = await handlePasskeyVerify(
+      pageJson(
+        '/signin/passkey/verify',
+        {
+          ceremony: 'step_up',
+          expectedSessionId: crypto.randomUUID(),
+          response: {
+            id: 'AAAA',
+            rawId: 'AAAA',
+            type: 'public-key',
+            clientExtensionResults: {},
+            response: {
+              clientDataJSON: 'AAAA',
+              authenticatorData: 'AAAA',
+              signature: 'AAAA',
+            },
+          },
+        },
+        { cookie: COOKIE }
+      ),
+      deps
+    );
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'session_mismatch' });
+    expect(calls.map(call => call.method)).toEqual(['readSession']);
   });
 });

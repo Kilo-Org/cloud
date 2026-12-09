@@ -84,7 +84,10 @@ const PasskeyNameSchema = z
 const OptionsRequestSchema = z.discriminatedUnion('ceremony', [
   z.strictObject({ ceremony: z.literal('sign_in'), autofill: z.boolean().optional() }),
   z.strictObject({ ceremony: z.literal('registration') }),
-  z.strictObject({ ceremony: z.literal('step_up') }),
+  z.strictObject({
+    ceremony: z.literal('step_up'),
+    expectedSessionId: z.uuid().optional(),
+  }),
 ]);
 
 const VerifyRequestSchema = z.discriminatedUnion('ceremony', [
@@ -164,6 +167,15 @@ export async function handlePasskeyOptions(request: Request, deps: SignInDeps): 
   const { ceremony } = body;
   const sessionTokenHash = ceremony === 'sign_in' ? null : await sessionHashOf(request);
   if (ceremony !== 'sign_in' && sessionTokenHash === null) return refused('no_session');
+  // The page named the session it was rendered for: the cookie must still be that session
+  // before any challenge is issued.
+  if (body.ceremony === 'step_up' && body.expectedSessionId !== undefined) {
+    if (sessionTokenHash === null) return refused('no_session');
+    const session = await deps.signIn(store => store.readSession(sessionTokenHash));
+    if (session === null || session.sessionId !== body.expectedSessionId) {
+      return refused('session_mismatch');
+    }
+  }
   if (ceremony === 'sign_in') {
     const address = requestNetwork(request).clientIp;
     const autofill = 'autofill' in body && body.autofill === true;
@@ -252,6 +264,13 @@ async function verifySignIn(
 
   const sessionTokenHash = await sessionHashOf(request);
   if (sessionTokenHash === null) return refused('no_session');
+  // The cookie may have been replaced by another tab since the options were issued.
+  if (body.expectedSessionId !== undefined) {
+    const session = await store.readSession(sessionTokenHash);
+    if (session === null || session.sessionId !== body.expectedSessionId) {
+      return refused('session_mismatch');
+    }
+  }
   const challenge = await challengeHashOf(body.response.response.clientDataJSON);
   if (challenge === null) return refused('unknown_challenge');
   const local = await store.readAssertion({

@@ -496,6 +496,7 @@ export const Q71_CLOUDFLARE_DEPLOY_CARVE_OUT = {
   ...KILO_ORG_CLOUD_REPOSITORY,
   jobWorkflowRefs: [
     'Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main',
+    'Kilo-Org/cloud/.github/workflows/deploy-o11y.yml@refs/heads/main',
     'Kilo-Org/cloud/.github/workflows/cloud-agent-runtime-publish.yml@refs/heads/main',
   ],
 } as const;
@@ -534,11 +535,6 @@ const CloudflarePermissionGroupSchema = z.strictObject({
  * `intendedScripts` to its Cloudflare script tag: a mint that names that Worker carries
  * `pins.perWorkerScriptsGroup` on that tag instead of the account-wide `Workers Scripts Write`
  * group. Without it, or for a Worker it does not map, a mint cannot be scoped to one Worker.
- * `accountWideScripts` names Workers of `intendedScripts` that keep the account-wide group
- * instead: only a Worker whose version upload needs it, such as one with a Basin Pipelines
- * binding, which `Individual Workers Editor` cannot authorize (Cloudflare `[code: 10164]`).
- * Every entry must be outside `scriptTags`, and `scriptTags` and `accountWideScripts` together
- * must map every `intendedScripts` entry.
  */
 export const CloudflareDeployGrantSchema = z.strictObject({
   grant: z.literal(CLOUDFLARE_DEPLOY_GRANT),
@@ -553,7 +549,6 @@ export const CloudflareDeployGrantSchema = z.strictObject({
     .max(64)
     .default([]),
   scriptTags: z.record(CloudflareDeployScriptSchema, CloudflareIdSchema).optional(),
-  accountWideScripts: z.array(CloudflareDeployScriptSchema).max(64).optional(),
   intendedRoutes: z.array(z.string().min(1).max(256)).max(16).default([]),
   ttlSeconds: z
     .number()
@@ -1179,43 +1174,11 @@ function cloudflareDeployProblems(
   if (hasDuplicates(entry.intendedScripts)) {
     problems.push(`dynamic ${CLOUDFLARE_DEPLOY_GRANT}: intendedScripts contains a duplicate`);
   }
-  if (entry.accountWideScripts !== undefined) {
-    if (entry.scriptTags === undefined) {
-      problems.push(
-        `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: accountWideScripts needs scriptTags, so the two lists cover intendedScripts`
-      );
-    }
-    if (hasDuplicates(entry.accountWideScripts)) {
-      problems.push(`dynamic ${CLOUDFLARE_DEPLOY_GRANT}: accountWideScripts contains a duplicate`);
-    }
-    for (const script of entry.accountWideScripts) {
-      if (!entry.intendedScripts.includes(script)) {
-        problems.push(
-          `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: accountWideScripts lists ${script}, which intendedScripts does not list`
-        );
-      }
-      if (entry.scriptTags !== undefined && Object.hasOwn(entry.scriptTags, script)) {
-        problems.push(
-          `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: accountWideScripts lists ${script}, which scriptTags also maps`
-        );
-      }
-    }
-  }
   if (entry.scriptTags !== undefined) {
     for (const script of Object.keys(entry.scriptTags)) {
       if (!entry.intendedScripts.includes(script)) {
         problems.push(
           `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: scriptTags maps ${script}, which intendedScripts does not list`
-        );
-      }
-    }
-    for (const script of entry.intendedScripts) {
-      if (
-        !Object.hasOwn(entry.scriptTags, script) &&
-        !(entry.accountWideScripts?.includes(script) ?? false)
-      ) {
-        problems.push(
-          `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: intendedScripts names ${script}, which scriptTags and accountWideScripts do not map`
         );
       }
     }
@@ -1225,14 +1188,14 @@ function cloudflareDeployProblems(
         `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: scriptTags maps two Workers to one script tag`
       );
     }
-    if (Object.keys(entry.scriptTags).length > 0 || (entry.accountWideScripts?.length ?? 0) > 0) {
+    if (Object.keys(entry.scriptTags).length > 0) {
       if (
         !entry.permissionGroups.some(
           group => group.id === pins.scriptsWriteGroupId && group.scope === 'account'
         )
       ) {
         problems.push(
-          `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: scriptTags or accountWideScripts needs the account-wide Workers Scripts Write group the per-Worker mint replaces`
+          `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: scriptTags needs the account-wide Workers Scripts Write group the per-Worker mint replaces`
         );
       }
       if (pins.perWorkerScriptsGroup.id === pins.scriptsWriteGroupId) {

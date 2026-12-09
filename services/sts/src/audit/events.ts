@@ -494,8 +494,7 @@ export type DeployTokenAuditCaller = GithubHttpCaller;
  * One Cloudflare deploy token STS handed to its caller (design 4.4: every mint audited): the
  * permission set and its groups, the token's id, name and expiry, and the job's run. Never the
  * token value or the minting credential. `intendedScripts` repeats the policy's list for review;
- * `script` names the one Worker a mint named, scoped to its tag or to the policy's account-wide
- * exemption.
+ * `script` names the one Worker a per-Worker scoped mint pinned the token to.
  */
 export function deployTokenMintedEvent(input: {
   environment: StsEnvironment;

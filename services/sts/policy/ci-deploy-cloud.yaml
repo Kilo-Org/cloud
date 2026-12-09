@@ -40,8 +40,11 @@ dynamic:
       - '3edc43fcb932d0f7678af035a2dc1faf' # kiloclaw.ai
       - '947a49e543b03ac79e48ac4d37159165' # kilosessions.ai
       - 'c37507f74abf24160449831e998a03cc' # kilousercontent.com
-    # Every production Worker deploy-workers.yml can deploy (scripts/deployment-workflows.test.mjs
-    # holds this list to the services/*/wrangler.jsonc names it discovers).
+    # Every production Worker deploy-workers.yml deploys through this policy: the parallel matrix,
+    # the manual single-Worker dispatch, and the pinned-version path. o11y deploys through its own
+    # workflow and policy (ci-deploy-o11y.yaml) instead, because it is the one Worker that needs
+    # the account-wide Workers Scripts Write group; scripts/deployment-workflows.test.mjs holds
+    # these names plus ci-deploy-o11y's to the services/*/wrangler.jsonc ones it discovers.
     intendedScripts:
       - audit-relay
       - auto-routing
@@ -68,7 +71,6 @@ dynamic:
       - web-health-check
       - notifications
       - nteract-pages-outputs
-      - o11y
       - pages-dev
       - security-auto-analysis
       - session-ingest
@@ -79,17 +81,11 @@ dynamic:
       - uts-feed
       # Manual-only (deploy-workers.yml EXCLUDED): no automatic deploy or staging grant.
       - user-data-export
-    # o11y is the one Worker here whose version upload keeps the account-wide Workers Scripts
-    # Write: it binds two Basin Pipelines streams (services/o11y/wrangler.jsonc), and Cloudflare
-    # refuses that upload with `Individual Workers Editor` ([code: 10164]). Every other Worker
-    # deploys with its own tag below. Remove this entry once Cloudflare scopes a Pipelines binding
-    # to a per-Worker role.
-    accountWideScripts: [o11y]
     # Each Worker's Cloudflare script tag, from `GET /accounts/<account>/workers/scripts` on
     # 2026-12-08 (non-secret resource ids, like the zone ids above). A deploy job that names its
     # Worker gets a token scoped to that one tag (`Individual Workers Editor`) instead of the
-    # account-wide Workers Scripts Write. A Worker missing from both lists, or a name outside
-    # them, is refused rather than minted account-wide.
+    # account-wide Workers Scripts Write. A Worker missing here, or a name outside this mapping,
+    # is refused rather than minted account-wide.
     scriptTags:
       audit-relay: '154c59e51d944e0bbd17e07a3eb5e334'
       auto-routing: 'b1c7fc7e1dc64dbbbf775550bef6a86b'

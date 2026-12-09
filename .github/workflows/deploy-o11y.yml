@@ -1,0 +1,214 @@
+name: Deploy o11y
+
+# o11y is the only Worker whose deploy token keeps the account-wide Workers Scripts Write group:
+# its version upload carries two Basin Pipelines bindings (services/o11y/wrangler.jsonc), and
+# Cloudflare refuses that upload under `Individual Workers Editor` with "You do not have permission
+# to perform this Pipelines operation. [code: 10164]" (production runs 48223046301 and 48227509027,
+# the second already holding Pipelines Write). A separate workflow gives o11y a separate verified
+# GitHub OIDC identity, so no other Worker's deploy job can mint that group. STS policy:
+# services/sts/policy/ci-deploy-o11y.yaml.
+#
+# Called by deploy-workers.yml for a detected or manually selected o11y deploy, and directly by
+# worker-version-deploy.yml for a pinned version.
+
+on:
+  workflow_call:
+    inputs:
+      target_environment:
+        description: 'Worker environment to deploy to'
+        required: false
+        default: production
+        type: string
+      source_sha:
+        description: 'Exact tested commit to deploy (defaults to the caller SHA)'
+        required: false
+        default: ''
+        type: string
+      pinned_version_id:
+        description: 'Existing Worker version to deploy from worker-version-deploy.yml'
+        required: false
+        default: ''
+        type: string
+      pinned_reason:
+        description: 'Reason for the pinned deployment from worker-version-deploy.yml'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  deploy:
+    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
+    name: Deploy services/o11y
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 25
+    environment: ${{ inputs.target_environment }}
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    env:
+      WORKER: services/o11y
+      PINNED_VERSION_ID: ${{ inputs.pinned_version_id }}
+      PINNED_REASON: ${{ inputs.pinned_reason }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
+    steps:
+      - name: Authorize pinned deployment operator
+        if: inputs.pinned_version_id != ''
+        shell: bash
+        run: |
+          for actor in "$GITHUB_ACTOR" "$GITHUB_TRIGGERING_ACTOR"; do
+            case "${actor,,}" in
+              iscekic|eshurakov|intentionally-left-nil|chrarnoldus) ;;
+              *) echo '::error::Only an authorized Worker deploy operator can run or rerun a pinned deployment' >&2; exit 1 ;;
+            esac
+          done
+
+      - name: Checkout code
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+          # No step here pushes, and an install script can read .git/config.
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        working-directory: ${{ env.WORKER }}
+        # The Worker's own dependency closure plus the root project, matching every other deploy
+        # job; o11y's devDependencies carry the wrangler the pinned path runs.
+        run: |
+          filters=(--filter '{.}...' --filter kilocode-monorepo)
+          for attempt in 1 2 3; do
+            pnpm install --frozen-lockfile "${filters[@]}" && exit 0
+            echo "::warning::pnpm install failed (attempt $attempt of 3)"
+            [ "$attempt" -lt 3 ] && sleep $((attempt * 20))
+          done
+          exit 1
+
+      - name: Validate pinned deployment inputs
+        if: inputs.pinned_version_id != ''
+        shell: bash
+        run: |
+          export LC_ALL=C
+          if [[ ! $PINNED_VERSION_ID =~ ^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$ ]]; then
+            echo '::error::version_id must be a full UUID' >&2
+            exit 1
+          fi
+          message="$RUN_URL: $PINNED_REASON"
+          if [[ ! $PINNED_REASON =~ [^[:space:]] || ${#message} -gt 1000 ]]; then
+            echo '::error::Supply a reason that fits in a 1000-byte deployment message including the run URL' >&2
+            exit 1
+          fi
+
+      # No STS_DEPLOY_SCRIPT: ci-deploy-o11y.yaml maps no script tag, so the token carries the
+      # account-wide Workers Scripts Write group this Worker's Pipelines bindings need.
+      - name: Get a deploy token from STS
+        id: sts
+        env:
+          STS_ENVIRONMENT: ${{ inputs.target_environment }}
+        run: bash scripts/ci/sts-deploy-token.sh mint
+
+      - name: Deploy the pinned o11y version
+        if: inputs.pinned_version_id != ''
+        shell: bash
+        env:
+          CLOUDFLARE_ACCOUNT_ID: e115e769bcdd4c3d66af59d3332cb394
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          set -euo pipefail
+          : "${CLOUDFLARE_API_TOKEN:?STS did not return a deploy token}"
+          version_id=${PINNED_VERSION_ID,,}
+          wrangler="$GITHUB_WORKSPACE/services/o11y/node_modules/.bin/wrangler"
+          # Do not load main's Worker config; this deploy selects an uploaded version only.
+          scratch=$(mktemp -d "$RUNNER_TEMP/pinned-o11y.XXXXXX")
+          cd "$scratch"
+          # Free-text reasons and remote version messages are log data, not Actions commands.
+          read -r commands_token < /proc/sys/kernel/random/uuid
+          printf '::stop-commands::%s\n' "$commands_token"
+          trap 'printf "::%s::\n" "$commands_token"' EXIT
+          printf 'Deploying o11y version %s at 100%%. Reason: %s\n' "$version_id" "$PINNED_REASON"
+          if ! "$wrangler" versions view "$version_id" --name o11y --json | \
+            jq -es --arg id "$version_id" 'length == 1 and .[0].id == $id' >/dev/null; then
+            echo 'Could not verify that the requested version exists for o11y' >&2
+            exit 1
+          fi
+          WRANGLER_OUTPUT_FILE_PATH="$scratch/deploy.jsonl" \
+            "$wrangler" versions deploy "$version_id@100%" --name o11y -y --message "$RUN_URL: $PINNED_REASON"
+          if ! "$wrangler" deployments status --name o11y --json | \
+            jq -es --arg id "$version_id" 'length == 1 and (.[0].versions | length == 1 and .[0].version_id == $id and .[0].percentage == 100)' >/dev/null; then
+            echo 'Cloudflare did not confirm that the requested version is serving 100% of traffic' >&2
+            exit 1
+          fi
+          printf 'Verified o11y version %s at 100%%\n' "$version_id"
+
+      # The bundle gate (scripts/deploy-bundle.mjs) never fails the job; the upload below runs
+      # unless it printed an explicit `deploy=false`.
+      - name: Compare the built bundle with the live version
+        id: bundle
+        if: inputs.pinned_version_id == ''
+        continue-on-error: true
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
+          DEPLOY_WORKER: ${{ env.WORKER }}
+        run: |
+          args="$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")" || exit 1
+          [ -n "$args" ] || exit 1
+          node scripts/deploy-bundle.mjs decide \
+            --worker "$DEPLOY_WORKER" \
+            --environment "$DEPLOY_ENVIRONMENT" \
+            --args "$args"
+
+      # No Secrets Store binding today; the step keeps the matrix contract for one added later.
+      - name: Inherit Secrets Store bindings
+        if: inputs.pinned_version_id == '' && steps.bundle.outputs.deploy != 'false'
+        working-directory: ${{ env.WORKER }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
+          TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
+        run: node "$GITHUB_WORKSPACE/scripts/ci/inherit-secret-bindings.mjs" wrangler.jsonc "$TARGET_ENVIRONMENT"
+
+      - name: Deploy to Cloudflare Workers
+        id: deploy
+        if: inputs.pinned_version_id == '' && steps.bundle.outputs.deploy != 'false'
+        # One bounded retry for Cloudflare's flaky upload validation.
+        continue-on-error: true
+        uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
+        with:
+          apiToken: ${{ steps.sts.outputs.token }}
+          workingDirectory: ${{ env.WORKER }}
+          preCommands: |
+            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
+          command: deploy ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}
+
+      - name: Deploy to Cloudflare Workers (retry)
+        if: steps.deploy.outcome == 'failure'
+        uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
+        with:
+          apiToken: ${{ steps.sts.outputs.token }}
+          workingDirectory: ${{ env.WORKER }}
+          preCommands: |
+            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
+          command: deploy ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}
+
+      # Also after a failed or cancelled deploy, with a fresh OIDC token.
+      - name: Revoke the deploy token
+        if: always() && steps.sts.outputs.token_id != ''
+        env:
+          STS_ENVIRONMENT: ${{ inputs.target_environment }}
+          TOKEN_ID: ${{ steps.sts.outputs.token_id }}
+        run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"

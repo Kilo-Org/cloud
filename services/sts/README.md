@@ -2300,7 +2300,6 @@ dynamic:
     scriptTags: # optional: each Worker's script tag, for a mint that names that one Worker
       bouncer: '<32-hex script tag from GET /accounts/<account>/workers/scripts>'
       bouncer-watch: '<32-hex script tag>'
-    accountWideScripts: [] # optional: Workers that keep the account-wide script group instead
     intendedRoutes: [] # zone route patterns the job may add or change; bouncer uses a Custom Domain
     ttlSeconds: 900 # 300 to 3600; the default is 3600
     maxActive: 2 # unexpired tokens at once
@@ -2317,9 +2316,7 @@ production policy also accepts only `refs/heads/main`, as every GitHub policy do
 `cloudflare-deploy` entry, a `ttlSeconds` above 3600 or below 300, a `maxActive` above 3, a
 `maxPerHour` above 12 or below `maxActive`, a `maxPerRun` above 64, a `maxActive` times
 `maxPerRun` above 100 (the environment's token share), more than 64 `intendedScripts`, a group
-listed twice, a `scriptTags` mapping outside `intendedScripts`, an `accountWideScripts` entry
-outside `intendedScripts` or also in `scriptTags`, an `intendedScripts` entry neither list maps,
-`accountWideScripts` without `scriptTags`, a `zone` group without zones or
+listed twice, a `zone` group without zones or
 zones without a `zone` group, a group whose name matches `API Token` or `member`, and any group or
 zone outside the pins in `CLOUDFLARE_DEPLOY_PINS` (`src/constants.ts`). Those pins hold three
 lists: `allowedGroups` contains the groups a grant may list, each with its scope; `allowedZones`
@@ -2347,7 +2344,7 @@ Scripts Write` group with `Individual Workers Editor`
 `{"com.cloudflare.api.account.<account>": {"com.cloudflare.edge.worker.script.<tag>": "*"}}`, and
 keeps every other declared group. Cloudflare's returned policies must carry exactly that nested
 resource and that group's name, or STS deletes the token (`grant_mismatch`). A request that names a
-worker its grant does not map, or a grant that no longer declares the account-wide group, answers
+Worker its grant does not map, or a grant that no longer declares the account-wide group, answers
 `denied` `script_not_allowed` (403, not retryable) and calls nothing. A grant that maps `scriptTags`
 requires the body's `script`: a mint without one answers `script_not_allowed`, and the object checks
 its own policy bundle as well as the grant it was handed, so an HTTP isolate still serving the
@@ -2355,16 +2352,18 @@ previous bundle cannot mint the account-wide set for a mapped Worker. A grant th
 mints the declared account-wide set. If Cloudflare refuses a scoped create with 403, the mint
 answers `unavailable`; the minting token then needs a group that covers the per-Worker scope.
 
-**Account-wide exemption (`accountWideScripts`).** A Worker whose version upload needs an
-account-wide group cannot use `Individual Workers Editor`: Cloudflare answers `You do not have
-permission to perform this Pipelines operation. [code: 10164]` for a Basin Pipelines binding
-(`services/o11y/wrangler.jsonc`). A grant that maps `scriptTags` may therefore list such Workers in
-`accountWideScripts`: `accountWideScripts: [<worker>]`. A mint naming one of them keeps the declared
-account-wide `Workers Scripts Write` group and gets no per-Worker resource, for that one Worker
-only; every other named Worker still gets `Individual Workers Editor` on its tag. Every entry must
-be in `intendedScripts` and outside `scriptTags`, the two lists must together map every
-`intendedScripts` entry, and `accountWideScripts` is refused without `scriptTags`. A name in
-neither list answers `script_not_allowed`. The loader refuses a grant that breaks any of these.
+**One account-wide exception: o11y.** `o11y`'s version upload carries two Basin Pipelines bindings
+(`services/o11y/wrangler.jsonc`), and Cloudflare refuses that upload under `Individual Workers
+Editor` with `You do not have permission to perform this Pipelines operation. [code: 10164]`
+(production runs `48223046301` and `48227509027`, the second already holding `Pipelines Write`,
+which did not help). It therefore deploys from its own workflow, `deploy-o11y.yml`, under its own
+policy, `ci-deploy-o11y.yaml`: that policy maps no `scriptTags`, so its token keeps the account-wide
+`Workers Scripts Write` group, and no other Worker's deploy job shares its GitHub OIDC identity
+(`job_workflow_ref` is `deploy-o11y.yml` alone). `deploy-workers.yml` keeps `services/o11y` out of
+the parallel matrix and its manual path, calls `deploy-o11y.yml` after STS, and
+`worker-version-deploy.yml` sends an `o11y` pin there instead of `deploy-workers.yml`. Return o11y
+to `ci-deploy-cloud.yaml` and delete this policy once Cloudflare scopes a Pipelines binding to a
+per-Worker role.
 
 **Per-run limits (`maxPerRun`).** A grant that sets `maxPerRun` counts `maxActive` and
 `maxPerHour` in GitHub run attempts (run id and attempt) instead of tokens, and allows each run
@@ -2392,15 +2391,17 @@ workflow; changing a credential selector does not affect them.
 | Workload | STS environment | GitHub environment | Workflow file | Events | Permission groups | Limits |
 |---|---|---|---|---|---|---|
 | `ci-deploy-cloud` | production | `production` | `deploy-workers.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Workers Scripts, Containers, Queues, D1, R2 Storage Write; Workers Routes Write and Zone Read on `kiloapps.io`, `kiloapps.ai`, `kilosessions.ai`, `kilousercontent.com` | 1 h, 2 runs, 12 runs/h, 40 per run |
+| `ci-deploy-o11y` | production | `production` | `deploy-o11y.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Workers Scripts Write; Workers Routes Write and Zone Read on `kiloapps.io` | 1 h, 1 active, 6/h, 2 per run |
 | `ci-deploy-cloud-runtime` | production | `cloud-agent-runtime-publication` | `cloud-agent-runtime-publish.yml` | `workflow_run`, `workflow_dispatch` | Containers, R2 Storage Write | 1 h, 1 active, 12/h |
 | `ci-deploy-cloud-mcp-catalog` | production | `production` | `kilo-mcp-catalog.yml` | `push` | Vectorize Read and Write, Workers AI Read and Write | 15 min, 1 active, 12/h |
 
 - **`workflow_run` (Q71 carve-out, Q71b, decided by Igor 2026-11-27).** Q71 keeps `workflow_run`
   out of production and alone in its list, because STS cannot see the upstream run.
   `Q71_CLOUDFLARE_DEPLOY_CARVE_OUT`
-  (`src/policy/schema.ts`) lets the deploy-only policies of `deploy-workers.yml` and
-  `cloud-agent-runtime-publish.yml` list it with `schedule` and `workflow_dispatch` and grant
-  production: their jobs receive the stored `CLOUDFLARE_API_TOKEN` on the same trigger today, run
+  (`src/policy/schema.ts`) lets the deploy-only policies of `deploy-workers.yml`,
+  `deploy-o11y.yml` and `cloud-agent-runtime-publish.yml` list it with `schedule` and
+  `workflow_dispatch` and grant production: their jobs receive the stored `CLOUDFLARE_API_TOKEN`
+  on the same trigger today, run
   main's workflow code, and deploy a commit that `check-deployment-changes.yml` (or the publisher's
   admission) picked from main, so a 1-hour token is no stronger than the stored token (Q65). It
   holds only for a Kilo-Org/cloud policy, by ids, bound to a GitHub environment, naming only those
@@ -2455,7 +2456,8 @@ full version UUID and an incident or change reason (not a secret). Only `iscekic
 `intentionally-left-nil`, and `chrarnoldus` may start or rerun it. The `production` environment
 restricts deployments to `main`; there is no reviewer step. The job uses the normal Worker deploy
 policy, records the reason and Actions run URL in Cloudflare, and verifies the specified version
-is serving 100% of traffic. It does not build or upload a new version.
+is serving 100% of traffic. An `o11y` pin runs in `deploy-o11y.yml` under its account-wide policy
+instead. It does not build or upload a new version.
 
 A later normal deploy of that Worker redeploys the code and configuration from `main` and can
 replace the pin. For a lasting rollback, also revert the responsible code or configuration on
@@ -2485,7 +2487,7 @@ curl -sS -X POST https://sts.kiloapps.io/v1/ci/cloudflare-deploy-token/revoke \
 | Answer | HTTP | Meaning |
 |---|---|---|
 | `ok` | 200 | `token` (`cfat_...`), `tokenId`, `expiresAt`, `ttlSeconds`, `permissionSet` |
-| `denied` | 401 or 403 | `identity_rejected` (401: another workflow, event, ref or GitHub environment, a fork's event, or a token without a run id), `unknown_workload`, `environment_mismatch`, `grant_not_allowed`, `not_configured` (STS's setup step 3 has not pinned the forbidden and allowed groups; no retry helps), `script_not_allowed` (the grant maps `scriptTags` and the body names no Worker or one that neither `scriptTags` nor `accountWideScripts` lists, or the grant no longer declares the account-wide script group) |
+| `denied` | 401 or 403 | `identity_rejected` (401: another workflow, event, ref or GitHub environment, a fork's event, or a token without a run id), `unknown_workload`, `environment_mismatch`, `grant_not_allowed`, `not_configured` (STS's setup step 3 has not pinned the forbidden and allowed groups; no retry helps), `script_not_allowed` (the grant maps `scriptTags` and the body names no Worker or one they do not map, or the grant no longer declares the account-wide script group) |
 | `limited` | 429, `Retry-After` | `too_many_active` (the policy's `maxActive` unexpired tokens, one being made or one whose deletion failed included; run attempts holding one under `maxPerRun`), `rate_limited` (`maxPerHour` mint requests in the last hour; run attempts under `maxPerRun`), `run_limit` (this run attempt made `maxPerRun` mint requests in the last hour) or `account_limit` (this environment holds 100 tokens that may exist at Cloudflare: being made, unexpired, owed a deletion, possibly left by a creation whose outcome is unknown (not one Cloudflare refused or that was never sent), or found by the sweep and not yet deleted; two environments then hold at most 200 of the account's 500, 5 minutes) |
 | `invalid_request` | 400 (413 above 1 KB) | A body other than empty, `{}`, or `{"script":"<worker>"}` |
 | `unavailable` | 503, `Retry-After` | No minting credential, Cloudflare refused or failed (a 429's `Retry-After` is passed on), the object did not answer in 35 seconds, or the environment has no `CF_DEPLOY_ACCOUNT_ID` |

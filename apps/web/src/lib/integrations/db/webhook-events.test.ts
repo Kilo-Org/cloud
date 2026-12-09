@@ -10,6 +10,7 @@ const mockCaptureException = jest.fn();
 const mockWebhookEventsBucketName = jest.fn((): string | undefined => undefined);
 const mockPutWebhookEventObject = jest.fn(async (_key: string, _body: string) => {});
 const mockWarn = jest.fn();
+const mockError = jest.fn();
 
 jest.mock('next/server', () => ({
   after: (callback: () => unknown) => mockAfter(callback),
@@ -21,6 +22,7 @@ jest.mock('@sentry/nextjs', () => ({
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   ...jest.requireActual<typeof UtilsServer>('@kilocode/web-shared/lib/utils.server'),
   warnExceptInTest: (...args: unknown[]) => mockWarn(...args),
+  errorExceptInTest: (...args: unknown[]) => mockError(...args),
 }));
 jest.mock('@/lib/r2/webhook-events', () => ({
   ...jest.requireActual<typeof WebhookEventObjects>('@/lib/r2/webhook-events'),
@@ -60,6 +62,7 @@ beforeEach(() => {
   mockAfter.mockClear();
   mockCaptureException.mockClear();
   mockWarn.mockClear();
+  mockError.mockClear();
   mockWebhookEventsBucketName.mockReset().mockReturnValue('webhook-events-test');
   mockPutWebhookEventObject.mockReset().mockResolvedValue(undefined);
 });
@@ -205,6 +208,30 @@ describe('logWebhookEvent R2 storage', () => {
       expect.any(Error),
       expect.objectContaining({ tags: { source: 'webhook_event_object', stage: 'upload' } })
     );
+  });
+
+  test('keeps bound query parameters out of failure logs and Sentry', async () => {
+    const secretPayload = 'payload-only-text';
+    // Shaped like a DrizzleQueryError, whose message embeds every bound parameter.
+    const queryError = Object.assign(
+      new Error(`Failed query: update "webhook_events_v2"\nparams: ${secretPayload}`),
+      { query: 'update "webhook_events_v2" set "payload" = $1', params: [secretPayload] }
+    );
+    mockPutWebhookEventObject.mockRejectedValueOnce(queryError);
+    const eventSignature = `r2-${crypto.randomUUID()}`;
+
+    await logWebhookEvent(eventInput(user.id, eventSignature));
+    await runAfterCallbacks();
+
+    expect(mockError).toHaveBeenCalledTimes(1);
+    expect(mockCaptureException).toHaveBeenCalledTimes(1);
+    const logged = [...mockError.mock.calls[0], mockCaptureException.mock.calls[0]?.[0]];
+    for (const value of logged) {
+      const text =
+        value instanceof Error ? `${value.message} ${String(value.stack)}` : String(value);
+      expect(text).not.toContain(secretPayload);
+    }
+    expect(JSON.stringify(mockCaptureException.mock.calls[0]?.[0])).not.toContain(secretPayload);
   });
 
   test('keeps the event and reports when the upload cannot be scheduled', async () => {

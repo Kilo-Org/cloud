@@ -5,6 +5,7 @@ import { after } from 'next/server';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { errorExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { Owner } from '@/lib/integrations/core/types';
+import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
 import { withWebhookEventPartitions } from '@/lib/integrations/db/webhook-event-partitions';
 import {
   putWebhookEventObject,
@@ -118,8 +119,10 @@ async function storeWebhookEventBodyInTable(
  */
 function scheduleWebhookEventObjectUpload(event: WebhookEventRef, body: WebhookEventBody) {
   const report = (stage: 'schedule' | 'upload' | 'table_fallback', error: unknown) => {
-    errorExceptInTest(`Failed to ${stage} webhook event object:`, event.id, error);
-    captureException(error, {
+    // A failed fallback UPDATE's DrizzleQueryError embeds the payload and headers.
+    const safeError = sanitizeErrorForTelemetry(error);
+    errorExceptInTest(`Failed to ${stage} webhook event object:`, event.id, safeError);
+    captureException(safeError, {
       tags: { source: 'webhook_event_object', stage },
       extra: { eventId: event.id, createdAt: event.createdAt },
     });

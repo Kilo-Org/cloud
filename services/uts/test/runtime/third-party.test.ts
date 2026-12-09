@@ -1863,10 +1863,7 @@ describe('the apps page', () => {
 
   it('links to older apps by keyset cursor, passes the decoded cursor to the store, and refuses a malformed one', async () => {
     const encode = (grantedAt: string, consentId: string) =>
-      btoa(`${grantedAt}|${consentId}`)
-        .replace(/\+/g, '-')
-        .replace(/\//g, '_')
-        .replace(/=+$/, '');
+      btoa(`${grantedAt}|${consentId}`).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
     const boundary = { grantedAt: '2026-11-26 10:00:00.123456+00', consentId: CONSENT_ID };
     const seen: unknown[] = [];
     const store = fakeStore({

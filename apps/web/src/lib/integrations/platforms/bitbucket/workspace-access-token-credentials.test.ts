@@ -1031,7 +1031,11 @@ describe('Bitbucket Workspace Access Token credentials', () => {
 
   it('never blindly retires on an ambiguous rotation: the bound grant stays, the new one settles by intent', async () => {
     const actor = await insertTestUser();
-    const organization = await createTestOrganization('Ambiguous Rotation Organization', actor.id, 0);
+    const organization = await createTestOrganization(
+      'Ambiguous Rotation Organization',
+      actor.id,
+      0
+    );
     const previousGrantId = 'c6e1599e-4917-4290-8545-53eb8599f17f';
     const createdGrantId = 'd6e1599e-4917-4290-8545-53eb8599f17f';
     mockSuccessfulProviderValidation();

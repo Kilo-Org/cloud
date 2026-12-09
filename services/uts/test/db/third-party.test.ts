@@ -611,7 +611,11 @@ it('issues no refresh token when grant_types omits refresh_token, and refuses re
   if (issued.outcome !== 'issued') throw new Error(`expected issued, got ${issued.outcome}`);
   expect(issued.refreshExpiresAt).not.toBeNull();
   expect(
-    await grants.introspect({ tokenHash: plainInput.refreshTokenHash, clientId: plainId, proof: null })
+    await grants.introspect({
+      tokenHash: plainInput.refreshTokenHash,
+      clientId: plainId,
+      proof: null,
+    })
   ).toMatchObject({ outcome: 'active' });
   await owner.query(
     `UPDATE uts.third_party_clients
@@ -630,7 +634,11 @@ it('issues no refresh token when grant_types omits refresh_token, and refuses re
   ).toMatchObject({ outcome: 'invalid_grant' });
   // Introspection must agree with refresh redemption about the same eligibility.
   expect(
-    await grants.introspect({ tokenHash: plainInput.refreshTokenHash, clientId: plainId, proof: null })
+    await grants.introspect({
+      tokenHash: plainInput.refreshTokenHash,
+      clientId: plainId,
+      proof: null,
+    })
   ).toMatchObject({ outcome: 'inactive' });
 });
 
@@ -2055,8 +2063,11 @@ describe('bearer-only selected organization MCP families', () => {
       })
     ).resolves.toMatchObject({ outcome: 'issued', orgId, refreshExpiresAt: null });
     expect(
-      (await owner.query('SELECT 1 FROM uts.third_party_refresh_tokens WHERE family_id = $1', [grantId]))
-        .rows
+      (
+        await owner.query('SELECT 1 FROM uts.third_party_refresh_tokens WHERE family_id = $1', [
+          grantId,
+        ])
+      ).rows
     ).toEqual([]);
     const currentPort = selectedOrganizationMcpCurrent(
       { IDENTITY_STORE: { connectionString: db.url('uts_app_a') } },

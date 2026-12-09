@@ -649,7 +649,7 @@ export async function publishPlatformRoutingTable(
     /** The admin save observed a real policy change (complete before/after projection). */
     policyChanged?: boolean;
   } = {}
-): Promise<{ version: string; heldRoutes?: TaxonomyRouteKey[] } | null> {
+): Promise<{ version: string; heldRoutes?: TaxonomyRouteKey[]; unchanged?: true } | null> {
   const config = await getBenchmarkConfig(env.BENCH_DB, router);
   if (!config) {
     console.warn(JSON.stringify({ event: 'routing_table_publish_skipped_unconfigured', router }));
@@ -873,7 +873,7 @@ export async function publishPlatformRoutingTable(
           version: previous.table.version,
         })
       );
-      return { version: previous.table.version };
+      return { version: previous.table.version, unchanged: true };
     }
     console.log(
       JSON.stringify({

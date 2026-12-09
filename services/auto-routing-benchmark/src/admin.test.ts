@@ -996,7 +996,12 @@ describe('PUT /admin/config', () => {
     expect(omitted.status).toBe(200);
     await expect(omitted.json()).resolves.toMatchObject({
       config: { policyOverrides: { accuracyShrinkK: 0 } },
-      warnings: [],
+      warnings: [
+        {
+          kind: 'routing_table_publish_failed',
+          message: expect.stringContaining('without rebuilding'),
+        },
+      ],
     });
     expect(saveRoutingTable).toHaveBeenCalledOnce();
 
@@ -1010,6 +1015,34 @@ describe('PUT /admin/config', () => {
     expect(saveRoutingTable).toHaveBeenCalledTimes(2);
     const [, rebuilt] = vi.mocked(saveRoutingTable).mock.calls[1];
     expect(rebuilt.version).not.toBe(published.version);
+  });
+
+  it('warns when accuracyShrinkK = 0 save skips routing table publish', async () => {
+    vi.mocked(getConfigRows).mockResolvedValue(TEST_CONFIG_ROWS);
+    vi.mocked(listReadyCurrentProfilesForEntries).mockResolvedValue([]);
+    vi.mocked(replaceConfig).mockImplementation(async (_db, config, _classifier, decider) => {
+      vi.mocked(getConfigRows).mockResolvedValue({
+        ...TEST_CONFIG_ROWS,
+        config: { ...TEST_CONFIG_ROWS.config, ...config },
+        deciderModels: decider,
+      });
+    });
+
+    const res = await authedPut('/admin/config', {
+      ...TEST_CONFIG,
+      policyOverrides: { accuracyShrinkK: 0 },
+    });
+
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toMatchObject({
+      warnings: [
+        {
+          kind: 'routing_table_publish_failed',
+          message: expect.stringContaining('has not taken effect yet'),
+        },
+      ],
+    });
+    expect(saveRoutingTable).not.toHaveBeenCalled();
   });
 
   it('warns when rolling back accuracyShrinkK to 0 while agentic routes are held', async () => {

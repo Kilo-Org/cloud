@@ -343,16 +343,42 @@ async function syncRegistryAfterConfigSave(
       flushUnchangedTable: true,
       policyChanged,
     });
-    if (accuracyShrinkK === 0 && published?.heldRoutes && published.heldRoutes.length > 0) {
-      return {
-        canDrain: true,
-        warnings: [
-          {
-            kind: 'routing_table_publish_failed',
-            message: `Routing table republished with accuracyShrinkK = 0, but held route(s) (${published.heldRoutes.join(', ')}) kept their previously published candidates until probe-eligible measurements arrive, so the shrinkage rollback is partial for those routes.`,
-          },
-        ],
-      };
+    if (accuracyShrinkK === 0) {
+      if (published === null) {
+        return {
+          canDrain: true,
+          warnings: [
+            {
+              kind: 'routing_table_publish_failed',
+              message:
+                'Config saved with accuracyShrinkK = 0, but the live routing table was not rebuilt yet, so the shrinkage rollback has not taken effect yet.',
+            },
+          ],
+        };
+      }
+      if (published.unchanged) {
+        return {
+          canDrain: true,
+          warnings: [
+            {
+              kind: 'routing_table_publish_failed',
+              message:
+                'Live routing table was flushed without rebuilding while accuracyShrinkK = 0; call POST /admin/registry/sync with republish: true to force a rebuild (held routes still keep prior candidates until probe-eligible measurements arrive).',
+            },
+          ],
+        };
+      }
+      if (published.heldRoutes && published.heldRoutes.length > 0) {
+        return {
+          canDrain: true,
+          warnings: [
+            {
+              kind: 'routing_table_publish_failed',
+              message: `Routing table republished with accuracyShrinkK = 0, but held route(s) (${published.heldRoutes.join(', ')}) kept their previously published candidates until probe-eligible measurements arrive, so the shrinkage rollback is partial for those routes.`,
+            },
+          ],
+        };
+      }
     }
   } catch (error) {
     console.warn(

@@ -138,13 +138,9 @@ function parseTurnOverride(text: string): number | null {
 }
 
 export function policyOverridesFromForm(
-  form: PolicyOverrideForm,
-  existing?: BenchmarkConfig['policyOverrides']
+  form: PolicyOverrideForm
 ): BenchmarkConfig['policyOverrides'] {
   const overrides: NonNullable<BenchmarkConfig['policyOverrides']> = {};
-  if (typeof existing?.accuracyShrinkK === 'number') {
-    overrides.accuracyShrinkK = existing.accuracyShrinkK;
-  }
   const minAccuracy = parseBoundedOverride(form.minAccuracy);
   if (minAccuracy !== null) overrides.minAccuracy = minAccuracy;
   const accuracyNoiseBand = parseBoundedOverride(form.accuracyNoiseBand);
@@ -429,7 +425,7 @@ export function formStateToConfig(
     switchHorizonTurns: parseOptionalNumber(state.switchHorizonTurns),
     benchmarkUserId: benchmarkUserId.length > 0 ? benchmarkUserId : null,
     benchmarkOrgId: benchmarkOrgId.length > 0 ? benchmarkOrgId : null,
-    policyOverrides: policyOverridesFromForm(state.policyOverrides, base?.policyOverrides),
+    policyOverrides: policyOverridesFromForm(state.policyOverrides),
     updatedAt: base?.updatedAt ?? null,
     updatedBy: base?.updatedBy ?? null,
   };
@@ -681,7 +677,7 @@ export function BenchmarkConfigEditor({
         accuracyNoiseBand: form.accuracyNoiseBand,
         productionTokenProfile: parseTokenProfile(form),
         switchHorizonTurns: parseOptionalNumber(form.switchHorizonTurns),
-        policyOverrides: policyOverridesFromForm(form.policyOverrides, config?.policyOverrides),
+        policyOverrides: policyOverridesFromForm(form.policyOverrides),
         policyComputed: config?.policyComputed ?? null,
       }),
     [form, config, router]

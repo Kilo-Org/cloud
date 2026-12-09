@@ -1014,6 +1014,9 @@ describe('relation privileges', () => {
           'dpop_jkt',
           'last_polled_at',
           'poll_interval_seconds',
+          'selected_sso_connection',
+          'selected_sso_organization',
+          'selected_sso_activation',
         ],
       }).flatMap(([table, columns]) =>
         columns.map(column => app(`uts.${table}(${column})`, 'UPDATE'))
@@ -1141,6 +1144,7 @@ describe('relation privileges', () => {
           'user_code_hash',
           'client_id',
           'scopes',
+          'org_id',
           'expires_at',
           'user_agent',
           'client_ip',

@@ -4,7 +4,11 @@ import {
   type UtsOrgRole,
 } from '@kilocode/uts-contracts';
 import { readIssuerBrowserSession, type SelectedOrganizationSession } from '../bff/issuer-session';
-import { deviceFamilyBinding, sessionAccountIdByToken } from '../sso-authority/prefetch';
+import {
+  deviceCodeOrganization,
+  deviceFamilyBinding,
+  sessionAccountIdByToken,
+} from '../sso-authority/prefetch';
 import {
   resolveOrgAuthorityOrNull,
   type OrgAuthorityAnswer,
@@ -192,6 +196,8 @@ export type DeviceCodeInput = {
   clientId: string;
   /** A canonical scope set: unique and in ascending byte order. */
   scopes: readonly string[];
+  /** The organization a first-party client asked for (`org`), or null for a personal sign-in. */
+  orgId: string | null;
   network: NetworkContext;
 };
 
@@ -199,6 +205,21 @@ export type DeviceCodeCreated =
   | { outcome: 'created'; expiresAt: Date; interval: number }
   | { outcome: 'user_code_taken' }
   | { outcome: 'too_many_pending' };
+
+/** What the approval page shows of a first-party code's organization (`org`). */
+export type DeviceOrganization = {
+  id: string;
+  /** The organization's display name, where the live authority answered with one. */
+  name: string | null;
+  /** Whether the session's account is an active member of the organization. */
+  member: boolean;
+  /** Whether the organization's policy requires SSO. */
+  ssoRequired: boolean;
+  /** Whether this session may approve the code: member, and its required SSO is satisfied. */
+  eligible: boolean;
+  /** Whether the refusal can offer the organization's SSO as the one recovery. */
+  canStartSso: boolean;
+};
 
 /** What the approval page shows of a pending device sign-in (design 5.4). */
 export type PendingDevice = {
@@ -222,6 +243,8 @@ export type PendingDevice = {
   hasFreshStepUp: boolean;
   /** The issuer session this page was rendered for; its decision and step-up are bound to it. */
   sessionId: string;
+  /** The organization a first-party code is bound to; absent for a personal sign-in. */
+  organization?: DeviceOrganization;
 };
 
 export type DeviceCodeRead =
@@ -491,11 +514,23 @@ export function identityStoreSignIn(
     registerPasskey: input => store.transaction(tx => registerPasskey(tx, input)),
 
     createDeviceCode: input => store.transaction(tx => createDeviceCode(tx, input)),
-    readDeviceCode: entry => store.transaction(tx => readDeviceCode(tx, entry)),
+    readDeviceCode: async entry => {
+      // The organization the pending code names is fixed by its row. Resolving it before the
+      // statement keeps the approval page's authority read out of the transaction.
+      const orgId = await store.drizzle(db => deviceCodeOrganization(db, entry.userCodeHash));
+      const authority = await authorityOf(entry.sessionTokenHash, orgId);
+      return store.transaction(tx => readDeviceCode(tx, entry, authority));
+    },
     decideDeviceCode: async input => {
+      // A first-party code names its organization on its own row; a third-party code names the
+      // organization the page selected, which the consent decision checks.
+      const orgId =
+        input.thirdParty !== undefined
+          ? input.thirdParty.orgId
+          : await store.drizzle(db => deviceCodeOrganization(db, input.userCodeHash));
       const authority = await authorityOf(
         input.sessionTokenHash,
-        input.thirdParty?.orgId ?? null,
+        orgId,
         input.thirdParty?.consent.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) === true
       );
       return store.transaction(tx => decideDeviceCode(tx, input, authority));

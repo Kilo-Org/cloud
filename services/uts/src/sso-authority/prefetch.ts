@@ -19,7 +19,6 @@ import {
   runtimeHandles,
   sandboxGrants,
   sessionIngestRuntimeParents,
-  thirdPartyClients,
   thirdPartyGrantFamilies,
   thirdPartyRefreshTokens,
   tickets,
@@ -313,28 +312,42 @@ export async function sessionAccountIdByToken(
   return row?.accountId ?? null;
 }
 
-/** The account and organization the third-party family of a device code binds, if it has one. */
+/** The organization a pending device code names (`org`), which its approval page shows. */
+export async function deviceCodeOrganization(
+  db: UtsDb,
+  userCodeHash: Uint8Array
+): Promise<string | null> {
+  const [row] = await db
+    .select({ orgId: deviceCodes.orgId })
+    .from(deviceCodes)
+    .where(eq(deviceCodes.userCodeHash, bytes(userCodeHash)));
+  return row?.orgId ?? null;
+}
+
+/**
+ * The account and organization a device code binds: the account on the code's own row for a
+ * first-party grant, or the third-party family's account and organization once its approval
+ * created one. Pending codes name no account, so they answer null and read no authority.
+ */
 export async function deviceFamilyBinding(
   db: UtsDb,
   deviceCodeHash: Uint8Array
 ): Promise<OrgBinding | null> {
   const [row] = await db
     .select({
-      accountId: thirdPartyGrantFamilies.accountId,
-      orgId: thirdPartyGrantFamilies.orgId,
-      scopes: thirdPartyGrantFamilies.scopes,
+      accountId: sql<string | null>`coalesce(${thirdPartyGrantFamilies.accountId}, ${deviceCodes.accountId})`,
+      orgId: sql<string | null>`coalesce(${thirdPartyGrantFamilies.orgId}, ${deviceCodes.orgId})`,
+      scopes: sql<string[]>`coalesce(${thirdPartyGrantFamilies.scopes}, ${deviceCodes.scopes})`,
     })
     .from(deviceCodes)
-    .innerJoin(thirdPartyGrantFamilies, eq(thirdPartyGrantFamilies.id, deviceCodes.id))
-    .innerJoin(thirdPartyClients, eq(thirdPartyClients.clientId, thirdPartyGrantFamilies.clientId))
+    .leftJoin(thirdPartyGrantFamilies, eq(thirdPartyGrantFamilies.id, deviceCodes.id))
     .where(eq(deviceCodes.deviceCodeHash, bytes(deviceCodeHash)));
-  return row === undefined
-    ? null
-    : {
-        accountId: row.accountId,
-        orgId: row.orgId,
-        requireSsoAuthority: requiresSelectedOrgProof(row.scopes),
-      };
+  if (row === undefined || row.accountId === null) return null;
+  return {
+    accountId: row.accountId,
+    orgId: row.orgId,
+    requireSsoAuthority: requiresSelectedOrgProof(row.scopes),
+  };
 }
 
 /** The run a Discord stream reference or ticket names, for its grant's authority. */

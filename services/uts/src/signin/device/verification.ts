@@ -23,7 +23,7 @@ import {
 } from '../pages';
 import { isSameOriginPost, readSameOriginJson } from '../requests';
 import { endSessionCookie, sessionCookieValue } from '../session';
-import type { PendingDevice, UserCodeSource } from '../store';
+import type { DeviceOrganization, PendingDevice, UserCodeSource } from '../store';
 import { type DeviceDeps, resolveDeviceClient } from './authorization';
 import { continuationOf, newContinuation } from './continuation';
 import {
@@ -101,6 +101,28 @@ async function ssoAvailableFor(
     return await ssoStartAvailable(ssoDomain(device.accountEmail));
   } catch {
     return false;
+  }
+}
+
+/**
+ * What the approval page may offer for a first-party code's organization. Only a refusal that
+ * needs the organization's SSO reads its start: an eligible page costs no authority call.
+ */
+async function firstPartyOrganizationFor(
+  deps: DeviceDeps,
+  read: PendingDevice & { organization?: DeviceOrganization }
+) {
+  const organization = read.organization;
+  if (organization === undefined) return undefined;
+  if (!organization.canStartSso) return { ...organization, ssoAvailable: false };
+  const ssoStartAvailable = deps.methods.ssoStartAvailable;
+  if (deps.methods.settings.sso.status !== 'on' || ssoStartAvailable === undefined) {
+    return { ...organization, ssoAvailable: false };
+  }
+  try {
+    return { ...organization, ssoAvailable: await ssoStartAvailable(ssoDomain(read.accountEmail)) };
+  } catch {
+    return { ...organization, ssoAvailable: false };
   }
 }
 
@@ -259,7 +281,8 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
             code: normalized,
             source,
             deviceCodeId: read.deviceCodeId,
-          })
+          }),
+          await firstPartyOrganizationFor(deps, read)
         );
       }
       case 'pending_third_party': {

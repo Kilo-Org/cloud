@@ -480,6 +480,16 @@ it('allows device authorization only for declared clients when enabled and discl
     await (await handleDeviceAuthorization(start(), fixture(metadataDocument))).json()
   ).toMatchObject({ error: 'unauthorized_client' });
   const deps = fixture(deviceClient);
+  const withOrganization = await handleDeviceAuthorization(
+    pageForm('/device_authorization', {
+      client_id: CLIENT_ID,
+      scope: KILO_MCP_CATALOG_READ_SCOPE,
+      org: crypto.randomUUID(),
+    }),
+    deps
+  );
+  expect(withOrganization.status).toBe(400);
+  expect(await withOrganization.json()).toMatchObject({ error: 'invalid_request' });
   const issued = DeviceAuthorizationResponseSchema.parse(
     await (await handleDeviceAuthorization(start(), deps)).json()
   );

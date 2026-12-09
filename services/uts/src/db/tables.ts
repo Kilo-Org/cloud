@@ -1538,6 +1538,10 @@ export const deviceCodes = uts.table(
       sql`uts.anonymous_writer(client_ip)`
     ),
     approvalSource: text('approval_source').$type<'typed' | 'link'>(),
+    orgId: uuid('org_id'),
+    selectedSsoConnection: text('selected_sso_connection'),
+    selectedSsoOrganization: text('selected_sso_organization'),
+    selectedSsoActivation: uuid('selected_sso_activation'),
   },
   table => [
     index('device_codes_approved_account_idx')
@@ -1567,6 +1571,10 @@ export const deviceCodes = uts.table(
     check('device_codes_user_agent_check', sql`(length(user_agent) <= 512)`),
     check('device_codes_asn_check', sql`(asn > 0)`),
     check('device_codes_city_check', sql`(length(city) <= 128)`),
+    check(
+      'device_codes_selected_sso_shape',
+      sql`((num_nulls(selected_sso_connection, selected_sso_organization, selected_sso_activation) = 3) OR ((org_id IS NOT NULL) AND (num_nulls(selected_sso_connection, selected_sso_organization, selected_sso_activation) = 0)))`
+    ),
     check(
       'device_codes_lifetime',
       sql`((expires_at > created_at) AND (expires_at <= (created_at + '00:10:00'::interval)))`

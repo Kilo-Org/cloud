@@ -1985,6 +1985,7 @@ async function approvedDeviceCode(
       userCodeHash,
       clientId: 'kilo-cli',
       scopes: ['gateway:models.read'],
+      orgId: null,
       network: {
         userAgent: 'test browser',
         clientIp: `10.${randomBytes(3).join('.')}`,

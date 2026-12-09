@@ -690,6 +690,59 @@ describe('device authorization', () => {
     });
   });
 
+  it('stores the organization a first-party client names for an organization scope', async () => {
+    const store = fakeSignIn({
+      createDeviceCode: async () => ({
+        outcome: 'created',
+        expiresAt: new Date(Date.now() + 600_000),
+        interval: 5,
+      }),
+    });
+    const org = '3f1a2b3c-4d5e-4f60-8a7b-9c0d1e2f3a4b';
+    const response = await handleDeviceAuthorization(
+      request({
+        client_id: 'kilo-cli',
+        scope: 'kilo-api:permission-policy.read',
+        org,
+      }),
+      deviceDeps(store.deps)
+    );
+    expect(response.status).toBe(200);
+    expect(store.calls[0].input[0]).toMatchObject({
+      clientId: 'kilo-cli',
+      scopes: ['kilo-api:permission-policy.read'],
+      orgId: org,
+    });
+  });
+
+  it('refuses a malformed organization before it stores a code', async () => {
+    const store = fakeSignIn();
+    const response = await handleDeviceAuthorization(
+      request({
+        client_id: 'kilo-cli',
+        scope: 'kilo-api:permission-policy.read',
+        org: 'not-an-organization',
+      }),
+      deviceDeps(store.deps)
+    );
+    expect(await errorOf(response)).toBe('invalid_request');
+    expect(store.calls).toEqual([]);
+  });
+
+  it('refuses a personal-only scope bound to an organization', async () => {
+    const store = fakeSignIn();
+    const response = await handleDeviceAuthorization(
+      request({
+        client_id: 'kilo-cli',
+        scope: 'kilo-api:cloud-agent.repositories.read',
+        org: '3f1a2b3c-4d5e-4f60-8a7b-9c0d1e2f3a4b',
+      }),
+      deviceDeps(store.deps)
+    );
+    expect(await errorOf(response)).toBe('invalid_scope');
+    expect(store.calls).toEqual([]);
+  });
+
   it('refuses a client without the device grant, and a request without scopes', async () => {
     const store = fakeSignIn();
     expect(
@@ -814,6 +867,7 @@ describe('device authorization', () => {
 
 describe('device verification page', () => {
   const DEVICE_CODE_ID = '7c1e7f1e-6a4e-4d4e-9c1e-000000000001';
+  const ORGANIZATION = '3f1a2b3c-4d5e-4f60-8a7b-9c0d1e2f3a4b';
   const pageUrl = (code?: string) =>
     `${config.endpoints.issuer}/device${code === undefined ? '' : `?user_code=${code}`}`;
   const pendingDevice = {
@@ -1175,6 +1229,79 @@ describe('device verification page', () => {
       expect(html).toContain('id="device-no-passkey-sso-form"');
     }
     expect(asked).toEqual([]);
+  });
+
+  it('shows the organization a first-party code is bound to', async () => {
+    const html = await approvalHtml(
+      {
+        ...pendingDevice,
+        organization: {
+          id: ORGANIZATION,
+          name: 'Acme',
+          member: true,
+          ssoRequired: false,
+          eligible: true,
+          canStartSso: false,
+        },
+      },
+      ssoMethods(async () => {
+        throw new Error('an eligible page reads no SSO start');
+      })
+    );
+    expect(html).toContain('<dt>Organization</dt>');
+    expect(html).toContain(`Acme <code>${ORGANIZATION}</code>`);
+    expect(html).toContain('id="device-approve"');
+    expect(html).not.toContain('id="device-no-first-party-organization"');
+  });
+
+  it('offers the organization SSO when the approval needs it', async () => {
+    const asked: string[] = [];
+    const html = await approvalHtml(
+      {
+        ...pendingDevice,
+        organization: {
+          id: ORGANIZATION,
+          name: null,
+          member: true,
+          ssoRequired: true,
+          eligible: false,
+          canStartSso: true,
+        },
+      },
+      ssoMethods(async domain => {
+        asked.push(domain);
+        return true;
+      })
+    );
+    expect(asked).toEqual(['example.test']);
+    expect(html).toContain('id="device-no-first-party-organization"');
+    expect(html).toContain('id="device-organization-sso-form"');
+    expect(html).not.toContain('id="device-approve"');
+  });
+
+  it('reads no SSO start for an organization the account does not belong to', async () => {
+    const asked: string[] = [];
+    const html = await approvalHtml(
+      {
+        ...pendingDevice,
+        organization: {
+          id: ORGANIZATION,
+          name: null,
+          member: false,
+          ssoRequired: false,
+          eligible: false,
+          canStartSso: false,
+        },
+      },
+      ssoMethods(async domain => {
+        asked.push(domain);
+        return true;
+      })
+    );
+    expect(asked).toEqual([]);
+    expect(html).toContain('Your account is not a member of this organization.');
+    expect(html).not.toContain('device-organization-sso-form');
+    expect(html).not.toContain('id="device-approve"');
   });
 
   it('offers the typed code to a recent link page without an SSO read', async () => {

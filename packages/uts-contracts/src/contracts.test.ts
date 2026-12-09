@@ -9,6 +9,7 @@ import {
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import {
   UTS_ENDPOINTS,
+  UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,
   UTS_JWKS_MAX_AGE_SECONDS,
   UTS_JWKS_OLDEST_AGE_HEADER,
   UTS_JWKS_STALE_IF_ERROR_SECONDS,
@@ -560,6 +561,39 @@ describe('revocation feed shapes', () => {
     }
   });
 
+  it('asks the FeedReader for the incomplete signers and keeps what it answers', async () => {
+    const requests: unknown[] = [];
+    const binding: FeedReaderBinding = {
+      head: async () => ({ status: 'ok', head: 'a.b.c' }),
+      list: async () => ({ status: 'not_found' }),
+      bootstrap: async options => {
+        requests.push(options);
+        return {
+          status: 'ok',
+          jwks: { keys: [] },
+          keyAges: { newest: 0, oldest: 0 },
+          head: 'a.b.c',
+          list: new Uint8Array(),
+          incompleteSigners: [7],
+        };
+      },
+      jwks: async options => {
+        requests.push(options);
+        return {
+          status: 'ok',
+          jwks: { keys: [] },
+          keyAges: { newest: 0, oldest: 0 },
+          incompleteSigners: [2],
+        };
+      },
+    };
+    const sources = feedReaderSources(binding);
+    const signal = new AbortController().signal;
+    expect((await sources.bootstrap(signal)).incompleteSigners).toEqual([7]);
+    expect((await sources.jwks(signal)).incompleteSigners).toEqual([2]);
+    expect(requests).toEqual([{ incompleteSigners: true }, { incompleteSigners: true }]);
+  });
+
   it('rejects a binding call once its signal aborts', async () => {
     const hanging: FeedReaderBinding = {
       head: () => new Promise(() => undefined),
@@ -663,6 +697,30 @@ describe('revocation feed shapes', () => {
       async () => new Response('', { status: 503 })
     );
     await expect(failing.feed.head(signal)).rejects.toThrow('HTTP 503');
+  });
+
+  it('reads a bootstrap’s incomplete signers from its header, never its body', async () => {
+    const bytes = new TextEncoder().encode(JSON.stringify(list));
+    const body = {
+      jwks: { keys: [] },
+      key_ages: { newest: 0, oldest: 42 },
+      head: 'a.b.c',
+      list: encodeBase64Url(bytes),
+    };
+    const bootstrap = async (
+      overrides: Record<string, unknown>,
+      headers: Record<string, string> = {}
+    ) =>
+      await httpsFeedSources(
+        'https://feed.example',
+        async () => Response.json({ ...body, ...overrides }, { headers })
+      ).bootstrap(new AbortController().signal);
+    // The header names them sorted and unique; without it the answer names none.
+    const named = await bootstrap({}, { [UTS_JWKS_INCOMPLETE_SIGNERS_HEADER]: '7,3' });
+    expect(named.incompleteSigners).toEqual([3, 7]);
+    expect(await bootstrap({})).not.toHaveProperty('incompleteSigners');
+    // A body that also names them is not the strict shape every reader release parses.
+    await expect(bootstrap({ incomplete_signers: [3] })).rejects.toThrow();
   });
 
   it.each([

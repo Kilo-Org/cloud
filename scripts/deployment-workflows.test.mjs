@@ -1733,7 +1733,7 @@ test('every Worker deploy job retries a failed dependency install at most three 
         )
       );
     }
-    assert.equal(installRuns.length, 8);
+    assert.equal(installRuns.length, 9);
 
     for (const { run } of installRuns) {
       for (const [failures, status, calls, sleeps] of [
@@ -1777,6 +1777,7 @@ test('every Worker deploy job installs only the Worker closure and the root proj
     ['deploy-session-ingest-sts', 'services/session-ingest'],
     ['deploy-session-sync-sts', 'services/session-sync'],
     ['deploy-cloud-agent-after-dependencies-sts', 'services/cloud-agent-next'],
+    ['deploy-sts-first-sts', 'services/sts'],
   ]) {
     const installs = workers.jobs[job].steps.filter(step =>
       (step.run ?? '').includes('pnpm install')
@@ -2303,6 +2304,7 @@ test('every Worker deployment path retries a deploy once', () => {
     ['deploy-changed-sts', 'Deploy to Cloudflare Workers', 'deploy'],
     ['deploy-session-ingest-sts', 'Deploy to Cloudflare Workers', 'deploy'],
     ['deploy-session-sync-sts', 'Deploy to Cloudflare Workers', 'deploy'],
+    ['deploy-sts-first-sts', 'Deploy sts', 'deploy'],
     ['deploy-cloud-agent-after-dependencies-sts', 'Deploy cloud-agent-next', 'deploy-cloud-agent'],
   ]) {
     const steps = workers.jobs[name].steps;
@@ -2646,35 +2648,53 @@ test('the STS Worker deploys before every Worker that reads its secret bundle', 
   );
 
   const first = workers.jobs['deploy-sts-first-sts'];
-  assert.match(first.if, /inputs\.deploy_sts_first == 'true'/);
-  assert.match(first.if, /inputs\.worker == 'services\/sts'/);
-  assert.equal(first.uses, './.github/workflows/deploy-sts.yml');
+  assert.equal(
+    first.if,
+    "github.repository == 'Kilo-Org/cloud' && inputs.deploy_sts_first == 'true'"
+  );
+  assert.equal(first.name, 'Deploy services/sts');
+  assert.equal(first.environment, '${{ inputs.target_environment }}');
   assert.deepEqual(first.permissions, {
     contents: 'read',
     actions: 'read',
     'id-token': 'write',
   });
-  assert.deepEqual(first.with, {
-    target_environment: '${{ inputs.target_environment }}',
-    source_sha: '${{ inputs.source_sha || github.sha }}',
-    manual: "${{ inputs.worker == 'services/sts' }}",
-  });
+  // Bootstrap-safe Phase 1: sts deploys inline here under ci-deploy-cloud (which names `sts`), so a
+  // run never mints a token the live STS cannot verify.
+  const firstMint = first.steps.find(step => step.id === 'sts');
+  assert.equal(firstMint.run, 'bash scripts/ci/sts-deploy-token.sh mint');
+  assert.equal(firstMint.env.STS_DEPLOY_SCRIPT, 'sts');
+  // Attribution reads the checkout the job actually deployed (`source_sha`), not the event SHA.
+  const source = first.steps.find(step => step.id === 'source');
+  assert.equal(source.run, 'echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"');
+  assert.equal(source['working-directory'], 'services/sts');
+  const deploys = first.steps.filter(step => step.uses?.startsWith('cloudflare/wrangler-action@'));
+  assert.equal(deploys.length, 2);
+  for (const step of deploys) {
+    assert.equal(step.with.workingDirectory, 'services/sts');
+    assert.equal(
+      step.with.command,
+      "deploy ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }} --var STS_BUILD_GIT_SHA:${{ steps.source.outputs.sha }}"
+    );
+    assert.doesNotMatch(step.with.command, /github[.]sha/);
+  }
 
-  // The dedicated workflow keeps the job name the deployment watch recognizes, the STS script tag
-  // the policy maps, and the deployed-commit attribution.
+  // The staged dedicated workflow keeps the job name the deployment watch recognizes, the STS
+  // script tag the policy maps, and the deployed-commit attribution for the Phase 2 cutover.
   const deploy = workflow('deploy-sts').jobs.deploy;
   assert.equal(deploy.name, 'Deploy services/sts');
   assert.equal(deploy.environment, '${{ inputs.target_environment }}');
   const mint = deploy.steps.find(step => step.id === 'sts');
   assert.equal(mint.run, 'bash scripts/ci/sts-deploy-token.sh mint');
   assert.equal(mint.env.STS_DEPLOY_SCRIPT, 'sts');
-  // Attribution reads the checkout the job actually deployed (`source_sha`), not the event SHA.
-  const source = deploy.steps.find(step => step.id === 'source');
-  assert.equal(source.run, 'echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"');
-  assert.equal(source['working-directory'], '${{ env.WORKER }}');
-  const deploys = deploy.steps.filter(step => step.uses?.startsWith('cloudflare/wrangler-action@'));
-  assert.equal(deploys.length, 2);
-  for (const step of deploys) {
+  const deploySource = deploy.steps.find(step => step.id === 'source');
+  assert.equal(deploySource.run, 'echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"');
+  assert.equal(deploySource['working-directory'], '${{ env.WORKER }}');
+  const dedicatedDeploys = deploy.steps.filter(step =>
+    step.uses?.startsWith('cloudflare/wrangler-action@')
+  );
+  assert.equal(dedicatedDeploys.length, 2);
+  for (const step of dedicatedDeploys) {
     assert.equal(step.with.workingDirectory, '${{ env.WORKER }}');
     assert.equal(
       step.with.command,
@@ -3627,13 +3647,13 @@ test('only Vercel stage, promotion, decision, db-gate, Worker deploy and MCP rel
 const runtimePublish = workflow('cloud-agent-runtime-publish');
 const mcpCatalog = workflow('kilo-mcp-catalog');
 const ORDERED_WORKER_DEPLOYS = [
+  'deploy-sts-first-sts',
   'deploy-session-ingest-sts',
   'deploy-session-sync-sts',
   'deploy-cloud-agent-after-dependencies-sts',
 ];
 /** Jobs that hand the deployment to a dedicated workflow and therefore hold no steps of their own. */
 const DEDICATED_DEPLOY_CALLS = [
-  'deploy-sts-first-sts',
   'deploy-uts-sts',
   'deploy-uts-feed-after-uts-sts',
   'deploy-o11y-sts',
@@ -3672,6 +3692,7 @@ test('every deploy-workers mint names the Worker it deploys', () => {
     'deploy-pinned-version': '${{ inputs.pinned_worker }}',
     'deploy-session-ingest-sts': 'session-ingest',
     'deploy-session-sync-sts': 'session-sync',
+    'deploy-sts-first-sts': 'sts',
     'deploy-cloud-agent-after-dependencies-sts': 'cloud-agent-next',
   };
   for (const [id, script] of Object.entries(fixed)) {
@@ -4255,13 +4276,13 @@ test('o11y deploys from its own workflow and STS identity outside the shared mat
       ...satisfiedConditions,
       inputs: { ...satisfiedConditions.inputs, worker },
     };
-    const generic = worker !== 'o11y' && !['sts', 'uts', 'uts-feed'].includes(worker);
+    const generic = worker !== 'o11y' && !['uts', 'uts-feed'].includes(worker);
     assert.equal(evaluateExpression(pinnedWorker.jobs.deploy.if, context), generic, worker);
     assert.equal(evaluateExpression(pin.if, context), worker === 'o11y', worker);
   }
-  // The dedicated Workers pin in their own workflows, under their own STS policies.
+  // The dedicated Workers pin in their own workflows, under their own STS policies. sts still pins
+  // through deploy-workers.yml (ci-deploy-cloud names it) until the Phase 2 cutover.
   for (const [id, file, name] of [
-    ['deploy-sts', 'deploy-sts', 'sts'],
     ['deploy-uts', 'deploy-uts', 'uts'],
     ['deploy-uts-feed', 'deploy-uts-feed', 'uts-feed'],
   ]) {
@@ -4298,12 +4319,6 @@ test('the STS deploy policies intend exactly the Workers deploy-workers.yml can 
   const o11y = read('ci-deploy-o11y.yaml');
   const dedicated = [
     {
-      policy: read('ci-deploy-sts.yaml'),
-      name: 'sts',
-      workflow: 'deploy-sts.yml',
-      tag: '1c85818c62ee49379f27b2592db9330a',
-    },
-    {
       policy: read('ci-deploy-uts.yaml'),
       name: 'uts',
       workflow: 'deploy-uts.yml',
@@ -4319,8 +4334,8 @@ test('the STS deploy policies intend exactly the Workers deploy-workers.yml can 
   const [cloudGrant] = cloud.dynamic;
   const [o11yGrant] = o11y.dynamic;
   // o11y keeps the account-wide Workers Scripts Write group in its own policy and identity, so
-  // the shared deploy policy never lists it, and the dedicated policies scope their tokens to one
-  // script tag each: no shared deploy job can mint any of them.
+  // the shared deploy policy never lists it; uts and uts-feed scope theirs to one script tag each,
+  // so no shared deploy job can mint them either.
   assert.deepEqual(o11yGrant.intendedScripts, ['o11y']);
   assert.equal(o11yGrant.scriptTags, undefined);
   const grants = dedicated.map(({ policy }) => policy.dynamic[0]);
@@ -4332,10 +4347,23 @@ test('the STS deploy policies intend exactly the Workers deploy-workers.yml can 
     ].sort(),
     [...names].sort()
   );
-  for (const worker of ['o11y', 'sts', 'uts', 'uts-feed']) {
+  for (const worker of ['o11y', 'uts', 'uts-feed']) {
     assert.equal(cloudGrant.scriptTags?.[worker], undefined, worker);
     assert.ok(!cloudGrant.intendedScripts.includes(worker), worker);
   }
+  // Phase 1 expand: sts stays in the shared policy under deploy-workers.yml, so a production run
+  // never mints a token the live STS cannot verify.
+  assert.ok(cloudGrant.intendedScripts.includes('sts'));
+  assert.equal(cloudGrant.scriptTags.sts, '1c85818c62ee49379f27b2592db9330a');
+  // ci-deploy-sts is registered and ready for the Phase 2 cutover: one workflow, one script tag.
+  const stsPolicy = read('ci-deploy-sts.yaml');
+  assert.deepEqual(stsPolicy.identity.jobWorkflowRefs, [
+    'Kilo-Org/cloud/.github/workflows/deploy-sts.yml@refs/heads/main',
+  ]);
+  assert.deepEqual(stsPolicy.dynamic[0].intendedScripts, ['sts']);
+  assert.deepEqual(stsPolicy.dynamic[0].scriptTags, {
+    sts: '1c85818c62ee49379f27b2592db9330a',
+  });
   assert.deepEqual(
     Object.keys(cloudGrant.scriptTags ?? {}).sort(),
     [...cloudGrant.intendedScripts].sort()
@@ -4783,7 +4811,7 @@ test('pinned Worker dispatch uses the existing protected production STS job', ()
     event_name: 'workflow_dispatch',
     workflow_ref: 'Kilo-Org/cloud/.github/workflows/worker-version-deploy.yml@refs/heads/main',
   };
-  const dispatch = { worker: 'latency-ingest', version_id: 'unused', reason: 'incident' };
+  const dispatch = { worker: 'sts', version_id: 'unused', reason: 'incident' };
   for (const { if: guard } of [caller, job]) {
     assert.equal(evaluateExpression(guard, { github, inputs: dispatch }), true);
     assert.equal(
@@ -4867,17 +4895,22 @@ test('Worker job selection runs only the pin path for a pin and still rejects em
   assert.deepEqual(jobs('worker-version-deploy', selection, 'success'), [pinned]);
   assert.deepEqual(jobs('worker-version-deploy', selection, 'failure'), [pinned]);
   assert.deepEqual(jobs('deploy-workers', selection, 'skipped'), ['missing-selection']);
-  // A pin for a dedicated Worker never runs the shared pinned job, whose identity cannot mint it:
-  // the call falls to the selection guard, and worker-version-deploy routes it to its own workflow.
-  for (const worker of ['sts', 'uts', 'uts-feed']) {
+  // A pin for uts or uts-feed never runs the shared pinned job, whose identity cannot mint it: the
+  // call falls to the selection guard, and worker-version-deploy routes it to its own workflow.
+  for (const worker of ['uts', 'uts-feed']) {
     assert.deepEqual(
       jobs('deploy-workers', { ...selection, pinned_worker: worker }, 'skipped'),
       ['missing-selection'],
       worker
     );
   }
+  // sts still pins through the shared pinned job under ci-deploy-cloud (Phase 1 expand).
+  assert.deepEqual(
+    jobs('worker-version-deploy', { ...selection, pinned_worker: 'sts' }, 'success'),
+    [pinned]
+  );
   assert.deepEqual(jobs('deploy-workers', { worker: 'services/sts' }, 'skipped'), [
-    'deploy-sts-first-sts',
+    'deploy-manual-sts',
   ]);
   assert.deepEqual(jobs('deploy-workers', { worker: 'services/uts' }, 'skipped'), [
     'deploy-uts-sts',

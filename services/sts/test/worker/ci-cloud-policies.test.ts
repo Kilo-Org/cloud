@@ -143,8 +143,9 @@ const EXPECTED: Expected[] = [
     carveOut: false,
   },
   {
-    // sts, uts and uts-feed deploy from their own workflows under their own verified identities.
-    // Each policy maps one script tag, so its token is scoped to that single Worker.
+    // uts and uts-feed deploy from their own workflows under their own verified identities; sts
+    // registers the same shape, staged for the Phase 2 cutover. Each policy maps one script tag,
+    // so its token is scoped to that single Worker.
     workload: 'ci-deploy-sts',
     stsEnvironment: 'production',
     environment: 'production',

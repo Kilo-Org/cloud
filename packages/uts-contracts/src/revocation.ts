@@ -93,19 +93,14 @@ export type KeySetAges = z.infer<typeof KeySetAgesSchema>;
  * The HTTPS bootstrap body: the UTS key set as served at `jwks_uri`, its ages, the current head,
  * and the list bytes that head covers as base64url (JSON cannot carry raw bytes, and the hash
  * covers the exact bytes). The response carries the same ages as `Age` and
- * `Kilo-Key-Set-Oldest-Age`.
+ * `Kilo-Key-Set-Oldest-Age`, and the incomplete signers as the `Kilo-Key-Set-Incomplete-Signers`
+ * header alone: the body keeps exactly the shape every reader release accepts.
  */
 export const UtsBootstrapWireSchema = z.strictObject({
   jwks: z.record(z.string(), z.unknown()),
   key_ages: KeySetAgesSchema,
   head: z.string().min(1),
   list: z.string().regex(/^[A-Za-z0-9_-]*$/),
-  /**
-   * The signer indices whose keys this set does not carry from its read, as the
-   * `Kilo-Key-Set-Incomplete-Signers` response header names them. Absent when every signer
-   * answered, and absent from a feed Worker of an earlier release.
-   */
-  incomplete_signers: z.array(UtsSignerIndexSchema).optional(),
 });
 export type UtsBootstrapWire = z.infer<typeof UtsBootstrapWireSchema>;
 
@@ -236,8 +231,15 @@ export type WidgetGrantReadsBinding = {
 export type FeedReaderBinding = {
   head(): Promise<unknown>;
   list(listHash: string): Promise<unknown>;
-  bootstrap(): Promise<unknown>;
-  jwks(): Promise<unknown>;
+  /**
+   * `options.incompleteSigners` also names the signers whose keys the set carries no fresh
+   * answer for. A reader asks for it only when it treats such a key as unavailable (503): a feed
+   * Worker of an earlier release parses the answer strictly and would refuse a field it does not
+   * know, so the default answer never carries it.
+   */
+  bootstrap(options?: { incompleteSigners?: boolean }): Promise<unknown>;
+  /** `options.incompleteSigners` as for `bootstrap`. */
+  jwks(options?: { incompleteSigners?: boolean }): Promise<unknown>;
   /**
    * Which of these widget grants the identity store no longer holds as active. It reads the
    * grant rows, not the shared revocation feed, so a long-lived widget needs no feed entry.
@@ -361,7 +363,11 @@ export function feedReaderSources(
       },
     },
     async bootstrap(signal) {
-      const read = await rpcCall(() => binding.bootstrap(), FeedReaderBootstrapSchema, signal);
+      const read = await rpcCall(
+        () => binding.bootstrap({ incompleteSigners: true }),
+        FeedReaderBootstrapSchema,
+        signal
+      );
       if (read.status !== 'ok') throw new Error(`bootstrap ${read.status}`);
       return {
         jwks: read.jwks,
@@ -374,7 +380,11 @@ export function feedReaderSources(
       };
     },
     async jwks(signal) {
-      const read = await rpcCall(() => binding.jwks(), FeedReaderJwksSchema, signal);
+      const read = await rpcCall(
+        () => binding.jwks({ incompleteSigners: true }),
+        FeedReaderJwksSchema,
+        signal
+      );
       if (read.status !== 'ok') throw new Error(`key set ${read.status}`);
       return {
         body: read.jwks,
@@ -494,14 +504,15 @@ export function httpsFeedSources(feedOrigin: string, fetcher: FeedFetch): UtsFee
         signal
       );
       const body = UtsBootstrapWireSchema.parse(await response.json());
-      const incompleteSigners =
-        incompleteSignersHeader(response.headers) ?? body.incomplete_signers;
+      // The body keeps the shape every reader release accepts; only the header names the
+      // signers this set carries no fresh answer for.
+      const incompleteSigners = incompleteSignersHeader(response.headers);
       return {
         jwks: body.jwks,
         keyAges: body.key_ages,
         head: body.head,
         list: decodeBase64Url(body.list),
-        ...(incompleteSigners === undefined ? {} : { incompleteSigners }),
+        ...(incompleteSigners === null ? {} : { incompleteSigners }),
       };
     },
   };

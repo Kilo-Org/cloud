@@ -1,10 +1,12 @@
-# sts' production deploy: its own workflow (deploy-sts.yml) and therefore its own verified GitHub
-# OIDC identity, so no other Worker's deploy job can mint this token. The policy maps the `sts`
-# script tag, so the mint carries `Individual Workers Editor` on that one script instead of the
-# account-wide Workers Scripts Write group. The remaining groups are exactly what
+# sts' production deploy through its own workflow (deploy-sts.yml) and therefore its own verified
+# GitHub OIDC identity, so no other Worker's deploy job can mint this token. Staged (Phase 1
+# expand): deploy-workers.yml still deploys sts inline under ci-deploy-cloud until this policy is
+# live in production; the follow-up cutover switches sts to deploy-sts.yml. The policy maps the
+# `sts` script tag, so the mint carries `Individual Workers Editor` on that one script instead of
+# the account-wide Workers Scripts Write group. The remaining groups are exactly what
 # services/sts/wrangler.jsonc applies: the sts.kiloapps.io custom domain and its kilo-audit queue
-# producer. Script tag from `GET /accounts/<account>/workers/scripts` on 2026-12-08, as in
-# ci-deploy-cloud.yaml before sts moved here.
+# producer. Script tag from `GET /accounts/<account>/workers/scripts` on 2026-12-08, the same
+# value ci-deploy-cloud.yaml maps while sts deploys inline.
 workload: ci-deploy-sts
 environments: [production]
 identity:
@@ -14,8 +16,9 @@ identity:
   repositoryOwnerId: '201822503'
   environment: production
   refs: [refs/heads/main]
-  # The one workflow whose job may mint this token: deploy-sts.yml, called by deploy-workers.yml
-  # (automatic matrix and manual selection) and directly by worker-version-deploy.yml (a pin).
+  # The one workflow whose job may mint this token: deploy-sts.yml. Phase 2 cutover points
+  # deploy-workers.yml's ordered job and worker-version-deploy.yml's pin at it; until then no
+  # shipped workflow calls it.
   jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/deploy-sts.yml@refs/heads/main]
   callerWorkflowRefs:
     - Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main

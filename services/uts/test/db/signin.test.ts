@@ -1,12 +1,13 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { AuditEventSchema } from '@kilocode/sts-contracts';
-import { UTS_KEYS_REVOKE_KID_SCOPE } from '@kilocode/uts-contracts';
+import { UTS_ENDPOINTS, UTS_KEYS_REVOKE_KID_SCOPE } from '@kilocode/uts-contracts';
 import { sql } from 'drizzle-orm';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { maintainRows } from '../../src/audit/outbox';
 import { IdentityStore } from '../../src/db/client';
+import type { UtsConfig } from '../../src/env';
 import { type DeviceContext, type GrantStore, identityStoreGrants } from '../../src/grants/store';
 import { openBrowserTierAGatePass } from '../../src/signin/gates-store';
 import { clientNetwork } from '../../src/signin/rate-store';
@@ -20,6 +21,7 @@ import {
 import { memoizeSsoAuthority, resetSsoAuthorityCache } from '../../src/sso-authority/cache';
 import { type TicketStore, identityStoreTickets } from '../../src/tickets/store';
 import { mintBrowserToken } from '../../src/token/browser-store';
+import { accessTokenClaims } from '../../src/token/mint';
 import {
   TestDatabase,
   insertAccount,
@@ -64,6 +66,15 @@ afterAll(() => db.drop());
 
 const environment = 'development';
 const RP_ID = 'localhost';
+/** The issuer config the claim builder reads; the sign-in paths use only its issuer and switch. */
+const claimConfig: UtsConfig = {
+  environment,
+  endpoints: UTS_ENDPOINTS.development,
+  jurisdiction: 'none',
+  relyingParty: { rpId: RP_ID, origins: ['http://localhost:3000'] },
+  managerBaseUrl: null,
+  loginRotation: { status: 'off' },
+};
 const sha256 = (value: string) => createHash('sha256').update(value).digest();
 const token = () => randomBytes(32).toString('base64url');
 const network: NetworkContext = {
@@ -1558,6 +1569,66 @@ describe('device grant', () => {
       tokenRefs: issued.tokenIds,
     });
     expect(rows[2].event.data.attributes).toMatchObject({ rotation: 'device_code_retry' });
+  });
+
+  it('records the approving session’s SSO organization and returns it for the sso_org claim', async () => {
+    const accountId = await insertAccount(owner);
+    const session = await browserSession(accountId);
+    const organization = `org_${randomUUID()}`;
+    await owner.query(
+      `UPDATE uts.browser_sessions SET sso_connection_id = $2, sso_organization_id = $3
+       WHERE id = $1`,
+      [session.id, `conn_${randomUUID()}`, organization]
+    );
+    const { code, userCodeHash, deviceCodeId } = await deviceCode();
+    expect(
+      await signIn.decideDeviceCode({
+        environment,
+        userCodeHash,
+        deviceCodeId,
+        sessionTokenHash: session.hash,
+        clientIp: network.clientIp,
+        source: 'typed',
+        approve: true,
+      })
+    ).toBe('approved');
+
+    const jkt = randomBytes(32);
+    const grantId = randomUUID();
+    const issued = await signIn.exchangeDeviceCode(
+      exchangeInput(code, { proof: { jkt, jti: randomUUID() }, grantId })
+    );
+    if (issued.outcome !== 'issued') throw new Error('expected tokens');
+    expect(issued.ssoOrganizationId).toBe(organization);
+    const stored = await owner.query<{ sso_organization_id: string | null }>(
+      `SELECT session.sso_organization_id FROM uts.refresh_grants AS grant_row
+       JOIN uts.device_sessions AS session ON session.id = grant_row.device_session_id
+       WHERE grant_row.id = $1`,
+      [grantId]
+    );
+    expect(stored.rows[0]?.sso_organization_id).toBe(organization);
+
+    // The retry reads the recorded organization back, so its tokens carry it too.
+    const retry = await signIn.exchangeDeviceCode(
+      exchangeInput(code, { proof: { jkt, jti: randomUUID() }, grantId })
+    );
+    if (retry.outcome !== 'issued') throw new Error('expected tokens');
+    expect(retry.ssoOrganizationId).toBe(organization);
+
+    // The claim is emitted only while the switch is on.
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    expect(
+      accessTokenClaims(claimConfig, 'kilo-cli', grantId, retry, nowSeconds)[0]
+    ).not.toHaveProperty('sso_org');
+    expect(
+      accessTokenClaims(
+        { ...claimConfig, emitSsoOrgClaim: true },
+        'kilo-cli',
+        grantId,
+        retry,
+        nowSeconds
+      )[0]
+    ).toMatchObject({ sso_org: organization });
   });
 
   it('answers access_denied for a denied code and expired_token for an expired one', async () => {

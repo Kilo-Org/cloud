@@ -182,12 +182,9 @@ async function revocationFeed(
         key_ages: read.keyAges,
         head: read.head,
         list: encodeBase64Url(read.list),
-        ...(read.incompleteSigners.length === 0
-          ? {}
-          : { incomplete_signers: read.incompleteSigners }),
       };
-      // The same ages and incomplete signers as the key-set response's headers, so either reader
-      // counts them.
+      // The body keeps exactly the shape every reader release accepts; the incomplete signers
+      // travel only in the header, as on the key-set response.
       return Response.json(body, {
         headers: {
           ...NO_STORE,

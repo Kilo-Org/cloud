@@ -7,13 +7,16 @@ import { subjectNotRevoked } from '../../bff/session-queries';
 import { IdentityStoreError, type UtsDb } from '../../db/client';
 import {
   accounts,
+  browserSessions,
   deviceCodes,
   deviceSessions,
+  gatePasses,
   refreshGrants,
   thirdPartyClients,
   thirdPartyConsents,
   thirdPartyGrantFamilies,
 } from '../../db/schema';
+import { deviceSessionSsoOrganization } from '../../grants/codes';
 import { endGrant } from '../../grants/end';
 import { consumeProof, grantAuthority, selectTokenScopes } from '../../grants/refresh-queries';
 import type { OrgAuthorityAnswer } from '../../sso-authority/ports';
@@ -67,6 +70,24 @@ async function subjectIsUnrevoked(tx: UtsDb, accountId: string, issued: SQL): Pr
     .from(accounts)
     .where(and(eq(accounts.id, accountId), subjectNotRevoked(tx, accounts.id, issued)));
   return row !== undefined;
+}
+
+/**
+ * The WorkOS organization the browser session behind the approving gate pass proved through SSO,
+ * or null. The device session the exchange writes inherits it, so the issued token and every
+ * refresh can carry `sso_org`.
+ */
+async function gatePassSsoOrganization(
+  tx: UtsDb,
+  gatePassId: string | null
+): Promise<string | null> {
+  if (gatePassId === null) return null;
+  const [row] = await tx
+    .select({ ssoOrganizationId: browserSessions.ssoOrganizationId })
+    .from(gatePasses)
+    .innerJoin(browserSessions, eq(browserSessions.id, gatePasses.browserSessionId))
+    .where(eq(gatePasses.id, gatePassId));
+  return row?.ssoOrganizationId ?? null;
 }
 
 /**
@@ -209,6 +230,11 @@ export async function exchangeDeviceCode(
 
   let refreshExpiresAt: string;
   let previous: Buffer | undefined;
+  // A retry reads the organization its device session recorded; the first exchange inherits it
+  // from the approving browser session through the gate pass.
+  const ssoOrganizationId = retry
+    ? await deviceSessionSsoOrganization(tx, grantId)
+    : await gatePassSsoOrganization(tx, stored.gatePassId);
   if (!retry) {
     await tx
       .update(code)
@@ -219,9 +245,11 @@ export async function exchangeDeviceCode(
       rows: [session],
     } = await tx.execute<{ id: string }>(sql`
       insert into ${s} (${col(s.accountId)}, ${col(s.clientClass)}, ${col(s.deviceLabel)}, ${col(s.platform)},
-        ${col(s.authTime)}, ${col(s.amr)}, ${col(s.clientIp)}, ${col(s.asn)}, ${col(s.country)}, ${col(s.city)})
+        ${col(s.authTime)}, ${col(s.amr)}, ${col(s.clientIp)}, ${col(s.asn)}, ${col(s.country)}, ${col(s.city)},
+        ${col(s.ssoOrganizationId)})
       values (${accountId}, ${clientClass}, ${device.label}, ${device.platform}, ${authTime}, ${sql.param(amr)}::uts.auth_method[],
-        ${device.clientIp}, ${device.asn}, ${device.country}, ${device.city}) returning ${s.id}
+        ${device.clientIp}, ${device.asn}, ${device.country}, ${device.city},
+        ${ssoOrganizationId}) returning ${s.id}
     `);
     const idle = clientClass === 'desktop' ? sql`interval '30 days'` : sql`interval '60 days'`;
     const absolute =
@@ -298,6 +326,7 @@ export async function exchangeDeviceCode(
     grantId,
     orgRole: null,
     orgId: null,
+    ssoOrganizationId,
     authTime: new Date(authTime),
     amr,
     tokenIds,
@@ -456,6 +485,8 @@ async function exchangeThirdPartyDeviceCode(
     subjectId: accountId,
     orgId,
     orgRole: role,
+    // The organization the approving browser session proved, which the family carries.
+    ssoOrganizationId: family.organization,
     authTime: new Date(authTime),
     amr,
     tokenIds,

@@ -62,7 +62,13 @@ const StoredHeldKeysEntrySchema = z.strictObject({
   readAt: z.number().int().positive(),
 });
 
-const StoredSignerKeysSchema = z
+/**
+ * The held signer keys as a shard stores them under `held-keys`: one entry per signer, in signer
+ * order, each `kid` a token `kid` of its signer. Public keys only. This is exactly the blob every
+ * release since the key set was stored reads, so rolling the mint Worker back keeps its held
+ * signer keys.
+ */
+export const StoredSignerKeysSchema = z
   .array(StoredHeldKeysEntrySchema.nullable())
   .length(UTS_SIGNER_COUNT)
   .refine(
@@ -74,7 +80,8 @@ const StoredSignerKeysSchema = z
     'every kid must be a token kid of its signer'
   );
 
-const StoredFeedKeysSchema = z
+/** The held feed keys, stored under their own `held-feed-keys` entry in the same format. */
+export const StoredFeedKeysSchema = z
   .array(StoredHeldKeysEntrySchema.nullable())
   .length(UTS_FEED_COUNT)
   .refine(
@@ -85,28 +92,16 @@ const StoredFeedKeysSchema = z
     'every kid must be a feed kid of its feed object'
   );
 
-/**
- * The held keys a shard stores: one entry per signer and one per feed object, in object order,
- * each `kid` a token `kid` of its signer or a feed `kid` of its feed object. Public keys only.
- * Storing the feed objects' keys too keeps the key set whole across a shard restart while a feed
- * object times out.
- */
-export const StoredHeldKeysSchema = z.strictObject({
-  signers: StoredSignerKeysSchema,
-  feeds: StoredFeedKeysSchema,
-});
-export type StoredHeldKeys = z.infer<typeof StoredHeldKeysSchema>;
+/** The signer keys a shard stored, or null when the blob is not a signer array. */
+export function readStoredSignerKeys(stored: unknown): ReadonlyArray<HeldSignerKeys | null> | null {
+  const parsed = StoredSignerKeysSchema.safeParse(stored);
+  return parsed.success ? parsed.data : null;
+}
 
-/**
- * The stored held keys, or null when the blob is not one: an older shard stored the signer array
- * alone, which reads as the same keys with no feed keys.
- */
-export function readStoredHeldKeys(stored: unknown): HeldKeys | null {
-  const current = StoredHeldKeysSchema.safeParse(stored);
-  if (current.success) return current.data;
-  const legacy = StoredSignerKeysSchema.safeParse(stored);
-  if (!legacy.success) return null;
-  return { signers: legacy.data, feeds: noneHeld(UTS_FEED_COUNT) };
+/** The feed keys a shard stored, or null when the blob is not a feed array. */
+export function readStoredFeedKeys(stored: unknown): ReadonlyArray<HeldSignerKeys | null> | null {
+  const parsed = StoredFeedKeysSchema.safeParse(stored);
+  return parsed.success ? parsed.data : null;
 }
 
 /** Each key object's last good keys, which stand in for its failed calls for 24 hours. */

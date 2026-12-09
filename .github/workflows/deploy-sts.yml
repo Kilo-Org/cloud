@@ -4,8 +4,9 @@ name: Deploy sts
 # is scoped to the `sts` script tag through `Individual Workers Editor`, so no other Worker's deploy
 # job can mint a token for it. The policy admits only this job file's OIDC identity.
 #
-# Called by deploy-workers.yml for a detected or manually selected sts deploy (ahead of every Worker
-# that reads its secret bundle), and directly by worker-version-deploy.yml for a pinned version.
+# Staged for the Phase 2 cutover, which points deploy-workers.yml's ordered job and
+# worker-version-deploy.yml's pin at this workflow. Until then deploy-workers.yml deploys sts inline
+# under ci-deploy-cloud, so a production run never mints a token the live STS cannot verify.
 
 on:
   workflow_call:

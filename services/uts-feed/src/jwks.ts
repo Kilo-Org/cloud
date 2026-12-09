@@ -256,9 +256,15 @@ async function runRead(
   if (result.status === 'answered') {
     state.signers = merge(state.signers, result.answer.signers, e => e.signer, result.receivedAt);
     state.feeds = merge(state.feeds, result.answer.feeds ?? [], e => e.feed, result.receivedAt);
-    // `incompleteSigners` already includes `heldSigners`; a mint Worker of an earlier release
-    // names only the held ones.
-    state.incomplete = new Set(result.answer.incompleteSigners ?? result.answer.heldSigners ?? []);
+    // Every signer whose keys this answer does not carry from its own read: the answer's own
+    // `incompleteSigners`, the signers whose keys it held from an earlier read, and every signer
+    // that answered no keys. A mint Worker of an earlier release may name only the held ones, or
+    // no failure at all, and a verifier must then answer 503 rather than unknown 401.
+    state.incomplete = new Set([
+      ...(result.answer.incompleteSigners ?? []),
+      ...(result.answer.heldSigners ?? []),
+      ...result.answer.signers.flatMap(entry => (entry.status === 'ok' ? [] : [entry.signer])),
+    ]);
     state.served = servedSet(state, Date.now(), state.incomplete);
     if (state.served !== null) {
       outcome = { status: 'succeeded', startedAt };

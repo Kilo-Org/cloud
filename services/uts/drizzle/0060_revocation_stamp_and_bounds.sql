@@ -168,3 +168,20 @@ BEGIN
      WHERE r.kind = 'kid' AND r.subject_id = p_kid;
 END
 $$;
+--> statement-breakpoint
+
+-- The trigger and routine above bound every later write. A row written before them may already
+-- sit outside the same bounds, where the new trigger's guards compare against it and refuse an
+-- update forever, so the deploy stops here and names the repair instead of half-applying.
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM uts.revocations
+    WHERE (revoked_before IS NOT NULL AND revoked_before > revoked_at + interval '5 minutes')
+       OR feed_expires_at > revoked_at + interval '48 hours'
+  ) THEN
+    RAISE EXCEPTION 'existing uts.revocations rows exceed the 5-minute cutoff or 48-hour expiry bound'
+      USING ERRCODE = '23514';
+  END IF;
+END
+$$;

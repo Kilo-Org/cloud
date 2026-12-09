@@ -159,7 +159,7 @@ describe('POST /api/cloud-agent-next/sessions/stream-ticket', () => {
     );
   });
 
-  it('refuses an SSO-required organization ticket for a session signed through another organization', async () => {
+  it('refuses an SSO-required organization ticket signed through another organization after confirming membership', async () => {
     const user = await insertTestUser();
     const organization = await createTestOrganization(`sso-${randomUUID()}`, user.id, 0);
     await db.insert(organization_sso_domains).values({
@@ -183,11 +183,17 @@ describe('POST /api/cloud-agent-next/sessions/stream-ticket', () => {
     );
 
     expect(response.status).toBe(403);
-    expect(mockedVerifyOrg).not.toHaveBeenCalled();
+    expect(await response.json()).toEqual({ error: 'This organization requires SSO sign-in' });
+    expect(mockedVerifyOrg).toHaveBeenCalledWith(
+      expect.anything(),
+      organization.id,
+      user.id,
+      cloudAgentSessionId
+    );
     expect(mockedSign).not.toHaveBeenCalled();
   });
 
-  it('refuses an SSO-required organization ticket for a personal token without SSO', async () => {
+  it('refuses an SSO-required organization ticket for a personal token without SSO after confirming membership', async () => {
     const user = await insertTestUser();
     const organization = await createTestOrganization(`sso-${randomUUID()}`, user.id, 0);
     await db.insert(organization_sso_domains).values({
@@ -205,7 +211,42 @@ describe('POST /api/cloud-agent-next/sessions/stream-ticket', () => {
     );
 
     expect(response.status).toBe(403);
-    expect(mockedVerifyOrg).not.toHaveBeenCalled();
+    expect(await response.json()).toEqual({ error: 'This organization requires SSO sign-in' });
+    expect(mockedVerifyOrg).toHaveBeenCalledWith(
+      expect.anything(),
+      organization.id,
+      user.id,
+      cloudAgentSessionId
+    );
+    expect(mockedSign).not.toHaveBeenCalled();
+  });
+
+  it('refuses a non-member of an SSO-required organization with the ownership refusal, not the SSO policy', async () => {
+    const user = await insertTestUser();
+    const organization = await createTestOrganization(`sso-${randomUUID()}`, user.id, 0);
+    await db.insert(organization_sso_domains).values({
+      organization_id: organization.id,
+      domain: `sso-${randomUUID()}.example.test`,
+    });
+    const token = await fixture.token({
+      sub: user.id,
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      amr: ['oauth'],
+    });
+    mockedVerifyOrg.mockResolvedValue(null);
+
+    const response = await POST(
+      ticketRequest({ cloudAgentSessionId, organizationId: organization.id }, token)
+    );
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'Organization does not own this session' });
+    expect(mockedVerifyOrg).toHaveBeenCalledWith(
+      expect.anything(),
+      organization.id,
+      user.id,
+      cloudAgentSessionId
+    );
     expect(mockedSign).not.toHaveBeenCalled();
   });
 

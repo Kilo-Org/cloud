@@ -5,6 +5,8 @@ import {
   feedKid,
   feedListHash,
   UTS_FEED_HTTPS_WORKLOADS,
+  UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,
+  UtsBootstrapWireSchema,
   type FeedReadsBinding,
 } from '@kilocode/uts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -302,10 +304,19 @@ describe('the caller check', () => {
       expect(bootstrap.status).toBe(200);
       expect(bootstrap.headers.get('Cache-Control')).toBe('no-store');
       expect(Number(bootstrap.headers.get('Kilo-Feed-Head-Age'))).toBeGreaterThanOrEqual(3);
-      expect(await bootstrap.json()).toMatchObject({
+      const body: unknown = await bootstrap.json();
+      // The body keeps the strict shape every reader release parses; the incomplete signers
+      // travel only in the response header.
+      expect(UtsBootstrapWireSchema.safeParse(body).success).toBe(true);
+      expect(body).not.toHaveProperty('incomplete_signers');
+      expect(UtsBootstrapWireSchema.parse(body)).toMatchObject({
         head,
         jwks: { keys: [...KEYS, ...FEED_KEYS] },
       });
+      // Signers 1–15 answered no keys, so that header names them all.
+      expect(bootstrap.headers.get(UTS_JWKS_INCOMPLETE_SIGNERS_HEADER)).toBe(
+        Array.from({ length: 15 }, (_, signer) => signer + 1).join(',')
+      );
       expect(fetched).toEqual([`${TEST_STS_ISSUER}/.well-known/jwks.json`]);
     }
   );

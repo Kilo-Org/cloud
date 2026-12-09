@@ -671,6 +671,29 @@ describe('incomplete signers and missing feed keys', () => {
     expect(response.headers.get('Kilo-Key-Set-Incomplete-Signers')).toBe('4,9');
   });
 
+  it('marks an explicit failure of a rolled-back mint answer incomplete without being told', async () => {
+    let rolledBack = false;
+    const mint = mintBinding(async () => {
+      if (!rolledBack) return okAnswer(0, T0);
+      const signers = allSigners(0, T0);
+      signers[11] = { signer: 11, status: 'unavailable' };
+      // A mint Worker of the base release names no incomplete and no held signers at all.
+      return {
+        status: 'answered',
+        answer: { signers, feeds: [feedEntry(0, 0, T0), feedEntry(1, 0, T0)] },
+      };
+    });
+    const complete = await get(mint, T0);
+    expect(complete.status).toBe(200);
+    expect(complete.headers.get('Kilo-Key-Set-Incomplete-Signers')).toBeNull();
+    rolledBack = true;
+    const degraded = await get(mint, T0 + 20_000);
+    expect(degraded.status).toBe(200);
+    // Its held keys still verify, and a verifier counts signer 11 as retryable rather than unknown.
+    expect(degraded.headers.get('Kilo-Key-Set-Incomplete-Signers')).toBe('11');
+    expect(await xsOf(degraded, 11)).toEqual(xs(11, 0));
+  });
+
   it('names a signer whose keys the mint held, and omits the header when every signer answered', async () => {
     let failing = false;
     const mint = mintBinding(async () => {

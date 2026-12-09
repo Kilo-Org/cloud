@@ -258,7 +258,10 @@ async function browserSessionSsoOrganization(
 }
 
 /** The organization the device session behind `grantId` recorded, for a retried code exchange. */
-async function deviceSessionSsoOrganization(tx: UtsDb, grantId: string): Promise<string | null> {
+export async function deviceSessionSsoOrganization(
+  tx: UtsDb,
+  grantId: string
+): Promise<string | null> {
   const [session] = await tx
     .select({ ssoOrganizationId: deviceSessions.ssoOrganizationId })
     .from(refreshGrants)

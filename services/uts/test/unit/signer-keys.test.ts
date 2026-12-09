@@ -16,11 +16,13 @@ import {
   heldKeysToStore,
   newSignerKeysCache,
   readThroughIsolateShard,
-  readStoredHeldKeys,
+  readStoredFeedKeys,
+  readStoredSignerKeys,
   SIGNER_KEYS_COPY_MS,
   SIGNER_READ_DEADLINE_MS,
   signerKeysAnswer,
-  StoredHeldKeysSchema,
+  StoredFeedKeysSchema,
+  StoredSignerKeysSchema,
   type HeldKeys,
   type ReadSigners,
   type SignerAnswers,
@@ -338,28 +340,36 @@ describe('heldKeysToStore', () => {
     expect(heldKeysToStore(cache, T0 + 2 * SIGNER_KEYS_COPY_MS)).toBe(cache.held);
   });
 
-  it('stores the feed keys beside the signer keys, and reads a legacy signer-only blob', async () => {
+  it('stores the feed keys beside the signer keys, and writes the signer array alone to held-keys', async () => {
     await answerAt(
       T0,
       reader(async () => all())
     );
     const { signers, feeds } = cache.held;
-    expect(StoredHeldKeysSchema.parse({ signers, feeds })).toEqual({ signers, feeds });
+    // The `held-keys` entry is the base release's signer array, so a rollback of the mint Worker
+    // parses it with the schema the release before feed keys used.
+    const stored = heldKeysToStore(cache, T0);
+    expect(stored).toBe(cache.held);
+    expect(StoredSignerKeysSchema.parse(stored?.signers)).toEqual(signers);
+    expect(Array.isArray(StoredSignerKeysSchema.parse(stored?.signers))).toBe(true);
+    expect(JSON.stringify(stored?.signers)).not.toContain('feeds');
     const swapped = [...signers];
     [swapped[1], swapped[2]] = [swapped[2] ?? null, swapped[1] ?? null];
-    expect(StoredHeldKeysSchema.safeParse({ signers: swapped, feeds }).success).toBe(false);
-    expect(StoredHeldKeysSchema.safeParse({ signers: signers.slice(1), feeds }).success).toBe(
-      false
-    );
+    expect(StoredSignerKeysSchema.safeParse(swapped).success).toBe(false);
+    expect(StoredSignerKeysSchema.safeParse(signers.slice(1)).success).toBe(false);
+    expect(StoredSignerKeysSchema.safeParse(feeds).success).toBe(false);
+    // The feed keys live in their own entry, with the same rule for its feed kids.
+    expect(StoredFeedKeysSchema.parse(feeds)).toEqual(feeds);
     const swappedFeeds = [...feeds];
     [swappedFeeds[0], swappedFeeds[1]] = [swappedFeeds[1] ?? null, swappedFeeds[0] ?? null];
-    expect(StoredHeldKeysSchema.safeParse({ signers, feeds: swappedFeeds }).success).toBe(false);
-    expect(StoredHeldKeysSchema.safeParse(signers).success).toBe(false);
-    // A shard of the release before feed keys stored the signer array alone: it reads as the same
-    // keys with no feed keys, so a restart keeps what that release held.
-    expect(readStoredHeldKeys(signers)).toEqual({ signers, feeds: noneHeld().feeds });
-    expect(readStoredHeldKeys({ signers, feeds })).toEqual({ signers, feeds });
-    expect(readStoredHeldKeys({ signers, feeds: [] })).toBeNull();
+    expect(StoredFeedKeysSchema.safeParse(swappedFeeds).success).toBe(false);
+    expect(StoredFeedKeysSchema.safeParse(signers).success).toBe(false);
+    // Each entry reads back on its own; an entry of the other kind names no keys.
+    expect(readStoredSignerKeys(signers)).toEqual(signers);
+    expect(readStoredFeedKeys(feeds)).toEqual(feeds);
+    expect(readStoredFeedKeys(signers)).toBeNull();
+    expect(readStoredSignerKeys(feeds)).toBeNull();
+    expect(readStoredSignerKeys({ signers, feeds })).toBeNull();
   });
 });
 

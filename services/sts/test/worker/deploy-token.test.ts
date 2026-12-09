@@ -1022,7 +1022,7 @@ describe('mint', () => {
     expect(cloudflare.calls).toEqual([]);
   });
 
-  it('refuses a scoped mint for sts, uts or uts-feed outside their dedicated identities', async () => {
+  it('refuses a scoped mint for uts or uts-feed outside their dedicated identities', async () => {
     const cloudflare = installFakes(github);
     vi.spyOn(console, 'error').mockImplementation(() => {});
     // The shipped pins stay for this test only: every other mint here runs with TEST_PINS.
@@ -1048,27 +1048,28 @@ describe('mint', () => {
           })
         );
 
-      // The shared deploy identity maps no tag for these Workers, so the mint fails closed instead
-      // of falling back to the account-wide Workers Scripts Write set every grant declares.
-      for (const script of ['sts', 'uts', 'uts-feed']) {
+      // Phase 1 expand: the shared deploy identity still maps sts (deploy-workers.yml deploys it
+      // inline), so its mint reaches Cloudflare; uts and uts-feed have no tag there and fail closed
+      // instead of falling back to the account-wide Workers Scripts Write set every grant declares.
+      for (const script of ['uts', 'uts-feed']) {
         expect(await mint('ci-deploy-cloud', script)).toEqual({
           status: 'refused',
           reason: 'script_not_allowed',
         });
       }
       // Each dedicated identity mints only for the one Worker its policy maps.
-      expect(await mint('ci-deploy-sts', 'uts')).toEqual({
-        status: 'refused',
-        reason: 'script_not_allowed',
-      });
-      expect(await mint('ci-deploy-uts', 'uts-feed')).toEqual({
-        status: 'refused',
-        reason: 'script_not_allowed',
-      });
-      expect(await mint('ci-deploy-uts-feed', 'sts')).toEqual({
-        status: 'refused',
-        reason: 'script_not_allowed',
-      });
+      for (const [workload, mine] of [
+        ['ci-deploy-sts', 'sts'],
+        ['ci-deploy-uts', 'uts'],
+        ['ci-deploy-uts-feed', 'uts-feed'],
+      ]) {
+        for (const script of ['sts', 'uts', 'uts-feed'].filter(other => other !== mine)) {
+          expect(await mint(workload, script), `${workload} ${script}`).toEqual({
+            status: 'refused',
+            reason: 'script_not_allowed',
+          });
+        }
+      }
       expect(cloudflare.calls).toEqual([]);
     } finally {
       DeployTokenDO.cloudflareDeployPins = TEST_PINS;

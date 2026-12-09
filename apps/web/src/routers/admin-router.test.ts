@@ -504,6 +504,78 @@ describe('admin action audit logging', () => {
     await deleteTransactionalEmailLogForUsers([user.id]);
   });
 
+  test('leaves a session created after a later staff attempt alive when an earlier attempt retries', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const user = await insertTestUser({ web_session_pepper: 'pepper-before-sign-out' });
+    const caller = await createSessionCallerForUser(admin.id);
+    const endSessions = jest.mocked(endUtsBrowserSessionsOf);
+    endSessions.mockReset();
+    endSessions.mockResolvedValue(true);
+    const attemptA = '00000000-0000-4000-8000-00000000000a';
+    const attemptB = '00000000-0000-4000-8000-00000000000b';
+    const pepper = async () =>
+      (
+        await db.query.kilocode_users.findFirst({
+          where: eq(kilocode_users.id, user.id),
+          columns: { web_session_pepper: true },
+        })
+      )?.web_session_pepper;
+    const notices = async () =>
+      (
+        await db
+          .select({ id: transactional_email_log.id })
+          .from(transactional_email_log)
+          .where(
+            and(
+              eq(transactional_email_log.user_id, user.id),
+              eq(transactional_email_log.email_type, 'security_notice')
+            )
+          )
+      ).length;
+
+    await caller.admin.users.signOutBrowserSessions({ userId: user.id, attemptId: attemptA });
+    await caller.admin.users.signOutBrowserSessions({ userId: user.id, attemptId: attemptB });
+    const pepperAfterB = await pepper();
+    expect(pepperAfterB).not.toBe('pepper-before-sign-out');
+    expect(await notices()).toBe(2);
+
+    // A fresh sign-in after B owns a new step-up proof bound to the pepper B installed.
+    const [credential] = await db
+      .insert(passkey_credentials)
+      .values({
+        kilo_user_id: user.id,
+        credential_id: `attempt-retry-${crypto.randomUUID()}`,
+        public_key: 'unused',
+      })
+      .returning({ id: passkey_credentials.id });
+    if (!credential) throw new Error('Failed to insert test passkey credential');
+    const [proof] = await db
+      .insert(session_step_up_proofs)
+      .values({
+        kilo_user_id: user.id,
+        session_id_hash: hashWebSessionId('attempt-retry-session'),
+        method: 'webauthn_uv',
+        passkey_credential_id: credential.id,
+        purpose: 'session',
+        verified_at: new Date().toISOString(),
+        expires_at: new Date(Date.now() + 15 * 60_000).toISOString(),
+      })
+      .returning({ id: session_step_up_proofs.id });
+    if (!proof) throw new Error('Failed to insert test step-up proof');
+
+    // A's response was lost; the delayed retry must not rotate B's pepper, revoke the new proof,
+    // or send the owner a third notice.
+    await caller.admin.users.signOutBrowserSessions({ userId: user.id, attemptId: attemptA });
+    expect(await pepper()).toBe(pepperAfterB);
+    const [storedProof] = await db
+      .select({ revokedAt: session_step_up_proofs.revoked_at })
+      .from(session_step_up_proofs)
+      .where(eq(session_step_up_proofs.id, proof.id));
+    expect(storedProof?.revokedAt).toBeNull();
+    expect(await notices()).toBe(2);
+    await deleteTransactionalEmailLogForUsers([user.id]);
+  });
+
   test('balance recompute is recorded against the target user', async () => {
     const admin = await insertTestUser({ is_admin: true });
     const user = await insertTestUser();

@@ -114,25 +114,6 @@ async function postStreamTicketHandler(request: Request) {
       );
     }
 
-    // A ticket that names an organization answers to that organization's live SSO policy before
-    // either a UTS entry ticket or a legacy stream ticket is minted: the personal path can only
-    // reach a personal session, so this target is the one organization this route sees. A policy
-    // that cannot be read is retryable, never open.
-    if (organizationId !== undefined) {
-      try {
-        await assertOrganizationSso(auth, organizationId);
-      } catch (error) {
-        if (!(error instanceof TRPCError)) throw error;
-        return NextResponse.json(
-          { error: error.message },
-          {
-            status: error.code === 'FORBIDDEN' ? 403 : 503,
-            headers: { 'Cache-Control': 'no-store' },
-          }
-        );
-      }
-    }
-
     const sessionOwnership = await (organizationId
       ? verifyOrgOwnsSessionV2ByCloudAgentId(db, organizationId, user.id, cloudAgentSessionId)
       : verifyUserOwnsSessionV2ByCloudAgentId(db, user.id, cloudAgentSessionId));
@@ -146,6 +127,26 @@ async function postStreamTicketHandler(request: Request) {
         },
         { status: 403 }
       );
+    }
+
+    // Ownership and current membership come first, so a caller outside the organization learns
+    // only that the session is not theirs and never reads the organization's SSO policy. Only a
+    // caller the organization already admitted answers to its live SSO policy before either a
+    // UTS entry ticket or a legacy stream ticket is minted. A policy read that fails is
+    // retryable, never open.
+    if (organizationId !== undefined) {
+      try {
+        await assertOrganizationSso(auth, organizationId);
+      } catch (error) {
+        if (!(error instanceof TRPCError)) throw error;
+        return NextResponse.json(
+          { error: error.message },
+          {
+            status: error.code === 'FORBIDDEN' ? 403 : 503,
+            headers: { 'Cache-Control': 'no-store' },
+          }
+        );
+      }
     }
 
     try {

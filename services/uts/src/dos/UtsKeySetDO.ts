@@ -5,7 +5,8 @@ import {
   heldKeysToStore,
   newSignerKeysCache,
   readSignerObjects,
-  readStoredHeldKeys,
+  readStoredFeedKeys,
+  readStoredSignerKeys,
   signerKeysAnswer,
   type SignerKeysCache,
 } from '../signer-keys';
@@ -14,6 +15,12 @@ import { keySetShardOfObjectId } from './stubs';
 
 /** KV storage key of the shard's held signer keys (public keys only). */
 const HELD_KEYS_KEY = 'held-keys';
+/**
+ * KV storage key of the shard's held feed keys, in the same format. They live beside the signer
+ * array rather than inside it, so the `held-keys` entry keeps the exact shape every earlier
+ * release reads and a rollback of the mint Worker restores its held signer keys.
+ */
+const HELD_FEED_KEYS_KEY = 'held-feed-keys';
 
 /**
  * A refused shard (wrong name or jurisdiction) answers every call with `misconfigured`: a deploy
@@ -31,12 +38,12 @@ type Phase =
  * One of the 8 key-set shards (design 5.7), named `<environment>:keyset:<0-7>`, in the `eu`
  * jurisdiction with the western-Europe hint. Each `SignerKeys` isolate asks one shard, so the 16
  * signer objects and the 2 feed objects see at most 8 reads per 2 seconds, whatever the number of
- * feed isolates (design 3). The shard keeps the 2-second combined copy in memory, the feed
- * objects' held keys in memory, and each signer's held keys in memory and in its storage: a
- * restarted shard, which a deploy or an eviction causes, still answers a failing signer's last
- * good keys until 24 hours after the read they came from, so a cold feed isolate never builds a
- * key set without them. Workers RPC exposes every public method of the class, so the only public
- * member is the RPC method `signerKeys`.
+ * feed isolates (design 3). The shard keeps the 2-second combined copy in memory and every
+ * object's held keys in memory and in its storage, the signers under `held-keys` and the feed
+ * objects under `held-feed-keys`: a restarted shard, which a deploy or an eviction causes, still
+ * answers a failing object's last good keys until 24 hours after the read they came from, so a
+ * cold feed isolate never builds a key set without them. Workers RPC exposes every public method
+ * of the class, so the only public member is the RPC method `signerKeys`.
  */
 export class UtsKeySetDO extends DurableObject<Env> {
   readonly #config: UtsConfig;
@@ -57,14 +64,26 @@ export class UtsKeySetDO extends DurableObject<Env> {
     // catch only keeps that rejection from surfacing as unhandled.
     ctx
       .blockConcurrencyWhile(async () => {
-        const stored: unknown = await ctx.storage.get(HELD_KEYS_KEY);
-        if (stored === undefined) return;
-        const parsed = readStoredHeldKeys(stored);
-        if (parsed !== null) {
-          cache.held = parsed;
-        } else {
-          // Only public keys a later store replaces; the shard starts without them.
-          console.error(JSON.stringify({ event: 'uts.key_set_shard.stored_keys_invalid' }));
+        const [storedSigners, storedFeeds] = await Promise.all([
+          ctx.storage.get(HELD_KEYS_KEY),
+          ctx.storage.get(HELD_FEED_KEYS_KEY),
+        ]);
+        if (storedSigners !== undefined) {
+          const parsed = readStoredSignerKeys(storedSigners);
+          if (parsed !== null) {
+            cache.held = { signers: parsed, feeds: cache.held.feeds };
+          } else {
+            // Only public keys a later store replaces; the shard starts without them.
+            console.error(JSON.stringify({ event: 'uts.key_set_shard.stored_keys_invalid' }));
+          }
+        }
+        if (storedFeeds !== undefined) {
+          const parsed = readStoredFeedKeys(storedFeeds);
+          if (parsed !== null) {
+            cache.held = { signers: cache.held.signers, feeds: parsed };
+          } else {
+            console.error(JSON.stringify({ event: 'uts.key_set_shard.stored_feed_keys_invalid' }));
+          }
         }
       })
       .catch((error: unknown) => {
@@ -90,10 +109,10 @@ export class UtsKeySetDO extends DurableObject<Env> {
   }
 
   /**
-   * Stores the held keys when a signer's kids changed or the stored copy is 10 minutes old. The
-   * stored mark is set before the write, so requests that answer meanwhile do not write the same
-   * keys again; a failed write puts the earlier mark back unless a newer write replaced it, and the
-   * answer still goes out.
+   * Stores the held keys when a signer's kids changed or the stored copy is 10 minutes old, each
+   * array under its own entry. The stored mark is set before the write, so requests that answer
+   * meanwhile do not write the same keys again; a failed write puts the earlier mark back unless a
+   * newer write replaced it, and the answer still goes out.
    */
   async #storeHeld(cache: SignerKeysCache): Promise<void> {
     const now = Date.now();
@@ -103,7 +122,10 @@ export class UtsKeySetDO extends DurableObject<Env> {
     const mark = { held, at: now };
     cache.stored = mark;
     try {
-      await this.ctx.storage.put(HELD_KEYS_KEY, held);
+      await Promise.all([
+        this.ctx.storage.put(HELD_KEYS_KEY, held.signers),
+        this.ctx.storage.put(HELD_FEED_KEYS_KEY, held.feeds),
+      ]);
     } catch (error) {
       if (cache.stored === mark) cache.stored = previous;
       console.error(

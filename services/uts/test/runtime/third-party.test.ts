@@ -444,6 +444,7 @@ it('allows device authorization only for declared clients when enabled and discl
       subjectId: session.accountId,
       orgId: null,
       orgRole: null,
+      ssoOrganizationId: null,
       authTime: session.authTime,
       amr: ['passkey', 'device_grant'],
       tokenIds: [crypto.randomUUID()],

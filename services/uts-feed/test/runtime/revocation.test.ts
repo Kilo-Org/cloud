@@ -7,6 +7,7 @@ import {
   FeedReaderBootstrapSchema,
   FeedReaderHeadSchema,
   FeedReaderJwksSchema,
+  UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,
   UtsBootstrapWireSchema,
   type FeedReaderBinding,
   type FeedReadsBinding,
@@ -331,7 +332,14 @@ describe('routes', () => {
       ...HTTPS_ON,
     });
     expect(response.status).toBe(200);
-    const body = UtsBootstrapWireSchema.parse(await response.json());
+    const raw: unknown = await response.json();
+    // The strict shape the earlier reader releases parse; the incomplete signers travel in the
+    // response header alone, where every reader counts them.
+    const body = UtsBootstrapWireSchema.parse(raw);
+    expect(raw).not.toHaveProperty('incomplete_signers');
+    expect(response.headers.get(UTS_JWKS_INCOMPLETE_SIGNERS_HEADER)).toBe(
+      Array.from({ length: 15 }, (_, index) => index + 1).join(',')
+    );
     expect(body.head).toEqual(named('abc'));
     expect(body.jwks).toEqual({ keys: [...keys, ...feedKeys] });
     // Signer 0 and feed 0 were read now and no other object has keys: both ages are 0.
@@ -551,17 +559,65 @@ describe('FeedReader entrypoint', () => {
       UTS_FEED_READS: objects.binding,
       CF_VERSION_METADATA: VERSION,
     };
-    const ctx = createExecutionContext();
-    const read = FeedReaderJwksSchema.parse(await readerJwks(env, ctx));
-    await waitOnExecutionContext(ctx);
-    expect(read).toEqual({
+    const ctx = Object.assign(createExecutionContext(), { props: { caller: 'notifications' } });
+    const reader = new FeedReader(ctx, env);
+    const held = {
       status: 'ok',
       jwks: { keys: [...keys, ...feedKeys] },
       keyAges: { newest: 120, oldest: 120 },
-      // Signers 1–15 answered no keys, so their tokens cannot be judged from this set.
+    };
+    // Called with no options, the answer keeps the pre-PR strict shape: signers 1–15 answered no
+    // keys, and a verifier of the earlier release still parses it.
+    const withoutOptions = FeedReaderJwksSchema.parse(await reader.jwks());
+    expect(withoutOptions).toEqual(held);
+    expect(Object.hasOwn(withoutOptions, 'incompleteSigners')).toBe(false);
+    // Only a caller that asks for them is told which signers cannot be judged from this set.
+    expect(FeedReaderJwksSchema.parse(await reader.jwks({ incompleteSigners: true }))).toEqual({
+      ...held,
       incompleteSigners: Array.from({ length: 15 }, (_, signer) => signer + 1),
     });
     expect(objects.calls).toEqual([]);
+    await waitOnExecutionContext(ctx);
+  });
+
+  it('answers bootstrap() with the incomplete signers only when its caller asks', async () => {
+    const now = Date.now();
+    const x = 'A'.repeat(43);
+    const keys = [
+      { kty: 'OKP', crv: 'Ed25519', x, kid: `uts-token-00-${x}`, alg: 'EdDSA', use: 'sig' },
+    ];
+    const answer = {
+      status: 'answered',
+      answer: {
+        signers: Array.from({ length: 16 }, (_, signer) =>
+          signer === 0
+            ? { signer, status: 'ok', keys, readAt: now }
+            : { signer, status: 'unavailable' }
+        ),
+        feeds: [
+          { feed: 0, status: 'ok', readAt: now, keys: feedKeysOf(0) },
+          { feed: 1, status: 'unavailable' },
+        ],
+      },
+    };
+    const env: Env = {
+      UTS_ENVIRONMENT: 'development',
+      UTS_MINT: { signerKeys: async () => answer },
+      UTS_FEED_READS: feedReads([okHead('abc')], [okList]).binding,
+      CF_VERSION_METADATA: VERSION,
+    };
+    const ctx = Object.assign(createExecutionContext(), { props: { caller: 'notifications' } });
+    const reader = new FeedReader(ctx, env);
+    const withoutOptions = FeedReaderBootstrapSchema.parse(await reader.bootstrap());
+    expect(withoutOptions.status).toBe('ok');
+    expect(Object.hasOwn(withoutOptions, 'incompleteSigners')).toBe(false);
+    expect(
+      FeedReaderBootstrapSchema.parse(await reader.bootstrap({ incompleteSigners: true }))
+    ).toMatchObject({
+      status: 'ok',
+      incompleteSigners: Array.from({ length: 15 }, (_, signer) => signer + 1),
+    });
+    await waitOnExecutionContext(ctx);
   });
 
   it('answers jwks() unavailable, not a feed-keys-only set, when no signer key is held', async () => {

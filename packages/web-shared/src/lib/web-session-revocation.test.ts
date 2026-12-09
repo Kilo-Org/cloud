@@ -10,12 +10,16 @@ import {
   passkey_credentials,
   session_step_up_proofs,
   uts_web_authority_versions,
+  web_session_signout_attempts,
 } from '@kilocode/db/schema';
 import { eq, sql } from 'drizzle-orm';
 import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 
 describe('web session revocation', () => {
   afterEach(async () => {
+    await db
+      .delete(web_session_signout_attempts)
+      .where(sql`${web_session_signout_attempts.kilo_user_id} LIKE 'test-user-%'`);
     await db.delete(kilocode_users).where(sql`${kilocode_users.id} LIKE 'test-user-%'`);
   });
 
@@ -160,20 +164,63 @@ describe('web session revocation', () => {
     ).resolves.toBeNull();
   });
 
-  it('leaves the recorded attempt key untouched for a sign-out that names none', async () => {
+  it('does not revive an earlier attempt after a later attempt and a fresh sign-in', async () => {
+    const user = await insertTestUser({ web_session_pepper: 'before-attempts' });
+    const attemptA = 'mobile:attempt:00000000-0000-4000-8000-00000000000a';
+    const attemptB = 'mobile:attempt:00000000-0000-4000-8000-00000000000b';
+
+    await expect(
+      revokeWebSessions(user.id, undefined, { attemptKey: attemptA })
+    ).resolves.not.toBeNull();
+    const pepperAfterA = await readWebSessionPepper(user.id);
+    expect(pepperAfterA).not.toBe('before-attempts');
+    // A second, independent confirmation rotates again even though A is already claimed.
+    await expect(
+      revokeWebSessions(user.id, undefined, { attemptKey: attemptB })
+    ).resolves.not.toBeNull();
+    const pepperAfterB = await readWebSessionPepper(user.id);
+    expect(pepperAfterB).not.toBe(pepperAfterA);
+
+    // A sign-in after B ends with the pepper B installed and owns a fresh proof.
+    const proof = await insertProof(user.id);
+
+    // A's response was lost and the client retries it. Its receipt from the first call still
+    // holds, so the delayed retry neither rotates nor revokes the proof, and the caller sends no
+    // second notice.
+    await expect(
+      revokeWebSessions(user.id, undefined, { attemptKey: attemptA })
+    ).resolves.toBeNull();
+    expect(await readWebSessionPepper(user.id)).toBe(pepperAfterB);
+    const [storedProof] = await db
+      .select({ revokedAt: session_step_up_proofs.revoked_at })
+      .from(session_step_up_proofs)
+      .where(eq(session_step_up_proofs.id, proof.id));
+    expect(storedProof?.revokedAt).toBeNull();
+
+    // The retry claimed nothing either: only the two confirmations have receipts.
+    const receipts = await db
+      .select({ attemptKey: web_session_signout_attempts.attempt_key })
+      .from(web_session_signout_attempts)
+      .where(eq(web_session_signout_attempts.kilo_user_id, user.id));
+    expect(receipts.map(receipt => receipt.attemptKey).sort()).toEqual([attemptA, attemptB]);
+  });
+
+  it('leaves a claimed receipt in place for a sign-out that names none', async () => {
     const user = await insertTestUser({ web_session_pepper: 'before-attempt' });
     const attemptKey = 'staff:admin:attempt:00000000-0000-4000-8000-00000000000a';
 
     await revokeWebSessions(user.id, undefined, { attemptKey });
-    // An older client cannot name a confirmation, but its rotation must not erase the record that
-    // keeps a stale retry of the named confirmation from rotating again.
+    const afterAttempt = await readWebSessionPepper(user.id);
+    // An older client cannot name a confirmation, but its rotation must not erase the receipt
+    // that keeps a stale retry of the named confirmation from rotating again.
     await revokeWebSessions(user.id);
+    expect(await readWebSessionPepper(user.id)).not.toBe(afterAttempt);
 
-    const stored = await db.query.kilocode_users.findFirst({
-      where: eq(kilocode_users.id, user.id),
-      columns: { last_web_session_signout_attempt_id: true },
-    });
-    expect(stored?.last_web_session_signout_attempt_id).toBe(attemptKey);
+    const receipts = await db
+      .select({ attemptKey: web_session_signout_attempts.attempt_key })
+      .from(web_session_signout_attempts)
+      .where(eq(web_session_signout_attempts.kilo_user_id, user.id));
+    expect(receipts).toEqual([{ attemptKey }]);
     await expect(revokeWebSessions(user.id, undefined, { attemptKey })).resolves.toBeNull();
   });
 

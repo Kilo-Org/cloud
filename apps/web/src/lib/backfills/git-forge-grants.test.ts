@@ -310,8 +310,7 @@ async function insertGitlabConfig(input: {
 
 /** The OAuth credential a fixture connection holds unless it is a PAT connection. */
 function requireOAuthCredential(credentialId: string | null): string {
-  if (credentialId === null)
-    throw new Error('fixture GitLab connection holds no OAuth credential');
+  if (credentialId === null) throw new Error('fixture GitLab connection holds no OAuth credential');
   return credentialId;
 }
 
@@ -884,22 +883,18 @@ describe('runGitForgeGrantsBackfill — GitLab Code Reviewer', () => {
 
   it('enrols through an OAuth refresh that advances the credential version in place', async () => {
     const user = await insertTestUser();
-    const { integrationId, oauthCredentialId: fixtureOAuthCredentialId } =
-      await insertGitlabConfig({
-        owner: { type: 'user', id: user.id },
-        createdByUserId: user.id,
-      });
-    const oauthCredentialId = requireOAuthCredential(fixtureOAuthCredentialId);
+    const connection = await insertGitlabConfig({
+      owner: { type: 'user', id: user.id },
+      createdByUserId: user.id,
+    });
+    const oauthCredentialId = requireOAuthCredential(connection.oauthCredentialId);
+    const connectionKey = `gitlab:${connection.integrationId}:oauth:${oauthCredentialId}`;
     const { store, entries } = testIntentStore();
     const grantId = randomUUID();
     mockMigrateGitForgeGrant.mockImplementation(async () => {
       // The intent claimed right before the mint names the credential, never its refresh
       // generation: two hours of access-token refreshes keep replaying this one key.
-      expect([...entries.values()]).toEqual([
-        expect.objectContaining({
-          connectionKey: `gitlab:${integrationId}:oauth:${oauthCredentialId}`,
-        }),
-      ]);
+      expect([...entries.values()]).toEqual([expect.objectContaining({ connectionKey })]);
       return { kind: 'created', grantId };
     });
     mockEnrollSelectedGitLabProjects.mockImplementation(
@@ -914,7 +909,7 @@ describe('runGitForgeGrantsBackfill — GitLab Code Reviewer', () => {
         await db
           .update(platform_integrations)
           .set({ metadata: { uts_forge_grant: { grant_id: grantId } } })
-          .where(eq(platform_integrations.id, integrationId));
+          .where(eq(platform_integrations.id, connection.integrationId));
         return 'enrolled';
       }
     );
@@ -929,9 +924,7 @@ describe('runGitForgeGrantsBackfill — GitLab Code Reviewer', () => {
     expect(mockMigrateGitForgeGrant).toHaveBeenCalledWith(
       expect.objectContaining({
         userId: user.id,
-        idempotencyKey: expect.stringMatching(
-          new RegExp(`^gitlab:${integrationId}:oauth:${oauthCredentialId}:[0-9a-f-]{36}$`)
-        ),
+        idempotencyKey: expect.stringMatching(new RegExp(`^${connectionKey}:[0-9a-f-]{36}$`)),
       })
     );
     expect(mockRevokeMigratedGitForgeGrant).not.toHaveBeenCalled();
@@ -940,12 +933,12 @@ describe('runGitForgeGrantsBackfill — GitLab Code Reviewer', () => {
 
   it('replays the same idempotency key across an OAuth refresh between ticks', async () => {
     const user = await insertTestUser();
-    const { integrationId, oauthCredentialId: fixtureOAuthCredentialId } =
-      await insertGitlabConfig({
-        owner: { type: 'user', id: user.id },
-        createdByUserId: user.id,
-      });
-    const oauthCredentialId = requireOAuthCredential(fixtureOAuthCredentialId);
+    const connection = await insertGitlabConfig({
+      owner: { type: 'user', id: user.id },
+      createdByUserId: user.id,
+    });
+    const oauthCredentialId = requireOAuthCredential(connection.oauthCredentialId);
+    const connectionKey = `gitlab:${connection.integrationId}:oauth:${oauthCredentialId}`;
     const { store, entries } = testIntentStore();
     const dependencies = { ...testDependencies(), intentStore: store };
     mockEnrollSelectedGitLabProjects.mockImplementation(
@@ -966,7 +959,7 @@ describe('runGitForgeGrantsBackfill — GitLab Code Reviewer', () => {
     const firstKey = mockMigrateGitForgeGrant.mock.calls[0][0].idempotencyKey;
     expect([...entries.values()]).toEqual([
       expect.objectContaining({
-        connectionKey: `gitlab:${integrationId}:oauth:${oauthCredentialId}`,
+        connectionKey,
         idempotencyKey: firstKey,
         state: 'in_flight',
       }),

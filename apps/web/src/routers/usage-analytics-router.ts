@@ -18,6 +18,7 @@ import {
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import {
+  assertSignedOrganizationScope,
   ensureOrganizationAccess,
   ensureOrganizationsAccess,
   getOrganizationsAccessRoles,
@@ -124,6 +125,12 @@ function isOrgScope(filters: UsageAnalyticsFilters): boolean {
 }
 
 async function ensureScopeAccess(ctx: TRPCContext, filters: UsageAnalyticsFilters): Promise<void> {
+  // The account-wide scope names no organization, and a credential bound to one acts only in
+  // it. A named scope is decided by the organization checks below.
+  if (!filters.organizationId && (filters.organizationIds?.length ?? 0) === 0) {
+    assertSignedOrganizationScope(ctx, undefined);
+  }
+
   const userId = ctx.user.id;
 
   // Multi-org aggregate ("All Organizations"): always org-wide, and the caller
@@ -671,6 +678,8 @@ export const usageAnalyticsRouter = createTRPCRouter({
           await ensureOrganizationsAccess(ctx, input.organizationIds, ORGANIZATION_BILLING_ROLES);
         } else if (input?.organizationId) {
           await ensureOrganizationAccess(ctx, input.organizationId);
+        } else {
+          assertSignedOrganizationScope(ctx, undefined);
         }
       };
 
@@ -1088,11 +1097,15 @@ export const usageAnalyticsRouter = createTRPCRouter({
     .input(UserListInputSchema)
     .output(UserListOutputSchema)
     .query(async ({ input, ctx }) => {
-      const accessByOrg = await getOrganizationsAccessRoles(ctx, input.organizationIds);
+      // The same organization may arrive in either UUID case: one canonical spelling drives the
+      // tenant check, the role map and the visibility query, so a spelled-up id resolves exactly
+      // as the lowercase id it names.
+      const organizationIds = input.organizationIds.map(id => id.toLowerCase());
+      const accessByOrg = await getOrganizationsAccessRoles(ctx, organizationIds);
 
       // Require access to every requested org. Roles come from memberships,
       // plus the platform-admin elevation the helper documents.
-      const hasAccessToAll = input.organizationIds.every(orgId => accessByOrg.has(orgId));
+      const hasAccessToAll = organizationIds.every(orgId => accessByOrg.has(orgId));
       if (!hasAccessToAll) {
         throw new TRPCError({
           code: 'UNAUTHORIZED',
@@ -1102,7 +1115,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
 
       // Only owner/billing_manager of *every* requested org may resolve other
       // members; anyone else can resolve only their own id.
-      const canSeeAllMembers = input.organizationIds.every(orgId => {
+      const canSeeAllMembers = organizationIds.every(orgId => {
         const role = accessByOrg.get(orgId);
         return role === 'owner' || role === 'billing_manager';
       });
@@ -1112,7 +1125,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
 
       if (allowedIds.length === 0) return { users: [] };
 
-      const visibility = orgUserLabelVisibility(input.organizationIds);
+      const visibility = orgUserLabelVisibility(organizationIds);
       const rows = await readDb
         .select({
           id: kilocode_users.id,

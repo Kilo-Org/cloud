@@ -1,0 +1,116 @@
+import { NextResponse } from 'next/server';
+import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
+
+const PAID_MODEL_AUTH_REQUIRED = 'PAID_MODEL_AUTH_REQUIRED';
+
+export function invalidPathResponse() {
+  return NextResponse.json(
+    {
+      error: 'Invalid path',
+      error_type: ProxyErrorType.invalid_path,
+      message:
+        'This endpoint only accepts the paths `/chat/completions`, `/responses` and `/messages`.',
+    },
+    { status: 400 }
+  );
+}
+
+export function invalidRequestResponse() {
+  return NextResponse.json(
+    {
+      error: 'Invalid request',
+      error_type: ProxyErrorType.invalid_request,
+      message: 'Could not parse request body. Please ensure it is valid JSON.',
+    },
+    { status: 400 }
+  );
+}
+
+export function malformedJsonResponse(parseError: unknown) {
+  const detail = parseError instanceof Error ? parseError.message : String(parseError);
+  return NextResponse.json(
+    {
+      error: 'Malformed JSON',
+      error_type: ProxyErrorType.invalid_request,
+      message: `Request body is not valid JSON: ${detail}`,
+    },
+    { status: 400 }
+  );
+}
+
+/**
+ * Error code a client matches on to detect a credential it has to replace.
+ *
+ * It is carried in `error.code` rather than inferred from the status, because
+ * the same status also carries the sign-in prompts served to anonymous callers.
+ */
+export const INVALID_TOKEN_CODE = 'INVALID_TOKEN';
+
+/**
+ * Response for a request that presented a credential which failed verification.
+ *
+ * Such a request must not be answered as an anonymous caller. The caller
+ * believes it is authenticated, so downgrading it silently drops the account,
+ * its organization, its BYOK keys and its credits, and hides the broken
+ * credential from the client that sent it. Fail loudly so the client can
+ * re-authenticate.
+ */
+export function invalidTokenResponse() {
+  return NextResponse.json(
+    {
+      error: {
+        code: INVALID_TOKEN_CODE,
+        message: 'Your authentication token is invalid. Please sign in again.',
+      },
+      error_type: ProxyErrorType.authentication_required,
+    },
+    {
+      status: 401,
+      headers: { 'WWW-Authenticate': 'Bearer error="invalid_token"' },
+    }
+  );
+}
+
+export function temporarilyUnavailableResponse() {
+  return NextResponse.json(
+    {
+      error: 'Service Unavailable',
+      error_type: ProxyErrorType.temporarily_unavailable,
+      message: 'The service is temporarily unavailable. Please try again later.',
+    },
+    { status: 503 }
+  );
+}
+
+/**
+ * Clients route with OpenRouter's `provider` object. The gateway builds the Vercel
+ * `providerOptions` itself, so a client value could bypass provider and region policies.
+ */
+export function providerOptionsNotSupportedResponse() {
+  const error = 'The providerOptions field is not supported. Use provider instead.';
+  return NextResponse.json(
+    { error, error_type: ProxyErrorType.unsupported_field, message: error },
+    { status: 400 }
+  );
+}
+
+export function paidModelAuthRequiredResponse() {
+  return NextResponse.json(
+    {
+      error: {
+        code: PAID_MODEL_AUTH_REQUIRED,
+        message: 'You need to sign in to use this model.',
+      },
+      error_type: ProxyErrorType.paid_model_auth_required,
+    },
+    { status: 401 }
+  );
+}
+
+export function storeAndPreviousResponseIdIsNotSupported() {
+  const error = 'The store and previous_response_id fields are not supported.';
+  return NextResponse.json(
+    { error, error_type: ProxyErrorType.unsupported_field, message: error },
+    { status: 400 }
+  );
+}

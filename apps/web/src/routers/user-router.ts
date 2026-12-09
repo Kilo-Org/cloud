@@ -125,9 +125,17 @@ import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-re
 import { classifyDeviceSessionClient } from '@/lib/auth/device-session-client';
 import { AUTOCOMPLETE_MODEL } from '@kilocode/web-shared/lib/constants';
 import {
+  assertOrganizationSso,
+  assertSignedOrganizationScope,
+  assertSignedOrganizationTarget,
   ensureMemberOrganizationAccess,
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  endUtsBrowserSessionsOf,
+  requiresUtsSignOutConfirmation,
+  utsSignOutEnvironment,
+} from '@/lib/auth/uts-sign-out-everywhere';
 import { createAutoTopUpSetupCheckoutSession, getStripeInvoicesPage } from '@/lib/stripe';
 import {
   reportChargeAttempted,
@@ -153,7 +161,10 @@ import { resolveStripeReceiptUrl } from '@kilocode/web-shared/lib/credits';
 import { getBalanceForUser } from '@kilocode/web-shared/lib/user/balance';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { getUserOrganizationsWithSeats } from '@kilocode/web-shared/lib/organizations/organizations';
-import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
+import {
+  readWebSessionPepper,
+  revokeWebSessions,
+} from '@kilocode/web-shared/lib/web-session-revocation';
 import { newPepperRotation } from '@kilocode/web-shared/lib/auth/pepper-rotation';
 import { revokeUserSessions } from '@/lib/user/session-revocation';
 import { refreshGlanceableScope } from '@kilocode/web-shared/lib/notifications-worker-client';
@@ -1297,7 +1308,9 @@ export const userRouter = createTRPCRouter({
                 message: 'Start from the ChatGPT BYOK settings.',
               });
             }
+            assertSignedOrganizationTarget(ctx, input.organizationId);
             const role = await ensureMemberOrganizationAccess(ctx.user, input.organizationId);
+            await assertOrganizationSso(ctx, input.organizationId);
             // The shared-services connection is an organization setting, so
             // membership alone is not enough to connect it.
             if (input.chatGptScope === 'shared_services' && role !== 'owner' && role !== 'admin') {
@@ -1447,6 +1460,7 @@ export const userRouter = createTRPCRouter({
     }),
 
   resetAPIKey: baseProcedure.mutation(async ({ ctx }) => {
+    assertSignedOrganizationScope(ctx, undefined);
     const attempt: AuthAuditAttempt = {
       action: 'auth.api_key.reset',
       userId: ctx.user.id,
@@ -1499,11 +1513,43 @@ export const userRouter = createTRPCRouter({
 
   signOutBrowserSessions: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
-    .mutation(async ({ ctx }) => {
+    .input(z.object({ attemptId: z.uuid().optional() }).optional())
+    .mutation(async ({ ctx, input }) => {
+      // Signing out every browser is an account-wide action: an organization-scoped credential
+      // must never revoke the user's personal or cross-organization browser sessions.
+      assertSignedOrganizationScope(ctx, undefined);
       const revocation = await auditAuthProcedure(
         ctx,
         { action: 'auth.sessions.revoke_all', userId: ctx.user.id, method: ctx.credential },
-        () => revokeWebSessions(ctx.user.id, undefined, true)
+        async () => {
+          if (requiresUtsSignOutConfirmation()) {
+            // UTS ends the account's sessions before the pepper rotates: an unconfirmed end leaves
+            // the pepper untouched, so the app's retry repeats the same sign-out. The app sends
+            // one `attemptId` per confirmation, so its retry names the exact batch the first
+            // attempt committed while a second, independent confirmation names a new one and ends
+            // the sessions that appeared in between. Without it (an older app), the primary
+            // pepper keys the operation, never the request's replica snapshot: after a rotation
+            // that replica may lag, and a later sign-out must end its own batch instead of
+            // replaying one an earlier sign-out already ended. The `mobile:` prefix keeps this
+            // batch distinct from a staff or web sign-out that named the same pepper.
+            const endedSession =
+              input?.attemptId === undefined
+                ? `mobile:pepper:${(await readWebSessionPepper(ctx.user.id)) ?? 'none'}`
+                : `mobile:attempt:${input.attemptId}`;
+            const environment = utsSignOutEnvironment();
+            if (
+              environment === null ||
+              !(await endUtsBrowserSessionsOf(environment, ctx.user.id, endedSession))
+            ) {
+              throw new TRPCError({
+                code: 'SERVICE_UNAVAILABLE',
+                message:
+                  'Could not confirm browser sign-out with the token service. Please try again.',
+              });
+            }
+          }
+          return revokeWebSessions(ctx.user.id);
+        }
       );
       if (revocation) {
         await scheduleSecurityNotice(
@@ -1520,6 +1566,7 @@ export const userRouter = createTRPCRouter({
   listDeviceSessions: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityRead })
     .query(async ({ ctx }) => {
+      assertSignedOrganizationScope(ctx, undefined);
       const rows = await db
         .select({
           id: device_sessions.id,
@@ -1574,6 +1621,7 @@ export const userRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
     .input(z.object({ sessionId: DeviceSessionIdSchema }))
     .mutation(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, undefined);
       const revoked = await auditedRevokeOwnedDeviceSession(ctx, input.sessionId, 'user_revoked');
       // Only the call that revoked a live session reports it.
       if (revoked) {

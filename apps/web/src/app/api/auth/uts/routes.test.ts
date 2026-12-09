@@ -672,6 +672,59 @@ describe('UTS browser session routes', () => {
     ).toBe(true);
   });
 
+  test('a failed publication is retried by reloading the same callback', async () => {
+    const user = await insertTestUser();
+    const { binding } = await signIn(user.id);
+    browserSends(binding);
+    const started = await start(
+      navigation(`${APP}/api/auth/uts/start?callbackPath=%2Fprofile`, { cookie: binding })
+    );
+    expect(started.status).toBe(303);
+    const transaction = firstPair(started.headers.getSetCookie()[0] ?? '');
+    const { verifier } = JSON.parse(
+      Buffer.from(transaction.slice(transaction.indexOf('=') + 1), 'base64url').toString('utf8')
+    ) as { verifier: string };
+    const location = new URL(started.headers.get('Location') ?? '');
+    const code = uts.issueCode(
+      user.id,
+      REDIRECT_URI,
+      createHash('sha256').update(verifier).digest('base64url')
+    );
+    const request = () =>
+      callback(
+        new NextRequest(
+          `${REDIRECT_URI}?${new URLSearchParams({
+            code,
+            state: location.searchParams.get('state') ?? '',
+            iss: uts.issuer,
+          })}`,
+          {
+            headers: { cookie: `${binding}; ${transaction}`, 'sec-fetch-site': 'cross-site' },
+          }
+        )
+      );
+    jest.mocked(publishBrowserAuthority).mockResolvedValueOnce(null);
+    let failed: Response;
+    try {
+      failed = await request();
+    } finally {
+      jest.mocked(publishBrowserAuthority).mockReset();
+      jest.mocked(publishBrowserAuthority).mockImplementation(publishBrowserAuthorityActual);
+    }
+    expect(failed.status).toBe(503);
+    expect(failed.headers.getSetCookie()).toEqual([]);
+
+    // The same browser reloads the same callback: the rolled-back publication restored the
+    // continuation, and the repeated exchange returns the handle the first one secured.
+    const reloaded = await request();
+    expect(reloaded.status).toBe(303);
+    expect(
+      reloaded.headers
+        .getSetCookie()
+        .some(value => firstPair(value).startsWith('kilo-web-authority-'))
+    ).toBe(true);
+  });
+
   test('a failed reauth publication keeps the old session usable', async () => {
     const user = await insertTestUser();
     const { cookie, authority } = await signIn(user.id);

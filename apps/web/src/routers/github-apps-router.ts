@@ -36,6 +36,9 @@ import {
   optionalOrgInput,
 } from '@/lib/integrations/resolve-owner';
 import {
+  assertOrganizationSso,
+  assertSignedOrganizationScope,
+  assertSignedOrganizationTarget,
   ensureMemberOrganizationAccess,
   ensureOrganizationAccess,
   requireOrganizationStaffAuthority,
@@ -272,7 +275,11 @@ export const githubAppsRouter = createTRPCRouter({
           code: 'FORBIDDEN',
           message: 'GitHub connection management is not available yet',
         });
-      // OAuth connections never take a staff or support grant.
+      // OAuth connections never take a staff or support grant, and the
+      // credential's signed organization and its live SSO policy decide before
+      // the attempt is created.
+      assertSignedOrganizationTarget(ctx, input.organizationId);
+      await assertOrganizationSso(ctx, input.organizationId);
       await ensureMemberOrganizationAccess(
         ctx.user,
         input.organizationId,
@@ -595,7 +602,17 @@ export const githubAppsRouter = createTRPCRouter({
         returnTo: z.string().optional(),
       })
     )
+    .use(async ({ ctx, input, next }) => {
+      // A tenant-bound credential may not mint a personal install state: the target is either its
+      // own organization or none at all.
+      assertSignedOrganizationScope(ctx, input.organizationId);
+      return next();
+    })
     .mutation(async ({ ctx, input }) => {
+      if (input.organizationId) {
+        // Its live SSO policy decides the named organization before an install state exists.
+        await assertOrganizationSso(ctx, input.organizationId);
+      }
       // The app shell's own start route mints through the same helper, so both
       // entry points enforce the same owner check and installation slot rule.
       const { token } = await beginGitHubAppInstall(ctx, {

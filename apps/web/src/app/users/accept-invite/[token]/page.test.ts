@@ -175,7 +175,11 @@ describe('an invite rejected after UTS sign-in', () => {
     const page = await renderPage();
     const card = page.props.children;
     const button = card.props.children[2];
-    expect(button.props).toEqual({ callbackPath: '/users/accept-invite/invite-token', requireSso });
+    expect(button.props).toEqual({
+      callbackPath: '/users/accept-invite/invite-token',
+      requireSso,
+      expectedUserId: user.id,
+    });
     expect(acceptOrganizationInvite).toHaveBeenCalledWith(user.id, TOKEN, {
       provider: undefined,
       ssoSourceOrganizationId: undefined,

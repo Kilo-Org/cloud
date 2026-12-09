@@ -7,6 +7,12 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
 import { setAuthActionSinkForTest, type AuthActionEvent } from '@/lib/auth/auth-audit';
 
+jest.mock('@/lib/auth/uts-sign-out-everywhere', () => ({
+  endUtsBrowserSessionsOf: jest.fn(async () => true),
+  requiresUtsSignOutConfirmation: jest.fn(() => true),
+  utsSignOutEnvironment: jest.fn(() => 'development'),
+}));
+
 let events: AuthActionEvent[];
 
 beforeEach(() => {

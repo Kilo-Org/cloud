@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { OpenRouterProviderConfig } from './providers/openrouter/types';
+import type { OrganizationSettings } from '@kilocode/web-shared/lib/organizations/organization-types';
 
 export const providerPrivacySchema = z.object({
   data_collection: z.enum(['allow', 'deny']).optional(),
@@ -75,4 +76,18 @@ export function getEffectiveProviderPrivacy(
     ...(dataCollection !== undefined && { data_collection: dataCollection }),
     ...(requestProvider?.zdr !== undefined && { zdr: requestProvider.zdr }),
   };
+}
+
+/**
+ * The organization's data collection setting as an upstream provider config.
+ * Enterprise model and provider restrictions are not applied here: the member
+ * model-access decision enforces them, including group grants that extend the
+ * organization baseline.
+ */
+export function getOrganizationProviderPrivacy(
+  settings: OrganizationSettings | undefined
+): OpenRouterProviderConfig | undefined {
+  if (!settings) return undefined;
+  const providerConfig = getEffectiveProviderPrivacy(undefined, settings.data_collection);
+  return Object.keys(providerConfig).length > 0 ? providerConfig : undefined;
 }

@@ -39,6 +39,14 @@ import { resolveByokKiloCreditsFallback } from '@kilocode/web-shared/lib/ai-gate
 import {
   allowedInferenceProviders,
   apiKindNotSupportedResponse,
+  efficientPoolBlockedResponse,
+  inferenceProvidersNotAllowedResponse,
+  unknownModelResponse,
+  modelNotAllowedResponse,
+  organizationAutoConfigurationResponse,
+  unavailableModelResponse,
+} from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
+import {
   byokKiloCreditsFallbackRefusedResponse,
   chatGptReconnectResponse,
   claudeBillingReconnectResponse,
@@ -46,14 +54,8 @@ import {
   credentialUnreadableResponse,
   directByokCatalogOnlyMessage,
   directByokCatalogOnlyResponse,
-  efficientPoolBlockedResponse,
-  inferenceProvidersNotAllowedResponse,
   kiloCreditsFallbackHint,
-  unknownModelResponse,
-  modelNotAllowedResponse,
-  organizationAutoConfigurationResponse,
-  unavailableModelResponse,
-} from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+} from '@kilocode/web-shared/lib/ai-gateway/byok-error-responses';
 import type { BalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import type { OpenRouterProviderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import { isAnonymousContext, type AnonymousUserContext } from '@kilocode/web-shared/lib/anonymous';

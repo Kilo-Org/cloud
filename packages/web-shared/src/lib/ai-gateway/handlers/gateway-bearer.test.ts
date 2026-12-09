@@ -69,6 +69,7 @@ describe('gateway interactive organization SSO', () => {
     expect(admits).toHaveBeenCalledWith(expect.anything(), {
       organizationId: ORG,
       amr: undefined,
+      tokenOrganizationId: ORG,
     });
   });
 
@@ -82,6 +83,7 @@ describe('gateway interactive organization SSO', () => {
     expect(admits).toHaveBeenCalledWith(expect.anything(), {
       organizationId: ORG,
       amr: ['sso'],
+      tokenOrganizationId: ORG,
     });
   });
 
@@ -112,5 +114,143 @@ describe('gateway interactive organization SSO', () => {
     expect(auth.user?.id).toBe(SUBJECT);
     expect(auth.authFailedResponse).toBeNull();
     expect(admits).not.toHaveBeenCalled();
+  });
+});
+
+describe('gateway payer pinning', () => {
+  test('refuses an organization header on a personal runtime delegation', async () => {
+    const auth = await getGatewayUserFromAuth(organizationHeaders(), {
+      kind: 'uts',
+      subject: SUBJECT,
+      boundOrganizationId: null,
+    });
+
+    expect(auth.user).toBeNull();
+    expect(auth.authFailedResponse?.status).toBe(403);
+    await expect(auth.authFailedResponse?.json()).resolves.toEqual({
+      success: false,
+      error: 'org_mismatch',
+    });
+    expect(admits).not.toHaveBeenCalled();
+  });
+
+  test('serves a personal runtime delegation without any organization header', async () => {
+    const auth = await getGatewayUserFromAuth(new Headers(), {
+      kind: 'uts',
+      subject: SUBJECT,
+      boundOrganizationId: null,
+    });
+
+    expect(auth.user?.id).toBe(SUBJECT);
+    expect('organizationId' in auth ? auth.organizationId : undefined).toBeUndefined();
+    expect(admits).not.toHaveBeenCalled();
+  });
+
+  test('bills the signed organization without a header and keeps its SSO proof', async () => {
+    admits.mockResolvedValue(true);
+
+    const auth = await getGatewayUserFromAuth(new Headers(), {
+      kind: 'uts',
+      subject: SUBJECT,
+      boundOrganizationId: ORG,
+      interactiveSso: { amr: ['sso'] },
+    });
+
+    expect(auth.user?.id).toBe(SUBJECT);
+    expect(auth).toMatchObject({ organizationId: ORG });
+    expect(admits).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: ORG,
+      amr: ['sso'],
+      tokenOrganizationId: ORG,
+    });
+  });
+
+  test('admits a personal SSO session to a required organization', async () => {
+    // A first-party client's own SSO sign-in proves the method the policy asks for: the token
+    // binds no organization, so the organization it names decides from its live policy.
+    admits.mockImplementation(async (_db, params) => params.amr?.includes('sso') === true);
+
+    const auth = await getGatewayUserFromAuth(organizationHeaders(), {
+      kind: 'uts',
+      subject: SUBJECT,
+      interactiveSso: { amr: ['sso'] },
+    });
+
+    expect(auth.user?.id).toBe(SUBJECT);
+    expect(auth).toMatchObject({ organizationId: ORG });
+    expect(admits).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: ORG,
+      amr: ['sso'],
+    });
+  });
+
+  test('admits a personal PAT to an organization without an SSO policy', async () => {
+    admits.mockResolvedValue(true);
+
+    const auth = await getGatewayUserFromAuth(organizationHeaders(), {
+      kind: 'uts',
+      subject: SUBJECT,
+      interactiveSso: { amr: undefined },
+    });
+
+    expect(auth.user?.id).toBe(SUBJECT);
+    expect(auth).toMatchObject({ organizationId: ORG });
+    expect(admits).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: ORG,
+      amr: undefined,
+    });
+  });
+
+  test('refuses a personal PAT for an SSO-required organization', async () => {
+    admits.mockResolvedValue(false);
+
+    const auth = await getGatewayUserFromAuth(organizationHeaders(), {
+      kind: 'uts',
+      subject: SUBJECT,
+      interactiveSso: { amr: undefined },
+    });
+
+    expect(auth.user).toBeNull();
+    expect(auth.authFailedResponse?.status).toBe(403);
+    await expect(auth.authFailedResponse?.json()).resolves.toEqual({
+      success: false,
+      error: 'access_denied',
+    });
+  });
+
+  test('treats a blank organization header as naming no organization', async () => {
+    const auth = await getGatewayUserFromAuth(new Headers({ [ORGANIZATION_ID_HEADER]: '   ' }), {
+      kind: 'uts',
+      subject: SUBJECT,
+      boundOrganizationId: null,
+    });
+
+    expect(auth.user?.id).toBe(SUBJECT);
+    expect('organizationId' in auth ? auth.organizationId : undefined).toBeUndefined();
+    expect(admits).not.toHaveBeenCalled();
+  });
+
+  test('requires an organization-bound runtime delegation to repeat its payer', async () => {
+    const bearer: GatewayBearer = {
+      kind: 'uts',
+      subject: SUBJECT,
+      boundOrganizationId: ORG,
+      requireOrganizationHeader: true,
+    };
+
+    for (const headers of [new Headers(), organizationHeaders('   ')]) {
+      const auth = await getGatewayUserFromAuth(headers, bearer);
+      expect(auth.user).toBeNull();
+      expect(auth.authFailedResponse?.status).toBe(403);
+      await expect(auth.authFailedResponse?.json()).resolves.toEqual({
+        success: false,
+        error: 'org_mismatch',
+      });
+    }
+    expect(admits).not.toHaveBeenCalled();
+
+    const admitted = await getGatewayUserFromAuth(organizationHeaders(), bearer);
+    expect(admitted.user?.id).toBe(SUBJECT);
+    expect(admitted).toMatchObject({ organizationId: ORG });
   });
 });

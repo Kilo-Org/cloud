@@ -120,13 +120,30 @@ export async function readFirstPartyRefresh(tx: UtsDb, tokenHash: Uint8Array, lo
       revision: refreshGrants.widgetRevision,
       authTime: deviceSessions.authTime,
       amr: deviceSessions.amr,
-      live: sql<boolean>`(${and(
+      /**
+       * The grant itself is live: its row and device session are active and unexpired. It says
+       * nothing about the account, so a read can compare it with `accountActive` and `accountHeld`
+       * from the same snapshot instead of treating a prepared hold's masked account as ended.
+       */
+      grantLive: sql<boolean>`(${and(
         eq(refreshGrants.status, 'active'),
         eq(deviceSessions.status, 'active'),
-        eq(accounts.status, 'active'),
         gt(refreshGrants.expiresAt, sql`now()`),
         gt(refreshGrants.idleExpiresAt, sql`now()`)
       )})`,
+      accountActive: sql<boolean>`${accounts.status} = 'active'`,
+      /**
+       * A prepared hold that began on an active account masks it as blocked while the removal is
+       * in flight. The hold clears without the account being blocked, so a caller answers a
+       * retryable 503 instead of the terminal refusal that would make a client delete its
+       * credentials. A hold that began blocked stays terminal.
+       */
+      accountHeld: sql<boolean>`(${accounts.status} = 'blocked' AND EXISTS (
+        SELECT 1 FROM uts.authority_holds AS h
+        WHERE h.subject = ${accounts.id}
+          AND h.state = 'prepared'
+          AND h.saved_status = 'active'
+      ))`,
       due: sql<boolean>`${refreshGrants.lastUsedAt} < now() - interval '1 hour'`,
     })
     .from(refreshGrants)

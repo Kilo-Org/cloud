@@ -88,10 +88,11 @@ export function userBearerEnv(env: UserBearerBindings): UserBearerEnv {
 
 /**
  * Which stored widget grants the identity store no longer holds as active, read through the feed
- * Worker's widget-specific lookup (never the shared short-lived revocation feed).
+ * Worker's widget-specific lookup (never the shared short-lived revocation feed). The answer also
+ * names the grants a prepared authority hold masks, which delivery suppresses without retiring.
  */
 export function checkWidgetGrantRevocations(env: UserBearerBindings, sids: readonly string[]) {
-  return readWidgetGrantRevocations(env.UTS_FEED, sids);
+  return readWidgetGrantRevocations(env.UTS_FEED, sids, { held: true });
 }
 
 /**

@@ -478,6 +478,60 @@ describe('account API authentication', () => {
     expect(listing.calls.map(entry => entry.method)).toEqual(['listPats']);
   });
 
+  it('answers 503, never 401, when every signer serves old held keys and the signing kid is missing', async () => {
+    const real = await readThroughIsolateShard(shard => readKeySetShard(env, config, shard));
+    if (real.status !== 'answered') throw new Error(`key-set read answered ${real.status}`);
+    const token = await accessToken({}, 5);
+    const kid = tokenKidOf(token);
+    const readAt = Date.now() - 60_000;
+    // Every object failed and the shard answers each signer's held keys from an earlier read.
+    const signers = real.answer.signers.map(entry =>
+      entry.status === 'ok'
+        ? { ...entry, keys: entry.keys.filter(key => key.kid !== kid), readAt }
+        : entry
+    );
+    const keys = shardAccessTokenKeys(
+      env,
+      config,
+      { copy: null },
+      async () =>
+        ({
+          status: 'answered',
+          answer: { signers },
+        }) satisfies SignerKeysRead
+    );
+    expect(await keys(kid)).toEqual({ status: 'unavailable' });
+    const listing = fakeAccount({ listPats: async () => ({ outcome: 'listed', pats: [] }) });
+    const outage = await call(request('/account/pats', { token }), deps(listing.access, { keys }));
+    expect(outage.status).toBe(503);
+    expect(outage.headers.get('Retry-After')).toBe('2');
+  });
+
+  it('answers 503 for a signer the answer names as held, even when its readAt is fresh', async () => {
+    const real = await readThroughIsolateShard(shard => readKeySetShard(env, config, shard));
+    if (real.status !== 'answered') throw new Error(`key-set read answered ${real.status}`);
+    const token = await accessToken({}, 5);
+    const kid = tokenKidOf(token);
+    const signers = real.answer.signers.map(entry =>
+      entry.status === 'ok' && entry.signer === 5
+        ? { ...entry, keys: entry.keys.filter(key => key.kid !== kid) }
+        : entry
+    );
+    const keys = shardAccessTokenKeys(
+      env,
+      config,
+      { copy: null },
+      async () =>
+        ({
+          status: 'answered',
+          answer: { signers, heldSigners: [5] },
+        }) satisfies SignerKeysRead
+    );
+    expect(await keys(kid)).toEqual({ status: 'unavailable' });
+    // A signer the answer did not name as held still serves its keys.
+    expect(await keys(tokenKidOf(await accessToken()))).toMatchObject({ status: 'found' });
+  });
+
   it('answers 401 on every account route for the kid a revoked-key store refuses', async () => {
     const token = await accessToken({ client_id: 'kilo-web' });
     const kid = tokenKidOf(token);

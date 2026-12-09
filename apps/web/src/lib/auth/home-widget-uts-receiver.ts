@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { kilocode_users, organization_memberships } from '@kilocode/db/schema';
+import { kilocode_users } from '@kilocode/db/schema';
 import {
   KILO_API_HOME_WIDGET_SCOPE,
   KILO_MOBILE_CLIENT_ID,
@@ -8,6 +8,7 @@ import {
   amrSatisfiesSso,
 } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { loadEffectiveMembershipRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
   kiloApiBearerFamily,
@@ -16,7 +17,7 @@ import {
 import { kiloApiUserVerifier } from '@kilocode/web-shared/lib/user/kilo-api-uts-transport';
 import { TRPCError } from '@trpc/server';
 import { waitUntil } from '@vercel/functions';
-import { and, eq } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 
 export type HomeWidgetPrincipal = {
@@ -93,14 +94,11 @@ export async function authenticateUtsHomeWidget(
     throw new TRPCError({ code: 'UNAUTHORIZED' });
   }
   if (organizationId !== null) {
-    const membership = await db.query.organization_memberships.findFirst({
-      columns: { kilo_user_id: true },
-      where: and(
-        eq(organization_memberships.kilo_user_id, userId),
-        eq(organization_memberships.organization_id, organizationId)
-      ),
-    });
-    if (!membership) throw new TRPCError({ code: 'UNAUTHORIZED' });
+    // The grant carries the organization the member picked at sign-in. Read it through the same
+    // effective-membership rule UTS uses to offer that organization, so a role inherited from a
+    // live parent accepts exactly where the picker offered it, and a lost role still denies.
+    const memberships = await loadEffectiveMembershipRows(userId, organizationId);
+    if (memberships.length === 0) throw new TRPCError({ code: 'UNAUTHORIZED' });
     const sso = await resolveEffectiveOrganizationSsoPolicy(organizationId);
     if (
       sso.status === 'misconfigured' ||

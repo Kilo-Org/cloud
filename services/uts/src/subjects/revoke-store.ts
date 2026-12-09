@@ -1,7 +1,11 @@
 import { reasonAllowed } from '@kilocode/uts-contracts';
 import { and, eq, gt, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
-import { endBrowserSessionsOf, endDeviceGrantsOf } from '../bff/session-end';
+import {
+  endBrowserSessionsOf,
+  endDeviceGrantsOf,
+  liveBrowserSessionFeedEntries,
+} from '../bff/session-end';
 import type { UtsDb } from '../db/client';
 import {
   accounts,
@@ -414,6 +418,12 @@ async function applyUnheld(
       .where(and(target, sql`${a.statusVersion} < ${version}::bigint`));
   }
   const feedEntries = await feedEntriesOfTransaction(tx);
+  if (operation === 'end-browser-sessions') {
+    const seen = new Set(feedEntries.map(entry => `${entry.kind}\0${entry.id}`));
+    for (const entry of await liveBrowserSessionFeedEntries(tx, subject)) {
+      if (!seen.has(`${entry.kind}\0${entry.id}`)) feedEntries.push(entry);
+    }
+  }
   if (reason === 'account_deleted') {
     counts.flaggedBotKeys = await flagBotKeys(tx, input);
     await tx.execute(tombstone);

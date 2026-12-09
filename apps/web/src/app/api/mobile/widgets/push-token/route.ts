@@ -36,6 +36,8 @@ export async function POST(request: NextRequest) {
     const { token, enabled } = parsed.data;
     const sequence = parsed.data.sequence;
     const grantId = principal.grantId;
+    // Only the legacy credential binds no grant; every UTS-authorized widget carries one.
+    const legacyCredential = grantId === null;
     const grantRevision = principal.grantRevision;
     const grantExpiresAt =
       principal.grantExpiresAt === null
@@ -58,8 +60,10 @@ export async function POST(request: NextRequest) {
     signal.throwIfAborted();
 
     // A deployed legacy client sends no sequence and holds the legacy credential: keep its
-    // old scoped write on legacy rows only.
+    // old scoped write on legacy rows only. A UTS-authorized widget must never reach that
+    // unbound write, because its registration would lose the verified grant provenance.
     if (sequence === undefined) {
+      if (!legacyCredential) throw new TRPCError({ code: 'BAD_REQUEST' });
       if (!enabled) {
         await db
           .delete(user_activity_tokens)

@@ -2,6 +2,7 @@ import type { WorkerDb } from '@kilocode/db/client';
 import { organization_sso_domains, organizations } from '@kilocode/db/schema';
 import {
   decideOrganizationSsoPolicy,
+  type EffectiveOrganizationSsoPolicy,
   type OrganizationSsoInput,
   type OrganizationSsoRow,
   type SsoAuthorityRow,
@@ -108,13 +109,53 @@ export async function findEffectiveOrganizationSsoStatus(
  * without a policy, or one whose policy requires no SSO, admits every interactive credential.
  * A policy that requires SSO admits one only when its `amr` records an SSO sign-in; a
  * misconfiguration, or a token without that record, admits none.
+ *
+ * `tokenOrganizationId` is the organization the credential itself binds, when the receiver can
+ * name one. A required policy then admits the organization itself or, under a policy inherited
+ * from a direct parent, the parent the policy comes from: a session signed through either proves
+ * the method this organization asks for. A personal credential that binds none cannot name one,
+ * and one bound elsewhere proves nothing about this organization. Omit it on a receiver whose
+ * personal credentials carry no bound organization, such as the Web membership gate, where the
+ * SSO method stands as the account's proof.
  */
 export async function admitsInteractiveOrganizationCredential(
   db: OrganizationSsoDb,
-  params: { organizationId: string; amr: readonly string[] | undefined }
+  params: {
+    organizationId: string;
+    amr: readonly string[] | undefined;
+    tokenOrganizationId?: string | null;
+  }
 ): Promise<boolean> {
-  const status = await findEffectiveOrganizationSsoStatus(db, params.organizationId);
-  if (status === 'not_required') return true;
-  if (status !== 'required') return false;
-  return params.amr?.includes('sso') === true;
+  const canonicalOrganizationId = params.organizationId.toLowerCase();
+  const policy = decideOrganizationSsoPolicy(
+    await loadOrganizationSsoInput(db, canonicalOrganizationId),
+    canonicalOrganizationId
+  );
+  return admitsInteractiveOrganizationPolicy(policy, params);
+}
+
+/**
+ * The admission rule over one already-resolved policy, for a receiver that reads several
+ * organizations' policies in one batch.
+ */
+export function admitsInteractiveOrganizationPolicy(
+  policy: EffectiveOrganizationSsoPolicy,
+  params: {
+    amr: readonly string[] | undefined;
+    tokenOrganizationId?: string | null;
+  }
+): boolean {
+  if (policy.status === 'not_required') return true;
+  if (policy.status !== 'required') return false;
+  if (params.amr?.includes('sso') !== true) return false;
+  if (params.tokenOrganizationId === undefined) return true;
+  if (params.tokenOrganizationId === null) return false;
+  // An inherited policy makes the parent the organization a credential bound through it signs, so
+  // a session for either the child or the policy's source organization is the proof this
+  // organization's policy asks for.
+  const boundOrganizationId = params.tokenOrganizationId.toLowerCase();
+  return (
+    boundOrganizationId === policy.organizationId.toLowerCase() ||
+    boundOrganizationId === policy.sourceOrganizationId.toLowerCase()
+  );
 }

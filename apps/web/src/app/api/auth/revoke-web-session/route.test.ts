@@ -16,17 +16,32 @@ const mockAuth = jest.mocked(getUserFromAuth);
 
 let events: AuthActionEvent[];
 
+// The tracked test environment serves UTS browser sessions, which queues a UTS end for every
+// account. These cases audit the legacy revocation, whose pepper rotation is the whole sign-out
+// where no UTS end is queued.
+const savedSessions = process.env.UTS_BROWSER_SESSIONS;
+
 beforeEach(() => {
   events = [];
+  delete process.env.UTS_BROWSER_SESSIONS;
   setAuthActionSinkForTest(event => events.push(event));
 });
 
 afterEach(() => {
   setAuthActionSinkForTest(null);
+  if (savedSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+  else process.env.UTS_BROWSER_SESSIONS = savedSessions;
 });
 
-function revokeRequest() {
-  return new Request(`${APP_URL}/api/auth/revoke-web-session`, { method: 'POST' });
+function revokeRequest(body?: unknown) {
+  return new Request(`${APP_URL}/api/auth/revoke-web-session`, {
+    method: 'POST',
+    headers: {
+      'sec-fetch-site': 'same-origin',
+      ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
 }
 
 describe('POST /api/auth/revoke-web-session audit', () => {
@@ -96,5 +111,27 @@ describe('POST /api/auth/revoke-web-session audit', () => {
         failureReason: 'session_check_unavailable',
       }),
     ]);
+  });
+
+  it('answers session_changed without revoking when the cookie now names another account', async () => {
+    const user = await insertTestUser();
+    mockAuth.mockResolvedValue({ user, authFailedResponse: null } as never);
+
+    const response = await POST(revokeRequest({ expectedUserId: 'synthetic-other-account' }));
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: 'session_changed' });
+    expect(
+      await db.select().from(auth_audit_logs).where(eq(auth_audit_logs.user_id, user.id))
+    ).toEqual([]);
+  });
+
+  it('a session-less revocation is not reported as a revoked session', async () => {
+    mockAuth.mockResolvedValue({ user: null, authFailedResponse: null } as never);
+
+    const response = await POST(revokeRequest());
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ success: true, revoked: false });
   });
 });

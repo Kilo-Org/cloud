@@ -1,6 +1,11 @@
 import 'server-only';
+import { TRPCError } from '@trpc/server';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
-import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  assertOrganizationSso,
+  assertSignedOrganizationTarget,
+  ensureMemberOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
 import { createAppShellHandoff } from '@/lib/app-shell/handoff-token';
 import {
   APP_SHELL_HANDOFF_PATH,
@@ -20,12 +25,25 @@ import {
  */
 export const appShellRouter = createTRPCRouter({
   mintHandoff: baseProcedure.input(appShellTargetSchema).mutation(async ({ ctx, input }) => {
+    // The app-shell cookie carries no tenant binding, so every later shell page
+    // authorizes by user membership alone. A tenant-bound credential must not
+    // start a session whose pages cannot keep its organization scope.
+    if (ctx.signedOrganizationId !== undefined || ctx.utsSignedOrganizationId !== undefined) {
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'Organization-scoped credentials cannot start an app-shell session',
+      });
+    }
     // Installed app builds still call this mint. The browser start route
     // (`/app-shell/handoff/start`) is the UTS-session path; this procedure keeps the legacy
     // pepper-bound hand-off until those builds drain.
     const organizationId = organizationIdOfTarget(input);
     if (organizationId) {
+      // The credential's signed organization and its live SSO policy decide
+      // before the hand-off is minted for that target.
+      assertSignedOrganizationTarget(ctx, organizationId);
       await ensureMemberOrganizationAccess(ctx.user, organizationId);
+      await assertOrganizationSso(ctx, organizationId);
     }
     const token = await createAppShellHandoff({
       userId: ctx.user.id,

@@ -3,15 +3,17 @@ import { type NextRequest } from 'next/server';
 import { getEmbeddingProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
 import { debugSaveProxyRequest } from '@kilocode/web-shared/lib/debugUtils';
 import {
-  countAndStoreEmbeddingUsage,
-  extractEmbeddingPromptInfo,
-  inferenceProvidersNotAllowedResponse,
   invalidRequestResponse,
-  makeErrorReadable,
   malformedJsonResponse,
-  modelDoesNotExistResponse,
   providerOptionsNotSupportedResponse,
-} from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+} from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
+import {
+  inferenceProvidersNotAllowedResponse,
+  modelDoesNotExistResponse,
+} from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
+import { makeErrorReadable } from '@kilocode/web-shared/lib/ai-gateway/upstream-error-rewrite';
+import { countAndStoreEmbeddingUsage } from '@kilocode/web-shared/lib/ai-gateway/usage-accounting';
+import { extractEmbeddingPromptInfo } from '@kilocode/web-shared/lib/ai-gateway/request-body-signals';
 import {
   getEffectiveProviderPrivacy,
   providerPreferencesSchema,

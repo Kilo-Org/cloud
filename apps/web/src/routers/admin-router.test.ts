@@ -1,5 +1,5 @@
 import '@/tests/setup/mock-device-session-realtime';
-import { afterEach, beforeAll, beforeEach, describe, test, expect, jest } from '@jest/globals';
+import { afterEach, beforeAll, beforeEach, describe, test, expect } from '@jest/globals';
 import { and, eq } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import {
@@ -28,10 +28,17 @@ import {
   insertTestUser,
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createSessionCallerForUser } from '@/routers/test-utils';
+import { endUtsBrowserSessionsOf } from '@/lib/auth/uts-sign-out-everywhere';
 import { resetAdminNetworkConfigForTest } from '@kilocode/web-shared/lib/admin/admin-network';
 import { getAllUserProviders } from '@/lib/user';
 import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
 import { createOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
+
+jest.mock('@/lib/auth/uts-sign-out-everywhere', () => ({
+  endUtsBrowserSessionsOf: jest.fn(async () => true),
+  requiresUtsSignOutConfirmation: jest.fn(() => true),
+  utsSignOutEnvironment: jest.fn(() => 'development'),
+}));
 
 async function kiloPassAuditRows(targetUserId: string, outcome: 'success' | 'failure' = 'success') {
   const rows = await db
@@ -351,6 +358,103 @@ describe('admin action audit logging', () => {
     // The outbox rows reference the user; a later suite in this worker that
     // deletes every user would hit them.
     await deleteTransactionalEmailLogForUsers([user.id]);
+  });
+
+  test('an unconfirmed UTS browser sign-out leaves the pepper and the success audit untouched', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const user = await insertTestUser({ web_session_pepper: 'pepper-before-sign-out' });
+    const caller = await createSessionCallerForUser(admin.id);
+    jest.mocked(endUtsBrowserSessionsOf).mockResolvedValueOnce(false);
+
+    await expect(
+      caller.admin.users.signOutBrowserSessions({ userId: user.id })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+
+    const updated = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, user.id),
+    });
+    expect(updated?.web_session_pepper).toBe('pepper-before-sign-out');
+    // The completion row and its message are written only after the withdrawal is confirmed.
+    const audits = await getAdminActionAudits(admin.id);
+    expect(audits.filter(audit => audit.outcome === 'success')).toEqual([]);
+  });
+
+  test('keys staff sign-outs by the target primary pepper so a retry republishes the same batch', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const user = await insertTestUser({ web_session_pepper: 'pepper-before-sign-out' });
+    const caller = await createSessionCallerForUser(admin.id);
+    const endSessions = jest.mocked(endUtsBrowserSessionsOf);
+    endSessions.mockReset();
+    endSessions.mockResolvedValue(true);
+
+    // UTS committed the batch but its publication failed: the pepper and the success audit stay.
+    endSessions.mockResolvedValueOnce(false);
+    await expect(
+      caller.admin.users.signOutBrowserSessions({ userId: user.id })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+
+    const untouched = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, user.id),
+    });
+    expect(untouched?.web_session_pepper).toBe('pepper-before-sign-out');
+    expect((await getAdminActionAudits(admin.id)).filter(row => row.outcome === 'success')).toEqual(
+      []
+    );
+
+    // The retry names the exact batch the first attempt committed, so UTS republishes it.
+    await caller.admin.users.signOutBrowserSessions({ userId: user.id });
+    const rotated = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, user.id),
+    });
+    expect(rotated?.web_session_pepper).not.toBe('pepper-before-sign-out');
+
+    // The pepper rotated, so a later staff sign-out names its own batch instead of replaying one
+    // that already ended.
+    await caller.admin.users.signOutBrowserSessions({ userId: user.id });
+    const endedSessions = endSessions.mock.calls.map(call => call[2]);
+    expect(endedSessions).toEqual([
+      `staff:${admin.id}:pepper:pepper-before-sign-out`,
+      `staff:${admin.id}:pepper:pepper-before-sign-out`,
+      `staff:${admin.id}:pepper:${rotated?.web_session_pepper}`,
+    ]);
+    expect(
+      (await getAdminActionAudits(admin.id)).filter(row => row.outcome === 'success')
+    ).toHaveLength(2);
+  });
+
+  test('reuses one attempt id for a retry and gives a separate staff confirmation its own batch', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const user = await insertTestUser({ web_session_pepper: 'pepper-before-sign-out' });
+    const caller = await createSessionCallerForUser(admin.id);
+    const endSessions = jest.mocked(endUtsBrowserSessionsOf);
+    endSessions.mockReset();
+    endSessions.mockResolvedValue(true);
+    const attemptA = '00000000-0000-4000-8000-00000000000a';
+    const attemptB = '00000000-0000-4000-8000-00000000000b';
+
+    // Two staff confirmations fail to publish while the target's pepper stays unchanged.
+    endSessions.mockResolvedValueOnce(false);
+    await expect(
+      caller.admin.users.signOutBrowserSessions({ userId: user.id, attemptId: attemptA })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    endSessions.mockResolvedValueOnce(false);
+    await expect(
+      caller.admin.users.signOutBrowserSessions({ userId: user.id, attemptId: attemptB })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect(
+      (await db.query.kilocode_users.findFirst({ where: eq(kilocode_users.id, user.id) }))
+        ?.web_session_pepper
+    ).toBe('pepper-before-sign-out');
+
+    await caller.admin.users.signOutBrowserSessions({ userId: user.id, attemptId: attemptA });
+    const endedSessions = endSessions.mock.calls.map(call => call[2]);
+    expect(endedSessions).toEqual([
+      `staff:${admin.id}:attempt:${attemptA}`,
+      `staff:${admin.id}:attempt:${attemptB}`,
+      `staff:${admin.id}:attempt:${attemptA}`,
+    ]);
+    expect(endedSessions[2]).toBe(endedSessions[0]);
+    expect(endedSessions[1]).not.toBe(endedSessions[0]);
   });
 
   test('balance recompute is recorded against the target user', async () => {

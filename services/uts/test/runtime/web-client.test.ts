@@ -523,6 +523,25 @@ describe('kilo-web code exchange', () => {
     expect(refused.status).toBe(400);
     expect(await errorOf(refused)).toBe('invalid_grant');
   });
+
+  it('answers a code exchange a prepared hold masks with its own retryable 503', async () => {
+    const sessions = fakeSessions({ exchangeCode: async () => ({ outcome: 'account_held' }) });
+    const response = await call(
+      formRequest('/token', {
+        grant_type: 'authorization_code',
+        code: randomCredential(),
+        redirect_uri: REDIRECT,
+        code_verifier: randomCredential(),
+        ...(await assertionFields(TOKEN_URL)),
+      }),
+      webDeps(sessions)
+    );
+    // The browser keeps its transaction and reloads the same callback after the hold aborts.
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('2');
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(await errorOf(response)).toBe('account_held');
+  });
 });
 
 describe('browser-session API', () => {
@@ -549,6 +568,41 @@ describe('browser-session API', () => {
     const refused = await call(formRequest(path('read'), await fields('read')), webDeps(dead));
     expect(refused.status).toBe(401);
     expect(await errorOf(refused)).toBe('invalid_session');
+    const held = fakeSessions({ read: async () => ({ outcome: 'temporarily_unavailable' }) });
+    const retry = await call(formRequest(path('read'), await fields('read')), webDeps(held));
+    expect(retry.status).toBe(503);
+    expect(retry.headers.get('Retry-After')).toBe('2');
+    expect(await errorOf(retry)).toBe('account_held');
+    // Mint and ticket answer the same deliberate 503, so a caller never serves a cached
+    // `active` or treats the reading as a generic upstream outage.
+    const heldStore = fakeSessions({
+      mint: async () => ({ outcome: 'temporarily_unavailable' }),
+      issueTicket: async () => ({ outcome: 'temporarily_unavailable' }),
+    });
+    const heldToken = await call(
+      formRequest(
+        path('token'),
+        await fields('token', { scope: 'uts:browser-session.read', resource: ISSUER })
+      ),
+      webDeps(heldStore)
+    );
+    expect(heldToken.status).toBe(503);
+    expect(heldToken.headers.get('Retry-After')).toBe('2');
+    expect(await errorOf(heldToken)).toBe('account_held');
+    const heldTicket = await call(
+      formRequest(
+        path('tickets'),
+        await fields('tickets', {
+          scope: 'cloud-agent-next:stream',
+          purpose: 'stream',
+          resource: 'cloud-agent-stream',
+        })
+      ),
+      webDeps(heldStore)
+    );
+    expect(heldTicket.status).toBe(503);
+    expect(heldTicket.headers.get('Retry-After')).toBe('2');
+    expect(await errorOf(heldTicket)).toBe('account_held');
     const noHandle = await call(
       formRequest(path('read'), await assertionFields(`${ISSUER}${path('read')}`)),
       webDeps(dead)

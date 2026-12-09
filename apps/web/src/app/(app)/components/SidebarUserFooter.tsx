@@ -90,7 +90,13 @@ export function SidebarUserFooterView({
   const signOutBrowser = useBrowserSignOut();
 
   const handleLogout = async () => {
-    await signOutBrowser({ callbackUrl: '/', revokeAllBrowsers: true });
+    await signOutBrowser({
+      callbackUrl: '/',
+      revokeAllBrowsers: true,
+      // The rendered account, so another tab's newer sign-in is refused with `session_changed`
+      // instead of being revoked.
+      ...(user ? { expectedUserId: user.id } : {}),
+    });
   };
 
   return (

@@ -478,16 +478,19 @@ export function createUtsUserGate<Route extends string>(
 /**
  * Which of these widget grants the identity store no longer holds as active. It reads the grant
  * rows through the feed Worker's widget lookup, never the shared short-lived revocation feed.
+ * `options.held` also names the live grants a prepared authority hold masks, so a caller can
+ * suppress their delivery without retiring the row.
  */
 export async function readWidgetGrantRevocations(
   feed: UtsFeedBinding | undefined,
-  sids: readonly string[]
+  sids: readonly string[],
+  options?: { held?: boolean }
 ): Promise<WidgetGrantRevocations> {
   if (feed?.widgetRevocations === undefined || sids.length === 0) {
     return { status: 'unavailable', retryAfterSeconds: 5 };
   }
   try {
-    return WidgetGrantRevocationsSchema.parse(await feed.widgetRevocations(sids));
+    return WidgetGrantRevocationsSchema.parse(await feed.widgetRevocations(sids, options));
   } catch {
     return { status: 'unavailable', retryAfterSeconds: 5 };
   }

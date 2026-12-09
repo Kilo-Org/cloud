@@ -11,7 +11,6 @@
   },
   "dependencies": {
     "@kilocode/web-shared": "workspace:*",
-    "@opentelemetry/api": "1.9.1",
     "@sentry/nextjs": "11.12.0",
     "next": "16.4.5",
     "react": "19.2.6",
@@ -21,8 +20,6 @@
     "@jest/globals": "30.3.0",
     "@kilocode/auto-routing-contracts": "workspace:*",
     "@kilocode/uts-contracts": "workspace:*",
-    "@playwright/test": "1.65.0",
-    "@swc/core": "1.15.18",
     "@types/jest": "30.0.0",
     "@types/node": "catalog:",
     "@types/react": "19.2.14",

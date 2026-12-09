@@ -7,7 +7,7 @@ import { newPepperRotation } from '@kilocode/web-shared/lib/auth/pepper-rotation
 import { webAccountCopyEnabled } from './uts-bff/account-import-config';
 import {
   advanceUserAuthorityVersion,
-  enqueueUserAuthority,
+  holdsWebAuthority,
   withWebAuthorityWriter,
 } from './uts-bff/web-authority-outbox';
 
@@ -39,21 +39,21 @@ export type WebSessionRevocation = {
   rotationId: string;
 };
 
-/** Rotates the web-session pepper; resolves null when no such user exists. */
+/**
+ * Rotates the web-session pepper; resolves null when no such user exists. UTS ends the account's
+ * browser sessions before this call (the caller's own direct subject operation), so the local
+ * rotation is the whole revocation here.
+ */
 export async function revokeWebSessions(
   kiloUserId: User['id'],
-  fromDb: DrizzleConnection = db,
-  signOutEverywhere = false
+  fromDb: DrizzleConnection = db
 ): Promise<WebSessionRevocation | null> {
   if (fromDb === db && webAccountCopyEnabled()) {
     return withWebAuthorityWriter(async tx => {
       const revocation = await revokeWebSessions(kiloUserId, tx);
-      if (revocation && signOutEverywhere) {
-        await enqueueUserAuthority(tx, kiloUserId, {
-          kind: 'end-browser-sessions',
-          body: { actor: `user:${kiloUserId}`, reason: 'sign_out' },
-        });
-      } else if (revocation) {
+      // A hold-enrolled account's authority row belongs to its prepared hold: advancing the
+      // version would throw, while the pepper rotation above already ends its web sessions.
+      if (revocation && !(await holdsWebAuthority(tx, kiloUserId))) {
         await advanceUserAuthorityVersion(tx, kiloUserId, { invalidates: true });
       }
       return revocation;

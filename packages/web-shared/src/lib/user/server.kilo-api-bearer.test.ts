@@ -177,6 +177,25 @@ describe('legacy bearer admission', () => {
     expect(mockVerifierState).not.toHaveBeenCalled();
   });
 
+  test('reports the signed organization as a constraint, not the mutable header', async () => {
+    const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
+    const organization = await createTestOrganization(`signed-${crypto.randomUUID()}`, user.id, 0);
+    bearer(
+      signTestApiToken(
+        user,
+        { organizationId: organization.id.toUpperCase() },
+        { expiresIn: KILO_TOKEN_MAX_LIFETIME_SECONDS }
+      ),
+      { [ORGANIZATION_ID_HEADER]: organization.id }
+    );
+
+    const result = await getUserFromAuth(ROUTE);
+
+    expect(result.user?.id).toBe(user.id);
+    expect(result.organizationId).toBe(organization.id.toUpperCase());
+    expect(result.signedOrganizationId).toBe(organization.id.toLowerCase());
+  });
+
   test.each<{ name: string; route: RequiredPermissions }>([
     { name: 'opted-in route', route: ROUTE },
     { name: 'mixed scopes', route: { adminOnly: false, uts: KILO_API_UTS_MIXED_SCOPES } },
@@ -230,6 +249,28 @@ describe('UTS bearer admission', () => {
     expect(result.user?.id).toBe(user.id);
     expect(result.organizationId).toBeUndefined();
     expect(result.userBearerFamily).toBe('uts');
+    expect(result.utsInteractiveSso).toEqual({ amr: undefined });
+    expect(result.signedOrganizationId).toBeUndefined();
+  });
+
+  test('a target-bound UTS token reports the organization it signs', async () => {
+    const user = await insertTestUser();
+    const organization = await createTestOrganization(
+      `uts-bound-${crypto.randomUUID()}`,
+      user.id,
+      0
+    );
+    bearer(await utsToken({ sub: user.id, org: organization.id }));
+
+    const result = await getUserFromAuth({
+      adminOnly: false,
+      uts: { scope: PROFILE_READ, organizationId: organization.id },
+    });
+
+    expect(result.authFailedResponse).toBeNull();
+    expect(result.organizationId).toBe(organization.id);
+    expect(result.signedOrganizationId).toBe(organization.id);
+    expect(result.utsInteractiveSso).toEqual({ amr: undefined });
   });
 
   test('a UTS caller carries no Kilo staff permission', async () => {

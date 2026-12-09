@@ -38,16 +38,20 @@ import {
 import { requestCountryCode } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/country-deny-list';
 import {
   invalidPathResponse,
-  extractFraudAndProjectHeaders,
-  extractReasoningSetting,
   paidModelAuthRequiredResponse,
+} from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
+import { unknownModelResponse } from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
+import {
   modelDataConsentBotRefusedResponse,
   modelDataConsentRequiredResponse,
-  unknownModelResponse,
+} from '@kilocode/web-shared/lib/ai-gateway/access-limit-responses';
+import { extractFraudAndProjectHeaders } from '@kilocode/web-shared/lib/ai-gateway/request-headers';
+import {
+  extractReasoningSetting,
   lastUserPromptText,
   requestedLogprobs,
   requestedSamples,
-} from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+} from '@kilocode/web-shared/lib/ai-gateway/request-body-signals';
 import { type BalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { logUnrewrittenResponse } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse';
 import { isAnonymousContext } from '@kilocode/web-shared/lib/anonymous';

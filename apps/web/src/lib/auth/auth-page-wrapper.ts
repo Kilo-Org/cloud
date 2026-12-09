@@ -9,7 +9,11 @@ import { detectSsoAccountMismatch, type SsoAccountMismatch } from '@/lib/auth/ss
 export type AuthPageProps = {
   params: Record<string, string>;
   error: string | undefined;
-  accountMismatch?: SsoAccountMismatch;
+  /**
+   * The mismatch carries the account this server read resolved, so the notice can bind its
+   * sign-out without waiting for a client viewer that may have changed account since.
+   */
+  accountMismatch?: SsoAccountMismatch & { currentUserId: string };
 };
 
 /**
@@ -60,7 +64,11 @@ export async function getAuthPageProps(
   if (currentUser) {
     const accountMismatch = detectSsoAccountMismatch(params, currentUser.google_user_email);
     if (accountMismatch) {
-      return { params, error, accountMismatch };
+      return {
+        params,
+        error,
+        accountMismatch: { ...accountMismatch, currentUserId: currentUser.id },
+      };
     }
 
     const redirectPath = loggedInRedirectPath ?? '/users/after-sign-in';

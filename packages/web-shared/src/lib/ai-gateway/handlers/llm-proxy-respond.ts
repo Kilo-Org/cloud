@@ -8,12 +8,10 @@ import { recordTerminalNoChargeReceipt } from '@kilocode/web-shared/lib/ai-gatew
 import { logMicrodollarUsage } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
 import type { sendUpstreamAttempt } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-attempt';
 import type { ProviderRoute } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
-import {
-  accountForMicrodollarUsage,
-  extractInferenceRegion,
-  makeErrorReadable,
-  setResolvedModelHeader,
-} from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+import { makeErrorReadable } from '@kilocode/web-shared/lib/ai-gateway/upstream-error-rewrite';
+import { setResolvedModelHeader } from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
+import { accountForMicrodollarUsage } from '@kilocode/web-shared/lib/ai-gateway/usage-accounting';
+import { extractInferenceRegion } from '@kilocode/web-shared/lib/ai-gateway/request-body-signals';
 import {
   logUnrewrittenResponse,
   rewriteModelResponse,

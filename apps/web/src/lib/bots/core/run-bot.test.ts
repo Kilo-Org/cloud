@@ -1,7 +1,7 @@
-import { sendProxiedChatCompletion } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+import { sendProxiedChatCompletion } from '@kilocode/web-shared/lib/ai-gateway/proxied-chat-completion';
 import { runBot } from './run-bot';
 
-jest.mock('@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers', () => ({
+jest.mock('@kilocode/web-shared/lib/ai-gateway/proxied-chat-completion', () => ({
   sendProxiedChatCompletion: jest.fn(),
 }));
 

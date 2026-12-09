@@ -1,6 +1,7 @@
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { MintBinding } from '@kilocode/service-token-client';
 import {
+  GrantPairSchema,
   GrantsLiveAnswerSchema,
   UTS_ENDPOINTS,
   UTS_GRANTS_LIVE_MAX_PAIRS,
@@ -24,11 +25,27 @@ export const GRANTS_LIVE_READ = { audience: 'uts', scope: UTS_GRANTS_LIVE_SCOPE 
 export type DeliveryGrantRow = { userId: string; utsSid: string | null };
 
 /**
- * The live subset of `pairs` as `pairKey`s, or null when UTS did not give a complete, well-formed
- * answer, which a later attempt may get. An environment that asks nowhere answers an empty set:
- * none of its stamped rows can ever be sent to. Never throws.
+ * UTS's answer as `pairKey`s. `held` names grants a prepared hold masks, which delivery skips
+ * without retiring anything; `heldReported` is false when the answer omitted the field, so a
+ * stamped row that is not live cannot be classified.
  */
-export type GrantLiveness = (pairs: readonly GrantPair[]) => Promise<ReadonlySet<string> | null>;
+export type GrantLivenessAnswer = {
+  live: ReadonlySet<string>;
+  held: ReadonlySet<string>;
+  heldReported: boolean;
+};
+
+/**
+ * The answer for `pairs`, or null when UTS did not give a complete, well-formed answer, which a
+ * later attempt may get. An environment that asks nowhere answers empty sets: none of its stamped
+ * rows can ever be sent to. Never throws.
+ */
+export type GrantLiveness = (pairs: readonly GrantPair[]) => Promise<GrantLivenessAnswer | null>;
+
+/** The answer the route gives when asked for `held`; an earlier producer omits the field. */
+const GrantsLiveAnswer = GrantsLiveAnswerSchema.extend({
+  held: z.array(GrantPairSchema).max(UTS_GRANTS_LIVE_MAX_PAIRS).optional(),
+});
 
 const SidSchema = z.uuid();
 
@@ -43,7 +60,7 @@ export function pairKey(userId: string, sid: string): string {
 const PRODUCTION_GRANTS_LIVE_URL = `${UTS_ENDPOINTS.production.issuer}${UTS_GRANTS_LIVE_PATH}`;
 const DEVELOPMENT_GRANTS_LIVE_URL = `${UTS_ENDPOINTS.development.issuer}${UTS_GRANTS_LIVE_PATH}`;
 
-/** How long one liveness call may take before its stamped rows are skipped. */
+/** How long each UTS request may take before its stamped rows are skipped. */
 const GRANTS_LIVE_TIMEOUT_MS = 5_000;
 
 export type DeliveryGrantsEnv = { STS?: MintBinding; WORKER_ENV?: string };
@@ -66,7 +83,7 @@ export function utsGrantLiveness(
           : undefined;
     if (url === undefined) {
       console.warn('delivery_grants_unavailable', { reason: 'environment' });
-      return new Set<string>();
+      return { live: new Set<string>(), held: new Set<string>(), heldReported: true };
     }
     try {
       const read = await readStsToken(env.STS, GRANTS_LIVE_READ, ctx);
@@ -74,34 +91,51 @@ export function utsGrantLiveness(
         console.warn('delivery_grants_unavailable', { reason: read.reason });
         return null;
       }
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: { authorization: `Bearer ${read.token}`, 'content-type': 'application/json' },
-        body: JSON.stringify({ pairs }),
-        redirect: 'manual',
-        signal: AbortSignal.timeout(GRANTS_LIVE_TIMEOUT_MS),
-      });
+      const send = (body: unknown) =>
+        fetch(url, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${read.token}`, 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+          redirect: 'manual',
+          signal: AbortSignal.timeout(GRANTS_LIVE_TIMEOUT_MS),
+        });
+      // Ask for the hold separation so a prepared credential removal suppresses delivery
+      // instead of retiring a registration that resumes when the hold aborts. A UTS of an
+      // earlier release parses its body strictly and rejects the unknown field with 400, so ask
+      // once more in its own shape: its answer names no holds, which leaves a skipped stamped
+      // row retryable rather than retired.
+      let response = await send({ pairs, held: true });
+      if (response.status === 400) {
+        await response.body?.cancel();
+        response = await send({ pairs });
+      }
       if (response.status !== 200) {
         console.warn('delivery_grants_unavailable', { reason: 'status', status: response.status });
         return null;
       }
-      const parsed = GrantsLiveAnswerSchema.safeParse(await response.json().catch(() => null));
+      const parsed = GrantsLiveAnswer.safeParse(await response.json().catch(() => null));
       if (!parsed.success) {
         console.warn('delivery_grants_unavailable', { reason: 'malformed' });
         return null;
       }
       const asked = new Set(pairs.map(pair => pairKey(pair.user_id, pair.sid)));
       const live = new Set<string>();
-      for (const pair of parsed.data.live) {
-        const key = pairKey(pair.user_id, pair.sid);
-        // An answer naming a pair it was not asked about is not trusted at all.
-        if (!asked.has(key)) {
-          console.warn('delivery_grants_unavailable', { reason: 'unasked_pair' });
-          return null;
+      const held = new Set<string>();
+      // An answer naming a pair it was not asked about is not trusted at all.
+      for (const [answer, into] of [
+        [parsed.data.live, live],
+        [parsed.data.held ?? [], held],
+      ] as const) {
+        for (const pair of answer) {
+          const key = pairKey(pair.user_id, pair.sid);
+          if (!asked.has(key)) {
+            console.warn('delivery_grants_unavailable', { reason: 'unasked_pair' });
+            return null;
+          }
+          into.add(key);
         }
-        live.add(key);
       }
-      return live;
+      return { live, held, heldReported: parsed.data.held !== undefined };
     } catch {
       console.warn('delivery_grants_unavailable', { reason: 'error' });
       return null;
@@ -114,12 +148,13 @@ export function utsGrantLiveness(
  * (userId, utsSid) pair UTS answers live. At most `UTS_GRANTS_LIVE_MAX_PAIRS` distinct pairs are
  * asked; a stamped row beyond them, or with a malformed sid, is skipped. `unknown` is true when a
  * stamped row was skipped only because UTS gave no complete answer, so a later attempt may send
- * it; a complete answer that names nothing live leaves it false.
+ * it; `held` is true when a row was skipped because a prepared hold masks its grant, which the
+ * caller must not record as terminal. A complete answer that names nothing live leaves both false.
  */
 export async function deliverableRows<Row extends DeliveryGrantRow>(
   rows: readonly Row[],
   liveness: GrantLiveness
-): Promise<{ rows: Row[]; unknown: boolean }> {
+): Promise<{ rows: Row[]; unknown: boolean; held: boolean }> {
   const asked = new Map<string, GrantPair>();
   for (const row of rows) {
     if (row.utsSid === null || !SidSchema.safeParse(row.utsSid).success) continue;
@@ -128,11 +163,32 @@ export async function deliverableRows<Row extends DeliveryGrantRow>(
       asked.set(key, { user_id: row.userId, sid: row.utsSid });
     }
   }
-  const live = asked.size === 0 ? new Set<string>() : await liveness([...asked.values()]);
+  // Nothing to ask about: a malformed stamped sid (or a batch of only legacy rows) is never a
+  // target of its own, and only a null sid row may be sent to.
+  if (asked.size === 0) {
+    return { rows: rows.filter(row => row.utsSid === null), unknown: false, held: false };
+  }
+  const answer = await liveness([...asked.values()]);
+  if (answer === null) {
+    const rowsKept = rows.filter(row => row.utsSid === null);
+    return { rows: rowsKept, unknown: true, held: false };
+  }
+  let held = false;
+  let unclassified = false;
+  for (const row of rows) {
+    if (row.utsSid === null) continue;
+    const key = pairKey(row.userId, row.utsSid);
+    // A malformed sid and a pair past the bound were never asked about.
+    if (!asked.has(key) || answer.live.has(key)) continue;
+    if (answer.held.has(key)) held = true;
+    else if (!answer.heldReported) unclassified = true;
+  }
   return {
     rows: rows.filter(
-      row => row.utsSid === null || live?.has(pairKey(row.userId, row.utsSid)) === true
+      row => row.utsSid === null || answer.live.has(pairKey(row.userId, row.utsSid))
     ),
-    unknown: live === null,
+    // A producer that cannot name held grants cannot tell a hold from an ended grant: retry.
+    unknown: unclassified,
+    held,
   };
 }

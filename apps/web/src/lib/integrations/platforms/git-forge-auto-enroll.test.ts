@@ -41,9 +41,8 @@ const mockEndCodeReviewGrant =
   jestGlobals.fn<typeof GitForgeGrants.endBitbucketCodeReviewWorkflowGrant>();
 const mockRevokeGitHubGrant = jestGlobals.fn<typeof revokeGitHubUserAuthorizationGrant>();
 const mockRepairGitLab = jestGlobals.fn<typeof repairGitLabForgeGrantEnrollment>();
-const mockRedisSet = jestGlobals.fn<
-  (key: string, value: string, options: unknown) => Promise<'OK' | null>
->();
+const mockRedisSet =
+  jestGlobals.fn<(key: string, value: string, options: unknown) => Promise<'OK' | null>>();
 
 jest.mock('./git-forge-grants', () => ({
   ...jest.requireActual('./git-forge-grants'),

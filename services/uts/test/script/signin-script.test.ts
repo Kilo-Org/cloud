@@ -268,6 +268,10 @@ type Browser = {
   hash?: string;
   /** The tab's `sessionStorage`: pages loaded with the same map share a tab; `refused` throws. */
   storage?: Map<string, string> | 'refused';
+  /** Values the page holds before the script runs, by element id. */
+  values?: Record<string, string>;
+  /** The element the page has focused before the script runs. */
+  focus?: string;
   capabilities: Capabilities;
   /** What `PublicKeyCredential.isConditionalMediationAvailable()` answers; absent: no method. */
   conditional?: boolean | Promise<boolean>;
@@ -343,6 +347,20 @@ async function load(response: Response, browser: Browser) {
   let visibility = 'visible';
   const byId = new Map<string, FakeElement>();
   for (const element of elements) if (element.id !== null) byId.set(element.id, element);
+  // What the user did while the script was still downloading: a value and the focus in it.
+  let activeElement: FakeElement | null = null;
+  for (const [id, value] of Object.entries(browser.values ?? {})) {
+    const item = byId.get(id);
+    if (item !== undefined) item.value = value;
+  }
+  if (browser.focus !== undefined) activeElement = byId.get(browser.focus) ?? null;
+  for (const item of elements) {
+    const focus = item.focus;
+    item.focus = () => {
+      focus();
+      activeElement = item;
+    };
+  }
   const requests: { path: string; body: unknown }[] = [];
   const gets: { mediation?: string; signal?: AbortSignal }[] = [];
   const get: NonNullable<Browser['get']> = browser.get ?? assertionCredential;
@@ -399,6 +417,9 @@ async function load(response: Response, browser: Browser) {
   const context: Record<string, unknown> = {
     document: {
       body,
+      get activeElement() {
+        return activeElement;
+      },
       get visibilityState() {
         return visibility;
       },
@@ -1594,6 +1615,86 @@ describe('device code boxes', () => {
     expect(page.element('user-code-label').getAttribute('for')).toBe('user-code-1');
     expect(page.element('user-code').hidden).toBe(true);
     await page.click('user-code-label');
+    expect(page.focused()).toBe('user-code-1');
+  });
+
+  it('waits for an IME commit and restores a cancelled composition', async () => {
+    const page = await atDevice();
+    await type(page, 1, 'b');
+    page.element('user-code-1').focus();
+    await page.fire('user-code-1', 'compositionstart', {});
+    page.element('user-code-1').value = 'A';
+    await page.fire('user-code-1', 'input', { data: 'A', isComposing: true });
+    expect(boxes(page)[0]).toBe('B');
+    expect(page.focused()).toBe('user-code-1');
+    // The keys of the session belong to the IME, not the boxes.
+    await key(page, 1, 'Backspace', { isComposing: true });
+    expect(boxes(page)[0]).toBe('B');
+    await page.fire('user-code-1', 'compositionend', { data: '' });
+    expect(boxes(page)[0]).toBe('B');
+    expect(page.focused()).toBe('user-code-1');
+    expect(page.element('user-code').value).toBe('B');
+  });
+
+  it('accepts a committed composition once and advances', async () => {
+    const page = await atDevice();
+    await type(page, 1, 'b');
+    page.element('user-code-1').focus();
+    await page.fire('user-code-1', 'compositionstart', {});
+    page.element('user-code-1').value = 'k';
+    await page.fire('user-code-1', 'input', { data: 'k', isComposing: true });
+    expect(boxes(page)[0]).toBe('B');
+    await page.fire('user-code-1', 'compositionend', { data: 'k' });
+    expect(boxes(page)[0]).toBe('K');
+    expect(page.focused()).toBe('user-code-2');
+    // The input event a browser repeats for the committed text changes nothing more.
+    await page.fire('user-code-1', 'input', { data: 'k', inputType: 'insertFromComposition' });
+    expect(boxes(page).join('')).toBe('K');
+    expect(page.focused()).toBe('user-code-2');
+  });
+
+  it('refuses a paste with more characters than boxes', async () => {
+    const empty = await atDevice();
+    await paste(empty, 1, 'BCDFGHJKM');
+    expect(boxes(empty).join('')).toBe('');
+    expect(empty.element('user-code').value).toBe('');
+    expect(empty.element('device-code-form').buttons[0].disabled).toBe(true);
+    const filled = await atDevice();
+    await complete(filled);
+    await paste(filled, 1, 'BCDF-GHJK-M');
+    expect(boxes(filled).join('')).toBe('BCDFGHJK');
+    expect(filled.element('user-code').value).toBe('BCDF-GHJK');
+  });
+
+  it('imports a code typed into the plain field before the script ran', async () => {
+    const page = await atDevice(null, { values: { 'user-code': 'bcdf' }, focus: 'user-code' });
+    expect(page.element('user-code').hidden).toBe(true);
+    expect(page.element('user-code-slots').hidden).toBe(false);
+    expect(boxes(page).join('')).toBe('BCDF');
+    expect(page.element('user-code').value).toBe('BCDF');
+    expect(page.focused()).toBe('user-code-5');
+    const completePage = await atDevice(null, {
+      values: { 'user-code': 'BCDF-GHJK' },
+      focus: 'user-code',
+    });
+    expect(completePage.element('user-code').value).toBe('BCDF-GHJK');
+    expect(completePage.element('device-code-form').buttons[0].disabled).toBe(false);
+    expect(completePage.focused()).toBe('user-code-8');
+  });
+
+  it('keeps the plain field when a pre-script entry is not a code', async () => {
+    for (const value of ['A1', 'BCDFGHJKM', 'bcdf ghjk x']) {
+      const page = await atDevice(null, { values: { 'user-code': value }, focus: 'user-code' });
+      expect(page.element('user-code').hidden).toBe(false);
+      expect(page.element('user-code-slots').hidden).toBe(true);
+      expect(page.element('user-code').value).toBe(value);
+      expect(page.element('user-code').hasAttribute('required')).toBe(true);
+      expect(page.focused()).toBeNull();
+    }
+  });
+
+  it('focuses the first box when the empty plain field had the focus', async () => {
+    const page = await atDevice(null, { focus: 'user-code' });
     expect(page.focused()).toBe('user-code-1');
   });
 

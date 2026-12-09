@@ -81,7 +81,7 @@ strong { color: var(--foreground); font-weight: 600; }
   display: grid;
   gap: 0.75rem;
 }
-.field { display: grid; gap: 0.5rem; }
+.field { display: grid; gap: 0.5rem; container-type: inline-size; }
 .field label, dt { font-size: 0.75rem; font-weight: 500; line-height: 1.4; }
 .providers, .app-list { padding: 0; list-style: none; }
 .providers { gap: 0.75rem; }
@@ -173,6 +173,13 @@ code, #user-code, #email-code, #device-user-code { font-family: var(--font-mono)
 }
 @media (any-pointer: coarse) {
   .code-slots .code-slot { min-block-size: var(--control-size-touch); }
+}
+/* With an enlarged root font size the card is narrow in ems, so the eight boxes wrap to two rows
+   of four and the dash gives its place to them. Each box then keeps a whole character with no
+   clipping, while a 320px-and-wider card at the default size keeps one row. */
+@container (max-width: 15em) {
+  .code-slots { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .code-slots .code-dash { display: none; }
 }
 
 button, .button {

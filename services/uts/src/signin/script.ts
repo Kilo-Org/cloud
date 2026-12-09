@@ -736,6 +736,15 @@ const SCRIPT = `'use strict';
       if (slot === null) return null;
       slots.push(slot);
     }
+    const existing = field.value;
+    const hadFocus = document.activeElement === field;
+    // The script can arrive after the user has typed (a slow or repeated download). Only an
+    // entry the eight boxes can hold exactly is imported; anything else keeps the plain field,
+    // so no character the user typed is lost and the focus stays where it was.
+    if (existing.trim() !== '') {
+      const importable = /^[\s-]*([BCDFGHJKLMNPQRSTVWXZ][\s-]*){1,8}$/;
+      if (!importable.test(existing.toUpperCase())) return null;
+    }
     // The plain field stays in the form as its hidden value, so the server receives the code. It
     // takes no focus and never blocks the submission that its boxes now decide.
     field.hidden = true;
@@ -786,11 +795,12 @@ const SCRIPT = `'use strict';
       return true;
     };
     // A whole code fills from the first box; a partial one from the box it was typed or pasted
-    // into.
+    // into. More characters than boxes is not a code this form holds, so it is refused whole
+    // rather than truncated.
     const write = (raw, from, focus) => {
       const characters = alphabet(raw);
-      if (characters.length === 0) return false;
-      const start = characters.length >= 8 ? 0 : from;
+      if (characters.length === 0 || characters.length > slots.length) return false;
+      const start = characters.length === slots.length ? 0 : from;
       for (let offset = 0; offset < characters.length && start + offset < slots.length; offset += 1) {
         slots[start + offset].value = characters[offset];
         accepted[start + offset] = characters[offset];
@@ -801,46 +811,72 @@ const SCRIPT = `'use strict';
       if (focus !== false) focusSlot(Math.min(start + characters.length, slots.length - 1));
       return true;
     };
+    // One entry, from a keypress, an autofill, a paste or an IME's committed text: a character
+    // replaces the box's character, longer text spreads from the box, and a refused entry leaves
+    // the box as it was.
+    const commit = (index, text) => {
+      if (text.length > 1) {
+        if (!write(text, index)) {
+          slots[index].value = accepted[index];
+          sync();
+        }
+        return;
+      }
+      if (text === '') {
+        accepted[index] = '';
+        sync();
+        return;
+      }
+      if (writeOne(index, text)) {
+        clearInvalid();
+        sync();
+        focusSlot(index + 1);
+      } else {
+        slots[index].value = accepted[index];
+        sync();
+      }
+    };
     for (let index = 0; index < slots.length; index += 1) {
       const slot = slots[index];
-      // A keypress, an autofill, an IME and a programmatic fill all arrive as an input event. A
-      // single character replaces the box's character; anything longer spreads over the boxes.
+      // An IME composes its text inside the box: nothing provisional is accepted or moves the
+      // focus, and a cancelled composition gives the box back its accepted character.
+      let composing = false;
+      slot.addEventListener('compositionstart', () => {
+        composing = true;
+      });
+      slot.addEventListener('compositionend', event => {
+        composing = false;
+        const text = event && typeof event.data === 'string' ? event.data : '';
+        slot.value = accepted[index];
+        if (text === '') sync();
+        else commit(index, text);
+      });
+      // A keypress, an autofill, an IME and a programmatic fill all arrive as an input event. The
+      // events of a composition, and the one that repeats its committed text afterwards, belong
+      // to the IME and change nothing here.
       slot.addEventListener('input', event => {
+        if (
+          composing ||
+          (event && event.isComposing) ||
+          (event &&
+            typeof event.inputType === 'string' &&
+            event.inputType.endsWith('Composition'))
+        ) {
+          return;
+        }
         const typed = event && typeof event.data === 'string' ? event.data : null;
         if (typed !== null && typed.length === 1) {
-          if (writeOne(index, typed)) {
-            clearInvalid();
-            sync();
-            focusSlot(index + 1);
-          } else {
-            slot.value = accepted[index];
-            sync();
-          }
+          commit(index, typed);
           return;
         }
         const raw = slot.value;
         slot.value = '';
-        const text = typed !== null && typed.length > 1 ? typed : raw;
-        if (text.length > 1) {
-          if (!write(text, index)) {
-            slot.value = accepted[index];
-            sync();
-          }
-        } else if (text === '') {
-          accepted[index] = '';
-          sync();
-        } else if (writeOne(index, text)) {
-          clearInvalid();
-          sync();
-          focusSlot(index + 1);
-        } else {
-          slot.value = accepted[index];
-          sync();
-        }
+        commit(index, typed !== null && typed.length > 1 ? typed : raw);
       });
       slot.addEventListener('keydown', event => {
-        // A browser shortcut belongs to the browser: Cmd+ArrowLeft is Back on macOS, not a move
-        // between boxes.
+        // The IME owns the keys of its session, and a browser shortcut belongs to the browser:
+        // Cmd+ArrowLeft is Back on macOS, not a move between boxes.
+        if (event.isComposing || composing || event.key === 'Process') return;
         if (event.ctrlKey || event.metaKey || event.altKey) return;
         const key = event.key;
         if (key === 'Backspace') {
@@ -893,6 +929,15 @@ const SCRIPT = `'use strict';
           sync();
         }
       });
+    }
+    // A code typed into the plain field before the script ran is imported here, and the focus
+    // follows it to the box after its last character.
+    if (existing.trim() !== '') {
+      const count = alphabet(existing).length;
+      write(existing, 0, false);
+      if (hadFocus) focusSlot(Math.min(count, slots.length - 1));
+    } else if (hadFocus) {
+      focusSlot(0);
     }
     if (label) {
       label.addEventListener('click', event => {

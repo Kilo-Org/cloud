@@ -502,6 +502,31 @@ async function main() {
   await page.setViewportSize({ width: 320, height: 800 });
   const phone = await deviceLayout(page);
   check(phone.rows === 1 && !phone.overflow, 'the boxes fit on one row at 320px');
+  // An enlarged browser text size wraps the boxes to two rows of four, with no overflow and every
+  // box wide enough for its character.
+  await page.evaluate(`document.documentElement.style.fontSize = '32px'`);
+  const enlarged = await deviceLayout(page);
+  const enlargedText = z
+    .object({ fits: z.boolean(), rows: z.number(), overflow: z.boolean(), narrowest: z.number() })
+    .parse(
+      await page.evaluate(`(() => {
+        const boxes = [...document.querySelectorAll('.code-slot')];
+        return {
+          fits: boxes.every(box => box.scrollWidth <= box.clientWidth && box.clientWidth >= parseFloat(getComputedStyle(box).fontSize)),
+          rows: new Set(boxes.map(box => Math.round(box.getBoundingClientRect().top))).size,
+          overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+          narrowest: Math.min(...boxes.map(box => box.getBoundingClientRect().width)),
+        };
+      })()`)
+    );
+  check(
+    enlargedText.rows === 2 &&
+      !enlargedText.overflow &&
+      enlargedText.fits &&
+      enlargedText.narrowest >= 32,
+    'the boxes wrap to two rows and keep their characters at 32px root text'
+  );
+  await page.evaluate(`document.documentElement.style.fontSize = ''`);
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.getByRole('button', { name: 'Continue' }).click();
   const pastedSource = await page.locator('#device-user-code').getAttribute('data-code-source');
@@ -524,6 +549,39 @@ async function main() {
   const cleared = await page.locator('.code-slot[aria-invalid="true"]').count();
   check(cleared === 0, 'typing clears the retry error');
   log('4 retry page', { markedBoxes: marked, afterTyping: cleared });
+
+  // A slow script download does not lose an entry made in the plain field first: the boxes take
+  // the text over and the focus follows it to the next box.
+  await cdp.send('Network.enable');
+  await cdp.send('Network.setCacheDisabled', { cacheDisabled: true });
+  const scriptHeld = Promise.withResolvers<void>();
+  await page.route('**/signin/assets/signin.js*', async route => {
+    await scriptHeld.promise;
+    await route.continue();
+  });
+  await page.goto(new URL('/device', base).toString(), { waitUntil: 'commit' });
+  await page.locator('#user-code').waitFor({ state: 'attached' });
+  await page.locator('#user-code').fill('bcdf');
+  await page.locator('#user-code').focus();
+  scriptHeld.resolve();
+  await page.locator('#user-code-slots:not([hidden])').waitFor({ timeout: 20_000 });
+  const deferred = z
+    .object({ field: z.string(), boxes: z.string(), focused: z.string() })
+    .parse(
+      await page.evaluate(`(() => ({
+        field: document.getElementById('user-code').value,
+        boxes: [...document.querySelectorAll('.code-slot')].map(box => box.value).join(''),
+        focused: document.activeElement.id,
+      }))()`)
+    );
+  check(
+    deferred.field === 'BCDF' && deferred.boxes === 'BCDF' && deferred.focused === 'user-code-5',
+    'a pre-script entry survives the deferred script'
+  );
+  await page.unrouteAll();
+  await cdp.send('Network.setCacheDisabled', { cacheDisabled: false });
+  await cdp.send('Network.disable');
+  log('4 deferred script entry', deferred);
 
   const device = await dpop();
   const authorization = await authorize();

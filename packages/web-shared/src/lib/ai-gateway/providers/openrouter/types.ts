@@ -25,9 +25,9 @@ export type OpenRouterProviderConfig = {
    */
   data_collection?: 'allow' | 'deny';
   /**
-   * `true` excludes providers that routinely store prompts, so it also excludes training. It still
-   * allows retention to detect and prevent abuse, such as OpenRouter's Safety Retention endpoints
-   * and CSAM screening.
+   * `true` excludes providers that routinely store prompts, so it also excludes training. Providers
+   * may still retain prompts for abuse prevention or legal obligations. Sent to Vercel as
+   * `zeroDataRetention`.
    */
   zdr?: boolean;
   /**

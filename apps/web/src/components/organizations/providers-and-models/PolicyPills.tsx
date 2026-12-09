@@ -7,7 +7,7 @@ export const BYOK_ONLY_DESCRIPTION =
   'Only serves requests through your organization’s own API key for this provider, when the key uses Kilo catalog model IDs. Its training and prompt retention badges are a best-effort summary of the provider’s published policies. Your organization’s own terms with the provider govern these requests.';
 
 export const RETAINS_PROMPTS_DESCRIPTION =
-  'Routinely stores prompts or responses after processing. “No” means zero data retention, which still allows prompts and responses to be kept to detect and prevent abuse.';
+  'Routinely stores prompts or responses after processing. “No” means zero data retention, which may still allow keeping them to prevent abuse or meet legal obligations.';
 
 export function PolicyPill({ value, variant }: { value: boolean; variant: PolicyPillVariant }) {
   if (!value) {

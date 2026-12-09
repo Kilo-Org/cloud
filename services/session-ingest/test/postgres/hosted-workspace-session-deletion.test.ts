@@ -298,6 +298,33 @@ describe('deleteHostedWorkspaceSessionRows', () => {
     expect(await readSessionIds()).toEqual([rootKiloSessionId]);
   });
 
+  it('deletes the last chat of a version 2 workspace and keeps the workspace', async () => {
+    await client.db.execute(sql`
+      UPDATE pg_temp.cloud_agent_worktrees
+      SET version = 2
+      WHERE worktree_id = ${workspaceId}
+    `);
+    // Delete the sibling first so the root is the last chat.
+    await deleteHostedWorkspaceSessionRows(client.db as unknown as WorkerDb, {
+      kiloUserId: userId,
+      workspaceId,
+      sessionId: siblingKiloSessionId,
+      cloudAgentSessionId: siblingCloudSessionId,
+    });
+    const outcome = await deleteHostedWorkspaceSessionRows(client.db as unknown as WorkerDb, {
+      kiloUserId: userId,
+      workspaceId,
+      sessionId: rootKiloSessionId,
+      cloudAgentSessionId: rootCloudSessionId,
+    });
+    expect(outcome.deleted).toBe(true);
+    expect(await readSessionIds()).toEqual([]);
+    const worktrees = await client.db.execute<{ worktree_id: string }>(sql`
+      SELECT worktree_id FROM pg_temp.cloud_agent_worktrees
+    `);
+    expect(worktrees.rows).toEqual([{ worktree_id: workspaceId }]);
+  });
+
   it('rejects a session that does not belong to the requested workspace', async () => {
     await client.db.execute(sql`
       INSERT INTO pg_temp.cloud_agent_worktrees (worktree_id, kilo_user_id)

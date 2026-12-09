@@ -1484,6 +1484,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
     const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
     const [row] = await db
       .select({
+        version: cloud_agent_worktrees.version,
         deletionStartedAt: cloud_agent_worktrees.deletion_started_at,
         deletionCompletedAt: cloud_agent_worktrees.deletion_completed_at,
         deletionManifest: cloud_agent_worktrees.deletion_manifest,
@@ -1505,9 +1506,14 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
     const manifest = row?.deletionManifest
       ? cloudAgentWorktreeDeletionManifestSchema.parse(row.deletionManifest)
       : null;
-    const runtimeLocations = row?.runtimeLocations
-      ? z.array(cloudAgentWorktreeLocationSchema).parse(row.runtimeLocations)
-      : [];
+    const locationValues = row?.runtimeLocations ?? [];
+    const runtimeLocations =
+      row?.version === 2
+        ? (Array.isArray(locationValues) ? locationValues : []).flatMap(location => {
+            const parsedLocation = cloudAgentWorktreeLocationSchema.safeParse(location);
+            return parsedLocation.success ? [parsedLocation.data] : [];
+          })
+        : z.array(cloudAgentWorktreeLocationSchema).parse(locationValues);
     const completedRuntimeLocationCount = completed
       ? 0
       : (manifest?.completedRuntimeLocations?.length ?? 0);
@@ -1536,6 +1542,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
       userId: workspace.userId,
       organizationId: workspace.organizationId,
       deletionState: workspace.deletionState,
+      sandboxId: row?.version === 2 ? (runtimeLocations[0]?.sandboxId ?? null) : null,
       activeSessionCount: Number(activity?.activeSessionCount ?? 0),
       deletion: {
         started: row?.deletionStartedAt != null,

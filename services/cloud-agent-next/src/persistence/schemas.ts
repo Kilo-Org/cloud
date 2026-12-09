@@ -229,6 +229,7 @@ const SharedSessionProfileFields = {
 };
 
 export const SessionProfileBundleSchema = z.object({
+  resolvedProfileId: z.uuid().optional(),
   ...SharedSessionProfileFields,
   networkSecrets: networkSecretsSchema.optional(),
   /**

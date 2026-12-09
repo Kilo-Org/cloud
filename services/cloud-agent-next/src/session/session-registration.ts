@@ -1896,6 +1896,9 @@ function buildSessionRegistrationCommand(
     profile: input.profile?.resolved
       ? {
           ...input.profile.resolved,
+          ...(input.profile.resolvedProfileId
+            ? { resolvedProfileId: input.profile.resolvedProfileId }
+            : {}),
           builtinAgents: allocation.builtinAgents,
         }
       : input.profile?.resolved,

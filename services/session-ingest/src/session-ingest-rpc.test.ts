@@ -4836,6 +4836,7 @@ describe('SessionIngestRPC hosted workspace catalog', () => {
       userId: 'usr_owner',
       organizationId: null,
       deletionState: 'active',
+      sandboxId: null,
       activeSessionCount: 2,
       deletion: {
         started: false,
@@ -4888,6 +4889,45 @@ describe('SessionIngestRPC hosted workspace catalog', () => {
     ).resolves.toMatchObject({ workspaceId, activeSessionCount: 1 });
     expect(builders).toHaveLength(2);
   });
+
+  it.each([
+    {
+      version: 2,
+      runtimeLocations: [
+        { sandboxId: 'invalid-provider', provider: 'unknown' },
+        { sandboxId: 'sandbox-1', provider: 'cloudflare-containers' },
+        { sandboxId: 'sandbox-2', provider: 'cloudflare-containers' },
+      ],
+      expectedSandboxId: 'sandbox-1',
+    },
+    { version: 2, runtimeLocations: [], expectedSandboxId: null },
+    {
+      version: 1,
+      runtimeLocations: [{ sandboxId: 'sandbox-1', provider: 'cloudflare-containers' }],
+      expectedSandboxId: null,
+    },
+  ])(
+    'returns sandboxId $expectedSandboxId for a version $version workspace',
+    async ({ version, runtimeLocations, expectedSandboxId }) => {
+      const workspaceId = 'worktree_11111111-1111-4111-8111-111111111111';
+      const { db } = makeWorkspaceDbFakes([
+        [{ version, runtimeLocations }],
+        [{ activeSessionCount: 0 }],
+      ]);
+      const rpc = makeRpc(db);
+      await expect(
+        rpc.getCloudAgentWorkspaceStatus({
+          kiloUserId: 'user-1',
+          workspaceId,
+          authorizedWorkspace: {
+            userId: 'user-1',
+            organizationId: null,
+            deletionState: 'active',
+          },
+        })
+      ).resolves.toMatchObject({ sandboxId: expectedSandboxId });
+    }
+  );
 
   it('reports incomplete journal progress without touching a deleted workspace twice', async () => {
     const workspaceId = 'worktree_11111111-1111-4111-8111-111111111111';
@@ -4990,6 +5030,7 @@ describe('SessionIngestRPC hosted workspace catalog', () => {
       userId: 'usr_owner',
       organizationId: null,
       deletionState: 'deleted',
+      sandboxId: null,
       activeSessionCount: 0,
       deletion: {
         started: true,

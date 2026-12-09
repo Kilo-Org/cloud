@@ -376,7 +376,9 @@ describe('hosted workspace catalog PostgreSQL queries', () => {
     }
     // Only organization A's worktree row exists, and its deletion has started.
     await client.db.execute(sql`
-      UPDATE cloud_agent_worktrees SET deletion_started_at = '2026-02-03'
+      UPDATE cloud_agent_worktrees
+      SET deletion_started_at = '2026-02-03', version = 2,
+          runtime_locations = '[{"sandboxId":"sandbox-1","provider":"cloudflare-containers"}]'::jsonb
       WHERE worktree_id = ${firstWorkspaceId}
     `);
     const status = (tenant: string) =>
@@ -387,11 +389,13 @@ describe('hosted workspace catalog PostgreSQL queries', () => {
       });
     await expect(status(otherOrganizationId)).resolves.toMatchObject({
       organizationId: otherOrganizationId,
+      sandboxId: null,
       activeSessionCount: 2,
       deletion: { started: false, phase: 'not_started' },
     });
     await expect(status(organizationId)).resolves.toMatchObject({
       organizationId,
+      sandboxId: 'sandbox-1',
       activeSessionCount: 0,
       deletion: { started: true },
     });

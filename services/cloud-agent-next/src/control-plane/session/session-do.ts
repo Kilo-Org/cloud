@@ -661,6 +661,7 @@ export const controlPlaneSessionRegistrationSchema = z
     sandboxSelection: controlPlaneSandboxSelectionSchema.optional(),
     /** The admitted repository environment; DO-private, for snapshot selection only. */
     environment: environmentReferenceSchema.optional(),
+    profileId: z.uuid().optional(),
   })
   .strict();
 export type ControlPlaneSessionRegistration = z.infer<typeof controlPlaneSessionRegistrationSchema>;
@@ -841,6 +842,11 @@ export type ControlPlaneSandboxPeer = SharedWorktreeChangesPeer & {
   getStatusSnapshot(identity?: WorkspaceSnapshotIdentity | null): Promise<SandboxStatusSnapshot>;
   /** Passive billing projection for the workspace that owns this sandbox. */
   getWorkspaceBillingProjection(): Promise<WorkspaceBillingProjection | null>;
+  /**
+   * Passive status for a workspace that may have no chat. A workspace placed
+   * before its first chat has no Session DO to read through.
+   */
+  getWorkspaceSandboxStatus(): Promise<{ runtime: WorkspaceRuntimeStatus }>;
   /**
    * Removes the workspace snapshot descriptor for this session's workspace on
    * explicit user action ("Start fresh"). The Sandbox DO only deletes on this
@@ -6504,6 +6510,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
             ? { sandboxSelection: registration.sandboxSelection }
             : {}),
           ...(registration.environment ? { environment: registration.environment } : {}),
+          ...(registration.profileId ? { profileId: registration.profileId } : {}),
           stopEpoch: this.workspaceStop.epoch,
           ...(intent === undefined ? {} : { intentAt: intent.createdAt }),
         })

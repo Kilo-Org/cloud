@@ -937,7 +937,8 @@ describe('prepareSession endpoint', () => {
   });
 
   it('persists the resolved profile id on the created session, not the requested one', async () => {
-    mergeProfileConfigurationMock.mockResolvedValue({ resolvedProfileId: 'profile-abc123' });
+    const resolvedProfileId = crypto.randomUUID();
+    mergeProfileConfigurationMock.mockResolvedValue({ resolvedProfileId });
     const doStub = createMockDOStub();
     const caller = appRouter.createCaller(createInternalApiContext({ doStub }));
 
@@ -956,7 +957,7 @@ describe('prepareSession endpoint', () => {
         cloudAgentSessionId: expect.any(String),
         kiloUserId: 'test-user-123',
         organizationId: undefined,
-        profileId: 'profile-abc123',
+        profileId: resolvedProfileId,
         createdOnPlatform: 'cloud-agent-web',
         title: expect.stringMatching(/^New session - /),
         gitUrl: 'https://github.com/acme/repo',

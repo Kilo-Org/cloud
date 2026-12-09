@@ -3,6 +3,7 @@ import {
   getBillingContext,
   setBillingContext,
   updateBillingContext,
+  usageContextFromBillingContext,
   type BillingContextStorage,
 } from './context';
 
@@ -44,6 +45,35 @@ describe('billing context', () => {
       nextSeq: 2,
       pendingHeartbeat: { seq: 2, usageSinceLast: 10 },
     });
+  });
+
+  it('keeps workspace attribution through the durable interval', async () => {
+    const storage = memoryStorage();
+    const workspace = await setBillingContext(storage, {
+      ...input,
+      workspaceId: 'worktree_11111111-1111-4111-8111-111111111111',
+      metadata: { origin: 'sandbox-v1' },
+    });
+    expect(workspace.workspaceId).toBe('worktree_11111111-1111-4111-8111-111111111111');
+    expect(workspace.sessionId).toBeUndefined();
+    expect(await getBillingContext(storage)).toMatchObject({
+      workspaceId: 'worktree_11111111-1111-4111-8111-111111111111',
+    });
+    expect(usageContextFromBillingContext(workspace)).toMatchObject({
+      workspaceId: 'worktree_11111111-1111-4111-8111-111111111111',
+      metadata: { origin: 'sandbox-v1' },
+    });
+  });
+
+  it('refuses a context that carries both a session and a workspace', async () => {
+    const storage = memoryStorage();
+    await expect(
+      setBillingContext(storage, {
+        ...input,
+        sessionId: 'workspace_22222222-2222-4222-8222-222222222222',
+        workspaceId: 'worktree_11111111-1111-4111-8111-111111111111',
+      })
+    ).rejects.toThrow();
   });
 
   it('rejects attribution changes within the same interval', async () => {

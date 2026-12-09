@@ -17,6 +17,10 @@ export const SANDBOX_ALARM_OBLIGATIONS = {
   workspaceSnapshotCapture: 'workspace-snapshot-capture',
   retainedWorkspaceDeletion: 'retained-workspace-deletion',
   workspaceArtifactSweep: 'workspace-artifact-sweep',
+  workspaceDeletion: 'workspace-deletion',
+  workspacePrepareDeadline: 'workspace-prepare-deadline',
+  workspaceProcessSignals: 'workspace-process-signals',
+  workspacePrepareGrant: 'workspace-prepare-grant',
 } as const;
 
 export type SandboxAlarmObligation =

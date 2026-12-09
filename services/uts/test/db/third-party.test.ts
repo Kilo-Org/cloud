@@ -861,6 +861,48 @@ describe('consent', () => {
     ).toBe(0);
   });
 
+  it('finds a fresh gate step-up of its browser session and ignores an old one', async () => {
+    const accountId = await insertAccount(owner);
+    const sessionHash = await browserSession(accountId, 20);
+    const { rows } = await owner.query<{ id: string }>(
+      'SELECT id FROM uts.browser_sessions WHERE token_hash = $1',
+      [sessionHash]
+    );
+    const browserSessionId = rows[0]?.id;
+    if (browserSessionId === undefined) throw new Error('expected the browser session');
+    const passkey = await owner.query<{ id: string }>(
+      `INSERT INTO uts.passkey_credentials (account_id, credential_id, public_key, backup_eligible,
+         backed_up, rp_id, name, user_handle, gate_pass_id)
+       VALUES ($1, $2, $3, false, false, 'app.kilo.ai', 'laptop', $4, $5)
+       RETURNING id`,
+      [
+        accountId,
+        randomBytes(32),
+        randomBytes(32),
+        randomBytes(32),
+        await insertGatePass(owner, accountId, 'passkey_add'),
+      ]
+    );
+    const passkeyId = passkey.rows[0]?.id;
+    if (passkeyId === undefined) throw new Error('expected the passkey');
+    const stepUp = await owner.query<{ id: string }>(
+      `INSERT INTO uts.step_ups (account_id, browser_session_id, purpose, passkey_credential_id, expires_at)
+       VALUES ($1, $2, 'gate', $3, now() + interval '10 minutes')
+       RETURNING id`,
+      [accountId, browserSessionId, passkeyId]
+    );
+    expect(await thirdParty.hasFreshGateStepUp(accountId, browserSessionId)).toBe(true);
+    expect(await thirdParty.hasFreshGateStepUp(accountId, randomUUID())).toBe(false);
+    // A completion older than 10 minutes no longer passes the gate.
+    await owner.query(
+      `UPDATE uts.step_ups
+       SET completed_at = now() - interval '11 minutes', expires_at = now() - interval '1 minute'
+       WHERE id = $1`,
+      [stepUp.rows[0]?.id]
+    );
+    expect(await thirdParty.hasFreshGateStepUp(accountId, browserSessionId)).toBe(false);
+  });
+
   it('answers no_session, unknown_client and org_denied without writing', async () => {
     const accountId = await insertAccount(owner);
     const clientId = await client();

@@ -1196,13 +1196,20 @@ export type ConsentView = {
    * session's sign-in is older than 10 minutes, so allowing needs a passkey check first.
    */
   state: 'ask' | 'untick' | 'gate';
+  /**
+   * The session's sign-in is outside the 10-minute recent sign-in window: the first Allow runs the
+   * passkey step-up and then submits, so the user needs one click rather than a rejected POST.
+   */
+  stepUp?: boolean;
+  /** The scopes whose boxes stay ticked when the page renders again after a rejected form. */
+  checkedScopes?: ReadonlySet<string>;
 };
 
-function consentBoxes(lines: ConsentView['lines']): string {
+function consentBoxes(lines: ConsentView['lines'], checkedScopes?: ReadonlySet<string>): string {
   return lines
     .map(
       (line, index) =>
-        `<label class="consent-option" for="consent-${index}"><input type="checkbox" id="consent-${index}" name="consent" value="${escapeHtml(line.scope)}" required><span>${escapeHtml(line.text)}</span></label>`
+        `<label class="consent-option" for="consent-${index}"><input type="checkbox" id="consent-${index}" name="consent" value="${escapeHtml(line.scope)}"${checkedScopes?.has(line.scope) === true ? ' checked' : ''} required><span>${escapeHtml(line.text)}</span></label>`
     )
     .join('\n');
 }
@@ -1211,21 +1218,25 @@ function consentBoxes(lines: ConsentView['lines']): string {
  * The consent screen of a third-party client. The form posts the same authorization URL back from
  * this origin with one ticked box per line; allowing writes the consent and redirects to the
  * client with the code, denying redirects with `access_denied`. A tier B check stands before the
- * consent (design 5.11): when the sign-in is older than 10 minutes, the Allow button first runs a
- * passkey step-up (`data-step-up`, src/signin/script.ts) and then submits.
+ * consent (design 5.11): when the sign-in is older than 10 minutes, the Allow button runs a
+ * passkey step-up (`data-step-up`, src/signin/script.ts) and then submits. `stepUp` pre-arms it on
+ * the first `ask` view, so a stale sign-in needs one click rather than a rejected POST.
  */
 export function consentPage(view: ConsentView): Response {
+  const requiresStepUp = view.state === 'gate' || view.stepUp === true;
   const notices = {
-    ask: '',
+    ask: requiresStepUp
+      ? '<p class="notice" role="status">You signed in more than 10 minutes ago. Confirm with your passkey to allow this app.</p>\n'
+      : '',
     untick:
       '<p class="notice notice-error" role="alert">Tick each box to allow this access, or deny it.</p>\n',
-    gate: '<p class="notice notice-warning" role="alert">You signed in more than 10 minutes ago. Confirm with your passkey to allow this app.</p>\n',
+    gate: '<p class="notice notice-warning" role="alert">You signed in more than 10 minutes ago. Select Allow with passkey to confirm.</p>\n',
   } as const;
   const org =
     view.orgId === null
       ? ''
       : `\n<dt>Organization</dt><dd><code>${escapeHtml(view.orgId)}</code></dd>`;
-  const stepUp = view.state === 'gate' ? ' data-step-up data-passkey' : '';
+  const stepUp = requiresStepUp ? ' data-step-up data-passkey' : '';
   const response = render(
     `Allow ${view.clientName}?`,
     'consent',
@@ -1236,9 +1247,9 @@ export function consentPage(view: ConsentView): Response {
 <dt>Returns to</dt><dd><code>${escapeHtml(view.redirectUri)}</code></dd>
 </dl>
 <form method="post" id="consent-form">
-${confirmationField(view.confirmation)}${view.picker === undefined ? '' : organizationPicker(view.picker, undefined, PERSONAL_ORG_VALUE)}${consentBoxes(view.lines)}
+${confirmationField(view.confirmation)}${view.picker === undefined ? '' : organizationPicker(view.picker, undefined, PERSONAL_ORG_VALUE)}${consentBoxes(view.lines, view.checkedScopes)}
 <div class="actions">
-<button type="submit" name="decision" value="allow" id="consent-allow"${stepUp}>Allow</button>
+<button type="submit" name="decision" value="allow" id="consent-allow"${stepUp}>${requiresStepUp ? 'Allow with passkey' : 'Allow'}</button>
 <button type="submit" class="button-outline" name="decision" value="deny" id="consent-deny" formnovalidate>Deny</button>
 </div>
 </form>`,
@@ -1250,9 +1261,7 @@ ${confirmationField(view.confirmation)}${view.picker === undefined ? '' : organi
     },
     false,
     null,
-    view.state === 'gate'
-      ? 'Allowing this app needs a passkey check, which needs JavaScript.'
-      : null
+    requiresStepUp ? 'Allowing this app needs a passkey check, which needs JavaScript.' : null
   );
   response.headers.set(
     'Content-Security-Policy',

@@ -1272,7 +1272,7 @@ const app = {
   grantedAt: new Date('2026-11-26T10:00:00Z'),
 };
 
-const consent = (state: 'ask' | 'gate'): Response =>
+const consent = (state: 'ask' | 'gate', stepUp = false): Response =>
   consentPage({
     clientName: 'Example App',
     clientId: 'https://app.example/client',
@@ -1281,6 +1281,7 @@ const consent = (state: 'ask' | 'gate'): Response =>
     redirectUri: 'https://app.example/callback',
     rpId: RP_ID,
     state,
+    stepUp,
   });
 
 describe('one decision per form', () => {
@@ -1384,6 +1385,23 @@ describe('one decision per form', () => {
     // One decision only: the hidden choice is added at the final submission, not before the
     // passkey prompt.
     expect(page.hiddenInputs().filter(input => input.name === 'decision')).toHaveLength(1);
+  });
+
+  it('runs the step-up on the first click of a stale sign-in, then posts once', async () => {
+    const page = await load(consent('ask', true), {
+      capabilities: { relatedOrigins: true },
+      replies: { '/signin/passkey/options': [OPTIONS_REPLY] },
+    });
+    expect(page.element('consent-allow').hasAttribute('data-step-up')).toBe(true);
+    await page.submitForm('consent-form', 'consent-allow');
+    expect(page.requests.map(request => request.path)).toEqual([
+      '/signin/passkey/options',
+      '/signin/passkey/verify',
+    ]);
+    // The first click prompts and submits; the page never asks for a second Allow.
+    expect(page.element('consent-form').submits).toBe(1);
+    expect(page.element('consent-allow').disabled).toBe(true);
+    expect(page.element('consent-deny').disabled).toBe(true);
   });
 
   it('posts one decision when the step-up is cancelled and Deny follows', async () => {

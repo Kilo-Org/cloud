@@ -83,6 +83,7 @@ function fakeStore(implementation: Partial<ThirdPartyStore> = {}) {
       implementation.consentOrganizations
     ),
     findConsent: recorded('findConsent', calls, implementation.findConsent),
+    hasFreshGateStepUp: recorded('hasFreshGateStepUp', calls, implementation.hasFreshGateStepUp),
     grantConsent: recorded('grantConsent', calls, implementation.grantConsent),
     listConsents: recorded('listConsents', calls, implementation.listConsents),
     withdrawConsent: recorded('withdrawConsent', calls, implementation.withdrawConsent),
@@ -714,8 +715,17 @@ function confirmationOf(html: string): string {
 }
 
 describe('the consent screen', () => {
-  const step = (store: ThirdPartyAccess) =>
-    consentStep({ config, thirdParty: store, scopes: testScopes }, noSignInMethods);
+  const NOW = Date.parse('2026-12-09T12:00:00.000Z');
+  const step = (store: ThirdPartyAccess, nowMs?: number) =>
+    consentStep(
+      {
+        config,
+        thirdParty: store,
+        scopes: testScopes,
+        ...(nowMs === undefined ? {} : { now: () => nowMs }),
+      },
+      noSignInMethods
+    );
 
   it('shows a private-use-scheme client with a consent the confirm page on GET, and approves only its same-origin POST', async () => {
     const store = fakeStore({ findConsent: async () => CONSENT_ID });
@@ -829,6 +839,83 @@ describe('the consent screen', () => {
     expect(result.response.headers.get('Cache-Control')).toBe('no-store');
     expect(result.response.headers.get('X-Frame-Options')).toBe('DENY');
   });
+
+  it('keeps a plain one-click Allow for a sign-in within 10 minutes', async () => {
+    const store = fakeStore({ findConsent: async () => null });
+    const recent = { ...session, authTime: new Date(NOW - 9 * 60_000) };
+    const result = await step(store.access, NOW)(new Request(authorizeUrl), pending, recent);
+    if (result.status !== 'interaction') throw new Error('expected the consent page');
+    expect(result.response.status).toBe(200);
+    const html = await result.response.text();
+    expect(html).toContain('id="consent-allow">Allow</button>');
+    expect(html).not.toContain('data-step-up');
+    expect(html).not.toContain('Allow with passkey');
+    expect(html).not.toContain('<noscript>');
+    // The common fresh-session path reads no gate step-up.
+    expect(store.calls.map(call => call.method)).toEqual(['findConsent']);
+  });
+
+  it('pre-arms the passkey step-up for a stale sign-in without a fresh gate step-up', async () => {
+    const store = fakeStore({
+      findConsent: async () => null,
+      hasFreshGateStepUp: async () => false,
+    });
+    const stale = { ...session, authTime: new Date(NOW - 11 * 60_000) };
+    const result = await step(store.access, NOW)(new Request(authorizeUrl), pending, stale);
+    if (result.status !== 'interaction') throw new Error('expected the consent page');
+    // The page is an ordinary prompt, not a refusal: status 200 even with the step-up armed.
+    expect(result.response.status).toBe(200);
+    const html = await result.response.text();
+    expect(html).toContain(
+      'id="consent-allow" data-step-up data-passkey>Allow with passkey</button>'
+    );
+    expect(html).toContain(
+      '<p class="notice" role="status">You signed in more than 10 minutes ago. Confirm with your passkey to allow this app.</p>'
+    );
+    expect(html).toContain(
+      '<noscript><p class="notice">Allowing this app needs a passkey check, which needs JavaScript.</p></noscript>'
+    );
+    // The step-up is pre-armed, but the user still ticks the box before the one click.
+    expect(html).toContain(`name="consent" value="${KILO_MCP_CATALOG_READ_SCOPE}" required`);
+    expect(store.calls.at(-1)).toEqual({
+      method: 'hasFreshGateStepUp',
+      input: [session.accountId, session.sessionId],
+    });
+  });
+
+  it('leaves a stale sign-in alone when its session already passed a gate step-up', async () => {
+    const store = fakeStore({
+      findConsent: async () => null,
+      hasFreshGateStepUp: async () => true,
+    });
+    const stale = { ...session, authTime: new Date(NOW - 11 * 60_000) };
+    const result = await step(store.access, NOW)(new Request(authorizeUrl), pending, stale);
+    if (result.status !== 'interaction') throw new Error('expected the consent page');
+    expect(result.response.status).toBe(200);
+    const html = await result.response.text();
+    // The store's gate accepts the fresh step-up, so the page asks for no second one.
+    expect(html).toContain('id="consent-allow">Allow</button>');
+    expect(html).not.toContain('data-step-up');
+    expect(html).not.toContain('<noscript>');
+    expect(html).not.toContain('You signed in more than 10 minutes ago.');
+  });
+
+  it('pre-arms the step-up at exactly 10 minutes and for a future-dated sign-in', async () => {
+    for (const authTime of [new Date(NOW - 10 * 60_000), new Date(NOW + 1_000)]) {
+      const store = fakeStore({
+        findConsent: async () => null,
+        hasFreshGateStepUp: async () => false,
+      });
+      const result = await step(store.access, NOW)(new Request(authorizeUrl), pending, {
+        ...session,
+        authTime,
+      });
+      if (result.status !== 'interaction') throw new Error('expected the consent page');
+      expect(result.response.status).toBe(200);
+      expect(await result.response.text()).toContain('data-step-up data-passkey');
+    }
+  });
+
   it('hides the organization picker without memberships and preselects the last consent otherwise', async () => {
     const prior = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
     const alternate = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -1135,6 +1222,52 @@ describe('the consent screen', () => {
     expect(store.calls).toEqual([]);
   });
 
+  it('keeps the box the user ticked checked when another one is missing', async () => {
+    const store = fakeStore();
+    const twoScopes = {
+      ...pending,
+      scopes: [KILO_MCP_CATALOG_READ_SCOPE, KILO_MCP_CATALOG_INVOKE_SCOPE],
+    };
+    const result = await step(store.access)(
+      consentPost({
+        decision: 'allow',
+        consent: KILO_MCP_CATALOG_READ_SCOPE,
+        confirmation: await confirmationFor(session),
+      }),
+      twoScopes,
+      session
+    );
+    if (result.status !== 'interaction') throw new Error('expected the consent page');
+    expect(result.response.status).toBe(400);
+    const html = await result.response.text();
+    expect(html).toContain(`value="${KILO_MCP_CATALOG_READ_SCOPE}" checked required`);
+    expect(html).toContain(`value="${KILO_MCP_CATALOG_INVOKE_SCOPE}" required`);
+    expect(html).not.toContain(`value="${KILO_MCP_CATALOG_INVOKE_SCOPE}" checked`);
+    // A recent sign-in needs no step-up on the retry either.
+    expect(html).not.toContain('data-step-up');
+    expect(store.calls).toEqual([]);
+  });
+
+  it('pre-arms the step-up on an untick page for a stale sign-in too', async () => {
+    const store = fakeStore({ hasFreshGateStepUp: async () => false });
+    const stale = { ...session, authTime: new Date(NOW - 11 * 60_000) };
+    const result = await step(store.access, NOW)(
+      consentPost({ decision: 'allow', confirmation: await confirmationFor(stale) }),
+      pending,
+      stale
+    );
+    if (result.status !== 'interaction') throw new Error('expected the consent page');
+    expect(result.response.status).toBe(400);
+    const html = await result.response.text();
+    expect(html).toContain(
+      'id="consent-allow" data-step-up data-passkey>Allow with passkey</button>'
+    );
+    expect(html).toContain('Tick each box to allow this access, or deny it.');
+    // The retry still says what is missing; the stale notice belongs to the first view.
+    expect(html).not.toContain('Confirm with your passkey to allow this app.');
+    expect(html).toContain('<noscript>');
+  });
+
   it('refuses a POST from another origin before any statement', async () => {
     const store = fakeStore();
     const result = await step(store.access)(
@@ -1150,7 +1283,7 @@ describe('the consent screen', () => {
     expect(store.calls).toEqual([]);
   });
 
-  it('asks for the passkey check when the sign-in is older than 10 minutes', async () => {
+  it('asks for the passkey check when the sign-in is older than 10 minutes, keeping the box ticked', async () => {
     const store = fakeStore({ grantConsent: async () => ({ outcome: 'gate_required' }) });
     const result = await step(store.access)(
       consentPost({
@@ -1163,7 +1296,15 @@ describe('the consent screen', () => {
     );
     if (result.status !== 'interaction') throw new Error('expected the consent page');
     expect(result.response.status).toBe(403);
-    expect(await result.response.text()).toContain('data-step-up data-passkey');
+    const html = await result.response.text();
+    expect(html).toContain(
+      'id="consent-allow" data-step-up data-passkey>Allow with passkey</button>'
+    );
+    expect(html).toContain(
+      'You signed in more than 10 minutes ago. Select Allow with passkey to confirm.'
+    );
+    // The next click is the passkey check, not a retick of the box the user just ticked.
+    expect(html).toContain(`value="${KILO_MCP_CATALOG_READ_SCOPE}" checked required`);
   });
 
   it.each(['unknown_client', 'org_denied'] as const)('denies on %s', async outcome => {

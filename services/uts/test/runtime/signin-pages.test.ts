@@ -860,7 +860,7 @@ describe('noscript notices', () => {
         ).text()
       )
     ).toBe('Approving or denying a device needs JavaScript.');
-    const consent = (state: 'ask' | 'gate') =>
+    const consent = (state: 'ask' | 'gate', stepUp = false) =>
       consentPage({
         clientName: 'Example App',
         clientId: 'https://app.example/client',
@@ -869,8 +869,13 @@ describe('noscript notices', () => {
         redirectUri: 'https://app.example/callback',
         rpId: RP_ID,
         state,
+        stepUp,
       }).text();
     expect(noscript(await consent('gate'))).toBe(
+      'Allowing this app needs a passkey check, which needs JavaScript.'
+    );
+    // A stale sign-in pre-arms the step-up on the first view, so the page needs the notice then.
+    expect(noscript(await consent('ask', true))).toBe(
       'Allowing this app needs a passkey check, which needs JavaScript.'
     );
     for (const html of [

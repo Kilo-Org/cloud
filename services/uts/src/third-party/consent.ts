@@ -48,7 +48,22 @@ export type ConsentDeps = {
   thirdParty: ThirdPartyAccess;
   scopes: ScopeRegistry;
   organizationPickerEnabled?: boolean;
+  /** The clock the consent screen reads to decide whether the sign-in is recent; tests fix it. */
+  now?: () => number;
 };
+
+/** Design 5.11: a tier B approval accepts a sign-in this recent, or a passkey step-up. */
+const TIER_B_RECENT_SIGN_IN_MS = 10 * 60 * 1000;
+
+/**
+ * Whether allowing needs a passkey step-up first. This mirrors the store's tier B gate
+ * (`auth_time > now() - interval '10 minutes' AND auth_time <= now()`): an older sign-in, or one
+ * dated in the future, has no recent-sign-in check to satisfy.
+ */
+function needsPasskeyStepUp(authTime: Date, nowMs: number): boolean {
+  const age = nowMs - authTime.getTime();
+  return age >= TIER_B_RECENT_SIGN_IN_MS || age < 0;
+}
 
 /** The consent part of the hand-off, for a request of a third-party client with a session. */
 export type ConsentStep = (
@@ -96,6 +111,7 @@ export async function consentOrganizationPicker(
 }
 
 export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentStep {
+  const now = deps.now ?? Date.now;
   return async (request, pending, session) => {
     const lines = consentLines(pending.scopes, deps.scopes);
     if (lines === null || pending.client.kind !== 'third_party') {
@@ -112,7 +128,8 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
         : undefined;
     const view = async (
       state: ConsentView['state'],
-      submitted?: string | null
+      submitted?: string | null,
+      checkedScopes?: ReadonlySet<string>
     ): Promise<HandoffResult> => {
       try {
         const picker =
@@ -127,6 +144,15 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
                 submitted
               )
             : undefined;
+        // A stale sign-in pre-arms the passkey step-up, unless this session already passed a gate
+        // step-up within 10 minutes: the store's gate accepts that instead of a recent sign-in.
+        // The common fresh-session path reads nothing extra.
+        const stepUp =
+          state === 'gate' ||
+          (needsPasskeyStepUp(session.authTime, now()) &&
+            !(await deps.thirdParty(store =>
+              store.hasFreshGateStepUp(session.accountId, session.sessionId)
+            )));
         return interaction(
           consentPage({
             clientName: client.name,
@@ -138,6 +164,8 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
             rpId: deps.config.relyingParty.rpId,
             confirmation: formBinding,
             state,
+            stepUp,
+            checkedScopes,
           })
         );
       } catch (error) {
@@ -256,7 +284,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
       ticked.size !== pending.scopes.length ||
       !pending.scopes.every(scope => ticked.has(scope))
     ) {
-      return await view('untick', orgField.status === 'present' ? submittedOrg : undefined);
+      return await view('untick', orgField.status === 'present' ? submittedOrg : undefined, ticked);
     }
     const cookie = sessionCookieValue(request);
     if (cookie === null) return { status: 'denied' };
@@ -279,7 +307,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
       case 'granted':
         return approved(session, { ...pending, orgHint: orgId }, granted.consentId);
       case 'gate_required':
-        return await view('gate', orgId);
+        return await view('gate', orgId, ticked);
       case 'no_session': {
         const { pathname, search } = new URL(request.url);
         return interaction(

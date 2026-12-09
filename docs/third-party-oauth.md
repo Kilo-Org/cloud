@@ -1,0 +1,736 @@
+# Connect a third-party app to Kilo with OAuth 2.1
+
+This guide is for an external app that wants to act for a user's Kilo account and call Kilo's AI
+Gateway. Instead of asking the user to create and paste an API key, your app sends the user through
+an OAuth 2.1 authorization flow and receives short-lived access tokens for one scope:
+`kilo-gateway:inference`.
+
+What you get:
+
+- A standard Authorization Code flow with PKCE (`S256`). No client secret, no dynamic client
+  registration, and no app review step.
+- Access tokens valid for 600 seconds, and a rotating refresh token valid for up to 30 days of
+  inactivity.
+- The user's own consent. They pick the organization the app acts for (when they belong to one) and
+  can withdraw access at any time at <https://uts.kiloapps.io/signin/apps>.
+
+There is nothing to register. Your `client_id` is the HTTPS URL of a JSON file you host, called a
+Client ID Metadata Document (CIMD). Kilo fetches that file when a user starts the flow.
+
+## Flow at a glance
+
+1. Host a Client ID Metadata Document at a stable HTTPS URL. Use that URL as your `client_id`.
+2. Send the user's browser to the authorization endpoint with PKCE `S256`, your scope, and your
+   resource indicator.
+3. The user signs in to Kilo and approves your app, choosing a personal or organization account.
+4. Kilo redirects back to your `redirect_uri` with a single-use `code` and the `iss` parameter.
+5. Exchange the code at the token endpoint for an access token and a refresh token.
+6. Call the AI Gateway with `Authorization: Bearer <access_token>`.
+7. Refresh before the access token expires. Refresh tokens rotate on every use.
+8. Revoke the refresh token when the user disconnects.
+
+## 1. Discovery endpoints
+
+All endpoints below are live in production. Every URL is canonical: send them exactly as written.
+
+| Document | URL |
+|---|---|
+| Authorization server metadata (RFC 8414) | `https://uts.kiloapps.io/.well-known/oauth-authorization-server` |
+| AI Gateway protected resource metadata (RFC 9728) | `https://ai-gateway.kilo.ai/.well-known/oauth-protected-resource` |
+| Signing keys (JWKS) | `https://uts-feed.kiloapps.io/.well-known/jwks.json` |
+| User consent management UI | `https://uts.kiloapps.io/signin/apps` |
+
+The authorization server metadata reports, among other things:
+
+| Field | Value |
+|---|---|
+| `issuer` | `https://uts.kiloapps.io` |
+| `authorization_endpoint` | `https://uts.kiloapps.io/authorize` |
+| `token_endpoint` | `https://uts.kiloapps.io/token` |
+| `revocation_endpoint` | `https://uts.kiloapps.io/revoke` |
+| `introspection_endpoint` | `https://uts.kiloapps.io/introspect` |
+| `device_authorization_endpoint` | `https://uts.kiloapps.io/device_authorization` |
+| `response_types_supported` | `["code"]` |
+| `code_challenge_methods_supported` | `["S256"]` |
+| `token_endpoint_auth_methods_supported` | `["none", "private_key_jwt"]` |
+| `client_id_metadata_document_supported` | `true` |
+| `authorization_response_iss_parameter_supported` | `true` |
+
+`private_key_jwt` belongs to Kilo's own web client. Your app is a public client and uses `none`.
+
+The AI Gateway metadata names the resource and its authorization server:
+
+```json
+{
+  "resource": "https://ai-gateway.kilo.ai",
+  "authorization_servers": ["https://uts.kiloapps.io"],
+  "scopes_supported": ["kilo-gateway:inference"],
+  "bearer_methods_supported": ["header"]
+}
+```
+
+Each supported inference endpoint also has its own metadata document, at the same path with the
+endpoint path appended. For example,
+`https://ai-gateway.kilo.ai/.well-known/oauth-protected-resource/api/v1/chat/completions` reports
+`"resource": "https://ai-gateway.kilo.ai/api/v1/chat/completions"`. When an inference request reaches
+the gateway without an `Authorization` header, the `401` response carries
+`WWW-Authenticate: Bearer resource_metadata="<that URL>"`, so a client can discover the flow from a
+refused call alone.
+
+### Scope and resource
+
+| Item | Value |
+|---|---|
+| Scope | `kilo-gateway:inference` |
+| Resource indicator (`resource`) | `https://ai-gateway.kilo.ai` |
+| Token audience (`aud` claim) | `kilo-gateway` |
+
+The `resource` parameter (RFC 8707) is optional but recommended: send `https://ai-gateway.kilo.ai`.
+The exact endpoint URL, such as `https://ai-gateway.kilo.ai/api/v1/chat/completions`, is also
+accepted, as is `urn:kilo:service:kilo-gateway`. Any other value, or a scope a resource does not
+belong to, is refused with `invalid_target`.
+
+## 2. Publish a Client ID Metadata Document
+
+Your `client_id` is an HTTPS URL that returns a JSON document describing your app. Kilo fetches the
+document when a user starts the flow, checks that the document names the same URL, and caches it
+according to your HTTP cache headers. There is no registration API and no `client_secret`.
+
+### Example document
+
+Host this at, for example, `https://app.example.com/oauth/client.json`, and use that exact URL as
+`client_id`:
+
+```json
+{
+  "client_id": "https://app.example.com/oauth/client.json",
+  "client_name": "Example Assistant",
+  "redirect_uris": ["https://app.example.com/oauth/callback"],
+  "grant_types": ["authorization_code", "refresh_token"],
+  "response_types": ["code"],
+  "token_endpoint_auth_method": "none"
+}
+```
+
+The document is a JSON object. Unknown members are allowed and ignored, so you can keep fields for
+other ecosystems. Kilo reads these members:
+
+| Member | Required | Rules |
+|---|---|---|
+| `client_id` | Yes | The exact URL of this document. A mismatch refuses the client. |
+| `client_name` | Yes | 1 to 200 characters of plain text, no control characters. Shown on the consent screen. |
+| `redirect_uris` | Required for the authorization code flow | Up to 32 exact URIs, each at most 2048 characters. See the redirect rules below. |
+| `grant_types` | No | Permitted values: `authorization_code`, `refresh_token`, `urn:ietf:params:oauth:grant-type:device_code`. Must contain `authorization_code` or the device-code URN. When omitted, `authorization_code` is assumed. |
+| `response_types` | No | If present, exactly `["code"]`. |
+| `token_endpoint_auth_method` | No | If present, exactly `"none"`. |
+
+A document that carries `client_secret` or `client_secret_expires_at` is refused: this server does
+not issue shared secrets.
+
+If you omit `grant_types`, the authorization code flow is enabled. Declaring
+`["authorization_code", "refresh_token"]` is the clearest form.
+
+### Redirect URI rules
+
+Every entry is matched as an exact string, so register the exact URL your app sends. The value must
+be in canonical form: no fragment, no user info, and exactly the serialized URL (no default port,
+no extra slash).
+
+| Kind | Accepted form |
+|---|---|
+| HTTPS | Any exact `https://` URL, for example `https://app.example.com/oauth/callback`. |
+| Loopback | `http://127.0.0.1:<port>/<path>` or `http://localhost:<port>/<path>`. `[::1]` is refused. |
+| Native app scheme | A private-use scheme such as `com.example.app:/oauth/callback` or `myapp://callback`. |
+
+Refused schemes: `javascript:`, `data:`, `file:`, `blob:`, `about:`, `vbscript:`,
+`filesystem:`, `ftp:`, `ws:`, `wss:`, `mailto:`.
+
+### Where the document is hosted
+
+The URL itself is validated before any fetch. It must satisfy every rule below, otherwise the
+client is refused and nothing is fetched:
+
+| Rule | Detail |
+|---|---|
+| Scheme | `https` only. |
+| Port | None. A URL naming a port is refused; `https://host:443/...` is also not canonical. |
+| Path | Required. The root path `/` is refused. No query and no fragment. |
+| User info | None. No `user:password@` part. |
+| Host | A DNS name of at least two labels. No IP address, no `localhost`, and no `.local`, `.internal`, `.localhost` or `.home.arpa` name. |
+| Canonical form | The URL must serialize to exactly the string you use as `client_id`. |
+| Length | At most 2048 characters. |
+
+The document host must be publicly reachable from the internet. A document behind a VPN, an
+intranet, or basic authentication cannot be fetched.
+
+The response must satisfy every rule below:
+
+| Rule | Detail |
+|---|---|
+| Status | `200`. A `3xx` redirect is not followed and refuses the client. |
+| Content type | `application/json`, or any `application/*+json` type. Parameters such as `charset=utf-8` are allowed. |
+| Encoding | UTF-8. A leading byte order mark is stripped. |
+| Size | At most 8 KiB of body. A larger `Content-Length` is refused without reading the body. |
+| Time | The whole request, headers and body, must finish within 5 seconds. |
+| Request | Kilo sends `GET` with `Accept: application/json`, and `If-None-Match: <etag>` when revalidating a cached copy. |
+| Revalidation | A `304 Not Modified` keeps the cached copy when Kilo sent an `If-None-Match`. A `304` without a conditional request is refused. |
+
+### Caching
+
+Kilo caches the document for the time your response asks for. This sets how quickly a change to your
+document, such as a new redirect URI, takes effect.
+
+| `Cache-Control` | Cache time |
+|---|---|
+| `max-age=<seconds>` | Clamped to 300 seconds minimum and 86400 seconds (24 hours) maximum. |
+| `no-store` or `no-cache` | 300 seconds. |
+| None | 3600 seconds (1 hour). |
+
+Send `Cache-Control: max-age=300` while you are changing redirect URIs, and a longer value in
+steady state. Setting a strong `ETag` lets Kilo revalidate a stale copy with a conditional request
+instead of downloading the document again. An `ETag` longer than 256 characters is ignored, so Kilo
+then downloads the whole document on revalidation.
+
+A document change never breaks existing grants, but a new redirect URI is only accepted after the
+cached copy expires.
+
+### Failure behavior and retries
+
+Kilo fetches your document on the user's authorization request, so a broken document shows up as a
+failed sign-in attempt, not as a background error.
+
+| Situation | What the user gets |
+|---|---|
+| Document missing, not JSON, too large, invalid, or naming another `client_id` | `401 invalid_client`. |
+| Document host answers `5xx`, `429`, `408`, times out, or the connection fails | `503 temporarily_unavailable` with `Retry-After`. Retryable. |
+| Document host redirects | `401 invalid_client`. Redirects are never followed. |
+| Too many new clients from one network, or Kilo's own fetch budget is spent | `429 temporarily_unavailable` with `Retry-After`. Retryable. |
+
+Kilo limits how often it fetches a failing document: after a failure it waits 60 seconds before
+trying that `client_id` again in the same instance, doubling per consecutive failure up to one hour.
+A cached, working document costs no fetch. Plan for the case where a user retries immediately after
+you fixed a document: the retry can still see the cached refusal for up to a minute.
+
+## 3. Start authorization
+
+Send the user's browser to:
+
+```text
+GET https://uts.kiloapps.io/authorize
+```
+
+### Request parameters
+
+| Parameter | Required | Value |
+|---|---|---|
+| `response_type` | Yes | `code` |
+| `client_id` | Yes | Your Client ID Metadata Document URL, exactly as published. |
+| `redirect_uri` | Yes | One of the URIs in your document, exactly. |
+| `scope` | Yes | `kilo-gateway:inference` |
+| `resource` | Recommended | `https://ai-gateway.kilo.ai` |
+| `code_challenge` | Yes | `BASE64URL(SHA256(ASCII(code_verifier)))`, 43 characters. |
+| `code_challenge_method` | Yes | `S256` |
+| `state` | Recommended | At most 1024 characters, returned unchanged on the callback. |
+| `org` | No | A Kilo organization UUID to preselect on the consent screen. |
+
+Every parameter may appear at most once, except `resource`, which may repeat. A parameter sent
+without a value counts as absent.
+
+Generate a fresh `code_verifier` of 43 to 128 characters from `[A-Za-z0-9._~-]` for each
+authorization attempt:
+
+```bash
+verifier=$(openssl rand -base64 64 | tr -d '=+/\n' | cut -c1-64)
+challenge=$(printf %s "$verifier" | openssl dgst -sha256 -binary | openssl base64 -A \
+  | tr '+/' '-_' | tr -d '=')
+```
+
+A complete authorization URL:
+
+```text
+https://uts.kiloapps.io/authorize?response_type=code&client_id=https%3A%2F%2Fapp.example.com%2Foauth%2Fclient.json&redirect_uri=https%3A%2F%2Fapp.example.com%2Foauth%2Fcallback&scope=kilo-gateway%3Ainference&resource=https%3A%2F%2Fai-gateway.kilo.ai&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256&state=6f1c2d9a
+```
+
+Do not send:
+
+- `dpop_jkt`. DPoP is available to Kilo's own clients only; a third-party request that carries this
+  parameter is refused with `400 invalid_request`.
+- `client_secret`, a `client_assertion`, or any other client authentication. Your client is public
+  and identifies itself with `client_id` alone.
+
+### What the user sees
+
+After signing in to Kilo, the user sees a consent page showing your `client_name`, the metadata URL
+the app is "registered at", the exact `redirect_uri`, the organization, and one checkbox per scope
+with this text:
+
+> Run AI requests as you, using models, routers, and provider keys available to you or your
+> organization. This may spend Kilo credits or incur provider charges.
+
+Consent is remembered per account, app, organization and scope set. A later request with the same
+client, organization and scopes completes without showing the page again.
+
+The organization picker appears when the user belongs to an organization and the requested scopes
+allow a choice. The most recent consent for your app preselects its organization. When you send
+`org`, it preselects that organization instead, and the user can still change it on the page.
+
+Approving is a sensitive action: the user must have signed in within the last 10 minutes, or confirm
+with a passkey on the spot. With a stale sign-in, the consent page says so up front and labels its
+allow button `Allow with passkey`; one click runs the passkey check and approves. This is normal and
+needs no handling in your app.
+
+When your `redirect_uri` is a loopback URL or a private-use scheme, Kilo interposes a confirmation
+page ("Continue to the app") before it redirects, and completes only on that page's same-origin form
+post. That protects against another local app claiming your scheme or port. The flow still ends with
+the same redirect to your `redirect_uri`.
+
+### Errors before consent
+
+Before the user acts, every error is returned to the browser as a JSON `400`, `401`, `405`, `429` or
+`503` response. Nothing is redirected, so your app never receives an error through `redirect_uri`
+until the user has signed in and approved or denied. This prevents your metadata document from
+turning the authorization endpoint into an open redirector.
+
+| Error | Status | Cause |
+|---|---|---|
+| `invalid_request` | 400 | A missing, repeated or malformed parameter: `client_id`, `redirect_uri`, `state`, PKCE, `org`, or a `dpop_jkt` on a third-party client. |
+| `invalid_request` | 400 | `redirect_uri` is not one of your registered URIs. |
+| `invalid_client` | 401 | Unknown `client_id`, or your document could not be fetched or is invalid. |
+| `unsupported_response_type` | 400 | `response_type` is not `code`. |
+| `invalid_scope` | 400 | `scope` is empty, repeated, malformed, names more than 8 scopes, or names a scope your client may not hold. |
+| `invalid_target` | 400 | `resource` names no Kilo service, or a scope's audience is not among the named resources. |
+| `unauthorized_client` | 400 | Your document does not enable the authorization code grant. |
+| `temporarily_unavailable` | 503 | Your document host failed or timed out. Retry after `Retry-After`. |
+| `temporarily_unavailable` | 429 | Too many new clients from the user's network, or the fetch budget is spent. Retry after `Retry-After`. |
+| `invalid_request` | 405 | The method is neither `GET` nor `POST`. |
+
+After the user acts, errors return to your `redirect_uri` as query parameters with `state` and `iss`:
+`access_denied` (the user denied, or the requested organization binding cannot be minted),
+`invalid_scope` (the approved organization cannot carry a requested scope), `temporarily_unavailable`
+or `server_error`.
+
+## 4. Handle the callback and exchange the code
+
+### Verify the callback
+
+Kilo redirects to your `redirect_uri` with `302` and `Cache-Control: no-store`, adding these query
+parameters:
+
+| Parameter | Meaning |
+|---|---|
+| `code` | The single-use authorization code. |
+| `state` | Your `state`, unchanged. Reject the callback when it does not match. |
+| `iss` | `https://uts.kiloapps.io`. Reject the callback when it differs (RFC 9207). |
+
+A denial or a post-consent error arrives as `error` and `error_description` instead of `code`, plus
+`state` and `iss`.
+
+The code lives 60 seconds and can be redeemed once.
+
+### Exchange the code
+
+```text
+POST https://uts.kiloapps.io/token
+Content-Type: application/x-www-form-urlencoded
+```
+
+| Form field | Required | Value |
+|---|---|---|
+| `grant_type` | Yes | `authorization_code` |
+| `client_id` | Yes | Your Client ID Metadata Document URL. |
+| `code` | Yes | The `code` from the callback. |
+| `redirect_uri` | Yes | Exactly the URI you sent to `/authorize`. |
+| `code_verifier` | Yes | The verifier behind your `code_challenge`. |
+
+```bash
+curl -sS https://uts.kiloapps.io/token \
+  -H "Content-Type: application/x-www-form-urlencoded" \
+  --data-urlencode "grant_type=authorization_code" \
+  --data-urlencode "client_id=https://app.example.com/oauth/client.json" \
+  --data-urlencode "code=$CODE" \
+  --data-urlencode "redirect_uri=https://app.example.com/oauth/callback" \
+  --data-urlencode "code_verifier=$CODE_VERIFIER"
+```
+
+Send no `Authorization` header and no client secret. An unknown `client_id` is refused, and there is
+no other client authentication. Send no `DPoP` header; a third-party token request that carries one
+is refused with `400 invalid_request`.
+
+The body must be at most 16 KiB of `application/x-www-form-urlencoded`.
+
+### Response
+
+A successful exchange answers `200` with a JSON body and `Cache-Control: no-store`:
+
+```json
+{
+  "access_token": "eyJhbGciOiJFZERTQSIsInR5cCI6ImF0K2p3dCIsImtpZCI6Ii4uLiJ9...",
+  "token_type": "Bearer",
+  "expires_in": 600,
+  "scope": "kilo-gateway:inference",
+  "issued_tokens": [
+    {
+      "access_token": "eyJhbGciOiJFZERTQSIsInR5cCI6ImF0K2p3dCIsImtpZCI6Ii4uLiJ9...",
+      "token_type": "Bearer",
+      "expires_in": 600,
+      "audience": "kilo-gateway",
+      "scope": "kilo-gateway:inference"
+    }
+  ],
+  "refresh_token": "0Yb1m...R4kQ",
+  "refresh_token_expires_in": 2592000
+}
+```
+
+The top-level members describe the first token in `issued_tokens`. One call mints at most 8 tokens,
+one scope each; with a single scope the list holds one entry. `refresh_token` and
+`refresh_token_expires_in` are always present on a code exchange.
+
+`refresh_token_expires_in` is the number of seconds until the refresh token expires, capped by the
+grant's hard lifetime.
+
+### Token endpoint errors
+
+Every error is JSON `400`, `401`, `429` or `503` with `Cache-Control: no-store`.
+
+| Error | Status | Cause |
+|---|---|---|
+| `invalid_request` | 400 | Wrong content type, a missing or repeated field, or a malformed `code_verifier` (must be 43 to 128 of `A-Za-z0-9._~-`). |
+| `invalid_client` | 401 | Unknown `client_id`. |
+| `invalid_grant` | 400 | The code is unknown, expired, already used, or was issued to another client, `redirect_uri`, or PKCE verifier. |
+| `invalid_scope` | 400 | A requested `scope` is not one you may hold, or more than 8 scopes. |
+| `invalid_target` | 400 | `resource` does not belong to a requested scope. |
+| `unsupported_grant_type` | 400 | The `grant_type` is not offered to your client. |
+| `temporarily_unavailable` | 503 | A dependency failed. Retry after `Retry-After`. |
+
+The authorization code is strictly single use for third-party clients. Redeeming it twice, even
+with the same verifier after a lost response, revokes the whole grant family: the refresh token stops
+working immediately with `invalid_grant`, while existing access tokens are not recalled. They stop
+working as services observe the revocation, and they expire within 10 minutes anyway. Do not retry a
+code exchange. If you never received the response, send the user through authorization again.
+
+## 5. Call the AI Gateway
+
+| Item | Value |
+|---|---|
+| Base URL | `https://ai-gateway.kilo.ai` |
+| Header | `Authorization: Bearer <access_token>` |
+| Token lifetime | 600 seconds from issue |
+
+Supported inference endpoints:
+
+| Path | Use |
+|---|---|
+| `/api/v1/chat/completions` | OpenAI-compatible chat completions |
+| `/api/v1/responses` | OpenAI-compatible responses |
+| `/api/v1/messages` | Anthropic-compatible messages |
+| `/api/v1/embeddings` | Embeddings |
+| `/api/v1/audio/transcriptions` | Audio transcription |
+| `/api/v1/fim/completions` | Fill-in-the-middle completions |
+| `/api/v1/systemone` | System One decisions |
+
+Each path is its own protected resource. Use `GET /api/v1/models` with the same token to list the
+models and model IDs your account can use.
+
+```bash
+curl -sS https://ai-gateway.kilo.ai/api/v1/chat/completions \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"<model-id>","messages":[{"role":"user","content":"Hello"}]}'
+```
+
+### Organization binding
+
+The organization the user approved on the consent screen is bound in the token's `org` claim. The
+gateway bills that organization; a personal approval binds none.
+
+Send no `X-KiloCode-OrganizationId` header, or send exactly the bound organization ID. The header is
+case-insensitive.
+
+| Situation | Result |
+|---|---|
+| No header | The token's own binding is used. |
+| Header equals the bound organization | Accepted. |
+| Header names another organization, or any organization on a personal token | `403 org_mismatch`. |
+| Header names the bound organization, but the user is no longer an effective member | `403 org_mismatch`. |
+
+The gateway re-reads the user's membership and the organization's SSO policy on every request, so a
+token that was valid at issue can stop working later.
+
+A token that binds an organization under an SSO-required policy must have been minted from an SSO
+sign-in; otherwise the gateway answers `403` with `error: access_denied`. There is nothing to
+configure: the user's sign-in method decides it, and the consent screen already required a fresh
+sign-in.
+
+### Gateway responses
+
+| Status | Body | Meaning |
+|---|---|---|
+| `401` | `{"error":"invalid_token", ...}` | Missing, malformed, expired or revoked access token. |
+| `403` | `{"error":"org_mismatch", ...}` | The organization header or the token's binding does not match. |
+| `403` | `{"error":"access_denied", ...}` | Account blocked, domain blocked, or SSO required. |
+| `429` | rate limit body | Back off and retry. |
+| `503` | `{"error":"temporarily_unavailable", ...}` | Account check unavailable. Retry after `Retry-After`. |
+
+A `401` for a supported endpoint, requested with no query string and no `Authorization` header,
+carries the `WWW-Authenticate` challenge that names the endpoint's metadata document. An expired
+token does not: refresh and retry.
+
+## 6. Refresh tokens
+
+```text
+POST https://uts.kiloapps.io/token
+Content-Type: application/x-www-form-urlencoded
+```
+
+| Form field | Required | Value |
+|---|---|---|
+| `grant_type` | Yes | `refresh_token` |
+| `client_id` | Yes | Your Client ID Metadata Document URL. |
+| `refresh_token` | Yes | The current refresh token. |
+| `scope` | No | A subset of the granted scopes. It can narrow a grant, never widen it. |
+| `resource` | No | A resource indicator that belongs to the requested scope. |
+
+```bash
+curl -sS https://uts.kiloapps.io/token \
+  -H "Content-Type: application/x-www-form-urlencoded" \
+  --data-urlencode "grant_type=refresh_token" \
+  --data-urlencode "client_id=https://app.example.com/oauth/client.json" \
+  --data-urlencode "refresh_token=$REFRESH_TOKEN"
+```
+
+The response is the same shape as a code exchange, with a new access token and a new refresh token.
+
+### Rules your backend must implement
+
+These are the failure modes that cost a user their connection. All of them follow from the rotation
+model, not from a bug.
+
+1. **Refresh tokens rotate on every refresh.** Each successful refresh replaces the refresh token.
+   The old value is retired when the response is produced, not when you receive it.
+2. **Reuse revokes the whole family.** Presenting a retired refresh token, including a retry of a
+   refresh whose response you lost, revokes every token in the grant family. The user must
+   re-authorize. Do not retry a refresh request, and do not race two refreshes with the same token.
+3. **Serialize refreshes per user.** Hold a lock or mutex keyed by the connected account while a
+   refresh runs, and have other requests wait for the result instead of starting their own refresh.
+   Two concurrent refreshes with the same token guarantee a revoked family.
+4. **Persist the new refresh token atomically, before you use the new access token.** Write the
+   rotated value in one transaction. If the process dies between the response and the write, the
+   connection is gone and the user must reconnect, so treat the write as the commit point.
+5. **Refresh early enough.** An access token lives 600 seconds. Refresh on a timer or on the first
+   `401`, never both at once without the lock.
+
+### Lifetimes
+
+| Credential | Lifetime |
+|---|---|
+| Authorization code | 60 seconds, single use |
+| Access token | 600 seconds |
+| Refresh token, idle | 30 days, renewed by each rotation |
+| Grant family, hard maximum | 90 days from the first authorization |
+
+The 90-day maximum is absolute: after it, the refresh token stops working even if it was rotated
+yesterday. Plan for a reconnect roughly once a quarter.
+
+Revoking consent at <https://uts.kiloapps.io/signin/apps> also ends the grant, as does removal of the
+user's account. Losing an organization membership ends an organization-bound grant.
+
+### Handling `invalid_grant`
+
+A refresh answers `400 invalid_grant` when:
+
+- the refresh token is unknown, orphaned from a revoked family, or past its idle expiry or the
+  family's 90-day limit;
+- the token was issued to another `client_id`;
+- the user withdrew consent;
+- the account is no longer active, or the bound organization's policy no longer admits the token;
+- the token was already rotated, in which case the family is revoked.
+
+Treat every `invalid_grant` the same way: stop refreshing, delete the stored tokens, and ask the user
+to reconnect. Do not retry.
+
+## 7. Disconnect and revoke
+
+Revoke with the refresh token:
+
+```text
+POST https://uts.kiloapps.io/revoke
+Content-Type: application/x-www-form-urlencoded
+```
+
+| Form field | Required | Value |
+|---|---|---|
+| `client_id` | Yes | Your Client ID Metadata Document URL. |
+| `token` | Yes | The refresh token to revoke. |
+
+```bash
+curl -sS -X POST https://uts.kiloapps.io/revoke \
+  -H "Content-Type: application/x-www-form-urlencoded" \
+  --data-urlencode "client_id=https://app.example.com/oauth/client.json" \
+  --data-urlencode "token=$REFRESH_TOKEN"
+```
+
+Revoking a refresh token ends the whole grant family: no further refresh works, and the revocation is
+published to Kilo's services so that issued access tokens stop working as each service observes it. A
+successful call answers `200` with an empty body. An unknown or already revoked token also answers
+`200`, so the call is safe to repeat.
+
+Passing the JWT access token instead of the refresh token answers `400 unsupported_token_type`. Always
+revoke the refresh token; the access token is not a revocation handle.
+
+| Error | Status | Cause |
+|---|---|---|
+| `invalid_request` | 400 | Missing `token` or `client_id`, or a body that is not form-encoded. |
+| `invalid_client` | 401 | Unknown `client_id`. |
+| `unsupported_token_type` | 400 | `token` looks like a JWT access token. Send the refresh token. |
+| `temporarily_unavailable` | 503 | Revocation was recorded but not yet published everywhere. Retry; the retry finds it revoked. |
+
+`POST /revoke` ends the token grant family, but leaves the remembered consent row active (so
+reconnecting the same client, organization, and scopes does not prompt again). Users can review and
+withdraw consent itself at <https://uts.kiloapps.io/signin/apps>, which lists every app, its scopes,
+and its organization, and ends every live grant family for that consent.
+
+### Optional: check a refresh token
+
+```text
+POST https://uts.kiloapps.io/introspect
+Content-Type: application/x-www-form-urlencoded
+```
+
+Send `client_id` and `token` (the refresh token). An active token answers `200`:
+
+```json
+{
+  "active": true,
+  "token_type": "refresh_token",
+  "client_id": "https://app.example.com/oauth/client.json",
+  "sub": "3f6f1f8e-...",
+  "scope": "kilo-gateway:inference",
+  "iat": 1765000000,
+  "exp": 1767592000,
+  "iss": "https://uts.kiloapps.io",
+  "sid": "9b2f6c1e-..."
+}
+```
+
+An unknown, revoked or expired token, and any access token, answers `{"active":false}`. Run one check
+when you need to drop a dead connection, for example during a migration or a health check.
+
+### Revocation timing
+
+Revocation takes effect in Kilo's authorization service immediately, and the AI Gateway checks the
+revocation state as it verifies each token. An access token that was already issued can keep working
+until it expires (at most 10 minutes) if the revocation has not reached the verifying service yet. Do
+not rely on revocation as an instant kill switch for an in-flight request.
+
+## 8. Device code flow for CLI and headless apps
+
+Apps that cannot open a browser can use the RFC 8628 device grant. It needs no `redirect_uri`, and it
+creates the same kind of grant family, so refresh, revoke and the consent page work the same way.
+
+Declare the grant in your metadata document:
+
+```json
+{
+  "client_id": "https://app.example.com/oauth/client.json",
+  "client_name": "Example CLI",
+  "grant_types": ["urn:ietf:params:oauth:grant-type:device_code"],
+  "token_endpoint_auth_method": "none"
+}
+```
+
+When the document declares only the device-code URN, `redirect_uris` is not required. To support both
+flows, declare both grants and include your `redirect_uris`.
+
+### Request a device code
+
+```text
+POST https://uts.kiloapps.io/device_authorization
+Content-Type: application/x-www-form-urlencoded
+```
+
+| Form field | Required | Value |
+|---|---|---|
+| `client_id` | Yes | Your Client ID Metadata Document URL. |
+| `scope` | Yes | `kilo-gateway:inference` |
+
+```bash
+curl -sS https://uts.kiloapps.io/device_authorization \
+  -H "Content-Type: application/x-www-form-urlencoded" \
+  --data-urlencode "client_id=https://app.example.com/oauth/client.json" \
+  --data-urlencode "scope=kilo-gateway:inference"
+```
+
+Response:
+
+```json
+{
+  "device_code": "t3X...",
+  "user_code": "BCDF-GHJK",
+  "verification_uri": "https://uts.kiloapps.io/device",
+  "verification_uri_complete": "https://uts.kiloapps.io/device#user_code=BCDF-GHJK",
+  "expires_in": 600,
+  "interval": 5
+}
+```
+
+Show `user_code` and `verification_uri` to the user. `verification_uri_complete` carries the code in
+the URL fragment, which never leaves the browser; offer it as a clickable link when you can open a
+browser.
+
+The user code is 8 characters from an unambiguous alphabet, shown as `XXXX-XXXX`. The device code
+lives 10 minutes.
+
+### Poll for the token
+
+```text
+POST https://uts.kiloapps.io/token
+Content-Type: application/x-www-form-urlencoded
+```
+
+| Form field | Required | Value |
+|---|---|---|
+| `grant_type` | Yes | `urn:ietf:params:oauth:grant-type:device_code` |
+| `device_code` | Yes | The `device_code` from the previous response. |
+| `client_id` | Yes | Your Client ID Metadata Document URL. |
+
+Poll no faster than `interval` seconds until you get a token or an error. A successful poll returns
+the same token response as the authorization code flow.
+
+| Error | Status | Meaning |
+|---|---|---|
+| `authorization_pending` | 400 | The user has not approved yet. Keep polling at the same interval. |
+| `slow_down` | 400 | Poll less often. Add 5 seconds to your interval and continue. |
+| `access_denied` | 400 | The user denied the request. Stop. |
+| `expired_token` | 400 | The device code expired. Start a new device authorization. |
+| `invalid_grant` | 400 | The code is unknown or was already redeemed. Start a new device authorization. |
+
+The device code is single use. Redeeming it twice revokes the grant family, exactly like a replayed
+authorization code. Do not retry a successful poll whose response you lost.
+
+`/device_authorization` can itself answer `429 slow_down` with `Retry-After` when one address has too
+many pending device codes. Wait and try again.
+
+The approval happens at `https://uts.kiloapps.io/device`. The user signs in to Kilo, sees your app
+name, metadata URL and requested access, and must have signed in within the last 10 minutes or confirm
+with a passkey. The page warns the user to continue only if they started the sign-in themselves.
+Approval records a consent that the user can withdraw at `https://uts.kiloapps.io/signin/apps`.
+
+## 9. Current limitations and non-goals
+
+- **Not an OpenID Connect provider.** There is no `/.well-known/openid-configuration`, no `id_token`,
+  no `/userinfo`, and no `openid`, `email` or `profile` scope. The access token's `sub` is an opaque
+  Kilo account UUID and `org` is an organization UUID; neither is an email address or a display name.
+  If you need a human-readable identity, ask the user for it inside your app.
+- **Public clients only.** No Dynamic Client Registration: `/register` does not exist. There is no
+  developer portal, no confidential client, no `client_secret` and no `client_credentials` grant.
+- **One scope for the AI Gateway.** `kilo-gateway:inference` is the only AI Gateway scope a
+  third-party client can hold. Other gateway and account scopes belong to Kilo's own clients;
+  requesting one answers `invalid_scope`.
+- **No DPoP for third-party clients.** The discovery document advertises DPoP algorithms for Kilo's
+  own clients. A third-party authorization or token request that carries `dpop_jkt` or a `DPoP`
+  header is refused with `invalid_request`.
+- **No implicit or hybrid flow.** `response_type` must be `code`, and PKCE `S256` is mandatory.
+- **A consent is a grant.** Withdrawing consent at `/signin/apps` ends the grant family: refresh
+  calls start answering `invalid_grant`, and issued access tokens stop working as the revocation
+  reaches Kilo's services.

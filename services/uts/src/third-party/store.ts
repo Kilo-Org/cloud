@@ -11,7 +11,13 @@ import {
   type WaitUntil,
   withIdentityStore,
 } from '../db/client';
-import { accounts, browserSessions, thirdPartyClients, thirdPartyConsents } from '../db/schema';
+import {
+  accounts,
+  browserSessions,
+  stepUps,
+  thirdPartyClients,
+  thirdPartyConsents,
+} from '../db/schema';
 import type { FeedEntry } from '../revocation/entries';
 import { requiresSelectedOrgProof } from '../sso-authority/prefetch';
 import type { OrgsDirectory, SsoAuthority } from '../sso-authority/ports';
@@ -135,6 +141,11 @@ export type ThirdPartyStore = {
   ): Promise<{ id: string; name: string; lastConsented: boolean }[]>;
   /** The active consent of the account that covers every scope, or null. */
   findConsent(input: FindConsentInput): Promise<string | null>;
+  /**
+   * Whether this browser session holds a gate step-up completed within 10 minutes: the passkey
+   * check the tier B gate accepts beside a recent sign-in.
+   */
+  hasFreshGateStepUp(accountId: string, browserSessionId: string): Promise<boolean>;
   grantConsent(input: GrantConsentInput): Promise<GrantConsentResult>;
   /** The active consents of the account the session cookie names; null without a live session. */
   listConsents(sessionTokenHash: Uint8Array): Promise<ConsentListing[] | null>;
@@ -379,6 +390,25 @@ export function identityStoreThirdParty(
         return row?.id ?? null;
       });
     },
+
+    hasFreshGateStepUp: (accountId, browserSessionId) =>
+      store.drizzle(async db => {
+        const [row] = await db
+          .select({ accountId: stepUps.accountId })
+          .from(stepUps)
+          .where(
+            and(
+              eq(stepUps.accountId, accountId),
+              eq(stepUps.browserSessionId, browserSessionId),
+              isNull(stepUps.deviceSessionId),
+              eq(stepUps.purpose, 'gate'),
+              gt(stepUps.completedAt, sql`now() - interval '10 minutes'`),
+              gt(stepUps.expiresAt, sql`now()`)
+            )
+          )
+          .limit(1);
+        return row !== undefined;
+      }),
 
     async consentOrganizations(accountId, clientId) {
       const unavailable = () =>

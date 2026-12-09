@@ -7,7 +7,16 @@ import {
   type ControlPlaneWrapperFrame,
   type SandboxPrepareSpec,
 } from '../../../src/shared/control-plane-protocol.js';
-import type { PreparationManager } from './prepare.js';
+import { CONTROL_PLANE_TIMERS } from '../../../src/shared/control-plane-timers.js';
+import { createSetupSpawn } from '../control/setup-cgroup.js';
+import { gitCredentialRecordPath } from '../control/git-credentials.js';
+import {
+  createPreparationManager,
+  SandboxPrepareError,
+  type PreparationManager,
+} from './prepare.js';
+import { directoryHome } from './workspace-home.js';
+import { readWorkspaceStamp } from './workspace-stamp.js';
 import { createSandboxRuntime } from './sandbox-runtime.js';
 
 let root: string;
@@ -17,7 +26,6 @@ beforeEach(async () => {
   root = await fs.mkdtemp(path.join(os.tmpdir(), 'sandbox-runtime-'));
   workspace = path.join(root, 'ws');
   await fs.mkdir(workspace, { recursive: true });
-  await fs.mkdir(path.join(root, 'wrapper-home'));
 });
 
 afterEach(async () => {
@@ -47,14 +55,18 @@ async function waitFor(predicate: () => boolean, timeoutMs = 5_000): Promise<voi
 describe('sandbox runtime readiness', () => {
   it('clears readiness when a new preparation cannot protect the private home', async () => {
     const frames: ControlPlaneWrapperFrame[] = [];
-    let home = path.join(root, 'wrapper-home');
+    let canIsolate = true;
     const preparation = {
-      prepareSandbox: async () => ({
-        outcome: 'blank' as const,
-        setupExecuted: false,
-        commandFailures: 0,
-        home,
-      }),
+      prepareSandbox: async () => {
+        if (!canIsolate)
+          throw new SandboxPrepareError(
+            'sandbox_exec_isolation_unavailable',
+            undefined,
+            false,
+            'private path'
+          );
+        return { outcome: 'blank' as const, setupExecuted: false, commandFailures: 0 };
+      },
     } as unknown as PreparationManager;
     const runtime = createSandboxRuntime({
       preparation: { current: preparation },
@@ -71,10 +83,14 @@ describe('sandbox runtime readiness', () => {
       runtime.handle({ type: 'sandbox.prepare', requestId: 'ready', spec: spec() });
       await waitFor(() => frames.length === 1);
       expect(frames[0]).toMatchObject({ requestId: 'ready', ok: true });
-      home = path.join(root, 'missing-private-home');
+      canIsolate = false;
       runtime.handle({ type: 'sandbox.prepare', requestId: 'failed', spec: spec() });
       await waitFor(() => frames.length === 2);
-      expect(frames[1]).toMatchObject({ requestId: 'failed', ok: false });
+      expect(frames[1]).toMatchObject({
+        requestId: 'failed',
+        ok: false,
+        error: { code: 'sandbox_exec_isolation_unavailable' },
+      });
       runtime.handle({ type: 'sandbox.changes', requestId: 'changes' });
       expect(frames[2]).toMatchObject({ ok: false, error: { code: 'not_ready' } });
     } finally {
@@ -84,14 +100,13 @@ describe('sandbox runtime readiness', () => {
 });
 
 describe('sandbox runtime process inventory', () => {
-  it('replays retained terminal results on reconnect without a live entry', async () => {
+  it('aborts interrupted uploads and replays terminal results across reconnect', async () => {
     const frames: ControlPlaneWrapperFrame[] = [];
     const preparation = {
       prepareSandbox: async () => ({
         outcome: 'blank' as const,
         setupExecuted: false,
         commandFailures: 0,
-        home: path.join(root, 'wrapper-home'),
       }),
     } as unknown as PreparationManager;
     const runtime = createSandboxRuntime({
@@ -130,11 +145,34 @@ describe('sandbox runtime process inventory', () => {
           type: 'sandbox.process.start',
           requestId: 'start-1',
           processId: 'p-runtime',
-          argv: ['sh', '-c', 'printf resumed'],
+          argv: ['sh', '-c', 'while [ ! -f keep-running ]; do sleep 0.02; done; printf resumed'],
           timeoutMs: 5_000,
         } as ControlPlaneWrapperFrame)
       ).toBe(true);
+      expect(runtime.inventory()).toEqual([{ processId: 'p-runtime', status: 'running' }]);
+      runtime.handle({
+        type: 'sandbox.file.write.begin',
+        requestId: 'upload-1',
+        path: 'partial.txt',
+        size: 10,
+      });
+      expect(frames.at(-1)).toMatchObject({ requestId: 'upload-1', ok: true });
+      runtime.handle({
+        type: 'sandbox.file.write.chunk',
+        requestId: 'upload-1',
+        seq: 0,
+        data: Buffer.from('partial').toString('base64'),
+      });
+      expect(await fs.readdir(workspace)).toEqual([expect.stringMatching(/^\.kilo-upload-/)]);
+
+      runtime.disconnected();
+      expect(runtime.inventory()).toEqual([{ processId: 'p-runtime', status: 'running' }]);
+      expect(await fs.readdir(workspace)).toEqual([]);
+      runtime.handle({ type: 'sandbox.file.write.end', requestId: 'upload-1' });
+      expect(frames.at(-1)).toMatchObject({ requestId: 'upload-1', ok: false });
+      await fs.writeFile(path.join(workspace, 'keep-running'), '');
       await waitFor(() => frames.some(frame => frame.type === 'sandbox.process.exit'));
+      runtime.disconnected();
       expect(runtime.inventory()).toEqual([]);
 
       const exits = frames.filter(frame => frame.type === 'sandbox.process.exit').length;
@@ -194,7 +232,6 @@ describe('sandbox runtime file and change redaction', () => {
         outcome: 'blank' as const,
         setupExecuted: false,
         commandFailures: 0,
-        home: path.join(root, 'wrapper-home'),
       }),
     } as unknown as PreparationManager;
     const runtime = createSandboxRuntime({
@@ -240,4 +277,238 @@ describe('sandbox runtime file and change redaction', () => {
       await runtime.shutdown();
     }
   });
+});
+
+function gitFixture(directory: string, ...args: string[]) {
+  const output = Bun.spawnSync({
+    cmd: ['git', '-C', directory, ...args],
+    env: { PATH: process.env.PATH, HOME: root, GIT_CONFIG_NOSYSTEM: '1' },
+    stdout: 'pipe',
+    stderr: 'pipe',
+  });
+  if (output.exitCode !== 0) throw new Error(output.stderr.toString());
+}
+
+async function initRepository(directory: string) {
+  await fs.mkdir(directory, { recursive: true });
+  gitFixture(directory, 'init', '-b', 'main');
+  await fs.writeFile(path.join(directory, 'tracked.txt'), 'one\n');
+  gitFixture(directory, 'add', 'tracked.txt');
+  gitFixture(
+    directory,
+    '-c',
+    'user.email=fixture@example.com',
+    '-c',
+    'user.name=Fixture',
+    'commit',
+    '-m',
+    'fixture'
+  );
+}
+
+describe('sandbox changes', () => {
+  it('returns workspace-relative diffs and counts changes in all prepared roots within one cap', async () => {
+    const frames: ControlPlaneWrapperFrame[] = [];
+    const preparation = {
+      prepareSandbox: async () => ({ outcome: 'cloned', setupExecuted: false, commandFailures: 0 }),
+    } as unknown as PreparationManager;
+    const maxDiffBytes = 240;
+    const runtime = createSandboxRuntime({
+      preparation: { current: preparation },
+      workload: {
+        uid: process.getuid?.() ?? 0,
+        gid: process.getgid?.() ?? 0,
+        user: 'test-workload',
+        home: root,
+      },
+      allowUnseparatedIdentityForTest: true,
+      maxDiffBytes,
+      send: frame => frames.push(frame),
+    });
+    const roots = ['first', 'nested/second'].map(relative => ({
+      directory: path.join(workspace, relative),
+      repoFullName: 'o/r',
+      branch: 'main',
+      git: { url: 'https://example.com/o/r.git', platform: 'github' as const },
+    }));
+    try {
+      for (const repo of roots) {
+        await initRepository(repo.directory);
+        await fs.writeFile(path.join(repo.directory, 'tracked.txt'), 'two\n');
+        await fs.writeFile(path.join(repo.directory, 'untracked.txt'), 'untracked\n');
+      }
+      runtime.handle({ type: 'sandbox.prepare', requestId: 'blank', spec: spec() });
+      await waitFor(() => frames.length === 1);
+      runtime.handle({ type: 'sandbox.changes', requestId: 'changes-blank' });
+      await waitFor(() => frames.length === 2);
+      expect(frames.at(-1)).toMatchObject({ requestId: 'changes-blank', ok: false });
+      runtime.handle({
+        type: 'sandbox.prepare',
+        requestId: 'prepare-nested',
+        spec: { ...spec(), mode: 'environment', roots },
+      });
+      await waitFor(() => frames.length === 3);
+      runtime.handle({ type: 'sandbox.changes', requestId: 'changes-nested' });
+      await waitFor(() => frames.length === 4);
+      const reply = frames.at(-1);
+      if (reply?.type !== 'sandbox.result' || !reply.ok) throw new Error('expected a diff result');
+      expect(reply.result).toMatchObject({ files: 4, truncated: true });
+      const { diff } = reply.result as { diff: string };
+      expect(diff).toContain('diff --git a/first/tracked.txt b/first/tracked.txt');
+      expect(diff).toContain('diff --git a/nested/second/tracked.txt b/nested/second/tracked.txt');
+      expect(Buffer.byteLength(diff)).toBe(maxDiffBytes);
+    } finally {
+      await runtime.shutdown();
+    }
+  });
+});
+
+describe('sandbox Linux preparation isolation', () => {
+  it.skipIf(process.platform !== 'linux' || process.getuid?.() !== 0)(
+    'clones privately before setup and start run as the workload user, then restores its stamps',
+    async () => {
+      await fs.chmod(root, 0o755);
+      const origin = path.join(root, 'origin');
+      await initRepository(origin);
+      const checkout = path.join(workspace, 'nested', 'checkout');
+      const homeRoots = { directory: path.join(root, 'private-homes'), legacy: root };
+      const privateHome = directoryHome(workspace, homeRoots.directory);
+      const privateState = path.join(privateHome, 'private-state');
+      const privateGit = gitCredentialRecordPath(privateHome);
+      await fs.mkdir(privateHome, { recursive: true, mode: 0o755 });
+      await fs.writeFile(privateState, 'private fixture');
+      const workload = {
+        uid: 10001,
+        gid: 10001,
+        user: 'fixture-workload',
+        home: path.join(root, 'workload'),
+      };
+      const frames: ControlPlaneWrapperFrame[] = [];
+      const makeManager = (allocationId: string) =>
+        createPreparationManager({
+          allocationId,
+          homeRoots,
+          sandboxWorkload: workload,
+          spawnSetup: createSetupSpawn({ enabled: false }),
+          inheritedEnv: { PATH: process.env.PATH, WRAPPER_PRIVATE_ENV: 'private fixture' },
+          timers: CONTROL_PLANE_TIMERS,
+          emit: () => undefined,
+          runtimes: {
+            ensure: async () => {
+              throw new Error('sandbox.prepare must not start a chat');
+            },
+            installCredentials: async () => undefined,
+            isUnavailable: () => false,
+            getLiveClient: () => undefined,
+            remove: () => undefined,
+            release: () => undefined,
+          },
+        });
+      const preparation = { current: makeManager('initial') };
+      const runtime = createSandboxRuntime({
+        preparation,
+        workload,
+        send: frame => frames.push(frame),
+      });
+      const checkIdentity = [
+        'test "$(id -u)" = 10001',
+        'test "$(id -g)" = 10001',
+        'test "$HOME" = "$FIXTURE_WORKLOAD_HOME"',
+        'test -z "${WRAPPER_PRIVATE_ENV+x}"',
+        'test ! -r "$FIXTURE_PRIVATE_STATE"',
+        'test ! -r "$FIXTURE_GIT_RECORD"',
+      ].join(' && ');
+      const prepareSpec: SandboxPrepareSpec = {
+        ...spec(),
+        mode: 'environment',
+        git: { url: 'https://example.com/o/r.git', platform: 'github' },
+        roots: [
+          {
+            directory: checkout,
+            repoFullName: 'o/r',
+            branch: 'main',
+            git: { url: new URL(`file://${origin}`).href, platform: 'github' },
+          },
+        ],
+        env: {
+          FIXTURE_WORKLOAD_HOME: workload.home,
+          FIXTURE_PRIVATE_STATE: privateState,
+          FIXTURE_GIT_RECORD: privateGit,
+        },
+        setupCommands: [checkIdentity + ' && printf setup > nested/checkout/setup-output'],
+        startCommands: [checkIdentity + ' && printf start > nested/checkout/start-output'],
+      };
+      const credentials = {
+        sessionId: prepareSpec.sessionId,
+        git: { token: 'fixture-git-credential' },
+      };
+      try {
+        runtime.handle({
+          type: 'sandbox.prepare',
+          requestId: 'prepare-linux',
+          spec: prepareSpec,
+          credentials,
+        });
+        await waitFor(() => frames.some(frame => frame.type === 'sandbox.result'));
+        expect(frames.at(-1)).toMatchObject({
+          requestId: 'prepare-linux',
+          ok: true,
+          result: { outcome: 'cloned', setupExecuted: true, commandFailures: 0 },
+        });
+        for (const phase of ['setup', 'start']) {
+          const output = path.join(checkout, `${phase}-output`);
+          expect(await fs.readFile(output, 'utf8')).toBe(phase);
+          expect(await fs.stat(output)).toMatchObject({ uid: 10001, gid: 10001 });
+        }
+        expect((await fs.stat(privateHome)).mode & 0o777).toBe(0o700);
+        expect((await fs.stat(privateGit)).uid).toBe(0);
+        expect(await readWorkspaceStamp(checkout)).toMatchObject({
+          allocationId: 'initial',
+          commit: expect.stringMatching(/^[a-f0-9]{40}$/),
+        });
+
+        runtime.handle({ type: 'sandbox.changes', requestId: 'changes-linux' });
+        await waitFor(() => frames.length === 2);
+        expect(frames.at(-1)).toMatchObject({
+          requestId: 'changes-linux',
+          ok: true,
+          result: { files: 2 },
+        });
+
+        preparation.current = makeManager('restored');
+        runtime.handle({
+          type: 'sandbox.prepare',
+          requestId: 'restore-linux',
+          credentials,
+          spec: {
+            ...prepareSpec,
+            workspaceSnapshot: {
+              sourceAllocationId: 'initial',
+              workspaceId: prepareSpec.workspaceId,
+              directory: workspace,
+            },
+          },
+        });
+        await waitFor(() => frames.length === 3);
+        expect(frames.at(-1)).toMatchObject({
+          requestId: 'restore-linux',
+          ok: true,
+          result: { outcome: 'adopted', setupExecuted: false, commandFailures: 0 },
+        });
+        expect(await readWorkspaceStamp(checkout)).toMatchObject({ allocationId: 'restored' });
+
+        await fs.rename(privateHome, `${privateHome}.saved`);
+        await fs.symlink(root, privateHome);
+        runtime.handle({ type: 'sandbox.prepare', requestId: 'cannot-isolate', spec: prepareSpec });
+        await waitFor(() => frames.length === 4);
+        expect(frames.at(-1)).toMatchObject({
+          requestId: 'cannot-isolate',
+          ok: false,
+          error: { code: 'sandbox_exec_isolation_unavailable', retryable: false },
+        });
+      } finally {
+        await runtime.shutdown();
+      }
+    }
+  );
 });

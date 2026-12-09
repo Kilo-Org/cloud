@@ -1633,6 +1633,51 @@ describe('sandbox v1 process and prepare fencing', () => {
     await expect(retried).resolves.toMatchObject({ ok: true, replayed: false });
   });
 
+  it('keeps an uncertain start and confirms it through reconnect inventory', async () => {
+    const { stub, provider } = await adoptedStub();
+    const { wrapper, allocationId } = await prepareToReady(stub, provider);
+    const input = {
+      processId: 'p-lost-start-ack',
+      argv: ['sleep', '30'],
+      timeoutMs: 60_000,
+      idempotencyKey: 'key-lost-start-ack',
+      requestSha256: 'sha-lost-start-ack',
+    };
+    const start = stub.startWorkspaceProcess(input);
+    expect(await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit'])).toMatchObject({
+      type: 'sandbox.process.start',
+      processId: input.processId,
+    });
+
+    const unavailable = { ok: false, error: { code: 'unavailable' } };
+    await expect(stub.startWorkspaceProcess(input)).resolves.toMatchObject(unavailable);
+    wrapper.close();
+    await expect(start).resolves.toMatchObject(unavailable);
+    await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('disconnected'));
+    await expect(stub.startWorkspaceProcess(input)).resolves.toMatchObject(unavailable);
+    expect(await stub.getWorkspaceProcesses()).toMatchObject([
+      { pid: input.processId, status: 'starting', idempotencyKey: input.idempotencyKey },
+    ]);
+
+    const { wrapper: resumed } = await connect(provider);
+    await resumed.hello({
+      wrapperId: 'wr_reconnected',
+      allocationId,
+      sandboxV1: true,
+      processes: [{ processId: input.processId, status: 'running' }],
+    });
+    await waitFor(async () =>
+      expect(await stub.getWorkspaceProcesses()).toMatchObject([
+        { pid: input.processId, status: 'running', idempotencyKey: input.idempotencyKey },
+      ])
+    );
+    await expect(
+      stub.startWorkspaceProcess({ ...input, processId: 'p-same-key' })
+    ).resolves.toEqual({ ok: true, processId: input.processId, replayed: true });
+    expect(await resumed.nextSkipping(['heartbeat_ack', 'sandbox.process.credit'], 75)).toBeNull();
+    resumed.close();
+  });
+
   it('returns the wrapper terminal result for exec', async () => {
     const { stub, provider } = await adoptedStub();
     const { wrapper } = await prepareToReady(stub, provider);

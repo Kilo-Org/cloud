@@ -1,19 +1,14 @@
+import path from 'node:path';
 import type {
   ControlPlaneSandboxResultFrame,
   ControlPlaneWrapperFrame,
   SandboxProcessInventoryEntry,
   SandboxPrepareSpec,
 } from '../../../src/shared/control-plane-protocol.js';
-import type { PreparationManager } from './prepare.js';
+import { SandboxPrepareError, type PreparationManager } from './prepare.js';
 import { SandboxExec } from './sandbox-exec.js';
 import { SandboxFiles, pinWorkspaceDirectory } from './sandbox-files.js';
-import {
-  ensureWorkloadHome,
-  handOverWorkspace,
-  protectWrapperState,
-  separatesFromWrapper,
-  type WorkloadIdentity,
-} from './workload-identity.js';
+import { separatesFromWrapper, type WorkloadIdentity } from './workload-identity.js';
 
 export type SandboxRuntime = {
   /** Handles one `sandbox.*` frame; false when the frame belongs elsewhere. */
@@ -22,6 +17,8 @@ export type SandboxRuntime = {
   inventory(): SandboxProcessInventoryEntry[];
   /** Re-sends retained terminal results after a handshake (idempotent). */
   resume(): void;
+  /** Aborts uploads whose connection can no longer complete them. */
+  disconnected(): void;
   /** True while a process can still write to the workspace. */
   busy(): boolean;
   shutdown(): Promise<void>;
@@ -64,7 +61,7 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
   let directory: string | null = null;
   let exec: SandboxExec | null = null;
   let files: SandboxFiles | null = null;
-  let ready = false;
+  let prepared: { directory: string; roots: readonly string[] } | null = null;
   let preparing: Promise<ControlPlaneSandboxResultFrame> | null = null;
 
   function ensure(directoryValue: string): { exec: SandboxExec; files: SandboxFiles } {
@@ -124,7 +121,7 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
     if (
       workload === null ||
       (!options.allowUnseparatedIdentityForTest &&
-        (!separatesFromWrapper(workload) || process.getuid?.() !== 0))
+        (!separatesFromWrapper(workload) || workload.gid === 0 || process.getuid?.() !== 0))
     ) {
       return result('', false, {
         code: 'sandbox_exec_isolation_unavailable',
@@ -132,19 +129,27 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
         retryable: false,
       });
     }
-    const outcome = await manager.prepareSandbox(spec, credentials);
+    let outcome: Awaited<ReturnType<PreparationManager['prepareSandbox']>>;
     try {
-      ensureWorkloadHome(workload);
-      await handOverWorkspace(workload, spec.directory);
-      await protectWrapperState([outcome.home]);
+      outcome = await manager.prepareSandbox(spec, credentials);
     } catch (error) {
-      options.log?.('sandbox_workload_handover_failed');
+      if (
+        error instanceof SandboxPrepareError &&
+        error.reason === 'sandbox_exec_isolation_unavailable'
+      )
+        return result('', false, {
+          code: error.reason,
+          message: 'Workload isolation is unavailable',
+          retryable: false,
+        });
       throw error;
     }
     ensure(spec.directory);
-    ready = true;
+    prepared = {
+      directory: spec.directory,
+      roots: spec.roots?.map(root => root.directory) ?? (spec.git ? [spec.directory] : []),
+    };
     options.log?.(`sandbox_prepare_finished:${outcome.outcome}`);
-    // `home` is wrapper-private; the wire result carries only the public fields.
     return result('', true, {
       outcome: outcome.outcome,
       setupExecuted: outcome.setupExecuted,
@@ -166,7 +171,7 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
             );
             return true;
           }
-          ready = false;
+          prepared = null;
           files?.abortAll();
           preparing = prepare(frame.spec, frame.credentials).finally(() => {
             preparing = null;
@@ -185,8 +190,7 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
           return true;
         }
         case 'sandbox.changes': {
-          const root = ready ? directory : null;
-          if (root === null) {
+          if (prepared === null) {
             options.send(
               result(frame.requestId, false, {
                 code: 'not_ready',
@@ -197,7 +201,8 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
             return true;
           }
           void workspaceChanges(
-            root,
+            prepared.directory,
+            prepared.roots,
             options.maxDiffBytes ?? MAX_DIFF_BYTES,
             options.workload
           ).then(
@@ -214,7 +219,8 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
           return true;
         }
         case 'sandbox.process.start': {
-          const runtime = ready && exec !== null && files !== null ? { exec, files } : null;
+          const runtime =
+            prepared !== null && exec !== null && files !== null ? { exec, files } : null;
           if (runtime === null) {
             options.send(
               result(frame.requestId, false, {
@@ -268,7 +274,8 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
           return true;
         }
         case 'sandbox.file.op': {
-          const runtime = ready && exec !== null && files !== null ? { exec, files } : null;
+          const runtime =
+            prepared !== null && exec !== null && files !== null ? { exec, files } : null;
           if (runtime === null) {
             options.send(
               result(frame.requestId, false, {
@@ -299,7 +306,8 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
           return true;
         }
         case 'sandbox.file.write.begin': {
-          const runtime = ready && exec !== null && files !== null ? { exec, files } : null;
+          const runtime =
+            prepared !== null && exec !== null && files !== null ? { exec, files } : null;
           if (runtime === null) {
             options.send(
               result(frame.requestId, false, {
@@ -315,14 +323,15 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
         }
         case 'sandbox.file.write.chunk': {
           try {
-            if (ready) files?.writeChunk(frame);
+            if (prepared !== null) files?.writeChunk(frame);
           } catch {
             options.log?.('sandbox_file_chunk_rejected');
           }
           return true;
         }
         case 'sandbox.file.write.end': {
-          const runtime = ready && exec !== null && files !== null ? { exec, files } : null;
+          const runtime =
+            prepared !== null && exec !== null && files !== null ? { exec, files } : null;
           if (runtime === null) return true;
           options.send(runtime.files.endWrite(frame));
           return true;
@@ -353,11 +362,12 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
         });
       }
     },
+    disconnected: () => files?.abortAll(),
     busy: () => preparing !== null || (exec?.liveProcesses ?? 0) > 0,
     async shutdown() {
-      ready = false;
+      prepared = null;
       await preparing?.catch(() => undefined);
-      ready = false;
+      prepared = null;
       await exec?.abortAll();
       exec = null;
       files?.abortAll();
@@ -372,57 +382,76 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
  * the file count includes untracked files, which `git diff` never shows.
  */
 async function workspaceChanges(
-  root: string,
+  directory: string,
+  roots: readonly string[],
   maxBytes: number,
   workload: WorkloadIdentity | null
 ): Promise<{ diff: string; files: number; truncated: boolean }> {
-  // The workspace belongs to the workload after prepare; Git runs under that
-  // identity with its own HOME and no wrapper environment, so a trusted
-  // checkout's repository configuration never enters a privileged command.
   if (workload === null) throw new Error('Workload isolation is unavailable');
+  if (roots.length === 0) throw new Error('The workspace has no repositories');
   const env = {
     PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
     HOME: workload.home,
     GIT_CONFIG_NOSYSTEM: '1',
   };
   const identity = { uid: workload.uid, gid: workload.gid };
-  const diff = Bun.spawn({
-    cmd: ['git', '-C', root, 'diff', '--no-color', '--no-ext-diff', '--no-textconv'],
-    env,
-    ...identity,
-    stdout: 'pipe',
-    stderr: 'ignore',
-  });
-  const status = Bun.spawn({
-    cmd: [
-      'git',
-      '-C',
-      root,
-      'status',
-      '--porcelain',
-      '-z',
-      '--no-renames',
-      '--untracked-files=all',
-    ],
-    env,
-    ...identity,
-    stdout: 'pipe',
-    stderr: 'ignore',
-  });
-  const [output, files] = await Promise.all([
-    readBoundedDiff(diff.stdout, maxBytes),
-    countStatusEntries(status.stdout),
-    diff.exited,
-    status.exited,
-  ]);
-  if (diff.exitCode !== 0 || status.exitCode !== 0) throw new Error('git changes failed');
-  return { ...output, files };
+  const diffs: string[] = [];
+  let files = 0;
+  let remaining = maxBytes;
+  let truncated = false;
+  for (const root of roots) {
+    const relative = path.relative(directory, root);
+    const pin = pinWorkspaceDirectory(directory, relative);
+    if (pin === null) throw new Error('The repository directory could not be opened');
+    try {
+      const prefix = relative === '' ? '' : `${relative}/`;
+      const spawn = (args: string[]) =>
+        Bun.spawn({
+          cmd: ['git', ...args],
+          cwd: pin.cwd,
+          env,
+          ...identity,
+          stdout: 'pipe',
+          stderr: 'ignore',
+        });
+      const diff = spawn([
+        'diff',
+        '--no-color',
+        '--no-ext-diff',
+        '--no-textconv',
+        '--no-renames',
+        `--src-prefix=a/${prefix}`,
+        `--dst-prefix=b/${prefix}`,
+      ]);
+      const status = spawn([
+        'status',
+        '--porcelain',
+        '-z',
+        '--no-renames',
+        '--untracked-files=all',
+      ]);
+      const [output, count] = await Promise.all([
+        readBoundedDiff(diff.stdout, remaining),
+        countStatusEntries(status.stdout),
+        diff.exited,
+        status.exited,
+      ]);
+      if (diff.exitCode !== 0 || status.exitCode !== 0) throw new Error('git changes failed');
+      remaining -= output.bytes;
+      diffs.push(output.diff);
+      files += count;
+      truncated ||= output.truncated;
+    } finally {
+      pin.close();
+    }
+  }
+  return { diff: diffs.join(''), files, truncated };
 }
 
 async function readBoundedDiff(
   stream: ReadableStream<Uint8Array>,
   maxBytes: number
-): Promise<{ diff: string; truncated: boolean }> {
+): Promise<{ diff: string; bytes: number; truncated: boolean }> {
   const decoder = new TextDecoder();
   let remaining = maxBytes;
   let text = '';
@@ -436,6 +465,7 @@ async function readBoundedDiff(
   if (!truncated) text += decoder.decode();
   return {
     diff: text,
+    bytes: maxBytes - remaining,
     truncated,
   };
 }

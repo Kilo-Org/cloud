@@ -820,6 +820,7 @@ function createHarness(
     homeRoot?: string;
     allocationId?: string;
     realWorkspaceStamps?: boolean;
+    sandboxWorkload?: PrepareDeps['sandboxWorkload'];
     beforeInstall?: () => Promise<void>;
     recoverWorktree?: typeof restoreWorktreeRecovery;
     beforeWorkspace?: () => Promise<void>;
@@ -1017,6 +1018,7 @@ function createHarness(
     runtimes,
     runSkillInstall: options.runSkillInstall,
     spawnSetup: options.spawnSetup,
+    sandboxWorkload: options.sandboxWorkload,
     inheritedEnv: options.inheritedEnv ?? {},
     homeRoots: homeRootsFor(options.homeRoot ?? '/tmp/prepare-test-homes'),
     allocationId: options.allocationId ?? 'alloc-current',
@@ -1039,7 +1041,9 @@ function createHarness(
       stamp = value;
     },
     mkdir: async () => undefined,
-    ...(options.realWorkspaceStamps ? { readStamp: undefined, writeStamp: undefined } : {}),
+    ...(options.realWorkspaceStamps
+      ? { mkdir: undefined, readStamp: undefined, writeStamp: undefined }
+      : {}),
     configureGitAuthor: async (_directory, _runGit, author) => {
       authorCalls.push(author);
     },
@@ -5859,13 +5863,22 @@ describe('release cleanup with no live runtime client', () => {
 });
 
 describe('workspace-first preparation reuse', () => {
+  function testWorkload(root: string) {
+    return {
+      uid: process.getuid?.() ?? 0,
+      gid: process.getgid?.() ?? 0,
+      user: 'test-workload',
+      home: path.join(root, 'workload-home'),
+    };
+  }
+
   it.each(['unstamped after failure', 'stamped after a lost reply'] as const)(
     'prepares the same retained root when it is %s',
     async mode => {
       const root = await fs.mkdtemp(path.join(os.tmpdir(), 'prepare-retained-root-'));
       const directory = path.join(root, 'workspace');
       const file = path.join(directory, 'workspace-output');
-      const stampTemp = `${workspaceStampPath(directory, false)}.tmp`;
+      const stampPath = workspaceStampPath(directory, false);
       const workspaceId = 'worktree_11111111-1111-4111-8111-111111111111' as const;
       const spec: SandboxPrepareSpec = {
         workspaceId,
@@ -5884,6 +5897,7 @@ describe('workspace-first preparation reuse', () => {
           homeRoot: root,
           allocationId: 'alloc-initial',
           realWorkspaceStamps: true,
+          sandboxWorkload: testWorkload(root),
           runSetup: async () => {
             await fs.writeFile(file, 'workspace data');
             return result(0);
@@ -5892,10 +5906,10 @@ describe('workspace-first preparation reuse', () => {
         const unstamped = mode === 'unstamped after failure';
         if (unstamped) {
           // Simulate a prepare failure during the atomic stamp write.
-          await fs.mkdir(stampTemp);
+          await fs.mkdir(stampPath);
           const failed = await first.manager.prepareSandbox(spec, undefined).catch(error => error);
           expect(failed).toBeInstanceOf(SandboxPrepareError);
-          await fs.rmdir(stampTemp);
+          await fs.rmdir(stampPath);
           expect(await readWorkspaceStamp(directory)).toBeNull();
         } else {
           // The prepare handler finished but the control plane lost its reply.
@@ -5909,6 +5923,7 @@ describe('workspace-first preparation reuse', () => {
           homeRoot: root,
           allocationId: 'alloc-wake',
           realWorkspaceStamps: true,
+          sandboxWorkload: testWorkload(root),
         });
         const provenance = { sourceAllocationId: 'alloc-initial', workspaceId, directory };
         const rejected = await resumed.manager
@@ -5944,33 +5959,43 @@ describe('workspace-first preparation reuse', () => {
   );
 
   it('prepares a blank workspace and skips duplicate setup for the first chat', async () => {
-    const harness = createHarness(FAST_TIMERS);
-    const workspaceId = 'worktree_11111111-1111-4111-8111-111111111111';
-    const sessionId = `workspace_${workspaceId.slice('worktree_'.length)}` as `workspace_${string}`;
-    const directory = '/tmp/workspace-first-reuse';
-    const prepared = await harness.manager.prepareSandbox({
-      workspaceId,
-      sessionId,
-      directory,
-      rootAlias: '/workspace',
-      mode: 'blank',
-      specRevision: 1,
-      attemptId: 'sandbox-attempt-1',
-      setupCommands: ['echo first-setup'],
-    });
-    expect(prepared.outcome).toBe('blank');
-    expect(prepared.setupExecuted).toBe(true);
-    expect(harness.setupCalls).toEqual(['echo first-setup']);
-
-    await harness.manager.prepare(
-      routeSpec({
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'prepare-first-chat-'));
+    try {
+      const harness = createHarness(FAST_TIMERS, {
+        homeRoot: root,
+        realWorkspaceStamps: true,
+        sandboxWorkload: testWorkload(root),
+      });
+      const workspaceId = 'worktree_11111111-1111-4111-8111-111111111111';
+      const sessionId =
+        `workspace_${workspaceId.slice('worktree_'.length)}` as `workspace_${string}`;
+      const directory = path.join(root, 'workspace');
+      const prepared = await harness.manager.prepareSandbox({
+        workspaceId,
         sessionId,
         directory,
+        rootAlias: '/workspace',
+        mode: 'blank',
+        specRevision: 1,
+        attemptId: 'sandbox-attempt-1',
         setupCommands: ['echo first-setup'],
-      })
-    );
-    // The workspace stamp proves this allocation already ran setup, so the
-    // first chat prepare reuses it instead of running the command again.
-    expect(harness.setupCalls).toEqual(['echo first-setup']);
+      });
+      expect(prepared.outcome).toBe('blank');
+      expect(prepared.setupExecuted).toBe(true);
+      expect(harness.setupCalls).toEqual(['echo first-setup']);
+
+      await harness.manager.prepare(
+        routeSpec({
+          sessionId,
+          directory,
+          setupCommands: ['echo first-setup'],
+        })
+      );
+      // The workspace stamp proves this allocation already ran setup, so the
+      // first chat prepare reuses it instead of running the command again.
+      expect(harness.setupCalls).toEqual(['echo first-setup']);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
   });
 });

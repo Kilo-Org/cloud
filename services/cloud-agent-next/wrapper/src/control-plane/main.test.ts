@@ -187,7 +187,6 @@ describe('workspace session attachment', () => {
         outcome: 'blank',
         setupExecuted: false,
         commandFailures: 0,
-        home: '/tmp/test-home',
       }),
     };
     const dispatch = createControlPlaneFrameDispatcher({

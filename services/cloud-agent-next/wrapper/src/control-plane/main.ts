@@ -700,6 +700,7 @@ async function main(
       diagnostics.onDiagnostic('wrapper.lifecycle', { phase: 'ready', ok: true });
     },
     onDisconnected: reason => {
+      sandboxRef.current?.disconnected();
       wakeups.disconnected();
       historyRequestsRef.current?.disconnected();
       transferGrantsRef.current?.disconnected();

@@ -1424,6 +1424,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       socket: WebSocket;
       resolve: (result: ControlPlaneControlResult) => void;
       timer: ReturnType<typeof setTimeout>;
+      onWrapperReply?: () => void;
     }
   >();
   /** Bound on one wrapper reply; overridable in tests to exercise the timeout. */
@@ -3025,7 +3026,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
     frame: Extract<ControlPlaneWrapperFrame, { requestId: string }>,
     timeoutMs: number = this.controlRequestTimeoutMs,
     timeoutFailure?: ControlPlaneControlResult,
-    validateDispatch?: (state: AllocationState, socket: WebSocket) => string | undefined
+    validateDispatch?: (state: AllocationState, socket: WebSocket) => string | undefined,
+    onWrapperReply?: () => void
   ): Promise<ControlRequestHandoff> {
     const state = await this.readAllocation();
     const socket = this.boundWrapperSocket(state);
@@ -3065,7 +3067,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
       frame.requestId,
       socket,
       timeoutMs,
-      timeoutFailure
+      timeoutFailure,
+      onWrapperReply
     );
     if (!this.trySendFrame(socket, frame)) {
       this.settlePendingControlRequest(
@@ -3081,14 +3084,15 @@ export class SandboxControlV2 extends DurableObject<Env> {
     requestId: string,
     socket: WebSocket,
     timeoutMs: number = this.controlRequestTimeoutMs,
-    timeoutFailure = controlRequestFailure('not_ready', WRAPPER_REQUEST_TIMED_OUT, true)
+    timeoutFailure = controlRequestFailure('not_ready', WRAPPER_REQUEST_TIMED_OUT, true),
+    onWrapperReply?: () => void
   ): Promise<ControlPlaneControlResult> {
     return new Promise<ControlPlaneControlResult>(resolve => {
       const timer = setTimeout(() => {
         this.pendingControlRequests.delete(requestId);
         resolve(timeoutFailure);
       }, timeoutMs);
-      this.pendingControlRequests.set(requestId, { socket, resolve, timer });
+      this.pendingControlRequests.set(requestId, { socket, resolve, timer, onWrapperReply });
     });
   }
 
@@ -3131,7 +3135,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
       return;
     }
     const frame = result.data;
-    if (this.pendingControlRequests.get(frame.requestId)?.socket !== ws) return;
+    const pending = this.pendingControlRequests.get(frame.requestId);
+    if (pending?.socket !== ws) return;
+    pending.onWrapperReply?.();
     this.settlePendingControlRequest(
       frame.requestId,
       frame.ok ? { ok: true, result: frame.result } : { ok: false, error: frame.error }
@@ -9513,7 +9519,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
       ...(frame.sandboxV1 ? { sandboxV1: true } : {}),
     });
     if (frame.processes !== undefined) {
-      const reconciliation = reconcileSandboxProcesses(this.db, frame.processes);
+      const reconciliation = reconcileSandboxProcesses(
+        this.db,
+        frame.processes,
+        Date.now(),
+        frame.allocationId
+      );
       if (
         reconciliation.adopted.length > 0 ||
         reconciliation.lost.length > 0 ||
@@ -9675,7 +9686,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
       const at = Date.now();
       this.reconcileWorkspaceProcessSignals(state);
       if (frame.processes !== undefined) {
-        const reconciliation = reconcileSandboxProcesses(this.db, frame.processes);
+        const reconciliation = reconcileSandboxProcesses(
+          this.db,
+          frame.processes,
+          at,
+          attachment.allocationId
+        );
         if (reconciliation.adopted.length > 0 || reconciliation.lost.length > 0)
           logControlDiagnostic('sandbox_v1_inventory_reconciled', {
             sandboxId: this.sandboxId,
@@ -9748,6 +9764,21 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const ctx = this.routeContext(currentState);
     switch (frame.type) {
       case 'sandbox.result': {
+        // The process ID also correlates a start acknowledgement that arrives
+        // after the waiting RPC is gone. Only the current allocation can confirm it.
+        if (
+          current &&
+          frame.ok &&
+          currentState.allocationId !== null &&
+          typeof frame.result === 'object' &&
+          frame.result !== null &&
+          'processId' in frame.result &&
+          frame.result.processId === frame.requestId &&
+          readSandboxProcess(this.db, frame.requestId)?.allocationGeneration ===
+            currentState.allocationId
+        ) {
+          markSandboxProcessRunning(this.db, frame.requestId, currentState.allocationId);
+        }
         if (
           current &&
           frame.ok &&
@@ -10968,46 +10999,53 @@ export class SandboxControlV2 extends DurableObject<Env> {
    */
   private async requestSandbox(
     frame: ControlPlaneSandboxRequestFrame,
-    timeoutMs: number = CONTROL_PLANE_REQUEST_TIMEOUT_MS
+    timeoutMs: number = CONTROL_PLANE_REQUEST_TIMEOUT_MS,
+    onWrapperReply?: () => void
   ): Promise<ControlPlaneControlResult> {
     await this.initialized;
     const expected = await this.readAllocation();
     const generation = this.workspaceSpec()?.allocationGeneration;
     const handoff = await this.enqueue(() =>
-      this.beginWrapperControlRequest(frame, timeoutMs, undefined, (state, socket) => {
-        const workspace = this.workspaceSpec();
-        if (workspace?.desiredState === 'deleted') return 'workspace_deleted';
-        if (
-          this.requiresSandboxV1() &&
-          (workspace?.desiredState !== 'ready' || workspace.allocationGeneration !== generation)
-        )
-          return 'workspace_not_ready';
-        if (
-          state.allocationId !== expected.allocationId ||
-          state.connectionId !== expected.connectionId
-        )
-          return 'connection_changed';
-        if (this.workspaceStopFlight !== null) return 'workspace_stopping';
-        if (frame.type === 'sandbox.process.start') {
-          const record = readSandboxProcess(this.db, frame.processId);
-          if (record?.status !== 'starting' || record.allocationGeneration !== state.allocationId)
-            return 'allocation_changed';
-          this.fenceWorkspaceSnapshot('process_start');
-        }
-        if (
-          frame.type === 'sandbox.file.write.begin' ||
-          frame.type === 'sandbox.file.write.end' ||
-          (frame.type === 'sandbox.file.op' && frame.op !== 'read' && frame.op !== 'list')
-        )
-          this.fenceWorkspaceSnapshot('file_mutation');
-        if (
-          frame.type === 'sandbox.file.write.end' &&
-          this.workspaceUploads.get(frame.requestId) !== socket
-        )
-          return 'connection_changed';
-        if (frame.type === 'sandbox.file.write.begin')
-          this.workspaceUploads.set(frame.requestId, socket);
-      })
+      this.beginWrapperControlRequest(
+        frame,
+        timeoutMs,
+        undefined,
+        (state, socket) => {
+          const workspace = this.workspaceSpec();
+          if (workspace?.desiredState === 'deleted') return 'workspace_deleted';
+          if (
+            this.requiresSandboxV1() &&
+            (workspace?.desiredState !== 'ready' || workspace.allocationGeneration !== generation)
+          )
+            return 'workspace_not_ready';
+          if (
+            state.allocationId !== expected.allocationId ||
+            state.connectionId !== expected.connectionId
+          )
+            return 'connection_changed';
+          if (this.workspaceStopFlight !== null) return 'workspace_stopping';
+          if (frame.type === 'sandbox.process.start') {
+            const record = readSandboxProcess(this.db, frame.processId);
+            if (record?.status !== 'starting' || record.allocationGeneration !== state.allocationId)
+              return 'allocation_changed';
+            this.fenceWorkspaceSnapshot('process_start');
+          }
+          if (
+            frame.type === 'sandbox.file.write.begin' ||
+            frame.type === 'sandbox.file.write.end' ||
+            (frame.type === 'sandbox.file.op' && frame.op !== 'read' && frame.op !== 'list')
+          )
+            this.fenceWorkspaceSnapshot('file_mutation');
+          if (
+            frame.type === 'sandbox.file.write.end' &&
+            this.workspaceUploads.get(frame.requestId) !== socket
+          )
+            return 'connection_changed';
+          if (frame.type === 'sandbox.file.write.begin')
+            this.workspaceUploads.set(frame.requestId, socket);
+        },
+        onWrapperReply
+      )
     );
     if ('error' in handoff) {
       if (frame.type === 'sandbox.file.write.end' || frame.type === 'sandbox.file.write.begin')
@@ -12082,10 +12120,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
       const allocation = await this.readAllocation();
       const current = this.workspaceSpec();
       if (
-        current?.desiredState !== 'ready' ||
-        current.allocationGeneration !== workspace?.allocationGeneration ||
-        this.workspaceStopFlight !== null ||
-        allocation.kind !== 'connected'
+        existing === null &&
+        (current?.desiredState !== 'ready' ||
+          current.allocationGeneration !== workspace?.allocationGeneration ||
+          this.workspaceStopFlight !== null ||
+          allocation.kind !== 'connected')
       )
         return { kind: 'not_ready' as const };
       const result = recordSandboxProcessStart(this.db, {
@@ -12135,44 +12174,54 @@ export class SandboxControlV2 extends DurableObject<Env> {
         },
       };
     }
+    const unconfirmed = {
+      code: 'unavailable',
+      message: 'The wrapper has not confirmed the process start',
+      retryable: true,
+    };
     if (recorded.kind === 'replayed') {
       const previous = recorded.record;
-      if (
-        previous.status === 'lost' ||
-        (previous.status === 'starting' && previous.startedAt === null)
-      )
-        return {
-          ok: false,
-          error: {
-            code: 'unavailable',
-            message: 'The previous start did not complete; retry with a new request',
-            retryable: true,
-          },
-        };
+      if (previous.status === 'starting' || previous.status === 'lost')
+        return { ok: false, error: unconfirmed };
       return { ok: true, processId: previous.pid, replayed: true };
     }
     const grants = this.workspaceNetworkSecretAuthority()?.grants;
     const env =
       grants === undefined ? input.env : { ...input.env, ...networkSecretEnvironment(grants) };
-    const result = await this.requestSandbox({
-      type: 'sandbox.process.start',
-      requestId: crypto.randomUUID(),
-      processId: input.processId,
-      argv: input.argv,
-      ...(cwd === undefined ? {} : { cwd }),
-      ...(env === undefined ? {} : { env }),
-      ...(input.stdin === undefined ? {} : { stdin: input.stdin }),
-      timeoutMs: input.timeoutMs,
-      ...(input.detached === true ? { detached: true } : {}),
-    });
+    let wrapperReplied = false;
+    const result = await this.requestSandbox(
+      {
+        type: 'sandbox.process.start',
+        requestId: input.processId,
+        processId: input.processId,
+        argv: input.argv,
+        ...(cwd === undefined ? {} : { cwd }),
+        ...(env === undefined ? {} : { env }),
+        ...(input.stdin === undefined ? {} : { stdin: input.stdin }),
+        timeoutMs: input.timeoutMs,
+        ...(input.detached === true ? { detached: true } : {}),
+      },
+      undefined,
+      () => {
+        wrapperReplied = true;
+      }
+    );
     if (!result.ok) {
-      await this.enqueue(async () => deleteSandboxProcess(this.db, input.processId));
+      // A conflict means the wrapper already has this process ID.
+      const refused = wrapperReplied && result.error.code !== 'conflict';
+      if (refused) {
+        await this.enqueue(async () => deleteSandboxProcess(this.db, input.processId));
+      } else {
+        const status = readSandboxProcess(this.db, input.processId)?.status;
+        if (status === 'running' || status === 'exited')
+          return { ok: true, processId: input.processId, replayed: false };
+      }
       logControlDiagnostic(
         'sandbox_v1_process_start_failed',
         { sandboxId: this.sandboxId, processId: input.processId, code: result.error.code },
         'warn'
       );
-      return { ok: false, error: result.error };
+      return { ok: false, error: refused ? result.error : unconfirmed };
     }
     await this.enqueue(async () => markSandboxProcessRunning(this.db, input.processId));
     return { ok: true, processId: input.processId, replayed: false };

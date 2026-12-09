@@ -173,12 +173,24 @@ export function recordSandboxProcessStart(
 
 export function markSandboxProcessRunning(
   db: SandboxProcessDatabase,
-  pid: string
+  pid: string,
+  allocationId?: string
 ): SandboxProcessRecord | null {
   const record = readSandboxProcess(db, pid);
-  if (record === null || record.status !== 'starting') return record;
+  if (record === null) return null;
+  if (
+    record.status !== 'starting' &&
+    !(record.status === 'lost' && record.allocationGeneration === allocationId)
+  )
+    return record;
+  const now = Date.now();
   db.update(sandboxProcessesTable)
-    .set({ status: 'running', updated_at: Date.now() })
+    .set({
+      status: 'running',
+      started_at: record.startedAt ?? now,
+      ended_at: null,
+      updated_at: now,
+    })
     .where(eq(sandboxProcessesTable.pid, pid))
     .run();
   return readSandboxProcess(db, pid);
@@ -314,7 +326,8 @@ export type ProcessInventoryReconciliation = {
 export function reconcileSandboxProcesses(
   db: SandboxProcessDatabase,
   inventory: readonly SandboxProcessInventoryEntry[],
-  now: number = Date.now()
+  now: number = Date.now(),
+  allocationId?: string
 ): ProcessInventoryReconciliation {
   const known = new Map(listSandboxProcesses(db).map(record => [record.pid, record]));
   const reported = new Map(inventory.map(entry => [entry.processId, entry.status]));
@@ -322,13 +335,18 @@ export function reconcileSandboxProcesses(
   const lost: string[] = [];
   const exited: string[] = [];
   for (const [pid, record] of known) {
-    if (!isLiveSandboxProcess(record)) continue;
-    // A row is `starting` between its admission write and the wrapper's start
-    // reply. A heartbeat in that window legitimately lacks it, so it is only
-    // lost after the admission grace period.
-    if (record.status === 'starting' && now - record.updatedAt < STARTING_GRACE_MS) continue;
+    if (
+      allocationId !== undefined &&
+      record.allocationGeneration !== null &&
+      record.allocationGeneration !== allocationId
+    )
+      continue;
+    if (record.status === 'exited') continue;
     const status = reported.get(pid);
-    if (status === 'running') continue;
+    if (status === 'running') {
+      if (record.status !== 'running') markSandboxProcessRunning(db, pid, allocationId);
+      continue;
+    }
     if (status === 'exited') {
       exited.push(pid);
       db.update(sandboxProcessesTable)
@@ -337,6 +355,9 @@ export function reconcileSandboxProcesses(
         .run();
       continue;
     }
+    if (!isLiveSandboxProcess(record)) continue;
+    // An empty inventory just after admission does not prove the start was lost.
+    if (record.status === 'starting' && now - record.updatedAt < STARTING_GRACE_MS) continue;
     lost.push(pid);
     db.update(sandboxProcessesTable)
       .set({ status: 'lost', ended_at: now, updated_at: now })
@@ -391,9 +412,11 @@ export function abandonSandboxProcesses(
   return pids;
 }
 
-/** Removes one process row, so a failed start cannot be replayed as success. */
+/** Releases an admission after the wrapper confirms no process started. */
 export function deleteSandboxProcess(db: SandboxProcessDatabase, pid: string): void {
-  db.delete(sandboxProcessesTable).where(eq(sandboxProcessesTable.pid, pid)).run();
+  db.delete(sandboxProcessesTable)
+    .where(and(eq(sandboxProcessesTable.pid, pid), eq(sandboxProcessesTable.status, 'starting')))
+    .run();
 }
 
 export function deleteSandboxProcesses(db: SandboxProcessDatabase): void {

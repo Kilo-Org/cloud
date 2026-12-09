@@ -1,6 +1,9 @@
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { git, type ExecResult, type ProcessOptions } from '../utils.js';
+import { pinWorkspaceDirectory } from './sandbox-files.js';
 
 /** The unprivileged identity every workload process runs under. */
 export type WorkloadIdentity = {
@@ -131,21 +134,57 @@ export function separatesFromWrapper(identity: { uid: number }): boolean {
   return identity.uid !== 0 && identity.uid !== process.getuid?.();
 }
 
+export async function workloadOwnsDirectory(directory: string, uid: number): Promise<boolean> {
+  let candidate = path.resolve(directory);
+  for (;;) {
+    const stat = await fsp.lstat(candidate).catch(() => null);
+    if (stat?.uid === uid) return true;
+    const parent = path.dirname(candidate);
+    if (parent === candidate) return false;
+    candidate = parent;
+  }
+}
+
+export async function runWorkloadGit(
+  workload: WorkloadIdentity,
+  executablePath: string | undefined,
+  args: string[],
+  options?: ProcessOptions
+): Promise<ExecResult> {
+  const cwd = options?.cwd;
+  const pin = cwd === undefined ? null : pinWorkspaceDirectory('/', path.relative('/', cwd));
+  if (pin === null) throw new Error('The repository directory could not be opened');
+  try {
+    return await git(args, {
+      ...options,
+      cwd: pin.cwd,
+      inheritEnv: false,
+      env: {
+        PATH: executablePath ?? '/usr/local/bin:/usr/bin:/bin',
+        HOME: workload.home,
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_TERMINAL_PROMPT: '0',
+      },
+      spawn: (command, argv, opts) =>
+        spawn(command, argv, { ...opts, uid: workload.uid, gid: workload.gid }),
+    });
+  } finally {
+    pin.close();
+  }
+}
+
 /** Creates the workload HOME and gives it to the workload identity. */
 export function ensureWorkloadHome(identity: WorkloadIdentity): void {
   fs.mkdirSync(identity.home, { recursive: true, mode: 0o700 });
-  if (process.getuid?.() === 0) {
-    try {
-      fs.chownSync(identity.home, identity.uid, identity.gid);
-    } catch {
-      // A home the wrapper cannot own is still usable read-only; the workload
-      // identity check below is what refuses execution.
-    }
-  }
+  const directory = fs.openSync(
+    identity.home,
+    fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW
+  );
   try {
-    fs.chmodSync(identity.home, 0o700);
-  } catch {
-    // Best effort; the directory mode is not a containment boundary by itself.
+    fs.fchownSync(directory, identity.uid, identity.gid);
+    fs.fchmodSync(directory, 0o700);
+  } finally {
+    fs.closeSync(directory);
   }
 }
 
@@ -155,8 +194,10 @@ export function ensureWorkloadHome(identity: WorkloadIdentity): void {
  * the checkout it was asked to run in.
  */
 export async function handOverWorkspace(identity: WorkloadIdentity, root: string): Promise<void> {
-  if (process.getuid?.() !== 0) return;
-  const owned = run(['chown', '-R', `${identity.uid}:${identity.gid}`, root]);
+  const stat = await fsp.lstat(root);
+  if (!stat.isDirectory()) throw new Error('The workspace is not a directory');
+  if (stat.uid === identity.uid && stat.gid === identity.gid) return;
+  const owned = run(['chown', '-hR', '--', `${identity.uid}:${identity.gid}`, root]);
   if (!owned) throw new Error('The workspace could not be handed to the workload identity');
 }
 
@@ -168,10 +209,18 @@ export async function handOverWorkspace(identity: WorkloadIdentity, root: string
  */
 export async function protectWrapperState(paths: readonly string[]): Promise<void> {
   for (const target of paths) {
-    const stat = await fsp.lstat(target);
-    if (!stat.isDirectory() || stat.uid !== process.getuid?.())
-      throw new Error('The wrapper does not own its state directory');
-    if ((stat.mode & 0o077) !== 0) await fsp.chmod(target, 0o700);
+    const directory = await fsp.open(
+      target,
+      fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW
+    );
+    try {
+      const stat = await directory.stat();
+      if (stat.uid !== process.getuid?.())
+        throw new Error('The wrapper does not own its state directory');
+      if ((stat.mode & 0o077) !== 0) await directory.chmod(0o700);
+    } finally {
+      await directory.close();
+    }
   }
 }
 

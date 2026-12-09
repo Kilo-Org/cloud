@@ -823,12 +823,16 @@ describe('Bitbucket Workspace Access Token credentials', () => {
 
     // The manager who disables the connection is not its next grant subject: the
     // reconnecting connector is, and exactly one new grant binds the one new row.
+    const retireWorkflowGrant = jest.fn(async () => {});
     await disconnectBitbucketWorkspaceAccessToken({
       organizationId: organization.id,
       actorUserId: manager.id,
       integrationId: first.integrationId,
       authority: 'member',
+      retireWorkflowGrant,
     });
+    expect(retireWorkflowGrant).toHaveBeenCalledTimes(1);
+    expect(retireWorkflowGrant).toHaveBeenCalledWith('d4e1599e-4917-4290-8545-53eb8599f17f');
     await expect(rows()).resolves.toEqual({ integrations: [], credentials: [] });
     await expect(
       db
@@ -903,7 +907,6 @@ describe('Bitbucket Workspace Access Token credentials', () => {
     ).resolves.toEqual([
       {
         metadata: {
-          disconnecting: true,
           displayName: 'Acme Workspace',
           workflowGrantId: grantId,
           workflowGrantSubjectId: expect.any(String),

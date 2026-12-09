@@ -4,14 +4,20 @@ import { BITBUCKET_CODE_REVIEW_SCOPES } from '@kilocode/uts-contracts';
 import {
   agent_configs,
   bitbucket_code_review_grants,
+  organizations,
   platform_integrations,
 } from '@kilocode/db/schema';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getDeferredRedisClient } from '@kilocode/web-shared/lib/redis';
 import { and, eq, exists, inArray, isNull, sql } from 'drizzle-orm';
 import { bitbucketCodeReviewerLifecycleLockKey } from '@/lib/code-reviews/db/code-reviews';
 import { createGitForgeGrant, endBitbucketCodeReviewWorkflowGrant } from '../git-forge-grants';
-import { hasDirectOrganizationManagerRole } from './workspace-access-token-organization-authorization';
+import { lockOrganizationMembershipMutation } from '@kilocode/web-shared/lib/organizations/organizations';
+import {
+  hasDirectOrganizationManagerRole,
+  lockBitbucketWorkspaceAccessTokenOrganization,
+  setBitbucketEnrollmentTimeouts,
+} from './workspace-access-token-organization-authorization';
 import {
   recordBitbucketAutoEnrollOrphan,
   retireRecordedBitbucketAutoEnrollOrphan,
@@ -19,6 +25,27 @@ import {
   type BitbucketAutoEnrollOrphanInput,
 } from './auto-enroll-orphans';
 import { BITBUCKET_WORKSPACE_DISCONNECTING_KEY } from './metadata';
+
+async function lockCodeReviewEnrollment(
+  tx: DrizzleTransaction,
+  organizationId: string,
+  integrationId: string
+) {
+  // The credential lock comes first, as on disconnect; disable uses the lifecycle lock alone.
+  await lockBitbucketWorkspaceAccessTokenOrganization(tx, organizationId);
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtextextended(${bitbucketCodeReviewerLifecycleLockKey(integrationId)}, 0))`
+  );
+}
+
+async function lockCodeReviewOrganizationRow(tx: DrizzleTransaction, organizationId: string) {
+  const [organization] = await tx
+    .select({ id: organizations.id })
+    .from(organizations)
+    .where(eq(organizations.id, organizationId))
+    .for('update');
+  return organization !== undefined;
+}
 
 /** The Bitbucket workspace a code-review grant or token-service call is bound to. */
 export type BitbucketCodeReviewWorkspaceIdentity = {
@@ -168,17 +195,17 @@ export async function enrollBitbucketCodeReviewGrant(input: {
   let result;
   try {
     result = await db.transaction(async tx => {
-      // The exact lifecycle lock a disable and the background auto-enroll bind take, so an
-      // interactive save never collides with either on the live-integration unique index.
-      await tx.execute(
-        sql`SELECT pg_advisory_xact_lock(hashtextextended(${bitbucketCodeReviewerLifecycleLockKey(input.workspace.integrationId)}, 0))`
-      );
+      await lockCodeReviewEnrollment(tx, input.organizationId, input.workspace.integrationId);
+      await lockOrganizationMembershipMutation(tx, input.organizationId, input.userId);
+      if (!(await lockCodeReviewOrganizationRow(tx, input.organizationId)))
+        return { kind: 'refused' as const };
       const [integration] = await tx
         .select({ id: platform_integrations.id })
         .from(platform_integrations)
         .where(
           and(
             eq(platform_integrations.id, input.workspace.integrationId),
+            eq(platform_integrations.owned_by_organization_id, input.organizationId),
             sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${BITBUCKET_WORKSPACE_DISCONNECTING_KEY})`
           )
         )
@@ -307,19 +334,17 @@ export async function enrollUnenrolledBitbucketCodeReviewGrant(input: {
   workspaceUuid: string;
   userId: string;
   grantId: string;
-  lockTimeoutMs?: number;
+  deadlineAt?: number;
 }): Promise<BitbucketCodeReviewGrantEnrollment> {
-  const lockTimeoutMs = Math.min(3_000, Math.max(1, Math.floor(input.lockTimeoutMs ?? 3_000)));
   return db.transaction(async tx => {
-    // A contended lock must fail within the pass budget instead of waiting it out.
-    await tx.execute(sql.raw(`SET LOCAL lock_timeout = '${lockTimeoutMs}ms'`));
-    // The exact lifecycle lock a disable takes, so a disable serializes with this commit.
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtextextended(${bitbucketCodeReviewerLifecycleLockKey(input.integrationId)}, 0))`
-    );
+    const remainingMs = input.deadlineAt === undefined ? 3_000 : input.deadlineAt - Date.now();
+    if (remainingMs <= 0) return 'skipped';
+    await setBitbucketEnrollmentTimeouts(tx, remainingMs);
+    await lockCodeReviewEnrollment(tx, input.organizationId, input.integrationId);
     if (!(await hasDirectOrganizationManagerRole(tx, input.organizationId, input.userId))) {
       return 'skipped';
     }
+    if (!(await lockCodeReviewOrganizationRow(tx, input.organizationId))) return 'skipped';
     const [config] = await tx
       .select({ id: agent_configs.id })
       .from(agent_configs)
@@ -354,6 +379,7 @@ export async function enrollUnenrolledBitbucketCodeReviewGrant(input: {
       .where(eq(bitbucket_code_review_grants.platform_integration_id, input.integrationId))
       .limit(1);
     if (existing) return 'skipped';
+    if (input.deadlineAt !== undefined && Date.now() >= input.deadlineAt) return 'skipped';
     const [inserted] = await tx
       .insert(bitbucket_code_review_grants)
       .values({

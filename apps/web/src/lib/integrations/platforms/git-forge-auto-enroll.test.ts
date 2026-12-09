@@ -9,7 +9,7 @@ import {
 } from '@kilocode/db/schema';
 import { BITBUCKET_CODE_REVIEW_SCOPES } from '@kilocode/uts-contracts';
 import { buildBitbucketOrganizationCredentialLockKey } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   addUserToOrganization,
@@ -24,7 +24,10 @@ import {
   BITBUCKET_WORKSPACE_GRANT_SUBJECT_KEY,
 } from './bitbucket/metadata';
 import { disconnectBitbucketWorkspaceAccessToken } from './bitbucket/workspace-access-token-credentials';
-import { enrollBitbucketCodeReviewGrant } from './bitbucket/code-review-grant';
+import {
+  enrollBitbucketCodeReviewGrant,
+  enrollUnenrolledBitbucketCodeReviewGrant,
+} from './bitbucket/code-review-grant';
 import {
   BITBUCKET_AUTO_ENROLL_ORPHANS_KEY,
   drainBitbucketAutoEnrollOrphans,
@@ -66,7 +69,7 @@ type WorkspaceBindInput = {
   integrationId: string;
   userId: string;
   grantId: string;
-  lockTimeoutMs?: number;
+  deadlineAt?: number;
 };
 type WorkspaceCredentialsModule = {
   enrollUnenrolledBitbucketWorkspaceAccessTokenGrant: (
@@ -349,7 +352,87 @@ it('discovers the next eligible workspace after ten backed-off organizations', a
   await expect(storedMetadata(ids[10])).resolves.toHaveProperty(BITBUCKET_WORKSPACE_GRANT_ID_KEY);
 });
 
+it.each(['bitbucketWorkspace', 'bitbucketCodeReview'] as const)(
+  'resumes %s discovery after the last examined integration and wraps',
+  async surface => {
+    const fixture = surface === 'bitbucketWorkspace' ? workspaceFixture : codeReviewFixture;
+    const first = await fixture();
+    const rows = [first];
+    for (let i = 0; i < 11; i += 1) rows.push(await fixture({ ownerUserId: first.manager.id }));
+    rows.sort((a, b) => a.integrationId.localeCompare(b.integrationId));
+    if (surface === 'bitbucketCodeReview') {
+      await db
+        .update(platform_integrations)
+        .set({ metadata: { displayName: 'Acme', workflowGrantId: randomUUID() } })
+        .where(
+          inArray(
+            platform_integrations.id,
+            rows.map(row => row.integrationId)
+          )
+        );
+    }
+    mockCreateGrant.mockResolvedValue({ kind: 'unavailable' });
+    const run = () =>
+      enrollUnenrolledGitForgeGrants({
+        userId: first.manager.id,
+        headers: headers(),
+        webSessionId,
+      });
+    expect((await run())[surface].failed).toBe(10);
+    const cursorKey = `git-forge-auto-enroll:cursor:${first.manager.id}:${surface}`;
+    expect(mockRedisSet).toHaveBeenCalledWith(cursorKey, rows[9].integrationId, { ex: 3600 });
+    // Make the earlier rows retryable again, so only resuming at the cursor reaches the tail.
+    for (const key of redisStrings.keys())
+      if (key.startsWith('git-forge-auto-enroll:err:')) redisStrings.delete(key);
+    mockCreateGrant.mockClear();
+    expect((await run())[surface].failed).toBe(2);
+    expect(mockCreateGrant.mock.calls.map(([, , request]) => request.org)).toEqual(
+      rows.slice(10).map(row => row.organizationId)
+    );
+    expect(redisStrings.has(cursorKey)).toBe(false);
+    mockCreateGrant.mockClear();
+    expect((await run())[surface].failed).toBe(10);
+    expect(mockCreateGrant.mock.calls[0][2].org).toBe(rows[0].organizationId);
+  }
+);
+
 describe('enrollUnenrolledGitForgeGrants', () => {
+  it('counts an unrecorded orphan as failed rather than skipped', async () => {
+    const { manager } = await workspaceFixture();
+    mockEnrollWorkspaceBind.mockResolvedValueOnce('skipped');
+    mockHset.mockRejectedValueOnce(new Error('redis down'));
+    mockRetireWorkspaceGrant.mockRejectedValueOnce(new Error('uts down'));
+
+    const summary = await enrollUnenrolledGitForgeGrants({
+      userId: manager.id,
+      headers: headers(),
+      webSessionId,
+    });
+    expect(summary.bitbucketWorkspace).toEqual({ ...EMPTY, failed: 1 });
+  });
+
+  it('does not mint when reading backoff uses the remaining budget', async () => {
+    const { manager } = await workspaceFixture();
+    const deadlineAt = Date.now() + 5000;
+    const clock = jest.spyOn(Date, 'now');
+    mockMget.mockImplementationOnce(async (...keys) => {
+      clock.mockReturnValue(deadlineAt);
+      return keys.map(() => null);
+    });
+    try {
+      await enrollUnenrolledGitForgeGrants({
+        userId: manager.id,
+        headers: headers(),
+        webSessionId,
+        deadlineAt,
+      });
+      expect(mockMget).toHaveBeenCalledTimes(1);
+      expect(mockCreateGrant).not.toHaveBeenCalled();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('refuses a bearer request, which carries no browser consent', async () => {
     await expect(
       enrollUnenrolledGitForgeGrants({
@@ -811,7 +894,7 @@ describe('enrollUnenrolledGitForgeGrants', () => {
 });
 
 describe('Bitbucket disconnect fencing', () => {
-  it('keeps the fence after a failed retirement and retries cleanup with the grant still bound', async () => {
+  it('leaves the connection unchanged on retirement failure, then does not retire again when retrying cleanup', async () => {
     const { manager, organizationId, integrationId } = await workspaceFixture();
     const bound = randomUUID();
     await db
@@ -826,7 +909,7 @@ describe('Bitbucket disconnect fencing', () => {
       .where(eq(platform_integrations.id, integrationId));
     const retireWorkflowGrant = jestGlobals.fn<(grantId: string) => Promise<void>>();
     retireWorkflowGrant.mockRejectedValueOnce(new Error('uts down')).mockResolvedValue(undefined);
-    const beforeDisconnect = jestGlobals.fn(async () => {
+    const beforeDisconnect = jestGlobals.fn<() => Promise<void>>(async () => {
       const [row] = await db
         .select({
           authInvalidAt: platform_integrations.auth_invalid_at,
@@ -836,8 +919,10 @@ describe('Bitbucket disconnect fencing', () => {
         .where(eq(platform_integrations.id, integrationId));
       expect(row).toMatchObject({
         authInvalidAt: null,
-        metadata: { disconnecting: true, workflowGrantId: bound },
+        metadata: { disconnecting: true, workflowGrantSubjectId: null },
       });
+      expect(row?.metadata).not.toHaveProperty('workflowGrantId');
+      if (beforeDisconnect.mock.calls.length === 1) throw new Error('cleanup down');
     });
 
     const input = {
@@ -849,7 +934,7 @@ describe('Bitbucket disconnect fencing', () => {
       retireWorkflowGrant,
     };
     await expect(disconnectBitbucketWorkspaceAccessToken(input)).rejects.toThrow('uts down');
-    expect(beforeDisconnect).toHaveBeenCalledTimes(1);
+    expect(beforeDisconnect).not.toHaveBeenCalled();
     expect(retireWorkflowGrant).toHaveBeenCalledTimes(1);
     const [row] = await db
       .select({
@@ -861,9 +946,11 @@ describe('Bitbucket disconnect fencing', () => {
       .where(eq(platform_integrations.id, integrationId));
     expect(row).toMatchObject({ id: integrationId, authInvalidAt: null });
     expect(row?.metadata).toMatchObject({
-      disconnecting: true,
       [BITBUCKET_WORKSPACE_GRANT_ID_KEY]: bound,
     });
+    expect(row?.metadata).not.toHaveProperty('disconnecting');
+    await expect(disconnectBitbucketWorkspaceAccessToken(input)).rejects.toThrow('cleanup down');
+    expect(retireWorkflowGrant).toHaveBeenCalledTimes(2);
     await expect(disconnectBitbucketWorkspaceAccessToken(input)).resolves.toEqual({
       integrationId,
     });
@@ -939,6 +1026,68 @@ describe('Bitbucket disconnect fencing', () => {
 });
 
 describe('Bitbucket Code Reviewer enrollment serialization', () => {
+  it('serializes both Code Reviewer bind paths behind disconnect before reading the integration', async () => {
+    const { manager, organizationId, workspaceUuid, integrationId, configId } =
+      await codeReviewFixture();
+    await db
+      .update(platform_integrations)
+      .set({ metadata: { displayName: 'Acme', workflowGrantId: randomUUID() } })
+      .where(eq(platform_integrations.id, integrationId));
+    const retiring = Promise.withResolvers<void>();
+    const allowRetirement = Promise.withResolvers<void>();
+    const allowDelete = Promise.withResolvers<void>();
+    const disconnect = disconnectBitbucketWorkspaceAccessToken({
+      organizationId,
+      integrationId,
+      actorUserId: manager.id,
+      authority: 'member',
+      retireWorkflowGrant: async () => {
+        retiring.resolve();
+        await allowRetirement.promise;
+      },
+      beforeDisconnect: () => allowDelete.promise,
+    });
+    await retiring.promise;
+    const interactive = enrollBitbucketCodeReviewGrant({
+      headers: headers(),
+      userId: manager.id,
+      organizationId,
+      workspace: { integrationId, workspaceUuid, workspaceSlug: 'acme' },
+      keepLive: false,
+    });
+    const background = enrollUnenrolledBitbucketCodeReviewGrant({
+      organizationId,
+      configId,
+      integrationId,
+      workspaceUuid,
+      userId: manager.id,
+      grantId: randomUUID(),
+    });
+    const settled = Promise.allSettled([interactive, background]);
+    try {
+      let waiting = 0;
+      for (let attempt = 0; attempt < 100 && waiting !== 2; attempt += 1) {
+        const result = await db.execute<{ waiting: number }>(sql`
+          WITH key AS (SELECT hashtextextended(${buildBitbucketOrganizationCredentialLockKey(organizationId)}, 0) AS value)
+          SELECT count(*)::int AS waiting FROM pg_locks, key
+          WHERE locktype = 'advisory' AND NOT granted
+            AND classid::bigint = ((key.value >> 32) & 4294967295)
+            AND objid::bigint = (key.value & 4294967295)`);
+        waiting = result.rows[0]?.waiting ?? 0;
+        if (waiting !== 2) await delay(10);
+      }
+      expect(waiting).toBe(2);
+      allowRetirement.resolve();
+      await expect(interactive).resolves.toEqual({ kind: 'denied' });
+      await expect(background).resolves.toBe('skipped');
+    } finally {
+      allowRetirement.resolve();
+      allowDelete.resolve();
+      await settled;
+      await disconnect;
+    }
+  });
+
   it('replaces a live auto-enrolled grant and revokes the old grant after the commit', async () => {
     const { manager, organizationId, workspaceUuid, integrationId } = await codeReviewFixture();
     const autoEnrolled = randomUUID();

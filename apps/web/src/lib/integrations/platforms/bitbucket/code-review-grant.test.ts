@@ -283,15 +283,14 @@ it.each(['disable', 'disconnect'] as const)(
           authInvalidAt: null,
           metadata: expect.objectContaining({
             disconnecting: true,
-            workflowGrantId: workspaceGrantId,
+            workflowGrantSubjectId: null,
           }),
         }),
       ]);
+      expect(observed[0]).not.toHaveProperty('metadata.workflowGrantId');
       expect(mockRetireWorkspaceGrant).toHaveBeenCalledTimes(1);
       expect(mockRetireWorkspaceGrant).toHaveBeenCalledWith(workspaceGrantId, organization.id);
-      expect(mockRetireWorkspaceGrant.mock.invocationCallOrder[0]).toBeGreaterThan(
-        webhookOrder ?? Infinity
-      );
+      expect(mockRetireWorkspaceGrant.mock.invocationCallOrder[0]).toBeLessThan(webhookOrder ?? 0);
     }
     expect(mockEndGrant).toHaveBeenCalledWith(grantId, organization.id);
     const [stored] = await db

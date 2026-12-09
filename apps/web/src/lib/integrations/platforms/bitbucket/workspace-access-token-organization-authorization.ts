@@ -45,6 +45,14 @@ export async function lockBitbucketWorkspaceAccessTokenOrganization(
   );
 }
 
+/** Limit each bind statement, including a contended advisory or row lock. */
+export async function setBitbucketEnrollmentTimeouts(tx: DrizzleTransaction, remainingMs: number) {
+  const timeout = `${Math.max(100, Math.min(3_000, remainingMs))}ms`;
+  await tx.execute(
+    sql`SELECT set_config('lock_timeout', ${timeout}, true), set_config('statement_timeout', ${timeout}, true)`
+  );
+}
+
 export async function requireBitbucketWorkspaceAccessTokenOrganizationManager(
   tx: DrizzleTransaction,
   organizationId: string,

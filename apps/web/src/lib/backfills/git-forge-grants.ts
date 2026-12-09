@@ -50,6 +50,7 @@ import {
 import { GITHUB_USER_TOKEN_SCOPE } from '@/lib/integrations/platforms/github/forge-grant';
 import { BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE } from '@/lib/provider-review/bitbucket-authorization';
 import { BITBUCKET_WORKSPACE_DISCONNECTING_KEY } from '@/lib/integrations/platforms/bitbucket/metadata';
+import { lockBitbucketWorkspaceAccessTokenOrganization } from '@/lib/integrations/platforms/bitbucket/workspace-access-token-organization-authorization';
 
 /** The four forge connections the cutover enrols, one counter set each. */
 export type GitForgeBackfillPlatform =
@@ -1866,6 +1867,7 @@ async function runBitbucketCodeReviewBackfill(input: {
       // so a disable serializes with this commit instead of racing it. It is held only here,
       // never across the UTS mint above.
       const outcome = await db.transaction(async (tx): Promise<ForgeGrantBindOutcome> => {
+        await lockBitbucketWorkspaceAccessTokenOrganization(tx, organizationId);
         await tx.execute(
           sql`SELECT pg_advisory_xact_lock(hashtextextended(${bitbucketCodeReviewerLifecycleLockKey(row.integrationId)}, 0))`
         );

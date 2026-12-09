@@ -9,7 +9,8 @@ import {
   platform_integrations,
 } from '@kilocode/db/schema';
 import { BITBUCKET_CODE_REVIEW_SCOPES, type UtsEnvironment } from '@kilocode/uts-contracts';
-import { and, eq, inArray, isNull, notExists, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNotNull, isNull, notExists, sql } from 'drizzle-orm';
+import { z } from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getDeferredRedisClient, type RedisClient } from '@kilocode/web-shared/lib/redis';
 import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
@@ -63,8 +64,7 @@ const AUTO_ENROLL_WINDOW_KEY_PREFIX = 'git-forge-auto-enroll:';
 const AUTO_ENROLL_WINDOW_SECONDS = 300;
 const MAX_CANDIDATES_PER_PASS = 100;
 const MAX_ATTEMPTS_PER_PASS = 10;
-/** A contended lock fails within the pass instead of waiting it out. */
-const MAX_LOCK_TIMEOUT_MS = 3_000;
+const DISCOVERY_CURSOR_SECONDS = 3_600;
 /** A refused consent is not retried for an hour, for this session identity only. */
 const DENIED_BACKOFF_KEY_PREFIX = 'git-forge-auto-enroll:denied:';
 const DENIED_BACKOFF_SECONDS = 3_600;
@@ -194,14 +194,31 @@ async function setBackoff(
   }
 }
 
-/** How long a bind may wait for its lock: never past the pass deadline, never over 3 s. */
-function bindLockTimeout(deadlineAt: number): number {
-  return Math.min(MAX_LOCK_TIMEOUT_MS, Math.max(1, deadlineAt - Date.now()));
+async function readDiscoveryCursor(redis: RedisClient, key: string): Promise<string | undefined> {
+  return z.uuid().safeParse(await redis.get<string>(key).catch(() => null)).data;
+}
+
+async function checkpointDiscoveryCursor(input: {
+  redis: RedisClient;
+  key: string;
+  previous: string | undefined;
+  lastExamined: string | undefined;
+  exhausted: boolean;
+}): Promise<void> {
+  try {
+    if (input.exhausted) {
+      if (input.previous !== undefined) await input.redis.del(input.key);
+    } else if (input.lastExamined !== undefined) {
+      await input.redis.set(input.key, input.lastExamined, { ex: DISCOVERY_CURSOR_SECONDS });
+    }
+  } catch {
+    logAutoEnrollEvent('git_forge_auto_enroll.cursor_unavailable');
+  }
 }
 
 /**
  * Runs the enrollment after the response, from the headers captured at the request boundary.
- * The deadline starts here, so no discovery query, mint or lock wait can outlast the pass.
+ * The deadline starts here and stops new enrollment work, not settlement of a mint in flight.
  */
 export async function scheduleGitForgeAutoEnroll(ctx: {
   user: { id: string };
@@ -342,6 +359,8 @@ async function settleFailedMint(
 async function enrollBitbucketWorkspace(context: AutoEnrollContext): Promise<PlatformResult> {
   const counts = zeroCounts();
   if (context.managerOrganizationIds.length === 0) return { counts, candidates: 0 };
+  const key = `git-forge-auto-enroll:cursor:${context.userId}:bitbucketWorkspace`;
+  const cursor = await readDiscoveryCursor(context.redis, key);
   if (Date.now() >= context.deadlineAt) return { counts, candidates: 0 };
   const rows = await db
     .select({
@@ -351,6 +370,7 @@ async function enrollBitbucketWorkspace(context: AutoEnrollContext): Promise<Pla
     .from(platform_integrations)
     .where(
       and(
+        cursor === undefined ? undefined : gt(platform_integrations.id, cursor),
         inArray(platform_integrations.owned_by_organization_id, context.managerOrganizationIds),
         eq(platform_integrations.platform, 'bitbucket'),
         eq(platform_integrations.integration_type, 'workspace_access_token'),
@@ -379,13 +399,16 @@ async function enrollBitbucketWorkspace(context: AutoEnrollContext): Promise<Pla
       integrationId: row.id,
     })
   );
+  if (Date.now() >= context.deadlineAt) return { counts, candidates: candidates.length };
   const blocked = await readBlockedBackoffs(context.redis, [...deniedKeys, ...errorKeys]);
 
   let attempts = 0;
+  let examined = 0;
   for (const [index, row] of candidates.entries()) {
+    if (Date.now() >= context.deadlineAt || attempts >= MAX_ATTEMPTS_PER_PASS) break;
+    examined = index + 1;
     const organizationId = row.organizationId;
     if (organizationId === null) continue;
-    if (Date.now() >= context.deadlineAt || attempts >= MAX_ATTEMPTS_PER_PASS) break;
     if (blocked.has(deniedKeys[index] ?? '') || blocked.has(errorKeys[index] ?? '')) {
       continue;
     }
@@ -435,7 +458,7 @@ async function enrollBitbucketWorkspace(context: AutoEnrollContext): Promise<Pla
         integrationId: row.id,
         userId: context.userId,
         grantId: mintedGrantId,
-        lockTimeoutMs: bindLockTimeout(context.deadlineAt),
+        deadlineAt: context.deadlineAt,
       });
       if (outcome === 'enrolled') {
         counts.enrolled += 1;
@@ -450,6 +473,7 @@ async function enrollBitbucketWorkspace(context: AutoEnrollContext): Promise<Pla
         grantId: mintedGrantId,
       });
       if (settled === 'bound') counts.enrolled += 1;
+      else if (settled === 'unrecorded') counts.failed += 1;
       else counts.skipped += 1;
       mintedGrantId = null;
     } catch (error) {
@@ -470,12 +494,21 @@ async function enrollBitbucketWorkspace(context: AutoEnrollContext): Promise<Pla
       await setBackoff(context.redis, errorKeys[index] ?? '', ERROR_BACKOFF_SECONDS, 'error');
     }
   }
+  await checkpointDiscoveryCursor({
+    redis: context.redis,
+    key,
+    previous: cursor,
+    lastExamined: candidates[examined - 1]?.id,
+    exhausted: examined === candidates.length && rows.length < MAX_CANDIDATES_PER_PASS,
+  });
   return { counts, candidates: candidates.length };
 }
 
 async function enrollBitbucketCodeReview(context: AutoEnrollContext): Promise<PlatformResult> {
   const counts = zeroCounts();
   if (context.managerOrganizationIds.length === 0) return { counts, candidates: 0 };
+  const key = `git-forge-auto-enroll:cursor:${context.userId}:bitbucketCodeReview`;
+  const cursor = await readDiscoveryCursor(context.redis, key);
   if (Date.now() >= context.deadlineAt) return { counts, candidates: 0 };
   const rows = await db
     .select({
@@ -498,6 +531,8 @@ async function enrollBitbucketCodeReview(context: AutoEnrollContext): Promise<Pl
     )
     .where(
       and(
+        cursor === undefined ? undefined : gt(platform_integrations.id, cursor),
+        isNotNull(platform_integrations.platform_account_id),
         inArray(agent_configs.owned_by_organization_id, context.managerOrganizationIds),
         eq(agent_configs.platform, 'bitbucket'),
         eq(agent_configs.agent_type, 'code_review'),
@@ -507,7 +542,13 @@ async function enrollBitbucketCodeReview(context: AutoEnrollContext): Promise<Pl
             .select({ id: bitbucket_code_review_grants.id })
             .from(bitbucket_code_review_grants)
             .where(
-              eq(bitbucket_code_review_grants.platform_integration_id, platform_integrations.id)
+              and(
+                eq(
+                  bitbucket_code_review_grants.organization_id,
+                  agent_configs.owned_by_organization_id
+                ),
+                eq(bitbucket_code_review_grants.platform_integration_id, platform_integrations.id)
+              )
             )
         )
       )
@@ -530,14 +571,17 @@ async function enrollBitbucketCodeReview(context: AutoEnrollContext): Promise<Pl
       integrationId: row.integrationId,
     })
   );
+  if (Date.now() >= context.deadlineAt) return { counts, candidates: candidates.length };
   const blocked = await readBlockedBackoffs(context.redis, [...deniedKeys, ...errorKeys]);
 
   let attempts = 0;
+  let examined = 0;
   for (const [index, row] of candidates.entries()) {
+    if (Date.now() >= context.deadlineAt || attempts >= MAX_ATTEMPTS_PER_PASS) break;
+    examined = index + 1;
     const organizationId = row.organizationId;
     const workspaceUuid = row.workspaceUuid;
     if (organizationId === null || workspaceUuid === null) continue;
-    if (Date.now() >= context.deadlineAt || attempts >= MAX_ATTEMPTS_PER_PASS) break;
     if (blocked.has(deniedKeys[index] ?? '') || blocked.has(errorKeys[index] ?? '')) {
       continue;
     }
@@ -588,7 +632,7 @@ async function enrollBitbucketCodeReview(context: AutoEnrollContext): Promise<Pl
         workspaceUuid,
         userId: context.userId,
         grantId: mintedGrantId,
-        lockTimeoutMs: bindLockTimeout(context.deadlineAt),
+        deadlineAt: context.deadlineAt,
       });
       if (outcome === 'enrolled') {
         counts.enrolled += 1;
@@ -603,6 +647,7 @@ async function enrollBitbucketCodeReview(context: AutoEnrollContext): Promise<Pl
         grantId: mintedGrantId,
       });
       if (settled === 'bound') counts.enrolled += 1;
+      else if (settled === 'unrecorded') counts.failed += 1;
       else counts.skipped += 1;
       mintedGrantId = null;
     } catch (error) {
@@ -623,5 +668,12 @@ async function enrollBitbucketCodeReview(context: AutoEnrollContext): Promise<Pl
       await setBackoff(context.redis, errorKeys[index] ?? '', ERROR_BACKOFF_SECONDS, 'error');
     }
   }
+  await checkpointDiscoveryCursor({
+    redis: context.redis,
+    key,
+    previous: cursor,
+    lastExamined: candidates[examined - 1]?.integrationId,
+    exhausted: examined === candidates.length && rows.length < MAX_CANDIDATES_PER_PASS,
+  });
   return { counts, candidates: candidates.length };
 }

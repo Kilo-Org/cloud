@@ -23,7 +23,10 @@ import {
 } from '@kilocode/db/unattended-work-grants';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { hasForgeGrantMetadataKey } from '../git-forge-grants';
+import {
+  hasForgeGrantMetadataKey,
+  retireBitbucketWorkspaceAccessTokenGrant,
+} from '../git-forge-grants';
 import {
   validateBitbucketWorkspaceAccessToken,
   type BitbucketWorkspaceAccessTokenRepository,
@@ -40,6 +43,7 @@ import {
   hasDirectOrganizationManagerRole,
   lockBitbucketWorkspaceAccessTokenOrganization as acquireOrganizationCredentialLock,
   requireBitbucketWorkspaceAccessTokenOrganizationManager,
+  setBitbucketEnrollmentTimeouts,
   type BitbucketOrganizationManagerAuthority,
   type BitbucketWorkspaceAccessTokenAuthorizedActor as AuthorizedActor,
 } from './workspace-access-token-organization-authorization';
@@ -256,12 +260,14 @@ export async function disconnectBitbucketWorkspaceAccessToken(
 ): Promise<{ integrationId: string }> {
   const organizationId = canonicalizeOrganizationId(input.organizationId);
 
-  // Fence grant writers, but keep the credential and grant live for webhook cleanup.
+  // End workspace authority before cleanup can change the connected integration.
   await db.transaction(async tx => {
     await acquireOrganizationCredentialLock(tx, organizationId);
     await requireOrganizationManager(tx, organizationId, input.actorUserId, input.authority);
     const [integration] = await tx
-      .select({ id: platform_integrations.id })
+      .select({
+        workflowGrantId: sql`${platform_integrations.metadata}->>${BITBUCKET_WORKSPACE_GRANT_ID_KEY}::text`,
+      })
       .from(platform_integrations)
       .where(
         and(
@@ -279,10 +285,16 @@ export async function disconnectBitbucketWorkspaceAccessToken(
     if (!integration) {
       throw new BitbucketWorkspaceAccessTokenCredentialError('not_connected');
     }
+    const workflowGrantId = z.uuid().safeParse(integration.workflowGrantId).data;
+    if (workflowGrantId !== undefined) {
+      if (input.retireWorkflowGrant) await input.retireWorkflowGrant(workflowGrantId);
+      else await retireBitbucketWorkspaceAccessTokenGrant(workflowGrantId, organizationId);
+    }
     await tx
       .update(platform_integrations)
       .set({
-        metadata: sql`COALESCE(${platform_integrations.metadata}, '{}'::jsonb) || jsonb_build_object(${BITBUCKET_WORKSPACE_DISCONNECTING_KEY}::text, true)`,
+        // The subject tombstone prevents a legacy HTTP release from treating this as unenrolled.
+        metadata: sql`(COALESCE(${platform_integrations.metadata}, '{}'::jsonb) - ${BITBUCKET_WORKSPACE_GRANT_ID_KEY}::text) || jsonb_build_object(${BITBUCKET_WORKSPACE_GRANT_SUBJECT_KEY}::text, NULL::text, ${BITBUCKET_WORKSPACE_DISCONNECTING_KEY}::text, true)`,
       })
       .where(
         and(
@@ -292,7 +304,7 @@ export async function disconnectBitbucketWorkspaceAccessToken(
       );
   });
 
-  // The webhook broker requires a live credential and, when bound, its live workspace grant.
+  // Webhook deletion uses the Code Reviewer grant and needs the parent credential valid.
   await input.beforeDisconnect?.();
 
   return db.transaction(async tx => {
@@ -326,14 +338,13 @@ export async function disconnectBitbucketWorkspaceAccessToken(
     if (!integration || !integration.workspaceUuid || !integration.workspaceSlug) {
       throw new BitbucketWorkspaceAccessTokenCredentialError('not_connected');
     }
-    if (!hasForgeGrantMetadataKey(integration.metadata, BITBUCKET_WORKSPACE_DISCONNECTING_KEY)) {
+    const fenced = z.object({
+      disconnecting: z.literal(true),
+      workflowGrantId: z.undefined().optional(),
+      workflowGrantSubjectId: z.null(),
+    });
+    if (!fenced.safeParse(integration.metadata).success) {
       throw new BitbucketWorkspaceAccessTokenCredentialError('credential_conflict');
-    }
-    const metadata = BitbucketWorkspaceAccessTokenMetadataSchema.safeParse(integration.metadata);
-    const workflowGrantId = metadata.success ? metadata.data.workflowGrantId : undefined;
-    if (workflowGrantId !== undefined && input.retireWorkflowGrant !== undefined) {
-      // Failed retirement rolls back the delete, leaving the committed fence in place for retry.
-      await input.retireWorkflowGrant(workflowGrantId);
     }
 
     await writeAudit({
@@ -729,13 +740,13 @@ export async function enrollUnenrolledBitbucketWorkspaceAccessTokenGrant(input: 
   integrationId: string;
   userId: string;
   grantId: string;
-  lockTimeoutMs?: number;
+  deadlineAt?: number;
 }): Promise<BitbucketWorkspaceAccessTokenGrantEnrollment> {
   const organizationId = canonicalizeOrganizationId(input.organizationId);
-  const lockTimeoutMs = Math.min(3_000, Math.max(1, Math.floor(input.lockTimeoutMs ?? 3_000)));
   return db.transaction(async tx => {
-    // A contended lock must fail within the pass budget instead of waiting it out.
-    await tx.execute(sql.raw(`SET LOCAL lock_timeout = '${lockTimeoutMs}ms'`));
+    const remainingMs = input.deadlineAt === undefined ? 3_000 : input.deadlineAt - Date.now();
+    if (remainingMs <= 0) return 'skipped';
+    await setBitbucketEnrollmentTimeouts(tx, remainingMs);
     await acquireOrganizationCredentialLock(tx, organizationId);
     if (!(await hasDirectOrganizationManagerRole(tx, organizationId, input.userId)))
       return 'skipped';
@@ -764,6 +775,7 @@ export async function enrollUnenrolledBitbucketWorkspaceAccessTokenGrant(input: 
     ) {
       return 'skipped';
     }
+    if (input.deadlineAt !== undefined && Date.now() >= input.deadlineAt) return 'skipped';
     const [updated] = await tx
       .update(platform_integrations)
       .set({

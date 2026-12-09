@@ -50,14 +50,24 @@ const PRODUCTION_READERS: Record<string, true> = {
   'user-data-export': true,
 };
 
-// The attribution Worker verifies user tokens: its verifier reads the key set, the feed head and
-// list, and the bootstrap, and nothing else. Widget-grant revocation status is not part of that
-// contract, so its name reads only these methods in production.
-const ATTRIBUTION_READER_METHODS: Record<string, true> = {
+// Verifier-only callers (`kilo-ai-attribution` and `sts` across every environment) read the key
+// set, the feed head and list, and the bootstrap, and nothing else. Widget-grant revocation status
+// is never part of their contract, so they are restricted before non-production fallback admission.
+const VERIFIER_ONLY_METHODS: Record<string, true> = {
   jwks: true,
   head: true,
   list: true,
   bootstrap: true,
+};
+const VERIFIER_ONLY_CALLERS: Record<string, true> = {
+  'kilo-ai-attribution': true,
+  sts: true,
+  'sts-staging': true,
+  'sts-local': true,
+};
+const PRODUCTION_VERIFIER_ONLY_CALLERS: Record<string, true> = {
+  'kilo-ai-attribution': true,
+  sts: true,
 };
 
 const UNAVAILABLE = { status: 'unavailable', retryAfterSeconds: FEED_RETRY_AFTER_SECONDS } as const;
@@ -77,11 +87,16 @@ export class FeedReader extends WorkerEntrypoint<Env> implements FeedReaderBindi
       return false;
     }
     const { caller } = props.data;
-    if (
-      this.env.UTS_ENVIRONMENT !== 'production' ||
-      Object.hasOwn(PRODUCTION_READERS, caller) ||
-      (caller === 'kilo-ai-attribution' && Object.hasOwn(ATTRIBUTION_READER_METHODS, method))
-    ) {
+    if (Object.hasOwn(VERIFIER_ONLY_CALLERS, caller)) {
+      const allowed =
+        (this.env.UTS_ENVIRONMENT !== 'production' ||
+          Object.hasOwn(PRODUCTION_VERIFIER_ONLY_CALLERS, caller)) &&
+        Object.hasOwn(VERIFIER_ONLY_METHODS, method);
+      if (allowed) return true;
+      console.warn(JSON.stringify({ event: 'uts_feed.reader.refused', method, caller }));
+      return false;
+    }
+    if (this.env.UTS_ENVIRONMENT !== 'production' || Object.hasOwn(PRODUCTION_READERS, caller)) {
       return true;
     }
     console.warn(JSON.stringify({ event: 'uts_feed.reader.refused', method, caller }));

@@ -2170,7 +2170,7 @@ describe('api routes', () => {
       // The metadata deadline is armed before the read starts, so its deferred
       // is the signal that the budget timer exists. Run past it only then: the
       // page must answer with the history and no metadata rather than wait.
-      await snapshotStarted.promise;
+      await awaitStartedOrEarlyResponse(snapshotStarted.promise, pending, 'session-metadata read');
       await vi.advanceTimersByTimeAsync(5_000);
       const res = await pending;
 
@@ -3135,6 +3135,24 @@ describe('api routes', () => {
     }
   );
 
+  /**
+   * Fails on the wait itself when the request settles before the stage the
+   * budget bounds, instead of hanging until the test timeout and hiding the
+   * status that ended it.
+   */
+  async function awaitStartedOrEarlyResponse(
+    started: Promise<void>,
+    responsePromise: Promise<Response>,
+    stage: string
+  ): Promise<void> {
+    await Promise.race([
+      started,
+      responsePromise.then(res => {
+        throw new Error(`${stage} never ran: request settled early with HTTP ${res.status}`);
+      }),
+    ]);
+  }
+
   function prepareLegacyTreeDelete(sessionId: string) {
     const { db, fns } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);
@@ -3205,7 +3223,11 @@ describe('api routes', () => {
       );
       // The confirmation budget is armed before the eviction call starts, so its
       // deferred is the signal that the budget timer exists.
-      await evictionStarted.promise;
+      await awaitStartedOrEarlyResponse(
+        evictionStarted.promise,
+        responsePromise,
+        'access-cache eviction'
+      );
       expect(sessionCache.remove).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(SESSION_DELETE_CONFIRM_BUDGET_MS);
       const res = await responsePromise;
@@ -3515,7 +3537,11 @@ describe('api routes', () => {
       );
       // The confirmation budget is armed before the marker write starts, so its
       // deferred is the signal that the budget timer exists.
-      await markDeletedStarted.promise;
+      await awaitStartedOrEarlyResponse(
+        markDeletedStarted.promise,
+        responsePromise,
+        'ingest marker write'
+      );
       expect(ingestStub.markDeleted).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(SESSION_DELETE_CONFIRM_BUDGET_MS);
       const res = await responsePromise;
@@ -4733,7 +4759,7 @@ describe('api routes', () => {
         // The overlay budget is armed before the stalled query starts, so its
         // deferred is the signal that the budget timer exists. Run past it only
         // then.
-        await overlayStarted.promise;
+        await awaitStartedOrEarlyResponse(overlayStarted.promise, pending, 'title overlay query');
         await vi.advanceTimersByTimeAsync(5_000);
         const res = await pending;
 

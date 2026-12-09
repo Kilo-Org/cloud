@@ -494,13 +494,14 @@ describe('admin action audit logging', () => {
     // The response was lost, so staff retry the same confirmation: the durable Web receipt
     // short-circuits before calling UTS (even if UTS is unavailable), keeps the target's pepper,
     // and sends no second notice.
-    endSessions.mockResolvedValueOnce(false);
+    endSessions.mockResolvedValue(false);
     await caller.admin.users.signOutBrowserSessions({ userId: user.id, attemptId: attemptA });
     expect(endSessions).toHaveBeenCalledTimes(1);
     expect(await pepper()).toBe(rotated);
     expect(await notices()).toBe(1);
 
     // A separate staff confirmation calls UTS, rotates, and notices again.
+    endSessions.mockResolvedValue(true);
     await caller.admin.users.signOutBrowserSessions({ userId: user.id, attemptId: attemptB });
     expect(endSessions).toHaveBeenCalledTimes(2);
     expect(await pepper()).not.toBe(rotated);

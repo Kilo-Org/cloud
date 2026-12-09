@@ -750,7 +750,7 @@ describe('session and API token reset mutations', () => {
     // The response was lost, so the app retries the same confirmation: the durable Web receipt
     // short-circuits before calling UTS (even if UTS is unavailable), keeps the pepper, and sends
     // no second notice.
-    endSessions.mockResolvedValueOnce(false);
+    endSessions.mockResolvedValue(false);
     await caller.user.signOutBrowserSessions({ attemptId: attemptA });
     expect(endSessions).toHaveBeenCalledTimes(1);
     expect((await findRequiredUser(user.id)).web_session_pepper).toBe(rotated.web_session_pepper);
@@ -758,6 +758,7 @@ describe('session and API token reset mutations', () => {
     expect(securityPushes()).toHaveLength(1);
 
     // A second, independent confirmation calls UTS, rotates, and notices again.
+    endSessions.mockResolvedValue(true);
     await caller.user.signOutBrowserSessions({ attemptId: attemptB });
     expect(endSessions).toHaveBeenCalledTimes(2);
     expect((await findRequiredUser(user.id)).web_session_pepper).not.toBe(

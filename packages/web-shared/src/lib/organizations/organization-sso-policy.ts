@@ -219,7 +219,7 @@ export async function resolveEffectiveOrganizationSsoPolicies(
 export type InteractiveOrganizationSsoContext = {
   userBearerFamily?: string;
   utsInteractiveSso?: {
-    amr: readonly string[];
+    amr: readonly string[] | undefined;
     ssoOrganizationId?: string;
   };
   signedOrganizationId?: string | null;

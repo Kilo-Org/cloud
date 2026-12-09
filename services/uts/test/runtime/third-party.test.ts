@@ -1603,9 +1603,20 @@ describe('the apps page', () => {
     expect(html).toContain(`value="${CONSENT_ID}"`);
     expect(html).toContain('Withdraw access');
     expect(html).toContain(`Signed in as <strong>${EMAIL_A}</strong>`);
+    expect(html).toContain(`action="/signin/apps?account=${ACCOUNT_A}"`);
     expect(html).toContain(`name="expected_account" value="${ACCOUNT_A}"`);
     const signedOut = await handleAppsPage(new Request(APPS_URL), deps(fakeStore().access));
     expect(await signedOut.text()).toContain('Sign in');
+    // Submitting a rendered Withdraw form after signing out in another tab keeps the account binding.
+    const signedOutWithdraw = await handleAppsPage(
+      new Request(`${APPS_URL}?account=${ACCOUNT_A}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', Origin: ORIGIN },
+        body: new URLSearchParams({ consent_id: CONSENT_ID, expected_account: ACCOUNT_A }),
+      }),
+      deps(fakeStore().access)
+    );
+    expect(await signedOutWithdraw.text()).toContain(`/signin/apps?account=${ACCOUNT_A}`);
   });
 
   it('does not list another account apps when the account parameter names a different account', async () => {

@@ -469,7 +469,7 @@ export async function handleAppsPage(request: Request, deps: AppsPageDeps): Prom
       message,
       status,
       { accountId: listing.accountId, primaryEmail: listing.primaryEmail },
-      returnPath
+      appsReturnPath(listing.accountId)
     );
   } catch (error) {
     return unavailablePage(classifyFailure(error, 'apps_page') === 'retryable', returnPath);

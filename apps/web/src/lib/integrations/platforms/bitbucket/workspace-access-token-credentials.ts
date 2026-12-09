@@ -612,10 +612,7 @@ export async function rotateBitbucketWorkspaceAccessToken(
   }
   // The replacement committed and its transaction recorded the previous grant's retirement
   // intent: retire it now, leaving the intent queued when UTS does not confirm.
-  if (
-    previousWorkflowGrantId !== undefined &&
-    previousWorkflowGrantId !== createdWorkflowGrantId
-  ) {
+  if (previousWorkflowGrantId !== undefined && previousWorkflowGrantId !== createdWorkflowGrantId) {
     await retireRecordedBitbucketAutoEnrollOrphan({
       platform: 'bitbucketWorkspace',
       organizationId,

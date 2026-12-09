@@ -1025,7 +1025,12 @@ describe('provider routes', () => {
     const email = 'matched-user@example.test';
     const sealed = await sealedReturnPath(new Uint8Array(32), 'BCDFGHJK');
     const { methods } = methodsWith({
-      verifyEmailCode: async () => ({ outcome: 'redeemed_email', turnstilePassed: false, returnTo: sealed, email }),
+      verifyEmailCode: async () => ({
+        outcome: 'redeemed_email',
+        turnstilePassed: false,
+        returnTo: sealed,
+        email,
+      }),
       localSignInOwner: async () => {
         throw storeFailure('retryable');
       },
@@ -2708,8 +2713,12 @@ describe('email routes', () => {
     const mail: SignInEmail[] = [];
     const { methods, calls } = methodsWith(
       {
-        startEmail: async () => ({ outcome: 'stored', id: '11111111-1111-4111-8111-111111111111', withCode: true,
-        expiresAt: new Date(Date.now() + 600_000), }),
+        startEmail: async () => ({
+          outcome: 'stored',
+          id: '11111111-1111-4111-8111-111111111111',
+          withCode: true,
+          expiresAt: new Date(Date.now() + 600_000),
+        }),
       },
       mail
     );
@@ -2740,8 +2749,12 @@ describe('email routes', () => {
     const hinted = '/authorize?client_id=kilo-mobile&sso=true&domain=acme.com';
     const { methods, calls } = methodsWith(
       {
-        startEmail: async () => ({ outcome: 'stored', id: '11111111-1111-4111-8111-111111111111', withCode: true,
-        expiresAt: new Date(Date.now() + 600_000), }),
+        startEmail: async () => ({
+          outcome: 'stored',
+          id: '11111111-1111-4111-8111-111111111111',
+          withCode: true,
+          expiresAt: new Date(Date.now() + 600_000),
+        }),
       },
       mail
     );
@@ -2763,7 +2776,12 @@ describe('email routes', () => {
     const mail: SignInEmail[] = [];
     const { methods } = methodsWith(
       {
-        startEmail: async () => ({ outcome: 'stored', id: '11111111-1111-4111-8111-111111111111', withCode: false, expiresAt: new Date() }),
+        startEmail: async () => ({
+          outcome: 'stored',
+          id: '11111111-1111-4111-8111-111111111111',
+          withCode: false,
+          expiresAt: new Date(),
+        }),
       },
       mail
     );
@@ -2980,7 +2998,12 @@ describe('email routes', () => {
       {
         startEmail: async input => {
           row = { linkHash: input.linkHash, binderHash: input.binderHash, consumed: false };
-          return { outcome: 'stored', id: '11111111-1111-4111-8111-111111111111', withCode: true, expiresAt: new Date(Date.now() + 600_000) };
+          return {
+            outcome: 'stored',
+            id: '11111111-1111-4111-8111-111111111111',
+            withCode: true,
+            expiresAt: new Date(Date.now() + 600_000),
+          };
         },
         readEmailLink: async linkHash =>
           row !== null && !row.consumed && same(row.linkHash, linkHash)
@@ -3091,7 +3114,12 @@ describe('email routes', () => {
       {
         startEmail: async input => {
           row.returnTo = input.returnTo;
-          return { outcome: 'stored', id: '11111111-1111-4111-8111-111111111111', withCode: true, expiresAt: new Date(Date.now() + 600_000) };
+          return {
+            outcome: 'stored',
+            id: '11111111-1111-4111-8111-111111111111',
+            withCode: true,
+            expiresAt: new Date(Date.now() + 600_000),
+          };
         },
         completeEmailLink: async input =>
           row.returnTo === null
@@ -3188,7 +3216,12 @@ describe('email routes', () => {
       {
         startEmail: async input => {
           row.returnTo = input.returnTo;
-          return { outcome: 'stored', id: '11111111-1111-4111-8111-111111111111', withCode: true, expiresAt: new Date(Date.now() + 600_000) };
+          return {
+            outcome: 'stored',
+            id: '11111111-1111-4111-8111-111111111111',
+            withCode: true,
+            expiresAt: new Date(Date.now() + 600_000),
+          };
         },
         completeEmailLink: async input =>
           row.returnTo === null
@@ -3272,7 +3305,12 @@ describe('email routes', () => {
         localSignInOwner: async () => undefined,
         startEmail: async input => {
           stored = input.returnTo;
-          return { outcome: 'stored', id: '11111111-1111-4111-8111-111111111111', withCode: true, expiresAt: new Date(Date.now() + 600_000) };
+          return {
+            outcome: 'stored',
+            id: '11111111-1111-4111-8111-111111111111',
+            withCode: true,
+            expiresAt: new Date(Date.now() + 600_000),
+          };
         },
         completeEmailLink: async input =>
           input.binderHash === null && input.otherBrowser
@@ -3449,8 +3487,12 @@ describe('email routes', () => {
       ['/device?continuation=AAAA', 'BCDF-GHJK', /^\/device\?continuation=[A-Za-z0-9_-]{48}$/],
     ] as const) {
       const { methods, calls } = methodsWith({
-        startEmail: async () => ({ outcome: 'stored', id: '11111111-1111-4111-8111-111111111111', withCode: true,
-        expiresAt: new Date(Date.now() + 600_000), }),
+        startEmail: async () => ({
+          outcome: 'stored',
+          id: '11111111-1111-4111-8111-111111111111',
+          withCode: true,
+          expiresAt: new Date(Date.now() + 600_000),
+        }),
       });
       await handleEmailRequest(
         post(
@@ -3592,8 +3634,12 @@ describe('email routes', () => {
     ['no authorization request', '/signin/done', "'self'"],
   ])('gives the code entry of %s the form-action %s', async (_name, returnTo, formAction) => {
     const { methods, calls } = methodsWith({
-      startEmail: async () => ({ outcome: 'stored', id: '11111111-1111-4111-8111-111111111111', withCode: true,
-      expiresAt: new Date(Date.now() + 600_000), }),
+      startEmail: async () => ({
+        outcome: 'stored',
+        id: '11111111-1111-4111-8111-111111111111',
+        withCode: true,
+        expiresAt: new Date(Date.now() + 600_000),
+      }),
     });
     const response = await handleEmailRequest(
       post(

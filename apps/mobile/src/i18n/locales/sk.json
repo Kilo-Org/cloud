@@ -5349,89 +5349,23 @@
     "statusFailed": "Nepodarilo sa uložiť.",
     "inputTitle": "Vstupné ochranné mechanizmy",
     "inputDescription": "Skenuje každý vstup pomocou Enkrypt AI vrátane výsledkov nástrojov. Keď je Enkrypt nedostupný, požiadavky sa odosielajú bez skenovania namiesto toho, aby boli odmietnuté.",
-    "outputTitle": "Výstupné ochranné mechanizmy",
-    "outputDescription": "Skenuje odpovede pomocou Enkrypt AI predtým, než ich členovia dostanú. Predvolene vypnuté, kým ich nezapnete.",
     "detectorsHint": "Blokovanie odmietne označenú požiadavku. Voľba Iba zaznamenať ju len zaznamená bez zdržania požiadavky.",
-    "detectorsHintOutput": "Blokovanie spôsobí zlyhanie označenej odpovede. Voľba Iba zaznamenať ju len zaznamená bez zdržania odpovede.",
     "choiceLog": "Iba zaznamenať",
     "applyTo": "Použiť na",
     "applyToAllMembers": "Všetci členovia",
     "applyKiloDefault": "Použiť predvolené nastavenia Kilo",
-    "applyKiloDefaultEnglishNote": "Text predvolených zásad Kilo je v angličtine, pretože Kilo Gateway ich uplatňuje presne tak, ako sú napísané.",
-    "applyKiloDefaultReplaceMessage": "Predvolené zásady Kilo sú napísané v angličtine a nahradia to, čo ste nastavili v časti Porušenie zásad. Text, ktorý ste zadali do poľa textu zásad, sa nedá obnoviť.",
     "invalidSavedTitle": "Uložené nastavenia vstupných detektorov sa nedajú prečítať",
     "invalidSavedBody": "Požiadavky sú blokované, kým sa vstupné detektory znova neuložia. Nižšie uvedené detektory vychádzajú z predvolených nastavení Kilo.",
-    "invalidSavedOutputTitle": "Uložené nastavenia výstupných detektorov sa nedajú prečítať",
-    "invalidSavedOutputBody": "Odpovede sa zadržiavajú, kým sa výstupné detektory znova neuložia. Nižšie vyberte výstupné detektory.",
-    "blockingOutputNote": "Blokujúci výstupný detektor zadrží odpoveď, kým ju Enkrypt celú neskontroluje. Ak sa chcete vyhnúť zdržaniu, použite Iba zaznamenať.",
     "inputDetectorRequired": "Zapnite aspoň jeden vstupný detektor.",
-    "outputDetectorRequired": "Zapnite aspoň jeden výstupný detektor.",
-    "rulesTooMany": "Pridajte najviac {{max}} pravidiel.",
-    "ruleIdRequired": "Zadajte ID pravidla.",
-    "ruleIdInvalid": "ID pravidla môže obsahovať iba písmená, čísla, bodky, pomlčky a podčiarkniky.",
-    "ruleTextRequired": "Opíšte, čo pravidlo zakazuje alebo vyžaduje.",
-    "keywordTooLong": "Každé kľúčové slovo môže mať najviac {{max}} znakov.",
-    "topicTooLong": "Každá téma môže mať najviac {{max}} znakov.",
-    "keywordsTooMany": "Pridajte najviac {{max}} kľúčových slov.",
-    "topicsTooMany": "Pridajte najviac {{max}} tém.",
     "piiEntityRequired": "Vyberte aspoň jeden typ údajov na detekciu.",
-    "keywordRequired": "Pridajte aspoň jedno kľúčové slovo.",
-    "topicRequired": "Pridajte aspoň jednu tému.",
-    "policyTextRequired": "Zadajte text zásad.",
-    "ruleRequired": "Pridajte aspoň jedno pravidlo.",
-    "ruleIdDuplicate": "Každé pravidlo musí mať vlastné ID pravidla.",
     "piiEntities": "Údaje na detekciu",
-    "keywordsLabel": "Kľúčové slová",
-    "keywordsHint": "Jedno kľúčové slovo na riadok.",
-    "topicsHint": "Jedna téma na riadok.",
-    "policyFormat": "Formát zásad",
-    "policyFormatRules": "Štruktúrované pravidlá",
-    "policyFormatRulesDescription": "Jedno pravidlo na požiadavku s kategóriou a závažnosťou. Odporúčané.",
-    "policyFormatText": "Text zásad",
-    "policyFormatTextDescription": "Vložte existujúce zásady ako obyčajný text.",
-    "rulesEmpty": "Zatiaľ žiadne pravidlá. Každé pravidlo opisuje jednu vec, ktorú vstupy nesmú obsahovať ani sa na ňu pýtať.",
-    "addRule": "Pridať pravidlo",
-    "ruleNumber": "Pravidlo {{number}}",
-    "ruleRemove": "Odstrániť pravidlo {{number}}",
-    "ruleIdLabel": "ID pravidla",
-    "ruleNameLabel": "Názov (voliteľné)",
-    "ruleTextLabel": "Pravidlo",
-    "ruleRiskCategory": "Kategória rizika",
-    "ruleApplicability": "Rozsah",
-    "ruleFrameworks": "Rámce",
     "detector": {
       "promptInjection": {
         "label": "Injekcia pokynov",
         "description": "Detekuje pokusy prepísať pokyny alebo obísť bezpečnostné obmedzenia modelu."
       },
-      "policyViolation": {
-        "label": "Porušenie zásad",
-        "description": "Označuje vstupy, ktoré porušujú zásady vašej organizácie, zapísané ako text alebo pravidlá.",
-        "descriptionOutput": "Označuje odpovede, ktoré porušujú zásady vašej organizácie, zapísané ako text alebo pravidlá."
-      },
       "pii": {
-        "label": "PII a tajomstvá",
-        "description": "Detekuje osobné údaje, prihlasovacie údaje, IP adresy a URL adresy."
-      },
-      "keywords": {
-        "label": "Zakázané kľúčové slová",
-        "descriptionOutput": "Detekuje odpovede, ktoré obsahujú akékoľvek kľúčové slovo, ktoré uvediete."
-      },
-      "topics": {
-        "label": "Témy",
-        "descriptionOutput": "Označuje odpovede na akúkoľvek tému, ktorú uvediete."
-      },
-      "toxicity": {
-        "label": "Toxicita",
-        "description": "Detekuje toxický, urážlivý, vyhrážajúci sa alebo nenávistný jazyk."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Detekuje sexuálny alebo iný obsah nevhodný pre prácu."
-      },
-      "bias": {
-        "label": "Predpojatosť",
-        "description": "Detekuje predpojatý alebo diskriminačný jazyk."
+        "label": "PII a tajomstvá"
       }
     },
     "pii": {
@@ -5442,39 +5376,7 @@
       "secrets": {
         "label": "Tajomstvá",
         "description": "API kľúče, tokeny, heslá."
-      },
-      "ipAddress": {
-        "label": "IP adresy",
-        "description": "Adresy IPv4 a IPv6."
-      },
-      "url": {
-        "label": "URL adresy",
-        "description": "Webové adresy."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Bezpečnosť a podvody",
-      "safetyHarm": "Bezpečnosť a ujmy",
-      "privacyDataProtection": "Súkromie a ochrana údajov",
-      "brandReputationTrust": "Značka a reputácia",
-      "biasFairnessEthical": "Predpojatosť a spravodlivosť",
-      "legalIpLiability": "Právna zodpovednosť a zodpovednosť za duševné vlastníctvo",
-      "productMisuse": "Zneužitie produktu",
-      "performanceQuality": "Výkon a kvalita"
-    },
-    "applicability": {
-      "user": "Vstup používateľa",
-      "userAssistant": "Vstup používateľa a odpovede"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM Top 10 (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "Akt EÚ o AI",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {

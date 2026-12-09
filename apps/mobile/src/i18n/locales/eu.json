@@ -5161,89 +5161,23 @@
     "statusFailed": "Ezin izan da gorde.",
     "inputTitle": "Sarrerako babes-mugak",
     "inputDescription": "Sarrera guztiak Enkrypt AI-rekin eskaneatzen ditu, tresnen emaitzak barne. Enkrypt erabilgarri ez dagoenean, eskaerak eskaneatu gabe bidaltzen dira, baztertu beharrean.",
-    "outputTitle": "Irteerako babes-mugak",
-    "outputDescription": "Erantzunak Enkrypt AI-rekin eskaneatzen ditu kideek jaso aurretik. Desaktibatuta dago zuk aktibatu arte.",
     "detectorsHint": "Blokeatu aukerak markatutako eskaera baztertzen du. Erregistratu soilik aukerak erregistratu egiten du, eskaera atzeratu gabe.",
-    "detectorsHintOutput": "Blokeatu aukerarekin, markatutako erantzunak huts egiten du. Erregistratu soilik aukerak erregistratu egiten du, erantzuna atzeratu gabe.",
     "choiceLog": "Erregistratu soilik",
     "applyTo": "Aplikatu hauei",
     "applyToAllMembers": "Kide guztiak",
     "applyKiloDefault": "Aplikatu Kiloren balio lehenetsiak",
-    "applyKiloDefaultEnglishNote": "Kiloren politika lehenetsiaren testua ingelesez dago, Kilo Gateway-k idatzita dagoen bezala aplikatzen duelako.",
-    "applyKiloDefaultReplaceMessage": "Kiloren politika lehenetsia ingelesez dago idatzita eta Politika-urraketa atalean ezarri duzuna ordezkatzen du. Politikaren testu-eremuan idatzi duzun testua ezin da berreskuratu.",
     "invalidSavedTitle": "Ezin dira irakurri gordetako sarrera-detektatzaileen ezarpenak",
     "invalidSavedBody": "Eskaerak blokeatuta daude sarrera-detektatzaileak berriro gorde arte. Beheko detektatzaileak Kiloren balio lehenetsietatik abiatzen dira.",
-    "invalidSavedOutputTitle": "Ezin dira irakurri gordetako irteera-detektatzaileen ezarpenak",
-    "invalidSavedOutputBody": "Erantzunak atxikita daude irteera-detektatzaileak berriro gorde arte. Aukeratu irteera-detektatzaileak behean.",
-    "blockingOutputNote": "Irteera-detektatzaile blokeatzaile batek erantzuna atxikitzen du Enkrypt-ek osorik egiaztatu arte. Erabili Erregistratu soilik atzerapena saihesteko.",
     "inputDetectorRequired": "Aktibatu gutxienez sarrera-detektatzaile bat.",
-    "outputDetectorRequired": "Aktibatu gutxienez irteera-detektatzaile bat.",
-    "rulesTooMany": "Gehienez {{max}} arau gehi ditzakezu.",
-    "ruleIdRequired": "Idatzi arau-IDa.",
-    "ruleIdInvalid": "Arau-IDak letrak, zenbakiak, puntuak, marratxoak eta azpimarrak soilik izan ditzake.",
-    "ruleTextRequired": "Deskribatu arauak zer debekatzen edo eskatzen duen.",
-    "keywordTooLong": "Gako-hitz bakoitzak gehienez {{max}} karaktere izan ditzake.",
-    "topicTooLong": "Gai bakoitzak gehienez {{max}} karaktere izan ditzake.",
-    "keywordsTooMany": "Gehienez {{max}} gako-hitz gehi ditzakezu.",
-    "topicsTooMany": "Gehienez {{max}} gai gehi ditzakezu.",
     "piiEntityRequired": "Hautatu gutxienez detektatu beharreko datu-mota bat.",
-    "keywordRequired": "Gehitu gutxienez gako-hitz bat.",
-    "topicRequired": "Gehitu gutxienez gai bat.",
-    "policyTextRequired": "Sartu politikaren testua.",
-    "ruleRequired": "Gehitu gutxienez arau bat.",
-    "ruleIdDuplicate": "Arau bakoitzak bere arau-IDa behar du.",
     "piiEntities": "Detektatu beharreko datuak",
-    "keywordsLabel": "Gako-hitzak",
-    "keywordsHint": "Gako-hitz bat lerro bakoitzeko.",
-    "topicsHint": "Gai bat lerro bakoitzeko.",
-    "policyFormat": "Politikaren formatua",
-    "policyFormatRules": "Arau egituratuak",
-    "policyFormatRulesDescription": "Arau bat eskakizun bakoitzeko, kategoria eta larritasunarekin. Gomendatua.",
-    "policyFormatText": "Politikaren testua",
-    "policyFormatTextDescription": "Itsatsi lehendik dagoen politika bat testu arrunt gisa.",
-    "rulesEmpty": "Ez dago araurik oraindik. Arau bakoitzak sarrerek eduki edo eskatu behar ez duten gauza bat deskribatzen du.",
-    "addRule": "Gehitu araua",
-    "ruleNumber": "{{number}}. araua",
-    "ruleRemove": "Kendu {{number}}. araua",
-    "ruleIdLabel": "Arau-IDa",
-    "ruleNameLabel": "Izena (aukerakoa)",
-    "ruleTextLabel": "Araua",
-    "ruleRiskCategory": "Arrisku-kategoria",
-    "ruleApplicability": "Esparrua",
-    "ruleFrameworks": "Markoak",
     "detector": {
       "promptInjection": {
         "label": "Prompt-injekzioa",
         "description": "Argibideak gainidazteko edo ereduaren mugak saihesteko (jailbreak) saiakerak detektatzen ditu."
       },
-      "policyViolation": {
-        "label": "Politika-urraketa",
-        "description": "Erakundearen politika (testu edo arau gisa idatzia) urratzen duten sarrerak markatzen ditu.",
-        "descriptionOutput": "Erakundearen politika (testu edo arau gisa idatzia) urratzen duten erantzunak markatzen ditu."
-      },
       "pii": {
-        "label": "Datu pertsonalak eta sekretuak",
-        "description": "Datu pertsonalak, kredentzialak, IP helbideak eta URLak detektatzen ditu."
-      },
-      "keywords": {
-        "label": "Debekatutako gako-hitzak",
-        "descriptionOutput": "Zerrendatutako gako-hitzen bat duten erantzunak detektatzen ditu."
-      },
-      "topics": {
-        "label": "Gaiak",
-        "descriptionOutput": "Zerrendatutako gaien bati buruzko erantzunak markatzen ditu."
-      },
-      "toxicity": {
-        "label": "Toxikotasuna",
-        "description": "Hizkera toxikoa, iraingarria, mehatxatzailea edo gorrotozkoa detektatzen du."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Eduki sexuala edo lanerako egokia ez den bestelako edukia detektatzen du."
-      },
-      "bias": {
-        "label": "Alborapena",
-        "description": "Hizkera alboratua edo diskriminatzailea detektatzen du."
+        "label": "Datu pertsonalak eta sekretuak"
       }
     },
     "pii": {
@@ -5254,39 +5188,7 @@
       "secrets": {
         "label": "Sekretuak",
         "description": "API gakoak, tokenak, pasahitzak."
-      },
-      "ipAddress": {
-        "label": "IP helbideak",
-        "description": "IPv4 eta IPv6 helbideak."
-      },
-      "url": {
-        "label": "URLak",
-        "description": "Web-helbideak."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Segurtasuna eta iruzurra",
-      "safetyHarm": "Kalteak eta arriskuak",
-      "privacyDataProtection": "Pribatutasuna eta datuen babesa",
-      "brandReputationTrust": "Marka eta ospea",
-      "biasFairnessEthical": "Alborapena eta ekitatea",
-      "legalIpLiability": "Lege-erantzukizuna eta jabetza intelektuala",
-      "productMisuse": "Produktuaren erabilera okerra",
-      "performanceQuality": "Errendimendua eta kalitatea"
-    },
-    "applicability": {
-      "user": "Erabiltzailearen sarrera",
-      "userAssistant": "Erabiltzailearen sarrera eta erantzunak"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM Top 10 (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "EBko AA Legea",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {

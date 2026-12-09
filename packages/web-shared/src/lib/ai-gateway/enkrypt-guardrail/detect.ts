@@ -398,32 +398,28 @@ function sanitizeBlockMessage(message: string | null): string | null {
   return cleaned || null;
 }
 
-const REQUEST_BLOCK_WORDING = {
-  blocked: "Your organization's Enkrypt AI guardrail blocked this request",
-  flaggedReason: 'The request was flagged by your organization policy.',
-};
+const BLOCKED = "Your organization's Enkrypt AI guardrail blocked this request";
 
-const RESPONSE_BLOCK_WORDING = {
-  blocked: "Your organization's Enkrypt AI guardrail blocked the model's response",
-  flaggedReason:
-    'The response was flagged by your organization policy. Rephrase the request and retry.',
-};
+const FLAGGED_REASON = 'The request was flagged by your organization policy.';
+
+const PERSONAL_DATA_REASON =
+  'The request contains personal data or credentials, which your organization does not allow to be sent to AI models. Remove them and retry.';
 
 /**
  * Enkrypt's `result_message` is a block message only when a block-type detector fired; when only
- * revise-type detectors fired it is the redacted input text, which is never shown. A block of the
- * model's response is worded for the response; every other part is worded for the request.
+ * revise-type detectors fired it is the redacted input text, which is never shown. A block by PII
+ * detection alone says what to remove instead.
  */
 export function guardrailBlockMessage(
   detectors: EnkryptDetectorId[],
-  resultMessage: string | null,
-  part?: EnkryptScanPart
+  resultMessage: string | null
 ): string {
-  const wording = part === 'response' ? RESPONSE_BLOCK_WORDING : REQUEST_BLOCK_WORDING;
   const enkryptBlocked = detectors.some(detector => ENKRYPT_DETECTOR_TYPES[detector] === 'block');
+  const onlyPersonalData = detectors.length > 0 && detectors.every(detector => detector === 'pii');
   const reason =
-    (enkryptBlocked ? sanitizeBlockMessage(resultMessage) : null) ?? wording.flaggedReason;
-  return `${wording.blocked} (detected: ${detectors.join(', ')}). ${reason}`;
+    (enkryptBlocked ? sanitizeBlockMessage(resultMessage) : null) ??
+    (onlyPersonalData ? PERSONAL_DATA_REASON : FLAGGED_REASON);
+  return `${BLOCKED} (detected: ${detectors.join(', ')}). ${reason}`;
 }
 
 function attemptDecision(
@@ -576,7 +572,7 @@ export async function scanRequest(
         ? { action: 'allow' }
         : {
             action: 'block',
-            message: guardrailBlockMessage(blocking, attempt.resultMessage, coverage.part),
+            message: guardrailBlockMessage(blocking, attempt.resultMessage),
           },
     usageRecords,
     report,

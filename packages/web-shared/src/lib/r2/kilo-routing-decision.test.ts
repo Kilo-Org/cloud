@@ -301,7 +301,7 @@ test('adds the Enkrypt guardrail report read at upload time', async () => {
   });
 });
 
-test('adds the Enkrypt output guardrail report read at upload time', async () => {
+test('still parses Enkrypt output guardrail reports archived before output support was removed', () => {
   const enkryptOutput: EnkryptOutputGuardrailReport = {
     settings: {
       status: 'ready',
@@ -338,38 +338,16 @@ test('adds the Enkrypt output guardrail report read at upload time', async () =>
       },
     ],
   };
-  const report = jest.fn(async () => enkryptOutput);
-  const capture = createAiProviderMetadataCapture(USAGE_ID);
-  capture?.captureEnkryptOutputReport(report);
-  capture?.captureRoutingDecision(decision);
-  expect(report).not.toHaveBeenCalled();
 
-  await runScheduledUpload();
-
-  expect(archivedRecord()).toEqual({
-    schema_version: 1,
-    usage_id: USAGE_ID,
-    created_at: expect.any(String),
-    ...decision,
-    enkrypt_output: enkryptOutput,
-  });
-});
-
-test('archives the input report when the Enkrypt output report fails', async () => {
-  const capture = createAiProviderMetadataCapture(USAGE_ID);
-  capture?.captureEnkryptReport(async () => null);
-  capture?.captureEnkryptOutputReport(async () => {
-    throw new TypeError('boom');
-  });
-  capture?.captureRoutingDecision(decision);
-
-  await runScheduledUpload();
-
-  expect(archivedRecord()).not.toHaveProperty('enkrypt_output');
-  expect(errorExceptInTest).toHaveBeenCalledWith(
-    '[kilo-routing-decision] Enkrypt output report failed; archived without it',
-    { usageId: USAGE_ID, errorType: 'TypeError' }
-  );
+  expect(
+    KiloRoutingDecisionRecordSchema.parse({
+      schema_version: 1,
+      usage_id: USAGE_ID,
+      created_at: new Date().toISOString(),
+      ...decision,
+      enkrypt_output: enkryptOutput,
+    }).enkrypt_output
+  ).toEqual(enkryptOutput);
 });
 
 test('still archives the routing decision when the Enkrypt report fails', async () => {

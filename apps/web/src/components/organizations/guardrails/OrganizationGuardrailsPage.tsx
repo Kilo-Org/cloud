@@ -2,9 +2,8 @@
 
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertCircle, ChevronDown, Clock } from 'lucide-react';
+import { AlertCircle, ChevronDown } from 'lucide-react';
 import { canManageOrganization } from '@kilocode/app-shared/organizations';
-import { ENKRYPT_OUTPUT_DETECTOR_IDS } from '@kilocode/db/schema-types';
 import {
   blockingEnkryptDetectorIds,
   buildEnkryptDetectRequestDetectors,
@@ -24,7 +23,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { Separator } from '@/components/ui/separator';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { useRoleTesting } from '@/contexts/RoleTestingContext';
@@ -33,12 +31,7 @@ import { cn } from '@/lib/utils';
 import { OrganizationPageHeader } from '../OrganizationPageHeader';
 import { McpSkillGuardrailsSection } from './mcp-and-skills/McpSkillGuardrailsSection';
 import { useDebouncedValue } from './mcp-and-skills/use-debounced-value';
-import {
-  EnkryptDetectorList,
-  EnkryptOutputDetectorList,
-  type UpdateEnkryptDetector,
-  type UpdateEnkryptOutputDetector,
-} from './EnkryptDetectorList';
+import { EnkryptDetectorList, type UpdateEnkryptDetector } from './EnkryptDetectorList';
 import {
   applyKiloDefaultPreset,
   configKey,
@@ -46,7 +39,6 @@ import {
   fromDraft,
   fromDraftDetectors,
   getEnkryptGuardrailsIssues,
-  getEnkryptOutputGuardrailIssues,
   toDraft,
   type EnkryptGuardrailsConfig,
   type EnkryptGuardrailsDraft,
@@ -123,8 +115,9 @@ function GuardrailsLoader({ organizationId }: { organizationId: string }) {
   }
   const {
     invalid_saved_detectors,
-    invalid_saved_output_detectors,
+    invalid_saved_output_detectors: _invalidOutput,
     output_available: _outputAvailable,
+    output: _output,
     groups,
     ...saved
   } = configQuery.data;
@@ -134,7 +127,6 @@ function GuardrailsLoader({ organizationId }: { organizationId: string }) {
       saved={saved}
       groups={groups}
       invalidSavedDetectors={invalid_saved_detectors}
-      invalidSavedOutputDetectors={invalid_saved_output_detectors}
     />
   );
 }
@@ -144,13 +136,11 @@ function GuardrailsForm({
   saved,
   groups,
   invalidSavedDetectors,
-  invalidSavedOutputDetectors,
 }: {
   organizationId: string;
   saved: EnkryptGuardrailsConfig;
   groups: GuardrailGroup[];
   invalidSavedDetectors: boolean;
-  invalidSavedOutputDetectors: boolean;
 }) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
@@ -161,7 +151,6 @@ function GuardrailsForm({
   const attemptedKey = useRef<string | null>(null);
   const failedKey = useRef<string | null>(null);
   const issues = getEnkryptGuardrailsIssues(draft);
-  const outputIssues = getEnkryptOutputGuardrailIssues(draft.output);
   const isDirty = !draftsEqual(draft, savedDraft);
   const firstIssue = issues.values().next().value;
 
@@ -178,6 +167,7 @@ function GuardrailsForm({
           invalid_saved_detectors: _invalid,
           invalid_saved_output_detectors: _invalidOutput,
           output_available: _outputAvailable,
+          output: _output,
           groups: _groups,
           ...savedConfig
         } = result;
@@ -238,18 +228,6 @@ function GuardrailsForm({
       },
     }));
 
-  const updateOutputDetector: UpdateEnkryptOutputDetector = (id, patch) =>
-    setDraft(current => ({
-      ...current,
-      output: {
-        ...current.output,
-        detectors: {
-          ...current.output.detectors,
-          [id]: { ...current.output.detectors[id], ...patch },
-        },
-      },
-    }));
-
   return (
     <div className="flex max-w-5xl flex-col gap-6">
       {invalidSavedDetectors && (
@@ -263,31 +241,6 @@ function GuardrailsForm({
                 : ''}
               Review the input detectors below, which start from Kilo Default. Your changes save
               automatically.
-            </span>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="w-fit"
-              disabled={issues.size > 0 || isPending}
-              onClick={() => save(draft)}
-            >
-              Save detector settings
-            </Button>
-          </AlertDescription>
-        </Alert>
-      )}
-
-      {invalidSavedOutputDetectors && (
-        <Alert variant="destructive">
-          <AlertCircle />
-          <AlertTitle>Saved output detector settings can&apos;t be read</AlertTitle>
-          <AlertDescription className="grid gap-3">
-            <span>
-              {saved.output.enabled
-                ? 'Responses are withheld until the output detectors are saved again. '
-                : ''}
-              Choose output detectors below. Your changes save automatically.
             </span>
             <Button
               type="button"
@@ -319,13 +272,6 @@ function GuardrailsForm({
             issues={issues}
             onChange={setDraft}
             onUpdateDetector={updateDetector}
-          />
-          <Separator />
-          <OutputGuardrailSection
-            draft={draft}
-            issues={outputIssues}
-            onChange={setDraft}
-            onUpdateDetector={updateOutputDetector}
           />
         </CardContent>
       </Card>
@@ -499,74 +445,6 @@ function GuardrailGroupSelect({
         Only requests from members of the selected group are checked, logged, or blocked.
       </p>
     </div>
-  );
-}
-
-function OutputGuardrailSection({
-  draft,
-  issues,
-  onChange,
-  onUpdateDetector,
-}: {
-  draft: EnkryptGuardrailsDraft;
-  issues: EnkryptGuardrailsIssues;
-  onChange: UpdateDraft;
-  onUpdateDetector: UpdateEnkryptOutputDetector;
-}) {
-  const { output } = draft;
-  const configurationError = issues.get('detectors') ?? issues.get('');
-  const holdsResponses = ENKRYPT_OUTPUT_DETECTOR_IDS.some(
-    id => output.detectors[id].enabled && output.detectors[id].action === 'block'
-  );
-
-  return (
-    <GuardrailSection
-      title="Output guardrails"
-      description="Check model responses with Enkrypt AI before your members receive them. Off unless you turn it on, separately from input guardrails."
-      enabled={output.enabled}
-      onEnabledChange={enabled =>
-        onChange(current => ({ ...current, output: { ...current.output, enabled } }))
-      }
-    >
-      <ul className="text-muted-foreground grid list-disc gap-1 pl-5 text-sm">
-        <li>
-          A detector set to Block holds back each response until Enkrypt has checked all of it, so
-          responses no longer stream.
-        </li>
-        <li>
-          Blocked responses are replaced with an error, and the model&apos;s usage is still charged.
-          If Enkrypt is unavailable, responses are released unscanned rather than withheld.
-        </li>
-        <li>
-          Log only detectors check a copy of the response after it&apos;s sent and never delay it.
-        </li>
-        <li>
-          Kilo sends the text of each response, including tool calls and reasoning that isn&apos;t
-          encrypted, to Enkrypt AI with your organization ID.
-        </li>
-      </ul>
-      {holdsResponses && (
-        <Alert>
-          <Clock />
-          <AlertTitle>Responses no longer stream</AlertTitle>
-          <AlertDescription>
-            With a blocking output detector, members see nothing until the model has finished the
-            whole response and Enkrypt has checked it, then it arrives all at once. Long responses
-            can take minutes. Use Log only to monitor without the delay.
-          </AlertDescription>
-        </Alert>
-      )}
-      {configurationError && (
-        <p className="text-destructive text-sm" role="status">
-          {configurationError}
-        </p>
-      )}
-      <EnkryptOutputDetectorList
-        detectors={output.detectors}
-        issues={issues}
-        onUpdate={onUpdateDetector}
-      />
-    </GuardrailSection>
   );
 }
 

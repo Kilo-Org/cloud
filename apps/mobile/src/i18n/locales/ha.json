@@ -5161,89 +5161,23 @@
     "statusFailed": "An kasa ajiye.",
     "inputTitle": "Shingayen tsaro na shigarwa",
     "inputDescription": "Yana duba kowace shigarwa da Enkrypt AI, har da sakamakon kayan aiki. Idan Enkrypt ba ya samuwa, ana aika buƙatu ba tare da duba su ba maimakon a ƙi su.",
-    "outputTitle": "Shingayen tsaro na fitarwa",
-    "outputDescription": "Yana duba martani da Enkrypt AI kafin membobi su karɓe su. A kashe ne sai kun kunna shi.",
     "detectorsHint": "Toshewa yana ƙin buƙatar da aka yi wa alama. Rubuta kawai yana yin rikodin ta ba tare da jinkirta buƙatar ba.",
-    "detectorsHintOutput": "Toshewa yana sa martanin da aka yi wa alama ya gaza. Rubuta kawai yana yin rikodin shi ba tare da jinkirta martanin ba.",
     "choiceLog": "Rubuta kawai",
     "applyTo": "Aiwatar da shi ga",
     "applyToAllMembers": "Dukan membobi",
     "applyKiloDefault": "Aiwatar da Kilo na Asali",
-    "applyKiloDefaultEnglishNote": "Rubutun manufar Kilo na asali cikin Turanci yake, domin Kilo Gateway yana aiwatar da shi daidai yadda aka rubuta.",
-    "applyKiloDefaultReplaceMessage": "Manufar Kilo ta asali an rubuta ta cikin Turanci kuma tana maye gurbin abin da ka saita a Keta manufa. Rubutun da ka shigar a filin rubutun manufa ba za a iya dawo da shi ba.",
     "invalidSavedTitle": "Ba a iya karanta saitunan gano shigarwar da aka ajiye ba",
     "invalidSavedBody": "Ana toshe buƙatu har sai an sake ajiye masu gano shigarwa. Masu gano da ke ƙasa suna farawa daga Kilo na Asali.",
-    "invalidSavedOutputTitle": "Ba a iya karanta saitunan gano fitarwar da aka ajiye ba",
-    "invalidSavedOutputBody": "Ana riƙe martani har sai an sake ajiye masu gano fitarwa. Zaɓi masu gano fitarwa da ke ƙasa.",
-    "blockingOutputNote": "Mai gano fitarwa mai toshewa yana riƙe martani har sai Enkrypt ya duba dukansa. Yi amfani da Rubuta kawai don guje wa jinkiri.",
     "inputDetectorRequired": "Kunna aƙalla mai gano shigarwa ɗaya.",
-    "outputDetectorRequired": "Kunna aƙalla mai gano fitarwa ɗaya.",
-    "rulesTooMany": "Ƙara har zuwa {{max}} dokoki.",
-    "ruleIdRequired": "Shigar da lambar doka.",
-    "ruleIdInvalid": "Lambar doka na iya amfani da haruffa, lambobi, ɗigo, layi, da ƙaramin layi kawai.",
-    "ruleTextRequired": "Bayyana abin da doka ta haramta ko ta buƙata.",
-    "keywordTooLong": "Kowace kalma maɓalli na iya zuwa {{max}} haruffa.",
-    "topicTooLong": "Kowace batu na iya zuwa {{max}} haruffa.",
-    "keywordsTooMany": "Ƙara har zuwa {{max}} kalmomi maɓalli.",
-    "topicsTooMany": "Ƙara har zuwa {{max}} batutuwa.",
     "piiEntityRequired": "Zaɓi aƙalla nau'i ɗaya na bayanan da za a gano.",
-    "keywordRequired": "Ƙara aƙalla kalma maɓalli ɗaya.",
-    "topicRequired": "Ƙara aƙalla batu ɗaya.",
-    "policyTextRequired": "Shigar da rubutun manufa.",
-    "ruleRequired": "Ƙara aƙalla doka ɗaya.",
-    "ruleIdDuplicate": "Kowace doka tana buƙatar nata ID na doka.",
     "piiEntities": "Bayanan da za a gano",
-    "keywordsLabel": "Kalmomin maɓalli",
-    "keywordsHint": "Kalmar maɓalli ɗaya a kowace layi.",
-    "topicsHint": "Batu ɗaya a kowace layi.",
-    "policyFormat": "Tsarin manufa",
-    "policyFormatRules": "Dokoki masu tsari",
-    "policyFormatRulesDescription": "Doka ɗaya ga kowace buƙata, tare da rukuni da tsanani. An ba da shawara.",
-    "policyFormatText": "Rubutun manufa",
-    "policyFormatTextDescription": "Manna manufar da ke akwai a matsayin rubutu kawai.",
-    "rulesEmpty": "Babu dokoki tukuna. Kowace doka tana bayyana abu ɗaya da shigarwa ba za ta iya ƙunsar ko neman sa ba.",
-    "addRule": "Ƙara doka",
-    "ruleNumber": "Doka {{number}}",
-    "ruleRemove": "Cire doka {{number}}",
-    "ruleIdLabel": "Lambar doka",
-    "ruleNameLabel": "Suna (na zaɓi)",
-    "ruleTextLabel": "Doka",
-    "ruleRiskCategory": "Rukunin haɗari",
-    "ruleApplicability": "Kewayon aiki",
-    "ruleFrameworks": "Tsare-tsare",
     "detector": {
       "promptInjection": {
         "label": "Hadaɓar umarni",
         "description": "Yana gano ƙoƙarin soke umarni ko fasa tsarin samfurin."
       },
-      "policyViolation": {
-        "label": "Keta manufa",
-        "description": "Yana yi wa shigarwar da ta karya manufar ƙungiyarka alama, wadda aka rubuta a matsayin rubutu ko dokoki.",
-        "descriptionOutput": "Yana yi wa martanin da ya karya manufar ƙungiyarka alama, wadda aka rubuta a matsayin rubutu ko dokoki."
-      },
       "pii": {
-        "label": "PII da asirai",
-        "description": "Yana gano bayanan sirri, takaddun shiga, adiresoshin IP, da URL."
-      },
-      "keywords": {
-        "label": "Kalmomin da aka haramta",
-        "descriptionOutput": "Yana gano martanin da ya ƙunshi kowace kalmar maɓalli da ka jera."
-      },
-      "topics": {
-        "label": "Batutuwa",
-        "descriptionOutput": "Yana yi wa martanin da ke kan kowane batu da ka jera alama."
-      },
-      "toxicity": {
-        "label": "Mugunta",
-        "description": "Yana gano harshe mai guba, cin zarafi, barazana, ko ƙiyayya."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Yana gano abun ciki na jima'i ko wanda ba shi da aminci ga aiki."
-      },
-      "bias": {
-        "label": "Son zuciya",
-        "description": "Yana gano harshe mai son zuciya ko nuna wariya."
+        "label": "PII da asirai"
       }
     },
     "pii": {
@@ -5254,39 +5188,7 @@
       "secrets": {
         "label": "Asirai",
         "description": "Maɓallan API, alamomi, kalmomin sirri."
-      },
-      "ipAddress": {
-        "label": "Adiresoshin IP",
-        "description": "Adiresoshin IPv4 da IPv6."
-      },
-      "url": {
-        "label": "URL",
-        "description": "Adiresoshin yanar gizo."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Tsaro da zamba",
-      "safetyHarm": "Aminci da cutarwa",
-      "privacyDataProtection": "Sirri da kariyar bayanai",
-      "brandReputationTrust": "Alama da suna",
-      "biasFairnessEthical": "Son zuciya da adalci",
-      "legalIpLiability": "Doka da alhakin IP",
-      "productMisuse": "Amfani da samfur ba daidai ba",
-      "performanceQuality": "Aiki da inganci"
-    },
-    "applicability": {
-      "user": "Shigarwar mai amfani",
-      "userAssistant": "Shigarwar mai amfani da martani"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM Manyan 10 (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "Dokar AI ta EU",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {

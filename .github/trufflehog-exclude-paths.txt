@@ -129,3 +129,9 @@ services/uts/test/repo/e2e-database-urls\.test\.ts
 # GitLab forge-grant fixtures. The GitLab detector matches a named import as a
 # token. Exclude only this test path because the match is in branch history.
 ^apps/web/src/lib/integrations/platforms/gitlab/forge-grant\.test\.ts$
+
+# Enkrypt guardrail e2e fixtures. The script sends a synthetic .env file with a
+# fake database URL ("app:Sup3rS3cretPassw0rd@db.internal.example") to check that
+# the PII/credentials detector blocks it. Exclude the script so the synthetic
+# credential URI does not fail the scan.
+apps/web/src/scripts/enkrypt-guardrail-e2e\.ts

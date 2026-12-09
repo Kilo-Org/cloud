@@ -5161,89 +5161,23 @@
     "statusFailed": "ማስቀመጥ አልተቻለም።",
     "inputTitle": "የግብዓት ጥበቃ ገደቦች",
     "inputDescription": "የመሣሪያ ውጤቶችን ጨምሮ እያንዳንዱን ግብዓት በEnkrypt AI ይቃኛል። Enkrypt በማይገኝበት ጊዜ ጥያቄዎች ውድቅ ከመደረግ ይልቅ ሳይቃኙ ይላካሉ።",
-    "outputTitle": "የውጤት ጥበቃ ገደቦች",
-    "outputDescription": "አባላት ምላሾችን ከመቀበላቸው በፊት በEnkrypt AI ይቃኛል። እርስዎ ካላበሩት በስተቀር ጠፍቷል።",
     "detectorsHint": "«አግድ» የተጠቆመ ጥያቄን ውድቅ ያደርጋል። «መዝግብ ብቻ» ጥያቄውን ሳያዘገይ ይመዘግበዋል።",
-    "detectorsHintOutput": "«አግድ» የተጠቆመ ምላሽን ያከሽፋል። «መዝግብ ብቻ» ምላሹን ሳያዘገይ ይመዘግበዋል።",
     "choiceLog": "መዝግብ ብቻ",
     "applyTo": "የሚተገበርበት",
     "applyToAllMembers": "ሁሉም አባላት",
     "applyKiloDefault": "የKilo ነባሪን ተግብር",
-    "applyKiloDefaultEnglishNote": "የKilo ነባሪ የፖሊሲ ጽሑፍ በእንግሊዝኛ ነው፣ ምክንያቱም Kilo Gateway እንደተጻፈው በትክክል ይተገብረዋል።",
-    "applyKiloDefaultReplaceMessage": "የKilo ነባሪ ፖሊሲ በእንግሊዝኛ የተጻፈ ሲሆን በፖሊሲ ጥሰት ውስጥ ያስቀመጡትን ይተካል። በፖሊሲ ጽሑፍ መስክ ውስጥ ያስገቡት ጽሑፍ መመለስ አይቻልም።",
     "invalidSavedTitle": "የተቀመጡ የግብዓት መመርመሪያ ቅንብሮችን ማንበብ አልተቻለም",
     "invalidSavedBody": "የግብዓት መመርመሪያዎቹ እንደገና እስኪቀመጡ ድረስ ጥያቄዎች ይታገዳሉ። ከታች ያሉት መመርመሪያዎች ከKilo ነባሪ ይጀምራሉ።",
-    "invalidSavedOutputTitle": "የተቀመጡ የውጤት መመርመሪያ ቅንብሮችን ማንበብ አልተቻለም",
-    "invalidSavedOutputBody": "የውጤት መመርመሪያዎቹ እንደገና እስኪቀመጡ ድረስ ምላሾች ይያዛሉ። ከታች የውጤት መመርመሪያዎችን ይምረጡ።",
-    "blockingOutputNote": "የሚያግድ የውጤት መመርመሪያ Enkrypt ምላሹን ሙሉ በሙሉ እስኪፈትሽ ድረስ ይይዘዋል። መዘግየቱን ለማስቀረት «መዝግብ ብቻ»ን ይጠቀሙ።",
     "inputDetectorRequired": "ቢያንስ አንድ የግብዓት መመርመሪያ ያብሩ።",
-    "outputDetectorRequired": "ቢያንስ አንድ የውጤት መመርመሪያ ያብሩ።",
-    "rulesTooMany": "እስከ {{max}} ደንቦች ያክሉ።",
-    "ruleIdRequired": "የደንብ መታወቂያ ያስገቡ።",
-    "ruleIdInvalid": "የደንብ መታወቂያ ፊደላትን፣ ቁጥሮችን፣ ነጥቦችን፣ ሰረዞችን እና የታችኛው መስመሮችን (_) ብቻ መጠቀም ይችላል።",
-    "ruleTextRequired": "ደንቡ ምን እንደሚከለክል ወይም እንደሚያስገድድ ይግለጹ።",
-    "keywordTooLong": "እያንዳንዱ ቁልፍ ቃል እስከ {{max}} ቁምፊዎች ሊኖረው ይችላል።",
-    "topicTooLong": "እያንዳንዱ ርዕስ እስከ {{max}} ቁምፊዎች ሊኖረው ይችላል።",
-    "keywordsTooMany": "እስከ {{max}} ቁልፍ ቃላት ያክሉ።",
-    "topicsTooMany": "እስከ {{max}} ርዕሶች ያክሉ።",
     "piiEntityRequired": "ቢያንስ አንድ የሚመረመር የውሂብ ዓይነት ይምረጡ።",
-    "keywordRequired": "ቢያንስ አንድ ቁልፍ ቃል ያክሉ።",
-    "topicRequired": "ቢያንስ አንድ ርዕስ ያክሉ።",
-    "policyTextRequired": "የፖሊሲ ጽሑፉን ያስገቡ።",
-    "ruleRequired": "ቢያንስ አንድ ደንብ ያክሉ።",
-    "ruleIdDuplicate": "እያንዳንዱ ደንብ የራሱ የደንብ ID ሊኖረው ይገባል።",
     "piiEntities": "የሚመረመር ውሂብ",
-    "keywordsLabel": "ቁልፍ ቃላት",
-    "keywordsHint": "በአንድ መስመር አንድ ቁልፍ ቃል።",
-    "topicsHint": "በአንድ መስመር አንድ ርዕስ።",
-    "policyFormat": "የፖሊሲ ቅርጸት",
-    "policyFormatRules": "የተዋቀሩ ደንቦች",
-    "policyFormatRulesDescription": "ለእያንዳንዱ መስፈርት አንድ ደንብ፣ ከምድብ እና ከክብደት ጋር። የሚመከር።",
-    "policyFormatText": "የፖሊሲ ጽሑፍ",
-    "policyFormatTextDescription": "ያለውን ፖሊሲ እንደ ግልጽ ጽሑፍ ይለጥፉ።",
-    "rulesEmpty": "እስካሁን ምንም ደንቦች የሉም። እያንዳንዱ ደንብ ግብዓቶች መያዝ ወይም መጠየቅ የሌለባቸውን አንድ ነገር ይገልጻል።",
-    "addRule": "ደንብ አክል",
-    "ruleNumber": "ደንብ {{number}}",
-    "ruleRemove": "ደንብ {{number}}ን አስወግድ",
-    "ruleIdLabel": "የደንብ መታወቂያ",
-    "ruleNameLabel": "ስም (አማራጭ)",
-    "ruleTextLabel": "ደንብ",
-    "ruleRiskCategory": "የስጋት ምድብ",
-    "ruleApplicability": "ወሰን",
-    "ruleFrameworks": "ማዕቀፎች",
     "detector": {
       "promptInjection": {
         "label": "የፕሮምፕት ሰርጎ ማስገባት",
         "description": "መመሪያዎችን ለመሻር ወይም ሞዴሉን ጄልብሬክ ለማድረግ የሚደረጉ ሙከራዎችን ይለያል።"
       },
-      "policyViolation": {
-        "label": "የፖሊሲ ጥሰት",
-        "description": "በጽሑፍ ወይም በደንቦች የተጻፈውን የድርጅትዎን ፖሊሲ የሚጥሱ ግብዓቶችን ይጠቁማል።",
-        "descriptionOutput": "በጽሑፍ ወይም በደንቦች የተጻፈውን የድርጅትዎን ፖሊሲ የሚጥሱ ምላሾችን ይጠቁማል።"
-      },
       "pii": {
-        "label": "የግል መረጃ እና ሚስጥሮች",
-        "description": "የግል ውሂብን፣ የመግቢያ ምስክርነቶችን፣ የIP አድራሻዎችን እና URLዎችን ይለያል።"
-      },
-      "keywords": {
-        "label": "የተከለከሉ ቁልፍ ቃላት",
-        "descriptionOutput": "እርስዎ የዘረዘሩትን ማንኛውንም ቁልፍ ቃል የያዙ ምላሾችን ይለያል።"
-      },
-      "topics": {
-        "label": "ርዕሶች",
-        "descriptionOutput": "እርስዎ ስለዘረዘሩት ማንኛውም ርዕስ የሚያወሩ ምላሾችን ይጠቁማል።"
-      },
-      "toxicity": {
-        "label": "መርዛማ ይዘት",
-        "description": "መርዛማ፣ ስድብ፣ ዛቻ ወይም የጥላቻ ቋንቋን ይለያል።"
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "ወሲባዊ ወይም በሌላ መንገድ ለሥራ ቦታ የማይመጥን ይዘትን ይለያል።"
-      },
-      "bias": {
-        "label": "አድልዎ",
-        "description": "አድሏዊ ወይም አግላይ ቋንቋን ይለያል።"
+        "label": "የግል መረጃ እና ሚስጥሮች"
       }
     },
     "pii": {
@@ -5254,39 +5188,7 @@
       "secrets": {
         "label": "ሚስጥሮች",
         "description": "የAPI ቁልፎች፣ ቶከኖች፣ የይለፍ ቃላት።"
-      },
-      "ipAddress": {
-        "label": "የIP አድራሻዎች",
-        "description": "የIPv4 እና IPv6 አድራሻዎች።"
-      },
-      "url": {
-        "label": "URLዎች",
-        "description": "የድር አድራሻዎች።"
       }
-    },
-    "riskCategory": {
-      "securityFraud": "ደህንነት እና ማጭበርበር",
-      "safetyHarm": "ጥበቃ እና ጉዳት",
-      "privacyDataProtection": "ግላዊነት እና የውሂብ ጥበቃ",
-      "brandReputationTrust": "የምርት ስም እና መልካም ስም",
-      "biasFairnessEthical": "አድልዎ እና ፍትሃዊነት",
-      "legalIpLiability": "የሕግ እና የአእምሯዊ ንብረት ተጠያቂነት",
-      "productMisuse": "ምርትን አላግባብ መጠቀም",
-      "performanceQuality": "አፈጻጸም እና ጥራት"
-    },
-    "applicability": {
-      "user": "የተጠቃሚ ግብዓት",
-      "userAssistant": "የተጠቃሚ ግብዓት እና ምላሾች"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM Top 10 (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "የአውሮፓ ህብረት AI ሕግ",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {

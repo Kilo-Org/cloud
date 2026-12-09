@@ -26,11 +26,6 @@ import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-util
 import type { MicrodollarUsageContext } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
-import {
-  guardEnkryptOutput,
-  type EnkryptOutputScan,
-} from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/output-guardrail';
-import type { EnkryptOutputGuardrailReport } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/report';
 
 type RespondInput = {
   upstream: Extract<Awaited<ReturnType<typeof sendUpstreamAttempt>>, { type: 'success' }>;
@@ -48,22 +43,20 @@ type RespondInput = {
   requestStartedAt: number;
   briefingSettlementToken: string | null;
   logging: RequestLoggingParams;
-  /** Null when the organization has no output guardrail. */
-  enkryptOutputScan: EnkryptOutputScan | null;
-  signal: AbortSignal;
   /**
    * The caller is the Cloud Agent runtime credential proxy, a Worker that sees its own client
    * close only when it writes. A streamed 2xx answer then sends keep-alive comments until the
    * first upstream byte, so a stopped run's request is cancelled before its model answers.
    */
   keepAliveUntilFirstByte: boolean;
-  captureEnkryptOutputReport: (report: () => Promise<EnkryptOutputGuardrailReport>) => void;
 };
 
 /**
  * Turns a successful upstream attempt into the client response: emits metrics, applies the
- * upstream error policy, starts usage accounting, applies the organization's output guardrail,
- * and rewrites the response for the client.
+ * upstream error policy, starts usage accounting, and rewrites the response for the client.
+ *
+ * Organizations' Enkrypt output guardrails once scanned the response here, before it was released
+ * to the client. Their support was removed, but may be re-added in the future.
  */
 export async function respondToUpstream(input: RespondInput): Promise<NextResponseType<unknown>> {
   const { upstream, request, model, providerResult, user, organizationId, usageContext } = input;
@@ -121,10 +114,10 @@ export async function respondToUpstream(input: RespondInput): Promise<NextRespon
   );
   emitApiMetricsForResponse(metricsParams, accounting.statsPromise, input.requestStartedAt);
   // This answer is now accounted, so a decline that replaces it may already be
-  // charged. `x-should-retry` describes the replacement's own condition, such as an
-  // unavailable output guardrail, not the charge: the marker is what tells a client
-  // that a repeat can pay for the same generation twice. A decline of an upstream
-  // error is not marked, because that error carries no usage to charge again.
+  // charged. `x-should-retry` describes the replacement's own condition, not the
+  // charge: the marker is what tells a client that a repeat can pay for the same
+  // generation twice. A decline of an upstream error is not marked, because that
+  // error carries no usage to charge again.
   const answered = response.ok;
   const declineAfterAnswer = <T extends Response>(replacement: T): T => {
     if (answered && !replacement.ok) replacement.headers.set(REPLACED_ANSWER_HEADER, 'true');
@@ -174,51 +167,19 @@ export async function respondToUpstream(input: RespondInput): Promise<NextRespon
     return declineAfterAnswer(errorResponse);
   }
 
-  let outputRequestLogs: RequestLoggingParams['enkrypt'];
-  const logging: RequestLoggingParams = {
-    ...input.logging,
-    enkrypt: async captureResponse => {
-      const [inputLogs, outputLogs] = await Promise.all([
-        input.logging.enkrypt?.(captureResponse),
-        outputRequestLogs?.(captureResponse),
-      ]);
-      return [...(inputLogs ?? []), ...(outputLogs ?? [])];
-    },
-  };
   return declineAfterAnswer(
     setResolvedModelHeader(
-      await guardEnkryptOutput({
+      await rewriteModelResponse({
         response,
-        scan: input.enkryptOutputScan,
+        model,
+        providerId: provider.type,
         kind: request.kind,
-        stream: usageContext.isStreaming,
-        signal: input.signal,
-        release: released =>
-          rewriteModelResponse({
-            response: released,
-            model,
-            providerId: provider.type,
-            kind: request.kind,
-            isFree: usageContext.is_free,
-            userByok: usageContext.user_byok,
-            customLlmPricing: usageContext.custom_llm_pricing,
-            logging,
-            responseTransforms: provider.responseTransforms,
-            keepAliveUntilFirstByte: input.keepAliveUntilFirstByte,
-          }),
-        captureReport: input.captureEnkryptOutputReport,
-        captureRequestLogs: logs => {
-          outputRequestLogs = logs;
-        },
-        onReject: async (rejection, verdict) => {
-          if (input.signal.aborted) return;
-          await logUnrewrittenResponse({
-            response: rejection.clone(),
-            model,
-            logging,
-            error: { guardrail_rejection: verdict.action, guardrail: 'output' },
-          });
-        },
+        isFree: usageContext.is_free,
+        userByok: usageContext.user_byok,
+        customLlmPricing: usageContext.custom_llm_pricing,
+        logging: input.logging,
+        responseTransforms: provider.responseTransforms,
+        keepAliveUntilFirstByte: input.keepAliveUntilFirstByte,
       }),
       model,
       input.requestedModel

@@ -386,7 +386,11 @@ export const KiloRoutingDecisionRecordSchema = ProviderRoutingDecisionSchema.ext
     .optional(),
   /** The organization's Enkrypt input guardrail, when it applied to the request. */
   enkrypt: EnkryptGuardrailReportSchema.optional(),
-  /** The organization's Enkrypt output guardrail, when it applied to the response. */
+  /**
+   * The organization's Enkrypt output guardrail, when it applied to the response. Gateways no
+   * longer write it since output guardrail support was removed, but records archived before then
+   * carry it, and support may be re-added in the future.
+   */
   enkrypt_output: EnkryptOutputGuardrailReportSchema.optional(),
   /** Every upstream attempt, in order, when a failing BYOK key failed over to the owner's next key. */
   byok_failover_attempts: z.array(ByokFailoverAttemptSchema).optional(),

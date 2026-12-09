@@ -105,9 +105,6 @@ vi.mock('@/components/organization/guardrails-input-section', () => ({
     return createElement('InputGuardrailsSection');
   },
 }));
-vi.mock('@/components/organization/guardrails-output-section', () => ({
-  OutputGuardrailsSection: () => null,
-}));
 vi.mock('@/components/ui/accessible-status', () => ({ AccessibleStatus: 'AccessibleStatus' }));
 // The real Button renders the actions the suite presses; its spinner's motion
 // read is mocked, and Text is the host stub above.
@@ -160,7 +157,7 @@ function payload(): OrgGuardrails {
         },
       },
     },
-    output_available: true,
+    output_available: false,
     invalid_saved_detectors: false,
     invalid_saved_output_detectors: false,
     groups: [],
@@ -313,8 +310,7 @@ describe('GuardrailsForm leave guard', () => {
   it('asks Keep editing / Discard on Back from a dirty draft, and Keep editing keeps the edit', async () => {
     const renderer = await mountForm();
 
-    // One detector edit: the same class of change the explorer made when it
-    // picked a framework chip inside a saved rule.
+    // One detector edit, like switching a detector's action.
     editInputToggle();
     expect(h.guard.enabled).toBe(true);
 

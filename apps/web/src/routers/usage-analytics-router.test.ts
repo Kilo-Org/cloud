@@ -1188,8 +1188,23 @@ describe('scopes', () => {
       code: 'FORBIDDEN',
       message: 'Organization does not match the credential',
     });
+    await expect(
+      utsCallerFor(user, { signedOrganizationId: orgA.id }).getCoverage({})
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    await expect(
+      utsCallerFor(user, { signedOrganizationId: orgA.id }).getCoverage({ organizationIds: [] })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    const orgCoverage = await utsCallerFor(user, { signedOrganizationId: orgA.id }).getCoverage({
+      organizationId: orgA.id,
+    });
+    expect(orgCoverage).toHaveProperty('historyIncomplete');
   });
-
   test('reads the organization usage spelled in either case', async () => {
     const lowerSummary = await callerFor().getSummary({
       ...baseInput,

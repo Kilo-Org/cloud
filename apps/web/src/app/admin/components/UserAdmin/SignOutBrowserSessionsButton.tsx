@@ -34,7 +34,15 @@ export default function SignOutBrowserSessionsButton({ userId }: { userId: strin
   );
 
   return (
-    <Dialog open={isDialogOpen} onOpenChange={setDialogOpen}>
+    <Dialog
+      open={isDialogOpen}
+      onOpenChange={open => {
+        // Closing or canceling ends this confirmation; reopening starts a fresh sign-out attempt
+        // with a new operation id so any session created in between is also revoked.
+        if (!open) attemptId.current = undefined;
+        setDialogOpen(open);
+      }}
+    >
       <DialogTrigger asChild>
         <Button size="sm" variant="outline">
           Sign out browser sessions

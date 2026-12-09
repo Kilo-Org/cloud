@@ -678,6 +678,8 @@ export const usageAnalyticsRouter = createTRPCRouter({
           await ensureOrganizationsAccess(ctx, input.organizationIds, ORGANIZATION_BILLING_ROLES);
         } else if (input?.organizationId) {
           await ensureOrganizationAccess(ctx, input.organizationId);
+        } else {
+          assertSignedOrganizationScope(ctx, undefined);
         }
       };
 

@@ -22,7 +22,10 @@ const currentUser = vi.hoisted(() => ({
 vi.mock('react-native', () => ({
   View: 'View',
 }));
-vi.mock('expo-crypto', () => ({ randomUUID: () => '00000000-0000-4000-8000-000000000001' }));
+vi.mock('expo-crypto', () => {
+  let n = 0;
+  return { randomUUID: () => `00000000-0000-4000-8000-${String((n += 1)).padStart(12, '0')}` };
+});
 vi.mock('expo-router', () => ({
   useRouter: () => ({ push }),
 }));
@@ -238,8 +241,14 @@ describe('AccountSettingsScreen', () => {
     act(() => {
       asked.onConfirm();
     });
-    expect(signOutWeb).toHaveBeenCalledWith({
-      attemptId: '00000000-0000-4000-8000-000000000001',
+    expect(signOutWeb).toHaveBeenCalledWith({ attemptId: '00000000-0000-4000-8000-000000000001' });
+    const openAgain = findConfigureRow(renderer, 'Sign out of all web sessions').props
+      .onPress as () => void;
+    act(() => openAgain());
+    const second = confirm.mock.calls.at(-1)?.[0] as { onConfirm: () => void };
+    act(() => second.onConfirm());
+    expect(signOutWeb).toHaveBeenLastCalledWith({
+      attemptId: '00000000-0000-4000-8000-000000000002',
     });
   });
 

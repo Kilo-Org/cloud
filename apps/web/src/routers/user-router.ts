@@ -126,6 +126,7 @@ import { classifyDeviceSessionClient } from '@/lib/auth/device-session-client';
 import { AUTOCOMPLETE_MODEL } from '@kilocode/web-shared/lib/constants';
 import {
   assertOrganizationSso,
+  assertSignedOrganizationScope,
   assertSignedOrganizationTarget,
   ensureMemberOrganizationAccess,
   ensureOrganizationAccess,
@@ -1513,6 +1514,9 @@ export const userRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
     .input(z.object({ attemptId: z.uuid().optional() }).optional())
     .mutation(async ({ ctx, input }) => {
+      // Signing out every browser is an account-wide action: an organization-scoped credential
+      // must never revoke the user's personal or cross-organization browser sessions.
+      assertSignedOrganizationScope(ctx, undefined);
       const revocation = await auditAuthProcedure(
         ctx,
         { action: 'auth.sessions.revoke_all', userId: ctx.user.id, method: ctx.credential },

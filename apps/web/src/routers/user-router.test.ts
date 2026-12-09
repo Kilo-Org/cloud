@@ -4039,4 +4039,22 @@ describe('user router - organization-scoped account linking', () => {
         .where(eq(organization_sso_domains.organization_id, organization.id));
     }
   });
+
+  it('refuses a tenant-bound credential on signOutBrowserSessions before touching UTS or pepper', async () => {
+    const user = await insertTestUser({ web_session_pepper: 'pepper-stays-intact' });
+    const signed = await linkableOrganization(user.id);
+    const caller = bearerCaller(user, { signedOrganizationId: signed.id });
+    jest.mocked(endUtsBrowserSessionsOf).mockClear();
+
+    await expect(caller.signOutBrowserSessions()).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    expect(endUtsBrowserSessionsOf).not.toHaveBeenCalled();
+    const row = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, user.id),
+      columns: { web_session_pepper: true },
+    });
+    expect(row?.web_session_pepper).toBe('pepper-stays-intact');
+  });
 });

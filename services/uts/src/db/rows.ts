@@ -327,6 +327,10 @@ export const DeviceCodeRowSchema = z.strictObject({
   dpop_jkt: sha256.nullable(),
   anonymous_writer: z.string().nullable(),
   approval_source: z.string().nullable(),
+  org_id: uuid.nullable(),
+  selected_sso_connection: z.string().nullable(),
+  selected_sso_organization: z.string().nullable(),
+  selected_sso_activation: uuid.nullable(),
 });
 
 export const EmailCodeRowSchema = z.strictObject({

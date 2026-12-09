@@ -2,6 +2,7 @@ import { serveUtsFavicon } from './favicon';
 import { handleDiscordStream } from './tickets/discord-stream';
 import {
   DISCORD_RUN_STREAM_PATHS,
+  KILO_API_AUDIENCE,
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   SESSION_INGEST_RUNTIME_TOKEN_PATH,
@@ -34,6 +35,7 @@ import {
   UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_PATH,
   UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_REVOKE_PATH,
   UTS_WORKFLOW_TOKENS_PATH,
+  resourceOriginOf,
   signerOfTokenKid,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
@@ -435,6 +437,21 @@ export async function handleRequest(
   const { pathname } = new URL(request.url);
   const favicon = serveUtsFavicon(request.method, pathname);
   if (favicon !== null) return favicon;
+  if (pathname === '/') {
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      return new Response(null, {
+        status: 405,
+        headers: { Allow: 'GET, HEAD', 'Cache-Control': 'no-store' },
+      });
+    }
+    const appOrigin = resourceOriginOf(config.environment, KILO_API_AUDIENCE);
+    if (appOrigin !== null) {
+      return new Response(null, {
+        status: 302,
+        headers: { Location: appOrigin, 'Cache-Control': 'no-store' },
+      });
+    }
+  }
   if (pathname === UTS_PAT_LOOKUP_PATH) {
     return await handlePatLookup(request, {
       environment: config.environment,

@@ -1,8 +1,12 @@
 import type { SignInDeps } from '../../src/signin/deps';
 import type { DeviceDeps } from '../../src/signin/device/authorization';
+import type { SignInMethods } from '../../src/signin/flows';
+import { readSignInConfig } from '../../src/signin/providers/config';
+import type { ProviderSignInStore } from '../../src/signin/providers/store';
 import type { SignInAccess, SignInStore } from '../../src/signin/store';
 import type { TicketDeps } from '../../src/tickets/routes';
 import type { TicketAccess, TicketStore } from '../../src/tickets/store';
+import { signInInput } from '../secrets-support';
 import { testScopes } from './oauth-support';
 import { config, noSignInMethods } from './test-env';
 
@@ -78,6 +82,11 @@ export function fakeSignIn(implementation: Partial<SignInStore> = {}) {
     ),
     registerPasskey: recorded('registerPasskey', calls, implementation.registerPasskey),
     createDeviceCode: recorded('createDeviceCode', calls, implementation.createDeviceCode),
+    readDeviceEntrySession: recorded(
+      'readDeviceEntrySession',
+      calls,
+      implementation.readDeviceEntrySession
+    ),
     readDeviceCode: recorded('readDeviceCode', calls, implementation.readDeviceCode),
     decideDeviceCode: recorded('decideDeviceCode', calls, implementation.decideDeviceCode),
     exchangeDeviceCode: recorded('exchangeDeviceCode', calls, implementation.exchangeDeviceCode),
@@ -90,6 +99,48 @@ export function fakeSignIn(implementation: Partial<SignInStore> = {}) {
     secretCrudChallenge: async () => null,
   };
   return { deps, calls };
+}
+
+/**
+ * Sign-in methods whose SSO is on, whose domain start is available, and whose flow store stores
+ * one flow: the answer of a sign-in start that a stale SSO session makes without a form.
+ */
+export function ssoStartMethods(
+  ssoStartAvailable: (domain: string) => Promise<boolean>,
+  startFlow: ProviderSignInStore['startFlow'] = async () => ({
+    outcome: 'started',
+    workosConnectionId: 'conn_1',
+  })
+): SignInMethods {
+  const unexpected = async (): Promise<never> => {
+    throw new Error('the device page reads no other provider store method');
+  };
+  const store: ProviderSignInStore = {
+    startFlow,
+    ssoDispatchOf: async () => 'none',
+    ssoConnectionCard: unexpected,
+    readFlow: unexpected,
+    completeFlow: unexpected,
+    localSignInOwner: unexpected,
+    startEmail: unexpected,
+    verifyEmailCode: unexpected,
+    completeEmailLink: unexpected,
+    finishResolvedEmail: unexpected,
+    readEmailLink: unexpected,
+    beginSignUp: unexpected,
+    readSignUp: unexpected,
+    completeSignUp: unexpected,
+  };
+  return {
+    config,
+    settings: readSignInConfig(
+      signInInput({ SIGNIN_WORKOS_CLIENT_ID: 'client_workos', SIGNIN_WORKOS_API_KEY: 'sk_test' }),
+      config
+    ),
+    store: work => work(store),
+    email: { status: 'off' },
+    ssoStartAvailable,
+  };
 }
 
 /** A synthetic user-code secret: 32 bytes of zeros in base64url. */

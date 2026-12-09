@@ -53,6 +53,7 @@ import {
   type SessionTranscript,
 } from '@/lib/session-transcript';
 import { fetchCloudAgentSessionHistory } from '@/lib/cloud-agent-session-history';
+import { describeTranscriptFailure } from '@/lib/transcript-read-failure';
 import { sortSessionMessagesForDisplay } from '@/lib/cloud-agent-next/message-ordering';
 import { isSyncStale, parseIsoTimestamp } from '@/lib/providers/sync-state';
 import { syncAndStoreProviders } from '@/lib/providers/openrouter/sync-providers';
@@ -3198,12 +3199,15 @@ export const adminRouter = createTRPCRouter({
           }
 
           if (transcript !== null || transcriptError !== undefined) {
-            try {
-              if (session.cloudAgentSessionId?.startsWith('workspace_')) {
+            const workspaceSessionId = session.cloudAgentSessionId?.startsWith('workspace_')
+              ? session.cloudAgentSessionId
+              : undefined;
+            if (workspaceSessionId !== undefined) {
+              try {
                 const cloudAgentHistory = await fetchCloudAgentSessionHistory({
                   ownerUserId: session.userId,
                   organizationId: session.organizationId,
-                  cloudAgentSessionId: session.cloudAgentSessionId,
+                  cloudAgentSessionId: workspaceSessionId,
                   kiloSessionId: session.sessionId,
                 });
                 if (
@@ -3218,26 +3222,38 @@ export const adminRouter = createTRPCRouter({
                     format: 'v2' as const,
                   };
                 }
-              } else {
-                const ingestHistory = await fetchSessionIngestHistory(
-                  session.sessionId,
-                  session.userId
-                );
-                if (
-                  ingestHistory &&
-                  (ingestHistory.messages.length > 0 || ingestHistory.omittedItemCount > 0)
-                ) {
-                  return {
-                    messages: sortSessionMessagesForDisplay(ingestHistory.messages),
-                    ...(ingestHistory.omittedItemCount > 0
-                      ? { incompleteMessageCount: ingestHistory.omittedItemCount }
-                      : {}),
-                    format: 'v2' as const,
-                  };
-                }
+              } catch (error) {
+                console.error('[SessionTraces] Failed to fetch Cloud Agent session history', {
+                  sessionId: input.session_id,
+                  error,
+                });
+                transcriptError ??= error;
+              }
+            }
+
+            // A `workspace_` Session DO is not the only mirror for a hosted CLI
+            // session: its messages are also ingested. A missing or failed DO
+            // must not hide them, so this read also follows the DO branch.
+            try {
+              const ingestHistory = await fetchSessionIngestHistory(
+                session.sessionId,
+                session.userId
+              );
+              if (
+                ingestHistory &&
+                (ingestHistory.messages.length > 0 || ingestHistory.omittedItemCount > 0)
+              ) {
+                return {
+                  messages: sortSessionMessagesForDisplay(ingestHistory.messages),
+                  ...(ingestHistory.omittedItemCount > 0
+                    ? { incompleteMessageCount: ingestHistory.omittedItemCount }
+                    : {}),
+                  format: 'v2' as const,
+                };
               }
             } catch (error) {
               console.error('[SessionTraces] Failed to fetch v2 session history', {
+                event: 'admin_session_trace_ingest_history_failed',
                 sessionId: input.session_id,
                 error,
               });
@@ -3248,7 +3264,7 @@ export const adminRouter = createTRPCRouter({
           if (transcriptError !== undefined) {
             throw new TRPCError({
               code: 'BAD_GATEWAY',
-              message: 'Failed to load the session transcript',
+              message: `Failed to load the session transcript: ${describeTranscriptFailure(transcriptError)}`,
             });
           }
 

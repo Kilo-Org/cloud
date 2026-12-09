@@ -6,10 +6,15 @@ import { z } from 'zod';
 import type { UtsConfig } from '../env';
 import type { HandoffResult, PendingAuthorization } from '../oauth/authorize';
 import { classifyFailure } from '../oauth/errors';
-import { readForm } from '../oauth/params';
+import { paramsOf, readForm } from '../oauth/params';
 import type { FeedPublish } from '../revocation/publish';
 import { type ScopeRegistry, accountOnlyRefusal, orgScopeRefusal } from '../scopes/policy';
-import { returnPathOf, signInChoices, type SignInMethods } from '../signin/flows';
+import {
+  isValidAccountParam,
+  returnPathOf,
+  signInChoices,
+  type SignInMethods,
+} from '../signin/flows';
 import {
   type AppListing,
   type ConsentView,
@@ -48,7 +53,22 @@ export type ConsentDeps = {
   thirdParty: ThirdPartyAccess;
   scopes: ScopeRegistry;
   organizationPickerEnabled?: boolean;
+  /** The clock the consent screen reads to decide whether the sign-in is recent; tests fix it. */
+  now?: () => number;
 };
+
+/** Design 5.11: a tier B approval accepts a sign-in this recent, or a passkey step-up. */
+const TIER_B_RECENT_SIGN_IN_MS = 10 * 60 * 1000;
+
+/**
+ * Whether allowing needs a passkey step-up first. This mirrors the store's tier B gate
+ * (`auth_time > now() - interval '10 minutes' AND auth_time <= now()`): an older sign-in, or one
+ * dated in the future, has no recent-sign-in check to satisfy.
+ */
+function needsPasskeyStepUp(authTime: Date, nowMs: number): boolean {
+  const age = nowMs - authTime.getTime();
+  return age >= TIER_B_RECENT_SIGN_IN_MS || age < 0;
+}
 
 /** The consent part of the hand-off, for a request of a third-party client with a session. */
 export type ConsentStep = (
@@ -96,6 +116,7 @@ export async function consentOrganizationPicker(
 }
 
 export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentStep {
+  const now = deps.now ?? Date.now;
   return async (request, pending, session) => {
     const lines = consentLines(pending.scopes, deps.scopes);
     if (lines === null || pending.client.kind !== 'third_party') {
@@ -112,7 +133,8 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
         : undefined;
     const view = async (
       state: ConsentView['state'],
-      submitted?: string | null
+      submitted?: string | null,
+      checkedScopes?: ReadonlySet<string>
     ): Promise<HandoffResult> => {
       try {
         const picker =
@@ -127,6 +149,29 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
                 submitted
               )
             : undefined;
+        // A stale sign-in pre-arms the passkey step-up, unless this session already passed a gate
+        // step-up within 10 minutes: the store's gate accepts that instead of a recent sign-in.
+        // The common fresh-session path reads nothing extra.
+        const sessionNeedsStepUp =
+          state === 'gate' ||
+          (needsPasskeyStepUp(session.authTime, now()) &&
+            !(await deps.thirdParty(store =>
+              store.hasFreshGateStepUp(session.accountId, session.sessionId)
+            )));
+        // The picker's preselected organization may already hold this exact consent, which the
+        // store reuses without the tier B check, so the page must not demand a passkey for it.
+        // Any listed organization can be reused, including one beside a refused or stale choice,
+        // and a personal choice the hidden picker posts is null like one the picker shows.
+        const consentedOrgs =
+          sessionNeedsStepUp && picker !== undefined
+            ? await deps.thirdParty(store =>
+                store.exactConsentedOrganizations(
+                  session.accountId,
+                  client.clientId,
+                  pending.scopes
+                )
+              )
+            : undefined;
         return interaction(
           consentPage({
             clientName: client.name,
@@ -138,6 +183,9 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
             rpId: deps.config.relyingParty.rpId,
             confirmation: formBinding,
             state,
+            stepUp: sessionNeedsStepUp,
+            consentedOrgs,
+            checkedScopes,
           })
         );
       } catch (error) {
@@ -256,7 +304,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
       ticked.size !== pending.scopes.length ||
       !pending.scopes.every(scope => ticked.has(scope))
     ) {
-      return await view('untick', orgField.status === 'present' ? submittedOrg : undefined);
+      return await view('untick', orgField.status === 'present' ? submittedOrg : undefined, ticked);
     }
     const cookie = sessionCookieValue(request);
     if (cookie === null) return { status: 'denied' };
@@ -279,7 +327,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
       case 'granted':
         return approved(session, { ...pending, orgHint: orgId }, granted.consentId);
       case 'gate_required':
-        return await view('gate', orgId);
+        return await view('gate', orgId, ticked);
       case 'no_session': {
         const { pathname, search } = new URL(request.url);
         return interaction(
@@ -325,40 +373,90 @@ export async function handleAppsPage(request: Request, deps: AppsPageDeps): Prom
   if (request.method !== 'GET' && request.method !== 'POST') {
     return messagePage('Apps with access', 'Use the apps page.', 405, null);
   }
-  const signIn = () => signInPage(signInChoices(deps.methods, request, UTS_APPS_PAGE_PATH));
+  const accountParam = paramsOf(new URL(request.url).searchParams).one('account');
+  if (
+    accountParam.status === 'repeated' ||
+    (accountParam.status === 'present' && !isValidAccountParam(accountParam.value))
+  ) {
+    return messagePage('Apps with access', 'Open this page again.', 400, UTS_APPS_PAGE_PATH);
+  }
+  const expectedQueryAccount = accountParam.status === 'present' ? accountParam.value : null;
+  const appsReturnPath = (account: string | null) =>
+    account === null
+      ? UTS_APPS_PAGE_PATH
+      : `${UTS_APPS_PAGE_PATH}?${new URLSearchParams({ account }).toString()}`;
+  const returnPath = appsReturnPath(expectedQueryAccount);
+  const wrongAccountNotice = (primaryEmail: string) =>
+    `You are signed in as ${primaryEmail}, which is a different account. Sign in to the account you opened settings from to manage its connected apps.`;
+  const signIn = (notice?: string, nextReturnPath = returnPath) => {
+    const choices = signInChoices(deps.methods, request, nextReturnPath);
+    return signInPage(notice === undefined ? choices : { ...choices, notice });
+  };
   const cookie = sessionCookieValue(request);
   if (cookie === null) return signIn();
   let message: string | null = null;
   let status = 200;
+  let expectedAccount: string | null = null;
   try {
     const sessionTokenHash = await sha256(cookie);
     if (request.method === 'POST') {
       if (!isSameOriginPost(request)) {
-        return messagePage('Apps with access', 'Open this page again.', 403, UTS_APPS_PAGE_PATH);
+        return messagePage('Apps with access', 'Open this page again.', 403, returnPath);
       }
       const form = await readForm(request);
       const consentParam = form.status === 'ok' ? form.params.one('consent_id') : null;
       if (consentParam?.status !== 'present' || !UUID.test(consentParam.value)) {
-        return messagePage('Apps with access', 'Open this page again.', 400, UTS_APPS_PAGE_PATH);
+        return messagePage('Apps with access', 'Open this page again.', 400, returnPath);
       }
+      const expectedParam = form.status === 'ok' ? form.params.one('expected_account') : null;
+      if (
+        expectedParam?.status !== 'present' ||
+        !isValidAccountParam(expectedParam.value) ||
+        (expectedQueryAccount !== null && expectedParam.value !== expectedQueryAccount)
+      ) {
+        return messagePage('Apps with access', 'Open this page again.', 400, returnPath);
+      }
+      const expectedAccountId = expectedParam.value;
+      expectedAccount = expectedAccountId;
       const consentId = consentParam.value;
       const withdrawn = await deps.thirdParty(store =>
-        store.withdrawConsent({ environment: deps.config.environment, sessionTokenHash, consentId })
+        store.withdrawConsent({
+          environment: deps.config.environment,
+          sessionTokenHash,
+          consentId,
+          expectedAccountId,
+        })
       );
-      if (withdrawn.outcome === 'no_session') return signIn();
+      if (withdrawn.outcome === 'no_session')
+        return signIn(undefined, appsReturnPath(expectedAccountId));
+      if (withdrawn.outcome === 'wrong_account') {
+        return signIn(
+          wrongAccountNotice(withdrawn.primaryEmail),
+          appsReturnPath(expectedAccountId)
+        );
+      }
       if (withdrawn.outcome === 'not_found') {
         message = 'That app had no access left.';
       } else if ((await deps.publish(withdrawn.feedEntries)) === 'published') {
         message = 'Access withdrawn. The app can no longer act for you.';
       } else {
-        // The withdrawal stands in the identity store; the feed backfill adds the entries.
         message = 'Access withdrawn. It can take a few minutes to stop everywhere.';
         status = 202;
       }
     }
     const listing = await deps.thirdParty(store => store.listConsents(sessionTokenHash));
-    if (listing === null) return signIn();
-    const apps: AppListing[] = listing.map(consent => ({
+    const boundAccount = expectedQueryAccount ?? expectedAccount;
+    if (listing === null) {
+      return signIn(message ?? undefined, appsReturnPath(boundAccount));
+    }
+    if (boundAccount !== null && listing.accountId !== boundAccount) {
+      const mismatch = wrongAccountNotice(listing.primaryEmail);
+      return signIn(
+        message === null ? mismatch : `${message} ${mismatch}`,
+        appsReturnPath(boundAccount)
+      );
+    }
+    const apps: AppListing[] = listing.consents.map(consent => ({
       consentId: consent.consentId,
       clientName: consent.clientName,
       clientId: consent.clientId,
@@ -366,8 +464,14 @@ export async function handleAppsPage(request: Request, deps: AppsPageDeps): Prom
       orgId: consent.orgId,
       grantedAt: consent.grantedAt,
     }));
-    return appsPage(apps, message, status);
+    return appsPage(
+      apps,
+      message,
+      status,
+      { accountId: listing.accountId, primaryEmail: listing.primaryEmail },
+      appsReturnPath(listing.accountId)
+    );
   } catch (error) {
-    return unavailablePage(classifyFailure(error, 'apps_page') === 'retryable', UTS_APPS_PAGE_PATH);
+    return unavailablePage(classifyFailure(error, 'apps_page') === 'retryable', returnPath);
   }
 }

@@ -11,13 +11,13 @@ import {
   SettingsSection,
   SettingsValueRow,
 } from '@/components/organization/settings-form-sections';
-import { Button } from '@/components/ui/button';
 import { MenuSheet } from '@/components/ui/menu-sheet';
 import { RowGroup } from '@/components/ui/row-group';
 import { Text } from '@/components/ui/text';
 import {
   detectorChoice,
   type GuardrailsDraft,
+  hasBlockingDetector,
   INPUT_DETECTOR_IDS,
   type OrgGuardrailsGroup,
   withInputDetectorChoice,
@@ -33,13 +33,11 @@ export function InputGuardrailsSection({
   groups,
   disabled,
   onChange,
-  applyKiloDefault,
 }: Readonly<{
   draft: GuardrailsDraft;
   groups: readonly OrgGuardrailsGroup[];
   disabled: boolean;
   onChange: (update: (current: GuardrailsDraft) => GuardrailsDraft) => void;
-  applyKiloDefault: () => void;
 }>) {
   const { t } = useTranslation();
   const [groupPickerOpen, setGroupPickerOpen] = useState(false);
@@ -76,7 +74,8 @@ export function InputGuardrailsSection({
     >
       {/* The hint explains the Off / Log only / Block choices of the cards
           below, so it sits with them at the inner gap instead of under the
-          scope row, which it does not describe. */}
+          scope row, which it does not describe. The Block notice follows the
+          cards, so choosing Block never moves the control just pressed. */}
       <View className="gap-3">
         <Text variant="caption">{t('organizationGuardrails.detectorsHint')}</Text>
         <View className="gap-6">
@@ -115,16 +114,10 @@ export function InputGuardrailsSection({
             );
           })}
         </View>
+        {hasBlockingDetector(draft.detectors) ? (
+          <Text variant="caption">{t('organizationGuardrails.blockingDelayNotice')}</Text>
+        ) : null}
       </View>
-      <Button
-        variant="outline"
-        size="sm"
-        className="self-start"
-        disabled={disabled}
-        onPress={applyKiloDefault}
-      >
-        <Text>{t('organizationGuardrails.applyKiloDefault')}</Text>
-      </Button>
 
       <MenuSheet
         visible={groupPickerOpen}

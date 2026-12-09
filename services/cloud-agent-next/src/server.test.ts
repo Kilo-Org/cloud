@@ -32,6 +32,7 @@ const {
   runCloudAgentOpenStockCollectionMock,
   requireCurrentSessionAccessMock,
   reconcilePersonalSessionDeletesMock,
+  resumePendingWorktreeDeletionsMock,
   getPgDbMock,
   loggerInfoMock,
   loggerWarnMock,
@@ -46,6 +47,7 @@ const {
   runCloudAgentOpenStockCollectionMock: vi.fn().mockResolvedValue(undefined),
   requireCurrentSessionAccessMock: vi.fn(),
   reconcilePersonalSessionDeletesMock: vi.fn().mockResolvedValue(undefined),
+  resumePendingWorktreeDeletionsMock: vi.fn().mockResolvedValue(undefined),
   getPgDbMock: vi.fn(),
   loggerInfoMock: vi.fn(),
   loggerWarnMock: vi.fn(),
@@ -150,6 +152,10 @@ vi.mock('./db/pg.js', () => ({
 vi.mock(import('./router/handlers/hosted-workspace-mutations.js'), async importOriginal => ({
   ...(await importOriginal()),
   reconcilePersonalSessionDeletes: reconcilePersonalSessionDeletesMock,
+}));
+
+vi.mock('./router/handlers/worktree-deletion.js', () => ({
+  resumePendingWorktreeDeletions: resumePendingWorktreeDeletionsMock,
 }));
 
 vi.mock('@kilocode/db/client', () => ({
@@ -297,6 +303,7 @@ beforeEach(() => {
   removeExpiredCloudAgentReportDataMock.mockClear();
   runCloudAgentOutcomeCollectionMock.mockClear();
   runCloudAgentOpenStockCollectionMock.mockClear();
+  resumePendingWorktreeDeletionsMock.mockClear();
   loggerInfoMock.mockClear();
   loggerWarnMock.mockClear();
   loggerErrorMock.mockClear();
@@ -543,6 +550,7 @@ describe('server background reporting', () => {
     expect(removeExpiredCloudAgentReportDataMock).toHaveBeenCalledWith(env);
     expect(runCloudAgentOutcomeCollectionMock).not.toHaveBeenCalled();
     expect(runCloudAgentOpenStockCollectionMock).not.toHaveBeenCalled();
+    expect(resumePendingWorktreeDeletionsMock).not.toHaveBeenCalled();
   });
 
   it('runs the outcome and open-stock collections on the 5-minute cron', async () => {
@@ -563,6 +571,7 @@ describe('server background reporting', () => {
     );
     expect(runCloudAgentOpenStockCollectionMock).toHaveBeenCalledTimes(1);
     expect(runCloudAgentOpenStockCollectionMock).toHaveBeenCalledWith(env);
+    expect(resumePendingWorktreeDeletionsMock).toHaveBeenCalledWith(env);
     expect(removeExpiredCloudAgentReportDataMock).not.toHaveBeenCalled();
   });
 

@@ -16,6 +16,7 @@ import type {
 } from './cloud-agent-client';
 import { signKiloToken } from '@kilocode/worker-utils/kilo-token';
 import { ServiceSenderCredentialError } from '@kilocode/web-shared/lib/service-sender-auth';
+import { currentWorkerCallScope } from './worker-call-scope';
 import { NETWORK_SECRET_STORE_REJECTION_MESSAGES } from '@kilocode/worker-utils/network-secrets';
 import type {
   GetWorktreeFileOutput,
@@ -171,6 +172,23 @@ describe('CloudAgentNextClient DO session history', () => {
     await expect(
       new CloudAgentNextClient('control-token').getSessionMessagesPage(input)
     ).resolves.toEqual(page);
+    expect(query).toHaveBeenCalledWith(input);
+  });
+
+  it('runs the page query under the caller deadline', async () => {
+    const deadlineAt = Date.now() + 1_000;
+    query.mockImplementationOnce(async () => {
+      expect(currentWorkerCallScope()).toMatchObject({
+        destination: 'cloud-agent-next',
+        procedure: 'getSessionMessagesPage',
+        budget: { deadlineAt },
+      });
+      return page;
+    });
+
+    await new CloudAgentNextClient('control-token').getSessionMessagesPage(input, undefined, {
+      deadlineAt,
+    });
     expect(query).toHaveBeenCalledWith(input);
   });
 

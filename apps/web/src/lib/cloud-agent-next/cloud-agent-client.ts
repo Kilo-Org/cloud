@@ -846,7 +846,10 @@ type CloudAgentNextTRPCClient = {
     ) => Promise<GetSessionOutput>;
   };
   getSessionMessagesPage: {
-    query: (input: GetSessionMessagesPageInput & { organizationId?: string }) => Promise<unknown>;
+    query: (
+      input: GetSessionMessagesPageInput & { organizationId?: string },
+      options?: { signal?: AbortSignal }
+    ) => Promise<unknown>;
   };
   getBackgroundActivity: {
     query: (input: GetSessionInput, options?: { signal?: AbortSignal }) => Promise<unknown>;
@@ -1346,12 +1349,19 @@ export class CloudAgentNextClient {
 
   async getSessionMessagesPage(
     input: GetSessionMessagesPageInput,
-    organizationId?: string
+    organizationId?: string,
+    options?: WorkerCallBudget
   ): Promise<CloudSessionMessagesWirePage> {
     const request = cloudSessionMessagesPageInputSchema.parse(input);
-    return cloudSessionMessagesPageWireSchema.parse(
-      await this.client.getSessionMessagesPage.query({ ...request, organizationId })
+    const result = await this.withWorkerCall('getSessionMessagesPage', options, () =>
+      options?.signal === undefined
+        ? this.client.getSessionMessagesPage.query({ ...request, organizationId })
+        : this.client.getSessionMessagesPage.query(
+            { ...request, organizationId },
+            { signal: options.signal }
+          )
     );
+    return cloudSessionMessagesPageWireSchema.parse(result);
   }
 
   async getBackgroundActivity(

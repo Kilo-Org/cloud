@@ -19,8 +19,9 @@ import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
  * have no messages or fail, so a mirror gap is not shown as an empty session.
  *
  * Only `workspace_` ids reach the page procedure; legacy `agent_` ids keep using
- * the ingest path. Reads use preview tool bodies and are page-capped; a longer
- * history is refused rather than shown truncated.
+ * the ingest path. Reads use preview tool bodies, one whole-call deadline the
+ * transport enforces on a stalled attempt, and a page cap; a longer history is
+ * refused rather than shown truncated.
  */
 const HISTORY_MAX_PAGES = 20;
 const HISTORY_PAGE_LIMIT = 100;
@@ -76,7 +77,8 @@ export async function fetchCloudAgentSessionHistory(input: {
         toolDisplay: 'preview',
         ...(cursor === undefined ? {} : { cursor }),
       },
-      input.organizationId ?? undefined
+      input.organizationId ?? undefined,
+      { deadlineAt }
     );
     if (wirePage === null) {
       if (pageIndex === 0) return null;

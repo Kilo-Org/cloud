@@ -96,7 +96,8 @@ it('reads every stored page and returns the pages oldest-first', async () => {
       limit: 100,
       toolDisplay: 'preview',
     },
-    'org-1'
+    'org-1',
+    expect.objectContaining({ deadlineAt: expect.any(Number) })
   );
   expect(mockGetSessionMessagesPage).toHaveBeenNthCalledWith(
     2,
@@ -107,7 +108,8 @@ it('reads every stored page and returns the pages oldest-first', async () => {
       toolDisplay: 'preview',
       cursor: 'older-cursor',
     },
-    'org-1'
+    'org-1',
+    expect.objectContaining({ deadlineAt: expect.any(Number) })
   );
 });
 

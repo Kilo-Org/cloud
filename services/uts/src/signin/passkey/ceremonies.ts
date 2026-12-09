@@ -277,7 +277,11 @@ async function verifySignIn(
     return refused(stepUp.outcome === 'counter_conflict' ? 'challenge_used' : stepUp.outcome);
   }
   return jsonResponse(
-    { outcome: 'step_up_completed', expires_at: stepUp.expiresAt.toISOString() },
+    {
+      outcome: 'step_up_completed',
+      expires_at: stepUp.expiresAt.toISOString(),
+      handle_updated: stepUp.handleUpdated,
+    },
     200
   );
 }

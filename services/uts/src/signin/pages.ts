@@ -195,14 +195,17 @@ export function secretCrudConfirmPage(body: string, rpId: string): Response {
  * The passkey step-up page: a handle-backed session proves a fresh passkey so a
  * step-up-gated mint (a staff token) succeeds. It runs the same ceremony as the other
  * passkey pages, so it renders with the relying-party id and the unavailable notice.
- * `returnTo` is already validated and absolute on the Web app origin.
+ * `returnTo` is already validated and absolute on the Web app origin; `recoveryHref` is
+ * the Web re-auth page the notice offers when the session behind the cookie lost its
+ * handle during the ceremony.
  */
-export function passkeyStepUpPage(returnTo: string, rpId: string): Response {
+export function passkeyStepUpPage(returnTo: string, rpId: string, recoveryHref: string): Response {
   return render(
     'Verify your identity',
     'passkey-step-up',
     `<p>Confirm with your passkey to continue to the admin page.</p>
 <div id="passkey-step-up" data-return-to="${escapeHtml(returnTo)}"></div>
+<p id="passkey-step-up-failed" class="notice notice-error" role="alert" hidden>This sign-in cannot complete the passkey step-up. <a href="${escapeHtml(recoveryHref)}">Sign in again through Kilo</a>.</p>
 <button type="button" id="passkey-step-up-button" data-passkey>Verify with your passkey</button>`,
     200,
     {

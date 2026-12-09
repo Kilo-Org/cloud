@@ -674,7 +674,17 @@ const SCRIPT = `'use strict';
     on('passkey-step-up-button', async () => {
       const box = document.getElementById('passkey-step-up');
       status('Verify with your passkey.');
-      await assertion('step_up');
+      const verified = await assertion('step_up');
+      // A handle-less session (a cookie replaced in another tab) still completes the ceremony,
+      // but it cannot mint the staff token. Show the recovery link instead of the return target.
+      if (verified.handle_updated !== true) {
+        const button = document.getElementById('passkey-step-up-button');
+        const failed = document.getElementById('passkey-step-up-failed');
+        if (button) button.hidden = true;
+        if (failed) failed.hidden = false;
+        status('This sign-in cannot complete the passkey step-up.');
+        return;
+      }
       const returnTo = box === null ? undefined : box.dataset.returnTo;
       if (typeof returnTo === 'string' && SAFE_ADMIN_RETURN.test(returnTo)) {
         window.location.assign(returnTo);

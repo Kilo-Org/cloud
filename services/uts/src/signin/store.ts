@@ -151,7 +151,7 @@ export type StepUpInput = PasskeyUse & {
 };
 
 export type StepUpResult =
-  | { outcome: 'completed'; stepUpId: string; expiresAt: Date }
+  | { outcome: 'completed'; stepUpId: string; expiresAt: Date; handleUpdated: boolean }
   | { outcome: 'no_session' | 'challenge_used' | 'counter_conflict' };
 
 export type RegistrationInput = {

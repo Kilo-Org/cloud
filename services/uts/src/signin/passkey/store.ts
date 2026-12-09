@@ -288,7 +288,7 @@ export async function completeStepUp(tx: UtsDb, input: StepUpInput): Promise<Ste
   // confirmation does: the mint's freshness check then sees the passkey proof this ceremony
   // just made, even when the session signed in another way (`sso`) first. A UTS-only session
   // has no handle columns, and `browser_sessions_handle_shape` allows either none or all.
-  await tx
+  const updated = await tx
     .update(browserSessions)
     .set({
       handleAuthTime: sql`now()`,
@@ -296,7 +296,8 @@ export async function completeStepUp(tx: UtsDb, input: StepUpInput): Promise<Ste
         then ${browserSessions.handleAmr}
         else coalesce(${browserSessions.handleAmr}, ARRAY[]::uts.auth_method[]) || ARRAY['passkey']::uts.auth_method[] end`,
     })
-    .where(and(eq(browserSessions.id, live.id), isNotNull(browserSessions.handleHash)));
+    .where(and(eq(browserSessions.id, live.id), isNotNull(browserSessions.handleHash)))
+    .returning({ id: browserSessions.id });
   await writeSignInAudit(
     tx,
     input.environment,
@@ -308,7 +309,12 @@ export async function completeStepUp(tx: UtsDb, input: StepUpInput): Promise<Ste
     live.accountId,
     { stepUpId, purpose: 'gate', passkeyId: input.passkeyId, sessionId: live.id }
   );
-  return { outcome: 'completed', stepUpId, expiresAt: new Date(rows[0].expires_at) };
+  return {
+    outcome: 'completed',
+    stepUpId,
+    expiresAt: new Date(rows[0].expires_at),
+    handleUpdated: updated.length === 1,
+  };
 }
 
 export async function recordPasskeyFailure(

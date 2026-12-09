@@ -1,7 +1,9 @@
-import { resourceOriginOf } from '@kilocode/uts-contracts';
+import { UTS_PASSKEY_STEP_UP_PATH, resourceOriginOf } from '@kilocode/uts-contracts';
+import { classifyFailure } from '../oauth/errors';
 import type { SignInDeps } from './deps';
 import { requestSession } from './handoff';
-import { escapeHtml, page, passkeyStepUpPage } from './pages';
+import { escapeHtml, page, passkeyStepUpPage, unavailablePage } from './pages';
+import type { BrowserSession } from './store';
 
 /**
  * The passkey step-up page (design 5.14): a handle-backed browser session whose original
@@ -52,17 +54,21 @@ export function stepUpReturnUrl(
  * session has the columns the mint reads. The recovery is the Web admin page's re-auth
  * flow, which mints a fresh handle, never a UTS-only sign-in.
  */
+function recoveryHref(deps: SignInDeps): string {
+  const origin = resourceOriginOf(deps.config.environment, 'kilo-api');
+  const recovery = '/admin/secrets?reauth_required=1';
+  return origin === null ? recovery : `${origin}${recovery}`;
+}
+
 function recoveryPage(deps: SignInDeps): Response {
   const origin = resourceOriginOf(deps.config.environment, 'kilo-api');
-  const recovery = `${DEFAULT_RETURN_PATH}?reauth_required=1`;
-  const href = origin === null ? recovery : `${origin}${recovery}`;
-  const signIn = `/users/sign_in?callbackPath=${encodeURIComponent(DEFAULT_RETURN_PATH)}`;
+  const signIn = `/users/sign_in?callbackPath=${encodeURIComponent('/admin/secrets')}`;
   const signInHref = origin === null ? signIn : `${origin}${signIn}`;
   return page(
     'Verify your identity',
     'message',
-    `<p>Return to the admin page and sign in again through Kilo, then retry this action.</p>
-<p><a class="button" href="${escapeHtml(href)}">Return to the admin page</a></p>
+    `<p>Return to the admin secrets page and sign in again through Kilo, then retry this action.</p>
+<p><a class="button" href="${escapeHtml(recoveryHref(deps))}">Return to the admin secrets page</a></p>
 <p><a href="${escapeHtml(signInHref)}">If you are signed out of Kilo, sign in here first</a></p>`,
     200
   );
@@ -72,11 +78,18 @@ export async function handlePasskeyStepUpPage(
   request: Request,
   deps: SignInDeps
 ): Promise<Response> {
-  const session = await requestSession(request, deps);
-  if (session === null || session.hasHandle !== true) return recoveryPage(deps);
+  // The validated return target is also where a failed load retries, so it is read first.
   const returnTo = stepUpReturnUrl(
     deps.config.environment,
     new URL(request.url).searchParams.get('return_to')
   );
-  return passkeyStepUpPage(returnTo, deps.config.relyingParty.rpId);
+  let session: BrowserSession | null;
+  try {
+    session = await requestSession(request, deps);
+  } catch (error) {
+    const retry = `${UTS_PASSKEY_STEP_UP_PATH}?${new URLSearchParams({ return_to: returnTo }).toString()}`;
+    return unavailablePage(classifyFailure(error, 'passkey_step_up_page') === 'retryable', retry);
+  }
+  if (session === null || session.hasHandle !== true) return recoveryPage(deps);
+  return passkeyStepUpPage(returnTo, deps.config.relyingParty.rpId, recoveryHref(deps));
 }

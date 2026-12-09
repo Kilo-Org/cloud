@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { AuditEventSchema } from '@kilocode/sts-contracts';
+import { UTS_KEYS_REVOKE_KID_SCOPE } from '@kilocode/uts-contracts';
 import { sql } from 'drizzle-orm';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -18,6 +19,7 @@ import {
 } from '../../src/signin/store';
 import { memoizeSsoAuthority, resetSsoAuthorityCache } from '../../src/sso-authority/cache';
 import { type TicketStore, identityStoreTickets } from '../../src/tickets/store';
+import { mintBrowserToken } from '../../src/token/browser-store';
 import {
   TestDatabase,
   insertAccount,
@@ -122,15 +124,16 @@ async function browserSession(accountId: string, authMinutesAgo = 0) {
 /** An SSO browser session that carries a BFF handle, as the Web exchange leaves it. */
 async function handleBrowserSession(accountId: string) {
   const value = token();
+  const handleHash = sha256(`handle:${value}`);
   const result = await owner.query<{ id: string }>(
     `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at,
        expires_at, handle_hash, handle_issued_at, handle_auth_time, handle_amr)
      VALUES ($1, $2, now(), '{sso}', now() + interval '14 days', now() + interval '29 days',
-             $3, now(), now(), '{sso}')
+             $3, now(), now() - interval '30 minutes', '{sso}')
      RETURNING id`,
-    [accountId, sha256(value), sha256(`handle:${value}`)]
+    [accountId, sha256(value), handleHash]
   );
-  return { value, hash: sha256(value), id: result.rows[0].id };
+  return { value, hash: sha256(value), handleHash, id: result.rows[0].id };
 }
 
 /**
@@ -704,6 +707,28 @@ describe('passkey step-up', () => {
     const session = await handleBrowserSession(accountId);
     const passkey = await storedPasskey(accountId, 1);
     const { hash } = await challenge('step_up', session.hash);
+    const store = new IdentityStore(app);
+    const mintStepUp = () =>
+      store.transaction(tx =>
+        mintBrowserToken(
+          tx,
+          {
+            environment,
+            handleHash: session.handleHash,
+            assertion: {
+              jkt: randomBytes(32),
+              jti: randomUUID(),
+              expiresAt: new Date(Date.now() + 60_000),
+            },
+            scope: UTS_KEYS_REVOKE_KID_SCOPE,
+            stepUp: true,
+            orgId: null,
+          },
+          null
+        )
+      );
+    // The seeded handle proof is 30 minutes old, outside the mint's 10-minute window.
+    await expect(mintStepUp()).resolves.toMatchObject({ outcome: 'step_up_required' });
     const stepUp = await signIn.completeStepUp({
       environment,
       challengeHash: hash,
@@ -713,7 +738,7 @@ describe('passkey step-up', () => {
       newCount: 2n,
       backedUp: true,
     });
-    expect(stepUp.outcome).toBe('completed');
+    expect(stepUp).toMatchObject({ outcome: 'completed', handleUpdated: true });
     const stored = await owner.query<{ age: number; handle_amr: string; amr: string }>(
       `SELECT extract(epoch FROM now() - handle_auth_time)::int AS age,
               handle_amr::text AS handle_amr, amr::text AS amr
@@ -732,6 +757,8 @@ describe('passkey step-up', () => {
       [session.id]
     );
     expect(fresh.rows).toEqual([{ fresh_passkey: true }]);
+    // The same step-up-gated scope now mints from the live session.
+    await expect(mintStepUp()).resolves.toMatchObject({ outcome: 'issued' });
   });
 
   it('leaves a handle-less session untouched by a completed step-up', async () => {
@@ -748,7 +775,7 @@ describe('passkey step-up', () => {
       newCount: 2n,
       backedUp: true,
     });
-    expect(stepUp.outcome).toBe('completed');
+    expect(stepUp).toMatchObject({ outcome: 'completed', handleUpdated: false });
     const stored = await owner.query<{
       handle_hash: Buffer | null;
       handle_auth_time: Date | null;

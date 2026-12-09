@@ -1,5 +1,6 @@
 import { UTS_PASSKEY_STEP_UP_PATH, resourceOriginOf } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
+import { IdentityStoreError } from '../../src/db/client';
 import { handlePasskeyStepUpPage, stepUpReturnUrl } from '../../src/signin/passkey-step-up';
 import type { BrowserSession } from '../../src/signin/store';
 import { randomCredential } from '../../src/token/credentials';
@@ -41,6 +42,8 @@ describe('passkey step-up page', () => {
     expect(html).toContain(`data-return-to="${webOrigin}/admin/signing-keys"`);
     expect(html).toContain(`data-rp-id="${deps.config.relyingParty.rpId}"`);
     expect(html).toContain('id="passkey-unavailable"');
+    expect(html).toContain('id="passkey-step-up-failed"');
+    expect(html).toContain(`href="${webOrigin}/admin/secrets?reauth_required=1"`);
   });
 
   it('accepts an absolute admin URL on the web origin and nothing else', () => {
@@ -88,9 +91,9 @@ describe('passkey step-up page', () => {
     );
     expect(anonymousResponse.status).toBe(200);
     const anonymousHtml = await anonymousResponse.text();
-    expect(anonymousHtml).toContain(`href="${webOrigin}/admin?reauth_required=1"`);
+    expect(anonymousHtml).toContain(`href="${webOrigin}/admin/secrets?reauth_required=1"`);
     expect(anonymousHtml).toContain(
-      `href="${webOrigin}/users/sign_in?callbackPath=${encodeURIComponent('/admin')}"`
+      `href="${webOrigin}/users/sign_in?callbackPath=${encodeURIComponent('/admin/secrets')}"`
     );
     expect(anonymousHtml).not.toContain('passkey-step-up-button');
 
@@ -102,6 +105,30 @@ describe('passkey step-up page', () => {
       handleLess.deps
     );
     expect(handleLessResponse.status).toBe(200);
-    expect(await handleLessResponse.text()).toContain('/admin?reauth_required=1');
+    expect(await handleLessResponse.text()).toContain('/admin/secrets?reauth_required=1');
+  });
+
+  it('answers a retryable session read with 503 and the validated retry target', async () => {
+    const { deps } = fakeSignIn({
+      readSession: async () => {
+        throw new IdentityStoreError('retryable', {
+          sqlState: '08006',
+          constraint: undefined,
+          table: undefined,
+          systemCode: 'ECONNRESET',
+        });
+      },
+    });
+    const webOrigin = resourceOriginOf(deps.config.environment, 'kilo-api');
+    const response = await handlePasskeyStepUpPage(
+      pageRequest(`?return_to=${encodeURIComponent('/admin/signing-keys')}`),
+      deps
+    );
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('2');
+    const html = await response.text();
+    expect(html).toContain('Sign-in is not available right now. Try again in a moment.');
+    const retry = `${webOrigin}/admin/signing-keys`;
+    expect(html).toContain(`href="${STEP_UP_PATH}?return_to=${encodeURIComponent(retry)}"`);
   });
 });

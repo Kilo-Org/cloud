@@ -1,6 +1,7 @@
 import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users, web_session_signout_attempts, type User } from '@kilocode/db/schema';
-import { eq } from 'drizzle-orm';
+import { isSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
+import { and, eq } from 'drizzle-orm';
 import { revokeStepUpProofs } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { reportStepUpFailure } from '@kilocode/web-shared/lib/admin/step-up-observation';
 import { newPepperRotation } from '@kilocode/web-shared/lib/auth/pepper-rotation';
@@ -31,6 +32,29 @@ export async function readWebSessionPepper(kiloUserId: User['id']): Promise<stri
     .where(eq(kilocode_users.id, kiloUserId))
     .limit(1);
   return row?.web_session_pepper ?? null;
+}
+
+/**
+ * Whether this exact confirmation already completed its local web-session revocation on the
+ * primary. Checked before contacting UTS so a delayed retry after UTS prunes its 7-day operation
+ * receipt (or during a transient UTS outage) returns success without ending newer UTS sessions.
+ */
+export async function hasWebSessionSignOutAttempt(
+  kiloUserId: User['id'],
+  attemptKey: string,
+  fromDb: DrizzleConnection = db
+): Promise<boolean> {
+  const [row] = await fromDb
+    .select({ attempt_key: web_session_signout_attempts.attempt_key })
+    .from(web_session_signout_attempts)
+    .where(
+      and(
+        eq(web_session_signout_attempts.kilo_user_id, kiloUserId),
+        eq(web_session_signout_attempts.attempt_key, attemptKey)
+      )
+    )
+    .limit(1);
+  return row !== undefined;
 }
 
 /** The account a revocation signed out, read from the revoking update itself. */
@@ -77,16 +101,19 @@ async function claimAttemptAndRotateWebSessionPepper(
   kiloUserId: User['id'],
   attemptKey: string
 ): Promise<WebSessionRevocation | null> {
-  // Lock the account first: a receipt must never name an account that does not exist, and the
-  // lock serializes two confirmations for the same account so each claim is exclusive. The row
-  // cannot disappear before the rotation below commits in the same transaction.
+  // Lock the account first: a receipt must never name an account that does not exist or has been
+  // anonymized by erasure, and the lock serializes two confirmations (and erasure) for the same
+  // account so each claim is exclusive. Ordinary blocked accounts remain revocable.
   const [account] = await fromDb
-    .select({ id: kilocode_users.id, google_user_email: kilocode_users.google_user_email })
+    .select({
+      id: kilocode_users.id,
+      google_user_email: kilocode_users.google_user_email,
+      blocked_reason: kilocode_users.blocked_reason,
+    })
     .from(kilocode_users)
     .where(eq(kilocode_users.id, kiloUserId))
     .for('update');
-  if (!account) return null;
-
+  if (!account || isSoftDeletedBlockedReason(account.blocked_reason)) return null;
   const claimed = await fromDb
     .insert(web_session_signout_attempts)
     .values({ kilo_user_id: kiloUserId, attempt_key: attemptKey })
@@ -101,7 +128,10 @@ async function claimAttemptAndRotateWebSessionPepper(
     .update(kilocode_users)
     .set({ web_session_pepper: rotation.pepper })
     .where(eq(kilocode_users.id, kiloUserId));
-  return { user: account, rotationId: rotation.rotationId };
+  return {
+    user: { id: account.id, google_user_email: account.google_user_email },
+    rotationId: rotation.rotationId,
+  };
 }
 
 /**

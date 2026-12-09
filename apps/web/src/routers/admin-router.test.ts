@@ -491,14 +491,18 @@ describe('admin action audit logging', () => {
     expect(rotated).not.toBe('pepper-before-sign-out');
     expect(await notices()).toBe(1);
 
-    // The response was lost, so staff retry the same confirmation: the target's fresh session
-    // keeps its pepper and the owner gets no second notice.
+    // The response was lost, so staff retry the same confirmation: the durable Web receipt
+    // short-circuits before calling UTS (even if UTS is unavailable), keeps the target's pepper,
+    // and sends no second notice.
+    endSessions.mockResolvedValueOnce(false);
     await caller.admin.users.signOutBrowserSessions({ userId: user.id, attemptId: attemptA });
+    expect(endSessions).toHaveBeenCalledTimes(1);
     expect(await pepper()).toBe(rotated);
     expect(await notices()).toBe(1);
 
-    // A separate staff confirmation rotates and notices again.
+    // A separate staff confirmation calls UTS, rotates, and notices again.
     await caller.admin.users.signOutBrowserSessions({ userId: user.id, attemptId: attemptB });
+    expect(endSessions).toHaveBeenCalledTimes(2);
     expect(await pepper()).not.toBe(rotated);
     expect(await notices()).toBe(2);
     await deleteTransactionalEmailLogForUsers([user.id]);

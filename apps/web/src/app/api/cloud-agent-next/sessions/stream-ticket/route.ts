@@ -13,7 +13,7 @@ import { TRPCError } from '@trpc/server';
 import { captureException } from '@sentry/nextjs';
 import * as z from 'zod';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
-import { assertOrganizationSso } from '@kilocode/web-shared/routers/organizations/utils';
+import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 
 const streamTicketSchema = z.object({
   cloudAgentSessionId: z.string().min(1),

@@ -1,9 +1,11 @@
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
+  hasWebSessionSignOutAttempt,
   isWebSessionCurrent,
   readWebSessionPepper,
   revokeWebSessions,
 } from '@kilocode/web-shared/lib/web-session-revocation';
+import { createSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   kilocode_users,
@@ -259,5 +261,32 @@ describe('web session revocation', () => {
       if (saved === undefined) delete process.env.UTS_WEB_ACCOUNT_COPY;
       else process.env.UTS_WEB_ACCOUNT_COPY = saved;
     }
+  });
+
+  it('reports recorded attempts and skips soft-deleted accounts without recreating receipts while allowing ordinary blocked accounts', async () => {
+    const softDeleted = await insertTestUser({
+      web_session_pepper: 'erased-pepper',
+      blocked_reason: createSoftDeletedBlockedReason(),
+    });
+    const blocked = await insertTestUser({
+      web_session_pepper: 'blocked-pepper',
+      blocked_reason: 'abuse',
+    });
+    const erasedAttempt = 'mobile:attempt:00000000-0000-4000-8000-00000000000e';
+    const blockedAttempt = 'mobile:attempt:00000000-0000-4000-8000-00000000000f';
+
+    await expect(hasWebSessionSignOutAttempt(softDeleted.id, erasedAttempt)).resolves.toBe(false);
+    await expect(
+      revokeWebSessions(softDeleted.id, undefined, { attemptKey: erasedAttempt })
+    ).resolves.toBeNull();
+    expect(await readWebSessionPepper(softDeleted.id)).toBe('erased-pepper');
+    await expect(hasWebSessionSignOutAttempt(softDeleted.id, erasedAttempt)).resolves.toBe(false);
+
+    await expect(hasWebSessionSignOutAttempt(blocked.id, blockedAttempt)).resolves.toBe(false);
+    await expect(
+      revokeWebSessions(blocked.id, undefined, { attemptKey: blockedAttempt })
+    ).resolves.not.toBeNull();
+    expect(await readWebSessionPepper(blocked.id)).not.toBe('blocked-pepper');
+    await expect(hasWebSessionSignOutAttempt(blocked.id, blockedAttempt)).resolves.toBe(true);
   });
 });

@@ -163,6 +163,7 @@ import { getBalanceForUser } from '@kilocode/web-shared/lib/user/balance';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { getUserOrganizationsWithSeats } from '@kilocode/web-shared/lib/organizations/organizations';
 import {
+  hasWebSessionSignOutAttempt,
   readWebSessionPepper,
   revokeWebSessions,
 } from '@kilocode/web-shared/lib/web-session-revocation';
@@ -1532,6 +1533,12 @@ export const userRouter = createTRPCRouter({
           // web sign-out that named the same pepper.
           const attemptKey =
             input?.attemptId === undefined ? undefined : `mobile:attempt:${input.attemptId}`;
+          if (
+            attemptKey !== undefined &&
+            (await hasWebSessionSignOutAttempt(ctx.user.id, attemptKey))
+          ) {
+            return null;
+          }
           if (requiresUtsSignOutConfirmation()) {
             const endedSession =
               attemptKey ?? `mobile:pepper:${(await readWebSessionPepper(ctx.user.id)) ?? 'none'}`;

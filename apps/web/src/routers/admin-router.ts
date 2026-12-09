@@ -157,6 +157,7 @@ import { assertNoError, successResult } from '@kilocode/web-shared/lib/maybe-res
 import { maybeIssueKiloPassBonusFromUsageThreshold } from '@kilocode/web-shared/lib/kilo-pass/usage-triggered-bonus';
 import { getKiloPassStateForUser } from '@kilocode/web-shared/lib/kilo-pass/state';
 import {
+  hasWebSessionSignOutAttempt,
   readWebSessionPepper,
   revokeWebSessions,
 } from '@kilocode/web-shared/lib/web-session-revocation';
@@ -912,43 +913,48 @@ export const adminRouter = createTRPCRouter({
           input.attemptId === undefined
             ? undefined
             : `staff:${ctx.user.id}:attempt:${input.attemptId}`;
-        // UTS ends the account's browser sessions before the pepper rotates and before the
-        // completion is audited: an unconfirmed end leaves both untouched so staff can retry.
-        // A copy, an authority or any registered deployment this sign-out can reach still holds
-        // UTS sessions to end, so only a deployment with none skips the confirmation.
-        if (requiresUtsSignOutConfirmation()) {
-          const environment = utsSignOutEnvironment();
-          const endedSession =
-            attemptKey ??
-            `staff:${ctx.user.id}:pepper:${(await readWebSessionPepper(input.userId)) ?? 'none'}`;
-          if (
-            environment === null ||
-            !(await endUtsBrowserSessionsOf(environment, input.userId, endedSession, {
-              actor: `admin:${ctx.user.id}`,
-              reason: 'staff_signout',
-            }))
-          ) {
-            throw new TRPCError({
-              code: 'SERVICE_UNAVAILABLE',
-              message:
-                'Could not confirm browser sign-out with the token service. Please try again.',
-            });
+        if (
+          attemptKey === undefined ||
+          !(await hasWebSessionSignOutAttempt(input.userId, attemptKey))
+        ) {
+          // UTS ends the account's browser sessions before the pepper rotates and before the
+          // completion is audited: an unconfirmed end leaves both untouched so staff can retry.
+          // A copy, an authority or any registered deployment this sign-out can reach still holds
+          // UTS sessions to end, so only a deployment with none skips the confirmation.
+          if (requiresUtsSignOutConfirmation()) {
+            const environment = utsSignOutEnvironment();
+            const endedSession =
+              attemptKey ??
+              `staff:${ctx.user.id}:pepper:${(await readWebSessionPepper(input.userId)) ?? 'none'}`;
+            if (
+              environment === null ||
+              !(await endUtsBrowserSessionsOf(environment, input.userId, endedSession, {
+                actor: `admin:${ctx.user.id}`,
+                reason: 'staff_signout',
+              }))
+            ) {
+              throw new TRPCError({
+                code: 'SERVICE_UNAVAILABLE',
+                message:
+                  'Could not confirm browser sign-out with the token service. Please try again.',
+              });
+            }
           }
-        }
-        // The recipient comes from the revoking update itself, so no read
-        // after the rotation can fail the action or skip the audit write. A
-        // retried attempt resolves null: it already rotated and noticed.
-        const revocation = await revokeWebSessions(
-          input.userId,
-          undefined,
-          attemptKey === undefined ? undefined : { attemptKey }
-        );
-        if (revocation) {
-          await scheduleSecurityNotice(
-            revocation.user,
-            { type: 'browser_sessions_revoked', rotationId: revocation.rotationId },
-            supportSecurityNoticeRequest()
+          // The recipient comes from the revoking update itself, so no read
+          // after the rotation can fail the action or skip the audit write. A
+          // retried attempt resolves null: it already rotated and noticed.
+          const revocation = await revokeWebSessions(
+            input.userId,
+            undefined,
+            attemptKey === undefined ? undefined : { attemptKey }
           );
+          if (revocation) {
+            await scheduleSecurityNotice(
+              revocation.user,
+              { type: 'browser_sessions_revoked', rotationId: revocation.rotationId },
+              supportSecurityNoticeRequest()
+            );
+          }
         }
 
         await recordAdminAction(ctx, {

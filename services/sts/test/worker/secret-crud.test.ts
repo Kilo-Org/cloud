@@ -2719,16 +2719,20 @@ environmentGrants:
 
   it('the ledger stores no forged dev success record, while denial records always land', async () => {
     const stub = getSecretCrudStub(env, config);
-    await expect(
-      stub.recordAudit({
-        action: 'dev_read',
-        actorSub: 'ordinary-customer',
-        outcome: 'success',
-        targetEnvironment: 'dev',
-        folder: '/workloads/fly-app',
-        key: 'APP_SECRET',
-      })
-    ).rejects.toThrow(/actor is not staff/);
+    const nonStaffForged = await runInDurableObject(stub, async instance =>
+      instance
+        .recordAudit({
+          action: 'dev_read',
+          actorSub: 'ordinary-customer',
+          outcome: 'success',
+          targetEnvironment: 'dev',
+          folder: '/workloads/fly-app',
+          key: 'APP_SECRET',
+        })
+        .then(() => 'stored')
+        .catch((error: unknown) => String(error))
+    );
+    expect(nonStaffForged).toMatch(/actor is not staff/);
     // A denial record from the same non-staff actor still lands in the stream.
     await stub.recordAudit({
       action: 'denied',
@@ -2761,6 +2765,37 @@ environmentGrants:
       return forged;
     });
     expect(disabled).toMatch(/not configured/);
+  });
+
+  it('audits a frozen ledger dev refusal as denied not_configured when a stale isolate calls serve', async () => {
+    type AuditRecord = Parameters<SecretCrudDeps['ledger']['recordAudit']>[0];
+    const recorded: AuditRecord[] = [];
+    const d = deps([entry('/workloads/fly-app', 'APP_SECRET', 'dev-val')]);
+    const frozenLedger = {
+      ...ledgerWith(d.ledger, {}),
+      authorizeDev: async () => ({ ok: false as const, reason: 'not_configured' as const }),
+      recordAudit: async (record: AuditRecord) => {
+        recorded.push(record);
+      },
+    } as unknown as SecretCrudDeps['ledger'];
+    const res = await serveSecretCrud(
+      STS_SECRET_CRUD_DEV_READ_PATH,
+      { environment: 'dev', folder: '/workloads/fly-app', key: 'APP_SECRET' },
+      staff('requester-serve'),
+      { ...d, ledger: frozenLedger }
+    );
+    expect(res).toEqual({ status: 'not_configured' });
+    expect(recorded).toContainEqual(
+      expect.objectContaining({
+        action: 'dev_read',
+        actorSub: 'requester-serve',
+        outcome: 'denied',
+        attemptedAction: 'dev_read',
+        refusalReason: 'not_configured',
+        folder: '/workloads/fly-app',
+        key: 'APP_SECRET',
+      })
+    );
   });
 
   it('routes every declared path type', () => {

@@ -354,7 +354,10 @@ async function auditServeOutcome(
   result: SecretCrudResult,
   auditCtx: ServeAuditContext
 ): Promise<void> {
-  if (result.status === 'not_configured') return;
+  // When this Worker isolate itself is unconfigured, no ledger audit is expected; when a
+  // stale isolate reached a frozen ledger and the ledger returned `not_configured`, audit
+  // the refusal so the freeze leaves a durable denial trail.
+  if (result.status === 'not_configured' && (deps.crud === null || deps.client === null)) return;
   const auditedAction = SERVE_AUDITED_ACTIONS.get(path);
   // A dev mutation that was attempted settles as its failure action, not a plain denied.
   const failedAction =
@@ -373,7 +376,7 @@ async function auditServeOutcome(
         ? 'success'
         : failedAction !== undefined
           ? 'failure'
-          : result.status === 'refused'
+          : result.status === 'refused' || result.status === 'not_configured'
             ? 'denied'
             : 'failure',
     attemptedAction: ATTEMPTED_ACTIONS[path],
@@ -403,8 +406,14 @@ async function auditServeOutcome(
   }
   if (auditedAction === undefined) {
     // Production routes: only refusals (and malformed calls) audit at this layer.
-    if (result.status !== 'refused' && result.status !== 'invalid_request') return;
-    base.refusalReason = result.status === 'refused' ? result.reason : 'invalid_request';
+    if (
+      result.status !== 'refused' &&
+      result.status !== 'invalid_request' &&
+      result.status !== 'not_configured'
+    ) {
+      return;
+    }
+    base.refusalReason = result.status === 'refused' ? result.reason : result.status;
     if (base.requestId !== undefined && base.folder === undefined) {
       const target = await deps.ledger.target({
         requestId: base.requestId,

@@ -8,6 +8,7 @@ import {
   seedExtensionAuth,
   startFixtureServer,
 } from './extension-context-fixture';
+import { submitAgentMessage } from './agent-composer-e2e-helpers';
 
 const messageRowSelector = 'section[aria-label="Agent conversation"] [data-index]';
 const startConversationGapSampler = (sidePanel: Page): Promise<void> =>
@@ -212,8 +213,7 @@ test('tool rows stay spaced without overlapping message bubbles', async () => {
     await sidePanel.reload();
     await startConversationGapSampler(sidePanel);
 
-    await sidePanel.getByLabel('Message agent').fill('What do you see?');
-    await sidePanel.getByLabel('Message agent').press('Enter');
+    await submitAgentMessage(sidePanel, 'What do you see?');
 
     await expect(sidePanel.getByText('Take a screenshot completed')).toBeVisible();
     await expect(sidePanel.getByRole('button', { name: 'Send message' })).toBeVisible();

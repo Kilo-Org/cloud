@@ -153,7 +153,10 @@ test('a revocation bound to the current account revokes it', async () => {
 });
 
 test('a revocation with no live session says so instead of reporting a revoked one', async () => {
-  jest.mocked(getUserFromAuth).mockResolvedValue({ user: null, authFailedResponse: undefined });
+  jest.mocked(getUserFromAuth).mockResolvedValue({
+    user: null,
+    authFailedResponse: NextResponse.json({ error: 'unauthorized' }, { status: 401 }),
+  });
   const empty = await revoke('next-auth.session-token=fixture');
   expect(empty.status).toBe(200);
   expect(await empty.json()).toEqual({ success: true, revoked: false });

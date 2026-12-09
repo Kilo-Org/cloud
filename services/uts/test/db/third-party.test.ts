@@ -154,6 +154,7 @@ describe('third-party device approval and redemption', () => {
           userCodeHash,
           clientId,
           scopes: [SCOPE],
+          orgId: null,
           network: { clientIp: null, userAgent: null, asn: null, city: null, country: null },
         })
       ).toMatchObject({ outcome: 'created' });
@@ -331,6 +332,7 @@ describe('third-party device approval and redemption', () => {
         userCodeHash,
         clientId,
         scopes: [SCOPE],
+        orgId: null,
         network: { clientIp: null, userAgent: null, asn: null, city: null, country: null },
       })
     ).toMatchObject({ outcome: 'created' });
@@ -427,6 +429,7 @@ describe('third-party device approval and redemption', () => {
           userCodeHash,
           clientId,
           scopes: [SCOPE],
+          orgId: null,
           network: { clientIp: null, userAgent: null, asn: null, city: null, country: null },
         })
       ).toMatchObject({ outcome: 'created' });

@@ -270,6 +270,127 @@ describe('passkey SSO notice markup', () => {
 });
 
 describe('device sign-in markup', () => {
+  it('shows the organization a first-party code is bound to and offers Approve', async () => {
+    const organization = {
+      id: '3f1a2b3c-4d5e-4f60-8a7b-9c0d1e2f3a4b',
+      name: 'Acme <Org> & Co',
+      member: true,
+      roleDenied: false,
+      ssoRequired: false,
+      eligible: true,
+      ssoAvailable: false,
+    };
+    const html = await deviceApprovalPage(
+      'ABCD-EFGH',
+      'typed',
+      'Kilo',
+      device,
+      RP_ID,
+      APPROVAL_SESSION,
+      false,
+      undefined,
+      undefined,
+      organization
+    ).text();
+    expect(html).toContain('<dt>Organization</dt>');
+    expect(html).toContain(
+      'Acme &lt;Org&gt; &amp; Co <code>3f1a2b3c-4d5e-4f60-8a7b-9c0d1e2f3a4b</code>'
+    );
+    expect(html).toContain('id="device-approve"');
+    expect(html).not.toContain('id="device-no-first-party-organization"');
+  });
+
+  it('offers the organization SSO when a required SSO is unsatisfied', async () => {
+    const organization = {
+      id: '3f1a2b3c-4d5e-4f60-8a7b-9c0d1e2f3a4b',
+      name: null,
+      member: true,
+      roleDenied: false,
+      ssoRequired: true,
+      eligible: false,
+      ssoAvailable: true,
+    };
+    const html = await deviceApprovalPage(
+      'ABCD-EFGH',
+      'typed',
+      'Kilo',
+      device,
+      RP_ID,
+      APPROVAL_SESSION,
+      false,
+      undefined,
+      undefined,
+      organization
+    ).text();
+    expect(html).toContain(
+      '<p class="notice notice-warning" id="device-no-first-party-organization">Approving this device asks for your organization&#39;s single sign-on. Continue with your organization, then type the code from your device.</p>'
+    );
+    expect(html).toContain(
+      `<form method="post" action="/device" id="device-organization-sso-form">\n<input type="hidden" name="user_code" value="ABCD-EFGH">\n<input type="hidden" name="approval_session" value="${APPROVAL_SESSION}">\n<input type="hidden" name="sso_org" value="1">\n<button type="submit" id="device-organization-sso">Continue with SSO</button>\n</form>`
+    );
+    expect(html).not.toContain('id="device-approve"');
+    expect(html).not.toContain('id="device-no-passkey-notice"');
+  });
+
+  it('refuses an organization the account does not belong to without an SSO recovery', async () => {
+    const organization = {
+      id: '3f1a2b3c-4d5e-4f60-8a7b-9c0d1e2f3a4b',
+      name: null,
+      member: false,
+      roleDenied: false,
+      ssoRequired: false,
+      eligible: false,
+      ssoAvailable: false,
+    };
+    const html = await deviceApprovalPage(
+      'ABCD-EFGH',
+      'typed',
+      'Kilo',
+      device,
+      RP_ID,
+      APPROVAL_SESSION,
+      false,
+      undefined,
+      undefined,
+      organization
+    ).text();
+    expect(html).toContain(
+      'Your account is not a member of this organization. Deny this request, or sign in with another account.'
+    );
+    expect(html).not.toContain('device-organization-sso-form');
+    expect(html).not.toContain('id="device-approve"');
+    expect(html).toContain('id="device-deny"');
+  });
+
+  it('names a role that cannot approve and offers no SSO recovery', async () => {
+    const organization = {
+      id: '3f1a2b3c-4d5e-4f60-8a7b-9c0d1e2f3a4b',
+      name: null,
+      member: true,
+      roleDenied: true,
+      ssoRequired: true,
+      eligible: false,
+      ssoAvailable: false,
+    };
+    const html = await deviceApprovalPage(
+      'ABCD-EFGH',
+      'typed',
+      'Kilo',
+      device,
+      RP_ID,
+      APPROVAL_SESSION,
+      false,
+      undefined,
+      undefined,
+      organization
+    ).text();
+    expect(html).toContain(
+      'Your role in this organization cannot approve the requested access. Deny this request, or ask an organization owner to change your role.'
+    );
+    expect(html).not.toContain('device-organization-sso-form');
+    expect(html).not.toContain('id="device-approve"');
+  });
+
   it('escapes the signed-in account email as text', async () => {
     const accountEmail = `<b>&"'@example.test`;
     const html = await deviceApprovalPage(

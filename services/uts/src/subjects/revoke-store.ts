@@ -195,6 +195,9 @@ export async function revokeEverything(
       gatePassId: null,
       authTime: null,
       amr: null,
+      selectedSsoConnection: null,
+      selectedSsoOrganization: null,
+      selectedSsoActivation: null,
     })
     .where(and(eq(d.accountId, subject), eq(d.status, 'approved')));
   const c = authorizationCodes;

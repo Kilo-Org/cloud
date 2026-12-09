@@ -847,6 +847,20 @@ export function deviceNoPasskeyBlocked(
 }
 
 /**
+ * The organization a first-party code names (`org` on `/device_authorization`), as its approval
+ * page shows it. `ssoAvailable` is whether this refusal can offer that organization's SSO now.
+ */
+export type DeviceOrganizationView = {
+  id: string;
+  name: string | null;
+  member: boolean;
+  roleDenied: boolean;
+  ssoRequired: boolean;
+  eligible: boolean;
+  ssoAvailable: boolean;
+};
+
+/**
  * A device sign-in waiting for the user (RFC 8628 section 5.4): what asks, from where. `source`
  * goes back with the decision: a code from a link needs a passkey check to approve, and a typed
  * code needs one when the sign-in is older than 10 minutes.
@@ -858,6 +872,10 @@ export function deviceNoPasskeyBlocked(
  * press. `ssoAvailable` is whether this page may offer the SSO recovery form: on a blocked page,
  * whether the address's domain can start domain SSO now; on an approvable page, whether SSO is
  * configured so the hidden form is ready if a reactive refusal confirms it.
+ *
+ * `organization` is the organization a first-party code is bound to. When the session may not
+ * approve for it (no membership, or its required SSO is unsatisfied), the page shows the refusal
+ * and the one recovery that can help instead of an Approve button.
  */
 export function deviceApprovalPage(
   userCode: string,
@@ -877,7 +895,9 @@ export function deviceApprovalPage(
     picker: OrganizationPicker;
   },
   /** The first-party page's proof of the code, source and browser it showed (src/signin/script.ts). */
-  approvalBinding?: string
+  approvalBinding?: string,
+  /** The organization a first-party code is bound to (`org`), when it names one. */
+  organization?: DeviceOrganizationView
 ): Response {
   const place = [device.city, device.country].filter(part => part !== null).join(', ');
   // An organization-only request with no eligible membership cannot be approved: render the
@@ -886,12 +906,19 @@ export function deviceApprovalPage(
     thirdParty !== undefined &&
     !thirdParty.picker.allowPersonal &&
     thirdParty.picker.organizations.length === 0;
+  // A first-party code bound to an organization the session may not approve for has no Approve
+  // to offer either: the decision would always refuse it.
+  const organizationBlocked = organization !== undefined && !organization.eligible;
   // The decision passes a typed code on a session signed in within 10 minutes, and any code on a
   // fresh gate step-up, so only a session with neither needs a passkey of its own.
-  const noPasskeyBlocked = deviceNoPasskeyBlocked(source, device, noEligibleOrganization);
+  const noPasskeyBlocked = deviceNoPasskeyBlocked(
+    source,
+    device,
+    noEligibleOrganization || organizationBlocked
+  );
   // A request with no Approve to press shows its access read-only: no scope boxes and no
   // organization picker, which only the approval would send.
-  const cannotApprove = noEligibleOrganization || noPasskeyBlocked;
+  const cannotApprove = noEligibleOrganization || organizationBlocked || noPasskeyBlocked;
   const noPasskeyMode =
     source === 'link' && device.recent
       ? 'type_code'
@@ -922,9 +949,39 @@ export function deviceApprovalPage(
   const noOrganization = noEligibleOrganization
     ? `<p class="notice notice-warning" id="device-no-organization">Your account has no organization this app can use. Deny this request, or sign in with another account.</p>`
     : '';
-  const noPasskeyNotice = noEligibleOrganization
-    ? ''
-    : `<div class="notice notice-error stack" id="device-no-passkey-notice" role="alert" data-account-email="${accountEmail}"${noPasskeyBlocked ? '' : ' hidden'}>
+  // A first-party code's organization: its name where the live authority answered with one, and
+  // the id the code is bound to. A refusal shows the recovery that can change the outcome.
+  const organizationDetails =
+    organization === undefined
+      ? ''
+      : `<dt>Organization</dt><dd id="device-organization">${
+          organization.name === null ? '' : `${escapeHtml(organization.name)} `
+        }<code>${escapeHtml(organization.id)}</code></dd>`;
+  const organizationNotice =
+    organization === undefined || !organizationBlocked
+      ? ''
+      : `<p class="notice notice-warning" id="device-no-first-party-organization">${
+          !organization.member
+            ? 'Your account is not a member of this organization. Deny this request, or sign in with another account.'
+            : organization.roleDenied
+              ? 'Your role in this organization cannot approve the requested access. Deny this request, or ask an organization owner to change your role.'
+              : organization.ssoRequired
+                ? 'Approving this device asks for your organization&#39;s single sign-on. Continue with your organization, then type the code from your device.'
+                : 'Your account cannot approve this device for this organization. Deny this request, or sign in with another account.'
+        }</p>${
+          organization.ssoAvailable
+            ? `<form method="post" action="${UTS_DEVICE_VERIFICATION_PATH}" id="device-organization-sso-form">
+<input type="hidden" name="user_code" value="${escapeHtml(userCode)}">
+<input type="hidden" name="approval_session" value="${escapedApprovalSession}">
+<input type="hidden" name="sso_org" value="1">
+<button type="submit" id="device-organization-sso">Continue with SSO</button>
+</form>`
+            : ''
+        }`;
+  const noPasskeyNotice =
+    noEligibleOrganization || organizationBlocked
+      ? ''
+      : `<div class="notice notice-error stack" id="device-no-passkey-notice" role="alert" data-account-email="${accountEmail}"${noPasskeyBlocked ? '' : ' hidden'}>
 <p><strong>This account has no passkey.</strong></p>
 <p id="device-no-passkey-body">${escapeHtml(noPasskeyBody)}</p>
 <a class="button" id="device-no-passkey-type-code" href="${UTS_DEVICE_VERIFICATION_PATH}"${noPasskeyMode === 'type_code' ? '' : ' hidden'}>Type the code instead</a>
@@ -965,11 +1022,13 @@ ${
     }>${escapeHtml(userCode)}</dd>
 <dt>Application</dt><dd>${escapeHtml(clientName)}</dd>
 ${thirdParty === undefined ? '' : `<dt>Registered at</dt><dd><code>${escapeHtml(device.clientId)}</code></dd>`}
+${organizationDetails}
 <dt>Requested</dt><dd>${escapeHtml(device.createdAt.toISOString())}</dd>
 <dt>From</dt><dd>${escapeHtml(place === '' ? 'unknown location' : place)}</dd>
 <dt>Device</dt><dd>${escapeHtml(device.userAgent ?? 'unknown')}</dd>
 ${thirdParty === undefined || cannotApprove ? `<dt>Access</dt><dd><ul>${scopes}</ul></dd>` : ''}
 </dl>
+${organizationNotice}
 ${noOrganization}
 ${
   thirdParty === undefined
@@ -986,7 +1045,7 @@ ${approve}
 <button type="button" class="button-outline" id="device-deny">Deny</button>
 </div>`,
     200,
-    noPasskeyBlocked
+    noPasskeyBlocked || organizationBlocked
       ? null
       : {
           rpId,
@@ -997,7 +1056,7 @@ ${approve}
         },
     false,
     null,
-    noPasskeyBlocked
+    noPasskeyBlocked || organizationBlocked
       ? 'Denying a device needs JavaScript.'
       : 'Approving or denying a device needs JavaScript.'
   );

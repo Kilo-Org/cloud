@@ -555,6 +555,8 @@ const SCRIPT = `'use strict';
   const deviceNoPasskeyTypeCode = document.getElementById('device-no-passkey-type-code');
   const deviceNoPasskeySsoForm = document.getElementById('device-no-passkey-sso-form');
   const deviceNoPasskeySignInForm = document.getElementById('device-no-passkey-sign-in-form');
+  // The refusal of a first-party organization's SSO offer navigates away the same way.
+  const deviceOrganizationSsoForm = document.getElementById('device-organization-sso-form');
   const deviceNoPasskeyButtons = [];
   for (const form of [deviceNoPasskeySsoForm, deviceNoPasskeySignInForm]) {
     if (!form) continue;
@@ -703,9 +705,14 @@ const SCRIPT = `'use strict';
     if (element) element.addEventListener('click', () => deviceDecision(approve, element));
   }
   // Signing out ends the session the decision is made in, and a recovery form leaves the page
-  // the same way: the decision's in-flight guard covers all three, so a double submit or a
+  // the same way: the decision's in-flight guard covers each of them, so a double submit or a
   // racing Deny starts nothing. A restored page releases every control (above).
-  for (const form of [signOutForm, deviceNoPasskeySsoForm, deviceNoPasskeySignInForm]) {
+  for (const form of [
+    signOutForm,
+    deviceNoPasskeySsoForm,
+    deviceNoPasskeySignInForm,
+    deviceOrganizationSsoForm,
+  ]) {
     if (!form) continue;
     form.addEventListener('submit', event => {
       if (deviceInFlight || deviceDecided) {

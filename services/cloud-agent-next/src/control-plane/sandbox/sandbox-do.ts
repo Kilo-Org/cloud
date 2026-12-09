@@ -10930,7 +10930,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           sandboxId: this.sandboxId,
           workspaceId: record.workspaceId,
           contract: record.contract,
-          mode: parsed.mode,
+          mode: record.spec.mode,
           specRevision: record.specRevision,
         });
         return { specRevision: record.specRevision };

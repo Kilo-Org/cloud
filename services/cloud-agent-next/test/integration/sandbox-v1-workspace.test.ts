@@ -79,7 +79,6 @@ function spec(overrides: Partial<WorkspaceSpecPayload> = {}): WorkspaceSpecPaylo
     environmentId: null,
     profileId: null,
     label: null,
-    listed: true,
     idleTimeoutMs: null,
     ...overrides,
   };
@@ -230,6 +229,28 @@ describe('sandbox v1 workspace spec', () => {
       desiredState: 'stopped',
     });
     expect(status.persistence).toBe('durable');
+  });
+
+  it('preserves the adopted spec when the same workspace retries with different placement', async () => {
+    const { stub } = await adoptedStub();
+    await expect(
+      stub.adoptWorkspace({
+        workspaceId: WORKSPACE_ID,
+        contract: 'sandbox_v1',
+        origin: 'sandbox-v1',
+        spec: spec({
+          mode: 'repository',
+          provider: 'aws-ec2',
+          providerBinding: { kind: 'aws-ec2' },
+          allocation: 'other-allocation',
+        }),
+      })
+    ).resolves.toEqual({ specRevision: 1 });
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      expect(readWorkspaceSpec(db)?.spec).toMatchObject(spec());
+    });
   });
 
   it.each(['{', '{}'])(

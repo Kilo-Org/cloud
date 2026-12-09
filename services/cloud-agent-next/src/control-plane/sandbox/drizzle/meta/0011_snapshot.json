@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "eadc080b-608c-4880-ab55-61d64879d52c",
+  "id": "47203682-a4b3-44b1-85ea-9a6332df406f",
   "prevId": "b08956b3-e8a0-423b-8c8a-96a334df06c0",
   "tables": {
     "allocation": {
@@ -355,6 +355,21 @@
           "notNull": false,
           "autoincrement": false
         },
+        "timed_out": {
+          "name": "timed_out",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        },
+        "error": {
+          "name": "error",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
         "last_seq": {
           "name": "last_seq",
           "type": "integer",
@@ -377,6 +392,13 @@
           "notNull": false,
           "autoincrement": false
         },
+        "pending_signal_request_id": {
+          "name": "pending_signal_request_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
         "updated_at": {
           "name": "updated_at",
           "type": "integer",
@@ -385,7 +407,23 @@
           "autoincrement": false
         }
       },
-      "indexes": {},
+      "indexes": {
+        "sandbox_processes_idempotency_key_idx": {
+          "name": "sandbox_processes_idempotency_key_idx",
+          "columns": [
+            "idempotency_key"
+          ],
+          "isUnique": false
+        },
+        "sandbox_processes_status_ended_at_idx": {
+          "name": "sandbox_processes_status_ended_at_idx",
+          "columns": [
+            "status",
+            "ended_at"
+          ],
+          "isUnique": false
+        }
+      },
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
@@ -539,6 +577,58 @@
       "uniqueConstraints": {},
       "checkConstraints": {}
     },
+    "workspace_prepare_grant": {
+      "name": "workspace_prepare_grant",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "issued_at": {
+          "name": "issued_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "git_host": {
+          "name": "git_host",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "network_secret_names": {
+          "name": "network_secret_names",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
     "workspace_spec": {
       "name": "workspace_spec",
       "columns": {
@@ -589,6 +679,13 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true,
+          "autoincrement": false
+        },
+        "prepare_spec_json": {
+          "name": "prepare_spec_json",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
           "autoincrement": false
         },
         "spec_revision": {

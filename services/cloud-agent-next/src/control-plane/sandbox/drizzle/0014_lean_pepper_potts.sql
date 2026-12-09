@@ -1,1 +1,0 @@
-ALTER TABLE `sandbox_processes` ADD `pending_signal_request_id` text;

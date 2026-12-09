@@ -61,8 +61,7 @@ beforeAll(async () => {
       tab_order text[] NOT NULL DEFAULT '{}',
       updated_at timestamptz NOT NULL DEFAULT now(),
       deletion_started_at timestamptz,
-      deletion_sole_root_session_id text,
-      workspace_contract text
+      deletion_sole_root_session_id text
     );
     CREATE TEMP TABLE cli_sessions_v2 (
       session_id text NOT NULL,
@@ -241,10 +240,10 @@ describe('deleteHostedWorkspaceSessionRows', () => {
     expect(await readSessionIds()).toEqual([rootKiloSessionId]);
   });
 
-  it('deletes the last chat of a sandbox_v1 workspace and keeps the workspace', async () => {
+  it('deletes the last chat of a version 2 workspace and keeps the workspace', async () => {
     await client.db.execute(sql`
       UPDATE pg_temp.cloud_agent_worktrees
-      SET workspace_contract = 'sandbox_v1'
+      SET version = 2
       WHERE worktree_id = ${workspaceId}
     `);
     // Delete the sibling first so the root is the last chat.

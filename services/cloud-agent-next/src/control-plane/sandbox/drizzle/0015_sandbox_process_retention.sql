@@ -1,2 +1,0 @@
-CREATE INDEX `sandbox_processes_idempotency_key_idx` ON `sandbox_processes` (`idempotency_key`);--> statement-breakpoint
-CREATE INDEX `sandbox_processes_status_ended_at_idx` ON `sandbox_processes` (`status`,`ended_at`);

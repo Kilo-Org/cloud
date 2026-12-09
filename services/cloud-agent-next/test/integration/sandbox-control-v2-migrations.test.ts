@@ -84,11 +84,7 @@ const WORKSPACE_ARTIFACTS_MIGRATION_AT = 1794406959569;
 const NETWORK_SECRET_SNAPSHOTS_MIGRATION_AT = 1794934771584;
 const COMMIT_READ_SUBTYPE_MIGRATION_AT = 1796209881345;
 const CREATE_STORAGE_RETRY_MIGRATION_AT = 1796671364196;
-const SANDBOX_PROCESSES_MIGRATION_AT = 1796776474014;
-const WORKSPACE_PREPARE_GRANT_MIGRATION_AT = 1796781611850;
-const SANDBOX_PROCESS_TERMINAL_MIGRATION_AT = 1796786439180;
-const SANDBOX_PROCESS_SIGNAL_MIGRATION_AT = 1796790070886;
-const SANDBOX_PROCESS_RETENTION_MIGRATION_AT = 1796810496591;
+const SANDBOX_WORKSPACE_RUNTIME_MIGRATION_AT = 1796846466529;
 
 const OLD_FOUR_MIGRATIONS = {
   journal: {
@@ -194,7 +190,7 @@ afterEach(async () => {
 });
 
 describe('sandbox control V2 consolidated migrations', () => {
-  it('applies the consolidated migration and the repo key migration to a fresh database', async () => {
+  it('applies the current migrations to a fresh database', async () => {
     const stub = newSandboxStub();
     await runInDurableObject(stub, async (_instance, state) => {
       const db = drizzle(state.storage, { logger: false });
@@ -302,11 +298,7 @@ describe('sandbox control V2 consolidated migrations', () => {
         { hash: '', created_at: NETWORK_SECRET_SNAPSHOTS_MIGRATION_AT },
         { hash: '', created_at: COMMIT_READ_SUBTYPE_MIGRATION_AT },
         { hash: '', created_at: CREATE_STORAGE_RETRY_MIGRATION_AT },
-        { hash: '', created_at: SANDBOX_PROCESSES_MIGRATION_AT },
-        { hash: '', created_at: WORKSPACE_PREPARE_GRANT_MIGRATION_AT },
-        { hash: '', created_at: SANDBOX_PROCESS_TERMINAL_MIGRATION_AT },
-        { hash: '', created_at: SANDBOX_PROCESS_SIGNAL_MIGRATION_AT },
-        { hash: '', created_at: SANDBOX_PROCESS_RETENTION_MIGRATION_AT },
+        { hash: '', created_at: SANDBOX_WORKSPACE_RUNTIME_MIGRATION_AT },
       ]);
       expect(db.all<{ name: string }>(sql`PRAGMA index_list(sandbox_processes)`)).toEqual(
         expect.arrayContaining([
@@ -358,11 +350,7 @@ describe('sandbox control V2 consolidated migrations', () => {
         { hash: '', created_at: NETWORK_SECRET_SNAPSHOTS_MIGRATION_AT },
         { hash: '', created_at: COMMIT_READ_SUBTYPE_MIGRATION_AT },
         { hash: '', created_at: CREATE_STORAGE_RETRY_MIGRATION_AT },
-        { hash: '', created_at: SANDBOX_PROCESSES_MIGRATION_AT },
-        { hash: '', created_at: WORKSPACE_PREPARE_GRANT_MIGRATION_AT },
-        { hash: '', created_at: SANDBOX_PROCESS_TERMINAL_MIGRATION_AT },
-        { hash: '', created_at: SANDBOX_PROCESS_SIGNAL_MIGRATION_AT },
-        { hash: '', created_at: SANDBOX_PROCESS_RETENTION_MIGRATION_AT },
+        { hash: '', created_at: SANDBOX_WORKSPACE_RUNTIME_MIGRATION_AT },
       ]);
       expect(db.select().from(scopeGrants).all()).toEqual([]);
       expect(columnSignatures(db, 'allocation')).toEqual(EXPECTED_ALLOCATION_COLUMNS);

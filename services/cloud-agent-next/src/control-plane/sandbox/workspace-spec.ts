@@ -86,7 +86,6 @@ export const workspaceSpecPayloadSchema = z
     environmentId: z.string().min(1).max(128).nullable().default(null),
     profileId: z.string().min(1).max(128).nullable().default(null),
     label: z.string().max(200).nullable().default(null),
-    listed: z.boolean().default(true),
     idleTimeoutMs: z
       .number()
       .int()
@@ -105,8 +104,6 @@ export type WorkspaceSpecRecord = {
   origin: string | null;
   idleTimeoutMs: number | null;
   spec: WorkspaceSpecPayload;
-  /** Serialized payload, for revision comparison. */
-  specJson: string;
   /** Serialized first preparation input, without env or credentials. */
   prepareSpecJson: string | null;
   specRevision: number;
@@ -145,7 +142,6 @@ function toRecord(row: WorkspaceSpecRow): WorkspaceSpecRecord {
     origin: row.origin,
     idleTimeoutMs: row.idle_timeout_ms,
     spec: parsed.data,
-    specJson: row.spec_json,
     prepareSpecJson: row.prepare_spec_json,
     specRevision: row.spec_revision,
     desiredState: row.desired_state as WorkspaceDesiredState,
@@ -185,24 +181,20 @@ export class WorkspaceSpecConflictError extends Error {
 }
 
 /**
- * Writes the workspace row. A sandbox serves one workspace for its whole life:
- * adopting a different workspace is refused instead of silently replacing the
- * record and misattributing compute, billing or snapshots.
+ * Writes the workspace row once. Replaying adoption preserves the stored spec
+ * and preparation state. A sandbox cannot adopt a different workspace.
  */
 export function adoptWorkspaceSpec(
   db: WorkspaceSpecDatabase,
   input: AdoptWorkspaceInput
 ): WorkspaceSpecRecord {
   const existing = readWorkspaceSpec(db);
-  const now = Date.now();
-  if (existing !== null && existing.workspaceId !== input.workspaceId) {
-    throw new WorkspaceSpecConflictError(existing.workspaceId);
+  if (existing !== null) {
+    if (existing.workspaceId !== input.workspaceId) {
+      throw new WorkspaceSpecConflictError(existing.workspaceId);
+    }
+    return existing;
   }
-  const specJson = JSON.stringify(input.spec);
-  const revision =
-    existing === null || existing.specJson !== specJson
-      ? (existing?.specRevision ?? 0) + 1
-      : existing.specRevision;
   const row: WorkspaceSpecRow = {
     id: WORKSPACE_SPEC_ROW_ID,
     workspace_id: input.workspaceId,
@@ -210,23 +202,20 @@ export function adoptWorkspaceSpec(
     harness: WORKSPACE_HARNESS_KILO2,
     origin: input.origin,
     idle_timeout_ms: input.spec.idleTimeoutMs,
-    spec_json: specJson,
-    prepare_spec_json: existing?.prepareSpecJson ?? null,
-    spec_revision: revision,
-    desired_state: existing?.desiredState ?? 'stopped',
-    allocation_generation: input.allocationGeneration ?? existing?.allocationGeneration ?? null,
-    prepare_attempt: existing?.prepareAttempt ?? 0,
-    prepare_deadline_at: existing?.prepareDeadlineAt ?? null,
-    ready_generation: existing?.readyGeneration ?? null,
-    setup_executed_generation: existing?.setupExecutedGeneration ?? null,
-    last_error: existing?.lastError ?? null,
-    updated_at: now,
+    spec_json: JSON.stringify(input.spec),
+    prepare_spec_json: null,
+    spec_revision: 1,
+    desired_state: 'stopped',
+    allocation_generation: input.allocationGeneration ?? null,
+    prepare_attempt: 0,
+    prepare_deadline_at: null,
+    ready_generation: null,
+    setup_executed_generation: null,
+    last_error: null,
+    updated_at: Date.now(),
   };
   const record = toRecord(row);
-  db.insert(workspaceSpecTable)
-    .values(row)
-    .onConflictDoUpdate({ target: workspaceSpecTable.id, set: row })
-    .run();
+  db.insert(workspaceSpecTable).values(row).run();
   return record;
 }
 
@@ -261,7 +250,6 @@ export function adoptLegacyWorkspaceSpec(
       environmentId: null,
       profileId: null,
       label: null,
-      listed: true,
       idleTimeoutMs: null,
     },
   });

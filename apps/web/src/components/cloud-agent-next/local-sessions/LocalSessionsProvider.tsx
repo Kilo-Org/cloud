@@ -19,6 +19,7 @@ import {
   isCloudSessionCreationInProgressError,
 } from '../types';
 import {
+  localSessionFailureReason,
   reconcileLocalSessions,
   type LocalComposerSettings,
   type LocalSession,
@@ -86,9 +87,11 @@ function newAttempt(): LocalSessionAttempt {
 
 function failedSync(error: unknown, canReleaseUploads: boolean): LocalSessionSync {
   const retrySameAttempt = isAmbiguousCloudSessionCreationError(error);
+  const reason = localSessionFailureReason(error);
   return {
     state: 'failed',
     message: formatSessionError(error),
+    ...(reason === undefined ? {} : { reason }),
     retrySameAttempt,
     canReleaseUploads: canReleaseUploads && !retrySameAttempt,
     billingFailure: parseCustomerBillingFailure(error),

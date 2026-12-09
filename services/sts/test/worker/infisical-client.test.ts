@@ -389,6 +389,23 @@ describe('InfisicalClient delete scan', () => {
       referenced: true,
       imported: false,
     });
+    // Negative: an unrelated production folder importing the dev template does NOT reach
+    // `/shared`, so the delete of `/shared/HOST` must stay unblocked.
+    const unrelatedImport = shape({
+      production: {
+        '/workloads': [{ importPath: '/workloads/web', slug: 'dev', projectId: 'project-1' }],
+      },
+    });
+    unrelatedImport.folders.production['/'] = [
+      ...(unrelatedImport.folders.production['/'] ?? []),
+      'workloads',
+    ];
+    unrelatedImport.folders.production['/workloads'] = [];
+    await expect(scanWith(unrelatedImport, HOST).scan).resolves.toMatchObject({
+      status: 'fresh',
+      referenced: false,
+      imported: false,
+    });
   });
 
   it('counts hidden values instead of scanning them as empty', async () => {

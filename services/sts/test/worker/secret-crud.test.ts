@@ -17,17 +17,15 @@ import {
   type SecretCrudPath,
 } from '@kilocode/sts-contracts';
 import { describe, expect, it, vi } from 'vitest';
+import { ACCESS_TOKEN_ALGORITHM, ACCESS_TOKEN_TYPE } from '@kilocode/sts-contracts';
 import {
-  UTS_FEED_KID,
-  UTS_TOKEN_KID,
-  createIssuer,
-  fakeFeed,
-  fakeJwks,
-  sign,
-  type FakeFeed,
-  type FakeJwks,
-  type Issuer,
-} from '../../../../packages/verify/test/helpers';
+  FEED_HEAD_TYPE,
+  UTS_FEED_KID_PREFIX,
+  UTS_TOKEN_KID_PREFIX,
+  type JwksSource,
+  type RevocationFeedSource,
+} from '@kilocode/verify';
+import { SignJWT, base64url, exportJWK, generateKeyPair, type JWK } from 'jose';
 import { SecretsBroker } from '../../src/broker';
 import { FolderCopySchema } from '../../src/bundle/resolve';
 import { getSecretCrudStub } from '../../src/dos/stubs';
@@ -87,7 +85,7 @@ identity:
   orgId: '1111'
   app: fly-app
   appId: '2222'
-secrets: [APP_SECRET, SHARED_KEY, ORPHAN_CANDIDATE, BROKER_KEY, SCOPE_KEY]
+secrets: [APP_SECRET, SHARED_KEY, ORPHAN_CANDIDATE, BROKER_KEY, SCOPE_KEY, APPROVE_SCOPE_KEY, REVOKED_APPROVER_KEY]
 `,
 }).forEnvironment('production');
 
@@ -811,23 +809,103 @@ describe('axiom delete gate', () => {
 
 describe('UTS staff token verification', () => {
   const ISSUER = 'https://uts.test';
-  type Sources = {
-    tokenSigner: Issuer;
-    feed: FakeFeed;
-    jwks: FakeJwks;
+  type TestSigner = { kid: string; privateKey: CryptoKey; jwk: JWK };
+  type MutableRevocationList = {
+    revokedBefore: Map<string, number>;
+    revokedSids: Set<string>;
+    revokedKids: Set<string>;
+    blockedAccounts: Set<string>;
   };
+  type Sources = {
+    tokenSigner: TestSigner;
+    feed: {
+      list: MutableRevocationList;
+      mode: 'ok' | 'fail';
+      headAgeMs: number;
+      source: RevocationFeedSource;
+    };
+    jwks: { source: JwksSource };
+  };
+
+  async function makeSigner(kid: string): Promise<TestSigner> {
+    const { publicKey, privateKey } = await generateKeyPair('Ed25519', { extractable: true });
+    const jwk = { ...(await exportJWK(publicKey)), kid, alg: ACCESS_TOKEN_ALGORITHM, use: 'sig' };
+    return { kid, privateKey, jwk };
+  }
+
+  async function sign(signer: TestSigner, claims: Record<string, unknown>): Promise<string> {
+    return new SignJWT(claims)
+      .setProtectedHeader({ alg: ACCESS_TOKEN_ALGORITHM, typ: ACCESS_TOKEN_TYPE, kid: signer.kid })
+      .sign(signer.privateKey);
+  }
 
   /** A signed UTS key set (token key + feed key) and a signed revocation feed, both in memory. */
   async function staffSources(): Promise<Sources> {
-    const tokenSigner = await createIssuer(ISSUER, UTS_TOKEN_KID);
-    const feedSigner = await createIssuer(ISSUER, UTS_FEED_KID);
+    const tokenSigner = await makeSigner(`${UTS_TOKEN_KID_PREFIX}test-1`);
+    const feedSigner = await makeSigner(`${UTS_FEED_KID_PREFIX}test-1`);
+    const list: MutableRevocationList = {
+      revokedBefore: new Map(),
+      revokedSids: new Set(),
+      revokedKids: new Set(),
+      blockedAccounts: new Set(),
+    };
+    const feedState: Sources['feed'] = {
+      list,
+      mode: 'ok',
+      headAgeMs: 0,
+      source: {
+        async head() {
+          if (feedState.mode === 'fail') throw new Error('feed down');
+          const bytes = new TextEncoder().encode(
+            JSON.stringify({
+              revoked_before: Object.fromEntries(list.revokedBefore),
+              revoked_sids: [...list.revokedSids],
+              revoked_kids: [...list.revokedKids],
+              revoked_pat_ids: [],
+              blocked_accounts: [...list.blockedAccounts],
+            })
+          );
+          const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+          const listHash = base64url.encode(digest);
+          const iat = Math.floor((Date.now() - feedState.headAgeMs) / 1000);
+          return new SignJWT({ iat, list_hash: listHash })
+            .setProtectedHeader({
+              alg: ACCESS_TOKEN_ALGORITHM,
+              typ: FEED_HEAD_TYPE,
+              kid: feedSigner.kid,
+            })
+            .sign(feedSigner.privateKey);
+        },
+        async list() {
+          if (feedState.mode === 'fail') throw new Error('feed down');
+          const raw = new TextEncoder().encode(
+            JSON.stringify({
+              revoked_before: Object.fromEntries(list.revokedBefore),
+              revoked_sids: [...list.revokedSids],
+              revoked_kids: [...list.revokedKids],
+              revoked_pat_ids: [],
+              blocked_accounts: [...list.blockedAccounts],
+            })
+          );
+          const buf = new ArrayBuffer(raw.byteLength);
+          const out = new Uint8Array(buf);
+          out.set(raw);
+          return out;
+        },
+      },
+    };
     return {
       tokenSigner,
-      feed: fakeFeed(feedSigner),
-      jwks: fakeJwks([tokenSigner.jwk, feedSigner.jwk]),
+      feed: feedState,
+      jwks: {
+        source: async () => ({
+          body: { keys: [tokenSigner.jwk, feedSigner.jwk] },
+          age: 0,
+          oldestAge: 0,
+        }),
+      },
     };
   }
-
   function staffClaims(overrides: Record<string, unknown> = {}): Record<string, unknown> {
     const now = Math.floor(Date.now() / 1000);
     return {
@@ -1184,25 +1262,27 @@ describe('secret-crud serve flow', () => {
     const real = getSecretCrudStub(env, config);
     // The object commits `executed`, then its reply is lost in transit.
     d.ledger = {
-      submit: params => real.submit(params),
-      list: params => real.list(params),
-      issueChallenge: params => real.issueChallenge(params),
-      approve: params => real.approve(params),
-      reject: params => real.reject(params),
-      openSlot: params => real.openSlot(params),
-      consumeSlot: params => real.consumeSlot(params),
-      claimDelete: params => real.claimDelete(params),
-      releaseDeleteClaim: params => real.releaseDeleteClaim(params),
-      releaseExecution: params => real.releaseExecution(params),
-      target: params => real.target(params),
-      view: params => real.view(params),
-      markExecuted: async params => {
+      submit: (params: Parameters<typeof real.submit>[0]) => real.submit(params),
+      list: (params: Parameters<typeof real.list>[0]) => real.list(params),
+      issueChallenge: (params: Parameters<typeof real.issueChallenge>[0]) =>
+        real.issueChallenge(params),
+      approve: (params: Parameters<typeof real.approve>[0]) => real.approve(params),
+      reject: (params: Parameters<typeof real.reject>[0]) => real.reject(params),
+      openSlot: (params: Parameters<typeof real.openSlot>[0]) => real.openSlot(params),
+      consumeSlot: (params: Parameters<typeof real.consumeSlot>[0]) => real.consumeSlot(params),
+      claimDelete: (params: Parameters<typeof real.claimDelete>[0]) => real.claimDelete(params),
+      releaseDeleteClaim: (params: Parameters<typeof real.releaseDeleteClaim>[0]) =>
+        real.releaseDeleteClaim(params),
+      releaseExecution: (params: Parameters<typeof real.releaseExecution>[0]) =>
+        real.releaseExecution(params),
+      target: (params: Parameters<typeof real.target>[0]) => real.target(params),
+      markExecuted: async (params: Parameters<typeof real.markExecuted>[0]) => {
         await real.markExecuted(params);
         throw new Error('lost RPC reply');
       },
-      markFailed: params => real.markFailed(params),
-      recordAudit: params => real.recordAudit(params),
-    } as SecretCrudDeps['ledger'];
+      markFailed: (params: Parameters<typeof real.markFailed>[0]) => real.markFailed(params),
+      recordAudit: (params: Parameters<typeof real.recordAudit>[0]) => real.recordAudit(params),
+    } as unknown as SecretCrudDeps['ledger'];
     const submitted = await serveSecretCrud(
       STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
       {
@@ -1241,9 +1321,8 @@ describe('secret-crud serve flow', () => {
       d
     );
     // The re-read proves the commit, so the caller still gets the token's success.
-    expect(written.status).toBe('ok');
+    if (written.status !== 'ok') throw new Error('expected ok after re-read');
     expect(written.request?.status).toBe('executed');
-    // A retried settlement can never turn that committed execution into a failure.
     await expect(
       real.markFailed({ requestId, failureCode: 'execution_error', now: NOW })
     ).resolves.toEqual({ ok: false, reason: 'request_not_awaiting_write' });
@@ -2025,7 +2104,8 @@ describe('secret-crud serve flow', () => {
         environment: 'production',
         operation: 'update',
         folder: '/workloads/fly-app',
-        key: 'APP_SECRET',
+        key: 'APPROVE_SCOPE_KEY',
+        reasonCode: 'config_fix',
         ticketRef: 'PR#41',
       },
       staff('requester-serve'),
@@ -2036,7 +2116,7 @@ describe('secret-crud serve flow', () => {
     }
     const requestId = submitted.request.id;
     const approver = staff('admin-1', 'sts:secret-crud.approve');
-    const baseRoutes = [
+    const baseRoutes: readonly SecretCrudPath[] = [
       STS_SECRET_CRUD_DEV_READ_PATH,
       STS_SECRET_CRUD_DEV_EXPORT_PATH,
       STS_SECRET_CRUD_DEV_WRITE_PATH,
@@ -2088,7 +2168,8 @@ describe('secret-crud serve flow', () => {
         environment: 'production',
         operation: 'update',
         folder: '/workloads/fly-app',
-        key: 'APP_SECRET',
+        key: 'REVOKED_APPROVER_KEY',
+        reasonCode: 'config_fix',
         ticketRef: 'PR#42',
       },
       staff('requester-serve'),

@@ -82,11 +82,14 @@ describe('AccountsPage', () => {
       element => element.props.className === 'space-y-6'
     );
 
+    const appsGrid = collectElements(page).find(
+      element => element.props.className === 'grid gap-6 lg:grid-cols-2'
+    );
+
     expect(container).toBeDefined();
-    expect(childTypes(container?.props.children)).toEqual([
-      mockLoginMethodsWrapper,
-      mockConnectedAppsCard,
-    ]);
+    expect(childTypes(container?.props.children)).toEqual([mockLoginMethodsWrapper, 'div']);
+    expect(appsGrid).toBeDefined();
+    expect(childTypes(appsGrid?.props.children)).toEqual([mockConnectedAppsCard]);
   });
 
   it('omits the connected apps card when no UTS environment serves', async () => {

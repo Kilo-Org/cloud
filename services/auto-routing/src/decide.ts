@@ -48,7 +48,7 @@ import {
   putCachedClassification,
   putStickyDecision,
 } from './decision-cache';
-import type { ConversationState, DecisionScope, StickyDecision } from './decision-cache';
+import type { DecisionScope, StickyDecision } from './decision-cache';
 import {
   computeDecision,
   computeShadowDecision,
@@ -503,7 +503,6 @@ export async function runDecision(
     };
     return classifyAndRecordUsage(c, payload, identity, usageCreatedAt);
   };
-  let settledCacheState: ConversationState | null = null;
 
   const preparedClassification = (async (): Promise<{
     ctx: DecisionContext;
@@ -570,27 +569,30 @@ export async function runDecision(
     );
     const cacheReadSettled = cacheReadPromise.then(
       state => {
-        settledCacheState = state;
         timings.cacheReadMs = performance.now() - cacheReadStartedAt;
+        return state;
       },
       () => undefined
     );
-    let cached: ClassifierOutput | null = null;
-    let sticky: StickyDecision | null = null;
     if (speculative && payload.input.apiKind !== 'responses') {
       // A cold DO read costs more than the classifier on new sessions and
-      // almost always returns nothing. A speculative error still waits below,
-      // so a warm cached classification or sticky incumbent can rescue it.
+      // almost always returns nothing. Racing against both the classifier and
+      // routing prerequisites keeps cache_hit / sticky_immediate whenever the
+      // DO settles before routing is ready. A speculative error still waits
+      // below, so a warm cached classification or sticky incumbent can rescue it.
+      const readyToDecide = Promise.all([speculative.promise, routingPrerequisites]).then(
+        ([outcome]) => ({ kind: 'speculative' as const, outcome })
+      );
       const first = await Promise.race([
-        cacheReadPromise.then(state => ({ kind: 'cache' as const, state })),
-        speculative.promise.then(outcome => ({ kind: 'speculative' as const, outcome })),
+        cacheReadSettled.then(state => ({ kind: 'cache' as const, state })),
+        readyToDecide,
       ]);
       if (first.kind === 'speculative' && first.outcome.kind === 'model') {
         c.executionCtx.waitUntil(cacheReadSettled);
         return { ctx, sticky: null, speculative, outcome: first.outcome };
       }
     }
-    ({ classification: cached, sticky } = await cacheReadPromise);
+    const { classification: cached, sticky } = await cacheReadPromise;
     timings.cacheReadMs ??= performance.now() - cacheReadStartedAt;
     if (cached) {
       return {
@@ -656,8 +658,7 @@ export async function runDecision(
     shadowRoutingTable,
     customTable,
   } = routing;
-  const { ctx, sticky: preparedSticky, speculative, outcome } = prepared;
-  const sticky = settledCacheState?.sticky ?? preparedSticky;
+  const { ctx, sticky, speculative, outcome } = prepared;
   const incumbent = stickyToIncumbent(sticky);
   // Only Auto Efficient and Frontier decisions carry the routing record.
   const reported = (

@@ -1714,8 +1714,8 @@ describe('auto routing worker', () => {
       );
     });
 
-    async function startSpeculativeRace() {
-      mockStoredConversation();
+    async function startSpeculativeRace(result: ClassifierRunResult = classifierResult) {
+      const store = mockStoredConversation();
       const cache = Promise.withResolvers<TestConversationState>();
       const classifier = Promise.withResolvers<ClassifierRunResult>();
       const mode = Promise.withResolvers<null>();
@@ -1737,11 +1737,11 @@ describe('auto routing worker', () => {
         expect(cacheReadConversationState).toHaveBeenCalledTimes(1);
         expect(classifyNormalizedInput).toHaveBeenCalledTimes(1);
       });
-      classifier.resolve(classifierResult);
+      classifier.resolve(result);
       await new Promise<void>(resolve => setImmediate(resolve));
       await new Promise<void>(resolve => setImmediate(resolve));
       expect(finished).toBe(false);
-      return { cache, mode, logSpy, pending, isFinished: () => finished };
+      return { store, cache, mode, logSpy, pending, isFinished: () => finished };
     }
 
     it('preserves a sticky incumbent that settles while routing loads after the speculative win', async () => {
@@ -1759,13 +1759,60 @@ describe('auto routing worker', () => {
       await expect((await race.pending).json()).resolves.toMatchObject({
         cost: 0,
         decision: { model: 'google/gemini-2.5-flash', sticky: true },
-        classifierResult: { classification: mockClassification },
+        classifierResult: null,
+      });
+      await drainBackgroundTasks();
+      const [decisionLog] = decisionLogs(race.logSpy);
+      expect(decisionLog).toMatchObject({
+        classification: 'background',
+        incumbentModel: 'google/gemini-2.5-flash',
+        switched: false,
+        timings: { cacheReadMs: 0 },
+      });
+      await expectClassifierUsage(
+        { ...normalizedInput, messageCount: 2 } as NormalizedClassifierInput,
+        'speculative',
+        classifierResult.cost ?? 0
+      );
+    });
+
+    it('keeps sticky_immediate when the DO settles before routing on a changed route', async () => {
+      const planningResult: ClassifierRunResult = {
+        ...classifierResult,
+        classification: {
+          ...classifierResult.classification,
+          taskType: 'planning_design',
+          subtaskType: 'system_design',
+        },
+      };
+      const race = await startSpeculativeRace(planningResult);
+      race.cache.resolve(
+        conversationState(null, {
+          model: 'google/gemini-2.5-flash',
+          variant: null,
+          routeKey: 'implementation/feature_development',
+        })
+      );
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(race.isFinished()).toBe(false);
+      race.mode.resolve(null);
+      await expect((await race.pending).json()).resolves.toMatchObject({
+        cost: 0,
+        decision: { model: 'google/gemini-2.5-flash', sticky: true },
+        classifierResult: null,
+      });
+      await drainBackgroundTasks();
+      expect(race.store.get('sticky')).toMatchObject({
+        model: 'anthropic/claude-sonnet-4.6',
+        routeKey: 'planning_design/system_design',
       });
       const [decisionLog] = decisionLogs(race.logSpy);
       expect(decisionLog).toMatchObject({
-        classification: 'speculative',
+        classification: 'background',
         incumbentModel: 'google/gemini-2.5-flash',
-        switched: false,
+        decidedModel: 'anthropic/claude-sonnet-4.6',
+        switched: true,
+        routeChanged: true,
         timings: { cacheReadMs: 0 },
       });
       await expectClassifierUsage(

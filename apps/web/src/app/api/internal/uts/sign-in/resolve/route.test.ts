@@ -264,6 +264,22 @@ it('does not enroll an unconfirmed primary, even when the proof address matches 
   expect(methods).toEqual([{ provider: 'linkedin' }]);
 });
 
+it('refuses a new email method for a hold-enrolled account instead of answering retry', async () => {
+  const fixture = await seed('linkedin');
+  await db
+    .insert(uts_web_authority_versions)
+    .values({ stream: 'user', subject: fixture.id, source_version: 41, hold_required: true });
+  const response = await call({ provider: 'email', subject: fixture.email });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ outcome: 'refused' });
+  expect(mockSend).not.toHaveBeenCalled();
+  const methods = await db
+    .select({ provider: user_auth_provider.provider })
+    .from(user_auth_provider)
+    .where(eq(user_auth_provider.kilo_user_id, fixture.id));
+  expect(methods).toEqual([{ provider: 'linkedin' }]);
+});
+
 it('does not commit a mailbox method when UTS already reserves the address', async () => {
   const fixture = await seed('linkedin');
   mockEmailReserved.mockResolvedValue(true);

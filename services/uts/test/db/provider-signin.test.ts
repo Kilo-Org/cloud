@@ -16,6 +16,7 @@ import {
   type FlowProvider,
   type ProviderIdentity,
   type ProviderSignInStore,
+  type StartEmailResult,
   type StartFlowResult,
   identityStoreProviderSignIn,
 } from '../../src/signin/providers/store';
@@ -906,6 +907,14 @@ describe('WorkOS SSO', () => {
     expect(await store.ssoDispatchOf(pendingDomain)).toBe('none');
   });
 
+  it('answers unavailable, not none, when the SSO authority cannot be read', async () => {
+    const down = identityStoreProviderSignIn(new IdentityStore(app), unavailableSsoAuthority, {
+      freshSso: unavailableSsoAuthority,
+      orgs: authorityFixture.orgs,
+    });
+    expect(await down.ssoDispatchOf(domain)).toBe('unavailable');
+  });
+
   it('resolves a domain SSO start only where exactly one connection serves it', async () => {
     const sso = authorityFixture.sso;
     // A required organization with one connection starts a domain SSO sign-in: the recovery the
@@ -1162,6 +1171,7 @@ describe('WorkOS SSO', () => {
         binderHash: sha256(token()),
         returnTo: '/signin/done',
         clientIp: network.clientIp,
+        turnstilePassed: true,
       })
     ).toEqual({ outcome: 'sso_required' });
   });
@@ -1694,7 +1704,12 @@ describe('email sign-in', () => {
     return await sendEmailFrom(network.clientIp, email, code);
   }
 
-  async function sendEmailFrom(clientIp: string | null, email: string, code = '123456') {
+  async function sendEmailFrom(
+    clientIp: string | null,
+    email: string,
+    code = '123456',
+    turnstilePassed = true
+  ) {
     const link = token();
     const binder = token();
     binders.set(link, binder);
@@ -1707,6 +1722,7 @@ describe('email sign-in', () => {
       binderHash: sha256(binder),
       returnTo: '/signin/done',
       clientIp,
+      turnstilePassed,
     });
     return { link, result };
   }
@@ -1859,6 +1875,7 @@ describe('email sign-in', () => {
         binderHash: sha256(token()),
         returnTo: '/signin/done',
         clientIp: network.clientIp,
+        turnstilePassed: true,
       })
     ).toMatchObject({ outcome: 'stored', withCode: true });
     authorityFixture.domain(organization, domain);
@@ -1900,6 +1917,64 @@ describe('email sign-in', () => {
       outcome: 'signed_in',
       signedIn: { accountId, accountCreated: false },
     });
+  });
+
+  it('keeps the delivered code valid across an undelivered resend and supersedes it only on delivery', async () => {
+    const settle = async (email: string, result: StartEmailResult, delivered: boolean) => {
+      expect(result.outcome).toBe('stored');
+      if (result.outcome !== 'stored') return;
+      await store.settleEmailStart?.({
+        emailHash: keyed('kilo-uts-email', email),
+        id: result.id,
+        delivered,
+      });
+    };
+
+    // A resend whose mail failed exhausts only itself: the code already in the inbox signs in.
+    const undelivered = address();
+    const undeliveredAccount = await accountWithEmail(undelivered);
+    await owner.query(
+      `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, verified_email)
+       VALUES ($1, 'email', $2, $3)`,
+      [undeliveredAccount, undelivered, undelivered]
+    );
+    await settle(undelivered, (await sendEmail(undelivered, '111111')).result, true);
+    await settle(undelivered, (await sendEmail(undelivered, '222222')).result, false);
+    expect((await enter(undelivered, '222222')).result).toMatchObject({
+      outcome: 'invalid_code',
+    });
+    expect((await enter(undelivered, '111111')).result).toMatchObject({ outcome: 'signed_in' });
+
+    // A delivered resend supersedes the earlier code, which no longer signs in.
+    const delivered = address();
+    const deliveredAccount = await accountWithEmail(delivered);
+    await owner.query(
+      `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, verified_email)
+       VALUES ($1, 'email', $2, $3)`,
+      [deliveredAccount, delivered, delivered]
+    );
+    await settle(delivered, (await sendEmail(delivered, '333333')).result, true);
+    await settle(delivered, (await sendEmail(delivered, '444444')).result, true);
+    expect((await enter(delivered, '333333')).result).toMatchObject({ outcome: 'invalid_code' });
+    expect((await enter(delivered, '444444')).result).toMatchObject({ outcome: 'signed_in' });
+  });
+
+  it('carries the start Turnstile proof of the redeemed challenge, not the mail transport', async () => {
+    for (const turnstilePassed of [true, false]) {
+      const email = address();
+      await accountWithEmail(email);
+      await sendEmailFrom(network.clientIp, email, '123456', turnstilePassed);
+      expect(
+        await store.verifyEmailCode({
+          environment,
+          emailHash: keyed('kilo-uts-email', email),
+          codeHash: keyed('kilo-uts-email-code', `${email}:123456`),
+          sessionTokenHash: sha256(token()),
+          network,
+          redeemOnly: true,
+        })
+      ).toMatchObject({ outcome: 'redeemed_email', turnstilePassed });
+    }
   });
 
   it('refuses a code entry without a code hash, and leaves the code pending (migration 0022)', async () => {
@@ -2376,6 +2451,7 @@ describe('privileges and maintenance', () => {
       binderHash: sha256(token()),
       returnTo: '/',
       clientIp: network.clientIp,
+      turnstilePassed: false,
     });
     expect(
       await sqlStateOf(() => app.query('DELETE FROM uts.email_codes WHERE email_hash = $1', [hash]))

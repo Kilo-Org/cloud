@@ -535,7 +535,21 @@ function ProdTab({
         setSlotRequestId(null);
         onChanged();
       },
-      onError: error => toast.error(errorMessage(error)),
+      onError: (error, variables) => {
+        const message = errorMessage(error);
+        // A slot STS no longer honours can never execute this write: drop the one-shot token,
+        // close the form and refresh the request so the operator can open a fresh slot.
+        if (message === 'slot_invalid' || message === 'slot_expired') {
+          setSlots(previous => {
+            const next = { ...previous };
+            delete next[variables.requestId];
+            return next;
+          });
+          setSlotRequestId(null);
+          onChanged();
+        }
+        toast.error(`${message} — request state refreshed; do not retry blindly`);
+      },
     })
   );
 
@@ -735,7 +749,11 @@ function ProdTab({
                   Continue blind write (slot open)
                 </Button>
               ) : (
-                <Button size="sm" onClick={() => openSlot.mutate({ requestId: request.id })}>
+                <Button
+                  size="sm"
+                  disabled={openSlot.isPending && openSlot.variables?.requestId === request.id}
+                  onClick={() => openSlot.mutate({ requestId: request.id })}
+                >
                   Open 15-min blind-write slot
                 </Button>
               )

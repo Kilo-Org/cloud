@@ -1,10 +1,12 @@
 import {
   APPROVER_STEP_UP_MAX_AGE_SECONDS,
+  LOCAL_STS_ISSUER,
   STS_SECRET_CRUD,
   STS_SECRET_CRUD_APPROVE,
 } from '@kilocode/sts-contracts';
 import {
   createVerifier,
+  inspectBearerScope,
   type JwksSource,
   type RevocationFeedSource,
   type UtsBootstrapSource,
@@ -191,18 +193,31 @@ export async function verifyStaffTokenWith(
   );
 }
 
+/** The two staff scopes of the `sts` audience, the only ones this surface admits. */
+const STAFF_SCOPES: readonly string[] = [STS_SECRET_CRUD.scope, STS_SECRET_CRUD_APPROVE.scope];
+
 export async function verifyUtsStaffToken(
   token: string,
   env: Env,
   config: StsConfig,
-  scope: string,
   waitUntil?: WaitUntil
 ): Promise<StaffVerifyResult> {
   const feed: FeedReaderBinding | undefined = env.UTS_FEED;
   // No feed binding: a token this deployment cannot check is never admitted.
   if (feed === undefined) return { ok: false, kind: 'unavailable' };
-  const issuer = UTS_ENDPOINTS[config.environment].issuer;
-  const key = `${config.environment}:${issuer}`;
+  // The scope is read without its signature only to pick the verifier route; the verifier
+  // re-checks it from the signed claims, and the route gate in `serve.ts` enforces the exact
+  // scope each path accepts.
+  const presented = inspectBearerScope(`Bearer ${token}`)?.scopeHint;
+  if (presented === null || presented === undefined || !STAFF_SCOPES.includes(presented)) {
+    return { ok: false, kind: 'rejected' };
+  }
+  // A local STS deployment runs against the development UTS, the same pairing `uts-feed-local`
+  // uses: a staging verifier would refuse every locally minted staff token.
+  const local = config.issuer === LOCAL_STS_ISSUER;
+  const environment: VerifierConfig['environment'] = local ? 'development' : config.environment;
+  const issuer = UTS_ENDPOINTS[environment].issuer;
+  const key = `${environment}:${issuer}`;
   let byKey = deploymentVerifiers.get(feed);
   if (byKey === undefined) {
     byKey = new Map();
@@ -212,7 +227,7 @@ export async function verifyUtsStaffToken(
   if (verifier === undefined) {
     const sources = feedReaderSources(feed);
     verifier = verifierFor({
-      environment: config.environment,
+      environment,
       issuer,
       sources: {
         jwks: sources.jwks,
@@ -222,7 +237,7 @@ export async function verifyUtsStaffToken(
     });
     byKey.set(key, verifier);
   }
-  return verifyWith(verifier, token, scope, waitUntil);
+  return verifyWith(verifier, token, presented, waitUntil);
 }
 
 /**

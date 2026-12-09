@@ -334,6 +334,17 @@ export class SecretCrudDO extends DurableObject<Env> {
   }
 
   /**
+   * The allowlist this object itself enforces: its own configured one whenever the deployment
+   * sets it, so an older HTTP isolate can never widen it by sending its own list. Only a
+   * deployment with no configured allowlist (unit tests) falls back to the caller's copy.
+   */
+  #superAdmins(params: { superAdmins?: readonly string[] }): readonly string[] {
+    return this.#config.secretCrudSuperAdmins.length > 0
+      ? this.#config.secretCrudSuperAdmins
+      : (params.superAdmins ?? []);
+  }
+
+  /**
    * Loads a row with lazy expiry applied, persisted, and audited, so no caller sees a
    * stale slot and no expiry or interrupted execution leaves the stream silently.
    */
@@ -630,13 +641,15 @@ export class SecretCrudDO extends DurableObject<Env> {
     nonceHash: string;
     staffJti: string;
     now: number;
-    superAdmins: readonly string[];
+    /** Older isolates still send it; this object's own allowlist wins when configured. */
+    superAdmins?: readonly string[];
   }): Promise<CrudDoResult> {
+    const superAdmins = this.#superAdmins(params);
     const row = await this.#load(params.requestId, params.now);
     if (row === null) return { ok: false, reason: 'not_found' };
     const refusal = this.#checkChallenge({ ...params, decision: 'approve' });
     if (refusal !== null) return { ok: false, reason: refusal };
-    const result = applyApproval(row, params.approverSub, params.now, params.superAdmins);
+    const result = applyApproval(row, params.approverSub, params.now, superAdmins);
     if (!result.ok) {
       // A presented decision still burns its challenge and jti, as before.
       this.ctx.storage.transactionSync(() => this.#spendChallenge(params));
@@ -683,16 +696,21 @@ export class SecretCrudDO extends DurableObject<Env> {
     requesterSub: string;
     slotTokenHash: string;
     now: number;
-    superAdmins: readonly string[];
+    /** Older isolates still send it; this object's own allowlist wins when configured. */
+    superAdmins?: readonly string[];
   }): Promise<CrudDoResult> {
-    const row = await this.#load(params.requestId, params.now);
+    // The later of the caller's clock and this object's own: a stale caller clock can never
+    // claim an expired slot, while a future test clock stays deterministic.
+    const now = Math.max(params.now, Date.now());
+    const superAdmins = this.#superAdmins(params);
+    const row = await this.#load(params.requestId, now);
     if (row === null) return { ok: false, reason: 'not_found' };
     const result = applyOpenSlot(
       row,
       params.requesterSub,
       params.slotTokenHash,
-      params.now,
-      params.superAdmins
+      now,
+      superAdmins
     );
     if (!result.ok) return result;
     // The slot token (and its hash) never enters the record: the opening alone is named.
@@ -708,16 +726,21 @@ export class SecretCrudDO extends DurableObject<Env> {
     requesterSub: string;
     slotTokenHash: string;
     now: number;
-    superAdmins: readonly string[];
+    /** Older isolates still send it; this object's own allowlist wins when configured. */
+    superAdmins?: readonly string[];
   }): Promise<CrudDoResult> {
-    const row = await this.#load(params.requestId, params.now);
+    // Same authoritative clock as `openSlot`: the slot's expiry is judged on the later of
+    // the two clocks, never on a caller's stale one.
+    const now = Math.max(params.now, Date.now());
+    const superAdmins = this.#superAdmins(params);
+    const row = await this.#load(params.requestId, now);
     if (row === null) return { ok: false, reason: 'not_found' };
     const result = applyConsumeSlot(
       row,
       params.requesterSub,
       params.slotTokenHash,
-      params.now,
-      params.superAdmins
+      now,
+      superAdmins
     );
     if (!result.ok) return result;
     // The claim and its audit row commit atomically BEFORE the Worker may call
@@ -736,7 +759,8 @@ export class SecretCrudDO extends DurableObject<Env> {
     attemptId: string;
     deadlineMs: number;
     now: number;
-    superAdmins: readonly string[];
+    /** Older isolates still send it; this object's own allowlist wins when configured. */
+    superAdmins?: readonly string[];
   }): Promise<CrudDoResult | { ok: false; deadlineExceeded: true }> {
     // ONE authoritative ledger timestamp for the deadline, the approval/slot expiry
     // check and the transition: a stale caller-supplied `now` can never claim an
@@ -750,7 +774,7 @@ export class SecretCrudDO extends DurableObject<Env> {
       params.requesterSub,
       now,
       params.attemptId,
-      params.superAdmins
+      this.#superAdmins(params)
     );
     if (!result.ok) return result;
     await this.#commitAudit(

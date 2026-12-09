@@ -33,8 +33,9 @@ export const CloudflareDeployScriptSchema = z.string().regex(/^[a-z0-9][a-z0-9_-
 /**
  * The mint body names at most the one Worker this job deploys, so STS can mint the token for that
  * Worker's own script (`Individual Workers Editor` on its script tag) instead of the account-wide
- * `Workers Scripts Write`. Omitted: the policy's declared permission set, exactly as before. The
- * policy decides the permission set and the lifetime.
+ * `Workers Scripts Write`. A policy that maps `scriptTags` requires it: the mint is refused
+ * (`script_not_allowed`) without it. Omitted with a policy that maps no tags: the declared
+ * account-wide permission set. The policy decides the permission set and the lifetime.
  */
 export const CloudflareDeployTokenRequestSchema = z.strictObject({
   script: CloudflareDeployScriptSchema.optional(),
@@ -52,7 +53,8 @@ export type CloudflareDeployTokenRevokeRequest = z.infer<
  * Non-retryable: the caller gets no deploy token until its identity or policy changes, or, for
  * `not_configured`, until STS's own deploy-token setup is complete (the forbidden and allowed
  * permission groups are pinned). `script_not_allowed` answers a request that names a Worker its
- * policy does not map to a script tag, so no token is scoped to it.
+ * policy does not map to a script tag, or that names none though the policy maps scripts, so no
+ * token is scoped to it.
  */
 export const DEPLOY_TOKEN_DENIED_REASONS = [
   ...CI_CALLER_DENIED_REASONS,

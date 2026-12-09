@@ -143,13 +143,15 @@ export function valueReferencesSecret(params: {
       return true;
     }
     if (!token.startsWith(`${targetEnvironmentSlug}.`)) continue;
-    const segments = token
-      .slice(targetEnvironmentSlug.length + 1)
-      .split('.')
-      .filter(segment => segment.length > 0);
-    if (segments.length < 2) continue;
-    const referencedKey = segments[segments.length - 1];
-    const referencedFolder = `/${segments.slice(0, -1).join('/')}`;
+    const rawSegments = token.slice(targetEnvironmentSlug.length + 1).split('.');
+    // The key is the token's LAST raw segment, read before empty segments are dropped: a
+    // trailing dot names an empty key, not the target. (`${production..shared.KEY}` still
+    // resolves, because only the folder segments are normalized.)
+    const referencedKey = rawSegments[rawSegments.length - 1];
+    if (referencedKey === undefined || referencedKey.length === 0) continue;
+    const folderSegments = rawSegments.slice(0, -1).filter(segment => segment.length > 0);
+    if (folderSegments.length === 0) continue;
+    const referencedFolder = `/${folderSegments.join('/')}`;
     if (referencedKey === targetKey && referencedFolder === targetFolder) return true;
   }
   return false;

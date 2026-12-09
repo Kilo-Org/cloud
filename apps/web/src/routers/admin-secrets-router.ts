@@ -22,6 +22,7 @@ import {
   SecretKeySchema,
   SecretValueSchema,
   TicketRefSchema,
+  secretCrudResultHttpStatus,
   type SecretCrudPath,
   type SecretCrudResult,
 } from '@kilocode/sts-contracts';
@@ -59,7 +60,7 @@ async function call(
       const { result } = error;
       if (result.status === 'refused') {
         throw new TRPCError({
-          code: 'CONFLICT',
+          code: secretCrudResultHttpStatus(result) === 403 ? 'FORBIDDEN' : 'CONFLICT',
           message: result.reason === 'step_up_stale' ? 'uts_step_up_required' : result.reason,
         });
       }

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isMintingFolder } from '@kilocode/sts-contracts';
 import { MANAGER_FETCH_TIMEOUT_MS, MINTING_FOLDER } from '../constants';
 import type { ManagerConfig } from '../env';
 
@@ -440,7 +441,10 @@ export class InfisicalClient {
    * judged by `isReference` (and its imports against the target) and its plaintext dropped
    * before the next batch is fetched, so the values of at most one batch are ever held.
    * Any unreadable environment, folder or import list — including a folder that vanishes
-   * mid-scan — fails the whole scan closed. `/ci/minting` is never enumerated or read.
+   * mid-scan — fails the whole scan closed. `/ci/minting` is never enumerated or read, and an
+   * import edge this scan cannot inspect (another project's folder, or `/ci/minting`) inside
+   * the delete's own template closure adds to `hidden`, so the caller refuses the delete with
+   * incomplete visibility instead of judging a template it never read.
    */
   async scanForDelete(params: {
     targetEnvironmentSlug: string;
@@ -469,6 +473,10 @@ export class InfisicalClient {
     // whose own values name the target in the import-relative bare grammar.
     const importEdges = new Map<string, string[]>();
     const relativeSources = new Set<string>();
+    // Folders whose import list names a source this scan never reads: another project's folder,
+    // or `/ci/minting`, which the scan skips by design. A template behind such an edge could
+    // hold a value naming the target, so its presence in the delete closure fails the scan.
+    const uninspectedImporters = new Set<string>();
     let referenced = false;
     let imported = false;
     let hidden = 0;
@@ -498,6 +506,15 @@ export class InfisicalClient {
           }
           hidden += read.hidden;
           const key = folderKey(environmentSlug, folder);
+          if (
+            imports.some(
+              entry =>
+                entry.importProjectId !== this.config.projectId ||
+                isMintingFolder(entry.importPath.replace(/(.)\/+$/, '$1'))
+            )
+          ) {
+            uninspectedImporters.add(key);
+          }
           const projectImports = imports.filter(
             entry => entry.importProjectId === this.config.projectId
           );
@@ -563,6 +580,15 @@ export class InfisicalClient {
         referenced = true;
         break;
       }
+    }
+    // A template we never read can hold a value naming the target, so any uninspected import
+    // edge inside the closure makes the visibility incomplete: `serve.ts` fails the delete
+    // closed rather than admitting one this scan cannot judge. Edges outside the closure are
+    // irrelevant to this delete and never block it.
+    for (const template of templates) {
+      if (!uninspectedImporters.has(template)) continue;
+      hidden += 1;
+      break;
     }
     return { status: 'fresh', referenced, imported, hidden };
   }

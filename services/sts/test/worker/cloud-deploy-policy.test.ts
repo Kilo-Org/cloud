@@ -161,8 +161,8 @@ describe('Kilo-Org/cloud deploy policies', () => {
     expect(Object.values(tags).every(tag => /^[0-9a-f]{32}$/.test(tag))).toBe(true);
     // Two Workers sharing one tag would scope a token to the wrong script.
     expect(new Set(Object.values(tags)).size).toBe(grant.intendedScripts.length);
-    // The account-wide group stays declared: the mint replaces it only when the request names a
-    // Worker, so a request without `script` keeps the permissions the running workflow expects.
+    // The account-wide group stays declared: a per-Worker mint replaces it, and Cloudflare's
+    // response must show that replacement (`grant_mismatch` otherwise).
     expect(
       grant.permissionGroups.some(
         group =>

@@ -12,9 +12,10 @@
 # audience and the host every request goes to.
 #
 # Each call exchanges a fresh GitHub OIDC token (the job needs `permissions: id-token: write`).
-# STS_DEPLOY_SCRIPT optionally names the one Worker this job deploys; the mint body then carries
+# STS_DEPLOY_SCRIPT names the one Worker this job deploys; the mint body then carries
 # `{"script":"<name>"}`, so STS mints a token scoped to that Worker (its policy maps the name to a
-# script tag) instead of the account-wide `Workers Scripts Write`. Omitted: `{}`, unchanged.
+# script tag) instead of the account-wide `Workers Scripts Write`. A policy that maps `scriptTags`
+# requires it: without it the mint answers `denied` `script_not_allowed` and makes no token.
 # By default mint is one attempt, except that a rate-limited refusal (the hourly run-attempt cap)
 # with a retry time of at most 300 s is waited out once and retried once. The runtime publisher
 # uses STS_DEPLOY_TOKEN_WAIT_FOR_ACTIVE_SLOT=1 to wait for a confirmed active-slot refusal to

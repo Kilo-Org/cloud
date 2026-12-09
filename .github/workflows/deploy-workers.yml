@@ -609,6 +609,18 @@ jobs:
           TOKEN_ID: ${{ steps.sts_runtime.outputs.token_id }}
         run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"
 
+      # The mint protocol must match the STS this job calls, so the helper comes from the workflow
+      # revision: a historical `source_sha` checkout carries the script of the commit it deploys,
+      # which mints without the Worker name this STS now requires.
+      - name: Checkout STS mint tooling from the workflow revision
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .wrangler/sts-mint-workflow
+          persist-credentials: false
+
       - name: Resolve the Worker script name
         env:
           WORKER_DIR: ${{ inputs.worker }}
@@ -631,7 +643,7 @@ jobs:
         id: sts
         env:
           STS_ENVIRONMENT: ${{ inputs.target_environment }}
-        run: bash scripts/ci/sts-deploy-token.sh mint
+        run: bash "$GITHUB_WORKSPACE/.wrangler/sts-mint-workflow/scripts/ci/sts-deploy-token.sh" mint
 
       - name: Preserve the serving KiloClaw instance image
         if: inputs.worker == 'services/kiloclaw' && inputs.target_environment == 'production'
@@ -774,7 +786,7 @@ jobs:
         env:
           STS_ENVIRONMENT: ${{ inputs.target_environment }}
           TOKEN_ID: ${{ steps.sts.outputs.token_id }}
-        run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"
+        run: bash "$GITHUB_WORKSPACE/.wrangler/sts-mint-workflow/scripts/ci/sts-deploy-token.sh" revoke "$TOKEN_ID"
 
   deploy-changed-sts:
     needs: deploy-sts-first-sts
@@ -916,6 +928,17 @@ jobs:
           TOKEN_ID: ${{ steps.sts_runtime.outputs.token_id }}
         run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"
 
+      # Same as the single-Worker job: the helper must match the STS being called, so it comes
+      # from the workflow revision rather than a historical `source_sha` checkout.
+      - name: Checkout STS mint tooling from the workflow revision
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .wrangler/sts-mint-workflow
+          persist-credentials: false
+
       - name: Resolve the Worker script name
         env:
           WORKER_DIR: ${{ matrix.worker }}
@@ -938,7 +961,7 @@ jobs:
         id: sts
         env:
           STS_ENVIRONMENT: ${{ inputs.target_environment }}
-        run: bash scripts/ci/sts-deploy-token.sh mint
+        run: bash "$GITHUB_WORKSPACE/.wrangler/sts-mint-workflow/scripts/ci/sts-deploy-token.sh" mint
 
       # The deployed version is a function of the uploaded script, the config
       # beside it and the routes, custom domains and cron triggers the deploy
@@ -1078,7 +1101,7 @@ jobs:
         env:
           STS_ENVIRONMENT: ${{ inputs.target_environment }}
           TOKEN_ID: ${{ steps.sts.outputs.token_id }}
-        run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"
+        run: bash "$GITHUB_WORKSPACE/.wrangler/sts-mint-workflow/scripts/ci/sts-deploy-token.sh" revoke "$TOKEN_ID"
 
   deploy-session-ingest-sts:
     needs: deploy-sts-first-sts

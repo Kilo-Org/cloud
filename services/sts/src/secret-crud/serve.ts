@@ -150,11 +150,16 @@ const LOCAL_DELIVERY_TAIL_WINDOW_MS = 24 * 60 * 60 * 1000;
 const UNAVAILABLE: SecretCrudResult = { status: 'unavailable', retryAfterSeconds: 30 };
 const INVALID: SecretCrudResult = { status: 'invalid_request' };
 
+/** Settlement attempts for the `executed` transition; only the ledger RPC is ever retried. */
+const SETTLE_ATTEMPTS = 3;
+
 /**
  * Commits the `executed` transition of a claim the Worker already made. A lost reply is not a
  * failure: the object may have committed `executed` before its reply was dropped, so the row
- * is re-read and a terminal execution answers ok. Never calls `markFailed`, which would
- * overwrite that committed state — a row still not executed answers unavailable instead.
+ * is re-read and a terminal execution answers ok. A row still `executing` means the commit did
+ * not land, so the ledger RPC — never Infisical, whose write already happened — is attempted
+ * again, up to a bounded count. Never calls `markFailed`, which would overwrite the executed
+ * state — a row still not executed answers unavailable instead.
  */
 async function settleExecuted(
   ledger: SecretCrudDeps['ledger'],
@@ -164,19 +169,24 @@ async function settleExecuted(
   | { kind: 'refused'; reason: SecretCrudRefusalReason }
   | { kind: 'unavailable' }
 > {
-  try {
-    const done = await ledger.markExecuted(params);
-    return done.ok
-      ? { kind: 'executed', request: done.request }
-      : { kind: 'refused', reason: done.reason };
-  } catch {
-    const row = await ledger
-      .target({ requestId: params.requestId, now: params.now })
-      .catch(() => null);
-    return row !== null && row.status === 'executed'
-      ? { kind: 'executed', request: toView(row) }
-      : { kind: 'unavailable' };
+  for (let attempt = 0; attempt < SETTLE_ATTEMPTS; attempt += 1) {
+    try {
+      const done = await ledger.markExecuted(params);
+      return done.ok
+        ? { kind: 'executed', request: done.request }
+        : { kind: 'refused', reason: done.reason };
+    } catch {
+      const row = await ledger
+        .target({ requestId: params.requestId, now: params.now })
+        .catch(() => null);
+      if (row === null) return { kind: 'unavailable' };
+      if (row.status === 'executed') return { kind: 'executed', request: toView(row) };
+      // Only `executing` is retryable: another status means this claim cannot be moved to
+      // `executed` by repeating the RPC.
+      if (row.status !== 'executing') return { kind: 'unavailable' };
+    }
   }
+  return { kind: 'unavailable' };
 }
 
 /**

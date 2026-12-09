@@ -16,12 +16,46 @@ const nextEnv = createRequire(require.resolve('next'))('@next/env') as {
   ): [Record<string, string | undefined>, Record<string, string | undefined>];
 };
 
+/** A fresh key per case, and every key plus Next's load marker removed afterwards. */
+let caseNumber = 0;
+const usedKeys: string[] = [];
+
+function freshKey(): string {
+  const key = `ADMIN_SECRETS_DOTENV_TEST_${++caseNumber}`;
+  usedKeys.push(key);
+  return key;
+}
+
+afterEach(() => {
+  for (const key of usedKeys.splice(0)) delete process.env[key];
+  delete process.env.__NEXT_PROCESSED_ENV;
+});
+
+/** The exported line as both `.env.local` readers see it. */
+function readBack(
+  key: string,
+  value: string
+): { plain: string | undefined; next: string | undefined } {
+  const line = dotenvLine(key, value);
+  expect(line).not.toBeNull();
+  const [env] = nextEnv.processEnv(
+    [{ path: '.env.local', contents: `${line ?? ''}\n`, env: {} }],
+    undefined,
+    { error: () => undefined },
+    true
+  );
+  return { plain: parse(`${line ?? ''}\n`)[key], next: env[key] };
+}
+
 describe('dotenvLine', () => {
-  const cases: ReadonlyArray<readonly [string, string]> = [
+  // Every representable value must read back identically through plain `dotenv.parse` and
+  // through `@next/env`'s dotenv + dotenv-expand pass.
+  const representable: ReadonlyArray<readonly [string, string]> = [
     ['plain', 'abc_DEF-123'],
     ['empty', ''],
     ['json', '{"type":"service_account","private_key":"-----BEGIN-----\\nABC\\n-----END-----\\n"}'],
-    ['quotes', `it's a "quoted" value`],
+    ['double quotes only', 'say "hi"'],
+    ['single quote only', "it's a value"],
     ['backslashes', 'C:\\path\\to\\secret'],
     ['backtick', 'password`tick`'],
     ['spaces', '  padded value  '],
@@ -30,54 +64,37 @@ describe('dotenvLine', () => {
     ['crlf', 'one\r\ntwo'],
   ];
 
-  it.each(cases)('round-trips %s through dotenv.parse', (_name, value) => {
-    const line = dotenvLine('MY_KEY', value);
-    expect(line).not.toBeNull();
-    expect(parse(`${line}\n`).MY_KEY).toBe(value);
+  it.each(representable)('round-trips %s through dotenv.parse and @next/env', (_name, value) => {
+    const { plain, next } = readBack(freshKey(), value);
+    expect(plain).toBe(value);
+    expect(next).toBe(value);
   });
 
-  it('flags backslash values that would need double quotes as unrepresentable', () => {
-    expect(dotenvLine('MY_KEY', 'a\\b\nc')).toBeNull();
-    expect(dotenvLine('MY_KEY', "a'b\\c\nd")).toBeNull();
-    // The same backslash without a line break stays literal inside single quotes.
-    const line = dotenvLine('MY_KEY', 'a\\b');
-    expect(parse(`${line}\n`).MY_KEY).toBe('a\\b');
-  });
-
-  it('flags a bare carriage return as unrepresentable', () => {
-    expect(dotenvLine('MY_KEY', 'one\rtwo')).toBeNull();
-  });
-});
-
-describe('dotenvLine through @next/env expansion', () => {
-  const KEY = 'ADMIN_SECRETS_DOTENV_EXPAND_TEST';
-  afterEach(() => {
-    delete process.env[KEY];
-  });
-
-  // A literal `$` must survive Next's dotenv-expand pass byte-for-byte: variable references,
-  // `$$`, a newline, and both quote characters.
-  const values: ReadonlyArray<readonly [string, string]> = [
+  // A literal `$` is representable in neither: `@next/env` expands it even inside single quotes,
+  // while the plain-dotenv readers keep `\$` literal. The export flags such a key instead.
+  const dollarValues: ReadonlyArray<readonly [string, string]> = [
     ['$FOO', '$FOO'],
     ['${FOO}', '${FOO}'],
     ['prefix$FOO', 'prefix$FOO'],
     ['\\$FOO', '\\$FOO'],
     ['$$', '$$'],
-    ['newline', 'one\ntwo'],
-    ['single quote', "it's a value"],
-    ['double quote', 'say "hi"'],
+    ['pa$$word', 'pa$$word'],
     ['both quotes and a dollar', `it's "$FOO" here`],
   ];
 
-  it.each(values)('keeps %s literal', (_name, value) => {
-    const line = dotenvLine(KEY, value);
-    expect(line).not.toBeNull();
-    const [env] = nextEnv.processEnv(
-      [{ path: '.env.local', contents: `${line}\n`, env: {} }],
-      undefined,
-      { error: () => undefined },
-      true
-    );
-    expect(env[KEY]).toBe(value);
+  it.each(dollarValues)('flags %s as unrepresentable', (_name, value) => {
+    expect(dotenvLine(freshKey(), value)).toBeNull();
+  });
+
+  it('flags double-quoted values that cannot round-trip', () => {
+    // An interior `"` truncates the quoted value at a following `#` under `@next/env`.
+    expect(dotenvLine(freshKey(), 'it\'s " # keep')).toBeNull();
+    expect(dotenvLine(freshKey(), 'it\'s "hi"\n')).toBeNull();
+    expect(dotenvLine(freshKey(), `it's a "quoted" value`)).toBeNull();
+    // dotenv expands `\n`/`\r` inside double quotes, so a backslash there is not literal.
+    expect(dotenvLine(freshKey(), 'a\\b\nc')).toBeNull();
+    expect(dotenvLine(freshKey(), "a'b\\c\nd")).toBeNull();
+    // A bare carriage return has no line form at all.
+    expect(dotenvLine(freshKey(), 'one\rtwo')).toBeNull();
   });
 });

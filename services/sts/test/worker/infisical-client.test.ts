@@ -326,6 +326,72 @@ describe('InfisicalClient delete scan', () => {
     });
   });
 
+  it('an uninspected import inside the delete closure fails the scan closed', async () => {
+    // The target folder imports a folder of another project: that template is never read,
+    // so the target's own `${KEY}` resolution cannot be judged from this scan.
+    const crossProject = baseShape();
+    crossProject.imports = {
+      production: {
+        '/shared': [{ importPath: '/shared', slug: 'production', projectId: 'other' }],
+      },
+    };
+    await expect(scanWith(crossProject).scan).resolves.toMatchObject({
+      status: 'fresh',
+      hidden: 1,
+    });
+
+    // `/ci/minting` is intentionally never read; a consumer importing it hides a template
+    // that could name the target.
+    const mintingTemplate = baseShape();
+    mintingTemplate.imports = {
+      production: {
+        '/shared': [{ importPath: '/ci/minting', slug: 'production', projectId: 'project-1' }],
+      },
+    };
+    const { calls, scan } = scanWith(mintingTemplate);
+    await expect(scan).resolves.toMatchObject({ status: 'fresh', hidden: 1 });
+    expect(calls.some(call => call.url.search.includes('minting'))).toBe(false);
+
+    // The same edge one hop further out still rides the closure: the consumer imports a
+    // template, and that template's `${KEY}` resolves against the consumer first.
+    const chained = baseShape();
+    chained.imports = {
+      dev: {
+        '/workloads/web': [
+          { importPath: '/shared', slug: 'production', projectId: 'project-1' },
+          { importPath: '/workloads', slug: 'dev', projectId: 'project-1' },
+        ],
+        '/workloads': [{ importPath: '/shared', slug: 'production', projectId: 'other' }],
+      },
+    };
+    chained.folders.dev['/'] = ['workloads'];
+    chained.folders.dev['/workloads'] = ['web'];
+    await expect(scanWith(chained).scan).resolves.toMatchObject({
+      status: 'fresh',
+      imported: true,
+      hidden: 1,
+    });
+
+    // Outside the closure the same two edges change nothing: an unrelated folder importing
+    // another project or `/ci/minting` never blocks a delete it cannot reach.
+    const unrelated = baseShape();
+    unrelated.imports = {
+      dev: {
+        '/workloads': [
+          { importPath: '/shared', slug: 'production', projectId: 'other' },
+          { importPath: '/ci/minting', slug: 'production', projectId: 'project-1' },
+        ],
+      },
+    };
+    unrelated.folders.dev['/workloads'] = ['web'];
+    await expect(scanWith(unrelated).scan).resolves.toEqual({
+      status: 'fresh',
+      referenced: false,
+      imported: false,
+      hidden: 0,
+    });
+  });
+
   it('counts a bare template only where an import chain reaches the target folder', async () => {
     const HOST = {
       targetEnvironmentSlug: 'production',

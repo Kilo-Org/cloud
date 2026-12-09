@@ -1,7 +1,6 @@
 import {
   SECRET_CRUD_PATHS,
   STS_SECRET_CRUD,
-  STS_SECRET_CRUD_APPROVE,
   ServiceTokenClaimsSchema,
   UTS_STAFF_AUTHORIZATION_HEADER,
   secretCrudResultHttpStatus,
@@ -9,8 +8,8 @@ import {
   type SecretCrudPath,
   type SecretCrudResult,
 } from '@kilocode/sts-contracts';
-import { inspectBearerScope, type WaitUntil } from '@kilocode/verify';
 import { createLocalJWKSet, jwtVerify } from 'jose';
+import type { WaitUntil } from '../broker';
 import { getBundleStub, getRefresherStub, getSecretCrudStub } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
 import { InfisicalClient } from '../infisical/client';
@@ -120,20 +119,10 @@ export async function handleSecretCrudRequest(params: {
   if (!(await verifyWorkloadToken(workloadToken, config, params.tokenJwks))) {
     return json({ status: 'identity_rejected' });
   }
-  // The scope is read without its signature only to pick the verifier route; the verifier
-  // re-checks it from the signed claims, and the route gate in `serve.ts` enforces the exact
-  // scope each path accepts.
-  const presented = inspectBearerScope(`Bearer ${staffToken}`)?.scopeHint;
-  if (presented !== STS_SECRET_CRUD.scope && presented !== STS_SECRET_CRUD_APPROVE.scope) {
-    return json({ status: 'identity_rejected' });
-  }
-  const staffResult = await verifyUtsStaffToken(
-    staffToken,
-    env,
-    config,
-    presented,
-    params.waitUntil
-  );
+  // `staff-token.ts` reads the presented scope without its signature only to pick the
+  // verifier route; the verifier re-checks it from the signed claims, and the route gate in
+  // `serve.ts` enforces the exact scope each path accepts.
+  const staffResult = await verifyUtsStaffToken(staffToken, env, config, params.waitUntil);
   if (!staffResult.ok) {
     return json(
       staffResult.kind === 'unavailable'

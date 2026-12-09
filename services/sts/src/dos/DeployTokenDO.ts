@@ -65,7 +65,12 @@ import { readConfig, type Env, type StsConfig } from '../env';
 import { InfisicalClient } from '../infisical/client';
 import { MintingSecretCache } from '../infisical/minting-secret-cache';
 import { signManagerAssertion } from '../infisical/sign-manager-assertion';
-import { CloudflareDeployGrantSchema, type CloudflareDeployGrant } from '../policy/schema';
+import { policyIndex } from '../policy';
+import {
+  CloudflareDeployGrantSchema,
+  cloudflareDeployGrant,
+  type CloudflareDeployGrant,
+} from '../policy/schema';
 import { GithubHttpCallerSchema, errorName, retryAfterSeconds, runKey } from './common';
 
 type DeployTokenDatabase = DrizzleSqliteDODatabase<typeof schema>;
@@ -393,8 +398,16 @@ export class DeployTokenDO extends DurableObject<Env> {
     }
     const { caller, grant } = input;
     // A grant that maps scripts mints only for the named Worker. Refused before the budget and
-    // any Cloudflare hold, so the account-wide script group can never be handed out.
-    if (grant.scriptTags !== undefined && input.script === undefined) {
+    // any Cloudflare hold, so the account-wide script group can never be handed out. This
+    // object's own policy bundle also counts: during a rolling deploy an older HTTP isolate can
+    // send the grant it loaded before `scriptTags` existed, and this object must still refuse it.
+    const ownPolicy = policyIndex.get(input.environment, caller.workload);
+    const ownScriptTags =
+      ownPolicy === null ? undefined : cloudflareDeployGrant(ownPolicy)?.scriptTags;
+    if (
+      (grant.scriptTags !== undefined || ownScriptTags !== undefined) &&
+      input.script === undefined
+    ) {
       console.error('sts: deploy token refused: a scoped grant minted without a script', {
         workload: caller.workload,
       });

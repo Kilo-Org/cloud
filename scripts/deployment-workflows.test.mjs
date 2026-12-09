@@ -3761,6 +3761,12 @@ function jobRuns(job, { vars, target_environment, inputs = {}, needs = {} }) {
 const PUBLISHER_TOOLING_PATH = '.wrangler/runtime-publisher-workflow';
 const PUBLISHER_STS_HELPER = `bash "$GITHUB_WORKSPACE/${PUBLISHER_TOOLING_PATH}/scripts/ci/sts-deploy-token.sh"`;
 
+// The single-Worker and matrix deploys check out the code at `source_sha`, which can predate the
+// mint protocol the STS they call requires, so their helper comes from the workflow revision.
+const DEPLOY_MINT_TOOLING_PATH = '.wrangler/sts-mint-workflow';
+const DEPLOY_MINT_TOOLING_JOBS = new Set(['deploy-manual-sts', 'deploy-changed-sts']);
+const DEPLOY_MINT_STS_HELPER = `bash "$GITHUB_WORKSPACE/${DEPLOY_MINT_TOOLING_PATH}/scripts/ci/sts-deploy-token.sh"`;
+
 test('runtime publication shares one queue and waits for the STS slot without changing cleanup', () => {
   assert.deepEqual(runtimePublish.concurrency, {
     group: 'cloud-agent-runtime-publisher',
@@ -3851,7 +3857,23 @@ test('only deploy-token jobs and isolated bundle readers hold OIDC, with no stor
     const steps = file.jobs[id].steps;
     const mint = steps.findIndex(step => step.id === 'sts');
     const helper =
-      file === runtimePublish ? PUBLISHER_STS_HELPER : 'bash scripts/ci/sts-deploy-token.sh';
+      file === runtimePublish
+        ? PUBLISHER_STS_HELPER
+        : file === workers && DEPLOY_MINT_TOOLING_JOBS.has(id)
+          ? DEPLOY_MINT_STS_HELPER
+          : 'bash scripts/ci/sts-deploy-token.sh';
+    if (file === workers && DEPLOY_MINT_TOOLING_JOBS.has(id)) {
+      const tooling = steps.findIndex(step => step.with?.path === DEPLOY_MINT_TOOLING_PATH);
+      assert.ok(
+        tooling >= 0 && tooling < mint,
+        `${id} takes the mint helper from the workflow revision`
+      );
+      assert.deepEqual(steps[tooling].with, {
+        ref: '${{ github.workflow_sha }}',
+        path: DEPLOY_MINT_TOOLING_PATH,
+        'persist-credentials': false,
+      });
+    }
     assert.equal(steps[mint].run, `${helper} mint`, id);
     assert.match(
       steps[mint].env.STS_ENVIRONMENT,

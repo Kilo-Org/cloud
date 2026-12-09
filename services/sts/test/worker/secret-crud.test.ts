@@ -284,6 +284,15 @@ describe('secret-crud production gates', () => {
         ...target,
       })
     ).toBe(true);
+    // A trailing dot names the empty key after it, not TEST_KEY: the key segment is read
+    // before empty segments are dropped, so this is not a reference to the target.
+    expect(
+      valueReferencesSecret({
+        entryEnvironmentSlug: 'dev',
+        entry: entry('/workloads/web', 'ALIAS', '${production.shared.TEST_KEY.}'),
+        ...target,
+      })
+    ).toBe(false);
   });
 
   it('counts the bare grammar in another environment only for an importing folder', () => {
@@ -957,11 +966,11 @@ describe('UTS staff token verification', () => {
     });
   });
 
-  it.each<[string, (sources: Sources) => void]>([
+  it.each<[string, (sources: Sources, iat: number) => void]>([
     ['a revoked session', sources => sources.feed.list.revokedSids.add('session-1')],
     [
       'a subject revoked at the token issue time',
-      sources => sources.feed.list.revokedBefore.set('admin-1', Math.floor(Date.now() / 1000)),
+      (sources, iat) => sources.feed.list.revokedBefore.set('admin-1', iat),
     ],
     [
       'a revoked signing key',
@@ -970,8 +979,11 @@ describe('UTS staff token verification', () => {
     ['a blocked account', sources => sources.feed.list.blockedAccounts.add('admin-1')],
   ])('refuses %s from the signed revocation feed', async (_name, mutate) => {
     const sources = await staffSources();
-    mutate(sources);
-    const token = await sign(sources.tokenSigner, staffClaims());
+    // ONE `iat` for the revocation cut-off and the token: a second boundary between two
+    // `Date.now()` reads would issue the token after the time it is revoked from.
+    const iat = Math.floor(Date.now() / 1000);
+    mutate(sources, iat);
+    const token = await sign(sources.tokenSigner, staffClaims({ iat }));
     await expect(verify(token, sources)).resolves.toEqual({ ok: false, kind: 'rejected' });
   });
 
@@ -1108,6 +1120,33 @@ describe('secret-crud serve flow', () => {
       },
       d
     );
+  }
+
+  /**
+   * The real ledger with selected methods replaced. A Durable Object stub's methods do not
+   * survive a spread, so every method is forwarded explicitly.
+   */
+  function ledgerWith(
+    real: SecretCrudDeps['ledger'],
+    overrides: Partial<SecretCrudDeps['ledger']>
+  ): SecretCrudDeps['ledger'] {
+    return {
+      submit: params => real.submit(params),
+      list: params => real.list(params),
+      issueChallenge: params => real.issueChallenge(params),
+      approve: params => real.approve(params),
+      reject: params => real.reject(params),
+      openSlot: params => real.openSlot(params),
+      consumeSlot: params => real.consumeSlot(params),
+      claimDelete: params => real.claimDelete(params),
+      releaseDeleteClaim: params => real.releaseDeleteClaim(params),
+      releaseExecution: params => real.releaseExecution(params),
+      target: params => real.target(params),
+      markExecuted: params => real.markExecuted(params),
+      markFailed: params => real.markFailed(params),
+      recordAudit: params => real.recordAudit(params),
+      ...overrides,
+    } as unknown as SecretCrudDeps['ledger'];
   }
 
   it('refuses a verified UTS subject that is not on the STS staff allowlist', async () => {
@@ -1261,28 +1300,12 @@ describe('secret-crud serve flow', () => {
     const d = deps(entries);
     const real = getSecretCrudStub(env, config);
     // The object commits `executed`, then its reply is lost in transit.
-    d.ledger = {
-      submit: (params: Parameters<typeof real.submit>[0]) => real.submit(params),
-      list: (params: Parameters<typeof real.list>[0]) => real.list(params),
-      issueChallenge: (params: Parameters<typeof real.issueChallenge>[0]) =>
-        real.issueChallenge(params),
-      approve: (params: Parameters<typeof real.approve>[0]) => real.approve(params),
-      reject: (params: Parameters<typeof real.reject>[0]) => real.reject(params),
-      openSlot: (params: Parameters<typeof real.openSlot>[0]) => real.openSlot(params),
-      consumeSlot: (params: Parameters<typeof real.consumeSlot>[0]) => real.consumeSlot(params),
-      claimDelete: (params: Parameters<typeof real.claimDelete>[0]) => real.claimDelete(params),
-      releaseDeleteClaim: (params: Parameters<typeof real.releaseDeleteClaim>[0]) =>
-        real.releaseDeleteClaim(params),
-      releaseExecution: (params: Parameters<typeof real.releaseExecution>[0]) =>
-        real.releaseExecution(params),
-      target: (params: Parameters<typeof real.target>[0]) => real.target(params),
+    d.ledger = ledgerWith(real, {
       markExecuted: async (params: Parameters<typeof real.markExecuted>[0]) => {
         await real.markExecuted(params);
         throw new Error('lost RPC reply');
       },
-      markFailed: (params: Parameters<typeof real.markFailed>[0]) => real.markFailed(params),
-      recordAudit: (params: Parameters<typeof real.recordAudit>[0]) => real.recordAudit(params),
-    } as unknown as SecretCrudDeps['ledger'];
+    });
     const submitted = await serveSecretCrud(
       STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
       {
@@ -1326,6 +1349,74 @@ describe('secret-crud serve flow', () => {
     await expect(
       real.markFailed({ requestId, failureCode: 'execution_error', now: NOW })
     ).resolves.toEqual({ ok: false, reason: 'request_not_awaiting_write' });
+    expect((await real.target({ requestId, now: NOW }))?.status).toBe('executed');
+  });
+
+  it('retries only the ledger settlement when markExecuted fails before committing', async () => {
+    const entries: CrudEntry[] = [entry('/shared', 'SHARED_KEY', 'shared-value')];
+    const d = deps(entries);
+    const real = getSecretCrudStub(env, config);
+    let settlements = 0;
+    let infisicalWrites = 0;
+    const client = d.client;
+    if (client === null) throw new Error('client required');
+    d.client = {
+      ...client,
+      writeSecretForCrud: async params => {
+        infisicalWrites += 1;
+        return client.writeSecretForCrud(params);
+      },
+    };
+    // The first settlement rejects before the object ever sees it; the retry commits.
+    d.ledger = ledgerWith(real, {
+      markExecuted: async (params: Parameters<typeof real.markExecuted>[0]) => {
+        settlements += 1;
+        if (settlements === 1) throw new Error('RPC transport failure');
+        return real.markExecuted(params);
+      },
+    });
+    const submitted = await serveSecretCrud(
+      STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+      {
+        environment: 'production',
+        operation: 'update',
+        folder: '/workloads/fly-app',
+        key: 'APP_SECRET',
+        reasonCode: 'key_rotation',
+        ticketRef: 'PR#101',
+      },
+      staff('requester-serve'),
+      d
+    );
+    if (submitted.status !== 'ok' || submitted.request === undefined) {
+      throw new Error('submit failed');
+    }
+    const requestId = submitted.request.id;
+    await approveVia(d, 'admin-1', requestId);
+    await approveVia(d, 'admin-2', requestId);
+    const slot = await serveSecretCrud(
+      STS_SECRET_CRUD_OPEN_SLOT_PATH,
+      { requestId },
+      staff('requester-serve'),
+      d
+    );
+    if (slot.status !== 'ok' || slot.slotToken === undefined) throw new Error('open failed');
+    const written = await serveSecretCrud(
+      STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
+      {
+        requestId,
+        slotToken: slot.slotToken,
+        value: 'new-value',
+        acknowledgeDuplicateOfShared: false,
+      },
+      staff('requester-serve'),
+      d
+    );
+    if (written.status !== 'ok') throw new Error('expected ok after the settlement retry');
+    expect(written.request?.status).toBe('executed');
+    // Infisical ran exactly once: only the ledger RPC is retried.
+    expect(infisicalWrites).toBe(1);
+    expect(settlements).toBe(2);
     expect((await real.target({ requestId, now: NOW }))?.status).toBe('executed');
   });
 

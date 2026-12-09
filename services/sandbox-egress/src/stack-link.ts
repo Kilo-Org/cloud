@@ -22,10 +22,8 @@ import {
 } from '@kilocode/worker-utils/egress-audit';
 import { cleanEgressHeaders } from '@kilocode/worker-utils/egress-http';
 import type { AwsNetworkSecretRef } from '@kilocode/worker-utils/network-secrets';
-import {
-  ACCEPTED_CAPABILITY_PREFIXES,
-  STANDARD_SCM_HOSTS,
-} from '@kilocode/worker-utils/scm-capability-contract';
+import { parseControlPlaneCredential } from '@kilocode/worker-utils/control-plane-credential';
+import { STANDARD_SCM_HOSTS } from '@kilocode/worker-utils/scm-capability-contract';
 import { ControlPlaneUnavailable } from './egress-lease.js';
 import { createGrantRegistry } from './grants.js';
 
@@ -92,6 +90,9 @@ const INITIAL_BODY_BUFFER_BYTES = 64 * 1024;
 /** The proxy runs one link, so a module counter is the process-wide in-flight count. */
 let bodyDecisions = 0;
 
+/** Why a managed body could not be read; logged as a stable code, never with the body. */
+type BodyReadFailure = 'read_deadline' | 'read_overflow' | 'read_error';
+
 /**
  * The body the token service's GitHub policy inspects, for the one request kind that needs it.
  * Only a managed GitHub GraphQL POST qualifies; every other SCM request keeps streaming upstream.
@@ -104,9 +105,17 @@ type DecisionBody =
   /** The policy needs the body but the link cannot carry it; the stream is still intact. */
   | { kind: 'omitted' }
   /** Reading consumed the stream, so the request cannot be forwarded. */
-  | { kind: 'unreadable' }
+  | { kind: 'unreadable'; reason: BodyReadFailure }
   /** Too many bodies are in flight; refusing now keeps memory bounded. */
   | { kind: 'overloaded' };
+
+/**
+ * One stable, body-free event per refused managed body, so operators can count these separately
+ * from other 502 and 503 responses.
+ */
+function logBodyRefusal(reason: 'in_flight_limit' | BodyReadFailure): void {
+  console.warn(JSON.stringify({ event: 'aws_stack_proxy_graphql_body_refused', reason }));
+}
 
 function isGitHubGraphqlPost(request: Request, target: URL): boolean {
   return (
@@ -117,33 +126,37 @@ function isGitHubGraphqlPost(request: Request, target: URL): boolean {
 }
 
 /**
- * True when the request presents a managed GitHub capability, so the Worker will inspect its body.
- * The sandbox's own credential must keep its body between the proxy and GitHub.
+ * True when the request presents the sandbox-facing GitHub credential the Worker's AWS admission
+ * accepts: a `kcp1` control credential with purpose `github`. Only that alias resolves to the
+ * managed capability whose body the token service inspects; the sandbox's own credential must
+ * keep its body between the proxy and GitHub.
  */
-function presentsGitHubCapability(headers: Headers): boolean {
+function presentsGitHubAlias(headers: Headers): boolean {
   const managed = (alias: string | undefined) =>
-    alias !== undefined &&
-    ACCEPTED_CAPABILITY_PREFIXES.github.some(prefix => alias.startsWith(prefix));
+    alias !== undefined && parseControlPlaneCredential(alias)?.purpose === 'github';
   const carrier = headers.get('authorization')?.trim();
   const api = carrier?.match(/^(?:token|bearer)[ \t]+(\S+)$/i);
   if (managed(api?.[1])) return true;
   const basic = carrier?.match(/^basic[ \t]+(\S+)$/i);
-  if (basic) {
-    const decoded = Buffer.from(basic[1], 'base64').toString('utf8');
-    const separator = decoded.indexOf(':');
-    if (separator !== -1 && managed(decoded.slice(separator + 1))) return true;
-  }
-  return managed(headers.get('private-token')?.trim());
+  if (!basic) return false;
+  const decoded = Buffer.from(basic[1], 'base64').toString('utf8');
+  const separator = decoded.indexOf(':');
+  return (
+    separator !== -1 &&
+    decoded.slice(0, separator) === 'x-access-token' &&
+    managed(decoded.slice(separator + 1))
+  );
 }
 
-/**
- * Reads a body into one growable buffer while applying `maxBytes` and a read deadline; returns
- * `undefined` when either bound is reached.
- */
+type BodyRead =
+  | { kind: 'bytes'; bytes: Uint8Array<ArrayBuffer> }
+  | { kind: 'failed'; reason: BodyReadFailure };
+
+/** Reads a body into one growable buffer while applying `maxBytes` and a read deadline. */
 async function readBodyBounded(
   body: ReadableStream<Uint8Array>,
   maxBytes: number
-): Promise<Uint8Array<ArrayBuffer> | undefined> {
+): Promise<BodyRead> {
   const reader = body.getReader();
   let deadline: ReturnType<typeof setTimeout> | undefined;
   const expired = new Promise<'expired'>(resolve => {
@@ -154,11 +167,11 @@ async function readBodyBounded(
   try {
     for (;;) {
       const read = await Promise.race([reader.read(), expired]);
-      if (read === 'expired') return undefined;
+      if (read === 'expired') return { kind: 'failed', reason: 'read_deadline' };
       if (read.done) break;
       const value = read.value;
       if (value.byteLength === 0) continue;
-      if (total + value.byteLength > maxBytes) return undefined;
+      if (total + value.byteLength > maxBytes) return { kind: 'failed', reason: 'read_overflow' };
       if (total + value.byteLength > buffer.byteLength) {
         const next = new Uint8Array(
           Math.min(maxBytes, Math.max(buffer.byteLength * 2, total + value.byteLength))
@@ -170,12 +183,15 @@ async function readBodyBounded(
       total += value.byteLength;
     }
   } catch {
-    return undefined;
+    return { kind: 'failed', reason: 'read_error' };
   } finally {
     clearTimeout(deadline);
     reader.cancel().catch(() => {});
   }
-  return total === buffer.byteLength ? buffer : buffer.slice(0, total);
+  return {
+    kind: 'bytes',
+    bytes: total === buffer.byteLength ? buffer : buffer.slice(0, total),
+  };
 }
 
 /** Drops a stream the link never read; a carried or failed body is already consumed. */
@@ -191,7 +207,7 @@ async function discardUnreadBody(request: Request): Promise<void> {
  */
 async function decisionBody(request: Request, target: URL): Promise<DecisionBody> {
   if (!isGitHubGraphqlPost(request, target)) return { kind: 'none' };
-  if (!presentsGitHubCapability(request.headers)) return { kind: 'none' };
+  if (!presentsGitHubAlias(request.headers)) return { kind: 'none' };
   const contentType = request.headers.get('content-type');
   if (contentType?.split(';', 1)[0].trim().toLowerCase() !== 'application/json')
     return { kind: 'none' };
@@ -204,12 +220,12 @@ async function decisionBody(request: Request, target: URL): Promise<DecisionBody
     return { kind: 'omitted' };
   if (bodyDecisions >= MAX_BODY_CARRYING_DECISIONS) return { kind: 'overloaded' };
   bodyDecisions += 1;
-  const bytes = await readBodyBounded(request.body, AWS_STACK_PROXY_MAX_GRAPHQL_BODY_BYTES);
-  if (bytes === undefined) {
+  const read = await readBodyBounded(request.body, AWS_STACK_PROXY_MAX_GRAPHQL_BODY_BYTES);
+  if (read.kind === 'failed') {
     bodyDecisions -= 1;
-    return { kind: 'unreadable' };
+    return { kind: 'unreadable', reason: read.reason };
   }
-  return { kind: 'body', contentType, bytes };
+  return { kind: 'body', contentType, bytes: read.bytes };
 }
 
 /**
@@ -418,8 +434,12 @@ export function createStackLink(input: {
       return value === null ? [] : [[name, value] as [typeof name, string]];
     });
     const body = await decisionBody(request, target);
-    if (body.kind === 'overloaded') return new Response(null, { status: 503 });
+    if (body.kind === 'overloaded') {
+      logBodyRefusal('in_flight_limit');
+      return new Response(null, { status: 503 });
+    }
     if (body.kind === 'unreadable') {
+      logBodyRefusal(body.reason);
       await discardUnreadBody(request);
       return new Response(null, { status: 502 });
     }

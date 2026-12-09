@@ -18,6 +18,8 @@ import { createOwnershipMonitor } from './stack-proxy.js';
 import { createTransparentTlsServer } from './transparent-tls.js';
 const installationId = '00000000-0000-4000-8000-000000000000';
 const nonce = 'n'.repeat(43);
+/** The sandbox-facing alias the Worker mints and AWS admission resolves to the capability. */
+const githubAlias = `kcp1.${Buffer.from('sbx_test').toString('base64url')}.github.${'a'.repeat(64)}`;
 const grant: AwsStackProxyGrant = {
   address: '10.0.1.20',
   instanceId: 'i-0123456789abcdef0',
@@ -127,7 +129,10 @@ function authorizeScm(
   };
 }
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 describe('stack proxy link', () => {
   it('proves the challenge nonce, then mirrors grants and revokes', async () => {
@@ -347,7 +352,7 @@ describe('stack proxy link', () => {
     await f.stop();
   });
 
-  it('carries a GitHub GraphQL JSON body to the Worker and forwards it upstream', async () => {
+  it('carries the body for the sandbox GitHub alias and forwards it upstream', async () => {
     const f = link();
     const [socket] = f.sockets;
     await handshake(socket);
@@ -365,7 +370,7 @@ describe('stack proxy link', () => {
       new Request('https://api.github.com/graphql', {
         method: 'POST',
         headers: {
-          authorization: 'token kgh2.placeholder',
+          authorization: `token ${githubAlias}`,
           'content-type': 'application/json',
         },
         body: payload,
@@ -433,7 +438,7 @@ describe('stack proxy link', () => {
       new Request('https://api.github.com/graphql', {
         method: 'POST',
         headers: {
-          authorization: 'Bearer kgh2.placeholder',
+          authorization: `Bearer ${githubAlias}`,
           'content-type': 'application/json',
           'content-length': String(oversized),
         },
@@ -466,7 +471,7 @@ describe('stack proxy link', () => {
       new Request('https://api.github.com/graphql', {
         method: 'POST',
         headers: {
-          authorization: 'Bearer kgh2.placeholder',
+          authorization: `Bearer ${githubAlias}`,
           'content-type': 'application/json',
         },
         body: new Uint8Array(AWS_STACK_PROXY_MAX_GRAPHQL_BODY_BYTES + 1),
@@ -496,7 +501,7 @@ describe('stack proxy link', () => {
       new Request('https://api.github.com/graphql', {
         method: 'POST',
         headers: {
-          authorization: 'Bearer kgh2.placeholder',
+          authorization: `Bearer ${githubAlias}`,
           'content-type': 'application/json',
         },
         body: JSON.stringify({
@@ -541,10 +546,41 @@ describe('stack proxy link', () => {
     await f.stop();
   });
 
+  it('keeps a direct capability body off the link because AWS admission refuses it', async () => {
+    const f = link();
+    const [socket] = f.sockets;
+    await handshake(socket);
+    authorizeScm(socket, { kind: 'forward', headers: [['authorization', 'token real']] });
+    const lease = await f.stack.grants.acquire(
+      '10.0.1.20',
+      'api.github.com',
+      () => {},
+      new AbortController().signal
+    );
+    const payload = JSON.stringify({ query: 'query { viewer { login } }' });
+    const response = await lease.forwardScm(
+      new Request('https://api.github.com/graphql', {
+        method: 'POST',
+        headers: { authorization: 'Bearer kgh2.placeholder', 'content-type': 'application/json' },
+        body: payload,
+      }),
+      new AbortController().signal
+    );
+    expect(await response.text()).toBe('git-response');
+    const scm = socket.sent.find(message => message.type === 'scm');
+    expect(scm).toBeDefined();
+    expect(scm).not.toHaveProperty('body');
+    const [request] = f.upstream.mock.calls[0];
+    expect(await request.text()).toBe(payload);
+    lease.release();
+    await f.stop();
+  });
+
   it('refuses a carried body over the in-flight limit and frees its slot after the decision', async () => {
     const f = link();
     const [socket] = f.sockets;
     await handshake(socket);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const sent: Array<Extract<AwsStackProxyMessage, { type: 'scm' }>> = [];
     const send = socket.send.bind(socket);
     socket.send = data => {
@@ -563,7 +599,7 @@ describe('stack proxy link', () => {
         new Request('https://api.github.com/graphql', {
           method: 'POST',
           headers: {
-            authorization: 'Bearer kgh2.placeholder',
+            authorization: `Bearer ${githubAlias}`,
             'content-type': 'application/json',
           },
           body: JSON.stringify({ query: 'query { viewer { login } }' }),
@@ -575,6 +611,9 @@ describe('stack proxy link', () => {
     const refused = await call();
     expect(refused.status).toBe(503);
     expect(sent).toHaveLength(MAX_BODY_CARRYING_DECISIONS);
+    expect(warn).toHaveBeenCalledWith(
+      JSON.stringify({ event: 'aws_stack_proxy_graphql_body_refused', reason: 'in_flight_limit' })
+    );
 
     socket.receive({
       type: 'scm_result',

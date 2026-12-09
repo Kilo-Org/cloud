@@ -164,6 +164,13 @@ export class AwsStackProxy extends DurableObject<Env> {
           message.body !== undefined &&
           this.bodyDecisions >= AWS_STACK_PROXY_MAX_BODY_DECISIONS
         ) {
+          logger
+            .withFields({
+              reason: 'graphql_body_limit',
+              sandboxId: message.sandboxId,
+              allocationId: message.allocationId,
+            })
+            .warn('AWS stack proxy SCM decision refused');
           if (socket.readyState === WebSocket.OPEN)
             this.send(socket, {
               type: 'scm_result',

@@ -30,6 +30,8 @@ const credentials = {
   sessionToken: 'dGVzdC1zZXNzaW9uLXRva2Vu',
 };
 const proxyInstanceId = 'i-0fedcba9876543210';
+/** The sandbox-facing alias the Worker mints and AWS admission resolves to the capability. */
+const githubAlias = `kcp1.${Buffer.from('sbx-stack-proxy-test').toString('base64url')}.github.${'a'.repeat(64)}`;
 
 function grant(address = '10.84.1.20'): AwsStackProxyGrant {
   return {
@@ -170,7 +172,7 @@ describe('AWS stack proxy DO', () => {
       allocationId: sandbox.allocationId,
       method: 'POST',
       url: 'https://api.github.com/graphql',
-      headers: [['authorization', 'Bearer kgh2.placeholder']],
+      headers: [['authorization', `Bearer ${githubAlias}`]],
       body: { contentType: 'application/json', base64: 'e30=' },
     });
 

@@ -196,6 +196,32 @@ describe('passkey fallback markup', () => {
   });
 });
 
+describe('device code entry markup', () => {
+  it('renders eight hidden code boxes beside the plain field', async () => {
+    const html = await deviceCodeEntryPage(null, null).text();
+    expect(html).toContain('data-page="device-entry"');
+    expect(html).toContain('name="user_code" value=""');
+    expect(html).toContain('required>');
+    expect(html).toContain(
+      '<div class="code-slots" id="user-code-slots" role="group" aria-labelledby="user-code-label" hidden>'
+    );
+    for (let character = 1; character <= 8; character += 1) {
+      expect(html).toContain(`id="user-code-${character}"`);
+    }
+    expect(html).toContain('<span class="code-dash" aria-hidden="true">-</span>');
+    expect(html).not.toContain('aria-invalid="true"');
+  });
+
+  it('marks every box, and the plain field, with the retry error', async () => {
+    const html = await deviceCodeEntryPage('That code is unknown or has expired.', null).text();
+    expect(html).toContain('data-page="device-retry"');
+    expect(html).toContain('id="device-code-error"');
+    // Eight boxes and the plain field the script replaces them with.
+    expect(html.match(/aria-invalid="true"/g)).toHaveLength(9);
+    expect(html.match(/aria-describedby="device-code-error"/g)).toHaveLength(9);
+  });
+});
+
 describe('passkey SSO notice markup', () => {
   it('keeps the notice hidden at the top of the card', async () => {
     const html = await signInPage({ ...choices({ email: RECORDING_EMAIL }), sso: true }).text();

@@ -9,8 +9,11 @@ import type { UtsSecrets } from '../../secrets';
  * account may enter at most 10 wrong codes per hour over all its sessions, and a client network
  * 30 (`uts.user_code_entries_left`).
  */
-const ALPHABET = 'BCDFGHJKLMNPQRSTVWXZ';
-const LENGTH = 8;
+export const USER_CODE_ALPHABET = 'BCDFGHJKLMNPQRSTVWXZ';
+export const USER_CODE_LENGTH = 8;
+
+const ALPHABET = USER_CODE_ALPHABET;
+const LENGTH = USER_CODE_LENGTH;
 
 const KeySchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 

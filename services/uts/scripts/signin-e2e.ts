@@ -10,8 +10,9 @@
  * 3. the confirm page that every native request on a session shows, the CLI's loopback request
  *    (whose plain GET gives no code) and the mobile app's alike, and the CLI's code on Continue;
  * 4. the RFC 8628 device grant: authorization, pending and slow_down polls; a code in the URL
- *    only fills the page and a cross-site POST is refused; approval of a typed code on the recent
- *    sign-in, and of a code from the link with a passkey step-up (tier B); and the token;
+ *    only fills the page and a cross-site POST is refused; the segmented code entry typed,
+ *    pasted and filled from the link, and its retry error state; approval of a typed code on the
+ *    recent sign-in, and of a code from the link with a passkey step-up (tier B); and the token;
  * 5. a one-time ticket: mint from the mobile grant, redeem once, refuse the second use;
  * 6. the audit rows, which name every credential by reference only.
  *
@@ -21,8 +22,10 @@
  *                       WEBAUTHN_ORIGINS)
  *   UTS_E2E_ADMIN_URL   admin login to the identity-store database (loopback only)
  *   UTS_E2E_CHROMIUM    a Chromium executable, when Playwright's own is not installed
+ *   UTS_E2E_SHOTS       a directory to leave the device page's screenshots in
  */
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import { SignJWT, calculateJwkThumbprint, decodeJwt, exportJWK, generateKeyPair } from 'jose';
@@ -56,6 +59,44 @@ function log(step: string, detail: unknown) {
 
 function check(condition: boolean, message: string): void {
   if (!condition) throw new Error(`check failed: ${message}`);
+}
+
+/** The directory for visual proof, when the run should leave screenshots. */
+const shots = process.env.UTS_E2E_SHOTS;
+
+async function shot(page: Page, name: string) {
+  if (shots === undefined) return;
+  await page.screenshot({ path: join(shots, `${name}.png`), fullPage: true });
+  log('shot', { name });
+}
+
+/** Pastes `code` into the device page's box `box`, through the browser's own clipboard. */
+async function pasteCode(page: Page, code: string, box = 1) {
+  await page.locator(`#user-code-${box}`).focus();
+  await page.evaluate(`navigator.clipboard.writeText(${JSON.stringify(code)})`);
+  await page.keyboard.press('ControlOrMeta+V');
+}
+
+/** What the eight boxes measure at the page's current viewport. */
+const LayoutSchema = z.object({
+  boxes: z.number(),
+  rows: z.number(),
+  narrowest: z.number(),
+  overflow: z.boolean(),
+});
+
+function deviceLayout(page: Page) {
+  return page
+    .evaluate(`(() => {
+      const rects = [...document.querySelectorAll('.code-slot')].map(box => box.getBoundingClientRect());
+      return {
+        boxes: rects.length,
+        rows: new Set(rects.map(rect => Math.round(rect.top))).size,
+        narrowest: Math.min(...rects.map(rect => rect.width)),
+        overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+      };
+    })()`)
+    .then(result => LayoutSchema.parse(result));
 }
 
 const TokenSchema = z.looseObject({
@@ -164,6 +205,7 @@ async function main() {
     chromiumPath === undefined ? {} : { executablePath: chromiumPath }
   );
   const context = await browser.newContext();
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base.origin });
   const page = await context.newPage();
   const cdp = await context.newCDPSession(page);
   await cdp.send('WebAuthn.enable');
@@ -399,10 +441,32 @@ async function main() {
       )
     ).rows[0];
 
-  // A typed code: the sign-in of step 2 is under 10 minutes old, which tier B accepts.
+  // A typed code: the sign-in of step 2 is under 10 minutes old, which tier B accepts. The page
+  // script replaces the plain field with eight boxes; typing the code, dash included, fills them.
   const typed = await authorize();
+  await page.setViewportSize({ width: 1280, height: 720 });
   await page.goto(new URL('/device', base).toString());
-  await page.getByLabel('Code shown on your device').fill(typed.user_code.toLowerCase());
+  const EmptyStateSchema = z.object({
+    boxes: z.number(),
+    hidden: z.boolean(),
+    disabled: z.boolean(),
+  });
+  const emptyState = EmptyStateSchema.parse(
+    await page.evaluate(`(() => ({
+      boxes: document.querySelectorAll('.code-slot').length,
+      hidden: document.getElementById('user-code').hidden,
+      disabled: document.querySelector('#device-code-form button').disabled,
+    }))()`)
+  );
+  check(
+    emptyState.boxes === 8 && emptyState.hidden && emptyState.disabled,
+    'eight boxes, the plain field hidden, Continue disabled'
+  );
+  await shot(page, 'device-desktop-empty');
+  await page.locator('#user-code-1').click();
+  await page.keyboard.type(typed.user_code.toLowerCase());
+  const typedValue = await page.locator('#user-code').inputValue();
+  check(typedValue === typed.user_code, 'typing the code fills XXXX-XXXX');
   await page.getByRole('button', { name: 'Continue' }).click();
   const typedSource = await page.locator('#device-user-code').getAttribute('data-code-source');
   await page.getByRole('button', { name: 'Approve' }).click();
@@ -413,6 +477,53 @@ async function main() {
     'typed code approved on the recent sign-in'
   );
   log('4 typed code (recent sign-in, tier B)', { source: typedSource, ...typedApproval });
+
+  // A pasted code: lower case, with a space, pasted into the fifth box, spreads over all eight
+  // and syncs the posted field. The boxes stay on one row with no horizontal overflow at a
+  // desktop and a phone width.
+  const pasted = await authorize();
+  await page.goto(new URL('/device', base).toString());
+  await pasteCode(page, pasted.user_code.toLowerCase().replace('-', ' '), 5);
+  const pastedValue = await page.locator('#user-code').inputValue();
+  check(pastedValue === pasted.user_code, 'a paste spreads over the boxes');
+  const desktop = await deviceLayout(page);
+  check(
+    desktop.boxes === 8 && desktop.rows === 1 && !desktop.overflow,
+    'the boxes fit on one row at 1280px'
+  );
+  await shot(page, 'device-desktop-filled');
+  await page.setViewportSize({ width: 360, height: 800 });
+  const mobile = await deviceLayout(page);
+  check(
+    mobile.rows === 1 && !mobile.overflow && mobile.narrowest >= 20,
+    'the boxes fit on one row at 360px'
+  );
+  await shot(page, 'device-mobile-filled');
+  await page.setViewportSize({ width: 320, height: 800 });
+  const phone = await deviceLayout(page);
+  check(phone.rows === 1 && !phone.overflow, 'the boxes fit on one row at 320px');
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.getByRole('button', { name: 'Continue' }).click();
+  const pastedSource = await page.locator('#device-user-code').getAttribute('data-code-source');
+  check(pastedSource === 'typed', 'a pasted code posts as typed');
+  await page.getByRole('button', { name: 'Approve' }).click();
+  await page.getByText('Device approved.', { exact: false }).waitFor({ timeout: 20_000 });
+  log('4 pasted code', { source: pastedSource, desktop, mobile, phone });
+
+  // A well-formed code that no device asked for answers the retry page: every box carries the
+  // error, and the first typed character clears it.
+  await page.goto(new URL('/device', base).toString());
+  await pasteCode(page, 'BBBB-BBBB');
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await page.locator('#device-code-error').waitFor({ timeout: 20_000 });
+  const marked = await page.locator('.code-slot[aria-invalid="true"]').count();
+  check(marked === 8, 'every box carries the retry error');
+  await shot(page, 'device-desktop-retry');
+  await page.locator('#user-code-1').click();
+  await page.keyboard.type('b');
+  const cleared = await page.locator('.code-slot[aria-invalid="true"]').count();
+  check(cleared === 0, 'typing clears the retry error');
+  log('4 retry page', { markedBoxes: marked, afterTyping: cleared });
 
   const device = await dpop();
   const authorization = await authorize();
@@ -449,7 +560,7 @@ async function main() {
   // POST from another site is refused.
   await page.goto(new URL('/device?user_code=BBBB-BBBB', base).toString());
   const landed = new URL(page.url());
-  const filled = await page.getByLabel('Code shown on your device').inputValue();
+  const filled = await page.locator('#user-code').inputValue();
   const crossSite = await context.request.post(new URL('/device', base).toString(), {
     form: { user_code: 'BBBB-BBBB' },
     headers: { Origin: 'https://evil.example' },
@@ -482,7 +593,7 @@ async function main() {
     'the device link keeps the code in its fragment'
   );
   await page.goto(new URL(`${approvalUrl.pathname}${approvalUrl.hash}`, base).toString());
-  const codeField = page.getByLabel('Code shown on your device');
+  const codeField = page.locator('#user-code');
   for (
     let wait = 0;
     wait < 50 && (await codeField.inputValue()) !== authorization.user_code;
@@ -491,6 +602,17 @@ async function main() {
     await sleep(100);
   }
   check(new URL(page.url()).hash === '', 'the device page drops the fragment');
+  const linkedBoxes = z
+    .string()
+    .parse(
+      await page.evaluate(
+        `[...document.querySelectorAll('.code-slot')].map(box => box.value).join('')`
+      )
+    );
+  check(
+    linkedBoxes === authorization.user_code.replace('-', ''),
+    'the code from the link fills the boxes'
+  );
   await page.getByRole('button', { name: 'Continue' }).click();
   const linkedSource = await page.locator('#device-user-code').getAttribute('data-code-source');
   const approvalTitle = await page.title();

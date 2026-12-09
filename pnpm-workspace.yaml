@@ -224,7 +224,11 @@ overrides:
   # file, so it obeys the same rule.
   # esbuild also states its upper bound; its own note says why that bound is a
   # whole minor version rather than a deeper pin.
-  glob: 13.0.6
+  # glob 14.0.6 fixes GHSA-c6wh-w8c3-cv3g and GHSA-qxr8-q827-836c. Every 13.x
+  # release is inside the vulnerable range, so the whole copy set moves to that
+  # patch release. The 14.x entry point exports the same functions the tree
+  # imports (glob, globSync, hasMagic, escape, unescape, Glob, Ignore).
+  glob: 14.0.6
   google-auth-library: 'catalog:'
   # The vite/vitest/storybook graph picks up this copy, so the bound names the
   # whole current minor line. A 0.29 release resolves only through a reviewed
@@ -242,10 +246,14 @@ overrides:
   ws@^7: 7.5.11
   ws@^8: 8.21.0
   tmp: 0.2.7
-  dompurify: 3.4.17
+  # 3.5.0 is the first dompurify release outside GHSA-qm7q-q8h9-jg8q and
+  # GHSA-hrxw-jjj6-2g2j; it stays inside the 3.x API monaco-editor and
+  # posthog-js use.
+  dompurify: 3.5.0
   handlebars: 4.7.10
   brace-expansion: 5.0.12
-  node-forge: 1.4.3
+  # 1.4.4 fixes GHSA-w73w-hhm4-q25p; a patch release on the same 1.x line.
+  node-forge: 1.4.4
   proxy-addr: 2.0.8
   compression: 1.8.2
   source-map-js: 1.2.2
@@ -312,11 +320,23 @@ overrides:
   #   minimatch@^10 — @expo/fingerprint, @oclif/core,
   #     @typescript-eslint/typescript-estree, @vercel/python-analysis,
   #     @vercel/queue, glob, openclaw, test-exclude
+  #   minimatch@^11 — glob 14
   '@tootallnate/once@^2': 2.0.1
   minimatch@^5: 5.1.9
   nanoid@^3: 3.3.20
   ajv@^8: 8.20.0
-  minimatch@^10: 10.2.6
+  # minimatch 11 removes only the makeRe()/regexp/AST API, which no dependent in
+  # this tree calls. 11.0.10 is the first release outside GHSA-3924-r96c-gp9w and
+  # keeps the fixes for GHSA-g3hv-75wg-m249 and GHSA-c859-jr93-m5j4; glob 14 asks
+  # for ^11.0.5, so both keys name the same reviewed release and the tree keeps
+  # one copy.
+  minimatch@^10: 11.0.10
+  minimatch@^11: 11.0.10
+  # get-uri 6.0.5 asks for basic-ftp ^5.0.2; 6.2.4 is the first release outside
+  # GHSA-5pm8-86m8-9m6r. The 6.x API keeps the Client methods get-uri calls, and
+  # its new default refuses a separate transfer host, which only matters for an
+  # FTP server that redirects the data connection.
+  basic-ftp: 6.2.4
   # Parent-scoped because only @vercel/backends needs this fix.
   '@vercel/backends>srvx': 0.11.22
   # zod 4 below 4.6.6 grows issue lists without bound on oversized arrays.
@@ -338,7 +358,14 @@ overrides:
   linkify-it: 5.0.2
   protobufjs: 7.6.5
   sharp: 0.35.5
-  tar: 7.5.22
+  # 7.5.24 fixes GHSA-ph3c-p786-j4rp. The other open tar advisories are fixed
+  # only in the 8.x rewrite, which removes callbacks, streams and the subpath
+  # exports that openclaw, @openclaw/fs-safe, @mapbox/node-pre-gyp, @vercel/fun
+  # and eas-cli call; keep the 7.x line until those consumers move.
+  tar: 7.5.24
+  # 5.51.3 fixes GHSA-6jpm-p5cq-9q44; every consumer asks for ^5, so the whole
+  # line moves to that patch release.
+  terser: 5.51.3
   pbkdf2: 3.1.7
   shell-quote: 1.11.0
   # Keep one @slack/web-api in the tree. @chat-adapter/slack needs ^7.18.0 while
@@ -362,9 +389,10 @@ overrides:
   # 1.8.0 API is a superset of 1.7.2, so align every dependent on it.
   '@expo/spawn-async': 1.8.0
   # 7.0.6 and below mishandle quoting when they run a .bat/.cmd through cmd.exe
-  # on Windows (GHSA-ghv9-86vm-4v8m). Two parents pin 7.0.6 exactly, so the
-  # whole 7.x line moves to the patched release.
-  cross-spawn: 7.1.0
+  # on Windows (GHSA-ghv9-86vm-4v8m), which is why the whole tree was pinned to
+  # 7.1.0. 7.1.1 fixes GHSA-w3gc-668g-rf8f on the same 7.x API, so the pin
+  # moves one patch release.
+  cross-spawn: 7.1.1
 packageExtensions:
   # Undeclared upstream deps that break config evaluation outside the Expo CLI
   # under pnpm's isolated linker (autoInstallPeers is false). An injected

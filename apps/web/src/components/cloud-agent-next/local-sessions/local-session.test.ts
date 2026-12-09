@@ -1,6 +1,12 @@
 import { describe, expect, it } from '@jest/globals';
+import { NETWORK_SECRET_STORE_REJECTION_MESSAGES } from '@kilocode/worker-utils/network-secrets';
 import type { StoredSession } from '../types';
-import { reconcileLocalSessions, withLocalSessions, type LocalSession } from './local-session';
+import {
+  localSessionFailureReason,
+  reconcileLocalSessions,
+  withLocalSessions,
+  type LocalSession,
+} from './local-session';
 
 const local: LocalSession = {
   kiloSessionId: 'ses_local',
@@ -48,6 +54,56 @@ describe('withLocalSessions', () => {
 
   it('ignores local chats of another organization', () => {
     expect(withLocalSessions([], [{ ...local, organizationId: 'org' }], null)).toEqual([]);
+  });
+});
+
+describe('localSessionFailureReason', () => {
+  function serverError(message: string, data: Record<string, unknown>): Error {
+    return Object.assign(new Error(message), { data });
+  }
+
+  it.each(Object.values(NETWORK_SECRET_STORE_REJECTION_MESSAGES))(
+    'returns the stored-secret refusal that the server answered with BAD_REQUEST: %s',
+    message => {
+      expect(localSessionFailureReason(serverError(message, { code: 'BAD_REQUEST' }))).toBe(
+        message
+      );
+    }
+  );
+
+  it('returns the refusal when the server answered HTTP 400 without a code', () => {
+    const message = NETWORK_SECRET_STORE_REJECTION_MESSAGES.stored_by_kilo;
+
+    expect(localSessionFailureReason(serverError(message, { httpStatus: 400 }))).toBe(message);
+  });
+
+  it.each([
+    ['an internal refusal', serverError('Session not found', { code: 'BAD_REQUEST' })],
+    [
+      'a refusal message without the refused status',
+      serverError(NETWORK_SECRET_STORE_REJECTION_MESSAGES.stored_by_kilo, {
+        code: 'INTERNAL_SERVER_ERROR',
+      }),
+    ],
+    [
+      'a refusal message with more text around it',
+      serverError(`${NETWORK_SECRET_STORE_REJECTION_MESSAGES.stored_by_kilo} Retry later.`, {
+        code: 'BAD_REQUEST',
+      }),
+    ],
+    [
+      'a transport failure without a server answer',
+      new Error(NETWORK_SECRET_STORE_REJECTION_MESSAGES.stored_by_kilo),
+    ],
+    [
+      'a value that is not an error',
+      {
+        message: NETWORK_SECRET_STORE_REJECTION_MESSAGES.stored_by_kilo,
+        data: { code: 'BAD_REQUEST' },
+      },
+    ],
+  ])('returns nothing for %s', (_label, error) => {
+    expect(localSessionFailureReason(error)).toBeUndefined();
   });
 });
 

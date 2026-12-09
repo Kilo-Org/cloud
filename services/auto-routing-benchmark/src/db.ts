@@ -248,10 +248,25 @@ export async function replaceConfig(
   },
   classifierModels: string[],
   deciderModels: ConfigDeciderModelRow[],
-  router: AutoRouter = 'efficient'
+  router: AutoRouter = 'efficient',
+  options?: { preserveOmittedAccuracyShrinkK?: boolean }
 ): Promise<void> {
   const orm = drizzle(db);
   const legacyFixedPolicy = rollbackSafeLegacyFixedPolicy(router);
+  const incomingOverridesJson =
+    config.policy_overrides != null ? JSON.stringify(config.policy_overrides) : null;
+  const policyOverridesSet = options?.preserveOmittedAccuracyShrinkK
+    ? sql<PolicySettingOverrides | null>`CASE
+        WHEN json_valid(${benchmarkConfig.policy_overrides})
+          AND json_type(${benchmarkConfig.policy_overrides}, '$.accuracyShrinkK') IN ('integer', 'real')
+        THEN json_set(
+          COALESCE(${incomingOverridesJson}, '{}'),
+          '$.accuracyShrinkK',
+          json_extract(${benchmarkConfig.policy_overrides}, '$.accuracyShrinkK')
+        )
+        ELSE ${incomingOverridesJson}
+      END`
+    : config.policy_overrides;
   const stmts: [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]] = [
     orm
       .insert(benchmarkConfig)
@@ -268,6 +283,7 @@ export async function replaceConfig(
           ...config,
           ...ROLLBACK_SAFE_LEGACY_LANE_BUDGETS,
           ...legacyFixedPolicy,
+          policy_overrides: policyOverridesSet,
         },
       }),
     orm.delete(configClassifierModels).where(eq(configClassifierModels.router, router)),

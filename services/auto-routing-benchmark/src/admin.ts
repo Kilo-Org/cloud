@@ -344,7 +344,7 @@ async function syncRegistryAfterConfigSave(
       policyChanged,
     });
     if (accuracyShrinkK === 0) {
-      if (published === null) {
+      if (published === null && policyChanged) {
         return {
           canDrain: true,
           warnings: [
@@ -356,25 +356,13 @@ async function syncRegistryAfterConfigSave(
           ],
         };
       }
-      if (published.unchanged) {
+      if (published?.heldRoutes && published.heldRoutes.length > 0) {
         return {
           canDrain: true,
           warnings: [
             {
               kind: 'routing_table_publish_failed',
-              message:
-                'Live routing table was flushed without rebuilding while accuracyShrinkK = 0; call POST /admin/registry/sync with republish: true to force a rebuild (held routes still keep prior candidates until probe-eligible measurements arrive).',
-            },
-          ],
-        };
-      }
-      if (published.heldRoutes && published.heldRoutes.length > 0) {
-        return {
-          canDrain: true,
-          warnings: [
-            {
-              kind: 'routing_table_publish_failed',
-              message: `Routing table republished with accuracyShrinkK = 0, but held route(s) (${published.heldRoutes.join(', ')}) kept their previously published candidates until probe-eligible measurements arrive, so the shrinkage rollback is partial for those routes.`,
+              message: `Routing table is serving with accuracyShrinkK = 0, but held route(s) (${published.heldRoutes.join(', ')}) kept their previously published candidates until probe-eligible measurements arrive, so the shrinkage rollback is partial for those routes.`,
             },
           ],
         };
@@ -571,15 +559,11 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
         typeof rawOverrides === 'object' &&
         rawOverrides !== null &&
         Object.hasOwn(rawOverrides, 'accuracyShrinkK');
-      const previousShrinkOverride = previousConfig?.policyOverrides?.accuracyShrinkK;
-      const policyOverrides =
-        !hasExplicitShrinkOverride && typeof previousShrinkOverride === 'number'
-          ? { ...(body.policyOverrides ?? {}), accuracyShrinkK: previousShrinkOverride }
-          : body.policyOverrides;
       const saved = await saveBenchmarkConfig(
         c.env.BENCH_DB,
-        { ...body, router, deciderModels, policyOverrides },
-        updatedBy
+        { ...body, router, deciderModels },
+        updatedBy,
+        { preserveOmittedAccuracyShrinkK: !hasExplicitShrinkOverride }
       );
       const policyChanged = configSaveChangedRoutingPolicy(previousConfig, saved, router);
       const { warnings, canDrain } = await syncRegistryAfterConfigSave(
@@ -835,10 +819,7 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
       const router = AutoRouterSchema.parse(c.req.query('router') ?? body.router);
       const config = await getBenchmarkConfig(c.env.BENCH_DB, router);
       if (!config) {
-        return c.json(
-          { error: 'benchmark config not set: save it in the admin panel first' },
-          400
-        );
+        return c.json({ error: 'benchmark config not set: save it in the admin panel first' }, 400);
       }
       const ctx = requestContext(c);
       const synced = await syncPlatformRegistry(c.env, fetch, router, ctx);

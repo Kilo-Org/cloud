@@ -1,6 +1,13 @@
+import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
-import { resolveEffectivePolicy } from '@kilocode/auto-routing-contracts';
-import { mapConfigRows, toDeciderModelRows } from './config';
+import { resolveEffectivePolicy, type BenchmarkConfig } from '@kilocode/auto-routing-contracts';
+import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
+import {
+  getBenchmarkConfig,
+  mapConfigRows,
+  saveBenchmarkConfig,
+  toDeciderModelRows,
+} from './config';
 
 const configRow = {
   min_accuracy: 0.85,
@@ -152,5 +159,63 @@ describe('platform model configuration', () => {
     );
     expect(config?.policyOverrides).toEqual({ accuracyNoiseBand: 0.03 });
     expect(config?.policyComputed).toEqual({});
+  });
+
+  it('preserves omitted accuracyShrinkK atomically in SQL and clears on null', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    applyBenchmarkMigrations(sqlite);
+    const db = sqliteD1(sqlite);
+    const base: BenchmarkConfig = {
+      router: 'efficient',
+      classifierModels: ['classifier/model'],
+      deciderModels: [{ id: 'manual/model' }],
+      minAccuracy: 0.7,
+      accuracyNoiseBand: 0.05,
+      productionTokenProfile: null,
+      switchHorizonTurns: null,
+      benchmarkUserId: null,
+      benchmarkOrgId: null,
+      policyOverrides: { accuracyShrinkK: 0 },
+      updatedAt: null,
+      updatedBy: null,
+    };
+
+    await saveBenchmarkConfig(db, base, 'admin@example.com', {
+      preserveOmittedAccuracyShrinkK: false,
+    });
+
+    const omittedNull = await saveBenchmarkConfig(
+      db,
+      { ...base, policyOverrides: null },
+      'admin@example.com',
+      { preserveOmittedAccuracyShrinkK: true }
+    );
+    expect(omittedNull.policyOverrides).toEqual({ accuracyShrinkK: 0 });
+
+    const omittedMerged = await saveBenchmarkConfig(
+      db,
+      { ...base, policyOverrides: { minAccuracy: 0.8 } },
+      'admin@example.com',
+      { preserveOmittedAccuracyShrinkK: true }
+    );
+    expect(omittedMerged.policyOverrides).toEqual({ minAccuracy: 0.8, accuracyShrinkK: 0 });
+
+    const cleared = await saveBenchmarkConfig(
+      db,
+      { ...base, policyOverrides: { accuracyShrinkK: null } },
+      'admin@example.com',
+      { preserveOmittedAccuracyShrinkK: false }
+    );
+    expect(cleared.policyOverrides).toEqual({ accuracyShrinkK: null });
+    expect(resolveEffectivePolicy(cleared).accuracyShrinkK).toBe(15);
+
+    const afterClear = await saveBenchmarkConfig(
+      db,
+      { ...base, policyOverrides: null },
+      'admin@example.com',
+      { preserveOmittedAccuracyShrinkK: true }
+    );
+    expect(afterClear.policyOverrides).toBeNull();
+    expect((await getBenchmarkConfig(db, 'efficient'))?.policyOverrides).toBeNull();
   });
 });

@@ -78,12 +78,11 @@ export async function getBenchmarkConfig(
 export async function saveBenchmarkConfig(
   db: D1Database,
   config: BenchmarkConfig,
-  updatedBy: string | null
+  updatedBy: string | null,
+  options?: { preserveOmittedAccuracyShrinkK?: boolean }
 ): Promise<BenchmarkConfig> {
   const updatedAt = new Date().toISOString();
   const stamped: BenchmarkConfig = { ...config, updatedAt, updatedBy };
-  const existing = await getBenchmarkConfig(db, config.router);
-
   const deciderModelRows = toDeciderModelRows(config.deciderModels);
 
   await replaceConfig(
@@ -101,9 +100,19 @@ export async function saveBenchmarkConfig(
     },
     config.classifierModels,
     deciderModelRows,
-    config.router
+    config.router,
+    options
   );
 
-  // The computed map is server-owned: an admin save must not clear it.
-  return { ...stamped, policyComputed: existing?.policyComputed ?? null };
+  // Read back the committed row so atomically preserved overrides (omitted
+  // `accuracyShrinkK`) and server-owned `policyComputed` match D1. Fall back
+  // to `stamped` when a unit test stubs `replaceConfig` without updating reads.
+  const persisted = await getBenchmarkConfig(db, config.router);
+  return {
+    ...stamped,
+    ...(persisted && persisted.updatedAt === updatedAt
+      ? { policyOverrides: persisted.policyOverrides }
+      : {}),
+    policyComputed: persisted?.policyComputed ?? null,
+  };
 }

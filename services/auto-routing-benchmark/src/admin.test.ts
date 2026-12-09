@@ -967,13 +967,26 @@ describe('PUT /admin/config', () => {
         }))
       )
     );
-    vi.mocked(replaceConfig).mockImplementation(async (_db, config, _classifier, decider) => {
-      vi.mocked(getConfigRows).mockResolvedValue({
-        ...storedRows,
-        config: { ...storedRows.config, ...config },
-        deciderModels: decider,
-      });
-    });
+    let storedOverrides: unknown = storedRows.config.policy_overrides;
+    vi.mocked(replaceConfig).mockImplementation(
+      async (_db, config, _classifier, decider, _router, options) => {
+        const prevShrink =
+          storedOverrides !== null &&
+          typeof storedOverrides === 'object' &&
+          'accuracyShrinkK' in storedOverrides
+            ? Reflect.get(storedOverrides, 'accuracyShrinkK')
+            : undefined;
+        storedOverrides =
+          options?.preserveOmittedAccuracyShrinkK && typeof prevShrink === 'number'
+            ? { ...(config.policy_overrides ?? {}), accuracyShrinkK: prevShrink }
+            : (config.policy_overrides ?? null);
+        vi.mocked(getConfigRows).mockResolvedValue({
+          ...storedRows,
+          config: { ...storedRows.config, ...config, policy_overrides: storedOverrides },
+          deciderModels: decider,
+        });
+      }
+    );
 
     const first = await authedPut('/admin/config', {
       ...TEST_CONFIG,
@@ -988,7 +1001,7 @@ describe('PUT /admin/config', () => {
       desiredPairs: pairs.map(benchmarkPairKey).sort(),
     });
 
-    // Older admin form omits accuracyShrinkK (and sends null or other overrides only).
+    // Ordinary save omitting accuracyShrinkK preserves 0 atomically with no false warning.
     const omitted = await authedPut('/admin/config', {
       ...TEST_CONFIG,
       policyOverrides: null,
@@ -996,14 +1009,17 @@ describe('PUT /admin/config', () => {
     expect(omitted.status).toBe(200);
     await expect(omitted.json()).resolves.toMatchObject({
       config: { policyOverrides: { accuracyShrinkK: 0 } },
-      warnings: [
-        {
-          kind: 'routing_table_publish_failed',
-          message: expect.stringContaining('without rebuilding'),
-        },
-      ],
+      warnings: [],
     });
     expect(saveRoutingTable).toHaveBeenCalledOnce();
+    expect(replaceConfig).toHaveBeenLastCalledWith(
+      env.BENCH_DB,
+      expect.anything(),
+      expect.any(Array),
+      expect.any(Array),
+      'efficient',
+      { preserveOmittedAccuracyShrinkK: true }
+    );
 
     // Explicit null clears accuracyShrinkK back to the router default and triggers republish.
     const cleared = await authedPut('/admin/config', {
@@ -1015,6 +1031,14 @@ describe('PUT /admin/config', () => {
     expect(saveRoutingTable).toHaveBeenCalledTimes(2);
     const [, rebuilt] = vi.mocked(saveRoutingTable).mock.calls[1];
     expect(rebuilt.version).not.toBe(published.version);
+    expect(replaceConfig).toHaveBeenLastCalledWith(
+      env.BENCH_DB,
+      expect.anything(),
+      expect.any(Array),
+      expect.any(Array),
+      'efficient',
+      { preserveOmittedAccuracyShrinkK: false }
+    );
   });
 
   it('warns when accuracyShrinkK = 0 save skips routing table publish', async () => {
@@ -3688,7 +3712,8 @@ describe('router selection', () => {
       expect.objectContaining({ accuracy_noise_band: 0.03 }),
       expect.any(Array),
       expect.any(Array),
-      'frontier'
+      'frontier',
+      { preserveOmittedAccuracyShrinkK: true }
     );
     const [, saved] = vi.mocked(replaceConfig).mock.calls[0];
     expect(saved).not.toHaveProperty('frontier_min_accuracy_delta');
@@ -3785,7 +3810,8 @@ describe('body router selection', () => {
       expect.anything(),
       expect.any(Array),
       expect.any(Array),
-      'frontier'
+      'frontier',
+      { preserveOmittedAccuracyShrinkK: true }
     );
   });
 

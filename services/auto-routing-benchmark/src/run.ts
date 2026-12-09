@@ -649,7 +649,7 @@ export async function publishPlatformRoutingTable(
     /** The admin save observed a real policy change (complete before/after projection). */
     policyChanged?: boolean;
   } = {}
-): Promise<{ version: string; heldRoutes?: TaxonomyRouteKey[]; unchanged?: true } | null> {
+): Promise<{ version: string; heldRoutes?: TaxonomyRouteKey[] } | null> {
   const config = await getBenchmarkConfig(env.BENCH_DB, router);
   if (!config) {
     console.warn(JSON.stringify({ event: 'routing_table_publish_skipped_unconfigured', router }));
@@ -873,7 +873,26 @@ export async function publishPlatformRoutingTable(
           version: previous.table.version,
         })
       );
-      return { version: previous.table.version, unchanged: true };
+      const probesActive = router === 'efficient' && ACTIVE_MEASUREMENT_REVISION >= PROBE_REVISION;
+      let heldRoutes: TaxonomyRouteKey[] | undefined;
+      if (resolveEffectivePolicy(config).accuracyShrinkK === 0 && probesActive) {
+        const ineligible = await pairsMissingProbeResults(env.BENCH_DB, {
+          entries: readyEntries,
+          revision: PROBE_REVISION,
+        });
+        if (ineligible.size > 0) {
+          const runIds = [...new Set(readyEntries.map(r => r.runId))];
+          const summaries = await getSummariesForRuns(env.BENCH_DB, runIds);
+          const view = agenticEligibilityView({
+            active: true,
+            ineligible,
+            summaries: filterSummariesByProvenance(readyEntries, summaries),
+            perCaseResults: [],
+          });
+          if (view.heldRouteKeys.length > 0) heldRoutes = view.heldRouteKeys;
+        }
+      }
+      return { version: previous.table.version, ...(heldRoutes ? { heldRoutes } : {}) };
     }
     console.log(
       JSON.stringify({

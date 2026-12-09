@@ -3169,10 +3169,10 @@ export const adminRouter = createTRPCRouter({
             });
           }
 
-          // An empty or unreadable mirror is not proof of an empty session:
-          // the Cloud Agent Session DO keeps the transcript the customer sees.
-          // `null` is a tombstone, so it never reads the DO.
-          if (transcript && transcript.messages.length > 0) {
+          // A mirror with no record, no messages, or an error is not proof of
+          // an empty session: read the bounded source the transcript UI uses.
+          // `null` is a Session Sync tombstone and is left empty.
+          if (transcript && transcript.source !== 'missing' && transcript.messages.length > 0) {
             return {
               messages:
                 transcript.source === 'ingest'
@@ -3194,7 +3194,10 @@ export const adminRouter = createTRPCRouter({
                   cloudAgentSessionId: session.cloudAgentSessionId,
                   kiloSessionId: session.sessionId,
                 });
-                if (cloudAgentHistory && cloudAgentHistory.messages.length > 0) {
+                if (
+                  cloudAgentHistory &&
+                  (cloudAgentHistory.messages.length > 0 || cloudAgentHistory.omittedItemCount > 0)
+                ) {
                   return {
                     messages: cloudAgentHistory.messages,
                     ...(cloudAgentHistory.omittedItemCount > 0
@@ -3208,7 +3211,10 @@ export const adminRouter = createTRPCRouter({
                   session.sessionId,
                   session.userId
                 );
-                if (ingestHistory && ingestHistory.messages.length > 0) {
+                if (
+                  ingestHistory &&
+                  (ingestHistory.messages.length > 0 || ingestHistory.omittedItemCount > 0)
+                ) {
                   return {
                     messages: sortSessionMessagesForDisplay(ingestHistory.messages),
                     ...(ingestHistory.omittedItemCount > 0

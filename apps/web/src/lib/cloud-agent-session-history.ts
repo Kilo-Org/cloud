@@ -9,16 +9,14 @@ import {
 import { cloudSessionMessagesPageSchema } from '@kilocode/cloud-agent-sdk/schemas';
 import { kilocode_users } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { CONTROL_PLANE_UPSTREAM_BUDGET_MS } from '@/lib/bounded-service-fetch';
 import { createCloudAgentNextClient } from '@/lib/cloud-agent-next/cloud-agent-client';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 
 /**
- * The Cloud Agent Session DO keeps the transcript the customer actually sees:
- * the live runtime writes it there, and a v1 session hydrates it from Session
- * Ingest on first read. Session Ingest and Session Sync are mirrors, and an old
- * session can be missing from both while its DO history is intact. Admin traces
- * read the DO as a fallback so they never claim a session is empty when the
- * Cloud Agent UI shows messages.
+ * `workspace_` Cloud Agent sessions serve the web transcript from the Session
+ * DO. Admin traces read it when the Session Sync and Session Ingest mirrors
+ * have no messages or fail, so a mirror gap is not shown as an empty session.
  *
  * Only `workspace_` ids reach the page procedure; legacy `agent_` ids keep using
  * the ingest path. Reads use preview tool bodies and are page-capped; a longer
@@ -65,7 +63,11 @@ export async function fetchCloudAgentSessionHistory(input: {
   let omittedItemCount = 0;
   let cursor: string | undefined;
   let complete = false;
+  const deadlineAt = Date.now() + CONTROL_PLANE_UPSTREAM_BUDGET_MS;
   for (let pageIndex = 0; pageIndex < HISTORY_MAX_PAGES; pageIndex += 1) {
+    if (Date.now() >= deadlineAt) {
+      throw new Error('Cloud Agent session history exceeded the admin read budget');
+    }
     const wirePage = await client.getSessionMessagesPage(
       {
         sessionId,
@@ -76,7 +78,10 @@ export async function fetchCloudAgentSessionHistory(input: {
       },
       input.organizationId ?? undefined
     );
-    if (wirePage === null) return null;
+    if (wirePage === null) {
+      if (pageIndex === 0) return null;
+      throw new Error('Cloud Agent session history disappeared mid-read');
+    }
     let page: CloudSessionSnapshotPage;
     try {
       const parsed = cloudSessionMessagesPageSchema.safeParse(wirePage);

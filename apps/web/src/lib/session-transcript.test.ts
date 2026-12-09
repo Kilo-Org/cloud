@@ -90,7 +90,8 @@ it('reconstructs ordered sync-only messages and reports incomplete messages', as
       },
     ],
   });
-  expect(v2SnapshotToLogEntries(transcript ?? { messages: [] }).at(-1)).toMatchObject({
+  if (!transcript || transcript.source !== 'sync') throw new Error('Expected a sync transcript');
+  expect(v2SnapshotToLogEntries(transcript).at(-1)).toMatchObject({
     eventType: 'status',
     message: 'Transcript incomplete: 1 message has missing content.',
   });
@@ -285,13 +286,18 @@ it('reads paged ingest history newest page last, keeping row order', async () =>
     messages: [pageMessage('msg_older'), pageMessage('msg_newer_a'), pageMessage('msg_newer_b')],
     omittedItemCount: 3,
   });
-  expect(fetchSessionMessagesPage).toHaveBeenNthCalledWith(1, session.sessionId, session.userId, {
-    limit: 100,
-  });
-  expect(fetchSessionMessagesPage).toHaveBeenNthCalledWith(2, session.sessionId, session.userId, {
-    limit: 100,
-    before: 'older',
-  });
+  expect(fetchSessionMessagesPage).toHaveBeenNthCalledWith(
+    1,
+    session.sessionId,
+    session.userId,
+    expect.objectContaining({ limit: 100, budgetMs: expect.any(Number) })
+  );
+  expect(fetchSessionMessagesPage).toHaveBeenNthCalledWith(
+    2,
+    session.sessionId,
+    session.userId,
+    expect.objectContaining({ limit: 100, budgetMs: expect.any(Number), before: 'older' })
+  );
 });
 
 it('returns null when paged ingest history has no session', async () => {
@@ -309,5 +315,60 @@ it('rejects a typed paged ingest history failure', async () => {
   } as never);
   await expect(fetchSessionIngestHistory(session.sessionId, session.userId)).rejects.toThrow(
     'Session Ingest history read failed: invalid_data'
+  );
+});
+
+it('reports a missing mirror separately from a deleted session', async () => {
+  fetchMock
+    .mockResolvedValueOnce(
+      Response.json({
+        version: 1,
+        sessionID: session.sessionId,
+        revision,
+        position,
+        deleted: false,
+      })
+    )
+    .mockResolvedValueOnce(
+      Response.json({
+        version: 1,
+        sessionID: session.sessionId,
+        revision,
+        position,
+        next: null,
+        entities: [],
+      })
+    );
+
+  await expect(fetchSessionTranscript(session)).resolves.toEqual({ source: 'missing' });
+  expect(fetchSessionSnapshot).not.toHaveBeenCalled();
+});
+
+it('reports an unknown ingest session as missing, not deleted', async () => {
+  jest.mocked(fetchSessionSnapshot).mockResolvedValue(null);
+
+  await expect(fetchSessionTranscript({ ...session, version: 0 })).resolves.toEqual({
+    source: 'missing',
+  });
+});
+
+it('rejects when a paged ingest read loses the session mid-pagination', async () => {
+  jest
+    .mocked(fetchSessionMessagesPage)
+    .mockResolvedValueOnce({
+      kiloSessionId: session.sessionId,
+      history: {
+        messages: [{ info: { id: 'msg_newer' }, parts: [] }],
+        nextCursor: 'older',
+        omittedItemCount: 0,
+      },
+    } as never)
+    .mockResolvedValueOnce({
+      kiloSessionId: session.sessionId,
+      history: null,
+    } as never);
+
+  await expect(fetchSessionIngestHistory(session.sessionId, session.userId)).rejects.toThrow(
+    'Session Ingest history disappeared mid-read'
   );
 });

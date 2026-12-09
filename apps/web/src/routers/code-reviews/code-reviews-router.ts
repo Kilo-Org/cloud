@@ -885,7 +885,7 @@ export const codeReviewRouter = createTRPCRouter({
           }
 
           const snapshot = await fetchSessionTranscript(session);
-          if (!snapshot) {
+          if (!snapshot || snapshot.source === 'missing') {
             return successResult({ entries: [] });
           }
 

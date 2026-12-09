@@ -136,3 +136,18 @@ it('rejects when the worker page is unreadable', async () => {
     })
   ).rejects.toThrow('Unreadable Cloud Agent session history page');
 });
+
+it('rejects when the session disappears mid-read', async () => {
+  mockGetSessionMessagesPage
+    .mockResolvedValueOnce(page([message('msg_newer')], 'older-cursor'))
+    .mockResolvedValueOnce(null);
+
+  await expect(
+    fetchCloudAgentSessionHistory({
+      ownerUserId: 'owner-1',
+      organizationId: null,
+      cloudAgentSessionId,
+      kiloSessionId: sessionId,
+    })
+  ).rejects.toThrow('Cloud Agent session history disappeared mid-read');
+});

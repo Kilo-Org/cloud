@@ -298,9 +298,9 @@ describe('lazy import failures', () => {
       createExecutionContext()
     );
     const observedAt = new Date(Date.now() - 5_000).toISOString();
-    expect(
-      await resolve(input, { providerClientId: 'client-fixture', observedAt })
-    ).toEqual({ outcome: 'missing' });
+    expect(await resolve(input, { providerClientId: 'client-fixture', observedAt })).toEqual({
+      outcome: 'missing',
+    });
     expect(fetches).toEqual([
       expect.objectContaining({
         capabilities: 'mailbox_unverified',

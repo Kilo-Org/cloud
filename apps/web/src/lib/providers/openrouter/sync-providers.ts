@@ -511,6 +511,10 @@ export async function applySnapshotChangesAndAudit(params: {
     captureException(err, { tags: { component: 'sync-providers-auto-audit' } });
   }
 
+  const reconcileDeadline = Math.min(
+    Date.now() + MODEL_ALLOW_LIST_RECONCILE_BUDGET_MS,
+    modelAllowListReconcile?.deadline ?? Number.POSITIVE_INFINITY
+  );
   try {
     const catalogModelIds = getCatalogModelIds(providers);
     const previousCatalogModelIds = previousSnapshot
@@ -522,10 +526,7 @@ export async function applySnapshotChangesAndAudit(params: {
       newModelIds: new Set(
         [...catalogModelIds].filter(modelId => !previousCatalogModelIds.has(modelId))
       ),
-      deadline: Math.min(
-        Date.now() + MODEL_ALLOW_LIST_RECONCILE_BUDGET_MS,
-        modelAllowListReconcile?.deadline ?? Number.POSITIVE_INFINITY
-      ),
+      deadline: reconcileDeadline,
       batchSize: modelAllowListReconcile?.batchSize,
     });
     if (result.status !== 'complete') {
@@ -538,8 +539,9 @@ export async function applySnapshotChangesAndAudit(params: {
     captureException(err, { tags: { component: 'sync-providers-model-allow-list' } });
   }
 
+  // Shares the reconcile's deadline, so a cycle that is already late leaves it to the next one.
   try {
-    await stripObsoleteOrganizationSettings();
+    if (Date.now() < reconcileDeadline) await stripObsoleteOrganizationSettings();
   } catch (err) {
     console.error('[sync-providers] obsolete organization settings cleanup failed', err);
     captureException(err, { tags: { component: 'sync-providers-obsolete-settings' } });

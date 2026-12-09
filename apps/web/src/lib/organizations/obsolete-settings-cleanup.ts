@@ -36,8 +36,8 @@ export async function stripObsoleteOrganizationSettings(
 
 async function stripBatch(keys: SQL, batchSize: number): Promise<number> {
   return db.transaction(async tx => {
-    await tx.execute(sql.raw(`SET LOCAL lock_timeout = '5s'`));
-    await tx.execute(sql.raw(`SET LOCAL statement_timeout = '30s'`));
+    await tx.execute(sql.raw(`SET LOCAL lock_timeout = '2s'`));
+    await tx.execute(sql.raw(`SET LOCAL statement_timeout = '10s'`));
     const { rows } = await tx.execute<{ id: string }>(sql`
       WITH targets AS (
         SELECT ${organizations.id} AS id

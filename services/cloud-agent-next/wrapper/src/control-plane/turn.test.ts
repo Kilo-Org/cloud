@@ -6463,9 +6463,7 @@ describe('turn manager variant recovery', () => {
     await settle();
     h.manager.observeKiloEvent(completedKiloTurn());
     await settle();
-    expect(outcomeFrames(h.frames)).toMatchObject([
-      { status: 'completed', lastMessageId: 'm2' },
-    ]);
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed', lastMessageId: 'm2' }]);
   });
 
   it('clears a rejected variant through the session DO and keeps the failure', async () => {

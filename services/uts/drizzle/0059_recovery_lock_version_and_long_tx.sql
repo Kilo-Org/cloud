@@ -368,10 +368,10 @@ $$;
 UPDATE uts.revocations
    SET revoked_before = CASE
          WHEN revoked_before IS NULL THEN NULL
-         WHEN NOT isfinite(revoked_before) OR revoked_before < '1970-01-01T00:00:00.001Z'::timestamptz
-           THEN '1970-01-01T00:00:01Z'::timestamptz
-         WHEN revoked_before > '9999-12-31T23:59:58Z'::timestamptz
-           THEN '9999-12-31T23:59:58Z'::timestamptz
+         WHEN NOT isfinite(revoked_before)
+           OR revoked_before < '1970-01-01T00:00:00.001Z'::timestamptz
+           OR revoked_before > '9999-12-31T23:59:58Z'::timestamptz
+           THEN now()
          ELSE revoked_before
        END,
        feed_expires_at = CASE
@@ -387,23 +387,23 @@ UPDATE uts.revocations
              revoked_before IS NOT NULL
              AND (
                CASE
-                 WHEN NOT isfinite(revoked_before) OR revoked_before < '1970-01-01T00:00:00.001Z'::timestamptz
-                   THEN '1970-01-01T00:00:01Z'::timestamptz
-                 WHEN revoked_before > '9999-12-31T23:59:58Z'::timestamptz
-                   THEN '9999-12-31T23:59:58Z'::timestamptz
+                 WHEN NOT isfinite(revoked_before)
+                   OR revoked_before < '1970-01-01T00:00:00.001Z'::timestamptz
+                   OR revoked_before > '9999-12-31T23:59:58Z'::timestamptz
+                   THEN now()
                  ELSE revoked_before
                END
              ) >= feed_expires_at
            )
          THEN greatest(
            revoked_at + interval '10 minutes',
-           now() + interval '10 minutes',
+           now() + interval '70 minutes',
            CASE
              WHEN revoked_before IS NULL THEN now()
-             WHEN NOT isfinite(revoked_before) OR revoked_before < '1970-01-01T00:00:00.001Z'::timestamptz
-               THEN '1970-01-01T00:00:02Z'::timestamptz
-             WHEN revoked_before > '9999-12-31T23:59:58Z'::timestamptz
-               THEN '9999-12-31T23:59:59Z'::timestamptz
+             WHEN NOT isfinite(revoked_before)
+               OR revoked_before < '1970-01-01T00:00:00.001Z'::timestamptz
+               OR revoked_before > '9999-12-31T23:59:58Z'::timestamptz
+               THEN now() + interval '70 minutes'
              ELSE revoked_before + interval '1 second'
            END
          )

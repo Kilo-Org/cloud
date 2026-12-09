@@ -273,4 +273,52 @@ describe('managed personal delete settlement', () => {
     ).rows;
     expect(record?.status).toBe('completed');
   });
+
+  it('keeps a refused hosted-delete record admitted until the sweep settles it', async () => {
+    const deletedSessionId = 'ses_sweep_retry_fixture';
+    const deletedCloudId = 'workspace_66666666-6666-4666-8666-666666666666';
+    const operationKey = `delete_hosted:${deletedSessionId}`;
+    await client.db.execute(sql`
+      INSERT INTO operation_ledgers (
+        kilo_user_id, domain, intent, operation_key, resource_key, organization_id,
+        canonical_result, status, lease_expires_at
+      ) VALUES (
+        ${owner}, 'session', 'delete_hosted_session', ${operationKey}, ${deletedCloudId}, NULL,
+        ${JSON.stringify({
+          hostedBindings: [
+            {
+              kiloSessionId: deletedSessionId,
+              organizationId: null,
+              cloudAgentSessionId: deletedCloudId,
+            },
+          ],
+        })}::jsonb,
+        'admitted', now() - interval '1 minute'
+      )
+    `);
+    vi.mocked(tombstoneSessionSyncSession).mockResolvedValueOnce('failed');
+    await replayHostedDeletes(boundEnv(), Date.now() + 1_000);
+
+    const [refused] = (
+      await client.db.execute<{ status: string }>(sql`
+        SELECT status FROM operation_ledgers WHERE operation_key = ${operationKey}
+      `)
+    ).rows;
+    expect(refused?.status).toBe('reconcile_pending');
+
+    // A later sweep with a healthy dependency finishes the recorded binding.
+    await client.db.execute(sql`
+      UPDATE operation_ledgers SET lease_expires_at = now() - interval '1 minute'
+      WHERE operation_key = ${operationKey}
+    `);
+    vi.mocked(tombstoneSessionSyncSession).mockResolvedValueOnce('deleted');
+    await replayHostedDeletes(boundEnv(), Date.now() + 1_000);
+
+    const [settled] = (
+      await client.db.execute<{ status: string }>(sql`
+        SELECT status FROM operation_ledgers WHERE operation_key = ${operationKey}
+      `)
+    ).rows;
+    expect(settled?.status).toBe('completed');
+  });
 });

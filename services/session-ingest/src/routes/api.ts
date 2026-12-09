@@ -104,7 +104,6 @@ import {
   removeDeletedSessionsFromManifests,
 } from '../services/worktree-session-manifest';
 import {
-  loadHostedDeleteRecord,
   recordHostedDeleteBindings,
   tombstoneHostedDeleteRecord,
 } from '../services/hosted-delete-ledger';
@@ -1270,36 +1269,12 @@ api.delete('/session/:sessionId', async c => {
     throw error;
   }
   if (!deleted) {
-    // An authenticated retry with no row replays the committed hosted-delete record, so the
-    // tombstone finishes even after PostgreSQL and the local cleanup are gone.
-    const hostedRecord = await loadHostedDeleteRecord(db, {
-      kiloUserId,
-      sessionId: parsed.data,
-    });
-    if (hostedRecord !== undefined) {
-      const outcome = await tombstoneHostedDeleteRecord(db, c.env, getOptionalExecutionContext(c), {
-        kiloUserId,
-        sessionId: parsed.data,
-      });
-      return outcome === 'pending'
-        ? c.json({ success: true, cleanupPending: true }, 200)
-        : c.json({ success: true }, 200);
-    }
+    // The scheduled hosted-delete sweep is the only retry owner for a committed generic delete;
+    // the HTTP retry keeps its base not-found / retirement-resume behavior.
     return (
       (await resumePersonalSessionEraseIfRetired(c, kiloUserId, parsed.data, enterStage)) ??
       c.json({ success: false, error: 'session_not_found' }, 404)
     );
-  }
-  let hostedCleanupPending = false;
-  if (deleted.hosted) {
-    enterStage('session_sync_tombstone');
-    hostedCleanupPending =
-      (await tombstoneHostedDeleteRecord(
-        getWorkerDb(c.env.HYPERDRIVE.connectionString),
-        c.env,
-        getOptionalExecutionContext(c),
-        { kiloUserId, sessionId: parsed.data }
-      )) === 'pending';
   }
   enterStage('durable_object_cleanup');
   const confirmation = await confirmDeletedSessionState(c, kiloUserId, deleted.orderedSessionIds);
@@ -1310,6 +1285,28 @@ api.delete('/session/:sessionId', async c => {
     deleted.deletedRows,
     confirmation.evictionIncomplete
   );
+  // Local cleanup and notifications describe the committed PostgreSQL delete and run first. The
+  // hosted tombstone follows; an exception is pending work for the scheduled sweep, not a failure
+  // that hides the completed cleanup.
+  let hostedCleanupPending = false;
+  if (deleted.hosted) {
+    enterStage('session_sync_tombstone');
+    try {
+      hostedCleanupPending =
+        (await tombstoneHostedDeleteRecord(
+          getWorkerDb(c.env.HYPERDRIVE.connectionString),
+          c.env,
+          getOptionalExecutionContext(c),
+          { kiloUserId, sessionId: parsed.data }
+        )) === 'pending';
+    } catch (error) {
+      console.error('Hosted delete tombstone pending', {
+        sessionId: parsed.data,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      hostedCleanupPending = true;
+    }
+  }
   return !confirmation.confirmed || hostedCleanupPending
     ? c.json({ success: true, cleanupPending: true }, 200)
     : c.json({ success: true }, 200);

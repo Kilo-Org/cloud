@@ -1916,15 +1916,6 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
       throw error;
     }
 
-    // Session Sync owns the session transcript. The committed delete recorded the exact binding
-    // and its tenant in PostgreSQL, so the tombstone replays even on a retry with no rows and no
-    // caller-supplied organization. A refusal does not hold back the notifications or the local
-    // cleanup below; the durable record and the scheduled sweep finish it.
-    const hostedCleanup = await tombstoneHostedDeleteRecord(db, this.env, this.ctx, {
-      kiloUserId: parsed.kiloUserId,
-      sessionId: parsed.sessionId,
-    });
-
     if (outcome.deleted) {
       const deletedAt = new Date().toISOString();
       for (const row of outcome.rows) {
@@ -1967,9 +1958,24 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
       }
     }
 
-    // The rows, notifications and local cleanup are complete; only the hosted copy is pending and
-    // replayable from its durable record.
-    if (hostedCleanup === 'pending') throw new Error('session_sync_tombstone_pending');
+    // The rows, notifications and local cleanup are complete. The committed delete recorded the
+    // exact binding and tenant, so the hosted tombstone replays from that record even after a
+    // retry with no rows; an exception is pending work for the scheduled sweep.
+    let hostedCleanupPending = false;
+    try {
+      hostedCleanupPending =
+        (await tombstoneHostedDeleteRecord(db, this.env, this.ctx, {
+          kiloUserId: parsed.kiloUserId,
+          sessionId: parsed.sessionId,
+        })) === 'pending';
+    } catch (error) {
+      console.error('Hosted delete tombstone pending', {
+        sessionId: parsed.sessionId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      hostedCleanupPending = true;
+    }
+    if (hostedCleanupPending) throw new Error('session_sync_tombstone_pending');
 
     return {
       success: true,

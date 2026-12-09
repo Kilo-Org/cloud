@@ -1260,6 +1260,35 @@ export class SessionSyncDO extends DurableObject<Env> {
     journal?: { cloudAgentSessionId: string }
   ): Promise<Result<erase.Tombstone>> {
     const erased = await this.serial(async () => {
+      // Arm the recovery before the tombstone commits. An early alarm with no tombstone to clean
+      // is a no-op, while a crash after the commit must still find the alarm. Authority is checked
+      // first so a refused caller never arms work.
+      const precheck = this.tx(() => {
+        const meta = session.load(this.db);
+        if (meta === undefined) return { live: false };
+        session.visible(this.db, principal, sessionID);
+        if (journal !== undefined) {
+          if (session.isHosted(meta)) {
+            session.requireHosted(meta);
+            hosted.requireJournalBinding(meta, journal.cloudAgentSessionId);
+          } else {
+            session.requireLocal(meta);
+            if (
+              meta.cloud_agent_session_id !== null &&
+              meta.cloud_agent_session_id !== journal.cloudAgentSessionId
+            ) {
+              session.raise(
+                'source_conflict',
+                'The authorized deletion does not match this session'
+              );
+            }
+          }
+        } else if (kind === 'local') session.requireLocal(meta);
+        else session.requireHosted(meta);
+        return { live: meta.deleted_at === null };
+      });
+      if (!precheck.ok) return precheck;
+      if (precheck.value.live) await this.armDeletionRecovery();
       // Every call, including a replay after the tombstone, must prove the same authority; only
       // the recovery alarm depends on a new tombstone. A refused replay never reaches cleanup.
       // The binding and the tombstone share one transaction, so a native row can never be bound
@@ -1267,10 +1296,8 @@ export class SessionSyncDO extends DurableObject<Env> {
       const authorized = this.tx(() => {
         const meta = session.load(this.db);
         let resolvedKind = kind;
-        let live = false;
         if (meta !== undefined) {
           session.visible(this.db, principal, sessionID);
-          live = meta.deleted_at === null;
           if (journal !== undefined) {
             // An authorized PostgreSQL deletion may name a native row. A hosted row must match
             // its committed binding; an unbound native row binds this exact id first.
@@ -1286,14 +1313,9 @@ export class SessionSyncDO extends DurableObject<Env> {
           } else if (kind === 'local') session.requireLocal(meta);
           else session.requireHosted(meta);
         }
-        return {
-          tombstone: erase.tombstone(this.db, principal, sessionID, Date.now(), resolvedKind),
-          live,
-        };
+        return erase.tombstone(this.db, principal, sessionID, Date.now(), resolvedKind);
       });
-      if (!authorized.ok) return authorized;
-      if (authorized.value.live) await this.armDeletionRecovery();
-      return ok(authorized.value.tombstone);
+      return authorized;
     });
     if (erased.ok) this.notify(principal.userID, erased.value.notification);
     return erased;

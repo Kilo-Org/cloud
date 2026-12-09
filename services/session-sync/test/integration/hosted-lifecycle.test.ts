@@ -1135,6 +1135,44 @@ describe('hosted retention and deletion', () => {
     ).toMatchObject({ ok: false, error: { code: 'source_conflict' } });
   });
 
+  it('leaves the native transcript and binding unchanged when the alarm cannot be armed', async () => {
+    const principal = personal(`hosted-arm-failure-${crypto.randomUUID()}`);
+    const sessionID = newSessionID();
+    const stub = getSessionSyncDOStub(testEnv, { tenant: principal.tenant, sessionID });
+    await stub.register({
+      principal,
+      sessionID,
+      request: { version: 1, sourceID: crypto.randomUUID() },
+    });
+    await runInDurableObject(stub, instance => {
+      (instance as unknown as { armDeletionRecovery: () => Promise<void> }).armDeletionRecovery =
+        async () => {
+          throw new Error('alarm unavailable');
+        };
+    });
+
+    const rejected = await runInDurableObject(stub, async instance => {
+      try {
+        await instance.deleteHostedSession({
+          sessionID,
+          request: {
+            version: 1,
+            principal,
+            cleanup: { mode: 'authorized_journal', cloudAgentSessionId: 'cloud-arm-failure' },
+          },
+        });
+        return false;
+      } catch {
+        return true;
+      }
+    });
+    expect(rejected).toBe(true);
+
+    const row = await meta(stub);
+    expect(row?.deleted_at).toBeNull();
+    expect(row?.cloud_agent_session_id).toBeNull();
+  });
+
   it('fences an unbound native row so a delayed adoption fails closed', async () => {
     const principal = personal(`hosted-native-fence-${crypto.randomUUID()}`);
     const sessionID = newSessionID();

@@ -742,7 +742,7 @@ const SCRIPT = `'use strict';
     // entry the eight boxes can hold exactly is imported; anything else keeps the plain field,
     // so no character the user typed is lost and the focus stays where it was.
     if (existing.trim() !== '') {
-      const importable = /^[\s-]*([BCDFGHJKLMNPQRSTVWXZ][\s-]*){1,8}$/;
+      const importable = /^[\\s-]*([BCDFGHJKLMNPQRSTVWXZ][\\s-]*){1,8}$/;
       if (!importable.test(existing.toUpperCase())) return null;
     }
     // The plain field stays in the form as its hidden value, so the server receives the code. It

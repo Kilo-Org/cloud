@@ -505,7 +505,6 @@ async function main() {
   // An enlarged browser text size wraps the boxes to two rows of four, with no overflow and every
   // box wide enough for its character.
   await page.evaluate(`document.documentElement.style.fontSize = '32px'`);
-  const enlarged = await deviceLayout(page);
   const enlargedText = z
     .object({ fits: z.boolean(), rows: z.number(), overflow: z.boolean(), narrowest: z.number() })
     .parse(
@@ -565,15 +564,13 @@ async function main() {
   await page.locator('#user-code').focus();
   scriptHeld.resolve();
   await page.locator('#user-code-slots:not([hidden])').waitFor({ timeout: 20_000 });
-  const deferred = z
-    .object({ field: z.string(), boxes: z.string(), focused: z.string() })
-    .parse(
-      await page.evaluate(`(() => ({
+  const deferred = z.object({ field: z.string(), boxes: z.string(), focused: z.string() }).parse(
+    await page.evaluate(`(() => ({
         field: document.getElementById('user-code').value,
         boxes: [...document.querySelectorAll('.code-slot')].map(box => box.value).join(''),
         focused: document.activeElement.id,
       }))()`)
-    );
+  );
   check(
     deferred.field === 'BCDF' && deferred.boxes === 'BCDF' && deferred.focused === 'user-code-5',
     'a pre-script entry survives the deferred script'

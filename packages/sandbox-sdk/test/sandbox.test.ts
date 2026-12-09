@@ -1,0 +1,287 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createClient, SandboxError, sandboxScopes } from '../src/index.js';
+import {
+  chat,
+  chatPath,
+  fail,
+  lifecycle,
+  me,
+  mock,
+  output,
+  exitFrame,
+  sandbox,
+  sandboxId,
+  sandboxPath,
+  startFrame,
+  stream,
+} from './http.js';
+
+void test('409 file read wakes the sandbox, polls and replays within the same signal', async () => {
+  const steps = [
+    Response.json(sandbox),
+    fail(409, 'sandbox_not_running'),
+    Response.json({ ...sandbox, status: 'stopped' }),
+    Response.json(lifecycle, { status: 202 }),
+    Response.json({ ...sandbox, status: 'starting' }),
+    Response.json(sandbox),
+    new Response('file contents'),
+  ];
+  const { client, calls } = mock(() => steps.shift() ?? fail(400, 'unexpected'));
+  const box = await client.sandboxes.get(sandboxId);
+  assert.equal(await box.files.readText('tmp/sp ace+#.txt'), 'file contents');
+  assert.deepEqual(
+    calls.slice(1).map(call => `${call.method} ${call.url.pathname}`),
+    [
+      `GET ${sandboxPath}/files`,
+      `GET ${sandboxPath}`,
+      `POST ${sandboxPath}/start`,
+      `GET ${sandboxPath}`,
+      `GET ${sandboxPath}`,
+      `GET ${sandboxPath}/files`,
+    ]
+  );
+  assert.ok(calls.slice(1).every(call => call.signal === calls[1]?.signal));
+  assert.equal(calls.at(-1)?.url.searchParams.get('path'), 'tmp/sp ace+#.txt');
+  assert.equal(box.info.status, 'running');
+});
+
+void test('503 startup replays buffered streamed file uploads and never sends another start', async () => {
+  const steps = [
+    Response.json(sandbox),
+    fail(503, 'sandbox_starting', { dispatched: false }),
+    Response.json({ ...sandbox, status: 'starting' }),
+    Response.json(sandbox),
+    Response.json({ path: 'file.txt', bytes: 5 }),
+  ];
+  const { client, calls } = mock(() => steps.shift() ?? fail(400, 'unexpected'));
+  const box = await client.sandboxes.get(sandboxId);
+  const content = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('he'));
+      controller.enqueue(new TextEncoder().encode('llo'));
+      controller.close();
+    },
+  });
+  assert.deepEqual(
+    await box.files.write('file.txt', content, { fileMode: 'append', mode: '0600' }),
+    {
+      path: 'file.txt',
+      bytes: 5,
+    }
+  );
+  assert.deepEqual(
+    calls.slice(1).map(call => call.method),
+    ['PUT', 'GET', 'GET', 'PUT']
+  );
+  const puts = calls.filter(call => call.method === 'PUT');
+  assert.deepEqual(
+    puts.map(call => call.body),
+    ['hello', 'hello']
+  );
+  assert.deepEqual(
+    puts.map(call => call.url.searchParams.get('fileMode')),
+    ['append', 'append']
+  );
+  assert.ok(puts.every(call => call.headers.get('content-type') === 'application/octet-stream'));
+});
+
+void test('an unknown outcome for an append, signal or interaction reply never repeats the mutation', async () => {
+  const { client, calls } = mock(call => {
+    if (call.url.pathname === sandboxPath) return Response.json(sandbox);
+    if (call.url.pathname === chatPath) return Response.json(chat);
+    throw new TypeError('Connection closed');
+  });
+  const box = await client.sandboxes.get(sandboxId);
+  const session = await client.chats.get('chat-1');
+  for (const action of [
+    () => box.files.write('file.txt', 'hello', { fileMode: 'append' }),
+    () => box.processes.signal('process-1'),
+    () => session.interactions.reply('question-1', { answers: [['yes']] }),
+  ]) {
+    await assert.rejects(action, { code: 'network_error', retryable: true });
+  }
+  assert.deepEqual(
+    calls.filter(call => call.method !== 'GET').map(call => call.method),
+    ['PUT', 'POST', 'POST']
+  );
+});
+
+void test('startup never treats a mutation dispatched by the server as replayable', async () => {
+  const { client, calls } = mock(call =>
+    call.method === 'GET'
+      ? Response.json(sandbox)
+      : fail(503, 'sandbox_starting', { dispatched: true })
+  );
+  const box = await client.sandboxes.get(sandboxId);
+  await assert.rejects(box.files.write('file.txt', 'hello'), { code: 'sandbox_starting' });
+  assert.equal(calls.length, 2);
+});
+
+void test('the same deadline aborts an in-flight readiness read and prevents a replay', async () => {
+  const observed: AbortSignal[] = [];
+  let reads = 0;
+  const { client, calls } = mock(call => {
+    if (call.signal) observed.push(call.signal);
+    if (call.method === 'PUT') return fail(409, 'sandbox_not_running');
+    if (++reads === 1) return Response.json(sandbox);
+    return new Promise<Response>(() => undefined);
+  });
+  const box = await client.sandboxes.get(sandboxId);
+  await assert.rejects(box.files.write('file.txt', 'hello', { timeoutMs: 100 }), {
+    code: 'deadline_exceeded',
+  });
+  assert.equal(calls.length, 3);
+  assert.equal(observed[1], observed[2]);
+  assert.equal(observed[2]?.aborted, true);
+});
+
+void test('caller abort interrupts readiness and preserves its reason', async () => {
+  const cancel = new AbortController();
+  const reason = new Error('Caller stopped');
+  let reads = 0;
+  const { client, calls } = mock(call => {
+    if (call.method === 'PUT') return fail(409, 'sandbox_not_running');
+    if (++reads === 1) return Response.json(sandbox);
+    cancel.abort(reason);
+    return new Promise<Response>(() => undefined);
+  });
+  const box = await client.sandboxes.get(sandboxId);
+  await assert.rejects(
+    box.files.write('file.txt', 'data', { signal: cancel.signal }),
+    error => error === reason
+  );
+  assert.equal(calls.length, 3);
+  assert.equal(calls[2]?.signal?.reason, reason);
+});
+
+void test('an abort can bound a hanging resolver before any HTTP request', async () => {
+  const client = createClient({ token: () => new Promise<string>(() => undefined) });
+  await assert.rejects(client.me({ timeoutMs: 10 }), { code: 'deadline_exceeded' });
+});
+
+void test('a permanent workspace failure stops readiness polling', async () => {
+  const { client, calls } = mock(() => Response.json({ ...sandbox, status: 'failed' }));
+  const box = await client.sandboxes.get(sandboxId);
+  await assert.rejects(box.waitReady(), {
+    code: 'sandbox_not_ready',
+    details: { status: 'failed', deletionState: 'active' },
+  });
+  assert.equal(calls.length, 2);
+});
+
+void test('unified errors preserve the public error envelope and handle a proxy error', async () => {
+  const stub = [
+    fail(409, 'file_exists', { field: 'path' }, false),
+    new Response('Invalid proxy response', { status: 403 }),
+  ];
+  const { client, calls } = mock(() => stub.shift() ?? fail(400, 'unexpected'));
+  await assert.rejects(client.sandboxes.options(), error => {
+    assert.ok(error instanceof SandboxError);
+    assert.deepEqual(
+      [error.kind, error.code, error.status, error.retryable, error.details],
+      ['Conflict', 'file_exists', 409, false, { field: 'path' }]
+    );
+    return true;
+  });
+  await assert.rejects(client.me(), {
+    kind: 'Forbidden',
+    code: 'http_error',
+    status: 403,
+    retryable: false,
+  });
+  assert.equal(calls.length, 2);
+});
+
+void test('a data endpoint returning 202 is a protocol error', async () => {
+  const { client } = mock(call =>
+    call.url.pathname === sandboxPath
+      ? Response.json(sandbox)
+      : Response.json(lifecycle, { status: 202 })
+  );
+  const box = await client.sandboxes.get(sandboxId);
+  await assert.rejects(box.files.readText('file.txt'), {
+    kind: 'ProtocolError',
+    code: 'invalid_response',
+  });
+});
+
+void test('one use credential can create, read and write files, exec, chat, and delete', async () => {
+  const responses = [
+    Response.json(sandbox, { status: 201 }),
+    Response.json({ path: 'file.txt', bytes: 3 }),
+    new Response('abc'),
+    stream([startFrame, output(0, 'ok'), exitFrame]),
+    Response.json({ chat, initialTurn: { messageId: 'message-1' } }, { status: 201 }),
+    Response.json(lifecycle, { status: 202 }),
+  ];
+  const { client, calls } = mock(() => responses.shift() ?? fail(400, 'unexpected'));
+  const box = await client.sandboxes.create();
+  await box.files.write('file.txt', 'abc');
+  assert.equal(await box.files.readText('file.txt'), 'abc');
+  assert.equal((await box.exec(['cat', 'file.txt'])).stdout, 'ok');
+  const created = await box.chats.create({ prompt: 'Hello', model: 'test/model' });
+  assert.equal(created.chat.info.id, 'chat-1');
+  assert.equal(created.initialTurn?.messageId, 'message-1');
+  await box.delete();
+  assert.ok(calls.every(call => call.headers.get('authorization') === 'Bearer fixture-use'));
+  assert.equal(responses.length, 0);
+});
+
+void test('scope resolver selects read, use and config and adds organization on all routes', async () => {
+  const { client, calls } = mock(
+    call => {
+      if (call.url.pathname === '/v1/me')
+        return Response.json({ ...me, scope: sandboxScopes.read });
+      if (call.url.pathname === sandboxPath) return Response.json(sandbox);
+      if (call.url.pathname.endsWith('/files')) return new Response('file contents');
+      if (call.url.pathname === '/v1/profiles')
+        return Response.json({ id: 'profile-1', name: 'Test profile' });
+      return fail(400, 'unexpected', undefined, false);
+    },
+    { organizationId: 'org-1', token: scope => Promise.resolve(`fixture-${scope}`) }
+  );
+  await client.me();
+  const box = await client.sandboxes.get(sandboxId);
+  await box.files.readText('file.txt');
+  await client.profiles.create({ name: 'Test profile' });
+  assert.deepEqual(
+    calls.map(call => call.headers.get('authorization')),
+    [sandboxScopes.read, sandboxScopes.read, sandboxScopes.use, sandboxScopes.config].map(
+      scope => `Bearer fixture-${scope}`
+    )
+  );
+  assert.ok(calls.every(call => call.headers.get('x-kilocode-organizationid') === 'org-1'));
+});
+
+void test('resolver can prefer a config credential on endpoints shared by multiple scopes', async () => {
+  const { client, calls } = mock(() => Response.json({ items: [] }), {
+    scope: sandboxScopes.config,
+    token: scope => scope,
+  });
+  await client.environments.list();
+  await client.sandboxes.list();
+  assert.deepEqual(
+    calls.map(call => call.headers.get('authorization')),
+    [sandboxScopes.config, sandboxScopes.read].map(scope => `Bearer ${scope}`)
+  );
+});
+
+void test('default API origin is public and an environment override can include /v1', async () => {
+  const old = process.env.KILO_SANDBOX_URL;
+  const urls: string[] = [];
+  try {
+    delete process.env.KILO_SANDBOX_URL;
+    const fetch: typeof globalThis.fetch = input => {
+      urls.push(input instanceof Request ? input.url : input.toString());
+      return Promise.resolve(Response.json(me));
+    };
+    await createClient({ token: 'fixture', fetch }).me();
+    process.env.KILO_SANDBOX_URL = 'http://127.0.0.1:1234/v1';
+    await createClient({ token: 'fixture', fetch }).me();
+  } finally {
+    if (old === undefined) delete process.env.KILO_SANDBOX_URL;
+    else process.env.KILO_SANDBOX_URL = old;
+  }
+  assert.deepEqual(urls, ['https://api.kilo.ai/v1/me', 'http://127.0.0.1:1234/v1/me']);
+});

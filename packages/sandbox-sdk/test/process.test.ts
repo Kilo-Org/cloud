@@ -1,0 +1,166 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  chunk,
+  exitFrame,
+  fail,
+  mock,
+  output,
+  processInfo,
+  processPath,
+  sandbox,
+  sandboxId,
+  sandboxPath,
+  startFrame,
+  stream,
+} from './http.js';
+
+void test('exec streams UTF-8 output and resumes from the first missing sequence without duplicates', async () => {
+  const first = { ...output(0, ''), data: Buffer.from([0xe2, 0x82]).toString('base64') };
+  const last = { ...output(1, ''), data: Buffer.from([0xac]).toString('base64') };
+  const steps = [
+    Response.json(sandbox),
+    stream([startFrame, first], true),
+    stream([{ type: 'heartbeat' }, first, last, output(2, 'error', 'stderr'), exitFrame]),
+  ];
+  const { client, calls } = mock(() => steps.shift() ?? fail(400, 'unexpected'));
+  const box = await client.sandboxes.get(sandboxId);
+  const outputSeen: string[][] = [];
+  const result = await box.exec(['printf', '%s', 'example'], {
+    onOutput: (target, text) => {
+      outputSeen.push([target, text]);
+    },
+    pollIntervalMs: 1,
+  });
+  assert.deepEqual(outputSeen, [
+    ['stdout', '€'],
+    ['stderr', 'error'],
+  ]);
+  assert.deepEqual(result, {
+    pid: 'process-1',
+    exitCode: 7,
+    signal: null,
+    timedOut: false,
+    stdout: '€',
+    stderr: 'error',
+    truncated: false,
+    outputGaps: [],
+  });
+  assert.equal(calls[1]?.url.pathname, `${sandboxPath}/exec`);
+  assert.ok(calls[1]?.headers.get('idempotency-key'));
+  assert.equal(calls[1]?.headers.get('accept'), 'application/x-ndjson');
+  assert.equal(calls[2]?.url.pathname, `${processPath}/output`);
+  assert.equal(calls[2]?.url.searchParams.get('from'), '1');
+  assert.equal(calls[1]?.signal, calls[2]?.signal);
+});
+
+void test('an HTTP 200 without exit recovers via JSON output and confirmed terminal process status', async () => {
+  const steps = [
+    Response.json(sandbox),
+    stream([startFrame, output(0, 'a')]),
+    Response.json({ chunks: [chunk(2, 'c')] }),
+    Response.json(processInfo),
+    Response.json({ chunks: [chunk(3, 'd')] }),
+    Response.json({ chunks: [] }),
+  ];
+  const { client, calls } = mock(() => steps.shift() ?? fail(400, 'unexpected'));
+  const box = await client.sandboxes.get(sandboxId);
+  const result = await box.exec(['test']);
+  assert.equal(result.exitCode, 7);
+  assert.equal(result.stdout, 'acd');
+  assert.equal(result.truncated, true);
+  assert.deepEqual(result.outputGaps, [{ fromSeq: 1, toSeq: 1, reason: 'missing_output' }]);
+  assert.deepEqual(
+    calls
+      .filter(call => call.url.pathname.endsWith('/output'))
+      .map(call => call.url.searchParams.get('from')),
+    ['1', '3', '4']
+  );
+});
+
+void test('repeated HTTP 200 output without an exit frame fails at the deadline', async () => {
+  const { client } = mock(call =>
+    call.url.pathname === sandboxPath ? Response.json(sandbox) : stream([startFrame])
+  );
+  const box = await client.sandboxes.get(sandboxId);
+  await assert.rejects(box.exec(['test'], { timeoutMs: 60, pollIntervalMs: 5 }), {
+    code: 'deadline_exceeded',
+  });
+});
+
+void test('exec retries admission with the same idempotency key when a 200 has no start frame', async () => {
+  const steps = [Response.json(sandbox), stream([]), stream([startFrame, exitFrame])];
+  const { client, calls } = mock(() => steps.shift() ?? fail(400, 'unexpected'));
+  const box = await client.sandboxes.get(sandboxId);
+  assert.equal((await box.exec(['test'], { pollIntervalMs: 1 })).exitCode, 7);
+  assert.equal(calls[1]?.headers.get('idempotency-key'), calls[2]?.headers.get('idempotency-key'));
+  assert.equal(calls[1]?.body, calls[2]?.body);
+});
+
+void test('an explicit null exit without a signal or timeout is an error', async () => {
+  const { client } = mock(call =>
+    call.url.pathname === sandboxPath
+      ? Response.json(sandbox)
+      : stream([startFrame, { type: 'exit', exitCode: null }])
+  );
+  const box = await client.sandboxes.get(sandboxId);
+  await assert.rejects(box.exec(['test']), { code: 'exec_result_missing' });
+});
+
+void test('exec keeps bounded output but delivers the entire stream to onOutput', async () => {
+  const text = 'a'.repeat(600 * 1024);
+  const { client } = mock(call =>
+    call.url.pathname === sandboxPath
+      ? Response.json(sandbox)
+      : stream([startFrame, output(0, text), output(1, text), exitFrame])
+  );
+  const box = await client.sandboxes.get(sandboxId);
+  let liveLength = 0;
+  const result = await box.exec(['test'], {
+    onOutput: (_target, data) => {
+      liveLength += data.length;
+    },
+  });
+  assert.equal(liveLength, text.length * 2);
+  assert.equal(result.stdout.length, 1024 * 1024);
+  assert.equal(result.truncated, true);
+});
+
+void test('process creation preserves a generated key across wake and an ambiguous network failure', async () => {
+  let posts = 0;
+  const { client, calls } = mock(call => {
+    if (call.method === 'GET') return Response.json(sandbox);
+    if (++posts === 1) return fail(503, 'sandbox_starting', { dispatched: false });
+    if (posts === 2) throw new TypeError('Connection closed');
+    return Response.json({ pid: 'process-1', status: 'running' }, { status: 201 });
+  });
+  const box = await client.sandboxes.get(sandboxId);
+  const process = await box.spawn(['test'], { detached: true });
+  assert.equal(process.pid, 'process-1');
+  const requests = calls.filter(call => call.method === 'POST');
+  const keys = requests.map(call => call.headers.get('idempotency-key'));
+  assert.equal(keys.length, 3);
+  assert.ok(keys[0]);
+  assert.equal(new Set(keys).size, 1);
+  assert.equal(new Set(requests.map(call => call.body)).size, 1);
+});
+
+void test('a process handle waits for exit, retrieves output, and can send a signal', async () => {
+  const steps = [
+    Response.json(sandbox),
+    Response.json({ pid: 'process-1', status: 'running' }, { status: 201 }),
+    Response.json({ ...processInfo, status: 'running', exitCode: null, endedAt: null }),
+    Response.json(processInfo),
+    Response.json({ chunks: [chunk(3, 'ok')] }),
+    Response.json({ delivered: true }),
+  ];
+  const { client, calls } = mock(() => steps.shift() ?? fail(400, 'unexpected'));
+  const box = await client.sandboxes.get(sandboxId);
+  const process = await box.spawn(['test'], { idempotencyKey: 'operation-1' });
+  assert.deepEqual(await process.wait({ pollIntervalMs: 1 }), processInfo);
+  assert.deepEqual(await process.output(3), { chunks: [chunk(3, 'ok')] });
+  assert.deepEqual(await process.kill('INT'), { delivered: true });
+  assert.equal(calls[1]?.headers.get('idempotency-key'), 'operation-1');
+  assert.equal(calls[4]?.url.searchParams.get('from'), '3');
+  assert.equal(calls[5]?.body, '{"signal":"INT"}');
+});

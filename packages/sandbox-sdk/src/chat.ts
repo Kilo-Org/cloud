@@ -1,0 +1,206 @@
+import { routes } from './endpoints.js';
+import { sandboxReadiness } from './readiness.js';
+import {
+  SandboxError,
+  invalidResponse,
+  pollInterval,
+  validateInput,
+  within,
+  operation,
+  type Operation,
+  type Transport,
+} from './transport.js';
+import {
+  input,
+  wire,
+  type ChatInfo,
+  type CreateChatInput,
+  type DigestQuery,
+  type EventsOptions,
+  type InteractionReply,
+  type MessageOptions,
+  type PageQuery,
+  type RequestOptions,
+  type WaitOptions,
+  type WriteOptions,
+} from './types.js';
+
+export function chatHandle(transport: Transport, initial: ChatInfo) {
+  const chatId = initial.id;
+  const params = { chatId };
+  let info = initial;
+
+  return {
+    id: chatId,
+    get info() {
+      return info;
+    },
+    async refresh(options: RequestOptions = {}) {
+      info = await within(options, op => transport.json(op, routes.chat, wire.chat, { params }));
+      return info;
+    },
+    send(text: string, options: MessageOptions & WriteOptions = {}) {
+      const json = validateInput(input.message, { ...options, prompt: text });
+      const idempotencyKey = options.idempotencyKey ?? globalThis.crypto.randomUUID();
+      const readiness = sandboxReadiness(transport, info.sandboxId);
+      return within(options, op =>
+        readiness.onReady(op, () =>
+          transport.json(op, routes.send, wire.sentTurn, {
+            params,
+            json,
+            idempotencyKey,
+            acceptsDeferred: true,
+          })
+        )
+      );
+    },
+    turn(messageId: string, options: RequestOptions = {}) {
+      return within(options, op =>
+        transport.json(op, routes.turn, wire.turn, {
+          params: { ...params, messageId },
+        })
+      );
+    },
+    waitTurn(messageId: string, options: WaitOptions = {}) {
+      return within(
+        options,
+        async op => {
+          const interval = pollInterval(options.pollIntervalMs);
+          for (;;) {
+            const turn = await transport.json(op, routes.turn, wire.turn, {
+              params: { ...params, messageId },
+            });
+            if (turn.status !== 'queued' && turn.status !== 'running') return turn;
+            await op.sleep(interval);
+          }
+        },
+        360_000
+      );
+    },
+    digest(messageId: string, options: RequestOptions & DigestQuery = {}) {
+      return within(options, op =>
+        transport.json(op, routes.digest, wire.digest, {
+          params: { ...params, messageId },
+          query: { max: options.max },
+        })
+      );
+    },
+    tool(ref: string, options: RequestOptions = {}) {
+      return within(options, op =>
+        transport.json(op, routes.tool, wire.tool, { params: { ...params, ref } })
+      );
+    },
+    async *events(options: EventsOptions = {}) {
+      const op = operation(options, 360_000);
+      let cursor = options.cursor;
+      let wait = options.follow ? 25 : 0;
+      try {
+        for (;;) {
+          const page = await transport.json(op, routes.events, wire.events, {
+            params,
+            query: { cursor, limit: options.limit, wait },
+          });
+          if (page.cursorExpired) {
+            throw new SandboxError(
+              'The chat event cursor expired.',
+              'Conflict',
+              'cursor_expired',
+              200,
+              false,
+              {
+                cursor: page.cursor,
+              }
+            );
+          }
+          if (page.hasMore && page.cursor === cursor) {
+            throw invalidResponse('The chat event cursor did not advance.');
+          }
+          cursor = page.cursor;
+          for (const item of page.items) {
+            op.signal.throwIfAborted();
+            yield item;
+          }
+          if (!page.hasMore && (!options.follow || page.chatStatus === 'idle')) return;
+          wait = page.hasMore ? 0 : 25;
+        }
+      } finally {
+        op.dispose();
+      }
+    },
+    interrupt(options: RequestOptions = {}) {
+      return within(options, op =>
+        transport.json(op, routes.interrupt, wire.action, { params, acceptsDeferred: true })
+      );
+    },
+    stop(options: RequestOptions = {}) {
+      return within(options, op =>
+        transport.json(op, routes.chatStop, wire.action, { params, acceptsDeferred: true })
+      );
+    },
+    interactions: {
+      list(options: RequestOptions = {}) {
+        return within(options, op =>
+          transport.json(op, routes.interactions, wire.interactions, { params })
+        );
+      },
+      reply(interactionId: string, body: InteractionReply, options: RequestOptions = {}) {
+        return within(options, op =>
+          transport.json(op, routes.interactionReply, wire.action, {
+            params: { ...params, interactionId },
+            json: validateInput(input.interactionReply, body),
+          })
+        );
+      },
+      reject(interactionId: string, options: RequestOptions = {}) {
+        return within(options, op =>
+          transport.json(op, routes.interactionReject, wire.action, {
+            params: { ...params, interactionId },
+            json: {},
+          })
+        );
+      },
+    },
+    delete(options: RequestOptions = {}) {
+      return within(options, op =>
+        transport.json(op, routes.chatDelete, wire.action, { params, acceptsDeferred: true })
+      );
+    },
+  };
+}
+
+export type Chat = ReturnType<typeof chatHandle>;
+
+export function chatCollection(
+  transport: Transport,
+  sandboxId: string,
+  ready: <T>(op: Operation, action: () => Promise<T>) => Promise<T>
+) {
+  const params = { sandboxId };
+  return {
+    create(body: CreateChatInput, options: WriteOptions = {}) {
+      const json = validateInput(input.message, body);
+      const idempotencyKey = options.idempotencyKey ?? globalThis.crypto.randomUUID();
+      return within(options, async op => {
+        const { chat, initialTurn } = await ready(op, () =>
+          transport.json(op, routes.chatCreate, wire.chatCreated, {
+            params,
+            json,
+            idempotencyKey,
+          })
+        );
+        return {
+          chat: chatHandle(transport, chat),
+          ...(initialTurn === undefined ? {} : { initialTurn }),
+        };
+      });
+    },
+    list(options: RequestOptions & PageQuery = {}) {
+      return within(options, op =>
+        transport.json(op, routes.sandboxChats, wire.chats, {
+          params,
+          query: { cursor: options.cursor, limit: options.limit },
+        })
+      );
+    },
+  };
+}

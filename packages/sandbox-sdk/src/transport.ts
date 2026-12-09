@@ -1,0 +1,351 @@
+import type { z } from 'zod';
+import { endpointUrl, type Endpoint, type Query } from './endpoints.js';
+import {
+  errorEnvelope,
+  type ClientOptions,
+  type RequestOptions,
+  type SandboxV1Scope,
+} from './types.js';
+
+const kinds: Readonly<Record<number, string>> = {
+  400: 'InvalidRequest',
+  401: 'Unauthorized',
+  402: 'PaymentRequired',
+  403: 'Forbidden',
+  404: 'NotFound',
+  409: 'Conflict',
+  413: 'PayloadTooLarge',
+  429: 'RateLimited',
+  500: 'Internal',
+  502: 'Unavailable',
+  503: 'Unavailable',
+  504: 'Unavailable',
+};
+
+export class SandboxError extends Error {
+  constructor(
+    message: string,
+    readonly kind: string,
+    readonly code: string,
+    readonly status: number | null = null,
+    readonly retryable = false,
+    readonly details: Record<string, unknown> | null = null,
+    readonly retryAfterMs?: number
+  ) {
+    super(message);
+    this.name = 'SandboxError';
+  }
+}
+
+export function invalidResponse(message: string): SandboxError {
+  return new SandboxError(message, 'ProtocolError', 'invalid_response');
+}
+
+export function parseResponse<Schema extends z.ZodType>(
+  schema: Schema,
+  data: unknown
+): z.output<Schema> {
+  const result = schema.safeParse(data);
+  if (!result.success) throw invalidResponse('The sandbox API returned an unexpected response.');
+  return result.data;
+}
+
+function invalidOption(message: string): never {
+  throw new SandboxError(message, 'InvalidRequest', 'invalid_option');
+}
+
+export function abortable<T>(signal: AbortSignal, action: () => T | Promise<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    signal.throwIfAborted();
+    const abort = () => reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+    const clean = () => signal.removeEventListener('abort', abort);
+    Promise.resolve()
+      .then(() => {
+        signal.throwIfAborted();
+        return action();
+      })
+      .then(
+        value => {
+          clean();
+          resolve(value);
+        },
+        (error: unknown) => {
+          clean();
+          reject(error);
+        }
+      );
+  });
+}
+
+export type Operation = {
+  signal: AbortSignal;
+  run<T>(action: () => T | Promise<T>): Promise<T>;
+  sleep(ms: number): Promise<void>;
+  dispose(): void;
+};
+
+export function operation(options: RequestOptions = {}, defaultTimeoutMs = 120_000): Operation {
+  const timeout = options.timeoutMs ?? defaultTimeoutMs;
+  if (!Number.isSafeInteger(timeout) || timeout <= 0 || timeout > 2_147_483_647) {
+    invalidOption('timeoutMs must be between 1 and 2147483647.');
+  }
+  // A regular timer keeps the deadline active in Node even when a custom token resolver hangs.
+  const controller = new AbortController();
+  const timeoutError = new SandboxError(
+    'The sandbox operation timed out.',
+    'Timeout',
+    'deadline_exceeded'
+  );
+  const deadline = setTimeout(() => controller.abort(timeoutError), timeout);
+  const caller = options.signal;
+  const cancel = () => controller.abort(caller?.reason);
+  if (caller?.aborted) cancel();
+  else caller?.addEventListener('abort', cancel, { once: true });
+  const active = controller.signal;
+
+  return {
+    signal: active,
+    run: action => abortable(active, action),
+    sleep(ms) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      return abortable(
+        active,
+        () =>
+          new Promise<void>(resolve => {
+            timer = setTimeout(resolve, Math.min(ms, 2_147_483_647));
+          })
+      ).finally(() => clearTimeout(timer));
+    },
+    dispose() {
+      clearTimeout(deadline);
+      caller?.removeEventListener('abort', cancel);
+    },
+  };
+}
+
+export async function within<T>(
+  options: RequestOptions,
+  action: (op: Operation) => Promise<T>,
+  defaultTimeoutMs?: number
+): Promise<T> {
+  const op = operation(options, defaultTimeoutMs);
+  try {
+    return await action(op);
+  } finally {
+    op.dispose();
+  }
+}
+
+export function pollInterval(value = 1_000): number {
+  if (!Number.isFinite(value) || value <= 0) invalidOption('pollIntervalMs must be positive.');
+  return value;
+}
+
+export function apiOrigin(value: string): string {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    invalidOption('Use a valid sandbox API origin.');
+  }
+  if (
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    !['/', '/v1', '/v1/'].includes(url.pathname) ||
+    (url.protocol !== 'https:' &&
+      !(url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)))
+  ) {
+    invalidOption('Use an HTTPS origin or a loopback HTTP origin.');
+  }
+  return url.origin;
+}
+
+export const defaultUrl = 'https://api.kilo.ai';
+
+type WireRequest = {
+  params?: Record<string, string>;
+  query?: Query;
+  json?: unknown;
+  raw?: Blob;
+  idempotencyKey?: string;
+  scope?: SandboxV1Scope;
+  accept?: string;
+  acceptsDeferred?: boolean;
+};
+
+function retryDelay(header: string | null): number | undefined {
+  if (header === null) return undefined;
+  if (/^\d+$/.test(header)) return Number(header) * 1_000;
+  const when = Date.parse(header);
+  if (Number.isFinite(when)) return Math.max(0, when - Date.now());
+}
+
+async function httpError(response: Response, op: Operation): Promise<SandboxError> {
+  let value: unknown;
+  try {
+    value = await op.run(() => response.json());
+  } catch {
+    op.signal.throwIfAborted();
+  }
+  const parsed = errorEnvelope.safeParse(value);
+  const retryAfterMs = retryDelay(response.headers.get('retry-after'));
+  if (parsed.success) {
+    const { message, kind, code, retryable, details } = parsed.data.error;
+    return new SandboxError(
+      message,
+      kind,
+      code,
+      response.status,
+      retryable,
+      details ?? null,
+      retryAfterMs
+    );
+  }
+  const status = response.status;
+  const retryable = status === 429 || status === 502 || status === 503 || status === 504;
+  return new SandboxError(
+    `Sandbox API returned HTTP ${status}.`,
+    kinds[status] ?? 'HttpError',
+    'http_error',
+    status,
+    retryable,
+    null,
+    retryAfterMs
+  );
+}
+
+export function isWakeRefusal(error: SandboxError): boolean {
+  return (
+    error.details?.dispatched !== true &&
+    ((error.status === 409 && error.code === 'sandbox_not_running') ||
+      (error.status === 503 && error.code === 'sandbox_starting'))
+  );
+}
+
+export function validateInput<Schema extends z.ZodType>(
+  schema: Schema,
+  value: z.input<Schema>
+): z.output<Schema> {
+  const result = schema.safeParse(value);
+  if (!result.success) {
+    const location = result.error.issues[0]?.path.map(String).join('.');
+    invalidOption(location ? `Invalid value for ${location}.` : 'Invalid request input.');
+  }
+  return result.data;
+}
+
+export function createTransport(options: ClientOptions) {
+  const origin = apiOrigin(options.url ?? globalThis.process?.env?.KILO_SANDBOX_URL ?? defaultUrl);
+  const http = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
+  const credential = options.token;
+  const organizationId = options.organizationId;
+
+  async function request(
+    op: Operation,
+    route: Endpoint,
+    args: WireRequest = {}
+  ): Promise<Response> {
+    const url = endpointUrl(origin, route, args.params, args.query);
+    const headers = new Headers({ accept: args.accept ?? 'application/json' });
+    const preferred = args.scope ?? options.scope;
+    const scope =
+      preferred !== undefined && route.scopes.includes(preferred) ? preferred : route.scopes[0];
+    const token =
+      typeof credential === 'string' ? credential : await op.run(() => credential(scope));
+    if (!token.trim())
+      throw new SandboxError('A sandbox credential is required.', 'Unauthorized', 'missing_token');
+    headers.set('authorization', `Bearer ${token}`);
+    if (organizationId) headers.set('x-kilocode-organizationid', organizationId);
+    if (args.idempotencyKey !== undefined) {
+      if (
+        !route.idempotency ||
+        !/^[ -~]{1,255}$/.test(args.idempotencyKey) ||
+        args.idempotencyKey.trim() !== args.idempotencyKey
+      ) {
+        invalidOption(
+          'Use a printable Idempotency-Key of up to 255 characters without surrounding spaces.'
+        );
+      }
+      headers.set('idempotency-key', args.idempotencyKey);
+    }
+    const body = args.raw ?? (args.json === undefined ? undefined : JSON.stringify(args.json));
+    if (body !== undefined) {
+      headers.set('content-type', args.raw ? 'application/octet-stream' : 'application/json');
+    }
+
+    for (let attempt = 0; ; attempt++) {
+      try {
+        let response: Response;
+        try {
+          response = await op.run(() =>
+            http(url, {
+              method: route.method,
+              headers,
+              body,
+              signal: op.signal,
+              redirect: 'error',
+            })
+          );
+        } catch {
+          op.signal.throwIfAborted();
+          throw new SandboxError(
+            'Could not reach the sandbox API.',
+            'Unavailable',
+            'network_error',
+            null,
+            true
+          );
+        }
+        if (!response.ok) throw await httpError(response, op);
+        if (response.status === 202 && !args.acceptsDeferred) {
+          void response.body?.cancel().catch(() => undefined);
+          throw invalidResponse('The sandbox API deferred a data operation.');
+        }
+        return response;
+      } catch (error) {
+        const safe = args.idempotencyKey !== undefined || route.method === 'GET';
+        const retry =
+          error instanceof SandboxError &&
+          error.retryable &&
+          !isWakeRefusal(error) &&
+          (error.code === 'network_error' ||
+            error.code === 'idempotency_in_progress' ||
+            [429, 502, 503, 504].includes(error.status ?? 0));
+        if (!safe || !retry || attempt >= 3) throw error;
+        await op.sleep(error.retryAfterMs ?? 250 * (attempt + 1));
+      }
+    }
+  }
+
+  async function json<Schema extends z.ZodType>(
+    op: Operation,
+    route: Endpoint,
+    schema: Schema,
+    args?: WireRequest
+  ): Promise<z.output<Schema>> {
+    const response = await request(op, route, args);
+    return readJson(op, response, schema);
+  }
+
+  return { request, json };
+}
+
+export async function readJson<Schema extends z.ZodType>(
+  op: Operation,
+  response: Response,
+  schema: Schema
+): Promise<z.output<Schema>> {
+  let data: unknown;
+  try {
+    data = response.status === 204 ? undefined : await op.run(() => response.json());
+  } catch {
+    op.signal.throwIfAborted();
+    throw invalidResponse('The sandbox API returned invalid JSON.');
+  }
+  return parseResponse(schema, data);
+}
+
+export type Transport = ReturnType<typeof createTransport>;

@@ -257,13 +257,15 @@ function DetectorOptions({
             onChange={entities => onUpdate(id, { entities })}
           />
           <p className="text-muted-foreground text-sm">
-            Enkrypt can flag identifiers in source code, so Block may reject ordinary coding
-            requests. Try Log only first.
+            Detection is best effort: Enkrypt misses some personal data and credentials, and can
+            flag identifiers in source code, so Block may reject ordinary coding requests. Try Log
+            only first.
             {detectors.pii.action === 'block' && detectors.pii.entities.includes('secrets') && (
               <>
                 {' '}
-                Blocking also stops requests that carry credentials, for example a tool result that
-                read a .env file, until that message is reverted.
+                Once Enkrypt detects credentials, for example in a tool result that read a .env
+                file, Block stops every request that still carries them until that message is
+                reverted.
               </>
             )}
           </p>

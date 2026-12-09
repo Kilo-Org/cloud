@@ -421,10 +421,10 @@ describe('OrganizationGuardrailsPage', () => {
     expect(entityCheckbox('Personal data').checked).toBe(true);
     expect(entityCheckbox('Credentials and secrets').checked).toBe(true);
     expect(container.textContent).toContain(
-      'Enkrypt can flag identifiers in source code, so Block may reject ordinary coding requests. Try Log only first.'
+      'Detection is best effort: Enkrypt misses some personal data and credentials, and can flag identifiers in source code, so Block may reject ordinary coding requests. Try Log only first.'
     );
     expect(container.textContent).toContain(
-      'Blocking also stops requests that carry credentials, for example a tool result that read a .env file, until that message is reverted.'
+      'Once Enkrypt detects credentials, for example in a tool result that read a .env file, Block stops every request that still carries them until that message is reverted.'
     );
     await advance();
 

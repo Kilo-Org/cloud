@@ -1543,6 +1543,37 @@ describe('device verification page', () => {
     expect(html).not.toContain('id="device-approve"');
   });
 
+  it('keeps the selected-organization recovery over a mailbox SSO renewal', async () => {
+    const asked: string[] = [];
+    const html = await approvalHtml(
+      {
+        ...pendingDevice,
+        recent: false,
+        sso: true,
+        hasPasskey: false,
+        organization: {
+          id: ORGANIZATION,
+          name: 'Example',
+          member: true,
+          roleDenied: true,
+          ssoRequired: true,
+          eligible: false,
+          canStartSso: true,
+        },
+      },
+      ssoMethods(async domain => {
+        asked.push(domain);
+        return true;
+      })
+    );
+    // The page owns this refusal: the organization's own flow, not the mailbox's domain.
+    expect(asked).toEqual([]);
+    expect(html).toContain('data-page="device-approval"');
+    expect(html).toContain('id="device-organization-sso-form"');
+    expect(html).toContain('name="sso_org" value="1"');
+    expect(html).not.toContain('data-page="continue"');
+  });
+
   it('reads no SSO start for an organization the account does not belong to', async () => {
     const asked: string[] = [];
     const html = await approvalHtml(
@@ -1586,10 +1617,15 @@ describe('device verification page', () => {
   it('consumes the signed organization SSO outcome on the entry page', async () => {
     const location = (outcome: 'verified' | 'denied' | 'refused' | 'unavailable') =>
       `${config.endpoints.issuer}${cliOrgSsoReturnTo('/device', COOKIE, outcome)}`;
+    const store = () =>
+      fakeSignIn({
+        readSession: async () => session(),
+        readDeviceEntrySession: async () => entrySession(),
+      });
     const navigate = (url: string) =>
       handleDevicePage(
         new Request(url, { headers: { Cookie: `__Host-uts_session=${COOKIE}` } }),
-        deviceDeps(fakeSignIn({ readSession: async () => session() }).deps)
+        deviceDeps(store().deps)
       );
     const verified = await navigate(location('verified'));
     expect(verified.status).toBe(303);
@@ -1598,7 +1634,7 @@ describe('device verification page', () => {
       new Request(`${config.endpoints.issuer}/device`, {
         headers: { Cookie: `__Host-uts_session=${COOKIE}` },
       }),
-      deviceDeps(fakeSignIn({ readSession: async () => session() }).deps)
+      deviceDeps(store().deps)
     );
     expect(await entry.text()).toContain('id="user-code-1"');
     for (const outcome of ['denied', 'refused'] as const) {

@@ -354,7 +354,6 @@ async function showEntryPage(request: Request, deps: DeviceDeps): Promise<Respon
         device: { handoff },
       })
     );
-  const cookie = sessionCookieValue(request);
   if (cookie === null) return signIn();
   try {
     const tokenHash = await sha256(cookie);
@@ -447,13 +446,18 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
       case 'pending': {
         const client = identifyClient(read.clientId);
         const name = client.kind === 'first_party' ? client.client.name : read.clientId;
-        const ssoAvailable = await ssoAvailableFor(deps, source, read, false);
+        // An organization the session may not approve for is a refusal the page owns: its
+        // `sso_org` recovery starts the selected organization's flow, so a mailbox-domain renewal
+        // would only delay the same refusal.
+        const organization = firstPartyOrganizationFor(deps, read);
+        const noEligibleOrganization = organization !== undefined && !organization.eligible;
+        const ssoAvailable = await ssoAvailableFor(deps, source, read, noEligibleOrganization);
         const sso = deps.methods.settings.sso;
         // The page would only say the session cannot approve: sign in through the organization
         // first, and the callback returns here with a recent session.
         if (
           ssoAvailable &&
-          deviceNoPasskeyBlocked(source, read, false) &&
+          deviceNoPasskeyBlocked(source, read, noEligibleOrganization) &&
           !read.recent &&
           read.sso &&
           sso.status === 'on'
@@ -484,7 +488,7 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
             source,
             deviceCodeId: read.deviceCodeId,
           }),
-          firstPartyOrganizationFor(deps, read)
+          organization
         );
       }
       case 'pending_third_party': {

@@ -9,7 +9,7 @@ import {
 import { CONTROL_PLANE_TIMERS } from '../../../src/shared/control-plane-timers.js';
 import { DrainSessionError, type WrapperKiloClient } from '../kilo-api.js';
 import { DEFAULT_CONDENSE_TIMEOUT_MS } from '../condense-on-complete.js';
-import type { Harness } from './harness.js';
+import type { Harness, HarnessVariantSelection } from './harness.js';
 import { createKiloHarness } from './kilo-harness.js';
 import { kilo2MessageSchema } from './kilo2-api.js';
 import { kilo2MessageActivity } from './kilo2-message-activity.js';
@@ -106,7 +106,7 @@ function createFakeClient(
   const questionRejections: RejectCall[] = [];
   const permissionAnswers: PermissionCall[] = [];
   const drains: DrainCall[] = [];
-  let variantFallback: { model: string; variant: string } | undefined;
+  let variantSelection: HarnessVariantSelection | undefined;
   let promptImpl: (opts: PromptCall) => Promise<void> = async () => undefined;
   let commandImpl: (opts: CommandCall) => Promise<unknown> = async () => ({});
   let summaryImpl: (opts: SummaryCall) => Promise<boolean> = async () => true;
@@ -186,15 +186,15 @@ function createFakeClient(
       ...(nativeDrain ? { drainSession: client.drainSession } : {}),
       async submit(input: Parameters<Harness['submit']>[0]) {
         await base.submit(input);
-        const fallback = variantFallback;
-        variantFallback = undefined;
-        return fallback;
+        const selection = variantSelection;
+        variantSelection = undefined;
+        return selection;
       },
       async command(input: Parameters<Harness['command']>[0]) {
         await base.command(input);
-        const fallback = variantFallback;
-        variantFallback = undefined;
-        return fallback;
+        const selection = variantSelection;
+        variantSelection = undefined;
+        return selection;
       },
     },
     prompts,
@@ -205,8 +205,16 @@ function createFakeClient(
     questionRejections,
     permissionAnswers,
     drains,
-    setVariantFallback: (fallback: { model: string; variant: string } | undefined) => {
-      variantFallback = fallback;
+    setVariantFallback: (
+      selection:
+        | (Pick<HarnessVariantSelection, 'model' | 'variant'> &
+            Partial<Omit<HarnessVariantSelection, 'model' | 'variant'>>)
+        | undefined
+    ) => {
+      variantSelection =
+        selection === undefined
+          ? undefined
+          : { modelVerified: true, variantVerified: false, dropped: true, ...selection };
     },
     setPermissionImpl: (impl: () => Promise<boolean>) => {
       permissionImpl = impl;
@@ -6460,7 +6468,13 @@ describe('turn manager variant recovery', () => {
     expect(variantRecoveryFrames(h.frames)).toEqual([
       {
         type: CONTROL_PLANE_VARIANT_RECOVERY_EVENT,
-        properties: { model: 'test/model', variant: 'instant', outcome: 'preflight_dropped' },
+        properties: {
+          model: 'test/model',
+          variant: 'instant',
+          modelVerified: true,
+          variantVerified: false,
+          outcome: 'preflight_dropped',
+        },
       },
     ]);
     expect(client.prompts.map(prompt => prompt.messageId)).toEqual(['m1', 'm2']);
@@ -6478,6 +6492,13 @@ describe('turn manager variant recovery', () => {
     const h = createHarness({ nativeDrain: false });
     const spec = routeSpec();
     h.registerRoute(spec);
+    h.client(spec).setVariantFallback({
+      model: 'test/model',
+      variant: 'instant',
+      dropped: false,
+      modelVerified: true,
+      variantVerified: true,
+    });
     h.manager.submit(SESSION_ID, variantPayload('m1'));
     await settle();
 
@@ -6499,7 +6520,13 @@ describe('turn manager variant recovery', () => {
     expect(variantRecoveryFrames(h.frames)).toEqual([
       {
         type: CONTROL_PLANE_VARIANT_RECOVERY_EVENT,
-        properties: { model: 'test/model', variant: 'instant', outcome: 'rejected_cleared' },
+        properties: {
+          model: 'test/model',
+          variant: 'instant',
+          modelVerified: true,
+          variantVerified: true,
+          outcome: 'rejected_cleared',
+        },
       },
     ]);
     expect(outcomeFrames(h.frames)).toMatchObject([
@@ -6513,8 +6540,22 @@ describe('turn manager variant recovery', () => {
     const h = createHarness({ nativeDrain: false });
     const spec = routeSpec();
     h.registerRoute(spec);
+    h.client(spec).setVariantFallback({
+      model: 'test/model',
+      variant: 'instant',
+      dropped: false,
+      modelVerified: true,
+      variantVerified: true,
+    });
     h.manager.submit(SESSION_ID, variantPayload('m1'));
     await settle();
+    h.client(spec).setVariantFallback({
+      model: 'test/model',
+      variant: 'newer',
+      dropped: false,
+      modelVerified: false,
+      variantVerified: false,
+    });
     h.manager.submit(SESSION_ID, {
       ...promptPayload('m2'),
       agent: { mode: 'code', model: 'test/model', variant: 'newer' },
@@ -6539,7 +6580,13 @@ describe('turn manager variant recovery', () => {
     expect(variantRecoveryFrames(h.frames)).toEqual([
       {
         type: CONTROL_PLANE_VARIANT_RECOVERY_EVENT,
-        properties: { model: 'test/model', variant: 'instant', outcome: 'rejected_cleared' },
+        properties: {
+          model: 'test/model',
+          variant: 'instant',
+          modelVerified: true,
+          variantVerified: true,
+          outcome: 'rejected_cleared',
+        },
       },
     ]);
     expect(outcomeFrames(h.frames)).toMatchObject([

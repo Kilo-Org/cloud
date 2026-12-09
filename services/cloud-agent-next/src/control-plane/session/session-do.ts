@@ -510,29 +510,26 @@ const EVENT_RECEIPT_PREFIX = 'native_event_receipt/';
 const EVENT_RECEIPT_RETENTION_MS = 5 * 60_000;
 /**
  * The wrapper's report that a selected variant was dropped before the native
- * model switch or rejected by the runtime. Both pairs are bounded catalog names;
- * the wrapper sends no identifiers. The DO compares them with the persisted
- * selection so an incomplete lookup or a stale report cannot clear a newer one.
+ * model switch or rejected by the runtime. The exact pair is compared with the
+ * persisted selection, so an incomplete lookup or a stale report cannot clear a
+ * newer one. The pair can originate from a public send, so the log keeps only
+ * values the wrapper's catalog read verified.
  */
 const variantRecoveryEventSchema = z
   .object({
     model: z.string().min(1).max(200),
     variant: z.string().min(1).max(50),
+    /**
+     * The wrapper's catalog read listed the model or the variant. Only such
+     * values come from the runtime catalog; a public send can carry any string,
+     * so unverified values stay out of telemetry.
+     */
+    modelVerified: z.boolean().optional(),
+    variantVerified: z.boolean().optional(),
     outcome: z.enum(VARIANT_RECOVERY_OUTCOMES),
   })
   .strict();
-
-/**
- * Axiom receives only catalog-shaped tokens. Both values can originate from a
- * public send, so anything that does not look like a catalog name is redacted;
- * the exact values are still used for the stored-pair comparison.
- */
-const MODEL_FOR_LOG = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/;
-const VARIANT_FOR_LOG = /^[A-Za-z][A-Za-z0-9._-]{0,49}$/;
-const REDACTED_LOG_TOKEN = '<redacted>';
-const modelForLog = (model: string) => (MODEL_FOR_LOG.test(model) ? model : REDACTED_LOG_TOKEN);
-const variantForLog = (variant: string) =>
-  VARIANT_FOR_LOG.test(variant) ? variant : REDACTED_LOG_TOKEN;
+const UNVERIFIED_LOG_VALUE = '<unverified>';
 
 /**
  * Kilo's last root `session.status` type; `settled` once an accepted message settled after it,
@@ -3951,8 +3948,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           continue;
         }
         if (event.type === CONTROL_PLANE_VARIANT_RECOVERY_EVENT) {
-          // Session-setting diagnostics, never transcript content.
+          // Session-setting diagnostics, never transcript content. The clear is
+          // not idempotent in the log: a replayed delivery after a successful
+          // clear would report no_stored_variant, so record the receipt here.
           await this.recordVariantRecovery(event.properties);
+          if (receiptKey !== undefined) this.ctx.storage.kv.put(receiptKey, index + 1);
           continue;
         }
         if (event.type === CONTROL_PLANE_WRAPPER_FINALIZING_EVENT) {
@@ -4060,8 +4060,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     logger
       .withFields({
         metric: 'agent_variant_recovery',
-        model: modelForLog(parsed.data.model),
-        variant: variantForLog(parsed.data.variant),
+        model: parsed.data.modelVerified === true ? parsed.data.model : UNVERIFIED_LOG_VALUE,
+        variant: parsed.data.variantVerified === true ? parsed.data.variant : UNVERIFIED_LOG_VALUE,
         outcome,
       })
       .info('Cloud Agent model variant recovery');

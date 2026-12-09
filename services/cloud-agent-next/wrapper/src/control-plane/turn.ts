@@ -35,7 +35,7 @@ import {
   type HarnessActivityEvent,
 } from './harness-activity.js';
 import { kiloActivity } from './kilo-message-activity.js';
-import type { Harness, HarnessVariantFallback } from './harness.js';
+import type { Harness, HarnessVariantSelection } from './harness.js';
 import { createTurnCompletion, type TurnCompletion } from './turn-completion.js';
 import { materializeMessageAttachments } from '../session-bootstrap.js';
 import { isUnresponsiveRestart, type KiloRestartInfo } from './kilo-runtime.js';
@@ -166,6 +166,8 @@ export type PendingPrompt = {
   message?: Promise<MaterializedPrompt>;
   /** The prompt, compact or command call has been made to Kilo. */
   dispatched?: boolean;
+  /** The explicit variant this dispatch applied, with catalog verification. */
+  variantSelection?: HarnessVariantSelection;
 };
 
 export type Turn = {
@@ -812,14 +814,14 @@ export function createTurnManager(deps: TurnManagerDeps) {
       return;
     }
     const dispatchSignal = pending.abort.signal;
-    let variantFallback: HarnessVariantFallback | undefined;
+    let variantSelection: HarnessVariantSelection | undefined;
     try {
       if (pending.payload.turn.type === 'prompt') {
         if (message === undefined) throw new Error('Prompt attachments were not materialized');
         // Now handed to Kilo. The mark lives on the prompt, so a resubmission of
         // the same messageId cannot outrun the receipt count.
         markDispatched(turn, pending);
-        variantFallback = await client.submit({
+        variantSelection = await client.submit({
           sessionId: route.kiloSessionId,
           directory: route.directory,
           signal: pending.abort.signal,
@@ -872,7 +874,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
         }
       } else {
         markDispatched(turn, pending);
-        variantFallback = await client.command({
+        variantSelection = await client.command({
           sessionId: route.kiloSessionId,
           directory: route.directory,
           signal: pending.abort.signal,
@@ -893,7 +895,8 @@ export function createTurnManager(deps: TurnManagerDeps) {
       if (runtime.isRetiredClient(client) && client.isUnavailableError(error)) return;
       throw error;
     }
-    reportVariantFallback(turn, variantFallback);
+    if (variantSelection !== undefined) pending.variantSelection = variantSelection;
+    reportVariantFallback(turn, variantSelection);
     if (isCurrent()) {
       pending.acknowledged = true;
       refreshActivity(route.runtimeKey);
@@ -1281,17 +1284,44 @@ export function createTurnManager(deps: TurnManagerDeps) {
    * second native user message. Each distinct pair is reported once per turn;
    * a later prompt with another selection cannot suppress the stored pair.
    */
-  function reportVariantFallback(turn: Turn, fallback: HarnessVariantFallback | undefined): void {
-    if (fallback === undefined) return;
-    const key = `${fallback.model}\u0000${fallback.variant}`;
+  function reportVariantFallback(turn: Turn, selection: HarnessVariantSelection | undefined): void {
+    if (selection?.dropped !== true) return;
+    const key = `${selection.model}\u0000${selection.variant}`;
     if (turn.variantFallbacks.has(key)) return;
     turn.variantFallbacks.add(key);
     emitEvents(turn.route.sessionId, [
       {
         type: CONTROL_PLANE_VARIANT_RECOVERY_EVENT,
-        properties: { ...fallback, outcome: 'preflight_dropped' },
+        properties: {
+          model: selection.model,
+          variant: selection.variant,
+          modelVerified: selection.modelVerified,
+          variantVerified: selection.variantVerified,
+          outcome: 'preflight_dropped',
+        },
       },
     ]);
+  }
+
+  /**
+   * The catalog verification of the selection a rejected pair came from. Only a
+   * pair this turn actually dispatched with counts; a queued prompt cannot
+   * supply it, and an unknown pair stays unverified.
+   */
+  function rejectedVariantSelection(
+    turn: Turn,
+    pair: { model: string; variant: string }
+  ): HarnessVariantSelection {
+    for (const pending of turn.prompts) {
+      const selection = pending.variantSelection;
+      if (
+        selection !== undefined &&
+        selection.model === pair.model &&
+        selection.variant === pair.variant
+      )
+        return selection;
+    }
+    return { ...pair, modelVerified: false, variantVerified: false, dropped: false };
   }
 
   /**
@@ -1319,11 +1349,18 @@ export function createTurnManager(deps: TurnManagerDeps) {
     if (failure.reason === 'variant_unsupported' && !turn.variantClearReported) {
       const rejected = rejectedVariantPair(properties);
       if (rejected !== undefined) {
+        const selection = rejectedVariantSelection(turn, rejected);
         turn.variantClearReported = true;
         emitEvents(turn.route.sessionId, [
           {
             type: CONTROL_PLANE_VARIANT_RECOVERY_EVENT,
-            properties: { ...rejected, outcome: 'rejected_cleared' },
+            properties: {
+              model: selection.model,
+              variant: selection.variant,
+              modelVerified: selection.modelVerified,
+              variantVerified: selection.variantVerified,
+              outcome: 'rejected_cleared',
+            },
           },
         ]);
       }

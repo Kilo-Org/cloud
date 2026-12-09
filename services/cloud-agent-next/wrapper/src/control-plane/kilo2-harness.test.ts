@@ -223,15 +223,22 @@ describe('Kilo v2 variant pre-flight', () => {
     });
     // The readiness read is reused for the check; the turn adds no second read.
     expect(reads).toBe(1);
-    // The fallback belongs to this call; a later call gets its own result.
-    expect(fallback).toEqual({ model: 'test-model', variant: 'unsupported' });
+    // The result belongs to this call; a later call gets its own result.
+    const dropped = {
+      model: 'test-model',
+      variant: 'unsupported',
+      modelVerified: true,
+      variantVerified: false,
+      dropped: true,
+    };
+    expect(fallback).toEqual(dropped);
     expect(
       await harness.submit({
         ...input,
         messageId: `msg_${'l'.repeat(26)}`,
         variant: 'unsupported',
       })
-    ).toEqual({ model: 'test-model', variant: 'unsupported' });
+    ).toEqual(dropped);
   });
 
   it('keeps a variant the ready catalog lists', async () => {
@@ -245,24 +252,43 @@ describe('Kilo v2 variant pre-flight', () => {
     expect(modelRequest(requests)?.body).toEqual({
       model: { providerID: 'kilo', id: 'test-model', variant: 'instant' },
     });
-    expect(fallback).toBeUndefined();
+    expect(fallback).toEqual({
+      model: 'test-model',
+      variant: 'instant',
+      modelVerified: true,
+      variantVerified: true,
+      dropped: false,
+    });
   });
 
   it.each([
-    ['no Kilo entry', [{ providerID: 'other', id: 'test-model', variants: [{ id: 'other' }] }]],
-    ['no variant list', [{ providerID: 'kilo', id: 'test-model' }]],
-  ])('keeps the selection on an inconclusive catalog (%s)', async (_label, catalog) => {
-    const { url, requests } = catalogStub(catalog);
-    const harness = createHarness(url, async () => undefined);
+    [
+      'no Kilo entry',
+      [{ providerID: 'other', id: 'test-model', variants: [{ id: 'other' }] }],
+      false,
+    ],
+    ['no variant list', [{ providerID: 'kilo', id: 'test-model' }], true],
+  ])(
+    'keeps the selection on an inconclusive catalog (%s)',
+    async (_label, catalog, modelListed) => {
+      const { url, requests } = catalogStub(catalog);
+      const harness = createHarness(url, async () => undefined);
 
-    const fallback = await harness.submit({ ...input, variant: 'unsupported' });
+      const fallback = await harness.submit({ ...input, variant: 'unsupported' });
 
-    expect(modelRequest(requests)?.body).toEqual({
-      model: { providerID: 'kilo', id: 'test-model', variant: 'unsupported' },
-    });
-    expect(fallback).toBeUndefined();
-    expect(requests.filter(request => request.pathname === promptPath)).toHaveLength(1);
-  });
+      expect(modelRequest(requests)?.body).toEqual({
+        model: { providerID: 'kilo', id: 'test-model', variant: 'unsupported' },
+      });
+      expect(fallback).toEqual({
+        model: 'test-model',
+        variant: 'unsupported',
+        modelVerified: modelListed,
+        variantVerified: false,
+        dropped: false,
+      });
+      expect(requests.filter(request => request.pathname === promptPath)).toHaveLength(1);
+    }
+  );
 
   it('keeps the selection when the warm-turn lookup fails', async () => {
     let failReads = false;
@@ -291,7 +317,13 @@ describe('Kilo v2 variant pre-flight', () => {
     expect(modelCalls.at(-1)?.body).toEqual({
       model: { providerID: 'kilo', id: 'test-model', variant: 'unsupported' },
     });
-    expect(fallback).toBeUndefined();
+    expect(fallback).toEqual({
+      model: 'test-model',
+      variant: 'unsupported',
+      modelVerified: false,
+      variantVerified: false,
+      dropped: false,
+    });
     expect(requests.filter(request => request.pathname === promptPath)).toHaveLength(2);
   });
 
@@ -415,7 +447,13 @@ describe('Kilo v2 variant pre-flight', () => {
     );
 
     await rejects(aborted, /Stopped/);
-    expect(await sibling).toEqual({ model: 'test-model', variant: 'unsupported' });
+    expect(await sibling).toEqual({
+      model: 'test-model',
+      variant: 'unsupported',
+      modelVerified: true,
+      variantVerified: false,
+      dropped: true,
+    });
     expect(reads).toBe(3);
   });
 });

@@ -16,8 +16,21 @@ import type { ControlDiagnosticReporter } from '../../../src/shared/control-diag
 export class UnsupportedOperationError extends Error {}
 
 export type HarnessSession = { sessionId: string; directory: string; signal?: AbortSignal };
-/** The selection one submit or command omitted before the native model switch. */
-export type HarnessVariantFallback = { model: string; variant: string };
+/**
+ * The explicit variant one submit or command applied. The catalog flags say
+ * whether the runtime's own model catalog listed the model and the variant, so
+ * telemetry can log only values from that trusted source.
+ */
+export type HarnessVariantSelection = {
+  model: string;
+  variant: string;
+  /** This call's catalog read listed the exact model. */
+  modelVerified: boolean;
+  /** This call's catalog read listed the variant for that model. */
+  variantVerified: boolean;
+  /** The wrapper omitted the variant before the native model switch. */
+  dropped: boolean;
+};
 export type HarnessPrompt = HarnessSession & {
   messageId: string;
   prompt?: string;
@@ -123,12 +136,12 @@ export type Harness = {
     }
   ): Promise<boolean>;
   /**
-   * Resolves to the selection this call omitted because the runtime model
-   * catalog does not list it. `undefined` means the selection was kept or the
-   * lookup was inconclusive. The result belongs to this call only, so sibling
-   * chats and failed calls cannot exchange it.
+   * Resolves to the explicit variant this call applied, with the catalog
+   * verification of its model and variant. `undefined` means the call carried
+   * no explicit variant. The result belongs to this call only, so sibling chats
+   * and failed calls cannot exchange it.
    */
-  submit(input: HarnessPrompt): Promise<HarnessVariantFallback | undefined>;
+  submit(input: HarnessPrompt): Promise<HarnessVariantSelection | undefined>;
   command(
     input: HarnessSession & {
       command: string;
@@ -138,7 +151,7 @@ export type Harness = {
       model?: string;
       variant?: string;
     }
-  ): Promise<HarnessVariantFallback | undefined>;
+  ): Promise<HarnessVariantSelection | undefined>;
   compact(
     input: HarnessSession & {
       /** Native message identity for Kilo v2; the Kilo v1 summarize API cannot accept an ID. */

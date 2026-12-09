@@ -47,6 +47,8 @@ export type CreatePatResult =
         | 'invalid_session'
         | 'gate_required'
         | 'org_denied'
+        | 'org_sso_required'
+        | 'unavailable'
         | 'limit_reached'
         | 'rate_limited';
     };
@@ -206,9 +208,43 @@ async function botKeyAdmission(
   return { kind: 'allowed', sso: authority };
 }
 
+/** What the live organization check admitted for an org-bound PAT: any active membership. */
+type PatAdmission =
+  | { kind: 'allowed'; sso: OrgAuthority | null }
+  | { kind: 'org_denied' | 'org_sso_required' | 'unavailable' };
+
+/**
+ * Whether the caller may mint an org-bound PAT now: Web's live organization list must name an
+ * active membership (any role, unlike a bot key's owner/admin), and an organization whose policy
+ * requires SSO must serve an authority the session's own WorkOS proof can match. Read before the
+ * transaction and failed closed, exactly as `botKeyAdmission` does.
+ */
+async function patAdmission(
+  ports: AccountPorts,
+  accountId: string,
+  orgId: string
+): Promise<PatAdmission> {
+  const membership = await orgMembershipOf(ports.orgs, accountId, orgId);
+  if (membership.kind === 'unavailable') return { kind: 'unavailable' };
+  if (membership.kind !== 'ok') return { kind: 'org_denied' };
+  const { organization } = membership;
+  if (organization.ssoEnforcement !== 'required') return { kind: 'allowed', sso: null };
+  const authority = orgAuthorityOf(
+    await ports.sso({ kind: 'organization', appOrganizationId: orgId })
+  );
+  if (authority.kind === 'unavailable') return { kind: 'unavailable' };
+  if (authority.kind !== 'ok') return { kind: 'org_sso_required' };
+  return { kind: 'allowed', sso: authority };
+}
+
 export function identityStoreAccount(store: IdentityStore, ports: AccountPorts): AccountStore {
   return {
-    createPat: input => store.transaction(tx => createPat(tx, input)),
+    async createPat(input) {
+      if (input.orgId === null) return store.transaction(tx => createPat(tx, input, null));
+      const admission = await patAdmission(ports, input.accountId, input.orgId);
+      if (admission.kind !== 'allowed') return { outcome: admission.kind };
+      return store.transaction(tx => createPat(tx, input, admission.sso));
+    },
 
     async listPats(session) {
       const row = await store.drizzle(db => readPats(db, session));

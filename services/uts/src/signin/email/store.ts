@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, inArray, lte, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, lte, ne, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { UtsDb } from '../../db/client';
 import { emailCodeLimits, emailCodes } from '../../db/schema';
@@ -24,7 +24,6 @@ import {
   countEmailNetworkFailure,
   countEmailNetworkStart,
   emailNetworkAtLimit,
-  exhaustSignInCodes,
 } from '../rate-store';
 import { writeCodeStopNotice, writeSignInAudit } from '../store-effects';
 
@@ -33,9 +32,13 @@ const emailProjection = {
   email: emailCodes.email,
   binderHash: emailCodes.binderHash,
   returnTo: emailCodes.returnTo,
+  turnstilePassed: emailCodes.turnstilePassed,
 };
-const EmailProofSchema = z.object({ email: z.string(), returnTo: z.string() });
-const EmailLinkSchema = EmailProofSchema.extend({ binderHash: z.instanceof(Uint8Array) });
+const EmailProofSchema = z.object({
+  email: z.string(),
+  returnTo: z.string(),
+  turnstilePassed: z.boolean(),
+});
 
 export async function startEmail(tx: UtsDb, input: StartEmailInput): Promise<StartEmailResult> {
   requireInputs(
@@ -100,16 +103,48 @@ export async function startEmail(tx: UtsDb, input: StartEmailInput): Promise<Sta
   }
   if (capped) return { outcome: 'send_limited' };
 
-  await exhaustSignInCodes(tx, hash);
   const c = emailCodes;
-  const { rows } = await tx.execute<{ expires_at: string }>(sql`
+  const { rows } = await tx.execute<{ id: string; expires_at: string }>(sql`
     insert into ${c} (${col(c.purpose)}, ${col(c.emailHash)}, ${col(c.email)}, ${col(c.linkHash)},
-      ${col(c.codeHash)}, ${col(c.binderHash)}, ${col(c.returnTo)}, ${col(c.expiresAt)})
+      ${col(c.codeHash)}, ${col(c.binderHash)}, ${col(c.returnTo)}, ${col(c.turnstilePassed)}, ${col(c.expiresAt)})
     values ('sign_in', ${hash}, ${input.email}, ${bytes(input.linkHash)},
-      ${withCode ? bytes(input.codeHash) : null}, ${bytes(input.binderHash)}, ${input.returnTo}, now() + interval '10 minutes')
-    returning ${c.expiresAt}
+      ${withCode ? bytes(input.codeHash) : null}, ${bytes(input.binderHash)}, ${input.returnTo}, ${input.turnstilePassed}, now() + interval '10 minutes')
+    returning ${c.id}, ${c.expiresAt}
   `);
-  return { outcome: 'stored', withCode, expiresAt: new Date(rows[0].expires_at) };
+  return { outcome: 'stored', id: rows[0].id, withCode, expiresAt: new Date(rows[0].expires_at) };
+}
+
+/**
+ * Settles one start after its mailer answered. The start itself no longer exhausts the
+ * address's earlier codes: only a delivered replacement supersedes them, so a failed resend
+ * leaves the code already in the user's inbox valid. An undelivered start exhausts only its
+ * own row. The limit row lock `startEmail` and `verifyEmailCode` take first keeps this ordered
+ * against a concurrent start or entry for the same address.
+ */
+export async function settleEmailStart(
+  tx: UtsDb,
+  input: { emailHash: Uint8Array; id: string; delivered: boolean }
+): Promise<void> {
+  const hash = bytes(input.emailHash);
+  const l = emailCodeLimits;
+  await tx
+    .select({ purpose: l.purpose })
+    .from(l)
+    .where(and(eq(l.purpose, 'sign_in'), eq(l.emailHash, hash)))
+    .for('update');
+  const c = emailCodes;
+  await tx
+    .update(c)
+    .set({ status: 'exhausted', attempts: 5 })
+    .where(
+      and(
+        eq(c.purpose, 'sign_in'),
+        eq(c.emailHash, hash),
+        eq(c.status, 'pending'),
+        sql`${c.codeHash} is not null`,
+        input.delivered ? ne(c.id, input.id) : eq(c.id, input.id)
+      )
+    );
 }
 
 export async function verifyEmailCode(
@@ -134,11 +169,15 @@ export async function verifyEmailCode(
   if (limit?.stopped === true) return { outcome: 'codes_stopped' };
 
   const c = emailCodes;
-  const [row] = await tx
+  // A resend whose mail is still in flight (or failed) leaves the earlier code pending beside
+  // the new one, so the entered code is matched against the address's recent pending codes,
+  // newest first; a wrong entry still counts against the newest.
+  const pending = await tx
     .select({
       id: c.id,
       email: c.email,
       returnTo: c.returnTo,
+      turnstilePassed: c.turnstilePassed,
       codeHash: c.codeHash,
       attempts: c.attempts,
       correct: eq(c.codeHash, bytes(input.codeHash)),
@@ -153,8 +192,9 @@ export async function verifyEmailCode(
       )
     )
     .orderBy(desc(c.createdAt))
-    .limit(1)
+    .limit(5)
     .for('update');
+  const row = pending.find(entry => entry.correct && entry.codeHash !== null) ?? pending[0];
   if (!row || row.codeHash === null)
     return { outcome: 'invalid_code', entriesLeft: 0, returnTo: null };
   const proof = EmailProofSchema.parse(row);
@@ -196,7 +236,12 @@ export async function verifyEmailCode(
   }
   await tx.update(c).set({ status: 'consumed', consumedAt: now }).where(eq(c.id, row.id));
   if (input.redeemOnly)
-    return { outcome: 'redeemed_email', email: proof.email, returnTo: proof.returnTo };
+    return {
+      outcome: 'redeemed_email',
+      email: proof.email,
+      returnTo: proof.returnTo,
+      turnstilePassed: proof.turnstilePassed,
+    };
   return finishEmailSignIn(tx, input, proof, 'email_code', undefined, sso);
 }
 
@@ -238,7 +283,12 @@ export async function completeEmailLink(
     .set({ status: 'consumed', consumedAt: now })
     .where(eq(emailCodes.id, row.id));
   if (input.redeemOnly)
-    return { outcome: 'redeemed_email', email: proof.email, returnTo: proof.returnTo };
+    return {
+      outcome: 'redeemed_email',
+      email: proof.email,
+      returnTo: proof.returnTo,
+      turnstilePassed: proof.turnstilePassed,
+    };
   return finishEmailSignIn(tx, input, proof, 'email_link', undefined, sso);
 }
 

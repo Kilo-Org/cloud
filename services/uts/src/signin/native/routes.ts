@@ -732,6 +732,7 @@ export async function handleNativeEmailStart(
           binderHash: await sha256(binder),
           returnTo: UTS_SIGNED_IN_PATH,
           clientIp: network.clientIp,
+          turnstilePassed: false,
         })
       );
     } catch (error) {
@@ -759,6 +760,15 @@ export async function handleNativeEmailStart(
       code: stored.withCode ? code : null,
       expiresAt: stored.expiresAt,
     });
+    await deps.methods
+      .store(store =>
+        store.settleEmailStart?.({ emailHash, id: stored.id, delivered: sent === 'sent' })
+      )
+      .catch((error: unknown) =>
+        console.error(
+          JSON.stringify({ event: 'uts.signin.mail_settle_failed', error: String(error) })
+        )
+      );
     if (sent !== 'sent') {
       return sent === 'retryable'
         ? retryLater()

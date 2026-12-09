@@ -351,7 +351,7 @@ export type DeviceExchangeResult =
       amr: string[];
       tokenIds: string[];
       scopes: string[];
-      refreshExpiresAt: Date;
+      refreshExpiresAt: Date | null;
     }
   | {
       outcome:

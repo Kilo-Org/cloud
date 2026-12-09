@@ -350,6 +350,7 @@ export const EmailCodeRowSchema = z.strictObject({
   link_hash: sha256.nullable(),
   return_to: z.string().nullable(),
   binder_hash: sha256.nullable(),
+  turnstile_passed: z.boolean(),
 });
 
 export const EmailCodeLimitRowSchema = z.strictObject({

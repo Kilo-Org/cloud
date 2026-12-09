@@ -196,7 +196,15 @@ async function call(url: string, init: CallInit, step: string): Promise<unknown>
   } catch {
     throw new ProviderError('retryable', `${step}_unreachable`);
   }
-  const body: unknown = await response.json().catch(() => null);
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch (error) {
+    // A completed body that is not JSON classifies by its status alone; a transport failure
+    // while the body streamed (abort, timeout, reset) is retryable, never a malformed answer.
+    if (!(error instanceof SyntaxError)) throw new ProviderError('retryable', `${step}_unreachable`);
+    body = null;
+  }
   const code = oauthErrorCode(body);
   const reason =
     code === null ? `${step}_${response.status}` : `${step}_${response.status}_${code}`;

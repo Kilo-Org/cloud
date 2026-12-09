@@ -252,6 +252,7 @@ export async function handleEmailRequest(
       } catch (error) {
         return unavailablePage(classifyFailure(error, 'sso_lookup') === 'retryable', returnTo);
       }
+      if (dispatch === 'unavailable') return unavailablePage(true, returnTo);
       // An org that enforces SSO optionally keeps the email beside it, so an account that signs in
       // with its email only (or whose identity provider is down) is not pushed at WorkOS with no
       // way back; the email form there still passes every check of this branch.
@@ -313,6 +314,7 @@ export async function handleEmailRequest(
           binderHash: await sha256(binder),
           returnTo: storedReturnTo,
           clientIp: network.clientIp,
+          turnstilePassed: delivery.kind === 'mailgun',
         })
       );
     } catch (error) {
@@ -332,6 +334,18 @@ export async function handleEmailRequest(
       code: stored.withCode ? code : null,
       expiresAt: stored.expiresAt,
     });
+    // Only a delivered start supersedes the code already in the inbox; a failed send exhausts
+    // just this start. A settlement failure leaves both codes valid, which only widens, so it
+    // is logged and never fails a mail the user already holds.
+    await methods
+      .store(store =>
+        store.settleEmailStart?.({ emailHash, id: stored.id, delivered: sent === 'sent' })
+      )
+      .catch((error: unknown) =>
+        console.error(
+          JSON.stringify({ event: 'uts.signin.mail_settle_failed', error: String(error) })
+        )
+      );
     if (sent !== 'sent') {
       console.error(JSON.stringify({ event: 'uts.signin.mail_failed', result: sent }));
       return upstreamFailurePage(sent === 'retryable', returnTo);
@@ -519,8 +533,9 @@ async function completeRedeemedEmail(
     if (expectedAccount === undefined) {
       const resolved = await resolve({ provider: 'email', subject: proof.email });
       if (resolved.outcome !== 'ready') {
-        // A verified mailbox with no account gets the create card, with no second Turnstile and
-        // no second email: the start that sent the code or link already passed the check.
+        // A verified mailbox with no account gets the create card with no second email. The card
+        // skips its own Turnstile only when the redeemed challenge's start passed one: a native
+        // start proved the device instead, so its card still runs the check.
         if (resolved.outcome === 'missing' && methods.create !== undefined) {
           const pending = await methods.store(store =>
             store.beginSignUp({
@@ -530,8 +545,7 @@ async function completeRedeemedEmail(
               email: proof.email,
               emailProven: true,
               method,
-              turnstilePassed:
-                methods.email.status === 'on' && methods.email.delivery.kind === 'mailgun',
+              turnstilePassed: proof.turnstilePassed,
               returnTo: proof.returnTo,
               clientId: null,
               hostedDomain: null,

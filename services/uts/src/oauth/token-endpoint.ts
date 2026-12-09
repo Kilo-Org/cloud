@@ -467,6 +467,16 @@ export async function completeMint(
   return response;
 }
 
+/**
+ * A third-party code or refresh token is spent by the statement before the signer runs, and
+ * replaying it is reuse: the family ends. A signer failure after that commit must not carry
+ * `Retry-After`, which invites the client to replay the spent credential into revocation.
+ */
+function withoutRetryAfter(response: Response): Response {
+  if (response.status === 503) response.headers.delete('Retry-After');
+  return response;
+}
+
 async function exchangeCode(request: Request, params: Params, deps: TokenDeps): Promise<Response> {
   const identity = requestClient(params);
   if (identity instanceof Response) return identity;
@@ -554,14 +564,17 @@ async function exchangeCode(request: Request, params: Params, deps: TokenDeps): 
     const audited = result.deniedAudited === true;
     return refuseStoredGrant(deps, 'authorization_code', client, result.outcome, audited);
   }
-  return await completeMint(
+  const minted = await completeMint(
     deps,
     client,
     grantId,
     result,
-    { token: refreshToken, expiresAt: result.refreshExpiresAt },
+    result.refreshExpiresAt === null
+      ? null
+      : { token: refreshToken, expiresAt: result.refreshExpiresAt },
     'authorization_code'
   );
+  return identity.kind === 'first_party' ? minted : withoutRetryAfter(minted);
 }
 
 async function refresh(request: Request, params: Params, deps: TokenDeps): Promise<Response> {
@@ -613,13 +626,15 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
     await deps.publish(result.feedEntries);
     return refuseStoredGrant(deps, 'refresh_token', client, result.outcome);
   }
-  return await completeMint(
-    deps,
-    client,
-    result.familyId,
-    result,
-    { token: rotated, expiresAt: result.refreshExpiresAt },
-    'refresh_token'
+  return withoutRetryAfter(
+    await completeMint(
+      deps,
+      client,
+      result.familyId,
+      result,
+      { token: rotated, expiresAt: result.refreshExpiresAt },
+      'refresh_token'
+    )
   );
 }
 

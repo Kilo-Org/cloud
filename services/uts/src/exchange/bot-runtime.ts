@@ -465,11 +465,13 @@ async function botRuntimeToken(
   const signed = await runtime.sign(id, [claims]);
   if (signed.status === 'unavailable') return temporarilyUnavailable();
   if (signed.status === 'misconfigured') return oauthError('server_error', 500);
+  const expiresIn = Math.floor((claims.exp * 1000 - Date.now()) / 1000);
+  if (expiresIn <= 0) return temporarilyUnavailable();
   const response = TokenExchangeResponseSchema.parse({
     access_token: signed.tokens[0],
     issued_token_type: UTS_ACCESS_TOKEN_TYPE_URN,
     token_type: 'Bearer',
-    expires_in: row.lifetime_seconds,
+    expires_in: expiresIn,
     scope: KILO_GATEWAY_INFERENCE_SCOPE,
     ...(first ? { delegation_id: id } : {}),
   });

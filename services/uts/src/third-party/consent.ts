@@ -31,7 +31,7 @@ import { authorizationFormBinding, isSameOriginPost } from '../signin/requests';
 import { sessionCookieValue } from '../signin/session';
 import type { BrowserSession } from '../signin/store';
 import { sha256 } from '../token/credentials';
-import type { ThirdPartyAccess } from './store';
+import type { ConsentCursor, ThirdPartyAccess } from './store';
 
 /**
  * The consent screen of third-party clients (design 5.9, 5.11). It runs inside the sign-in pages'
@@ -182,6 +182,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
             redirectUri: pending.redirectUri,
             rpId: deps.config.relyingParty.rpId,
             confirmation: formBinding,
+            sessionId: session.sessionId,
             state,
             stepUp: sessionNeedsStepUp,
             consentedOrgs,
@@ -368,6 +369,36 @@ export type AppsPageDeps = ConsentDeps & {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
+/** The `cursor` query value: base64url of `<grantedAt ISO>|<consentId>`, both revalidated here. */
+const CursorSchema = z.string().transform((value, context) => {
+  let decoded: string;
+  try {
+    decoded = atob(value.replace(/-/g, '+').replace(/_/g, '/'));
+  } catch {
+    context.addIssue({ code: 'custom', message: 'cursor is not base64url' });
+    return z.NEVER;
+  }
+  const [grantedAt, consentId, ...rest] = decoded.split('|');
+  const time = grantedAt === undefined ? Number.NaN : Date.parse(grantedAt);
+  if (
+    rest.length !== 0 ||
+    consentId === undefined ||
+    !UUID.test(consentId) ||
+    !Number.isFinite(time)
+  ) {
+    context.addIssue({ code: 'custom', message: 'cursor is malformed' });
+    return z.NEVER;
+  }
+  return { grantedAt: new Date(time), consentId } satisfies ConsentCursor;
+});
+
+function encodeCursor(cursor: ConsentCursor): string {
+  return btoa(`${cursor.grantedAt.toISOString()}|${cursor.consentId}`)
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+}
+
 /** GET /signin/apps lists the account's apps; POST withdraws one, from this page only. */
 export async function handleAppsPage(request: Request, deps: AppsPageDeps): Promise<Response> {
   if (request.method !== 'GET' && request.method !== 'POST') {
@@ -381,6 +412,14 @@ export async function handleAppsPage(request: Request, deps: AppsPageDeps): Prom
     return messagePage('Apps with access', 'Open this page again.', 400, UTS_APPS_PAGE_PATH);
   }
   const expectedQueryAccount = accountParam.status === 'present' ? accountParam.value : null;
+  const cursorParam = paramsOf(new URL(request.url).searchParams).one('cursor');
+  const parsedCursor =
+    cursorParam.status === 'present' ? CursorSchema.safeParse(cursorParam.value) : null;
+  if (cursorParam.status === 'repeated' || (parsedCursor !== null && !parsedCursor.success)) {
+    return messagePage('Apps with access', 'Open this page again.', 400, UTS_APPS_PAGE_PATH);
+  }
+  const cursor =
+    request.method === 'GET' && parsedCursor?.success === true ? parsedCursor.data : null;
   const appsReturnPath = (account: string | null) =>
     account === null
       ? UTS_APPS_PAGE_PATH
@@ -438,13 +477,19 @@ export async function handleAppsPage(request: Request, deps: AppsPageDeps): Prom
       if (withdrawn.outcome === 'not_found') {
         message = 'That app had no access left.';
       } else if ((await deps.publish(withdrawn.feedEntries)) === 'published') {
-        message = 'Access withdrawn. The app can no longer act for you.';
+        message =
+          withdrawn.remainingForClient > 0
+            ? 'That access was withdrawn. The app still has other access you allowed.'
+            : 'Access withdrawn. The app can no longer act for you.';
       } else {
-        message = 'Access withdrawn. It can take a few minutes to stop everywhere.';
+        message =
+          withdrawn.remainingForClient > 0
+            ? 'That access was withdrawn. It can take a few minutes to stop everywhere. The app still has other access you allowed.'
+            : 'Access withdrawn. It can take a few minutes to stop everywhere.';
         status = 202;
       }
     }
-    const listing = await deps.thirdParty(store => store.listConsents(sessionTokenHash));
+    const listing = await deps.thirdParty(store => store.listConsents(sessionTokenHash, cursor));
     const boundAccount = expectedQueryAccount ?? expectedAccount;
     if (listing === null) {
       return signIn(message ?? undefined, appsReturnPath(boundAccount));
@@ -469,7 +514,10 @@ export async function handleAppsPage(request: Request, deps: AppsPageDeps): Prom
       message,
       status,
       { accountId: listing.accountId, primaryEmail: listing.primaryEmail },
-      appsReturnPath(listing.accountId)
+      appsReturnPath(listing.accountId),
+      listing.nextCursor === null
+        ? null
+        : `${appsReturnPath(listing.accountId)}&cursor=${encodeCursor(listing.nextCursor)}`
     );
   } catch (error) {
     return unavailablePage(classifyFailure(error, 'apps_page') === 'retryable', returnPath);

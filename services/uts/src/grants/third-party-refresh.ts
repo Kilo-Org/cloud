@@ -21,6 +21,7 @@ import {
   selectedOrgSsoFromBrowser,
   selectedOrgSsoRequirement,
 } from '../subjects/selected-sso';
+import { allowsRefreshGrant } from '../third-party/store';
 import { base64url } from '../token/credentials';
 import { claimDeniedAudit } from '../token/denied-audit';
 import { accessTokenLifetimeSeconds } from '../token/mint';
@@ -220,6 +221,13 @@ export async function refreshThirdParty(
     return { outcome: 'invalid_grant', feedEntries: [] };
   if (!(await familyOrgAuthorityIsCurrent(tx, grant, authority)))
     return { outcome: 'invalid_grant', feedEntries: [] };
+  const [client] = await tx
+    .select({
+      refreshToken: allowsRefreshGrant,
+    })
+    .from(thirdPartyClients)
+    .where(eq(thirdPartyClients.clientId, input.clientId));
+  if (!client?.refreshToken) return { outcome: 'invalid_grant', feedEntries: [] };
   const role = orgAuthorityRole(authority);
   const chosen = selectTokenScopes(grant.scopes, input, role);
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };

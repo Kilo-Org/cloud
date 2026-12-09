@@ -977,6 +977,7 @@ export const emailCodes = uts.table(
     linkHash: sha256('link_hash'),
     returnTo: text('return_to'),
     binderHash: sha256('binder_hash'),
+    turnstilePassed: boolean('turnstile_passed').notNull().default(false),
   },
   table => [
     index('email_codes_expires_idx').using('btree', table.expiresAt),

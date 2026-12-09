@@ -260,3 +260,22 @@ export function sessionReadTrpcError(
   }
   return undefined;
 }
+
+/**
+ * The retryable answer for a read of a session that exists in the database but
+ * is not registered in its Session Durable Object yet. Web and Worker deploy
+ * independently: an older Worker answers NOT_FOUND for that state, while the
+ * new Worker answers it retryably. Both answers must stay retryable, so a
+ * caller that has already proven access maps the NOT_FOUND here instead of the
+ * permanent not-found answer. Every answer is counted once like the other
+ * mapped session read failures.
+ */
+export function sessionReadNotRegisteredError(
+  error: unknown,
+  message: string,
+  record?: SessionReadFailureRecord
+): SessionReadUnavailableError | undefined {
+  if (!isSessionNotFoundError(error)) return undefined;
+  countSessionReadFailure(record, 'worker_unavailable');
+  return new SessionReadUnavailableError(message, error);
+}

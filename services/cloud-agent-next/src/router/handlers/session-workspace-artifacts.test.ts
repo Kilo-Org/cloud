@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { SESSION_READ_UNAVAILABLE_MESSAGES } from '@kilocode/app-shared/cloud-agent-error';
 import type { AccessibleCloudAgentSession } from '@kilocode/worker-utils/cloud-agent-session-access';
 import type {
   ListWorkspaceArtifactsOutput,
@@ -279,6 +280,18 @@ describe('Worker workspace artifact procedures', () => {
       expect(harness.control.getByName).not.toHaveBeenCalled();
     });
 
+    it('answers a session its DO has not registered yet as a retryable read', async () => {
+      const harness = setup({ metadata: null });
+
+      await expect(
+        harness.caller.listWorkspaceArtifacts({ cloudAgentSessionId: sessionId })
+      ).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: SESSION_READ_UNAVAILABLE_MESSAGES.listWorkspaceArtifacts,
+      });
+      expect(harness.control.getByName).not.toHaveBeenCalled();
+    });
+
     it('fails closed when the access lookup is unavailable', async () => {
       queryAccess.mockRejectedValueOnce(new Error('database unavailable'));
       const harness = setup();
@@ -482,6 +495,19 @@ describe('Worker workspace artifact procedures', () => {
       expect(harness.controlStub.getWorkspaceArtifact).not.toHaveBeenCalled();
       expect(getSignedURL).not.toHaveBeenCalled();
     });
+
+    it('keeps the not-found refusal for an unregistered session', async () => {
+      const harness = setup({ metadata: null });
+
+      await expect(
+        harness.caller.getWorkspaceArtifactDownloadUrl({
+          cloudAgentSessionId: sessionId,
+          relativePath: entry.relativePath,
+        })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Session not found' });
+      expect(harness.controlStub.getWorkspaceArtifact).not.toHaveBeenCalled();
+      expect(getSignedURL).not.toHaveBeenCalled();
+    });
   });
 
   describe('deleteWorkspaceArtifact', () => {
@@ -527,6 +553,19 @@ describe('Worker workspace artifact procedures', () => {
           expectedHash: entry.contentHash,
         })
       ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect(harness.controlStub.deleteWorkspaceArtifactForUser).not.toHaveBeenCalled();
+    });
+
+    it('keeps the not-found refusal for an unregistered session', async () => {
+      const harness = setup({ metadata: null });
+
+      await expect(
+        harness.caller.deleteWorkspaceArtifact({
+          cloudAgentSessionId: sessionId,
+          relativePath: entry.relativePath,
+          expectedHash: entry.contentHash,
+        })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Session not found' });
       expect(harness.controlStub.deleteWorkspaceArtifactForUser).not.toHaveBeenCalled();
     });
   });

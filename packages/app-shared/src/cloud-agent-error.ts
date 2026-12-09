@@ -68,6 +68,13 @@ export const SESSION_READ_UNAVAILABLE_MESSAGES = {
   getTurnResult: 'Turn result is temporarily unavailable',
   getPreparationAttempts: 'Preparation attempts are temporarily unavailable',
   getLatestPreparationAttempt: 'Latest preparation attempt is temporarily unavailable',
+  /**
+   * The artifacts list is a procedure, not a Session DO read: it reads session
+   * metadata but answers its own retryable copy. A session that exists in the
+   * database and is not registered in its DO yet is not missing, so the read
+   * answers this copy and the panel retries it.
+   */
+  listWorkspaceArtifacts: 'Workspace artifacts are temporarily unavailable',
 } as const;
 
 export function sessionReadUnavailableMessage(error: unknown): string | undefined {

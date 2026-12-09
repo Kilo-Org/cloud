@@ -3,7 +3,11 @@ import { TRPCClientError } from '@trpc/client';
 import { TRPCError } from '@trpc/server';
 import { ControlPlaneReadBudgetExceededError } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
 import { SessionReadUnavailableError } from '@kilocode/web-shared/lib/trpc/session-read-unavailable';
-import { sessionReadTrpcError, sessionReadUnavailableError } from './session-trpc-errors';
+import {
+  sessionReadNotRegisteredError,
+  sessionReadTrpcError,
+  sessionReadUnavailableError,
+} from './session-trpc-errors';
 
 const MESSAGES = {
   notFound: 'Session not found',
@@ -215,6 +219,34 @@ describe('sessionReadTrpcError', () => {
     );
 
     expect(mapped).toBeInstanceOf(SessionReadUnavailableError);
+    expect(logLines).toHaveLength(0);
+  });
+});
+
+describe('sessionReadNotRegisteredError', () => {
+  it('answers a not-registered worker not-found retryably and counts it once', () => {
+    const mapped = sessionReadNotRegisteredError(
+      workerClientError('Session not found', { code: 'NOT_FOUND', httpStatus: 404 }),
+      WORKER_COPY,
+      record()
+    );
+
+    expect(mapped).toBeInstanceOf(SessionReadUnavailableError);
+    expect(mapped).toMatchObject({ code: 'SERVICE_UNAVAILABLE', message: WORKER_COPY });
+    expect(countedLine()).toMatchObject({
+      type: 'session_read_unavailable',
+      causeClass: 'worker_unavailable',
+    });
+  });
+
+  it('leaves another worker answer to the generic mapping', () => {
+    expect(
+      sessionReadNotRegisteredError(
+        workerClientError(WORKER_COPY, { code: 'SERVICE_UNAVAILABLE', httpStatus: 503 }),
+        WORKER_COPY,
+        record()
+      )
+    ).toBeUndefined();
     expect(logLines).toHaveLength(0);
   });
 });

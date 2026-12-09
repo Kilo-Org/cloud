@@ -35,6 +35,7 @@ import {
 import { isGradedSweepResult, summarizeSweep } from './scoreboard/sweep';
 import type { OfflineSweep, OfflineSweepSummary } from './scoreboard/schema';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import { shrinkRouteAccuracy } from './routing-table-builder';
 import { readAutoRoutingBenchmarkSecret } from './secrets';
 
 export const MIN_ACCURACY_GRID = [0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9] as const;
@@ -76,6 +77,8 @@ type GridPoint = {
 export function optimizeThresholdPolicy(params: {
   router: AutoRouter;
   referencePolicy: { minAccuracy: number; accuracyNoiseBand: number };
+  // Same pooling the published table ranks with (buildRoutingTable).
+  accuracyShrinkK?: number;
   pairs: OfflineSweep['pairs'];
   profile: ProductionTokenProfile | null;
   pricing: ReadonlyMap<string, CandidatePricing | null>;
@@ -159,6 +162,33 @@ export function optimizeThresholdPolicy(params: {
     return null;
   }
 
+  const routeCandidates = [...byRoute.values()];
+  const trainCandidatesByRoute = shrinkRouteAccuracy(
+    routeCandidates.map(candidates =>
+      [...candidates.values()].flatMap(entry =>
+        entry.train &&
+        entry.train.cases > 0 &&
+        entry.train.accuracy !== null &&
+        entry.train.avgCostUsd !== null
+          ? [
+              {
+                model: entry.train.model,
+                variant: entry.train.variant,
+                accuracy: entry.train.accuracy,
+                cases: entry.train.cases,
+                avgCostUsd: entry.train.avgCostUsd,
+                p50LatencyMs: entry.train.p50LatencyMs,
+                p50TtftMs: entry.train.p50TtftMs,
+                pricing: params.pricing.get(entry.train.model) ?? null,
+              },
+            ]
+          : []
+      )
+    ),
+    params.accuracyShrinkK ?? 0
+  );
+  if (trainCandidatesByRoute.some(trainCandidates => trainCandidates.length === 0)) return null;
+
   const points: GridPoint[] = [];
   const thresholds = new Set([...MIN_ACCURACY_GRID, params.referencePolicy.minAccuracy]);
   const noiseBands = new Set([
@@ -171,28 +201,8 @@ export function optimizeThresholdPolicy(params: {
       let costSum = 0;
       let cases = 0;
       let routes = 0;
-      for (const candidates of byRoute.values()) {
-        const trainCandidates = [...candidates.values()].flatMap(entry =>
-          entry.train &&
-          entry.train.cases > 0 &&
-          entry.train.accuracy !== null &&
-          entry.train.avgCostUsd !== null
-            ? [
-                {
-                  model: entry.train.model,
-                  variant: entry.train.variant,
-                  accuracy: entry.train.accuracy,
-                  cases: entry.train.cases,
-                  avgCostUsd: entry.train.avgCostUsd,
-                  p50LatencyMs: entry.train.p50LatencyMs,
-                  p50TtftMs: entry.train.p50TtftMs,
-                  pricing: params.pricing.get(entry.train.model) ?? null,
-                },
-              ]
-            : []
-        );
-        if (trainCandidates.length === 0) return null;
-        const pick = rankCandidates(trainCandidates, minAccuracy, {
+      for (const [index, candidates] of routeCandidates.entries()) {
+        const pick = rankCandidates(trainCandidatesByRoute[index] ?? [], minAccuracy, {
           profile: params.profile,
           accuracyNoiseBand,
         })[0];
@@ -432,6 +442,7 @@ async function optimizeRegistryThresholds(
       ),
       accuracyNoiseBand: policy.accuracyNoiseBand,
     },
+    accuracyShrinkK: policy.accuracyShrinkK,
     pairs: await getRoutingCaseResultsForEntries(env.BENCH_DB, readyEntries),
     profile,
     pricing: catalogCandidatePrices(catalog),

@@ -289,6 +289,47 @@ describe('optimizeThresholdPolicy', () => {
     });
     expect(optimization).toMatchObject({ minAccuracy: 0.95, accuracyNoiseBand: 0.02 });
   });
+
+  it('tunes thresholds on the pooled ranking the published table uses', () => {
+    // `spiky` aces the code-generation train sample but is weak elsewhere;
+    // `steady` is reliably accurate on both routes.
+    const [codeGeneration, bugFixing] = ROUTES;
+    if (!codeGeneration || !bugFixing) throw new Error('Missing route fixture');
+    const pairs: OfflineSweep['pairs'] = [
+      {
+        model: 'spiky',
+        variant: null,
+        results: [
+          ...resultsFor([codeGeneration], 'train', 12, 1, 0.001),
+          ...resultsFor([bugFixing], 'train', 12, 0.5, 0.001),
+          ...resultsFor([codeGeneration], 'heldOut', 12, 0.6, 0.001),
+          ...resultsFor([bugFixing], 'heldOut', 12, 0.5, 0.001),
+        ],
+      },
+      {
+        model: 'steady',
+        variant: null,
+        results: [
+          ...resultsFor(ROUTES, 'train', 12, 0.95, 0.001),
+          ...resultsFor(ROUTES, 'heldOut', 12, 0.95, 0.001),
+        ],
+      },
+    ];
+    const optimize = (accuracyShrinkK: number) =>
+      optimizeThresholdPolicy({
+        router: 'frontier',
+        referencePolicy: { minAccuracy: 0.9, accuracyNoiseBand: 0 },
+        accuracyShrinkK,
+        pairs,
+        profile: null,
+        pricing: noPricing,
+      });
+
+    // Measured ranking picks `spiky` on code generation: (0.6 + 0.95) / 2.
+    expect(optimize(0)?.heldOutAccuracy).toBeCloseTo(0.775);
+    // Pooled, `spiky` drops to (12 + 30 × 0.75) / 42 ≈ 0.821 and `steady` wins both routes.
+    expect(optimize(30)?.heldOutAccuracy).toBeCloseTo(0.95);
+  });
 });
 
 const baseConfig: BenchmarkConfig = {

@@ -84,6 +84,45 @@ export function buildEffortByComplexity(
   return mapping;
 }
 
+type AccuracySample = { model: string; variant: string | null; accuracy: number; cases: number };
+
+/**
+ * Pools each (model, variant) pair's route accuracy toward that pair's
+ * case-weighted accuracy over every given route:
+ * (route accuracy × route cases + k × pooled accuracy) / (route cases + k).
+ * A few lucky cases on one route then cannot outrank a pair that is accurate
+ * across routes. The estimate replaces `accuracy`, so ranking, thresholds,
+ * sticky routing and decide's re-ranking all read the same value; the
+ * measurement moves to `measuredAccuracy`. k = 0 returns the candidates as given.
+ */
+export function shrinkRouteAccuracy<T extends AccuracySample>(
+  routes: readonly (readonly T[])[],
+  k: number
+): (T & { measuredAccuracy?: number })[][] {
+  if (k === 0) return routes.map(candidates => [...candidates]);
+  const pooled = new Map<string, { correct: number; cases: number }>();
+  for (const candidate of routes.flat()) {
+    const key = benchmarkPairKey(candidate);
+    const pair = pooled.get(key) ?? { correct: 0, cases: 0 };
+    pair.correct += candidate.accuracy * candidate.cases;
+    pair.cases += candidate.cases;
+    pooled.set(key, pair);
+  }
+  return routes.map(candidates =>
+    candidates.map(candidate => {
+      const pair = pooled.get(benchmarkPairKey(candidate));
+      if (!pair || pair.cases === 0) return candidate;
+      const pooledAccuracy = pair.correct / pair.cases;
+      return {
+        ...candidate,
+        accuracy:
+          (candidate.accuracy * candidate.cases + k * pooledAccuracy) / (candidate.cases + k),
+        measuredAccuracy: candidate.accuracy,
+      };
+    })
+  );
+}
+
 // Builds the full platform routing table from per-(model, taxonomy-route)
 // decider summaries. Models with zero graded cases in a route are excluded from
 // that route, as are models with no cost signal at all (avgCostUsd null means
@@ -96,6 +135,9 @@ export function buildRoutingTable(params: {
   generatedAt: string;
   minAccuracy: number;
   accuracyNoiseBand?: number;
+  // Strength of pooling route accuracy toward the pair's accuracy over all
+  // routes (see shrinkRouteAccuracy). Absent or 0 ranks measured accuracy.
+  accuracyShrinkK?: number;
   switchCostFactor: number;
   bestAccuracySwitchThreshold: number;
   productionTokenProfile?: ProductionTokenProfile | null;
@@ -135,38 +177,37 @@ export function buildRoutingTable(params: {
     throw new Error(`no snapshot row for model ${model} variant ${JSON.stringify(appVariant)}`);
   };
 
-  const routeCandidates = (routeKey: TaxonomyRouteKey) =>
-    rankCandidates(
-      summaries
-        .filter(s => s.routeKey === routeKey && s.cases > 0 && s.avgCostUsd !== null)
-        .map(s => {
-          const cfg = findSnapshot(s.model, s.variant);
-          const variant = snapshotVariant(cfg);
-          return {
-            model: s.model,
-            accuracy: s.accuracy,
-            cases: s.cases,
-            avgCostUsd: s.avgCostUsd ?? 0,
-            p50LatencyMs: s.p50LatencyMs,
-            p50TtftMs: s.p50TtftMs,
-            variant,
-            pricing: params.prices?.get(s.model) ?? null,
-          };
-        }),
-      minAccuracy,
-      {
-        profile: params.productionTokenProfile ?? null,
-        accuracyNoiseBand: params.accuracyNoiseBand,
-      }
-    );
-
-  const routes = Object.fromEntries(
-    TAXONOMY_ROUTE_KEYS.map(routeKey => {
-      const ranked = routeCandidates(routeKey);
-      const fallback = params.fallbackRoutes?.[routeKey];
-      return [routeKey, ranked.length > 0 || !fallback ? ranked : fallback] as const;
-    })
+  const measuredByRoute = TAXONOMY_ROUTE_KEYS.map(routeKey =>
+    summaries
+      .filter(s => s.routeKey === routeKey && s.cases > 0 && s.avgCostUsd !== null)
+      .map(s => {
+        const cfg = findSnapshot(s.model, s.variant);
+        const variant = snapshotVariant(cfg);
+        return {
+          model: s.model,
+          accuracy: s.accuracy,
+          cases: s.cases,
+          avgCostUsd: s.avgCostUsd ?? 0,
+          p50LatencyMs: s.p50LatencyMs,
+          p50TtftMs: s.p50TtftMs,
+          variant,
+          pricing: params.prices?.get(s.model) ?? null,
+        };
+      })
   );
+  const accuracyShrinkK = params.accuracyShrinkK ?? 0;
+  const rankRoutes = (byRoute: readonly Parameters<typeof rankCandidates>[0][]) =>
+    Object.fromEntries(
+      TAXONOMY_ROUTE_KEYS.map((routeKey, index) => {
+        const ranked = rankCandidates(byRoute[index] ?? [], minAccuracy, {
+          profile: params.productionTokenProfile ?? null,
+          accuracyNoiseBand: params.accuracyNoiseBand,
+        });
+        const fallback = params.fallbackRoutes?.[routeKey];
+        return [routeKey, ranked.length > 0 || !fallback ? ranked : fallback] as const;
+      })
+    );
+  const routes = rankRoutes(shrinkRouteAccuracy(measuredByRoute, accuracyShrinkK));
 
   const table: RoutingTable = {
     version,
@@ -183,7 +224,10 @@ export function buildRoutingTable(params: {
     ...(params.perCaseResults && params.complexityLabels
       ? {
           effortByComplexity: buildEffortByComplexity(
-            routes,
+            // The mapping falls back to a model's first variant in route order,
+            // so it keeps the measured order: pooling was validated on route
+            // ranking only.
+            accuracyShrinkK === 0 ? routes : rankRoutes(measuredByRoute),
             params.perCaseResults,
             params.complexityLabels,
             minAccuracy,
@@ -227,6 +271,7 @@ export function computeRegistryRoutingTableVersion(
     router?: AutoRouter;
     engineIdentity?: string;
     accuracyNoiseBand?: number;
+    accuracyShrinkK?: number;
     frontierMinAccuracyDelta?: number;
     minAccuracy: number;
     switchCostFactor: number;
@@ -295,6 +340,8 @@ export function computeRegistryRoutingTableVersion(
       }),
       // A ranking change reorders tables built from unchanged measurements.
       policy: RANKING_POLICY_VERSION,
+      // Only a pooling table hashes k, so every k = 0 version stays as it was.
+      ...((knobs.accuracyShrinkK ?? 0) > 0 ? { accuracyShrinkK: knobs.accuracyShrinkK } : {}),
     })
   )}`;
 }

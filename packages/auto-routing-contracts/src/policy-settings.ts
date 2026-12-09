@@ -8,13 +8,14 @@ import type { AutoRouter } from './router';
 /**
  * Every policy setting an admin can see on the router Policy tab.
  *
- * `auto` settings are recomputed daily by the benchmark worker and may be
- * overridden; `fixed` settings are read-only constants. The effective value
- * resolves override ?? computed ?? default.
+ * `auto` settings may be overridden; the benchmark worker recomputes daily the
+ * ones it can measure. `fixed` settings are read-only constants. The effective
+ * value resolves override ?? computed ?? default.
  */
 export const POLICY_SETTING_KEYS = [
   'minAccuracy',
   'accuracyNoiseBand',
+  'accuracyShrinkK',
   'frontierMinAccuracyDelta',
   'productionTokenProfile',
   'switchHorizonTurns',
@@ -49,6 +50,7 @@ export type PolicySettingMeta =
 export const POLICY_SETTINGS = {
   minAccuracy: { kind: 'auto', label: 'Minimum accuracy' },
   accuracyNoiseBand: { kind: 'auto', label: 'Accuracy noise band' },
+  accuracyShrinkK: { kind: 'auto', label: 'Accuracy shrink strength (k)' },
   frontierMinAccuracyDelta: {
     kind: 'fixed',
     label: 'Frontier minimum accuracy delta',
@@ -119,6 +121,7 @@ export const SWITCH_COST_FACTOR_MIN = 1;
 export const POLICY_SETTING_VALUE_SCHEMAS = {
   minAccuracy: z.number().min(0).max(1),
   accuracyNoiseBand: z.number().min(0).max(1),
+  accuracyShrinkK: z.number().min(0),
   frontierMinAccuracyDelta: z.number().min(0).max(1),
   productionTokenProfile: ProductionTokenProfileSchema,
   switchHorizonTurns: z.number().int().positive(),
@@ -137,10 +140,28 @@ export const POLICY_SETTING_VALUE_DEFAULTS = {
   switchHorizonTurns: null,
 } as const satisfies Partial<Record<AutoPolicySettingKey, PolicySettingValue>>;
 
+/**
+ * Defaults of auto settings that differ per router and have no stored config
+ * column. Resolution reads them where it would read the stored value.
+ *
+ * `accuracyShrinkK` pools each pair's per-route accuracy toward its accuracy
+ * over every route before ranking; 0 turns pooling off. Cross-validation
+ * improved both routers: Frontier at k = 30 and Efficient at k = 15.
+ */
+export const POLICY_SETTING_ROUTER_DEFAULTS = {
+  accuracyShrinkK: { efficient: 15, frontier: 30 },
+} as const satisfies Partial<Record<PolicySettingKey, Record<AutoRouter, PolicySettingValue>>>;
+
+type RouterDefaultPolicySettingKey = keyof typeof POLICY_SETTING_ROUTER_DEFAULTS;
+
 const VALUE = POLICY_SETTING_VALUE_SCHEMAS;
 
 function isAutoSetting(key: PolicySettingKey): key is AutoPolicySettingKey {
   return POLICY_SETTINGS[key].kind === 'auto';
+}
+
+function hasRouterDefault(key: PolicySettingKey): key is RouterDefaultPolicySettingKey {
+  return Object.hasOwn(POLICY_SETTING_ROUTER_DEFAULTS, key);
 }
 
 /**
@@ -234,6 +255,7 @@ export type PolicySettingDefaults = {
 
 /** Every effective policy value in its concrete type, auto and fixed. */
 export type PolicySettingValues = PolicySettingDefaults & {
+  accuracyShrinkK: number;
   frontierMinAccuracyDelta: number;
   switchCostFactor: number;
   bestAccuracySwitchThreshold: number;
@@ -256,7 +278,10 @@ function resolveValue(
   computed: PolicySettingComputedMap | null
 ): PolicySettingValue {
   if (isAutoSetting(key)) {
-    return overrides?.[key] ?? computed?.[key]?.value ?? config[key];
+    const fallback = hasRouterDefault(key)
+      ? POLICY_SETTING_ROUTER_DEFAULTS[key][config.router]
+      : config[key];
+    return overrides?.[key] ?? computed?.[key]?.value ?? fallback;
   }
   const meta = POLICY_SETTINGS[key];
   return 'fixedByRouter' in meta ? meta.fixedByRouter[config.router] : meta.fixed;
@@ -297,6 +322,7 @@ export function resolveEffectivePolicy(config: PolicySettingSource): PolicySetti
   return {
     minAccuracy: value('minAccuracy'),
     accuracyNoiseBand: value('accuracyNoiseBand'),
+    accuracyShrinkK: value('accuracyShrinkK'),
     frontierMinAccuracyDelta: value('frontierMinAccuracyDelta'),
     productionTokenProfile: value('productionTokenProfile'),
     switchHorizonTurns: value('switchHorizonTurns'),

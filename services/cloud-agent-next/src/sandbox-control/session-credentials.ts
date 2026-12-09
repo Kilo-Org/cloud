@@ -1082,7 +1082,18 @@ export async function refreshScmCapability(
       );
       throw new ScmCapabilityIssueError('github', issued.success ? 'unknown' : issued.error.reason);
     }
-    const signing = personalSigningGrant(issued.value, grant.provider);
+    const issuedSigning = personalSigningGrant(issued.value, grant.provider);
+    // A renewal must not replace or add signing authority. The refreshed grant
+    // keeps its identity only when the issued capability seals that same
+    // identity, so a rotated key cannot sign under an existing runtime grant.
+    const signing =
+      existingScm === undefined
+        ? issuedSigning
+        : existingScm.signing !== undefined &&
+            issuedSigning !== undefined &&
+            sameGitSigning(existingScm.signing, issuedSigning)
+          ? issuedSigning
+          : undefined;
     scm = {
       purpose: 'github',
       alias,

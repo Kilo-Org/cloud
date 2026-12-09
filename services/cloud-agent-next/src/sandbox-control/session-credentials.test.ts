@@ -765,6 +765,23 @@ describe('personal commit signing grants', () => {
     return grant;
   }
 
+  /** An SCM root whose capability expired, so a renewal must issue a new one. */
+  function expiringScm(signing: typeof identity | null) {
+    return {
+      purpose: 'github' as const,
+      alias: 'kcp2.synthetic',
+      gitUrl: 'https://github.com/acme/widgets.git',
+      githubAppType: 'standard' as const,
+      capability: {
+        credential: `${CURRENT_CAPABILITY_PREFIX.github}expired`,
+        outboundContainerId: 'allocation-binding',
+        issuedAt: 1_000,
+        expiresAt: 2_000,
+      },
+      ...(signing === null ? {} : { signing }),
+    };
+  }
+
   it('reads one identity when every managed root agrees', async () => {
     const grant = await signedGrant({ additional: [{ signing: identity }] });
     expect(grantGitSigning(grant)).toEqual(identity);
@@ -827,6 +844,79 @@ describe('personal commit signing grants', () => {
       1_000
     );
     expect(scm.signing).toEqual(identity);
+  });
+
+  it('keeps the stored identity on a renewal that seals the same key', async () => {
+    const issue = vi.fn().mockResolvedValue({
+      success: true,
+      capability: `${CURRENT_CAPABILITY_PREFIX.github}renewed`,
+      installationId: '1',
+      accountLogin: 'user-1',
+      appType: 'standard',
+      source: 'user',
+      gitAuthor: { name: 'user-1', email: identity.email },
+      gitSigning: identity,
+    });
+    const renewed = await refreshScmCapability(
+      { GIT_TOKEN_SERVICE: { issueGitHubSessionCapability: issue } as never },
+      { userId: 'user-1', sandboxId, provider: 'vercel' },
+      githubRepository,
+      'allocation-binding',
+      5_000,
+      expiringScm(identity)
+    );
+    expect(renewed.signing).toEqual(identity);
+    expect(renewed.capability?.credential).toBe(`${CURRENT_CAPABILITY_PREFIX.github}renewed`);
+  });
+
+  it('drops the identity on a renewal that seals a rotated key', async () => {
+    const rotated = {
+      ...identity,
+      signingKeyVersion: identity.signingKeyVersion + 1,
+      publicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIRotated',
+    };
+    const issue = vi.fn().mockResolvedValue({
+      success: true,
+      capability: `${CURRENT_CAPABILITY_PREFIX.github}rotated`,
+      installationId: '1',
+      accountLogin: 'user-1',
+      appType: 'standard',
+      source: 'user',
+      gitAuthor: { name: 'user-1', email: rotated.email },
+      gitSigning: rotated,
+    });
+    const renewed = await refreshScmCapability(
+      { GIT_TOKEN_SERVICE: { issueGitHubSessionCapability: issue } as never },
+      { userId: 'user-1', sandboxId, provider: 'vercel' },
+      githubRepository,
+      'allocation-binding',
+      5_000,
+      expiringScm(identity)
+    );
+    expect(renewed.signing).toBeUndefined();
+    expect(renewed.capability?.credential).toBe(`${CURRENT_CAPABILITY_PREFIX.github}rotated`);
+  });
+
+  it('never adds signing authority to a renewal of an unsigned grant', async () => {
+    const issue = vi.fn().mockResolvedValue({
+      success: true,
+      capability: `${CURRENT_CAPABILITY_PREFIX.github}unsigned`,
+      installationId: '1',
+      accountLogin: 'user-1',
+      appType: 'standard',
+      source: 'user',
+      gitAuthor: { name: 'user-1', email: identity.email },
+      gitSigning: identity,
+    });
+    const renewed = await refreshScmCapability(
+      { GIT_TOKEN_SERVICE: { issueGitHubSessionCapability: issue } as never },
+      { userId: 'user-1', sandboxId, provider: 'vercel' },
+      githubRepository,
+      'allocation-binding',
+      5_000,
+      expiringScm(null)
+    );
+    expect(renewed.signing).toBeUndefined();
   });
 
   it('drops the identity for an installation authorization or a provider without the proof', async () => {

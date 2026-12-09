@@ -45,6 +45,7 @@ import {
 import {
   createFakeCredentialBroker,
   type FakeCredentialBroker,
+  type FakeGitSigning,
   fakeOutboundContainerId,
   FAKE_SANDBOX_CONTAINERS_NAMESPACE,
   fakeRuntimeProxyOrigin,
@@ -55,6 +56,7 @@ import { waitFor } from './wait-for.js';
 import { encryptWithPublicKey } from '../../src/utils/encryption.js';
 import { routes as routesTable } from '../../src/control-plane/sandbox/sqlite-schema.js';
 import { listScopeGrants, writeScopeGrant } from '../../src/control-plane/sandbox/scope-grants.js';
+import { resolveSessionCredential } from '../../src/sandbox-control/session-credentials.js';
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 
@@ -482,6 +484,21 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     };
   }
 
+  /** A broker whose GitHub issuance can change, to model a signing-key rotation. */
+  function createRotatingBroker(initial: FakeCredentialBroker) {
+    let active = initial;
+    const broker: FakeCredentialBroker = {
+      githubIssued: () => active.githubIssued(),
+      githubCapabilityRepositories: () => active.githubCapabilityRepositories(),
+      issueGitHubSessionCapability: params => active.issueGitHubSessionCapability(params),
+    };
+    return { broker, use: (next: FakeCredentialBroker) => (active = next) };
+  }
+
+  function personalSigningBroker(identity: FakeGitSigning): FakeCredentialBroker {
+    return createFakeCredentialBroker('standard', { source: 'user', gitSigning: identity });
+  }
+
   function requestGitSign(handle: string, origin: string, body: Uint8Array, signer: FakeSigner) {
     return worker.fetch(
       new Request(`${WORKER_URL}/api/git-sign`, {
@@ -667,25 +684,13 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
   });
 
   it('refuses a refresh that seals a rotated signing key and leaves the grant unchanged', async () => {
-    const originalBroker = createFakeCredentialBroker('standard', {
-      source: 'user',
-      gitSigning: SIGNING_IDENTITY,
-    });
-    const rotatedBroker = createFakeCredentialBroker('standard', {
-      source: 'user',
-      gitSigning: {
-        ...SIGNING_IDENTITY,
-        signingKeyVersion: SIGNING_IDENTITY.signingKeyVersion + 1,
-        publicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIRotatedSigningKeyFixtureForTests',
-      },
-    });
-    let active = originalBroker;
-    const broker: FakeCredentialBroker = {
-      githubIssued: () => active.githubIssued(),
-      githubCapabilityRepositories: () => active.githubCapabilityRepositories(),
-      issueGitHubSessionCapability: params => active.issueGitHubSessionCapability(params),
+    const rotation = createRotatingBroker(personalSigningBroker(SIGNING_IDENTITY));
+    const rotatedIdentity = {
+      ...SIGNING_IDENTITY,
+      signingKeyVersion: SIGNING_IDENTITY.signingKeyVersion + 1,
+      publicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIRotatedSigningKeyFixtureForTests',
     };
-    const { sandbox, origin, handle, wrapper } = await prepareSigningProxy(broker);
+    const { sandbox, origin, handle, wrapper } = await prepareSigningProxy(rotation.broker);
     const signer = createFakeSigner();
     try {
       const expiredAt = Date.now() - 1;
@@ -704,7 +709,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       });
 
       // The key rotates before the stale capability is refreshed.
-      active = rotatedBroker;
+      rotation.use(personalSigningBroker(rotatedIdentity));
       const response = await requestGitSign(handle, origin, signingCommit('rotated key'), signer);
       expect(response.status).toBe(403);
       expect(await response.text()).toBe('Signing denied');
@@ -724,6 +729,73 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
         email: SIGNING_IDENTITY.email,
         signingKeyVersion: SIGNING_IDENTITY.signingKeyVersion,
       });
+    } finally {
+      wrapper.close();
+    }
+  });
+
+  it('renews Git credentials after a key rotation without granting signing', async () => {
+    const rotation = createRotatingBroker(personalSigningBroker(SIGNING_IDENTITY));
+    const rotatedIdentity = {
+      ...SIGNING_IDENTITY,
+      signingKeyVersion: SIGNING_IDENTITY.signingKeyVersion + 1,
+      publicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIRotatedSigningKeyFixtureForTests',
+    };
+    const { sandbox, origin, handle, wrapper } = await prepareSigningProxy(rotation.broker);
+    const signer = createFakeSigner();
+    try {
+      await runInDurableObject(sandbox, (_instance, state) => {
+        const db = drizzle(state.storage, { logger: false });
+        const grant = listScopeGrants(db)[0];
+        if (grant === undefined || grant.scm?.capability === undefined)
+          throw new Error('missing signing grant');
+        writeScopeGrant(db, {
+          ...grant,
+          scm: {
+            ...grant.scm,
+            capability: { ...grant.scm.capability, expiresAt: Date.now() - 1 },
+          },
+        });
+      });
+
+      // The user rotates the key, then a managed Git request renews the
+      // capability through the same resolve + persist pair the sandbox uses.
+      rotation.use(personalSigningBroker(rotatedIdentity));
+      const renewed = await runInDurableObject(sandbox, async (instance, state) => {
+        const db = drizzle(state.storage, { logger: false });
+        const grant = listScopeGrants(db)[0];
+        if (
+          grant === undefined ||
+          grant.scm?.alias === undefined ||
+          grant.outboundContainerId === undefined
+        ) {
+          throw new Error('missing signing grant');
+        }
+        const result = await resolveSessionCredential({
+          env: instance.env,
+          grant,
+          credential: grant.scm.alias,
+          url: 'https://github.com/acme/widgets.git',
+          method: 'GET',
+          outboundContainerId: grant.outboundContainerId,
+        });
+        if (result === null) throw new Error('Git credential renewal failed');
+        writeScopeGrant(db, result.grant);
+        return { signing: result.grant.scm?.signing, credential: result.credential };
+      });
+      // The renewal succeeds and the grant keeps no signing authority.
+      expect(renewed.credential).toMatch(/^kgh2\./);
+      expect(renewed.signing).toBeUndefined();
+
+      const response = await requestGitSign(
+        handle,
+        origin,
+        signingCommit('after rotation'),
+        signer
+      );
+      expect(response.status).toBe(403);
+      expect(await response.text()).toBe('Signing denied');
+      expect(signer.calls).toHaveLength(0);
     } finally {
       wrapper.close();
     }

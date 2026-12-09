@@ -171,21 +171,35 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
   await mkdir(releasesDir, { recursive: true, mode: 0o755 });
   const raw = (await deps.readReleaseParameter())?.trim();
 
+  const restartAndConfirmReady = async () => {
+    await rm(deps.readyFile, { force: true });
+    try {
+      await deps.restartProxy();
+      return await waitForReady({
+        readyFile: deps.readyFile,
+        hasReadyMarker: hasReady,
+        timeoutMs: deps.readyTimeoutMs ?? 30_000,
+        sleep,
+        now,
+      });
+    } catch {
+      // A restart error is not readiness. Fall through and restore the known-good release.
+      return false;
+    }
+  };
+
   if (!raw || raw === 'baked') {
     const existingTarget = await readSymlinkTarget(currentLink);
     if (!existingTarget) return { status: 'baked' };
     await rm(currentLink, { force: true });
-    await rm(failedFile, { force: true });
+    if (await restartAndConfirmReady()) {
+      await rm(failedFile, { force: true });
+      return { status: 'reverted_to_baked' };
+    }
+    await atomicSymlink(currentLink, existingTarget);
     await rm(deps.readyFile, { force: true });
     await deps.restartProxy();
-    await waitForReady({
-      readyFile: deps.readyFile,
-      hasReadyMarker: hasReady,
-      timeoutMs: deps.readyTimeoutMs ?? 30_000,
-      sleep,
-      now,
-    });
-    return { status: 'reverted_to_baked' };
+    throw new Error('Baked proxy did not become ready; restored previous release');
   }
 
   let parsedJson: unknown;
@@ -248,22 +262,7 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
     await atomicSymlink(previousLink, currentTarget);
   }
   await atomicSymlink(currentLink, releaseRelative);
-  await rm(deps.readyFile, { force: true });
-  let becameReady = false;
-  try {
-    await deps.restartProxy();
-    becameReady = await waitForReady({
-      readyFile: deps.readyFile,
-      hasReadyMarker: hasReady,
-      timeoutMs: deps.readyTimeoutMs ?? 30_000,
-      sleep,
-      now,
-    });
-  } catch {
-    // A restart error is not readiness. Fall through and restore the known-good release.
-    becameReady = false;
-  }
-
+  const becameReady = await restartAndConfirmReady();
   if (becameReady) {
     await rm(failedFile, { force: true });
     await pruneOldReleases(deps.stateDir, [releaseRelative, currentTarget]);

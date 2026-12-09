@@ -282,6 +282,73 @@ describe('Ed25519-signed SSM proxy updater', () => {
     expect(restartProxy).toHaveBeenCalledTimes(2);
   });
 
+  it('restores current symlink and does not short-circuit next tick if baked revert times out', async () => {
+    const root = await makeTempDir();
+    const stateDir = join(root, 'state');
+    const readyFile = join(root, 'ready');
+    const v1Bytes = Buffer.from('console.log("v1");\n');
+    const v1Manifest = makeSignedManifest(v1Bytes, { version: '2026.12.08-1' });
+    await runProxyUpdate({
+      stateDir,
+      readyFile,
+      keys,
+      readReleaseParameter: async () => JSON.stringify(v1Manifest),
+      downloadBytes: async () => v1Bytes,
+      checkSyntax: async () => {},
+      restartProxy: async () => {
+        await writeFile(readyFile, '{"ok":true}');
+      },
+      sleep: async () => {},
+    });
+
+    let clock = 0;
+    const now = () => {
+      clock += 10_000;
+      return clock;
+    };
+    const failRevertRestart = vi.fn(async () => {
+      // First call tries baked (never writes readyFile); second call restores v1.
+      if (failRevertRestart.mock.calls.length === 2) {
+        await writeFile(readyFile, '{"ok":true}');
+      }
+    });
+    await expect(
+      runProxyUpdate({
+        stateDir,
+        readyFile,
+        keys,
+        readReleaseParameter: async () => 'baked',
+        downloadBytes: async () => v1Bytes,
+        checkSyntax: async () => {},
+        restartProxy: failRevertRestart,
+        sleep: async () => {},
+        now,
+        readyTimeoutMs: 15_000,
+      })
+    ).rejects.toThrow('Baked proxy did not become ready; restored previous release');
+
+    expect(failRevertRestart).toHaveBeenCalledTimes(2);
+    expect(await readlink(join(stateDir, 'current'))).toBe(`releases/${v1Manifest.sha256}`);
+
+    // Because current was restored, the next tick retries reverting instead of returning 'baked'.
+    const succeedRevertRestart = vi.fn(async () => {
+      await writeFile(readyFile, '{"ok":true}');
+    });
+    const retried = await runProxyUpdate({
+      stateDir,
+      readyFile,
+      keys,
+      readReleaseParameter: async () => 'baked',
+      downloadBytes: async () => v1Bytes,
+      checkSyntax: async () => {},
+      restartProxy: succeedRevertRestart,
+      sleep: async () => {},
+    });
+    expect(retried).toEqual({ status: 'reverted_to_baked' });
+    expect(existsSync(join(stateDir, 'current'))).toBe(false);
+    expect(succeedRevertRestart).toHaveBeenCalledTimes(1);
+  });
+
   it('rejects unsigned, HTTP, or SHA-256 mismatched releases before mutating current', async () => {
     const root = await makeTempDir();
     const stateDir = join(root, 'state');

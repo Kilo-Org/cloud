@@ -119,18 +119,6 @@ async function issueWebCode(
   const verifier = token();
   const challenge = options.codeChallenge ?? sha256(verifier).toString('base64url');
   const scopes = options.scopes ?? [SCOPE];
-  // A code inherits the browser session's auth time in production (`bff/session-exchange.ts`
-  // passes `session.authTime`), so an organization that requires SSO can match the session's
-  // stored proof against it.
-  const authTime =
-    options.authTime ??
-    (
-      await owner.query<{ auth_time: Date }>(
-        'SELECT auth_time FROM uts.browser_sessions WHERE id = $1',
-        [browserSessionId]
-      )
-    ).rows[0]?.auth_time ??
-    new Date(Date.now() - 120_000);
   const outcome = await grants.issueCode({
     environment,
     codeHash: sha256(code),
@@ -142,7 +130,7 @@ async function issueWebCode(
     scopes,
     orgId: options.orgId ?? null,
     codeChallenge: challenge,
-    authTime,
+    authTime: options.authTime ?? new Date(Date.now() - 120_000),
     amr: ['oauth'],
   });
   expect(outcome).toMatchObject({ outcome: 'issued' });
@@ -1437,7 +1425,15 @@ describe('an organization-bound token from the browser session', () => {
     const minted = await mint(handle, ORG_SCOPE, orgId);
     if (minted.outcome !== 'issued') throw new Error('expected tokens');
     expect(minted.ssoOrganizationId).toBe(proof.organization);
-    const code = await issueWebCode(accountId, sessionId, { orgId });
+    // A code carries the browser session's own sign-in time in production
+    // (`bff/session-exchange.ts`), which is what the SSO proof lookup compares against.
+    const sessionAuth = (
+      await owner.query<{ auth_time: Date }>(
+        'SELECT auth_time FROM uts.browser_sessions WHERE id = $1',
+        [sessionId]
+      )
+    ).rows[0].auth_time;
+    const code = await issueWebCode(accountId, sessionId, { orgId, authTime: sessionAuth });
     const issued = await exchange(code, token());
     if (issued.outcome !== 'issued') throw new Error('expected tokens');
     expect(issued.ssoOrganizationId).toBe(proof.organization);

@@ -3142,7 +3142,7 @@ describe('api routes', () => {
    */
   async function awaitStartedOrEarlyResponse(
     started: Promise<void>,
-    responsePromise: Promise<Response>,
+    responsePromise: Promise<Response> | Response,
     stage: string
   ): Promise<void> {
     let entered = false;
@@ -3150,7 +3150,7 @@ describe('api routes', () => {
       started.then(() => {
         entered = true;
       }),
-      responsePromise.then(res => {
+      Promise.resolve(responsePromise).then(res => {
         if (!entered) {
           throw new Error(`${stage} never ran: request settled early with HTTP ${res.status}`);
         }

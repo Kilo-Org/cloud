@@ -370,6 +370,8 @@ describe('token endpoint: authorization_code', () => {
       oauthDeps(grants.access, { sign: async () => ({ status: 'unavailable' }) })
     );
     expect(failed.status).toBe(503);
+    // A first-party exchange replays safely, so its 503 keeps the retry invitation.
+    expect(failed.headers.get('Retry-After')).toBe('2');
     const retried = await call(await exchange(), oauthDeps(grants.access));
     expect(retried.status).toBe(200);
     const body = TokenResponseSchema.parse(await retried.json());
@@ -716,6 +718,9 @@ describe('token endpoint: refresh_token', () => {
       oauthDeps(issued.access, { sign: async () => ({ status: 'unavailable' }) })
     );
     expect(unsigned.status).toBe(503);
+    // The third-party refresh token was already rotated by the statement: a Retry-After would
+    // invite replaying the spent token into reuse revocation, so the 503 carries none.
+    expect(unsigned.headers.get('Retry-After')).toBeNull();
   });
 
   it('answers 500 for a permanent store failure and a misconfigured signer', async () => {

@@ -98,7 +98,7 @@ async function browserSession(accountId: string, minutesAgo = 1): Promise<Buffer
   return hash;
 }
 
-async function client(deviceGrant = false): Promise<string> {
+async function client(deviceGrant = false, grantTypes?: string[]): Promise<string> {
   const clientId = `https://client.example.com/${randomUUID()}/client.json`;
   await thirdParty.saveClient({
     clientId,
@@ -106,7 +106,9 @@ async function client(deviceGrant = false): Promise<string> {
       client_id: clientId,
       client_name: 'Example MCP client',
       redirect_uris: deviceGrant ? [] : ['https://client.example.com/callback'],
-      ...(deviceGrant && { grant_types: [UTS_GRANT_TYPES.deviceCode] }),
+      ...(grantTypes !== undefined
+        ? { grant_types: grantTypes }
+        : deviceGrant && { grant_types: [UTS_GRANT_TYPES.deviceCode] }),
     },
     etag: '"v1"',
     cacheSeconds: 600,
@@ -564,6 +566,58 @@ it('reads the latest consent for the same account and client as the organization
       { id: latest, name: expect.any(String), lastConsented: true },
     ])
   );
+});
+
+it('issues no refresh token when grant_types omits refresh_token, and refuses refresh after the metadata drops it', async () => {
+  const accountId = await insertAccount(owner);
+  const sessionTokenHash = await browserSession(accountId);
+  const consentFor = async (clientId: string) => {
+    const granted = await thirdParty.grantConsent({
+      environment,
+      sessionTokenHash,
+      clientId,
+      orgId: null,
+      scopes: [SCOPE],
+    });
+    if (granted.outcome !== 'granted') throw new Error(`expected granted, got ${granted.outcome}`);
+    return granted.consentId;
+  };
+
+  const noRefreshId = await client(false, [UTS_GRANT_TYPES.authorizationCode]);
+  const noRefreshInput = await consentCode(accountId, noRefreshId, await consentFor(noRefreshId));
+  expect(await grants.exchangeCode(noRefreshInput)).toMatchObject({
+    outcome: 'issued',
+    refreshExpiresAt: null,
+  });
+  expect(
+    (
+      await owner.query('SELECT 1 FROM uts.third_party_refresh_tokens WHERE family_id = $1', [
+        noRefreshInput.grantId,
+      ])
+    ).rows
+  ).toEqual([]);
+
+  // An omitted grant_types keeps refresh eligibility, until the document drops it explicitly.
+  const plainId = await client();
+  const plainInput = await consentCode(accountId, plainId, await consentFor(plainId));
+  const issued = await grants.exchangeCode(plainInput);
+  if (issued.outcome !== 'issued') throw new Error(`expected issued, got ${issued.outcome}`);
+  expect(issued.refreshExpiresAt).not.toBeNull();
+  await owner.query(
+    `UPDATE uts.third_party_clients
+     SET document = document || '{"grant_types":["authorization_code"]}'::jsonb WHERE client_id = $1`,
+    [plainId]
+  );
+  expect(
+    await grants.refreshThirdParty({
+      environment,
+      clientId: plainId,
+      tokenHash: plainInput.refreshTokenHash,
+      newTokenHash: sha256(token()),
+      scopes: null,
+      resources: null,
+    })
+  ).toMatchObject({ outcome: 'invalid_grant' });
 });
 
 async function consentCode(

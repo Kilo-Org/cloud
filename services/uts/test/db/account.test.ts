@@ -870,6 +870,35 @@ describe('org bot keys', () => {
   });
 });
 
+describe('org-bound PAT admission', () => {
+  it('admits any member, refuses a non-member, and enforces the live SSO policy', async () => {
+    const { orgId, member } = await organization();
+    const outsider = await webSession();
+    expect((await account.createPat(patInput(member, { orgId }).input)).outcome).toBe('created');
+    expect((await account.createPat(patInput(outsider, { orgId }).input)).outcome).toBe(
+      'org_denied'
+    );
+    const connection = `conn_${randomUUID()}`;
+    const workosOrganization = `org_${randomUUID()}`;
+    authorityFixture.connection(orgId, {
+      workosConnectionId: connection,
+      workosOrganizationId: workosOrganization,
+    });
+    authorityFixture.policy(orgId, 'required');
+    expect((await account.createPat(patInput(member, { orgId }).input)).outcome).toBe(
+      'org_sso_required'
+    );
+    const signedIn = await webSession({
+      accountId: member.accountId,
+      amr: ['sso'],
+      sso: { connection, organization: workosOrganization },
+    });
+    expect((await account.createPat(patInput(signedIn, { orgId }).input)).outcome).toBe('created');
+    // A personal PAT never reads the organization authority.
+    expect((await account.createPat(patInput(member).input)).outcome).toBe('created');
+  });
+});
+
 describe('member removal', () => {
   it('refuses a keep when its keeper loses the session while waiting for the key', async () => {
     const { orgId, admin } = await organization();

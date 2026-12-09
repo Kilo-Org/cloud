@@ -1548,6 +1548,13 @@ describe('consent step-up per organization', () => {
       '/signin/passkey/options',
       '/signin/passkey/verify',
     ]);
+    // The ceremony names the session this page rendered for, on both of its calls.
+    expect(page.requests[0].body).toMatchObject({
+      expectedSessionId: '11111111-1111-4111-8111-111111111111',
+    });
+    expect(page.requests[1].body).toMatchObject({
+      expectedSessionId: '11111111-1111-4111-8111-111111111111',
+    });
     expect(page.element('consent-form').submits).toBe(1);
   });
 

@@ -1862,4 +1862,52 @@ describe('the apps page', () => {
     expect(await page.text()).toContain('no access left');
     expect(publisher.batches).toEqual([]);
   });
+
+  it('links to older apps by keyset cursor, passes the decoded cursor to the store, and refuses a malformed one', async () => {
+    const encode = (grantedAt: Date, consentId: string) =>
+      btoa(`${grantedAt.toISOString()}|${consentId}`)
+        .replace(/\+/g, '-')
+        .replace(/\//g, '_')
+        .replace(/=+$/, '');
+    const boundary = { grantedAt: listing.grantedAt, consentId: CONSENT_ID };
+    const seen: unknown[] = [];
+    const store = fakeStore({
+      listConsents: async (_hash, cursor) => {
+        seen.push(cursor ?? null);
+        return accountConsents([listing], ACCOUNT_A, EMAIL_A, boundary);
+      },
+    });
+    const first = await handleAppsPage(getApps(APPS_URL), deps(store.access));
+    const html = await first.text();
+    expect(html).toContain('Older apps');
+    expect(html).toContain(`cursor=${encode(boundary.grantedAt, boundary.consentId)}`);
+    expect(html).toContain(`account=${ACCOUNT_A}`);
+    const second = await handleAppsPage(
+      getApps(`${APPS_URL}?account=${ACCOUNT_A}&cursor=${encode(boundary.grantedAt, boundary.consentId)}`),
+      deps(store.access)
+    );
+    expect(second.status).toBe(200);
+    expect(seen).toEqual([null, boundary]);
+    const malformed = await handleAppsPage(
+      getApps(`${APPS_URL}?cursor=not-a-cursor`),
+      deps(fakeStore().access)
+    );
+    expect(malformed.status).toBe(400);
+  });
+
+  it('does not claim app-wide removal while another consent for the client remains', async () => {
+    const store = fakeStore({
+      withdrawConsent: async () => ({
+        outcome: 'withdrawn',
+        remainingForClient: 2,
+        endedFamilies: 1,
+        feedEntries: [entry()],
+      }),
+      listConsents: async () => accountConsents([listing]),
+    });
+    const page = await handleAppsPage(withdrawPost(CONSENT_ID), deps(store.access));
+    const html = await page.text();
+    expect(html).toContain('That access was withdrawn. The app still has other access you allowed.');
+    expect(html).not.toContain('can no longer act for you');
+  });
 });

@@ -146,6 +146,7 @@ function fixture(
     if (options.tierSupported === false)
       throw new ProviderLifecycleError('byoc_aws_stack_outdated');
   });
+  let currentConfig = config;
   const deps = {
     sandboxId: 'sbx_test',
     assertLaunchActive,
@@ -158,7 +159,7 @@ function fixture(
         if (workspace && awsEc2Ref(workspace) === ref) workspace = undefined;
       },
     },
-    configuration: async () => config,
+    configuration: async () => currentConfig,
     runtime: async () => ({ ec2, objects, assertTierSupport }),
     ...(options.instanceType === undefined ? {} : { instanceType: options.instanceType }),
     egress,
@@ -189,6 +190,9 @@ function fixture(
     },
     holdGrant(held: boolean) {
       proxyHolds = held;
+    },
+    setConfig(next: typeof config) {
+      currentConfig = next;
     },
   };
 
@@ -466,8 +470,36 @@ describe('EC2 retained workspace lifecycle', () => {
     f.workspace().allocation.granted = undefined;
     await expect(f.controller.validateAdmission(ref)).rejects.toBeInstanceOf(ProviderStoppedError);
   });
-});
 
+  it('resumes a retained workspace across an in-place stack HostAmiId/LaunchTemplateVersion update while keeping its creation-time AMI', async () => {
+    const f = fixture();
+    const firstRef = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(firstRef, startup, 5000);
+    await f.controller.confirmAdmission(firstRef);
+    f.state('stopped');
+    expect(await f.controller.stop(firstAllocation)).toBe('ready');
+    const updatedConfig = {
+      ...config,
+      templateVersion: 2,
+      imageId: 'ami-fedcba98765432100',
+      launchTemplateVersion: 7,
+    };
+    f.setConfig(updatedConfig);
+    const secondRef = await f.controller.reserve(nextAllocation);
+    await f.controller.launch(secondRef, startup, 5000);
+    // The retained workspace keeps its original creation-time config for assertAwsEc2Instance.
+    expect(f.workspace().config.imageId).toBe(config.imageId);
+    f.state('running');
+    await f.controller.confirmAdmission(secondRef);
+    expect(await f.controller.stop(nextAllocation)).toBe('pending');
+    f.state('stopped');
+    expect(await f.controller.stop(nextAllocation)).toBe('ready');
+    f.setConfig({ ...updatedConfig, subnetId: 'subnet-fedcba98765432100' });
+    await expect(f.controller.reserve(crypto.randomUUID())).rejects.toMatchObject({
+      code: 'invalid_configuration',
+    });
+  });
+});
 describe('EC2 environment images', () => {
   const generation = '76bf1701-e687-499f-9794-f8ee092ce438';
   const captureId = '66cbfa79-4c6e-48b9-bd61-58b132a345c8';

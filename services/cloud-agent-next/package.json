@@ -45,7 +45,7 @@
     "test:runtime-ci": "node --test scripts/runtime-ci-admission.test.mjs scripts/runtime-manual-admission.test.mjs scripts/runtime-publication-need.test.mjs",
     "build:worker": "tsx scripts/build-sentry-worker.ts",
     "sentry:sourcemaps": "tsx scripts/upload-sentry-source-maps.ts",
-    "test:aws-templates": "node --test deploy/aws/template.ec2.test.mjs deploy/aws/ec2-image/build-bundle.test.mjs deploy/aws/ec2-image/toolset.test.mjs deploy/aws/ec2-image/kilo-role.test.mjs"
+    "test:aws-templates": "node --test deploy/aws/template.ec2.test.mjs deploy/aws/ec2-image/build-bundle.test.mjs deploy/aws/ec2-image/sign-proxy-release.test.mjs deploy/aws/ec2-image/toolset.test.mjs deploy/aws/ec2-image/kilo-role.test.mjs deploy/aws/ec2-image/systemd-units.test.mjs"
   },
   "dependencies": {
     "@hono/trpc-server": "0.4.2",

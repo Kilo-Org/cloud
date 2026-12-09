@@ -1,4 +1,11 @@
+import { createHash, generateKeyPairSync } from 'node:crypto';
 import { env, reset, runInDurableObject } from 'cloudflare:test';
+import { encryptKeyedEnvelope, parseKeyedEnvelope } from '@kilocode/encryption';
+import {
+  awsEc2ConfigurationEnvelope,
+  awsEc2SetupEnvelope,
+  type AwsEc2SetupIntent,
+} from '@kilocode/worker-utils/aws-onboarding';
 import {
   awsStackProxyWorkerMessageSchema,
   type AwsStackProxyGrant,
@@ -9,10 +16,11 @@ import { createAwsStackProxyProof } from '@kilocode/worker-utils/aws-stack-proxy
 import { STANDARD_SCM_HOSTS } from '@kilocode/worker-utils/scm-capability-contract';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AwsStackProxy } from '../../src/aws-stack-proxy/aws-stack-proxy-do.js';
-
+import { createAwsEc2SetupService } from '../../src/byoc/aws-ec2-setup.js';
+import type { Env } from '../../src/types.js';
 const namespace = (env as unknown as { AWS_STACK_PROXY: DurableObjectNamespace<AwsStackProxy> })
   .AWS_STACK_PROXY;
-const stack = { region: 'us-east-1', accountId: '123456789012' };
+const stack = { region: 'us-east-1' as const, accountId: '123456789012' };
 const credentials = {
   accessKeyId: 'ASIATEST000000000000',
   secretAccessKey: 'test-secret',
@@ -229,6 +237,7 @@ describe('AWS stack proxy DO', () => {
 
   it('treats a revoke as done when no proxy has held fresh grants', async () => {
     const sandbox = grant();
+    await proxy.configure(stack);
     await proxy.grant(stack, sandbox);
     expect(await proxy.revoke(sandbox.address, sandbox.allocationId)).toBe('revoked');
   });
@@ -244,5 +253,392 @@ describe('AWS stack proxy DO', () => {
     expect(await proxy.revoke(older.address, older.allocationId)).toBe('revoked');
     const reconnect = await connect(proxy);
     expect((await reconnect.prove()).grants).toEqual([newer]);
+  });
+
+  it('reports live proxy status with proxyVersion, fences slower older proofs, and revokes on disconnect', async () => {
+    await proxy.configure(stack);
+    expect(await proxy.status()).toEqual({ connected: false });
+
+    // Connect socket 1 (seq 1) and socket 2 (seq 2) concurrently before proving either.
+    const older = await connect(proxy);
+    const newer = await connect(proxy);
+    const olderChallenge = await older.next('challenge');
+    const newerChallenge = await newer.next('challenge');
+
+    // Prove newer (seq 2) first with protocol v2 + proxyVersion.
+    const newerProof = await createAwsStackProxyProof({
+      credentials,
+      region: stack.region,
+      nonce: newerChallenge.nonce,
+    });
+    newer.send({
+      type: 'proof',
+      protocolVersion: 2,
+      proof: newerProof,
+      proxyVersion: '2026.12.08-1',
+      generation: crypto.randomUUID(),
+    });
+    await newer.next('snapshot');
+    expect(await proxy.status()).toMatchObject({
+      connected: true,
+      instanceId: proxyInstanceId,
+      protocolVersion: 2,
+      proxyVersion: '2026.12.08-1',
+    });
+
+    // Now older (seq 1) finishes proving late: monotonic seq fence must close it with 4409 without displacing newer.
+    const olderProof = await createAwsStackProxyProof({
+      credentials,
+      region: stack.region,
+      nonce: olderChallenge.nonce,
+    });
+    older.send({ type: 'proof', protocolVersion: 1, proof: olderProof });
+    expect(await older.closeCode()).toBe(4409);
+    expect(await proxy.status()).toMatchObject({
+      connected: true,
+      proxyVersion: '2026.12.08-1',
+    });
+
+    // Disconnect revokes stack authority and closes active proxy socket.
+    await proxy.disconnect();
+    expect(await newer.closeCode()).toBe(4401);
+    expect(await proxy.status()).toEqual({ connected: false });
+  });
+
+  it('refuses a late allocation grant after disconnect and only a new installation re-authorizes', async () => {
+    const sandbox = grant();
+    expect(await proxy.configure(stack)).toBe(true);
+    const link = await connect(proxy);
+    await link.prove();
+    await proxy.disconnect();
+
+    await expect(
+      runInDurableObject(proxy, instance => instance.grant(stack, sandbox))
+    ).rejects.toThrow('AWS stack proxy is not configured');
+    const reconnect = await proxy.fetch('https://worker.test/link', {
+      headers: { Upgrade: 'websocket' },
+    });
+    expect(reconnect.status).toBe(503);
+    expect(await proxy.status()).toEqual({ connected: false });
+    const stored = await runInDurableObject(proxy, async (_instance, state) => ({
+      stack: await state.storage.get('stack'),
+      grant: await state.storage.get(`grant:${sandbox.address}`),
+      disconnected: await state.storage.get('disconnected'),
+    }));
+    expect(stored.stack).toBeUndefined();
+    expect(stored.grant).toBeUndefined();
+    expect(stored.disconnected).toEqual({ at: expect.any(Number) });
+
+    // A late connection check that configures after the disconnect must not restore authority.
+    expect(await proxy.configure(stack)).toBe(false);
+    const afterLateCheck = await proxy.fetch('https://worker.test/link', {
+      headers: { Upgrade: 'websocket' },
+    });
+    expect(afterLateCheck.status).toBe(503);
+
+    // A new setup has a new installation, and that installation is authorized on its own.
+    const freshInstallationId = crypto.randomUUID();
+    stubSts(freshInstallationId);
+    const freshInstallation = namespace.getByName(freshInstallationId);
+    expect(await freshInstallation.configure(stack)).toBe(true);
+    const authorized = await connect(freshInstallation);
+    expect((await authorized.prove()).grants).toEqual([]);
+  });
+
+  it('disconnects more grants than one storage delete call accepts and closes the live link', async () => {
+    expect(await proxy.configure(stack)).toBe(true);
+    const link = await connect(proxy);
+    await link.prove();
+    for (let index = 0; index < 129; index += 1) {
+      await proxy.grant(stack, grant(`10.84.0.${index + 10}`));
+    }
+
+    await expect(proxy.disconnect()).resolves.toBeUndefined();
+    expect(await link.closeCode()).toBe(4401);
+    expect(await proxy.status()).toEqual({ connected: false });
+    const stored = await runInDurableObject(proxy, async (_instance, state) => ({
+      grants: [...(await state.storage.list({ prefix: 'grant:' })).keys()],
+      stack: await state.storage.get('stack'),
+      disconnected: await state.storage.get('disconnected'),
+    }));
+    expect(stored).toEqual({
+      grants: [],
+      stack: undefined,
+      disconnected: { at: expect.any(Number) },
+    });
+  });
+
+  it('keeps a connection check that finishes after disconnect from restoring authority', async () => {
+    const { publicKey, privateKey } = generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+    const credentialId = crypto.randomUUID();
+    const owner = { userId: 'late-check-owner' };
+    const binding = { owner, credentialId, generation: installationId };
+    const roleArn = `arn:aws:iam::${stack.accountId}:role/kilo-controller-${installationId}`;
+    const stackName = `kilo-${credentialId.replaceAll('-', '').toLowerCase()}`;
+    const stackId = `arn:aws:cloudformation:us-east-1:${stack.accountId}:stack/${stackName}/1234`;
+    const liveAmi = 'ami-0123456789abcdef0';
+    const config = {
+      region: 'us-east-1' as const,
+      roleArn,
+      externalId: 'c'.repeat(64),
+      stackId,
+      bucket: `kilo-${stack.accountId}-artifacts`,
+      templateVersion: 2,
+      subnetId: 'subnet-0123456789abcdef0',
+      securityGroupId: 'sg-0123456789abcdef0',
+      imageId: liveAmi,
+      launchTemplateId: 'lt-0123456789abcdef0',
+      launchTemplateVersion: 1,
+      installation: installationId,
+      egressAllocationId: 'eipalloc-0123456789abcdef0',
+      egressIp: '203.0.113.10',
+    };
+    const purpose = awsEc2ConfigurationEnvelope(owner, credentialId);
+    const envelope = parseKeyedEnvelope(
+      encryptKeyedEnvelope(
+        JSON.stringify(config),
+        purpose.scheme,
+        { keyId: purpose.keyId, publicKeyPem: publicKey },
+        purpose.aad
+      ),
+      purpose.scheme
+    );
+    const setupEnv = {
+      BYOC_AWS_IDS: owner.userId,
+      WORKER_URL: 'https://worker.example.com',
+      AWS_BYOC_KILO_ROLE_ARN: 'arn:aws:iam::999999999999:role/kilo',
+      AWS_BYOC_CREDENTIALS: JSON.stringify({
+        accessKeyId: 'TESTBOOTSTRAP00001',
+        secretAccessKey: 'bootstrap-secret',
+      }),
+      AWS_EC2_HOST_AMI_IDS: liveAmi,
+      AGENT_ENV_VARS_PRIVATE_KEY: privateKey,
+      AWS_STACK_PROXY: namespace,
+    } as unknown as Env;
+    const stackXml = `<DescribeStacksResponse xmlns="http://cloudformation.amazonaws.com/doc/2010-05-15/"><DescribeStacksResult><Stacks><member><StackId>${stackId}</StackId><StackName>${stackName}</StackName><StackStatus>CREATE_COMPLETE</StackStatus><Outputs><member><OutputKey>Provider</OutputKey><OutputValue>aws-ec2</OutputValue></member><member><OutputKey>TemplateVersion</OutputKey><OutputValue>2</OutputValue></member><member><OutputKey>ControllerRoleArn</OutputKey><OutputValue>${roleArn}</OutputValue></member><member><OutputKey>ArtifactBucket</OutputKey><OutputValue>${config.bucket}</OutputValue></member><member><OutputKey>PrivateSubnetId</OutputKey><OutputValue>${config.subnetId}</OutputValue></member><member><OutputKey>HostSecurityGroupId</OutputKey><OutputValue>${config.securityGroupId}</OutputValue></member><member><OutputKey>HostAmiId</OutputKey><OutputValue>${liveAmi}</OutputValue></member><member><OutputKey>LaunchTemplateId</OutputKey><OutputValue>${config.launchTemplateId}</OutputValue></member><member><OutputKey>LaunchTemplateVersion</OutputKey><OutputValue>1</OutputValue></member><member><OutputKey>InstallationId</OutputKey><OutputValue>${installationId}</OutputValue></member><member><OutputKey>EgressAllocationId</OutputKey><OutputValue>eipalloc-0123456789abcdef0</OutputValue></member></Outputs></member></Stacks></DescribeStacksResult></DescribeStacksResponse>`;
+    const launchTemplateXml = `<DescribeLaunchTemplateVersionsResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><launchTemplateVersionSet><item><launchTemplateId>${config.launchTemplateId}</launchTemplateId><versionNumber>1</versionNumber><launchTemplateData><imageId>${liveAmi}</imageId><instanceType>m7i.large</instanceType><instanceInitiatedShutdownBehavior>stop</instanceInitiatedShutdownBehavior><metadataOptions><httpEndpoint>disabled</httpEndpoint><httpProtocolIpv6>disabled</httpProtocolIpv6><instanceMetadataTags>disabled</instanceMetadataTags></metadataOptions><networkInterfaceSet><item><deviceIndex>0</deviceIndex><subnetId>${config.subnetId}</subnetId><associatePublicIpAddress>false</associatePublicIpAddress><deleteOnTermination>true</deleteOnTermination><groupSet><groupId>${config.securityGroupId}</groupId></groupSet></item></networkInterfaceSet><blockDeviceMappingSet><item><deviceName>/dev/xvda</deviceName><ebs><encrypted>true</encrypted><deleteOnTermination>true</deleteOnTermination><volumeType>gp3</volumeType><volumeSize>32</volumeSize></ebs></item></blockDeviceMappingSet></launchTemplateData></item></launchTemplateVersionSet></DescribeLaunchTemplateVersionsResponse>`;
+
+    // The installation is authorized and its proxy is live before the check starts.
+    expect(await proxy.configure(stack)).toBe(true);
+    const link = await connect(proxy);
+    await link.prove();
+
+    let releaseStack!: () => void;
+    const stackGate = new Promise<void>(resolve => {
+      releaseStack = resolve;
+    });
+    let stackRequested!: () => void;
+    const stackStarted = new Promise<void>(resolve => {
+      stackRequested = resolve;
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.includes('sts.us-east-1.amazonaws.com')) {
+          const body = input instanceof Request ? await input.clone().text() : '';
+          if (
+            body.includes('Action=AssumeRole') &&
+            body.includes('kilo-controller-') &&
+            !body.includes(`ExternalId=${config.externalId}`)
+          ) {
+            return new Response(
+              '<ErrorResponse><Error><Code>AccessDenied</Code></Error></ErrorResponse>',
+              { status: 403 }
+            );
+          }
+          return new Response(
+            `<AssumeRoleResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><AssumeRoleResult><Credentials><AccessKeyId>ASIA0000000000000000</AccessKeyId><SecretAccessKey>secret</SecretAccessKey><SessionToken>token</SessionToken><Expiration>2099-01-01T00:00:00Z</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>`,
+            { status: 200 }
+          );
+        }
+        if (url.includes('cloudformation.us-east-1.amazonaws.com')) {
+          stackRequested();
+          await stackGate;
+          return new Response(stackXml, { status: 200 });
+        }
+        if (url.includes('ec2.us-east-1.amazonaws.com')) {
+          const body = input instanceof Request ? await input.clone().text() : '';
+          if (body.includes('Action=DescribeLaunchTemplateVersions')) {
+            return new Response(launchTemplateXml, { status: 200 });
+          }
+          return new Response(
+            `<DescribeAddressesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><addressesSet><item><allocationId>${config.egressAllocationId}</allocationId><publicIp>${config.egressIp}</publicIp><associationId>eipassoc-0123456789abcdef0</associationId><instanceId>${proxyInstanceId}</instanceId></item></addressesSet></DescribeAddressesResponse>`,
+            { status: 200 }
+          );
+        }
+        throw new Error(`Unexpected fetch URL: ${url}`);
+      })
+    );
+
+    const pending = createAwsEc2SetupService(setupEnv).revalidate(binding, envelope, roleArn);
+    await stackStarted;
+    await proxy.disconnect();
+    releaseStack();
+
+    await expect(pending).rejects.toMatchObject({ code: 'byoc_aws_setup_changed' });
+    expect(await link.closeCode()).toBe(4401);
+    const reconnect = await proxy.fetch('https://worker.test/link', {
+      headers: { Upgrade: 'websocket' },
+    });
+    expect(reconnect.status).toBe(503);
+    const stored = await runInDurableObject(proxy, async (_instance, state) => ({
+      stack: await state.storage.get('stack'),
+      disconnected: await state.storage.get('disconnected'),
+    }));
+    expect(stored.stack).toBeUndefined();
+    expect(stored.disconnected).toEqual({ at: expect.any(Number) });
+  });
+
+  it('unblocks fresh v2 stack ProxyInstance handshake during CREATE_IN_PROGRESS and cleans up on rollback', async () => {
+    const { publicKey, privateKey } = generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+    const templateBody = JSON.stringify({ AWSTemplateFormatVersion: '2010-09-09' });
+    const sha256 = createHash('sha256').update(templateBody).digest('hex');
+    const credentialId = crypto.randomUUID();
+    const owner = { userId: 'fresh-v2-owner' };
+    const binding = { owner, credentialId, generation: installationId };
+    const kiloRoleArn = 'arn:aws:iam::999999999999:role/kilo';
+    const intent: AwsEc2SetupIntent = {
+      format: 1,
+      provider: 'aws-ec2',
+      accountId: stack.accountId,
+      stackName: `kilo-${credentialId.replaceAll('-', '').toLowerCase()}`,
+      externalId: 'b'.repeat(64),
+      kiloRoleArn,
+      installation: installationId,
+      release: {
+        format: 1,
+        templateVersion: 2,
+        imageId: 'ami-0123456789abcdef0',
+        proxyImageId: 'ami-00000000000000003',
+        template: { bucket: 'kilo-releases', key: `${sha256}/template.json`, sha256 },
+        customerAccounts: [stack.accountId],
+      },
+    };
+    const purpose = awsEc2SetupEnvelope(binding);
+    const envelope = parseKeyedEnvelope(
+      encryptKeyedEnvelope(
+        JSON.stringify(intent),
+        purpose.scheme,
+        { keyId: purpose.keyId, publicKeyPem: publicKey },
+        purpose.aad
+      ),
+      purpose.scheme
+    );
+
+    let cfnStatus: 'CREATE_IN_PROGRESS' | 'ROLLBACK_COMPLETE' = 'CREATE_IN_PROGRESS';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.includes('kilo-releases.s3.us-east-1.amazonaws.com')) {
+          return new Response(templateBody, { status: 200 });
+        }
+        if (url.includes('sts.us-east-1.amazonaws.com')) {
+          const bodyText =
+            typeof init?.body === 'string'
+              ? init.body
+              : input instanceof Request
+                ? await input.clone().text()
+                : '';
+          if (bodyText.includes('Action=AssumeRole')) {
+            if (
+              bodyText.includes('kilo-controller-') &&
+              !bodyText.includes(`ExternalId=${intent.externalId}`)
+            ) {
+              return new Response(
+                '<ErrorResponse><Error><Code>AccessDenied</Code></Error></ErrorResponse>',
+                { status: 403 }
+              );
+            }
+            return new Response(
+              `<AssumeRoleResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><AssumeRoleResult><Credentials><AccessKeyId>ASIA0000000000000000</AccessKeyId><SecretAccessKey>secret</SecretAccessKey><SessionToken>token</SessionToken><Expiration>2099-01-01T00:00:00Z</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>`,
+              { status: 200 }
+            );
+          }
+          return new Response(
+            `<GetCallerIdentityResponse><GetCallerIdentityResult><Arn>arn:aws:sts::${stack.accountId}:assumed-role/kilo-proxy-${installationId}/${proxyInstanceId}</Arn></GetCallerIdentityResult></GetCallerIdentityResponse>`,
+            { status: 200 }
+          );
+        }
+        if (url.includes('cloudformation.us-east-1.amazonaws.com')) {
+          return new Response(
+            `<DescribeStacksResponse xmlns="http://cloudformation.amazonaws.com/doc/2010-05-15/"><DescribeStacksResult><Stacks><member><StackId>arn:aws:cloudformation:us-east-1:${stack.accountId}:stack/${intent.stackName}/1234</StackId><StackName>${intent.stackName}</StackName><StackStatus>${cfnStatus}</StackStatus></member></Stacks></DescribeStacksResult></DescribeStacksResponse>`,
+            { status: 200 }
+          );
+        }
+        throw new Error(`Unexpected fetch URL: ${url}`);
+      })
+    );
+
+    // Before setup instructions/validate, a fresh proxy link gets 503.
+    const beforeSetup = await proxy.fetch('https://worker.test/link', {
+      headers: { Upgrade: 'websocket' },
+    });
+    expect(beforeSetup.status).toBe(503);
+
+    const setupEnv = {
+      BYOC_AWS_IDS: owner.userId,
+      WORKER_URL: 'https://worker.example.com',
+      AWS_BYOC_KILO_ROLE_ARN: kiloRoleArn,
+      AWS_BYOC_CREDENTIALS: JSON.stringify({
+        accessKeyId: 'TESTBOOTSTRAP00001',
+        secretAccessKey: 'bootstrap-secret',
+      }),
+      AWS_EC2_HOST_AMI_IDS: 'ami-0123456789abcdef0',
+      AGENT_ENV_VARS_PRIVATE_KEY: privateKey,
+      AWS_STACK_PROXY: namespace,
+    } as unknown as Env;
+    const setup = createAwsEc2SetupService(setupEnv);
+
+    // Issuing launch instructions pre-configures the real DO so ProxyInstance can authenticate during CREATE_IN_PROGRESS.
+    await setup.instructions(binding, envelope);
+    await expect(setup.validate(binding, envelope)).resolves.toEqual({
+      state: 'waiting',
+      reason: 'stack_in_progress',
+    });
+
+    // Fresh v2 ProxyInstance completes WebSocket proof + snapshot while CloudFormation is still CREATE_IN_PROGRESS.
+    const link = await connect(proxy);
+    const challenge = await link.next('challenge');
+    const proof = await createAwsStackProxyProof({
+      credentials,
+      region: stack.region,
+      nonce: challenge.nonce,
+    });
+    link.send({
+      type: 'proof',
+      protocolVersion: 2,
+      proof,
+      proxyVersion: 'baked',
+      generation: crypto.randomUUID(),
+    });
+    const snapshot = await link.next('snapshot');
+    expect(snapshot.grants).toEqual([]);
+    expect(await proxy.status()).toMatchObject({
+      connected: true,
+      instanceId: proxyInstanceId,
+      protocolVersion: 2,
+      proxyVersion: 'baked',
+    });
+
+    // If the draft stack fails/rolls back, validate revokes the pre-configured DO back to 503.
+    cfnStatus = 'ROLLBACK_COMPLETE';
+    await expect(setup.validate(binding, envelope)).rejects.toMatchObject({
+      code: 'byoc_aws_stack_failed',
+    });
+    expect(await link.closeCode()).toBe(4401);
+    const afterRollback = await proxy.fetch('https://worker.test/link', {
+      headers: { Upgrade: 'websocket' },
+    });
+    expect(afterRollback.status).toBe(503);
   });
 });

@@ -88,6 +88,10 @@ export function createStackLink(input: {
   upstream(request: Request): Promise<Response>;
   /** Reads one network secret version with the proxy role. The Worker never sends the value. */
   readSecret(ref: AwsNetworkSecretRef, signal: AbortSignal): Promise<string>;
+  proxyVersion?: string;
+  generation?: string;
+  onReady?: () => void;
+  onDisconnected?: () => void;
   connect?: (url: string) => LinkSocket;
   now?: () => number;
   maxPendingRequests?: number;
@@ -129,6 +133,8 @@ export function createStackLink(input: {
               type: 'proof',
               protocolVersion: AWS_STACK_PROXY_PROTOCOL_VERSION,
               proof,
+              ...(input.proxyVersion ? { proxyVersion: input.proxyVersion } : {}),
+              ...(input.generation ? { generation: input.generation } : {}),
             })
           )
           .catch(fail);
@@ -140,6 +146,7 @@ export function createStackLink(input: {
         renewedAt = now();
         state = 'ready';
         ready = socket;
+        input.onReady?.();
         heartbeat = setInterval(() => {
           // A socket without renewals is dead even if it has not closed; the grants have expired.
           if (now() - renewedAt > AWS_STACK_PROXY_FRESHNESS_MS) socket.close(4408, 'stale link');
@@ -190,6 +197,7 @@ export function createStackLink(input: {
       proving.abort();
       signal.removeEventListener('abort', abort);
       if (ready === socket) ready = undefined;
+      if (reachedReady) input.onDisconnected?.();
       for (const entry of pending.values()) entry.reject(new ControlPlaneUnavailable());
       closed.resolve(reachedReady);
     };

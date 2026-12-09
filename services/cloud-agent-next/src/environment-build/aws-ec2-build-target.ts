@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
 import { awsEc2ImageIdSchema } from '@kilocode/worker-utils/aws-ec2';
 import type { EnvironmentReference } from '@kilocode/cloud-agent-profile';
 import { awsEc2FilesystemBase } from '../byoc/aws-ec2-provider.js';
@@ -7,10 +8,10 @@ import {
   resolveAwsEc2ByocConfiguration,
 } from '../byoc/aws-credential-resolver.js';
 import { ByocAwsProviderError } from '../byoc/aws-errors.js';
+import { createAwsEc2RuntimeAccess } from '../byoc/aws-ec2-runtime.js';
 import { enrolledByocOwner, type ByocOwner } from '../byoc/owner.js';
 import type { Env } from '../types.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import { BuilderTargetMismatchError } from './builder-errors.js';
 
 export const awsEc2BuildTargetSchema = z
   .object({
@@ -71,17 +72,25 @@ export async function resolveAwsEc2EnvironmentBuildTarget(
       },
       ctx
     );
+    // A stack update can change the live host AMI without rewriting the saved connection, so the
+    // build target names the live base that the launch will read.
+    const live = await (await createAwsEc2RuntimeAccess(env, ctx)(configuration)).resolveStack();
     return {
       ok: true as const,
       target: awsEc2BuildTargetSchema.parse({
         provider,
         instance: 'aws-ec2-8g',
         credentialId: connection.credentialId,
-        baseImage: awsEc2FilesystemBase(connection.credentialId, configuration),
+        baseImage: awsEc2FilesystemBase(connection.credentialId, live),
       }),
     };
   } catch (error) {
-    if (error instanceof ByocAwsProviderError && error.reason === 'byoc_credential_missing')
+    if (error instanceof ByocAwsProviderError) return unavailable;
+    // A transient live-stack read refuses this build; the next attempt can succeed.
+    if (
+      error instanceof AwsRequestError &&
+      (error.status === 0 || error.status === 429 || error.status >= 500)
+    )
       return unavailable;
     throw error;
   }
@@ -95,8 +104,5 @@ export async function resolveAwsEc2BuildConfiguration(
     ...awsBuildOwner(allocation.owner),
     credentialId: allocation.target.credentialId,
   };
-  const configuration = await resolveAwsEc2ByocConfiguration(env, source);
-  if (awsEc2FilesystemBase(source.credentialId, configuration) !== allocation.target.baseImage)
-    throw new BuilderTargetMismatchError();
-  return configuration;
+  return resolveAwsEc2ByocConfiguration(env, source);
 }

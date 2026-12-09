@@ -1,8 +1,13 @@
 import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
 import {
-  AWS_EC2_STACK_VERSION,
+  AWS_EC2_MAX_STACK_VERSION,
+  AWS_EC2_MIN_STACK_VERSION,
   AWS_EC2_TIER_SUPPORT_OUTPUT,
   AWS_EC2_TIER_SUPPORT_VERSION,
+  awsEc2ByocConfigurationSchema,
+  awsEc2EgressAllocationIdSchema,
+  awsEc2ImageIdSchema,
+  awsEc2KmsKeyArnSchema,
   type AwsEc2ByocConfiguration,
 } from '@kilocode/worker-utils/aws-ec2';
 import type { AwsStack } from '@kilocode/worker-utils/aws-cloudformation';
@@ -39,31 +44,80 @@ export function awsEc2TierSupport(stack: AwsStack): AwsEc2TierSupport {
   return awsEc2StackSupportsTiers(stack) ? 'supported' : 'update_required';
 }
 
-export function assertAwsEc2Stack(stack: AwsStack, config: AwsEc2ByocConfiguration) {
+const POSITIVE_INTEGER = /^[1-9]\d*$/;
+
+/**
+ * Verifies immutable stack identity and pinned invariants, and resolves live mutable stack outputs
+ * (`TemplateVersion`, `HostAmiId`, numbered `LaunchTemplateVersion`) from a settled `DescribeStacks`
+ * response so in-place CloudFormation stack updates take effect without invalidating the connection.
+ */
+export function assertAwsEc2Stack(
+  stack: AwsStack,
+  config: AwsEc2ByocConfiguration
+): AwsEc2ByocConfiguration {
   if (stack.status.endsWith('_IN_PROGRESS'))
     throw new ByocAwsProviderError('byoc_aws_stack_unavailable');
-  if (!['CREATE_COMPLETE', 'UPDATE_COMPLETE', 'UPDATE_ROLLBACK_COMPLETE'].includes(stack.status))
-    throw new ByocAwsProviderError('byoc_aws_not_ready');
+  if (!isAwsEc2StackReady(stack)) throw new ByocAwsProviderError('byoc_aws_not_ready');
+  const templateVersionText = stack.outputs.TemplateVersion ?? '';
+  const templateVersion = POSITIVE_INTEGER.test(templateVersionText)
+    ? Number(templateVersionText)
+    : NaN;
   if (
     stack.outputs.Provider !== 'aws-ec2' ||
-    stack.outputs.TemplateVersion !== String(AWS_EC2_STACK_VERSION)
+    !(templateVersion >= AWS_EC2_MIN_STACK_VERSION && templateVersion <= AWS_EC2_MAX_STACK_VERSION)
   )
     throw new ByocAwsProviderError('byoc_aws_stack_outdated');
-  const expected = {
+  const immutable = {
     InstallationId: config.installation,
     ControllerRoleArn: config.roleArn,
     ArtifactBucket: config.bucket,
     PrivateSubnetId: config.subnetId,
     HostSecurityGroupId: config.securityGroupId,
-    HostAmiId: config.imageId,
     LaunchTemplateId: config.launchTemplateId,
-    LaunchTemplateVersion: String(config.launchTemplateVersion),
+    ...(config.egressAllocationId ? { EgressAllocationId: config.egressAllocationId } : {}),
+    ...(config.kmsKeyArn ? { KmsKeyArn: config.kmsKeyArn } : {}),
   };
   if (
     stack.stackId !== config.stackId ||
-    Object.entries(expected).some(([key, value]) => stack.outputs[key] !== value)
+    Object.entries(immutable).some(([key, value]) => stack.outputs[key] !== value)
   )
     throw new ByocAwsProviderError('byoc_aws_connection_changed');
+  const imageId = awsEc2ImageIdSchema.safeParse(stack.outputs.HostAmiId);
+  const ltVersionText = stack.outputs.LaunchTemplateVersion ?? '';
+  if (!imageId.success || !POSITIVE_INTEGER.test(ltVersionText))
+    throw new ByocAwsProviderError('byoc_aws_connection_changed');
+  const liveEgressAllocationId = stack.outputs.EgressAllocationId
+    ? awsEc2EgressAllocationIdSchema.safeParse(stack.outputs.EgressAllocationId)
+    : undefined;
+  if (liveEgressAllocationId && !liveEgressAllocationId.success)
+    throw new ByocAwsProviderError('byoc_aws_connection_changed');
+  const liveKmsKeyArn = stack.outputs.KmsKeyArn
+    ? awsEc2KmsKeyArnSchema.safeParse(stack.outputs.KmsKeyArn)
+    : undefined;
+  if (liveKmsKeyArn && !liveKmsKeyArn.success)
+    throw new ByocAwsProviderError('byoc_aws_connection_changed');
+  const resolved = awsEc2ByocConfigurationSchema.safeParse({
+    ...config,
+    templateVersion,
+    imageId: imageId.data,
+    launchTemplateVersion: Number(ltVersionText),
+    ...(liveEgressAllocationId?.data ? { egressAllocationId: liveEgressAllocationId.data } : {}),
+    ...(liveKmsKeyArn?.data ? { kmsKeyArn: liveKmsKeyArn.data } : {}),
+  });
+  if (!resolved.success) throw new ByocAwsProviderError('byoc_aws_connection_changed');
+  return resolved.data;
+}
+
+/** Resolves the live stack configuration and requires its live `HostAmiId` to be allowlisted. */
+export function resolveAwsEc2Stack(
+  stack: AwsStack,
+  config: AwsEc2ByocConfiguration,
+  approvedImages: string | undefined
+): AwsEc2ByocConfiguration {
+  const resolved = assertAwsEc2Stack(stack, config);
+  if (!isApprovedAwsEc2Image(approvedImages, resolved.imageId))
+    throw new ByocAwsProviderError('byoc_aws_not_ready');
+  return resolved;
 }
 
 export type TierStackRead =
@@ -132,15 +186,15 @@ export async function validateAwsEc2Stack(input: {
   config: AwsEc2ByocConfiguration;
   approvedImages: string | undefined;
   read(signal: AbortSignal): Promise<AwsStack>;
-  validateTemplate(signal: AbortSignal): Promise<void>;
-}) {
-  const { config } = input;
-  if (!isApprovedAwsEc2Image(input.approvedImages, config.imageId))
-    throw new ByocAwsProviderError('byoc_aws_not_ready');
+  validateTemplate(resolved: AwsEc2ByocConfiguration, signal: AbortSignal): Promise<void>;
+}): Promise<{ config: AwsEc2ByocConfiguration; stack: AwsStack }> {
+  if (!input.approvedImages?.trim()) throw new ByocAwsProviderError('byoc_aws_not_ready');
   const signal = AbortSignal.timeout(8000);
   try {
-    assertAwsEc2Stack(await input.read(signal), config);
-    await input.validateTemplate(signal);
+    const stack = await input.read(signal);
+    const resolved = resolveAwsEc2Stack(stack, input.config, input.approvedImages);
+    await input.validateTemplate(resolved, signal);
+    return { config: resolved, stack };
   } catch (error) {
     if (!(error instanceof AwsRequestError)) throw error;
     if (error.status === 403) throw new ByocAwsProviderError('byoc_aws_forbidden');

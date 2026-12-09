@@ -19,7 +19,7 @@ export type BootstrapRead =
       /** The head's `iat`, in seconds, for the head-age header of the HTTPS answer. */
       headIssuedAt: number;
       /** The signers whose keys this set carries no fresh answer for; empty when complete. */
-      incompleteSigners: readonly number[];
+      incompleteSigners: number[];
       list: Uint8Array<ArrayBuffer>;
     }
   | FeedUnavailable

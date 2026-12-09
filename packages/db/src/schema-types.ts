@@ -1421,6 +1421,21 @@ export const EnkryptPiiEntitySchema = z.enum(ENKRYPT_PII_ENTITIES);
 
 export type EnkryptPiiEntity = z.infer<typeof EnkryptPiiEntitySchema>;
 
+/**
+ * The PII entities admins can select for the input guardrail: personal data and credentials.
+ * `ip_address` and `url` stay in `ENKRYPT_PII_ENTITIES` because saved detectors and guardrail
+ * reports may hold them, but they are not offered: source code and tool output name hosts and URLs
+ * all the time, so they would flag nearly every coding-agent request.
+ */
+export const ENKRYPT_CONFIGURABLE_PII_ENTITIES = ['pii', 'secrets'] as const satisfies readonly EnkryptPiiEntity[];
+
+export type EnkryptConfigurablePiiEntity = (typeof ENKRYPT_CONFIGURABLE_PII_ENTITIES)[number];
+
+/*
+ * Policy violation detection is no longer supported: the gateway never sends it to Enkrypt and
+ * admins cannot configure it. The policy constants and schemas below stay because saved detectors
+ * and guardrail reports may hold policies, and support may be re-added in the future.
+ */
 export const ENKRYPT_RULE_RISK_CATEGORIES = [
   'security_fraud',
   'safety_harm',
@@ -1451,9 +1466,9 @@ export const ENKRYPT_RULE_FRAMEWORKS = [
 export const ENKRYPT_POLICY_FORMATS = ['policy_text', 'rules'] as const;
 
 /**
- * What a revise-type input detector, a configurable input detector, or any output detector does
- * when it fires. The gateway decides from Enkrypt's verdict whether a detection blocks, so the
- * organization can choose to only log any of them.
+ * What a revise-type input detector or a configurable input detector does when it fires. The
+ * gateway decides from Enkrypt's verdict whether a detection blocks, so the organization can choose
+ * to only log any of them.
  */
 export const ENKRYPT_REVISE_DETECTOR_ACTIONS = ['log', 'block'] as const;
 
@@ -1661,6 +1676,8 @@ function refineEnkryptDetectors(
  * and turned into the `detectors` object of `POST /guardrails/detect` by the gateway. Disabled detectors keep
  * their settings so admins can toggle them without losing work. Block messages, explanations, and
  * saved Code of Conduct policy names are deliberately absent: Kilo owns the user-facing message.
+ * Only the configurable detectors run (see `enforcedEnkryptInputDetectors`); the others, including
+ * `policy_violation`, whose support was removed, stay in the schema so saved detectors keep parsing.
  */
 export const EnkryptInputDetectorsSchema = z
   .strictObject({
@@ -1700,11 +1717,10 @@ export const ENKRYPT_DETECTOR_IDS = [
 ] as const satisfies readonly EnkryptDetectorId[];
 
 /**
- * An organization's Enkrypt output detectors, stored in `settings.enkrypt.output_guardrail.detectors`.
- * They are the input detectors that apply to model output: prompt injection and sponge attacks
- * describe prompts, and a response is scanned as input on the next request anyway. Every output
- * detector chooses block or log, because a blocking detector makes the gateway hold back the whole
- * response until it is scanned.
+ * The Enkrypt output detectors once stored in `settings.enkrypt.output_guardrail.detectors`.
+ * Output guardrails are no longer supported: the gateway never scans responses. The schema stays
+ * because the organization guardrails API still answers with a disabled output guardrail for
+ * released mobile builds that read it, and support may be re-added in the future.
  */
 export const EnkryptOutputDetectorsSchema = z
   .strictObject({
@@ -1740,26 +1756,29 @@ export const ENKRYPT_OUTPUT_DETECTOR_IDS = [
   'bias',
 ] as const satisfies readonly (EnkryptOutputDetectorId & EnkryptDetectorId)[];
 
-function refineEnkryptRuleCount(
-  detectors: { policy_violation: { rules: EnkryptPolicyRule[] } },
+const ENKRYPT_CONFIGURABLE_PII_ENTITY_SET: ReadonlySet<EnkryptPiiEntity> = new Set(
+  ENKRYPT_CONFIGURABLE_PII_ENTITIES
+);
+
+function refineEnkryptConfigurablePiiEntities(
+  detectors: { pii: { entities: EnkryptPiiEntity[] } },
   ctx: z.core.$RefinementCtx
 ) {
-  if (detectors.policy_violation.rules.length > enkryptLimits.rules) {
-    ctx.addIssue({
-      code: 'custom',
-      path: ['policy_violation', 'rules'],
-      message: `Add up to ${enkryptLimits.rules} rules.`,
-    });
-  }
+  detectors.pii.entities.forEach((entity, index) => {
+    if (!ENKRYPT_CONFIGURABLE_PII_ENTITY_SET.has(entity)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['pii', 'entities', index],
+        message: 'Select personal data, credentials, or both.',
+      });
+    }
+  });
 }
 
-/** Input detectors as an admin saves them, with policies capped at `ENKRYPT_DETECTOR_LIMITS.rules`. */
-export const EnkryptInputDetectorsUpdateSchema =
-  EnkryptInputDetectorsSchema.superRefine(refineEnkryptRuleCount);
-
-/** Output detectors as an admin saves them, with policies capped at `ENKRYPT_DETECTOR_LIMITS.rules`. */
-export const EnkryptOutputDetectorsUpdateSchema =
-  EnkryptOutputDetectorsSchema.superRefine(refineEnkryptRuleCount);
+/** Input detectors as an admin saves them, with PII limited to `ENKRYPT_CONFIGURABLE_PII_ENTITIES`. */
+export const EnkryptInputDetectorsUpdateSchema = EnkryptInputDetectorsSchema.superRefine(
+  refineEnkryptConfigurablePiiEntities
+);
 
 /**
  * Enkrypt AI input scan of each gateway chat request. Requests flagged by a blocking detector are
@@ -1781,11 +1800,10 @@ export const EnkryptInputGuardrailSettingsSchema = z.object({
 export type EnkryptInputGuardrailSettings = z.infer<typeof EnkryptInputGuardrailSettingsSchema>;
 
 /**
- * Enkrypt AI scan of each gateway chat response, off unless an admin enables it. While a detector
- * blocks, the gateway holds back the whole upstream response until the scan allows it, so a
- * streamed response arrives all at once. Log-only detectors scan a copy without delaying it.
- * Without saved `detectors` no detector applies. `detectors` is validated with
- * `EnkryptOutputDetectorsSchema` where it is written and read, like the input guardrail's.
+ * The Enkrypt AI scan of each gateway chat response. Output guardrails are no longer supported:
+ * the gateway ignores this section and the organization guardrails API no longer writes it. It
+ * stays so organization settings saved with it keep parsing, and support may be re-added in the
+ * future.
  */
 export const EnkryptOutputGuardrailSettingsSchema = z.object({
   enabled: z.boolean(),

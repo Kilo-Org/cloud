@@ -528,6 +528,8 @@ async function persistLiveMailboxProof(
   providerClientId: string | undefined,
   environment: WebStsDeployment['environment']
 ): Promise<void> {
+  // Only these two are legacy providers whose row proves its subject but never its mailbox.
+  if (provider !== 'github' && provider !== 'discord') return;
   const issuer = LIVE_PROOF_ISSUERS[provider];
   if (issuer === undefined || providerClientId === undefined) return;
   const mailbox = getDeliveredEmailAddress(emailHint);

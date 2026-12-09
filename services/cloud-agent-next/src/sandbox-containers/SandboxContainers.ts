@@ -128,6 +128,14 @@ export type ContainersObservation = {
   currentAllocationRef: string | null;
 };
 
+/**
+ * What one connected-sandbox lease renewal could do. `not_running` is a
+ * Durable Object instance that restarted without a container of its own while
+ * the container kept running: the lease cannot be applied, and the wrapper
+ * heartbeat is the liveness signal, so the outcome is reported, not raised.
+ */
+export type ContainersLeaseResult = 'renewed' | 'not_owner' | 'not_running';
+
 export class ContainersAllocationConflictError extends Error {
   readonly code = 'allocation_conflict';
 
@@ -937,6 +945,25 @@ export class SandboxContainers extends DurableObject<Env> {
     if (record.allocationRef !== allocationRef) return;
     const container = this.ctx.container;
     if (!container) return;
+    await this.applyContainerLease(container, ms);
+  }
+
+  /**
+   * Renew the lease of a connected sandbox. Launch and builder callers keep
+   * `ensureLeaseAtLeast`, whose failure is theirs to handle; this path reports a
+   * container this instance cannot lease, so the heartbeat loop continues and
+   * nothing is raised for an expected state.
+   */
+  async renewConnectedLease(allocationRef: string, ms: number): Promise<ContainersLeaseResult> {
+    const record = await this.readRecord();
+    if (record.allocationRef !== allocationRef) return 'not_owner';
+    const container = this.ctx.container;
+    if (!container || container.running !== true) return 'not_running';
+    await this.applyContainerLease(container, ms);
+    return 'renewed';
+  }
+
+  private async applyContainerLease(container: Container, ms: number): Promise<void> {
     await withTimeout(
       container.setInactivityTimeout(ms),
       CONTAINER_CALL_TIMEOUT_MS,

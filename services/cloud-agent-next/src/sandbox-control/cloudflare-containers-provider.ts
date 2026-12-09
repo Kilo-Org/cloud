@@ -82,6 +82,27 @@ export function createCloudflareContainersProviderAdapter(deps: {
     intent?: ProviderAllocationIntent | null
   ): string | null => ref ?? (intent ? encodeIntentProviderRef(intent) : null);
 
+  // One line per lease-unavailable episode, keyed by the allocation that could
+  // not be renewed: the adapter can outlive an allocation, and the renewal runs
+  // every 5 seconds while a wrapper heartbeat is active.
+  let lastLeaseUnavailableRef: string | null = null;
+
+  const logLease = (
+    action: string,
+    fields: { requestedLeaseMs: number; level?: 'info' | 'warn'; allocationId?: string }
+  ): void =>
+    logControlDiagnostic(
+      'native_lease',
+      {
+        provider: 'cloudflare-containers',
+        allocationName: deps.logicalSandboxId,
+        ...(fields.allocationId === undefined ? {} : { allocationId: fields.allocationId }),
+        requestedLeaseMs: fields.requestedLeaseMs,
+        action,
+      },
+      fields.level ?? 'info'
+    );
+
   const decodeOwnedProviderRef = (ref: string | null): CloudflareProviderRef | null => {
     const decoded = decodeCloudflareProviderRef(ref);
     return decoded !== null && decoded.sandboxId === deps.allocationName ? decoded : null;
@@ -279,21 +300,34 @@ export function createCloudflareContainersProviderAdapter(deps: {
     async ensureLeaseAtLeast(ref, ms) {
       const decoded = decodeCloudflareProviderRef(ref);
       if (decoded === null) {
-        logControlDiagnostic('native_lease', {
-          provider: 'cloudflare-containers',
-          allocationName: deps.logicalSandboxId,
-          requestedLeaseMs: ms,
-          action: 'invalid_reference',
-        });
+        logLease('invalid_reference', { requestedLeaseMs: ms });
         return;
       }
       await deps.getContainer(deps.logicalSandboxId).ensureLeaseAtLeast(ref, ms);
-      logControlDiagnostic('native_lease', {
-        provider: 'cloudflare-containers',
-        allocationName: deps.logicalSandboxId,
-        requestedLeaseMs: ms,
-        action: 'activity_timeout_renewal',
-      });
+      logLease('activity_timeout_renewal', { requestedLeaseMs: ms });
+    },
+    async renewConnectedLease(ref, ms) {
+      const decoded = decodeCloudflareProviderRef(ref);
+      if (decoded === null) {
+        logLease('invalid_reference', { requestedLeaseMs: ms });
+        return;
+      }
+      const result = await deps.getContainer(deps.logicalSandboxId).renewConnectedLease(ref, ms);
+      // A superseded ref is fenced by the DO itself; it is not this allocation's
+      // lease and needs no line.
+      if (result === 'not_owner') return;
+      if (result === 'not_running') {
+        if (lastLeaseUnavailableRef === ref) return;
+        lastLeaseUnavailableRef = ref;
+        logLease('container_not_running', {
+          requestedLeaseMs: ms,
+          level: 'warn',
+          allocationId: decoded.instanceId,
+        });
+        return;
+      }
+      lastLeaseUnavailableRef = null;
+      logLease('activity_timeout_renewal', { requestedLeaseMs: ms });
     },
     async logs(ref) {
       const decoded = decodeCloudflareProviderRef(ref);

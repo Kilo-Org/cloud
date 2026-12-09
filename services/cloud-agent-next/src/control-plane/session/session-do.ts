@@ -2541,7 +2541,6 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   }
 
   /**
-<<<<<<< HEAD
    * Authorizes one personal commit-signing attempt for a handle the Worker
    * facade already verified. The handle must match this session's persisted
    * runtime grant, and the Sandbox DO must still see a live binding for the
@@ -2668,18 +2667,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   }
 
   /**
-   * Binds Session Sync's producer lease to the sandbox's verified runtime incarnation. The Sandbox
-   * DO calls this on every `hello` acceptance, so a recreation or a same-allocation wrapper restart
-   * fences the old wrapper's already-admitted writes before the new wrapper receives any work.
-||||||| parent of 7bac9bcf6f (fix(session-sync): harden hosted lease ordering and dual-write failures)
-   * Binds Session Sync's producer lease to the sandbox's verified runtime incarnation. The Sandbox
-   * DO calls this on every `hello` acceptance, so a recreation or a same-allocation wrapper restart
-   * fences the old wrapper's already-admitted writes before the new wrapper receives any work.
-=======
    * The Sandbox DO's ordered lease bind: the only writer of Session Sync's producer lease. The
    * incoming `incarnationSeq` is strictly monotonic at the Sandbox DO, so a resumed caller from an
    * older incarnation is refused without any Session Sync call.
->>>>>>> 7bac9bcf6f (fix(session-sync): harden hosted lease ordering and dual-write failures)
    */
   async ensureHostedLease(input: unknown): Promise<HostedLeaseDecision> {
     await this.initialized;

@@ -456,6 +456,13 @@
       "when": 1796834262269,
       "tag": "0064_device_session_sso_org_access",
       "breakpoints": true
+    },
+    {
+      "idx": 65,
+      "version": "7",
+      "when": 1796853204530,
+      "tag": "0065_email_code_turnstile_passed",
+      "breakpoints": true
     }
   ]
 }

@@ -318,6 +318,32 @@ it('rejects a typed paged ingest history failure', async () => {
   );
 });
 
+it('replays a typed retryable page failure once', async () => {
+  const pageMessage = { info: { id: 'msg_recovered' }, parts: [] };
+  jest
+    .mocked(fetchSessionMessagesPage)
+    .mockResolvedValueOnce({
+      kiloSessionId: session.sessionId,
+      history: { kind: 'retryable_failure', phase: 'message_scan' },
+    } as never)
+    .mockResolvedValueOnce({
+      kiloSessionId: session.sessionId,
+      history: { messages: [pageMessage], nextCursor: null, omittedItemCount: 0 },
+    } as never);
+
+  await expect(fetchSessionIngestHistory(session.sessionId, session.userId)).resolves.toEqual({
+    messages: [pageMessage],
+    omittedItemCount: 0,
+  });
+  expect(fetchSessionMessagesPage).toHaveBeenCalledTimes(2);
+  expect(fetchSessionMessagesPage).toHaveBeenNthCalledWith(
+    2,
+    session.sessionId,
+    session.userId,
+    expect.objectContaining({ limit: 50 })
+  );
+});
+
 it('reports a missing mirror separately from a deleted session', async () => {
   fetchMock
     .mockResolvedValueOnce(

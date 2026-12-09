@@ -11,6 +11,7 @@ import { kilocode_users } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { CONTROL_PLANE_UPSTREAM_BUDGET_MS } from '@/lib/bounded-service-fetch';
 import { createCloudAgentNextClient } from '@/lib/cloud-agent-next/cloud-agent-client';
+import { readPageWithRetry } from '@/lib/control-plane-page-retry';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 
 /**
@@ -69,16 +70,20 @@ export async function fetchCloudAgentSessionHistory(input: {
     if (Date.now() >= deadlineAt) {
       throw new Error('Cloud Agent session history exceeded the admin read budget');
     }
-    const wirePage = await client.getSessionMessagesPage(
-      {
-        sessionId,
-        kiloSessionId: input.kiloSessionId,
-        limit: HISTORY_PAGE_LIMIT,
-        toolDisplay: 'preview',
-        ...(cursor === undefined ? {} : { cursor }),
-      },
-      input.organizationId ?? undefined,
-      { deadlineAt }
+    const wirePage = await readPageWithRetry(
+      () =>
+        client.getSessionMessagesPage(
+          {
+            sessionId,
+            kiloSessionId: input.kiloSessionId,
+            limit: HISTORY_PAGE_LIMIT,
+            toolDisplay: 'preview',
+            ...(cursor === undefined ? {} : { cursor }),
+          },
+          input.organizationId ?? undefined,
+          { deadlineAt }
+        ),
+      deadlineAt
     );
     if (wirePage === null) {
       if (pageIndex === 0) return null;

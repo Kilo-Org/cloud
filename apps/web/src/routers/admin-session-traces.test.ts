@@ -691,7 +691,7 @@ describe('admin.sessionTraces authorization', () => {
       caller.admin.sessionTraces.getMessages({ session_id: sessionId })
     ).rejects.toMatchObject({
       code: 'BAD_GATEWAY',
-      message: 'Failed to load the session transcript',
+      message: expect.stringContaining('exceeds the admin read cap'),
     });
   });
 
@@ -708,13 +708,79 @@ describe('admin.sessionTraces authorization', () => {
     const caller = await createSessionCallerForUser(viewer.id);
     mockFetchSessionSnapshot.mockRejectedValue(new Error('Session Ingest is unavailable'));
     mockFetchCloudAgentSessionHistory.mockResolvedValue(null);
+    mockFetchSessionMessagesPage.mockResolvedValue({ kiloSessionId: sessionId, history: null });
 
     await expect(
       caller.admin.sessionTraces.getMessages({ session_id: sessionId })
     ).rejects.toMatchObject({
       code: 'BAD_GATEWAY',
-      message: 'Failed to load the session transcript',
+      message: expect.stringContaining('Session Ingest is unavailable'),
     });
+  });
+
+  test('getMessages never echoes an upstream response body', async () => {
+    const owner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const sessionId = `ses_${crypto.randomUUID()}`;
+    await db.insert(cli_sessions_v2).values({
+      session_id: sessionId,
+      kilo_user_id: owner.id,
+    });
+
+    const caller = await createSessionCallerForUser(viewer.id);
+    const sentinel = 'SENTINEL_UPSTREAM_BODY_7be1';
+    mockFetchSessionSnapshot.mockRejectedValue(
+      new Error(`Session ingest export failed: 500 Internal Server Error - ${sentinel}`)
+    );
+    mockFetchSessionMessagesPage.mockResolvedValue({ kiloSessionId: sessionId, history: null });
+
+    let message = '';
+    try {
+      await caller.admin.sessionTraces.getMessages({ session_id: sessionId });
+    } catch (error) {
+      if (error instanceof Error) message = error.message;
+    }
+
+    expect(message).toContain('Session Ingest export failed: 500');
+    expect(message).not.toContain(sentinel);
+  });
+
+  test('getMessages reads ingest history when the Cloud Agent session read fails', async () => {
+    const owner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const sessionId = `ses_${crypto.randomUUID()}`;
+    const cloudAgentSessionId = `workspace_${crypto.randomUUID()}`;
+    await db.insert(cli_sessions_v2).values({
+      session_id: sessionId,
+      kilo_user_id: owner.id,
+      cloud_agent_session_id: cloudAgentSessionId,
+    });
+
+    const caller = await createSessionCallerForUser(viewer.id);
+    mockFetchSessionSnapshot.mockResolvedValue({ info: {}, messages: [] });
+    mockFetchCloudAgentSessionHistory.mockRejectedValue(
+      new Error('Session history is temporarily unavailable')
+    );
+    const message = {
+      info: { id: `msg_${'a'.repeat(26)}`, sessionID: sessionId, role: 'user' },
+      parts: [],
+    };
+    mockFetchSessionMessagesPage.mockResolvedValue({
+      kiloSessionId: sessionId,
+      history: { messages: [message], nextCursor: null, omittedItemCount: 0 },
+    });
+
+    await expect(
+      caller.admin.sessionTraces.getMessages({ session_id: sessionId })
+    ).resolves.toEqual({ messages: [message], format: 'v2' });
+    expect(mockFetchCloudAgentSessionHistory).toHaveBeenCalledWith(
+      expect.objectContaining({ cloudAgentSessionId })
+    );
+    expect(mockFetchSessionMessagesPage).toHaveBeenCalledWith(
+      sessionId,
+      owner.id,
+      expect.objectContaining({ limit: 100 })
+    );
   });
 
   test('a session viewer can read Cloud Agent container identity, SKU, and recorded capacity', async () => {

@@ -234,6 +234,7 @@ describe('the stamp and bound guards', () => {
   });
 
   it('rejects a future-dated cutoff and an expiry beyond 48 hours, as the app login', async () => {
+    const app = await db.connect('uts_app_a');
     const subject = randomUUID();
     expect(
       await sqlStateOf(() =>
@@ -256,6 +257,7 @@ describe('the stamp and bound guards', () => {
   });
 
   it('still accepts a 24-hour subject entry and a 24-hour-and-5-second key removal', async () => {
+    const app = await db.connect('uts_app_a');
     const subject = randomUUID();
     await app.query(
       `INSERT INTO uts.revocations (kind, subject_id, revoked_before, feed_expires_at)

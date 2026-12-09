@@ -257,9 +257,9 @@ export function combineSignerKeys(
 ): { answer: SignerKeysAnswer; held: HeldKeys } {
   const signers = combineObjects('signer', answers.signers, held.signers, readAt, now);
   const feeds = combineObjects('feed', answers.feeds, held.feeds, readAt, now);
-  const held = new Set(signers.heldFallback);
+  const heldSigners = new Set(signers.heldFallback);
   const incompleteSigners = signers.entries.flatMap((entry, signer) =>
-    entry.status !== 'ok' || held.has(signer) ? [signer] : []
+    entry.status !== 'ok' || heldSigners.has(signer) ? [signer] : []
   );
   return {
     answer: {

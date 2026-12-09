@@ -922,7 +922,7 @@ const SCRIPT = `'use strict';
             form.requestSubmit();
             return;
           }
-          // Without `requestSubmit` the submit event never runs, so the form's own lock takes
+          // Without \`requestSubmit\` the submit event never runs, so the form's own lock takes
           // the busy state that keeps a second press out.
           const lock = formLocks.get(form);
           if (lock) lock();

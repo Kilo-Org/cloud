@@ -1,1 +1,0 @@
-ALTER TABLE "kilocode_users" ADD COLUMN "last_web_session_signout_attempt_id" text;

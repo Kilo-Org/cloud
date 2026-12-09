@@ -120,7 +120,6 @@
     "@trpc/client": "catalog:",
     "@trpc/server": "catalog:",
     "@trpc/tanstack-react-query": "catalog:",
-    "@typesafe-ai/sdk": "0.6.0",
     "@upstash/redis": "1.38.0",
     "@vercel/blob": "2.9.0",
     "@vercel/firewall": "1.2.1",

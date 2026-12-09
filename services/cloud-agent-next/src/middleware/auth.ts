@@ -953,7 +953,10 @@ export const authMiddleware = createMiddleware<HonoContext>(
           // must hear only "Workspace access denied", for an SSO-required and an open
           // organization alike, while a member still answers to the live policy.
           const deferListPreviewServicesSso =
-            procedureName === 'listPreviewServices' && org === null && requestOrg !== undefined;
+            kiloApiBaseRoute === 'sessions.read' &&
+            procedureName === 'listPreviewServices' &&
+            org === null &&
+            requestOrg !== undefined;
           const ssoRefused = deferListPreviewServicesSso
             ? null
             : await organizationSsoRefusal(
@@ -999,11 +1002,8 @@ export const authMiddleware = createMiddleware<HonoContext>(
             c.set('utsSessionReaderUserId', userId);
             // The handler acts only for the exact organization the SSO decision answered for;
             // no other header or claim may become its tenant.
-            const authorizedOrganization = deferListPreviewServicesSso
-              ? requestOrg
-              : (ssoOrganizationId ?? undefined);
-            if (authorizedOrganization !== undefined) {
-              c.set('utsSessionReaderOrganizationId', authorizedOrganization);
+            if (ssoOrganizationId !== null) {
+              c.set('utsSessionReaderOrganizationId', ssoOrganizationId);
             }
             if (kiloApiBaseRoute === 'sessions.prepare' && token !== null) {
               c.set('utsPrepareBearer', token);

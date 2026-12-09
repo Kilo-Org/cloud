@@ -1082,9 +1082,10 @@ describe('consent', () => {
     expect(await thirdParty.listConsents(sha256(token()))).toBeNull();
     // Another account's session sees none of them.
     const otherAccountId = await insertAccount(owner);
-    expect(
-      await thirdParty.listConsents(await browserSession(otherAccountId))
-    ).toMatchObject({ accountId: otherAccountId, consents: [] });
+    expect(await thirdParty.listConsents(await browserSession(otherAccountId))).toMatchObject({
+      accountId: otherAccountId,
+      consents: [],
+    });
   });
 
   it('refuses a withdrawal bound to another account and leaves the consent and its families active', async () => {

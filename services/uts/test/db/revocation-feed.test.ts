@@ -379,7 +379,13 @@ describe('the retained revocation guards', () => {
     // A forged receipt: an arbitrary kid entry, the live grant with invented times, and a
     // grant with no live row at all. Only the live grant may republish, with its live times.
     const forged = [
-      { kind: 'kid', id: 'uts-token-00-forged', revoked_before: null, revoked_at: 1, expires_at: 2 },
+      {
+        kind: 'kid',
+        id: 'uts-token-00-forged',
+        revoked_before: null,
+        revoked_at: 1,
+        expires_at: 2,
+      },
       { kind: 'grant', id: grantId, revoked_before: null, revoked_at: 1, expires_at: 2 },
       { kind: 'grant', id: 'grant-missing', revoked_before: null, revoked_at: 1, expires_at: 2 },
     ];

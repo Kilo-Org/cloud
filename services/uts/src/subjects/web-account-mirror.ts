@@ -189,8 +189,7 @@ export async function reconcileWebAccount(
     return { outcome: 'imported', feedEntries };
   };
   if (request.status === 'deleted') {
-    if (replay && !account)
-      return { outcome: 'already_imported', feedEntries: replayFeedEntries };
+    if (replay && !account) return { outcome: 'already_imported', feedEntries: replayFeedEntries };
     const result = await applySubjectOperation(tx, {
       ...operation,
       operation: 'revoke',

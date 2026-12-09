@@ -144,7 +144,14 @@ export function createBootstrap(
         if (!feed.install({ head, list }, now)) {
           throw new Error('bootstrap head does not count');
         }
-        keySet.install(keys, keyAges, started.startedAt, now, answer.incompleteSigners, oldestReadAt);
+        keySet.install(
+          keys,
+          keyAges,
+          started.startedAt,
+          now,
+          answer.incompleteSigners,
+          oldestReadAt
+        );
         if (attempt?.id === started.id) attempt = null;
         // Clears only this attempt's failure or an older one, never a later attempt's.
         if (failure !== null && failure.attemptId <= started.id) failure = null;

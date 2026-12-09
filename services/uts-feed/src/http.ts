@@ -77,7 +77,12 @@ async function keySet(env: Env, ctx: ExecutionContext): Promise<Response> {
   switch (read.status) {
     case 'ok':
       return new Response(read.body, {
-        headers: keySetHeaders(read.ageMs, read.oldestAgeMs, read.oldestReadAt, read.incompleteSigners),
+        headers: keySetHeaders(
+          read.ageMs,
+          read.oldestAgeMs,
+          read.oldestReadAt,
+          read.incompleteSigners
+        ),
       });
     case 'unavailable':
       // Reached only when the isolate holds no usable set; the next read may start this late.

@@ -895,7 +895,7 @@ describe('credential removal authority', () => {
     const flaky = authorityStore(input =>
       input.kind === 'domain'
         ? { outcome: 'not_found' }
-        : input.workosConnectionId === otherConnection
+        : input.kind === 'connection' && input.workosConnectionId === otherConnection
           ? { outcome: 'retry' }
           : serving(served, ['example.com'])
     );

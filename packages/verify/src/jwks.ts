@@ -370,8 +370,7 @@ export function createKeySetCache(source: JwksSource, kind: KeySetKind): KeySetC
       ...keys,
       newestReadAt,
       refreshAt: newestReadAt + jittered(JWKS_REFRESH_AFTER_MS),
-      servesUntil:
-        kind === 'uts' ? oldestReadAt + JWKS_MAX_STALE_MS : newestReadAt + JWKS_TTL_MS,
+      servesUntil: kind === 'uts' ? oldestReadAt + JWKS_MAX_STALE_MS : newestReadAt + JWKS_TTL_MS,
       loadId,
       incompleteSigners: new Set(incompleteSigners ?? []),
     };
@@ -619,7 +618,14 @@ export function createKeySetCache(source: JwksSource, kind: KeySetKind): KeySetC
     },
     cold: () => set === null,
     install(keys, keyAges, fetchedAt, now, incompleteSigners, oldestReadAtMs) {
-      const loaded = load(keys, keyAges, fetchedAt, nextLoadId++, incompleteSigners, oldestReadAtMs);
+      const loaded = load(
+        keys,
+        keyAges,
+        fetchedAt,
+        nextLoadId++,
+        incompleteSigners,
+        oldestReadAtMs
+      );
       if (hold(loaded, now) && fresh(loaded, now)) {
         if (unknownKid !== null) unknownKid = { ...unknownKid, confirmed: true };
         if (refresh.state === 'failed') refresh = { state: 'idle' };

@@ -409,7 +409,7 @@ describe('runInfisicalAuditExport', () => {
 
   it('resumes a dense hour across runs within each 100-request budget', async () => {
     await resetCursor();
-    const DENSE_START = Date.parse('2026-12-08T13:00:00.000Z');
+    const DENSE_START = Date.parse('2026-12-09T13:00:00.000Z');
     const PER_SECOND = 25;
     const SECONDS = 30 * 60;
     const TOTAL = PER_SECOND * SECONDS;
@@ -439,22 +439,22 @@ describe('runInfisicalAuditExport', () => {
       }
       return Response.json({ auditLogs: logs });
     };
-    const now = new Date('2026-12-08T14:10:00.000Z');
+    const now = new Date('2026-12-09T14:10:00.000Z');
     let result = await runInfisicalAuditExport(testEnv(TOKEN), now, impl);
     expect(result).toMatchObject({ status: 'ok', hours: 0, deferred: true });
     const midCursor = await getRegistryDOStub(env).readInfisicalAuditCursor();
-    expect(midCursor.hourlyProgress?.hourStart).toBe('2026-12-08T13:00:00.000Z');
+    expect(midCursor.hourlyProgress?.hourStart).toBe('2026-12-09T13:00:00.000Z');
     for (let run = 0; run < 6 && !(result.status === 'ok' && !result.deferred); run++) {
       result = await runInfisicalAuditExport(testEnv(TOKEN), now, impl);
     }
     expect(result).toMatchObject({ status: 'ok', hours: 1, deferred: false });
     const cursor = await getRegistryDOStub(env).readInfisicalAuditCursor();
     expect(cursor.hourlyProgress).toBeNull();
-    expect(cursor.hourlyThrough).toBe('2026-12-08T13:00:00.000Z');
+    expect(cursor.hourlyThrough).toBe('2026-12-09T13:00:00.000Z');
     expect(cursor.hourlyGaps).toEqual([]);
     const hourly = await listObjectKeys(INFISICAL_AUDIT_EXPORT_PREFIXES.hourly);
     const object = await env.AUDIT_ARCHIVE.get(
-      hourly.find(key => key.includes('/2026-12-08T13-')) ?? ''
+      hourly.find(key => key.includes('/2026-12-09T13-')) ?? ''
     );
     if (object === null) throw new Error('missing dense-hour archive');
     const text = await new Response(object.body.pipeThrough(new DecompressionStream('gzip'))).text();

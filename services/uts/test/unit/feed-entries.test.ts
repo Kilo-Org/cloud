@@ -51,9 +51,9 @@ describe('feed entry schemas', () => {
         { kind: 'grant', id: widest, revoked_before: null, revoked_at: T0, expires_at: T0 + 1 },
       ]).success
     ).toBe(true);
-    expect(
-      FeedEntrySchema.safeParse(entry({ kind: 'grant', id: '𐀀'.repeat(256) })).success
-    ).toBe(false);
+    expect(FeedEntrySchema.safeParse(entry({ kind: 'grant', id: '𐀀'.repeat(256) })).success).toBe(
+      false
+    );
     expect(FeedEntrySchema.safeParse(entry({ kind: 'grant', id: 'a'.repeat(256) })).success).toBe(
       false
     );

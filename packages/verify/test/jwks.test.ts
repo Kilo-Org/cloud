@@ -448,6 +448,7 @@ describe('the HTTPS key-set source', () => {
       body: { keys: [] },
       age: null,
       oldestAge: null,
+      oldestReadAtSeconds: null,
       incompleteSigners: null,
     });
     expect(seen).toEqual(['https://sts.test/.well-known/jwks.json']);

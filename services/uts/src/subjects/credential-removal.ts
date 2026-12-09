@@ -175,8 +175,7 @@ export async function syncCredentialRemoval(
       strongestClassLost = 'sso';
     // An SSO strength the live read could not prove is unknown, not lost: a transient WorkOS
     // outage must retry, never quarantine the account into credential recovery.
-    if (methods.ssoUnknown && strongestClassLost === 'sso')
-      throw remainingAuthorityUnavailable();
+    if (methods.ssoUnknown && strongestClassLost === 'sso') throw remainingAuthorityUnavailable();
     quarantine =
       !account.recovery && (quarantine || strongestClassLost !== null || !methods.usable);
   }

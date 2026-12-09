@@ -75,7 +75,6 @@ import type * as BouncerInference from '@kilocode/web-shared/lib/bouncer/inferen
 import type { DecideResponse } from '@kilocode/web-shared/lib/bouncer/client';
 import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
 import { EMPTY_CUSTOM_PRICING_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
-import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
 import { handleSystemOneRequest } from './handler';
 
 jest.mock('next/server', () => ({
@@ -1958,17 +1957,6 @@ describe('handleSystemOneRequest', () => {
         await handleSystemOneRequest(makeRequest());
 
         expect(routeCall()?.kiloCreditsFallback).toBe(expected);
-      });
-
-      it('defaults to on for the Kilo organization', async () => {
-        setAuth(KILO_ORGANIZATION_ID);
-        jest
-          .mocked(getBalanceAndOrgSettings)
-          .mockResolvedValue({ balance: 1_000_000, settings: {} });
-
-        await handleSystemOneRequest(makeRequest());
-
-        expect(routeCall()?.kiloCreditsFallback).toBe(true);
       });
 
       it.each([true, false])('is read from the user for a personal request: %s', async value => {

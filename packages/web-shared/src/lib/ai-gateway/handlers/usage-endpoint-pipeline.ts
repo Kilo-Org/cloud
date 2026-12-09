@@ -287,7 +287,7 @@ export async function handleUsageEndpointRequest<Body>(
       caller.kind === 'signed-in' &&
       resolveByokKiloCreditsFallback(
         organizationId
-          ? { kind: 'organization', organizationId, settings: account?.settings }
+          ? { kind: 'organization', settings: account?.settings }
           : { kind: 'user', user: caller.user }
       ),
   });

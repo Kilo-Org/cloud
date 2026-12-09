@@ -214,11 +214,7 @@ export async function resolveProviderAndPolicy(
     ? false
     : resolveByokKiloCreditsFallback(
         input.organizationId
-          ? {
-              kind: 'organization',
-              organizationId: input.organizationId,
-              settings: organizationAccount?.settings,
-            }
+          ? { kind: 'organization', settings: organizationAccount?.settings }
           : { kind: 'user', user }
       );
   const organizationGatewaySettings = await resolveOrganizationGatewaySettings({

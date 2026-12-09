@@ -208,9 +208,7 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
   const byokRefusal = (account: { settings?: OrganizationSettings }) => {
     if (userByokEntry || byokUnservable.length === 0) return null;
     const fallback = resolveByokKiloCreditsFallback(
-      organizationId
-        ? { kind: 'organization', organizationId, settings: account.settings }
-        : { kind: 'user', user }
+      organizationId ? { kind: 'organization', settings: account.settings } : { kind: 'user', user }
     );
     if (fallback) return null;
     if (firstKeyError && byokUnservable.every(reason => reason.reason === 'unusable-credential')) {

@@ -262,7 +262,7 @@ export async function handleSystemOneRequest(request: NextRequest) {
         : organizationDecision?.eligibleProviderRoutes,
     openRouterDisabled: gatewaySettings.openRouterDisabled,
     kiloCreditsFallback: resolveByokKiloCreditsFallback(
-      organizationId ? { kind: 'organization', organizationId, settings } : { kind: 'user', user }
+      organizationId ? { kind: 'organization', settings } : { kind: 'user', user }
     ),
   });
   if ('kind' in resolvedRoute) {

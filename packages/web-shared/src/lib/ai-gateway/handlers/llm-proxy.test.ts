@@ -12460,8 +12460,6 @@ describe('BYOK failover', () => {
   });
 
   describe('with the owner’s Kilo-credits fallback setting', () => {
-    const KILO_ORG = '9d278969-5453-4ae3-a51f-a8d2274a7b56';
-
     function kiloFallbackRoute(): ProviderRoute {
       return {
         provider: byokProvider('kilo-key'),
@@ -12527,17 +12525,6 @@ describe('BYOK failover', () => {
       await handleLlmProxyRequest(makeRequest(makeBody()));
 
       expect(passedSetting()).toBe(expected);
-    });
-
-    it('defaults to on for the Kilo organization, and lets its explicit value win', async () => {
-      setOwner({ organizationId: KILO_ORG, settings: {} });
-      await handleLlmProxyRequest(makeRequest(makeBody()));
-      expect(passedSetting()).toBe(true);
-
-      mockedGetProvider.mockClear();
-      setOwner({ organizationId: KILO_ORG, settings: { byok_kilo_credits_fallback: false } });
-      await handleLlmProxyRequest(makeRequest(makeBody()));
-      expect(passedSetting()).toBe(false);
     });
 
     it('retries a 429 from the BYOK key on Kilo’s route and bills Kilo for it', async () => {

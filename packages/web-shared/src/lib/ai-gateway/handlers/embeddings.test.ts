@@ -31,7 +31,6 @@ import {
   emitGatewayApiMetrics,
 } from '@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server';
 import { decide, type DecideResponse } from '@kilocode/web-shared/lib/bouncer/client';
-import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 import { captureException } from '@sentry/nextjs';
 import {
@@ -560,31 +559,6 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
       await handleEmbeddingsRequest(makeRequest());
 
       expect(providerOptions()).toMatchObject({ kiloCreditsFallback: expected });
-    });
-
-    it('defaults to on for the Kilo organization and lets its explicit value win', async () => {
-      const { handleEmbeddingsRequest } = await import('./embeddings');
-      const kiloOrganization = (settings: OrganizationSettings) => {
-        mockedGetUserFromAuth.mockResolvedValue({
-          user,
-          authFailedResponse: null,
-          organizationId: KILO_ORGANIZATION_ID,
-        });
-        mockedGetBalanceAndOrgSettings.mockResolvedValue({
-          balance: 1000,
-          settings,
-          plan: 'enterprise',
-        });
-      };
-
-      kiloOrganization({});
-      await handleEmbeddingsRequest(makeRequest());
-      expect(providerOptions()).toMatchObject({ kiloCreditsFallback: true });
-
-      mockedGetEmbeddingProvider.mockClear();
-      kiloOrganization({ byok_kilo_credits_fallback: false });
-      await handleEmbeddingsRequest(makeRequest());
-      expect(providerOptions()).toMatchObject({ kiloCreditsFallback: false });
     });
 
     it.each([true, false])('is read from the user for a personal request: %s', async value => {

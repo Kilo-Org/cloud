@@ -1,6 +1,5 @@
 import type { User } from '@kilocode/db/schema';
 import type { OrganizationSettings } from '@kilocode/db/schema-types';
-import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
 
 /**
  * The "fall back to Kilo credits when BYOK cannot serve a request" setting.
@@ -18,32 +17,17 @@ import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/con
  *
  * Off, such a request fails with an error that names the BYOK route and why it could not serve.
  * On, it continues on Kilo's own route, paid with Kilo credits under the normal balance checks.
- * Failover between the owner's own BYOK routes happens either way.
+ * Failover between the owner's own BYOK routes happens either way. An organization that never
+ * stored a value is off.
  */
 export type ByokKiloCreditsFallbackOwner =
   | {
       kind: 'organization';
-      organizationId: string;
       settings: Pick<OrganizationSettings, 'byok_kilo_credits_fallback'> | undefined;
     }
   | { kind: 'user'; user: Pick<User, 'byok_kilo_credits_fallback'> };
 
-/**
- * The value an organization that never changed the setting gets. Off everywhere, except that the
- * Kilo organization defaults to on.
- *
- * TEMPORARY: the Kilo organization exception keeps Kilo's own staff on their existing fallback
- * behavior while the setting rolls out. Remove it once the Kilo organization stores an explicit
- * value. Resolving the default here instead of storing it means no data backfill is needed.
- */
-export function defaultOrganizationByokKiloCreditsFallback(organizationId: string): boolean {
-  return organizationId === KILO_ORGANIZATION_ID;
-}
-
 export function resolveByokKiloCreditsFallback(owner: ByokKiloCreditsFallbackOwner): boolean {
   if (owner.kind === 'user') return owner.user.byok_kilo_credits_fallback;
-  return (
-    owner.settings?.byok_kilo_credits_fallback ??
-    defaultOrganizationByokKiloCreditsFallback(owner.organizationId)
-  );
+  return owner.settings?.byok_kilo_credits_fallback ?? false;
 }

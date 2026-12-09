@@ -482,7 +482,7 @@ function rejectManagedKeyMutation(managementSource: 'user' | 'coding_plan') {
 
 /**
  * The owner's fall-back-to-Kilo-credits setting, read from the primary so the settings page shows
- * what was just saved. `isDefault` is true for an organization that never stored a value.
+ * what was just saved.
  */
 async function readKiloCreditsFallback(userId: string, organizationId: string | undefined) {
   if (organizationId) {
@@ -493,10 +493,8 @@ async function readKiloCreditsFallback(userId: string, organizationId: string | 
     return {
       enabled: resolveByokKiloCreditsFallback({
         kind: 'organization',
-        organizationId,
         settings: organization.settings,
       }),
-      isDefault: organization.settings?.byok_kilo_credits_fallback === undefined,
     };
   }
   const [user] = await db
@@ -504,7 +502,7 @@ async function readKiloCreditsFallback(userId: string, organizationId: string | 
     .from(kilocode_users)
     .where(eq(kilocode_users.id, userId));
   if (!user) throw new TRPCError({ code: 'NOT_FOUND', message: 'User not found' });
-  return { enabled: resolveByokKiloCreditsFallback({ kind: 'user', user }), isDefault: false };
+  return { enabled: resolveByokKiloCreditsFallback({ kind: 'user', user }) };
 }
 
 async function fetchCatalogModeSupportedModels(): Promise<Record<string, string[]>> {
@@ -803,7 +801,7 @@ export const byokRouter = createTRPCRouter({
           .update(kilocode_users)
           .set({ byok_kilo_credits_fallback: enabled })
           .where(eq(kilocode_users.id, ctx.user.id));
-        return { enabled, isDefault: false };
+        return { enabled };
       }
       await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_MANAGE_ROLES);
       await db.transaction(async tx => {
@@ -813,7 +811,6 @@ export const byokRouter = createTRPCRouter({
           organization => {
             previouslyEnabled = resolveByokKiloCreditsFallback({
               kind: 'organization',
-              organizationId,
               settings: organization.settings,
             });
             return {
@@ -834,7 +831,7 @@ export const byokRouter = createTRPCRouter({
           tx,
         });
       });
-      return { enabled, isDefault: false };
+      return { enabled };
     }),
 
   create: baseProcedure

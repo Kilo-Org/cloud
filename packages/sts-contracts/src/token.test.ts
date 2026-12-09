@@ -292,6 +292,7 @@ describe('STS scope registry', () => {
           'uts:bot-token.mint',
           'uts:ci-bot-account.provision',
           'uts:workflow-token.mint',
+          'uts:workflow-grant.migrate-git-forge',
           'uts:keys.revoke-kid',
           'uts:recovery.clear',
           'uts:work-grant.revoke',

@@ -5301,7 +5301,7 @@ describe('GitLab encrypted credential persistence', () => {
 
     await expect(
       enrollSelectedGitLabProjects({ type: 'user', id: user.id }, user.id)
-    ).resolves.toBeUndefined();
+    ).resolves.toBe('enrolled');
     const [credential] = await db
       .select()
       .from(platform_access_token_credentials)
@@ -5322,5 +5322,68 @@ describe('GitLab encrypted credential persistence', () => {
       credential_id: credential?.id,
       credential_version: credential?.credential_version,
     });
+  });
+
+  it('refuses a primary credential read whose budget already ended', async () => {
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(
+      getValidGitLabToken(
+        { id: randomUUID(), metadata: { gitlab_instance_url: 'https://gitlab.com' } },
+        { userId: 'fixture-user' },
+        controller.signal
+      )
+    ).rejects.toThrow(/aborted/i);
+    expect(mockFetchGitLabCredential).not.toHaveBeenCalled();
+  });
+
+  it('stops a project probe whose budget ended without rotating or settling', async () => {
+    const user = await insertTestUser();
+    const connected = await connectWithPAT(
+      { type: 'user', id: user.id },
+      'glpat-primary-token',
+      'https://gitlab.com',
+      user.id
+    );
+    await db.insert(agent_configs).values({
+      owned_by_user_id: user.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      created_by: user.id,
+      is_enabled: true,
+      config: { repository_selection_mode: 'selected', selected_repository_ids: [42] },
+    });
+    const [integration] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    // Seed a healthy, non-expiring project credential so enrolment probes it.
+    await getOrCreateProjectAccessToken(integration, 42, { userId: user.id });
+    const controller = new AbortController();
+    mockValidateProjectAccessToken.mockImplementationOnce(async () => {
+      controller.abort();
+      return { status: 'unverified', reason: 'transport' };
+    });
+    mockCreateGitForgeGrant.mockResolvedValueOnce({ kind: 'created', grantId: randomUUID() });
+
+    await expect(
+      enrollSelectedGitLabProjects(
+        { type: 'user', id: user.id },
+        user.id,
+        undefined,
+        undefined,
+        undefined,
+        {
+          signal: controller.signal,
+          throwOnEnrollmentFailure: false,
+        }
+      )
+    ).rejects.toThrow(/aborted/i);
+
+    expect(mockValidateProjectAccessToken).toHaveBeenCalledTimes(1);
+    expect(mockRotateProjectAccessToken).not.toHaveBeenCalled();
+    expect(mockCreateProjectAccessToken).toHaveBeenCalledTimes(1);
+    expect(mockRevokeProjectAccessToken).not.toHaveBeenCalled();
   });
 });

@@ -29,6 +29,7 @@ import {
   enrollSelectedGitLabProjects,
   getValidGitLabToken,
   isGitLabCredentialConnected,
+  repairGitLabForgeGrantEnrollment,
 } from '@/lib/integrations/gitlab-service';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
@@ -840,6 +841,11 @@ export const personalReviewAgentRouter = createTRPCRouter({
             });
           }
           await writtenConfigRow.publishStagedRetirements(settlement.retirements);
+          if (!authorizesScope && writtenConfigRow.is_enabled) {
+            // The save changed no selection, but an enabled connection whose binding the
+            // cutover left missing still needs one; the repair never fails the save.
+            await repairGitLabForgeGrantEnrollment(owner, ctx.user.id);
+          }
         }
 
         // GitLab webhook sync runs ONLY when the patch actually carries

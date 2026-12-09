@@ -1,8 +1,10 @@
 import { z } from 'zod';
+import type { UtsEnvironment } from './environment';
 import { UtsAudienceSchema, UtsScopeSchema } from './token';
 import { KILO_WEB_CLIENT_ID } from './clients';
 import {
   BFF_RESOURCE_SCOPES,
+  BITBUCKET_CODE_REVIEW_SCOPES,
   UTS_ACCOUNT_AUDIENCE,
   UTS_CREDENTIAL_SCOPES,
   type UtsScopeEntry,
@@ -37,6 +39,23 @@ import { UtsWorkGrantTargetSchema } from './work-grants';
 /** The BFF create route, and the STS mint route. */
 export const UTS_WORKFLOW_GRANTS_PATH = '/account/workflow-grants';
 export const UTS_WORKFLOW_TOKENS_PATH = '/internal/workflow-tokens';
+/**
+ * The audited server-side migration mint the web app's checkpointed backfill calls: an existing
+ * forge connection that predates the `git-forge` cutover gains the grant a fresh connection gets
+ * from its browser consent, with no user action. The route is Web-only and production-only, and it
+ * writes the same creation audit event inside the grant's transaction.
+ */
+export const UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_PATH =
+  '/internal/workflow-grants/migrate-git-forge';
+/**
+ * Ends the one migration grant the Web backfill created for an abandoned connection. The caller
+ * presents the migration scope and must be the production Web workload, so only a
+ * `server_migration` grant can ever be ended here.
+ */
+export const UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_REVOKE_PATH =
+  '/internal/workflow-grants/migrate-git-forge/revoke';
+/** The STS scope the Web migration caller presents. Production Web only. */
+export const UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE = 'uts:workflow-grant.migrate-git-forge';
 /**
  * Ends the exact `git-forge` grant the web app created for one organization's Bitbucket
  * workspace access token. The caller presents the STS mint scope, as it does to mint, and the
@@ -90,6 +109,135 @@ export function workflowScopeEligible(scope: string, entry: UtsScopeEntry): bool
 
 /** The most scopes one grant names. */
 export const UTS_WORKFLOW_GRANT_MAX_SCOPES = 8;
+
+/** The Web migration request: one existing forge connection's owner and its exact grant scopes. */
+export const WorkflowGrantMigrateGitForgeRequestSchema = z.strictObject({
+  user_id: z.string().min(1).max(255),
+  scopes: z.array(UtsScopeSchema).min(1).max(UTS_WORKFLOW_GRANT_MAX_SCOPES),
+  org: z.uuid().nullable().optional(),
+  /** When the connection's owner last authorized it; the grant dies with a later revocation. */
+  authorized_at: z.iso.datetime(),
+  /**
+   * The backfill checkpoint's key for this connection: the grant id is derived from it, so a
+   * replay of the same request mints the same grant instead of a second one.
+   */
+  idempotency_key: z.string().min(1).max(255),
+});
+export type WorkflowGrantMigrateGitForgeRequest = z.infer<
+  typeof WorkflowGrantMigrateGitForgeRequestSchema
+>;
+
+export const WorkflowGrantMigrateGitForgeResponseSchema = z.strictObject({ grant_id: z.uuid() });
+
+/**
+ * The Web migration retirement request: the migration grant and the owner it was minted for, or
+ * the same connection fields the mint used, from which the server derives the grant id.
+ */
+export const WorkflowGrantMigrateGitForgeRevokeRequestSchema = z.union([
+  z.strictObject({
+    grant_id: z.uuid(),
+    user_id: z.string().min(1).max(255),
+  }),
+  z.strictObject({
+    idempotency_key: z.string().min(1).max(255),
+    user_id: z.string().min(1).max(255),
+    scopes: z.array(UtsScopeSchema).min(1).max(UTS_WORKFLOW_GRANT_MAX_SCOPES),
+    org: z.uuid().nullable().optional(),
+  }),
+]);
+export type WorkflowGrantMigrateGitForgeRevokeRequest = z.infer<
+  typeof WorkflowGrantMigrateGitForgeRevokeRequestSchema
+>;
+
+export const WorkflowGrantMigrateGitForgeRevokeResponseSchema = z.strictObject({
+  revoked: z.boolean(),
+});
+
+/**
+ * The exact scopes one `git-forge` grant holds: the six the forge integrations mint. The audited
+ * migration mints only these, so a pre-existing connection's backfilled grant can never hold a
+ * scope its live code does not use.
+ */
+export const UTS_GIT_FORGE_GRANT_SCOPES: readonly string[] = [
+  'git-token-service:gitlab.credentials.read',
+  'git-token-service:github-user-authorizations.read',
+  'git-token-service:bitbucket.workspace-access-token',
+  ...Object.values(BITBUCKET_CODE_REVIEW_SCOPES),
+];
+
+/**
+ * The domain prefix of the migration grant id derivation. Changing it changes every grant id, so
+ * the version suffix stays until the derivation itself changes.
+ */
+const MIGRATED_GIT_FORGE_GRANT_DOMAIN = 'kilo:uts:migrate-git-forge:v1';
+
+/**
+ * The grant id one migration request always mints: a v5-shaped UUID over the request's identity
+ * fields, so a replayed backfill step addresses the same grant instead of creating a second one.
+ * Web Crypto runs the same digest in a Worker, the web app and the test runner, so the caller and
+ * the mint agree on the exact grant id before the mint is attempted.
+ */
+export async function deriveMigratedGitForgeGrantId(input: {
+  environment: UtsEnvironment;
+  accountId: string;
+  org: string | null;
+  scopes: readonly string[];
+  idempotencyKey: string;
+}): Promise<string> {
+  const canonical = JSON.stringify([
+    MIGRATED_GIT_FORGE_GRANT_DOMAIN,
+    input.environment,
+    input.accountId,
+    input.org ?? '',
+    [...input.scopes].sort().join(','),
+    input.idempotencyKey,
+  ]);
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical));
+  const bytes = new Uint8Array(digest).slice(0, 16);
+  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x50;
+  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    hex.slice(12, 16),
+    hex.slice(16, 20),
+    hex.slice(20, 32),
+  ].join('-');
+}
+
+const GIT_FORGE_GITHUB_USER_AUTHORIZATIONS_SCOPE =
+  'git-token-service:github-user-authorizations.read';
+const GIT_FORGE_GITLAB_CREDENTIALS_SCOPE = 'git-token-service:gitlab.credentials.read';
+const GIT_FORGE_BITBUCKET_WORKSPACE_SCOPE = 'git-token-service:bitbucket.workspace-access-token';
+const GIT_FORGE_BITBUCKET_CODE_REVIEW_SCOPE_KEY = [...Object.values(BITBUCKET_CODE_REVIEW_SCOPES)]
+  .sort()
+  .join(' ');
+
+/**
+ * Whether one forge connection's live scopes are exactly the grant it would get from its browser
+ * consent. GitHub user authorizations and GitLab credentials are account-wide; the Bitbucket
+ * workspace token and the Code Reviewer scopes belong to one organization. A mixed set, a partial
+ * Bitbucket Code Reviewer set and a duplicate all name no connection, so no grant is minted.
+ */
+export function isCanonicalGitForgeGrantScopeSet(
+  scopes: readonly string[],
+  org: string | null
+): boolean {
+  if (new Set(scopes).size !== scopes.length) return false;
+  switch ([...scopes].sort().join(' ')) {
+    case GIT_FORGE_GITHUB_USER_AUTHORIZATIONS_SCOPE:
+      return org === null;
+    case GIT_FORGE_GITLAB_CREDENTIALS_SCOPE:
+      return true;
+    case GIT_FORGE_BITBUCKET_WORKSPACE_SCOPE:
+      return org !== null;
+    case GIT_FORGE_BITBUCKET_CODE_REVIEW_SCOPE_KEY:
+      return org !== null;
+    default:
+      return false;
+  }
+}
 
 /**
  * Every automation the web app can create a grant for, and the STS workload that requests its

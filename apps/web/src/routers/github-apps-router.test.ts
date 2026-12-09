@@ -8,7 +8,10 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { and, eq, inArray } from 'drizzle-orm';
 import type { OrganizationAccess } from '@kilocode/web-shared/lib/admin/support-access';
 import type { Owner } from '@/lib/integrations/core/types';
-import type { GitHubAppType } from '@/lib/integrations/platforms/github/app-selector';
+import type {
+  getGitHubAppCredentials,
+  GitHubAppType,
+} from '@/lib/integrations/platforms/github/app-selector';
 import type { UpsertPlatformIntegrationResult } from '@/lib/integrations/db/platform-integrations';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import type * as OrganizationAuditLogsModule from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
@@ -201,10 +204,49 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => {
   };
 });
 
+const mockGetGitHubAppCredentials = jest.fn<typeof getGitHubAppCredentials>();
+
 jest.mock('@/lib/integrations/platforms/github/app-selector', () => ({
-  getGitHubAppCredentials: jest.fn(),
+  getGitHubAppCredentials: (...args: Parameters<typeof getGitHubAppCredentials>) =>
+    mockGetGitHubAppCredentials(...args),
   getGitHubAppTypeForOrganization: (organizationId: string | null) =>
     mockGetGitHubAppTypeForOrganization(organizationId),
+}));
+
+type AuthorizationStatus = {
+  authorizationId: string | null;
+  credentialVersion: number | null;
+  githubLogin: string | null;
+  revokedAt: string | null;
+  credentialSource: 'github_app' | 'provided_token' | null;
+  expiresAt: string | null;
+  connected: boolean;
+  revoked: boolean;
+  grantBound: boolean;
+  grantReconnectRequired: boolean;
+  reconnectRequired: boolean;
+  signingKeyVersion: number;
+  signingKeyEnabled: boolean;
+  signingKey: { publicKey: string; updatedAt: string | null } | null;
+  commitEmail: string | null;
+};
+
+const mockGetGitHubUserAuthorizationStatus =
+  jest.fn<(kiloUserId: string) => Promise<AuthorizationStatus>>();
+const mockCreateGitHubUserAuthorizationState =
+  jest.fn<
+    (userId: string, expected: unknown) => Promise<{ state: string; codeChallenge: string }>
+  >();
+
+jest.mock('@/lib/integrations/platforms/github/user-authorization', () => ({
+  getGitHubUserAuthorizationStatus: (kiloUserId: string) =>
+    mockGetGitHubUserAuthorizationStatus(kiloUserId),
+  disconnectGitHubUserAuthorization: jest.fn(),
+}));
+
+jest.mock('@/lib/integrations/platforms/github/user-authorization-state', () => ({
+  createGitHubUserAuthorizationState: (userId: string, expected: unknown) =>
+    mockCreateGitHubUserAuthorizationState(userId, expected),
 }));
 
 jest.mock('@/lib/integrations/github/install-state', () => ({
@@ -279,6 +321,8 @@ jest.mock('@/lib/integrations/platforms/github/signing-key', () => {
 
 let createCaller: (ctx: { user: User }) => {
   provideUserToken: (input: unknown) => Promise<unknown>;
+  connectUserAuthorization: () => Promise<{ authorizationUrl: string }>;
+  getUserAuthorization: () => Promise<unknown>;
   listIntegrations: (input?: { organizationId?: string }) => Promise<unknown[]>;
   listOrganizationInstallations: (input: { organizationId: string }) => Promise<{
     canAdd: boolean;
@@ -1494,5 +1538,107 @@ describe('githubAppsRouter organization pending installation cancel', () => {
     expect(mockRequireOrganizationStaffAuthority).not.toHaveBeenCalled();
     expect(mockCancelPendingInstallation).not.toHaveBeenCalled();
     expect(await auditRows()).toHaveLength(0);
+  });
+});
+
+describe('githubAppsRouter user authorization', () => {
+  const liveAuthorizationId = '00000000-0000-4000-8000-000000000010';
+
+  function authorizationStatus(overrides: Partial<AuthorizationStatus> = {}): AuthorizationStatus {
+    return {
+      authorizationId: liveAuthorizationId,
+      credentialVersion: 3,
+      githubLogin: 'octocat',
+      revokedAt: null,
+      credentialSource: 'github_app',
+      expiresAt: null,
+      connected: true,
+      revoked: false,
+      grantBound: true,
+      grantReconnectRequired: false,
+      reconnectRequired: false,
+      signingKeyVersion: 0,
+      signingKeyEnabled: false,
+      signingKey: null,
+      commitEmail: null,
+      ...overrides,
+    };
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockGetGitHubAppCredentials.mockResolvedValue({
+      appId: '1',
+      privateKey: 'synthetic-private-key',
+      clientId: 'github-client-id',
+      clientSecret: 'synthetic-client-secret',
+      appName: 'KiloConnect',
+      webhookSecret: 'synthetic-webhook-secret',
+    });
+  });
+
+  it('returns the status read verbatim, including the grant binding', async () => {
+    const status = authorizationStatus({ grantBound: false });
+    mockGetGitHubUserAuthorizationStatus.mockResolvedValue(status);
+    const caller = createCaller({ user: { id: 'personal-user', is_admin: false } as User });
+
+    await expect(caller.getUserAuthorization()).resolves.toEqual(status);
+  });
+
+  it('starts a reconnect for a live connection that never bound a grant', async () => {
+    // The legacy fallback keeps serving this connection, so the gate never asks for the reconnect;
+    // the user may still choose it, and the router must allow it.
+    mockGetGitHubUserAuthorizationStatus.mockResolvedValue(
+      authorizationStatus({ grantBound: false, grantReconnectRequired: false })
+    );
+    mockCreateGitHubUserAuthorizationState.mockResolvedValue({
+      state: 'synthetic-state',
+      codeChallenge: 'synthetic-challenge',
+    });
+    const caller = createCaller({ user: { id: 'personal-user', is_admin: false } as User });
+
+    const result = await caller.connectUserAuthorization();
+
+    expect(new URL(result.authorizationUrl).searchParams.get('state')).toBe('synthetic-state');
+    expect(mockCreateGitHubUserAuthorizationState).toHaveBeenCalledWith('personal-user', {
+      authorizationId: liveAuthorizationId,
+      credentialVersion: 3,
+    });
+  });
+
+  it('refuses a second account while the live connection keeps its grant', async () => {
+    mockGetGitHubUserAuthorizationStatus.mockResolvedValue(authorizationStatus());
+    const caller = createCaller({ user: { id: 'personal-user', is_admin: false } as User });
+
+    await expect(caller.connectUserAuthorization()).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'Disconnect your current GitHub identity before connecting another account',
+    });
+    expect(mockCreateGitHubUserAuthorizationState).not.toHaveBeenCalled();
+  });
+
+  it('connects a first account that has no authorization yet', async () => {
+    mockGetGitHubUserAuthorizationStatus.mockResolvedValue(
+      authorizationStatus({
+        authorizationId: null,
+        credentialVersion: null,
+        githubLogin: null,
+        credentialSource: null,
+        connected: false,
+        grantBound: false,
+      })
+    );
+    mockCreateGitHubUserAuthorizationState.mockResolvedValue({
+      state: 'synthetic-state',
+      codeChallenge: 'synthetic-challenge',
+    });
+    const caller = createCaller({ user: { id: 'personal-user', is_admin: false } as User });
+
+    await caller.connectUserAuthorization();
+
+    expect(mockCreateGitHubUserAuthorizationState).toHaveBeenCalledWith('personal-user', {
+      authorizationId: null,
+      credentialVersion: null,
+    });
   });
 });

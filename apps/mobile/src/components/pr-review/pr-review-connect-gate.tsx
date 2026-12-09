@@ -158,6 +158,14 @@ function GitHubConnectGate({
     }
   };
 
+  // A live connection whose grant the server reports as requiring a reconnect (a refused grant,
+  // or the unenrolled fallback switched off) cannot mint a token, so the gate offers the
+  // reconnect CTA (whose consent flow binds the new grant) instead of opening a review that
+  // every read refuses. An unenrolled connection the active legacy fallback still serves reports
+  // `grantReconnectRequired: false` and keeps the connected surface. Only an explicit `true`
+  // means reconnect: a status read that predates the field keeps the connected surface.
+  const connected = authorization.data?.connected === true;
+  const grantReconnectRequired = authorization.data?.grantReconnectRequired === true;
   const view = selectPrReviewGateView({
     platform: 'github',
     isError: authorization.isError,
@@ -167,8 +175,11 @@ function GitHubConnectGate({
     // otherwise fall through to Connect on a cold launch before NetInfo
     // settles.
     isLoading: authorization.isPending,
-    connected: authorization.data?.connected === true,
-    reconnectRequired: authorization.data?.revoked === true,
+    // A refused grant makes the live connection unusable, so the selector must see it as not
+    // connected; the reconnect marker then chooses the reconnect arm.
+    connected: connected && !grantReconnectRequired,
+    reconnectRequired:
+      authorization.data?.revoked === true || (connected && grantReconnectRequired),
     // GitHub has one host and no per-instance connection to mismatch.
     instanceMismatch: false,
     organizationId: null,

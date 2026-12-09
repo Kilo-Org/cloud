@@ -20,6 +20,9 @@ export function dotenvLine(key: string, value: string): string | null {
   // `\$` literal, so no line satisfies both parsers.
   if (value.includes('$')) return null;
   if (/^[A-Za-z0-9_./:@%+-]*$/.test(value)) return `${key}=${value}`;
+  // `A='end\'` escapes the closing quote under dotenv, which then reads the following key line
+  // as part of the value. No single-quoted line can end in a backslash.
+  if (value.endsWith('\\')) return null;
   if (!value.includes("'") && !value.includes('\n') && !value.includes('\r')) {
     return `${key}='${value}'`;
   }

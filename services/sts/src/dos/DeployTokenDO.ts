@@ -396,18 +396,16 @@ export class DeployTokenDO extends DurableObject<Env> {
       );
       return { status: 'refused', reason: 'not_configured' };
     }
-    const { caller, grant } = input;
-    // A grant that maps scripts mints only for the named Worker. Refused before the budget and
-    // any Cloudflare hold, so the account-wide script group can never be handed out. This
-    // object's own policy bundle also counts: during a rolling deploy an older HTTP isolate can
-    // send the grant it loaded before `scriptTags` existed, and this object must still refuse it.
-    const ownPolicy = policyIndex.get(input.environment, caller.workload);
-    const ownScriptTags =
-      ownPolicy === null ? undefined : cloudflareDeployGrant(ownPolicy)?.scriptTags;
-    if (
-      (grant.scriptTags !== undefined || ownScriptTags !== undefined) &&
-      input.script === undefined
-    ) {
+    const { caller } = input;
+    // This object's own compiled policy is authoritative for a workload it knows: a grant with
+    // script tags mints only for a named Worker, and a version-skewed HTTP isolate can never
+    // widen it with a stale permission set or a Worker since removed from `intendedScripts`.
+    // Synthetic test policies have no bundled entry, so they keep the request's own grant.
+    const bundledPolicy = policyIndex.get(input.environment, caller.workload);
+    const bundledGrant =
+      bundledPolicy === null ? undefined : cloudflareDeployGrant(bundledPolicy);
+    const grant = bundledGrant ?? input.grant;
+    if (grant.scriptTags !== undefined && input.script === undefined) {
       console.error('sts: deploy token refused: a scoped grant minted without a script', {
         workload: caller.workload,
       });

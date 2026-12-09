@@ -980,6 +980,39 @@ describe('mint', () => {
     expect(cloudflare.calls).toEqual([]);
   });
 
+  it('ignores a stale grant for a bundled workload and refuses an unmapped Worker', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    // An older HTTP isolate still carries a script tag from before the Worker left the policy.
+    // The object's own compiled ci-deploy-cloud policy maps no tag for `bouncer`, so the stale
+    // grant can never widen the mint back to a Worker the policy no longer names.
+    const staleGrant: CloudflareDeployGrant = {
+      ...bouncerGrant(),
+      intendedScripts: ['bouncer'],
+      scriptTags: { bouncer: SCRIPT_TAG },
+    };
+    const result = await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) =>
+      new DeployTokenDO(state, { ...env, STS_ENVIRONMENT: 'production' }).mint({
+        environment: 'production',
+        caller: {
+          workload: 'ci-deploy-cloud',
+          identity: 'github',
+          channel: 'http',
+          run: {
+            jobWorkflowRef:
+              'Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main',
+            runId: '1',
+          },
+        },
+        grant: staleGrant,
+        script: 'bouncer',
+        requestedAt: Date.now(),
+      })
+    );
+    expect(result).toEqual({ status: 'refused', reason: 'script_not_allowed' });
+    expect(cloudflare.calls).toEqual([]);
+  });
+
   it('refuses an inherited object key as a Worker name, with no Cloudflare call', async () => {
     const cloudflare = installFakes(github);
     vi.spyOn(console, 'error').mockImplementation(() => {});

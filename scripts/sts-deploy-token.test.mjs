@@ -235,6 +235,18 @@ test('mint names the Worker in the body when STS_DEPLOY_SCRIPT is set', async ()
   assertNoLeak(result);
 });
 
+test('mint names a Worker whose name carries an underscore', async () => {
+  const result = await runAgainst(stsAnswers(MINT_PATH, 200, ISSUED), ['mint'], {
+    env: { STS_DEPLOY_SCRIPT: 'worker_v2' },
+  });
+  assert.equal(result.code, 0, result.stdout);
+  assert.deepEqual(
+    result.requests.map(request => request.body),
+    ['', '{"script":"worker_v2"}', '']
+  );
+  assertNoLeak(result);
+});
+
 test('mint refuses an invalid STS_DEPLOY_SCRIPT before any request', async () => {
   for (const script of ['Bouncer', 'bouncer watch', '-bouncer', 'a'.repeat(64), 'bouncer/']) {
     const result = await runAgainst(stsAnswers(MINT_PATH, 200, ISSUED), ['mint'], {

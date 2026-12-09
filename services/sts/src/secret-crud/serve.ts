@@ -95,6 +95,12 @@ export type SecretCrudDeps = {
   > | null;
   ledger: SecretCrudLedger;
   /**
+   * A newly created ledger stub for settlement retries after a transport failure: Cloudflare
+   * advises recreating a Durable Object stub once an RPC throws, because the cached stub may
+   * keep failing. Omitted: the original ledger is reused.
+   */
+  freshLedger?: () => SecretCrudDeps['ledger'];
+  /**
    * The local STS delivery tail for one workload's BundleDO audit stream: deliveries
    * naming the key among rows Axiom may not hold yet. Null refuses the delete.
    */
@@ -162,13 +168,15 @@ const SETTLE_ATTEMPTS = 3;
  * state — a row still not executed answers unavailable instead.
  */
 async function settleExecuted(
-  ledger: SecretCrudDeps['ledger'],
+  deps: SecretCrudDeps,
   params: { requestId: string; infisicalVersion: number | null; now: number }
 ): Promise<
   | { kind: 'executed'; request: SecretChangeRequestView }
   | { kind: 'refused'; reason: SecretCrudRefusalReason }
   | { kind: 'unavailable' }
 > {
+  const freshLedger = deps.freshLedger ?? (() => deps.ledger);
+  let ledger = deps.ledger;
   for (let attempt = 0; attempt < SETTLE_ATTEMPTS; attempt += 1) {
     try {
       const done = await ledger.markExecuted(params);
@@ -176,6 +184,8 @@ async function settleExecuted(
         ? { kind: 'executed', request: done.request }
         : { kind: 'refused', reason: done.reason };
     } catch {
+      // Recreate the stub after a transport exception: the cached one may keep failing.
+      ledger = freshLedger();
       const row = await ledger
         .target({ requestId: params.requestId, now: params.now })
         .catch(() => null);
@@ -564,7 +574,7 @@ async function serveSecretCrudRoutes(
       const result =
         path === STS_SECRET_CRUD_APPROVE_PATH
           ? await deps.ledger.approve({ ...decision, superAdmins: deps.superAdmins })
-          : await deps.ledger.reject(decision);
+          : await deps.ledger.reject({ ...decision, superAdmins: deps.superAdmins });
       if (!result.ok) return refused(result.reason);
       return {
         status: 'ok',
@@ -664,7 +674,7 @@ async function serveSecretCrudRoutes(
           });
           return UNAVAILABLE;
         }
-        const settled = await settleExecuted(deps.ledger, {
+        const settled = await settleExecuted(deps, {
           requestId: parsed.data.requestId,
           infisicalVersion: written.version,
           now: now(),
@@ -882,7 +892,7 @@ async function serveSecretCrudRoutes(
           });
           return UNAVAILABLE;
         }
-        const settled = await settleExecuted(deps.ledger, {
+        const settled = await settleExecuted(deps, {
           requestId: parsed.data.requestId,
           infisicalVersion: null,
           now: now(),

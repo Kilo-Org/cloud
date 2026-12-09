@@ -7,7 +7,10 @@ import { dotenvLine } from './dotenv';
  * The `dotenv-expand` pass `@next/env` runs after dotenv. apps/web takes it through Next's own
  * installation, which is the copy a `next dev` server loads this export with.
  */
-const nextEnv = createRequire(require.resolve('next'))('@next/env') as {
+// eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires -- Jest's sandboxed require keeps @next/env's process.env writes inside the test sandbox.
+const nextEnv = require(
+  createRequire(require.resolve('next')).resolve('@next/env')
+) as {
   processEnv(
     files: { path: string; contents: string; env: Record<string, string> }[],
     dir?: string,
@@ -96,5 +99,28 @@ describe('dotenvLine', () => {
     expect(dotenvLine(freshKey(), "a'b\\c\nd")).toBeNull();
     // A bare carriage return has no line form at all.
     expect(dotenvLine(freshKey(), 'one\rtwo')).toBeNull();
+  });
+
+  it('refuses a trailing backslash and never swallows the next key', () => {
+    // `A='end\'` escapes the closing quote under dotenv, so the following key line becomes part
+    // of the value; the export must flag it instead of writing that line.
+    expect(dotenvLine(freshKey(), 'end\\')).toBeNull();
+
+    // A valid multi-line export keeps the key after it on its own line, under both readers.
+    const blockKey = freshKey();
+    const tagKey = freshKey();
+    const blockValue = '-----BEGIN EXAMPLE-----\nQUJDREVGRw==\n-----END EXAMPLE-----';
+    const block = dotenvLine(blockKey, blockValue);
+    const tag = dotenvLine(tagKey, '#tag');
+    expect(block).not.toBeNull();
+    expect(tag).not.toBeNull();
+    const [env] = nextEnv.processEnv(
+      [{ path: '.env.local', contents: `${block ?? ''}\n${tag ?? ''}\n`, env: {} }],
+      undefined,
+      { error: () => undefined },
+      true
+    );
+    expect(env[blockKey]).toBe(blockValue);
+    expect(env[tagKey]).toBe('#tag');
   });
 });

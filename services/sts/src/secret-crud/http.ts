@@ -159,6 +159,7 @@ export async function handleSecretCrudRequest(params: {
     crud: config.crud,
     client: clientFor(env, config),
     ledger: getSecretCrudStub(env, config),
+    freshLedger: () => getSecretCrudStub(env, config),
     deliveryTail: async (workload, key, sinceMs) => {
       try {
         return await getBundleStub(env, config, workload).secretCrudDeliveryTail(key, sinceMs);

@@ -334,12 +334,13 @@ export class SecretCrudDO extends DurableObject<Env> {
   }
 
   /**
-   * The allowlist this object itself enforces: its own configured one whenever the deployment
-   * sets it, so an older HTTP isolate can never widen it by sending its own list. Only a
-   * deployment with no configured allowlist (unit tests) falls back to the caller's copy.
+   * The allowlist this object itself enforces: in every CRUD-enabled deployment its own
+   * configured list is strictly authoritative, even when emptied for an emergency freeze, so
+   * an older HTTP isolate can never widen it by sending its own list. Only a deployment with
+   * no CRUD identity configured (unit tests) falls back to the caller's copy.
    */
   #superAdmins(params: { superAdmins?: readonly string[] }): readonly string[] {
-    return this.#config.secretCrudSuperAdmins.length > 0
+    return this.#config.crud !== null
       ? this.#config.secretCrudSuperAdmins
       : (params.superAdmins ?? []);
   }
@@ -641,7 +642,10 @@ export class SecretCrudDO extends DurableObject<Env> {
     nonceHash: string;
     staffJti: string;
     now: number;
-    /** Older isolates still send it; this object's own allowlist wins when configured. */
+    /**
+     * Used only when this deployment configures no CRUD identity (unit tests); the object's own
+     * configured allowlist is strictly authoritative whenever CRUD is configured.
+     */
     superAdmins?: readonly string[];
   }): Promise<CrudDoResult> {
     const superAdmins = this.#superAdmins(params);
@@ -671,7 +675,16 @@ export class SecretCrudDO extends DurableObject<Env> {
     nonceHash: string;
     staffJti: string;
     now: number;
+    /**
+     * Used only when this deployment configures no CRUD identity (unit tests); the object's own
+     * configured allowlist is strictly authoritative whenever CRUD is configured.
+     */
+    superAdmins?: readonly string[];
   }): Promise<CrudDoResult> {
+    // A removed super-admin cannot reject through a stale HTTP isolate's cached allowlist.
+    if (!this.#superAdmins(params).includes(params.approverSub)) {
+      return { ok: false, reason: 'not_super_admin' };
+    }
     const row = await this.#load(params.requestId, params.now);
     if (row === null) return { ok: false, reason: 'not_found' };
     const refusal = this.#checkChallenge({ ...params, decision: 'reject' });
@@ -696,7 +709,10 @@ export class SecretCrudDO extends DurableObject<Env> {
     requesterSub: string;
     slotTokenHash: string;
     now: number;
-    /** Older isolates still send it; this object's own allowlist wins when configured. */
+    /**
+     * Used only when this deployment configures no CRUD identity (unit tests); the object's own
+     * configured allowlist is strictly authoritative whenever CRUD is configured.
+     */
     superAdmins?: readonly string[];
   }): Promise<CrudDoResult> {
     // The later of the caller's clock and this object's own: a stale caller clock can never
@@ -720,7 +736,10 @@ export class SecretCrudDO extends DurableObject<Env> {
     requesterSub: string;
     slotTokenHash: string;
     now: number;
-    /** Older isolates still send it; this object's own allowlist wins when configured. */
+    /**
+     * Used only when this deployment configures no CRUD identity (unit tests); the object's own
+     * configured allowlist is strictly authoritative whenever CRUD is configured.
+     */
     superAdmins?: readonly string[];
   }): Promise<CrudDoResult> {
     // Same authoritative clock as `openSlot`: the slot's expiry is judged on the later of
@@ -753,7 +772,10 @@ export class SecretCrudDO extends DurableObject<Env> {
     attemptId: string;
     deadlineMs: number;
     now: number;
-    /** Older isolates still send it; this object's own allowlist wins when configured. */
+    /**
+     * Used only when this deployment configures no CRUD identity (unit tests); the object's own
+     * configured allowlist is strictly authoritative whenever CRUD is configured.
+     */
     superAdmins?: readonly string[];
   }): Promise<CrudDoResult | { ok: false; deadlineExceeded: true }> {
     // ONE authoritative ledger timestamp for the deadline, the approval/slot expiry

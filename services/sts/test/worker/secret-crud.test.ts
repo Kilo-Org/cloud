@@ -1433,6 +1433,63 @@ describe('secret-crud serve flow', () => {
     expect((await real.target({ requestId, now: NOW }))?.status).toBe('executed');
   });
 
+  it('settles with a fresh ledger stub after the original stub keeps failing', async () => {
+    const entries: CrudEntry[] = [entry('/shared', 'SHARED_KEY', 'shared-value')];
+    const d = deps(entries);
+    const real = getSecretCrudStub(env, config);
+    let wedgedCalls = 0;
+    // The cached stub throws on every call, as a Cloudflare transport failure can leave it.
+    d.ledger = ledgerWith(real, {
+      markExecuted: async () => {
+        wedgedCalls += 1;
+        throw new Error('cached stub is wedged');
+      },
+    });
+    d.freshLedger = () => real;
+    const submitted = await serveSecretCrud(
+      STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+      {
+        environment: 'production',
+        operation: 'update',
+        folder: '/workloads/fly-app',
+        key: 'APP_SECRET',
+        reasonCode: 'key_rotation',
+        ticketRef: 'PR#102',
+      },
+      staff('requester-serve'),
+      d
+    );
+    if (submitted.status !== 'ok' || submitted.request === undefined) {
+      throw new Error('submit failed');
+    }
+    const requestId = submitted.request.id;
+    await approveVia(d, 'admin-1', requestId);
+    await approveVia(d, 'admin-2', requestId);
+    const slot = await serveSecretCrud(
+      STS_SECRET_CRUD_OPEN_SLOT_PATH,
+      { requestId },
+      staff('requester-serve'),
+      d
+    );
+    if (slot.status !== 'ok' || slot.slotToken === undefined) throw new Error('open failed');
+    const written = await serveSecretCrud(
+      STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
+      {
+        requestId,
+        slotToken: slot.slotToken,
+        value: 'new-value',
+        acknowledgeDuplicateOfShared: false,
+      },
+      staff('requester-serve'),
+      d
+    );
+    if (written.status !== 'ok') throw new Error('expected ok after the fresh-stub settlement');
+    expect(written.request?.status).toBe('executed');
+    // The wedged stub saw the first attempt only; the fresh one read back and committed.
+    expect(wedgedCalls).toBe(1);
+    expect((await real.target({ requestId, now: NOW }))?.status).toBe('executed');
+  });
+
   it('an approval nonce and a staff jti are each single-use', async () => {
     const d = deps([]);
     const submitted = await serveSecretCrud(
@@ -2300,6 +2357,21 @@ describe('secret-crud serve flow', () => {
     await expect(
       serveSecretCrud(STS_SECRET_CRUD_OPEN_SLOT_PATH, { requestId }, staff('requester-serve'), d)
     ).resolves.toEqual({ status: 'refused', reason: 'approver_revoked' });
+  });
+
+  it('a reject from a super-admin outside the ledger allowlist is refused', async () => {
+    // The HTTP isolate may still carry the removed admin in its cached list; the ledger's own
+    // allowlist decides, so the rejection never lands.
+    await expect(
+      getSecretCrudStub(env, config).reject({
+        requestId: 'request-from-a-stale-isolate',
+        approverSub: 'admin-removed',
+        nonceHash: 'nonce-hash',
+        staffJti: 'jti-removed',
+        now: Date.now(),
+        superAdmins: ['admin-1'],
+      })
+    ).resolves.toEqual({ ok: false, reason: 'not_super_admin' });
   });
 
   it('routes every declared path type', () => {

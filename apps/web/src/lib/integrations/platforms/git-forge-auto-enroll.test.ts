@@ -22,7 +22,6 @@ import {
   BITBUCKET_WORKSPACE_GRANT_ID_KEY,
   BITBUCKET_WORKSPACE_GRANT_SUBJECT_KEY,
 } from './bitbucket/metadata';
-import * as WorkspaceCredentials from './bitbucket/workspace-access-token-credentials';
 import { disconnectBitbucketWorkspaceAccessToken } from './bitbucket/workspace-access-token-credentials';
 import { enrollBitbucketCodeReviewGrant } from './bitbucket/code-review-grant';
 import {
@@ -55,6 +54,15 @@ const mockHscan = jestGlobals.fn<
   (key: string, cursor: string, options: unknown) => Promise<[string, (string | number)[]]>
 >();
 const mockGetRedis = jestGlobals.fn<() => Promise<unknown>>();
+const mockEnrollWorkspaceBind = jestGlobals.fn<
+  (input: {
+    organizationId: string;
+    integrationId: string;
+    userId: string;
+    grantId: string;
+    lockTimeoutMs?: number;
+  }) => Promise<'enrolled' | 'skipped'>
+>();
 
 const redisClient = {
   set: mockRedisSet,
@@ -82,6 +90,17 @@ jest.mock('@kilocode/web-shared/lib/redis', () => ({
   getDeferredRedisClient: () => mockGetRedis(),
 }));
 
+jest.mock('./bitbucket/workspace-access-token-credentials', () => ({
+  ...jest.requireActual('./bitbucket/workspace-access-token-credentials'),
+  enrollUnenrolledBitbucketWorkspaceAccessTokenGrant: (input: {
+    organizationId: string;
+    integrationId: string;
+    userId: string;
+    grantId: string;
+    lockTimeoutMs?: number;
+  }) => mockEnrollWorkspaceBind(input),
+}));
+
 const EMPTY: GitForgeAutoEnrollCounts = { enrolled: 0, skipped: 0, failed: 0, denied: 0 };
 const SESSION_A = `kilo-web-authority-fixture=${'a'.repeat(43)}`;
 const SESSION_B = `kilo-web-authority-fixture=${'b'.repeat(43)}`;
@@ -90,6 +109,11 @@ const headers = (cookie = SESSION_A) => new Headers({ cookie });
 beforeEach(() => {
   jest.resetAllMocks();
   delete process.env.UTS_FORGE_GRANT_AUTO_ENROLL;
+  mockEnrollWorkspaceBind.mockImplementation(
+    jest.requireActual<typeof import('./bitbucket/workspace-access-token-credentials')>(
+      './bitbucket/workspace-access-token-credentials'
+    ).enrollUnenrolledBitbucketWorkspaceAccessTokenGrant
+  );
   mockGetRedis.mockResolvedValue(redisClient);
   mockCreateGrant.mockResolvedValue({ kind: 'created', grantId: randomUUID() });
   mockRedisSet.mockResolvedValue('OK');
@@ -431,9 +455,7 @@ describe('enrollUnenrolledGitForgeGrants', () => {
   it('counts a bind that committed before its transaction reported a failure as enrolled', async () => {
     const { manager, integrationId } = await workspaceFixture();
     const minted = randomUUID();
-    const spy = jest
-      .spyOn(WorkspaceCredentials, 'enrollUnenrolledBitbucketWorkspaceAccessTokenGrant')
-      .mockImplementation(async input => {
+    mockEnrollWorkspaceBind.mockImplementation(async input => {
         await db
           .update(platform_integrations)
           .set({
@@ -445,7 +467,7 @@ describe('enrollUnenrolledGitForgeGrants', () => {
           })
           .where(eq(platform_integrations.id, input.integrationId));
         throw new Error('connection reset after commit');
-      });
+    });
     mockCreateGrant.mockResolvedValue({ kind: 'created', grantId: minted });
 
     const summary = await enrollUnenrolledGitForgeGrants({
@@ -453,7 +475,7 @@ describe('enrollUnenrolledGitForgeGrants', () => {
       headers: headers(),
     });
 
-    expect(spy).toHaveBeenCalled();
+    expect(mockEnrollWorkspaceBind).toHaveBeenCalled();
     expect(summary.bitbucketWorkspace.enrolled).toBe(1);
     expect(mockRetireWorkspaceGrant).not.toHaveBeenCalled();
     expect(mockHset).not.toHaveBeenCalled();
@@ -528,7 +550,7 @@ describe('enrollUnenrolledGitForgeGrants', () => {
   });
 
   it('drains at most ten entries and backs off a failed retirement', async () => {
-    const entries = Array.from({ length: 12 }, (_, index) => {
+    const entries = Array.from({ length: 12 }, () => {
       const field = `bitbucketWorkspace:${randomUUID()}:${randomUUID()}`;
       return [field, orphanValue()] as const;
     });

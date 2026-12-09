@@ -421,6 +421,27 @@
       "when": 1796797844346,
       "tag": "0059_recovery_lock_version_and_long_tx",
       "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "7",
+      "when": 1796830759712,
+      "tag": "0060_revocation_stamp_and_bounds",
+      "breakpoints": true
+    },
+    {
+      "idx": 61,
+      "version": "7",
+      "when": 1796830797557,
+      "tag": "0061_device_session_sso_org",
+      "breakpoints": true
+    },
+    {
+      "idx": 62,
+      "version": "7",
+      "when": 1796830799318,
+      "tag": "0062_device_session_sso_org_access",
+      "breakpoints": true
     }
   ]
 }

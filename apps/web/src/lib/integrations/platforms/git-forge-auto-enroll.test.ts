@@ -15,7 +15,7 @@ import { createOrganization } from '@kilocode/web-shared/lib/organizations/organ
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import type { repairGitLabForgeGrantEnrollment } from '@/lib/integrations/gitlab-service';
-import * as GitForgeGrants from './git-forge-grants';
+import type * as GitForgeGrants from './git-forge-grants';
 import type { revokeGitHubUserAuthorizationGrant } from './github/forge-grant';
 import {
   BITBUCKET_WORKSPACE_GRANT_ID_KEY,
@@ -34,8 +34,7 @@ const BITBUCKET_WORKSPACE_SCOPE = 'git-token-service:bitbucket.workspace-access-
 const mockCreateGrant = jest.fn<typeof GitForgeGrants.createGitForgeGrant>();
 const mockRetireWorkspaceGrant =
   jest.fn<typeof GitForgeGrants.retireBitbucketWorkspaceAccessTokenGrant>();
-const mockEndCodeReviewGrant =
-  jest.fn<typeof GitForgeGrants.endBitbucketCodeReviewWorkflowGrant>();
+const mockEndCodeReviewGrant = jest.fn<typeof GitForgeGrants.endBitbucketCodeReviewWorkflowGrant>();
 const mockRevokeGitHubGrant = jest.fn<typeof revokeGitHubUserAuthorizationGrant>();
 const mockRepairGitLab = jest.fn<typeof repairGitLabForgeGrantEnrollment>();
 const mockRedisSet = jest.fn();
@@ -97,11 +96,10 @@ async function githubFixture() {
 }
 
 async function workspaceFixture(input?: { ownerUserId?: string; organizationId?: string }) {
-  const manager = input?.ownerUserId
-    ? { id: input.ownerUserId }
-    : await insertTestUser();
+  const manager = input?.ownerUserId ? { id: input.ownerUserId } : await insertTestUser();
   const organizationId =
-    input?.organizationId ?? (await createTestOrganization('Auto enroll workspace', manager.id, 0)).id;
+    input?.organizationId ??
+    (await createTestOrganization('Auto enroll workspace', manager.id, 0)).id;
   const workspaceUuid = randomUUID();
   const [integration] = await db
     .insert(platform_integrations)

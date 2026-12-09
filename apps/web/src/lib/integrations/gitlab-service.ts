@@ -36,7 +36,10 @@ import {
   type GitLabForgeGrantEnrollment,
   type GitLabForgeGrantEnrollmentOptions,
 } from '@/lib/integrations/platforms/gitlab/forge-grant';
-import { createGitForgeGrant, hasForgeGrantMetadataKey } from '@/lib/integrations/platforms/git-forge-grants';
+import {
+  createGitForgeGrant,
+  hasForgeGrantMetadataKey,
+} from '@/lib/integrations/platforms/git-forge-grants';
 import {
   fetchGitLabProjects,
   fetchGitLabBranches,

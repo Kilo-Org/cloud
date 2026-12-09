@@ -1,6 +1,9 @@
 import 'server-only';
 
-import { ORGANIZATION_BILLING_ROLES, ORGANIZATION_ROLE_PRIORITY } from '@kilocode/app-shared/organizations';
+import {
+  ORGANIZATION_BILLING_ROLES,
+  ORGANIZATION_ROLE_PRIORITY,
+} from '@kilocode/app-shared/organizations';
 import {
   agent_configs,
   bitbucket_code_review_grants,
@@ -31,10 +34,7 @@ import {
   enrollUnenrolledBitbucketWorkspaceAccessTokenGrant,
 } from './bitbucket/workspace-access-token-credentials';
 import { enrollUnenrolledBitbucketCodeReviewGrant } from './bitbucket/code-review-grant';
-import {
-  GITHUB_USER_TOKEN_SCOPE,
-  revokeGitHubUserAuthorizationGrant,
-} from './github/forge-grant';
+import { GITHUB_USER_TOKEN_SCOPE, revokeGitHubUserAuthorizationGrant } from './github/forge-grant';
 
 /** One connection's outcome on one platform. */
 export type GitForgeAutoEnrollCounts = {
@@ -103,9 +103,7 @@ function logItemError(platform: string, resourceId: string, error: unknown): voi
 export function isGitForgeAutoEnrollCandidate(ctx: {
   browserSessionFamily?: string | null;
 }): boolean {
-  return (
-    process.env.UTS_FORGE_GRANT_AUTO_ENROLL !== 'off' && ctx.browserSessionFamily === 'uts'
-  );
+  return process.env.UTS_FORGE_GRANT_AUTO_ENROLL !== 'off' && ctx.browserSessionFamily === 'uts';
 }
 
 /**
@@ -305,9 +303,7 @@ async function enrollGitHub(context: AutoEnrollContext): Promise<PlatformResult>
   return { counts, candidates: rows.length };
 }
 
-async function enrollBitbucketWorkspace(
-  context: AutoEnrollContext
-): Promise<PlatformResult> {
+async function enrollBitbucketWorkspace(context: AutoEnrollContext): Promise<PlatformResult> {
   const counts = zeroCounts();
   if (context.managerOrganizationIds.length === 0) return { counts, candidates: 0 };
   const rows = await db
@@ -369,9 +365,7 @@ async function enrollBitbucketWorkspace(
   return { counts, candidates: rows.length };
 }
 
-async function enrollBitbucketCodeReview(
-  context: AutoEnrollContext
-): Promise<PlatformResult> {
+async function enrollBitbucketCodeReview(context: AutoEnrollContext): Promise<PlatformResult> {
   const counts = zeroCounts();
   if (context.managerOrganizationIds.length === 0) return { counts, candidates: 0 };
   const rows = await db
@@ -403,10 +397,7 @@ async function enrollBitbucketCodeReview(
             .select({ id: bitbucket_code_review_grants.id })
             .from(bitbucket_code_review_grants)
             .where(
-              eq(
-                bitbucket_code_review_grants.platform_integration_id,
-                platform_integrations.id
-              )
+              eq(bitbucket_code_review_grants.platform_integration_id, platform_integrations.id)
             )
         )
       )
@@ -446,7 +437,11 @@ async function enrollBitbucketCodeReview(
       try {
         await endBitbucketCodeReviewWorkflowGrant(created.grantId, organizationId);
       } catch {
-        logItemError('bitbucket_code_review', row.integrationId, new Error('retirement_unconfirmed'));
+        logItemError(
+          'bitbucket_code_review',
+          row.integrationId,
+          new Error('retirement_unconfirmed')
+        );
       }
     } catch (error) {
       counts.failed += 1;

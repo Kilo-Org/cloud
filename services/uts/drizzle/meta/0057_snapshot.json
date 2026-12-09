@@ -1,5 +1,5 @@
 {
-  "id": "929cb0ab-2937-4bb6-9a18-2507b807185a",
+  "id": "910fbbb6-5f88-476a-a0ec-865909785d46",
   "prevId": "4e826a30-66f7-47eb-8d18-d329fadad8f0",
   "version": "7",
   "dialect": "postgresql",
@@ -4995,7 +4995,13 @@
         "grant_id": {
           "name": "grant_id",
           "type": "uuid",
-          "primaryKey": true,
+          "primaryKey": false,
+          "notNull": true
+        },
+        "account_id": {
+          "name": "account_id",
+          "type": "uts.account_id",
+          "primaryKey": false,
           "notNull": true
         },
         "retired_at": {
@@ -5008,7 +5014,15 @@
       },
       "indexes": {},
       "foreignKeys": {},
-      "compositePrimaryKeys": {},
+      "compositePrimaryKeys": {
+        "retired_workflow_migrations_grant_id_account_id_pk": {
+          "name": "retired_workflow_migrations_grant_id_account_id_pk",
+          "columns": [
+            "grant_id",
+            "account_id"
+          ]
+        }
+      },
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},

@@ -7,9 +7,9 @@
 -- (`revocations`, 20 minutes) expires, so a delayed mint more than that window after its
 -- retirement can never recreate the grant the backfill abandoned.
 --
--- `uts.clear_credential_recovery` is re-created so a repeat of an operation id whose account a
--- newer quarantine holds again answers a terminal conflict instead of colliding on the receipt
--- primary key and surfacing as a 503.
+-- `uts.clear_credential_recovery` is re-created so an operation id whose receipt already exists
+-- (a re-quarantined account, or a concurrent clear for another subject) answers a terminal
+-- conflict instead of colliding on the receipt primary key and surfacing as a 503.
 SET LOCAL ROLE uts_owner;
 --> statement-breakpoint
 
@@ -33,7 +33,7 @@ UPDATE uts.workflow_grants AS grant_row
 
 GRANT SELECT ON uts.retired_workflow_migrations TO uts_app;
 --> statement-breakpoint
-GRANT INSERT (grant_id) ON uts.retired_workflow_migrations TO uts_app;
+GRANT INSERT (grant_id, account_id) ON uts.retired_workflow_migrations TO uts_app;
 --> statement-breakpoint
 GRANT INSERT (server_migration) ON uts.workflow_grants TO uts_app;
 --> statement-breakpoint
@@ -124,13 +124,25 @@ BEGIN
       USING ERRCODE = '23514', CONSTRAINT = 'credential_recovery_not_required';
   END IF;
 
-  -- The account is quarantined again and this operation id already wrote its receipt: the earlier
-  -- clear is committed, so this operation neither replays (it cleared a different block) nor may
-  -- write a second receipt under the same primary key. Answer a terminal conflict and leave the
-  -- newer quarantine in place, so the caller starts a new operation instead of reading a 503.
-  IF EXISTS (
-    SELECT 1 FROM uts.subject_operations AS o WHERE o.operation_id = p_operation_id
-  ) THEN
+  -- Claim the operation id before any write that answers it. A repeat whose receipt already
+  -- committed (the account was quarantined again) neither replays nor writes a second receipt.
+  -- Two concurrent clears carrying the same id for different subjects lock different accounts and
+  -- both reach this claim: the receipt's primary key serializes them, and the loser inserts no row
+  -- and answers the terminal conflict instead of colliding on the insert as a 503. Nothing below
+  -- is written until this claim succeeds, so the loser leaves the newer quarantine in place and
+  -- the caller starts a new operation.
+  INSERT INTO uts.subject_operations (operation_id, operation, target, source_version, feed_entries,
+    expires_at)
+  VALUES (p_operation_id, 'unblock', p_subject, p_source_version,
+    jsonb_build_array(jsonb_build_object(
+      'kind', 'unblocked_account',
+      'id', p_subject,
+      'revoked_before', NULL,
+      'revoked_at', floor(extract(epoch FROM now()) * 1000)::bigint,
+      'expires_at', floor(extract(epoch FROM now() + interval '20 minutes') * 1000)::bigint)),
+    now() + interval '7 days')
+  ON CONFLICT (operation_id) DO NOTHING;
+  IF NOT FOUND THEN
     RAISE EXCEPTION 'the operation id already cleared an earlier quarantine'
       USING ERRCODE = '23514', CONSTRAINT = 'credential_recovery_operation_conflict';
   END IF;
@@ -170,20 +182,9 @@ BEGIN
       USING ERRCODE = '23514', CONSTRAINT = 'credential_recovery_stale_version';
   END IF;
 
-  -- The account's fence moves to the operator's version, and the receipt names exactly that
+  -- The account's fence moves to the operator's version, and the claim above names exactly that
   -- version: every authority guard compares the two.
   new_version := p_source_version;
-
-  INSERT INTO uts.subject_operations (operation_id, operation, target, source_version, feed_entries,
-    expires_at)
-  VALUES (p_operation_id, 'unblock', p_subject, new_version,
-    jsonb_build_array(jsonb_build_object(
-      'kind', 'unblocked_account',
-      'id', p_subject,
-      'revoked_before', NULL,
-      'revoked_at', floor(extract(epoch FROM now()) * 1000)::bigint,
-      'expires_at', floor(extract(epoch FROM now() + interval '20 minutes') * 1000)::bigint)),
-    now() + interval '7 days');
 
   INSERT INTO uts.audit_events (event_id, event_type, account_id, event)
   VALUES (

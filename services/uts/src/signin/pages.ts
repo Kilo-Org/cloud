@@ -810,7 +810,9 @@ export function deviceApprovalPage(
     organizations: ReadonlyMap<string, string>;
     lines: ConsentView['lines'];
     picker: OrganizationPicker;
-  }
+  },
+  /** The first-party page's proof of the code, source and browser it showed (src/signin/script.ts). */
+  approvalBinding?: string
 ): Response {
   const place = [device.city, device.country].filter(part => part !== null).join(', ');
   // An organization-only request with no eligible membership cannot be approved: render the
@@ -850,7 +852,9 @@ export function deviceApprovalPage(
 </form>
 </div>
 <dl class="details">
-<dt>Code</dt><dd id="device-user-code" data-user-code="${escapeHtml(userCode)}" data-code-source="${source}" data-approval-session="${escapedApprovalSession}">${escapeHtml(userCode)}</dd>
+<dt>Code</dt><dd id="device-user-code" data-user-code="${escapeHtml(userCode)}" data-code-source="${source}" data-approval-session="${escapedApprovalSession}"${
+      approvalBinding === undefined ? '' : ` data-approval-binding="${escapeHtml(approvalBinding)}"`
+    }>${escapeHtml(userCode)}</dd>
 <dt>Application</dt><dd>${escapeHtml(clientName)}</dd>
 ${thirdParty === undefined ? '' : `<dt>Registered at</dt><dd><code>${escapeHtml(device.clientId)}</code></dd>`}
 <dt>Requested</dt><dd>${escapeHtml(device.createdAt.toISOString())}</dd>
@@ -1040,7 +1044,13 @@ function organizationPicker(
   bindings?: ReadonlyMap<string, string>,
   personalValue = ''
 ): string {
-  if (picker.organizations.length === 0) return '';
+  if (picker.organizations.length === 0) {
+    // A form with no picker would post no `organization`, and the hand-off would fall back to the
+    // request's organization hint. A personal-capable request names its choice explicitly instead.
+    return picker.allowPersonal && personalValue !== ''
+      ? `<input type="hidden" name="organization" value="${escapeHtml(personalValue)}">`
+      : '';
+  }
   const options = picker.organizations
     .map(({ id, name }) => {
       const binding = bindings?.get(id);

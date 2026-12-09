@@ -1282,6 +1282,7 @@ describe('relation privileges', () => {
         'server_migration',
       ].map(column => app(`uts.workflow_grants(${column})`, 'INSERT')),
       app('uts.retired_workflow_migrations(grant_id)', 'INSERT'),
+      app('uts.retired_workflow_migrations(account_id)', 'INSERT'),
       ...[
         'grant_id',
         'environment',

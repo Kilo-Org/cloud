@@ -1,9 +1,10 @@
 import { KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE } from '@kilocode/uts-contracts';
-import { and, eq, gt, sql } from 'drizzle-orm';
+import { and, eq, gt, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 import { auditClientId } from '../../audit/write';
-import type { UtsDb } from '../../db/client';
+import { subjectNotRevoked } from '../../bff/session-queries';
+import { IdentityStoreError, type UtsDb } from '../../db/client';
 import {
   accounts,
   deviceCodes,
@@ -41,6 +42,34 @@ const DeviceAuthoritySchema = z.object({
 });
 
 /**
+ * The shared half of the subject advisory lock a reset takes exclusively, keyed exactly as
+ * `grants/codes.ts` keys it (the private helper there is not exported). Taking it before the
+ * device-code row keeps the two statements in one lock order: a reset that wins never waits on
+ * this statement's row, and this statement never reads a code the reset has committed past.
+ */
+function lockSubjectShared(tx: UtsDb, subject: string) {
+  return tx.execute(
+    sql`select pg_advisory_xact_lock_shared(hashtextextended('uts.subject:' || ${subject}::text, 0))`
+  );
+}
+
+async function tryLockSubjectShared(tx: UtsDb, subject: string): Promise<boolean> {
+  const { rows } = await tx.execute<{ locked: boolean }>(
+    sql`select pg_try_advisory_xact_lock_shared(hashtextextended('uts.subject:' || ${subject}::text, 0)) as locked`
+  );
+  return rows[0]?.locked === true;
+}
+
+/** Whether the subject still stands unrevoked as of `issued`, as `grants/codes.ts` asks it. */
+async function subjectIsUnrevoked(tx: UtsDb, accountId: string, issued: SQL): Promise<boolean> {
+  const [row] = await tx
+    .select({ id: accounts.id })
+    .from(accounts)
+    .where(and(eq(accounts.id, accountId), subjectNotRevoked(tx, accounts.id, issued)));
+  return row !== undefined;
+}
+
+/**
  * The device-exchange statement found an organization the pre-read could not answer for: the
  * approval committed after it. The caller rolls back, resolves the authority outside the
  * transaction and retries once, so a missing pre-read is never read as a personal grant.
@@ -63,6 +92,16 @@ export async function exchangeDeviceCode(
   const { environment, deviceCodeHash, clientId, firstParty, refreshTokenHash } = input;
   requireInputs(environment, deviceCodeHash, clientId, refreshTokenHash);
   const refresh = bytes(refreshTokenHash);
+  const hash = bytes(deviceCodeHash);
+  // The subject is read unlocked first only to name its advisory lock; the locked select below
+  // re-reads the row and decides. A reset takes the same lock exclusively and sweeps approved
+  // codes, so this order means a reset that wins never blocks on the row this statement holds.
+  const [subject] = await tx
+    .select({ accountId: code.accountId })
+    .from(code)
+    .where(eq(code.deviceCodeHash, hash));
+  if (!subject) return { outcome: 'invalid_grant', feedEntries: [] };
+  if (subject.accountId !== null) await lockSubjectShared(tx, subject.accountId);
   const [stored] = await tx
     .select({
       id: code.id,
@@ -79,9 +118,19 @@ export async function exchangeDeviceCode(
       early: sql<boolean>`${code.lastPolledAt} > now() - make_interval(secs => ${code.pollIntervalSeconds})`,
     })
     .from(code)
-    .where(eq(code.deviceCodeHash, bytes(deviceCodeHash)))
+    .where(eq(code.deviceCodeHash, hash))
     .for('update');
   if (!stored || stored.clientId !== clientId) return { outcome: 'invalid_grant', feedEntries: [] };
+  if (subject.accountId === null && stored.accountId !== null) {
+    if (!(await tryLockSubjectShared(tx, stored.accountId))) {
+      throw new IdentityStoreError('retryable', {
+        sqlState: '40001',
+        constraint: undefined,
+        table: undefined,
+        systemCode: undefined,
+      });
+    }
+  }
   const retry = stored.status === 'consumed';
   if (!retry) {
     if (!stored.live) return { outcome: 'expired_token', feedEntries: [] };
@@ -148,6 +197,10 @@ export async function exchangeDeviceCode(
   const chosen = selectTokenScopes(stored.scopes, input);
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };
   const { accountId, authTime, amr } = DeviceAuthoritySchema.parse(stored);
+  // The approval must still stand as of its own sign-in: a reset that committed after it refuses
+  // the exchange even where the reset's sweep of approved codes is not visible on this row.
+  if (!(await subjectIsUnrevoked(tx, accountId, sql`${authTime}::timestamptz`)))
+    return { outcome: 'invalid_grant', feedEntries: [] };
   const [account] = await tx
     .select({ status: accounts.status })
     .from(accounts)

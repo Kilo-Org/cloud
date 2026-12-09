@@ -595,8 +595,18 @@ const device: PendingDevice = {
   city: null,
 };
 const APPROVAL_SESSION = 'a'.repeat(43);
+const APPROVAL_BINDING = 'b'.repeat(43);
 const approval = (source: UserCodeSource) =>
-  deviceApprovalPage('ABCD-EFGH', source, 'Kilo', device, RP_ID, APPROVAL_SESSION);
+  deviceApprovalPage(
+    'ABCD-EFGH',
+    source,
+    'Kilo',
+    device,
+    RP_ID,
+    APPROVAL_SESSION,
+    undefined,
+    APPROVAL_BINDING
+  );
 
 describe('passkey sign-in on the issuer host', () => {
   it('hides the passkey and shows the notice when the browser reports no related origins', async () => {
@@ -788,6 +798,7 @@ describe('device approval on the issuer host', () => {
           user_code: 'ABCD-EFGH',
           source: 'link',
           approval_session: APPROVAL_SESSION,
+          approval_binding: APPROVAL_BINDING,
           approve: false,
         },
       },

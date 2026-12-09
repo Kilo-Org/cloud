@@ -1186,6 +1186,83 @@ describe('device grant', () => {
     );
   });
 
+  it('takes the shared subject lock before the code row, so a reset wins without a deadlock', async () => {
+    const accountId = await insertAccount(owner);
+    const session = await browserSession(accountId);
+    const { code, userCodeHash } = await deviceCode();
+    expect(
+      await signIn.decideDeviceCode({
+        environment,
+        userCodeHash,
+        sessionTokenHash: session.hash,
+        clientIp: network.clientIp,
+        source: 'typed',
+        approve: true,
+      })
+    ).toBe('approved');
+    const stale = await deviceCode();
+    expect(
+      await signIn.decideDeviceCode({
+        environment,
+        userCodeHash: stale.userCodeHash,
+        sessionTokenHash: session.hash,
+        clientIp: network.clientIp,
+        source: 'typed',
+        approve: true,
+      })
+    ).toBe('approved');
+    const jkt = randomBytes(32);
+    const grantId = randomUUID();
+    const blocker = await db.connectAsOwner();
+    const {
+      rows: [{ pid }],
+    } = await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+    await blocker.query('BEGIN');
+    await blocker.query(
+      `SELECT pg_advisory_xact_lock(hashtextextended('uts.subject:' || $1::text, 0))`,
+      [accountId]
+    );
+    const redemption = (async () => {
+      const connection = await db.connect('uts_app_a');
+      try {
+        return await identityStoreSignIn(new IdentityStore(connection), authorityFixture.sso, {
+          freshOrgs: authorityFixture.orgs,
+        }).exchangeDeviceCode(exchangeInput(code, { proof: { jkt, jti: randomUUID() }, grantId }));
+      } finally {
+        await connection.end();
+      }
+    })();
+    try {
+      // The exchange waits on the subject lock, never on the code row the reset will walk.
+      await waitForLockWaiters(owner, pid, 1);
+      await blocker.query('UPDATE uts.accounts SET revoked_before = now() WHERE id = $1', [
+        accountId,
+      ]);
+      await blocker.query(
+        `UPDATE uts.device_codes SET status = 'denied', denied_at = now(), approved_at = NULL,
+           gate_pass_id = NULL, auth_time = NULL, amr = NULL WHERE device_code_hash = $1`,
+        [sha256(code)]
+      );
+    } finally {
+      await blocker.query('COMMIT');
+      await blocker.end();
+    }
+    expect(await redemption).toMatchObject({ outcome: 'access_denied' });
+    const minted = await owner.query<{ count: number }>(
+      'SELECT count(*)::int AS count FROM uts.refresh_grants WHERE account_id = $1',
+      [accountId]
+    );
+    expect(minted.rows).toEqual([{ count: 0 }]);
+
+    // A second approved row whose auth_time predates the reset never mints, even if it was not
+    // yet swept to denied (exercises the subjectIsUnrevoked fence directly).
+    expect(
+      await signIn.exchangeDeviceCode(
+        exchangeInput(stale.code, { proof: { jkt, jti: randomUUID() }, grantId: randomUUID() })
+      )
+    ).toMatchObject({ outcome: 'invalid_grant' });
+  });
+
   it('approves only with a recent sign-in or a passkey step-up of the session (tier B)', async () => {
     const accountId = await insertAccount(owner);
     const stale = await browserSession(accountId, 20);

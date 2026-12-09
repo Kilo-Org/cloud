@@ -342,13 +342,20 @@ export async function migrateGitForgeGrant(
   }
   if (!allowsScopes(scopes, role)) return { outcome: 'org_denied' };
   // A retirement that ran while no grant row existed left this cancellation tombstone: a delayed
-  // or replayed mint must never create the grant the backfill already abandoned. The feed entry
-  // expires with its 20-minute window, so the durable table is the answer that outlives it; the
-  // feed row still covers a cancellation recorded before the table existed.
+  // or replayed mint must never create the grant the backfill already abandoned. The tombstone
+  // names the abandoning account as well as the grant, so a cancellation recorded against another
+  // account never blocks the grant's real owner. The feed entry expires with its 20-minute window,
+  // so the durable table is the answer that outlives it; the feed row still covers a cancellation
+  // an older Worker recorded before the table existed.
   const [retired] = await tx
     .select({ grantId: retiredWorkflowMigrations.grantId })
     .from(retiredWorkflowMigrations)
-    .where(eq(retiredWorkflowMigrations.grantId, grantId))
+    .where(
+      and(
+        eq(retiredWorkflowMigrations.grantId, grantId),
+        eq(retiredWorkflowMigrations.accountId, input.accountId)
+      )
+    )
     .limit(1);
   if (retired !== undefined) return { outcome: 'subject_revoked' };
   const [tombstone] = await tx
@@ -528,8 +535,9 @@ async function revokeBitbucketGrant(tx: UtsDb, input: BitbucketRevocation, codeR
  * `server_migration` flag proves it for every row minted since the flag existed, and the creation
  * audit event the migration wrote proves it for an older row while its audit partition is kept. A
  * grant a browser consented to is never ended here. A second call answers the live feed entry of
- * the already ended grant. A retirement that finds no row leaves a durable cancellation tombstone,
- * so a delayed mint can never create that grant afterwards, even after the feed entry expires. The
+ * the already ended grant. A retirement that finds no row leaves a durable cancellation tombstone
+ * bound to the abandoning account, so a delayed mint of that account can never create that grant
+ * afterwards; another account's cancellation of the same id never blocks the real owner. The
  * subject lock serializes the retirement against the mint it may cancel.
  */
 async function revokeMigratedGitForgeGrant(tx: UtsDb, input: MigratedGitForgeGrantRevocation) {
@@ -566,16 +574,14 @@ async function revokeMigratedGitForgeGrant(tx: UtsDb, input: MigratedGitForgeGra
   if (grant === undefined) {
     // No row yet: a delayed or crashed mint may still create this exact grant, so the
     // abandonment is recorded as a cancellation tombstone the mint refuses to cross. The durable
-    // row outlives the 20-minute feed entry that tells live consumers about the cancellation.
+    // row outlives the 20-minute feed entry that tells live consumers about the cancellation, and
+    // it names the abandoning account, so no feed row is published: no consumer holds a token for
+    // a grant that never existed, and an ownerless feed row would let a retirement naming another
+    // account block the grant's real owner for its whole window.
     await tx.execute(sql`
-      insert into ${retiredWorkflowMigrations} (grant_id)
-      values (${grantId})
-      on conflict (grant_id) do nothing
-    `);
-    await tx.execute(sql`
-      insert into ${revocations} (kind, subject_id, feed_expires_at)
-      values ('workflow_grant', ${grantId}, now() + interval '20 minutes')
-      on conflict (kind, subject_id) do nothing
+      insert into ${retiredWorkflowMigrations} (grant_id, account_id)
+      values (${grantId}, ${input.accountId})
+      on conflict (grant_id, account_id) do nothing
     `);
     return [];
   }

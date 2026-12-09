@@ -12,6 +12,7 @@ import type { UtsConfig } from '../env';
 import { readBoundedText } from '../request-body';
 import { classifyFailure } from '../oauth/errors';
 import { base64url, isRandomCredential, randomCredential, sha256 } from '../token/credentials';
+import type { OrgAuthority } from '../sso-authority/ports';
 import {
   cliOrgSsoReturnTo,
   readCliOrgSsoBinder,
@@ -837,6 +838,24 @@ export async function finishFlow(
   }
   if (identityOf === null) return cancelled(plainReturnPath(flow.returnTo));
   const secrets = await flowSecrets(binder);
+  const connection = flow.connection;
+  if (provider === 'workos' && connection !== null) {
+    // Check the named connection's live authority before the provider's single-use code is spent.
+    // An outage here leaves the code unspent and keeps the binder cookie, so the same callback can
+    // run again; spending the code first would leave only a dead retry.
+    let authority: OrgAuthority | null;
+    try {
+      authority = await methods.store(async store =>
+        store.ssoAuthorityOf === undefined ? null : await store.ssoAuthorityOf(connection)
+      );
+    } catch (error) {
+      classifyFailure(error, 'signin_authority');
+      return unavailablePage(true, plainReturnPath(flow.returnTo));
+    }
+    if (authority === null || authority.kind === 'unavailable') {
+      return unavailablePage(true, plainReturnPath(flow.returnTo));
+    }
+  }
   const identity = await identityOf(secrets);
   if (identity.status === 'failed') {
     const { kind, reason } = identity.failure;
@@ -1021,9 +1040,10 @@ export async function finishFlow(
       await logSignInOutcome(request, 'flow', provider, result.outcome, methods.clientGeoHashKey);
       return withCleared(refusalPage('invalid_state', null));
     case 'authority_unavailable':
-      // The flow stayed issued and the binder cookie stays, so the callback can be retried.
+      // The provider's code is already spent, so this callback cannot finish. End the binder so
+      // the retry starts a fresh sign-in instead of replaying a dead callback.
       await logSignInOutcome(request, 'flow', provider, result.outcome, methods.clientGeoHashKey);
-      return unavailablePage(true, plainReturnPath(flow.returnTo));
+      return withCleared(unavailablePage(true, plainReturnPath(flow.returnTo)));
     default:
       await logSignInOutcome(request, 'flow', provider, result.outcome, methods.clientGeoHashKey);
       return withCleared(refusalPage(result.outcome, plainReturnPath(result.returnTo)));

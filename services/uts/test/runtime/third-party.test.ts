@@ -98,6 +98,7 @@ const activeClient = (fresh: boolean): Extract<CachedClient, { status: 'active' 
     deviceGrant: false,
   },
   etag: '"v1"',
+  fetchedAt: '2026-01-01 00:00:00+00',
   fresh,
 });
 
@@ -182,7 +183,12 @@ describe('the third-party client resolver', () => {
     )(CLIENT_ID, ADDRESS);
     expect(fetched.kind).toBe('client');
     expect(saved).toEqual([
-      expect.objectContaining({ clientId: CLIENT_ID, cacheSeconds: 600, etag: null }),
+      expect.objectContaining({
+        clientId: CLIENT_ID,
+        cacheSeconds: 600,
+        etag: null,
+        expectedFetchedAt: null,
+      }),
     ]);
 
     const revalidated: unknown[] = [];
@@ -817,6 +823,46 @@ describe('the consent screen', () => {
         decision: 'allow',
         consent: KILO_MCP_CATALOG_READ_SCOPE,
         organization: PERSONAL_ORG_VALUE,
+        confirmation: await confirmationFor(session),
+      }),
+      request,
+      session
+    );
+    expect(approved).toMatchObject({ status: 'approved', approval: { orgId: null } });
+    expect(store.calls.at(-1)).toMatchObject({
+      method: 'grantConsent',
+      input: { orgId: null },
+    });
+  });
+
+  it('names the personal choice explicitly when the account has no organizations', async () => {
+    const staleHint = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const store = fakeStore({
+      findConsent: async () => null,
+      consentOrganizations: async () => [],
+      grantConsent: async () => ({ outcome: 'granted', consentId: CONSENT_ID }),
+    });
+    const handoff = consentStep(
+      { config, thirdParty: store.access, scopes: testScopes, organizationPickerEnabled: true },
+      noSignInMethods
+    );
+    const request: PendingAuthorization = { ...pending, orgHint: staleHint };
+    const shown = await handoff(new Request(authorizeUrl), request, session);
+    if (shown.status !== 'interaction') throw new Error('expected the consent page');
+    const html = await shown.response.text();
+    // Without a picker the form would post no `organization` at all, and the request's stale hint
+    // would decide the grant. A personal-capable page names the choice it showed instead.
+    expect(html).not.toContain('id="consent-organization"');
+    expect(html).toContain(
+      `<input type="hidden" name="organization" value="${PERSONAL_ORG_VALUE}">`
+    );
+    const submitted = /<input type="hidden" name="organization" value="([^"]+)">/.exec(html)?.[1];
+    if (submitted === undefined) throw new Error('expected the personal organization field');
+    const approved = await handoff(
+      consentPost({
+        decision: 'allow',
+        consent: KILO_MCP_CATALOG_READ_SCOPE,
+        organization: submitted,
         confirmation: await confirmationFor(session),
       }),
       request,

@@ -422,8 +422,11 @@ try {
     }
   );
   assert.equal(approval.status, 200);
-  const binding = /data-approval-session="([^"]+)"/.exec(await approval.text())?.[1];
+  const approvalHtml = await approval.text();
+  const binding = /data-approval-session="([^"]+)"/.exec(approvalHtml)?.[1];
+  const approvalBinding = /data-approval-binding="([^"]+)"/.exec(approvalHtml)?.[1];
   assert.ok(binding);
+  assert.ok(approvalBinding);
   const approve = await request('/device/decision', {
     method: 'POST',
     headers: {
@@ -431,7 +434,13 @@ try {
       Origin: base.origin,
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({ user_code, source: 'typed', approval_session: binding, approve: true }),
+    body: JSON.stringify({
+      user_code,
+      source: 'typed',
+      approval_session: binding,
+      approval_binding: approvalBinding,
+      approve: true,
+    }),
   });
   assert.equal(approve.status, 200);
   assert.equal(z.object({ outcome: z.string() }).parse(await approve.json()).outcome, 'approved');

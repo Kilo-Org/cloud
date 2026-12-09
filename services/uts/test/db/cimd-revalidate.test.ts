@@ -42,6 +42,7 @@ async function stored(name = 'Example MCP client'): Promise<string> {
     },
     etag: '"v1"',
     cacheSeconds: 600,
+    expectedFetchedAt: null,
   });
   await owner.query(
     `UPDATE uts.third_party_clients SET cache_expires_at = fetched_at WHERE client_id = $1`,
@@ -96,5 +97,108 @@ describe('client metadata revalidation', () => {
   it('answers null when the row is gone', async () => {
     const missing = `https://client.example.com/${randomUUID()}/c.json`;
     expect(await thirdParty.extendClient(missing, 600, null)).toBeNull();
+  });
+
+  it('keeps the newer document when two fetches of one row commit in reverse order', async () => {
+    const clientId = await stored();
+    const previous = await thirdParty.readClient(clientId);
+    if (previous?.status !== 'active') throw new Error('expected an active row');
+    const metadata = (redirectUris: string[]) => ({
+      client_id: clientId,
+      client_name: 'Example MCP client',
+      redirect_uris: redirectUris,
+      grant_types: [UTS_GRANT_TYPES.authorizationCode],
+    });
+    const older = ['https://client.example.com/older'];
+    const newer = ['https://client.example.com/newer'];
+    // Both fetches read the same row; the newer document commits first and the older answer
+    // commits second. Only the newer redirect list may stand.
+    const first = await thirdParty.saveClient({
+      clientId,
+      metadata: metadata(newer),
+      etag: '"v2"',
+      cacheSeconds: 600,
+      expectedFetchedAt: previous.fetchedAt,
+    });
+    expect(first).toMatchObject({
+      status: 'active',
+      etag: '"v2"',
+      record: { redirectUris: newer },
+    });
+    const late = await thirdParty.saveClient({
+      clientId,
+      metadata: metadata(older),
+      etag: '"v3"',
+      cacheSeconds: 600,
+      expectedFetchedAt: previous.fetchedAt,
+    });
+    expect(late).toMatchObject({ status: 'active', etag: '"v2"', record: { redirectUris: newer } });
+    expect(await thirdParty.readClient(clientId)).toMatchObject({
+      status: 'active',
+      etag: '"v2"',
+      record: { redirectUris: newer },
+    });
+  });
+
+  it('keeps the first document when two first fetches of one new id commit in reverse order', async () => {
+    const clientId = `https://client.example.com/${randomUUID()}/client.json`;
+    const metadata = (redirectUris: string[]) => ({
+      client_id: clientId,
+      client_name: 'Example MCP client',
+      redirect_uris: redirectUris,
+      grant_types: [UTS_GRANT_TYPES.authorizationCode],
+    });
+    const first = ['https://client.example.com/first'];
+    const second = ['https://client.example.com/second'];
+    const saved = await thirdParty.saveClient({
+      clientId,
+      metadata: metadata(first),
+      etag: '"v1"',
+      cacheSeconds: 600,
+      expectedFetchedAt: null,
+    });
+    expect(saved).toMatchObject({ status: 'active', record: { redirectUris: first } });
+    // The second fetch read no row, but the first one committed: it answers that row unchanged.
+    const late = await thirdParty.saveClient({
+      clientId,
+      metadata: metadata(second),
+      etag: '"v2"',
+      cacheSeconds: 600,
+      expectedFetchedAt: null,
+    });
+    expect(late).toMatchObject({ status: 'active', etag: '"v1"', record: { redirectUris: first } });
+    expect(await thirdParty.readClient(clientId)).toMatchObject({
+      status: 'active',
+      etag: '"v1"',
+      record: { redirectUris: first },
+    });
+  });
+
+  it('refuses a client blocked while its fetch was in flight instead of writing over it', async () => {
+    const clientId = await stored();
+    const previous = await thirdParty.readClient(clientId);
+    if (previous?.status !== 'active') throw new Error('expected an active row');
+    await owner.query(
+      `UPDATE uts.third_party_clients SET status = 'blocked' WHERE client_id = $1`,
+      [clientId]
+    );
+    expect(
+      await thirdParty.saveClient({
+        clientId,
+        metadata: {
+          client_id: clientId,
+          client_name: 'Renamed',
+          redirect_uris: ['https://client.example.com/renamed'],
+        },
+        etag: '"v2"',
+        cacheSeconds: 600,
+        expectedFetchedAt: previous.fetchedAt,
+      })
+    ).toEqual({ status: 'blocked' });
+    const row = await owner.query(
+      'SELECT status, client_name FROM uts.third_party_clients WHERE client_id = $1',
+      [clientId]
+    );
+    expect(row.rows).toEqual([{ status: 'blocked', client_name: 'Example MCP client' }]);
   });
 });

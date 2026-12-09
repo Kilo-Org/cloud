@@ -108,6 +108,7 @@ async function client(deviceGrant = false): Promise<string> {
     },
     etag: '"v1"',
     cacheSeconds: 600,
+    expectedFetchedAt: null,
   });
   return clientId;
 }
@@ -668,7 +669,7 @@ function exchangeInput(
 describe('client metadata cache', () => {
   it('stores and refreshes an active client, and keeps a blocked one blocked with its old copy', async () => {
     const clientId = await client();
-    expect(await thirdParty.readClient(clientId)).toEqual({
+    expect(await thirdParty.readClient(clientId)).toMatchObject({
       status: 'active',
       record: {
         clientId,
@@ -702,6 +703,7 @@ describe('client metadata cache', () => {
         },
         etag: null,
         cacheSeconds: 600,
+        expectedFetchedAt: null,
       })
     ).toEqual({ status: 'blocked' });
     const row = await owner.query(
@@ -724,6 +726,7 @@ describe('client metadata cache', () => {
         },
         etag: null,
         cacheSeconds: 86401,
+        expectedFetchedAt: null,
       })
     ).rejects.toMatchObject({ sqlState: '22023' });
     expect(await thirdParty.readClient(clientId)).toBeNull();

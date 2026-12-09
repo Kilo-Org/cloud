@@ -514,13 +514,11 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
     // The web BFF's exact HTTPS callback identifies it; it never shows the confirm page.
     if (pending.client.kind === 'confidential_web') return { status: 'approved', approval };
     const selectedOrganizationId = selectedOrganization?.organizationId;
+    const confirmation = await authorizationFormBinding(session.sessionId, request);
     const selected =
       selectedOrganizationId === undefined
         ? undefined
-        : {
-            organizationId: selectedOrganizationId,
-            binding: await authorizationFormBinding(session.sessionId, request),
-          };
+        : { organizationId: selectedOrganizationId, binding: confirmation };
     if (!isSameOriginPost(request)) {
       return {
         status: 'interaction',
@@ -528,14 +526,28 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
           pending.client.name,
           pending.redirectUri,
           pending.scopes,
-          selected
+          selected,
+          confirmation
         ),
       };
     }
-    if (selected !== undefined) {
-      const body = await readBoundedText(request.body, 128);
-      const values = body === null ? [] : new URLSearchParams(body).getAll('confirmation');
-      if (values.length !== 1 || values[0] !== selected.binding) return { status: 'denied' };
+    const body = await readBoundedText(request.body, 128);
+    const values = body === null ? [] : new URLSearchParams(body).getAll('confirmation');
+    if (values.length !== 1 || values[0] !== confirmation) {
+      if (selected !== undefined) return { status: 'denied' };
+      // The form came from another tab that has since signed into a different account, so it
+      // approves nothing here: the account signed in now reviews the request under its own
+      // session, and nothing is issued for it until its own confirm page is submitted.
+      return {
+        status: 'interaction',
+        response: confirmAppPage(
+          pending.client.name,
+          pending.redirectUri,
+          pending.scopes,
+          undefined,
+          confirmation
+        ),
+      };
     }
     return { status: 'approved', approval };
   };

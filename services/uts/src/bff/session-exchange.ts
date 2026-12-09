@@ -171,10 +171,6 @@ export async function exchangeWebCode(
   if (input.inspect) return { outcome: 'inspected', subject: session.accountId };
   let live = session;
   if (!retry) {
-    await tx
-      .update(authorizationCodes)
-      .set({ status: 'consumed', consumedAt: sql`now()`, grantId: session.id })
-      .where(match);
     const [step] = await tx
       .select({ at: sql<string | null>`max(${stepUps.completedAt})::text` })
       .from(stepUps)
@@ -187,10 +183,24 @@ export async function exchangeWebCode(
         )
       );
     const candidateAuthTime = sql`greatest(${code.authTime}::timestamptz, ${step.at}::timestamptz)`;
-    // A passkey step-up completed after this code was issued already moved the session's proof
-    // forward. Exchanging the older code must not walk it back, and the timestamp and the methods
-    // stay one pair: the newer pair is the stronger proof the session carries.
-    const stepUpSince = sql`${browserSessions.handleAuthTime}::timestamptz > ${candidateAuthTime}`;
+    const candidateAuthTimeMs = Math.max(
+      new Date(code.authTime).getTime(),
+      step.at === null ? 0 : new Date(step.at).getTime()
+    );
+    // A passkey step-up that completed after this code was issued already moved the session's
+    // proof forward. Exchanging the older code would mint a token from the stale proof, so the
+    // code is refused before it is consumed or the stepped-up handle is rotated; its timestamp
+    // and its methods stay one pair.
+    if (
+      session.handleAuthTime !== null &&
+      new Date(session.handleAuthTime).getTime() > candidateAuthTimeMs
+    ) {
+      return { outcome: 'invalid_grant' };
+    }
+    await tx
+      .update(authorizationCodes)
+      .set({ status: 'consumed', consumedAt: sql`now()`, grantId: session.id })
+      .where(match);
     const candidateAmr =
       step.at !== null && !code.amr.includes('passkey') ? [...code.amr, 'passkey'] : code.amr;
     const [updated] = await tx
@@ -198,8 +208,8 @@ export async function exchangeWebCode(
       .set({
         handleHash,
         handleIssuedAt: sql`now()`,
-        handleAuthTime: sql`case when ${stepUpSince} then ${browserSessions.handleAuthTime} else ${candidateAuthTime} end`,
-        handleAmr: sql`case when ${stepUpSince} then ${browserSessions.handleAmr} else ${sql.param(candidateAmr)}::uts.auth_method[] end`,
+        handleAuthTime: candidateAuthTime,
+        handleAmr: sql`${sql.param(candidateAmr)}::uts.auth_method[]`,
         lastSeenAt: sql`now()`,
         idleExpiresAt: sql`least(${browserSessions.expiresAt}, now() + interval '14 days')`,
       })

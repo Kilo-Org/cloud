@@ -5,7 +5,7 @@ import {
   clearCredentialRecovery,
   type ClearCredentialRecoveryOutcome,
 } from '../../src/recovery/store';
-import { TestDatabase, sqlStateOf } from './harness';
+import { TestDatabase, sqlStateOf, waitForLockWaiters } from './harness';
 
 /** The credential-recovery clear (0051): the one write that lifts an account's quarantine.
  *
@@ -229,6 +229,65 @@ describe('the credential-recovery clear', () => {
 
     // A fresh operation clears the newer quarantine.
     expect((await clear(account.subject, reQuarantinedVersion)).status).toBe('cleared');
+  });
+
+  it('answers a concurrent clear for another subject under the same id as a terminal conflict', async () => {
+    const first = await insertQuarantined();
+    const second = await insertQuarantined();
+    const operationId = randomUUID();
+    const owner = await db.connectAsOwner();
+
+    // The winning clear commits its receipt and account, but its transaction is still open while
+    // the losing clear runs against the other subject: both lock different account rows, so
+    // nothing serializes them before the receipt's primary key does.
+    const winner = await db.connect('uts_kid_revoker_a');
+    const {
+      rows: [{ pid }],
+    } = await winner.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+    await winner.query('BEGIN');
+    await winner.query(
+      `SELECT * FROM uts.clear_credential_recovery(
+         'development', $1, $2::uuid, $3::bigint, $4, $5)`,
+      [first.subject, operationId, first.statusVersion + 1, OPERATOR.accountId, OPERATOR.sessionId]
+    );
+    const losing = clearCredentialRecovery(
+      new IdentityStore(await db.connect('uts_kid_revoker_a')),
+      {
+        environment: 'development',
+        subject: second.subject,
+        operationId,
+        sourceVersion: second.statusVersion + 1,
+        ...OPERATOR,
+      }
+    );
+    // A failed wait must not leave the blocked promise unhandled.
+    void losing.catch(() => undefined);
+    try {
+      await waitForLockWaiters(owner, pid, 1);
+    } finally {
+      await winner.query('COMMIT');
+    }
+
+    // The loser claims nothing and answers the terminal conflict, not an unhandled 23505/503.
+    expect(await losing).toEqual({ status: 'refused', error: 'operation_conflict' });
+    // It wrote no receipt, audit row or account update for its own subject.
+    const loser = await owner.query<{
+      status: string;
+      credential_recovery_required: boolean;
+    }>('SELECT status, credential_recovery_required FROM uts.accounts WHERE id = $1', [
+      second.subject,
+    ]);
+    expect(loser.rows[0]).toEqual({ status: 'blocked', credential_recovery_required: true });
+    const receipts = await owner.query<{ operation_id: string; target: string }>(
+      'SELECT operation_id, target FROM uts.subject_operations WHERE operation_id = $1',
+      [operationId]
+    );
+    expect(receipts.rows).toEqual([{ operation_id: operationId, target: first.subject }]);
+    const cleared = await owner.query<{ status: string }>(
+      'SELECT status FROM uts.accounts WHERE id = $1',
+      [first.subject]
+    );
+    expect(cleared.rows[0]).toEqual({ status: 'active' });
   });
 
   it('does not answer an ordinary unblock as a replay of the staff clear', async () => {

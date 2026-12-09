@@ -2537,12 +2537,21 @@ export const retiredSandboxSessions = uts.table(
  * The durable cancellation tombstone of one abandoned server-migration grant. The feed's
  * `revocations` entry expires with its 20-minute window, so a delayed mint more than that window
  * after the retirement would otherwise recreate the grant the backfill abandoned. A row here names
- * a grant id that must never exist.
+ * a grant id that must never exist for the account that abandoned it: the account binds the
+ * tombstone, so a cancellation naming another account can never block the grant's real owner. No
+ * foreign key holds the account, so the tombstone outlives an account deletion.
  */
-export const retiredWorkflowMigrations = uts.table('retired_workflow_migrations', {
-  grantId: uuid('grant_id').primaryKey().notNull(),
-  retiredAt: timestamp('retired_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
-});
+export const retiredWorkflowMigrations = uts.table(
+  'retired_workflow_migrations',
+  {
+    grantId: uuid('grant_id').notNull(),
+    accountId: accountId('account_id').notNull(),
+    retiredAt: timestamp('retired_at', { withTimezone: true, mode: 'string' })
+      .notNull()
+      .defaultNow(),
+  },
+  table => [primaryKey({ columns: [table.grantId, table.accountId] })]
+);
 
 export const runtimeHandles = uts.table(
   'runtime_handles',

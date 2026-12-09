@@ -95,6 +95,9 @@ async function refresh(
   cached: CachedClient | null
 ): Promise<ClientResolution> {
   const etag = cached?.status === 'active' ? cached.etag : null;
+  // The version the fetch started from: the save replaces only that row, so an answer that
+  // commits after another fetch's newer document never overwrites it.
+  const expectedFetchedAt = cached?.status === 'active' ? cached.fetchedAt : null;
   const fetched: MetadataFetchOutcome = await fetchClientMetadata(clientId, etag, deps.fetcher);
   switch (fetched.kind) {
     case 'not_modified': {
@@ -118,6 +121,7 @@ async function refresh(
           metadata: fetched.metadata,
           etag: fetched.etag,
           cacheSeconds: fetched.cacheSeconds,
+          expectedFetchedAt,
         })
       );
       deps.failures.delete(clientId);

@@ -847,6 +847,7 @@ export const IDENTITY_STORE_TABLES = {
   workflow_grants: WorkflowGrantRowSchema,
   retired_workflow_migrations: z.strictObject({
     grant_id: uuid,
+    account_id: z.string(),
     retired_at: timestamp,
   }),
   work_sources: z.strictObject({

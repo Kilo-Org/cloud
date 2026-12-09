@@ -498,30 +498,62 @@ describe('kilo-web code exchange', () => {
     ).toBe('active');
   });
 
-  it('never walks a later passkey step-up back when an older code is exchanged', async () => {
-    const { accountId, sessionId } = await webSession();
+  it('refuses a code issued before a passkey step-up, and keeps the stepped-up handle', async () => {
+    const { accountId, sessionId, handle } = await webSession();
     // The code is issued first; the session then completes a passkey step-up, which moves its
-    // handle proof forward without touching the code. Exchanging the older code must keep it.
-    const code = await issueWebCode(accountId, sessionId);
+    // handle proof forward without touching the code. Exchanging the older code must be refused
+    // before it consumes itself or rotates the handle the step-up just strengthened.
+    const stale = await issueWebCode(accountId, sessionId);
+    const passId = await insertGatePass(owner, accountId, 'passkey_add', sessionId);
+    const passkey = await owner.query<{ id: string }>(
+      `INSERT INTO uts.passkey_credentials (account_id, credential_id, public_key, backup_eligible,
+         backed_up, rp_id, name, user_handle, gate_pass_id)
+       VALUES ($1, $2, $3, false, false, 'localhost', 'key', $4, $5) RETURNING id`,
+      [accountId, randomBytes(32), randomBytes(32), randomBytes(32), passId]
+    );
+    const {
+      rows: [stepUpRow],
+    } = await owner.query<{ completed_at: Date }>(
+      `INSERT INTO uts.step_ups (account_id, browser_session_id, purpose, passkey_credential_id,
+         expires_at)
+       VALUES ($1, $2, 'gate', $3, now() + interval '10 minutes') RETURNING completed_at`,
+      [accountId, sessionId, passkey.rows[0].id]
+    );
     const {
       rows: [stepUp],
     } = await owner.query<{ auth_time: Date }>(
       `UPDATE uts.browser_sessions
-       SET handle_auth_time = now(),
+       SET handle_auth_time = $2,
            handle_amr = array(
              SELECT DISTINCT method FROM unnest(handle_amr || '{passkey}'::uts.auth_method[]) method
            )
        WHERE id = $1 RETURNING handle_auth_time AS auth_time`,
-      [sessionId]
+      [sessionId, stepUpRow.completed_at]
     );
-    const rotated = await exchange(code, token());
-    expect(rotated.outcome).toBe('issued');
-    if (rotated.outcome !== 'issued') return;
-    expect(rotated.session.authTime).toEqual(stepUp.auth_time);
-    expect([...rotated.session.amr].sort()).toEqual(['oauth', 'passkey']);
+    expect(await exchange(stale, token())).toEqual({ outcome: 'invalid_grant' });
+    // Neither the code nor the stepped-up handle was touched.
+    const codes = await owner.query<{ status: string }>(
+      'SELECT status FROM uts.authorization_codes WHERE code_hash = $1',
+      [sha256(stale.code)]
+    );
+    expect(codes.rows).toEqual([{ status: 'issued' }]);
     const stored = await sessionRow(sessionId);
+    expect(stored.handle_hash).toEqual(sha256(handle));
     expect(stored.handle_auth_time).toEqual(stepUp.auth_time);
     expect(stored.handle_amr).toContain('passkey');
+    const read = await sessions.read({ handleHash: sha256(handle), assertion: assertion() });
+    expect(read).toMatchObject({ outcome: 'active' });
+    if (read.outcome !== 'active') return;
+    expect(read.session.authTime).toEqual(stepUp.auth_time);
+    expect(read.session.amr).toContain('passkey');
+
+    // A code issued after the passkey step-up folds the step-up and exchanges cleanly.
+    const next = token();
+    const issued = await exchange(await issueWebCode(accountId, sessionId), next);
+    expect(issued.outcome).toBe('issued');
+    if (issued.outcome !== 'issued') return;
+    expect(issued.session.authTime).toEqual(stepUp.auth_time);
+    expect(issued.session.amr).toContain('passkey');
   });
 
   it('refuses a per-session-only runtime control scope before consuming the code or rotating the handle', async () => {

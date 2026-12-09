@@ -633,6 +633,9 @@ describe('WorkOS SSO', () => {
       sha256(flow.state),
     ]);
     expect(stored.rows).toEqual([{ status: 'issued' }]);
+    // The callback's pre-exchange check reads that same live authority first.
+    expect(await down.ssoAuthorityOf?.(connection)).toEqual({ kind: 'unavailable' });
+    expect(await store.ssoAuthorityOf?.(connection)).toMatchObject({ kind: 'ok' });
   });
 
   it('starts only for a verified domain with one active connection', async () => {

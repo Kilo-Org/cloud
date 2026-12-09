@@ -438,18 +438,6 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
       recoveryRequest = requestObject.value;
       freshAfterMs = proof.freshAfterMs;
     }
-  } else {
-    // RFC 9470: a public client may ask for a sign-in made within `max_age` seconds. Read the raw
-    // values: `paramsOf` drops an empty one, and `max_age=` is a malformed request, not an absent
-    // parameter. Only a decimal count is accepted; a repeated value is refused too.
-    const maxAges = searchParams.getAll('max_age');
-    const maxAge = maxAges.length === 1 ? (maxAges[0] ?? null) : null;
-    if (maxAges.length > 1 || (maxAge !== null && !/^\d{1,9}$/.test(maxAge))) {
-      return refuse('invalid_request', 'max_age must be one non-negative integer');
-    }
-    if (maxAge !== null) {
-      freshAfterMs = Date.now() - Number(maxAge) * 1000;
-    }
   }
 
   // Routing context only (design §4.3): the sign-in page may ask to show the company form

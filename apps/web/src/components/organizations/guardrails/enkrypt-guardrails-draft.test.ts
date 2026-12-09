@@ -68,6 +68,25 @@ describe('saved PII entities the form no longer offers', () => {
   });
 });
 
+describe('a policy saved on before its support was removed', () => {
+  it('reads as off, matching what the next save stores, so autosave does not loop', () => {
+    const detectors = createKiloDefaultEnkryptInputDetectors();
+    detectors.policy_violation = { ...detectors.policy_violation, enabled: true };
+    const draft = toDraft({ enabled: true, group_id: null, detectors });
+    const savedResponse = toDraft({
+      enabled: true,
+      group_id: null,
+      detectors: {
+        ...detectors,
+        policy_violation: { ...detectors.policy_violation, enabled: false },
+      },
+    });
+
+    expect(draft.detectors.policy_violation.enabled).toBe(false);
+    expect(draftsEqual(draft, savedResponse)).toBe(true);
+  });
+});
+
 describe('draftsEqual', () => {
   it('ignores key order and list formatting that would save the same configuration', () => {
     const draft = enabledDraft();

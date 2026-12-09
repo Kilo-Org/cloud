@@ -43,7 +43,9 @@ export function parseLineList(text: string): string[] {
 
 /**
  * The old form also offered IP addresses and URLs, which saves now reject and the gateway no longer
- * detects, so the draft drops them; otherwise the form could not save at all.
+ * detects, so the draft drops them; otherwise the form could not save at all. The draft also holds
+ * policy violation off, as every save stores it: a draft that kept a policy saved on would never
+ * match the saved response, and the page would autosave in a loop.
  */
 function configurablePiiEntities(
   entities: EnkryptInputDetectors['pii']['entities']
@@ -57,6 +59,7 @@ export function toDraftDetectors(detectors: EnkryptInputDetectors): EnkryptInput
   return {
     ...detectors,
     pii: { ...detectors.pii, entities: configurablePiiEntities(detectors.pii.entities) },
+    policy_violation: { ...detectors.policy_violation, enabled: false },
     keyword_detector: {
       ...detectors.keyword_detector,
       banned_keywords: detectors.keyword_detector.banned_keywords.join('\n'),

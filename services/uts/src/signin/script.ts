@@ -799,8 +799,10 @@ const SCRIPT = `'use strict';
     // rather than truncated.
     const write = (raw, from, focus) => {
       const characters = alphabet(raw);
-      if (characters.length === 0 || characters.length > slots.length) return false;
+      if (characters.length === 0) return false;
       const start = characters.length === slots.length ? 0 : from;
+      // A paste that would run past the last box is refused whole rather than truncated.
+      if (start + characters.length > slots.length) return false;
       for (let offset = 0; offset < characters.length && start + offset < slots.length; offset += 1) {
         slots[start + offset].value = characters[offset];
         accepted[start + offset] = characters[offset];
@@ -910,9 +912,21 @@ const SCRIPT = `'use strict';
           event.preventDefault();
           focusSlot(slots.length - 1);
         } else if (key === 'Enter') {
+          if (value().length !== 8) {
+            event.preventDefault();
+            focusSlot(firstEmpty());
+            return;
+          }
           event.preventDefault();
-          if (value().length === 8) form.requestSubmit();
-          else focusSlot(firstEmpty());
+          if (typeof form.requestSubmit === 'function') {
+            form.requestSubmit();
+            return;
+          }
+          // Without `requestSubmit` the submit event never runs, so the form's own lock takes
+          // the busy state that keeps a second press out.
+          const lock = formLocks.get(form);
+          if (lock) lock();
+          form.submit();
         } else if (key === '-' || key === ' ') {
           // The dash is a separator, not a box: after the fourth box it steps over itself.
           event.preventDefault();

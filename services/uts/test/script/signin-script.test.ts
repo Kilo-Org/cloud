@@ -1545,6 +1545,7 @@ describe('device code boxes', () => {
     expect(page.focused()).toBe('user-code-4');
     await key(page, 1, 'ArrowLeft');
     expect(page.focused()).toBe('user-code-1');
+    page.element('user-code-6').focus();
     await key(page, 6, 'Home');
     expect(page.focused()).toBe('user-code-1');
     await key(page, 2, 'End');
@@ -1554,7 +1555,8 @@ describe('device code boxes', () => {
   it('submits on Enter only when complete, and otherwise focuses the first empty box', async () => {
     const page = await atDevice();
     await complete(page, 'BCDF');
-    await key(page, 4, 'Enter');
+    page.element('user-code-8').focus();
+    await key(page, 8, 'Enter');
     expect(page.focused()).toBe('user-code-5');
     expect(page.element('device-code-form').requestedSubmits).toBe(0);
     await complete(page);
@@ -1565,7 +1567,15 @@ describe('device code boxes', () => {
   it('steps over the dash rather than storing it', async () => {
     const page = await atDevice();
     await complete(page, 'BCDF');
-    await key(page, 4, '-');
+    page.element('user-code-4').focus();
+    let prevented = false;
+    await page.fire('user-code-4', 'keydown', {
+      key: '-',
+      preventDefault: () => {
+        prevented = true;
+      },
+    });
+    expect(prevented).toBe(true);
     expect(page.focused()).toBe('user-code-5');
     expect(boxes(page).join('')).toBe('BCDF');
   });
@@ -1666,6 +1676,26 @@ describe('device code boxes', () => {
     await paste(filled, 1, 'BCDF-GHJK-M');
     expect(boxes(filled).join('')).toBe('BCDFGHJK');
     expect(filled.element('user-code').value).toBe('BCDF-GHJK');
+  });
+
+  it('refuses a partial paste that would run past the last box', async () => {
+    const page = await atDevice();
+    await complete(page, 'BCDFGH');
+    await paste(page, 7, 'JKM');
+    expect(boxes(page).join('')).toBe('BCDFGH');
+    expect(page.element('user-code').value).toBe('BCDFGH');
+    expect(page.element('device-code-form').buttons[0].disabled).toBe(true);
+  });
+
+  it('submits on Enter when the form has no requestSubmit', async () => {
+    const page = await atDevice();
+    await complete(page);
+    const form = page.element('device-code-form');
+    Reflect.deleteProperty(form, 'requestSubmit');
+    await key(page, 8, 'Enter');
+    expect(form.submits).toBe(1);
+    expect(form.buttons[0].disabled).toBe(true);
+    expect(form.getAttribute('aria-busy')).toBe('true');
   });
 
   it('imports a code typed into the plain field before the script ran', async () => {

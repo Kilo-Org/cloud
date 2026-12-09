@@ -306,6 +306,16 @@ export const ConsumerAutoRoutingDecisionResponseSchema = AutoRoutingDecisionResp
     .nullable(),
 });
 
+// This call labels a manual turn without routing or customer usage. `sampled`
+// reports whether the manual rate (a kill switch, planned at 1 on activation)
+// selected the turn; a classifier failure on a selected turn returns a null
+// classification.
+export const ClassifyOnlyResponseSchema = z.object({
+  sampled: z.boolean(),
+  classification: ClassifierOutputSchema.nullable(),
+});
+export type ClassifyOnlyResponse = z.infer<typeof ClassifyOnlyResponseSchema>;
+
 // model: null clears the admin override (benchmark winner takes effect).
 export const UpdateClassifierModelRequestSchema = z.object({
   model: z.string().trim().min(1).nullable(),

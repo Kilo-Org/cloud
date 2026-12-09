@@ -12,7 +12,7 @@ import type { HonoEnv } from './hono-env';
 import { requestContext } from './secrets';
 
 /**
- * The credential of the internal routes (`/admin/*` and `POST /decide`) (design 6.5, decision
+ * The credential of the internal routes (`/admin/*`, `POST /decide`, `/preview` and `/classify`) (design 6.5, decision
  * D59: the shared `INTERNAL_API_SECRET` bearer moved to an STS service token with the
  * `auto-routing` audience, which is now these routes' only credential). Every other path is
  * public: `/health` liveness, the RFC 9728 metadata, the custom-router decide routes and the 404.
@@ -61,6 +61,7 @@ export const GOVERNED_ROUTES: readonly { method: string; path: string; family: R
   { method: 'GET', path: '/admin/classifier-analytics', family: 'adminRead' },
   { method: 'POST', path: '/decide', family: 'decide' },
   { method: 'POST', path: '/preview', family: 'decide' },
+  { method: 'POST', path: '/classify', family: 'decide' },
 ];
 
 /** The family of a request, or null; HEAD reaches the GET handler. */

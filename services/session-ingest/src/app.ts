@@ -2,7 +2,10 @@ import {
   closeDeviceSessionsBatch,
   deviceCloseBatchBody,
 } from '@kilocode/worker-utils/device-session-close';
-import { STS_SESSION_INGEST_DEVICE_SESSIONS_CLOSE } from '@kilocode/sts-contracts';
+import {
+  SESSION_INGEST_PRODUCTION_ORIGIN,
+  STS_SESSION_INGEST_DEVICE_SESSIONS_CLOSE,
+} from '@kilocode/sts-contracts';
 import { createInternalServiceReceiver } from '@kilocode/worker-utils/internal-service-receiver';
 import { timingSafeEqual } from '@kilocode/encryption';
 import { Hono } from 'hono';
@@ -305,6 +308,8 @@ const deviceSessionCloseReceiver = createInternalServiceReceiver({
   audience: STS_SESSION_INGEST_DEVICE_SESSIONS_CLOSE.audience,
   resourcePath: '/internal',
   routes: [deviceSessionCloseRoute],
+  resourceOrigins: { production: SESSION_INGEST_PRODUCTION_ORIGIN },
+  localOrigin: 'http://localhost:8821',
 });
 const deviceSessionCloseSchema = z.union([
   deviceCloseBatchBody,

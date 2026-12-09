@@ -190,10 +190,10 @@ describe('managed personal delete settlement', () => {
     const app = makeApp();
 
     const first = await app.request(url, { method: 'DELETE' }, boundEnv());
-    expect(first.status).toBe(503);
+    expect(first.status).toBe(409);
     await expect(first.json()).resolves.toEqual({
       success: false,
-      error: 'session_sync_tombstone_pending',
+      error: 'session_delete_retry',
     });
     // The delete notification is a PostgreSQL-side effect and is not held back by the dependency.
     expect(notifySessionEvent).toHaveBeenCalledTimes(1);

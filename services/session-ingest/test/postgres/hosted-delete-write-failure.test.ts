@@ -270,10 +270,10 @@ describe('hosted delete write failures', () => {
         boundEnv()
       );
 
-      expect(response.status).toBe(503);
+      expect(response.status).toBe(409);
       await expect(response.json()).resolves.toEqual({
         success: false,
-        error: 'session_delete_unavailable',
+        error: 'session_delete_retry',
       });
       // The session rows and the fixture ledger write rolled back together.
       await expect(sessionIds()).resolves.toEqual([rootSessionId, childSessionId].sort());
@@ -323,10 +323,10 @@ describe('hosted delete write failures', () => {
         boundEnv()
       );
 
-      expect(response.status).toBe(503);
+      expect(response.status).toBe(409);
       await expect(response.json()).resolves.toEqual({
         success: false,
-        error: 'session_delete_unavailable',
+        error: 'session_delete_retry',
       });
       await expect(sessionIds()).resolves.toEqual([rootSessionId]);
       const [retirement] = (
@@ -378,10 +378,10 @@ describe('hosted delete write failures', () => {
         boundEnv()
       );
 
-      expect(response.status).toBe(503);
+      expect(response.status).toBe(409);
       await expect(response.json()).resolves.toEqual({
         success: false,
-        error: 'session_delete_unavailable',
+        error: 'session_delete_retry',
       });
       // The delete committed; only the ledger settlement is retryable.
       await expect(sessionIds()).resolves.toEqual([]);

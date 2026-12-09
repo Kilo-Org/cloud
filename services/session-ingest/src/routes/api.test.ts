@@ -4188,10 +4188,10 @@ describe('api routes', () => {
       const res = await makeApiApp().fetch(legacyDeleteRequest(sessionId), makeTestEnv());
 
       // The transaction rolled back, so the delete is retryable and not a pending cleanup.
-      expect(res.status).toBe(503);
+      expect(res.status).toBe(409);
       await expect(res.json()).resolves.toEqual({
         success: false,
-        error: 'session_delete_unavailable',
+        error: 'session_delete_retry',
       });
       expect(fns.deleteWhere).toHaveBeenCalled();
       expect(tombstoneSessionSyncMock).not.toHaveBeenCalled();
@@ -4205,6 +4205,71 @@ describe('api routes', () => {
       expect(logged).not.toContain('usr_test');
       expect(logged).not.toContain(sessionId);
       expect(logged).not.toContain('ledger write failed');
+    } finally {
+      errorSpy.mockRestore();
+      logSpy.mockRestore();
+    }
+  });
+
+  it('sanitizes a database failure on an aborted request instead of rethrowing the abort', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    fns.executeResult.mockResolvedValueOnce({
+      rows: [{ session_id: sessionId, has_access: true }],
+    });
+    fns.selectResult
+      .mockResolvedValueOnce([{ worktreeId: null, scopeId: null }])
+      .mockResolvedValueOnce([
+        {
+          session_id: sessionId,
+          parent_session_id: null,
+          organization_id: null,
+          cloud_agent_session_id: null,
+          cloud_agent_worktree_id: null,
+          git_url: null,
+          git_branch: null,
+          created_on_platform: null,
+          cloud_agent_session_scope_id: null,
+        },
+      ]);
+    const failure = new DrizzleQueryError(
+      'delete from cli_sessions_v2 where kilo_user_id = $1',
+      ['usr_test'],
+      new Error(`delete failed for usr_test ${sessionId}`)
+    );
+    fns.transaction.mockRejectedValueOnce(failure);
+    const controller = new AbortController();
+    controller.abort();
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    try {
+      const res = await makeApiApp().fetch(
+        new Request(`http://local/session/${sessionId}`, {
+          method: 'DELETE',
+          headers: { [SESSION_DELETE_ATTEMPT_ID_HEADER]: crypto.randomUUID() },
+          signal: controller.signal,
+        }),
+        makeTestEnv()
+      );
+
+      // The signal is aborted, but the failure is not the abort: it must take the sanitized path.
+      expect(res.status).toBe(409);
+      await expect(res.json()).resolves.toEqual({
+        success: false,
+        error: 'session_delete_retry',
+      });
+      expect(errorSpy.mock.calls).toStrictEqual([
+        ['hosted_delete_failed', { route: 'http_delete', reason: 'database_error' }],
+      ]);
+      const logged = [...errorSpy.mock.calls, ...logSpy.mock.calls]
+        .flat()
+        .map(value => (typeof value === 'string' ? value : JSON.stringify(value)))
+        .join('\n');
+      expect(logged).not.toContain('usr_test');
+      expect(logged).not.toContain(sessionId);
+      expect(logged).not.toContain('delete failed');
     } finally {
       errorSpy.mockRestore();
       logSpy.mockRestore();

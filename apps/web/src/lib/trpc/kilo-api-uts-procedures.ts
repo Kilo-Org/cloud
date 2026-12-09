@@ -1,4 +1,5 @@
 import type { AnyTRPCProcedure, TRPCError } from '@trpc/server';
+import { z } from 'zod';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import {
   KILO_API_MCP_CALL_SCOPE,
@@ -6,7 +7,9 @@ import {
   KILO_API_UTS_SCOPES,
   KILO_CLI_CLIENT_ID,
   isGuardedMcpTarget,
+  isMcpPersonalTarget,
   isMcpPostQuery,
+  mcpInvokeHasOrganizationInput,
   mcpInvokeTenantMatches,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
@@ -28,7 +31,9 @@ import { presentedUtsScope } from '@kilocode/web-shared/lib/user/kilo-api-bearer
 import { isDenylistedPath } from './mcp-catalog-policy';
 import { utsSignedOrganizationId } from './uts-signed-organization';
 
-type RouterProcedure = AnyTRPCProcedure & { _def: { middlewares: readonly object[] } };
+type RouterProcedure = AnyTRPCProcedure & {
+  _def: { inputs: readonly unknown[]; middlewares: readonly object[] };
+};
 
 // At runtime tRPC flattens procedures by dotted path, but its type describes the nested record.
 const procedures = rootRouter._def.procedures as typeof rootRouter._def.procedures &
@@ -38,6 +43,20 @@ function procedureMeta(path: string): TRPCMeta | undefined {
   return Object.hasOwn(procedures, path)
     ? (procedures[path]?._def.meta as TRPCMeta | undefined)
     : undefined;
+}
+
+const mcpOrganizationInputs = new Map<string, boolean>();
+
+function mcpHasOrganizationInput(path: string, inputs: readonly unknown[]): boolean {
+  const cached = mcpOrganizationInputs.get(path);
+  if (cached !== undefined) return cached;
+  const hasOrganizationInput = inputs.some(
+    input =>
+      input instanceof z.ZodType &&
+      mcpInvokeHasOrganizationInput(z.toJSONSchema(input, { io: 'input', unrepresentable: 'any' }))
+  );
+  mcpOrganizationInputs.set(path, hasOrganizationInput);
+  return hasOrganizationInput;
 }
 
 /** The primary scope of each procedure that opts in to the UTS bearer transport. */
@@ -100,7 +119,17 @@ function invokePolicy(info: ControlPlaneRequestInfo | undefined): KiloApiUtsPoli
     scope: KILO_API_MCP_CALL_SCOPE,
     target: path,
     requiresSession: true,
-    acceptsOrganization: async signedOrg => mcpInvokeTenantMatches(signedOrg, await getRawInput()),
+    acceptsOrganization: async signedOrg => {
+      if (signedOrg === null) return mcpInvokeTenantMatches(null, await getRawInput());
+      const scope = procedureMeta(path)?.uts;
+      const entry = scope === undefined ? null : utsScopeEntry(scope);
+      const tenant = mcpHasOrganizationInput(path, definition.inputs)
+        ? 'organization-input'
+        : isMcpPersonalTarget(path) || entry?.accountOnly || entry?.forbidsOrgClaim
+          ? 'personal'
+          : 'resource';
+      return mcpInvokeTenantMatches(signedOrg, await getRawInput(), tenant);
+    },
   };
 }
 

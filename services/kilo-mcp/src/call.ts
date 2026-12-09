@@ -3,7 +3,9 @@ import {
   KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   isGuardedMcpTarget,
+  isMcpPersonalTarget,
   isMcpPostQuery,
+  mcpInvokeHasOrganizationInput,
   mcpInvokeRequiredOrganizationMatches,
   mcpInvokeTenantMatches,
 } from '@kilocode/uts-contracts';
@@ -390,9 +392,15 @@ export async function fetchCatalogCall(options: {
     const org = auth.organizationId ?? null;
     let allowed: boolean;
     switch (auth.catalogScope) {
-      case KILO_MCP_CATALOG_INVOKE_SCOPE:
-        allowed = !isGuardedMcpTarget(row.path) && mcpInvokeTenantMatches(org, input);
+      case KILO_MCP_CATALOG_INVOKE_SCOPE: {
+        const tenant = mcpInvokeHasOrganizationInput(row.inputSchema)
+          ? 'organization-input'
+          : isMcpPersonalTarget(row.path)
+            ? 'personal'
+            : 'resource';
+        allowed = !isGuardedMcpTarget(row.path) && mcpInvokeTenantMatches(org, input, tenant);
         break;
+      }
       case KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE:
         allowed =
           row.path === MCP_ORG_PENDING_INTERACTIONS_PATH &&

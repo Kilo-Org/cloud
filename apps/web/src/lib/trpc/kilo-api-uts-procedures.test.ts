@@ -120,21 +120,35 @@ describe('kiloApiUtsProcedurePolicy', () => {
     });
   });
 
-  test.each([
-    ['mutation', 'codeReviews.retrigger', { reviewId: '00000000-0000-4000-8000-000000000001' }],
-    ['query', 'user.listDeviceSessions', undefined],
-  ] as const)('%s %s takes the target-bound call scope', async (kind, path, input) => {
-    const policy = kiloApiUtsProcedurePolicy(single(kind, path, input), KILO_API_MCP_CALL_SCOPE);
-    expect(policy).toMatchObject({ scope: KILO_API_MCP_CALL_SCOPE, target: path });
-    if (policy === undefined || !('scope' in policy)) throw new Error('Expected invoke policy');
-    await expect(policy.acceptsOrganization?.(null)).resolves.toBe(true);
-  });
+  const reviewId = '00000000-0000-4000-8000-000000000001';
 
-  test('an explicit input organization must match the signed tenant', async () => {
+  test.each([
+    ['mutation', 'codeReviews.retrigger', { reviewId }, true],
+    ['query', 'user.listDeviceSessions', undefined, false],
+  ] as const)(
+    '%s %s takes the target-bound call scope',
+    async (kind, path, input, acceptsOrg) => {
+      const policy = kiloApiUtsProcedurePolicy(single(kind, path, input), KILO_API_MCP_CALL_SCOPE);
+      expect(policy).toMatchObject({ scope: KILO_API_MCP_CALL_SCOPE, target: path });
+      if (policy === undefined || !('scope' in policy)) throw new Error('Expected invoke policy');
+      await expect(policy.acceptsOrganization?.(null)).resolves.toBe(true);
+      const org = 'abcdefab-0000-4000-8000-000000000001';
+      await expect(policy.acceptsOrganization?.(org)).resolves.toBe(acceptsOrg);
+    }
+  );
+
+  test.each([
+    ['mutation', 'agentProfiles.create'],
+    ['query', 'agentProfiles.list'],
+    ['query', 'user.getContextBalance'],
+    ['query', 'organizations.usageStats'],
+  ] as const)('%s %s requires the signed organization in its input', async (kind, path) => {
     const organizationId = 'abcdefab-0000-4000-8000-000000000001';
-    const info = single('query', 'organizations.usageStats', {
-      organizationId: organizationId.toUpperCase(),
-    });
+    const missing = kiloApiUtsProcedurePolicy(single(kind, path, {}), KILO_API_MCP_CALL_SCOPE);
+    if (missing === undefined || !('scope' in missing)) throw new Error('Expected invoke policy');
+    await expect(missing.acceptsOrganization?.(organizationId)).resolves.toBe(false);
+
+    const info = single(kind, path, { organizationId: organizationId.toUpperCase() });
     const policy = kiloApiUtsProcedurePolicy(info, KILO_API_MCP_CALL_SCOPE);
     if (policy === undefined || !('scope' in policy)) throw new Error('Expected invoke policy');
     await expect(policy.acceptsOrganization?.(null)).resolves.toBe(false);

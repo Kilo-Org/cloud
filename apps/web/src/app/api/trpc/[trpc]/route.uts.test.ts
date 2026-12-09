@@ -1144,10 +1144,11 @@ describe('/api/trpc with an MCP invoke token', () => {
     });
   }
 
-  function getSingle(path: string, token: string, organizationId?: string) {
+  function getSingle(path: string, token: string, input?: unknown) {
     const headers = new Headers({ authorization: `Bearer ${token}` });
-    if (organizationId !== undefined) headers.set(ORGANIZATION_ID_HEADER, organizationId);
-    return trpcGet(new Request(`http://localhost:3000/api/trpc/${path}`, { headers }));
+    const url = new URL(`http://localhost:3000/api/trpc/${path}`);
+    if (input !== undefined) url.searchParams.set('input', JSON.stringify(input));
+    return trpcGet(new Request(url, { headers }));
   }
 
   function postSingle(
@@ -1222,11 +1223,42 @@ describe('/api/trpc with an MCP invoke token', () => {
     'debug.badInputError',
     'kiloChat.getToken',
     'organizations.seatPurchases',
-    'user.getAutocompleteMetrics',
-    'user.getNotificationHistory',
-  ])('a matching target cannot authorize unconsented %s', async path => {
+    'kiloclaw.getGoogleSetupCommand',
+    'organizations.kiloclaw.getGoogleSetupCommand',
+    'dolthub.getInstallationCredentials',
+  ])('a matching target cannot authorize guarded %s', async path => {
     const response = await getSingle(path, await invokeToken(await insertTestUser(), path));
     expect(response.status).toBe(401);
+  });
+
+  test('a matching target cannot authorize an API key reset', async () => {
+    const path = 'user.resetAPIKey';
+    const user = await insertTestUser();
+    const response = await postSingle(path, {}, await invokeToken(user, path));
+    expect(response.status).toBe(401);
+  });
+
+  test.each(['user.getAutocompleteMetrics', 'user.getNotificationHistory'])(
+    '%s accepts its signed target and refuses a different one',
+    async path => {
+      const user = await insertTestUser();
+      expect((await getSingle(path, await invokeToken(user, path), {})).status).toBe(200);
+      expect((await getSingle(path, await invokeToken(user, 'user.getMe'), {})).status).toBe(403);
+    }
+  );
+
+  test('a resource-keyed review reaches its resolver for either grant tenant', async () => {
+    const user = await insertTestUser();
+    const { id: org } = await createTestOrganization(`invoke-${crypto.randomUUID()}`, user.id, 0);
+    const path = 'codeReviews.retrigger';
+    const input = { reviewId: crypto.randomUUID() };
+    for (const claims of [{}, { org }]) {
+      const response = await postSingle(path, input, await invokeToken(user, path, claims));
+      expect(response.status).toBe(404);
+      await expect(response.json()).resolves.toMatchObject({
+        error: { message: 'Code review not found' },
+      });
+    }
   });
 
   test('a temporary account-check failure returns a typed refusal without dispatching the mutation', async () => {

@@ -128,21 +128,22 @@ describe('UTS MCP route authority', () => {
       catalogScope: KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
       organizationId,
     };
-    const options = { row: row(MCP_ORG_PENDING_INTERACTIONS_PATH), input, webBaseUrl, fetchImpl };
+    const pending = row(MCP_ORG_PENDING_INTERACTIONS_PATH);
+    const options = { row: pending, input, auth, webBaseUrl, fetchImpl };
 
     for (const refused of [
       { ...options, input: { cloudAgentSessionId: 'fixture-session' } },
       { ...options, auth: { ...auth, organizationId: undefined } },
       { ...options, auth: { ...auth, organizationId: otherOrganizationId } },
       { ...options, row: row('models.preferred') },
-      { ...options, auth, row: { ...options.row, kind: 'mutation' as const } },
+      { ...options, row: { ...options.row, kind: 'mutation' as const } },
     ]) {
       await expect(fetchCatalogCall(refused)).rejects.toThrow('cannot call that procedure');
     }
     expect(exchange).not.toHaveBeenCalled();
     expect(fetchImpl).not.toHaveBeenCalled();
 
-    await expect(fetchCatalogCall({ ...options, auth })).resolves.toEqual([]);
+    await expect(fetchCatalogCall(options)).resolves.toEqual([]);
     expect(exchange).toHaveBeenCalledOnce();
     expect(fetchImpl).toHaveBeenCalledWith(
       `${webBaseUrl}/api/trpc/${options.row.path}?input=${encodeURIComponent(JSON.stringify(input))}`,
@@ -162,6 +163,11 @@ describe('UTS MCP route authority', () => {
     row('admin.users.list'),
     row('debug.badInputError'),
     row('organizations.seatPurchases'),
+    row('kiloChat.getToken'),
+    row('kiloclaw.getGoogleSetupCommand'),
+    row('organizations.kiloclaw.getGoogleSetupCommand'),
+    row('dolthub.getInstallationCredentials'),
+    { ...row('user.resetAPIKey'), kind: 'mutation' as const },
     { ...row('organizations.futureStaffQuery'), admin: true as const },
   ])('refuses $path even with the invoke consent', async deniedRow => {
     const exchange = vi.fn(async () => 'Bearer delegated');
@@ -182,7 +188,10 @@ describe('UTS MCP route authority', () => {
     const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ result: { data: [] } }));
     const auth = caller(exchange, true);
     const options = {
-      row: row('organizations.usageStats'),
+      row: {
+        ...row('organizations.usageStats'),
+        inputSchema: { properties: { organizationId: { type: 'string' } } },
+      },
       input: { organizationId: organizationId.toUpperCase() },
       webBaseUrl,
       fetchImpl,
@@ -190,6 +199,12 @@ describe('UTS MCP route authority', () => {
     await expect(fetchCatalogCall({ ...options, auth })).rejects.toThrow('cannot call');
     await expect(
       fetchCatalogCall({ ...options, auth: { ...auth, organizationId: otherOrganizationId } })
+    ).rejects.toThrow('cannot call');
+    await expect(
+      fetchCatalogCall({ ...options, auth: { ...auth, organizationId }, input: {} })
+    ).rejects.toThrow('cannot call');
+    await expect(
+      fetchCatalogCall({ ...options, auth: { ...auth, organizationId }, row: row('user.getMe') })
     ).rejects.toThrow('cannot call');
     expect(exchange).not.toHaveBeenCalled();
     expect(fetchImpl).not.toHaveBeenCalled();
@@ -570,6 +585,7 @@ describe('UTS /mcp handler wiring', () => {
               { id: 'user.listDeviceSessions', score: 0.98 },
               { id: 'debug.badInputError', score: 0.97 },
               { id: 'organizations.seatPurchases', score: 0.96 },
+              { id: 'kiloChat.getToken', score: 0.95 },
             ],
           }),
         },
@@ -581,6 +597,7 @@ describe('UTS /mcp handler wiring', () => {
     expect(body).toContain('user.listDeviceSessions');
     expect(body).not.toContain('debug.badInputError');
     expect(body).not.toContain('organizations.seatPurchases');
+    expect(body).not.toContain('kiloChat.getToken');
     expect(exchange).not.toHaveBeenCalled();
   });
 
@@ -589,11 +606,18 @@ describe('UTS /mcp handler wiring', () => {
       path: 'codeReviews.retrigger',
       input: { reviewId: 'ab000000-0000-4000-8000-000000000001' },
       method: 'POST',
+      org: undefined,
     },
-    { path: 'user.listDeviceSessions', input: undefined, method: 'GET' },
-  ])('forwards $path with a personal invoke grant', async ({ path, input, method }) => {
+    {
+      path: 'codeReviews.retrigger',
+      input: { reviewId: 'ab000000-0000-4000-8000-000000000001' },
+      method: 'POST',
+      org: organizationId,
+    },
+    { path: 'user.listDeviceSessions', input: undefined, method: 'GET', org: undefined },
+  ])('forwards $path for tenant $org', async ({ path, input, method, org }) => {
     const exchange = vi.fn(async () => 'Bearer delegated');
-    vi.mocked(readUtsRequest).mockResolvedValue(caller(exchange, true));
+    vi.mocked(readUtsRequest).mockResolvedValue({ ...caller(exchange, true), organizationId: org });
     const web = vi
       .spyOn(globalThis, 'fetch')
       .mockResolvedValue(Response.json({ result: { data: { message: 'Call completed' } } }));
@@ -612,6 +636,7 @@ describe('UTS /mcp handler wiring', () => {
         Accept: 'application/json',
         Authorization: 'Bearer delegated',
         ...(method === 'POST' && { 'Content-Type': 'application/json' }),
+        ...(org !== undefined && { [ORGANIZATION_ID_HEADER]: org }),
       },
       ...(method === 'POST' && { body: JSON.stringify(input) }),
     });

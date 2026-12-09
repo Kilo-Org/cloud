@@ -406,13 +406,21 @@ describe('the broker exchange', () => {
 
   it.each<[string, Record<string, string>, string]>([
     ['the call scope without a target', { scope: KILO_API_MCP_CALL_SCOPE }, 'invalid_request'],
-    ...['admin.users.list', 'debug.badInputError', 'organizations.seatPurchases'].map(
-      (target): [string, Record<string, string>, string] => [
-        target,
-        { scope: KILO_API_MCP_CALL_SCOPE, target },
-        'invalid_target',
-      ]
-    ),
+    ...[
+      'admin.users.list',
+      'debug.badInputError',
+      'organizations.seatPurchases',
+      'activeSessions.createWebTicket',
+      'kiloChat.getToken',
+      'kiloclaw.getGoogleSetupCommand',
+      'organizations.kiloclaw.getGoogleSetupCommand',
+      'dolthub.getInstallationCredentials',
+      'user.resetAPIKey',
+    ].map((target): [string, Record<string, string>, string] => [
+      target,
+      { scope: KILO_API_MCP_CALL_SCOPE, target },
+      'invalid_target',
+    ]),
     [
       'a malformed target',
       { scope: KILO_API_MCP_CALL_SCOPE, target: 'models list' },

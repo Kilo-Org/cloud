@@ -4123,7 +4123,8 @@ test('o11y deploys from its own workflow and STS identity outside the shared mat
   assert.equal(deploy.steps[mint].env.STS_ENVIRONMENT, '${{ inputs.target_environment }}');
   const bundle = deploy.steps.find(step => step.id === 'bundle');
   assert.ok(bundle, 'the o11y job compares the bundle first');
-  assert.match(bundle.run, /--manual \$\{\{ inputs\.manual \}\}/);
+  assert.equal(bundle.env?.DEPLOY_MANUAL, '${{ inputs.manual }}');
+  assert.match(bundle.run, /--manual "\$DEPLOY_MANUAL"/);
   const deployIndex = deploy.steps.findIndex(step =>
     step.uses?.startsWith('cloudflare/wrangler-action@')
   );

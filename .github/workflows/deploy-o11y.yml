@@ -170,6 +170,7 @@ jobs:
           DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
           DEPLOY_WORKER: ${{ env.WORKER }}
+          DEPLOY_MANUAL: ${{ inputs.manual }}
         run: |
           args="$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")" || exit 1
           [ -n "$args" ] || exit 1
@@ -177,7 +178,7 @@ jobs:
             --worker "$DEPLOY_WORKER" \
             --environment "$DEPLOY_ENVIRONMENT" \
             --args "$args" \
-            --manual ${{ inputs.manual }}
+            --manual "$DEPLOY_MANUAL"
 
       # No Secrets Store binding today; the step keeps the matrix contract for one added later.
       - name: Inherit Secrets Store bindings

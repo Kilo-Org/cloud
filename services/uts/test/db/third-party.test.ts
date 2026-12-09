@@ -98,7 +98,14 @@ async function browserSession(accountId: string, minutesAgo = 1): Promise<Buffer
   return hash;
 }
 
-async function client(deviceGrant = false, grantTypes?: string[]): Promise<string> {
+async function client(
+  deviceGrant = false,
+  grantTypes?: Array<
+    | typeof UTS_GRANT_TYPES.authorizationCode
+    | typeof UTS_GRANT_TYPES.refreshToken
+    | typeof UTS_GRANT_TYPES.deviceCode
+  >
+): Promise<string> {
   const clientId = `https://client.example.com/${randomUUID()}/client.json`;
   await thirdParty.saveClient({
     clientId,

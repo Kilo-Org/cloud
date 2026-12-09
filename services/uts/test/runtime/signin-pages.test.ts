@@ -102,6 +102,21 @@ describe('sign-in page policy', () => {
     expect(policy).not.toContain('well-known');
   });
 
+  it('shows the organization the grant binds even without a selected-organization preflight', async () => {
+    const orgId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const html = await confirmAppPage(
+      'Kilo',
+      'com.kilocode.kiloapp:/oauth/callback',
+      [],
+      undefined,
+      undefined,
+      orgId
+    ).text();
+    expect(html).toContain(`Organization: <code>${orgId}</code>`);
+    const personal = await confirmAppPage('Kilo', 'com.kilocode.kiloapp:/oauth/callback').text();
+    expect(personal).not.toContain('Organization:');
+  });
+
   it('lets Cloudflare Turnstile run only on a sign-in page whose email form carries the widget', async () => {
     const response = signInPage(choices({ email: { turnstileSiteKey: '0x4AAAAAAA-test_key' } }));
     const policy = response.headers.get('Content-Security-Policy');

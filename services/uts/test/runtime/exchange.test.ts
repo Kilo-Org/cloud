@@ -302,9 +302,11 @@ describe('the broker exchange', () => {
     expect(body).toMatchObject({
       issued_token_type: UTS_ACCESS_TOKEN_TYPE_URN,
       token_type: 'Bearer',
-      expires_in: 300,
       scope: KILO_API_MCP_READ_SCOPE,
     });
+    // The remaining lifetime at the moment of the answer, never the nominal 300 inflated.
+    expect(body.expires_in).toBeGreaterThan(290);
+    expect(body.expires_in).toBeLessThanOrEqual(300);
     const { payload } = await jwtVerify(body.access_token, createLocalJWKSet(await keySet()), {
       issuer: config.endpoints.issuer,
       audience: 'kilo-api',

@@ -296,6 +296,8 @@ export type SignInChoices = {
    * sign-in. Display context only, validated from the request's one `mode` value.
    */
   mode?: 'signup';
+  /** A warning shown above the sign-in methods, such as a different account already signed in. */
+  notice?: string;
 };
 
 /** The terms line under the sign-in methods, in the wording and with the links of Web's sign-in. */
@@ -534,6 +536,10 @@ export function signInPage(choices: SignInChoices): Response {
     choices.mode === 'signup' ? 'Create your Kilo account' : 'Sign in or create an account';
   const lead =
     choices.mode === 'signup' ? '<p>Choose a method to create your Kilo account.</p>\n' : '';
+  const notice =
+    choices.notice === undefined
+      ? ''
+      : `<p class="notice notice-warning" role="status">${escapeHtml(choices.notice)}</p>\n`;
   // The passkey refusal of an address whose organization requires SSO. The script fills the
   // notice with the verified address the server answered and, where the page has an address form
   // and offers SSO, offers that form's own submit; otherwise it shows the message alone. Hidden
@@ -548,6 +554,7 @@ ${form === null || !choices.sso ? '' : '<button type="button" id="passkey-sso-co
     'sign-in',
     lead +
       ssoNotice +
+      notice +
       [...parts, LEGAL_LINE].join('\n') +
       deviceCodeHandoff(choices.device?.handoff ?? null),
     200,
@@ -1386,10 +1393,23 @@ export type AppListing = {
 export function appsPage(
   apps: readonly AppListing[],
   message: string | null,
-  status = 200
+  status = 200,
+  account?: { accountId: string; primaryEmail: string },
+  actionPath: string = UTS_APPS_PAGE_PATH
 ): Response {
   const notice =
     message === null ? '' : `<p class="notice" role="status">${escapeHtml(message)}</p>\n`;
+  const identity =
+    account === undefined
+      ? ''
+      : `<div class="account">
+<p>Signed in as <strong>${escapeHtml(account.primaryEmail)}</strong></p>
+</div>
+`;
+  const expected =
+    account === undefined
+      ? ''
+      : `<input type="hidden" name="expected_account" value="${escapeHtml(account.accountId)}">\n`;
   const items = apps
     .map((app, index) => {
       const org =
@@ -1399,9 +1419,9 @@ export function appsPage(
 <p><strong>${escapeHtml(app.clientName)}</strong>${org}, allowed ${escapeHtml(app.grantedAt.toISOString())}</p>
 <p><code>${escapeHtml(app.clientId)}</code></p>
 <ul>${lines}</ul>
-<form method="post" action="${UTS_APPS_PAGE_PATH}" id="withdraw-${index}">
+<form method="post" action="${escapeHtml(actionPath)}" id="withdraw-${index}">
 <input type="hidden" name="consent_id" value="${escapeHtml(app.consentId)}">
-<button type="submit">Withdraw access</button>
+${expected}<button type="submit">Withdraw access</button>
 </form>
 </li>`;
     })
@@ -1413,5 +1433,5 @@ export function appsPage(
 <ul class="app-list" role="list">
 ${items}
 </ul>`;
-  return page('Apps with access', 'apps', `${notice}${body}`, status);
+  return page('Apps with access', 'apps', `${notice}${identity}${body}`, status);
 }

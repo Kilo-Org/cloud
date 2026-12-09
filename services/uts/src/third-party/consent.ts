@@ -6,10 +6,15 @@ import { z } from 'zod';
 import type { UtsConfig } from '../env';
 import type { HandoffResult, PendingAuthorization } from '../oauth/authorize';
 import { classifyFailure } from '../oauth/errors';
-import { readForm } from '../oauth/params';
+import { paramsOf, readForm } from '../oauth/params';
 import type { FeedPublish } from '../revocation/publish';
 import { type ScopeRegistry, accountOnlyRefusal, orgScopeRefusal } from '../scopes/policy';
-import { returnPathOf, signInChoices, type SignInMethods } from '../signin/flows';
+import {
+  isValidAccountParam,
+  returnPathOf,
+  signInChoices,
+  type SignInMethods,
+} from '../signin/flows';
 import {
   type AppListing,
   type ConsentView,
@@ -368,40 +373,90 @@ export async function handleAppsPage(request: Request, deps: AppsPageDeps): Prom
   if (request.method !== 'GET' && request.method !== 'POST') {
     return messagePage('Apps with access', 'Use the apps page.', 405, null);
   }
-  const signIn = () => signInPage(signInChoices(deps.methods, request, UTS_APPS_PAGE_PATH));
+  const accountParam = paramsOf(new URL(request.url).searchParams).one('account');
+  if (
+    accountParam.status === 'repeated' ||
+    (accountParam.status === 'present' && !isValidAccountParam(accountParam.value))
+  ) {
+    return messagePage('Apps with access', 'Open this page again.', 400, UTS_APPS_PAGE_PATH);
+  }
+  const expectedQueryAccount = accountParam.status === 'present' ? accountParam.value : null;
+  const appsReturnPath = (account: string | null) =>
+    account === null
+      ? UTS_APPS_PAGE_PATH
+      : `${UTS_APPS_PAGE_PATH}?${new URLSearchParams({ account }).toString()}`;
+  const returnPath = appsReturnPath(expectedQueryAccount);
+  const wrongAccountNotice = (primaryEmail: string) =>
+    `You are signed in as ${primaryEmail}, which is a different account. Sign in to the account you opened settings from to manage its connected apps.`;
+  const signIn = (notice?: string, nextReturnPath = returnPath) => {
+    const choices = signInChoices(deps.methods, request, nextReturnPath);
+    return signInPage(notice === undefined ? choices : { ...choices, notice });
+  };
   const cookie = sessionCookieValue(request);
   if (cookie === null) return signIn();
   let message: string | null = null;
   let status = 200;
+  let expectedAccount: string | null = null;
   try {
     const sessionTokenHash = await sha256(cookie);
     if (request.method === 'POST') {
       if (!isSameOriginPost(request)) {
-        return messagePage('Apps with access', 'Open this page again.', 403, UTS_APPS_PAGE_PATH);
+        return messagePage('Apps with access', 'Open this page again.', 403, returnPath);
       }
       const form = await readForm(request);
       const consentParam = form.status === 'ok' ? form.params.one('consent_id') : null;
       if (consentParam?.status !== 'present' || !UUID.test(consentParam.value)) {
-        return messagePage('Apps with access', 'Open this page again.', 400, UTS_APPS_PAGE_PATH);
+        return messagePage('Apps with access', 'Open this page again.', 400, returnPath);
       }
+      const expectedParam = form.status === 'ok' ? form.params.one('expected_account') : null;
+      if (
+        expectedParam?.status !== 'present' ||
+        !isValidAccountParam(expectedParam.value) ||
+        (expectedQueryAccount !== null && expectedParam.value !== expectedQueryAccount)
+      ) {
+        return messagePage('Apps with access', 'Open this page again.', 400, returnPath);
+      }
+      const expectedAccountId = expectedParam.value;
+      expectedAccount = expectedAccountId;
       const consentId = consentParam.value;
       const withdrawn = await deps.thirdParty(store =>
-        store.withdrawConsent({ environment: deps.config.environment, sessionTokenHash, consentId })
+        store.withdrawConsent({
+          environment: deps.config.environment,
+          sessionTokenHash,
+          consentId,
+          expectedAccountId,
+        })
       );
-      if (withdrawn.outcome === 'no_session') return signIn();
+      if (withdrawn.outcome === 'no_session')
+        return signIn(undefined, appsReturnPath(expectedAccountId));
+      if (withdrawn.outcome === 'wrong_account') {
+        return signIn(
+          wrongAccountNotice(withdrawn.primaryEmail),
+          appsReturnPath(expectedAccountId)
+        );
+      }
       if (withdrawn.outcome === 'not_found') {
         message = 'That app had no access left.';
       } else if ((await deps.publish(withdrawn.feedEntries)) === 'published') {
         message = 'Access withdrawn. The app can no longer act for you.';
       } else {
-        // The withdrawal stands in the identity store; the feed backfill adds the entries.
         message = 'Access withdrawn. It can take a few minutes to stop everywhere.';
         status = 202;
       }
     }
     const listing = await deps.thirdParty(store => store.listConsents(sessionTokenHash));
-    if (listing === null) return signIn();
-    const apps: AppListing[] = listing.map(consent => ({
+    const boundAccount = expectedQueryAccount ?? expectedAccount;
+    if (listing === null) {
+      return signIn(message ?? undefined, appsReturnPath(boundAccount));
+    }
+    if (boundAccount !== null && listing.accountId !== boundAccount) {
+      const mismatch = wrongAccountNotice(listing.primaryEmail);
+      return signIn(
+        message === null ? mismatch : `${message} ${mismatch}`,
+        appsReturnPath(boundAccount)
+      );
+    }
+    const apps: AppListing[] = listing.consents.map(consent => ({
       consentId: consent.consentId,
       clientName: consent.clientName,
       clientId: consent.clientId,
@@ -409,8 +464,14 @@ export async function handleAppsPage(request: Request, deps: AppsPageDeps): Prom
       orgId: consent.orgId,
       grantedAt: consent.grantedAt,
     }));
-    return appsPage(apps, message, status);
+    return appsPage(
+      apps,
+      message,
+      status,
+      { accountId: listing.accountId, primaryEmail: listing.primaryEmail },
+      appsReturnPath(listing.accountId)
+    );
   } catch (error) {
-    return unavailablePage(classifyFailure(error, 'apps_page') === 'retryable', UTS_APPS_PAGE_PATH);
+    return unavailablePage(classifyFailure(error, 'apps_page') === 'retryable', returnPath);
   }
 }

@@ -36,6 +36,7 @@ async function readSession(tx: UtsDb, tokenHash: Uint8Array) {
     .select({
       id: browserSessions.id,
       accountId: browserSessions.accountId,
+      primaryEmail: accounts.primaryEmail,
       authTime: browserSessions.authTime,
     })
     .from(browserSessions)
@@ -223,6 +224,9 @@ export async function withdrawConsent(
 ): Promise<WithdrawConsentResult> {
   const session = await readSession(tx, input.sessionTokenHash);
   if (!session) return { outcome: 'no_session' };
+  if (input.expectedAccountId !== undefined && session.accountId !== input.expectedAccountId) {
+    return { outcome: 'wrong_account', primaryEmail: session.primaryEmail };
+  }
   const [withdrawn] = await tx
     .update(thirdPartyConsents)
     .set({ status: 'revoked', revokedAt: sql`now()` })

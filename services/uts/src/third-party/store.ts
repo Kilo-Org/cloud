@@ -102,11 +102,19 @@ export type WithdrawConsentInput = {
   environment: UtsEnvironment;
   sessionTokenHash: Uint8Array;
   consentId: string;
+  expectedAccountId?: string;
+};
+
+export type AccountConsents = {
+  accountId: string;
+  primaryEmail: string;
+  consents: ConsentListing[];
 };
 
 /** The outcome and the feed entries of the families the statement ended, which the caller publishes. */
 export type WithdrawConsentResult =
   | { outcome: 'withdrawn'; endedFamilies: number; feedEntries: FeedEntry[] }
+  | { outcome: 'wrong_account'; primaryEmail: string }
   | { outcome: 'not_found' }
   | { outcome: 'no_session' };
 
@@ -158,7 +166,7 @@ export type ThirdPartyStore = {
   hasFreshGateStepUp(accountId: string, browserSessionId: string): Promise<boolean>;
   grantConsent(input: GrantConsentInput): Promise<GrantConsentResult>;
   /** The active consents of the account the session cookie names; null without a live session. */
-  listConsents(sessionTokenHash: Uint8Array): Promise<ConsentListing[] | null>;
+  listConsents(sessionTokenHash: Uint8Array): Promise<AccountConsents | null>;
   withdrawConsent(input: WithdrawConsentInput): Promise<WithdrawConsentResult>;
 };
 
@@ -510,6 +518,8 @@ export function identityStoreThirdParty(
           .as('active_consents');
         const rows = await db
           .select({
+            accountId: accounts.id,
+            primaryEmail: accounts.primaryEmail,
             consent: {
               consentId: consents.consentId,
               clientId: consents.clientId,
@@ -538,7 +548,11 @@ export function identityStoreThirdParty(
         for (const { consent } of rows) {
           if (consent) listings.push({ ...consent, grantedAt: new Date(consent.grantedAt) });
         }
-        return listings;
+        return {
+          accountId: rows[0].accountId,
+          primaryEmail: rows[0].primaryEmail,
+          consents: listings,
+        };
       });
     },
 

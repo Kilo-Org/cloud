@@ -1,4 +1,6 @@
 import {
+  SubjectSchema,
+  UTS_APPS_PAGE_PATH,
   UTS_AUTHORIZE_PATH,
   UTS_DEVICE_VERIFICATION_PATH,
   UTS_OAUTH_PROVIDERS,
@@ -146,11 +148,17 @@ export function signInChoices(
 /** Where a sign-in may return: only the issuer's own sign-in destinations. */
 const RETURN_PATHS = new Set([
   UTS_AUTHORIZE_PATH,
+  UTS_APPS_PAGE_PATH,
   UTS_DEVICE_VERIFICATION_PATH,
   UTS_PASSKEYS_PAGE_PATH,
   UTS_SIGNED_IN_PATH,
 ]);
 const MAX_RETURN_LENGTH = 4096;
+
+/** An account id a request may name: matches the canonical UTS subject contract (1..255 chars). */
+export function isValidAccountParam(value: string): boolean {
+  return SubjectSchema.safeParse(value).success;
+}
 
 /**
  * The path a sign-in returns to: a relative path to one of the issuer's sign-in destinations, or
@@ -177,6 +185,12 @@ export function returnPathOf(value: string | null): string {
     const flow = url.searchParams.get('flow');
     return flow !== null && isDeviceFlow(flow)
       ? `${url.pathname}?${new URLSearchParams({ flow }).toString()}`
+      : url.pathname;
+  }
+  if (url.pathname === UTS_APPS_PAGE_PATH) {
+    const accounts = url.searchParams.getAll('account').filter(value => value !== '');
+    return accounts.length === 1 && isValidAccountParam(accounts[0])
+      ? `${url.pathname}?${new URLSearchParams({ account: accounts[0] }).toString()}`
       : url.pathname;
   }
   return url.pathname === UTS_AUTHORIZE_PATH ? `${url.pathname}${url.search}` : url.pathname;

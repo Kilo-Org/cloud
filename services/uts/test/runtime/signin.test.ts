@@ -20,7 +20,7 @@ import { handleDeviceDecision, handleDevicePage } from '../../src/signin/device/
 import { signInHandoff } from '../../src/signin/handoff';
 import { cliOrgSsoReturnTo } from '../../src/signin/cli-org-continuation';
 import { handlePasskeyOptions, handlePasskeyVerify } from '../../src/signin/passkey/ceremonies';
-import { type SignInMethods } from '../../src/signin/flows';
+import { returnPathOf, type SignInMethods } from '../../src/signin/flows';
 import { readSignInConfig } from '../../src/signin/providers/config';
 import type { StartFlowInput } from '../../src/signin/providers/store';
 import type {
@@ -83,6 +83,21 @@ const ssoMethods = (ssoStartAvailable: (domain: string) => Promise<boolean>): Si
   },
   email: { status: 'off' },
   ssoStartAvailable,
+});
+
+describe('returnPathOf for the apps page', () => {
+  it('keeps only a valid account parameter', () => {
+    expect(returnPathOf('/signin/apps?account=account-a&foo=bar&return_to=/evil')).toBe(
+      '/signin/apps?account=account-a'
+    );
+    expect(returnPathOf('/signin/apps?account=account-a&account=account-b')).toBe('/signin/apps');
+    const longSubject = 'a'.repeat(200);
+    expect(returnPathOf(`/signin/apps?account=${longSubject}`)).toBe(
+      `/signin/apps?account=${longSubject}`
+    );
+    expect(returnPathOf(`/signin/apps?account=${'a'.repeat(256)}`)).toBe('/signin/apps');
+    expect(returnPathOf('/signin/apps')).toBe('/signin/apps');
+  });
 });
 
 function pending(

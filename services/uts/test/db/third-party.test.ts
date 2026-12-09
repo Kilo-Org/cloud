@@ -1048,8 +1048,16 @@ describe('consent', () => {
 
   it('lists the account consents for its session only, and nothing without a session', async () => {
     const accountId = await insertAccount(owner);
+    const { rows: emailRows } = await owner.query<{ primary_email: string }>(
+      'SELECT primary_email FROM uts.accounts WHERE id = $1',
+      [accountId]
+    );
     const session = await browserSession(accountId);
-    expect(await thirdParty.listConsents(session)).toEqual([]);
+    expect(await thirdParty.listConsents(session)).toEqual({
+      accountId,
+      primaryEmail: emailRows[0].primary_email,
+      consents: [],
+    });
     const clientId = await client();
     const granted = await thirdParty.grantConsent({
       environment,
@@ -1058,20 +1066,63 @@ describe('consent', () => {
       orgId: null,
       scopes: [SCOPE],
     });
-    expect(await thirdParty.listConsents(session)).toEqual([
-      expect.objectContaining({
-        consentId: granted.outcome === 'granted' ? granted.consentId : null,
-        clientId,
-        clientName: 'Example MCP client',
-        scopes: [SCOPE],
-        orgId: null,
-      }),
-    ]);
+    expect(await thirdParty.listConsents(session)).toEqual({
+      accountId,
+      primaryEmail: emailRows[0].primary_email,
+      consents: [
+        expect.objectContaining({
+          consentId: granted.outcome === 'granted' ? granted.consentId : null,
+          clientId,
+          clientName: 'Example MCP client',
+          scopes: [SCOPE],
+          orgId: null,
+        }),
+      ],
+    });
     expect(await thirdParty.listConsents(sha256(token()))).toBeNull();
     // Another account's session sees none of them.
-    expect(await thirdParty.listConsents(await browserSession(await insertAccount(owner)))).toEqual(
-      []
+    const otherAccountId = await insertAccount(owner);
+    expect(await thirdParty.listConsents(await browserSession(otherAccountId))).toMatchObject({
+      accountId: otherAccountId,
+      consents: [],
+    });
+  });
+
+  it('refuses a withdrawal bound to another account and leaves the consent and its families active', async () => {
+    const accountId = await insertAccount(owner);
+    const { rows: emailRows } = await owner.query<{ primary_email: string }>(
+      'SELECT primary_email FROM uts.accounts WHERE id = $1',
+      [accountId]
     );
+    const session = await browserSession(accountId);
+    const clientId = await client();
+    const granted = await thirdParty.grantConsent({
+      environment,
+      sessionTokenHash: session,
+      clientId,
+      orgId: null,
+      scopes: [SCOPE],
+    });
+    if (granted.outcome !== 'granted') throw new Error('expected a consent');
+    const familyId = await consentFamily(accountId, clientId, granted.consentId);
+    expect(
+      await thirdParty.withdrawConsent({
+        environment,
+        sessionTokenHash: session,
+        consentId: granted.consentId,
+        expectedAccountId: 'another-account',
+      })
+    ).toEqual({ outcome: 'wrong_account', primaryEmail: emailRows[0].primary_email });
+    const consent = await owner.query<{ status: string }>(
+      'SELECT status FROM uts.third_party_consents WHERE id = $1',
+      [granted.consentId]
+    );
+    expect(consent.rows[0].status).toBe('active');
+    const family = await owner.query<{ status: string }>(
+      'SELECT status FROM uts.third_party_grant_families WHERE id = $1',
+      [familyId]
+    );
+    expect(family.rows[0].status).toBe('active');
   });
 });
 

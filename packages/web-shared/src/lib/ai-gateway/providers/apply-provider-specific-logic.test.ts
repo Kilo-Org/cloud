@@ -3,7 +3,10 @@ import {
   createUserVercelAiGatewayProvider,
   VERCEL_AI_GATEWAY,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
-import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
+import {
+  createUserOpenRouterProvider,
+  OPENROUTER,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { applyVercelSettings } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
 import {
   applyPreferredProvider,
@@ -14,7 +17,10 @@ import {
   removeUnsupportedRequestServiceTier,
   withIgnoredProviders,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
-import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
+import type {
+  GatewayRequest,
+  OpenRouterChatCompletionRequest,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import {
   ReasoningDetailsTransform,
   type BYOKResult,
@@ -40,7 +46,9 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
       ? 'vendor/model-2'
       : model === '~vendor/free-latest'
         ? 'vendor/model:free'
-        : model
+        : model === '~meta/muse-ember-latest'
+          ? 'meta/muse-ember-1.1:free'
+          : model
   ),
 }));
 
@@ -1824,6 +1832,215 @@ describe('applyProviderSpecificLogic Anthropic provider ignore', () => {
     });
 
     expect(request.body.provider).toBeUndefined();
+  });
+});
+
+describe('applyProviderSpecificLogic mandatory Muse reasoning', () => {
+  const model = 'meta/muse-ember-1.1:free';
+  const openRouterRoutes = [
+    { name: 'a Kilo OpenRouter key', provider: OPENROUTER, userByok: null },
+    {
+      name: 'a user OpenRouter key',
+      provider: createUserOpenRouterProvider('user-key'),
+      userByok: [{ providerId: 'openrouter', decryptedAPIKey: 'user-key' }] satisfies BYOKResult[],
+    },
+  ];
+
+  async function apply<Request extends GatewayRequest>(
+    request: Request,
+    provider: Provider = OPENROUTER,
+    userByok: BYOKResult[] | null = null,
+    requestedModel = request.body.model ?? model
+  ): Promise<Request['body']> {
+    await applyProviderSpecificLogic({
+      provider,
+      requestedModel,
+      requestToMutate: request,
+      extraHeaders: {},
+      userByok,
+      originalHeaders: EmptyFraudDetectionHeaders,
+      userId: 'user-1',
+      organizationId: null,
+      sessionId: null,
+      taskId: null,
+      isNonTrialEnterprise: false,
+      dataRegion: null,
+    });
+    return request.body;
+  }
+
+  function makeDisabledChatRequest(requestModel = model) {
+    const request = makeRequest(requestModel);
+    request.body.reasoning_effort = 'none';
+    request.body.reasoning = { effort: 'none', enabled: false };
+    return request;
+  }
+
+  function expectNoChatReasoningDisable(body: OpenRouterChatCompletionRequest) {
+    expect(body).not.toHaveProperty('reasoning_effort');
+    expect(body).not.toHaveProperty('reasoning');
+    expect(body).toMatchObject({ model, messages: [{ role: 'user', content: 'hello' }] });
+  }
+
+  it.each(openRouterRoutes)(
+    'drops disabled Chat Completions reasoning on $name',
+    async ({ provider, userByok }) => {
+      expectNoChatReasoningDisable(await apply(makeDisabledChatRequest(), provider, userByok));
+    }
+  );
+
+  it.each([
+    'meta/muse-ember-1.1',
+    'meta/muse-ember',
+    'meta/muse-spark-1.3',
+    'meta/muse-spark-1.3-contributor',
+    'meta/muse-wonder',
+    'meta/muse-glimmer-30b:batch',
+  ])('drops disabled Chat Completions reasoning for %s', async museModel => {
+    const body = await apply(makeDisabledChatRequest(museModel));
+
+    expect(body).not.toHaveProperty('reasoning_effort');
+    expect(body).not.toHaveProperty('reasoning');
+    expect(body.model).toBe(museModel);
+  });
+
+  it('matches the served model id case-insensitively', async () => {
+    const body = await apply(makeDisabledChatRequest('Meta/Muse-Ember-1.1:FREE'));
+
+    expect(body).not.toHaveProperty('reasoning_effort');
+    expect(body).not.toHaveProperty('reasoning');
+    expect(body.model).toBe('Meta/Muse-Ember-1.1:FREE');
+  });
+
+  it('matches the model a latest alias is pinned to', async () => {
+    expectNoChatReasoningDisable(await apply(makeDisabledChatRequest('~meta/muse-ember-latest')));
+  });
+
+  it('keeps valid efforts, visibility settings, history, and other fields', async () => {
+    const request = makeRequest(model);
+    const assistantWithReasoning = {
+      role: 'assistant' as const,
+      content: 'Hi.',
+      reasoning: 'Greet back.',
+    };
+    request.body.messages = [
+      { role: 'user', content: 'hello' },
+      assistantWithReasoning,
+      { role: 'user', content: 'Continue.' },
+    ];
+    request.body.reasoning_effort = 'low';
+    request.body.reasoning = { effort: 'high', exclude: true, enabled: false };
+    request.body.include_reasoning = false;
+    request.body.temperature = 0.2;
+
+    const body = await apply(request);
+
+    expect(body.reasoning).toEqual({ effort: 'high', exclude: true });
+    expect(body).toMatchObject({
+      model,
+      messages: [
+        { role: 'user', content: 'hello' },
+        { role: 'assistant', content: 'Hi.', reasoning: 'Greet back.' },
+        { role: 'user', content: 'Continue.' },
+      ],
+      reasoning_effort: 'low',
+      reasoning: { effort: 'high', exclude: true },
+      include_reasoning: false,
+      temperature: 0.2,
+    });
+  });
+
+  it('keeps a reasoning object that still hides reasoning', async () => {
+    const request = makeRequest(model);
+    request.body.reasoning = { enabled: false, exclude: true };
+
+    expect((await apply(request)).reasoning).toEqual({ exclude: true });
+  });
+
+  it.each(openRouterRoutes)(
+    'drops a disabled Responses effort and keeps the summary on $name',
+    async ({ provider, userByok }) => {
+      const input = [
+        { role: 'user' as const, content: 'hello' },
+        {
+          type: 'reasoning' as const,
+          id: 'rs_1',
+          summary: [{ type: 'summary_text' as const, text: 'Greeted.' }],
+          encrypted_content: 'FAKE_ENCRYPTED_CONTENT',
+        },
+        { role: 'user' as const, content: 'Continue.' },
+      ];
+      const reasoning = { effort: 'none' as const, summary: 'detailed' as const, enabled: false };
+      const request: Extract<GatewayRequest, { kind: 'responses' }> = {
+        kind: 'responses',
+        body: { model, input: structuredClone(input), reasoning, max_output_tokens: 1_000 },
+      };
+
+      const body = await apply(request, provider, userByok);
+
+      expect(body.reasoning).toEqual({ summary: 'detailed' });
+      expect(body).toMatchObject({ model, input, max_output_tokens: 1_000 });
+    }
+  );
+
+  it('keeps a valid Responses effort', async () => {
+    const request: Extract<GatewayRequest, { kind: 'responses' }> = {
+      kind: 'responses',
+      body: { model, input: 'hello', reasoning: { effort: 'minimal' } },
+    };
+
+    const body = await apply(request);
+
+    expect(body).toMatchObject({ reasoning: { effort: 'minimal', summary: 'auto' } });
+  });
+
+  it.each(openRouterRoutes)(
+    'drops disabled Messages thinking on $name',
+    async ({ provider, userByok }) => {
+      const request = makeMessagesRequest(model);
+      request.body.thinking = { type: 'disabled' };
+      request.body.temperature = 0.2;
+
+      const body = await apply(request, provider, userByok);
+
+      expect(body).not.toHaveProperty('thinking');
+      expect(body).toMatchObject({
+        model,
+        max_tokens: 2_048,
+        messages: [{ role: 'user', content: 'hello' }],
+        temperature: 0.2,
+      });
+    }
+  );
+
+  it('keeps enabled Messages thinking and its effort', async () => {
+    const request = makeMessagesRequest(model);
+    request.body.thinking = { type: 'adaptive' };
+    request.body.output_config = { effort: 'high' };
+
+    const body = await apply(request);
+
+    expect(body).toMatchObject({
+      thinking: { type: 'adaptive', display: 'summarized' },
+      output_config: { effort: 'high' },
+    });
+  });
+
+  it.each([
+    { name: 'another model on OpenRouter', provider: OPENROUTER, model: 'openai/gpt-5.6-sol' },
+    { name: 'Muse on Vercel', provider: VERCEL_AI_GATEWAY, model },
+    {
+      name: 'Muse on a direct provider',
+      provider: { ...makeProvider(null), type: 'custom' as const },
+      model,
+    },
+  ])('leaves disabled reasoning unchanged for $name', async ({ provider, model }) => {
+    const body = await apply(makeDisabledChatRequest(model), provider);
+
+    expect(body).toMatchObject({
+      reasoning_effort: 'none',
+      reasoning: { effort: 'none', enabled: false },
+    });
   });
 });
 

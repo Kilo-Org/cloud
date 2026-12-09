@@ -6,6 +6,7 @@ import {
   browserSessions,
   deviceCodes,
   gatePasses,
+  passkeyCredentials,
   stepUps,
   thirdPartyClients,
 } from '../../db/schema';
@@ -83,6 +84,18 @@ function pendingUserCode(hash: Uint8Array) {
   return and(eq(c.userCodeHash, bytes(hash)), eq(c.status, 'pending'), gt(c.expiresAt, now));
 }
 
+/**
+ * The gate step-up a device approval accepts: this session's, completed within 10 minutes and
+ * unexpired. The approval page and the decision read the same predicate, so the page never
+ * offers an approval, or a recovery that is not needed, for a session the decision disagrees with.
+ */
+function freshGateStepUp(accountId: string, browserSessionId: string) {
+  const s = stepUps;
+  return sql`${s.accountId} = ${accountId} and ${s.browserSessionId} = ${browserSessionId}
+    and ${s.purpose} = 'gate' and ${s.completedAt} > now() - interval '10 minutes'
+    and ${s.expiresAt} > now()`;
+}
+
 export async function readDeviceCode(tx: UtsDb, entry: UserCodeEntry): Promise<DeviceCodeRead> {
   const live = await liveBrowserSession(tx, entry.sessionTokenHash);
   if (!live) return { outcome: 'no_session' };
@@ -106,12 +119,25 @@ export async function readDeviceCode(tx: UtsDb, entry: UserCodeEntry): Promise<D
   if (result.outcome !== 'found') return { outcome: result.outcome };
   const { id: deviceCodeId, ...code } = result.row;
   if (code.accountEmail === null) throw new Error('pending device code has no account email');
+  const p = passkeyCredentials;
+  const s = stepUps;
+  const {
+    rows: [context],
+  } = await tx.execute<{ has_passkey: boolean; has_fresh_step_up: boolean }>(sql`
+    select exists (select 1 from ${p} where ${p.accountId} = ${live.accountId} and ${p.rpId} = ${entry.rpId}) as has_passkey,
+      exists (select 1 from ${s} where ${freshGateStepUp(live.accountId, live.id)}) as has_fresh_step_up
+  `);
   const view = {
     ...code,
     deviceCodeId,
     accountEmail: code.accountEmail,
     createdAt: new Date(code.createdAt),
     expiresAt: new Date(code.expiresAt),
+    recent: live.recent,
+    sso: live.ssoConnectionId !== null,
+    hasPasskey: context.has_passkey,
+    hasFreshStepUp: context.has_fresh_step_up,
+    sessionId: live.id,
   };
   return identifyClient(code.clientId).kind === 'third_party'
     ? { ...view, outcome: 'pending_third_party', accountId: live.accountId }
@@ -190,15 +216,7 @@ export async function decideDeviceCode(
   const [step] = await tx
     .select({ time: s.completedAt })
     .from(s)
-    .where(
-      and(
-        eq(s.accountId, accountId),
-        eq(s.browserSessionId, live.id),
-        eq(s.purpose, 'gate'),
-        gt(s.completedAt, sql`now() - interval '10 minutes'`),
-        gt(s.expiresAt, now)
-      )
-    )
+    .where(freshGateStepUp(accountId, live.id))
     .orderBy(desc(s.completedAt))
     .limit(1);
   const checks = [];

@@ -12,8 +12,8 @@ The Cloud Agent Worker controls admission and lifecycle.
 
 The image has cloud-init off. At boot, `kilo-role` chooses the VM's role. A sandbox has IMDS
 off, so the token request fails with 403 at once. The proxy reads its settings from its user data,
-a `#kilo-proxy-env v1` file. Any other answer fails the boot, so a proxy never starts as a sandbox.
-
+a `#kilo-proxy-env v1` or `#kilo-proxy-env v2` file. Any other answer fails the boot, so a proxy
+never starts as a sandbox.
 The sandbox subnet has no route to the internet, no AWS DNS, and no instance identity.
 DHCP points DNS at the stack proxy (`10.84.0.10`). All sandbox egress, Git included, goes
 through that proxy and leaves from the stack's Elastic IP. Customers can allowlist that address.
@@ -61,36 +61,94 @@ for 60 seconds.
 
 1. Bake the base image: `deploy/aws/ec2-image/bake.sh base <debian-13-amd64-ami>`.
 2. Build the release bundle:
-   `node deploy/aws/ec2-image/build-bundle.mjs --out <file> --runtime <dir> --release <sha256>`.
+   `node deploy/aws/ec2-image/build-bundle.mjs --out <file> --runtime <dir> --release <sha256> --release-keys <file>`.
    Give `--release` once for each `RUNTIME_RELEASE_DESCRIPTOR*` value of the Worker. `<dir>` holds
    those releases with the runtime bucket layout (`runtime-artifacts/v1/releases/` and
    `runtime-artifacts/v1/objects/`). The image keeps their archives, so a VM skips the download
-   while the Worker's release matches.
+   while the Worker's release matches. `--release-keys` installs the Ed25519 trust store at
+   `/opt/kilo/proxy/release-keys.json`; without it the image has an empty store and
+   `kilo-proxy-updater.timer` rejects every signed release. Use the same key set that signs the
+   manifests with `deploy/aws/ec2-image/sign-proxy-release.mjs`.
 3. Bake the release image: `deploy/aws/ec2-image/bake.sh release <base-ami> <bundle>`.
    The builder powers off only after every step and check passed.
 4. Share the approved AMI and its encrypted root snapshot with the authorized customer accounts.
 5. Publish `deploy/aws/template.ec2.json` in the release bucket, and set the EC2 release manifest
    and AMI allowlist. CloudFormation reads the template with the customer's console session, so
    allow public `s3:GetObject` on the template prefix only. Keep all other release objects private.
+   The proxy artifact objects that the manifest URL points to are the exception: the updater
+   downloads them without AWS credentials, so they must also be publicly readable.
    Setup reads the template without credentials and checks its SHA-256 before it offers the link.
 6. Enable the owner in `BYOC_AWS_IDS`. In Cloud Agent Compute settings, launch and verify the
    customer CloudFormation stack.
+Set `AWS_EC2_BYOC_RELEASE` to JSON with `format`, `templateVersion`, `template`, `imageId`,
+`proxyImageId`, and `customerAccounts`. The `template` field contains `bucket`, `key`, and
+`sha256`. `proxyImageId` is required when `templateVersion` is 2; the legacy Template v1 manifest
+has no proxy fields. Populate `Mappings.KiloRelease` in `deploy/aws/template.ec2.json` with the
+published `HostAmiId` and `ProxyAmiId` before uploading the template, and add the `HostAmiId` to
+`AWS_EC2_HOST_AMI_IDS`. The controller resolves live `HostAmiId` and numbered
+`LaunchTemplateVersion` from settled `DescribeStacks` outputs on every launch.
 
-Set `AWS_EC2_BYOC_RELEASE` to JSON with `format`, `templateVersion`, `template`, `imageId`, and
-`customerAccounts`. The `template` field contains `bucket`, `key`, and `sha256`. Add the same AMI
-ID to `AWS_EC2_HOST_AMI_IDS`. The controller verifies the stack outputs and the immutable
-launch-template version before launch.
+The stack creates its Elastic IP with `DeletionPolicy: RetainExceptOnCreate` and
+`UpdateReplacePolicy: Retain`, so a newly allocated Elastic IP is deleted if initial stack creation
+rolls back while surviving normal stack deletion and update replacement. To keep an address that is
+already allowlisted, set the `EgressAllocationId` parameter on the CloudFormation review page to an
+existing `eipalloc-` ID. Apply `deploy/aws/stack-policy.ec2.json` to guard `EgressAddress`, VPC
+subnets, `ProxyAddressReservation`, `StackKey`, and `Artifacts` from accidental replacement or
+deletion during updates.
 
-The stack creates its Elastic IP. To keep an address that is already allowlisted, set the
-`EgressAllocationId` parameter on the CloudFormation review page to an existing `eipalloc-` ID.
+## Stack and proxy updates
+
+- **Routine proxy code updates (~2s, zero VM reboot, zero EIP touch):** Update SSM parameter
+  `/kilo/<installation>/proxy-release` (or the stack `ProxyRelease` parameter) with a JSON manifest
+  signed via `deploy/aws/ec2-image/sign-proxy-release.mjs` using an Ed25519 key whose public key is
+  baked into `/opt/kilo/proxy/release-keys.json`. `kilo-proxy-updater.timer` verifies the signature,
+  SHA-256, and `node --check`, atomically swaps `/var/lib/kilo-proxy/current`, restarts only
+  `kilo-proxy.service`, and rolls back automatically on readiness failure.
+- **OS / AMI / instance-type / IAM stack updates on v2 stacks (single Change Set with automatic rollback):**
+  Template v2 uses Option B (`ProxyAddressReservation` for `10.84.0.10/32`, `CreationPolicy` on
+  `ProxyInstance`, decoupled `ProxyAmiId`, and active 2s IMDS ownership fencing + 15s reclaim timer).
+  On v2 stacks, `10.84.0.10` is a secondary private IP on the proxy ENI, so a single CloudFormation
+  Change Set from Compute settings ("Update stack") using `UsePreviousValue=true` on preserved
+  parameters can replace `ProxyInstance` while keeping `EgressAddress` untouched and rolling back
+  automatically on failure. Existing retained workspaces resume cleanly on their creation-time AMI
+  while new sandboxes launch on the updated `HostAmiId`.
+- **Upgrading a legacy v1 stack to v2 is not available yet:** In v1, `ProxyInterface` owns
+  `10.84.0.10` as its **primary** private IP attached to the old `ProxyInstance` at device 0. EC2
+  `AssignPrivateIpAddresses` can only reassign secondary IPs, while CloudFormation
+  create-before-delete waits for the replacement v2 `ProxyInstance` to signal before deleting the
+  old instance and ENI. A single Change Set therefore cannot move a live v1 stack to v2. Compute
+  settings gates v1→v2 updates and shows no Change Set action. Kilo has not shipped the staged
+  migration that releases the v1 proxy network interface while keeping the retained Elastic IP, so
+  **live v1 stacks must stay as they are**. Do not release or change the v1 proxy interface.
+- **No Change Set for a live v1 stack:** In-place updates need Template v2 on both the live stack
+  and the published release. Compute settings offers no Change Set action for a v1 stack, also
+  when its host AMI differs from a v1 release, so its proxy interface and fixed egress address stay
+  untouched.
+- **Clean disconnect:** Use "Disconnect AWS compute" in Compute settings to revoke the proxy
+  Durable Object link and remove the Kilo connection record while leaving the AWS stack and
+  retained Elastic IP intact. A disconnect is final for that installation: a connection check that
+  finishes later cannot restore the proxy link. Start a new setup to connect the stack again.
+- **Rollout order:** Deploy the Worker and the Web code with this change first, and keep the
+  legacy Template v1 release manifest until both are live. Then switch `AWS_EC2_BYOC_RELEASE` to
+  Template v2. The manifest is the activation switch: `prepare` returns its `templateVersion`, and
+  an older Web build rejects a Template v2 setup intent. A Template v1 draft reports exactly the v1
+  connection fields, so an older Web build can finish a v1 setup against a newer Worker.
+- **Rollback floor:** Once disconnect is enabled, never roll the Worker back below the first
+  release that honors disconnect markers (this change), for v1 and v2 connections. An older
+  Worker's `grant()` calls `configure()` from the allocation, so a rollback would let a
+  disconnected proxy reclaim authority. Rolling back below Template v2 support also leaves
+  existing Template v2 connections unreadable.
 
 ## Limitations
 
-- The proxy code is in the AMI. A proxy update needs a new image and a new stack, because the
-  proxy's fixed network interface blocks a replacement. A stack-owned Elastic IP then changes,
-  so set `EgressAllocationId` to keep the address. A `KiloOrigin` change also needs a new stack.
-- A root disk size change also needs a new stack. The controller accepts only a launch template
-  with the exact size, and an image cannot launch on a disk smaller than its snapshot.
+- A Template v1 stack cannot be updated to Template v2 yet. The staged migration has not shipped,
+  so live v1 stacks must stay unchanged.
+- The update panel detects a new template version, a changed host or proxy AMI, and a missing
+  size-tier output. It cannot see a template change that keeps the same template version and AMIs,
+  for example an IAM-only change: publish it in the CloudFormation console, or ship it as a new
+  template version when the code supports one.
+- A root disk size change still requires updating the stack and controller check together, because
+  the controller verifies the launch template's exact 32 GiB root volume size.
 - A new host AMI invalidates the environment images of the old one.
 - A runtime release that is not in the image is downloaded on the first start of each VM.
 - EC2 environment builds refuse network secrets.

@@ -7,6 +7,7 @@ import {
   awsEc2ImageIdSchema,
   awsEc2InstanceIdSchema,
   awsEc2VolumeIdSchema,
+  sameAwsEc2StackIdentity,
   type AwsEc2ByocConfiguration,
   type AwsEc2InstanceType,
 } from '@kilocode/worker-utils/aws-ec2';
@@ -488,7 +489,7 @@ export function createAwsEc2Lifecycle(deps: {
           return awsEc2Ref(current);
         if (current && current.phase !== 'retained') throw new ProviderCreationError('stopping');
         const config = configuration ?? (await deps.configuration());
-        if (current && JSON.stringify(config) !== JSON.stringify(current.config))
+        if (current && !sameAwsEc2StackIdentity(config, current.config))
           throw new ProviderCreationError('invalid_configuration');
         const allocation = { id: z.uuid().parse(allocationId), startedAt: now() };
         const workspace = current

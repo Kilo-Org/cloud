@@ -58,6 +58,12 @@ export type SignInMethods = {
   store: ProviderSignInAccess;
   email: EmailSignIn;
   resolve?: SignInResolver;
+  /**
+   * Whether an address's domain can start a domain SSO sign-in now (one live connection). Read
+   * only where a page actually offers that recovery, never on an ordinary sign-in, and the route
+   * answers without opening a database connection.
+   */
+  ssoStartAvailable?: (domain: string) => Promise<boolean>;
   /** The Web create a new account's card calls; absent where the Web API is unreachable. */
   create?: SignInCreator;
   /** The create card's Turnstile check; absent where the mail settings are off. */
@@ -415,19 +421,28 @@ export function lazyImportRefusal(
 }
 
 /** The page of a refused sign-in, with a way back to where the sign-in started. */
-export function refusalPage(refusal: SignInRefusal, returnTo: string | null): Response {
+export function refusalPage(
+  refusal: SignInRefusal,
+  returnTo: string | null,
+  deviceRecoveryApprovalSession: string | null = null
+): Response {
   const { status, message } = REFUSALS[refusal];
-  return messagePage('Sign in to Kilo', message, status, returnTo);
+  return messagePage('Sign in to Kilo', message, status, returnTo, deviceRecoveryApprovalSession);
 }
 
 /** Too many anonymous sign-in starts from one network: 429 with `Retry-After`, and a way back. */
-export function rateLimitedPage(retryAfter: number, returnTo: string | null): Response {
+export function rateLimitedPage(
+  retryAfter: number,
+  returnTo: string | null,
+  deviceRecoveryApprovalSession: string | null = null
+): Response {
   // The window is an hour, not the minute the page used to promise: copy that fits both.
   const response = messagePage(
     'Sign in to Kilo',
     'Too many sign-in attempts from your network. Please wait and try again later.',
     429,
-    returnTo
+    returnTo,
+    deviceRecoveryApprovalSession
   );
   response.headers.set('Retry-After', String(retryAfter));
   return response;
@@ -522,23 +537,35 @@ export async function beginFlow(
      * that navigates on (`continuePage`), so no form-submission redirect chain reaches the provider.
      */
     answer: 'redirect' | 'page';
+    /**
+     * The device approval's binding, when the start came from its SSO form and the binding matches
+     * the request's session: every answer then also offers the session-bound sign-in.
+     */
+    deviceRecoveryApprovalSession?: string | null;
   },
   /** Null when the stored flow cannot reach the provider, a failure no retry fixes. */
   providerUrl: (values: FlowValues, workosConnectionId: string | null) => URL | null
 ): Promise<Response> {
   let intent: FlowIntent = { kind: 'sign_in' };
+  const deviceRecovery = params.deviceRecoveryApprovalSession ?? null;
   if (params.intent === 'link') {
     const sessionValue = sessionCookieValue(request);
     const gatePass = z.uuid().safeParse(params.gatePass);
-    if (sessionValue === null) return refusalPage('no_session', params.returnTo);
-    if (!gatePass.success) return refusalPage('gate_required', params.returnTo);
+    if (sessionValue === null) return refusalPage('no_session', params.returnTo, deviceRecovery);
+    if (!gatePass.success) return refusalPage('gate_required', params.returnTo, deviceRecovery);
     intent = {
       kind: 'link',
       sessionTokenHash: await sha256(sessionValue),
       gatePassId: gatePass.data,
     };
   } else if (params.intent !== null && params.intent !== 'sign_in') {
-    return messagePage('Sign in to Kilo', 'Unknown sign-in request.', 400, params.returnTo);
+    return messagePage(
+      'Sign in to Kilo',
+      'Unknown sign-in request.',
+      400,
+      params.returnTo,
+      deviceRecovery
+    );
   }
   const start = await startStoredFlow(request, methods, provider, {
     returnTo: params.returnTo,
@@ -549,9 +576,9 @@ export async function beginFlow(
   });
   switch (start.kind) {
     case 'rate_limited':
-      return rateLimitedPage(start.retryAfter, params.returnTo);
+      return rateLimitedPage(start.retryAfter, params.returnTo, deviceRecovery);
     case 'failed':
-      return unavailablePage(start.retryable, params.returnTo);
+      return unavailablePage(start.retryable, params.returnTo, deviceRecovery);
     case 'refused':
       await logSignInOutcome(
         request,
@@ -560,10 +587,10 @@ export async function beginFlow(
         start.outcome,
         methods.clientGeoHashKey
       );
-      return refusalPage(start.outcome, params.returnTo);
+      return refusalPage(start.outcome, params.returnTo, deviceRecovery);
     case 'changed':
       // Only a confirmed IdP card start carries the authority snapshot this reports on.
-      return refusalPage('no_sso_connection', params.returnTo);
+      return refusalPage('no_sso_connection', params.returnTo, deviceRecovery);
     case 'started': {
       const secrets = await flowSecrets(start.flow.binder);
       const url = providerUrl(
@@ -572,7 +599,13 @@ export async function beginFlow(
       );
       if (url === null) {
         console.error(JSON.stringify({ event: 'uts.signin.start_failed', provider }));
-        return messagePage('Sign in to Kilo', 'The sign-in could not be started.', 500, null);
+        return messagePage(
+          'Sign in to Kilo',
+          'The sign-in could not be started.',
+          500,
+          null,
+          deviceRecovery
+        );
       }
       const cookie = flowCookie(flowCookieName(start.flow.stateHash), start.flow.binder);
       if (params.answer === 'redirect') return redirectWithCookies(url.toString(), [cookie]);

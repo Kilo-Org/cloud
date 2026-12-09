@@ -33,6 +33,12 @@ import type {
   UtsAuthMethodProof,
 } from '@kilocode/web-shared/lib/uts-bff/auth-method-proof';
 import { scrubUtsAccountImport } from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
+import { loadWebAccountMirror } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
+import { deliverSnapshot } from '@/lib/auth/uts-signin-settle';
+import {
+  SIGN_IN_METHOD_CHANGE_REFUSAL_CODES,
+  SIGN_IN_METHOD_CHANGE_REFUSAL_MESSAGES,
+} from '@/lib/auth/sign-in-method-change-codes';
 import { removeUserClaudeBillingGrants } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 import { clearOpenAiChatGptConnection } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
 import { deleteUserClaudeProfiles } from '@/lib/claude-billing/delete';
@@ -157,6 +163,7 @@ import {
   provider_oauth_attempts,
   pending_auth_links,
   uts_auth_import_handoffs,
+  uts_account_import_outbox,
   model_eval_ingestions,
   stripe_dispute_actions,
   stripe_dispute_cases,
@@ -3067,6 +3074,40 @@ async function tryVerifyDiscordGuildMembership(
   }
 }
 
+/**
+ * Copy mode: UTS must hold Web's pending mirror changes before a `credential-removal` reaches it.
+ * A method added only in Web, followed by the removal of the old method, leaves UTS with no
+ * sign-in method and quarantines the account. A snapshot UTS cannot import is not a reason to hold
+ * the unlink back: the drain refuses that snapshot for the same reason, so waiting would never let
+ * the unlink succeed. Those accounts keep the pre-copy behaviour.
+ */
+async function deliverPendingAccountCopy(kiloUserId: string): Promise<OptionalError<TRPCError>> {
+  if (!webAccountCopyEnabled()) return successResult();
+  const pending = await db.query.uts_account_import_outbox.findFirst({
+    where: and(
+      eq(uts_account_import_outbox.user_id, kiloUserId),
+      eq(uts_account_import_outbox.status, 'pending')
+    ),
+    columns: { subject_key: true },
+  });
+  if (!pending) return successResult();
+  const retry = () =>
+    trpcFailure({
+      code: 'SERVICE_UNAVAILABLE',
+      message: SIGN_IN_METHOD_CHANGE_REFUSAL_MESSAGES.copyPending,
+      cause: new UpstreamApiError(SIGN_IN_METHOD_CHANGE_REFUSAL_CODES.copyPending),
+    });
+  const source = await loadWebAccountMirror(kiloUserId);
+  if (source.outcome === 'temporarily_unavailable' || source.outcome === 'budget_exhausted')
+    return retry();
+  // An undelivered session end defers the copy; the drain publishes once that effect settles.
+  if (source.outcome === 'unsupported_snapshot' && source.reason === 'authority_effect_pending')
+    return retry();
+  if (source.outcome !== 'snapshot') return successResult();
+  const delivered = await deliverSnapshot(kiloUserId, source.snapshot);
+  return delivered.outcome === 'retry' ? retry() : successResult();
+}
+
 /** Whether the provider can be unlinked: it is linked and is not the last method. */
 export async function checkAuthProviderUnlink(
   kiloUserId: string,
@@ -3102,6 +3143,14 @@ export async function unlinkAuthProviderFromUser(
 ): Promise<Result<{ removedLinkCreatedAt: string[] }, TRPCError>> {
   const unlinkable = await checkAuthProviderUnlink(kiloUserId, provider);
   if (!unlinkable.success) return unlinkable;
+
+  // A held account settles its removal through the authority hold, which already validates the
+  // mutation against UTS. Every other removal waits for the pending mirror first.
+  const held = await requiresWebAuthorityHold(kiloUserId);
+  if (!held) {
+    const delivered = await deliverPendingAccountCopy(kiloUserId);
+    if (!delivered.success) return delivered;
+  }
 
   const removalEffects = (rows: { provider_account_id: string }[]) =>
     rows
@@ -3148,7 +3197,7 @@ export async function unlinkAuthProviderFromUser(
     }
     return removed;
   }
-  const removed = (await requiresWebAuthorityHold(kiloUserId))
+  const removed = held
     ? ((await runHeldWebAuthorityMutation({
         subject: kiloUserId,
         async plan(tx) {

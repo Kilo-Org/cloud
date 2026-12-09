@@ -13,6 +13,7 @@ import {
   SIGN_IN_METHOD_CODE_INVALID_ERROR,
   SIGN_IN_METHOD_CODE_LOCKED_ERROR,
   SIGN_IN_METHOD_CODE_SEND_FAILED_ERROR,
+  SIGN_IN_METHOD_COPY_PENDING_ERROR,
   SIGN_IN_METHOD_REAUTH_REQUIRED_ERROR,
   SIGN_IN_METHOD_SSO_REQUIRED_ERROR,
 } from '@/lib/auth/sign-in-method-change-codes';
@@ -38,6 +39,8 @@ function signInMethodChangeErrorTitle(error: string): string | null {
       return 'Code Already Sent';
     case SIGN_IN_METHOD_CODE_SEND_FAILED_ERROR:
       return 'Code Not Sent';
+    case SIGN_IN_METHOD_COPY_PENDING_ERROR:
+      return 'Sign-in Methods Not Saved Yet';
     default:
       return null;
   }

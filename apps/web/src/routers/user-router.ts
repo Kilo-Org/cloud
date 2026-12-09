@@ -845,6 +845,7 @@ const SIGN_IN_METHOD_CHANGE_REFUSAL_STATUS: Record<SignInMethodChangeRefusal, TR
   codeLocked: 'TOO_MANY_REQUESTS',
   codeCooldown: 'TOO_MANY_REQUESTS',
   codeSendFailed: 'INTERNAL_SERVER_ERROR',
+  copyPending: 'SERVICE_UNAVAILABLE',
 };
 
 // A new provider row is an authority change Web must hold. Refuse it before a

@@ -244,9 +244,14 @@ import type * as BouncerClient from '@kilocode/web-shared/lib/bouncer/client';
 import type * as EmailModule from '@kilocode/web-shared/lib/email';
 
 const mockUtsEmailExists = jest.fn<Promise<boolean | null>, [string]>();
+/** The mirror delivery the account operator would send; a test that steers the copy overrides it. */
+const mockDeliverAccountImport = jest.fn<Promise<{ result: { outcome: string } }>, [unknown]>();
 jest.mock('@kilocode/web-shared/lib/uts-bff/account-operator', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/account-operator'),
-  webMirrorAccountOperator: () => ({ emailExists: mockUtsEmailExists }),
+  webMirrorAccountOperator: () => ({
+    emailExists: mockUtsEmailExists,
+    deliverAccountImport: mockDeliverAccountImport,
+  }),
 }));
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
@@ -360,6 +365,7 @@ const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
 
 beforeEach(() => {
   process.env.INTERNAL_API_SECRET = 'test-internal-secret';
+  mockDeliverAccountImport.mockReset().mockResolvedValue({ result: { outcome: 'imported' } });
   // Both apps install the Bouncer auth in `instrumentation.ts`; tests do the same, so a signup
   // call carries its route's token instead of failing locally with `sts_token_unavailable`.
   globalThis.__kilocodeBouncerAuth = {
@@ -9952,6 +9958,140 @@ describe('User', () => {
           )
         );
       expect(rows).toHaveLength(1);
+    });
+  });
+
+  describe('unlinkAuthProviderFromUser pending account copy', () => {
+    // A Gmail primary is authoritative for Google, so the account builds a mirror snapshot
+    // instead of refusing it as `unverified_primary_email`.
+    async function seedCopyUser() {
+      const user = await insertTestUserAndGoogleAuth({
+        google_user_email: `copy-unlink-${randomUUID()}@gmail.com`,
+      });
+      await expect(
+        linkAuthProviderToUser({
+          kilo_user_id: user.id,
+          provider: 'github',
+          provider_account_id: `github-${user.id}`,
+          email: user.google_user_email,
+          avatar_url: '',
+          display_name: null,
+          hosted_domain: null,
+        })
+      ).resolves.toMatchObject({ success: true });
+      return user;
+    }
+
+    async function providersOf(userId: string) {
+      return (await getUserAuthProviders(userId)).map(row => row.provider).sort();
+    }
+
+    test('delivers the pending mirror before removing the provider row', async () => {
+      const env = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        UTS_WEB_ACCOUNT_COPY: 'on',
+      });
+      const user = await seedCopyUser();
+      try {
+        let providersAtDelivery: string[] = [];
+        mockDeliverAccountImport.mockImplementation(async () => {
+          providersAtDelivery = await providersOf(user.id);
+          return { result: { outcome: 'imported' } };
+        });
+
+        await expect(unlinkAuthProviderFromUser(user.id, 'github')).resolves.toMatchObject({
+          success: true,
+        });
+
+        // The replacement method reached UTS before the removal was enqueued.
+        expect(providersAtDelivery).toEqual(['github', 'google']);
+        expect(mockDeliverAccountImport).toHaveBeenCalledWith(
+          expect.objectContaining({
+            app_user_id: user.id,
+            verified_identities: expect.arrayContaining([
+              expect.objectContaining({ provider: 'github' }),
+              expect.objectContaining({ provider: 'google' }),
+            ]),
+          })
+        );
+        expect(await providersOf(user.id)).toEqual(['google']);
+        expect(
+          await db.query.uts_web_authority_outbox.findFirst({
+            where: and(
+              eq(uts_web_authority_outbox.subject, user.id),
+              eq(uts_web_authority_outbox.kind, 'credential-removal')
+            ),
+          })
+        ).toMatchObject({
+          body: {
+            credential: {
+              kind: 'identity',
+              provider: 'github',
+              provider_subject: `github-${user.id}`,
+            },
+          },
+        });
+      } finally {
+        env.restore();
+        await clearUtsCopyFixtures([user.id]);
+      }
+    });
+
+    test('keeps the provider row and enqueues no removal when the mirror delivery retries', async () => {
+      const env = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        UTS_WEB_ACCOUNT_COPY: 'on',
+      });
+      const user = await seedCopyUser();
+      try {
+        mockDeliverAccountImport.mockResolvedValue({ result: { outcome: 'unavailable' } });
+
+        const result = await unlinkAuthProviderFromUser(user.id, 'github');
+
+        expect(result).toMatchObject({
+          success: false,
+          error: {
+            code: 'SERVICE_UNAVAILABLE',
+            cause: { upstreamCode: 'sign_in_method_copy_pending' },
+          },
+        });
+        expect(await providersOf(user.id)).toEqual(['github', 'google']);
+        expect(
+          await db.query.uts_web_authority_outbox.findFirst({
+            where: and(
+              eq(uts_web_authority_outbox.subject, user.id),
+              eq(uts_web_authority_outbox.kind, 'credential-removal')
+            ),
+          })
+        ).toBeUndefined();
+      } finally {
+        env.restore();
+        await clearUtsCopyFixtures([user.id]);
+      }
+    });
+
+    test('unlinks without a delivery once the pending import completed', async () => {
+      const env = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        UTS_WEB_ACCOUNT_COPY: 'on',
+      });
+      const user = await seedCopyUser();
+      try {
+        await db
+          .update(uts_account_import_outbox)
+          .set({ status: 'completed' })
+          .where(eq(uts_account_import_outbox.user_id, user.id));
+
+        await expect(unlinkAuthProviderFromUser(user.id, 'github')).resolves.toMatchObject({
+          success: true,
+        });
+
+        expect(mockDeliverAccountImport).not.toHaveBeenCalled();
+        expect(await providersOf(user.id)).toEqual(['google']);
+      } finally {
+        env.restore();
+        await clearUtsCopyFixtures([user.id]);
+      }
     });
   });
 

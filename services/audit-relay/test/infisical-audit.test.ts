@@ -74,7 +74,7 @@ function rangeStub(fixture: { createdAt: string }[]) {
   const impl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.hostname === 'axiom.test') {
-      const body = JSON.parse(String(init?.body ?? '[]')) as unknown[];
+      const body = JSON.parse(typeof init?.body === 'string' ? init.body : '[]') as unknown[];
       return Response.json({ ingested: body.length, failed: 0 });
     }
     const start = Date.parse(url.searchParams.get('startDate') ?? '');
@@ -97,7 +97,7 @@ function sink(logs: unknown[], options: { axiomFails?: boolean } = {}) {
     requests.push(url);
     if (url.startsWith(AXIOM_URL)) {
       if (options.axiomFails) return new Response('down', { status: 503 });
-      const body = JSON.parse(String(init?.body ?? '[]')) as unknown[];
+      const body = JSON.parse(typeof init?.body === 'string' ? init.body : '[]') as unknown[];
       return Response.json({ ingested: body.length, failed: 0 });
     }
     if (!url.startsWith(INFISICAL_URL)) return new Response('unexpected', { status: 500 });
@@ -335,7 +335,7 @@ describe('runInfisicalAuditExport', () => {
     const impl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = new URL(input instanceof Request ? input.url : String(input));
       if (url.hostname === 'axiom.test') {
-        const body = JSON.parse(String(init?.body ?? '[]')) as unknown[];
+        const body = JSON.parse(typeof init?.body === 'string' ? init.body : '[]') as unknown[];
         return Response.json({ ingested: body.length, failed: 0 });
       }
       const start = Date.parse(url.searchParams.get('startDate') ?? '');
@@ -400,7 +400,9 @@ describe('runInfisicalAuditExport', () => {
       hourly.find(key => key.includes('/2026-12-08T13-')) ?? ''
     );
     if (object === null) throw new Error('missing dense-minute archive');
-    const text = await new Response(object.body.pipeThrough(new DecompressionStream('gzip'))).text();
+    const text = await new Response(
+      object.body.pipeThrough(new DecompressionStream('gzip'))
+    ).text();
     expect(text.trim().split('\n')).toHaveLength(1500);
     const cursor = await getRegistryDOStub(env).readInfisicalAuditCursor();
     expect(cursor.hourlyGaps).toEqual([]);
@@ -418,7 +420,7 @@ describe('runInfisicalAuditExport', () => {
     const impl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = new URL(input instanceof Request ? input.url : String(input));
       if (url.hostname === 'axiom.test') {
-        const body = JSON.parse(String(init?.body ?? '[]')) as unknown[];
+        const body = JSON.parse(typeof init?.body === 'string' ? init.body : '[]') as unknown[];
         return Response.json({ ingested: body.length, failed: 0 });
       }
       const start = Date.parse(url.searchParams.get('startDate') ?? '');
@@ -457,7 +459,9 @@ describe('runInfisicalAuditExport', () => {
       hourly.find(key => key.includes('/2026-12-09T13-')) ?? ''
     );
     if (object === null) throw new Error('missing dense-hour archive');
-    const text = await new Response(object.body.pipeThrough(new DecompressionStream('gzip'))).text();
+    const text = await new Response(
+      object.body.pipeThrough(new DecompressionStream('gzip'))
+    ).text();
     expect(text.trim().split('\n')).toHaveLength(TOTAL);
   }, 120_000);
 
@@ -807,7 +811,8 @@ describe('runInfisicalAuditExport', () => {
     const impl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = input instanceof Request ? input.url : String(input);
       requests.push(url);
-      if (url.startsWith(AXIOM_URL)) axiomBodies.push(String(init?.body ?? ''));
+      if (url.startsWith(AXIOM_URL))
+        axiomBodies.push(typeof init?.body === 'string' ? init.body : '');
       return base(input, init);
     };
     const result = await runInfisicalAuditExport(

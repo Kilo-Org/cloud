@@ -1,9 +1,17 @@
 import { createHash } from 'node:crypto';
-import type { AutoModelPreviewResult } from '@kilocode/auto-routing-contracts';
-import { buildIllustrativeAutoModelPreview, type StubPreviewInput } from './stub';
+import type {
+  AutoModelPreviewProfile,
+  AutoModelPreviewResult,
+} from '@kilocode/auto-routing-contracts';
+import { normalizeGatewayPreviewPrompt } from './gateway-client';
 
 export const DEFAULT_AUTO_MODEL_PREVIEW_CACHE_TTL_MS = 5 * 60 * 1000;
 export const DEFAULT_AUTO_MODEL_PREVIEW_CACHE_MAX_ENTRIES = 100;
+
+export interface AutoModelPreviewCacheInput {
+  readonly prompt: string;
+  readonly profile: AutoModelPreviewProfile;
+}
 
 interface CacheEntry {
   readonly value: AutoModelPreviewResult;
@@ -14,31 +22,19 @@ export interface AutoModelPreviewCacheOptions {
   readonly maxEntries?: number;
   readonly ttlMs?: number;
   readonly now?: () => number;
-  readonly compute?: (
-    input: StubPreviewInput
-  ) => AutoModelPreviewResult | Promise<AutoModelPreviewResult>;
 }
 
 function hashScope(rawScope: string): string {
   return rawScope ? createHash('sha256').update(rawScope).digest('hex') : '';
 }
 
-function buildCacheKey(scopeHash: string, payload: StubPreviewInput): string {
+function buildCacheKey(scopeHash: string, payload: AutoModelPreviewCacheInput): string {
   return createHash('sha256')
     .update(
       JSON.stringify({
         scope: scopeHash,
-        prompt: payload.prompt.trim(),
-        agent: payload.agent ?? null,
-        profile: payload.profile ?? null,
-        currentModel: payload.currentModel
-          ? {
-              providerID: payload.currentModel.providerID ?? null,
-              id: payload.currentModel.id,
-              name: payload.currentModel.name ?? null,
-              cost: payload.currentModel.cost ?? null,
-            }
-          : null,
+        prompt: normalizeGatewayPreviewPrompt(payload.prompt),
+        profile: payload.profile,
       })
     )
     .digest('hex');
@@ -46,14 +42,14 @@ function buildCacheKey(scopeHash: string, payload: StubPreviewInput): string {
 
 /**
  * Bounded in-memory LRU + TTL cache with in-flight singleflight coalescing for Auto Model
- * previews. Keyed by hashed account/org scope + normalized prompt + agent + profile + explicit
- * model/cost so repeated or concurrent requests compute once and never cache errors.
+ * previews. Keyed by hashed account/org scope + normalized prompt + profile so repeated or
+ * concurrent requests compute once (protecting the gateway's 5/min quota and avoiding duplicate
+ * classifier charges) and never cache errors.
  */
 export function createAutoModelPreviewCache(options: AutoModelPreviewCacheOptions = {}) {
   const maxEntries = options.maxEntries ?? DEFAULT_AUTO_MODEL_PREVIEW_CACHE_MAX_ENTRIES;
   const ttlMs = options.ttlMs ?? DEFAULT_AUTO_MODEL_PREVIEW_CACHE_TTL_MS;
   const now = options.now ?? Date.now;
-  const compute = options.compute ?? buildIllustrativeAutoModelPreview;
 
   const entries = new Map<string, CacheEntry>();
   const inflight = new Map<string, Promise<AutoModelPreviewResult>>();
@@ -84,7 +80,10 @@ export function createAutoModelPreviewCache(options: AutoModelPreviewCacheOption
 
   const getOrCompute = (
     rawScope: string,
-    payload: StubPreviewInput
+    payload: AutoModelPreviewCacheInput,
+    compute: (
+      input: AutoModelPreviewCacheInput
+    ) => AutoModelPreviewResult | Promise<AutoModelPreviewResult>
   ): Promise<AutoModelPreviewResult> => {
     const scopeHash = hashScope(rawScope);
     const key = buildCacheKey(scopeHash, payload);

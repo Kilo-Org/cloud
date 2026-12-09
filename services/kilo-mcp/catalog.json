@@ -20950,6 +20950,70 @@
     ],
     "searchBlob": "modelPreferences.setLastSelected Save the model and variant a user selected most recently, so the app can preselect it next time. modelpreferences setlastselected model variant model variant"
   },
+  "models.autoModelPreview": {
+    "path": "models.autoModelPreview",
+    "kind": "query",
+    "summary": "Preview how Auto Model classifies a draft prompt and which model it would pick for Auto Efficient or Auto Frontier, returning task taxonomy, classifier attributes, and the predicted model (or null when unavailable).",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "prompt": {
+          "type": "string",
+          "minLength": 1
+        },
+        "agent": {
+          "type": "string",
+          "minLength": 1
+        },
+        "currentModel": {
+          "type": "object",
+          "properties": {
+            "providerID": {
+              "type": "string",
+              "minLength": 1
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "id"
+          ]
+        },
+        "profile": {
+          "type": "string",
+          "enum": [
+            "efficient",
+            "frontier"
+          ]
+        },
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "prompt"
+      ]
+    },
+    "tags": [
+      "models",
+      "automodelpreview",
+      "prompt",
+      "agent",
+      "currentmodel",
+      "profile",
+      "organizationid"
+    ],
+    "searchBlob": "models.autoModelPreview Preview how Auto Model classifies a draft prompt and which model it would pick for Auto Efficient or Auto Frontier, returning task taxonomy, classifier attributes, and the predicted model (or null when unavailable). models automodelpreview prompt agent currentmodel profile organizationid prompt agent currentModel profile organizationId"
+  },
   "models.list": {
     "path": "models.list",
     "kind": "query",

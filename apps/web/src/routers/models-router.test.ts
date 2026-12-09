@@ -15,6 +15,7 @@ const mockGetPersonalModelList = jest.fn();
 const mockLoadAvailableModelsForOrganization = jest.fn();
 const mockResolveOrganizationAccess = jest.fn();
 const mockAddAutoRoutingModels = jest.fn();
+const mockFetchGatewayAutoRoutingPreview = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/openrouter', () => ({
   getEnhancedOpenRouterModels: (...args: unknown[]) => mockGetEnhancedOpenRouterModels(...args),
@@ -44,6 +45,17 @@ jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
 jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-models', () => ({
   addAutoRoutingModels: (...args: unknown[]) => mockAddAutoRoutingModels(...args),
 }));
+jest.mock('@/lib/auto-model-preview/gateway-client', () => {
+  const actual = jest.requireActual('@/lib/auto-model-preview/gateway-client') as Record<
+    string,
+    unknown
+  >;
+  return {
+    ...actual,
+    fetchGatewayAutoRoutingPreview: (...args: unknown[]) =>
+      mockFetchGatewayAutoRoutingPreview(...args),
+  };
+});
 
 let modelsRouter: typeof ModelsRouter;
 let createCallerFactory: typeof CreateCallerFactory;
@@ -261,19 +273,25 @@ describe('modelsRouter.selectorList', () => {
 });
 
 describe('modelsRouter.autoModelPreview', () => {
-  it('returns an illustrative routing preview and rejects whitespace-only prompts', async () => {
-    mockGetPersonalModelList.mockResolvedValue({
-      data: [
-        {
-          id: 'anthropic/claude-opus-4.6',
-          name: 'Claude Opus 4.6',
-          pricing: { prompt: '0.000015', completion: '0.000075' },
-        },
-      ],
+  it('returns live gateway classification, attributes, and resolved catalog model name', async () => {
+    mockFetchGatewayAutoRoutingPreview.mockResolvedValueOnce({
+      model: 'google/gemini-2.5-flash-lite',
+      taskType: 'implementation',
+      subtaskType: 'feature_development',
+      classifierAttributes: {
+        contextComplexity: 'medium',
+        reasoningComplexity: 'medium',
+        riskLevel: 'low',
+        executionMode: 'code_change',
+        requiresTools: true,
+      },
+    });
+    mockGetPersonalModelList.mockResolvedValueOnce({
+      data: [{ id: 'google/gemini-2.5-flash-lite', name: 'Gemini 2.5 Flash Lite' }],
     });
 
     const result = await caller().autoModelPreview({
-      prompt: 'Refactor the authentication helper to handle expired tokens and add tests.',
+      prompt: 'Add a draft routing preview.',
       agent: 'code',
       currentModel: {
         providerID: 'kilo',
@@ -282,56 +300,117 @@ describe('modelsRouter.autoModelPreview', () => {
       },
     });
 
-    expect(result.profile).toBe('efficient');
-    expect(result.illustrative).toBe(true);
-    expect(result.task.category).toBe('Code refactoring & tests');
-    expect(result.attributes.risk).toEqual({ level: 'high', detail: 'authentication' });
-    expect(result.selection.modelName).toBe('Claude Sonnet');
-    expect(
-      result.candidates.some(item => item.predicted && item.modelName === 'Claude Sonnet')
-    ).toBe(true);
-    expect(result.candidates.some(item => item.current && item.modelName === 'Claude Opus')).toBe(
-      true
+    expect(mockFetchGatewayAutoRoutingPreview).toHaveBeenCalledWith(
+      expect.objectContaining({
+        prompt: 'Add a draft routing preview.',
+        profile: 'efficient',
+      })
     );
-    expect(result.recommendation?.suggestedProfile).toBe('frontier');
+    expect(result).toEqual({
+      profile: 'efficient',
+      task: {
+        category: 'Implementation · Feature Development',
+        summary: 'Adding user-facing or system-facing behavior with product or runtime impact.',
+      },
+      attributes: {
+        contextComplexity: 'Medium',
+        reasoningComplexity: 'Medium',
+        risk: { level: 'low' },
+        executionMode: 'Code change',
+        toolsRequired: true,
+      },
+      selection: {
+        modelID: 'google/gemini-2.5-flash-lite',
+        modelName: 'Gemini 2.5 Flash Lite',
+        rationale: null,
+      },
+      candidates: [],
+      recommendation: null,
+      illustrative: false,
+    });
 
     await expect(caller().autoModelPreview({ prompt: '   ' })).rejects.toMatchObject({
       code: 'BAD_REQUEST',
     });
   });
 
-  it('enriches explicit catalog models with estimated cost and degrades cleanly when catalog fails', async () => {
-    mockGetPersonalModelList.mockResolvedValueOnce({
-      data: [
-        {
-          id: 'openai/gpt-5.4',
-          name: 'GPT-5.4',
-          pricing: { prompt: '0.000005', completion: '0.000015' },
-        },
-      ],
+  it('returns null selection when the gateway finds no eligible model and falls back to raw model ID if catalog fails', async () => {
+    mockFetchGatewayAutoRoutingPreview.mockResolvedValueOnce({
+      model: null,
+      taskType: 'planning_design',
+      subtaskType: 'technical_planning',
+      classifierAttributes: {
+        contextComplexity: 'large',
+        reasoningComplexity: 'high',
+        riskLevel: 'high',
+        executionMode: 'answer_only',
+        requiresTools: false,
+      },
     });
 
-    const priced = await caller().autoModelPreview({
-      prompt: 'Refactor the authentication helper to handle expired tokens and add tests.',
-      currentModel: { id: 'openai/gpt-5.4' },
+    const unavailable = await caller().autoModelPreview({
+      prompt: 'Design an air-gapped deployment plan.',
+      profile: 'frontier',
     });
-    const currentPriced = priced.candidates.find(item => item.current);
-    expect(currentPriced).toMatchObject({
-      modelID: 'openai/gpt-5.4',
-      modelName: 'GPT-5.4',
-      estimatedCostUsd: 0.07,
-    });
+    expect(unavailable.selection).toBeNull();
+    expect(unavailable.task.category).toBe('Planning and Design · Technical Planning');
+    expect(unavailable.illustrative).toBe(false);
 
+    mockFetchGatewayAutoRoutingPreview.mockResolvedValueOnce({
+      model: 'anthropic/claude-sonnet-4.6',
+      taskType: 'debugging',
+      subtaskType: 'bug_fixing',
+      classifierAttributes: {
+        contextComplexity: 'small',
+        reasoningComplexity: 'medium',
+        riskLevel: 'medium',
+        executionMode: 'code_change',
+        requiresTools: true,
+      },
+    });
     mockGetPersonalModelList.mockRejectedValueOnce(new Error('catalog down'));
-    const fallback = await caller().autoModelPreview({
-      prompt: 'Add a dark mode toggle to the settings card.',
-      currentModel: { id: 'acme/custom-coder', name: 'Acme Coder' },
+
+    const fallbackName = await caller().autoModelPreview({
+      prompt: 'Fix the flaky retry timer.',
+      profile: 'efficient',
     });
-    const currentFallback = fallback.candidates.find(item => item.current);
-    expect(currentFallback).toMatchObject({
-      modelID: 'acme/custom-coder',
-      modelName: 'Acme Coder',
-      estimatedCostUsd: null,
+    expect(fallbackName.selection).toEqual({
+      modelID: 'anthropic/claude-sonnet-4.6',
+      modelName: 'anthropic/claude-sonnet-4.6',
+      rationale: null,
+    });
+  });
+
+  it('propagates gateway rate-limit errors without caching them', async () => {
+    mockFetchGatewayAutoRoutingPreview.mockRejectedValueOnce(
+      new TRPCError({
+        code: 'TOO_MANY_REQUESTS',
+        message: 'Preview rate limit reached. Try again in a moment.',
+      })
+    );
+
+    await expect(
+      caller().autoModelPreview({ prompt: 'Rate limited prompt.', profile: 'efficient' })
+    ).rejects.toMatchObject({ code: 'TOO_MANY_REQUESTS' });
+
+    mockFetchGatewayAutoRoutingPreview.mockResolvedValueOnce({
+      model: 'google/gemini-2.5-flash-lite',
+      taskType: 'implementation',
+      subtaskType: 'code_generation',
+      classifierAttributes: {
+        contextComplexity: 'small',
+        reasoningComplexity: 'low',
+        riskLevel: 'low',
+        executionMode: 'code_change',
+        requiresTools: false,
+      },
+    });
+    mockGetPersonalModelList.mockResolvedValueOnce({ data: [] });
+
+    await expect(
+      caller().autoModelPreview({ prompt: 'Rate limited prompt.', profile: 'efficient' })
+    ).resolves.toMatchObject({
+      selection: { modelID: 'google/gemini-2.5-flash-lite' },
     });
   });
 
@@ -349,6 +428,7 @@ describe('modelsRouter.autoModelPreview', () => {
         prompt: 'Explain how session inbox delivery works.',
       })
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    expect(mockFetchGatewayAutoRoutingPreview).not.toHaveBeenCalled();
     expect(mockLoadAvailableModelsForOrganization).not.toHaveBeenCalled();
   });
 });

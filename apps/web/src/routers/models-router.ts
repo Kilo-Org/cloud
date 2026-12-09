@@ -4,7 +4,6 @@ import { ORGANIZATION_MODEL_AUDIENCES } from '@kilocode/app-shared/organizations
 import {
   AutoModelPreviewInputSchema,
   AutoModelPreviewResultSchema,
-  type AutoModelPreviewCurrentModel,
 } from '@kilocode/auto-routing-contracts';
 import {
   baseProcedure,
@@ -22,27 +21,21 @@ import { requestCountryCode } from '@kilocode/web-shared/lib/ai-gateway/custom-l
 import { loadAvailableModelsForOrganization } from '@kilocode/web-shared/routers/organizations/organization-available-models-procedure';
 import { resolveOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import { createAutoModelPreviewCache } from '@/lib/auto-model-preview/cache';
-import { isAutoModelId, normalizePreviewModelId } from '@/lib/auto-model-preview/model-utils';
-import type { EnrichedPreviewCurrentModel } from '@/lib/auto-model-preview/stub';
+import {
+  fetchGatewayAutoRoutingPreview,
+  mapGatewayAutoRoutingPreviewToResult,
+} from '@/lib/auto-model-preview/gateway-client';
+import { normalizePreviewModelId, profileForAutoModel } from '@/lib/auto-model-preview/model-utils';
 
 const autoModelPreviewCache = createAutoModelPreviewCache();
 
-function parsePerMillionPrice(perToken: string | undefined): number | null {
-  if (perToken === undefined) return null;
-  const parsed = Number(perToken);
-  if (!Number.isFinite(parsed) || parsed < 0) return null;
-  return parsed * 1_000_000;
-}
-
-async function resolveCurrentModelForPreview(
-  currentModel: AutoModelPreviewCurrentModel,
+async function resolveCatalogModelName(
+  modelId: string,
   organizationId: string | undefined,
   ctx: TRPCContext
-): Promise<EnrichedPreviewCurrentModel> {
-  const normalizedId = normalizePreviewModelId(currentModel.id);
-  if (!normalizedId || isAutoModelId(normalizedId)) {
-    return currentModel;
-  }
+): Promise<string | undefined> {
+  const normalizedId = normalizePreviewModelId(modelId);
+  if (!normalizedId) return undefined;
 
   try {
     const catalog = organizationId
@@ -59,21 +52,11 @@ async function resolveCurrentModelForPreview(
           fromDb: ctx.fromDb,
         });
     const found = catalog.data.find(
-      item => item.id === currentModel.id || normalizePreviewModelId(item.id) === normalizedId
+      item => item.id === modelId || normalizePreviewModelId(item.id) === normalizedId
     );
-    const inputCost = parsePerMillionPrice(found?.pricing?.prompt);
-    const outputCost = parsePerMillionPrice(found?.pricing?.completion);
-    const name = currentModel.name ?? found?.name;
-    return {
-      ...currentModel,
-      id: normalizedId,
-      ...(name ? { name } : {}),
-      ...(inputCost !== null && outputCost !== null
-        ? { cost: { input: inputCost, output: outputCost } }
-        : {}),
-    };
+    return found?.name?.trim() || undefined;
   } catch {
-    return { ...currentModel, id: normalizedId };
+    return undefined;
   }
 }
 
@@ -196,10 +179,9 @@ export const modelsRouter = createTRPCRouter({
     }),
 
   /**
-   * Previews how Auto Model classifies a prompt, which model it would pick,
-   * and how cost and task fit compare against candidate models. Currently
-   * backed by the illustrative placeholder classifier (`illustrative: true`)
-   * until the Cloud auto-routing preview service ships.
+   * Previews how Auto Model classifies a prompt and which model it would pick
+   * using the live AI gateway draft preview endpoint (`POST /api/v1/auto-routing/preview`).
+   * Candidate cost/fit comparisons remain empty until T26 lands.
    */
   autoModelPreview: baseProcedure
     .input(
@@ -212,15 +194,28 @@ export const modelsRouter = createTRPCRouter({
       if (input.organizationId) {
         await resolveOrganizationAccess(ctx, input.organizationId);
       }
-      const currentModel = input.currentModel
-        ? await resolveCurrentModelForPreview(input.currentModel, input.organizationId, ctx)
-        : undefined;
+      const profile = input.profile ?? profileForAutoModel(input.currentModel?.id) ?? 'efficient';
       const scope = `${ctx.user.id}:${input.organizationId ?? ''}`;
-      return autoModelPreviewCache.getOrCompute(scope, {
-        prompt: input.prompt,
-        ...(input.agent ? { agent: input.agent } : {}),
-        ...(input.profile ? { profile: input.profile } : {}),
-        ...(currentModel ? { currentModel } : {}),
-      });
+      return autoModelPreviewCache.getOrCompute(
+        scope,
+        { prompt: input.prompt, profile },
+        async ({ prompt, profile: targetProfile }) => {
+          const gateway = await fetchGatewayAutoRoutingPreview({
+            user: ctx.user,
+            headersList: ctx.headersList,
+            organizationId: input.organizationId,
+            prompt,
+            profile: targetProfile,
+          });
+          const resolvedName = gateway.model
+            ? await resolveCatalogModelName(gateway.model, input.organizationId, ctx)
+            : undefined;
+          return mapGatewayAutoRoutingPreviewToResult({
+            profile: targetProfile,
+            gateway,
+            resolveModelName: () => resolvedName,
+          });
+        }
+      );
     }),
 });

@@ -216,7 +216,7 @@ describe('useAutoModelPreview & AutoModelPreview UI', () => {
     await flush();
 
     expect(harness.controller.loading).toBe(false);
-    expect(harness.controller.result?.selection.modelName).toBe('Claude Sonnet');
+    expect(harness.controller.result?.selection?.modelName).toBe('Claude Sonnet');
     expect(calls).toHaveLength(1);
     expect(calls[0]?.currentModel).toEqual({
       providerID: 'kilo',
@@ -522,5 +522,46 @@ describe('useAutoModelPreview & AutoModelPreview UI', () => {
     expect(text).toContain('~$0.04');
     expect(text).toContain('~$0.16');
     expect(text).toContain('Consider Auto Frontier');
+  });
+
+  it('renders live unavailable state when selection is null and omits empty candidate table', async () => {
+    mockPreviewHandler = async () => ({
+      profile: 'frontier',
+      task: {
+        category: 'Planning & Design · Technical Planning',
+        summary: 'Producing an implementation plan before editing code.',
+      },
+      attributes: {
+        contextComplexity: 'Large',
+        reasoningComplexity: 'High',
+        risk: { level: 'high' },
+        executionMode: 'Answer only',
+        toolsRequired: false,
+      },
+      selection: null,
+      candidates: [],
+      recommendation: null,
+      illustrative: false,
+    });
+
+    const harness = mountHook({
+      prompt: 'Design an air-gapped deployment plan.',
+      model: 'kilo-auto/frontier',
+      surface: 'cloud_chat',
+    });
+
+    act(() => harness.controller.toggle());
+    await flush();
+
+    const text = container.textContent ?? '';
+    expect(text).toContain('Planning & Design · Technical Planning');
+    expect(text).toContain('Predicted selection · Auto Frontier');
+    expect(text).toContain('Unavailable');
+    expect(text).toContain(
+      'No eligible model is available for your current account or organization routing policy.'
+    );
+    expect(text).not.toContain('Est. cost');
+    expect(text).not.toContain('Illustrative classification');
+    expect(container.querySelector('table')).toBeNull();
   });
 });

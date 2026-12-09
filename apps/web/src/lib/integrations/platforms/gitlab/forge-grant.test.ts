@@ -864,11 +864,16 @@ it('enrols when an OAuth refresh advances the primary credential version in plac
     owner.id,
     async () => {
       // A GitLab OAuth access token expires after two hours: the refresh service rewrites the
-      // same `platform_oauth_credentials` row, keeping its `id` and advancing its version.
+      // same `platform_oauth_credentials` row, keeping its `id` and advancing its version, and
+      // stamps the parent integration row it belongs to.
       await db
         .update(platform_oauth_credentials)
         .set({ credential_version: expectedConnection.credentialVersion + 1 })
         .where(eq(platform_oauth_credentials.id, expectedConnection.credentialId));
+      await db
+        .update(platform_integrations)
+        .set({ scopes: ['read_api'], updated_at: new Date().toISOString() })
+        .where(eq(platform_integrations.id, integrationId));
       return { token: syntheticToken, credentialId, credentialVersion: 3 };
     },
     undefined,

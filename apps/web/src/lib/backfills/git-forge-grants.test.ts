@@ -127,6 +127,13 @@ function testIntentStore() {
       const intent = entries.get(connectionKey);
       return intent === undefined ? { kind: 'missing' } : { kind: 'found', intent };
     },
+    listByPrefix: async (prefix, limit) => {
+      const matches = [...entries.values()].filter(entry =>
+        entry.connectionKey.startsWith(prefix)
+      );
+      if (matches.length > limit) return { kind: 'overflow' };
+      return { kind: 'found', intents: matches };
+    },
     claim: async intent => {
       events.push('intent');
       const existing = entries.get(intent.connectionKey);
@@ -1148,6 +1155,153 @@ describe('runGitForgeGrantsBackfill — GitLab Code Reviewer', () => {
     expect(console.error).toHaveBeenCalledWith(
       expect.stringContaining('"event":"git_forge_backfill.error"')
     );
+  });
+});
+
+describe('runGitForgeGrantsBackfill — pre-deploy GitLab OAuth intents', () => {
+  /** The connection a GitLab fixture holds, with its OAuth credential keyed as before the cutover. */
+  async function seedLegacyOAuthConnection(
+    state: 'in_flight' | 'retire',
+    credentialVersion: number
+  ) {
+    const user = await insertTestUser();
+    const connection = await insertGitlabConfig({
+      owner: { type: 'user', id: user.id },
+      createdByUserId: user.id,
+    });
+    const oauthCredentialId = requireOAuthCredential(connection.oauthCredentialId);
+    if (credentialVersion !== 1) {
+      await db
+        .update(platform_oauth_credentials)
+        .set({ credential_version: credentialVersion })
+        .where(eq(platform_oauth_credentials.id, oauthCredentialId));
+    }
+    const legacyKey = `gitlab:${connection.integrationId}:oauth:${oauthCredentialId}:v1`;
+    const idempotencyKey = `${legacyKey}:${randomUUID()}`;
+    const grantId = randomUUID();
+    const { store, entries } = testIntentStore();
+    entries.set(legacyKey, {
+      connectionKey: legacyKey,
+      idempotencyKey,
+      platform: 'gitlab',
+      resourceId: connection.configId,
+      integrationId: connection.integrationId,
+      userId: user.id,
+      scopes: [GITLAB_CREDENTIALS_READ_SCOPE],
+      org: null,
+      grantId,
+      state,
+      createdAt: Date.now() - 60_000,
+    });
+    mockEnrollSelectedGitLabProjects.mockImplementation(
+      async (_owner, _userId, _onCommit, _expected, createGrant) => {
+        const created = await createGrant?.({ scopes: [GITLAB_CREDENTIALS_READ_SCOPE] });
+        return created?.kind === 'created' ? 'enrolled' : 'unavailable';
+      }
+    );
+    return { user, connection, oauthCredentialId, legacyKey, idempotencyKey, grantId, store, entries };
+  }
+
+  it('adopts a pre-deploy in-flight intent across a credential refresh', async () => {
+    const fixture = await seedLegacyOAuthConnection('in_flight', 2);
+    mockMigrateGitForgeGrant.mockResolvedValue({ kind: 'created', grantId: fixture.grantId });
+
+    const summary = await runGitForgeGrantsBackfill({
+      deadlineAt: Number.POSITIVE_INFINITY,
+      batchSizes: only.gitlab,
+      reconcileBatchSize: 0,
+      dependencies: { ...testDependencies(), intentStore: fixture.store },
+    });
+
+    // The pre-deploy attempt's exact key and grant are replayed: the refresh never forks it.
+    expect(mockMigrateGitForgeGrant).toHaveBeenCalledTimes(1);
+    expect(mockMigrateGitForgeGrant).toHaveBeenCalledWith({
+      userId: fixture.user.id,
+      scopes: [GITLAB_CREDENTIALS_READ_SCOPE],
+      authorizedAt: expect.any(String),
+      idempotencyKey: fixture.idempotencyKey,
+    });
+    expect(mockRevokeMigratedGitForgeGrant).not.toHaveBeenCalled();
+    expect(fixture.entries.size).toBe(0);
+    expect(summary.gitlab.enrolled).toBe(1);
+  });
+
+  it('defers a new claim while a pre-deploy intent cannot be retired', async () => {
+    const fixture = await seedLegacyOAuthConnection('retire', 2);
+    mockRevokeMigratedGitForgeGrant.mockResolvedValue({ kind: 'unavailable' });
+
+    const summary = await runGitForgeGrantsBackfill({
+      deadlineAt: Number.POSITIVE_INFINITY,
+      batchSizes: only.gitlab,
+      reconcileBatchSize: 0,
+      dependencies: { ...testDependencies(), intentStore: fixture.store },
+    });
+
+    // Nothing is minted past an unsettled attempt, and its retirement stays queued.
+    expect(mockMigrateGitForgeGrant).not.toHaveBeenCalled();
+    expect(summary.gitlab.deferred).toBe(1);
+    expect(fixture.entries.get(fixture.legacyKey)?.state).toBe('retire');
+  });
+
+  it('retires a resolved pre-deploy intent before minting under the new key', async () => {
+    const fixture = await seedLegacyOAuthConnection('retire', 2);
+    const integrationId = fixture.connection.integrationId;
+    const freshGrantId = randomUUID();
+    mockMigrateGitForgeGrant.mockResolvedValue({ kind: 'created', grantId: freshGrantId });
+
+    const summary = await runGitForgeGrantsBackfill({
+      deadlineAt: Number.POSITIVE_INFINITY,
+      batchSizes: only.gitlab,
+      reconcileBatchSize: 0,
+      dependencies: { ...testDependencies(), intentStore: fixture.store },
+    });
+
+    expect(mockRevokeMigratedGitForgeGrant).toHaveBeenCalledWith({
+      grantId: fixture.grantId,
+      userId: fixture.user.id,
+    });
+    expect(mockMigrateGitForgeGrant).toHaveBeenCalledTimes(1);
+    expect(mockMigrateGitForgeGrant.mock.calls[0][0].idempotencyKey).toMatch(
+      new RegExp(`^gitlab:${integrationId}:oauth:[0-9a-f-]{36}:[0-9a-f-]{36}$`)
+    );
+    expect(mockMigrateGitForgeGrant.mock.calls[0][0].idempotencyKey).not.toBe(
+      fixture.idempotencyKey
+    );
+    expect(summary.gitlab.enrolled).toBe(1);
+    expect(fixture.entries.size).toBe(0);
+  });
+
+  it('leaves a live pre-deploy in-flight intent to the pass during reconciliation', async () => {
+    const fixture = await seedLegacyOAuthConnection('in_flight', 2);
+
+    await runGitForgeGrantsBackfill({
+      deadlineAt: Number.POSITIVE_INFINITY,
+      batchSizes: { github: 0, bitbucketWorkspace: 0, bitbucketCodeReview: 0, gitlab: 0 },
+      dependencies: { ...testDependencies(), intentStore: fixture.store },
+    });
+
+    // A refresh advances the version, not the credential: the attempt is not stale.
+    expect(fixture.entries.has(fixture.legacyKey)).toBe(true);
+    expect(mockRevokeMigratedGitForgeGrant).not.toHaveBeenCalled();
+  });
+
+  it('defers a new claim when the pre-deploy intents cannot be read', async () => {
+    const fixture = await seedLegacyOAuthConnection('in_flight', 2);
+    const intentStore: GitForgeMigrationIntentStore = {
+      ...fixture.store,
+      listByPrefix: async () => ({ kind: 'unavailable' }),
+    };
+
+    const summary = await runGitForgeGrantsBackfill({
+      deadlineAt: Number.POSITIVE_INFINITY,
+      batchSizes: only.gitlab,
+      reconcileBatchSize: 0,
+      dependencies: { ...testDependencies(), intentStore },
+    });
+
+    expect(mockMigrateGitForgeGrant).not.toHaveBeenCalled();
+    expect(summary.gitlab.deferred).toBe(1);
+    expect(fixture.entries.has(fixture.legacyKey)).toBe(true);
   });
 });
 

@@ -254,9 +254,8 @@ app.get('/session/:shareToken', async c => {
     });
   }
 
-  // A hosted session's transcript lives in Session Sync. A session created before the cutover
-  // still keeps its content in the ingest object, so an unavailable sync read falls back to it;
-  // a missing revision or binding fails closed instead.
+  // A hosted session's transcript lives in Session Sync, and only there: the ingest object does
+  // not hold the publication this link names, so every unavailable sync read fails closed.
   if (sharedSession.hosted) {
     const transcript = await readHostedShareTranscript(
       c.env,
@@ -278,13 +277,11 @@ app.get('/session/:shareToken', async c => {
         'cache-control': 'no-store',
       });
     }
-    if (transcript.reason !== 'read_failed') {
-      return c.json(
-        { success: false, error: 'transcript_unavailable', reason: transcript.reason },
-        503,
-        { 'cache-control': 'no-store' }
-      );
-    }
+    return c.json(
+      { success: false, error: 'transcript_unavailable', reason: transcript.reason },
+      503,
+      { 'cache-control': 'no-store' }
+    );
   }
 
   const session = getSessionIngestDO(c.env, {

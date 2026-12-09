@@ -804,7 +804,7 @@ describe('public session route', () => {
     });
   });
 
-  it('falls back to the ingest snapshot when Session Sync cannot serve a hosted share', async () => {
+  it('fails closed when Session Sync cannot serve a hosted share', async () => {
     const { db, selectResult } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db as never);
     const publicId = '11111111-1111-4111-8111-111111111111';
@@ -821,10 +821,6 @@ describe('public session route', () => {
     const binding = {
       fetch: async () => Response.json({ error: { code: 'unavailable' } }, { status: 500 }),
     } as unknown as Fetcher;
-    const stub = {
-      getSharedSessionStream: vi.fn(async () => new Response('{"mode":"legacy"}').body!),
-    };
-    vi.mocked(getSessionIngestDO).mockReturnValue(stub as never);
     const token = await signSessionShareToken(defaultEnv, {
       sessionId: 'ses_12345678901234567890123456',
       publicId,
@@ -838,9 +834,13 @@ describe('public session route', () => {
       { ...defaultEnv, SESSION_SYNC: binding }
     );
 
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ mode: 'legacy' });
-    expect(stub.getSharedSessionStream).toHaveBeenCalledTimes(1);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({
+      success: false,
+      error: 'transcript_unavailable',
+      reason: 'read_failed',
+    });
+    expect(getSessionIngestDO).not.toHaveBeenCalled();
   });
 });
 

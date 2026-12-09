@@ -267,9 +267,9 @@ async function generateKiloPassNotification(
 
 const AUTOCOMPLETE_REMOVED_NOTIFICATION: KiloNotification = {
   id: 'autocomplete-removed-dec-2026',
-  title: 'Autocomplete is going away',
+  title: 'Autocomplete has been retired',
   message:
-    "We're retiring autocomplete in Kilo because Mistral has deprecated Codestral and Inception is winding down its Mercury API. If you rely on autocomplete as you code, we're sorry for the disruption.",
+    "We've retired autocomplete in Kilo because Mistral deprecated Codestral and Inception wound down its Mercury API. If you relied on autocomplete as you coded, we're sorry for the disruption.",
   showIn: ['extension'],
   expiresAt: '2027-01-15T00:00:00Z',
 };

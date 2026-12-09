@@ -18,6 +18,22 @@ import {
   type WaitOptions,
 } from './types.js';
 
+export function sandboxCleanup(transport: Transport, sandboxId: string) {
+  const params = { sandboxId };
+  return {
+    stop(options: RequestOptions = {}) {
+      return within(options, op =>
+        transport.json(op, routes.stop, wire.lifecycle, { params, acceptsDeferred: true })
+      );
+    },
+    delete(options: RequestOptions = {}) {
+      return within(options, op =>
+        transport.json(op, routes.sandboxDelete, wire.lifecycle, { params, acceptsDeferred: true })
+      );
+    },
+  };
+}
+
 export function sandboxHandle(transport: Transport, initial: SandboxInfo) {
   const sandboxId = initial.id;
   const params = { sandboxId };
@@ -50,16 +66,7 @@ export function sandboxHandle(transport: Transport, initial: SandboxInfo) {
         readiness.wait(op, pollInterval(options.pollIntervalMs), 'wake-if-stopped')
       );
     },
-    stop(options: RequestOptions = {}) {
-      return within(options, op =>
-        transport.json(op, routes.stop, wire.lifecycle, { params, acceptsDeferred: true })
-      );
-    },
-    delete(options: RequestOptions = {}) {
-      return within(options, op =>
-        transport.json(op, routes.sandboxDelete, wire.lifecycle, { params, acceptsDeferred: true })
-      );
-    },
+    ...sandboxCleanup(transport, sandboxId),
     preview(port: number, options: PreviewInput & RequestOptions = {}) {
       return within(options, op =>
         transport.json(op, routes.preview, wire.preview, {

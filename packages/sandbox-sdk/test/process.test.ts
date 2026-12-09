@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   chunk,
+  droppedJson,
   exitFrame,
   fail,
   mock,
@@ -143,6 +144,44 @@ void test('process creation preserves a generated key across wake and an ambiguo
   assert.ok(keys[0]);
   assert.equal(new Set(keys).size, 1);
   assert.equal(new Set(requests.map(call => call.body)).size, 1);
+});
+
+void test('process creation replays the same request after the response body disconnects', async () => {
+  const created = { pid: 'process-1', status: 'running' };
+  const steps = [Response.json(sandbox), droppedJson(201), Response.json(created, { status: 201 })];
+  const { client, calls } = mock(() => steps.shift() ?? fail(400, 'unexpected'));
+  const box = await client.sandboxes.get(sandboxId);
+  assert.deepEqual(await box.processes.create({ argv: ['test'] }), created);
+  const [, initial, replay] = calls;
+  assert.equal(calls.length, 3);
+  assert.ok(initial?.headers.get('idempotency-key'));
+  assert.equal(replay?.headers.get('idempotency-key'), initial.headers.get('idempotency-key'));
+  assert.equal(replay?.body, initial.body);
+  assert.equal(replay?.signal, initial.signal);
+});
+
+void test('process creation does not retry malformed JSON or a schema mismatch', async () => {
+  for (const response of [
+    new Response('{', { status: 201, headers: { 'content-type': 'application/json' } }),
+    Response.json({ unexpected: true }, { status: 201 }),
+  ]) {
+    const { client, calls } = mock(call =>
+      call.method === 'GET' ? Response.json(sandbox) : response
+    );
+    const box = await client.sandboxes.get(sandboxId);
+    await assert.rejects(box.processes.create({ argv: ['test'] }), { code: 'invalid_response' });
+    assert.equal(calls.length, 2);
+  }
+});
+
+void test('a write without an idempotency key does not retry a response body disconnect', async () => {
+  const { client, calls } = mock(call =>
+    call.method === 'GET' ? Response.json(sandbox) : droppedJson(200)
+  );
+  const box = await client.sandboxes.get(sandboxId);
+  await assert.rejects(box.processes.signal('process-1', 'TERM'), { code: 'network_error' });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1]?.headers.get('idempotency-key'), null);
 });
 
 void test('a process handle waits for exit, retrieves output, and can send a signal', async () => {

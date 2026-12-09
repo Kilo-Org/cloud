@@ -12,8 +12,10 @@ import { runCli } from '../src/cli.js';
 import { sandboxScopes } from '../src/index.js';
 import {
   api,
+  chatPath,
   exitFrame,
   fail,
+  lifecycle,
   me,
   mock,
   output,
@@ -88,6 +90,38 @@ void test('CLI puts typed JSON errors on stderr and uses separate usage and serv
   assert.equal(calls.length, 1);
 });
 
+void test('cleanup commands use the supplied ID even when metadata reads are refused', async t => {
+  const cases = [
+    { args: ['stop', 'sandbox-1'], method: 'POST', path: `${sandboxPath}/stop`, result: lifecycle },
+    { args: ['rm', 'sandbox-1'], method: 'DELETE', path: sandboxPath, result: lifecycle },
+    { args: ['chat', 'interrupt', 'chat-1'], method: 'POST', path: `${chatPath}/interrupt` },
+    { args: ['chat', 'stop', 'chat-1'], method: 'POST', path: `${chatPath}/stop` },
+    { args: ['chat', 'rm', 'chat-1'], method: 'DELETE', path: chatPath },
+    {
+      args: ['chat', 'interactions', 'reject', 'chat-1', 'question-1'],
+      method: 'POST',
+      path: `${chatPath}/interactions/question-1/reject`,
+      body: '{}',
+    },
+  ];
+  for (const { args, method, path, result = { accepted: true }, body = '' } of cases) {
+    await t.test(args.join(' '), async () => {
+      const { fetch, calls } = mock(call => {
+        if (call.method === 'GET') return fail(403, 'access_denied', undefined, false);
+        return Response.json(result, { status: body === '' ? 202 : 200 });
+      });
+      const command = cli(fetch);
+      assert.equal(await command.run([...args, '--json']), 0, command.stderr.join(''));
+      assert.deepEqual(JSON.parse(command.stdout.join('')), result);
+      assert.deepEqual(command.stderr, []);
+      assert.deepEqual(
+        calls.map(call => [call.method, call.url.pathname, call.body]),
+        [[method, path, body]]
+      );
+    });
+  }
+});
+
 void test('human exec separates output streams and propagates the command exit code', async () => {
   const { fetch, calls } = mock(call =>
     call.url.pathname === sandboxPath
@@ -113,6 +147,31 @@ void test('human exec separates output streams and propagates the command exit c
     truncated: false,
     outputGaps: [],
   });
+});
+
+void test('human exec warns on stderr when output is missing and preserves the remote exit code', async () => {
+  const { fetch } = mock(call =>
+    call.url.pathname === sandboxPath
+      ? Response.json(sandbox)
+      : stream([startFrame, output(0, 'first\n'), output(2, 'last\n'), exitFrame])
+  );
+  const human = cli(fetch);
+  assert.equal(await human.run(['exec', 'sandbox-1', '--', 'test']), 7);
+  assert.equal(human.stdout.join(''), 'first\nlast\n');
+  assert.match(human.stderr.join(''), /warning: .*output.*missing/i);
+});
+
+void test('human exec streams past the SDK buffer limit without a warning', async () => {
+  const chunk = 'a'.repeat(600 * 1024);
+  const { fetch } = mock(call =>
+    call.url.pathname === sandboxPath
+      ? Response.json(sandbox)
+      : stream([startFrame, output(0, chunk), output(1, chunk), exitFrame])
+  );
+  const human = cli(fetch);
+  assert.equal(await human.run(['exec', 'sandbox-1', '--', 'test']), 7);
+  assert.equal(human.stdout.join('').length, 2 * chunk.length);
+  assert.deepEqual(human.stderr, []);
 });
 
 void test('files get exposes binary content in JSON as base64', async () => {

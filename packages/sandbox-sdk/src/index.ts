@@ -1,7 +1,7 @@
-import { chatHandle } from './chat.js';
+import { chatCleanup, chatHandle } from './chat.js';
 import { configCollections } from './config.js';
 import { routes } from './endpoints.js';
-import { sandboxHandle } from './sandbox.js';
+import { sandboxCleanup, sandboxHandle } from './sandbox.js';
 import { createTransport, validateInput, within } from './transport.js';
 import {
   input,
@@ -55,6 +55,10 @@ export function createClient(options: ClientOptions) {
       },
       options: (options: RequestOptions = {}) =>
         within(options, op => transport.json(op, routes.options, wire.options)),
+      stop: (sandboxId: string, options?: RequestOptions) =>
+        sandboxCleanup(transport, sandboxId).stop(options),
+      delete: (sandboxId: string, options?: RequestOptions) =>
+        sandboxCleanup(transport, sandboxId).delete(options),
     },
     chats: {
       get(chatId: string, options: RequestOptions = {}) {
@@ -72,6 +76,14 @@ export function createClient(options: ClientOptions) {
           })
         );
       },
+      interrupt: (chatId: string, options?: RequestOptions) =>
+        chatCleanup(transport, chatId).interrupt(options),
+      stop: (chatId: string, options?: RequestOptions) =>
+        chatCleanup(transport, chatId).stop(options),
+      delete: (chatId: string, options?: RequestOptions) =>
+        chatCleanup(transport, chatId).delete(options),
+      rejectInteraction: (chatId: string, interactionId: string, options?: RequestOptions) =>
+        chatCleanup(transport, chatId).rejectInteraction(interactionId, options),
     },
     ...configCollections(transport),
   };

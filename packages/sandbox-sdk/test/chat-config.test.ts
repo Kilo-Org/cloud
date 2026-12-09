@@ -1,7 +1,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { sandboxScopes } from '../src/index.js';
-import { chat, chatPath, fail, mock, sandbox, sandboxId, sandboxPath, turn } from './http.js';
+import {
+  chat,
+  chatPath,
+  droppedJson,
+  fail,
+  mock,
+  sandbox,
+  sandboxId,
+  sandboxPath,
+  turn,
+} from './http.js';
 
 void test('chat and message creation replay with one key per intent', async () => {
   const steps = [
@@ -38,6 +48,36 @@ void test('chat and message creation replay with one key per intent', async () =
       '{"model":"test/model","prompt":"Next"}',
     ]
   );
+});
+
+void test('chat creation replays a disconnected success response with the same key', async () => {
+  const created = { chat, initialTurn: { messageId: 'message-1' } };
+  const steps = [Response.json(sandbox), droppedJson(201), Response.json(created, { status: 201 })];
+  const { client, calls } = mock(() => steps.shift() ?? fail(400, 'unexpected'));
+  const box = await client.sandboxes.get(sandboxId);
+  const result = await box.chats.create({ prompt: 'Hello' });
+  assert.deepEqual(result.chat.info, chat);
+  assert.deepEqual(result.initialTurn, created.initialTurn);
+  const [, initial, replay] = calls;
+  assert.equal(calls.length, 3);
+  assert.ok(initial?.headers.get('idempotency-key'));
+  assert.equal(replay?.headers.get('idempotency-key'), initial.headers.get('idempotency-key'));
+  assert.equal(replay?.body, initial.body);
+  assert.equal(replay?.signal, initial.signal);
+});
+
+void test('chat send replays a disconnected accepted response with the same key', async () => {
+  const sent = { messageId: 'message-1', delivery: 'queued' };
+  const steps = [Response.json(chat), droppedJson(202), Response.json(sent, { status: 202 })];
+  const { client, calls } = mock(() => steps.shift() ?? fail(400, 'unexpected'));
+  const session = await client.chats.get(chat.id);
+  assert.deepEqual(await session.send('Hello'), sent);
+  const [, initial, replay] = calls;
+  assert.equal(calls.length, 3);
+  assert.ok(initial?.headers.get('idempotency-key'));
+  assert.equal(replay?.headers.get('idempotency-key'), initial.headers.get('idempotency-key'));
+  assert.equal(replay?.body, initial.body);
+  assert.equal(replay?.signal, initial.signal);
 });
 
 void test('chat long-poll follows opaque cursors and drains backlog without waiting', async () => {

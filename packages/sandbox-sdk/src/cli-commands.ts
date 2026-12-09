@@ -193,6 +193,8 @@ async function exec(context: CommandContext): Promise<Outcome> {
       : (target, text) => (target === 'stdout' ? io.stdout(text) : io.stderr(text)),
   });
   if (json) return { value: result };
+  if (result.outputGaps.length)
+    await io.stderr('Warning: Some remote process output is missing.\n');
   return { exitCode: terminalCode(result.exitCode, result.signal, result.timedOut) };
 }
 
@@ -314,15 +316,15 @@ export const commands = {
   stop: {
     usage: 'stop SANDBOX',
     argc: 1,
-    async run(context) {
-      return { value: await (await getSandbox(context)).stop(context.request) };
+    async run({ client, args, request }) {
+      return { value: await client.sandboxes.stop(operand(args), request) };
     },
   },
   rm: {
     usage: 'rm SANDBOX',
     argc: 1,
-    async run(context) {
-      return { value: await (await getSandbox(context)).delete(context.request) };
+    async run({ client, args, request }) {
+      return { value: await client.sandboxes.delete(operand(args), request) };
     },
   },
   exec: {
@@ -524,22 +526,22 @@ export const commands = {
   'chat interrupt': {
     usage: 'chat interrupt CHAT',
     argc: 1,
-    async run(context) {
-      return { value: await (await getChat(context)).interrupt(context.request) };
+    async run({ client, args, request }) {
+      return { value: await client.chats.interrupt(operand(args), request) };
     },
   },
   'chat stop': {
     usage: 'chat stop CHAT',
     argc: 1,
-    async run(context) {
-      return { value: await (await getChat(context)).stop(context.request) };
+    async run({ client, args, request }) {
+      return { value: await client.chats.stop(operand(args), request) };
     },
   },
   'chat rm': {
     usage: 'chat rm CHAT',
     argc: 1,
-    async run(context) {
-      return { value: await (await getChat(context)).delete(context.request) };
+    async run({ client, args, request }) {
+      return { value: await client.chats.delete(operand(args), request) };
     },
   },
   'chat interactions ls': {
@@ -565,11 +567,9 @@ export const commands = {
   'chat interactions reject': {
     usage: 'chat interactions reject CHAT INTERACTION',
     argc: 2,
-    async run(context) {
+    async run({ client, args, request }) {
       return {
-        value: await (
-          await getChat(context)
-        ).interactions.reject(operand(context.args, 1), context.request),
+        value: await client.chats.rejectInteraction(operand(args), operand(args, 1), request),
       };
     },
   },

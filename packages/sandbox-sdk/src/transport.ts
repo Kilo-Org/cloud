@@ -243,11 +243,12 @@ export function createTransport(options: ClientOptions) {
   const credential = options.token;
   const organizationId = options.organizationId;
 
-  async function request(
+  async function send<T>(
     op: Operation,
     route: Endpoint,
-    args: WireRequest = {}
-  ): Promise<Response> {
+    args: WireRequest,
+    read: (response: Response) => T | Promise<T>
+  ): Promise<T> {
     const url = endpointUrl(origin, route, args.params, args.query);
     const headers = new Headers({ accept: args.accept ?? 'application/json' });
     const preferred = args.scope ?? options.scope;
@@ -276,6 +277,7 @@ export function createTransport(options: ClientOptions) {
       headers.set('content-type', args.raw ? 'application/octet-stream' : 'application/json');
     }
 
+    const safe = args.idempotencyKey !== undefined || route.method === 'GET';
     for (let attempt = 0; ; attempt++) {
       try {
         let response: Response;
@@ -304,9 +306,8 @@ export function createTransport(options: ClientOptions) {
           void response.body?.cancel().catch(() => undefined);
           throw invalidResponse('The sandbox API deferred a data operation.');
         }
-        return response;
+        return await read(response);
       } catch (error) {
-        const safe = args.idempotencyKey !== undefined || route.method === 'GET';
         const retry =
           error instanceof SandboxError &&
           error.retryable &&
@@ -320,14 +321,17 @@ export function createTransport(options: ClientOptions) {
     }
   }
 
-  async function json<Schema extends z.ZodType>(
+  function request(op: Operation, route: Endpoint, args: WireRequest = {}): Promise<Response> {
+    return send(op, route, args, response => response);
+  }
+
+  function json<Schema extends z.ZodType>(
     op: Operation,
     route: Endpoint,
     schema: Schema,
-    args?: WireRequest
+    args: WireRequest = {}
   ): Promise<z.output<Schema>> {
-    const response = await request(op, route, args);
-    return readJson(op, response, schema);
+    return send(op, route, args, response => readJson(op, response, schema));
   }
 
   return { request, json };
@@ -338,11 +342,24 @@ export async function readJson<Schema extends z.ZodType>(
   response: Response,
   schema: Schema
 ): Promise<z.output<Schema>> {
-  let data: unknown;
+  if (response.status === 204) return parseResponse(schema, undefined);
+  let text: string;
   try {
-    data = response.status === 204 ? undefined : await op.run(() => response.json());
+    text = await op.run(() => response.text());
   } catch {
     op.signal.throwIfAborted();
+    throw new SandboxError(
+      'The sandbox API response body could not be read.',
+      'Unavailable',
+      'network_error',
+      response.status,
+      true
+    );
+  }
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
     throw invalidResponse('The sandbox API returned invalid JSON.');
   }
   return parseResponse(schema, data);

@@ -25,9 +25,38 @@ import {
   type WriteOptions,
 } from './types.js';
 
+export function chatCleanup(transport: Transport, chatId: string) {
+  const params = { chatId };
+  return {
+    interrupt(options: RequestOptions = {}) {
+      return within(options, op =>
+        transport.json(op, routes.interrupt, wire.action, { params, acceptsDeferred: true })
+      );
+    },
+    stop(options: RequestOptions = {}) {
+      return within(options, op =>
+        transport.json(op, routes.chatStop, wire.action, { params, acceptsDeferred: true })
+      );
+    },
+    delete(options: RequestOptions = {}) {
+      return within(options, op =>
+        transport.json(op, routes.chatDelete, wire.action, { params, acceptsDeferred: true })
+      );
+    },
+    rejectInteraction: (interactionId: string, options: RequestOptions = {}) =>
+      within(options, op =>
+        transport.json(op, routes.interactionReject, wire.action, {
+          params: { ...params, interactionId },
+          json: {},
+        })
+      ),
+  };
+}
+
 export function chatHandle(transport: Transport, initial: ChatInfo) {
   const chatId = initial.id;
   const params = { chatId };
+  const { rejectInteraction, ...cleanup } = chatCleanup(transport, chatId);
   let info = initial;
 
   return {
@@ -127,16 +156,7 @@ export function chatHandle(transport: Transport, initial: ChatInfo) {
         op.dispose();
       }
     },
-    interrupt(options: RequestOptions = {}) {
-      return within(options, op =>
-        transport.json(op, routes.interrupt, wire.action, { params, acceptsDeferred: true })
-      );
-    },
-    stop(options: RequestOptions = {}) {
-      return within(options, op =>
-        transport.json(op, routes.chatStop, wire.action, { params, acceptsDeferred: true })
-      );
-    },
+    ...cleanup,
     interactions: {
       list(options: RequestOptions = {}) {
         return within(options, op =>
@@ -151,19 +171,7 @@ export function chatHandle(transport: Transport, initial: ChatInfo) {
           })
         );
       },
-      reject(interactionId: string, options: RequestOptions = {}) {
-        return within(options, op =>
-          transport.json(op, routes.interactionReject, wire.action, {
-            params: { ...params, interactionId },
-            json: {},
-          })
-        );
-      },
-    },
-    delete(options: RequestOptions = {}) {
-      return within(options, op =>
-        transport.json(op, routes.chatDelete, wire.action, { params, acceptsDeferred: true })
-      );
+      reject: rejectInteraction,
     },
   };
 }

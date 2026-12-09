@@ -114,6 +114,22 @@ export function mock(
 }
 
 const encoder = new TextEncoder();
+export function droppedJson(status: number): Response {
+  let sent = false;
+  return new Response(
+    new ReadableStream({
+      pull(controller) {
+        if (sent) controller.error(new TypeError('Connection closed'));
+        else {
+          sent = true;
+          controller.enqueue(encoder.encode('{'));
+        }
+      },
+    }),
+    { status, headers: { 'content-type': 'application/json' } }
+  );
+}
+
 export function stream(frames: unknown[], dropped = false): Response {
   let index = 0;
   return new Response(

@@ -1128,23 +1128,36 @@ describe('secret-crud serve flow', () => {
    */
   function ledgerWith(
     real: SecretCrudDeps['ledger'],
-    overrides: Partial<SecretCrudDeps['ledger']>
+    overrides: {
+      markExecuted?: (
+        params: Parameters<SecretCrudDeps['ledger']['markExecuted']>[0]
+      ) => Promise<unknown>;
+    }
   ): SecretCrudDeps['ledger'] {
     return {
-      submit: params => real.submit(params),
-      list: params => real.list(params),
-      issueChallenge: params => real.issueChallenge(params),
-      approve: params => real.approve(params),
-      reject: params => real.reject(params),
-      openSlot: params => real.openSlot(params),
-      consumeSlot: params => real.consumeSlot(params),
-      claimDelete: params => real.claimDelete(params),
-      releaseDeleteClaim: params => real.releaseDeleteClaim(params),
-      releaseExecution: params => real.releaseExecution(params),
-      target: params => real.target(params),
-      markExecuted: params => real.markExecuted(params),
-      markFailed: params => real.markFailed(params),
-      recordAudit: params => real.recordAudit(params),
+      submit: (params: Parameters<SecretCrudDeps['ledger']['submit']>[0]) => real.submit(params),
+      list: (params: Parameters<SecretCrudDeps['ledger']['list']>[0]) => real.list(params),
+      issueChallenge: (params: Parameters<SecretCrudDeps['ledger']['issueChallenge']>[0]) =>
+        real.issueChallenge(params),
+      approve: (params: Parameters<SecretCrudDeps['ledger']['approve']>[0]) => real.approve(params),
+      reject: (params: Parameters<SecretCrudDeps['ledger']['reject']>[0]) => real.reject(params),
+      openSlot: (params: Parameters<SecretCrudDeps['ledger']['openSlot']>[0]) =>
+        real.openSlot(params),
+      consumeSlot: (params: Parameters<SecretCrudDeps['ledger']['consumeSlot']>[0]) =>
+        real.consumeSlot(params),
+      claimDelete: (params: Parameters<SecretCrudDeps['ledger']['claimDelete']>[0]) =>
+        real.claimDelete(params),
+      releaseDeleteClaim: (params: Parameters<SecretCrudDeps['ledger']['releaseDeleteClaim']>[0]) =>
+        real.releaseDeleteClaim(params),
+      releaseExecution: (params: Parameters<SecretCrudDeps['ledger']['releaseExecution']>[0]) =>
+        real.releaseExecution(params),
+      target: (params: Parameters<SecretCrudDeps['ledger']['target']>[0]) => real.target(params),
+      markExecuted: (params: Parameters<SecretCrudDeps['ledger']['markExecuted']>[0]) =>
+        real.markExecuted(params),
+      markFailed: (params: Parameters<SecretCrudDeps['ledger']['markFailed']>[0]) =>
+        real.markFailed(params),
+      recordAudit: (params: Parameters<SecretCrudDeps['ledger']['recordAudit']>[0]) =>
+        real.recordAudit(params),
       ...overrides,
     } as unknown as SecretCrudDeps['ledger'];
   }

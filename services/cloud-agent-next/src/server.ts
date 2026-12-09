@@ -37,6 +37,7 @@ import {
 import { runCloudAgentOutcomeCollection } from './telemetry/outcome-aggregate.js';
 import { runCloudAgentOpenStockCollection } from './telemetry/open-stock.js';
 import { reconcilePersonalSessionDeletes } from './router/handlers/hosted-workspace-mutations.js';
+import { resumePendingWorktreeDeletions } from './router/handlers/worktree-deletion.js';
 import { authMiddleware, sessionReaderResourceMetadata } from './middleware/auth.js';
 import { hostedCliAuth } from './middleware/hosted-cli-auth.js';
 import { balanceMiddleware } from './middleware/balance.js';
@@ -1471,6 +1472,7 @@ const worker = {
     if (OUTCOME_AGGREGATE_CRONS.has(controller.cron)) {
       await Promise.all([
         reconcilePersonalSessionDeletes(env),
+        resumePendingWorktreeDeletions(env),
         (async () => {
           try {
             await runCloudAgentOutcomeCollection(env, new Date(), controller.scheduledTime);

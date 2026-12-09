@@ -277,8 +277,7 @@ function identityFor(
   // This exact method signed the user in on this deployment now, and the provider proved the
   // address then, so it fills a mailbox the row's own evidence does not carry, including one a
   // foreign environment's proof withdrew: a live observation is this environment's own.
-  if (verifiedEmail === null)
-    verifiedEmail = liveMailboxOf(row, liveMailbox, checks.primaryEmail);
+  if (verifiedEmail === null) verifiedEmail = liveMailboxOf(row, liveMailbox, checks.primaryEmail);
   if (provider === 'email') {
     subject = getDeliveredEmailAddress(subject);
     if (verifiedEmail !== subject) return 'unverified_email_method';

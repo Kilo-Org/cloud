@@ -982,12 +982,7 @@ describe('lazy import refusal', () => {
   const returnTo = '/authorize?client_id=kilo-web&state=a';
 
   it('offers the one-time email confirmation for a sign-in that does not prove the account address', async () => {
-    const response = lazyImportRefusal(
-      'mailbox_unverified',
-      returnTo,
-      'person@example.test',
-      true
-    );
+    const response = lazyImportRefusal('mailbox_unverified', returnTo, 'person@example.test', true);
     expect(response.status).toBe(409);
     const html = await response.text();
     expect(html).toContain(

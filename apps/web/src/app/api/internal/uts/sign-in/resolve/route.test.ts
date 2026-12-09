@@ -115,9 +115,7 @@ beforeEach(() => {
   const actual = jest.requireActual<typeof AccountSnapshotModule>(
     '@kilocode/web-shared/lib/uts-bff/account-snapshot'
   );
-  mockMirror
-    .mockReset()
-    .mockImplementation((...args) => actual.loadWebAccountMirror(...args));
+  mockMirror.mockReset().mockImplementation((...args) => actual.loadWebAccountMirror(...args));
   const policy = jest.requireActual<{
     resolveSsoAuthorityForDomain: (domain: string, executor?: unknown) => Promise<unknown>;
   }>('@kilocode/web-shared/lib/organizations/organization-sso-policy');

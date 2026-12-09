@@ -1,6 +1,7 @@
 import type { WorktreeSessionManifestEntry } from '@kilocode/session-ingest-contracts';
 import {
   classifyHostedPrecreate,
+  classifyHostedPrecreateFailure,
   emptyReconciliationSummary,
   mergeWorktreeSessionManifest,
   reconcileHostedRoot,
@@ -88,6 +89,32 @@ describe('classifyHostedPrecreate', () => {
     expect(classifyHostedPrecreate({ ok: false, code: '409:source_conflict' })).toEqual({
       outcome: 'failed',
       failureCode: '409:source_conflict',
+    });
+  });
+});
+
+describe('classifyHostedPrecreateFailure', () => {
+  it('stops only on a credential refusal', () => {
+    expect(classifyHostedPrecreateFailure({ status: 401, code: 'invalid_token' })).toEqual({
+      code: '401:invalid_token',
+      authRefused: true,
+    });
+    // A scope refusal answers 403 too, but a corrected token can retry it.
+    expect(classifyHostedPrecreateFailure({ status: 403, code: 'http_error' })).toEqual({
+      code: '403:http_error',
+      authRefused: true,
+    });
+    // A row its owner can no longer admit fails; no new credential changes that.
+    expect(
+      classifyHostedPrecreateFailure({ status: 403, code: 'organization_access_denied' })
+    ).toEqual({ code: '403:organization_access_denied', authRefused: false });
+    expect(classifyHostedPrecreateFailure({ status: null, code: 'transport_error' })).toEqual({
+      code: 'transport_error',
+      authRefused: false,
+    });
+    expect(classifyHostedPrecreateFailure({ status: 503, code: 'tenant_unavailable' })).toEqual({
+      code: '503:tenant_unavailable',
+      authRefused: false,
     });
   });
 });
@@ -248,17 +275,59 @@ describe('runHostedReconciliation', () => {
     expect(seen).toEqual(rows.map(row => row.sessionId));
   });
 
-  it('stops before the refused row so a fresh token retries it', async () => {
+  it('counts a denied row as failed and continues past it', async () => {
+    const denied = rows[1]!;
+    const seen: string[] = [];
     const run = await runHostedReconciliation({
       batchSize: 2,
       readPage: page(rows),
-      reconcile: async row =>
-        row.sessionId === rows[1]!.sessionId
-          ? { outcome: 'failed', failureCode: '401:invalid_token', authRefused: true }
-          : { outcome: 'created' },
+      reconcile: async row => {
+        seen.push(row.sessionId);
+        if (row.sessionId !== denied.sessionId) return { outcome: 'created' };
+        const failure = classifyHostedPrecreateFailure({
+          status: 403,
+          code: 'organization_access_denied',
+        });
+        return { outcome: 'failed', failureCode: failure.code, authRefused: failure.authRefused };
+      },
     });
-    expect(run.stop).toBe('auth_refused');
-    expect(run.summary.scanned).toBe(1);
-    expect(run.nextCursor).toEqual({ sessionId: rows[0]!.sessionId, kiloUserId: root.kiloUserId });
+    // No credential can admit this row, so the scan reaches the end instead of stopping on it.
+    expect(run.stop).toBe('complete');
+    expect(seen).toEqual(rows.map(row => row.sessionId));
+    expect(run.summary.scanned).toBe(3);
+    expect(run.summary.created).toBe(2);
+    expect(run.summary.failed).toBe(1);
+    expect(run.summary.failures).toEqual({ '403:organization_access_denied': 1 });
+    // The cursor advances past the denied row; the nonzero exit comes from its failed count.
+    expect(run.nextCursor).toEqual({ sessionId: rows[2]!.sessionId, kiloUserId: root.kiloUserId });
+  });
+
+  it('stops a credential refusal before the refused row and keeps the cursor', async () => {
+    for (const refusal of [
+      { status: 401, code: 'invalid_token' },
+      { status: 403, code: 'http_error' },
+    ]) {
+      const refused = rows[1]!;
+      const seen: string[] = [];
+      const run = await runHostedReconciliation({
+        batchSize: 2,
+        readPage: page(rows),
+        reconcile: async row => {
+          seen.push(row.sessionId);
+          if (row.sessionId !== refused.sessionId) return { outcome: 'created' };
+          const failure = classifyHostedPrecreateFailure(refusal);
+          return { outcome: 'failed', failureCode: failure.code, authRefused: failure.authRefused };
+        },
+      });
+      expect(run.stop).toBe('auth_refused');
+      expect(seen).toEqual([rows[0]!.sessionId, refused.sessionId]);
+      expect(run.summary.scanned).toBe(1);
+      expect(run.summary.created).toBe(1);
+      expect(run.summary.failed).toBe(0);
+      expect(run.nextCursor).toEqual({
+        sessionId: rows[0]!.sessionId,
+        kiloUserId: root.kiloUserId,
+      });
+    }
   });
 });

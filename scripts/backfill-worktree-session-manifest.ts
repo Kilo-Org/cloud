@@ -33,10 +33,12 @@
  *   --session-sync-max-rows <n>     Process at most n roots, then report a resume cursor.
  *   --session-sync-start-after <json> Resume after {"sessionId":"...","kiloUserId":"..."}.
  *
- * A Session Sync token expires. A run that stops at its row bound, or on an authorization
- * refusal, prints the last processed row as `sessionSync.nextCursor` and exits non-zero; rerun
- * with `--session-sync-start-after` and a fresh token to continue exactly there. Rerun any failed
- * range before the cutover.
+ * A Session Sync token expires. A run that stops at its row bound, or on a credential refusal,
+ * prints the last processed row as `sessionSync.nextCursor` and exits non-zero; rerun with
+ * `--session-sync-start-after` and a fresh token to continue exactly there. A row Session Sync
+ * denies because its owner lost organization access is a failed row instead: no credential fixes
+ * it, so the scan continues past it and the run still exits non-zero. Rerun any failed range
+ * before the cutover.
  */
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -50,6 +52,7 @@ import {
 } from '@kilocode/db/schema';
 import {
   backfillWorktreeSessionManifest,
+  classifyHostedPrecreateFailure,
   reconcileHostedRoot,
   runHostedReconciliation,
   type HostedReconciliationRun,
@@ -391,9 +394,9 @@ async function reconcileSessionSync(
               adopted: answer.value.adopted,
             };
           }
-          const code = answer.status === null ? answer.code : `${answer.status}:${answer.code}`;
-          authRefused = answer.status === 401 || answer.status === 403;
-          return { ok: false, code };
+          const failure = classifyHostedPrecreateFailure(answer);
+          authRefused = failure.authRefused;
+          return { ok: false, code: failure.code };
         },
       });
       if (result.outcome === 'failed' && verbose) {

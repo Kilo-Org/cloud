@@ -95,6 +95,31 @@ export function classifyHostedPrecreate(
   return { outcome: 'already_hosted' };
 }
 
+/** Session Sync's code for a row whose owner no longer has organization access. */
+const ORGANIZATION_ACCESS_DENIED = 'organization_access_denied';
+
+/**
+ * The failure code a refused precreate contributes to the report, and whether the run must stop
+ * before that row.
+ *
+ * Only a credential refusal stops the scan: a rerun with a fresh token retries exactly that row.
+ * A row Session Sync denies because its owner lost organization access is a failed row instead:
+ * no credential can admit it, so stopping would block every later row of every resumed run. A
+ * scope refusal remains a credential refusal even though it answers 403, because a corrected
+ * token can retry it.
+ */
+export function classifyHostedPrecreateFailure(answer: { status: number | null; code: string }): {
+  code: string;
+  authRefused: boolean;
+} {
+  return {
+    code: answer.status === null ? answer.code : `${answer.status}:${answer.code}`,
+    authRefused:
+      answer.status === 401 ||
+      (answer.status === 403 && answer.code !== ORGANIZATION_ACCESS_DENIED),
+  };
+}
+
 export type HostedReconciliationSummary = {
   scanned: number;
   created: number;
@@ -208,7 +233,9 @@ export type HostedReconciliationRun = {
 /**
  * Runs the reconciliation scan with an optional row bound and a resumable cursor. A credential
  * refusal stops the run before the refused row, so a rerun with a fresh token retries exactly that
- * row. The caller owns the PostgreSQL page read and the Session Sync call.
+ * row. A row-level refusal the caller does not mark as a credential refusal is counted as a failed
+ * row and the scan continues past it, because no credential can admit it. The caller owns the
+ * PostgreSQL page read and the Session Sync call.
  */
 export async function runHostedReconciliation(input: {
   batchSize: number;

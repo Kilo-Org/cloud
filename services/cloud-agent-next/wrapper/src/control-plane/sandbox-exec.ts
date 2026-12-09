@@ -92,6 +92,8 @@ type ProcessState = {
   ringBytes: number;
   nextSeq: number;
   sentSeq: number;
+  sentOffset: number;
+  nextRecordBytes: number;
   lastSeq: number;
   credit: number;
   exited: boolean;
@@ -320,6 +322,8 @@ export class SandboxExec {
       ringBytes: 0,
       nextSeq: 0,
       sentSeq: 0,
+      sentOffset: 0,
+      nextRecordBytes: 0,
       lastSeq: 0,
       credit: this.options.initialCreditBytes ?? 0,
       exited: false,
@@ -464,23 +468,42 @@ export class SandboxExec {
     }
     const temporary = `${state.ringPath}.tmp`;
     const fd = fs.openSync(temporary, 'w+', 0o600);
+    let sentOffset = 0;
     try {
-      for (const record of keep) fs.writeSync(fd, `${JSON.stringify(record)}\n`);
+      for (const record of keep) {
+        const written = fs.writeSync(fd, `${JSON.stringify(record)}\n`);
+        if (record.seq < state.sentSeq) sentOffset += written;
+      }
     } finally {
       fs.closeSync(fd);
     }
-    if (!state.exited) fs.closeSync(state.ringFd);
+    this.closeRing(state);
     fs.renameSync(temporary, state.ringPath);
     // A finished process keeps its descriptor closed; the ring path is enough
     // for a later replay or aggregate trim.
-    if (!state.exited) state.ringFd = fs.openSync(state.ringPath, 'a', 0o600);
+    if (!state.exited) state.ringFd = fs.openSync(state.ringPath, 'a+', 0o600);
     state.ringBytes = bytes;
+    state.sentOffset = sentOffset;
+    state.nextRecordBytes = 0;
   }
 
-  private readRing(state: ProcessState): RingRecord[] {
+  private readRing(state: ProcessState, offset = 0): RingRecord[] {
+    if (offset >= state.ringBytes) return [];
     let text: string;
     try {
-      text = fs.readFileSync(state.ringPath, 'utf8');
+      const fd = state.ringFd < 0 ? fs.openSync(state.ringPath, 'r') : state.ringFd;
+      try {
+        const buffer = Buffer.allocUnsafe(state.ringBytes - offset);
+        let read = 0;
+        while (read < buffer.length) {
+          const count = fs.readSync(fd, buffer, read, buffer.length - read, offset + read);
+          if (count === 0) break;
+          read += count;
+        }
+        text = buffer.toString('utf8', 0, read);
+      } finally {
+        if (state.ringFd < 0) fs.closeSync(fd);
+      }
     } catch {
       return [];
     }
@@ -506,12 +529,14 @@ export class SandboxExec {
   }
 
   private flush(state: ProcessState): void {
-    if (state.credit <= 0) return;
-    for (const record of this.readRing(state)) {
+    if (state.credit <= 0 || state.credit < state.nextRecordBytes) return;
+    for (const record of this.readRing(state, state.sentOffset)) {
       if (state.credit <= 0) break;
-      if (record.seq < state.sentSeq) continue;
       const bytes = Buffer.byteLength(record.data, 'base64');
-      if (bytes > state.credit) break;
+      if (bytes > state.credit) {
+        state.nextRecordBytes = bytes;
+        return;
+      }
       if (
         !this.options.send({
           type: 'sandbox.process.output',
@@ -523,7 +548,9 @@ export class SandboxExec {
       )
         return;
       state.credit -= bytes;
+      state.nextRecordBytes = 0;
       state.sentSeq = record.seq + 1;
+      state.sentOffset += Buffer.byteLength(`${JSON.stringify(record)}\n`);
     }
   }
 
@@ -576,6 +603,8 @@ export class SandboxExec {
     } catch {
       exitCode = null;
     }
+    if (state.timer !== null) clearTimeout(state.timer);
+    state.timer = null;
     // The child's exit does not mean its pipes are drained: a large final write
     // can still be in flight. Drain with a bound, then flush what the current
     // credit allows before the terminal frame.
@@ -589,8 +618,8 @@ export class SandboxExec {
     ]);
     if (drainTimer !== undefined) clearTimeout(drainTimer);
     state.exited = true;
-    if (state.timer !== null) clearTimeout(state.timer);
     if (state.killTimer !== null) clearTimeout(state.killTimer);
+    this.signalGroup(state, 'SIGKILL');
     const signaled = state.child.signalCode ?? null;
     const exit: SandboxProcessExit = state.exit ?? {
       exitCode,
@@ -598,7 +627,6 @@ export class SandboxExec {
       timedOut: false,
     };
     if (!drained) {
-      this.signalGroup(state, 'SIGKILL');
       state.outputAbort.abort();
       exit.error = 'output_drain_timeout';
     }
@@ -618,27 +646,14 @@ export class SandboxExec {
 
   /** Ring bytes the peer never received because no credit covered them. */
   private unsentBytes(state: ProcessState): number {
-    let bytes = 0;
-    for (const record of this.readRing(state))
-      if (record.seq >= state.sentSeq) bytes += Buffer.byteLength(`${JSON.stringify(record)}\n`);
-    return bytes;
+    return state.ringBytes - state.sentOffset;
   }
 
   private closeRing(state: ProcessState): void {
-    try {
-      fs.closeSync(state.ringFd);
-    } catch {
-      // Already closed.
-    }
-    this.ringBytesNow(state);
-  }
-
-  private ringBytesNow(state: ProcessState): void {
-    try {
-      state.ringBytes = fs.statSync(state.ringPath).size;
-    } catch {
-      state.ringBytes = 0;
-    }
+    const fd = state.ringFd;
+    if (fd < 0) return;
+    state.ringFd = -1;
+    fs.closeSync(fd);
   }
 
   /** Replays the ring from a sequence number, bounded by the caller's budget. */

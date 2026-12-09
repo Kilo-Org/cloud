@@ -3,6 +3,7 @@ import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import { z } from 'zod';
 import { environmentReferenceSchema } from '../../environment-build/reference.js';
 import { sandboxKindSchema } from '../../sandbox-placement.js';
+import { environmentSetupCommandCountSchema } from '../../shared/setup-script.js';
 import type { WorkspaceSnapshotIdentity } from './workspace-snapshot.js';
 import { workspaceSpec as workspaceSpecTable } from './sqlite-schema.js';
 
@@ -81,7 +82,7 @@ export const workspaceSpecPayloadSchema = z
     placement: workspacePlacementSchema,
     repositories: z.array(workspaceRepositorySchema).max(100).default([]),
     environment: environmentReferenceSchema.nullable().default(null),
-    environmentSetupCommandCount: z.number().int().nonnegative().max(100).default(0),
+    environmentSetupCommandCount: environmentSetupCommandCountSchema.default(0),
     environmentId: z.string().min(1).max(128).nullable().default(null),
     profileId: z.string().min(1).max(128).nullable().default(null),
     label: z.string().max(200).nullable().default(null),
@@ -121,9 +122,22 @@ export type WorkspaceSpecRecord = {
 
 type WorkspaceSpecRow = typeof workspaceSpecTable.$inferSelect;
 
-function toRecord(row: WorkspaceSpecRow): WorkspaceSpecRecord | null {
-  const parsed = workspaceSpecPayloadSchema.safeParse(JSON.parse(row.spec_json) as unknown);
-  if (!parsed.success) return null;
+export class WorkspaceSpecUnreadableError extends Error {
+  constructor() {
+    super('The workspace specification is unreadable');
+    this.name = 'WorkspaceSpecUnreadableError';
+  }
+}
+
+function toRecord(row: WorkspaceSpecRow): WorkspaceSpecRecord {
+  let json: unknown;
+  try {
+    json = JSON.parse(row.spec_json);
+  } catch {
+    throw new WorkspaceSpecUnreadableError();
+  }
+  const parsed = workspaceSpecPayloadSchema.safeParse(json);
+  if (!parsed.success) throw new WorkspaceSpecUnreadableError();
   return {
     workspaceId: row.workspace_id,
     contract: row.contract as WorkspaceContract,
@@ -208,11 +222,12 @@ export function adoptWorkspaceSpec(
     last_error: existing?.lastError ?? null,
     updated_at: now,
   };
+  const record = toRecord(row);
   db.insert(workspaceSpecTable)
     .values(row)
     .onConflictDoUpdate({ target: workspaceSpecTable.id, set: row })
     .run();
-  return toRecord(row) as WorkspaceSpecRecord;
+  return record;
 }
 
 /** The workspace a legacy chat route implies, written once on its first prepare. */

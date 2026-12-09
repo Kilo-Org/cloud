@@ -83,6 +83,42 @@ describe('path resolution', () => {
 });
 
 describe('files', () => {
+  it('rejects a duplicate upload ID and releases an idle upload', async () => {
+    const files = service({ uploadIdleMs: 100 });
+    const begin = {
+      type: 'sandbox.file.write.begin',
+      requestId: 'w-idle',
+      path: 'first.txt',
+      size: 1,
+    } as const;
+    expect(files.beginWrite(begin).ok).toBe(true);
+    expect(files.beginWrite({ ...begin, path: 'second.txt' })).toMatchObject({
+      ok: false,
+      error: { code: 'conflict' },
+    });
+    expect(await fs.readdir(workspace)).toHaveLength(1);
+    await new Promise(resolve => setTimeout(resolve, 150));
+    expect(await fs.readdir(workspace)).toEqual([]);
+    expect(
+      files.endWrite({ type: 'sandbox.file.write.end', requestId: begin.requestId })
+    ).toMatchObject({
+      ok: false,
+      error: { code: 'not_found' },
+    });
+
+    expect(files.beginWrite(begin).ok).toBe(true);
+    files.writeChunk({
+      type: 'sandbox.file.write.chunk',
+      requestId: begin.requestId,
+      seq: 0,
+      data: 'YQ==',
+    });
+    expect(files.endWrite({ type: 'sandbox.file.write.end', requestId: begin.requestId }).ok).toBe(
+      true
+    );
+    expect(await fs.readFile(path.join(workspace, begin.path), 'utf8')).toBe('a');
+  });
+
   it('reads, writes, lists, renames and removes inside the workspace', async () => {
     const files = service();
     const begin = files.beginWrite({

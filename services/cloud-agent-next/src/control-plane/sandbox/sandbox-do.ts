@@ -609,6 +609,7 @@ import {
   listSandboxProcesses,
   liveSandboxProcesses,
   markSandboxProcessRunning,
+  pendingSandboxProcessSignals,
   readSandboxProcess,
   recordSandboxProcessExit,
   recordSandboxProcessOutput,
@@ -11622,7 +11623,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   private nextWorkspaceProcessSignalAt(): number | null {
-    const pending = listSandboxProcesses(this.db).filter(
+    const pending = liveSandboxProcesses(this.db).filter(
       record => record.pendingSignal !== null && record.status === 'running'
     );
     if (pending.length === 0) return null;
@@ -11641,7 +11642,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     if (!this.workspaceMutable() || this.workspaceStopFlight !== null) return;
     const socket = this.boundWrapperSocket(state);
     const now = Date.now();
-    for (const record of listSandboxProcesses(this.db)) {
+    for (const record of pendingSandboxProcessSignals(this.db)) {
       if (record.pendingSignal === null) continue;
       if (
         (record.status !== 'running' && record.status !== 'starting') ||
@@ -12169,7 +12170,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         ok: false,
         error: {
           code: 'idempotency_conflict',
-          message: 'The idempotency key names another request',
+          message: 'The process ID or idempotency key names another request',
           retryable: false,
         },
       };

@@ -252,6 +252,41 @@ describe('processes', () => {
     await test.exec.abortAll();
   });
 
+  it('clears the command timeout when the child exits while output is draining', async () => {
+    const test = harness();
+    expect(start(test, ['sh', '-c', 'sleep 0.6 & exit 0'], { timeoutMs: 250 }).ok).toBe(true);
+    await waitFor(() => test.exits.length === 1);
+    expect(test.exits[0]?.exit).toMatchObject({ exitCode: 0, timedOut: false });
+    await test.exec.abortAll();
+  });
+
+  it('stops background descendants that close their output pipes', async () => {
+    const test = harness();
+    expect(
+      start(test, ['sh', '-c', '(sleep 0.6; touch background) </dev/null >/dev/null 2>&1 &']).ok
+    ).toBe(true);
+    await waitFor(() => test.exits.length === 1);
+    try {
+      await new Promise(resolve => setTimeout(resolve, 800));
+      expect(fsSync.existsSync(path.join(workspace, 'background'))).toBe(false);
+    } finally {
+      await test.exec.abortAll();
+    }
+  });
+
+  it('leaves a reused descriptor open when cleaning up a finished ring', async () => {
+    const test = harness();
+    expect(start(test, ['sh', '-c', 'true']).ok).toBe(true);
+    await waitFor(() => test.exits.length === 1);
+    const descriptors = Array.from({ length: 32 }, () => fsSync.openSync('/dev/null', 'r'));
+    try {
+      await test.exec.abortAll();
+      for (const fd of descriptors) expect(fsSync.fstatSync(fd).isCharacterDevice()).toBe(true);
+    } finally {
+      for (const fd of descriptors) fsSync.closeSync(fd);
+    }
+  });
+
   it('refuses a duplicate process id', async () => {
     const test = harness();
     expect(start(test, ['sh', '-c', 'sleep 30']).ok).toBe(true);

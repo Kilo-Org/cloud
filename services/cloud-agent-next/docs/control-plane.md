@@ -1243,7 +1243,8 @@ origin-derived default; snapshots use its owner, so capture and restore do not w
   `16 MiB` aggregate) and streams only under the DO's byte credit, so heavy stdout never grows
   wrapper memory and never delays control frames. The DO persists the process row in
   `sandbox_processes` and reconciles it from the inventory in `hello` and every heartbeat, so an
-  eviction cannot invent or forget a live process; the idle and snapshot fences read SQLite. A
+  eviction cannot invent or forget a live process. The idle and snapshot fences read SQLite.
+  Terminal process records and their idempotency keys expire after 24 hours. A
   `sandbox.process.output` or `sandbox.file.data` frame bypasses the serial lifecycle queue.
 - Files: `sandbox.file.op|write.begin|write.chunk|write.end` and `sandbox.file.data`. The wrapper
   resolves every path segment by segment from a pinned workspace `dirfd` with
@@ -1254,8 +1255,8 @@ origin-derived default; snapshots use its owner, so capture and restore do not w
   capped at `10 MiB` per file and `16 MiB` in flight per DO.
 - Workload environment: processes inherit a minimal base plus the caller's non-reserved names.
   Platform control variables, inherited Git credentials and Git configuration overrides never
-  reach a workload. The wrapper image has no separate workload user yet, so processes run as the
-  wrapper's user; a `uid`/`gid` seam is in place for an image that adds one.
+  reach a workload. Processes run as `kilo-workload` (UID/GID 10001 in managed images). The wrapper
+  refuses to start them when a separate workload identity is unavailable.
 - `sandbox.changes` serves `git diff` for a workspace with no chat; a blank workspace answers
   `sandbox_has_no_repository`.
 

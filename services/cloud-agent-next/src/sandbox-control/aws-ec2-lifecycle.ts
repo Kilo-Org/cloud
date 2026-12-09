@@ -502,8 +502,6 @@ export function createAwsEc2Lifecycle(deps: {
         if (workspace.phase !== 'retained') throw new ProviderCreationError('stopping');
         const { ec2, objects } = await deps.runtime(workspace.config);
         const vm = await findVm(workspace, ec2);
-        if (verifiedGeneration !== undefined && vm?.state !== 'stopped')
-          throw new ProviderCreationError('stopping');
         if (!vm) {
           const { instanceMissingSince, submittedAt, rootVolume } = workspace;
           if (instanceMissingSince === undefined) {
@@ -525,6 +523,8 @@ export function createAwsEc2Lifecycle(deps: {
           await deps.storage.delete(awsEc2Ref(workspace));
           return false;
         }
+        if (verifiedGeneration !== undefined && vm.state !== 'stopped')
+          throw new ProviderCreationError('stopping');
         if (workspace.instanceMissingSince !== undefined)
           workspace = await write({ ...workspace, instanceMissingSince: undefined });
         if (vm.state === 'terminated') {

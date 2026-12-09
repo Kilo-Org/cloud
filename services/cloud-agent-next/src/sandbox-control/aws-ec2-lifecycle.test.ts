@@ -401,6 +401,28 @@ describe('EC2 retained workspace lifecycle', () => {
     expect(f.workspace().instanceMissingSince).toBeUndefined();
   });
 
+  it('retires a verified generation after repeated absence of both instance and disk', async () => {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    await f.controller.confirmAdmission(ref);
+    f.state('stopped');
+    expect(await f.controller.stopVerified(ref)).toBe('ready');
+    const generation = f.workspace().generation;
+    f.ec2.describeInstance.mockResolvedValue(null);
+    await expect(f.controller.hasRetainedWorkspace(generation)).rejects.toMatchObject({
+      code: 'stopping',
+    });
+    expect(f.workspace().instanceMissingSince).toBeDefined();
+    f.advanceTime(6 * 60_000);
+    await expect(f.controller.hasRetainedWorkspace(generation)).rejects.toMatchObject({
+      code: 'stopping',
+    });
+    f.deleteTestVolumes();
+    expect(await f.controller.hasRetainedWorkspace(generation)).toBe(false);
+    expect(await f.controller.hasRetainedWorkspace()).toBe(false);
+  });
+
   it('does not destroy a retained disk on one missing observation', async () => {
     const f = fixture();
     const ref = await f.controller.reserve(firstAllocation);

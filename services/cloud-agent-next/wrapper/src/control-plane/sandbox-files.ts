@@ -353,6 +353,7 @@ export type SandboxFilesOptions = {
   owner?: { uid: number; gid: number } | null;
   maxBytes?: number;
   maxDepth?: number;
+  uploadIdleMs?: number;
   /**
    * Test-only seam: runs after a parent directory descriptor is pinned and
    * before the leaf operation. It lets the traversal test swap an intermediate
@@ -370,8 +371,10 @@ type WriteState = Pinned & {
   fd: number;
   written: number;
   size: number;
+  idleTimer: ReturnType<typeof setTimeout>;
 };
 
+const UPLOAD_IDLE_MS = 60_000;
 const MAX_LIST_LIMIT = 1000;
 const MAX_TREE_ENTRIES = 10_000;
 
@@ -506,7 +509,8 @@ export class SandboxFiles {
    */
   private inspectEntryAt(
     dirfd: number,
-    name: string
+    name: string,
+    listedNames?: ReadonlySet<string>
   ): { type: SandboxFileEntry['type']; size: number | null; mtimeMs: number | null } | null {
     const direct = this.libc().openat(
       dirfd,
@@ -527,7 +531,8 @@ export class SandboxFiles {
         fs.closeSync(direct);
       }
     }
-    if (!fs.readdirSync(this.dirFdPath(dirfd)).includes(name)) return null;
+    if (!(listedNames?.has(name) ?? fs.readdirSync(this.dirFdPath(dirfd)).includes(name)))
+      return null;
     const probe = this.libc().openat(
       dirfd,
       cstring(name),
@@ -715,8 +720,9 @@ export class SandboxFiles {
       const offset = Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 0;
       const limit = Math.min(Math.max(frame.limit ?? 200, 1), MAX_LIST_LIMIT);
       const entries: SandboxFileEntry[] = [];
-      for (const name of names.slice(offset, offset + limit)) {
-        const inspected = this.inspectEntryAt(listFd, name);
+      const page = new Set(names.slice(offset, offset + limit));
+      for (const name of page) {
+        const inspected = this.inspectEntryAt(listFd, name, page);
         if (inspected === null) continue;
         entries.push({
           name,
@@ -890,6 +896,12 @@ export class SandboxFiles {
   /** Opens the temp file and pins the parent for the whole upload. */
   beginWrite(frame: ControlPlaneSandboxFileWriteBeginFrame): ControlPlaneSandboxResultFrame {
     const requestId = frame.requestId;
+    if (this.writeStates.has(requestId))
+      return refuse(requestId, {
+        code: 'conflict',
+        message: 'An upload already uses this request ID',
+        retryable: false,
+      });
     if (frame.size > this.maxBytes)
       return refuse(requestId, {
         code: 'payload_too_large',
@@ -925,6 +937,11 @@ export class SandboxFiles {
         O_WRONLY | this.flags.O_CREAT | this.flags.O_EXCL | this.flags.O_NOFOLLOW,
         frame.mode ?? 0o644
       );
+      const idleTimer = setTimeout(
+        () => this.abortWrite(requestId),
+        this.options.uploadIdleMs ?? UPLOAD_IDLE_MS
+      );
+      idleTimer.unref?.();
       this.writeStates.set(requestId, {
         ...pin,
         tempName,
@@ -932,6 +949,7 @@ export class SandboxFiles {
         fd,
         written: 0,
         size: frame.size,
+        idleTimer,
       });
       return ok(requestId, { size: 0 });
     } catch (error) {
@@ -956,6 +974,7 @@ export class SandboxFiles {
       offset += written;
     }
     state.written += chunk.byteLength;
+    if (chunk.byteLength > 0) state.idleTimer.refresh();
   }
 
   /** Publishes the temp file with `renameat` inside the pinned parent. */
@@ -965,6 +984,7 @@ export class SandboxFiles {
     if (state === undefined)
       return refuse(requestId, { code: 'not_found', message: 'Unknown upload', retryable: false });
     this.writeStates.delete(requestId);
+    clearTimeout(state.idleTimer);
     let closed = false;
     try {
       if (state.written !== state.size)
@@ -1000,13 +1020,17 @@ export class SandboxFiles {
 
   /** Drops unfinished uploads when the connection ends. */
   abortAll(): void {
-    for (const [requestId, state] of this.writeStates) {
-      this.writeStates.delete(requestId);
-      try {
-        fs.closeSync(state.fd);
-      } catch {
-        // Already closed.
-      }
+    for (const requestId of this.writeStates.keys()) this.abortWrite(requestId);
+  }
+
+  private abortWrite(requestId: string): void {
+    const state = this.writeStates.get(requestId);
+    if (state === undefined) return;
+    this.writeStates.delete(requestId);
+    clearTimeout(state.idleTimer);
+    try {
+      fs.closeSync(state.fd);
+    } finally {
       this.libc().unlinkat(state.parentFd, cstring(state.tempName), 0);
       this.releasePin(state);
     }

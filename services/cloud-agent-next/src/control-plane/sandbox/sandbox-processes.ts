@@ -1,4 +1,4 @@
-import { and, eq, gt, inArray, isNotNull } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNotNull, lt, or } from 'drizzle-orm';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import type { SandboxProcessInventoryEntry } from '../../shared/control-plane-protocol.js';
 import { sandboxProcesses as sandboxProcessesTable } from './sqlite-schema.js';
@@ -7,6 +7,8 @@ export type SandboxProcessDatabase = ReturnType<typeof drizzle>;
 
 /** How long an admitted process may stay unreported before it is lost. */
 const STARTING_GRACE_MS = 60_000;
+const TERMINAL_RETENTION_MS = 24 * 60 * 60_000;
+const LIVE_PROCESS_STATES = ['starting', 'running'];
 
 export const SANDBOX_PROCESS_RECORD_STATES = ['starting', 'running', 'exited', 'lost'] as const;
 export type SandboxProcessRecordState = (typeof SANDBOX_PROCESS_RECORD_STATES)[number];
@@ -104,7 +106,22 @@ export function isLiveSandboxProcess(record: SandboxProcessRecord): boolean {
 }
 
 export function liveSandboxProcesses(db: SandboxProcessDatabase): SandboxProcessRecord[] {
-  return listSandboxProcesses(db).filter(isLiveSandboxProcess);
+  return db
+    .select()
+    .from(sandboxProcessesTable)
+    .where(inArray(sandboxProcessesTable.status, LIVE_PROCESS_STATES))
+    .all()
+    .map(toRecord);
+}
+
+/** Processes with a signal awaiting acknowledgement. */
+export function pendingSandboxProcessSignals(db: SandboxProcessDatabase): SandboxProcessRecord[] {
+  return db
+    .select()
+    .from(sandboxProcessesTable)
+    .where(isNotNull(sandboxProcessesTable.pending_signal))
+    .all()
+    .map(toRecord);
 }
 
 /**
@@ -131,22 +148,19 @@ export function recordSandboxProcessStart(
   db: SandboxProcessDatabase,
   input: RecordProcessStartInput
 ): RecordProcessStartResult {
-  if (input.idempotencyKey !== null) {
-    const recorded = db
-      .select()
-      .from(sandboxProcessesTable)
-      .where(eq(sandboxProcessesTable.idempotency_key, input.idempotencyKey))
-      .get();
-    if (recorded !== undefined) {
-      const record = toRecord(recorded);
-      return record.requestSha256 === input.requestSha256
-        ? { kind: 'replayed', record }
-        : { kind: 'conflict', existing: record };
-    }
-  }
+  pruneTerminalSandboxProcesses(db, input.startedAt);
   const existing = readSandboxProcess(db, input.pid);
-  if (existing !== null) {
-    return { kind: 'replayed', record: existing };
+  if (existing !== null && existing.idempotencyKey !== input.idempotencyKey)
+    return { kind: 'conflict', existing };
+  const record =
+    existing ??
+    (input.idempotencyKey === null
+      ? null
+      : findSandboxProcessByIdempotencyKey(db, input.idempotencyKey));
+  if (record !== null) {
+    return input.requestSha256 !== null && record.requestSha256 === input.requestSha256
+      ? { kind: 'replayed', record }
+      : { kind: 'conflict', existing: record };
   }
   db.insert(sandboxProcessesTable)
     .values({
@@ -329,20 +343,30 @@ export function reconcileSandboxProcesses(
   now: number = Date.now(),
   allocationId?: string
 ): ProcessInventoryReconciliation {
-  const known = new Map(listSandboxProcesses(db).map(record => [record.pid, record]));
   const reported = new Map(inventory.map(entry => [entry.processId, entry.status]));
+  const live = inArray(sandboxProcessesTable.status, LIVE_PROCESS_STATES);
+  const known = new Map(
+    db
+      .select()
+      .from(sandboxProcessesTable)
+      .where(
+        reported.size === 0
+          ? live
+          : or(live, inArray(sandboxProcessesTable.pid, [...reported.keys()]))
+      )
+      .all()
+      .map(row => [row.pid, toRecord(row)])
+  );
   const adopted: string[] = [];
   const lost: string[] = [];
   const exited: string[] = [];
   for (const [pid, record] of known) {
-    if (
+    if (record.status === 'exited') continue;
+    const stale =
       allocationId !== undefined &&
       record.allocationGeneration !== null &&
-      record.allocationGeneration !== allocationId
-    )
-      continue;
-    if (record.status === 'exited') continue;
-    const status = reported.get(pid);
+      record.allocationGeneration !== allocationId;
+    const status = stale ? undefined : reported.get(pid);
     if (status === 'running') {
       if (record.status !== 'running') markSandboxProcessRunning(db, pid, allocationId);
       continue;
@@ -357,7 +381,8 @@ export function reconcileSandboxProcesses(
     }
     if (!isLiveSandboxProcess(record)) continue;
     // An empty inventory just after admission does not prove the start was lost.
-    if (record.status === 'starting' && now - record.updatedAt < STARTING_GRACE_MS) continue;
+    if (!stale && record.status === 'starting' && now - record.updatedAt < STARTING_GRACE_MS)
+      continue;
     lost.push(pid);
     db.update(sandboxProcessesTable)
       .set({ status: 'lost', ended_at: now, updated_at: now })
@@ -389,7 +414,19 @@ export function reconcileSandboxProcesses(
       .onConflictDoNothing()
       .run();
   }
+  pruneTerminalSandboxProcesses(db, now);
   return { adopted, lost, exited };
+}
+
+function pruneTerminalSandboxProcesses(db: SandboxProcessDatabase, now: number): void {
+  db.delete(sandboxProcessesTable)
+    .where(
+      and(
+        inArray(sandboxProcessesTable.status, ['exited', 'lost']),
+        lt(sandboxProcessesTable.ended_at, now - TERMINAL_RETENTION_MS)
+      )
+    )
+    .run();
 }
 
 /** Marks every live process lost when the sandbox stops: the wrapper is gone. */

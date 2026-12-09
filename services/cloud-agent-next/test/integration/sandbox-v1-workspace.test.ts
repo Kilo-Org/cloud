@@ -13,12 +13,16 @@ import { eq } from 'drizzle-orm';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
 import {
+  liveSandboxProcesses,
   markSandboxProcessRunning,
+  readSandboxProcess,
   reconcileSandboxProcesses,
   recordSandboxProcessStart,
 } from '../../src/control-plane/sandbox/sandbox-processes.js';
 import {
+  adoptWorkspaceSpec,
   markWorkspaceDeleted,
+  readWorkspaceSpec,
   type WorkspaceSpecPayload,
 } from '../../src/control-plane/sandbox/workspace-spec.js';
 import {
@@ -37,6 +41,7 @@ import type {
 import {
   networkSecretSnapshots as networkSecretSnapshotsTable,
   routes as routesTable,
+  sandboxProcesses as sandboxProcessesTable,
   workspacePrepareGrant as workspacePrepareGrantTable,
   workspaceSpec as workspaceSpecTable,
 } from '../../src/control-plane/sandbox/sqlite-schema.js';
@@ -225,6 +230,53 @@ describe('sandbox v1 workspace spec', () => {
       desiredState: 'stopped',
     });
     expect(status.persistence).toBe('durable');
+  });
+
+  it.each(['{', '{}'])(
+    'refuses adoption when the stored workspace spec is unreadable (%s)',
+    async specJson => {
+      const { stub } = await adoptedStub();
+      await runInDurableObject(stub, async (_instance, state) => {
+        const db = drizzle(state.storage, { logger: false });
+        db.update(workspaceSpecTable).set({ spec_json: specJson }).run();
+        expect(() => readWorkspaceSpec(db)).toThrow('The workspace specification is unreadable');
+        expect(() =>
+          adoptWorkspaceSpec(db, {
+            workspaceId: 'workspace-other',
+            contract: 'sandbox_v1',
+            origin: null,
+            spec: spec(),
+          })
+        ).toThrow('The workspace specification is unreadable');
+        expect(db.select().from(workspaceSpecTable).get()).toMatchObject({
+          workspace_id: WORKSPACE_ID,
+          spec_json: specJson,
+        });
+      });
+    }
+  );
+
+  it('applies the prepare command count limit before writing the workspace spec', async () => {
+    const stub = sandboxNamespace.getByName(SANDBOX_ID);
+    await runInDurableObject(stub, async (_instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      const input = {
+        workspaceId: WORKSPACE_ID,
+        contract: 'sandbox_v1',
+        origin: null,
+      } as const;
+      expect(() =>
+        adoptWorkspaceSpec(db, {
+          ...input,
+          spec: spec({ environmentSetupCommandCount: 21 }),
+        })
+      ).toThrow();
+      expect(readWorkspaceSpec(db)).toBeNull();
+      expect(
+        adoptWorkspaceSpec(db, { ...input, spec: spec({ environmentSetupCommandCount: 20 }) }).spec
+          .environmentSetupCommandCount
+      ).toBe(20);
+    });
   });
 
   it('refuses a directory outside the workspace identity', async () => {
@@ -669,6 +721,46 @@ describe('sandbox v1 workspace spec', () => {
     await resumed.hello({ wrapperId: 'wr_new', allocationId, sandboxV1: true });
     await assertReplayDoesNotRenew(resumed);
     resumed.close();
+  });
+
+  it('retires processes from a prior allocation and expires old terminal rows', async () => {
+    const stub = sandboxNamespace.getByName(SANDBOX_ID);
+    await runInDurableObject(stub, async (_instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      const now = Date.now();
+      for (const pid of ['p-old-running', 'p-old-starting', 'p-expired', 'p-recent']) {
+        recordSandboxProcessStart(db, {
+          pid,
+          argv: ['sleep', '60'],
+          cwd: null,
+          allocationGeneration: 'gen-1',
+          idempotencyKey: `key-${pid}`,
+          requestSha256: `sha-${pid}`,
+          startedAt: now,
+        });
+      }
+      markSandboxProcessRunning(db, 'p-old-running');
+      for (const [pid, endedAt] of [
+        ['p-expired', now - 25 * 60 * 60_000],
+        ['p-recent', now - 23 * 60 * 60_000],
+      ] as const) {
+        db.update(sandboxProcessesTable)
+          .set({ status: 'exited', ended_at: endedAt })
+          .where(eq(sandboxProcessesTable.pid, pid))
+          .run();
+      }
+      const first = reconcileSandboxProcesses(
+        db,
+        [{ processId: 'p-old-running', status: 'running' }],
+        now,
+        'gen-2'
+      );
+      expect(first.lost.sort()).toEqual(['p-old-running', 'p-old-starting']);
+      expect(liveSandboxProcesses(db)).toEqual([]);
+      expect(readSandboxProcess(db, 'p-old-running')?.status).toBe('lost');
+      expect(readSandboxProcess(db, 'p-expired')).toBeNull();
+      expect(readSandboxProcess(db, 'p-recent')?.status).toBe('exited');
+    });
   });
 
   it('reconciles the process table from the wrapper inventory', async () => {
@@ -1631,6 +1723,36 @@ describe('sandbox v1 process and prepare fencing', () => {
       result: { processId: 'p-start-fail' },
     });
     await expect(retried).resolves.toMatchObject({ ok: true, replayed: false });
+  });
+
+  it('refuses a process ID reused for a different request', async () => {
+    const { stub, provider } = await adoptedStub();
+    const { wrapper } = await prepareToReady(stub, provider);
+    const input = {
+      processId: 'p-reused-id',
+      argv: ['sleep', '30'],
+      timeoutMs: 60_000,
+      requestSha256: 'sha-original',
+    };
+    const starting = stub.startWorkspaceProcess(input);
+    const start = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+    if (start?.type !== 'sandbox.process.start') throw new Error('expected start');
+    wrapper.send({
+      type: 'sandbox.result',
+      requestId: start.requestId,
+      ok: true,
+      result: { processId: input.processId },
+    });
+    await expect(starting).resolves.toMatchObject({ ok: true, replayed: false });
+    await expect(stub.startWorkspaceProcess(input)).resolves.toMatchObject({
+      ok: true,
+      replayed: true,
+    });
+    await expect(
+      stub.startWorkspaceProcess({ ...input, argv: ['true'], requestSha256: 'sha-different' })
+    ).resolves.toMatchObject({ ok: false, error: { code: 'idempotency_conflict' } });
+    expect(await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit'], 75)).toBeNull();
+    wrapper.close();
   });
 
   it('keeps an uncertain start and confirms it through reconnect inventory', async () => {

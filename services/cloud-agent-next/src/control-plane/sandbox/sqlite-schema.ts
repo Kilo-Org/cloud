@@ -1,4 +1,4 @@
-import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { index, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import { ALLOCATION_KINDS } from './allocation.js';
 
 /**
@@ -141,23 +141,30 @@ export const workspacePrepareGrant = sqliteTable('workspace_prepare_grant', {
  * rings; this table is the eviction-proof record the DO reconciles from the
  * wrapper's hello/heartbeat inventory. The idle check reads it, never memory.
  */
-export const sandboxProcesses = sqliteTable('sandbox_processes', {
-  pid: text('pid').primaryKey(),
-  idempotency_key: text('idempotency_key'),
-  request_sha256: text('request_sha256'),
-  argv_json: text('argv_json').notNull(),
-  cwd: text('cwd'),
-  status: text('status').notNull(),
-  allocation_generation: text('allocation_generation'),
-  started_at: integer('started_at'),
-  ended_at: integer('ended_at'),
-  exit_code: integer('exit_code'),
-  signal: text('signal'),
-  timed_out: integer('timed_out', { mode: 'boolean' }).notNull().default(false),
-  error: text('error'),
-  last_seq: integer('last_seq').notNull().default(0),
-  pending_signal: text('pending_signal'),
-  pending_signal_expires_at: integer('pending_signal_expires_at'),
-  pending_signal_request_id: text('pending_signal_request_id'),
-  updated_at: integer('updated_at').notNull(),
-});
+export const sandboxProcesses = sqliteTable(
+  'sandbox_processes',
+  {
+    pid: text('pid').primaryKey(),
+    idempotency_key: text('idempotency_key'),
+    request_sha256: text('request_sha256'),
+    argv_json: text('argv_json').notNull(),
+    cwd: text('cwd'),
+    status: text('status').notNull(),
+    allocation_generation: text('allocation_generation'),
+    started_at: integer('started_at'),
+    ended_at: integer('ended_at'),
+    exit_code: integer('exit_code'),
+    signal: text('signal'),
+    timed_out: integer('timed_out', { mode: 'boolean' }).notNull().default(false),
+    error: text('error'),
+    last_seq: integer('last_seq').notNull().default(0),
+    pending_signal: text('pending_signal'),
+    pending_signal_expires_at: integer('pending_signal_expires_at'),
+    pending_signal_request_id: text('pending_signal_request_id'),
+    updated_at: integer('updated_at').notNull(),
+  },
+  table => [
+    index('sandbox_processes_idempotency_key_idx').on(table.idempotency_key),
+    index('sandbox_processes_status_ended_at_idx').on(table.status, table.ended_at),
+  ]
+);

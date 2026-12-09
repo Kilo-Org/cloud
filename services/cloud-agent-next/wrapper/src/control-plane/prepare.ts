@@ -71,6 +71,7 @@ import { reportRestoreIncomplete } from '../restore-incomplete.js';
 import { restoreWorktreeRecovery } from './worktree-recovery.js';
 import type { ControlWorkload } from '../control/workload-cgroup.js';
 import { refreshAdoptedRepository } from './workspace-adoption.js';
+import { fetchIsolatedWorkspace, setIsolatedWorkspaceHead } from './workspace-network-git.js';
 import {
   classifyWorkspace,
   readWorkspaceStamp,
@@ -519,6 +520,49 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
   });
   const { runNetworkGit, headCommit } = repository;
 
+  async function runWorkspaceNetworkGit(
+    root: PrepareRoot,
+    args: string[],
+    options: ProcessOptions,
+    redact: (text: string) => string,
+    signal: AbortSignal,
+    legacyRun: (args: string[], options: ProcessOptions) => Promise<ExecResult>
+  ): Promise<ExecResult> {
+    const workload = deps.sandboxWorkload;
+    const repo = root.spec.git;
+    if (
+      deps.runGit !== undefined ||
+      workload === undefined ||
+      repo === undefined ||
+      !(await workloadOwnsDirectory(root.directory, workload.uid))
+    ) {
+      return legacyRun(args, options);
+    }
+    const home = options.env?.HOME;
+    if (home === undefined || path.resolve(home) === path.resolve(workload.home))
+      throw sandboxIsolationError();
+    const { cloneEnv } = sandboxPreparationEnvironments(
+      root.spec,
+      inheritedEnv,
+      home,
+      workload.home
+    );
+    const isolated = {
+      remoteUrl: credentialFreeGitUrl(repo.url),
+      remoteConfig: managedGitHubPreparationGitArgs(root.spec, 'fetch'),
+      remoteEnv: cloneEnv,
+      options,
+      workloadGid: workload.gid,
+      runRemote: (remoteArgs: string[], remoteOptions: ProcessOptions) =>
+        runNetworkGit(remoteArgs, remoteOptions, redact, signal),
+      runLocal: (localArgs: string[], localOptions: ProcessOptions) =>
+        runWorkloadGit(workload, inheritedEnv.PATH, localArgs, localOptions),
+    };
+    return args[0] === 'remote'
+      ? setIsolatedWorkspaceHead(isolated)
+      : fetchIsolatedWorkspace(isolated, args[3]);
+  }
+
   function emitProgress(
     sessionId: string,
     step: ControlPlanePreparationStep,
@@ -727,16 +771,17 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     const branch = checkoutBranch(spec);
     if (usesSyntheticReviewCheckout(spec)) {
       await checkoutSyntheticReviewRef({
-        runGit: (args, options) => {
-          const gitConfigArgs = managedGitHubPreparationGitArgs(spec, args[0]);
-          return runGit([...gitConfigArgs, ...args], {
-            ...options,
-            cwd: directory,
-            env,
-            inheritEnv: false,
-            signal,
-          });
-        },
+        runGit: (args, options) =>
+          args[0] === 'fetch'
+            ? runWorkspaceNetworkGit(
+                root,
+                args,
+                { ...options, cwd: directory, env, inheritEnv: false, signal },
+                redact,
+                signal,
+                runBranchGit
+              )
+            : runBranchGit(args, options),
         workspacePath: directory,
         branchName: branch,
         signal,
@@ -770,17 +815,19 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
           'checkout',
           rootProgressDetail(root, `Fetching base branch ${baseBranch}...`, 'Checking out branch')
         );
-        const fetched = await runNetworkGit(
-          [
-            ...managedGitHubPreparationGitArgs(spec, 'fetch'),
-            'fetch',
-            '--no-tags',
-            'origin',
-            baseBranch,
-          ],
+        const fetched = await runWorkspaceNetworkGit(
+          root,
+          ['fetch', '--no-tags', 'origin', baseBranch],
           { cwd: directory, env, inheritEnv: false, signal },
           redact,
-          signal
+          signal,
+          (args, options) =>
+            runNetworkGit(
+              [...managedGitHubPreparationGitArgs(spec, 'fetch'), ...args],
+              options,
+              redact,
+              signal
+            )
         );
         signal.throwIfAborted();
         if (fetched.exitCode !== 0) {
@@ -1005,11 +1052,14 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
           branchMode: spec.branchMode,
           git: (args, options) =>
             options?.network
-              ? runNetworkGit(
+              ? runWorkspaceNetworkGit(
+                  root,
                   args,
                   { cwd: directory, env, inheritEnv: false, signal },
                   redact,
-                  signal
+                  signal,
+                  (networkArgs, networkOptions) =>
+                    runNetworkGit(networkArgs, networkOptions, redact, signal)
                 )
               : runGit(args, { cwd: directory, env, inheritEnv: false, signal }),
         });

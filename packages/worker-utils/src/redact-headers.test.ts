@@ -20,6 +20,8 @@ describe('redactSensitiveHeaders', () => {
       'x-hub-signature': 'sha1=abc',
       'x-hub-signature-256': 'sha256=def',
       'x-kilo-briefing-settlement': 'generation-capability',
+      'x-vercel-oidc-token': 'vercel-oidc-jwt',
+      'x-vercel-protection-bypass': 'bypass-secret',
       'content-type': 'application/json',
       'x-request-id': '123',
     };
@@ -43,6 +45,8 @@ describe('redactSensitiveHeaders', () => {
       'x-hub-signature': '[REDACTED]',
       'x-hub-signature-256': '[REDACTED]',
       'x-kilo-briefing-settlement': '[REDACTED]',
+      'x-vercel-oidc-token': '[REDACTED]',
+      'x-vercel-protection-bypass': '[REDACTED]',
       'content-type': 'application/json',
       'x-request-id': '123',
     });

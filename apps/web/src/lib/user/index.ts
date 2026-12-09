@@ -1509,6 +1509,9 @@ export async function assertUserCanBeSoftDeleted(userId: string): Promise<void> 
  * - organization_mcp_connect_events (retained; user ID reference only, no PII, deleted after 90 days)
  * - kiloclaw_admin_audit_logs (actor PII nulled, target_user_id anonymized)
  * - admin_action_audit_logs (actor PII nulled, user target_id anonymized)
+ * - GitHub and GitLab webhook payloads and headers in the R2 webhook events
+ *   bucket (retained until the bucket's 60-day lifecycle rule deletes them;
+ *   their webhook_events_v2 rows are deleted below)
  * - auth_audit_logs (retained until pruned; user_id anonymized and the
  *   subject email hash nulled on the user's rows, and on rows owned by no
  *   account that hash the user's email or a linked provider's email)

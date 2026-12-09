@@ -2,7 +2,7 @@ import { cli_session_retirements } from '@kilocode/db/schema';
 import { createHash } from 'node:crypto';
 import { SESSION_DELETE_ATTEMPT_ID_HEADER } from '@kilocode/worker-utils/session-delete-attempt';
 import { testSts } from '../sts-test-fixture';
-import { SQL } from 'drizzle-orm';
+import { DrizzleQueryError, SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { Hono } from 'hono';
 import {
@@ -4149,6 +4149,65 @@ describe('api routes', () => {
       expect(logged).not.toContain(sessionId);
     } finally {
       errorSpy.mockRestore();
+    }
+  });
+
+  it('answers a retryable failure and logs safely when the hosted-delete ledger write fails', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    const cloudAgentSessionId = 'workspace_11111111-1111-4111-8111-111111111111';
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    fns.executeResult.mockResolvedValueOnce({
+      rows: [{ session_id: sessionId, has_access: true }],
+    });
+    fns.selectResult
+      .mockResolvedValueOnce([{ worktreeId: null, scopeId: null }])
+      .mockResolvedValueOnce([
+        {
+          session_id: sessionId,
+          parent_session_id: null,
+          organization_id: null,
+          cloud_agent_session_id: cloudAgentSessionId,
+          cloud_agent_worktree_id: null,
+          git_url: null,
+          git_branch: null,
+          created_on_platform: null,
+          cloud_agent_session_scope_id: null,
+        },
+      ]);
+    const failure = new DrizzleQueryError(
+      'insert into operation_ledgers (kilo_user_id, operation_key) values ($1, $2)',
+      ['usr_test', sessionId],
+      new Error(`ledger write failed for usr_test ${sessionId}`)
+    );
+    fns.insertResult.mockRejectedValueOnce(failure);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    try {
+      const res = await makeApiApp().fetch(legacyDeleteRequest(sessionId), makeTestEnv());
+
+      // The transaction rolled back, so the delete is retryable and not a pending cleanup.
+      expect(res.status).toBe(503);
+      await expect(res.json()).resolves.toEqual({
+        success: false,
+        error: 'session_delete_unavailable',
+      });
+      expect(fns.deleteWhere).toHaveBeenCalled();
+      expect(tombstoneSessionSyncMock).not.toHaveBeenCalled();
+      expect(errorSpy.mock.calls).toStrictEqual([
+        ['hosted_delete_failed', { route: 'http_delete', reason: 'database_error' }],
+      ]);
+      const logged = [...errorSpy.mock.calls, ...logSpy.mock.calls]
+        .flat()
+        .map(value => (typeof value === 'string' ? value : JSON.stringify(value)))
+        .join('\n');
+      expect(logged).not.toContain('usr_test');
+      expect(logged).not.toContain(sessionId);
+      expect(logged).not.toContain('ledger write failed');
+    } finally {
+      errorSpy.mockRestore();
+      logSpy.mockRestore();
     }
   });
 

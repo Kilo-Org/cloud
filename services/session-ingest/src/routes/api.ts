@@ -104,6 +104,7 @@ import {
   removeDeletedSessionsFromManifests,
 } from '../services/worktree-session-manifest';
 import {
+  logHostedDeleteFailed,
   logHostedDeletePending,
   recordHostedDeleteBindings,
   tombstoneHostedDeleteRecord,
@@ -322,6 +323,13 @@ async function finishPersonalSessionErase(
   return c.json({ success: true, cleanup: 'pending' }, 202);
 }
 
+/**
+ * Fixed retryable answer when a delete's PostgreSQL work fails. A rolled-back transaction deletes
+ * nothing, and a failed ledger settle leaves the record for the reconciliation; the caller may
+ * retry either way.
+ */
+const SESSION_DELETE_UNAVAILABLE = 'session_delete_unavailable';
+
 async function deletePersonalSessionTree(
   c: Context<ApiContext>,
   kiloUserId: string,
@@ -338,7 +346,11 @@ async function deletePersonalSessionTree(
     if (error instanceof SessionDeleteRaceError) {
       return c.json({ success: false, error: SESSION_DELETE_RETRY }, 409);
     }
-    throw error;
+    // A canceled request must observe its own abort, not a synthesized answer.
+    if (c.req.raw.signal.aborted) throw error;
+    // The transaction rolled back, so the rows and the ledger write are unchanged.
+    logHostedDeleteFailed('http_delete_personal', error);
+    return c.json({ success: false, error: SESSION_DELETE_UNAVAILABLE }, 503);
   }
 
   if (deleted.kind === 'workspace_conflict') {
@@ -355,7 +367,15 @@ async function deletePersonalSessionTree(
     // The managed-personal request carries the exact hosted binding, so the tombstone runs on
     // the response path. The ledger stays open until it succeeds, and the notification above is
     // already sent, so a Session Sync dependency failure delays only the hosted delete.
-    if (!(await tombstoneManagedPersonalErase(c, kiloUserId, deleted.bindings))) {
+    let hostedSettled = false;
+    try {
+      hostedSettled = await tombstoneManagedPersonalErase(c, kiloUserId, deleted.bindings);
+    } catch (error) {
+      // The committed delete recorded its bindings, so the ledger keeps the tombstone work.
+      logHostedDeleteFailed('http_delete_personal', error);
+      return c.json({ success: false, error: 'session_sync_tombstone_pending' }, 503);
+    }
+    if (!hostedSettled) {
       // The ledger keeps the committed phase and its bindings, so a retry repeats only the
       // hosted tombstone even while the local cleanup worklist is still pending.
       return c.json({ success: false, error: 'session_sync_tombstone_pending' }, 503);
@@ -370,7 +390,8 @@ async function deletePersonalSessionTree(
       if (error instanceof SessionDeleteRaceError) {
         return c.json({ success: false, error: SESSION_DELETE_RETRY }, 409);
       }
-      throw error;
+      logHostedDeleteFailed('http_delete_personal', error);
+      return c.json({ success: false, error: SESSION_DELETE_UNAVAILABLE }, 503);
     }
   }
   return finishPersonalSessionErase(c, kiloUserId, sessionId, enterStage);
@@ -1267,7 +1288,11 @@ api.delete('/session/:sessionId', async c => {
     if (error instanceof SessionDeleteRaceError) {
       return c.json({ success: false, error: SESSION_DELETE_RETRY }, 409);
     }
-    throw error;
+    // A canceled request must observe its own abort, not a synthesized answer.
+    if (c.req.raw.signal.aborted) throw error;
+    // The transaction rolled back: the rows, their manifest entries and the ledger are unchanged.
+    logHostedDeleteFailed('http_delete', error);
+    return c.json({ success: false, error: SESSION_DELETE_UNAVAILABLE }, 503);
   }
   if (!deleted) {
     // The scheduled hosted-delete sweep is the only retry owner for a committed generic delete;

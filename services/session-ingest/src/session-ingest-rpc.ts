@@ -150,6 +150,7 @@ import {
 import { clearSessionLocalState } from './services/session-local-state';
 import { drainSessionErases } from './services/session-erasure';
 import {
+  logHostedDeleteFailed,
   logHostedDeletePending,
   tombstoneHostedDeleteRecord,
 } from './services/hosted-delete-ledger';
@@ -181,6 +182,14 @@ import { errorClass } from './util/error-class';
 const MAX_CLOUD_AGENT_ROOT_SESSION_TITLE_CHARACTERS = 512;
 const CLOUD_AGENT_ROOT_SESSION_IDENTITY_CONFLICT_ERROR =
   'Cloud Agent root session identity conflict';
+
+/**
+ * A deliberate, already-sanitized delete refusal that keeps its outward code. Only a fixed
+ * identity conflict qualifies; anything else may be a query error that quotes bound values.
+ */
+function isFixedDeleteRefusal(error: unknown): boolean {
+  return error instanceof Error && error.message === WORKSPACE_IDENTITY_CONFLICT;
+}
 
 type CliSessionsV2Row = typeof cli_sessions_v2.$inferSelect;
 
@@ -1916,7 +1925,9 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
       ) {
         throw new Error(SESSION_DELETE_RETRY);
       }
-      throw error;
+      // The transaction rolled back. The caller retries; no query text or bound value escapes.
+      logHostedDeleteFailed('rpc_delete_hosted_workspace', error);
+      throw new Error(SESSION_DELETE_RETRY);
     }
 
     if (outcome.deleted) {
@@ -1996,7 +2007,10 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
       if (error instanceof SessionDeleteRaceError || isRetryableDeleteConflict(error)) {
         throw new Error(SESSION_DELETE_RETRY);
       }
-      throw error;
+      if (isFixedDeleteRefusal(error)) throw error;
+      // The reservation transaction rolled back, so no retirement or ledger row remains.
+      logHostedDeleteFailed('rpc_prepare_managed_personal_delete', error);
+      throw new Error(SESSION_DELETE_RETRY);
     }
   }
 
@@ -2005,10 +2019,16 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
   ): Promise<void> {
     this.#authorize();
     const parsed = managedPersonalSessionDeleteSchema.parse(params);
-    await confirmManagedPersonalSessionTeardown(
-      getWorkerDb(this.env.HYPERDRIVE.connectionString),
-      parsed
-    );
+    try {
+      await confirmManagedPersonalSessionTeardown(
+        getWorkerDb(this.env.HYPERDRIVE.connectionString),
+        parsed
+      );
+    } catch (error) {
+      if (isFixedDeleteRefusal(error)) throw error;
+      logHostedDeleteFailed('rpc_confirm_managed_personal_teardown', error);
+      throw new Error(SESSION_DELETE_RETRY);
+    }
   }
 
   async eraseManagedPersonalSession(
@@ -2018,7 +2038,17 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
     const { kiloUserId, sessionId, cloudAgentSessionId } =
       assertHostedWorkspaceSessionDeletableSchema.parse(params);
     const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
-    const erased = await commitPersonalSessionErase(db, kiloUserId, sessionId, cloudAgentSessionId);
+    let erased: Awaited<ReturnType<typeof commitPersonalSessionErase>>;
+    try {
+      erased = await commitPersonalSessionErase(db, kiloUserId, sessionId, cloudAgentSessionId);
+    } catch (error) {
+      if (error instanceof SessionDeleteRaceError || isRetryableDeleteConflict(error)) {
+        throw new Error(SESSION_DELETE_RETRY);
+      }
+      // The erase transaction rolled back: rows, retirements and the ledger are unchanged.
+      logHostedDeleteFailed('rpc_erase_managed_personal_session', error);
+      throw new Error(SESSION_DELETE_RETRY);
+    }
     if (erased.kind === 'workspace_conflict') throw new Error(WORKSPACE_IDENTITY_CONFLICT);
     // Notifications describe the PostgreSQL deletion that already committed, so they are sent
     // before the hosted tombstone: a Session Sync failure must not lose them, and a retry with no
@@ -2061,7 +2091,13 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
         })
       );
     }
-    await settleManagedPersonalSessionErase(db, { kiloUserId, sessionId, cloudAgentSessionId });
+    try {
+      await settleManagedPersonalSessionErase(db, { kiloUserId, sessionId, cloudAgentSessionId });
+    } catch (error) {
+      if (error instanceof SessionDeleteRaceError) throw new Error(SESSION_DELETE_RETRY);
+      logHostedDeleteFailed('rpc_erase_managed_personal_session', error);
+      throw new Error(SESSION_DELETE_RETRY);
+    }
     await drainSessionErases(this.env, 'rpc_session_delete', Date.now() + 3_000, {
       kiloUserId,
       rootSessionId: sessionId,

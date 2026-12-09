@@ -185,6 +185,31 @@ export function logHostedDeletePending(route: HostedDeletePendingRoute, error: u
   });
 }
 
+/** The HTTP or RPC route that observed a delete transaction that failed and rolled back. */
+export type HostedDeleteFailedRoute =
+  | 'http_delete'
+  | 'http_delete_personal'
+  | 'rpc_delete_hosted_workspace'
+  | 'rpc_prepare_managed_personal_delete'
+  | 'rpc_confirm_managed_personal_teardown'
+  | 'rpc_erase_managed_personal_session';
+
+/**
+ * Logs the stable record of a delete whose PostgreSQL transaction failed and rolled back. The
+ * error is not passed on: a query failure message can quote bound parameters, including user and
+ * session ids. Only the route and a fixed reason leave this process.
+ */
+export function logHostedDeleteFailed(route: HostedDeleteFailedRoute, error: unknown): void {
+  const errorType = errorClass(error);
+  console.error('hosted_delete_failed', {
+    route,
+    reason:
+      errorType === 'DrizzleQueryError' || errorType === 'DatabaseError'
+        ? 'database_error'
+        : 'unknown',
+  });
+}
+
 /**
  * The scheduled sweep of committed hosted deletes whose tombstone did not settle. A caller may
  * swallow the failure (a discarded sibling, an interrupted request); this sweep retries the exact

@@ -2,6 +2,7 @@ import type * as DrizzleOrm from 'drizzle-orm';
 import type * as PersonalSessionTree from './services/personal-session-tree';
 import type * as HostedWorkspaceSession from './services/hosted-workspace-session';
 import type * as HostedDeleteLedger from './services/hosted-delete-ledger';
+import type * as PersonalSessionTree from './services/personal-session-tree';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -68,6 +69,19 @@ vi.mock('./services/hosted-delete-ledger', async importOriginal => ({
   ...(await importOriginal<typeof HostedDeleteLedger>()),
   tombstoneHostedDeleteRecord: hostedRpcMocks.tombstone,
 }));
+const personalTreeMocks = vi.hoisted(() => ({
+  commit: vi.fn(),
+  prepare: vi.fn(),
+  confirm: vi.fn(),
+  settle: vi.fn(),
+}));
+vi.mock('./services/personal-session-tree', async importOriginal => ({
+  ...(await importOriginal<typeof PersonalSessionTree>()),
+  commitPersonalSessionErase: personalTreeMocks.commit,
+  prepareManagedPersonalSessionDelete: personalTreeMocks.prepare,
+  confirmManagedPersonalSessionTeardown: personalTreeMocks.confirm,
+  settleManagedPersonalSessionErase: personalTreeMocks.settle,
+}));
 vi.mock('./services/session-local-state', () => ({
   clearSessionLocalState: vi.fn(async () => undefined),
 }));
@@ -98,9 +112,11 @@ import {
   cloudAgentWorktreeIdSchema,
   messageIdSchema,
   partIdSchema,
+  SESSION_DELETE_RETRY,
   validateCloudAgentRootSessionsCursor,
   validateCloudAgentWorkspacesCursor,
   validateKiloSdkMessagesCursor,
+  WORKSPACE_IDENTITY_CONFLICT,
   type CanGenerateTitleForCloudAgentParams,
   type SessionIngestRpcMethods,
   type SetGeneratedTitleForCloudAgentParams,
@@ -3136,6 +3152,192 @@ describe('deleteHostedWorkspaceSession tombstone failure', () => {
       expect(logged).not.toContain(sessionId);
     } finally {
       errorSpy.mockRestore();
+    }
+  });
+});
+
+describe('session delete transaction failures', () => {
+  const userId = 'oauth/delete-ledger-owner';
+  const sessionId = 'ses_12345678901234567890123456';
+  const cloudAgentSessionId = 'workspace_11111111-1111-4111-8111-111111111111' as const;
+  const workspaceId = 'worktree_11111111-1111-4111-8111-111111111111';
+  const ctx = {
+    waitUntil: () => undefined,
+    passThroughOnException: () => undefined,
+  } as unknown as ConstructorParameters<typeof SessionIngestRPC>[0];
+  const env = {
+    HYPERDRIVE: { connectionString: 'postgres://test' },
+  } as unknown as ConstructorParameters<typeof SessionIngestRPC>[1];
+
+  const failure = () =>
+    new DrizzleQueryError(
+      'insert into operation_ledgers (kilo_user_id, operation_key) values ($1, $2)',
+      [userId, sessionId],
+      new Error(`ledger write failed for ${userId} ${sessionId}`)
+    );
+
+  /** Captures every console call so a leak check covers error, log and warn alike. */
+  function captureLogs() {
+    const calls: unknown[][] = [];
+    const capture = (...args: unknown[]) => {
+      calls.push(args);
+    };
+    const error = vi.spyOn(console, 'error').mockImplementation(capture);
+    const log = vi.spyOn(console, 'log').mockImplementation(capture);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(capture);
+    return {
+      error,
+      calls,
+      restore: () => {
+        error.mockRestore();
+        log.mockRestore();
+        warn.mockRestore();
+      },
+    };
+  }
+
+  function expectNoLeak(calls: unknown[][]): void {
+    const logged = calls
+      .flat()
+      .map(value => {
+        if (value instanceof Error) return `${value.name}: ${value.message}\n${value.stack ?? ''}`;
+        if (typeof value === 'string') return value;
+        return JSON.stringify(value);
+      })
+      .join('\n');
+    expect(logged).not.toContain(userId);
+    expect(logged).not.toContain(sessionId);
+    expect(logged).not.toContain('ledger write failed');
+  }
+
+  beforeEach(() => {
+    hostedRpcMocks.rows.mockReset();
+    personalTreeMocks.commit.mockReset();
+    personalTreeMocks.prepare.mockReset();
+    personalTreeMocks.confirm.mockReset();
+    personalTreeMocks.settle.mockReset();
+  });
+
+  it('sanitizes a failed hosted-delete transaction into the retryable refusal', async () => {
+    hostedRpcMocks.rows.mockRejectedValue(failure());
+    const logs = captureLogs();
+
+    try {
+      await expect(
+        new SessionIngestRPC(ctx, env).deleteHostedWorkspaceSession({
+          kiloUserId: userId,
+          workspaceId,
+          sessionId,
+          cloudAgentSessionId,
+        })
+      ).rejects.toThrow(SESSION_DELETE_RETRY);
+
+      expect(logs.error.mock.calls).toStrictEqual([
+        [
+          'hosted_delete_failed',
+          { route: 'rpc_delete_hosted_workspace', reason: 'database_error' },
+        ],
+      ]);
+      expectNoLeak(logs.calls);
+    } finally {
+      logs.restore();
+    }
+  });
+
+  it('sanitizes a failed managed-delete reservation and keeps the identity conflict', async () => {
+    personalTreeMocks.prepare.mockRejectedValueOnce(failure());
+    const logs = captureLogs();
+
+    try {
+      await expect(
+        new SessionIngestRPC(ctx, env).prepareManagedPersonalSessionDelete({
+          kiloUserId: userId,
+          sessionId,
+          cloudAgentSessionId,
+          generation: null,
+        })
+      ).rejects.toThrow(SESSION_DELETE_RETRY);
+
+      expect(logs.error.mock.calls).toStrictEqual([
+        [
+          'hosted_delete_failed',
+          { route: 'rpc_prepare_managed_personal_delete', reason: 'database_error' },
+        ],
+      ]);
+      expectNoLeak(logs.calls);
+
+      personalTreeMocks.prepare.mockRejectedValueOnce(new Error(WORKSPACE_IDENTITY_CONFLICT));
+      await expect(
+        new SessionIngestRPC(ctx, env).prepareManagedPersonalSessionDelete({
+          kiloUserId: userId,
+          sessionId,
+          cloudAgentSessionId,
+          generation: null,
+        })
+      ).rejects.toThrow(WORKSPACE_IDENTITY_CONFLICT);
+      expect(logs.error).toHaveBeenCalledTimes(1);
+    } finally {
+      logs.restore();
+    }
+  });
+
+  it('sanitizes a failed managed-delete confirmation', async () => {
+    personalTreeMocks.confirm.mockRejectedValue(failure());
+    const logs = captureLogs();
+
+    try {
+      await expect(
+        new SessionIngestRPC(ctx, env).confirmManagedPersonalSessionTeardown({
+          kiloUserId: userId,
+          sessionId,
+          cloudAgentSessionId,
+          generation: null,
+        })
+      ).rejects.toThrow(SESSION_DELETE_RETRY);
+
+      expect(logs.error.mock.calls).toStrictEqual([
+        [
+          'hosted_delete_failed',
+          { route: 'rpc_confirm_managed_personal_teardown', reason: 'database_error' },
+        ],
+      ]);
+      expectNoLeak(logs.calls);
+    } finally {
+      logs.restore();
+    }
+  });
+
+  it('sanitizes a failed erase transaction and a failed settle', async () => {
+    const params = { kiloUserId: userId, sessionId, cloudAgentSessionId };
+    personalTreeMocks.commit.mockRejectedValueOnce(failure());
+    const logs = captureLogs();
+
+    try {
+      await expect(
+        new SessionIngestRPC(ctx, env).eraseManagedPersonalSession(params)
+      ).rejects.toThrow(SESSION_DELETE_RETRY);
+      expect(logs.error.mock.calls).toStrictEqual([
+        [
+          'hosted_delete_failed',
+          { route: 'rpc_erase_managed_personal_session', reason: 'database_error' },
+        ],
+      ]);
+      expectNoLeak(logs.calls);
+
+      personalTreeMocks.commit.mockResolvedValueOnce({
+        kind: 'deleted',
+        ids: [],
+        rows: [],
+        bindings: [],
+      });
+      personalTreeMocks.settle.mockRejectedValueOnce(failure());
+      await expect(
+        new SessionIngestRPC(ctx, env).eraseManagedPersonalSession(params)
+      ).rejects.toThrow(SESSION_DELETE_RETRY);
+      expect(logs.error).toHaveBeenCalledTimes(2);
+      expectNoLeak(logs.calls);
+    } finally {
+      logs.restore();
     }
   });
 });

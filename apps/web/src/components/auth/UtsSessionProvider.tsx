@@ -2,7 +2,7 @@
 
 import { createContext, useContext, useEffect, useState, type PropsWithChildren } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { SessionContext } from 'next-auth/react';
+import { SessionContext, type SessionContextValue } from 'next-auth/react';
 import { useUser } from '@/hooks/useUser';
 import type { ClientUser } from '@/lib/user/client-user';
 import { z } from 'zod';
@@ -45,6 +45,13 @@ type UtsBrowserStatus = {
 
 const UtsBrowserStatusContext = createContext<UtsBrowserStatus | null>(null);
 const UtsBrowserViewerContext = createContext<ClientUser | null>(null);
+/**
+ * NextAuth publishes its client context through an optional `React.createContext` call, so a test
+ * that replaces `next-auth/react` with a bare `signOut` leaves `SessionContext` undefined, and
+ * `useContext(undefined)` throws while reading `$$typeof`. This empty context keeps such a test
+ * renderable: it reports loading, exactly like a NextAuth client that has not answered yet.
+ */
+const FALLBACK_SESSION_CONTEXT = createContext<SessionContextValue | undefined>(undefined);
 
 export function useUtsBrowserStatus() {
   return useContext(UtsBrowserStatusContext);
@@ -52,14 +59,14 @@ export function useUtsBrowserStatus() {
 
 export function useBrowserStatus() {
   const uts = useUtsBrowserStatus();
-  const legacy = useContext(SessionContext);
+  const legacy = useContext(SessionContext ?? FALLBACK_SESSION_CONTEXT);
   return uts?.status ?? legacy?.status ?? 'loading';
 }
 
 export function useBrowserViewer() {
   const uts = useUtsBrowserStatus();
   const viewer = useContext(UtsBrowserViewerContext);
-  const legacy = useContext(SessionContext);
+  const legacy = useContext(SessionContext ?? FALLBACK_SESSION_CONTEXT);
   if (uts !== null) {
     return {
       status: uts.status,
@@ -140,8 +147,9 @@ export function UtsSessionProvider({
   children,
   discoverLegacy = false,
 }: PropsWithChildren<{ discoverLegacy?: boolean }>) {
-  const legacy = useContext(SessionContext);
+  const legacy = useContext(SessionContext ?? FALLBACK_SESSION_CONTEXT);
   const scopedMarker = ScopedMarkerSchema.safeParse(legacy?.data).success;
+  const LegacySessionContext = SessionContext ?? FALLBACK_SESSION_CONTEXT;
   const [scopedSeen, setScopedSeen] = useState(false);
   if (scopedMarker && !scopedSeen) setScopedSeen(true);
   // NextAuth reports both a failed fetch and an empty reply as null. Neither is evidence that
@@ -203,7 +211,7 @@ export function UtsSessionProvider({
 
   return (
     <BrowserSessionModeContext.Provider value={mode}>
-      <SessionContext.Provider value={enabled ? undefined : legacy}>
+      <LegacySessionContext.Provider value={enabled ? undefined : legacy}>
         <UtsBrowserStatusContext.Provider value={enabled ? value : null}>
           {enabled && check?.kind === 'unavailable' && (
             <div
@@ -222,7 +230,7 @@ export function UtsSessionProvider({
             {children}
           </UtsBrowserViewerContext.Provider>
         </UtsBrowserStatusContext.Provider>
-      </SessionContext.Provider>
+      </LegacySessionContext.Provider>
     </BrowserSessionModeContext.Provider>
   );
 }

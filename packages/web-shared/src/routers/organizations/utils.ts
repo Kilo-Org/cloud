@@ -825,7 +825,9 @@ export async function getOrganizationsAccessRoles(
   organizationIds: Organization['id'][],
   roles?: readonly OrganizationRole[]
 ): Promise<Map<string, OrganizationRole>> {
-  const uniqueIds = Array.from(new Set(organizationIds));
+  // The same organization may arrive in either UUID case; one canonical spelling keys the
+  // returned role map, so every caller that canonicalizes the id it supplied finds its role.
+  const uniqueIds = Array.from(new Set(organizationIds.map(id => id.toLowerCase())));
   const result = new Map<string, OrganizationRole>();
   if (uniqueIds.length === 0) {
     return result;
@@ -895,14 +897,16 @@ export async function ensureOrganizationsAccess(
   organizationIds: Organization['id'][],
   roles?: readonly OrganizationRole[]
 ): Promise<void> {
-  const uniqueIds = [...new Set(organizationIds)];
+  // One canonical UUID spelling drives the tenant check, the role map and the SSO policy, so the
+  // same organization arrives as one id however the caller spelled it.
+  const uniqueIds = [...new Set(organizationIds.map(id => id.toLowerCase()))];
   // The credential's own tenant constraints decide before membership: a signed organization must
   // be the one the batch names, and every organization in the batch answers to its live SSO
   // policy for an interactive bearer. A non-SSO organization admits every interactive credential.
   for (const organizationId of uniqueIds) {
     assertSignedOrganizationTarget(ctx, organizationId);
   }
-  const accessByOrg = await getOrganizationsAccessRoles(ctx, organizationIds, roles);
+  const accessByOrg = await getOrganizationsAccessRoles(ctx, uniqueIds, roles);
   const allowedRoles = defaultedAllowedRoles(roles);
   for (const organizationId of uniqueIds) {
     const role = accessByOrg.get(organizationId);
@@ -975,6 +979,29 @@ export function assertSignedOrganizationTarget(
       message: 'Organization does not match the credential',
     });
   }
+}
+
+/**
+ * The tenant rule for a procedure whose organization target is optional. A credential bound to an
+ * organization acts only in that organization, so an omitted or null target is refused: the
+ * procedure would otherwise fall through to the caller's personal namespace and read or write a
+ * personal credential the tenant scope never covers. A personal credential signs none and keeps
+ * its personal behavior. Call this before the resolver reads anything, beside
+ * {@link assertSignedOrganizationTarget}, which decides the target when it is named.
+ */
+export function assertSignedOrganizationScope(
+  ctx: { signedOrganizationId?: string; utsSignedOrganizationId?: string },
+  organizationId: string | null | undefined
+): void {
+  const signed = ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
+  if (signed === undefined) return;
+  if (organizationId === undefined || organizationId === null) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+  }
+  assertSignedOrganizationTarget(ctx, organizationId);
 }
 
 /**

@@ -5,7 +5,10 @@ import type { User } from '@kilocode/db/schema';
 import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
 import { endBrowserSession } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { recordAuthEvent } from '@/lib/auth/auth-audit';
-import { endUtsBrowserSessionsOf } from '@/lib/auth/uts-sign-out-everywhere';
+import {
+  endUtsBrowserSessionsOf,
+  requiresUtsSignOutConfirmation,
+} from '@/lib/auth/uts-sign-out-everywhere';
 import {
   readBrowserAuthority,
   storeBrowserContinuation,
@@ -76,7 +79,10 @@ jest.mock('@/lib/auth/auth-audit', () => ({
   authAuditRequestFromHeaders: () => ({ ip: null, route: '/api/auth/uts/end' }),
   recordAuthEvent: jest.fn(),
 }));
-jest.mock('@/lib/auth/uts-sign-out-everywhere', () => ({ endUtsBrowserSessionsOf: jest.fn() }));
+jest.mock('@/lib/auth/uts-sign-out-everywhere', () => ({
+  endUtsBrowserSessionsOf: jest.fn(),
+  requiresUtsSignOutConfirmation: jest.fn(() => true),
+}));
 
 const origin = 'https://app.example.test';
 const oldUser = { id: 'old-account-fixture' } as User;
@@ -126,6 +132,7 @@ function replaceBrowser() {
 
 beforeEach(() => {
   jest.resetAllMocks();
+  jest.mocked(requiresUtsSignOutConfirmation).mockReturnValue(true);
   mockEnvironment = 'staging';
   mockSwitchOff = false;
   jest.mocked(recordAuthEvent).mockResolvedValue(undefined);

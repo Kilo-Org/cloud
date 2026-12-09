@@ -8,6 +8,8 @@ import {
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
+import { webAuthorityEnabled } from '@kilocode/web-shared/lib/uts-bff/web-authority-events';
 import { utsInternalConnection } from './uts-internal-connection';
 
 const OPERATION = 'end-browser-sessions';
@@ -31,6 +33,23 @@ export type EndUtsBrowserSessionsOptions = {
  */
 export function utsSignOutEnvironment(): UtsEnvironment | null {
   return utsBrowserSessionServingEnvironment();
+}
+
+/**
+ * Whether a sign-out must have UTS end the account's browser sessions before it rotates the local
+ * pepper. A deployment with the account copy or the legacy authority holds a UTS copy to end, and
+ * so does any registered deployment this sign-out can reach: in production and staging that is
+ * always configured, while local development and tests have no connection without a local STS.
+ * The one deployment that skips the confirmation is therefore a rollback with no reachable UTS,
+ * where the local pepper rotation is the whole sign-out.
+ */
+export function requiresUtsSignOutConfirmation(): boolean {
+  const environment = utsSignOutEnvironment();
+  return (
+    webAccountCopyEnabled() ||
+    webAuthorityEnabled() ||
+    (environment !== null && utsInternalConnection(environment) !== null)
+  );
 }
 
 /**

@@ -660,8 +660,15 @@ export const activeSessionsRouter = createTRPCRouter({
       // `undefined` asks for the account-wide roster. A tenant-bound credential
       // has no account-wide read, so an omitted context resolves to its own
       // organization; the membership and SSO checks below then apply to it.
-      const organizationId =
+      // The same organization may arrive in either UUID case: one canonical
+      // spelling drives every check and read below, so a spelled-up id matches
+      // the lowercase ids the roster and the access rows carry.
+      const scopedOrganizationId =
         requestedOrganizationId === undefined ? signedOrganizationId : requestedOrganizationId;
+      const organizationId =
+        typeof scopedOrganizationId === 'string'
+          ? scopedOrganizationId.toLowerCase()
+          : scopedOrganizationId;
       // A mobile caller's procedure window may already be partly spent; the
       // roster read may not end after it, even though its own 4.5 s is newer.
       const readBudgetMs = controlPlaneReadBudgetMs(ctx);

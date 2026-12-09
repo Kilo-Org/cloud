@@ -158,8 +158,11 @@ import {
   readWebSessionPepper,
   revokeWebSessions,
 } from '@kilocode/web-shared/lib/web-session-revocation';
-import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
-import { endUtsBrowserSessionsOf, utsSignOutEnvironment } from '@/lib/auth/uts-sign-out-everywhere';
+import {
+  endUtsBrowserSessionsOf,
+  requiresUtsSignOutConfirmation,
+  utsSignOutEnvironment,
+} from '@/lib/auth/uts-sign-out-everywhere';
 import { newPepperRotation } from '@kilocode/web-shared/lib/auth/pepper-rotation';
 import { revokeStepUpProofs } from '@kilocode/web-shared/lib/admin/step-up-store';
 import {
@@ -890,21 +893,22 @@ export const adminRouter = createTRPCRouter({
         setAdminAuditTarget(userActionTarget(input.userId));
         // UTS ends the account's browser sessions before the pepper rotates and before the
         // completion is audited: an unconfirmed end leaves both untouched so staff can retry.
-        // A rollback or legacy-authority deployment still holds a UTS copy to end, so only a
-        // deployment with neither skips the confirmation.
-        if (webAccountCopyEnabled() || webAuthorityEnabled()) {
+        // A copy, an authority or any registered deployment this sign-out can reach still holds
+        // UTS sessions to end, so only a deployment with none skips the confirmation.
+        if (requiresUtsSignOutConfirmation()) {
           const environment = utsSignOutEnvironment();
           // The primary pepper keys the operation, exactly as the web and mobile sign-outs do:
           // while UTS is unconfirmed the pepper has not rotated, so every retry names the batch
-          // the first attempt committed and UTS republishes it. Once the pepper rotates, a later
-          // staff sign-out names a new batch instead of replaying one that already ended.
+          // the first attempt committed and UTS republishes it. The `staff:` prefix keeps this
+          // batch distinct from a mobile or web sign-out on the same pepper, and the admin
+          // keeps a staff sign-out of the same pepper from colliding with another admin's.
           const primaryPepper = await readWebSessionPepper(input.userId);
           if (
             environment === null ||
             !(await endUtsBrowserSessionsOf(
               environment,
               input.userId,
-              `pepper:${primaryPepper ?? 'none'}`,
+              `staff:${ctx.user.id}:pepper:${primaryPepper ?? 'none'}`,
               {
                 actor: `admin:${ctx.user.id}`,
                 reason: 'staff_signout',

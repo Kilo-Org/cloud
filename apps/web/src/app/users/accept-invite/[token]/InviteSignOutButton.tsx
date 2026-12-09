@@ -8,9 +8,15 @@ import { buildEnterpriseSsoHref, buildNormalSignInHref } from '@/lib/auth/sign-i
 type InviteSignOutButtonProps = {
   callbackPath: string;
   requireSso: boolean;
+  /** The account this card rendered, so a newer sign-in is refused rather than revoked. */
+  expectedUserId?: string;
 };
 
-export function InviteSignOutButton({ callbackPath, requireSso }: InviteSignOutButtonProps) {
+export function InviteSignOutButton({
+  callbackPath,
+  requireSso,
+  expectedUserId,
+}: InviteSignOutButtonProps) {
   const mode = useBrowserSessionMode();
   const [isSigningOut, setIsSigningOut] = useState(false);
   const [signOutFailed, setSignOutFailed] = useState(false);
@@ -25,6 +31,7 @@ export function InviteSignOutButton({ callbackPath, requireSso }: InviteSignOutB
           ? buildEnterpriseSsoHref(searchParams)
           : buildNormalSignInHref(searchParams),
         revokeAllBrowsers: true,
+        ...(expectedUserId === undefined ? {} : { expectedUserId }),
       });
     } catch {
       setIsSigningOut(false);

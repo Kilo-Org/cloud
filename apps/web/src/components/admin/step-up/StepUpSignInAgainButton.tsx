@@ -121,11 +121,18 @@ export function StepUpSignInAgainButton({
   // account never rebinds the control, so its sign-out is refused instead of ending the newer one.
   const pinnedUserId = useRef<string | undefined>(expectedUserId);
   useEffect(() => {
-    if (pinnedUserId.current === undefined) pinnedUserId.current = viewer.id;
-  }, [viewer.id]);
+    // `kiloUserId` is the canonical Kilo account in both session families; in NextAuth
+    // `id` is the OAuth provider's `sub`, which would name no account to the revocation.
+    if (pinnedUserId.current === undefined) pinnedUserId.current = viewer.kiloUserId;
+  }, [viewer.kiloUserId]);
+  // A sign-out started before the provider resolved the account would be unbound, and a newer
+  // sign-in since could then be revoked instead. Keep the control closed until it knows one:
+  // `status` loading is the session check, `identityPending` the viewer read that follows it.
+  const identityPending =
+    pinnedUserId.current === undefined && (viewer.status === 'loading' || viewer.identityPending);
 
   async function handleClick() {
-    if (isPending) return;
+    if (isPending || identityPending) return;
     const renderedUserId = pinnedUserId.current;
     setIsPending(true);
     try {
@@ -158,7 +165,7 @@ export function StepUpSignInAgainButton({
       variant="outline"
       className={className}
       onClick={() => void handleClick()}
-      disabled={isPending}
+      disabled={isPending || identityPending}
     >
       {isPending ? 'Signing out...' : 'Sign out and sign in again'}
     </Button>

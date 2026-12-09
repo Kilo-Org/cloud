@@ -9,6 +9,7 @@ import { setAuthActionSinkForTest, type AuthActionEvent } from '@/lib/auth/auth-
 
 jest.mock('@/lib/auth/uts-sign-out-everywhere', () => ({
   endUtsBrowserSessionsOf: jest.fn(async () => true),
+  requiresUtsSignOutConfirmation: jest.fn(() => true),
   utsSignOutEnvironment: jest.fn(() => 'development'),
 }));
 

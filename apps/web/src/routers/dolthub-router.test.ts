@@ -616,5 +616,32 @@ describe('dolthubRouter', () => {
         dolthubUsername: null,
       });
     });
+
+    test('refuses a personal read when the signed credential omits its organization', async () => {
+      await db.insert(platform_integrations).values({
+        owned_by_user_id: billingManager.id,
+        owned_by_organization_id: null,
+        platform: PLATFORM.DOLTHUB,
+        integration_type: 'oauth',
+        integration_status: INTEGRATION_STATUS.ACTIVE,
+        scopes: ['api_read_write'],
+        metadata: { access_token: 'personal-token' },
+        installed_at: new Date().toISOString(),
+      });
+
+      const fetchSpy = jest.fn(async () => {
+        throw new Error('the credential service must not run');
+      });
+      globalThis.fetch = fetchSpy as unknown as typeof fetch;
+
+      // The omitted target is the personal namespace, which the signed credential never covers.
+      await expect(
+        signedCaller(billingManager, organizationA.id).dolthub.getInstallationCredentials()
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Organization does not match the credential',
+      });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
   });
 });

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import {
+  assertSignedOrganizationScope,
   ensureMemberOrganizationAccess,
   ensureOrganizationAccess,
   ensureOrganizationAccessAndFetchOrg,
@@ -2561,6 +2562,33 @@ describe('organization credential binding', () => {
         [other.id, 'owner'],
       ])
     );
+  });
+
+  test('the batched access check accepts either UUID case for the organization it signs', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const signed = await ownedOrganization(user.id);
+
+    // Owning the organization would admit it on membership alone; the casing must not decide.
+    await expect(
+      ensureOrganizationsAccess(utsCtx(user, { signedOrganizationId: signed.id }), [
+        signed.id.toUpperCase(),
+      ])
+    ).resolves.toBeUndefined();
+  });
+
+  test('a tenant-bound credential names its target on a procedure whose target is optional', () => {
+    const signed = crypto.randomUUID();
+    const refusal = 'Organization does not match the credential';
+
+    for (const ctx of [{ signedOrganizationId: signed }, { utsSignedOrganizationId: signed }]) {
+      expect(() => assertSignedOrganizationScope(ctx, undefined)).toThrow(refusal);
+      expect(() => assertSignedOrganizationScope(ctx, null)).toThrow(refusal);
+      expect(() => assertSignedOrganizationScope(ctx, signed.toUpperCase())).not.toThrow();
+      expect(() => assertSignedOrganizationScope(ctx, crypto.randomUUID())).toThrow(refusal);
+    }
+    // A personal credential signs no organization and keeps its personal namespace.
+    expect(() => assertSignedOrganizationScope({}, undefined)).not.toThrow();
+    expect(() => assertSignedOrganizationScope({}, null)).not.toThrow();
   });
 
   test('refuses a personal bearer on an SSO-required organization in a batch', async () => {

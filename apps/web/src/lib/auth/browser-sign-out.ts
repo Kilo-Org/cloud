@@ -4,6 +4,9 @@ import { createContext, useCallback, useContext, useRef } from 'react';
 import { signOut } from 'next-auth/react';
 import { toast } from 'sonner';
 import { z } from 'zod';
+import { LOCAL_SIGN_OUT_SCOPE, SIGN_OUT_SCOPE_PARAM } from '@/lib/auth/sign-out-scope';
+
+export { LOCAL_SIGN_OUT_SCOPE, SIGN_OUT_SCOPE_PARAM };
 
 /**
  * The session family of this deployment's browser pages, as the root layout decides it from
@@ -112,9 +115,6 @@ export function revocationOutcome(body: unknown): boolean | null {
   return parsed.success ? parsed.data.revoked : null;
 }
 
-/** The callback parameter that marks a sign-out this browser proved had no live server session. */
-const LOCAL_SIGN_OUT_PARAM = 'signout_scope';
-
 /**
  * `callbackUrl` carrying the local-only outcome: the server answered `revoked: false`, so this
  * browser signs out without a confirmed global revocation. `signOut` navigates away, so the
@@ -128,7 +128,7 @@ export function withLocalSignOutNotice(callbackUrl: string): string {
   const queryIndex = beforeHash.indexOf('?');
   const target = queryIndex === -1 ? beforeHash : beforeHash.slice(0, queryIndex);
   const params = new URLSearchParams(queryIndex === -1 ? '' : beforeHash.slice(queryIndex + 1));
-  params.set(LOCAL_SIGN_OUT_PARAM, 'local');
+  params.set(SIGN_OUT_SCOPE_PARAM, LOCAL_SIGN_OUT_SCOPE);
   const query = params.toString();
   return `${target}${query === '' ? '' : `?${query}`}${hash}`;
 }

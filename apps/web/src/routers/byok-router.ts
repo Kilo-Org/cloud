@@ -9,7 +9,7 @@ import {
 } from '@kilocode/app-shared/organizations';
 import {
   assertOrganizationSso,
-  assertSignedOrganizationTarget,
+  assertSignedOrganizationScope,
   ensureMemberOrganizationAccess,
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
@@ -623,6 +623,8 @@ export const byokRouter = createTRPCRouter({
     .input(ListBYOKKeysInputSchema)
     .output(z.boolean())
     .query(async ({ input, ctx }) => {
+      // A tenant-bound credential may not fall through to the personal namespace.
+      assertSignedOrganizationScope(ctx, input.organizationId);
       if (input.organizationId) {
         await ensureOrganizationAccess(ctx, input.organizationId);
       }
@@ -635,6 +637,8 @@ export const byokRouter = createTRPCRouter({
     .output(z.array(BYOKApiKeyResponseSchema))
     .query(async ({ input, ctx }): Promise<BYOKApiKeyResponse[]> => {
       const { organizationId } = input;
+      // A tenant-bound credential may not fall through to the personal namespace.
+      assertSignedOrganizationScope(ctx, organizationId);
 
       // If organizationId provided, verify membership; otherwise use user's own keys
       const organizationRole = organizationId
@@ -668,6 +672,8 @@ export const byokRouter = createTRPCRouter({
     .input(ListBYOKKeysInputSchema)
     .output(z.array(z.object({ id: UserByokProviderIdSchema, name: z.string() })))
     .query(async ({ input, ctx }) => {
+      // A tenant-bound credential may not fall through to the personal namespace.
+      assertSignedOrganizationScope(ctx, input.organizationId);
       if (input.organizationId) {
         await ensureOrganizationAccess(ctx, input.organizationId);
       }
@@ -683,6 +689,8 @@ export const byokRouter = createTRPCRouter({
     .output(z.array(BYOKApiKeyResponseSchema))
     .mutation(async ({ input, ctx }): Promise<BYOKApiKeyResponse[]> => {
       const { organizationId } = input;
+      // A tenant-bound credential may not fall through to the personal namespace.
+      assertSignedOrganizationScope(ctx, organizationId);
       const organizationRole = organizationId
         ? await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_MANAGE_ROLES)
         : null;
@@ -730,6 +738,8 @@ export const byokRouter = createTRPCRouter({
     .output(ByokRoutingPreviewSchema)
     .query(async ({ input, ctx }) => {
       const { organizationId, modelId, apiKind } = input;
+      // A tenant-bound credential may not fall through to the personal namespace.
+      assertSignedOrganizationScope(ctx, organizationId);
       if (organizationId) {
         await ensureOrganizationAccess(ctx, organizationId);
       }
@@ -745,10 +755,9 @@ export const byokRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.byokWrite })
     .input(CreateBYOKKeyInputSchema)
     .use(async ({ ctx, input, next }) => {
-      // The credential's signed organization decides before the resolver reads or stores anything.
-      if (input.organizationId !== undefined) {
-        assertSignedOrganizationTarget(ctx, input.organizationId);
-      }
+      // The credential's signed organization decides the target before the resolver reads or
+      // stores anything; a tenant-bound credential may not fall through to the personal namespace.
+      assertSignedOrganizationScope(ctx, input.organizationId);
       return next();
     })
     .output(BYOKApiKeyResponseSchema)
@@ -868,10 +877,9 @@ export const byokRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.byokWrite })
     .input(UpdateBYOKKeyInputSchema)
     .use(async ({ ctx, input, next }) => {
-      // The credential's signed organization decides before the resolver reads or stores anything.
-      if (input.organizationId !== undefined) {
-        assertSignedOrganizationTarget(ctx, input.organizationId);
-      }
+      // The credential's signed organization decides the target before the resolver reads or
+      // stores anything; a tenant-bound credential may not fall through to the personal namespace.
+      assertSignedOrganizationScope(ctx, input.organizationId);
       return next();
     })
     .output(BYOKApiKeyResponseSchema)
@@ -995,6 +1003,8 @@ export const byokRouter = createTRPCRouter({
     .output(BYOKApiKeyResponseSchema)
     .mutation(async ({ input, ctx }): Promise<BYOKApiKeyResponse> => {
       const { organizationId, id, is_enabled } = input;
+      // A tenant-bound credential may not fall through to the personal namespace.
+      assertSignedOrganizationScope(ctx, organizationId);
 
       const organizationRole = organizationId
         ? await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_BILLING_ROLES)
@@ -1068,6 +1078,8 @@ export const byokRouter = createTRPCRouter({
     .output(BYOKApiKeyResponseSchema)
     .mutation(async ({ input, ctx }): Promise<BYOKApiKeyResponse> => {
       const { organizationId, id, serve_catalog_models } = input;
+      // A tenant-bound credential may not fall through to the personal namespace.
+      assertSignedOrganizationScope(ctx, organizationId);
 
       const organizationRole = organizationId
         ? await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_MANAGE_ROLES)
@@ -1134,6 +1146,8 @@ export const byokRouter = createTRPCRouter({
     .output(BYOKKeyTestResultSchema)
     .mutation(async ({ input, ctx }): Promise<BYOKKeyTestResult> => {
       const { organizationId, id, modelId } = input;
+      // A tenant-bound credential may not fall through to the personal namespace.
+      assertSignedOrganizationScope(ctx, organizationId);
 
       if (organizationId) {
         await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_BILLING_ROLES);
@@ -1592,10 +1606,9 @@ export const byokRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.byokWrite })
     .input(DeleteBYOKKeyInputSchema)
     .use(async ({ ctx, input, next }) => {
-      // The credential's signed organization decides before the resolver reads or deletes anything.
-      if (input.organizationId !== undefined) {
-        assertSignedOrganizationTarget(ctx, input.organizationId);
-      }
+      // The credential's signed organization decides the target before the resolver reads or
+      // deletes anything; a tenant-bound credential may not fall through to the personal namespace.
+      assertSignedOrganizationScope(ctx, input.organizationId);
       return next();
     })
     .output(z.object({ success: z.boolean() }))

@@ -168,6 +168,7 @@ jest.mock('@kilocode/web-shared/routers/organizations/utils', () => {
     // Keep the credential guards real: the tenant-bound cases below must see
     // the boundary the router applies in production.
     assertSignedOrganizationTarget: actual.assertSignedOrganizationTarget,
+    assertSignedOrganizationScope: actual.assertSignedOrganizationScope,
     assertOrganizationSso: actual.assertOrganizationSso,
     ensureOrganizationAccess: (
       ctx: { user: User },
@@ -918,6 +919,31 @@ describe('githubAppsRouter organization install capability', () => {
     // The tenant guard decides before membership and before any state exists.
     expect(mockEnsureOrganizationAccess).not.toHaveBeenCalled();
     expect(mockCreateInstallState).not.toHaveBeenCalled();
+  });
+
+  it('refuses a personal install state for a credential that signs an organization', async () => {
+    mockEnsureOrganizationAccess.mockResolvedValue('owner');
+    const caller = createCaller({
+      user: { id: 'user-1', is_admin: false } as User,
+      signedOrganizationId: organizationId,
+    });
+
+    await expect(caller.mintInstallState({})).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+
+    // The tenant guard decides before any install state, personal or not, exists.
+    expect(mockEnsureOrganizationAccess).not.toHaveBeenCalled();
+    expect(mockGetGitHubAppTypeForOrganization).not.toHaveBeenCalled();
+    expect(mockCreateInstallState).not.toHaveBeenCalled();
+
+    // A personal credential signs no organization and keeps minting its personal state.
+    const personal = createCaller({ user: { id: 'user-1', is_admin: false } as User });
+    await expect(personal.mintInstallState({})).resolves.toEqual({ token: 'install-token' });
+    expect(mockCreateInstallState).toHaveBeenCalledWith(
+      expect.objectContaining({ ownerType: 'user', ownerId: 'user-1' })
+    );
   });
 
   it('mints install state for the organization its credential signs', async () => {

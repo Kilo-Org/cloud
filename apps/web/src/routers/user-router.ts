@@ -9,7 +9,6 @@ import { getPaidCreditPolicyPresentation } from '@kilocode/web-shared/lib/paidCr
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import {
   enqueueUserAuthority,
-  webAuthorityEnabled,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
@@ -131,8 +130,11 @@ import {
   ensureMemberOrganizationAccess,
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
-import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
-import { endUtsBrowserSessionsOf, utsSignOutEnvironment } from '@/lib/auth/uts-sign-out-everywhere';
+import {
+  endUtsBrowserSessionsOf,
+  requiresUtsSignOutConfirmation,
+  utsSignOutEnvironment,
+} from '@/lib/auth/uts-sign-out-everywhere';
 import { createAutoTopUpSetupCheckoutSession, getStripeInvoicesPage } from '@/lib/stripe';
 import {
   reportChargeAttempted,
@@ -1514,14 +1516,15 @@ export const userRouter = createTRPCRouter({
         ctx,
         { action: 'auth.sessions.revoke_all', userId: ctx.user.id, method: ctx.credential },
         async () => {
-          if (webAccountCopyEnabled() || webAuthorityEnabled()) {
+          if (requiresUtsSignOutConfirmation()) {
             // UTS ends the account's sessions before the pepper rotates: an unconfirmed end leaves
             // the pepper untouched, so the app's retry repeats the same sign-out. The primary
             // pepper keys the operation, never the request's replica snapshot: after a rotation
             // that replica may lag, and a later sign-out must end its own batch instead of
-            // replaying one an earlier sign-out already ended.
+            // replaying one an earlier sign-out already ended. The `mobile:` prefix keeps this
+            // batch distinct from a staff or web sign-out that named the same pepper.
             const primaryPepper = await readWebSessionPepper(ctx.user.id);
-            const endedSession = `pepper:${primaryPepper ?? 'none'}`;
+            const endedSession = `mobile:pepper:${primaryPepper ?? 'none'}`;
             const environment = utsSignOutEnvironment();
             if (
               environment === null ||

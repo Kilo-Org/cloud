@@ -1182,6 +1182,28 @@ describe('scopes', () => {
     expect(unbound.users).toEqual([expect.objectContaining({ id: user.id })]);
   });
 
+  test('resolveOrgUsers accepts the organization UUID in either case', async () => {
+    const signed = utsCallerFor(user, { signedOrganizationId: orgA.id });
+
+    const lower = await signed.resolveOrgUsers({ organizationIds: [orgA.id], userIds: [user.id] });
+    const upper = await signed.resolveOrgUsers({
+      organizationIds: [orgA.id.toUpperCase()],
+      userIds: [user.id],
+    });
+
+    // One canonical spelling resolves the same members, not an access refusal.
+    expect(lower.users).toEqual([expect.objectContaining({ id: user.id })]);
+    expect(upper).toEqual(lower);
+
+    // A genuinely different organization still refuses a credential that does not sign it.
+    await expect(
+      signed.resolveOrgUsers({ organizationIds: [orgB.id.toUpperCase()], userIds: [user.id] })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+  });
+
   test('organizationIds refuse a personal bearer on an SSO-required organization', async () => {
     await db.insert(organization_sso_domains).values({
       organization_id: orgA.id,

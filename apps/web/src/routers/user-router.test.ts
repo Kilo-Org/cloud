@@ -80,6 +80,7 @@ jest.mock('@/lib/user/gdpr-removal', () => ({
 
 jest.mock('@/lib/auth/uts-sign-out-everywhere', () => ({
   endUtsBrowserSessionsOf: jest.fn(async () => true),
+  requiresUtsSignOutConfirmation: jest.fn(() => true),
   utsSignOutEnvironment: jest.fn(() => 'development'),
 }));
 
@@ -679,8 +680,8 @@ describe('session and API token reset mutations', () => {
 
     await lagging.user.signOutBrowserSessions();
     expect(endSessions.mock.calls.map(call => call[2])).toEqual([
-      'pepper:pepper-before-sign-out',
-      `pepper:${rotated.web_session_pepper}`,
+      'mobile:pepper:pepper-before-sign-out',
+      `mobile:pepper:${rotated.web_session_pepper}`,
     ]);
 
     // An unconfirmed end leaves the pepper untouched, so its retry repeats the exact same batch
@@ -695,7 +696,7 @@ describe('session and API token reset mutations', () => {
     await lagging.user.signOutBrowserSessions();
     const endedSessions = endSessions.mock.calls.map(call => call[2]);
     expect(endedSessions).toHaveLength(4);
-    expect(endedSessions[3]).toBe(`pepper:${pepper}`);
+    expect(endedSessions[3]).toBe(`mobile:pepper:${pepper}`);
     expect(endedSessions[2]).toBe(endedSessions[3]);
   });
 

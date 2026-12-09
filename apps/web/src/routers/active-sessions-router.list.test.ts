@@ -992,5 +992,35 @@ describe('active-sessions-router.list', () => {
         [personalSessionId, orgASessionId, orgBSessionId].sort()
       );
     });
+
+    it('reads the roster its credential signs however the organization UUID is spelled', async () => {
+      const orgA = await createTestOrganization('Active Sessions Signed Case A', regularUser.id, 0);
+
+      await db.insert(cli_sessions_v2).values({
+        session_id: orgASessionId,
+        kilo_user_id: regularUser.id,
+        created_on_platform: 'cli',
+        organization_id: orgA.id,
+      });
+      fetchSpy = mockWorkerSessions([
+        { id: orgASessionId, status: 'busy', title: 'org a', connectionId: 'conn-sa' },
+      ]);
+
+      const signed = await createSignedCallerForUser(regularUser.id, orgA.id);
+      const lower = await signed.activeSessions.list({ organizationId: orgA.id });
+      const upper = await signed.activeSessions.list({ organizationId: orgA.id.toUpperCase() });
+
+      // One canonical spelling reaches the same scoped roster, not an empty filter miss.
+      expect(lower.sessions.map(session => session.id)).toEqual([orgASessionId]);
+      expect(upper).toEqual(lower);
+
+      // A genuinely different organization still refuses the credential.
+      await expect(
+        signed.activeSessions.list({ organizationId: '00000000-0000-4000-8000-00000000000b' })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Organization does not match the credential',
+      });
+    });
   });
 });

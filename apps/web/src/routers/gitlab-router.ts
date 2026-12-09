@@ -8,7 +8,7 @@ import { getValidGitLabToken } from '@/lib/integrations/gitlab-service';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import {
   assertOrganizationSso,
-  assertSignedOrganizationTarget,
+  assertSignedOrganizationScope,
   ensureMemberOrganizationAccess,
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
@@ -75,10 +75,11 @@ export const gitlabRouter = createTRPCRouter({
       })
     )
     .use(async ({ ctx, input, next }) => {
-      // The credential's signed organization and its live SSO policy decide
-      // before the resolver stores the token.
+      // The credential's signed organization decides the target before the resolver stores the
+      // token: a tenant-bound credential may not fall through to the personal namespace. Its live
+      // SSO policy then decides the named organization.
+      assertSignedOrganizationScope(ctx, input.organizationId);
       if (input.organizationId !== undefined) {
-        assertSignedOrganizationTarget(ctx, input.organizationId);
         await assertOrganizationSso(ctx, input.organizationId);
       }
       return next();

@@ -37,6 +37,7 @@ import {
 } from '@/lib/integrations/resolve-owner';
 import {
   assertOrganizationSso,
+  assertSignedOrganizationScope,
   assertSignedOrganizationTarget,
   ensureMemberOrganizationAccess,
   ensureOrganizationAccess,
@@ -601,11 +602,15 @@ export const githubAppsRouter = createTRPCRouter({
         returnTo: z.string().optional(),
       })
     )
+    .use(async ({ ctx, input, next }) => {
+      // A tenant-bound credential may not mint a personal install state: the target is either its
+      // own organization or none at all.
+      assertSignedOrganizationScope(ctx, input.organizationId);
+      return next();
+    })
     .mutation(async ({ ctx, input }) => {
       if (input.organizationId) {
-        // The credential's signed organization and its live SSO policy decide
-        // before an install state exists for that organization.
-        assertSignedOrganizationTarget(ctx, input.organizationId);
+        // Its live SSO policy decides the named organization before an install state exists.
         await assertOrganizationSso(ctx, input.organizationId);
       }
       // The app shell's own start route mints through the same helper, so both

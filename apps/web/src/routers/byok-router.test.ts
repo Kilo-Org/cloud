@@ -1343,6 +1343,43 @@ describe('BYOK Router', () => {
         })
       ).resolves.toMatchObject({ is_enabled: false });
     });
+
+    test('a tenant-bound credential never falls through to the personal namespace', async () => {
+      const personal = await createCallerForUser(ownerUser.id);
+      const personalKey = await personal.byok.create({
+        provider_id: 'anthropic',
+        api_key: 'sk-ant-personal',
+      });
+      const caller = utsCaller({ signedOrganizationId: organizationA.id });
+      const refusal = 'Organization does not match the credential';
+
+      // Every personal read and write refuses before it touches the personal key.
+      await expect(caller.byok.list({})).rejects.toThrow(refusal);
+      await expect(
+        caller.byok.setEnabled({ id: personalKey.id, is_enabled: false })
+      ).rejects.toThrow(refusal);
+      await expect(caller.byok.delete({ id: personalKey.id })).rejects.toThrow(refusal);
+      await expect(
+        caller.byok.create({ provider_id: 'openai', api_key: 'sk-openai-personal' })
+      ).rejects.toThrow(refusal);
+
+      const stored = await db
+        .select()
+        .from(byok_api_keys)
+        .where(eq(byok_api_keys.kilo_user_id, ownerUser.id));
+      expect(stored.map(key => key.id)).toEqual([personalKey.id]);
+      expect(stored[0].is_enabled).toBe(true);
+
+      // The organization its credential signs keeps the ordinary reads and writes.
+      await expect(caller.byok.list({ organizationId: organizationA.id })).resolves.toEqual([]);
+      await expect(
+        caller.byok.create({
+          organizationId: organizationA.id,
+          provider_id: 'openai',
+          api_key: 'sk-openai-org',
+        })
+      ).resolves.toMatchObject({ provider_id: 'openai' });
+    });
   });
 
   describe('update', () => {

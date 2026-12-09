@@ -42,7 +42,10 @@ import {
   type BrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { authAuditRequestFromHeaders, recordAuthEvent } from '@/lib/auth/auth-audit';
-import { endUtsBrowserSessionsOf } from '@/lib/auth/uts-sign-out-everywhere';
+import {
+  endUtsBrowserSessionsOf,
+  requiresUtsSignOutConfirmation,
+} from '@/lib/auth/uts-sign-out-everywhere';
 
 const requestSchema = z.discriminatedUnion('action', [
   z.strictObject({
@@ -182,12 +185,13 @@ export async function POST(request: Request): Promise<Response> {
         return sessionChanged();
       }
       if (rollback && selected.kind === 'initial') {
-        if (body.data.revokeAllBrowsers) {
+        // A rollback deployment reaches its registered UTS (always configured outside local
+        // development), so the end is confirmed before the pepper rotates. Only a deployment with
+        // no reachable UTS at all skips it, where the rotation is the whole sign-out.
+        if (body.data.revokeAllBrowsers && requiresUtsSignOutConfirmation()) {
           const endedSession = auth.webSessionId ?? `pepper:${auth.webSessionPepper ?? 'none'}`;
           // UTS ends the account's sessions before the local pepper rotates; an unconfirmed end
-          // keeps the cookie, the pepper and every expired cookie untouched for a retry. A
-          // rollback deployment holds no local UTS copy, but its registered deployment can still
-          // hold live UTS sessions for this account, so the end is always confirmed.
+          // keeps the cookie, the pepper and every expired cookie untouched for a retry.
           if (!(await endUtsBrowserSessionsOf(setup.environment, auth.user.id, endedSession)))
             return retry();
         }

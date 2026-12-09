@@ -302,6 +302,17 @@ describe('gitlabRouter.connectWithPAT credential-organization binding', () => {
     );
   });
 
+  it('refuses a personal connect when the credential signs an organization', async () => {
+    const caller = signedCaller(billingManager, organizationA.id);
+
+    // The omitted target is the personal namespace, which the signed credential never covers.
+    await expect(caller.gitlab.connectWithPAT({ token: 'glpat-secret' })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    expect(mockConnectWithPAT).not.toHaveBeenCalled();
+  });
+
   it('leaves a personal connect unchanged', async () => {
     const caller = await createCallerForUser(billingManager.id);
 

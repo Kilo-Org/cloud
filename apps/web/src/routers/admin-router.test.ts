@@ -36,6 +36,7 @@ import { createOrganization } from '@kilocode/web-shared/lib/organizations/organ
 
 jest.mock('@/lib/auth/uts-sign-out-everywhere', () => ({
   endUtsBrowserSessionsOf: jest.fn(async () => true),
+  requiresUtsSignOutConfirmation: jest.fn(() => true),
   utsSignOutEnvironment: jest.fn(() => 'development'),
 }));
 
@@ -412,9 +413,9 @@ describe('admin action audit logging', () => {
     await caller.admin.users.signOutBrowserSessions({ userId: user.id });
     const endedSessions = endSessions.mock.calls.map(call => call[2]);
     expect(endedSessions).toEqual([
-      'pepper:pepper-before-sign-out',
-      'pepper:pepper-before-sign-out',
-      `pepper:${rotated?.web_session_pepper}`,
+      `staff:${admin.id}:pepper:pepper-before-sign-out`,
+      `staff:${admin.id}:pepper:pepper-before-sign-out`,
+      `staff:${admin.id}:pepper:${rotated?.web_session_pepper}`,
     ]);
     expect(
       (await getAdminActionAudits(admin.id)).filter(row => row.outcome === 'success')

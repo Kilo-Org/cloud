@@ -66,6 +66,7 @@ export default async function DeviceAuthPage({ searchParams }: PageProps) {
       requestingClient={requestingClient}
       pendingLink={pendingLink}
       user={{
+        id: user.id,
         name: user.google_user_name,
         email: user.google_user_email,
         imageUrl: user.google_user_image_url,

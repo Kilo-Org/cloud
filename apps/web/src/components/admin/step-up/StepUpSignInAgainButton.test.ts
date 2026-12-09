@@ -5,9 +5,14 @@ jest.mock('next-auth/react', () => ({
 }));
 jest.mock('next/navigation', () => ({ usePathname: () => '/admin/users' }));
 // The rendered account the provider resolved for this page, as a real parent would expose it.
-const mockViewer: { id: string | undefined } = { id: undefined };
+const mockViewer: {
+  status: 'authenticated' | 'unauthenticated' | 'loading';
+  identityPending: boolean;
+  id: string | undefined;
+  kiloUserId: string | undefined;
+} = { status: 'authenticated', identityPending: false, id: undefined, kiloUserId: undefined };
 jest.mock('@/components/auth/UtsSessionProvider', () => ({
-  useBrowserViewer: () => ({ id: mockViewer.id }),
+  useBrowserViewer: () => mockViewer,
 }));
 
 import { createRequire } from 'node:module';
@@ -261,15 +266,26 @@ describe('StepUpSignInAgainButton', () => {
     assign.mockClear();
     setItem.mockClear();
     mockNextAuthSignOut.mockClear();
+    mockViewer.status = 'authenticated';
+    mockViewer.identityPending = false;
     mockViewer.id = undefined;
+    mockViewer.kiloUserId = undefined;
   });
 
   async function mount(
     mode: BrowserSessionMode,
     answers: (number | 'network')[],
-    options: { expectedUserId?: string; viewerId?: string; revoked?: boolean } = {}
+    options: {
+      expectedUserId?: string;
+      viewerId?: string;
+      viewerSubject?: string;
+      viewerStatus?: 'authenticated' | 'unauthenticated' | 'loading';
+      revoked?: boolean;
+    } = {}
   ) {
-    mockViewer.id = options.viewerId;
+    mockViewer.status = options.viewerStatus ?? 'authenticated';
+    mockViewer.id = options.viewerSubject;
+    mockViewer.kiloUserId = options.viewerId;
     const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
     const globals = globalThis as unknown as Record<string, unknown>;
     const saved = new Map<string, PropertyDescriptor | undefined>();
@@ -453,12 +469,34 @@ describe('StepUpSignInAgainButton', () => {
     );
   }
 
+  it('under NextAuth binds the revocation to the canonical Kilo account, not the OAuth subject', async () => {
+    const button = await mount('nextauth', [200], {
+      viewerSubject: 'oauth-provider-sub',
+      viewerId: 'kilo-canonical-id',
+    });
+
+    await press(button);
+    // In NextAuth `id` is the provider's `sub`, which names no Kilo account: the revocation must
+    // carry `kiloUserId`, the canonical account in both session families.
+    expect(sentBodies()).toEqual([{ expectedUserId: 'kilo-canonical-id' }]);
+    expect(mockNextAuthSignOut).toHaveBeenCalledWith({ callbackUrl: CALLBACK });
+  });
+
+  it('stays closed while the viewer identity loads, so no unbound sign-out starts', async () => {
+    const button = await mount('nextauth', [200], { viewerStatus: 'loading' });
+
+    expect(button.disabled).toBe(true);
+    await press(button);
+    expect(posted()).toEqual([]);
+    expect(mockNextAuthSignOut).not.toHaveBeenCalled();
+  });
+
   it('pins the rendered account so a newer sign-in is refused while the retry keeps the original', async () => {
     const button = await mount('uts', [503, 409, 409], { viewerId: 'user-a' });
 
     await press(button);
     // Another tab signed in as user-b before the retry: the control stays bound to user-a.
-    mockViewer.id = 'user-b';
+    mockViewer.kiloUserId = 'user-b';
     await press(button);
     await press(button);
 

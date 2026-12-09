@@ -25,6 +25,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   readBrowserAuthority: jest.fn(),
 }));
 jest.mock('@/lib/auth/uts-sign-out-everywhere', () => ({
+  ...jest.requireActual('@/lib/auth/uts-sign-out-everywhere'),
   endUtsBrowserSessionsOf: jest.fn(),
   utsSignOutEnvironment: jest.fn(() => 'staging'),
 }));
@@ -417,5 +418,61 @@ describe('initial browser binding', () => {
     });
     expect(endUtsBrowserSessionsOf).toHaveBeenCalledWith('staging', user.id, expect.any(String));
     expect(endInitialBrowserSession).not.toHaveBeenCalled();
+  });
+
+  test('a registered rollback deployment with both flags off still requires the UTS end', async () => {
+    const saved = {
+      copy: process.env.UTS_WEB_ACCOUNT_COPY,
+      scrub: process.env.UTS_WEB_AUTHORITY_SCRUB,
+      outbox: process.env.UTS_WEB_AUTHORITY_OUTBOX,
+      vercel: process.env.VERCEL,
+      environment: process.env.VERCEL_ENV,
+      target: process.env.VERCEL_TARGET_ENV,
+    };
+    // A rollback: no account copy, no legacy authority. The deployment is still registered, so
+    // the account's UTS sessions can be live there even though this app serves no UTS copy.
+    delete process.env.UTS_WEB_ACCOUNT_COPY;
+    delete process.env.UTS_WEB_AUTHORITY_SCRUB;
+    delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
+    process.env.VERCEL = '1';
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
+    try {
+      initialBinding();
+      jest.mocked(endUtsBrowserSessionsOf).mockResolvedValueOnce(false);
+
+      const pending = await revoke(BINDING, {}, { expectedUserId: user.id });
+      expect(pending.status).toBe(503);
+      expect(await pending.json()).toEqual({
+        error: 'uts_revocation_unavailable',
+        retryable: true,
+      });
+      // The pepper did not rotate and the binding was not ended: the retry can still confirm.
+      expect(endInitialBrowserSession).not.toHaveBeenCalled();
+      expect(revokeWebSessions).not.toHaveBeenCalled();
+
+      jest.mocked(endInitialBrowserSession).mockResolvedValue(true);
+      const confirmed = await revoke(BINDING, {}, { expectedUserId: user.id });
+      expect(confirmed.status).toBe(200);
+      expect(await confirmed.json()).toEqual({ success: true, revoked: true });
+      expect(endUtsBrowserSessionsOf).toHaveBeenLastCalledWith(
+        'staging',
+        user.id,
+        'pepper:synthetic-pepper'
+      );
+    } finally {
+      if (saved.copy === undefined) delete process.env.UTS_WEB_ACCOUNT_COPY;
+      else process.env.UTS_WEB_ACCOUNT_COPY = saved.copy;
+      if (saved.scrub === undefined) delete process.env.UTS_WEB_AUTHORITY_SCRUB;
+      else process.env.UTS_WEB_AUTHORITY_SCRUB = saved.scrub;
+      if (saved.outbox === undefined) delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
+      else process.env.UTS_WEB_AUTHORITY_OUTBOX = saved.outbox;
+      if (saved.vercel === undefined) delete process.env.VERCEL;
+      else process.env.VERCEL = saved.vercel;
+      if (saved.environment === undefined) delete process.env.VERCEL_ENV;
+      else process.env.VERCEL_ENV = saved.environment;
+      if (saved.target === undefined) delete process.env.VERCEL_TARGET_ENV;
+      else process.env.VERCEL_TARGET_ENV = saved.target;
+    }
   });
 });

@@ -152,6 +152,43 @@ describe('SignInPage', () => {
     expect(mockRedirect).not.toHaveBeenCalled();
   });
 
+  it('shows the local-only sign-out notice and offers the sign-in again', async () => {
+    const html = renderToStaticMarkup(
+      await SignInPage({
+        searchParams: Promise.resolve({ signout_scope: 'local', callbackPath: '/profile' }),
+      })
+    );
+    expect(html).toContain(
+      'Signed out of this browser. Sign-out on other browsers was not confirmed.'
+    );
+    expect(html).toContain('Continue to Kilo');
+    // The notice needs a page to be read on: this sign-out does not redirect straight past it.
+    expect(mockRedirect).not.toHaveBeenCalled();
+  });
+
+  it('shows no local-only notice without the scope parameter or for another scope', async () => {
+    for (const searchParams of [
+      { error: 'access_denied' },
+      { error: 'access_denied', signout_scope: 'other' },
+    ]) {
+      const html = renderToStaticMarkup(
+        await SignInPage({ searchParams: Promise.resolve(searchParams) })
+      );
+      expect(html).not.toContain('Signed out of this browser');
+    }
+  });
+
+  it('shows the local-only notice above the rollback sign-in form', async () => {
+    Object.assign(process.env, { UTS_BROWSER_SESSIONS: undefined });
+    const html = renderToStaticMarkup(
+      await SignInPage({ searchParams: Promise.resolve({ signout_scope: 'local' }) })
+    );
+    expect(html).toContain(
+      'Signed out of this browser. Sign-out on other browsers was not confirmed.'
+    );
+    expect(html).toContain('<h1>Welcome.</h1>');
+  });
+
   it('serves the NextAuth create form for ?signup=true where UTS browser sessions are off', async () => {
     Object.assign(process.env, { UTS_BROWSER_SESSIONS: undefined });
     const html = renderToStaticMarkup(

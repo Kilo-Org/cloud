@@ -10,6 +10,16 @@ import type { SsoAccountMismatchNotice as SsoAccountMismatchNoticeType } from '.
 
 jest.mock('next-auth/react', () => ({ signOut: jest.fn(async () => undefined) }));
 
+// The page's provider supplies the canonical Kilo account; this test mounts the notice alone.
+const mockViewer: {
+  status: 'authenticated' | 'unauthenticated' | 'loading';
+  identityPending: boolean;
+  kiloUserId: string | undefined;
+} = { status: 'authenticated', identityPending: false, kiloUserId: undefined };
+jest.mock('@/components/auth/UtsSessionProvider', () => ({
+  useBrowserViewer: () => mockViewer,
+}));
+
 // @swc/jest compiles JSX with the classic runtime, and the component imports no
 // React default, so its `React.createElement` calls need React on the global.
 Object.assign(globalThis, { React });
@@ -207,6 +217,9 @@ describe('SsoAccountMismatchNotice sign-out failure', () => {
   beforeEach(() => {
     mockedSignOut.mockReset();
     mockedSignOut.mockResolvedValue(undefined);
+    mockViewer.status = 'authenticated';
+    mockViewer.identityPending = false;
+    mockViewer.kiloUserId = undefined;
     global.fetch = jest.fn(
       async () =>
         new Response(JSON.stringify({ success: true, revoked: true }), {
@@ -289,6 +302,69 @@ describe('SsoAccountMismatchNotice sign-out failure', () => {
       expect(mockedSignOut).not.toHaveBeenCalled();
       expect(mounted.container.querySelector('[data-sign-out-error]')).not.toBeNull();
       expect(actionButton(mounted.container).disabled).toBe(false);
+    } finally {
+      mounted.cleanup();
+    }
+  });
+});
+
+describe('SsoAccountMismatchNotice account binding', () => {
+  const originalFetch = global.fetch;
+
+  beforeEach(() => {
+    mockedSignOut.mockReset();
+    mockedSignOut.mockResolvedValue(undefined);
+    global.fetch = jest.fn(
+      async () =>
+        new Response(JSON.stringify({ success: true, revoked: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+    ) as typeof fetch;
+  });
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+    mockViewer.status = 'authenticated';
+    mockViewer.identityPending = false;
+    mockViewer.kiloUserId = undefined;
+  });
+
+  test('binds the revocation to the canonical account the provider resolved', async () => {
+    mockViewer.kiloUserId = 'kilo-canonical-id';
+    const mounted = mountNotice();
+    try {
+      await act(async () => {
+        actionButton(mounted.container).click();
+      });
+      await flush();
+
+      const fetchMock = jest.mocked(global.fetch);
+      const [path, init] = fetchMock.mock.calls[0] ?? [];
+      expect(path).toBe('/api/auth/revoke-web-session');
+      expect(JSON.parse(String(init?.body))).toEqual({ expectedUserId: 'kilo-canonical-id' });
+      expect(mockedSignOut).toHaveBeenCalledTimes(1);
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  test('keeps the action closed while the viewer identity loads', async () => {
+    mockViewer.status = 'loading';
+    mockViewer.kiloUserId = undefined;
+    const mounted = mountNotice();
+    try {
+      const button = actionButton(mounted.container);
+      expect(button.disabled).toBe(true);
+
+      await act(async () => {
+        button.click();
+      });
+      await flush();
+
+      // An unbound sign-out could revoke whatever account signed in after this page rendered.
+      expect(global.fetch).not.toHaveBeenCalled();
+      expect(mockedSignOut).not.toHaveBeenCalled();
     } finally {
       mounted.cleanup();
     }

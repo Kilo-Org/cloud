@@ -53,6 +53,15 @@ type TokenRead =
   | { kind: 'unconfigured' }
   | { kind: 'failed'; code: string };
 
+/**
+ * The STS binding itself, never a detached or re-bound copy of its method. A Workers RPC method
+ * runs only when it is called on its own stub: workerd answers "The RPC receiver does not implement
+ * the method" for a bound copy, even though the copy keeps the stub as `this`.
+ */
+function mintsTokens(sts: SessionSyncLifecycleEnv['STS']): sts is Pick<StsBinding, 'mintTokens'> {
+  return sts !== undefined && typeof sts.mintTokens === 'function';
+}
+
 async function readToken(
   env: SessionSyncLifecycleEnv,
   operation: LifecycleOperation,
@@ -60,12 +69,12 @@ async function readToken(
 ): Promise<TokenRead> {
   const binding = env.SESSION_SYNC;
   const sts = env.STS;
-  if (binding === undefined || sts === undefined || typeof sts.mintTokens !== 'function') {
+  if (binding === undefined || !mintsTokens(sts)) {
     logLifecycleUnavailable(operation, 'binding_missing');
     return { kind: 'unconfigured' };
   }
   const read = await readStsToken(
-    { mintTokens: sts.mintTokens.bind(sts) },
+    sts,
     {
       audience: STS_SESSION_SYNC_HOSTED_LIFECYCLE_WRITE.audience,
       scope: STS_SESSION_SYNC_HOSTED_LIFECYCLE_WRITE.scope,

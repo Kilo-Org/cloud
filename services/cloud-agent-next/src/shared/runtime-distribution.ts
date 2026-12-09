@@ -28,12 +28,6 @@ export type WrapperBundle = {
 
 export const WRAPPER_BUNDLES: readonly WrapperBundle[] = [
   {
-    entry: 'src/restore-session.ts',
-    distName: 'restore-session.js',
-    installName: 'kilo-restore-session.js',
-    executable: false,
-  },
-  {
     entry: 'src/bitbucket-review-cli.ts',
     distName: 'bb',
     installName: 'bb',

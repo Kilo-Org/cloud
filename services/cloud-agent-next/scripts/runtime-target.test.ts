@@ -89,129 +89,54 @@ it.each([
   { ids: [] },
   { ids: ['*'] },
   { ids: ['not-an-org-id'] },
-  { ids: ['9d278969-5453-4ae3-a51f-a8d2274a7b56'] },
+  { ids: ['11111111-1111-4111-8111-111111111111'] },
 ])('rejects obsolete interactive org scope $ids', ({ ids: interactiveOrgIds }) => {
   expect(() =>
     selectRuntimeTarget({ default: { ...startup, interactiveOrgIds }, targets: {} }, 'production')
   ).toThrow();
 });
-it('renders the published Kilo v2 release for its organization scope', () => {
-  const kilo2 = {
-    orgIds: ['9d278969-5453-4ae3-a51f-a8d2274a7b56', '11111111-1111-4111-8111-111111111111'],
-  };
-  const output = renderRuntimeTarget({
-    config: baseline(),
-    environment: 'production',
-    startup: { ...startup, kilo2 },
-    release: { ...release, kilo2DescriptorSha256: 'f'.repeat(64) },
-  });
-  expect(output.vars).toMatchObject({
-    RUNTIME_RELEASE_DESCRIPTOR: release.descriptorSha256,
-    RUNTIME_KILO2_ORG_IDS: kilo2.orgIds.join(','),
-    RUNTIME_RELEASE_DESCRIPTOR_KILO2: 'f'.repeat(64),
-  });
-  expect(output.vars).not.toHaveProperty('RUNTIME_KILO2_ALL_SESSION_ORG_IDS');
-  expect(
-    renderRuntimeTarget({
-      config: baseline(),
-      environment: 'production',
-      startup,
-      release: { ...release, kilo2DescriptorSha256: 'f'.repeat(64) },
-    }).vars
-  ).not.toHaveProperty('RUNTIME_KILO2_ORG_IDS');
-  expect(() =>
-    renderRuntimeTarget({
-      config: baseline(),
-      environment: 'production',
-      startup: { ...startup, kilo2 },
-      release,
-    })
-  ).toThrow('Kilo v2 runtime handoff');
-  for (const invalid of [{ orgIds: [] }, { orgIds: ['*'] }, { ...kilo2, descriptorSha256: 'f' }])
-    expect(() =>
-      selectRuntimeTarget({ default: { ...startup, kilo2: invalid }, targets: {} }, 'production')
-    ).toThrow();
-  expect(() =>
-    renderRuntimeTarget({
-      config: { ...baseline(), vars: { RUNTIME_KILO2_ORG_IDS: kilo2.orgIds[0] } },
-      environment: 'production',
-      startup,
-      release,
-    })
-  ).toThrow('configuration drift');
-});
-it('enables Kilo v2 for all accounts and session origins', () => {
+it('renders the one published Kilo v2 release for every environment', () => {
   const catalog = JSON.parse(
     readFileSync(new URL('../runtime-targets.json', import.meta.url), 'utf8')
   );
-  const kilo2 = {
-    orgIds: '*',
-    allSessionOrgIds: '*',
-  };
-  expect(selectRuntimeTarget(catalog, 'dev').kilo2).toEqual(kilo2);
+  expect(selectRuntimeTarget(catalog, 'dev')).toEqual(startup);
   for (const environment of ['production', 'isolated']) {
     const selected = selectRuntimeTarget(catalog, environment);
-    expect(selected.kilo2).toEqual(kilo2);
+    expect(selected).toEqual(startup);
     const output = renderRuntimeTarget({
       config: baseline(),
       environment,
       startup: selected,
-      release: { ...release, kilo2DescriptorSha256: 'f'.repeat(64) },
+      release,
     });
     const target = environment === 'production' ? output : output.env?.isolated;
+    const vars = (target as { vars?: Record<string, unknown> } | undefined)?.vars;
     expect(target).toMatchObject({
       vars: {
-        RUNTIME_KILO2_ORG_IDS: '*',
-        RUNTIME_KILO2_ALL_SESSION_ORG_IDS: '*',
-        RUNTIME_RELEASE_DESCRIPTOR_KILO2: 'f'.repeat(64),
+        RUNTIME_STARTUP_MODE: 'downloaded',
+        NATIVE_RUNTIME_IMAGE: 'runtime-free',
+        RUNTIME_RELEASE_DESCRIPTOR: release.descriptorSha256,
       },
     });
+    expect(vars).not.toHaveProperty('RUNTIME_RELEASE_DESCRIPTOR_KILO2');
+    expect(vars).not.toHaveProperty('RUNTIME_KILO2_ORG_IDS');
   }
 });
-it('renders an all-session scope only inside the Kilo v2 organization scope', () => {
-  const orgIds = ['9d278969-5453-4ae3-a51f-a8d2274a7b56', '11111111-1111-4111-8111-111111111111'];
-  const rendered = (allSessionOrgIds: '*' | string[]) =>
-    renderRuntimeTarget({
-      config: baseline(),
-      environment: 'production',
-      startup: { ...startup, kilo2: { orgIds, allSessionOrgIds } },
-      release: { ...release, kilo2DescriptorSha256: 'f'.repeat(64) },
-    }).vars;
-  expect(rendered([orgIds[0]])).toMatchObject({
-    RUNTIME_KILO2_ALL_SESSION_ORG_IDS: orgIds[0],
-  });
-  for (const allSessionOrgIds of [
-    '*',
-    ['22222222-2222-4222-8222-222222222222'],
-    [orgIds[0], '22222222-2222-4222-8222-222222222222'],
-  ])
+it('rejects retired Kilo v1 and v2 rollout settings in Wrangler vars', () => {
+  for (const name of [
+    'RUNTIME_KILO2_ORG_IDS',
+    'RUNTIME_KILO2_ALL_SESSION_ORG_IDS',
+    'RUNTIME_RELEASE_DESCRIPTOR_KILO2',
+  ]) {
     expect(() =>
-      selectRuntimeTarget(
-        { default: { ...startup, kilo2: { orgIds, allSessionOrgIds } }, targets: {} },
-        'production'
-      )
-    ).toThrow('inside the Kilo v2 organization scope');
-  expect(
-    renderRuntimeTarget({
-      config: baseline(),
-      environment: 'production',
-      startup: { ...startup, kilo2: { orgIds: '*', allSessionOrgIds: '*' } },
-      release: { ...release, kilo2DescriptorSha256: 'f'.repeat(64) },
-    }).vars
-  ).toMatchObject({ RUNTIME_KILO2_ALL_SESSION_ORG_IDS: '*' });
-});
-it('rejects manual all-session org settings in Wrangler vars', () => {
-  expect(() =>
-    renderRuntimeTarget({
-      config: {
-        ...baseline(),
-        vars: { RUNTIME_KILO2_ALL_SESSION_ORG_IDS: '9d278969-5453-4ae3-a51f-a8d2274a7b56' },
-      },
-      environment: 'production',
-      startup,
-      release,
-    })
-  ).toThrow('configuration drift');
+      renderRuntimeTarget({
+        config: { ...baseline(), vars: { [name]: '11111111-1111-4111-8111-111111111111' } },
+        environment: 'production',
+        startup,
+        release,
+      })
+    ).toThrow('configuration drift');
+  }
 });
 it('rejects manual cohort settings and secondary image drift', () => {
   const scopedVars = { ...baseline(), vars: { RUNTIME_INTERACTIVE_ORG_IDS: '*' } };

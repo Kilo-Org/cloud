@@ -21,8 +21,8 @@ export const REVIEW_PUBLICATION_VERSION = '1';
 export const KILO_CLI_VERSION_HEADER = 'x-kilo-cli-version';
 export const WRAPPER_VERSION_HEADER = 'x-kilo-wrapper-version';
 
-// The Kilo runtime the wrapper actually runs. The Worker records it per run so
-// v1 (`kilo`) and v2 (`kilo2`) outcomes can be compared.
+// The Kilo runtime the wrapper actually runs. The Worker records it per run;
+// `kilo` remains readable on historical runs that predate the v2-only runtime.
 export const RUNTIME_HARNESS_HEADER = 'x-kilo-runtime-harness';
 export const RUNTIME_HARNESSES = ['kilo', 'kilo2'] as const;
 export type RuntimeHarness = (typeof RUNTIME_HARNESSES)[number];

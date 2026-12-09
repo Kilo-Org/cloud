@@ -74,6 +74,7 @@ import {
   getCloudAgentWorkspaceStatusSchema,
   getCloudAgentRootSessionMessagesSchema,
   getSessionMessagesSchema,
+  readCloneSourceRuntimeSchema,
   isDefaultSessionTitle,
   kiloSdkSessionSnapshotOutcomeSchema,
   listCloudAgentRootSessionsSchema,
@@ -105,6 +106,8 @@ import {
   type GetSessionMessagesResult,
   type ListCloudAgentRootSessionsParams,
   type ListCloudAgentWorkspacesParams,
+  type ReadCloneSourceRuntimeParams,
+  type ReadCloneSourceRuntimeResult,
   type ResolveCloudAgentRootSessionForKiloSessionParams,
   type ResolveCloudAgentRootSessionForKiloSessionResult,
   type SessionIngestRpcMethods,
@@ -116,7 +119,7 @@ import { getSessionAccessCacheDO } from './dos/SessionAccessCacheDO';
 import { isValidGitUrl, normalizeGitUrl, sanitizeGitUrl } from '@kilocode/worker-utils';
 import { app } from './app';
 import { mapSessionEventRow, notifyUserSessionEvent } from './session-events';
-import { cloneSessionIntoDestination } from './clone/session-clone';
+import { cloneSessionIntoDestination, cloneSourceOrganizationMatches } from './clone/session-clone';
 import {
   readCommittedSessionRetirement,
   sessionRetirementForCreation,
@@ -318,6 +321,19 @@ async function withWorktreeDeletionDiagnostic<T>(
   }
 }
 
+type CloneRejectionDiagnosticCode =
+  | 'source_runtime_retired'
+  | 'source_history_unavailable'
+  | 'organization_mismatch';
+
+/**
+ * One stable, searchable line for a clone refusal. The code is a structured
+ * field; no user or session identity is written into message text.
+ */
+function logCloneRejection(code: CloneRejectionDiagnosticCode): void {
+  console.warn({ event: 'cloud_agent_clone_rejected', code });
+}
+
 export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIngestRpcMethods {
   #authorize(): void {
     const mode = this.env.SESSION_INGEST_RPC_CALLER_ACCEPT;
@@ -472,6 +488,26 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
       });
       if (!source) {
         return { status: 'rejected', code: 'source_access_denied' };
+      }
+      // The organization boundary is authorization, not runtime evidence: decide
+      // it before any source history read, exactly as the copy did before this
+      // check moved ahead of the clone.
+      if (!cloneSourceOrganizationMatches(source.organizationId, parsed.organizationId ?? null)) {
+        logCloneRejection('organization_mismatch');
+        return { status: 'rejected', code: 'organization_mismatch' };
+      }
+      const verdict = await this.#cloneSourceVerdict(
+        source,
+        parsed.kiloUserId,
+        parsed.cloneFromKiloSessionId
+      );
+      if (verdict === 'retired') {
+        logCloneRejection('source_runtime_retired');
+        return { status: 'rejected', code: 'source_runtime_retired' };
+      }
+      if (verdict === 'unavailable') {
+        logCloneRejection('source_history_unavailable');
+        return { status: 'rejected', code: 'source_history_unavailable' };
       }
 
       const outcome = await cloneSessionIntoDestination({
@@ -945,6 +981,41 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
       kiloSessionId: parsed.kiloSessionId,
       history: parsedHistory.success ? parsedHistory.data : { kind: 'invalid_data' },
     };
+  }
+
+  /**
+   * Whether a transcript-copy fork may use this source. Authorization runs
+   * first, then the same-organization boundary: a caller outside the source's
+   * organization learns nothing about its runtime. The answer to an allowed
+   * caller never reveals the runtime to a denied one, and a history read that
+   * fails is `unavailable` rather than "not v1". The caller refuses or retries
+   * instead of forking a destination that the read-only guard would refuse on
+   * its first turn.
+   */
+  async readCloneSourceRuntime(
+    params: ReadCloneSourceRuntimeParams
+  ): Promise<ReadCloneSourceRuntimeResult> {
+    this.#authorize();
+    const parsed = readCloneSourceRuntimeSchema.parse(params);
+    const source = await this.#findOwnedAccessibleSession({
+      kiloUserId: parsed.kiloUserId,
+      kiloSessionId: parsed.kiloSessionId,
+    });
+    if (!source) return { status: 'denied' };
+    if (!cloneSourceOrganizationMatches(source.organizationId, parsed.organizationId ?? null)) {
+      logCloneRejection('organization_mismatch');
+      return { status: 'organization_mismatch' };
+    }
+    const verdict = await this.#cloneSourceVerdict(source, parsed.kiloUserId, parsed.kiloSessionId);
+    if (verdict === 'retired') {
+      logCloneRejection('source_runtime_retired');
+      return { status: 'retired' };
+    }
+    if (verdict === 'unavailable') {
+      logCloneRejection('source_history_unavailable');
+      return { status: 'unavailable' };
+    }
+    return { status: 'allowed' };
   }
 
   async listCloudAgentRootSessions(
@@ -1578,9 +1649,49 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
   async #findOwnedAccessibleSession(params: {
     kiloUserId: string;
     kiloSessionId: string;
-  }): Promise<{ kiloSessionId: string; organizationId: string | null } | null> {
+  }): Promise<{
+    kiloSessionId: string;
+    organizationId: string | null;
+    version: number;
+  } | null> {
     const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
     return queryAccessibleKiloSession(db, params);
+  }
+
+  /**
+   * Whether a transcript-copy fork may use this authorized source. Version 1
+   * is the recorded Kilo v1 harness, so its copied rows would make the
+   * destination read-only. A version with no recorded harness is decided by
+   * the ingest transcript: any message is v1 history. A source that already
+   * recorded Kilo v2 is allowed. A failed or partial read stays `unavailable`
+   * so the caller retries instead of treating an unreadable source as empty.
+   */
+  async #cloneSourceVerdict(
+    source: { version: number },
+    kiloUserId: string,
+    kiloSessionId: string
+  ): Promise<'allowed' | 'retired' | 'unavailable'> {
+    if (source.version === 1) return 'retired';
+    if (source.version === 2) return 'allowed';
+    try {
+      const history = await getSessionIngestDO(this.env, {
+        kiloUserId,
+        sessionId: kiloSessionId,
+      }).readKiloSdkMessages({ limit: 1 });
+      if (history === null) return 'allowed';
+      const parsed = persistedKiloSdkMessageHistorySchema.nullable().safeParse(history);
+      if (!parsed.success || parsed.data === null) return 'unavailable';
+      if ('kind' in parsed.data) return 'unavailable';
+      if (parsed.data.messages.length > 0) return 'retired';
+      // An empty first page that omits items or points at more history is not
+      // "no transcript": the unseen rows may be v1 messages.
+      if (parsed.data.nextCursor !== null || parsed.data.omittedItemCount > 0) {
+        return 'unavailable';
+      }
+      return 'allowed';
+    } catch {
+      return 'unavailable';
+    }
   }
 
   /**

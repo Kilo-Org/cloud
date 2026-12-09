@@ -5,12 +5,23 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import {
   main,
+  prepareRuntimeDeployment,
   RUNTIME_HANDOFF_WAIT_MS,
   waitForRuntimeHandoff,
   waitForRuntimePublication,
 } from './prepare-runtime-deploy.js';
 import { publicationFailure, publicationRunTitle } from './runtime-publication-runs.js';
 import type { ArtifactObjectStore } from '../src/sandbox-control/runtime-artifact-keys.js';
+import { fixtureRuntime } from '../test/runtime-installer/fixtures.js';
+import { publishRuntimeRelease, sha256 } from './publish-runtime.js';
+import {
+  RUNTIME_BASE_ABI,
+  serializeRuntimeRelease,
+  type RuntimeReleaseDescriptor,
+} from '../src/sandbox-control/runtime-release.js';
+import { runtimeHandoffKey } from './runtime-handoff.js';
+import { RUNTIME_BASE_PLATFORM } from './runtime-base.js';
+import type { RuntimeTargetStartup } from './runtime-target.js';
 
 const { lookup } = vi.hoisted(() => ({
   lookup: vi.fn<ArtifactObjectStore['getBytes']>(async () => {
@@ -242,6 +253,136 @@ describe('exact-SHA handoff wait', () => {
     );
   });
 });
+describe('runtime deployment contracts', () => {
+  const accountId = 'c'.repeat(32);
+  const base = {
+    format: 1 as const,
+    inputId: 'f'.repeat(64),
+    platform: RUNTIME_BASE_PLATFORM,
+    abi: RUNTIME_BASE_ABI,
+    image: `registry.cloudflare.com/${accountId}/kilo-runtime-base@sha256:${'a'.repeat(64)}`,
+  };
+  type Seeded = {
+    store: ArtifactObjectStore;
+    v1: { sha: string; descriptor: RuntimeReleaseDescriptor };
+    v2: { sha: string; descriptor: RuntimeReleaseDescriptor };
+  };
+  async function seeded(): Promise<Seeded> {
+    const objects = new Map<string, Uint8Array>();
+    const store: ArtifactObjectStore = {
+      async putIfAbsent(key, bytes) {
+        if (objects.has(key)) return false;
+        objects.set(key, bytes.slice());
+        return true;
+      },
+      async getBytes(key) {
+        return objects.get(key) ?? null;
+      },
+    };
+    const v1 = await fixtureRuntime('A', 'B', { cliExecutable: 'package/bin/kilo' });
+    const v2 = await fixtureRuntime('B', 'B');
+    await publishRuntimeRelease(store, v1);
+    await publishRuntimeRelease(store, v2);
+    const seeded = (runtime: typeof v1) => ({
+      sha: sha256(serializeRuntimeRelease(runtime.descriptor)),
+      descriptor: runtime.descriptor,
+    });
+    return { store, v1: seeded(v1), v2: seeded(v2) };
+  }
+  async function seedHandoff(
+    store: ArtifactObjectStore,
+    sourceSha: string,
+    primary: { sha: string; descriptor: RuntimeReleaseDescriptor },
+    kilo2?: { sha: string }
+  ) {
+    const cli = primary.descriptor.artifacts.find(artifact => artifact.role === 'cli')!;
+    const control = primary.descriptor.artifacts.find(artifact => artifact.role === 'control')!;
+    await store.putIfAbsent(
+      runtimeHandoffKey(sourceSha),
+      Buffer.from(
+        JSON.stringify({
+          format: 1,
+          sourceSha,
+          base,
+          descriptorSha256: primary.sha,
+          ...(kilo2 === undefined ? {} : { kilo2DescriptorSha256: kilo2.sha }),
+          artifacts: [
+            { role: 'cli', sha256: cli.sha256 },
+            { role: 'control', sha256: control.sha256 },
+          ],
+          compatibility: {
+            abi: primary.descriptor.abi,
+            bootstrap: primary.descriptor.bootstrap,
+            protocol: primary.descriptor.protocol,
+            platform: primary.descriptor.platform,
+          },
+        })
+      ),
+      'application/json'
+    );
+  }
+  const startup = { mode: 'downloaded', image: 'runtime-free' } as const;
+  type RenderedConfig = {
+    vars: Record<string, unknown>;
+    containers: Array<{ images: Record<string, { image: string }> }>;
+  };
+  const render = (
+    f: Seeded,
+    sourceSha: string,
+    catalog: RuntimeTargetStartup
+  ): Promise<RenderedConfig> =>
+    prepareRuntimeDeployment({
+      config: JSON.parse(config()),
+      environment: 'production',
+      startup: catalog,
+      sourceSha,
+      bucket: 'runtime-test',
+      accountId,
+      baseInputId: base.inputId,
+      store: f.store,
+      verifyBase: () => undefined,
+    }) as Promise<RenderedConfig>;
+
+  it('renders the historical dual-descriptor contract for a legacy catalog and handoff', async () => {
+    const f = await seeded();
+    const sourceSha = 'e'.repeat(40);
+    await seedHandoff(f.store, sourceSha, f.v1, f.v2);
+    const rendered = await render(f, sourceSha, {
+      ...startup,
+      kilo2: { orgIds: '*', allSessionOrgIds: '*' },
+    });
+    expect(rendered.vars).toMatchObject({
+      RUNTIME_STARTUP_MODE: 'downloaded',
+      NATIVE_RUNTIME_IMAGE: 'runtime-free',
+      RUNTIME_RELEASE_DESCRIPTOR: f.v1.sha,
+      RUNTIME_RELEASE_DESCRIPTOR_KILO2: f.v2.sha,
+      RUNTIME_KILO2_ORG_IDS: '*',
+      RUNTIME_KILO2_ALL_SESSION_ORG_IDS: '*',
+    });
+    expect(rendered.containers[0].images['runtime-free'].image).toBe(base.image);
+  });
+
+  it('renders the historical Kilo v1-only contract when its handoff has no v2 release', async () => {
+    const f = await seeded();
+    const sourceSha = 'd'.repeat(40);
+    await seedHandoff(f.store, sourceSha, f.v1);
+    const rendered = await render(f, sourceSha, startup);
+    expect(rendered.vars).toMatchObject({ RUNTIME_RELEASE_DESCRIPTOR: f.v1.sha });
+    expect(rendered.vars).not.toHaveProperty('RUNTIME_RELEASE_DESCRIPTOR_KILO2');
+    expect(rendered.vars).not.toHaveProperty('RUNTIME_KILO2_ORG_IDS');
+  });
+
+  it('renders the Kilo v2-only contract for the current catalog and handoff', async () => {
+    const f = await seeded();
+    const sourceSha = 'b'.repeat(40);
+    await seedHandoff(f.store, sourceSha, f.v2);
+    const rendered = await render(f, sourceSha, startup);
+    expect(rendered.vars).toMatchObject({ RUNTIME_RELEASE_DESCRIPTOR: f.v2.sha });
+    expect(rendered.vars).not.toHaveProperty('RUNTIME_RELEASE_DESCRIPTOR_KILO2');
+    expect(rendered.vars).not.toHaveProperty('RUNTIME_KILO2_ORG_IDS');
+  });
+});
+
 it('accepts JSONC comments and trailing commas but rejects preinstalled configuration', async () => {
   const f = await checkout(
     config().slice(0, -1) + ', // supported JSONC\n}',

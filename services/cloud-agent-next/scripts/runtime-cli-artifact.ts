@@ -3,9 +3,6 @@ import { z } from 'zod';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import type { ArtifactObjectStore } from '../src/sandbox-control/runtime-artifact-keys.js';
 import { RUNTIME_HARD_MAX_TRANSFER_BYTES } from '../src/sandbox-control/runtime-release.js';
-import type { RuntimeHarness } from '../src/shared/control-plane-runtime-contract.js';
-import { KILO_CLI_VERSION } from '../src/shared/kilo-cli-version.js';
-
 /**
  * Pinned Kilo CLI platform tarball resolution (plan §6 "Tested Release Set").
  *
@@ -25,16 +22,11 @@ import { KILO_CLI_VERSION } from '../src/shared/kilo-cli-version.js';
 export const CLI_PACKAGE = '@kilocode/cli-linux-x64-baseline';
 
 /**
- * The pinned CLI distribution of each harness, with the measured SHA-256 of its
- * tarball. The startup probe compares `--version` output with `reportedVersion`.
+ * The pinned Kilo v2 CLI distribution, with the measured SHA-256 of its tarball.
+ * The startup probe compares `--version` output with `reportedVersion`. Cloud
+ * Agent publishes and installs only this harness.
  */
 export const PINNED_CLIS = {
-  kilo: {
-    version: KILO_CLI_VERSION,
-    sha256: 'dd4920830a587aaab8aec12f64afcff640538fba27c5eb645160e64ba5972217',
-    executable: 'package/bin/kilo',
-    reportedVersion: KILO_CLI_VERSION,
-  },
   kilo2: {
     version: '0.0.0-v2-141',
     sha256: '399e6e24afa311fa73e7eed1ceb9388bdec999aa462a1a4e44da3fef7db7afb0',
@@ -42,7 +34,7 @@ export const PINNED_CLIS = {
     reportedVersion: 'kilo2 v0.0.0-v2-141',
   },
 } as const satisfies Record<
-  RuntimeHarness,
+  'kilo2',
   { version: string; sha256: string; executable: string; reportedVersion: string }
 >;
 

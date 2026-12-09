@@ -1,6 +1,7 @@
 import {
   deriveCloudSessionForkFields,
   parseGitLabProjectPath,
+  cloudForkFailureMessage,
   cloudForkRejectionMessage,
   continueInNewCloudSession,
   runCloudForkFlow,
@@ -9,6 +10,7 @@ import {
   type CloudForkRejectionReason,
   type CloudSessionForkRuntimeStateResult,
 } from './cloud-session-fork';
+import { KILO_V1_RUNTIME_RETIRED_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 
 const CLOUD_SESSION = {
   session_id: 'ses_1234567890abcdef',
@@ -32,6 +34,32 @@ function runtime(overrides: Partial<CloudRuntimeConfig> = {}): CloudRuntimeConfi
 }
 
 const githubRuntime = runtime({ autoCommit: true });
+
+describe('cloudForkFailureMessage', () => {
+  it('shows the retirement explanation for a Kilo v1 source refusal', () => {
+    expect(
+      cloudForkFailureMessage({
+        code: 'PRECONDITION_FAILED',
+        message: KILO_V1_RUNTIME_RETIRED_MESSAGE,
+      })
+    ).toBe(KILO_V1_RUNTIME_RETIRED_MESSAGE);
+  });
+
+  it('keeps the not-found and forbidden copy', () => {
+    expect(cloudForkFailureMessage({ code: 'NOT_FOUND' })).toBe(
+      'This session no longer exists, so it cannot be forked.'
+    );
+    expect(cloudForkFailureMessage({ code: 'FORBIDDEN' })).toBe(
+      'You do not have access to fork this session.'
+    );
+  });
+
+  it('falls back to the generic retry answer for an unknown failure', () => {
+    expect(cloudForkFailureMessage({ code: 'SERVICE_UNAVAILABLE' })).toBe(
+      'Failed to fork the session into a new Cloud Agent session. Please try again.'
+    );
+  });
+});
 
 describe('deriveCloudSessionForkFields', () => {
   it('rejects sessions that are not Cloud Agent sessions', () => {

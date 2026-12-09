@@ -253,26 +253,13 @@ it('advertises worktree support without changing the strict legacy hello', () =>
   });
 });
 
-it.each(['kilo', 'kilo2'] as const)(
-  'reports the %s runtime harness as an upgrade header, not a hello field',
-  runtimeHarness => {
-    withControlledConnection(
-      ({ connection }) => {
-        connection.start();
-        const socket = TestSocket.instances[0];
-        expect(socket.options?.headers?.[RUNTIME_HARNESS_HEADER]).toBe(runtimeHarness);
-        socket.onopen?.();
-        expect(socket.frames[0]).not.toHaveProperty('runtimeHarness');
-      },
-      { runtimeHarness }
-    );
-  }
-);
-
-it('omits the runtime harness header when no harness is configured', () => {
+it('reports the v2 runtime harness as an upgrade header, not a hello field', () => {
   withControlledConnection(({ connection }) => {
     connection.start();
-    expect(TestSocket.instances[0].options?.headers).not.toHaveProperty(RUNTIME_HARNESS_HEADER);
+    const socket = TestSocket.instances[0];
+    expect(socket.options?.headers?.[RUNTIME_HARNESS_HEADER]).toBe('kilo2');
+    socket.onopen?.();
+    expect(socket.frames[0]).not.toHaveProperty('runtimeHarness');
   });
 });
 

@@ -16,8 +16,6 @@ const suite = binary ? describe : describe.skip;
 suite('real Kilo v2 commit messages', () => {
   it('uses the small model and repository prompt below a non-Git runtime directory', async () => {
     if (!binary) throw new Error('KILO2_BINARY is required');
-    if (process.env.KILO_RUNTIME_HARNESS !== 'kilo2')
-      throw new Error('Run this suite with KILO_RUNTIME_HARNESS=kilo2');
     const version = Bun.spawn([binary, '--version']);
     expect((await new Response(version.stdout).text()).trim()).toBe(
       PINNED_CLIS.kilo2.reportedVersion

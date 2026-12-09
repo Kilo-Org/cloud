@@ -18,6 +18,7 @@ import {
   parseSessionMetadata,
   CLOUDFLARE_RUNTIME_RETIRED_MESSAGE,
   DEVCONTAINER_RETIRED_MESSAGE,
+  KILO_V1_RUNTIME_RETIRED_MESSAGE,
 } from '../../src/persistence/session-metadata.js';
 import { ProviderCreationError } from '../../src/sandbox-control/provider.js';
 import { NativeStartupProbeTimeoutError } from '../../src/sandbox-control/cloudflare-containers-provider.js';
@@ -53,13 +54,14 @@ import {
 } from '../../src/session/preparation-history.js';
 import { createPreparationProgressRecorder } from '../../src/session/preparation-progress.js';
 import { sessionDoName } from '../../src/session-identity.js';
+import type { SessionIngestBinding } from '../../src/session-ingest-binding.js';
 import { logger } from '../../src/logger.js';
 import { SESSION_CREDENTIAL_UPGRADE_REQUIRED_MESSAGE } from '../../src/sandbox-control/session-credentials.js';
 import { createFakeCredentialBroker, installFakeSandboxEnv } from './helpers/fake-credentials.js';
 import { FakeSandboxPeer } from './helpers/fake-sandbox-peer.js';
 import { installFakeRuntimeProxyPeer } from './helpers/fake-session-peer.js';
 import { FakeWrapper } from './helpers/fake-wrapper.js';
-import { seedRegistration } from './helpers/seed-registration.js';
+import { seedRegistration, seedRegistrationBeforeHydration } from './helpers/seed-registration.js';
 import { waitFor } from './wait-for.js';
 
 const NATIVE_KILO_TOKEN =
@@ -133,6 +135,386 @@ describe('retired control-plane runtime recovery', () => {
     expect(peer.deliverCalls).toEqual([]);
     await stub.stop();
     expect(peer.abortCalls).toEqual([sessionId]);
+  });
+
+  it('keeps a populated Kilo v1 transcript and refuses to continue it on the v2 runtime', async () => {
+    const sessionId = newSessionId();
+    const sandboxId = isolatedSandboxId();
+    const stub = sessions.getByName(sessionDoName(SESSION_OWNER_ID, sessionId));
+    const peer = new FakeSandboxPeer();
+    const registered = registration(sandboxId, sessionId);
+    await seedRegistration(stub, registered);
+    await installPeer(stub, peer);
+    const kiloSessionId = registered.spec.kiloSessionId;
+    await runInDurableObject(stub, async (instance, state) => {
+      const metadata = parseSessionMetadata({
+        metadataSchemaVersion: 2,
+        identity: { userId: SESSION_OWNER_ID, sessionId },
+        auth: { kilocodeToken: NATIVE_KILO_TOKEN },
+        workspace: { sandboxId, sandboxProvider: 'cloudflare-containers' },
+        lifecycle: { version: 1, timestamp: 1 },
+      });
+      Object.assign(instance, { metadata });
+      await state.storage.put('session_metadata', metadata);
+    });
+    await stub.onEvents({
+      events: [
+        {
+          type: 'message.updated',
+          properties: {
+            info: {
+              id: 'msg_v1',
+              sessionID: kiloSessionId,
+              role: 'assistant',
+              time: { created: 1 },
+            },
+          },
+        },
+      ],
+    });
+    await expect(stub.getSessionMessagesPage()).resolves.toMatchObject({
+      source: { version: 'v1' },
+      messages: [expect.objectContaining({ info: expect.objectContaining({ id: 'msg_v1' }) })],
+    });
+
+    const messageId = 'v1_prompt';
+    await expect(stub.send(promptPayload(messageId))).resolves.toEqual({ type: 'ok' });
+    expect(await messageStatus(stub, messageId)).toBe('failed');
+    expect(await readMessageReason(stub, messageId)).toBe(KILO_V1_RUNTIME_RETIRED_MESSAGE);
+    // The guard returns before any Sandbox call, so no allocation can start.
+    expect(peer.prepareCalls).toEqual([]);
+    expect(peer.deliverCalls).toEqual([]);
+
+    // The reader stays on the v1 transcript and no runtime record rewrites the list version.
+    await expect(stub.getSessionMessagesPage()).resolves.toMatchObject({
+      source: { version: 'v1' },
+      messages: [expect.objectContaining({ info: expect.objectContaining({ id: 'msg_v1' }) })],
+    });
+    await expect(
+      runInDurableObject(stub, (_instance, state) => state.storage.get('session_runtime_harness'))
+    ).resolves.toBeUndefined();
+  });
+
+  it('keeps a recorded Kilo v1 attribution when the chat has no local message rows', async () => {
+    const sessionId = newSessionId();
+    const sandboxId = isolatedSandboxId();
+    const stub = sessions.getByName(sessionDoName(SESSION_OWNER_ID, sessionId));
+    const peer = new FakeSandboxPeer();
+    const registered = registration(sandboxId, sessionId);
+    await seedRegistration(stub, registered);
+    await installPeer(stub, peer);
+    await runInDurableObject(stub, async (instance, state) => {
+      const metadata = parseSessionMetadata({
+        metadataSchemaVersion: 2,
+        identity: { userId: SESSION_OWNER_ID, sessionId },
+        auth: { kilocodeToken: NATIVE_KILO_TOKEN },
+        workspace: { sandboxId, sandboxProvider: 'cloudflare-containers' },
+        lifecycle: { version: 1, timestamp: 1 },
+      });
+      Object.assign(instance, { metadata });
+      await state.storage.put('session_metadata', metadata);
+      await state.storage.put('session_runtime_harness', {
+        update: {
+          sessionId: registered.spec.kiloSessionId,
+          kiloUserId: SESSION_OWNER_ID,
+          cloudAgentSessionId: sessionId,
+          runtimeHarness: 'kilo',
+        },
+        attempts: 0,
+        dueAt: null,
+      });
+    });
+    const messageId = 'v1_label';
+    await expect(stub.send(promptPayload(messageId))).resolves.toEqual({ type: 'ok' });
+    expect(await messageStatus(stub, messageId)).toBe('failed');
+    expect(await readMessageReason(stub, messageId)).toBe(KILO_V1_RUNTIME_RETIRED_MESSAGE);
+    expect(peer.prepareCalls).toEqual([]);
+    await expect(
+      runInDurableObject(stub, (_instance, state) =>
+        state.storage.get<{ update: { runtimeHarness: string } }>('session_runtime_harness')
+      )
+    ).resolves.toMatchObject({ update: { runtimeHarness: 'kilo' } });
+  });
+
+  it('fails only the queued follow-up of a Kilo v1 session and applies its accepted outcome', async () => {
+    const sessionId = newSessionId();
+    const sandboxId = isolatedSandboxId();
+    const stub = sessions.getByName(sessionDoName(SESSION_OWNER_ID, sessionId));
+    const peer = new FakeSandboxPeer();
+    const registered = registration(sandboxId, sessionId);
+    await seedRegistration(stub, registered);
+    const now = Date.now();
+    await runInDurableObject(stub, async (instance, state) => {
+      const metadata = parseSessionMetadata({
+        metadataSchemaVersion: 2,
+        identity: { userId: SESSION_OWNER_ID, sessionId },
+        auth: { kilocodeToken: NATIVE_KILO_TOKEN },
+        workspace: { sandboxId, sandboxProvider: 'cloudflare-containers' },
+        lifecycle: { version: 1, timestamp: 1 },
+      });
+      Object.assign(instance, { metadata, route: peer.view('reconnecting') });
+      await state.storage.put('session_metadata', metadata);
+      await state.storage.put('control_plane_route', peer.view('reconnecting'));
+      drizzle(state.storage)
+        .insert(controlPlaneMessages)
+        .values({
+          message_id: 'accepted',
+          intent: JSON.stringify(promptPayload('accepted')),
+          state: 'accepted',
+          created_at: now,
+          accepted_at: now,
+        })
+        .run();
+    });
+    await evictAllDurableObjects();
+    await installPeer(stub, peer);
+    await stub.onEvents({
+      events: [
+        {
+          type: 'message.updated',
+          properties: {
+            info: {
+              id: 'msg_v1',
+              sessionID: registered.spec.kiloSessionId,
+              role: 'assistant',
+              time: { created: 1 },
+            },
+          },
+        },
+      ],
+    });
+    peer.prepareView = peer.view('reconnecting');
+    const followUp = 'follow_up';
+    await expect(stub.send(promptPayload(followUp))).resolves.toEqual({ type: 'ok' });
+    expect(await messageStatus(stub, 'accepted')).toBe('running');
+    expect(await messageStatus(stub, followUp)).toBe('failed');
+    expect(await readMessageReason(stub, followUp)).toBe(KILO_V1_RUNTIME_RETIRED_MESSAGE);
+    expect(peer.prepareCalls).toEqual([]);
+    await stub.onOutcome({ sessionId, status: 'completed', lastMessageId: 'accepted' });
+    await waitFor(async () => expect(await messageStatus(stub, 'accepted')).toBe('completed'));
+  });
+
+  it('returns the retired-runtime refusal to Sync and Restack without creating work', async () => {
+    const sessionId = newSessionId();
+    const sandboxId = isolatedSandboxId();
+    const stub = sessions.getByName(sessionDoName(SESSION_OWNER_ID, sessionId));
+    const peer = new FakeSandboxPeer();
+    const registered = registration(sandboxId, sessionId);
+    await seedRegistration(stub, registered);
+    await installPeer(stub, peer);
+    await runInDurableObject(stub, async (instance, state) => {
+      const metadata = parseSessionMetadata({
+        metadataSchemaVersion: 2,
+        identity: {
+          userId: SESSION_OWNER_ID,
+          sessionId,
+          createdOnPlatform: 'cloud-agent-web',
+        },
+        auth: {
+          kilocodeToken: NATIVE_KILO_TOKEN,
+          kiloSessionId: registered.spec.kiloSessionId,
+        },
+        workspace: {
+          sandboxId,
+          worktreeId: `worktree_${crypto.randomUUID()}`,
+          sandboxProvider: 'cloudflare-containers',
+        },
+        lifecycle: { version: 1, timestamp: 1 },
+      });
+      Object.assign(instance, { metadata });
+      await state.storage.put('session_metadata', metadata);
+      await state.storage.put('session_runtime_harness', {
+        update: {
+          sessionId: registered.spec.kiloSessionId,
+          kiloUserId: SESSION_OWNER_ID,
+          cloudAgentSessionId: sessionId,
+          runtimeHarness: 'kilo',
+        },
+        attempts: 0,
+        dueAt: null,
+      });
+    });
+    peer.prepareView = {
+      state: 'failed',
+      attemptId: peer.attemptId,
+      reason: 'workspace_setup_failed',
+    };
+    await expect(stub.syncWorktreeBranch({ baseBranch: 'main' })).resolves.toEqual({
+      ok: false,
+      code: 'sandbox_not_ready',
+      message: KILO_V1_RUNTIME_RETIRED_MESSAGE,
+      retryable: true,
+    });
+    expect(peer.prepareCalls).toEqual([]);
+    await expect(
+      runInDurableObject(stub, (_instance, state) =>
+        state.storage.get<{ update: { runtimeHarness: string } }>('session_runtime_harness')
+      )
+    ).resolves.toMatchObject({ update: { runtimeHarness: 'kilo' } });
+  });
+
+  it('refuses a Kilo v1 prompt while a sibling allocation is live', async () => {
+    const sessionId = newSessionId();
+    const sandboxId = isolatedSandboxId();
+    const stub = sessions.getByName(sessionDoName(SESSION_OWNER_ID, sessionId));
+    const peer = new FakeSandboxPeer();
+    const registered = registration(sandboxId, sessionId);
+    await seedRegistration(stub, registered);
+    await installPeer(stub, peer);
+    await runInDurableObject(stub, async (instance, state) => {
+      const metadata = parseSessionMetadata({
+        metadataSchemaVersion: 2,
+        identity: { userId: SESSION_OWNER_ID, sessionId },
+        auth: { kilocodeToken: NATIVE_KILO_TOKEN },
+        workspace: { sandboxId, sandboxProvider: 'cloudflare-containers' },
+        lifecycle: { version: 1, timestamp: 1 },
+      });
+      Object.assign(instance, { metadata, route: peer.view('ready') });
+      await state.storage.put('session_metadata', metadata);
+      await state.storage.put('control_plane_route', peer.view('ready'));
+    });
+    await stub.onEvents({
+      events: [
+        {
+          type: 'message.updated',
+          properties: {
+            info: {
+              id: 'msg_live',
+              sessionID: registered.spec.kiloSessionId,
+              role: 'assistant',
+              time: { created: 1 },
+            },
+          },
+        },
+      ],
+    });
+    const messageId = 'v1_ready';
+    await expect(stub.send(promptPayload(messageId))).resolves.toEqual({ type: 'ok' });
+    expect(await messageStatus(stub, messageId)).toBe('failed');
+    expect(await readMessageReason(stub, messageId)).toBe(KILO_V1_RUNTIME_RETIRED_MESSAGE);
+    expect(peer.deliverCalls).toEqual([]);
+    expect(peer.prepareCalls).toEqual([]);
+  });
+
+  it('starts a fresh session without reading session-ingest', async () => {
+    const sessionId = newSessionId();
+    const sandboxId = isolatedSandboxId();
+    const stub = sessions.getByName(sessionDoName(SESSION_OWNER_ID, sessionId));
+    const peer = new FakeSandboxPeer();
+    const registered = registration(sandboxId, sessionId);
+    await seedRegistration(stub, registered);
+    await installPeer(stub, peer);
+    const ingest = vi.fn(() => {
+      throw new Error('A fresh session must not read session-ingest');
+    });
+    await runInDurableObject(stub, async (instance, state) => {
+      const metadata = parseSessionMetadata({
+        metadataSchemaVersion: 2,
+        identity: { userId: SESSION_OWNER_ID, sessionId },
+        auth: { kilocodeToken: NATIVE_KILO_TOKEN },
+        workspace: { sandboxId, sandboxProvider: 'cloudflare-containers' },
+        lifecycle: { version: 1, timestamp: 1 },
+      });
+      Object.assign(instance, { metadata });
+      await state.storage.put('session_metadata', metadata);
+    });
+    const messageId = 'v2_prompt';
+    await withIngest(
+      stub,
+      {
+        getCloudAgentRootSessionSnapshot: ingest,
+        getCloudAgentRootSessionMessages: ingest,
+      } as unknown as SessionIngestBinding,
+      async () => {
+        await expect(stub.send(promptPayload(messageId))).resolves.toEqual({ type: 'ok' });
+      }
+    );
+    expect(await messageStatus(stub, messageId)).toBe('queued');
+    expect(peer.prepareCalls).toHaveLength(1);
+    expect(ingest).not.toHaveBeenCalled();
+  });
+
+  it('refuses an ingest-only Kilo v1 prompt before any Sandbox call and keeps its transcript readable', async () => {
+    const sessionId = newSessionId();
+    const sandboxId = isolatedSandboxId();
+    const stub = sessions.getByName(sessionDoName(SESSION_OWNER_ID, sessionId));
+    const peer = new FakeSandboxPeer();
+    const registered = registration(sandboxId, sessionId);
+    const kiloId = registered.spec.kiloSessionId;
+    await seedRegistrationBeforeHydration(stub, registered);
+    await installPeer(stub, peer);
+    await runInDurableObject(stub, async (instance, state) => {
+      const metadata = parseSessionMetadata({
+        metadataSchemaVersion: 2,
+        identity: { userId: SESSION_OWNER_ID, sessionId },
+        auth: { kilocodeToken: NATIVE_KILO_TOKEN },
+        workspace: { sandboxId, sandboxProvider: 'cloudflare-containers' },
+        lifecycle: { version: 1, timestamp: 1 },
+      });
+      Object.assign(instance, { metadata });
+      await state.storage.put('session_metadata', metadata);
+    });
+    const messageId = 'ingest_only_v1';
+    await withIngest(
+      stub,
+      v1RootIngest({ sessionId, kiloSessionId: kiloId, state: { up: true } }),
+      async () => {
+        await expect(stub.send(promptPayload(messageId))).resolves.toEqual({ type: 'ok' });
+      }
+    );
+    expect(await messageStatus(stub, messageId)).toBe('failed');
+    expect(await readMessageReason(stub, messageId)).toBe(KILO_V1_RUNTIME_RETIRED_MESSAGE);
+    expect(peer.prepareCalls).toEqual([]);
+    expect(peer.deliverCalls).toEqual([]);
+    // The hydrated v1 transcript stays readable and the v2 reader never wins.
+    await expect(stub.getSessionMessagesPage()).resolves.toMatchObject({
+      source: { version: 'v1' },
+      messages: [
+        expect.objectContaining({
+          info: expect.objectContaining({ id: 'msg_ingest_v1' }),
+        }),
+      ],
+    });
+  });
+
+  it('keeps the prompt queued while ingest is unavailable and refuses it after recovery', async () => {
+    const sessionId = newSessionId();
+    const sandboxId = isolatedSandboxId();
+    const stub = sessions.getByName(sessionDoName(SESSION_OWNER_ID, sessionId));
+    const peer = new FakeSandboxPeer();
+    const registered = registration(sandboxId, sessionId);
+    const kiloId = registered.spec.kiloSessionId;
+    const ingestState = { up: false };
+    await seedRegistrationBeforeHydration(stub, registered);
+    await installPeer(stub, peer);
+    await runInDurableObject(stub, async (instance, state) => {
+      const metadata = parseSessionMetadata({
+        metadataSchemaVersion: 2,
+        identity: { userId: SESSION_OWNER_ID, sessionId },
+        auth: { kilocodeToken: NATIVE_KILO_TOKEN },
+        workspace: { sandboxId, sandboxProvider: 'cloudflare-containers' },
+        lifecycle: { version: 1, timestamp: 1 },
+      });
+      Object.assign(instance, { metadata });
+      await state.storage.put('session_metadata', metadata);
+    });
+    const messageId = 'ingest_retry_v1';
+    const ingest = v1RootIngest({ sessionId, kiloSessionId: kiloId, state: ingestState });
+    await withIngest(stub, ingest, async () => {
+      await expect(stub.send(promptPayload(messageId))).resolves.toEqual({ type: 'ok' });
+    });
+    // An unreadable history is not empty history: keep the prompt and start nothing.
+    expect(await messageStatus(stub, messageId)).toBe('queued');
+    expect(peer.prepareCalls).toEqual([]);
+    expect(peer.deliverCalls).toEqual([]);
+    ingestState.up = true;
+    await withIngest(stub, ingest, async () => {
+      await expect(stub.send(promptPayload(messageId))).resolves.toEqual({ type: 'ok' });
+    });
+    expect(await messageStatus(stub, messageId)).toBe('failed');
+    expect(await readMessageReason(stub, messageId)).toBe(KILO_V1_RUNTIME_RETIRED_MESSAGE);
+    expect(peer.prepareCalls).toEqual([]);
+    expect(peer.deliverCalls).toEqual([]);
   });
 
   it.each(['prepare', 'deliver', 'recover', 'accepted-only'] as const)(
@@ -286,10 +668,98 @@ function promptPayload(messageId: string, prompt = 'hello'): ControlPlanePromptP
   };
 }
 
+/**
+ * A session-ingest double for one Kilo v1 root transcript. It fails like an
+ * unavailable service while `state.up` is false, so a test can recover it.
+ */
+function v1RootIngest(input: {
+  sessionId: string;
+  kiloSessionId: string;
+  state: { up: boolean };
+}): SessionIngestBinding {
+  const unavailable = () => new Error('session-ingest is unavailable');
+  return {
+    getCloudAgentRootSessionSnapshot: async () => {
+      if (!input.state.up) throw unavailable();
+      return {
+        kiloSessionId: input.kiloSessionId,
+        cloudAgentSessionId: input.sessionId,
+        snapshot: {
+          kind: 'value',
+          info: {
+            id: input.kiloSessionId,
+            slug: 'legacy',
+            projectID: 'project',
+            directory: '/workspace/legacy',
+            title: 'Legacy transcript',
+            version: '1',
+            time: { created: 1, updated: 2 },
+          },
+          byteLength: 1,
+        },
+      };
+    },
+    getCloudAgentRootSessionMessages: async () => {
+      if (!input.state.up) throw unavailable();
+      return {
+        kiloSessionId: input.kiloSessionId,
+        cloudAgentSessionId: input.sessionId,
+        history: {
+          messages: [
+            {
+              info: {
+                id: 'msg_ingest_v1',
+                sessionID: input.kiloSessionId,
+                role: 'user' as const,
+                time: { created: 1 },
+                agent: 'code',
+                model: { providerID: 'kilo', modelID: 'test/model' },
+              },
+              parts: [
+                {
+                  id: 'prt_ingest_v1',
+                  sessionID: input.kiloSessionId,
+                  messageID: 'msg_ingest_v1',
+                  type: 'text',
+                  text: 'An earlier prompt',
+                },
+              ],
+            },
+          ],
+          nextCursor: null,
+          omittedItemCount: 0,
+        },
+      };
+    },
+  } as unknown as SessionIngestBinding;
+}
+
 async function installPeer(stub: DurableObjectStub<SandboxSessionV2>, peer: FakeSandboxPeer) {
   await runInDurableObject(stub, instance => {
     instance.sandboxPeerFor = () => peer;
   });
+}
+
+/**
+ * Answers the session's ingest reads with `ingest` for the duration of `work`.
+ * The Workers-runtime env object is shared by every Durable Object in this
+ * test file, so the double must not outlive the test that needs it.
+ */
+async function withIngest(
+  stub: DurableObjectStub<SandboxSessionV2>,
+  ingest: SessionIngestBinding,
+  work: () => Promise<void>
+): Promise<void> {
+  await runInDurableObject(stub, instance => {
+    instance.env.SESSION_INGEST = ingest;
+  });
+  try {
+    await work();
+  } finally {
+    await runInDurableObject(stub, instance => {
+      delete (instance.env as { SESSION_INGEST?: unknown }).SESSION_INGEST;
+    });
+  }
 }
 
 async function readAlarm(stub: DurableObjectStub<SandboxSessionV2>): Promise<number | null> {

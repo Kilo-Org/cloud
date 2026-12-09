@@ -190,11 +190,7 @@ import {
 } from '../../sandbox-control/vercel-provider.js';
 import { buildControlWrapperLaunchEnv } from '../../sandbox-control/wrapper-launch-env.js';
 import { downloadedStartup } from '../../sandbox-control/downloaded-startup.js';
-import {
-  newSandboxHarness,
-  selectStartup,
-  type StartupCohortContext,
-} from '../../sandbox-control/startup-selection.js';
+import { selectStartup } from '../../sandbox-control/startup-selection.js';
 import {
   STARTUP_FAILURES,
   type StartupFailureCode,
@@ -6798,19 +6794,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
       try {
         const pin = this.providerPin;
         if (pin === null) throw new ProviderCreationError('invalid_configuration');
-        const cohort = {
-          preparingRoutes: (await listRoutes(this.db))
-            .filter(route => route.state === 'preparing')
-            .map(route => ({
-              orgId: route.credentialSource?.orgId,
-              billingOrigin: route.credentialSource?.billingOrigin,
-            })),
-          sandboxKind: pin.sandboxKind,
-          sandboxId: this.sandboxId,
-        };
-        const harness = await this.runtimeHarness(pin.provider, cohort);
         const credential = generateSandboxCredential();
-        const selection = selectStartup(this.env, pin.provider, cohort, harness);
+        const selection = selectStartup(this.env, pin.provider);
         const createDeadline =
           state.createDeadlineAt ?? Date.now() + this.sandboxTimers().providerCreateMs;
         const startupCommandFor = (launchDeadline: number) =>
@@ -6819,7 +6804,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
               env: this.env,
               ctx: this.ctx,
               descriptor: selection.descriptor,
-              harness,
               sandboxId: this.sandboxId,
               allocationId,
               deadlineAt: launchDeadline + this.sandboxTimers().wrapperFirstConnectMs,
@@ -6877,9 +6861,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
           if (afterPreflight.kind !== 'creating' || afterPreflight.allocationId !== allocationId)
             return undefined;
 
-          // Preflight failures must not pin a harness or mark this sandbox as legacy v1.
+          // Preflight failures must not pin the runtime for this sandbox.
           await this.ctx.storage.put({
-            [RUNTIME_HARNESS_KEY]: harness,
+            [RUNTIME_HARNESS_KEY]: 'kilo2',
             [CREDENTIAL_HASH_KEY]: await hashSandboxCredential(credential),
           });
           if (providerSupports(pin.provider, 'meteredBilling')) {
@@ -7248,22 +7232,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
         });
       }
     });
-  }
-
-  /**
-   * Native history does not move between v1 and v2, so the first allocation
-   * fixes the harness for every later one. A sandbox that allocated before this
-   * record existed ran v1.
-   */
-  private async runtimeHarness(
-    provider: AgentSandboxProvider,
-    cohort: StartupCohortContext
-  ): Promise<RuntimeHarness> {
-    const stored = await this.storedRuntimeHarness();
-    if (stored !== undefined) return stored;
-    return (await this.ctx.storage.get(CREDENTIAL_HASH_KEY)) === undefined
-      ? newSandboxHarness(this.env, provider, cohort)
-      : 'kilo';
   }
 
   private async trackRetainedWorkspace(allocationId: string, runtimeIdentity: string) {

@@ -171,7 +171,7 @@ describe('SessionIngestRPC caller authorization', () => {
         { props } as ExecutionContext,
         { SESSION_INGEST_RPC_CALLER_ACCEPT: 'binding-only' } as never
       );
-      expect(methods).toHaveLength(29);
+      expect(methods).toHaveLength(30);
       for (const method of methods) {
         await expect(Reflect.apply(rpc[method], rpc, [{}])).rejects.toThrow(
           'Session Ingest RPC caller refused'
@@ -1501,7 +1501,7 @@ describe('createSessionForCloudAgent clone path', () => {
     ingestedAt: 3,
   });
 
-  function makePagedSourceStub(items: CloneItem[], pageSize: number) {
+  function makePagedSourceStub(items: CloneItem[], pageSize: number, history: unknown = null) {
     const exportCloneBatch = vi.fn(
       async (cursor: { ingestedAt: number | null; id: number } | null, limit: number) => {
         const startIndex = cursor === null ? 0 : cursor.id;
@@ -1514,7 +1514,10 @@ describe('createSessionForCloudAgent clone path', () => {
         return { rows: page, nextCursor, done };
       }
     );
-    return { exportCloneBatch };
+    // The admission pre-check reads one page of messages for a source with no
+    // recorded harness; the default says "no transcript".
+    const readKiloSdkMessages = vi.fn(async () => history);
+    return { exportCloneBatch, readKiloSdkMessages };
   }
 
   function makeDestinationStub() {
@@ -1740,7 +1743,7 @@ describe('createSessionForCloudAgent clone path', () => {
   }
 
   function makeCloneDb(options: {
-    sourceRows: Array<{ sessionId: string; organizationId: string | null }>;
+    sourceRows: Array<{ sessionId: string; organizationId: string | null; version?: number }>;
     destinationRows?: Array<Record<string, unknown>>;
     created?: Record<string, unknown>;
     existing?: Record<string, unknown>;
@@ -1753,7 +1756,9 @@ describe('createSessionForCloudAgent clone path', () => {
     // query chain starts clean.
     let joined: 'membership' | 'source' | 'destination' = 'destination';
     const selectResult = vi.fn(async () =>
-      joined === 'source' ? options.sourceRows : (options.destinationRows ?? [])
+      joined === 'source'
+        ? options.sourceRows.map(row => ({ version: 2, ...row }))
+        : (options.destinationRows ?? [])
     );
     const select = {
       from: vi.fn(() => {
@@ -1820,7 +1825,10 @@ describe('createSessionForCloudAgent clone path', () => {
 
   function makeCloneRpc(options: {
     db: ReturnType<typeof makeCloneDb>['db'];
-    sourceStub: { exportCloneBatch: ReturnType<typeof vi.fn> };
+    sourceStub: {
+      exportCloneBatch: ReturnType<typeof vi.fn>;
+      readKiloSdkMessages: ReturnType<typeof vi.fn>;
+    };
     destStub: ReturnType<typeof makeDestinationStub>['stub'];
     r2: {
       get: ReturnType<typeof vi.fn>;
@@ -1998,22 +2006,230 @@ describe('createSessionForCloudAgent clone path', () => {
     expect(sourceStub.exportCloneBatch).not.toHaveBeenCalled();
   });
 
-  it('rejects with organization_mismatch when source and destination organizations differ', async () => {
-    const sourceStub = makePagedSourceStub([], 100);
+  it('rejects a fork whose Kilo v1 history lives only in ingest before any destination write', async () => {
+    const sourceItems = [sourceSessionItem(), sourceMessageItem(), sourcePartItem()];
+    const historyPage = {
+      messages: [
+        {
+          info: {
+            id: 'msg_user_01',
+            sessionID: sourceSessionId,
+            role: 'user',
+            time: { created: 1761000000100 },
+            agent: 'build',
+            model: { providerID: 'openrouter', modelID: 'anthropic/claude-sonnet-4' },
+          },
+          parts: [],
+        },
+      ],
+      nextCursor: null,
+      omittedItemCount: 0,
+    };
+    const sourceStub = makePagedSourceStub(sourceItems, 100, historyPage);
     const dest = makeDestinationStub();
     const r2 = { get: vi.fn(async () => null), put: vi.fn(async () => {}) };
     const { db, values } = makeCloneDb({
-      sourceRows: [{ sessionId: sourceSessionId, organizationId: 'other-org' }],
+      sourceRows: [{ sessionId: sourceSessionId, organizationId, version: 0 }],
+      created: createdRow,
     });
     const rpc = makeCloneRpc({ db, sourceStub, destStub: dest.stub, r2 });
 
     await expect(rpc.createSessionForCloudAgent(cloneParams())).resolves.toEqual({
       status: 'rejected',
-      code: 'organization_mismatch',
+      code: 'source_runtime_retired',
+    });
+    expect(values).not.toHaveBeenCalled();
+    expect(sourceStub.exportCloneBatch).not.toHaveBeenCalled();
+    expect(dest.stub.stageCloneBatch).not.toHaveBeenCalled();
+    // The source transcript is unchanged and still readable.
+    await expect(
+      rpc.getSessionMessages({
+        kiloUserId,
+        kiloSessionId: sourceSessionId,
+        limit: 1,
+      })
+    ).resolves.toMatchObject({ history: { messages: [expect.any(Object)] } });
+  });
+
+  it('rejects a fork of a recorded Kilo v1 source without reading its transcript', async () => {
+    const sourceStub = makePagedSourceStub([], 100);
+    const dest = makeDestinationStub();
+    const r2 = { get: vi.fn(async () => null), put: vi.fn(async () => {}) };
+    const { db, values } = makeCloneDb({
+      sourceRows: [{ sessionId: sourceSessionId, organizationId, version: 1 }],
+      created: createdRow,
+    });
+    const rpc = makeCloneRpc({ db, sourceStub, destStub: dest.stub, r2 });
+
+    await expect(rpc.createSessionForCloudAgent(cloneParams())).resolves.toEqual({
+      status: 'rejected',
+      code: 'source_runtime_retired',
+    });
+    expect(values).not.toHaveBeenCalled();
+    expect(sourceStub.readKiloSdkMessages).not.toHaveBeenCalled();
+    expect(sourceStub.exportCloneBatch).not.toHaveBeenCalled();
+  });
+
+  it('still creates the destination for a confirmed Kilo v2 source', async () => {
+    const sourceItems = [sourceSessionItem(), sourceMessageItem(), sourcePartItem()];
+    const sourceStub = makePagedSourceStub(sourceItems, sourceItems.length);
+    const dest = makeDestinationStub();
+    const r2 = { get: vi.fn(async () => null), put: vi.fn(async () => {}) };
+    const { db, values } = makeCloneDb({
+      sourceRows: [{ sessionId: sourceSessionId, organizationId, version: 2 }],
+      created: createdRow,
+    });
+    const rpc = makeCloneRpc({ db, sourceStub, destStub: dest.stub, r2 });
+
+    await expect(rpc.createSessionForCloudAgent(cloneParams())).resolves.toMatchObject({
+      status: 'ready',
+    });
+    expect(values).toHaveBeenCalled();
+    expect(sourceStub.exportCloneBatch).toHaveBeenCalled();
+    expect(sourceStub.readKiloSdkMessages).not.toHaveBeenCalled();
+  });
+
+  it('answers an unreadable source history as retryable and writes no destination', async () => {
+    const sourceStub = makePagedSourceStub([], 100);
+    sourceStub.readKiloSdkMessages.mockRejectedValueOnce(new Error('ingest storage unavailable'));
+    const dest = makeDestinationStub();
+    const r2 = { get: vi.fn(async () => null), put: vi.fn(async () => {}) };
+    const { db, values } = makeCloneDb({
+      sourceRows: [{ sessionId: sourceSessionId, organizationId, version: 0 }],
+      created: createdRow,
+    });
+    const rpc = makeCloneRpc({ db, sourceStub, destStub: dest.stub, r2 });
+
+    await expect(rpc.createSessionForCloudAgent(cloneParams())).resolves.toEqual({
+      status: 'rejected',
+      code: 'source_history_unavailable',
     });
     expect(values).not.toHaveBeenCalled();
     expect(sourceStub.exportCloneBatch).not.toHaveBeenCalled();
   });
+
+  it('answers the clone source runtime check without revealing an unowned source', async () => {
+    const sourceStub = makePagedSourceStub([], 100);
+    const dest = makeDestinationStub();
+    const r2 = { get: vi.fn(async () => null), put: vi.fn(async () => {}) };
+    const { db } = makeCloneDb({ sourceRows: [] });
+    const rpc = makeCloneRpc({ db, sourceStub, destStub: dest.stub, r2 });
+
+    await expect(
+      rpc.readCloneSourceRuntime({ kiloUserId, kiloSessionId: sourceSessionId })
+    ).resolves.toEqual({ status: 'denied' });
+    expect(sourceStub.readKiloSdkMessages).not.toHaveBeenCalled();
+  });
+
+  it('answers the clone source runtime check for a recorded and an undecided source', async () => {
+    const sourceStub = makePagedSourceStub([], 100);
+    const dest = makeDestinationStub();
+    const r2 = { get: vi.fn(async () => null), put: vi.fn(async () => {}) };
+    const recorded = makeCloneDb({
+      sourceRows: [{ sessionId: sourceSessionId, organizationId, version: 1 }],
+    });
+    await expect(
+      makeCloneRpc({ db: recorded.db, sourceStub, destStub: dest.stub, r2 }).readCloneSourceRuntime(
+        {
+          kiloUserId,
+          kiloSessionId: sourceSessionId,
+          organizationId,
+        }
+      )
+    ).resolves.toEqual({ status: 'retired' });
+
+    const undecided = makeCloneDb({
+      sourceRows: [{ sessionId: sourceSessionId, organizationId, version: 0 }],
+    });
+    await expect(
+      makeCloneRpc({
+        db: undecided.db,
+        sourceStub,
+        destStub: dest.stub,
+        r2,
+      }).readCloneSourceRuntime({ kiloUserId, kiloSessionId: sourceSessionId, organizationId })
+    ).resolves.toEqual({ status: 'allowed' });
+  });
+
+  it.each([
+    ['a recorded Kilo v1 source', 1],
+    ['a recorded Kilo v2 source', 2],
+  ] as const)(
+    'rejects a cross-organization fork of %s with the same organization_mismatch and no history read',
+    async (_label, version) => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const sourceItems = [sourceSessionItem(), sourceMessageItem()];
+        const sourceStub = makePagedSourceStub(sourceItems, sourceItems.length);
+        const dest = makeDestinationStub();
+        const r2 = { get: vi.fn(async () => null), put: vi.fn(async () => {}) };
+        const { db, values } = makeCloneDb({
+          sourceRows: [{ sessionId: sourceSessionId, organizationId: 'other-org', version }],
+        });
+        const rpc = makeCloneRpc({ db, sourceStub, destStub: dest.stub, r2 });
+
+        await expect(rpc.createSessionForCloudAgent(cloneParams())).resolves.toEqual({
+          status: 'rejected',
+          code: 'organization_mismatch',
+        });
+        expect(values).not.toHaveBeenCalled();
+        expect(sourceStub.readKiloSdkMessages).not.toHaveBeenCalled();
+        expect(sourceStub.exportCloneBatch).not.toHaveBeenCalled();
+        expect(warn).toHaveBeenCalledWith({
+          event: 'cloud_agent_clone_rejected',
+          code: 'organization_mismatch',
+        });
+      } finally {
+        warn.mockRestore();
+      }
+    }
+  );
+
+  it.each([1, 2] as const)(
+    'answers the clone source runtime check with organization_mismatch for a cross-organization v%s source',
+    async version => {
+      const sourceStub = makePagedSourceStub([], 100);
+      const dest = makeDestinationStub();
+      const r2 = { get: vi.fn(async () => null), put: vi.fn(async () => {}) };
+      const { db } = makeCloneDb({
+        sourceRows: [{ sessionId: sourceSessionId, organizationId: 'other-org', version }],
+      });
+      const rpc = makeCloneRpc({ db, sourceStub, destStub: dest.stub, r2 });
+
+      await expect(
+        rpc.readCloneSourceRuntime({
+          kiloUserId,
+          kiloSessionId: sourceSessionId,
+          organizationId,
+        })
+      ).resolves.toEqual({ status: 'organization_mismatch' });
+      expect(sourceStub.readKiloSdkMessages).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    ['a page that omits items', { messages: [], nextCursor: null, omittedItemCount: 2 }],
+    ['a page with more history', { messages: [], nextCursor: 'next', omittedItemCount: 0 }],
+  ] as const)(
+    'answers %s as the retryable rejection instead of an empty source',
+    async (_label, history) => {
+      const sourceStub = makePagedSourceStub([], 100, history);
+      const dest = makeDestinationStub();
+      const r2 = { get: vi.fn(async () => null), put: vi.fn(async () => {}) };
+      const { db, values } = makeCloneDb({
+        sourceRows: [{ sessionId: sourceSessionId, organizationId, version: 0 }],
+        created: createdRow,
+      });
+      const rpc = makeCloneRpc({ db, sourceStub, destStub: dest.stub, r2 });
+
+      await expect(rpc.createSessionForCloudAgent(cloneParams())).resolves.toEqual({
+        status: 'rejected',
+        code: 'source_history_unavailable',
+      });
+      expect(values).not.toHaveBeenCalled();
+      expect(sourceStub.exportCloneBatch).not.toHaveBeenCalled();
+    }
+  );
 
   it('rejects with malformed_source_data and resets the destination stage', async () => {
     const sourceItems = [

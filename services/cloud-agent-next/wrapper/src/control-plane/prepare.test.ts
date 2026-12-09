@@ -17,14 +17,10 @@ import type {
 } from '../../../src/shared/control-plane-protocol.js';
 import { controlPlaneWrapperFrameSchema } from '../../../src/shared/control-plane-protocol.js';
 import type { ControlDiagnosticFields } from '../../../src/shared/control-diagnostics.js';
-import {
-  SessionRulesetNotAppliedError,
-  SessionRulesetUnverifiedError,
-  type WrapperKiloClient,
-} from '../kilo-api.js';
+import type { WrapperKiloClient } from '../kilo-api.js';
 import type { ExecResult, ProcessOptions, ProcessOutputStream, ProcessSpawn } from '../utils.js';
 import type { Harness as HarnessClient } from './harness.js';
-import { createKiloHarness } from './kilo-harness.js';
+import { createTestHarness } from './test-harness.js';
 import * as processUtils from '../utils.js';
 import {
   createPreparationManager,
@@ -45,7 +41,6 @@ import {
   type KiloRuntime,
 } from './kilo-runtime.js';
 import type { restoreWorktreeRecovery } from './worktree-recovery.js';
-import { restoreSession } from '../restore-session.js';
 
 describe('workspace startup history', () => {
   it('restores the requested chat and recent siblings in parallel before reporting ready', async () => {
@@ -76,13 +71,7 @@ describe('workspace startup history', () => {
     });
     await started.promise;
     expect(h.frames.some(frame => frame.type === 'session.ready')).toBe(false);
-    expect(h.restoreOptions().map(options => options?.restoreFiles)).toEqual([
-      true,
-      false,
-      false,
-      false,
-      false,
-    ]);
+    expect(h.restoreOptions()).toHaveLength(5);
     release.resolve();
     await preparing;
     expect(h.frames.some(frame => frame.type === 'session.ready')).toBe(true);
@@ -105,9 +94,10 @@ describe('workspace startup history', () => {
     expect(h.frames.some(frame => frame.type === 'session.failed')).toBe(false);
   });
 
-  it('does not preload legacy chats before their on-demand file restore', async () => {
+  it('opens the requested chat without preloading siblings when the harness does not support it', async () => {
     let discoveries = 0;
     const h = createHarness(FAST_TIMERS, {
+      supportsHistoryPreload: false,
       readRecentHistory: async () => {
         discoveries++;
         return [];
@@ -121,7 +111,7 @@ describe('workspace startup history', () => {
       kilo: { ...base.kilo!, scopeId: 'worktree_6a7199ec-d6d7-4788-b5a5-d74960f401e3' },
     });
     expect(discoveries).toBe(0);
-    expect(h.restoreOptions().map(options => options?.restoreFiles)).toEqual([true]);
+    expect(h.restoreOptions()).toHaveLength(1);
     expect(h.frames.some(frame => frame.type === 'session.ready')).toBe(true);
   });
 });
@@ -172,252 +162,10 @@ describe('replacement workspace local recovery', () => {
         routeSpec({ git: { url: 'https://github.com/acme/repo.git' }, worktreeRecovery: recovery })
       );
       expect(calls).toBe(kind === 'surviving' ? 0 : 1);
-      if (kind === 'ingest') expect(harness.restoreOptions()[0]?.restoreFiles).toBe(false);
-      if (kind === 'surviving') expect(harness.restoreOptions()[0]?.restoreFiles).toBe(true);
+      expect(harness.restoreOptions()).toHaveLength(1);
       expect(harness.frames.some(frame => frame.type === 'session.ready')).toBe(true);
     }
   );
-
-  it('imports nonempty ingest history but recovers the newer local file before snapshot upload', async () => {
-    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'prepare-local-precedence-'));
-    const directory = path.join(root, 'workspace');
-    const imported = path.join(root, 'imported.json');
-    const bin = path.join(root, 'bin');
-    const snapshot = {
-      info: { id: routeSpec().kiloSessionId, version: '2' },
-      messages: [],
-      sessionDiff: [{ file: 'lost.txt', status: 'modified', after: 'older ingest\n' }],
-    };
-    const fetchSpy = spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify(snapshot), { status: 200 })
-    );
-    try {
-      await fs.mkdir(directory);
-      await fs.mkdir(bin);
-      expect(Bun.spawnSync(['git', 'init', directory]).exitCode).toBe(0);
-      await fs.writeFile(path.join(directory, 'lost.txt'), 'base\n');
-      await fs.writeFile(path.join(bin, 'kilo'), `#!/bin/sh\ncp "$2" "${imported}"\n`, {
-        mode: 0o755,
-      });
-      const newer = {
-        files: [
-          {
-            path: 'lost.txt',
-            status: 'modified' as const,
-            patch:
-              'diff --git a/lost.txt b/lost.txt\n--- a/lost.txt\n+++ b/lost.txt\n@@ -1 +1 @@\n-base\n+newer local\n',
-          },
-        ],
-      };
-      const harness = createHarness(FAST_TIMERS);
-      harness.setSessionExists(false);
-      harness.setRestore(async () =>
-        restoreSession(routeSpec().kiloSessionId, directory, undefined, {
-          restoreFiles: harness.restoreOptions()[0]?.restoreFiles !== false,
-          env: {
-            ...process.env,
-            PATH: `${bin}:${process.env.PATH}`,
-            KILO_SESSION_INGEST_URL: 'https://ingest.test',
-            KILOCODE_TOKEN: 'test-token',
-          },
-        })
-      );
-      await harness.manager.prepare(
-        routeSpec({
-          directory,
-          git: { url: 'https://github.com/acme/repo.git' },
-          worktreeRecovery: newer,
-        })
-      );
-      expect(await fs.readFile(path.join(directory, 'lost.txt'), 'utf8')).toBe('newer local\n');
-      expect(harness.frames.some(frame => frame.type === 'session.ready')).toBe(true);
-    } finally {
-      fetchSpy.mockRestore();
-      await fs.rm(root, { recursive: true, force: true });
-    }
-  });
-
-  it('keeps recovered tracked and added bytes on a stamped same-allocation restart with older ingest', async () => {
-    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'prepare-restart-recovery-'));
-    const directory = path.join(root, 'workspace');
-    const imported = path.join(root, 'imported.json');
-    const bin = path.join(root, 'bin');
-    const snapshot = {
-      info: { id: routeSpec().kiloSessionId, version: '2' },
-      messages: [],
-      sessionDiff: [
-        { file: 'tracked.txt', status: 'modified', after: 'older tracked\n' },
-        { file: 'added.txt', status: 'added', after: 'older added\n' },
-      ],
-    };
-    const fetchSpy = spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify(snapshot), { status: 200 })
-    );
-    try {
-      await fs.mkdir(directory);
-      await fs.mkdir(bin);
-      expect(Bun.spawnSync(['git', 'init', directory]).exitCode).toBe(0);
-      await fs.writeFile(path.join(directory, 'tracked.txt'), 'recovered tracked\n');
-      await fs.writeFile(path.join(directory, 'added.txt'), 'recovered added\n');
-      await fs.writeFile(path.join(bin, 'kilo'), `#!/bin/sh\ncp "$2" "${imported}"\n`, {
-        mode: 0o755,
-      });
-      const harness = createHarness(FAST_TIMERS, { hasGit: true });
-      harness.setStamp({
-        allocationId: 'alloc-current',
-        commit: 'c',
-        capturedAt: NOW,
-        generation: 0,
-      });
-      harness.setSessionExists(false);
-      harness.setRestore(async () =>
-        restoreSession(routeSpec().kiloSessionId, directory, undefined, {
-          restoreFiles: harness.restoreOptions()[0]?.restoreFiles !== false,
-          env: {
-            ...process.env,
-            PATH: `${bin}:${process.env.PATH}`,
-            KILO_RUNTIME_CLI_PATH: path.join(bin, 'kilo'),
-            KILO_SESSION_INGEST_URL: 'https://ingest.test',
-            KILOCODE_TOKEN: 'test-token',
-          },
-        })
-      );
-      await harness.manager.prepare(
-        routeSpec({
-          directory,
-          git: { url: 'https://github.com/acme/repo.git' },
-          worktreeRecovery: {
-            files: [
-              { path: 'tracked.txt', status: 'modified', patch: 'saved' },
-              { path: 'added.txt', status: 'added', patch: 'saved' },
-            ],
-          },
-        })
-      );
-      expect(harness.restoreOptions()[0]?.restoreFiles).toBe(false);
-      expect(await fs.readFile(path.join(directory, 'tracked.txt'), 'utf8')).toBe(
-        'recovered tracked\n'
-      );
-      expect(await fs.readFile(path.join(directory, 'added.txt'), 'utf8')).toBe(
-        'recovered added\n'
-      );
-      expect(harness.frames.some(frame => frame.type === 'session.ready')).toBe(true);
-    } finally {
-      fetchSpy.mockRestore();
-      await fs.rm(root, { recursive: true, force: true });
-    }
-  });
-
-  it('imports ingest files for a prepare with no recovery', async () => {
-    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'prepare-no-recovery-'));
-    const directory = path.join(root, 'workspace');
-    const bin = path.join(root, 'bin');
-    const snapshot = {
-      info: { id: routeSpec().kiloSessionId, version: '2' },
-      messages: [],
-      sessionDiff: [{ file: 'lost.txt', status: 'modified', after: 'older ingest\n' }],
-    };
-    const fetchSpy = spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify(snapshot), { status: 200 })
-    );
-    try {
-      await fs.mkdir(directory);
-      await fs.mkdir(bin);
-      expect(Bun.spawnSync(['git', 'init', directory]).exitCode).toBe(0);
-      await fs.writeFile(path.join(directory, 'lost.txt'), 'base\n');
-      await fs.writeFile(
-        path.join(bin, 'kilo'),
-        `#!/bin/sh\ncp "$2" "${path.join(root, 'imported.json')}"\n`,
-        {
-          mode: 0o755,
-        }
-      );
-      const harness = createHarness(FAST_TIMERS);
-      harness.setSessionExists(false);
-      harness.setRestore(async () =>
-        restoreSession(routeSpec().kiloSessionId, directory, undefined, {
-          restoreFiles: harness.restoreOptions()[0]?.restoreFiles !== false,
-          env: {
-            ...process.env,
-            PATH: `${bin}:${process.env.PATH}`,
-            KILO_RUNTIME_CLI_PATH: path.join(bin, 'kilo'),
-            KILO_SESSION_INGEST_URL: 'https://ingest.test',
-            KILOCODE_TOKEN: 'test-token',
-          },
-        })
-      );
-      await harness.manager.prepare(
-        routeSpec({
-          directory,
-          git: { url: 'https://github.com/acme/repo.git' },
-        })
-      );
-      expect(harness.restoreOptions()[0]?.restoreFiles).toBe(true);
-      expect(await fs.readFile(path.join(directory, 'lost.txt'), 'utf8')).toBe('older ingest\n');
-      expect(harness.frames.some(frame => frame.type === 'session.ready')).toBe(true);
-    } finally {
-      fetchSpy.mockRestore();
-      await fs.rm(root, { recursive: true, force: true });
-    }
-  });
-
-  it('skips transcript file restoration for a continued session but still imports history', async () => {
-    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'prepare-continuation-'));
-    const directory = path.join(root, 'workspace');
-    const bin = path.join(root, 'bin');
-    const snapshot = {
-      info: { id: routeSpec().kiloSessionId, version: '2' },
-      messages: [],
-      sessionDiff: [{ file: 'lost.txt', status: 'modified', after: 'older ingest\n' }],
-    };
-    const fetchSpy = spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify(snapshot), { status: 200 })
-    );
-    try {
-      await fs.mkdir(directory);
-      await fs.mkdir(bin);
-      expect(Bun.spawnSync(['git', 'init', directory]).exitCode).toBe(0);
-      await fs.writeFile(path.join(directory, 'lost.txt'), 'base\n');
-      await fs.writeFile(
-        path.join(bin, 'kilo'),
-        `#!/bin/sh\ncp "$2" "${path.join(root, 'imported.json')}"\n`,
-        {
-          mode: 0o755,
-        }
-      );
-      const harness = createHarness(FAST_TIMERS);
-      harness.setSessionExists(false);
-      harness.setRestore(async () =>
-        restoreSession(routeSpec().kiloSessionId, directory, undefined, {
-          restoreFiles: harness.restoreOptions()[0]?.restoreFiles !== false,
-          env: {
-            ...process.env,
-            PATH: `${bin}:${process.env.PATH}`,
-            KILO_RUNTIME_CLI_PATH: path.join(bin, 'kilo'),
-            KILO_SESSION_INGEST_URL: 'https://ingest.test',
-            KILOCODE_TOKEN: 'test-token',
-          },
-        })
-      );
-      await harness.manager.prepare(
-        routeSpec({
-          directory,
-          git: { url: 'https://github.com/acme/repo.git' },
-          continuation: true,
-        })
-      );
-      // The continuation marker disables transcript file restoration even with
-      // no recovery, and the pushed branch stays untouched.
-      expect(harness.restoreOptions()[0]?.restoreFiles).toBe(false);
-      expect(await fs.readFile(path.join(directory, 'lost.txt'), 'utf8')).toBe('base\n');
-      // Transcript import still runs for the message history.
-      expect(await fs.readFile(path.join(root, 'imported.json'), 'utf8')).toContain('messages');
-      expect(harness.frames.some(frame => frame.type === 'session.ready')).toBe(true);
-    } finally {
-      fetchSpy.mockRestore();
-      await fs.rm(root, { recursive: true, force: true });
-    }
-  });
 
   it('does not fail preparation when local recovery fails', async () => {
     const harness = createHarness(FAST_TIMERS, {
@@ -431,7 +179,7 @@ describe('replacement workspace local recovery', () => {
     );
     expect(harness.frames.some(frame => frame.type === 'session.ready')).toBe(true);
     expect(harness.logs.some(line => line.includes('failed; continuing'))).toBe(true);
-    expect(harness.restoreOptions()[0]?.restoreFiles).toBe(true);
+    expect(harness.restoreOptions()).toHaveLength(1);
   });
 
   it('reports skipped files without failing session readiness', async () => {
@@ -459,165 +207,10 @@ describe('replacement workspace local recovery', () => {
     );
     expect(detail).toBeDefined();
     expect(controlPlaneWrapperFrameSchema.safeParse(detail).success).toBe(true);
-    expect(harness.restoreOptions()[0]?.restoreFiles).toBe(true);
+    expect(harness.restoreOptions()).toHaveLength(1);
     expect(harness.frames.some(frame => frame.type === 'session.ready')).toBe(true);
     expect(harness.frames.some(frame => frame.type === 'session.failed')).toBe(false);
   });
-
-  it('keeps two repeated unstamped crashes unstamped before the fallback import', async () => {
-    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'prepare-deferred-crash-'));
-    const directory = path.join(root, 'workspace');
-    const bin = path.join(root, 'bin');
-    const imported = path.join(root, 'imported.json');
-    const snapshot = {
-      info: { id: routeSpec().kiloSessionId, version: '2' },
-      messages: [],
-      sessionDiff: [
-        { file: 'tracked.txt', status: 'modified', after: 'older tracked\n' },
-        { file: 'added.txt', status: 'added', after: 'older added\n' },
-      ],
-    };
-    const fetchSpy = spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify(snapshot), { status: 200 })
-    );
-    try {
-      await fs.mkdir(directory);
-      await fs.mkdir(bin);
-      expect(Bun.spawnSync(['git', 'init', directory]).exitCode).toBe(0);
-      await fs.writeFile(path.join(directory, 'tracked.txt'), 'local base\n');
-      await fs.writeFile(path.join(bin, 'kilo'), `#!/bin/sh\ncp "$2" "${imported}"\n`, {
-        mode: 0o755,
-      });
-      const harness = createHarness(FAST_TIMERS, {
-        recoverWorktree: async () => {
-          throw new Error('conflicting patch');
-        },
-      });
-      harness.setSessionExists(false);
-      // First and second prepares crash before the deferred import returns.
-      harness.setRestore(async () => {
-        throw new Error('import failed');
-      });
-      const crashed = routeSpec({
-        directory,
-        git: { url: 'https://github.com/acme/repo.git' },
-        worktreeRecovery: recovery,
-      });
-      await harness.manager.prepare(crashed);
-      expect(harness.stamp()).toBeNull();
-      await harness.manager.prepare(crashed);
-      expect(harness.stamp()).toBeNull();
-      // The third prepare imports the older tracked and added bytes, then stamps.
-      harness.setRestore(async () =>
-        restoreSession(routeSpec().kiloSessionId, directory, undefined, {
-          restoreFiles: harness.restoreOptions().at(-1)?.restoreFiles !== false,
-          env: {
-            ...process.env,
-            PATH: `${bin}:${process.env.PATH}`,
-            KILO_RUNTIME_CLI_PATH: path.join(bin, 'kilo'),
-            KILO_SESSION_INGEST_URL: 'https://ingest.test',
-            KILOCODE_TOKEN: 'test-token',
-          },
-        })
-      );
-      await harness.manager.prepare(crashed);
-      expect(harness.restoreOptions().at(-1)?.restoreFiles).toBe(true);
-      expect(await fs.readFile(path.join(directory, 'tracked.txt'), 'utf8')).toBe(
-        'older tracked\n'
-      );
-      expect(await fs.readFile(path.join(directory, 'added.txt'), 'utf8')).toBe('older added\n');
-      expect(harness.stamp()).not.toBeNull();
-      expect(harness.frames.some(frame => frame.type === 'session.ready')).toBe(true);
-    } finally {
-      fetchSpy.mockRestore();
-      await fs.rm(root, { recursive: true, force: true });
-    }
-  });
-
-  it.each(['throw', 'zero-applied'])(
-    'leaves no current-allocation stamp before the deferred import for %s',
-    async kind => {
-      const root = await fs.mkdtemp(path.join(os.tmpdir(), 'prepare-deferred-gate-'));
-      const directory = path.join(root, 'workspace');
-      const bin = path.join(root, 'bin');
-      const snapshot = {
-        info: { id: routeSpec().kiloSessionId, version: '2' },
-        messages: [],
-        sessionDiff: [
-          { file: 'tracked.txt', status: 'modified', after: 'older tracked\n' },
-          { file: 'added.txt', status: 'added', after: 'older added\n' },
-        ],
-      };
-      const fetchSpy = spyOn(globalThis, 'fetch').mockResolvedValue(
-        new Response(JSON.stringify(snapshot), { status: 200 })
-      );
-      let releaseImport: () => void = () => undefined;
-      const importGate = new Promise<void>(resolve => {
-        releaseImport = resolve;
-      });
-      try {
-        await fs.mkdir(directory);
-        await fs.mkdir(bin);
-        expect(Bun.spawnSync(['git', 'init', directory]).exitCode).toBe(0);
-        await fs.writeFile(path.join(directory, 'tracked.txt'), 'local base\n');
-        await fs.writeFile(path.join(bin, 'kilo'), `#!/bin/sh\ncp "$2" "${root}/imported.json"\n`, {
-          mode: 0o755,
-        });
-        const harness = createHarness(FAST_TIMERS, {
-          recoverWorktree:
-            kind === 'throw'
-              ? async () => {
-                  throw new Error('conflicting patch');
-                }
-              : async () => ({
-                  applied: 0,
-                  total: 1,
-                  skipped: 1,
-                  skippedDiffs: [{ file: 'lost.txt', reason: 'patch_apply_failed' as const }],
-                }),
-          beforeEnsure: async () => {
-            await importGate;
-          },
-        });
-        harness.setSessionExists(false);
-        harness.setRestore(async () =>
-          restoreSession(routeSpec().kiloSessionId, directory, undefined, {
-            restoreFiles: harness.restoreOptions().at(-1)?.restoreFiles !== false,
-            env: {
-              ...process.env,
-              PATH: `${bin}:${process.env.PATH}`,
-              KILO_RUNTIME_CLI_PATH: path.join(bin, 'kilo'),
-              KILO_SESSION_INGEST_URL: 'https://ingest.test',
-              KILOCODE_TOKEN: 'test-token',
-            },
-          })
-        );
-        const run = harness.manager.prepare(
-          routeSpec({
-            directory,
-            git: { url: 'https://github.com/acme/repo.git' },
-            worktreeRecovery: recovery,
-          })
-        );
-        for (let attempt = 0; attempt < 200 && harness.ensureCalls() === 0; attempt += 1) {
-          await new Promise(resolve => setTimeout(resolve, 5));
-        }
-        expect(harness.ensureCalls()).toBeGreaterThan(0);
-        // Held inside the deferred import: the current-allocation stamp is absent.
-        expect(harness.stamp()).toBeNull();
-        releaseImport();
-        await run;
-        expect(await fs.readFile(path.join(directory, 'tracked.txt'), 'utf8')).toBe(
-          'older tracked\n'
-        );
-        expect(await fs.readFile(path.join(directory, 'added.txt'), 'utf8')).toBe('older added\n');
-        expect(harness.stamp()).not.toBeNull();
-      } finally {
-        fetchSpy.mockRestore();
-        await fs.rm(root, { recursive: true, force: true });
-      }
-    }
-  );
 
   it('keeps a sibling from adopting or emptying the directory during a held deferred import', async () => {
     let releaseImport: () => void = () => undefined;
@@ -969,22 +562,21 @@ function createHarness(
         },
         settleOutstandingRuleset: async () => undefined,
       } as unknown as WrapperKiloClient;
-      currentClient = createKiloHarness({
+      currentClient = createTestHarness({
         client,
-        server: { url: 'http://127.0.0.1:1' },
-        directory: input.directory,
-        restore: (async (...args: unknown[]) => {
-          restoreArgs.push(args[3] as Record<string, unknown> | undefined);
-          return restore();
-        }) as never,
-        seedRegistration: async () => undefined,
-        sessionExists: async () => {
+        ...(options.supportsHistoryPreload === undefined
+          ? {}
+          : { supportsHistoryPreload: options.supportsHistoryPreload }),
+        onOpen: async input => {
+          restoreArgs.push(input as unknown as Record<string, unknown>);
           if (sessionExistsHung) return new Promise<boolean>(() => undefined);
-          return sessionExists;
+          if (!sessionExists) {
+            if (ensureSessionError !== undefined) throw ensureSessionError;
+            await restore();
+          }
+          return true;
         },
-        log: message => logs.push(message),
       });
-      currentClient.supportsHistoryPreload = options.supportsHistoryPreload;
       return currentClient;
     },
     installCredentials: async (key, env, cloudAgentMcp) => {
@@ -2538,66 +2130,6 @@ describe('createPreparationManager', () => {
     });
   });
 
-  it('reports a permanent ruleset failure with the session-import subtype', async () => {
-    const harness = createHarness();
-    harness.setSessionExists(false);
-    const spec = routeSpec();
-    harness.setEnsureSessionError(
-      new SessionRulesetNotAppliedError(spec.kiloSessionId, new Error('ruleset was refused'))
-    );
-
-    await harness.manager.prepare(spec);
-
-    expect(lastFrame(harness.frames)).toMatchObject({
-      type: 'session.failed',
-      sessionId: spec.sessionId,
-      reason: 'workspace_setup_failed',
-      step: 'kilo_session',
-      subtype: 'kilo_import_failed',
-    });
-    expect(harness.frames.filter(frame => frame.type === 'session.failed')).toHaveLength(1);
-    // A permanent ruleset failure is not retried: the second attempt would find
-    // the committed record and return before applying the rules.
-    expect(harness.ensureSessionCalls()).toBe(1);
-  });
-
-  it('retries an unverified ruleset failure and reports the session-import subtype', async () => {
-    const harness = createHarness();
-    harness.setSessionExists(false);
-    const spec = routeSpec();
-    harness.setEnsureSessionError(
-      new SessionRulesetUnverifiedError(spec.kiloSessionId, new Error('marker read refused'))
-    );
-
-    await harness.manager.prepare(spec);
-
-    expect(lastFrame(harness.frames)).toMatchObject({
-      type: 'session.failed',
-      sessionId: spec.sessionId,
-      reason: 'workspace_setup_failed',
-      step: 'kilo_session',
-      subtype: 'kilo_import_failed',
-    });
-    expect(harness.frames.filter(frame => frame.type === 'session.failed')).toHaveLength(1);
-    // The wrapper wrote nothing, so a retried step re-reads the same durable
-    // state and can succeed. The step gets its one retry, so two attempts run.
-    expect(harness.ensureSessionCalls()).toBe(2);
-    expect(harness.frames.filter(frame => frame.type === 'session.restore_attempt')).toEqual([
-      expect.objectContaining({
-        outcome: 'fallback',
-        reason: 'not_found',
-        attempt: 1,
-        willRetry: true,
-      }),
-      expect.objectContaining({
-        outcome: 'fallback',
-        reason: 'not_found',
-        attempt: 2,
-        willRetry: false,
-      }),
-    ]);
-  });
-
   it('projects one session_ready line per ready emit, with the session id and no directory', async () => {
     const harness = createHarness();
     const spec = routeSpec();
@@ -2862,130 +2394,6 @@ describe('createPreparationManager', () => {
       }),
     ]);
     expect(JSON.stringify(harness.frames)).not.toContain('secret-canary');
-  });
-
-  it('creates the Kilo session when the ingest export is missing', async () => {
-    const harness = createHarness();
-    harness.setSessionExists(false);
-    const spec = routeSpec();
-
-    await harness.manager.prepare(spec);
-
-    expect(lastFrame(harness.frames)).toEqual({ type: 'session.ready', sessionId: spec.sessionId });
-    // The legacy ingest export is always attempted; a 404 means there is no
-    // history to restore, so the route creates the Kilo session.
-    expect(harness.restoreCalls()).toBe(1);
-    expect(harness.ensureSessionCalls()).toBe(1);
-    expect(harness.frames.filter(frame => frame.type === 'session.restore_attempt')).toEqual([
-      expect.objectContaining({
-        outcome: 'fallback',
-        reason: 'not_found',
-        durationMs: expect.any(Number),
-        attempt: 1,
-        willRetry: false,
-      }),
-    ]);
-  });
-
-  it('restores from the legacy ingest export when the session is missing', async () => {
-    const harness = createHarness();
-    harness.setSessionExists(false);
-    harness.setRestore(async () => ({
-      ok: true,
-      downloaded: true,
-      imported: true,
-      diffs: { applied: 0, skipped: 0, total: 0 },
-    }));
-    const spec = routeSpec();
-
-    await harness.manager.prepare(spec);
-
-    expect(lastFrame(harness.frames)).toEqual({ type: 'session.ready', sessionId: spec.sessionId });
-    expect(harness.ensureSessionCalls()).toBe(0);
-    expect(harness.restoreCalls()).toBe(1);
-  });
-
-  it('fails the route when the restore fails with a non-404 error', async () => {
-    const harness = createHarness();
-    harness.setSessionExists(false);
-    harness.setRestore(async () => ({
-      ok: false,
-      code: 502,
-      error: 'download failed status=401',
-      step: 'download',
-      subtype: 'kilo_import_failed',
-    }));
-    const spec = routeSpec();
-
-    await harness.manager.prepare(spec);
-
-    expect(lastFrame(harness.frames)).toMatchObject({
-      type: 'session.failed',
-      sessionId: spec.sessionId,
-      reason: 'workspace_setup_failed',
-      subtype: 'kilo_import_failed',
-    });
-    expect(harness.ensureSessionCalls()).toBe(0);
-    expect(harness.frames.filter(frame => frame.type === 'session.restore_attempt')).toEqual([
-      expect.objectContaining({
-        outcome: 'failed',
-        reason: 'download',
-        attempt: 1,
-        willRetry: true,
-      }),
-      expect.objectContaining({
-        outcome: 'failed',
-        reason: 'download',
-        attempt: 2,
-        willRetry: false,
-      }),
-    ]);
-  });
-
-  it('creates the Kilo session when the ingest export is an empty snapshot', async () => {
-    const harness = createHarness();
-    harness.setSessionExists(false);
-    harness.setRestore(async () => ({
-      ok: false,
-      code: null,
-      error: 'snapshot not found (404)',
-      step: 'download',
-      emptySnapshot: true,
-    }));
-    const spec = routeSpec();
-
-    await harness.manager.prepare(spec);
-
-    expect(lastFrame(harness.frames)).toEqual({ type: 'session.ready', sessionId: spec.sessionId });
-    expect(harness.restoreCalls()).toBe(1);
-    expect(harness.ensureSessionCalls()).toBe(1);
-  });
-
-  it('logs an incomplete restore and completes preparation', async () => {
-    const harness = createHarness();
-    harness.setSessionExists(false);
-    harness.setRestore(async () => ({
-      ok: true,
-      downloaded: true,
-      imported: true,
-      diffs: {
-        applied: 1,
-        skipped: 1,
-        total: 2,
-        skippedDiffs: [{ file: 'a.ts', reason: 'conflict' }],
-      },
-    }));
-    const spec = routeSpec();
-
-    await harness.manager.prepare(spec);
-
-    expect(harness.logs).toContain(
-      `bootstrap restore incomplete kiloSessionId=${spec.kiloSessionId} skipped=1 total=2 reasons=conflict paths=a.ts`
-    );
-    expect(harness.frames.filter(frame => frame.type === 'session.restore_attempt')).toEqual([
-      expect.objectContaining({ outcome: 'partial', attempt: 1, willRetry: false }),
-    ]);
-    expect(lastFrame(harness.frames)).toEqual({ type: 'session.ready', sessionId: spec.sessionId });
   });
 
   it('uses the existing Kilo session without restoring', async () => {

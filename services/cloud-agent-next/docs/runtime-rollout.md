@@ -77,37 +77,26 @@ All new native and BYOC Vercel allocations download the runtime, including organ
 accounts and code reviews. The old `interactiveOrgIds` / `RUNTIME_INTERACTIVE_ORG_IDS` rollout gate
 is rejected, not a path back to preinstalled startup. The renderer emits only the `runtime-free` image.
 
-### Kilo v2 harness
+### Kilo v2 runtime
 
-A downloaded target can name `kilo2: { orgIds, allSessionOrgIds? }`. Without it, new sandboxes
-select v1. The checked-in default sets both scopes to `"*"`, so first allocations with preparing
-routes select v2 for every organization, personal account, session origin and native sandbox class.
+Every new allocation runs Kilo v2. The catalog has one downloaded `runtime-free` target, and the
+Worker renders one `RUNTIME_RELEASE_DESCRIPTOR`. There is no harness scope, no alternative
+descriptor and no v1 fallback.
 
-For narrower rollouts, `kilo2.orgIds` can list UUIDs. All preparing routes must then belong to the
-same listed organization. Outside `kilo2.allSessionOrgIds`, v2 requires every preparing route to
-have the Worker-owned `billingOrigin: cloud-agent-web`, and native sandboxes must be isolated.
-A client-supplied `createdOnPlatform` cannot satisfy the origin check. The all-session scope must
-be within `kilo2.orgIds` (`"*"` requires `orgIds: "*"`).
+The Sandbox DO records the harness of the runtime it starts for attribution. Historical sandboxes
+that allocated before the v2 switch keep their stored `kilo` label while their wrapper is live;
+a new allocation stores `kilo2`. Native history does not move between the two runtimes, so a
+session whose Cloud transcript is Kilo v1 does not continue on v2: new work for it fails with the
+retired-runtime sentence before an allocation starts, which keeps its transcript and list version
+readable through the v1 readers. Create a new session to continue. A session without v1 transcript
+rows starts on v2 normally.
 
-The Sandbox DO stores that harness, and every later allocation of the
-sandbox uses it, because native history does not move between v1 and v2. A sandbox that allocated
-before this record existed stays on v1. The harness is stored after startup preflight and capacity
-checks, before provider creation. A failed preflight does not fix the harness for later attempts.
-Changing the v2 organization list affects only sandboxes without a stored harness.
-
-Existing v2 sandboxes cannot move back to v1. Removing the v2 release prevents their next allocation
-with `invalid_configuration`. To keep existing v2 sessions recoverable, retain the v2 release.
-Changing the organization scope only affects new sandbox harness selection.
-
-Each publication packages the pinned v1 and v2 CLIs (`PINNED_CLIS` in
-`scripts/runtime-cli-artifact.ts`) with the same control payload. It verifies both on the base and
-records the v2 descriptor in the exact-SHA handoff. Deployment renders `RUNTIME_KILO2_ORG_IDS`,
-`RUNTIME_KILO2_ALL_SESSION_ORG_IDS` and `RUNTIME_RELEASE_DESCRIPTOR_KILO2` from the catalog and that
-handoff, and fails when a `kilo2` target has no v2 release. The release names its harness through its
-CLI executable (`package/bin/kilo2`).
-A start whose release harness differs from the sandbox's stored harness fails as
-`invalid_configuration`. Session snapshots are keyed by the selected descriptor, and environment
-snapshots do not depend on the runtime release, so neither needs a harness namespace.
+Each publication packages the pinned v2 CLI (`PINNED_CLIS` in `scripts/runtime-cli-artifact.ts`)
+with the control payload and verifies it on the base. The exact-SHA handoff names that release, and
+deployment renders `RUNTIME_RELEASE_DESCRIPTOR` from the catalog and the handoff. The release names
+its harness through its CLI executable (`package/bin/kilo2`). A start whose release harness is not
+v2 fails as `invalid_configuration`. Session and environment snapshots are keyed by the selected
+descriptor, so neither needs a harness namespace.
 
 Environment snapshot builders use only `runtime-free` with downloaded startup. Snapshots are
 available to every organization and personal account, independently of startup selection. Repository

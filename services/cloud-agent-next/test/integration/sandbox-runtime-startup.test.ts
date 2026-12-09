@@ -47,48 +47,35 @@ const workerSecret = (env as unknown as { NEXTAUTH_SECRET: string }).NEXTAUTH_SE
 const SESSION = 'workspace_11111111-1111-1111-1111-111111111111';
 const TARGET_ORG = '22222222-2222-4222-8222-222222222222';
 const OTHER_ORG = '11111111-1111-4111-8111-111111111111';
-const scopedEnv = {
-  NATIVE_RUNTIME_IMAGE: 'runtime-free',
-};
 const SCOPED_SANDBOX = `sbx-${'1'.repeat(48)}`;
 const EXCLUDED_SANDBOX = `sbx-${'3'.repeat(48)}`;
 const NON_WEB_SANDBOX = `sbx-${'4'.repeat(48)}`;
 const ABSENT_PLATFORM_SANDBOX = `sbx-${'5'.repeat(48)}`;
 const KILO2_SANDBOX = `sbx-${'6'.repeat(48)}`;
-const LEGACY_KILO2_SANDBOX = `sbx-${'7'.repeat(48)}`;
-const UNLISTED_KILO2_SANDBOX = `sbx-${'8'.repeat(48)}`;
-const descriptor = JSON.stringify({
-  format: 1,
-  bootstrap: 1,
-  platform: { os: 'linux', arch: 'x64', libc: 'glibc', cpu: 'baseline' },
-  abi: RUNTIME_BASE_ABI,
-  cliVersion: '7.8.1',
-  cliExecutable: 'package/bin/kilo',
-  wrapperSdkVersion: '7.8.1',
-  protocol: '1',
-  artifacts: [
-    { role: 'cli', sha256: 'a'.repeat(64), transferBytes: 1, expandedBytes: 1, fileCount: 1 },
-    { role: 'control', sha256: 'b'.repeat(64), transferBytes: 1, expandedBytes: 1, fileCount: 1 },
-  ],
-  caps: { maxTransferBytes: 100, maxExpandedBytes: 100, maxFileCount: 10 },
-  inventory: [
-    ['cli', 'package/bin/kilo', 0o755, 1, 'a'.repeat(64)],
-    ['control', 'usr/local/bin/wrapper', 0o755, 1, 'b'.repeat(64)],
-  ],
-});
-const kilo2Env = {
+const runtimeEnv = {
   NATIVE_RUNTIME_IMAGE: 'runtime-free',
-  RUNTIME_KILO2_ORG_IDS: TARGET_ORG,
-  RUNTIME_RELEASE_DESCRIPTOR_KILO2: JSON.stringify({
-    ...JSON.parse(descriptor),
+  RUNTIME_RELEASE_DESCRIPTOR: JSON.stringify({
+    format: 1,
+    bootstrap: 1,
+    platform: { os: 'linux', arch: 'x64', libc: 'glibc', cpu: 'baseline' },
+    abi: RUNTIME_BASE_ABI,
     cliVersion: 'kilo2 v0.0.0-v2-13',
     cliExecutable: 'package/bin/kilo2',
+    wrapperSdkVersion: '7.8.1',
+    protocol: '1',
+    artifacts: [
+      { role: 'cli', sha256: 'a'.repeat(64), transferBytes: 1, expandedBytes: 1, fileCount: 1 },
+      { role: 'control', sha256: 'b'.repeat(64), transferBytes: 1, expandedBytes: 1, fileCount: 1 },
+    ],
+    caps: { maxTransferBytes: 100, maxExpandedBytes: 100, maxFileCount: 10 },
     inventory: [
       ['cli', 'package/bin/kilo2', 0o755, 1, 'a'.repeat(64)],
       ['control', 'usr/local/bin/wrapper', 0o755, 1, 'b'.repeat(64)],
     ],
   }),
 };
+const descriptor = runtimeEnv.RUNTIME_RELEASE_DESCRIPTOR;
+const scopedEnv = runtimeEnv;
 
 it('loads a hash-selected descriptor through a real R2 binding before rendering startup', async () => {
   const bytes = new TextEncoder().encode(descriptor);
@@ -175,6 +162,7 @@ function configureHarness(
     SANDBOX_CONTAINERS: FAKE_SANDBOX_CONTAINERS_NAMESPACE,
     RUNTIME_STARTUP_MODE: 'downloaded',
     NATIVE_RUNTIME_IMAGE: 'runtime-free',
+    RUNTIME_INTERACTIVE_ORG_IDS: undefined,
     RUNTIME_RELEASE_DESCRIPTOR: descriptor,
     RUNTIME_RELEASE_BUCKET: {
       async head() {
@@ -478,11 +466,8 @@ describe('downloaded startup in the allocation owner', () => {
     }
   );
   describe('runtime harness', () => {
-    const harnessOf = (h: Harness, index: number) =>
-      h.provider.launches[index]?.command.argv[2]
-        ?.split('\n')
-        .findLast(line => line.startsWith('exec '))
-        ?.match(/KILO_RUNTIME_HARNESS='([a-z0-9]+)'/)?.[1];
+    const storedHarness = (h: Harness) =>
+      runInDurableObject(h.stub, (_instance, state) => state.storage.get('runtime_harness'));
     const isolatedTarget = {
       orgId: TARGET_ORG,
       billingOrigin: 'cloud-agent-web',
@@ -501,29 +486,28 @@ describe('downloaded startup in the allocation owner', () => {
       );
     }
 
-    it('keeps a listed organization sandbox on v2 after the organization leaves the list', async () => {
-      const h = await setup(KILO2_SANDBOX, {}, kilo2Env);
+    it('stores kilo2 for a new allocation and keeps it after the environment changes', async () => {
+      const h = await setup(KILO2_SANDBOX, {}, runtimeEnv);
       await prepare(h, isolatedTarget);
-      expect(harnessOf(h, 0)).toBe('kilo2');
-      await recreate(h, { RUNTIME_KILO2_ORG_IDS: OTHER_ORG });
-      expect(harnessOf(h, 1)).toBe('kilo2');
+      expect(await storedHarness(h)).toBe('kilo2');
+      await recreate(h, { RUNTIME_STARTUP_MODE: 'downloaded' });
+      expect(await storedHarness(h)).toBe('kilo2');
     });
     it.each([undefined, OTHER_ORG])(
-      'starts v2 for a web account with organization %s when all accounts are enabled',
+      'starts v2 for a web account with organization %s',
       async orgId => {
-        const h = await setup(KILO2_SANDBOX, {}, { ...kilo2Env, RUNTIME_KILO2_ORG_IDS: '*' });
+        const h = await setup(KILO2_SANDBOX, {}, runtimeEnv);
         await prepare(h, { ...isolatedTarget, orgId });
-        expect(harnessOf(h, 0)).toBe('kilo2');
+        expect(await storedHarness(h)).toBe('kilo2');
         await runInDurableObject(h.stub, async (_instance, state) => {
           const route = await readRoute(drizzle(state.storage), SESSION);
           expect(route?.credentialSource).toMatchObject({ billingOrigin: 'cloud-agent-web' });
           expect(route?.credentialSource?.orgId).toBe(orgId);
-          expect(await state.storage.get('runtime_harness')).toBe('kilo2');
         });
       }
     );
     it('attributes a v2 run to kilo2 before its wrapper connects', async () => {
-      const h = await setup(KILO2_SANDBOX, {}, kilo2Env);
+      const h = await setup(KILO2_SANDBOX, {}, runtimeEnv);
       h.provider.adapter.describeRuntime = ref => ({
         provider: 'cloudflare-containers',
         sandboxId: KILO2_SANDBOX,
@@ -543,121 +527,15 @@ describe('downloaded startup in the allocation owner', () => {
       );
     });
     it.each(['cloud-agent', 'code-review', 'desktop', 'agent-manager', 'slack', undefined])(
-      'starts v1 when a client claims web but the trusted origin is %s',
+      'starts v2 from origin %s',
       async billingOrigin => {
-        const h = await setup(KILO2_SANDBOX, {}, { ...kilo2Env, RUNTIME_KILO2_ORG_IDS: '*' });
+        const h = await setup(KILO2_SANDBOX, {}, runtimeEnv);
         await prepare(h, { ...isolatedTarget, billingOrigin });
-        expect(harnessOf(h, 0)).toBe('kilo');
-        await runInDurableObject(h.stub, async (_instance, state) => {
-          expect(await state.storage.get('runtime_harness')).toBe('kilo');
-        });
+        expect(await storedHarness(h)).toBe('kilo2');
       }
     );
-    it.each(['cloud-agent', 'code-review', 'desktop', 'agent-manager', 'slack', undefined])(
-      'starts v2 from origin %s for an all-session organization',
-      async billingOrigin => {
-        const h = await setup(
-          KILO2_SANDBOX,
-          {},
-          {
-            ...kilo2Env,
-            RUNTIME_KILO2_ALL_SESSION_ORG_IDS: TARGET_ORG,
-          }
-        );
-        await prepare(h, { ...isolatedTarget, billingOrigin });
-        expect(harnessOf(h, 0)).toBe('kilo2');
-        await runInDurableObject(h.stub, async (_instance, state) => {
-          expect(await state.storage.get('runtime_harness')).toBe('kilo2');
-        });
-      }
-    );
-    it('starts v2 on the code-review native class for an all-session organization', async () => {
-      const h = await setup(
-        KILO2_SANDBOX,
-        {},
-        {
-          ...kilo2Env,
-          RUNTIME_KILO2_ALL_SESSION_ORG_IDS: TARGET_ORG,
-        }
-      );
-      await prepare(h, {
-        ...isolatedTarget,
-        sandboxKind: 'code-review',
-        billingOrigin: 'code-review',
-      });
-      expect(harnessOf(h, 0)).toBe('kilo2');
-    });
-    it('keeps a non-web origin on v1 outside the all-session scope', async () => {
-      const h = await setup(
-        KILO2_SANDBOX,
-        {},
-        {
-          ...kilo2Env,
-          RUNTIME_KILO2_ALL_SESSION_ORG_IDS: OTHER_ORG,
-        }
-      );
-      await prepare(h, { ...isolatedTarget, billingOrigin: 'code-review' });
-      expect(harnessOf(h, 0)).toBe('kilo');
-      await runInDurableObject(h.stub, async (_instance, state) => {
-        expect(await state.storage.get('runtime_harness')).toBe('kilo');
-      });
-    });
-    it('keeps an existing v1 sandbox on v1 after enabling all web accounts', async () => {
-      const h = await setup(
-        UNLISTED_KILO2_SANDBOX,
-        {},
-        { ...kilo2Env, RUNTIME_KILO2_ORG_IDS: OTHER_ORG }
-      );
-      await prepare(h, isolatedTarget);
-      expect(harnessOf(h, 0)).toBe('kilo');
-      await recreate(h, { RUNTIME_KILO2_ORG_IDS: '*' });
-      expect(harnessOf(h, 1)).toBe('kilo');
-    });
-    it('keeps a sandbox that allocated before the harness record on v1', async () => {
-      const h = await setup(LEGACY_KILO2_SANDBOX, {}, kilo2Env);
-      await runInDurableObject(h.stub, (_instance, state) =>
-        state.storage.put('wrapper_credential_hash', 'a'.repeat(64))
-      );
-      await prepare(h, isolatedTarget);
-      expect(harnessOf(h, 0)).toBe('kilo');
-    });
-    it.each([
-      { name: 'missing v2 descriptor', RUNTIME_RELEASE_DESCRIPTOR_KILO2: '' },
-      { name: 'wrong release harness', RUNTIME_RELEASE_DESCRIPTOR_KILO2: descriptor },
-    ])(
-      'does not pin v2 after preflight rejects $name',
-      async ({ RUNTIME_RELEASE_DESCRIPTOR_KILO2 }) => {
-        const h = await setup(KILO2_SANDBOX, {}, { ...kilo2Env, RUNTIME_RELEASE_DESCRIPTOR_KILO2 });
-        await requestPrepare(h, isolatedTarget);
-        await waitFor(() =>
-          expect(h.peer.routeUpdatesFor(SESSION)).toContainEqual(
-            expect.objectContaining({ state: 'failed', reason: 'invalid_configuration' })
-          )
-        );
-        expect(h.provider.calls.create).toBe(0);
-        await runInDurableObject(h.stub, async (instance, state) => {
-          expect(await state.storage.get('runtime_harness')).toBeUndefined();
-          expect(await state.storage.get('wrapper_credential_hash')).toBeUndefined();
-          instance.env.RUNTIME_KILO2_ORG_IDS = '';
-          instance.env.RUNTIME_RELEASE_DESCRIPTOR_KILO2 = '';
-        });
-        await prepare(h, isolatedTarget);
-        expect(harnessOf(h, 0)).toBe('kilo');
-        await runInDurableObject(h.stub, async (_instance, state) => {
-          expect(await state.storage.get('runtime_harness')).toBe('kilo');
-        });
-      }
-    );
-    it('can select v2 after the first v1 attempt fails preflight', async () => {
-      const h = await setup(
-        KILO2_SANDBOX,
-        {},
-        {
-          ...kilo2Env,
-          RUNTIME_KILO2_ORG_IDS: '',
-          RUNTIME_RELEASE_DESCRIPTOR: '',
-        }
-      );
+    it('does not pin the sandbox when a preflight rejects a missing descriptor', async () => {
+      const h = await setup(KILO2_SANDBOX, {}, { ...runtimeEnv, RUNTIME_RELEASE_DESCRIPTOR: '' });
       await requestPrepare(h, isolatedTarget);
       await waitFor(() =>
         expect(h.peer.routeUpdatesFor(SESSION)).toContainEqual(
@@ -665,33 +543,20 @@ describe('downloaded startup in the allocation owner', () => {
         )
       );
       expect(h.provider.calls.create).toBe(0);
-      await runInDurableObject(h.stub, instance => {
+      await runInDurableObject(h.stub, async (instance, state) => {
+        expect(await state.storage.get('runtime_harness')).toBeUndefined();
+        expect(await state.storage.get('wrapper_credential_hash')).toBeUndefined();
         instance.env.RUNTIME_RELEASE_DESCRIPTOR = descriptor;
-        instance.env.RUNTIME_KILO2_ORG_IDS = TARGET_ORG;
       });
       await prepare(h, isolatedTarget);
-      expect(harnessOf(h, 0)).toBe('kilo2');
-    });
-    it.each([
-      {
-        name: 'removed v2 release',
-        env: { RUNTIME_KILO2_ORG_IDS: '', RUNTIME_RELEASE_DESCRIPTOR_KILO2: '' },
-        startupMode: 'downloaded',
-      },
-    ])('starts a new v1 sandbox after rollback to $name', async rollback => {
-      const h = await setup(KILO2_SANDBOX, {}, { ...kilo2Env, ...rollback.env });
-      await prepare(h, isolatedTarget);
-      await waitFor(async () => expect((await record(h))?.startupMode).toBe(rollback.startupMode));
-      await runInDurableObject(h.stub, async (_instance, state) => {
-        expect(await state.storage.get('runtime_harness')).toBe('kilo');
-      });
+      expect(await storedHarness(h)).toBe('kilo2');
     });
     it.each([
       { name: 'preinstalled mode', env: { RUNTIME_STARTUP_MODE: 'preinstalled' } },
       { name: 'all-in-one image', env: { NATIVE_RUNTIME_IMAGE: 'all-in-one' } },
       { name: 'retired cohort setting', env: { RUNTIME_INTERACTIVE_ORG_IDS: OTHER_ORG } },
     ])('rejects $name before allocating instead of rolling back', async ({ env }) => {
-      const h = await setup(KILO2_SANDBOX, {}, { ...kilo2Env, ...env });
+      const h = await setup(KILO2_SANDBOX, {}, { ...runtimeEnv, ...env });
       await requestPrepare(h, isolatedTarget);
       await waitFor(() =>
         expect(h.peer.routeUpdatesFor(SESSION)).toContainEqual(
@@ -706,7 +571,7 @@ describe('downloaded startup in the allocation owner', () => {
   it.each(['downloaded', 'preinstalled', undefined] as const)(
     'keeps persisted mode %s and live allocation deadlines across configuration changes and reconstruction',
     async startupMode => {
-      const h = await setup('sbx__runtime_existing');
+      const h = await setup(`sbx__runtime_existing_${startupMode ?? 'unset'}`);
       await runInDurableObject(h.stub, instance => {
         instance.env.RUNTIME_STARTUP_MODE = undefined;
       });
@@ -722,7 +587,6 @@ describe('downloaded startup in the allocation owner', () => {
       await runInDurableObject(h.stub, instance => {
         instance.env.RUNTIME_STARTUP_MODE = 'preinstalled';
         instance.env.NATIVE_RUNTIME_IMAGE = 'all-in-one';
-        instance.env.RUNTIME_INTERACTIVE_ORG_IDS = TARGET_ORG;
       });
       const calls = { ...h.provider.calls };
       await evictAllDurableObjects();

@@ -94,7 +94,7 @@ const RUNTIME_DESCRIPTOR = JSON.stringify({
   platform: { os: 'linux', arch: 'x64', libc: 'glibc', cpu: 'baseline' },
   abi: RUNTIME_BASE_ABI,
   cliVersion: '7.8.1',
-  cliExecutable: 'package/bin/kilo',
+  cliExecutable: 'package/bin/kilo2',
   wrapperSdkVersion: '7.8.1',
   protocol: '1',
   artifacts: [
@@ -103,7 +103,7 @@ const RUNTIME_DESCRIPTOR = JSON.stringify({
   ],
   caps: { maxTransferBytes: 100, maxExpandedBytes: 100, maxFileCount: 10 },
   inventory: [
-    ['cli', 'package/bin/kilo', 0o755, 1, 'a'.repeat(64)],
+    ['cli', 'package/bin/kilo2', 0o755, 1, 'a'.repeat(64)],
     ['control', 'usr/local/bin/wrapper', 0o755, 1, 'b'.repeat(64)],
   ],
 });

@@ -39,6 +39,7 @@ import { sameHostedGitHubRepositories } from '../../persistence/hosted-github-re
 import {
   CurrentSessionMetadataSchema,
   getSandboxProviderBinding,
+  KILO_V1_RUNTIME_RETIRED_MESSAGE,
   retiredRuntimeMessage,
   type SessionMetadata,
 } from '../../persistence/session-metadata.js';
@@ -1029,6 +1030,13 @@ async function createOwnershipRow(
       'warn'
     );
     if (parsed.data.code === WORKTREE_DELETING_INGEST_CODE) throw workspaceDeleting();
+    if (parsed.data.code === 'source_runtime_retired')
+      throw new TRPCError({
+        code: 'PRECONDITION_FAILED',
+        message: KILO_V1_RUNTIME_RETIRED_MESSAGE,
+      });
+    if (parsed.data.code === 'source_history_unavailable')
+      throw new TRPCError({ code: 'CONFLICT', message: parsed.data.code });
     throw creationFailed();
   }
   if (

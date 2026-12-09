@@ -146,8 +146,6 @@ suite('real Kilo v2 harness', () => {
 
   it('accepts the pinned empty compaction error and replays the same compact ID after a restart', async () => {
     if (!binary) throw new Error('KILO2_BINARY is required');
-    if (process.env.KILO_RUNTIME_HARNESS !== 'kilo2')
-      throw new Error('Run this suite with KILO_RUNTIME_HARNESS=kilo2');
     const version = Bun.spawn([binary, '--version']);
     expect((await new Response(version.stdout).text()).trim()).toBe(
       PINNED_CLIS.kilo2.reportedVersion
@@ -241,7 +239,7 @@ suite('real Kilo v2 harness', () => {
     const sessionId = `ses_${'c'.repeat(26)}`;
     const emptyId = createMessageId();
     const compactId = createMessageId();
-    const open = { sessionId, directory, env, signal, restoreFiles: false, onRestore() {} };
+    const open = { sessionId, directory, env, signal, onRestore() {} };
     const compact = {
       sessionId,
       directory,
@@ -321,8 +319,6 @@ suite('real Kilo v2 harness', () => {
 
   it('streams real messages, retains context across a process restart, executes tools, answers questions, and interrupts', async () => {
     if (!binary) throw new Error('KILO2_BINARY is required');
-    if (process.env.KILO_RUNTIME_HARNESS !== 'kilo2')
-      throw new Error('Run this suite with KILO_RUNTIME_HARNESS=kilo2');
     const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'kilo2-harness-')));
     const directory = path.join(root, 'workspace');
     await fs.mkdir(directory, { recursive: true });
@@ -511,7 +507,6 @@ suite('real Kilo v2 harness', () => {
         directory,
         env,
         signal,
-        restoreFiles: false,
         onRestore() {},
       });
       expect(
@@ -521,7 +516,6 @@ suite('real Kilo v2 harness', () => {
             directory: path.join(root, 'foreign'),
             env,
             signal,
-            restoreFiles: false,
             onRestore() {},
           })
           .catch(error => String(error))
@@ -586,7 +580,6 @@ suite('real Kilo v2 harness', () => {
         directory,
         env,
         signal,
-        restoreFiles: false,
         onRestore() {},
       });
       await prompt('recall the earlier marker', callbackContext);
@@ -619,7 +612,6 @@ suite('real Kilo v2 harness', () => {
         directory,
         env,
         signal,
-        restoreFiles: false,
         onRestore() {
           restored = true;
         },
@@ -782,8 +774,6 @@ suite('real Kilo v2 harness', () => {
 
   it('discovers profile skills and agents and executes profile commands through production configuration', async () => {
     if (!binary) throw new Error('KILO2_BINARY is required');
-    if (process.env.KILO_RUNTIME_HARNESS !== 'kilo2')
-      throw new Error('Run this suite with KILO_RUNTIME_HARNESS=kilo2');
     const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'kilo2-profile-')));
     const directory = path.join(root, 'workspace');
     await fs.mkdir(directory, { recursive: true });
@@ -997,7 +987,6 @@ suite('real Kilo v2 harness', () => {
         directory,
         env,
         signal,
-        restoreFiles: false,
         onRestore() {},
       });
       await harness.submit({
@@ -1092,7 +1081,6 @@ suite('real Kilo v2 harness', () => {
         directory,
         env,
         signal,
-        restoreFiles: false,
         onRestore() {},
       });
       await harness.command({

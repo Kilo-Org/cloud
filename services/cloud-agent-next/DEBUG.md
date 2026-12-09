@@ -10,8 +10,7 @@ Use this guide when a local Cloud Agent flow stalls, a sandbox behaves unexpecte
 - Kilo v2 uses the runtime's actual home, commonly `/home/<id>/.local/share/kilo2/log/opencode.log`.
   `/root/.local/share/kilo2/log/opencode.log` can contain only the version probe;
   do not mistake it for the running session's log.
-- The wrapper uploads its log and worktree Kilo v1/v2 logs every 30 seconds and on shutdown. Wrangler shows matching R2 upload traffic.
-- `restore-session` logs print to wrapper stderr and are also mirrored into the wrapper log file, so import/restore traces survive sandbox-side debugging.
+- The wrapper uploads its log and worktree Kilo v2 logs every 30 seconds and on shutdown. Wrangler shows matching R2 upload traffic.
 
 ## First Triage
 

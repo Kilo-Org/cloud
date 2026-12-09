@@ -53,7 +53,6 @@ describe('workspace history preload', () => {
       sessions.slice(1).map(session => session.kiloSessionId)
     );
     for (const [input] of open.mock.calls) {
-      expect(input.restoreFiles).toBe(false);
       expect(input.directory).toBe(spec.directory);
       expect(input.env.HOME).toBe('/workspace/home');
     }
@@ -137,7 +136,6 @@ describe('workspace history preload', () => {
       directory: spec.directory,
       env: {},
       signal: new AbortController().signal,
-      restoreFiles: true,
       roots: { directories: ['/workspace/project'], recovered: [] },
       readHistoryPage: async () => ({}),
       onRestore() {},
@@ -158,13 +156,15 @@ describe('workspace history preload', () => {
       const release = Promise.withResolvers<boolean>();
       let active = 0;
       let maximumActive = 0;
+      let opens = 0;
       const h = setup(
         mock(async input => {
           if (input.sessionId !== sessions[1].kiloSessionId) return true;
+          opens++;
           active++;
           maximumActive = Math.max(maximumActive, active);
           try {
-            if (!input.restoreFiles) {
+            if (opens === 1) {
               started.resolve();
               return await release.promise;
             }
@@ -183,7 +183,6 @@ describe('workspace history preload', () => {
         directory: spec.directory,
         env: {},
         signal,
-        restoreFiles: true,
         onRestore() {},
       });
       controller.abort(new Error('preload budget exhausted'));
@@ -193,7 +192,6 @@ describe('workspace history preload', () => {
         directory: spec.directory,
         env: {},
         signal,
-        restoreFiles: true,
         onRestore() {},
       });
       try {
@@ -232,7 +230,6 @@ describe('workspace history preload', () => {
       directory: spec.directory,
       env: {},
       signal: controller.signal,
-      restoreFiles: true,
       onRestore() {},
     };
     const waiting = h.preloader.open(h.client, input);
@@ -252,9 +249,9 @@ describe('workspace history preload', () => {
     );
   });
 
-  it('leaves legacy session-ingest file restoration on demand', async () => {
+  it('skips sibling history preload when the harness does not support it', async () => {
     const h = setup();
-    h.client.supportsHistoryPreload = undefined;
+    h.client.supportsHistoryPreload = false;
     await h.preloader.preload(h.client, spec, {}, new AbortController().signal);
     expect(h.readRecent).not.toHaveBeenCalled();
     expect(h.open).not.toHaveBeenCalled();
@@ -262,10 +259,8 @@ describe('workspace history preload', () => {
       sessionId: sessions[1].kiloSessionId,
       directory: spec.directory,
       env: {},
-      restoreFiles: true,
       onRestore() {},
     });
-    expect(h.open.mock.calls[0][0].restoreFiles).toBe(true);
   });
 
   it('bounds an on-demand wait when an aborted preload ignores cancellation', async () => {
@@ -291,7 +286,6 @@ describe('workspace history preload', () => {
       directory: spec.directory,
       env: {},
       signal: caller.signal,
-      restoreFiles: false,
       onRestore() {},
     });
     caller.abort(new Error('requested open deadline exceeded'));
@@ -391,7 +385,6 @@ describe('workspace history preload', () => {
         directory: spec.directory,
         env: {},
         signal: new AbortController().signal,
-        restoreFiles: true,
         readHistoryPage: async () => {
           throw new Error('existing session must not be reimported');
         },
@@ -422,9 +415,11 @@ describe('workspace history preload', () => {
 
   it('bounds a hung preload to ten seconds and cancels its history reads', async () => {
     const started = Promise.withResolvers<void>();
+    let opens = 0;
     const h = setup(
       mock(async input => {
-        if (input.restoreFiles) throw new Error('requested history unavailable');
+        opens++;
+        if (opens > 1) throw new Error('requested history unavailable');
         started.resolve();
         return new Promise<boolean>((_resolve, reject) => {
           input.signal?.addEventListener('abort', () => reject(input.signal?.reason), {
@@ -442,7 +437,6 @@ describe('workspace history preload', () => {
       directory: spec.directory,
       env: {},
       signal,
-      restoreFiles: true,
       onRestore() {},
     });
     const error: unknown = await onDemand.catch((failure: unknown) => failure);

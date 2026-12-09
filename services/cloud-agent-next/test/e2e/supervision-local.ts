@@ -23,7 +23,7 @@ import {
 } from './client.js';
 import { findControlPlaneKiloRuntime } from './sandbox-control.js';
 import { SandboxStatusSnapshotSchema } from '../../src/shared/sandbox-status.js';
-import { KILO_CLI_VERSION } from '../../src/shared/kilo-cli-version.js';
+import { PINNED_CLIS } from '../../scripts/runtime-cli-artifact.js';
 
 const execute = promisify(execFile);
 const serviceRoot = fileURLToPath(new URL('../..', import.meta.url).href);
@@ -115,8 +115,8 @@ try {
     .split(/\s+/)[0];
   assert.equal(hash, expectedHash, 'Running wrapper does not match the reviewed build');
   assert.equal(
-    (await docker('exec', containerId, 'kilo', '--version')).stdout.trim(),
-    KILO_CLI_VERSION
+    (await docker('exec', containerId, 'kilo2', '--version')).stdout.trim(),
+    PINNED_CLIS.kilo2.reportedVersion
   );
   const snapshot = await getSessionSnapshot(config, sessionId, signal);
   await evidence('identity', {
@@ -125,7 +125,7 @@ try {
     sandboxId: snapshot.sandboxId,
     containerId,
     wrapperHash: hash,
-    version: KILO_CLI_VERSION,
+    version: PINNED_CLIS.kilo2.reportedVersion,
   });
   const seconds = mode === 'progress' ? 660 : mode === 'silent' ? 300 : 1800;
   let cursor = stream.events.length;

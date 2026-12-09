@@ -20,7 +20,11 @@ export const runtimeHandoffSchema = z
     sourceSha: z.string().regex(/^[a-f0-9]{40}$/),
     base: runtimeBaseSchema,
     descriptorSha256: hash,
-    /** The Kilo v2 release published from the same source and verified on the same base. */
+    /**
+     * Historical publisher output only: before Cloud Agent ran Kilo v2 only, the
+     * primary descriptor was the Kilo v1 release and this field named the v2
+     * release published from the same source. New handoffs omit it.
+     */
     kilo2DescriptorSha256: hash.optional(),
     artifacts: z.tuple([
       z.object({ role: z.literal('cli'), sha256: hash }).strict(),
@@ -77,7 +81,10 @@ function releaseCompatibility(descriptor: RuntimeReleaseDescriptor) {
   };
 }
 
-/** The v2 release must name its harness and share the v1 release's base and Worker contract. */
+/**
+ * A historical handoff's v2 release must name its harness and share the primary
+ * release's base and Worker contract. Only old handoffs still carry it.
+ */
 async function verifyStoredKilo2Runtime(
   store: ArtifactObjectStore,
   descriptorSha256: string,
@@ -92,23 +99,23 @@ async function verifyStoredKilo2Runtime(
   return descriptor;
 }
 
+/** The release the handoff describes must run the harness Cloud Agent starts. */
+function requireKilo2Release(descriptor: RuntimeReleaseDescriptor): void {
+  if (runtimeReleaseHarness(descriptor) !== 'kilo2')
+    throw new Error('Runtime handoff requires a Kilo v2 release');
+}
+
 export async function publishRuntimeHandoff(input: {
   store: ArtifactObjectStore;
   sourceSha: string;
   base: RuntimeBase;
   descriptor: RuntimeReleaseDescriptor;
-  kilo2Descriptor?: RuntimeReleaseDescriptor;
 }): Promise<RuntimeHandoff> {
   const descriptorSha256 = sha256(serializeRuntimeRelease(input.descriptor));
   const descriptor = await verifyStoredRuntime(input.store, descriptorSha256);
   if (descriptor.abi !== input.base.abi)
     throw new Error('Runtime base ABI does not match the release');
-  if (runtimeReleaseHarness(descriptor) !== 'kilo')
-    throw new Error('Runtime handoff requires a Kilo v1 release');
-  const kilo2DescriptorSha256 =
-    input.kilo2Descriptor && sha256(serializeRuntimeRelease(input.kilo2Descriptor));
-  if (kilo2DescriptorSha256)
-    await verifyStoredKilo2Runtime(input.store, kilo2DescriptorSha256, descriptor);
+  requireKilo2Release(descriptor);
   const cli = descriptor.artifacts.find(artifact => artifact.role === 'cli');
   const control = descriptor.artifacts.find(artifact => artifact.role === 'control');
   if (!cli || !control) throw new Error('Runtime release lacks required payloads');
@@ -117,7 +124,6 @@ export async function publishRuntimeHandoff(input: {
     sourceSha: input.sourceSha,
     base: input.base,
     descriptorSha256,
-    ...(kilo2DescriptorSha256 ? { kilo2DescriptorSha256 } : {}),
     artifacts: [
       { role: 'cli', sha256: cli.sha256 },
       { role: 'control', sha256: control.sha256 },

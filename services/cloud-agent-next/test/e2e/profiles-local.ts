@@ -408,7 +408,7 @@ try {
     const agents=(await read('/api/agent')).data;
     const servers=(await read('/api/mcp')).data;
     console.log(JSON.stringify({
-      harness:fs.readFileSync('/proc/1/environ','utf8').includes('KILO_RUNTIME_HARNESS=kilo2'),
+      harness:fs.readFileSync('/proc/1/environ','utf8').includes('KILO_RUNTIME_CLI_PATH='),
       releaseConfig:env.KILO_USE_RELEASE_CONFIG==='1',
       version:require('node:child_process').execFileSync('/proc/'+input.processId+'/exe',['--version'],{env,encoding:'utf8'}).trim(),
       wrapperBuild:require('node:crypto').createHash('sha256').update(fs.readFileSync('/usr/local/bin/kilocode-control-plane-wrapper.js')).digest('hex')===input.wrapperHash,

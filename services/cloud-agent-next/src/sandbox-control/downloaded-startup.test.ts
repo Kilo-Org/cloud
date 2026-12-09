@@ -7,7 +7,7 @@ import { selectedRuntimeCli } from '../shared/runtime-distribution.js';
 import { classifyControlPlaneFailure } from '../telemetry/control-plane-failure.js';
 import { loadRuntimeRelease } from './runtime-release-loader.js';
 import { downloadedStartup } from './downloaded-startup.js';
-import { newSandboxHarness, selectStartup } from './startup-selection.js';
+import { selectStartup } from './startup-selection.js';
 import { RetiredSandboxProviderError } from './retired-cloudflare-provider.js';
 import {
   mintRuntimeArtifactGrant,
@@ -18,7 +18,6 @@ import { STARTUP_FAILURES, registerStartupFailureRoute } from './startup-failure
 import { mintSandboxLaunchCredential } from './credential.js';
 import {
   RUNTIME_BASE_ABI,
-  runtimeReleaseHarness,
   serializeRuntimeRelease,
   type RuntimeInventoryEntry,
   type RuntimeReleaseDescriptor,
@@ -32,8 +31,8 @@ const descriptor: RuntimeReleaseDescriptor = {
   bootstrap: 1,
   platform: { os: 'linux', arch: 'x64', libc: 'glibc', cpu: 'baseline' },
   abi: RUNTIME_BASE_ABI,
-  cliVersion: '7.8.1',
-  cliExecutable: 'package/bin/kilo',
+  cliVersion: 'kilo2 v0.0.0-v2-13',
+  cliExecutable: 'package/bin/kilo2',
   wrapperSdkVersion: '7.8.1',
   protocol: '1',
   artifacts: hashes.map((sha256, i) => ({
@@ -45,36 +44,17 @@ const descriptor: RuntimeReleaseDescriptor = {
   })),
   caps: { maxTransferBytes: 100, maxExpandedBytes: 100, maxFileCount: 10 },
   inventory: [
-    ['cli', 'package/bin/kilo', 0o755, 1, hashes[0]],
-    ['control', 'usr/local/bin/wrapper', 0o755, 1, hashes[1]],
-  ],
-};
-const text = JSON.stringify(descriptor);
-const kilo2Descriptor: RuntimeReleaseDescriptor = {
-  ...descriptor,
-  cliVersion: 'kilo2 v0.0.0-v2-13',
-  cliExecutable: 'package/bin/kilo2',
-  inventory: [
     ['cli', 'package/bin/kilo2', 0o755, 1, hashes[0]],
     ['control', 'usr/local/bin/wrapper', 0o755, 1, hashes[1]],
   ],
 };
-const kilo2Text = JSON.stringify(kilo2Descriptor);
+const text = JSON.stringify(descriptor);
 
-const interactiveOrgId = '9d278969-5453-4ae3-a51f-a8d2274a7b56';
-const otherOrgId = '11111111-1111-4111-8111-111111111111';
-const isolatedSandboxId = `sbx-${'c'.repeat(48)}`;
-const orgRoute = { orgId: interactiveOrgId };
 const scopedEnv = {
   RUNTIME_STARTUP_MODE: 'downloaded',
   NATIVE_RUNTIME_IMAGE: 'runtime-free',
   RUNTIME_RELEASE_DESCRIPTOR: text,
 } as const;
-const isolatedCohort = {
-  preparingRoutes: [orgRoute],
-  sandboxId: isolatedSandboxId,
-  sandboxKind: 'isolated' as const,
-};
 const scopedDownloaded = { mode: 'downloaded', image: 'runtime-free', descriptor: text } as const;
 
 describe('startup selection and preflight', () => {
@@ -137,174 +117,44 @@ describe('startup selection and preflight', () => {
       )
     ).toThrow('configuration');
   });
-  it('keeps the configured target when no interactive org scope is configured', () => {
-    expect(
+  it('keeps the one configured downloaded target', () => {
+    expect(selectStartup(scopedEnv, 'cloudflare-containers')).toEqual(scopedDownloaded);
+    expect(selectStartup(scopedEnv, 'vercel')).toEqual(scopedDownloaded);
+  });
+  it('requires a descriptor instead of falling back to another harness', () => {
+    expect(() =>
       selectStartup(
-        {
-          RUNTIME_STARTUP_MODE: 'downloaded',
-          NATIVE_RUNTIME_IMAGE: 'runtime-free',
-          RUNTIME_RELEASE_DESCRIPTOR: text,
-        },
+        { ...scopedEnv, RUNTIME_RELEASE_DESCRIPTOR: undefined },
         'cloudflare-containers'
       )
-    ).toEqual(scopedDownloaded);
-  });
-  it('selects the configured target for an isolated cohort of any origin', () => {
-    expect(selectStartup(scopedEnv, 'cloudflare-containers', isolatedCohort)).toEqual(
-      scopedDownloaded
-    );
-    expect(
-      selectStartup(scopedEnv, 'cloudflare-containers', {
-        preparingRoutes: [orgRoute],
-        sandboxId: `ses-${'a'.repeat(48)}`,
-      })
-    ).toEqual(scopedDownloaded);
-    expect(
-      selectStartup(scopedEnv, 'cloudflare-containers', {
-        preparingRoutes: [orgRoute],
-        sandboxId: `istd-${'b'.repeat(48)}`,
-      })
-    ).toEqual(scopedDownloaded);
-    expect(
-      selectStartup(scopedEnv, 'cloudflare-containers', {
-        preparingRoutes: [orgRoute],
-        sandboxId: `sbx-${'d'.repeat(48)}`,
-        sandboxKind: 'isolated-standard',
-      })
-    ).toEqual(scopedDownloaded);
-  });
-  it.each([
-    [
-      'another organization',
-      {
-        preparingRoutes: [{ ...orgRoute, orgId: otherOrgId }],
-        sandboxId: isolatedSandboxId,
-        sandboxKind: 'isolated' as const,
-      },
-    ],
-    [
-      'a missing organization',
-      {
-        preparingRoutes: [{}],
-        sandboxId: isolatedSandboxId,
-        sandboxKind: 'isolated' as const,
-      },
-    ],
-    [
-      'mixed organizations',
-      {
-        preparingRoutes: [orgRoute, { ...orgRoute, orgId: otherOrgId }],
-        sandboxId: isolatedSandboxId,
-        sandboxKind: 'isolated' as const,
-      },
-    ],
-    [
-      'a shared sandbox',
-      { preparingRoutes: [orgRoute], sandboxId: isolatedSandboxId, sandboxKind: 'shared' as const },
-    ],
-    [
-      'a code-review sandbox',
-      {
-        preparingRoutes: [orgRoute],
-        sandboxId: isolatedSandboxId,
-        sandboxKind: 'code-review' as const,
-      },
-    ],
-    [
-      'a sandbox without a kind or legacy isolation',
-      { preparingRoutes: [orgRoute], sandboxId: 'shared-owner' },
-    ],
-    [
-      'a placed sandbox without a stored kind',
-      { preparingRoutes: [orgRoute], sandboxId: isolatedSandboxId },
-    ],
-    [
-      'a legacy sandbox with a stored kind',
-      {
-        preparingRoutes: [orgRoute],
-        sandboxId: `ses-${'e'.repeat(48)}`,
-        sandboxKind: 'isolated' as const,
-      },
-    ],
-    [
-      'no preparing routes',
-      { preparingRoutes: [], sandboxId: isolatedSandboxId, sandboxKind: 'isolated' as const },
-    ],
-  ])('downloads the runtime even for %s', (_name, cohort) => {
-    expect(selectStartup(scopedEnv, 'cloudflare-containers', cohort)).toEqual(scopedDownloaded);
-  });
-  it('requires a descriptor regardless of cohort', () => {
-    expect(() =>
-      selectStartup(
-        { ...scopedEnv, RUNTIME_RELEASE_DESCRIPTOR: undefined },
-        'cloudflare-containers',
-        {
-          preparingRoutes: [{ ...orgRoute, orgId: otherOrgId }],
-          sandboxId: isolatedSandboxId,
-          sandboxKind: 'isolated',
-        }
-      )
-    ).toThrow('configuration');
-    expect(() =>
-      selectStartup(
-        { ...scopedEnv, RUNTIME_RELEASE_DESCRIPTOR: undefined },
-        'cloudflare-containers',
-        isolatedCohort
-      )
     ).toThrow('configuration');
   });
-  it('rejects SDK pins even for a matching cohort', () => {
-    expect(() => selectStartup(scopedEnv, 'cloudflare', isolatedCohort)).toThrow(
-      RetiredSandboxProviderError
-    );
+  it('rejects the retired SDK provider for a new allocation', () => {
+    expect(() => selectStartup(scopedEnv, 'cloudflare')).toThrow(RetiredSandboxProviderError);
   });
-  it('ignores the native cohort and configured scope for Vercel', () => {
-    expect(selectStartup(scopedEnv, 'vercel', { preparingRoutes: [orgRoute] })).toEqual(
-      scopedDownloaded
-    );
-    expect(selectStartup(scopedEnv, 'vercel', {})).toEqual(scopedDownloaded);
-    expect(
-      selectStartup(scopedEnv, 'vercel', { preparingRoutes: [{ ...orgRoute, orgId: otherOrgId }] })
-    ).toEqual(scopedDownloaded);
-    expect(
-      selectStartup({ ...scopedEnv, RUNTIME_INTERACTIVE_ORG_IDS: '*' }, 'vercel', isolatedCohort)
-    ).toEqual(scopedDownloaded);
-  });
-  it('rejects obsolete interactive startup scope without fallback', () => {
-    for (const [env, provider] of [
-      [
-        {
-          ...scopedEnv,
-          RUNTIME_INTERACTIVE_ORG_IDS: '*',
-          RUNTIME_STARTUP_MODE: 'preinstalled',
-          NATIVE_RUNTIME_IMAGE: 'all-in-one',
+  it('rejects a Kilo v1 release before provider creation', async () => {
+    const v1 = structuredClone(descriptor);
+    v1.cliExecutable = 'package/bin/kilo';
+    v1.cliVersion = '7.2.52';
+    v1.inventory = [['cli', 'package/bin/kilo', 0o755, 1, hashes[0]], v1.inventory[1]!];
+    await expect(
+      downloadedStartup({
+        env: {
+          WORKER_URL: 'https://worker.test',
+          NEXTAUTH_SECRET: secret,
+          RUNTIME_RELEASE_BUCKET: {
+            async head() {
+              return { size: 1 };
+            },
+          } as unknown as R2Bucket,
         },
-        'cloudflare-containers',
-      ],
-    ] as const)
-      expect(() => selectStartup(env, provider, isolatedCohort)).toThrow('configuration');
+        descriptor: JSON.stringify(v1),
+        sandboxId: 'sbx_test',
+        allocationId: crypto.randomUUID(),
+        deadlineAt: Date.now() + 60_000,
+      })
+    ).rejects.toMatchObject({ code: 'invalid_configuration' });
   });
-  it('rejects an empty obsolete startup scope', () => {
-    expect(() =>
-      selectStartup(
-        { ...scopedEnv, RUNTIME_INTERACTIVE_ORG_IDS: '' },
-        'cloudflare-containers',
-        isolatedCohort
-      )
-    ).toThrow('configuration');
-  });
-  it.each(['*', 'not-a-uuid', `${interactiveOrgId},*`])(
-    'rejects a non-UUID or wildcard interactive scope: %s',
-    ids => {
-      expect(() =>
-        selectStartup(
-          { ...scopedEnv, RUNTIME_INTERACTIVE_ORG_IDS: ids },
-          'cloudflare-containers',
-          isolatedCohort
-        )
-      ).toThrow('configuration');
-    }
-  );
   it('checks both payload objects and leaves storage failures transient', async () => {
     const keys: string[] = [];
     await expect(
@@ -428,249 +278,6 @@ describe('startup selection and preflight', () => {
       expect(() => selectedRuntimeCli({ KILO_RUNTIME_CLI_PATH: path })).toThrow(
         'Invalid selected runtime CLI'
       );
-  });
-});
-
-describe('runtime harness selection', () => {
-  const webRoute = { ...orgRoute, billingOrigin: 'cloud-agent-web' };
-  const webCohort = { ...isolatedCohort, preparingRoutes: [webRoute] };
-  const kilo2Env = {
-    ...scopedEnv,
-    RUNTIME_INTERACTIVE_ORG_IDS: undefined,
-    RUNTIME_KILO2_ORG_IDS: interactiveOrgId,
-    RUNTIME_RELEASE_DESCRIPTOR_KILO2: kilo2Text,
-  };
-  const bucket = {
-    async head() {
-      return { size: 1 };
-    },
-  } as unknown as R2Bucket;
-  const render = (value: string, harness?: 'kilo' | 'kilo2') =>
-    downloadedStartup({
-      harness,
-      env: {
-        WORKER_URL: 'https://worker.test',
-        NEXTAUTH_SECRET: secret,
-        RUNTIME_RELEASE_BUCKET: bucket,
-      },
-      descriptor: value,
-      sandboxId: 'sbx_test',
-      allocationId: crypto.randomUUID(),
-      deadlineAt: Date.now() + 420000,
-    });
-  const execLine = (command: { argv: readonly string[] }) =>
-    command.argv[2]?.split('\n').findLast(line => line.startsWith('exec ')) ?? '';
-
-  it('derives the harness from the release CLI executable', () => {
-    expect(runtimeReleaseHarness(descriptor)).toBe('kilo');
-    expect(runtimeReleaseHarness(kilo2Descriptor)).toBe('kilo2');
-    expect(runtimeReleaseHarness({ ...descriptor, cliExecutable: 'kilo2/bin/kilo' })).toBe('kilo');
-  });
-  it('passes the release harness to the main process through the clean environment', async () => {
-    expect(execLine(await render(text))).toContain(
-      `KILO_RUNTIME_CLI_PATH="$cli_path" KILO_RUNTIME_HARNESS='kilo' `
-    );
-    expect(execLine(await render(kilo2Text, 'kilo2'))).toContain(
-      `KILO_RUNTIME_CLI_PATH="$cli_path" KILO_RUNTIME_HARNESS='kilo2' `
-    );
-  });
-  it('rejects a release for another harness than the sandbox stored', async () => {
-    await expect(render(kilo2Text)).rejects.toMatchObject({
-      permanentReason: 'invalid_configuration',
-    });
-    await expect(render(text, 'kilo2')).rejects.toMatchObject({
-      permanentReason: 'invalid_configuration',
-    });
-  });
-  it('selects v2 only for web routes that all belong to one listed organization', () => {
-    expect(newSandboxHarness(kilo2Env, 'cloudflare-containers', webCohort)).toBe('kilo2');
-    expect(newSandboxHarness(kilo2Env, 'vercel', { preparingRoutes: [webRoute] })).toBe('kilo2');
-    for (const preparingRoutes of [
-      [{ ...webRoute, orgId: otherOrgId }],
-      [{}],
-      [webRoute, { ...webRoute, orgId: otherOrgId }],
-      [],
-    ])
-      expect(
-        newSandboxHarness(kilo2Env, 'cloudflare-containers', { ...webCohort, preparingRoutes })
-      ).toBe('kilo');
-    expect(
-      newSandboxHarness(kilo2Env, 'cloudflare-containers', {
-        ...webCohort,
-        sandboxKind: 'shared',
-      })
-    ).toBe('kilo');
-  });
-  it.each([undefined, '', otherOrgId])(
-    'selects v2 for web accounts with organization %s when the scope is all accounts',
-    orgId => {
-      const env = { ...kilo2Env, RUNTIME_KILO2_ORG_IDS: '*' };
-      for (const provider of ['cloudflare-containers', 'vercel'] as const) {
-        expect(
-          newSandboxHarness(env, provider, {
-            ...webCohort,
-            preparingRoutes: [{ billingOrigin: 'cloud-agent-web', orgId }],
-          })
-        ).toBe('kilo2');
-      }
-    }
-  );
-  it('keeps v1 for missing routes and non-isolated native sandboxes with all accounts enabled', () => {
-    const env = { ...kilo2Env, RUNTIME_KILO2_ORG_IDS: '*' };
-    for (const provider of ['cloudflare-containers', 'vercel'] as const) {
-      expect(newSandboxHarness(env, provider)).toBe('kilo');
-      expect(newSandboxHarness(env, provider, { ...webCohort, preparingRoutes: [] })).toBe('kilo');
-    }
-    expect(
-      newSandboxHarness(env, 'cloudflare-containers', { ...webCohort, sandboxKind: 'shared' })
-    ).toBe('kilo');
-  });
-  it.each(['code-review', 'desktop', 'agent-manager', 'slack', 'unknown', '', undefined])(
-    'keeps v1 regardless of account scope when the origin is %s',
-    billingOrigin => {
-      const route = { ...webRoute, billingOrigin, createdOnPlatform: 'cloud-agent-web' };
-      for (const provider of ['cloudflare-containers', 'vercel'] as const) {
-        for (const preparingRoutes of [[route], [webRoute, route], [route, webRoute]]) {
-          for (const ids of [interactiveOrgId, '*'])
-            expect(
-              newSandboxHarness({ ...kilo2Env, RUNTIME_KILO2_ORG_IDS: ids }, provider, {
-                ...webCohort,
-                preparingRoutes,
-              })
-            ).toBe('kilo');
-        }
-      }
-    }
-  );
-  it.each([
-    'cloud-agent-web',
-    'code-review',
-    'desktop',
-    'agent-manager',
-    'slack',
-    'cloud-agent',
-    undefined,
-  ])('selects v2 from origin %s for an all-session organization', billingOrigin => {
-    const env = { ...kilo2Env, RUNTIME_KILO2_ALL_SESSION_ORG_IDS: interactiveOrgId };
-    for (const provider of ['cloudflare-containers', 'vercel'] as const)
-      expect(
-        newSandboxHarness(env, provider, {
-          ...webCohort,
-          preparingRoutes: [{ ...orgRoute, billingOrigin }],
-        })
-      ).toBe('kilo2');
-  });
-  it('keeps v1 outside the all-session scope and for mixed or missing cohorts', () => {
-    const env = { ...kilo2Env, RUNTIME_KILO2_ALL_SESSION_ORG_IDS: otherOrgId };
-    const reviewRoute = { ...orgRoute, billingOrigin: 'code-review' };
-    for (const preparingRoutes of [
-      [reviewRoute],
-      [{ ...reviewRoute, orgId: otherOrgId }],
-      [reviewRoute, { ...reviewRoute, orgId: otherOrgId }],
-      [{ billingOrigin: 'code-review' }],
-      [],
-    ])
-      expect(
-        newSandboxHarness(env, 'cloudflare-containers', { ...webCohort, preparingRoutes })
-      ).toBe('kilo');
-    expect(
-      newSandboxHarness(
-        { ...env, RUNTIME_KILO2_ALL_SESSION_ORG_IDS: '*', RUNTIME_KILO2_ORG_IDS: '*' },
-        'vercel',
-        { ...webCohort, preparingRoutes: [{ billingOrigin: 'code-review' }] }
-      )
-    ).toBe('kilo2');
-  });
-  it('admits the code-review native class for an all-session organization', () => {
-    const env = { ...kilo2Env, RUNTIME_KILO2_ALL_SESSION_ORG_IDS: interactiveOrgId };
-    const preparingRoutes = [{ ...orgRoute, billingOrigin: 'code-review' }];
-    expect(
-      newSandboxHarness(env, 'cloudflare-containers', {
-        ...webCohort,
-        preparingRoutes,
-        sandboxKind: 'code-review',
-      })
-    ).toBe('kilo2');
-    expect(
-      newSandboxHarness(
-        { ...env, RUNTIME_KILO2_ALL_SESSION_ORG_IDS: undefined },
-        'cloudflare-containers',
-        { ...webCohort, preparingRoutes, sandboxKind: 'code-review' }
-      )
-    ).toBe('kilo');
-  });
-  it('requires native isolation outside the all-session scope', () => {
-    const env = { ...kilo2Env, RUNTIME_KILO2_ALL_SESSION_ORG_IDS: otherOrgId };
-    const preparingRoutes = [{ ...orgRoute, billingOrigin: 'code-review' }];
-    expect(
-      newSandboxHarness(env, 'cloudflare-containers', {
-        ...webCohort,
-        preparingRoutes,
-        sandboxKind: 'shared',
-      })
-    ).toBe('kilo');
-    expect(newSandboxHarness(env, 'vercel', { preparingRoutes })).toBe('kilo');
-  });
-  it('rejects an invalid all-session organization list', () => {
-    expect(() =>
-      newSandboxHarness(
-        { ...kilo2Env, RUNTIME_KILO2_ALL_SESSION_ORG_IDS: 'not-an-organization' },
-        'vercel',
-        { ...webCohort, preparingRoutes: [{ ...orgRoute, billingOrigin: 'code-review' }] }
-      )
-    ).toThrow('configuration');
-  });
-  it('keeps v1 when its list is unset or empty and rejects retired startup paths', () => {
-    for (const ids of [undefined, ''])
-      expect(
-        newSandboxHarness(
-          { ...kilo2Env, RUNTIME_KILO2_ORG_IDS: ids },
-          'cloudflare-containers',
-          webCohort
-        )
-      ).toBe('kilo');
-    expect(() => newSandboxHarness(kilo2Env, 'cloudflare', webCohort)).toThrow(
-      RetiredSandboxProviderError
-    );
-    expect(() =>
-      newSandboxHarness(
-        { ...kilo2Env, RUNTIME_INTERACTIVE_ORG_IDS: otherOrgId },
-        'cloudflare-containers',
-        webCohort
-      )
-    ).toThrow('configuration');
-    expect(() =>
-      newSandboxHarness(
-        { ...kilo2Env, RUNTIME_KILO2_ORG_IDS: `*,${interactiveOrgId}` },
-        'cloudflare-containers',
-        webCohort
-      )
-    ).toThrow('configuration');
-  });
-  it('starts a v2 sandbox only from the v2 release', () => {
-    expect(selectStartup(kilo2Env, 'cloudflare-containers', isolatedCohort, 'kilo2')).toEqual({
-      ...scopedDownloaded,
-      descriptor: kilo2Text,
-    });
-    expect(selectStartup(kilo2Env, 'cloudflare-containers', isolatedCohort, 'kilo')).toEqual(
-      scopedDownloaded
-    );
-    expect(() =>
-      selectStartup(
-        { ...kilo2Env, RUNTIME_RELEASE_DESCRIPTOR_KILO2: undefined },
-        'cloudflare-containers',
-        isolatedCohort,
-        'kilo2'
-      )
-    ).toThrow('configuration');
-    expect(() =>
-      selectStartup(
-        { ...kilo2Env, RUNTIME_STARTUP_MODE: 'preinstalled', NATIVE_RUNTIME_IMAGE: 'all-in-one' },
-        'cloudflare-containers',
-        isolatedCohort,
-        'kilo2'
-      )
-    ).toThrow('configuration');
   });
 });
 

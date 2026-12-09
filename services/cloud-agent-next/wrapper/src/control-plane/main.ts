@@ -637,9 +637,7 @@ async function main(
     send: frame => connection.sendWakeupRequest(frame),
     report: diagnostics.onDiagnostic,
     clear: spec =>
-      liveRuntimeClient(runtimes.get(runtimeKey(spec)))?.clearWakeupInstruction?.(
-        spec.kiloSessionId
-      ),
+      liveRuntimeClient(runtimes.get(runtimeKey(spec)))?.clearWakeupInstruction(spec.kiloSessionId),
   });
   const connection = createControlPlaneConnection({
     url,
@@ -647,7 +645,6 @@ async function main(
     proxyUrl,
     allocationId,
     ...(snapshotRestoreConfirmed ? { snapshotRestoreConfirmed: true } : {}),
-    runtimeHarness: harness.kind,
     runtimeVersions: { kiloCliVersion, wrapperVersion: WRAPPER_VERSION },
     wrapperId: wrapperInstanceId,
     timers,

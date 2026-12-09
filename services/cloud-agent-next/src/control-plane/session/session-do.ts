@@ -123,6 +123,7 @@ import type { WrapperPty } from '../../terminal/types.js';
 import type { OperationResult } from '../../persistence/types.js';
 import {
   CurrentSessionMetadataSchema,
+  KILO_V1_RUNTIME_RETIRED_MESSAGE,
   parseSessionMetadata,
   serializeSessionMetadata,
   retiredRuntimeMessage,
@@ -480,6 +481,12 @@ const ROUTE_KEY = 'control_plane_route';
 const TRANSPORT_RECOVERY_KEY = 'control_plane_transport_recovery_at';
 const CLOUD_STATUS_ENTITY_ID = 'cloud-status';
 const SANDBOX_UNREACHABLE = 'sandbox_unreachable';
+/**
+ * The root history read has not decided whether Sync or Restack may create a
+ * sandbox. It is retryable: the next attempt rejoins the bounded hydration.
+ */
+const KILO_V1_ATTRIBUTION_UNAVAILABLE_MESSAGE =
+  'Session history could not be read. Retry the operation.';
 const sandboxUnreachableStatusSchema = z.object({
   cloudStatus: z.object({ type: z.literal('error'), message: z.literal(SANDBOX_UNREACHABLE) }),
 });
@@ -1454,6 +1461,13 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   private async ensureReadyForBranchOperation(): Promise<
     { ok: true } | { ok: false; message: string }
   > {
+    const { harness } = await this.kiloV1Attribution();
+    // A Kilo v1 session is read-only: Sync and Restack create nothing.
+    if (harness === 'kilo') return { ok: false, message: KILO_V1_RUNTIME_RETIRED_MESSAGE };
+    // Undecided history is not evidence of a v2 session: refuse before any
+    // Sandbox preparation instead of creating and polling one.
+    if (harness === 'unknown')
+      return { ok: false, message: KILO_V1_ATTRIBUTION_UNAVAILABLE_MESSAGE };
     const prepared = await this.prepareSandbox();
     if (prepared !== null) {
       await this.applyView(prepared, this.transportPass());
@@ -4297,7 +4311,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
             {
               activityAt: this.transcriptActivityAt,
               title: this.pendingRootRename,
-              // Kilo v1 reports its summary and cost through its own ingest client.
+              // Live Kilo v2 reports its derived summary and cost here; a historical
+              // v1 row keeps the values its own ingest client wrote.
               transcript:
                 liveSummary === undefined
                   ? undefined
@@ -5811,6 +5826,17 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (await this.failRetiredPendingMessages()) return;
     const queued = this.messages.filter(message => message.state === 'queued');
     if (queued.length === 0) return;
+    const { harness, waited } = await this.kiloV1Attribution();
+    if (harness === 'kilo') {
+      await this.failKiloV1QueuedMessages();
+      return;
+    }
+    if (harness === 'unknown') {
+      await this.scheduleTransportRecovery(pass);
+      return;
+    }
+    // A history wait must not consume the Sandbox RPC budget.
+    if (waited) pass.deadlineAt = Date.now() + this.sessionTimers().sandboxRpcDeadlineMs;
     const peer = this.sandboxPeer();
     if (peer === null) {
       await this.scheduleTransportRecovery(pass);
@@ -5949,9 +5975,81 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     return true;
   }
 
+  /**
+   * The session's harness, from evidence this DO already holds. `undefined`
+   * means the local rows cannot decide: an older Kilo v1 session can keep its
+   * whole transcript in session-ingest and carry no harness record.
+   */
+  private readLocalRuntimeHarness(kiloSessionId: string): 'kilo' | 'kilo2' | undefined {
+    const recorded = this.runtimeHarnessRecorder.recordedHarness();
+    if (recorded !== undefined) return recorded;
+    if (readConversationSource({ queries: this.eventQueries, kiloSessionId }) !== undefined)
+      return 'kilo2';
+    if (this.eventQueries.hasKiloV1RootMessage(this.sessionId, kiloSessionId)) return 'kilo';
+    // A completed root hydration is authoritative: a session created here has
+    // no ingest history, and an ingested one would have imported its rows.
+    return readHistoryHydration(this.ctx.storage)?.phase === 'complete' ? 'kilo2' : undefined;
+  }
+
+  /**
+   * The one durable attribution decision for prepare, delivery and branch
+   * operations. Only when no local row decides does it wait for the bounded
+   * root hydration and decide again. An ingest failure or timeout stays
+   * `unknown`, which never permits runtime work.
+   */
+  private async kiloV1Attribution(): Promise<{
+    harness: 'kilo' | 'kilo2' | 'unknown';
+    /** The decision waited for the bounded root history read. */
+    waited: boolean;
+  }> {
+    const kiloSessionId = this.registration?.spec.kiloSessionId;
+    if (kiloSessionId === undefined) return { harness: 'unknown', waited: false };
+    const local = this.readLocalRuntimeHarness(kiloSessionId);
+    if (local !== undefined) return { harness: local, waited: false };
+    try {
+      await this.ensureClientHistory(kiloSessionId);
+    } catch (error) {
+      logger
+        .withFields({ sessionId: this.sessionId, error: errorMessage(error) })
+        .warn('Session history attribution failed; runtime work waits for the next attempt');
+      return { harness: 'unknown', waited: true };
+    }
+    return { harness: this.readLocalRuntimeHarness(kiloSessionId) ?? 'unknown', waited: true };
+  }
+
+  /**
+   * A Kilo v1 session is read-only from this deployment on, also while its old
+   * allocation is still live. New queued work fails with the retired-runtime
+   * sentence; accepted work keeps its reconnect and outcome paths.
+   */
+  private async failKiloV1QueuedMessages(): Promise<void> {
+    const queued = this.messages.filter(message => message.state === 'queued');
+    if (queued.length > 0) {
+      await this.settleMessages(
+        queued.map(message => message.messageId),
+        'failed',
+        KILO_V1_RUNTIME_RETIRED_MESSAGE
+      );
+    }
+    this.finishWorktreePreparation();
+  }
+
   private async prepareSandbox(pass = this.transportPass()): Promise<ControlPlaneRouteView | null> {
     if (await this.isBotStopped()) return null;
     if (await this.failRetiredPendingMessages()) return null;
+    const { harness, waited } = await this.kiloV1Attribution();
+    if (harness === 'kilo') {
+      await this.failKiloV1QueuedMessages();
+      return null;
+    }
+    // Undecided history may still be Kilo v1: retry through the bounded
+    // recovery window instead of starting a runtime that could hide it.
+    if (harness === 'unknown') {
+      await this.scheduleTransportRecovery(pass);
+      return null;
+    }
+    // A history wait must not consume the Sandbox RPC budget.
+    if (waited) pass.deadlineAt = Date.now() + this.sessionTimers().sandboxRpcDeadlineMs;
     const peer = this.sandboxPeer();
     const registration = this.registration;
     if (registration === null) return null;

@@ -2,9 +2,9 @@ import { afterAll, beforeAll, describe, expect, it, setSystemTime } from 'bun:te
 import { createServer } from 'node:http';
 import { createConnection } from 'node:net';
 import type { Duplex } from 'node:stream';
-import type { WrapperPty, WrapperPtySize } from '../kilo-api.js';
+import type { WrapperKiloClient, WrapperPty, WrapperPtySize } from '../kilo-api.js';
 import type { Harness } from './harness.js';
-import { createKiloHarness } from './kilo-harness.js';
+import { createTestHarness } from './test-harness.js';
 import type { KiloRuntime, KiloRuntimes } from './kilo-runtime.js';
 import { createControlPlaneTerminals } from './terminals.js';
 import { forgetAttachedRoot, rootForSession } from '../control/session-directories.js';
@@ -27,14 +27,9 @@ async function waitFor(assertion: () => boolean): Promise<void> {
 }
 
 function fakeClient(serverUrl: string): Harness {
-  const harness = createKiloHarness({
-    server: { url: serverUrl, authorization: KILO_AUTHORIZATION },
-    directory: session.directory,
-  });
-  return {
-    ...harness,
+  return createTestHarness({
+    client: {} as WrapperKiloClient,
     terminals: {
-      ...harness.terminals,
       createPty: async (input: { cwd: string }): Promise<WrapperPty> => ({
         id: ptyId,
         title: 'Terminal',
@@ -58,8 +53,23 @@ function fakeClient(serverUrl: string): Harness {
         pid: 73,
       }),
       deletePty: async () => true,
+      connectPty: async (id, directory) => {
+        const url = new URL(`/pty/${encodeURIComponent(id)}/connect`, serverUrl);
+        url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+        url.search = '';
+        url.hash = '';
+        url.searchParams.set('directory', directory);
+        const Socket = WebSocket as typeof WebSocket & {
+          new (url: string, options: { headers: Record<string, string> }): WebSocket;
+        };
+        return {
+          socket: new Socket(url.toString(), {
+            headers: { Authorization: KILO_AUTHORIZATION },
+          }),
+        };
+      },
     },
-  };
+  });
 }
 
 function fakeRuntime(client: Harness): KiloRuntime {

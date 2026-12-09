@@ -48,7 +48,7 @@ fi
       return ensureRuntimeBase(store, root, account);
     };
     const initial = await publish();
-    for (const changed of ['wrapper.ts', 'kilo-cli-version.ts', 'worker.ts']) {
+    for (const changed of ['wrapper.ts', 'runtime-cli-artifact.ts', 'worker.ts']) {
       await fs.writeFile(path.join(root, changed), 'changed');
       expect(await publish()).toEqual(initial);
     }

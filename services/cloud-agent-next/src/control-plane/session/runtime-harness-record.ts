@@ -90,5 +90,11 @@ export function createRuntimeHarnessRecorder(input: {
     return inFlight;
   }
 
-  return { record, repair, nextDueAt: () => current()?.dueAt ?? null };
+  return {
+    record,
+    repair,
+    /** The harness a delivery already recorded, pending or acknowledged. */
+    recordedHarness: () => current()?.update.runtimeHarness,
+    nextDueAt: () => current()?.dueAt ?? null,
+  };
 }

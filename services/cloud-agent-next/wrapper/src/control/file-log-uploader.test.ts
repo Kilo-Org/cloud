@@ -91,7 +91,17 @@ describe('control-plane file log archive', () => {
             body = Buffer.from(await request.arrayBuffer());
             return new Response(null, { status: 204 });
           }
-          if (url.pathname.endsWith('/prompt_async')) {
+          if (url.pathname === '/api/model') {
+            return Response.json({ data: [{ providerID: 'kilo', id: 'test/model' }] });
+          }
+          if (
+            url.pathname.endsWith('/agent') ||
+            url.pathname.endsWith('/model') ||
+            url.pathname.includes('/instructions/entries/')
+          ) {
+            return new Response(null, { status: 204 });
+          }
+          if (url.pathname.endsWith('/prompt')) {
             await writeFile(
               path.join(files.nativeLogDir, 'opencode.log'),
               `${'older native log\n'.repeat(80_000)}Authorization: Bearer synthetic-session-secret\nsession=ses_test native hold released\n`

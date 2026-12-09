@@ -1,6 +1,5 @@
 import { readCloudAgentNextSecret } from '../secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import type { RuntimeHarness } from '../shared/control-plane-runtime-contract.js';
 import type { Env } from '../types.js';
 import { ProviderCreationError, type ProviderStartupCommand } from './provider.js';
 import { loadRuntimeRelease, RuntimeReleaseStorageError } from './runtime-release-loader.js';
@@ -42,8 +41,6 @@ export async function downloadedStartup(input: {
   mainProcess?: 'environment-builder';
   /** The owning coordinator receives builder startup failures. */
   reportUrl?: string;
-  /** The sandbox's stored harness. A release for another harness is a configuration error. */
-  harness?: RuntimeHarness;
 }): Promise<ProviderStartupCommand> {
   const faultUntil = storageFaultUntil(input.env);
   if (faultUntil !== null && Date.now() < faultUntil) {
@@ -53,7 +50,9 @@ export async function downloadedStartup(input: {
     );
   }
   const release = await loadRuntimeRelease(input.descriptor, input.env.RUNTIME_RELEASE_BUCKET);
-  if (runtimeReleaseHarness(release) !== (input.harness ?? 'kilo'))
+  // Cloud Agent starts only the published Kilo v2 release. A stale v1 descriptor
+  // must fail here, before provider creation, not launch the retired runtime.
+  if (runtimeReleaseHarness(release) !== 'kilo2')
     throw new ProviderCreationError('invalid_configuration');
   const secret = await readCloudAgentNextSecret(input.env, 'NEXTAUTH_SECRET', input.ctx).catch(
     () => null

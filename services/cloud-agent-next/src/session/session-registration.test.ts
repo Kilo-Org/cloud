@@ -5,6 +5,7 @@ import type {
 } from '@kilocode/session-ingest-contracts';
 
 import type { Env } from '../types.js';
+import { KILO_V1_RUNTIME_RETIRED_MESSAGE } from '../persistence/session-metadata.js';
 import { createIngestOwnershipRow, ingestRejectionError } from './session-registration.js';
 
 const cloneParams: CreateSessionForCloudAgentParams = {
@@ -37,7 +38,7 @@ const ready = {
 };
 
 describe('ingestRejectionError', () => {
-  it.each(['source_digest_changed', 'clone_setup_failed'] as const)(
+  it.each(['source_digest_changed', 'clone_setup_failed', 'source_history_unavailable'] as const)(
     'reports %s as a retryable conflict',
     code => {
       const error = ingestRejectionError(code);
@@ -45,6 +46,12 @@ describe('ingestRejectionError', () => {
       expect(error.message).toBe(code);
     }
   );
+
+  it('reports a retired Kilo v1 source as a non-retryable precondition', () => {
+    const error = ingestRejectionError('source_runtime_retired');
+    expect(error.code).toBe('PRECONDITION_FAILED');
+    expect(error.message).toBe(KILO_V1_RUNTIME_RETIRED_MESSAGE);
+  });
 
   it.each([
     'source_access_denied',

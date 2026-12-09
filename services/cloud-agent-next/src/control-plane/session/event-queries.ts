@@ -331,6 +331,33 @@ export function createSessionEventQueries(
     findByEntityId(entityId: string): StoredEvent | null {
       return db.select(columns).from(events).where(eq(events.entity_id, entityId)).get() ?? null;
     },
+    /**
+     * Whether the root native session already has Kilo v1 transcript rows. The
+     * v1 reader is the only reader that shows them, and a v2 runtime cannot
+     * import them.
+     */
+    hasKiloV1RootMessage(sessionId: string, kiloSessionId: string): boolean {
+      return (
+        db
+          .select({ id: events.id })
+          .from(events)
+          .where(
+            and(
+              eq(events.session_id, sessionId),
+              isKilocodeRow,
+              gte(events.entity_id, 'message/'),
+              lt(events.entity_id, 'message0'),
+              eq(sql<string>`json_extract(${events.payload}, '$.event')`, 'message.updated'),
+              eq(
+                sql<string>`json_extract(${events.payload}, '$.properties.info.sessionID')`,
+                kiloSessionId
+              )
+            )
+          )
+          .limit(1)
+          .get() !== undefined
+      );
+    },
     findByEntityPrefix(prefix: string): StoredEvent[] {
       const upper = prefixUpperBound(prefix);
       return db

@@ -183,8 +183,9 @@ function logicalProviderPath(pathname: string, organizationId: string | undefine
     pathname.startsWith(`${value}/`)
   );
   if (!prefix) return null;
-  // Kilo v1 appends /api/organizations/<org> to its configured provider base.
-  // Normalize that catalog alias before applying the same session-org allowlist.
+  // A live Kilo v1 allocation created before the v2 switch appends
+  // /api/organizations/<org> to its configured provider base. Normalize that
+  // catalog alias before applying the same session-org allowlist.
   const path = pathname.slice(prefix.length).replace(/^\/api\/organizations\//, '/organizations/');
   if (path.startsWith('/v1/') && prefix !== '/api/gateway') return null;
   return isAllowedProviderRoute('GET', path, organizationId) ||

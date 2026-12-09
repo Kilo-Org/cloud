@@ -26,6 +26,7 @@ import type {
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import type { z } from 'zod';
 import { CLOUD_AGENT_PROMPT_MAX_LENGTH } from '@kilocode/cloud-agent-sdk/limits';
+import { KILO_V1_RUNTIME_RETIRED_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import type {
   personalPrepareSessionNextSchema,
   SandboxStatusSnapshot,
@@ -2619,6 +2620,18 @@ describe('cloudAgentNextRouter Worker error codes', () => {
     expect(thrown).toMatchObject({ code: 'FORBIDDEN', message: 'Runtime authorization denied' });
     expect(getHTTPStatusCodeFromError(thrown as TRPCError)).toBe(403);
     expect(mockSendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('forwards the retired Kilo v1 fork refusal from the Worker', async () => {
+    const error = workerError('PRECONDITION_FAILED', 412, KILO_V1_RUNTIME_RETIRED_MESSAGE);
+    const thrown = await callWithWorkerError('prepareSession', error).catch((e: unknown) => e);
+
+    expect(thrown).toMatchObject({
+      code: 'PRECONDITION_FAILED',
+      message: KILO_V1_RUNTIME_RETIRED_MESSAGE,
+    });
+    expect(getHTTPStatusCodeFromError(thrown as TRPCError)).toBe(412);
+    expect(mockPrepareSession).toHaveBeenCalledTimes(1);
   });
 
   it('preserves the prepared message-result 503 without retrying initiation', async () => {

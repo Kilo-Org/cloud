@@ -105,19 +105,22 @@ describe('process liveness from /proc/<pid>/stat', () => {
 });
 
 describe('containerProcessEnvironment', () => {
-  it('reads KILO_RUNTIME_HARNESS from the exact requested process', async () => {
+  it('reads the wrapper environment from the exact requested process', async () => {
     const calls: string[][] = [];
     const execute: DockerCommandExecutor = async args => {
       calls.push(args);
       return {
         stdout: JSON.stringify({
-          environment: { KILO_RUNTIME_HARNESS: 'kilo2', KILO_SERVER_PASSWORD: 'secret' },
+          environment: {
+            KILO_RUNTIME_CLI_PATH: '/opt/kilo-cloud/cli/hash/package/bin/kilo2',
+            KILO_SERVER_PASSWORD: 'secret',
+          },
         }),
       };
     };
 
     await expect(containerProcessEnvironment('container-1', 4242, execute)).resolves.toEqual({
-      KILO_RUNTIME_HARNESS: 'kilo2',
+      KILO_RUNTIME_CLI_PATH: '/opt/kilo-cloud/cli/hash/package/bin/kilo2',
       KILO_SERVER_PASSWORD: 'secret',
     });
     expect(calls).toEqual([['exec', 'container-1', 'bun', '-e', expect.any(String), '4242']]);

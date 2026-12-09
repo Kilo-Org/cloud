@@ -290,6 +290,20 @@ function launchIdentity(provider: FakeProvider): { credential: string; allocatio
   return { credential, allocationId };
 }
 
+/** Answers the attach snapshot capture so the next expected frame can be read. */
+function answerSnapshot(wrapper: FakeWrapper, frame: { requestId: string }): void {
+  wrapper.send({
+    type: 'worktree.result',
+    requestId: frame.requestId,
+    ok: false,
+    error: {
+      code: 'snapshot_unavailable',
+      message: 'Fixture has no workspace snapshot',
+      retryable: false,
+    },
+  });
+}
+
 afterEach(async () => {
   vi.restoreAllMocks();
   await reset();
@@ -325,7 +339,12 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     await waitFor(async () =>
       expect((await sandbox.status({ sessionId: creatorId })).view.state).toBe('ready')
     );
-    expect((await wrapper.next())?.type).toBe('session.prompt');
+    let delivered = await wrapper.next();
+    while (delivered?.type === 'worktree.snapshot') {
+      answerSnapshot(wrapper, delivered);
+      delivered = await wrapper.next();
+    }
+    expect(delivered?.type).toBe('session.prompt');
     return {
       creator,
       creatorId,
@@ -346,16 +365,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     const sibling = await create(siblingId);
     let second = await wrapper.next();
     if (second?.type === 'worktree.snapshot') {
-      wrapper.send({
-        type: 'worktree.result',
-        requestId: second.requestId,
-        ok: false,
-        error: {
-          code: 'snapshot_unavailable',
-          message: 'Fixture has no workspace snapshot',
-          retryable: false,
-        },
-      });
+      answerSnapshot(wrapper, second);
       second = await wrapper.next();
     }
     if (second?.type !== 'session.prepare' || !second.credentials.proxy)

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import { CONTROL_PLANE_TIMERS } from '../../../src/shared/control-plane-timers.js';
 import type { ActivitySnapshotMessage } from './harness-activity.js';
+import { fixtureActivity } from './fixture-activity.js';
 import {
   createSessionSupervisor,
   type ExecutionFailure,
@@ -44,6 +45,13 @@ function fixture() {
   });
   function event(type: string, properties: Record<string, unknown>, runtime = 'runtime-1') {
     supervisor.observe({ type, properties, nativeRuntimeId: runtime, directory: '/workspace' });
+    const activity = fixtureActivity(type, properties);
+    if (activity)
+      supervisor.observeActivity({
+        activity,
+        nativeRuntimeId: runtime,
+        directory: '/workspace',
+      });
   }
   function open(id = 'root', parentID?: string) {
     event('session.created', { info: { id, parentID, directory: '/workspace' } });

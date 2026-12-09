@@ -367,6 +367,7 @@ async function createSharedScope(
   await wrapper.hello({ wrapperId: 'wr_1', allocationId });
 
   const members: Member[] = [];
+  const delivered = new Set<string>();
   for (let index = 0; index < memberIds.length; index += 1) {
     const sessionId = memberIds[index]!;
     const kiloId = index === 0 ? creatorKiloId : kiloSessionId();
@@ -381,28 +382,52 @@ async function createSharedScope(
             seal: auths[index]!.seal,
             worktreeId,
           });
+    // A ready sibling's delivery and the attach snapshot capture are background
+    // frames that can land before this member's prepare.
     let frame = await wrapper.next();
-    if (frame?.type === 'worktree.snapshot') {
-      wrapper.send({
-        type: 'worktree.result',
-        requestId: frame.requestId,
-        ok: false,
-        error: { code: 'snapshot_unavailable', message: 'fixture', retryable: false },
-      });
+    for (;;) {
+      if (frame?.type === 'worktree.snapshot') {
+        wrapper.send({
+          type: 'worktree.result',
+          requestId: frame.requestId,
+          ok: false,
+          error: { code: 'snapshot_unavailable', message: 'fixture', retryable: false },
+        });
+      } else if (frame?.type === 'session.prompt') {
+        delivered.add(frame.sessionId);
+      } else break;
       frame = await wrapper.next();
     }
     if (frame?.type !== 'session.prepare') throw new Error(`expected prepare, got ${frame?.type}`);
-    const handle = frame.credentials?.proxy?.handle ?? '';
+    const prepared = frame;
+    const handle = prepared.credentials?.proxy?.handle ?? '';
+    const directory = prepared.spec.directory;
+    const runtimeIsolation = prepared.spec.runtimeIsolation;
     wrapper.send({ type: 'session.ready', sessionId });
     await waitFor(async () =>
       expect((await sandbox.status({ sessionId })).view.state).toBe('ready')
     );
-    await wrapper.next();
+    // Consume this member's delivery so the shared wrapper is quiet before the next.
+    if (!delivered.has(sessionId)) {
+      for (;;) {
+        frame = await wrapper.next();
+        if (frame?.type === 'worktree.snapshot') {
+          wrapper.send({
+            type: 'worktree.result',
+            requestId: frame.requestId,
+            ok: false,
+            error: { code: 'snapshot_unavailable', message: 'fixture', retryable: false },
+          });
+          continue;
+        }
+        break;
+      }
+    }
     members.push({
       sessionId,
       kiloId,
-      directory: frame.spec.directory,
-      runtimeIsolation: frame.spec.runtimeIsolation,
+      directory,
+      runtimeIsolation,
       stub,
       handle,
       token: auths[index]!.token,

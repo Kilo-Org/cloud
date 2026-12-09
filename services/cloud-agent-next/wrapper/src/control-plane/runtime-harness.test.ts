@@ -14,7 +14,7 @@ import {
 } from './runtime-harness.js';
 import { readKilo2Sse } from './kilo2-event-feed.js';
 
-describe('runtime harness selection', () => {
+describe('kilo v2 runtime', () => {
   it.each(webSearchProviderSchema.options)('sets the selected provider %s in v2', provider => {
     const env = { [CLOUD_WEB_SEARCH_PROVIDER_ENV]: provider, KILO_CONFIG_CONTENT: '{}' };
     const result = kilo2RuntimeEnvironment(env);
@@ -116,7 +116,7 @@ describe('runtime harness selection', () => {
     expect(env).toEqual(original);
   });
 
-  it('uses the v2 background subagent default without changing the v1 environment', () => {
+  it('uses the v2 background subagent default without changing the input environment', () => {
     const env = { KILO_EXPERIMENTAL_BACKGROUND_SUBAGENTS: 'false', KILO_CONFIG_CONTENT: '{}' };
     expect(kilo2RuntimeEnvironment(env).KILO_EXPERIMENTAL_BACKGROUND_SUBAGENTS).toBeUndefined();
     expect(env.KILO_EXPERIMENTAL_BACKGROUND_SUBAGENTS).toBe('false');
@@ -147,12 +147,9 @@ describe('runtime harness selection', () => {
     expect(JSON.parse(env.KILO_CONFIG_CONTENT).skills).toEqual(skills);
   });
 
-  it('exposes drain only through the v2 harness', () => {
+  it('exposes native drain', () => {
     const options = { server: { url: 'http://127.0.0.1:1' }, directory: '/workspace' };
-    expect(runtimeHarness({}).create(options).drainSession).toBeUndefined();
-    expect(
-      runtimeHarness({ KILO_RUNTIME_HARNESS: 'kilo2' }).create(options).drainSession
-    ).toBeFunction();
+    expect(runtimeHarness({}).create(options).drainSession).toBeFunction();
   });
   it('exposes legacy rule files to V2 once without replacing repository instruction configuration', () => {
     const original = {
@@ -178,16 +175,16 @@ describe('runtime harness selection', () => {
     expect(JSON.parse(kilo2RuntimeEnvironment(env).KILO_CONFIG_CONTENT).instructions).toEqual([
       '/shared/.kilocode/rules/*.md',
     ]);
-    // V1 keeps its implicit rule discovery, with no second configured copy.
     expect(env.KILO_CONFIG_CONTENT).toBe('{}');
   });
-  it('selects v1 by default and rejects unknown harnesses and untrusted binary paths', () => {
-    expect(runtimeHarness({}).kind).toBe('kilo');
-    expect(runtimeHarness({ KILO_RUNTIME_HARNESS: 'kilo2' }).cli).toBe('kilo2');
-    expect(() => runtimeHarness({ KILO_RUNTIME_HARNESS: 'unknown' })).toThrow();
-    expect(() =>
-      runtimeHarness({ KILO_RUNTIME_HARNESS: 'kilo2', KILO_RUNTIME_CLI_PATH: '/tmp/untrusted' })
-    ).toThrow();
+  it('always selects the v2 harness and rejects untrusted CLI paths', () => {
+    expect(runtimeHarness({}).kind).toBe('kilo2');
+    expect(runtimeHarness({}).cli).toBe('kilo2');
+    expect(
+      runtimeHarness({ KILO_RUNTIME_CLI_PATH: '/opt/kilo-cloud/cli/hash/gen/package/bin/kilo2' })
+        .cli
+    ).toBe('/opt/kilo-cloud/cli/hash/gen/package/bin/kilo2');
+    expect(() => runtimeHarness({ KILO_RUNTIME_CLI_PATH: '/tmp/untrusted' })).toThrow();
   });
 
   it('retains generated Cloud permissions and selects the local gateway for v2', () => {

@@ -217,29 +217,25 @@ Use `E2E_FUNDED=1` for newly created driver users; compute requires at least $5 
   Sending a message to a harness session from the UI fails with
   "Session not found".
 
-### Selecting Kilo v2 for local tests
+### Local Kilo v2 runtime
 
-The default development runtime runs **v1**. Select a local test organization
-for v2 before starting the stack. The driver user must have membership in that organization.
-Use the current `PINNED_CLIS.kilo2.version` in
-`services/cloud-agent-next/scripts/runtime-cli-artifact.ts`, not the moving
-`kilo-v2` npm tag. Run these commands from the repository root:
+Cloud Agent runs **Kilo v2** only; the local stack downloads the same pinned runtime. The driver
+user must have membership in the organization used for local test data. Use the current
+`PINNED_CLIS.kilo2.version` in `services/cloud-agent-next/scripts/runtime-cli-artifact.ts`, not the
+moving `kilo-v2` npm tag. Run these commands from the repository root:
 
 ```bash
 export E2E_ORG_ID=<organization-uuid>
 export E2E_USER_EMAIL=<funded-member-email>
-node services/cloud-agent-next/scripts/prepare-kilo2-local.mjs "$E2E_ORG_ID"
 pnpm dev:start --no-attach agents fake-llm
 pnpm dev:status --json
 ```
 
-The preparation script generates ignored `wrangler.kilo2-local.json` in the
-service directory. The dev launcher selects it and publishes the pinned runtime
-artifacts to local R2. New sandboxes download those artifacts; production configuration is unchanged.
-The script accepts an organization UUID, not a CLI version or dist-tag. If the stack
-is already running, restart `cloud-agent-next` instead of starting another stack.
-Wait for `Container image(s) ready` in `dev/logs/cloud-agent-next.log` before
-creating a **fresh** test session; service status `up` alone is insufficient.
+The dev launcher publishes the pinned runtime artifacts to local R2 and selects their descriptor.
+New sandboxes download those artifacts; production configuration is unchanged. If the stack is
+already running, restart `cloud-agent-next` instead of starting another stack. Wait for
+`Container image(s) ready` in `dev/logs/cloud-agent-next.log` before creating a **fresh** test
+session; service status `up` alone is insufficient.
 
 Drain scenarios additionally require `E2E_KILO2_DRAIN=1`. This flag declares the
 test capability; it does **not** select or verify the runtime. Use the actual ports
@@ -257,12 +253,8 @@ Native full-tree drain requires the RPC supplied by `0.0.0-v2-85`; the older
 eight-second hold, then completion after release. Keep inference routed through
 the gateway to fake-LLM, and retain the usage-meter/SKU/credit prerequisites above.
 
-For a v1 comparison, temporarily move the generated `wrangler.kilo2-local.json`
-aside, restart the Worker, unset `E2E_ORG_ID`, and create fresh sessions. Restore the file afterwards.
-Do not change branches or the production Wrangler configuration.
-
 Full recipes: `services/cloud-agent-next/test/e2e/README.md` and
-`services/cloud-agent-next/kilo2-runtime/README.md`. Recorded v1/v2 results:
+`services/cloud-agent-next/kilo2-runtime/README.md`. Recorded v2 results:
 `services/cloud-agent-next/docs/drain-manual-verification.md`.
 
 ## Memory

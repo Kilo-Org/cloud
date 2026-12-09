@@ -17,9 +17,7 @@ const suite = binary ? describe : describe.skip;
 
 suite('real Kilo v2 workspace MCP recovery', () => {
   it('restores child-session tools for a sibling after a failed refresh of an unchanged proxy handle', async () => {
-    if (!binary || process.env.KILO_RUNTIME_HARNESS !== 'kilo2') {
-      throw new Error('Run with KILO2_BINARY and KILO_RUNTIME_HARNESS=kilo2');
-    }
+    if (!binary) throw new Error('KILO2_BINARY is required');
     const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'kilo2-mcp-')));
     const directory = path.join(root, 'workspace');
     const requests: string[] = [];
@@ -177,7 +175,6 @@ suite('real Kilo v2 workspace MCP recovery', () => {
         directory,
         env,
         signal,
-        restoreFiles: false,
         onRestore() {},
       });
       await runtime.installCredentials(
@@ -196,7 +193,6 @@ suite('real Kilo v2 workspace MCP recovery', () => {
         directory,
         env: runtime.env,
         signal,
-        restoreFiles: false,
         onRestore() {},
       });
       await sibling.submit({

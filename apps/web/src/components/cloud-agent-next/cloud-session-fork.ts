@@ -10,6 +10,7 @@
  */
 
 import type { SessionConfig } from '@kilocode/cloud-agent-sdk';
+import { KILO_V1_RUNTIME_RETIRED_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 
 import { agentVariantSchema } from '@/routers/cloud-agent-next-schemas';
 
@@ -308,6 +309,18 @@ export function cloudForkRejectionMessage(reason: CloudForkRejectionReason): str
     case 'organization-mismatch':
       return 'You can only fork this session inside its own organization.';
   }
+}
+
+/**
+ * The toast copy for a fork whose public create failed. A retired Kilo v1
+ * source carries the shared retirement explanation; unknown failures keep the
+ * generic retry answer.
+ */
+export function cloudForkFailureMessage(error: { code?: string; message?: string }): string {
+  if (error.message === KILO_V1_RUNTIME_RETIRED_MESSAGE) return error.message;
+  if (error.code === 'NOT_FOUND') return 'This session no longer exists, so it cannot be forked.';
+  if (error.code === 'FORBIDDEN') return 'You do not have access to fork this session.';
+  return 'Failed to fork the session into a new Cloud Agent session. Please try again.';
 }
 
 /** The pieces of a `getWithRuntimeState` result this flow reads. */

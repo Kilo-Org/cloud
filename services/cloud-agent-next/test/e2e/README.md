@@ -73,20 +73,18 @@ session for inspection.
 
 ## Kilo v2 drain checks
 
-Drain completion applies only to Kilo v2 (`0.0.0-v2-85` or newer), not the default v1 runtime.
-Select a local test organization before starting the stack. The driver user must have membership
-in that organization. Startup downloads the verified pin from `PINNED_CLIS.kilo2`.
-Opt into its drain scenarios with `E2E_KILO2_DRAIN=1`:
+Drain completion applies to the Kilo v2 runtime (`0.0.0-v2-85` or newer) that every local stack
+downloads from `PINNED_CLIS.kilo2`. The driver user must have membership in the local test
+organization. Opt into the drain scenarios with `E2E_KILO2_DRAIN=1`:
 
 ```sh
 export E2E_ORG_ID=<organization-uuid>
 export E2E_USER_EMAIL=<funded-member-email>
-node services/cloud-agent-next/scripts/prepare-kilo2-local.mjs "$E2E_ORG_ID"
 E2E_KILO2_DRAIN=1 pnpm exec tsx services/cloud-agent-next/test/e2e/run.ts drain-background-child _
 ```
 
 Set `WORKER_URL` and `FAKE_LLM_URL` to the ports reported by `pnpm dev:status --json`.
-Without this opt-in, v2-only drain scenarios report unsupported rather than changing v1 expectations.
+Without this opt-in, drain scenarios report unsupported.
 
 For focused manual acceptance, run these one at a time (reuse the port overrides
 above and set `E2E_FUNDED=1`):
@@ -320,9 +318,9 @@ The driver discovers local ports and refuses a database outside this stack.
 It needs migrated PostgreSQL, sandbox billing SKUs, the usage meter, and
 `AGENT_ENV_VARS_PRIVATE_KEY` in `services/cloud-agent-next/.dev.vars` before Worker
 startup. The driver uses that same key, not an exported driver-only value.
-The organization must be in the Worker's `RUNTIME_KILO2_ORG_IDS` list. The
-local user must already belong to it. The driver uses browser-origin creation
-to select Kilo v2 and checks the running harness before reporting success.
+The local user must already belong to the test organization. New sessions
+select Kilo v2 automatically, and the driver checks the running harness before
+reporting success.
 It creates a synthetic saved profile and tests variables, encrypted secrets, ordered setup,
 instructions, custom agents, custom and marketplace skills, skill companion
 files, local and remote MCP credentials, disabled entries, slash-command catalog
@@ -1248,9 +1246,9 @@ reusable catalog of planned and existing scenarios, see
 | `drain-linked-child` | Control-plane `unified` start: a foreground `task` whose child parks on a gate. The completion callback must not arrive during an 8s hold, then must arrive after release. This checks the task lifecycle; the foreground tool already blocks the parent reply. The callback sink is registered through `updateSession` because `start` does not accept `callbackTarget`. Runs in the default matrix selected by `matrix.ts`. |
 | `drain-background-child` | Control-plane background `task`. Requires the parent completion text while the child gate remains held, then checks that no completion callback arrives during an 8s hold. This tests drain after the parent replies. Runs in the default matrix. |
 | `drain-scheduled-cron` | Control-plane `cron_create` with a 20s delay. The scheduling callback must complete well before the resume text, and the resume must still appear. Disabled in the default matrix because the control-plane permission map denies `cron_create`; `--only` still runs it. |
-| `drain-scheduled-wakeup` | The scheduling callback completes before the wakeup turn. Use a registered workspace with an eligible Kilo v2 organization and set `E2E_WAKEUP_PROFILE_ID` to its shared profile. For local short wakeups, run `node scripts/prepare-kilo2-local.mjs <organization-uuid> --wakeups` from the service directory before starting the Worker. |
+| `drain-scheduled-wakeup` | The scheduling callback completes before the wakeup turn. Use a registered workspace with an eligible Kilo v2 organization and set `E2E_WAKEUP_PROFILE_ID` to its shared profile. For local short wakeups, set `LOCAL_CLOUD_WAKEUPS=1` and `CLOUD_WAKEUP_ORG_IDS` to the local organization UUID in the dev Worker configuration before starting it. |
 
-The `--wakeups` option sets `CLOUD_WAKEUP_ORG_IDS` to the supplied local organization UUID in the generated dev config. Use that config to start or restart the local Cloud Agent Worker. Without this opt-in, wakeups are off.
+Wakeups stay off without that opt-in.
 
 The three callback scenarios are shared definitions. Their `callbacks` capability
 is provided by the profile: a host HTTP sink under local Docker, and the e2e

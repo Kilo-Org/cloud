@@ -83,15 +83,14 @@ describe('retained exact-SHA handoff', () => {
     ).rejects.toThrow('stored-byte');
   });
 });
-describe('Kilo v2 release in the handoff', () => {
-  const kilo2Org = '9d278969-5453-4ae3-a51f-a8d2274a7b56';
-  async function withKilo2() {
-    const f = await fixture();
-    const kilo2 = await fixtureRuntime('B', 'B', { cliExecutable: 'package/bin/kilo2' });
-    const published = await publishRuntimeRelease(f.store, kilo2);
-    return { ...f, kilo2, kilo2Published: published };
-  }
-  const prepare = (f: Awaited<ReturnType<typeof fixture>>, kilo2?: { orgIds: string[] }) =>
+describe('Kilo v2 handoff', () => {
+  const prepare = (
+    f: Awaited<ReturnType<typeof fixture>>,
+    startup: { mode: 'downloaded'; image: 'runtime-free'; kilo2?: { orgIds: '*' } } = {
+      mode: 'downloaded',
+      image: 'runtime-free',
+    }
+  ) =>
     prepareRuntimeDeployment({
       config: {
         r2_buckets: [{ binding: 'RUNTIME_RELEASE_BUCKET', bucket_name: 'runtime-test' }],
@@ -104,7 +103,7 @@ describe('Kilo v2 release in the handoff', () => {
           },
         ],
       },
-      startup: { mode: 'downloaded', image: 'runtime-free', ...(kilo2 ? { kilo2 } : {}) },
+      startup,
       environment: 'production',
       sourceSha: f.sourceSha,
       bucket: 'runtime-test',
@@ -114,55 +113,77 @@ describe('Kilo v2 release in the handoff', () => {
       verifyBase: () => {},
     });
 
-  it('records the v2 release and renders it only for a v2 catalog target', async () => {
-    const f = await withKilo2();
-    const handoff = await publishRuntimeHandoff({
-      ...f,
-      descriptor: f.packaged.descriptor,
-      kilo2Descriptor: f.kilo2.descriptor,
-    });
-    expect(handoff.kilo2DescriptorSha256).toBe(f.kilo2Published.descriptor.sha256);
-    const loaded = await loadRuntimeHandoff(f.store, f.sourceSha, f.base.inputId);
-    expect(loaded.kilo2Descriptor).toEqual(f.kilo2.descriptor);
-    const rendered = await prepare(f, { orgIds: [kilo2Org] });
-    expect(rendered?.vars).toMatchObject({
-      RUNTIME_RELEASE_DESCRIPTOR: f.published.descriptor.sha256,
-      RUNTIME_RELEASE_DESCRIPTOR_KILO2: f.kilo2Published.descriptor.sha256,
-      RUNTIME_KILO2_ORG_IDS: kilo2Org,
-    });
-    expect((await prepare(f))?.vars).not.toHaveProperty('RUNTIME_RELEASE_DESCRIPTOR_KILO2');
-  });
-  it('rejects a v2 target when the handoff has no v2 release', async () => {
+  it('publishes and renders the v2 release', async () => {
     const f = await fixture();
-    await publishRuntimeHandoff({ ...f, descriptor: f.packaged.descriptor });
-    await expect(prepare(f, { orgIds: [kilo2Org] })).rejects.toThrow('Kilo v2 runtime handoff');
+    const handoff = await publishRuntimeHandoff({ ...f, descriptor: f.packaged.descriptor });
+    expect(handoff.kilo2DescriptorSha256).toBeUndefined();
+    const loaded = await loadRuntimeHandoff(f.store, f.sourceSha, f.base.inputId);
+    expect(loaded.descriptor).toEqual(f.packaged.descriptor);
+    expect((await prepare(f))?.vars).toMatchObject({
+      RUNTIME_RELEASE_DESCRIPTOR: f.published.descriptor.sha256,
+    });
   });
-  it('rejects swapped or corrupt harness releases before writing the handoff', async () => {
-    const f = await withKilo2();
-    await expect(
-      publishRuntimeHandoff({
-        ...f,
-        descriptor: f.packaged.descriptor,
-        kilo2Descriptor: f.packaged.descriptor,
-      })
-    ).rejects.toThrow('Kilo v2 release');
-    await expect(publishRuntimeHandoff({ ...f, descriptor: f.kilo2.descriptor })).rejects.toThrow(
-      'Kilo v1 release'
+  it('rejects a v1 release before writing the handoff', async () => {
+    const f = await fixture();
+    const v1 = await fixtureRuntime('B', 'B', { cliExecutable: 'package/bin/kilo' });
+    await publishRuntimeRelease(f.store, v1);
+    await expect(publishRuntimeHandoff({ ...f, descriptor: v1.descriptor })).rejects.toThrow(
+      'Kilo v2 release'
     );
+    expect(await f.store.getBytes(runtimeHandoffKey(f.sourceSha))).toBeNull();
+  });
+  it('rejects a corrupt v2 release before writing the handoff', async () => {
+    const f = await fixture();
     await fs.writeFile(
-      path.join(f.root, runtimeArtifactReleaseKey(f.kilo2Published.descriptor.sha256)),
+      path.join(f.root, runtimeArtifactReleaseKey(f.published.descriptor.sha256)),
       'corrupt'
     );
     await expect(
-      publishRuntimeHandoff({
-        ...f,
-        descriptor: f.packaged.descriptor,
-        kilo2Descriptor: f.kilo2.descriptor,
-      })
+      publishRuntimeHandoff({ ...f, descriptor: f.packaged.descriptor })
     ).rejects.toThrow('descriptor');
     expect(await f.store.getBytes(runtimeHandoffKey(f.sourceSha))).toBeNull();
   });
+  it('renders the historical contract for a legacy catalog and its dual-descriptor handoff', async () => {
+    const f = await fixture();
+    const v1 = await fixtureRuntime('B', 'B', { cliExecutable: 'package/bin/kilo' });
+    const publishedV1 = await publishRuntimeRelease(f.store, v1);
+    const v1Artifacts = v1.descriptor.artifacts.map(artifact => ({
+      role: artifact.role,
+      sha256: artifact.sha256,
+    }));
+    await f.store.putIfAbsent(
+      runtimeHandoffKey(f.sourceSha),
+      new TextEncoder().encode(
+        JSON.stringify({
+          format: 1,
+          sourceSha: f.sourceSha,
+          base: f.base,
+          descriptorSha256: publishedV1.descriptor.sha256,
+          kilo2DescriptorSha256: f.published.descriptor.sha256,
+          artifacts: v1Artifacts,
+          compatibility: {
+            abi: f.packaged.descriptor.abi,
+            bootstrap: f.packaged.descriptor.bootstrap,
+            protocol: f.packaged.descriptor.protocol,
+            platform: f.packaged.descriptor.platform,
+          },
+        })
+      ),
+      'application/json'
+    );
+    const rendered = await prepare(f, {
+      mode: 'downloaded',
+      image: 'runtime-free',
+      kilo2: { orgIds: '*' },
+    });
+    expect(rendered?.vars).toMatchObject({
+      RUNTIME_RELEASE_DESCRIPTOR: publishedV1.descriptor.sha256,
+      RUNTIME_RELEASE_DESCRIPTOR_KILO2: f.published.descriptor.sha256,
+      RUNTIME_KILO2_ORG_IDS: '*',
+    });
+  });
 });
+
 describe('deployment preparation', () => {
   const config = () => ({
     r2_buckets: [{ binding: 'RUNTIME_RELEASE_BUCKET', bucket_name: 'runtime-test' }],
@@ -328,7 +349,7 @@ describe('base input matrix', () => {
     const recipe = path.join(root, 'Dockerfile.containers.runtime-free');
     await fs.writeFile(recipe, 'FROM debian:trixie-slim\nRUN true\n');
     const initial = await runtimeBaseInputId(root);
-    for (const file of ['wrapper.ts', 'kilo-cli-version.ts', 'worker.ts']) {
+    for (const file of ['wrapper.ts', 'runtime-cli-artifact.ts', 'worker.ts']) {
       await fs.writeFile(path.join(root, file), 'changed');
       expect(await runtimeBaseInputId(root)).toBe(initial);
     }

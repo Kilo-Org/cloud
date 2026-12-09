@@ -92,32 +92,19 @@ export type HarnessReads = Pick<
     signal: AbortSignal,
     onDiagnostic?: ControlDiagnosticReporter
   ) => Promise<AgentBoard>;
-  /** Kilo v1 message rows. Other harnesses keep native messages in Cloud history. */
-  getRecentSessionMessages?: WrapperKiloClient['getRecentSessionMessages'];
 };
 
 export type Harness = {
-  clearWakeupInstruction?(sessionId: string): Promise<void>;
-  /** Safe to open siblings without suppressing later session-ingest file restoration. */
-  supportsHistoryPreload?: boolean;
+  clearWakeupInstruction(sessionId: string): Promise<void>;
+  /** Safe to open siblings without suppressing later history restoration. */
+  supportsHistoryPreload: boolean;
   open(
     input: HarnessSession & {
       /** Reads one page of this session's Cloud history; v2 restores from it. */
       readHistoryPage?(cursor: string | undefined): Promise<unknown>;
       env: Record<string, string>;
-      /** Restore workspace files from session ingest. Kilo v2 has no such source. */
-      restoreFiles: boolean;
       roots?: RestoreRoots;
       onRestore(): void;
-      snapshotRestore?: {
-        startedAt?: number;
-        timings: Partial<Record<'downloadMs' | 'importMs' | 'diffsMs', number>>;
-        durationMs?: number;
-        result?: {
-          outcome: 'restored' | 'partial' | 'fallback' | 'failed';
-          reason?: 'download' | 'import' | 'diffs' | 'not_found' | 'empty';
-        };
-      };
     }
   ): Promise<boolean>;
   submit(input: HarnessPrompt): Promise<void>;
@@ -133,7 +120,7 @@ export type Harness = {
   ): Promise<void>;
   compact(
     input: HarnessSession & {
-      /** Native message identity for Kilo v2; the Kilo v1 summarize API cannot accept an ID. */
+      /** Native message identity of the compaction request. */
       messageId: string;
       model: string;
       auto?: boolean;
@@ -147,8 +134,8 @@ export type Harness = {
     signal?: AbortSignal;
   }): Promise<boolean>;
   interrupt(input: HarnessSession): Promise<boolean>;
-  /** Full-tree HTTP/marker completion proof, supported only by the Kilo v2 harness. */
-  drainSession?: (input: HarnessSession & { token?: string }) => Promise<boolean>;
+  /** Full-tree HTTP/marker completion proof. */
+  drainSession: (input: HarnessSession & { token?: string }) => Promise<boolean>;
   observe(input: HarnessObservationInput): Promise<SessionObservation[]>;
   release(input: HarnessSession & { deadlineMs: number; signal: AbortSignal }): Promise<{
     ok: boolean;

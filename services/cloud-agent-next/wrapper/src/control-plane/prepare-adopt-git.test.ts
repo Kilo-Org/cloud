@@ -495,7 +495,6 @@ describe('restoring a private workspace disk snapshot', () => {
     expect(await fs.readFile(gitCredentialRecordPath(home), 'utf8')).toContain(
       'password=current-git-token\n'
     );
-    expect(restored.open.mock.calls[0]?.[0].restoreFiles).toBe(false);
     expect(restored.runSetup).not.toHaveBeenCalled();
     expect(restored.recoverWorktree).not.toHaveBeenCalled();
     expect(
@@ -575,7 +574,6 @@ describe('restoring a private workspace disk snapshot', () => {
     ]);
     expect(restored.runtimeEnvs[0]?.CURRENT_CONFIG).toBe('refreshed');
     expect(restored.runSetup).not.toHaveBeenCalled();
-    expect(restored.open.mock.calls[0]?.[0].restoreFiles).toBe(false);
     expect(restored.gitCalls.some(args => ['clone', 'fetch', 'checkout'].includes(args[0]!))).toBe(
       false
     );
@@ -621,7 +619,6 @@ describe('restoring a private workspace disk snapshot', () => {
     const restarted = manager('alloc-restored');
     await restarted.prepared.prepare(workspaceSpec({ workspaceSnapshot: provenance() }));
     expect(ready(restarted.frames)).toBeDefined();
-    expect(restarted.open.mock.calls[0]?.[0].restoreFiles).toBe(false);
   });
 
   it.each([false, true])('restores a bare session with git init=%s', async initializeGit => {

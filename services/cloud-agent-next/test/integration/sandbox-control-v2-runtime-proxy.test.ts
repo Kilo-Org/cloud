@@ -44,6 +44,7 @@ import {
 } from '../../src/shared/control-plane-protocol.js';
 import {
   createFakeCredentialBroker,
+  type FakeCredentialBroker,
   fakeOutboundContainerId,
   FAKE_SANDBOX_CONTAINERS_NAMESPACE,
   fakeRuntimeProxyOrigin,
@@ -493,16 +494,18 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     );
   }
 
-  async function prepareSigningProxy() {
+  async function prepareSigningProxy(broker?: FakeCredentialBroker) {
     const creatorId = newSessionId();
     const sandboxId = await generateSandboxId(creatorId);
     const origin = await fakeRuntimeProxyOrigin(sandboxId, 'vercel');
     const provider = createProvider();
-    const broker = createFakeCredentialBroker('standard', {
-      source: 'user',
-      gitSigning: SIGNING_IDENTITY,
-    });
-    const sandbox = await installSandbox(sandboxId, provider, broker);
+    const credentialBroker =
+      broker ??
+      createFakeCredentialBroker('standard', {
+        source: 'user',
+        gitSigning: SIGNING_IDENTITY,
+      });
+    const sandbox = await installSandbox(sandboxId, provider, credentialBroker);
     const { seal, token } = await sealedRuntimeAuthorization(creatorId);
     const creator = await createVercelSession({
       sessionId: creatorId,
@@ -647,6 +650,80 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
         return listScopeGrants(db)[0]?.scm?.capability?.expiresAt;
       });
       expect(expiresAt).toBeGreaterThan(Date.now());
+
+      // The refresh keeps the identity the grant was issued with.
+      const identity = await runInDurableObject(sandbox, (_instance, state) => {
+        const db = drizzle(state.storage, { logger: false });
+        return listScopeGrants(db)[0]?.scm?.signing;
+      });
+      expect(identity).toMatchObject({
+        publicKey: SIGNING_IDENTITY.publicKey,
+        email: SIGNING_IDENTITY.email,
+        signingKeyVersion: SIGNING_IDENTITY.signingKeyVersion,
+      });
+    } finally {
+      wrapper.close();
+    }
+  });
+
+  it('refuses a refresh that seals a rotated signing key and leaves the grant unchanged', async () => {
+    const originalBroker = createFakeCredentialBroker('standard', {
+      source: 'user',
+      gitSigning: SIGNING_IDENTITY,
+    });
+    const rotatedBroker = createFakeCredentialBroker('standard', {
+      source: 'user',
+      gitSigning: {
+        ...SIGNING_IDENTITY,
+        signingKeyVersion: SIGNING_IDENTITY.signingKeyVersion + 1,
+        publicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIRotatedSigningKeyFixtureForTests',
+      },
+    });
+    let active = originalBroker;
+    const broker: FakeCredentialBroker = {
+      githubIssued: () => active.githubIssued(),
+      githubCapabilityRepositories: () => active.githubCapabilityRepositories(),
+      issueGitHubSessionCapability: params => active.issueGitHubSessionCapability(params),
+    };
+    const { sandbox, origin, handle, wrapper } = await prepareSigningProxy(broker);
+    const signer = createFakeSigner();
+    try {
+      const expiredAt = Date.now() - 1;
+      await runInDurableObject(sandbox, (_instance, state) => {
+        const db = drizzle(state.storage, { logger: false });
+        const grant = listScopeGrants(db)[0];
+        if (grant === undefined || grant.scm?.capability === undefined)
+          throw new Error('missing signing grant');
+        writeScopeGrant(db, {
+          ...grant,
+          scm: {
+            ...grant.scm,
+            capability: { ...grant.scm.capability, expiresAt: expiredAt },
+          },
+        });
+      });
+
+      // The key rotates before the stale capability is refreshed.
+      active = rotatedBroker;
+      const response = await requestGitSign(handle, origin, signingCommit('rotated key'), signer);
+      expect(response.status).toBe(403);
+      expect(await response.text()).toBe('Signing denied');
+      expect(signer.calls).toHaveLength(0);
+
+      const stored = await runInDurableObject(sandbox, (_instance, state) => {
+        const db = drizzle(state.storage, { logger: false });
+        const grant = listScopeGrants(db)[0];
+        return {
+          expiresAt: grant?.scm?.capability?.expiresAt,
+          signing: grant?.scm?.signing,
+        };
+      });
+      expect(stored.expiresAt).toBe(expiredAt);
+      expect(stored.signing).toMatchObject({
+        publicKey: SIGNING_IDENTITY.publicKey,
+        email: SIGNING_IDENTITY.email,
+        signingKeyVersion: SIGNING_IDENTITY.signingKeyVersion,
+      });
     } finally {
       wrapper.close();
     }

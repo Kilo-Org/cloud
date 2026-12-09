@@ -109,26 +109,6 @@ const raw = (stdout: string): Utils.ExecResult => ({ ...ok(), stdoutBytes: Buffe
 const commitObject = (message: string) =>
   raw(`tree ${'b'.repeat(40)}\ncommitter Test <test@example.com> 1788220800 +0000\n\n${message}`);
 
-/** `git rev-list --pretty=raw` output for the push-range signature check. */
-function rawCommitList(commits: Array<{ oid: string; signed: boolean }>): Utils.ExecResult {
-  const blocks = commits.map(({ oid, signed }) =>
-    [
-      `commit ${oid}`,
-      `tree ${'a'.repeat(40)}`,
-      `parent ${'b'.repeat(40)}`,
-      'author user-1 <user-1@example.com> 1788220800 +0000',
-      'committer user-1 <user-1@example.com> 1788220800 +0000',
-      ...(signed
-        ? ['gpgsig -----BEGIN SSH SIGNATURE-----', ' AAAA', ' -----END SSH SIGNATURE-----']
-        : []),
-      '',
-      '    test commit',
-      '',
-    ].join('\n')
-  );
-  return raw(blocks.join('\n'));
-}
-
 function setupHappyPathGit(): void {
   let message = 'test commit';
   mockGit.mockImplementation(async args => {
@@ -1427,7 +1407,6 @@ describe('runAutoCommit with personal commit signing', () => {
       if (args[0] === 'commit') return ok();
       if (args.includes('reflog')) return raw(`${commitHash}\n`);
       if (args.includes('cat-file')) return commitObject('test commit');
-      if (args.includes('--pretty=raw')) return rawCommitList([{ oid: commitHash, signed: true }]);
       if (args.includes('rev-parse') && args.at(-1) === '@{u}')
         return ok('origin/feature/signed\n');
       return ok();
@@ -1446,27 +1425,33 @@ describe('runAutoCommit with personal commit signing', () => {
     });
   });
 
-  it('publishes through the signed publisher when an earlier unpushed commit is unsigned', async () => {
-    const { requests } = setupSignedCommitGit({ owner: 'Kilo-Org', existingBranch: true });
-    const base = mockGit.getMockImplementation();
-    mockGit.mockImplementation(async (args, options) =>
-      args.includes('--pretty=raw')
-        ? rawCommitList([{ oid: commitHash, signed: false }])
-        : base!(args, options)
-    );
+  it('pushes a signed head with an unsigned ancestor to the checked upstream branch', async () => {
+    mockGit.mockImplementation(async args => {
+      if (args[0] === 'status') return ok(' M file.ts');
+      if (args[0] === 'commit') return ok();
+      if (args.includes('reflog')) return raw(`${commitHash}\n`);
+      if (args.includes('cat-file')) return commitObject('test commit');
+      if (args.includes('rev-parse') && args.at(-1) === '@{u}')
+        return ok('origin/partner/branch\n');
+      return ok();
+    });
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
 
-    const { opts, events } = createOpts({ env: { ...signingEnv, GH_TOKEN: signedCredential } });
+    const { opts } = createOpts({ env: signingEnv });
     expect(await runAutoCommit(opts)).toEqual({ success: true });
 
-    // A direct push would send the older unsigned commit and be rejected where
-    // signatures are required, so the publisher replays the range as one signed
-    // commit instead.
-    expect(requests.some(request => request.url.endsWith('/graphql'))).toBe(true);
-    expect(mockGit.mock.calls.some(([args]) => args[0] === 'push')).toBe(false);
-    expect(events.at(-1)?.data).toMatchObject({
-      success: true,
-      message: 'Changes committed; push command completed',
-    });
+    // The older unsigned commit travels with the push; a signature-required
+    // branch rejects it, and the wrapper reports that instead of replaying
+    // through the publisher or rewriting local history.
+    expect(fetchSpy).not.toHaveBeenCalled();
+    const push = mockGit.mock.calls.find(([args]) => args[0] === 'push')?.[0];
+    expect(push).toEqual([
+      'push',
+      '--no-force',
+      'origin',
+      'refs/heads/feature/signed:refs/heads/partner/branch',
+    ]);
   });
 
   it('pins the push destination and disables force for a signed commit', async () => {
@@ -1475,7 +1460,6 @@ describe('runAutoCommit with personal commit signing', () => {
       if (args[0] === 'commit') return ok();
       if (args.includes('reflog')) return raw(`${commitHash}\n`);
       if (args.includes('cat-file')) return commitObject('test commit');
-      if (args.includes('--pretty=raw')) return rawCommitList([{ oid: commitHash, signed: true }]);
       if (args.includes('rev-parse') && args.at(-1) === '@{u}')
         return ok('origin/feature/signed\n');
       return ok();
@@ -1503,7 +1487,6 @@ describe('runAutoCommit with personal commit signing', () => {
       if (args[0] === 'commit') return ok();
       if (args.includes('reflog')) return raw(`${commitHash}\n`);
       if (args.includes('cat-file')) return commitObject('test commit');
-      if (args.includes('--pretty=raw')) return rawCommitList([{ oid: commitHash, signed: true }]);
       return ok();
     });
 

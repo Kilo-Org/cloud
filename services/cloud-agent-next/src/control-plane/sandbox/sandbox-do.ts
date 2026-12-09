@@ -3224,7 +3224,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
   /**
    * The route's grant with a current SCM capability. A capability is reused only
    * while it is current for this container; otherwise it is reissued and written
-   * back to the scope grant, exactly as the git credential proxy path does.
+   * back to the scope grant, exactly as the git credential proxy path does. The
+   * personal signing identity must not change: a refreshed capability that seals
+   * a new key version is refused, so a rotated key cannot sign under the old
+   * grant's authorization.
    */
   private async refreshedScmCapabilityForSigning(
     grant: SessionCredentialGrant
@@ -3241,6 +3244,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
     ) {
       return grant;
     }
+    const originalSigning = grantGitSigning(grant);
+    if (originalSigning === null) return null;
     try {
       const scm = await refreshScmCapability(
         this.env,
@@ -3251,7 +3256,16 @@ export class SandboxControlV2 extends DurableObject<Env> {
         grant.scm
       );
       const refreshed = sessionCredentialGrantSchema.safeParse({ ...grant, scm });
-      if (!refreshed.success || grantGitSigning(refreshed.data) === null) return null;
+      if (!refreshed.success) return null;
+      const refreshedSigning = grantGitSigning(refreshed.data);
+      if (
+        refreshedSigning === null ||
+        refreshedSigning.publicKey !== originalSigning.publicKey ||
+        refreshedSigning.email !== originalSigning.email ||
+        refreshedSigning.signingKeyVersion !== originalSigning.signingKeyVersion
+      ) {
+        return null;
+      }
       writeScopeGrant(this.db, refreshed.data);
       return refreshed.data;
     } catch {

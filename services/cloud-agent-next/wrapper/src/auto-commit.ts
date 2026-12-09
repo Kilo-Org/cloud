@@ -37,69 +37,6 @@ function personalSigningPushArgs(branch: string, upstreamBranch: string | undefi
     : ['push', '--no-force', 'origin', refspec];
 }
 
-/** Upper bound on the raw commit headers read while checking the push range. */
-const UNSIGNED_PUSH_SCAN_BYTES = 4 * 1024 * 1024;
-
-/**
- * Counts the commits `git push` would send that carry no signature header. A
- * personally signed commit is pushed directly, which also publishes earlier
- * local commits; in a repository that requires verified signatures, one
- * unsigned commit rejects the whole push. Returns null when the range cannot be
- * read, so the caller keeps the plain push rather than guessing.
- */
-async function unpushedUnsignedCommits(input: {
-  workspacePath: string;
-  trackingUpstream: boolean;
-  signal?: AbortSignal;
-}): Promise<number | null> {
-  const revisionArgs = input.trackingUpstream ? ['@{u}..HEAD'] : ['HEAD', '--not', '--remotes'];
-  const result = await immutableGit(
-    input.workspacePath,
-    ['rev-list', '--pretty=raw', ...revisionArgs],
-    {
-      timeoutMs: GIT_LOCAL_TIMEOUT_MS,
-      ...(input.signal === undefined ? {} : { signal: input.signal }),
-      maxOutputBytes: UNSIGNED_PUSH_SCAN_BYTES,
-    }
-  );
-  if (
-    result.exitCode !== 0 ||
-    result.terminationReason !== undefined ||
-    result.stdoutTruncated === true ||
-    result.stdoutBytes === undefined
-  ) {
-    return null;
-  }
-  const text = new TextDecoder('utf-8', { fatal: false }).decode(result.stdoutBytes);
-  let unsigned = 0;
-  let inHeaders = false;
-  let signed = false;
-  let sawCommit = false;
-  const finish = (): void => {
-    if (inHeaders && !signed) unsigned += 1;
-    inHeaders = false;
-    signed = false;
-  };
-  for (const line of text.split('\n')) {
-    if (/^commit [0-9a-f]{40,64}$/.test(line)) {
-      finish();
-      inHeaders = true;
-      sawCommit = true;
-      continue;
-    }
-    if (!inHeaders) continue;
-    if (line === '') {
-      finish();
-      continue;
-    }
-    if (line.startsWith('gpgsig ') || line.startsWith('gpgsig-sha256 ')) signed = true;
-  }
-  finish();
-  // A non-empty answer this format never produces means the range is unknown.
-  if (text.trim() !== '' && !sawCommit) return null;
-  return unsigned;
-}
-
 type CommitEvidence = {
   commitHash: string;
   commitMessage?: string;
@@ -497,12 +434,13 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
     // Publish. Only Kilo-Org requires signed commits, so only there does the
     // wrapper ask GitHub to create the commit; every other repository keeps the
     // plain Git push it always had. A personally signed commit is already
-    // signed locally, so the GraphQL replay would replace it with an unsigned
-    // commit; it is pushed directly instead, unless an earlier unpushed commit
-    // has no signature.
+    // signed locally, so the GraphQL replay would replace it with a locally
+    // unsigned commit; it is pushed directly instead. That push also sends any
+    // earlier unpushed commit, and a signature-required branch rejects the
+    // whole push when one of them is unsigned; the failure is reported and the
+    // local history is never rewritten.
     pushStatus = 'unknown';
     let personalUpstream: string | undefined;
-    let directPush = false;
     if (personalSigning) {
       if (trackingUpstream) {
         const upstream = await git(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], {
@@ -521,24 +459,8 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
         }
         personalUpstream = upstreamName.slice('origin/'.length);
       }
-      const unsigned = await unpushedUnsignedCommits({
-        workspacePath,
-        trackingUpstream,
-        ...(signal === undefined ? {} : { signal }),
-      });
-      if (unsigned === null || unsigned === 0) {
-        directPush = true;
-        logToFile('auto-commit: personal signing is active; pushing the signed commit');
-      } else {
-        // A required-signature branch rejects the whole push for one unsigned
-        // commit, so let the publisher replay the range as one signed commit.
-        logToFile(
-          `auto-commit: ${unsigned} earlier unpushed commit(s) are not signed; using the signed publisher`
-        );
-      }
-    }
-
-    if (!directPush) {
+      logToFile('auto-commit: personal signing is active; pushing the signed commit');
+    } else {
       const publication = await publishSignedCommit({
         workspacePath,
         branch,

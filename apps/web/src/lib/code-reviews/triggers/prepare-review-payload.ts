@@ -31,6 +31,10 @@ import type {
   ReviewAgentsConfig,
 } from '@kilocode/worker-utils/review-agents';
 import type { RuntimeAgentInput } from '@kilocode/worker-utils/cloud-agent-next-client';
+import {
+  sandboxAllocationSchema,
+  type SandboxAllocation,
+} from '@kilocode/worker-utils/sandbox-allocation';
 import type { GateThreshold } from '@kilocode/app-shared/code-review';
 import { enabledSpecialists, isCouncilActive } from '@kilocode/worker-utils/code-review-council';
 import { DEFAULT_COUNCIL_AGGREGATION_STRATEGY } from '@kilocode/db/schema-types';
@@ -160,7 +164,27 @@ export type SessionInput = {
   runtimeAgents?: RuntimeAgentInput[];
   /** Session environment variables, e.g. the publication self-check opt-in. */
   envVars?: Record<string, string>;
+  /**
+   * Organization only: the compute allocation this review runs on. Absent means
+   * the dedicated Kilo review container.
+   */
+  sandboxAllocation?: SandboxAllocation;
 };
+
+/**
+ * The organization setting this review dispatches with. Personal owners never
+ * carry one, even if a stored row somehow names a value.
+ */
+function savedReviewSandboxAllocation(
+  owner: Owner,
+  config: Record<string, unknown> | CodeReviewAgentConfig
+): SandboxAllocation | undefined {
+  if (owner.type !== 'org') return undefined;
+  const parsed = sandboxAllocationSchema.safeParse(
+    (config as { sandbox_allocation?: unknown }).sandbox_allocation
+  );
+  return parsed.success ? parsed.data : undefined;
+}
 
 /**
  * Review agent selection wire contract shared with the code-review Worker. Defined once
@@ -223,6 +247,9 @@ export async function prepareReviewPayload(
     const manualConfig = getManualCodeReviewConfig(review);
     const outputMode = manualConfig?.outputMode ?? 'provider';
     const config = manualConfig?.agentConfig ?? (agentConfig.config as CodeReviewAgentConfig);
+    // Compute comes from the persisted owner setting, never from a per-run
+    // manual override, and never for a personal owner.
+    const sandboxAllocation = savedReviewSandboxAllocation(owner, agentConfig.config);
     const shouldUseReviewMd = outputMode === 'provider' && config.disable_review_md === false;
     const guidelineConfig =
       manualConfig && shouldUseReviewMd && platform === 'github'
@@ -377,6 +404,7 @@ export async function prepareReviewPayload(
           bitbucketIntegrationId: integration.id,
           bitbucketPullRequestId: review.pr_number,
           bitbucketExpectedHeadSha: expectedHeadSha.data,
+          ...(sandboxAllocation ? { sandboxAllocation } : {}),
         };
 
         // Forward-shaped agent selections, built for every review (see GitHub/GitLab
@@ -923,6 +951,7 @@ export async function prepareReviewPayload(
             model: standardModel,
             variant,
             upstreamBranch: review.head_ref,
+            ...(sandboxAllocation ? { sandboxAllocation } : {}),
           }
         : platform === 'gitlab'
           ? {
@@ -940,6 +969,7 @@ export async function prepareReviewPayload(
               variant,
               upstreamBranch: review.head_ref,
               ...(gateThreshold !== 'off' ? { gateThreshold } : {}),
+              ...(sandboxAllocation ? { sandboxAllocation } : {}),
             }
           : {
               // GitHub: use owner/repo format
@@ -954,6 +984,7 @@ export async function prepareReviewPayload(
               variant,
               upstreamBranch: githubCheckoutRef,
               ...(gateThreshold !== 'off' ? { gateThreshold } : {}),
+              ...(sandboxAllocation ? { sandboxAllocation } : {}),
             };
 
     // Council fork: a council run delegates to one sub-agent per specialist (each on its

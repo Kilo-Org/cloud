@@ -44,6 +44,7 @@ import {
   defaultCouncilSelections,
   type CouncilSpecialistSelection,
 } from '@/lib/code-reviews/core/council-selection';
+import type { CodeReviewSandboxAllocation } from '@kilocode/db/schema-types';
 import {
   COUNCIL_AGGREGATION_STRATEGIES,
   COUNCIL_MAX_REQUIRED_LABELS,
@@ -75,6 +76,7 @@ import {
 } from './RepositoryOverrideCards';
 import { CodeReviewActionRequiredAlert } from './CodeReviewActionRequiredAlert';
 import { CodeReviewComputeNotice } from './CodeReviewComputeNotice';
+import { CodeReviewComputeField } from './CodeReviewComputeField';
 import { parseGuidelineSourceRepositories } from './guideline-source-repositories';
 import { GlobalSkipBranchesEditor } from './BranchExclusions';
 import { repositoryIdKey, type RepositoryId } from '@/lib/code-reviews/core/repository-id';
@@ -314,6 +316,10 @@ export function ReviewConfigForm({
   const [skipBotPullRequests, setSkipBotPullRequests] = useState(true);
   // Default off. Only offered on a platform whose adapter can prove thread ownership.
   const [autoResolveFixedThreads, setAutoResolveFixedThreads] = useState(false);
+  // Organization compute choice; null keeps the dedicated Kilo review container.
+  const [sandboxAllocation, setSandboxAllocation] = useState<CodeReviewSandboxAllocation | null>(
+    null
+  );
   // GitLab-specific: auto-configure webhooks
   const [autoConfigureWebhooks, setAutoConfigureWebhooks] = useState(true);
   // Webhook sync result from last save or explicit setup
@@ -517,6 +523,7 @@ export function ReviewConfigForm({
       setGuidelineSourcesInput((configData.reviewGuidelineSourceRepositories ?? []).join('\n'));
       setSkipBotPullRequests(configData.skipBotPullRequests ?? true);
       setAutoResolveFixedThreads(configData.autoResolveFixedThreads ?? false);
+      setSandboxAllocation(configData.sandboxAllocation ?? null);
     }
   }, [configData, isGitLab]);
 
@@ -915,6 +922,11 @@ export function ReviewConfigForm({
       ...(guidelineSources !== null ? { reviewGuidelineSourceRepositories: guidelineSources } : {}),
       ...(!isGitLab ? { skipBotPullRequests } : {}),
       ...(supportsAutoResolveFixedThreads(platform) ? { autoResolveFixedThreads } : {}),
+      // Only a changed choice needs validation. Sending an unchanged saved value
+      // would let a retired offer block an unrelated settings save.
+      ...(organizationId && sandboxAllocation !== (configData?.sandboxAllocation ?? null)
+        ? { sandboxAllocation }
+        : {}),
       ...(councilAvailableForOwner
         ? {
             council: councilPayload,
@@ -984,7 +996,11 @@ export function ReviewConfigForm({
       </CardHeader>
       <CardContent>
         <div className="space-y-8">
-          <CodeReviewComputeNotice organizationId={organizationId} />
+          <CodeReviewComputeNotice
+            organizationId={organizationId}
+            repositoryType={platform}
+            allocation={sandboxAllocation}
+          />
           {configData?.actionRequired && (
             <CodeReviewActionRequiredAlert
               actionRequired={configData.actionRequired}
@@ -1013,6 +1029,16 @@ export function ReviewConfigForm({
 
           {/* Configuration Fields */}
           <div className={cn('space-y-8', !isEnabled && 'pointer-events-none opacity-50')}>
+            {/* Organization compute choice. Personal settings never render it. */}
+            {organizationId && (
+              <CodeReviewComputeField
+                organizationId={organizationId}
+                repositoryType={platform}
+                savedAllocation={configData?.sandboxAllocation ?? null}
+                value={sandboxAllocation}
+                onChange={setSandboxAllocation}
+              />
+            )}
             {/* Review scope — which repositories get automatic reviews. Adding or removing
                 a per-repository override below never changes this list. */}
             <section

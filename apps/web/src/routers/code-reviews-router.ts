@@ -14,7 +14,10 @@ import {
 } from '@/lib/agent-config/db/agent-configs';
 import type { CodeReviewAgentConfig, RepositoryModelOverride } from '@/lib/agent-config/core/types';
 import { agentVariantSchema } from '@/routers/cloud-agent-next-schemas';
-import { ReviewGuidelineSourceRepositoriesSchema } from '@kilocode/db/schema-types';
+import {
+  CodeReviewSandboxAllocationSchema,
+  ReviewGuidelineSourceRepositoriesSchema,
+} from '@kilocode/db/schema-types';
 import { fetchGitHubRepositoriesForUser } from '@/lib/cloud-agent/github-integration-helpers';
 import { fetchGitLabRepositoriesForUser } from '@/lib/cloud-agent/gitlab-integration-helpers';
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
@@ -126,6 +129,10 @@ const SaveReviewConfigInputSchema = z
     // Default off. Offered only on a platform whose adapter can prove ownership.
     autoResolveFixedThreads: z.boolean().optional(),
     gateThreshold: z.enum(['off', 'all', 'warning', 'critical']).optional(),
+    // Organization-only field. Accepted so a non-null value is refused with an
+    // explicit reason instead of being silently dropped; personal review
+    // settings never store a compute choice.
+    sandboxAllocation: CodeReviewSandboxAllocationSchema.nullable().optional(),
     // GitLab-specific: auto-configure webhooks
     autoConfigureWebhooks: z.boolean().optional().default(true),
   })
@@ -176,6 +183,9 @@ const PatchReviewConfigInputSchema = z
     // Default off. Omission preserves the stored value (field-merge).
     autoResolveFixedThreads: z.boolean().optional(),
     gateThreshold: z.enum(['off', 'all', 'warning', 'critical']).optional(),
+    // Organization-only field. Accepted so a non-null value is refused with an
+    // explicit reason instead of being silently dropped.
+    sandboxAllocation: CodeReviewSandboxAllocationSchema.nullable().optional(),
     // GitLab-specific: auto-configure webhooks. Only consulted when
     // `selectedRepositoryIds` or `selectedRepositoryDelta` is also present in
     // the patch (we only re-sync webhooks in that case, matching the
@@ -189,6 +199,20 @@ const PatchReviewConfigInputSchema = z
       ctx
     );
   });
+
+/**
+ * Personal Code Reviewer settings keep the dedicated Kilo review container.
+ * The config schema is shared with organization settings, so the field is
+ * accepted at the boundary only to refuse it explicitly.
+ */
+function refuseSandboxAllocation(allocation: string | null | undefined): void {
+  if (allocation) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: 'Compute selection is available only for organization Code Reviewer settings',
+    });
+  }
+}
 
 export const personalReviewAgentRouter = createTRPCRouter({
   createManualReviewJob: baseProcedure
@@ -332,6 +356,9 @@ export const personalReviewAgentRouter = createTRPCRouter({
           skipBotPullRequests: true,
           autoResolveFixedThreads: false,
           reviewMemoryEnabled: false,
+          // Personal settings never carry a compute choice; the key keeps the
+          // query shape equal to the organization query.
+          sandboxAllocation: null,
           actionRequired: null,
         };
       }
@@ -379,6 +406,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
         council: cfg.council ?? null,
         councilEnabledRepositoryIds: cfg.council_enabled_repository_ids ?? [],
         reviewMemoryEnabled: getReviewMemoryEnabledFromConfig(config.config),
+        sandboxAllocation: null,
         actionRequired: getCodeReviewActionRequiredState(config),
       };
     }),
@@ -391,6 +419,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
     .input(SaveReviewConfigInputSchema)
     .mutation(async ({ input, ctx }) => {
       try {
+        refuseSandboxAllocation(input.sandboxAllocation);
         const owner = { type: 'user' as const, id: ctx.user.id, userId: ctx.user.id };
         const platform = input.platform ?? 'github';
 
@@ -604,6 +633,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
           webhookSync: webhookSyncResult,
         };
       } catch (error) {
+        if (error instanceof TRPCError) throw error;
         console.error('Error saving review config:', error);
         throw new TRPCError({
           code: 'INTERNAL_SERVER_ERROR',
@@ -640,6 +670,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
     .input(PatchReviewConfigInputSchema)
     .mutation(async ({ input, ctx }) => {
       try {
+        refuseSandboxAllocation(input.sandboxAllocation);
         const owner = { type: 'user' as const, id: ctx.user.id, userId: ctx.user.id };
         const platform = input.platform;
 
@@ -703,7 +734,12 @@ export const personalReviewAgentRouter = createTRPCRouter({
         // so they can never reach this handler. `selectedRepositoryDelta` is
         // stripped — the patch helper only accepts known config keys; the
         // delta is applied separately above.
-        const { platform: _ignored, selectedRepositoryDelta: _delta, ...rest } = input;
+        const {
+          platform: _ignored,
+          selectedRepositoryDelta: _delta,
+          sandboxAllocation: _sandboxAllocation,
+          ...rest
+        } = input;
         const patch: CodeReviewFieldMergePatch = rest;
         const merged = applyCodeReviewConfigPatch(stored, patch);
 

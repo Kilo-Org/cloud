@@ -5153,6 +5153,45 @@ describe('personalReviewAgent.patchReviewConfig', () => {
       'https://gitlab.example.com'
     );
   });
+
+  it('refuses a compute allocation instead of storing one', async () => {
+    const caller = await createCallerForUser(testUser.id);
+
+    await expect(
+      caller.personalReviewAgent.patchReviewConfig({
+        platform: 'github',
+        sandboxAllocation: 'cloudflare-containers-standard-3',
+      })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'Compute selection is available only for organization Code Reviewer settings',
+    });
+    expect(
+      await db.query.agent_configs.findFirst({
+        where: and(
+          eq(agent_configs.agent_type, 'code_review'),
+          eq(agent_configs.owned_by_user_id, testUser.id)
+        ),
+      })
+    ).toBeUndefined();
+  });
+
+  it('refuses a compute allocation on the full personal save', async () => {
+    const caller = await createCallerForUser(testUser.id);
+
+    await expect(
+      caller.personalReviewAgent.saveReviewConfig({
+        platform: 'github',
+        reviewStyle: 'balanced',
+        focusAreas: [],
+        modelSlug: 'anthropic/claude-sonnet-5',
+        sandboxAllocation: 'cloudflare-containers-standard-3',
+      })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'Compute selection is available only for organization Code Reviewer settings',
+    });
+  });
 });
 
 // ============================================================================

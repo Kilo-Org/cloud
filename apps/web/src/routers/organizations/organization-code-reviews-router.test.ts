@@ -3,6 +3,8 @@ const mockGetValidGitLabToken = jest.fn();
 const mockIsGitLabCredentialConnected = jest.fn();
 const mockGetBitbucketCodeReviewerReadiness = jest.fn();
 const mockEnrollSelectedGitLabProjects = jest.fn();
+const mockLoadSandboxCapabilities = jest.fn();
+const mockAssertReviewAllocationOffered = jest.fn();
 
 jest.mock('@/lib/integrations/platforms/gitlab/webhook-sync', () => ({
   syncWebhooksForRepositories: (...args: unknown[]) => mockSyncWebhooksForRepositories(...args),
@@ -18,6 +20,11 @@ jest.mock('@/lib/integrations/gitlab-service', () => ({
 jest.mock('@/lib/integrations/platforms/bitbucket/workspace-access-token-repository-cache', () => ({
   getBitbucketCodeReviewerReadiness: (...args: unknown[]) =>
     mockGetBitbucketCodeReviewerReadiness(...args),
+}));
+
+jest.mock('@/lib/cloud-agent-next/sandbox-allocation-offers', () => ({
+  loadSandboxCapabilities: (...args: unknown[]) => mockLoadSandboxCapabilities(...args),
+  assertReviewAllocationOffered: (...args: unknown[]) => mockAssertReviewAllocationOffered(...args),
 }));
 
 // NOTE: `jest` is intentionally NOT imported from '@jest/globals' here. The
@@ -358,6 +365,114 @@ describe('organization review agent router: patchReviewConfig', () => {
     });
     const stored = await getAgentConfig(organization.id, 'code_review', 'github');
     expect(stored?.is_enabled).toBe(false);
+  });
+
+  it('saves an offered compute allocation and returns it on read', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    const caller = await createCallerForUser(owner.id);
+    const capabilities = { enabled: true, options: [] };
+    mockLoadSandboxCapabilities.mockResolvedValueOnce(capabilities);
+
+    await caller.organizations.reviewAgent.patchReviewConfig({
+      organizationId: organization.id,
+      platform: 'github',
+      sandboxAllocation: 'vercel-small',
+    });
+
+    expect(mockLoadSandboxCapabilities).toHaveBeenCalledWith(
+      expect.anything(),
+      organization.id,
+      'github',
+      'review'
+    );
+    expect(mockAssertReviewAllocationOffered).toHaveBeenCalledWith(capabilities, 'vercel-small');
+    expect(
+      await caller.organizations.reviewAgent.getReviewConfig({
+        organizationId: organization.id,
+        platform: 'github',
+      })
+    ).toMatchObject({ sandboxAllocation: 'vercel-small' });
+    expect((await getAgentConfig(organization.id, 'code_review', 'github'))?.config).toMatchObject({
+      sandbox_allocation: 'vercel-small',
+    });
+  });
+
+  it('clears the compute allocation with null', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    const caller = await createCallerForUser(owner.id);
+    await caller.organizations.reviewAgent.patchReviewConfig({
+      organizationId: organization.id,
+      platform: 'github',
+      sandboxAllocation: 'vercel-small',
+    });
+
+    await caller.organizations.reviewAgent.patchReviewConfig({
+      organizationId: organization.id,
+      platform: 'github',
+      sandboxAllocation: null,
+    });
+
+    expect((await getAgentConfig(organization.id, 'code_review', 'github'))?.config).toMatchObject({
+      sandbox_allocation: null,
+    });
+    expect(
+      await caller.organizations.reviewAgent.getReviewConfig({
+        organizationId: organization.id,
+        platform: 'github',
+      })
+    ).toMatchObject({ sandboxAllocation: null });
+  });
+
+  it('preserves the compute allocation on a full save', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    const caller = await createCallerForUser(owner.id);
+    await caller.organizations.reviewAgent.patchReviewConfig({
+      organizationId: organization.id,
+      platform: 'github',
+      sandboxAllocation: 'vercel-large',
+    });
+
+    await caller.organizations.reviewAgent.saveReviewConfig({
+      organizationId: organization.id,
+      platform: 'github',
+      reviewStyle: 'balanced',
+      focusAreas: [],
+      modelSlug: 'anthropic/claude-sonnet-5',
+      repositorySelectionMode: 'all',
+      selectedRepositoryIds: [],
+      disableReviewMd: true,
+    });
+
+    expect(
+      await caller.organizations.reviewAgent.getReviewConfig({
+        organizationId: organization.id,
+        platform: 'github',
+      })
+    ).toMatchObject({ sandboxAllocation: 'vercel-large' });
+  });
+
+  it('refuses a compute allocation the live offers reject', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    const caller = await createCallerForUser(owner.id);
+    mockLoadSandboxCapabilities.mockResolvedValueOnce({ enabled: true, options: [] });
+    mockAssertReviewAllocationOffered.mockImplementationOnce(() => {
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: 'This sandbox allocation is no longer offered',
+      });
+    });
+
+    await expect(
+      caller.organizations.reviewAgent.patchReviewConfig({
+        organizationId: organization.id,
+        platform: 'github',
+        sandboxAllocation: 'aws-ec2-8g',
+      })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'This sandbox allocation is no longer offered',
+    });
+    expect(await getAgentConfig(organization.id, 'code_review', 'github')).toBeNull();
   });
 
   it('preserves council, councilEnabled, manuallyAddedRepositories, and overrides when the mobile-shaped patch omits them', async () => {
@@ -2206,6 +2321,77 @@ describe('organization review agent router: source branch exclusions', () => {
     expect((await getAgentConfig(organization.id, 'code_review', 'bitbucket'))?.config).toEqual(
       beforeRejections
     );
+  });
+
+  it('persists compute and repository selection from one Bitbucket save', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    const secondRepo = 'b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e';
+    mockGetBitbucketCodeReviewerReadiness.mockResolvedValue({
+      ...bitbucketReadiness(),
+      repositoryCache: {
+        status: 'available',
+        repositories: [
+          { id: BITBUCKET_REPO, fullName: 'acme/api' },
+          { id: secondRepo, fullName: 'acme/web' },
+        ],
+        syncedAt: '2026-06-24T08:00:00.000Z',
+      },
+    });
+    mockLoadSandboxCapabilities.mockResolvedValueOnce({ enabled: true, options: [] });
+    const caller = await createCallerForUser(owner.id);
+
+    await caller.organizations.reviewAgent.saveReviewConfig({
+      organizationId: organization.id,
+      ...baseBitbucketSave,
+      selectedRepositoryIds: [BITBUCKET_REPO, secondRepo],
+      sandboxAllocation: 'vercel-small',
+    });
+
+    expect(mockLoadSandboxCapabilities).toHaveBeenCalledWith(
+      expect.anything(),
+      organization.id,
+      'bitbucket',
+      'review'
+    );
+    expect((await getAgentConfig(organization.id, 'code_review', 'bitbucket'))?.config).toEqual(
+      expect.objectContaining({
+        sandbox_allocation: 'vercel-small',
+        selected_repository_ids: [BITBUCKET_REPO, secondRepo],
+      })
+    );
+    expect(
+      await caller.organizations.reviewAgent.getReviewConfig({
+        organizationId: organization.id,
+        platform: 'bitbucket',
+      })
+    ).toMatchObject({
+      sandboxAllocation: 'vercel-small',
+      selectedRepositoryIds: [BITBUCKET_REPO, secondRepo],
+    });
+  });
+
+  it('refuses a compute allocation the live review offers reject on a full save', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    mockLoadSandboxCapabilities.mockResolvedValueOnce({ enabled: true, options: [] });
+    mockAssertReviewAllocationOffered.mockImplementationOnce(() => {
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: 'This session needs a newer Vercel runtime.',
+      });
+    });
+    const caller = await createCallerForUser(owner.id);
+
+    await expect(
+      caller.organizations.reviewAgent.saveReviewConfig({
+        organizationId: organization.id,
+        ...baseBitbucketSave,
+        sandboxAllocation: 'vercel-small',
+      })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'This session needs a newer Vercel runtime.',
+    });
+    expect(await getAgentConfig(organization.id, 'code_review', 'bitbucket')).toBeNull();
   });
 
   it('rejects a string repository ID for the organization save and patch (default GitHub)', async () => {

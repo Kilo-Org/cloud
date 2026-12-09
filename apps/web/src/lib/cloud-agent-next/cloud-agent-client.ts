@@ -279,6 +279,11 @@ export type GetSandboxSelectionOptionsInput = {
   repositoryType?: 'github' | 'gitlab' | 'bitbucket' | 'git';
   /** With `repositoryType`, resolves saved repository overrides into `effectiveDestination`. */
   repositoryFullName?: string;
+  /**
+   * The work the choice is for. `review` uses organization eligibility and the
+   * Vercel runtime the review tools need; omission keeps the general offer.
+   */
+  capability?: 'review';
 };
 
 /** Output from prepareSession procedure */

@@ -9,9 +9,12 @@ import {
 } from '@kilocode/uts-contracts';
 import {
   getSandboxAllocation,
+  getSandboxAllocationProvider,
+  sandboxAllocationSchema,
   sandboxSelectionCapabilitiesSchema,
   type SandboxSelectionCapabilities,
 } from '@kilocode/worker-utils/sandbox-allocation';
+import { providerSupports } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import {
@@ -192,7 +195,8 @@ async function mintUtsOffersScopeOnce(
 async function readUtsSandboxCapabilities(
   ctx: SandboxOffersContext,
   organizationId: string,
-  repositoryType: SandboxRepositoryType | undefined
+  repositoryType: SandboxRepositoryType | undefined,
+  capability: 'review' | undefined
 ): Promise<SandboxSelectionCapabilities> {
   const tenant = organizationId.toLowerCase();
   const budget = AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
@@ -215,6 +219,7 @@ async function readUtsSandboxCapabilities(
   const input: GetSandboxSelectionOptionsInput = {
     kilocodeOrganizationId: tenant,
     ...(repositoryType ? { repositoryType } : {}),
+    ...(capability ? { capability } : {}),
   };
   let result: unknown;
   try {
@@ -234,10 +239,11 @@ async function readUtsSandboxCapabilities(
 export async function loadSandboxCapabilities(
   ctx: SandboxOffersContext,
   organizationId: string | undefined,
-  repositoryType?: SandboxRepositoryType
+  repositoryType?: SandboxRepositoryType,
+  capability?: 'review'
 ): Promise<SandboxSelectionCapabilities> {
   if (organizationId !== undefined && ctx.scopedUtsBrowserSession === true) {
-    return readUtsSandboxCapabilities(ctx, organizationId, repositoryType);
+    return readUtsSandboxCapabilities(ctx, organizationId, repositoryType, capability);
   }
 
   const { token } = await createControlTokenForRequest(ctx.user, 'cloud-agent-next', {
@@ -248,6 +254,7 @@ export async function loadSandboxCapabilities(
   return createCloudAgentNextClient(token).getSandboxSelectionOptions({
     ...(organizationId ? { kilocodeOrganizationId: organizationId } : {}),
     ...(repositoryType ? { repositoryType } : {}),
+    ...(capability ? { capability } : {}),
   });
 }
 
@@ -281,5 +288,36 @@ export function assertAllocationOffered(
   const reason = getSavedAllocationReason(capabilities, allocation, repositoryType);
   if (reason) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: reason });
+  }
+}
+
+/**
+ * Whether a provider ships the command-line tools a code review publishes
+ * with. `scmCliTools` is the review capability gate; provider names are never
+ * compared here. Mirrors the Worker's `sandboxAllocationProviderCapabilityReason`.
+ */
+export function allocationSupportsCodeReview(allocation: string): boolean {
+  const parsed = sandboxAllocationSchema.safeParse(allocation);
+  return (
+    parsed.success && providerSupports(getSandboxAllocationProvider(parsed.data), 'scmCliTools')
+  );
+}
+
+/**
+ * The one check that an organization may save a code-review compute choice:
+ * the allocation is still offered and its provider can run a review. Both
+ * refusals use the same reason the settings picker shows.
+ */
+export function assertReviewAllocationOffered(
+  capabilities: SandboxSelectionCapabilities,
+  allocation: string,
+  repositoryType?: SandboxRepositoryType
+): void {
+  assertAllocationOffered(capabilities, allocation, repositoryType);
+  if (!allocationSupportsCodeReview(allocation)) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: 'This compute allocation cannot run code reviews',
+    });
   }
 }

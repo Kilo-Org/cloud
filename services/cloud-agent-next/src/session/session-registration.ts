@@ -31,6 +31,8 @@ import { ByocAwsProviderError, fetchAwsByocConnection } from '../byoc/aws-creden
 import { readCloudAgentNextSecret, secretReadFailure, type SecretReadFailure } from '../secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
+  getSandboxAllocation,
+  getSandboxAllocationProvider,
   isSelectableSandboxAllocation,
   sandboxAllocationSchema,
   type SandboxAllocation,
@@ -41,6 +43,7 @@ import {
   getSandboxSelectionCapabilities,
   isRetiredSandboxAllocation,
   isSandboxAllocationAvailable,
+  resolveVercelSelectionReadiness,
   RETIRED_SANDBOX_ALLOCATION_MESSAGE,
 } from '../sandbox-selection.js';
 import { assertOrganizationMembership } from '../router/handlers/organization-membership.js';
@@ -113,7 +116,11 @@ import {
 import { createWithInitialAdmissionReplay } from './initial-admission-rpc.js';
 import type { GroupedRegisterSessionInput } from './session-registration-metadata.js';
 import { getPgDb } from '../db/pg.js';
-import { generateSessionId, isControlSession } from '../session-identity.js';
+import {
+  generateSessionId,
+  isControlSession,
+  isTrustedCodeReviewAllocationOrigin,
+} from '../session-identity.js';
 import { getWorktreeWorkspacePath } from '../workspace.js';
 import {
   cloudflareSandboxSmallNativeReplacement,
@@ -169,9 +176,12 @@ import { throwAdmissionError } from './queue-message.js';
 import {
   allocationCapabilityFor,
   assertEnvironmentSupportsSandbox,
+  isTrustedCodeReviewAllocationRequest,
   requestedSandboxAllocation,
   requestNeedsEgressPolicy,
   withSavedSandboxAllocation,
+  withTrustedCodeReviewAllocationFallback,
+  withoutSandboxAllocation,
 } from './sandbox-allocation-resolution.js';
 import type { SessionCreateRequest, SessionRepositoryRequest } from './session-requests.js';
 import { egressAllowlistSchema, egressPolicySchema } from '@kilocode/worker-utils/egress-allowlist';
@@ -201,9 +211,24 @@ export function automationRepositoryIdentity(
     : { platform: 'bitbucket', identity: repository.repositoryUuid, cloneUrl: url.href };
 }
 
+/**
+ * Whether this caller may combine a sandbox allocation with the code-review
+ * origin. The trusted signals are the code-review Worker's service token and
+ * its bot work grant; everything else keeps the rejection.
+ */
+function trustedCodeReviewAllocation(ctx: SessionRegistrationContext): boolean {
+  return isTrustedCodeReviewAllocationOrigin({
+    ...(ctx.internalServiceWorkload === undefined
+      ? {}
+      : { internalServiceWorkload: ctx.internalServiceWorkload }),
+    ...(ctx.botWorkGrant === undefined ? {} : { botGrantPlatform: ctx.botWorkGrant.platform }),
+  });
+}
+
 function assertSupportedSandboxAllocation(
   input: SessionRegistrationInput,
-  options?: { billingOrigin?: string }
+  options?: { billingOrigin?: string },
+  trustedCodeReview?: boolean
 ): void {
   if (!egressPolicySchema.safeParse(input.runtime ?? {}).success) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid egress policy' });
@@ -219,12 +244,20 @@ function assertSupportedSandboxAllocation(
   // cloudflare-single is the compatibility alias for the native containers
   // default. The other retired allocations are rejected rather than silently
   // remapped; a saved legacy value is skipped before reaching this check.
-  if (isRetiredSandboxAllocation(allocation)) {
+  // A retired key from a public request keeps its specific refusal. A trusted
+  // code-review choice is a saved value: it reaches the logged fallback, which
+  // drops it to the default before registration.
+  const trustedReviewChoice =
+    trustedCodeReview === true &&
+    (options?.billingOrigin === 'code-review' ||
+      input.options?.createdOnPlatform === 'code-review');
+  if (isRetiredSandboxAllocation(allocation) && !trustedReviewChoice) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: RETIRED_SANDBOX_ALLOCATION_MESSAGE });
   }
   if (
-    options?.billingOrigin === 'code-review' ||
-    input.options?.createdOnPlatform === 'code-review'
+    (options?.billingOrigin === 'code-review' ||
+      input.options?.createdOnPlatform === 'code-review') &&
+    trustedCodeReview !== true
   ) {
     throw new TRPCError({
       code: 'BAD_REQUEST',
@@ -277,6 +310,8 @@ export type SessionRegistrationContext = {
   utsPrepareBearer?: string;
   botWorkGrant?: BotWorkGrant;
   botId?: string;
+  /** The STS workload that admitted the internal call, when one did. */
+  internalServiceWorkload?: string;
 };
 
 export type SessionRegistrationResult = {
@@ -2031,8 +2066,18 @@ export async function registerNewSession(
   ctx: SessionRegistrationContext,
   options?: { billingOrigin?: string; signal?: AbortSignal }
 ): Promise<SessionRegistrationResult> {
-  assertSupportedSandboxAllocation(rawInput, options);
-  const input = rawInput;
+  assertSupportedSandboxAllocation(rawInput, options, trustedCodeReviewAllocation(ctx));
+  const input = await withTrustedCodeReviewAllocationFallback(rawInput, {
+    env: ctx.env,
+    userId: ctx.userId,
+    repositoryType: rawInput.repository.type,
+    ...(options?.billingOrigin === undefined ? {} : { billingOrigin: options.billingOrigin }),
+    ...(ctx.internalServiceWorkload === undefined
+      ? {}
+      : { internalServiceWorkload: ctx.internalServiceWorkload }),
+    ...(ctx.botWorkGrant === undefined ? {} : { botGrantPlatform: ctx.botWorkGrant.platform }),
+    ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
+  });
   let allocation: NewSessionAllocation;
   try {
     allocation = await allocateNewSession(input, ctx, options);
@@ -2362,9 +2407,20 @@ export async function startNewSession(
   options?: { billingOrigin?: string },
   ledger?: SessionCreationLedgerHooks
 ): Promise<StartedSessionResult> {
-  assertSupportedSandboxAllocation(rawInput, options);
+  assertSupportedSandboxAllocation(rawInput, options, trustedCodeReviewAllocation(ctx));
   // A ledger create has resolved the saved allocation already; this is a no-op then.
-  const input = await withSavedSandboxAllocation(rawInput, savedAllocationArgs(ctx, options));
+  const resolved = await withSavedSandboxAllocation(rawInput, savedAllocationArgs(ctx, options));
+  const input = await withTrustedCodeReviewAllocationFallback(resolved, {
+    env: ctx.env,
+    userId: ctx.userId,
+    repositoryType: resolved.repository.type,
+    ...(options?.billingOrigin === undefined ? {} : { billingOrigin: options.billingOrigin }),
+    ...(ctx.internalServiceWorkload === undefined
+      ? {}
+      : { internalServiceWorkload: ctx.internalServiceWorkload }),
+    ...(ctx.botWorkGrant === undefined ? {} : { botGrantPlatform: ctx.botWorkGrant.platform }),
+    ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
+  });
   const allocation = await allocateSessionForCreate(input, ctx, options, ledger);
   return registerAndAdmitInitialTurn(input, ctx, options, allocation, ledger);
 }
@@ -2383,6 +2439,12 @@ export const SESSION_CREATE_FINALIZATION_VERSION_KEY = 'finalizationVersion';
  * again.
  */
 export const SESSION_CREATE_SAVED_ALLOCATION_KEY = 'savedSandboxAllocation';
+/**
+ * The allocation a trusted code-review create asked for but could not use when
+ * it was first admitted. A same-key retry drops the same key, so its intent
+ * stays comparable instead of conflicting with the recorded create.
+ */
+export const SESSION_CREATE_DROPPED_ALLOCATION_KEY = 'droppedSandboxAllocation';
 
 function savedAllocationArgs(
   ctx: SessionRegistrationContext,
@@ -2648,6 +2710,39 @@ function isExplicitSandboxAllocationChoice(
   return allocation === 'cloudflare-single' || isSelectableSandboxAllocation(allocation);
 }
 
+/** One operation-ledger row for this session create, or `undefined` when none exists. */
+async function findOperationLedgerRow(
+  db: WorkerDb,
+  userId: string,
+  operationKey: string
+): Promise<OperationLedgerRow | undefined> {
+  const [row] = await db
+    .select()
+    .from(operation_ledgers)
+    .where(
+      and(
+        eq(operation_ledgers.kilo_user_id, userId),
+        eq(operation_ledgers.domain, 'session'),
+        eq(operation_ledgers.operation_key, operationKey)
+      )
+    )
+    .limit(1);
+  return row;
+}
+
+/**
+ * The allocation an admitted code-review create dropped, when this request
+ * names exactly that key. The retry then resolves to the same default sandbox.
+ */
+function recordedDroppedAllocation(
+  input: SessionRegistrationInput,
+  row: OperationLedgerRow
+): SandboxAllocation | undefined {
+  const dropped = row.canonical_result?.[SESSION_CREATE_DROPPED_ALLOCATION_KEY];
+  const allocation = input.runtime?.sandboxAllocation;
+  return typeof dropped === 'string' && dropped === allocation ? allocation : undefined;
+}
+
 /**
  * Rejects a same-key retry whose create intent differs from the admitted
  * fingerprint. Rows admitted before the fingerprint contract carry no
@@ -2727,45 +2822,80 @@ export async function createSessionWithLedger(
   ctx: SessionRegistrationContext,
   options: SessionLedgerCreateOptions
 ): Promise<LedgerSessionCreateResult> {
-  assertSupportedSandboxAllocation(rawInput, { billingOrigin: options.billingOrigin });
+  assertSupportedSandboxAllocation(
+    rawInput,
+    { billingOrigin: options.billingOrigin },
+    trustedCodeReviewAllocation(ctx)
+  );
   await assertSandboxAllocationMembership(rawInput, ctx);
   const db = getPgDb(ctx.env);
-  const input = options.resolveSavedAllocationBeforeAdmission
+  let input = options.resolveSavedAllocationBeforeAdmission
     ? await withSavedSandboxAllocation(rawInput, savedAllocationArgs(ctx, options))
     : rawInput;
+  const trustedReviewAllocation = isTrustedCodeReviewAllocationRequest(input, {
+    ...(options.billingOrigin === undefined ? {} : { billingOrigin: options.billingOrigin }),
+    ...(ctx.internalServiceWorkload === undefined
+      ? {}
+      : { internalServiceWorkload: ctx.internalServiceWorkload }),
+    ...(ctx.botWorkGrant === undefined ? {} : { botGrantPlatform: ctx.botWorkGrant.platform }),
+  });
   const allocation = input.runtime?.sandboxAllocation;
+  let droppedAllocationNow: SandboxAllocation | undefined;
   if (allocation !== undefined) {
     const owner = { userId: ctx.userId, orgId: input.options?.kilocodeOrganizationId };
     const capability = allocationCapabilityFor(input, options.billingOrigin);
-    const available = isSandboxAllocationAvailable(
-      await getSandboxSelectionCapabilities(ctx.env, owner, {
-        repositoryType: input.repository.type,
-        ...(capability ? { capability } : {}),
-        ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
-      }),
-      allocation
-    );
+    // Admission must judge a review allocation exactly as the settings picker
+    // does: a Vercel runtime that lacks the publishing tools is unavailable, so
+    // the trusted review drops it here instead of failing after admission.
+    const readiness =
+      capability === 'review' && getSandboxAllocationProvider(allocation) === 'vercel'
+        ? await resolveVercelSelectionReadiness(ctx.env, owner, capability, ctx.executionCtx)
+        : {};
+    const capabilities = await getSandboxSelectionCapabilities(ctx.env, owner, {
+      repositoryType: input.repository.type,
+      ...(capability ? { capability } : {}),
+      ...readiness,
+      ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
+    });
+    const available = isSandboxAllocationAvailable(capabilities, allocation);
+    const existing =
+      trustedReviewAllocation || !available
+        ? await findOperationLedgerRow(db, ctx.userId, options.operationKey)
+        : undefined;
+    const live = existing !== undefined && new Date(existing.expires_at).getTime() > Date.now();
+    // A recorded drop pins the intent even if the entitlement returns later: the
+    // first attempt ran on the default, so the same-key retry must too.
+    if (live && recordedDroppedAllocation(input, existing) !== undefined) {
+      input = withoutSandboxAllocation(input);
+    }
     if (!available) {
-      const [existing] = await db
-        .select()
-        .from(operation_ledgers)
-        .where(
-          and(
-            eq(operation_ledgers.kilo_user_id, ctx.userId),
-            eq(operation_ledgers.domain, 'session'),
-            eq(operation_ledgers.operation_key, options.operationKey)
-          )
-        )
-        .limit(1);
-      if (!existing || new Date(existing.expires_at).getTime() <= Date.now()) {
-        await assertSandboxAllocationAvailable(
-          ctx.env,
-          owner,
-          allocation,
-          input.repository.type,
-          capability,
-          ctx.executionCtx
-        );
+      if (!live) {
+        if (trustedReviewAllocation) {
+          // The review must still run when a saved choice lapses. One record
+          // names the owner and the reason; the sandbox defaults to the
+          // dedicated review container.
+          logger
+            .withFields({
+              orgId: input.options?.kilocodeOrganizationId ?? '(personal)',
+              sandboxAllocation: allocation,
+              reason:
+                capabilities.options.find(
+                  option => getSandboxAllocation(option.allocation) === allocation
+                )?.unavailableReason ?? 'Sandbox allocation is unavailable',
+            })
+            .warn('Code review compute allocation is unavailable; using the default');
+          droppedAllocationNow = allocation;
+          input = withoutSandboxAllocation(input);
+        } else {
+          await assertSandboxAllocationAvailable(
+            ctx.env,
+            owner,
+            allocation,
+            input.repository.type,
+            capability,
+            ctx.executionCtx
+          );
+        }
       } else {
         assertSessionOperationIdentity(existing, {
           userId: ctx.userId,
@@ -2825,6 +2955,9 @@ export async function createSessionWithLedger(
       ...(savedSandboxAllocation !== undefined
         ? { [SESSION_CREATE_SAVED_ALLOCATION_KEY]: savedSandboxAllocation }
         : {}),
+      ...(droppedAllocationNow === undefined
+        ? {}
+        : { [SESSION_CREATE_DROPPED_ALLOCATION_KEY]: droppedAllocationNow }),
     },
   });
   // A row admitted in another organization scope belongs to a different

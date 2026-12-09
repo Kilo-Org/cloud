@@ -17,7 +17,11 @@ import type { GateThreshold } from '@kilocode/app-shared/code-review';
 import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import { z } from 'zod';
 import type { EgressMode } from './egress-allowlist.js';
-import type { SandboxAllocationInput } from './sandbox-allocation.js';
+import {
+  sandboxAllocationSchema,
+  type SandboxAllocation,
+  type SandboxAllocationInput,
+} from './sandbox-allocation';
 import {
   GetEgressAuditResponseSchema,
   type GetEgressAuditInput,
@@ -204,6 +208,14 @@ export type CloudAgentSessionHealthOutput = {
   executionHealth: CloudAgentSessionExecutionHealth;
   activeExecutionStatus?: CloudAgentActiveExecutionStatus;
   activeExecutionId?: string;
+  /** The compute allocation the session's stored metadata pins, when it has one. */
+  sandboxAllocation?: SandboxAllocation;
+  /**
+   * Code review only: whether the stored allocation is still offered to the
+   * owner for review work. Absent from an older Worker; the caller then reuses
+   * only the default placement.
+   */
+  sandboxAllocationAuthorized?: boolean;
 };
 
 export type CloudAgentInterruptInput = {
@@ -461,7 +473,11 @@ export function createCloudAgentNextFetchClient(
         (data.sandboxId !== undefined && typeof data.sandboxId !== 'string') ||
         (data.activeExecutionId !== undefined && typeof data.activeExecutionId !== 'string') ||
         (data.activeExecutionStatus !== undefined &&
-          !isCloudAgentActiveExecutionStatus(data.activeExecutionStatus))
+          !isCloudAgentActiveExecutionStatus(data.activeExecutionStatus)) ||
+        (data.sandboxAllocation !== undefined &&
+          !sandboxAllocationSchema.safeParse(data.sandboxAllocation).success) ||
+        (data.sandboxAllocationAuthorized !== undefined &&
+          typeof data.sandboxAllocationAuthorized !== 'boolean')
       ) {
         throw new Error(
           `Unexpected getSessionHealth response shape: ${JSON.stringify(data).slice(0, 500)}`
@@ -477,6 +493,12 @@ export function createCloudAgentNextFetchClient(
       if (data.activeExecutionId !== undefined) health.activeExecutionId = data.activeExecutionId;
       if (data.activeExecutionStatus !== undefined) {
         health.activeExecutionStatus = data.activeExecutionStatus;
+      }
+      if (data.sandboxAllocation !== undefined) {
+        health.sandboxAllocation = sandboxAllocationSchema.parse(data.sandboxAllocation);
+      }
+      if (data.sandboxAllocationAuthorized !== undefined) {
+        health.sandboxAllocationAuthorized = data.sandboxAllocationAuthorized;
       }
       return health;
     },

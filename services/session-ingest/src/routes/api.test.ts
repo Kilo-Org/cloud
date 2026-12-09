@@ -3145,10 +3145,15 @@ describe('api routes', () => {
     responsePromise: Promise<Response>,
     stage: string
   ): Promise<void> {
+    let entered = false;
     await Promise.race([
-      started,
+      started.then(() => {
+        entered = true;
+      }),
       responsePromise.then(res => {
-        throw new Error(`${stage} never ran: request settled early with HTTP ${res.status}`);
+        if (!entered) {
+          throw new Error(`${stage} never ran: request settled early with HTTP ${res.status}`);
+        }
       }),
     ]);
   }

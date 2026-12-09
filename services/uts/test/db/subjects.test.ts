@@ -2643,4 +2643,51 @@ describe('round-3 review fixes', () => {
     if (replay.outcome !== 'refused') throw new Error(`expected refused, got ${replay.outcome}`);
     expect(replay.feedEntries.some(entry => entry.kind === 'blocked_account')).toBe(false);
   });
+
+  it('includes still-live browser revocations when a fresh end-browser-sessions follows an unpublished one', async () => {
+    const accountId = await insertAccount(owner);
+    const addBrowserSession = async () => {
+      const { rows } = await owner.query<{ id: string }>(
+        `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at)
+         VALUES ($1, $2, now(), '{oauth}', now() + interval '14 days', now() + interval '30 days')
+         RETURNING id`,
+        [accountId, randomBytes(32)]
+      );
+      return rows[0]!.id;
+    };
+    const firstSession = await addBrowserSession();
+    const first = await operation('end-browser-sessions', accountId, 'sign_out', 0, randomUUID());
+    if (first.outcome !== 'applied') throw new Error(`expected applied, got ${first.outcome}`);
+    expect(
+      first.feedEntries.some(entry => entry.kind === 'session' && entry.id === firstSession)
+    ).toBe(true);
+    // A fresh confirmation with a new operation id and no intervening sign-in still carries the
+    // live revocation entry so publication must succeed before UTS reports completion.
+    const fresh = await operation('end-browser-sessions', accountId, 'sign_out', 0, randomUUID());
+    if (fresh.outcome !== 'already_applied') {
+      throw new Error(`expected already_applied, got ${fresh.outcome}`);
+    }
+    expect(
+      fresh.feedEntries.some(entry => entry.kind === 'session' && entry.id === firstSession)
+    ).toBe(true);
+    // With an intervening browser sign-in, a fresh confirmation ends the new session AND still
+    // republishes the earlier live browser revocation.
+    const secondSession = await addBrowserSession();
+    const afterSignIn = await operation(
+      'end-browser-sessions',
+      accountId,
+      'sign_out',
+      0,
+      randomUUID()
+    );
+    if (afterSignIn.outcome !== 'applied') {
+      throw new Error(`expected applied, got ${afterSignIn.outcome}`);
+    }
+    expect(
+      afterSignIn.feedEntries.some(entry => entry.kind === 'session' && entry.id === firstSession)
+    ).toBe(true);
+    expect(
+      afterSignIn.feedEntries.some(entry => entry.kind === 'session' && entry.id === secondSession)
+    ).toBe(true);
+  });
 });

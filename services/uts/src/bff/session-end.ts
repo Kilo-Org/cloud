@@ -235,6 +235,48 @@ export async function endBrowserSessionsOf(tx: UtsDb, subject: string, reason: R
   return rows.length + (await endSubjectSessionGrants(tx, subject, reason, true));
 }
 
+/**
+ * Still-live revocation-feed entries of this subject's revoked browser sessions and `kilo-web`
+ * grants. Merged into a subject-wide `end-browser-sessions` batch so a fresh confirmation after a
+ * failed feed publish never reports success while the feed is still unavailable or missing the
+ * earlier entries.
+ */
+export async function liveBrowserSessionFeedEntries(tx: UtsDb, subject: string) {
+  const [sessions, grants] = await Promise.all([
+    tx
+      .select({ id: browserSessions.id })
+      .from(browserSessions)
+      .where(and(eq(browserSessions.accountId, subject), eq(browserSessions.status, 'revoked'))),
+    tx
+      .select({ id: refreshGrants.id })
+      .from(refreshGrants)
+      .where(
+        and(
+          eq(refreshGrants.accountId, subject),
+          eq(refreshGrants.clientId, 'kilo-web'),
+          eq(refreshGrants.status, 'revoked')
+        )
+      ),
+  ]);
+  const [sessionEntries, grantEntries] = await Promise.all([
+    sessions.length > 0
+      ? liveFeedEntries(
+          tx,
+          'session',
+          sessions.map(row => row.id)
+        )
+      : [],
+    grants.length > 0
+      ? liveFeedEntries(
+          tx,
+          'grant',
+          grants.map(row => row.id)
+        )
+      : [],
+  ]);
+  return [...sessionEntries, ...grantEntries];
+}
+
 export async function endDeviceGrantsOf(tx: UtsDb, subject: string, reason: RevokeReason) {
   return endSubjectSessionGrants(tx, subject, reason, false);
 }

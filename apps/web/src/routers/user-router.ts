@@ -1460,6 +1460,7 @@ export const userRouter = createTRPCRouter({
     }),
 
   resetAPIKey: baseProcedure.mutation(async ({ ctx }) => {
+    assertSignedOrganizationScope(ctx, undefined);
     const attempt: AuthAuditAttempt = {
       action: 'auth.api_key.reset',
       userId: ctx.user.id,
@@ -1565,6 +1566,7 @@ export const userRouter = createTRPCRouter({
   listDeviceSessions: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityRead })
     .query(async ({ ctx }) => {
+      assertSignedOrganizationScope(ctx, undefined);
       const rows = await db
         .select({
           id: device_sessions.id,
@@ -1619,6 +1621,7 @@ export const userRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
     .input(z.object({ sessionId: DeviceSessionIdSchema }))
     .mutation(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, undefined);
       const revoked = await auditedRevokeOwnedDeviceSession(ctx, input.sessionId, 'user_revoked');
       // Only the call that revoked a live session reports it.
       if (revoked) {

@@ -4057,4 +4057,45 @@ describe('user router - organization-scoped account linking', () => {
     });
     expect(row?.web_session_pepper).toBe('pepper-stays-intact');
   });
+
+  it('refuses a tenant-bound credential on resetAPIKey, listDeviceSessions, and revokeDeviceSessionById', async () => {
+    const user = await insertTestUser({
+      api_token_pepper: 'api-pepper-stays',
+      web_session_pepper: 'web-pepper-stays',
+    });
+    const signed = await linkableOrganization(user.id);
+    const [deviceSession] = await db
+      .insert(device_sessions)
+      .values({ kilo_user_id: user.id, user_agent: 'Kilo-CLI/1.0' })
+      .returning({ id: device_sessions.id });
+    const sessionId = deviceSession.id;
+    const caller = bearerCaller(user, { signedOrganizationId: signed.id });
+
+    await expect(caller.resetAPIKey()).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    await expect(caller.listDeviceSessions()).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    await expect(caller.revokeDeviceSessionById({ sessionId })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+
+    const row = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, user.id),
+      columns: { api_token_pepper: true, web_session_pepper: true },
+    });
+    expect(row).toEqual({
+      api_token_pepper: 'api-pepper-stays',
+      web_session_pepper: 'web-pepper-stays',
+    });
+    const [device] = await db
+      .select({ revoked_at: device_sessions.revoked_at })
+      .from(device_sessions)
+      .where(eq(device_sessions.id, sessionId));
+    expect(device?.revoked_at).toBeNull();
+  });
 });

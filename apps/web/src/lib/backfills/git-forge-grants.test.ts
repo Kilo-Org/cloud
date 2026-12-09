@@ -106,7 +106,7 @@ function testIntentStore() {
   const events: string[] = [];
   const scans: { cursor: string; count: number }[] = [];
   const store: GitForgeMigrationIntentStore = {
-    // Deterministic sorted pagination by connection key, with the numeric offset as its cursor.
+    // Deterministic sorted keyset pagination so mid-pass deletions never skip entries.
     scanPage: async (cursor, count) => {
       scans.push({ cursor, count });
       const sorted = [...entries.values()].sort((left, right) =>
@@ -116,11 +116,12 @@ function testIntentStore() {
             ? 1
             : 0
       );
-      const parsed = Number.parseInt(cursor, 10);
-      const offset = Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 0;
-      const intents = sorted.slice(offset, offset + Math.max(1, count));
-      const reached = offset + intents.length;
-      return { nextCursor: reached >= sorted.length ? '0' : String(reached), intents };
+      const after = cursor === '0' ? sorted : sorted.filter(entry => entry.connectionKey > cursor);
+      const intents = after.slice(0, Math.max(1, count));
+      const last = intents[intents.length - 1];
+      const nextCursor =
+        last !== undefined && intents.length < after.length ? last.connectionKey : '0';
+      return { nextCursor, intents };
     },
     read: async connectionKey => {
       const intent = entries.get(connectionKey);
@@ -1874,7 +1875,7 @@ describe('runGitForgeGrantsBackfill — round-4 regressions', () => {
     // Tick 1 spends its batch on the two still-eligible intents and checkpoints the page position.
     expect(mockRevokeMigratedGitForgeGrant).not.toHaveBeenCalled();
     expect(entries.size).toBe(3);
-    expect(cursor).toBe('2');
+    expect(cursor).not.toBeNull();
 
     // Tick 2 resumes past that key, reaches the disconnected orphan, and wraps the pass.
     await runGitForgeGrantsBackfill({
@@ -2065,13 +2066,14 @@ describe('runGitForgeGrantsBackfill — round-5 regressions', () => {
     expect(scans).toEqual([{ cursor: '0', count: 2 }]);
     expect(mockRevokeMigratedGitForgeGrant).toHaveBeenCalledTimes(2);
     expect(entries.size).toBe(1);
-    expect(cursor).toBe('2');
+    const savedCursor = cursor;
+    expect(savedCursor).not.toBeNull();
 
     mockRevokeMigratedGitForgeGrant.mockClear();
     await runTick();
 
     // The next tick resumes at the saved page position and restarts the pass after the last page.
-    expect(scans[1]).toEqual({ cursor: '2', count: 2 });
+    expect(scans[1]).toEqual({ cursor: savedCursor, count: 2 });
     expect(mockRevokeMigratedGitForgeGrant).toHaveBeenCalledTimes(1);
     expect(entries.size).toBe(0);
     expect(cursor).toBeNull();

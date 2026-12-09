@@ -402,6 +402,79 @@ describe('device codes', () => {
       )
     ).toBe(CHECK_VIOLATION);
   });
+
+  it('keeps a selected-organization proof to an approved organization code', async () => {
+    const orgId = crypto.randomUUID();
+    const proof = {
+      org_id: orgId,
+      selected_sso_connection: 'conn_1',
+      selected_sso_organization: 'org_1',
+      selected_sso_activation: crypto.randomUUID(),
+    };
+    // A proof on a pending code is outside the approval's shape.
+    expect(await sqlStateOf(() => insertDeviceCode('pending', proof))).toBe(CHECK_VIOLATION);
+    // A third-party client chooses its organization on the consent page, never on the code.
+    expect(
+      await rejects(
+        `INSERT INTO uts.device_codes (device_code_hash, user_code_hash, client_id, scopes, expires_at, org_id)
+         VALUES ($1, $2, 'https://client.example.com/app', '{gateway:models.read}',
+                 now() + interval '10 minutes', $3)`,
+        [randomHash(), randomHash(), orgId]
+      )
+    ).toBe(CHECK_VIOLATION);
+
+    const approvedHash = randomHash();
+    const now = new Date().toISOString();
+    await writer.query(
+      `INSERT INTO uts.device_codes
+         (device_code_hash, user_code_hash, client_id, scopes, expires_at, status, account_id,
+          gate_pass_id, approved_at, auth_time, amr, org_id, selected_sso_connection,
+          selected_sso_organization, selected_sso_activation)
+       VALUES ($1, $2, 'kilo-cli', '{gateway:models.read}', now() + interval '10 minutes',
+               'approved', $3, $4, $5, $5, '{passkey,device_grant}', $6, 'conn_1', 'org_1', $7)`,
+      [
+        approvedHash,
+        randomHash(),
+        accountId,
+        await insertGatePass(writer, accountId, 'device_approve'),
+        now,
+        orgId,
+        crypto.randomUUID(),
+      ]
+    );
+    const app = await db.connect('uts_app_a');
+    try {
+      // The proof is frozen once recorded: an approved row's proof never changes.
+      expect(
+        await rejects(
+          `UPDATE uts.device_codes SET selected_sso_connection = 'conn_2'
+           WHERE device_code_hash = $1`,
+          [approvedHash],
+          app
+        )
+      ).toBe(CHECK_VIOLATION);
+      const pendingHash = randomHash();
+      await writer.query(
+        `INSERT INTO uts.device_codes
+           (device_code_hash, user_code_hash, client_id, scopes, expires_at, org_id)
+         VALUES ($1, $2, 'kilo-cli', '{gateway:models.read}', now() + interval '10 minutes', $3)`,
+        [pendingHash, randomHash(), orgId]
+      );
+      // A pending code can never record one before its approval sets the approved status.
+      expect(
+        await rejects(
+          `UPDATE uts.device_codes
+           SET selected_sso_connection = 'conn_1', selected_sso_organization = 'org_1',
+             selected_sso_activation = $2
+           WHERE device_code_hash = $1`,
+          [pendingHash, crypto.randomUUID()],
+          app
+        )
+      ).toBe(CHECK_VIOLATION);
+    } finally {
+      await app.end();
+    }
+  });
 });
 
 describe('email codes and limits', () => {

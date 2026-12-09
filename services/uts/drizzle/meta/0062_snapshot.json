@@ -1,6 +1,6 @@
 {
-  "id": "4792c166-f90d-4525-bddc-9b6f64767384",
-  "prevId": "446fc4be-1cab-4cf5-ad09-5a0944366b95",
+  "id": "179521f6-764c-4803-8c72-7d1e74266e63",
+  "prevId": "84cba9c4-635c-4050-80be-b69f93712cd5",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -1916,8 +1916,8 @@
           "primaryKey": false,
           "notNull": true,
           "generated": {
-            "type": "stored",
-            "as": "'device_approve'::uts.gated_action"
+            "as": "'device_approve'::uts.gated_action",
+            "type": "stored"
           }
         },
         "approved_at": {
@@ -1969,13 +1969,37 @@
           "primaryKey": false,
           "notNull": false,
           "generated": {
-            "type": "stored",
-            "as": "uts.anonymous_writer(client_ip)"
+            "as": "uts.anonymous_writer(client_ip)",
+            "type": "stored"
           }
         },
         "approval_source": {
           "name": "approval_source",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "org_id": {
+          "name": "org_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "selected_sso_connection": {
+          "name": "selected_sso_connection",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "selected_sso_organization": {
+          "name": "selected_sso_organization",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "selected_sso_activation": {
+          "name": "selected_sso_activation",
+          "type": "uuid",
           "primaryKey": false,
           "notNull": false
         }
@@ -1992,10 +2016,10 @@
             }
           ],
           "isUnique": false,
-          "with": {},
-          "method": "btree",
           "where": "(status = 'approved'::uts.device_code_status)",
-          "concurrently": false
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         },
         "device_codes_expires_idx": {
           "name": "device_codes_expires_idx",
@@ -2008,9 +2032,9 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         },
         "device_codes_pending_writer_idx": {
           "name": "device_codes_pending_writer_idx",
@@ -2023,68 +2047,68 @@
             }
           ],
           "isUnique": false,
-          "with": {},
-          "method": "btree",
           "where": "(status = 'pending'::uts.device_code_status)",
-          "concurrently": false
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {
         "device_codes_account_id_fkey": {
           "name": "device_codes_account_id_fkey",
           "tableFrom": "device_codes",
+          "tableTo": "accounts",
+          "schemaTo": "uts",
           "columnsFrom": [
             "account_id"
           ],
-          "tableTo": "accounts",
-          "schemaTo": "uts",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "cascade"
+          "onDelete": "cascade",
+          "onUpdate": "no action"
         },
         "device_codes_gate_pass_fkey": {
           "name": "device_codes_gate_pass_fkey",
           "tableFrom": "device_codes",
+          "tableTo": "gate_passes",
+          "schemaTo": "uts",
           "columnsFrom": [
             "gate_pass_id",
             "account_id",
             "gate_pass_action"
           ],
-          "tableTo": "gate_passes",
-          "schemaTo": "uts",
           "columnsTo": [
             "id",
             "account_id",
             "action"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "device_codes_device_code_hash_key": {
           "name": "device_codes_device_code_hash_key",
+          "nullsNotDistinct": false,
           "columns": [
             "device_code_hash"
-          ],
-          "nullsNotDistinct": false
+          ]
         },
         "device_codes_user_code_hash_key": {
           "name": "device_codes_user_code_hash_key",
+          "nullsNotDistinct": false,
           "columns": [
             "user_code_hash"
-          ],
-          "nullsNotDistinct": false
+          ]
         },
         "device_codes_gate_pass_key": {
           "name": "device_codes_gate_pass_key",
+          "nullsNotDistinct": false,
           "columns": [
             "gate_pass_id"
-          ],
-          "nullsNotDistinct": false
+          ]
         }
       },
       "policies": {},
@@ -2124,6 +2148,10 @@
         "device_codes_grant_shape": {
           "name": "device_codes_grant_shape",
           "value": "(((status = 'consumed'::uts.device_code_status) = (grant_id IS NOT NULL)) AND ((dpop_jkt IS NOT NULL) = ((grant_id IS NOT NULL) AND ((client_id)::text !~~ 'https://%'::text))))"
+        },
+        "device_codes_selected_sso_shape": {
+          "name": "device_codes_selected_sso_shape",
+          "value": "(((num_nulls(selected_sso_connection, selected_sso_organization, selected_sso_activation) = 3) OR ((org_id IS NOT NULL) AND (status = ANY (ARRAY['approved'::uts.device_code_status, 'consumed'::uts.device_code_status])) AND (num_nulls(selected_sso_connection, selected_sso_organization, selected_sso_activation) = 0))) AND (((client_id)::text !~~ 'https://%'::text) OR (org_id IS NULL)))"
         }
       },
       "isRLSEnabled": false
@@ -2233,12 +2261,6 @@
           "name": "revoke_reason",
           "type": "revoke_reason",
           "typeSchema": "uts",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "sso_organization_id": {
-          "name": "sso_organization_id",
-          "type": "text",
           "primaryKey": false,
           "notNull": false
         }

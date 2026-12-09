@@ -1015,6 +1015,9 @@ describe('relation privileges', () => {
           'dpop_jkt',
           'last_polled_at',
           'poll_interval_seconds',
+          'selected_sso_connection',
+          'selected_sso_organization',
+          'selected_sso_activation',
         ],
       }).flatMap(([table, columns]) =>
         columns.map(column => app(`uts.${table}(${column})`, 'UPDATE'))
@@ -1142,6 +1145,7 @@ describe('relation privileges', () => {
           'user_code_hash',
           'client_id',
           'scopes',
+          'org_id',
           'expires_at',
           'user_agent',
           'client_ip',
@@ -1452,6 +1456,36 @@ describe('relation privileges', () => {
         .sort()
     ).toEqual(expected.map(key).sort());
   });
+
+  it('lets the import role clear a device organization proof', async () => {
+    const admin = await db.connect();
+    const result = await admin.query<{ grantee: string; column_name: string }>(
+      `SELECT grantee.rolname::text AS grantee, attribute.attname::text AS column_name
+       FROM pg_attribute AS attribute
+       JOIN pg_class AS class ON class.oid = attribute.attrelid
+       JOIN pg_namespace AS namespace ON namespace.oid = class.relnamespace
+       CROSS JOIN LATERAL aclexplode(attribute.attacl) AS acl
+       JOIN pg_roles AS grantee ON grantee.oid = acl.grantee
+       WHERE namespace.nspname = 'uts'
+         AND class.relname = 'device_codes'
+         AND attribute.attname IN (
+           'selected_sso_connection',
+           'selected_sso_organization',
+           'selected_sso_activation'
+         )
+         AND acl.privilege_type = 'UPDATE'
+         AND grantee.rolname IN ('uts_import', 'uts_app')
+       ORDER BY grantee, column_name`
+    );
+    expect(result.rows).toEqual([
+      { grantee: 'uts_app', column_name: 'selected_sso_activation' },
+      { grantee: 'uts_app', column_name: 'selected_sso_connection' },
+      { grantee: 'uts_app', column_name: 'selected_sso_organization' },
+      { grantee: 'uts_import', column_name: 'selected_sso_activation' },
+      { grantee: 'uts_import', column_name: 'selected_sso_connection' },
+      { grantee: 'uts_import', column_name: 'selected_sso_organization' },
+    ]);
+  });
 });
 
 describe('functions', () => {
@@ -1555,6 +1589,7 @@ describe('functions', () => {
       'uts.guard_deleted_account_insert()',
       'uts.guard_device_approval_source()',
       'uts.guard_device_code_progress()',
+      'uts.guard_device_selected_sso()',
       'uts.guard_discord_stream_ticket_delete()',
       'uts.guard_discord_stream_ticket_transition()',
       'uts.guard_email_code_progress()',

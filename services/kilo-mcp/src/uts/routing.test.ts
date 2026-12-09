@@ -251,7 +251,12 @@ describe('UTS MCP route authority', () => {
     };
     const matching = selector === 'organizationIds' ? [organizationId] : organizationId;
     const foreign = selector === 'organizationIds' ? [otherOrganizationId] : otherOrganizationId;
-    for (const [auth, value] of [[personal, matching], [org, empty], [org, foreign]] as const) {
+    const refusedCases = [
+      [personal, matching],
+      [org, empty],
+      [org, foreign],
+    ] as const;
+    for (const [auth, value] of refusedCases) {
       await expect(
         fetchCatalogCall({ ...options, auth, input: { [selector]: value } })
       ).rejects.toThrow('cannot call');

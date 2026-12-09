@@ -169,6 +169,8 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import type * as WebDb from '@kilocode/web-shared/lib/drizzle';
 import {
   cli_sessions_v2,
+  cliSessions,
+  cloud_agent_code_reviews,
   organization_memberships,
   user_activity_tokens,
   user_push_tokens,
@@ -1272,6 +1274,92 @@ describe('/api/trpc with an MCP invoke token', () => {
       });
     }
   });
+
+  test('an organization grant reads only reviews owned by its organization', async () => {
+    const user = await insertTestUser();
+    const { id: org } = await createTestOrganization(`invoke-${crypto.randomUUID()}`, user.id, 0);
+    const personalReview = crypto.randomUUID();
+    const organizationReview = crypto.randomUUID();
+    const common = {
+      repo_full_name: 'example/repo',
+      pr_number: 1,
+      pr_url: 'https://github.com/example/repo/pull/1',
+      pr_title: 'Review fixture',
+      pr_author: 'fixture',
+      base_ref: 'main',
+      head_ref: 'feature',
+      head_sha: 'test-sha',
+    };
+    await db.insert(cloud_agent_code_reviews).values([
+      { ...common, id: personalReview, owned_by_user_id: user.id },
+      { ...common, id: organizationReview, owned_by_organization_id: org },
+    ]);
+    const path = 'codeReviews.getSessionMessages';
+    const token = await invokeToken(user, path, { org });
+
+    const refused = await getSingle(path, token, { reviewId: personalReview });
+    expect(refused.status).toBe(403);
+    await expect(refused.json()).resolves.toMatchObject({
+      error: { message: 'Organization does not match the credential' },
+    });
+
+    const allowed = await getSingle(path, token, { reviewId: organizationReview });
+    expect(allowed.status).toBe(200);
+    await expect(allowed.json()).resolves.toMatchObject({
+      result: { data: { success: true, entries: [] } },
+    });
+  });
+
+  test('an organization grant cannot move a personal CLI session', async () => {
+    const user = await insertTestUser();
+    const { id: org } = await createTestOrganization(`invoke-${crypto.randomUUID()}`, user.id, 0);
+    const sessionId = crypto.randomUUID();
+    await db.insert(cliSessions).values({
+      session_id: sessionId,
+      kilo_user_id: user.id,
+      title: 'Personal session',
+    });
+
+    const path = 'cliSessions.update';
+    const response = await postSingle(
+      path,
+      { session_id: sessionId, organization_id: org },
+      await invokeToken(user, path, { org })
+    );
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({
+      error: { message: 'Organization does not match the credential' },
+    });
+    const [stored] = await db
+      .select({ organization_id: cliSessions.organization_id })
+      .from(cliSessions)
+      .where(eq(cliSessions.session_id, sessionId));
+    expect(stored).toEqual({ organization_id: null });
+  });
+
+  test.each(['cliSessions.create', 'cliSessions.createV2'])(
+    '%s cannot link an organization session to a personal parent',
+    async path => {
+      const user = await insertTestUser();
+      const { id: org } = await createTestOrganization(`invoke-${crypto.randomUUID()}`, user.id, 0);
+      const sessionId = crypto.randomUUID();
+      await db.insert(cliSessions).values({
+        session_id: sessionId,
+        kilo_user_id: user.id,
+        title: 'Personal parent',
+      });
+
+      const response = await postSingle(
+        path,
+        { parent_session_id: sessionId, organization_id: org, created_on_platform: 'cli' },
+        await invokeToken(user, path, { org })
+      );
+      expect(response.status).toBe(403);
+      await expect(response.json()).resolves.toMatchObject({
+        error: { message: 'Organization does not match the credential' },
+      });
+    }
+  );
 
   test.each(['kiloclaw.destroy', 'kiloPass.cancelSubscription', 'organizations.create'])(
     'an organization grant cannot dispatch personal %s',

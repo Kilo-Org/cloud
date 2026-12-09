@@ -1892,6 +1892,29 @@ describe('the apps page', () => {
     expect(malformed.status).toBe(400);
   });
 
+  it('redirects an empty continuation page to the first page and refuses malformed cursor timestamps', async () => {
+    const encode = (grantedAt: string, consentId: string) =>
+      btoa(`${grantedAt}|${consentId}`)
+        .replace(/\+/g, '-')
+        .replace(/\//g, '_')
+        .replace(/=+$/, '');
+    const store = fakeStore({ listConsents: async () => accountConsents([]) });
+    const stale = encode('2020-01-01 00:00:00+00', CONSENT_ID);
+    const page = await handleAppsPage(
+      getApps(`${APPS_URL}?account=${ACCOUNT_A}&cursor=${stale}`),
+      deps(store.access)
+    );
+    expect(page.status).toBe(303);
+    expect(page.headers.get('Location')).toBe(`/signin/apps?account=${ACCOUNT_A}`);
+    for (const grantedAt of ['1', '2026-02-30 00:00:00+00']) {
+      const malformed = await handleAppsPage(
+        getApps(`${APPS_URL}?cursor=${encode(grantedAt, CONSENT_ID)}`),
+        deps(fakeStore().access)
+      );
+      expect(malformed.status).toBe(400);
+    }
+  });
+
   it('does not claim app-wide removal while another consent for the client remains', async () => {
     const store = fakeStore({
       withdrawConsent: async () => ({

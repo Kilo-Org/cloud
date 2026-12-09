@@ -1981,6 +1981,28 @@ describe('email sign-in', () => {
     expect((await enter(email, '222222')).result).toMatchObject({ outcome: 'signed_in' });
   });
 
+  it('counts a wrong entry against every pending code it was compared with', async () => {
+    const email = address();
+    await accountWithEmailMethod(email);
+    await sendEmail(email, '111111');
+    await sendEmail(email, '222222');
+    expect((await enter(email, '000000')).result).toMatchObject({ outcome: 'invalid_code' });
+    const hash = keyed('kilo-uts-email', email);
+    const { rows } = await owner.query<{ attempts: number }>(
+      `SELECT attempts FROM uts.email_codes
+       WHERE purpose = 'sign_in' AND email_hash = $1 AND status = 'pending' ORDER BY created_at`,
+      [hash]
+    );
+    expect(rows.map(row => row.attempts)).toEqual([1, 1]);
+    // Four more wrong entries exhaust both codes: the older one kept no uncounted guesses.
+    for (let entry = 0; entry < 4; entry += 1) await enter(email, '000000');
+    expect((await enter(email, '111111')).result).toEqual({
+      outcome: 'invalid_code',
+      entriesLeft: 0,
+      returnTo: null,
+    });
+  });
+
   it('carries the start Turnstile proof of the redeemed challenge, not the mail transport', async () => {
     for (const turnstilePassed of [true, false]) {
       const email = address();

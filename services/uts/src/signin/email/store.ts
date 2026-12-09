@@ -194,7 +194,7 @@ export async function verifyEmailCode(
   const c = emailCodes;
   // A resend whose mail is still in flight (or failed) leaves the earlier code pending beside
   // the new one, so the entered code is matched against the address's recent pending codes,
-  // newest first; a wrong entry still counts against the newest.
+  // newest first; a wrong entry counts against every code it was compared with.
   const pending = await tx
     .select({
       id: c.id,
@@ -226,10 +226,19 @@ export async function verifyEmailCode(
       return { outcome: 'network_limited' };
     const attempts = row.attempts + 1;
     const entriesLeft = 5 - attempts;
-    await tx
-      .update(c)
-      .set({ attempts, status: entriesLeft === 0 ? 'exhausted' : 'pending' })
-      .where(eq(c.id, row.id));
+    // The guess was compared with every pending code fetched here, so every one of them spends
+    // an attempt: an older code never keeps guesses the newest code's count does not see.
+    for (const compared of pending) {
+      if (compared.codeHash === null) continue;
+      const comparedAttempts = compared.attempts + 1;
+      await tx
+        .update(c)
+        .set({
+          attempts: comparedAttempts,
+          status: comparedAttempts >= 5 ? 'exhausted' : 'pending',
+        })
+        .where(eq(c.id, compared.id));
+    }
     const stoppedNow = await countEmailCodeFailure(tx, input.environment, hash, proof.email);
     const holder = await accountOfEmail(tx, proof.email);
     if (holder) {

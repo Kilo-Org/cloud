@@ -369,6 +369,21 @@ export type AppsPageDeps = ConsentDeps & {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
+/** The exact PostgreSQL timestamp text a cursor may carry: shape first, then a real calendar date. */
+const CURSOR_TIMESTAMP =
+  /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?(?:Z|[+-]\d{2}(?::\d{2})?)$/;
+
+function isCursorTimestamp(value: string): boolean {
+  const match = CURSOR_TIMESTAMP.exec(value);
+  if (match === null) return false;
+  const [, year, month, day, hour, minute, second] = match.map(Number);
+  if (hour > 23 || minute > 59 || second > 59) return false;
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return (
+    date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day
+  );
+}
+
 /** The `cursor` query value: base64url of `<grantedAt text>|<consentId>`, both revalidated here. The timestamp text is carried verbatim, so its microsecond precision survives. */
 const CursorSchema = z.string().transform((value, context) => {
   let decoded: string;
@@ -379,13 +394,12 @@ const CursorSchema = z.string().transform((value, context) => {
     return z.NEVER;
   }
   const [grantedAt, consentId, ...rest] = decoded.split('|');
-  const time = grantedAt === undefined ? Number.NaN : Date.parse(grantedAt);
   if (
     rest.length !== 0 ||
     consentId === undefined ||
     !UUID.test(consentId) ||
     grantedAt === undefined ||
-    !Number.isFinite(time)
+    !isCursorTimestamp(grantedAt)
   ) {
     context.addIssue({ code: 'custom', message: 'cursor is malformed' });
     return z.NEVER;
@@ -501,6 +515,14 @@ export async function handleAppsPage(request: Request, deps: AppsPageDeps): Prom
         message === null ? mismatch : `${message} ${mismatch}`,
         appsReturnPath(boundAccount)
       );
+    }
+    // A continuation page with nothing on it (its last consent was withdrawn, or the cursor is
+    // stale) goes back to the first page instead of claiming no app has access at all.
+    if (cursor !== null && listing.consents.length === 0) {
+      return new Response(null, {
+        status: 303,
+        headers: { Location: appsReturnPath(listing.accountId) },
+      });
     }
     const apps: AppListing[] = listing.consents.map(consent => ({
       consentId: consent.consentId,

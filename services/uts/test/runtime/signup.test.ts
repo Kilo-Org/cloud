@@ -329,6 +329,35 @@ describe('create card post', () => {
     expect(signed?.status).toBe(303);
   });
 
+  it('fails closed with 503 on the native email card while mail is unavailable, and never creates', async () => {
+    const row = pending({
+      provider: 'email',
+      method: 'email_code',
+      turnstilePassed: false,
+      clientId: null,
+      name: null,
+      hostedDomain: null,
+    });
+    const create = vi.fn(async () => ({ outcome: 'ready' as const, accountId: 'web-account-1' }));
+    const { methods } = methodsWith(
+      { readSignUp: async () => row },
+      { create, settings: { ...SETTINGS, mail: { status: 'unavailable' } } }
+    );
+    const shown = await handleSignUpRequest(
+      cardRequest(`/signin/create?id=${row.id}`, cookieFor(row.id)),
+      '/signin/create',
+      methods
+    );
+    expect(shown?.status).toBe(503);
+    const submitted = await handleSignUpRequest(
+      postRequest({ id: row.id, [TURNSTILE_RESPONSE_FIELD]: 'ok' }, cookieFor(row.id)),
+      '/signin/create',
+      methods
+    );
+    expect(submitted?.status).toBe(503);
+    expect(create).not.toHaveBeenCalled();
+  });
+
   it('keeps the sign-in hint for a failure way back and drops it only on the signed-in redirect', async () => {
     const hinted = '/authorize?client_id=kilo-mobile&sso=true&domain=acme.com';
     const row = pending({ returnTo: hinted });

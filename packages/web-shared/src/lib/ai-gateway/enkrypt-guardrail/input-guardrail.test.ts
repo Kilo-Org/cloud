@@ -1952,10 +1952,10 @@ describe('recordEnkryptUsageRecords', () => {
     const errorLog = jest.spyOn(console, 'error').mockImplementation(() => {});
     mockedRecordUsage.mockRejectedValueOnce(new Error('write failed'));
 
-    await recordEnkryptUsageRecords([usageRecord], { guardrail: 'output' });
+    await recordEnkryptUsageRecords([usageRecord], { guardrail: 'input' });
 
     const [[, fields]] = errorLog.mock.calls;
-    expect(fields).toEqual({ guardrail: 'output', ...loggedFields });
+    expect(fields).toEqual({ guardrail: 'input', ...loggedFields });
     expect(Object.keys(fields as object)[0]).toBe('guardrail');
   });
 });

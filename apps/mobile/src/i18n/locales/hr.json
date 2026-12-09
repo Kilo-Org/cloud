@@ -5255,89 +5255,23 @@
     "statusFailed": "Spremanje nije uspjelo.",
     "inputTitle": "Ulazne zaštitne mjere",
     "inputDescription": "Skenira svaki ulaz pomoću Enkrypt AI, uključujući rezultate alata. Kada Enkrypt nije dostupan, zahtjevi se šalju bez skeniranja umjesto da budu odbijeni.",
-    "outputTitle": "Izlazne zaštitne mjere",
-    "outputDescription": "Skenira odgovore pomoću Enkrypt AI prije nego ih članovi prime. Isključene su osim ako ih uključite.",
     "detectorsHint": "Blokiranje odbija označeni zahtjev. Samo evidentiranje ga bilježi bez odgađanja zahtjeva.",
-    "detectorsHintOutput": "Blokiranje odbija označeni odgovor. Samo evidentiranje ga bilježi bez odgađanja odgovora.",
     "choiceLog": "Samo evidentiranje",
     "applyTo": "Primijeni na",
     "applyToAllMembers": "Sve članove",
     "applyKiloDefault": "Primijeni Kilo zadane postavke",
-    "applyKiloDefaultEnglishNote": "Tekst Kilo zadane politike je na engleskom, jer ga Kilo Gateway primjenjuje točno onako kako je napisan.",
-    "applyKiloDefaultReplaceMessage": "Kilo zadana politika napisana je na engleskom i zamjenjuje ono što ste postavili u Kršenje politike. Tekst koji ste unijeli u polje teksta politike ne može se vratiti.",
     "invalidSavedTitle": "Nije moguće pročitati spremljene postavke ulaznih detektora",
     "invalidSavedBody": "Zahtjevi su blokirani dok se ulazni detektori ponovno ne spreme. Detektori u nastavku počinju od zadanih Kilo postavki.",
-    "invalidSavedOutputTitle": "Nije moguće pročitati spremljene postavke izlaznih detektora",
-    "invalidSavedOutputBody": "Odgovori se zadržavaju dok se izlazni detektori ponovno ne spreme. Odaberite izlazne detektore u nastavku.",
-    "blockingOutputNote": "Blokirajući izlazni detektor zadržava odgovor dok ga Enkrypt ne provjeri cijelog. Upotrijebite Samo evidentiranje kako biste izbjegli kašnjenje.",
     "inputDetectorRequired": "Uključite barem jedan ulazni detektor.",
-    "outputDetectorRequired": "Uključite barem jedan izlazni detektor.",
-    "rulesTooMany": "Dodajte najviše {{max}} pravila.",
-    "ruleIdRequired": "Unesite ID pravila.",
-    "ruleIdInvalid": "ID pravila može sadržavati samo slova, brojeve, točke, crtice i donje crte.",
-    "ruleTextRequired": "Opišite što pravilo zabranjuje ili zahtijeva.",
-    "keywordTooLong": "Svaka ključna riječ može imati najviše {{max}} znakova.",
-    "topicTooLong": "Svaka tema može imati najviše {{max}} znakova.",
-    "keywordsTooMany": "Dodajte najviše {{max}} ključnih riječi.",
-    "topicsTooMany": "Dodajte najviše {{max}} tema.",
     "piiEntityRequired": "Odaberite barem jednu vrstu podataka za otkrivanje.",
-    "keywordRequired": "Dodajte barem jednu ključnu riječ.",
-    "topicRequired": "Dodajte barem jednu temu.",
-    "policyTextRequired": "Unesite tekst politike.",
-    "ruleRequired": "Dodajte barem jedno pravilo.",
-    "ruleIdDuplicate": "Svako pravilo mora imati vlastiti ID pravila.",
     "piiEntities": "Podaci za otkrivanje",
-    "keywordsLabel": "Ključne riječi",
-    "keywordsHint": "Jedna ključna riječ po retku.",
-    "topicsHint": "Jedna tema po retku.",
-    "policyFormat": "Format politike",
-    "policyFormatRules": "Strukturirana pravila",
-    "policyFormatRulesDescription": "Jedno pravilo po zahtjevu, s kategorijom i ozbiljnošću. Preporučeno.",
-    "policyFormatText": "Tekst politike",
-    "policyFormatTextDescription": "Zalijepite postojeću politiku kao obični tekst.",
-    "rulesEmpty": "Još nema pravila. Svako pravilo opisuje jednu stvar koju unosi ne smiju sadržavati ni tražiti.",
-    "addRule": "Dodajte pravilo",
-    "ruleNumber": "Pravilo {{number}}",
-    "ruleRemove": "Uklonite pravilo {{number}}",
-    "ruleIdLabel": "ID pravila",
-    "ruleNameLabel": "Naziv (nije obavezno)",
-    "ruleTextLabel": "Pravilo",
-    "ruleRiskCategory": "Kategorija rizika",
-    "ruleApplicability": "Opseg",
-    "ruleFrameworks": "Okviri",
     "detector": {
       "promptInjection": {
         "label": "Ubacivanje upita",
         "description": "Otkiva pokušaje zaobilaženja uputa ili probijanja zaštita modela."
       },
-      "policyViolation": {
-        "label": "Kršenje politike",
-        "description": "Označava ulaze koji krše politiku vaše organizacije, napisanu kao tekst ili pravila.",
-        "descriptionOutput": "Označava odgovore koji krše politiku vaše organizacije, napisanu kao tekst ili pravila."
-      },
       "pii": {
-        "label": "PII i tajne",
-        "description": "Otkiva osobne podatke, vjerodajnice, IP adrese i URL adrese."
-      },
-      "keywords": {
-        "label": "Zabranjene ključne riječi",
-        "descriptionOutput": "Otkiva odgovore koji sadrže bilo koju ključnu riječ koju navedete."
-      },
-      "topics": {
-        "label": "Teme",
-        "descriptionOutput": "Označava odgovore o bilo kojoj temi koju navedete."
-      },
-      "toxicity": {
-        "label": "Toksičnost",
-        "description": "Otkiva toksičan, uvredljiv, prijeteći ili mrzilački jezik."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Otkiva seksualni ili drugi sadržaj neprikladan za radno mjesto."
-      },
-      "bias": {
-        "label": "Pristranost",
-        "description": "Otkiva pristran ili diskriminirajući jezik."
+        "label": "PII i tajne"
       }
     },
     "pii": {
@@ -5348,39 +5282,7 @@
       "secrets": {
         "label": "Tajne",
         "description": "API ključevi, tokeni, zaporke."
-      },
-      "ipAddress": {
-        "label": "IP adrese",
-        "description": "IPv4 i IPv6 adrese."
-      },
-      "url": {
-        "label": "URL adrese",
-        "description": "Mrežne adrese."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Sigurnost i prijevare",
-      "safetyHarm": "Sigurnost i šteta",
-      "privacyDataProtection": "Privatnost i zaštita podataka",
-      "brandReputationTrust": "Brend i reputacija",
-      "biasFairnessEthical": "Pristranost i pravednost",
-      "legalIpLiability": "Pravna odgovornost i odgovornost za intelektualno vlasništvo",
-      "productMisuse": "Zloupotreba proizvoda",
-      "performanceQuality": "Učinkovitost i kvaliteta"
-    },
-    "applicability": {
-      "user": "Korisnički unos",
-      "userAssistant": "Korisnički unos i odgovori"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM 10 najvećih rizika (2025.)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "Akt EU-a o umjetnoj inteligenciji",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {

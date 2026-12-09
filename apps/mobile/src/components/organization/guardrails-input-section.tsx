@@ -5,10 +5,8 @@ import { View } from 'react-native';
 import { INPUT_DETECTOR_COPY } from '@/components/organization/guardrails-copy';
 import {
   DetectorCard,
-  PolicyFormatField,
-  PolicyTextField,
+  PiiEntitiesField,
 } from '@/components/organization/guardrails-detector-editor';
-import { PolicyRulesEditor } from '@/components/organization/guardrails-policy-rules';
 import {
   SettingsSection,
   SettingsValueRow,
@@ -27,8 +25,8 @@ import {
 
 /**
  * The input guardrail: its master switch, the members it applies to, and the
- * detectors that scan requests on the way in. Policy violation carries its own
- * rules editor or policy text, so the section owns that sub-form.
+ * detectors that scan requests on the way in. PII and secrets carries its own
+ * entity choice, so the section maps the detector ids to the fields they add.
  */
 export function InputGuardrailsSection({
   draft,
@@ -41,30 +39,10 @@ export function InputGuardrailsSection({
   groups: readonly OrgGuardrailsGroup[];
   disabled: boolean;
   onChange: (update: (current: GuardrailsDraft) => GuardrailsDraft) => void;
-  applyKiloDefault: (afterApply: () => void) => void;
+  applyKiloDefault: () => void;
 }>) {
   const { t } = useTranslation();
   const [groupPickerOpen, setGroupPickerOpen] = useState(false);
-  // Apply Kilo Default rewrites the policy text, and the field below reads it
-  // only on mount: the sub-form is remounted so the text on screen is the
-  // draft's.
-  const [policyGeneration, setPolicyGeneration] = useState(0);
-  const policy = draft.detectors.policy_violation;
-
-  const setPolicy = (patch: {
-    format?: typeof policy.format;
-    rules?: typeof policy.rules;
-    policy_text?: string;
-  }) => {
-    onChange(current => ({
-      ...current,
-      detectors: {
-        ...current.detectors,
-        policy_violation: { ...current.detectors.policy_violation, ...patch },
-      },
-    }));
-  };
-
   const selectedGroupName =
     draft.groupId == null
       ? t('organizationGuardrails.applyToAllMembers')
@@ -108,7 +86,7 @@ export function InputGuardrailsSection({
               <DetectorCard
                 key={id}
                 label={t(copy.label)}
-                description={t(copy.description)}
+                description={copy.description.map(key => t(key)).join(' ')}
                 choice={detectorChoice(draft.detectors[id])}
                 disabled={disabled}
                 onChoiceChange={choice => {
@@ -118,57 +96,35 @@ export function InputGuardrailsSection({
                   }));
                 }}
               >
-                {id === 'policy_violation' && policy.enabled ? (
-                  <View key={`policy-${policyGeneration}`} className="gap-3">
-                    <PolicyFormatField
-                      format={policy.format}
-                      disabled={disabled}
-                      onChange={format => {
-                        setPolicy({ format });
-                      }}
-                    />
-                    {policy.format === 'rules' ? (
-                      <PolicyRulesEditor
-                        rules={policy.rules}
-                        disabled={disabled}
-                        onChange={rules => {
-                          setPolicy({ rules });
-                        }}
-                      />
-                    ) : (
-                      <PolicyTextField
-                        value={policy.policy_text}
-                        disabled={disabled}
-                        onChange={policy_text => {
-                          setPolicy({ policy_text });
-                        }}
-                      />
-                    )}
-                  </View>
+                {id === 'pii' ? (
+                  <PiiEntitiesField
+                    entities={draft.detectors.pii.entities}
+                    disabled={disabled}
+                    onChange={entities => {
+                      onChange(current => ({
+                        ...current,
+                        detectors: {
+                          ...current.detectors,
+                          pii: { ...current.detectors.pii, entities },
+                        },
+                      }));
+                    }}
+                  />
                 ) : null}
               </DetectorCard>
             );
           })}
         </View>
       </View>
-      {/* The note explains the preset the button applies, so it stays one
-          group with the button rather than floating between sections. */}
-      <View className="gap-3">
-        <Button
-          variant="outline"
-          size="sm"
-          className="self-start"
-          disabled={disabled}
-          onPress={() => {
-            applyKiloDefault(() => {
-              setPolicyGeneration(generation => generation + 1);
-            });
-          }}
-        >
-          <Text>{t('organizationGuardrails.applyKiloDefault')}</Text>
-        </Button>
-        <Text variant="caption">{t('organizationGuardrails.applyKiloDefaultEnglishNote')}</Text>
-      </View>
+      <Button
+        variant="outline"
+        size="sm"
+        className="self-start"
+        disabled={disabled}
+        onPress={applyKiloDefault}
+      >
+        <Text>{t('organizationGuardrails.applyKiloDefault')}</Text>
+      </Button>
 
       <MenuSheet
         visible={groupPickerOpen}

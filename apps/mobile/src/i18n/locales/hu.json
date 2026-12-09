@@ -5161,89 +5161,23 @@
     "statusFailed": "Nem sikerült menteni.",
     "inputTitle": "Bemeneti őrkorlátok",
     "inputDescription": "Minden bemenetet átvizsgál az Enkrypt AI segítségével, beleértve az eszközök eredményeit is. Ha az Enkrypt nem érhető el, a kéréseket a rendszer elutasítás helyett átvizsgálás nélkül elküldi.",
-    "outputTitle": "Kimeneti őrkorlátok",
-    "outputDescription": "Az Enkrypt AI segítségével átvizsgálja a válaszokat, mielőtt a tagok megkapnák azokat. Kikapcsolva marad, hacsak be nem kapcsolja.",
     "detectorsHint": "A Blokkolás elutasítja a megjelölt kérést. A Csak naplózás rögzíti, anélkül hogy késleltetné a kérést.",
-    "detectorsHintOutput": "A Blokkolás meghiúsítja a megjelölt választ. A Csak naplózás rögzíti, anélkül hogy késleltetné a választ.",
     "choiceLog": "Csak naplózás",
     "applyTo": "Alkalmazás erre",
     "applyToAllMembers": "Minden tag",
     "applyKiloDefault": "A Kilo alapértelmezés alkalmazása",
-    "applyKiloDefaultEnglishNote": "A Kilo alapértelmezett szabályzatának szövege angolul van, mert a Kilo Gateway pontosan úgy alkalmazza, ahogy le van írva.",
-    "applyKiloDefaultReplaceMessage": "A Kilo alapértelmezett szabályzata angolul íródott, és lecseréli azt, amit a Szabályzatsértés alatt beállított. A szabályzat szövegmezőjébe beírt szöveg nem állítható vissza.",
     "invalidSavedTitle": "A mentett bemeneti detektorbeállítások nem olvashatók",
     "invalidSavedBody": "A kérések blokkolva vannak, amíg a bemeneti detektorokat újra nem menti. Az alábbi detektorok a Kilo alapértelmezésből indulnak.",
-    "invalidSavedOutputTitle": "A mentett kimeneti detektorbeállítások nem olvashatók",
-    "invalidSavedOutputBody": "A válaszok visszatartva maradnak, amíg a kimeneti detektorokat újra nem menti. Válassza ki az alábbi kimeneti detektorokat.",
-    "blockingOutputNote": "A blokkoló kimeneti detektor visszatartja a választ, amíg az Enkrypt a teljes választ át nem vizsgálta. A késleltetés elkerüléséhez használja a Csak naplózás lehetőséget.",
     "inputDetectorRequired": "Kapcsoljon be legalább egy bemeneti detektort.",
-    "outputDetectorRequired": "Kapcsoljon be legalább egy kimeneti detektort.",
-    "rulesTooMany": "Legfeljebb {{max}} szabályt adhat hozzá.",
-    "ruleIdRequired": "Adjon meg egy szabályazonosítót.",
-    "ruleIdInvalid": "A szabályazonosító csak betűket, számokat, pontokat, kötőjeleket és aláhúzásjeleket tartalmazhat.",
-    "ruleTextRequired": "Írja le, mit tilt vagy ír elő a szabály.",
-    "keywordTooLong": "Minden kulcsszó legfeljebb {{max}} karakter hosszú lehet.",
-    "topicTooLong": "Minden témakör legfeljebb {{max}} karakter hosszú lehet.",
-    "keywordsTooMany": "Legfeljebb {{max}} kulcsszót adhat hozzá.",
-    "topicsTooMany": "Legfeljebb {{max}} témakört adhat hozzá.",
     "piiEntityRequired": "Válasszon ki legalább egy észlelendő adattípust.",
-    "keywordRequired": "Adjon hozzá legalább egy kulcsszót.",
-    "topicRequired": "Adjon hozzá legalább egy témakört.",
-    "policyTextRequired": "Adja meg a szabályzat szövegét.",
-    "ruleRequired": "Adjon hozzá legalább egy szabályt.",
-    "ruleIdDuplicate": "Minden szabálynak külön szabály-ID-val kell rendelkeznie.",
     "piiEntities": "Észlelendő adatok",
-    "keywordsLabel": "Kulcsszavak",
-    "keywordsHint": "Soronként egy kulcsszó.",
-    "topicsHint": "Soronként egy témakör.",
-    "policyFormat": "Szabályzat formátuma",
-    "policyFormatRules": "Strukturált szabályok",
-    "policyFormatRulesDescription": "Követelményenként egy szabály, kategóriával és súlyossággal. Ajánlott.",
-    "policyFormatText": "Szabályzat szövege",
-    "policyFormatTextDescription": "Illesszen be egy meglévő szabályzatot egyszerű szövegként.",
-    "rulesEmpty": "Még nincsenek szabályok. Minden szabály leír egy dolgot, amelyet a bemenetek nem tartalmazhatnak, és amelyre nem kérdezhetnek rá.",
-    "addRule": "Szabály hozzáadása",
-    "ruleNumber": "{{number}}. szabály",
-    "ruleRemove": "{{number}}. szabály eltávolítása",
-    "ruleIdLabel": "Szabályazonosító",
-    "ruleNameLabel": "Név (nem kötelező)",
-    "ruleTextLabel": "Szabály",
-    "ruleRiskCategory": "Kockázati kategória",
-    "ruleApplicability": "Hatókör",
-    "ruleFrameworks": "Keretrendszerek",
     "detector": {
       "promptInjection": {
         "label": "Utasításbefecskendezés",
         "description": "Észleli az utasítások felülírására vagy a modell korlátainak megkerülésére irányuló kísérleteket."
       },
-      "policyViolation": {
-        "label": "Szabályzatsértés",
-        "description": "Megjelöli azokat a bemeneteket, amelyek megsértik a szervezet szabályzatát, függetlenül attól, hogy a szabályzat szövegként vagy szabályokként van megadva.",
-        "descriptionOutput": "Megjelöli azokat a válaszokat, amelyek megsértik a szervezet szabályzatát, függetlenül attól, hogy a szabályzat szövegként vagy szabályokként van megadva."
-      },
       "pii": {
-        "label": "PII és titkok",
-        "description": "Észleli a személyes adatokat, hitelesítő adatokat, IP-címeket és URL-címeket."
-      },
-      "keywords": {
-        "label": "Tiltott kulcsszavak",
-        "descriptionOutput": "Észleli azokat a válaszokat, amelyek tartalmazzák a felsorolt kulcsszavak bármelyikét."
-      },
-      "topics": {
-        "label": "Témakörök",
-        "descriptionOutput": "Megjelöli azokat a válaszokat, amelyek bármely felsorolt témakörről szólnak."
-      },
-      "toxicity": {
-        "label": "Toxicitás",
-        "description": "Észleli a toxikus, sértő, fenyegető vagy gyűlöletkeltő nyelvhasználatot."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Észleli a szexuális vagy egyéb, munkahelyen nem biztonságos tartalmat."
-      },
-      "bias": {
-        "label": "Elfogultság",
-        "description": "Észleli az elfogult vagy diszkriminatív nyelvhasználatot."
+        "label": "PII és titkok"
       }
     },
     "pii": {
@@ -5254,39 +5188,7 @@
       "secrets": {
         "label": "Titkok",
         "description": "API-kulcsok, tokenek, jelszavak."
-      },
-      "ipAddress": {
-        "label": "IP-címek",
-        "description": "IPv4- és IPv6-címek."
-      },
-      "url": {
-        "label": "URL-címek",
-        "description": "Webcímek."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Biztonság és csalás",
-      "safetyHarm": "Biztonság és kár",
-      "privacyDataProtection": "Magánszféra és adatvédelem",
-      "brandReputationTrust": "Márka és hírnév",
-      "biasFairnessEthical": "Elfogultság és méltányosság",
-      "legalIpLiability": "Jogi és szellemitulajdon-felelősség",
-      "productMisuse": "Termék visszaélésszerű használata",
-      "performanceQuality": "Teljesítmény és minőség"
-    },
-    "applicability": {
-      "user": "Felhasználói bemenet",
-      "userAssistant": "Felhasználói bemenet és válaszok"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM 10 legfontosabb kockázata (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "EU AI-rendelet",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {

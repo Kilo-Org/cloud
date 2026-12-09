@@ -5255,89 +5255,23 @@
     "statusFailed": "Nu s-a putut salva.",
     "inputTitle": "Bariere de protecție pentru intrare",
     "inputDescription": "Scanează fiecare intrare cu Enkrypt AI, inclusiv rezultatele instrumentelor. Când Enkrypt nu este disponibil, cererile sunt trimise nescanate, în loc să fie respinse.",
-    "outputTitle": "Bariere de protecție pentru ieșire",
-    "outputDescription": "Scanează răspunsurile cu Enkrypt AI înainte ca membrii să le primească. Dezactivat dacă nu îl activați.",
     "detectorsHint": "Blochează respinge o cerere semnalată. Doar jurnalizarea o consemnează fără a întârzia cererea.",
-    "detectorsHintOutput": "Blochează face ca un răspuns semnalat să eșueze. Doar jurnalizarea îl consemnează fără a întârzia răspunsul.",
     "choiceLog": "Doar jurnalizare",
     "applyTo": "Aplică la",
     "applyToAllMembers": "Toți membrii",
     "applyKiloDefault": "Aplică setările implicite Kilo",
-    "applyKiloDefaultEnglishNote": "Textul politicii implicite Kilo este în engleză, deoarece Kilo Gateway îl aplică exact așa cum este scris.",
-    "applyKiloDefaultReplaceMessage": "Politica implicită Kilo este scrisă în engleză și o înlocuiește pe cea setată la Încălcare a politicii. Textul introdus în câmpul de text al politicii nu poate fi recuperat.",
     "invalidSavedTitle": "Setările salvate pentru detectoarele de intrare nu pot fi citite",
     "invalidSavedBody": "Cererile sunt blocate până când detectoarele de intrare sunt salvate din nou. Detectoarele de mai jos pornesc de la setările implicite Kilo.",
-    "invalidSavedOutputTitle": "Setările salvate pentru detectoarele de ieșire nu pot fi citite",
-    "invalidSavedOutputBody": "Răspunsurile sunt reținute până când detectoarele de ieșire sunt salvate din nou. Alegeți detectoarele de ieșire de mai jos.",
-    "blockingOutputNote": "Un detector de ieșire care blochează reține un răspuns până când Enkrypt l-a verificat în întregime. Folosiți Doar jurnalizare pentru a evita întârzierea.",
     "inputDetectorRequired": "Activați cel puțin un detector de intrare.",
-    "outputDetectorRequired": "Activați cel puțin un detector de ieșire.",
-    "rulesTooMany": "Adăugați până la {{max}} reguli.",
-    "ruleIdRequired": "Introduceți un ID de regulă.",
-    "ruleIdInvalid": "Un ID de regulă poate conține doar litere, cifre, puncte, cratime și caractere de subliniere.",
-    "ruleTextRequired": "Descrieți ce interzice sau ce impune regula.",
-    "keywordTooLong": "Fiecare cuvânt-cheie poate avea până la {{max}} caractere.",
-    "topicTooLong": "Fiecare subiect poate avea până la {{max}} caractere.",
-    "keywordsTooMany": "Adăugați până la {{max}} cuvinte-cheie.",
-    "topicsTooMany": "Adăugați până la {{max}} subiecte.",
     "piiEntityRequired": "Selectați cel puțin un tip de date de detectat.",
-    "keywordRequired": "Adăugați cel puțin un cuvânt-cheie.",
-    "topicRequired": "Adăugați cel puțin un subiect.",
-    "policyTextRequired": "Introduceți textul politicii.",
-    "ruleRequired": "Adăugați cel puțin o regulă.",
-    "ruleIdDuplicate": "Fiecare regulă trebuie să aibă propriul ID de regulă.",
     "piiEntities": "Date de detectat",
-    "keywordsLabel": "Cuvinte-cheie",
-    "keywordsHint": "Un cuvânt-cheie pe linie.",
-    "topicsHint": "Un subiect pe linie.",
-    "policyFormat": "Formatul politicii",
-    "policyFormatRules": "Reguli structurate",
-    "policyFormatRulesDescription": "O regulă pentru fiecare cerință, cu o categorie și o severitate. Recomandat.",
-    "policyFormatText": "Textul politicii",
-    "policyFormatTextDescription": "Lipiți o politică existentă ca text simplu.",
-    "rulesEmpty": "Încă nu există reguli. Fiecare regulă descrie un lucru pe care intrările nu trebuie să îl conțină sau să îl solicite.",
-    "addRule": "Adaugă regulă",
-    "ruleNumber": "Regula {{number}}",
-    "ruleRemove": "Elimină regula {{number}}",
-    "ruleIdLabel": "ID regulă",
-    "ruleNameLabel": "Nume (opțional)",
-    "ruleTextLabel": "Regulă",
-    "ruleRiskCategory": "Categorie de risc",
-    "ruleApplicability": "Domeniu de aplicare",
-    "ruleFrameworks": "Cadre",
     "detector": {
       "promptInjection": {
         "label": "Injecție de prompt",
         "description": "Detectează încercări de a suprascrie instrucțiunile sau de a eluda restricțiile modelului."
       },
-      "policyViolation": {
-        "label": "Încălcare a politicii",
-        "description": "Semnalizează intrările care încalcă politica organizației, scrisă ca text sau reguli.",
-        "descriptionOutput": "Semnalizează răspunsurile care încalcă politica organizației, scrisă ca text sau reguli."
-      },
       "pii": {
-        "label": "PII și secrete",
-        "description": "Detectează date personale, acreditări, adrese IP și adrese URL."
-      },
-      "keywords": {
-        "label": "Cuvinte-cheie interzise",
-        "descriptionOutput": "Detectează răspunsurile care conțin oricare dintre cuvintele-cheie pe care le enumerați."
-      },
-      "topics": {
-        "label": "Subiecte",
-        "descriptionOutput": "Semnalizează răspunsurile despre oricare dintre subiectele pe care le enumerați."
-      },
-      "toxicity": {
-        "label": "Toxicitate",
-        "description": "Detectează limbaj toxic, insultător, amenințător sau plin de ură."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Detectează conținut sexual sau care nu este adecvat la locul de muncă."
-      },
-      "bias": {
-        "label": "Părtinire",
-        "description": "Detectează limbaj părtinitor sau discriminatoriu."
+        "label": "PII și secrete"
       }
     },
     "pii": {
@@ -5348,39 +5282,7 @@
       "secrets": {
         "label": "Secrete",
         "description": "Chei API, tokenuri, parole."
-      },
-      "ipAddress": {
-        "label": "Adrese IP",
-        "description": "Adrese IPv4 și IPv6."
-      },
-      "url": {
-        "label": "Adrese URL",
-        "description": "Adrese web."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Securitate și fraudă",
-      "safetyHarm": "Siguranță și vătămări",
-      "privacyDataProtection": "Confidențialitate și protecția datelor",
-      "brandReputationTrust": "Marcă și reputație",
-      "biasFairnessEthical": "Părtinire și echitate",
-      "legalIpLiability": "Răspundere juridică și de proprietate intelectuală",
-      "productMisuse": "Utilizarea necorespunzătoare a produsului",
-      "performanceQuality": "Performanță și calitate"
-    },
-    "applicability": {
-      "user": "Intrare utilizator",
-      "userAssistant": "Intrare utilizator și răspunsuri"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "RGPD",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM Top 10 (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "Regulamentul UE privind IA",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {

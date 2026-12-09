@@ -2,10 +2,8 @@ import { jwtVerify, SignJWT } from 'jose';
 import { and, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import {
-  cli_session_retirements,
   cli_sessions_v2,
   kilocode_users,
-  operation_ledgers,
   organization_memberships,
   organizations,
   shared_cloud_agent_sessions,
@@ -92,6 +90,27 @@ const sessionShareTokenPayloadSchema = z.discriminatedUnion('version', [
 ]);
 
 export type SessionShareTokenPayload = z.infer<typeof sessionShareTokenPayloadSchema>;
+
+/**
+ * A public share lookup could not read its database. The public endpoints answer an unavailable
+ * lookup; the caught error never reaches a log or the client.
+ */
+export class ShareLookupUnavailableError extends Error {
+  constructor() {
+    super('share_lookup_unavailable');
+    this.name = 'ShareLookupUnavailableError';
+  }
+}
+
+/** Run one share-lookup read, keeping a canceled request and hiding a database failure. */
+async function shareLookupRead<T>(read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch (error) {
+    if (error instanceof Error && error.name === 'AbortError') throw error;
+    throw new ShareLookupUnavailableError();
+  }
+}
 
 export type SessionShareTokenOptions = {
   /** Injectable clock for tests and deterministic callers. */
@@ -275,51 +294,53 @@ export async function resolveSessionShareToken(
   }
 
   const db = getWorkerDb(env.HYPERDRIVE.connectionString);
-  const rows = await db
-    .select({
-      sessionId: cli_sessions_v2.session_id,
-      kiloUserId: cli_sessions_v2.kilo_user_id,
-      organizationId: cli_sessions_v2.organization_id,
-      cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
-      title: cli_sessions_v2.title,
-      ownerName: kilocode_users.google_user_name,
-      gitUrl: cli_sessions_v2.git_url,
-      gitBranch: cli_sessions_v2.git_branch,
-      createdAt: cli_sessions_v2.created_at,
-    })
-    .from(cli_sessions_v2)
-    .leftJoin(kilocode_users, eq(cli_sessions_v2.kilo_user_id, kilocode_users.id))
-    .leftJoin(
-      organization_memberships,
-      organizationMembershipJoinCondition({
+  const rows = await shareLookupRead(() =>
+    db
+      .select({
+        sessionId: cli_sessions_v2.session_id,
         kiloUserId: cli_sessions_v2.kilo_user_id,
-        organizationIdColumn: cli_sessions_v2.organization_id,
+        organizationId: cli_sessions_v2.organization_id,
+        cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
+        title: cli_sessions_v2.title,
+        ownerName: kilocode_users.google_user_name,
+        gitUrl: cli_sessions_v2.git_url,
+        gitBranch: cli_sessions_v2.git_branch,
+        createdAt: cli_sessions_v2.created_at,
       })
-    )
-    .leftJoin(organizations, activeOrganizationJoinCondition(cli_sessions_v2.organization_id))
-    .leftJoin(parentOrganizationsTable, parentOrganizationJoinCondition())
-    .leftJoin(
-      parentOrganizationMembershipsTable,
-      parentOrganizationMembershipJoinCondition(cli_sessions_v2.kilo_user_id)
-    )
-    .where(
-      and(
-        eq(cli_sessions_v2.session_id, payload.sub),
-        isNotNull(cli_sessions_v2.public_id),
-        eq(cli_sessions_v2.public_id, payload.jti),
-        payload.version === SESSION_SHARE_TOKEN_VERSION && payload.personal_only
-          ? isNull(cli_sessions_v2.organization_id)
-          : personalOrInheritedOrganizationCondition(cli_sessions_v2.organization_id)
+      .from(cli_sessions_v2)
+      .leftJoin(kilocode_users, eq(cli_sessions_v2.kilo_user_id, kilocode_users.id))
+      .leftJoin(
+        organization_memberships,
+        organizationMembershipJoinCondition({
+          kiloUserId: cli_sessions_v2.kilo_user_id,
+          organizationIdColumn: cli_sessions_v2.organization_id,
+        })
       )
-    )
-    .limit(1);
+      .leftJoin(organizations, activeOrganizationJoinCondition(cli_sessions_v2.organization_id))
+      .leftJoin(parentOrganizationsTable, parentOrganizationJoinCondition())
+      .leftJoin(
+        parentOrganizationMembershipsTable,
+        parentOrganizationMembershipJoinCondition(cli_sessions_v2.kilo_user_id)
+      )
+      .where(
+        and(
+          eq(cli_sessions_v2.session_id, payload.sub),
+          isNotNull(cli_sessions_v2.public_id),
+          eq(cli_sessions_v2.public_id, payload.jti),
+          payload.version === SESSION_SHARE_TOKEN_VERSION && payload.personal_only
+            ? isNull(cli_sessions_v2.organization_id)
+            : personalOrInheritedOrganizationCondition(cli_sessions_v2.organization_id)
+        )
+      )
+      .limit(1)
+  );
 
   const contentCutoffMs =
     payload.version === 1 || payload.include_new_messages ? null : payload.shared_at;
 
-  // A hosted session shared without a legacy row resolves through the share table. The row is the
-  // generation authority: a rotated predecessor is revoked and a revoked link has no live row.
-  // Membership is the one live-organization check every org-scoped share applies.
+  // Only a token this generation marked native may resolve through the share table. A pre-cutover
+  // token always has its legacy row while PR 3 dual-writes, so a missing row there is a dead link
+  // (unshared, rotated or deleted), not a rowless hosted session.
   let shareRow: {
     sessionId: string;
     kiloUserId: string;
@@ -328,95 +349,42 @@ export async function resolveSessionShareToken(
     ownerName: string | null;
     createdAt: string;
   } | null = null;
-  if (rows[0] === undefined) {
+  const nativePublication =
+    payload.version === SESSION_SHARE_TOKEN_VERSION && payload.native_publication === true;
+  if (rows[0] === undefined && nativePublication) {
     shareRow =
       (
-        await db
-          .select({
-            sessionId: shared_cloud_agent_sessions.session_id,
-            kiloUserId: shared_cloud_agent_sessions.kilo_user_id,
-            organizationId: shared_cloud_agent_sessions.organization_id,
-            cloudAgentSessionId: shared_cloud_agent_sessions.cloud_agent_session_id,
-            ownerName: kilocode_users.google_user_name,
-            createdAt: shared_cloud_agent_sessions.created_at,
-          })
-          .from(shared_cloud_agent_sessions)
-          .leftJoin(kilocode_users, eq(shared_cloud_agent_sessions.kilo_user_id, kilocode_users.id))
-          .where(
-            and(
-              eq(shared_cloud_agent_sessions.public_id, payload.jti),
-              eq(shared_cloud_agent_sessions.session_id, payload.sub),
-              isNull(shared_cloud_agent_sessions.revoked_at),
-              payload.version === SESSION_SHARE_TOKEN_VERSION && payload.personal_only
-                ? isNull(shared_cloud_agent_sessions.organization_id)
-                : activeOrganizationAccessSql(
-                    shared_cloud_agent_sessions.organization_id,
-                    shared_cloud_agent_sessions.kilo_user_id
-                  )
+        await shareLookupRead(() =>
+          db
+            .select({
+              sessionId: shared_cloud_agent_sessions.session_id,
+              kiloUserId: shared_cloud_agent_sessions.kilo_user_id,
+              organizationId: shared_cloud_agent_sessions.organization_id,
+              cloudAgentSessionId: shared_cloud_agent_sessions.cloud_agent_session_id,
+              ownerName: kilocode_users.google_user_name,
+              createdAt: shared_cloud_agent_sessions.created_at,
+            })
+            .from(shared_cloud_agent_sessions)
+            .leftJoin(
+              kilocode_users,
+              eq(shared_cloud_agent_sessions.kilo_user_id, kilocode_users.id)
             )
-          )
-          .limit(1)
+            .where(
+              and(
+                eq(shared_cloud_agent_sessions.public_id, payload.jti),
+                eq(shared_cloud_agent_sessions.session_id, payload.sub),
+                isNull(shared_cloud_agent_sessions.revoked_at),
+                payload.personal_only
+                  ? isNull(shared_cloud_agent_sessions.organization_id)
+                  : activeOrganizationAccessSql(
+                      shared_cloud_agent_sessions.organization_id,
+                      shared_cloud_agent_sessions.kilo_user_id
+                    )
+              )
+            )
+            .limit(1)
+        )
       )[0] ?? null;
-    if (shareRow !== null) {
-      // A deleted session's rows are gone, so its retirement or committed hosted-delete record is
-      // the only proof that a backfilled row is stale. Revoke it while refusing it, so a deletion
-      // cannot revive a link the user already revoked.
-      const [retirement] = await db
-        .select({ id: cli_session_retirements.session_id })
-        .from(cli_session_retirements)
-        .where(
-          and(
-            eq(cli_session_retirements.kilo_user_id, shareRow.kiloUserId),
-            eq(cli_session_retirements.session_id, payload.sub)
-          )
-        )
-        .limit(1);
-      const [hostedDelete] = await db
-        .select({ id: operation_ledgers.id })
-        .from(operation_ledgers)
-        .where(
-          and(
-            eq(operation_ledgers.kilo_user_id, shareRow.kiloUserId),
-            eq(operation_ledgers.domain, 'session'),
-            eq(operation_ledgers.intent, 'delete_hosted_session'),
-            eq(operation_ledgers.operation_key, `delete_hosted:${payload.sub}`)
-          )
-        )
-        .limit(1);
-      if (retirement !== undefined || hostedDelete !== undefined) {
-        await revokeSessionShareGenerations(db, {
-          kiloUserId: shareRow.kiloUserId,
-          sessionIds: [payload.sub],
-        });
-        return null;
-      }
-      // While a legacy generation exists for this chat, it is authoritative. A backfilled share row
-      // must never revive a token that generation cleared (unshare) or rotated out. Revoke the stale
-      // row while refusing it, so a later request cannot see it as live either.
-      const [legacyGeneration] = await db
-        .select({ publicId: cli_sessions_v2.public_id })
-        .from(cli_sessions_v2)
-        .where(
-          and(
-            eq(cli_sessions_v2.session_id, payload.sub),
-            eq(cli_sessions_v2.kilo_user_id, shareRow.kiloUserId)
-          )
-        )
-        .limit(1);
-      if (legacyGeneration !== undefined && legacyGeneration.publicId !== payload.jti) {
-        await db
-          .update(shared_cloud_agent_sessions)
-          .set({ revoked_at: sql`now()` })
-          .where(
-            and(
-              eq(shared_cloud_agent_sessions.public_id, payload.jti),
-              eq(shared_cloud_agent_sessions.session_id, payload.sub),
-              isNull(shared_cloud_agent_sessions.revoked_at)
-            )
-          );
-        return null;
-      }
-    }
   }
   const row = rows[0] ?? shareRow;
   if (row === null) return null;
@@ -464,10 +432,12 @@ export async function resolveSessionShareToken(
           ctx
         )
       : Promise.resolve(frozenTitle),
-    findHostedSessionRepository(db, {
-      kiloUserId: resolved.kiloUserId,
-      cloudAgentSessionId,
-    }),
+    shareLookupRead(() =>
+      findHostedSessionRepository(db, {
+        kiloUserId: resolved.kiloUserId,
+        cloudAgentSessionId,
+      })
+    ),
   ]);
   return {
     ...resolved,

@@ -33,7 +33,12 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
-import { cli_sessions_v2, type Organization, type User } from '@kilocode/db/schema';
+import {
+  cli_sessions_v2,
+  cloud_agent_worktrees,
+  type Organization,
+  type User,
+} from '@kilocode/db/schema';
 import { eq, inArray } from 'drizzle-orm';
 import { createCallerForUser, createUtsBearerCallerForUser } from '@/routers/test-utils';
 
@@ -124,6 +129,33 @@ afterEach(async () => {
   await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.kilo_user_id, user.id));
 });
 
+function hostedCandidate(
+  sessionID: string,
+  title: string,
+  lastActivityAt: number,
+  tenant: object = { type: 'user', id: user.id }
+) {
+  return {
+    summary: {
+      sessionID,
+      tenant,
+      title,
+      status: 'idle',
+      statusUpdatedAt: null,
+      createdAt: lastActivityAt,
+      updatedAt: lastActivityAt,
+      lastActivityAt,
+      cloudAgentSessionId: `workspace_${crypto.randomUUID()}`,
+      createdOnPlatform: 'cloud-agent-web',
+    },
+    worktreeId: null,
+    gitUrl: null,
+    gitBranch: null,
+    run: undefined,
+    pr: null,
+  };
+}
+
 describe('hosted list and search tenant scope', () => {
   it('lists only personal hosted rows for a UTS bearer', async () => {
     const caller = await createUtsBearerCallerForUser(user.id);
@@ -184,6 +216,145 @@ describe('hosted list and search tenant scope', () => {
     await expect(caller.cliSessionsV2.get({ session_id: ORG_SESSION })).resolves.toMatchObject({
       title: 'Session Sync org title',
     });
+  });
+
+  it('pages a merged list across both sources without a legacy row for the hosted chats', async () => {
+    const localA = 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const localB = 'ses_bbbbbbbbbbbbbbbbbbbbbbbbbb';
+    const hostedA = 'ses_cccccccccccccccccccccccccc';
+    const hostedB = 'ses_dddddddddddddddddddddddddd';
+    await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.kilo_user_id, user.id));
+    await db.insert(cli_sessions_v2).values([
+      {
+        session_id: localA,
+        kilo_user_id: user.id,
+        organization_id: null,
+        title: 'Local A',
+        last_activity_at: '2026-06-04T10:00:00.000Z',
+        created_at: '2026-06-04T10:00:00.000Z',
+        created_on_platform: 'cli',
+      },
+      {
+        session_id: localB,
+        kilo_user_id: user.id,
+        organization_id: null,
+        title: 'Local B',
+        last_activity_at: '2026-06-04T08:00:00.000Z',
+        created_at: '2026-06-04T08:00:00.000Z',
+        created_on_platform: 'cli',
+      },
+    ]);
+    mockCandidates.mockResolvedValue({
+      ok: true,
+      candidates: [
+        hostedCandidate(hostedA, 'Hosted A', Date.parse('2026-06-04T09:00:00.000Z')),
+        hostedCandidate(hostedB, 'Hosted B', Date.parse('2026-06-04T07:00:00.000Z')),
+      ],
+    });
+
+    const caller = await createCallerForUser(user.id);
+    const first = await caller.cliSessionsV2.list({
+      organizationId: null,
+      limit: 2,
+      orderBy: 'activity',
+    });
+    expect(first.cliSessions.map(row => row.session_id)).toEqual([localA, hostedA]);
+    expect(first.nextCursor).toBe('2026-06-04T09:00:00.000Z');
+
+    const second = await caller.cliSessionsV2.list({
+      organizationId: null,
+      limit: 2,
+      orderBy: 'activity',
+      cursor: first.nextCursor!,
+    });
+    expect(second.cliSessions.map(row => row.session_id)).toEqual([localB, hostedB]);
+    expect(second.nextCursor).toBeNull();
+  });
+
+  it('pages a merged search across both sources without a legacy row for the hosted chats', async () => {
+    const localA = 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const localB = 'ses_bbbbbbbbbbbbbbbbbbbbbbbbbb';
+    const hostedA = 'ses_cccccccccccccccccccccccccc';
+    const hostedB = 'ses_dddddddddddddddddddddddddd';
+    await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.kilo_user_id, user.id));
+    await db.insert(cli_sessions_v2).values([
+      {
+        session_id: localA,
+        kilo_user_id: user.id,
+        organization_id: null,
+        title: 'Page local A',
+        last_activity_at: '2026-06-04T10:00:00.000Z',
+        created_at: '2026-06-04T10:00:00.000Z',
+        created_on_platform: 'cli',
+      },
+      {
+        session_id: localB,
+        kilo_user_id: user.id,
+        organization_id: null,
+        title: 'Page local B',
+        last_activity_at: '2026-06-04T08:00:00.000Z',
+        created_at: '2026-06-04T08:00:00.000Z',
+        created_on_platform: 'cli',
+      },
+    ]);
+    mockCandidates.mockResolvedValue({
+      ok: true,
+      candidates: [
+        hostedCandidate(hostedA, 'Page hosted A', Date.parse('2026-06-04T09:00:00.000Z')),
+        hostedCandidate(hostedB, 'Page hosted B', Date.parse('2026-06-04T07:00:00.000Z')),
+      ],
+    });
+
+    const caller = await createCallerForUser(user.id);
+    const first = await caller.cliSessionsV2.search({
+      search_string: 'page',
+      limit: 2,
+      offset: 0,
+      orderBy: 'activity',
+    });
+    expect(first.results.map(row => row.session_id)).toEqual([localA, hostedA]);
+    expect(first.nextCursor).toBe(2);
+
+    const second = await caller.cliSessionsV2.search({
+      search_string: 'page',
+      limit: 2,
+      offset: first.nextCursor!,
+      orderBy: 'activity',
+    });
+    expect(second.results.map(row => row.session_id)).toEqual([localB, hostedB]);
+    expect(second.nextCursor).toBeNull();
+  });
+
+  it('excludes an organization repository from a personal-only bearer', async () => {
+    const organizationRepo = 'https://github.com/o/org-repo';
+    await db.insert(cloud_agent_worktrees).values({
+      worktree_id: `worktree_${crypto.randomUUID()}`,
+      kilo_user_id: user.id,
+      organization_id: organization.id,
+      git_url: organizationRepo,
+      session_manifest: [
+        {
+          sessionId: 'ses_eeeeeeeeeeeeeeeeeeeeeeeeee',
+          cloudAgentSessionId: `workspace_${crypto.randomUUID()}`,
+          createdAt: new Date().toISOString(),
+        },
+      ],
+    });
+    const updatedSince = new Date(Date.now() - 86_400_000).toISOString();
+
+    const uts = await createUtsBearerCallerForUser(user.id);
+    const utsRepositories = await uts.cliSessionsV2.recentRepositories({
+      organizationId: undefined,
+      updatedSince,
+    });
+    expect(utsRepositories.repositories.map(row => row.gitUrl)).not.toContain(organizationRepo);
+
+    const web = await createCallerForUser(user.id);
+    const webRepositories = await web.cliSessionsV2.recentRepositories({
+      organizationId: undefined,
+      updatedSince,
+    });
+    expect(webRepositories.repositories.map(row => row.gitUrl)).toContain(organizationRepo);
   });
 
   it('merges mixed pages across both sources', async () => {

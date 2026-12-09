@@ -64,6 +64,21 @@ type TestBindings = {
   SESSION_SYNC?: Fetcher;
 };
 
+/** One cli_sessions_v2 row as the legacy share query selects it. */
+function legacyShareRow() {
+  return {
+    sessionId: 'ses_12345678901234567890123456',
+    kiloUserId: 'usr_123',
+    organizationId: null,
+    cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+    title: 'Legacy share',
+    ownerName: 'Shared owner',
+    gitUrl: null,
+    gitBranch: null,
+    createdAt: '2026-08-19T09:00:00.000Z',
+  };
+}
+
 function makeDbFakes() {
   const selectResult = vi.fn<() => Promise<unknown[]>>(async () => []);
   let whereCondition: unknown;
@@ -809,16 +824,7 @@ describe('public session route', () => {
     const { db, selectResult } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db as never);
     const publicId = '11111111-1111-4111-8111-111111111111';
-    selectResult.mockResolvedValueOnce([]).mockResolvedValueOnce([
-      {
-        sessionId: 'ses_12345678901234567890123456',
-        kiloUserId: 'usr_123',
-        organizationId: null,
-        cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
-        ownerName: 'Shared owner',
-        createdAt: '2026-08-19T09:00:00.000Z',
-      },
-    ]);
+    selectResult.mockResolvedValueOnce([legacyShareRow()]);
     const stub = {
       getSharedSessionStream: vi.fn(async () => new Response('{"mode":"legacy-snapshot"}').body!),
     };
@@ -851,16 +857,7 @@ describe('public session route', () => {
     const { db, selectResult } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db as never);
     const publicId = '11111111-1111-4111-8111-111111111111';
-    selectResult.mockResolvedValueOnce([]).mockResolvedValueOnce([
-      {
-        sessionId: 'ses_12345678901234567890123456',
-        kiloUserId: 'usr_123',
-        organizationId: null,
-        cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
-        ownerName: 'Shared owner',
-        createdAt: '2026-08-19T09:00:00.000Z',
-      },
-    ]);
+    selectResult.mockResolvedValueOnce([legacyShareRow()]);
     const stub = {
       getLiveSharedSessionStream: vi.fn(async () => new Response('{"mode":"legacy-live"}').body!),
     };
@@ -884,6 +881,52 @@ describe('public session route', () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ mode: 'legacy-live' });
     expect(binding.fetch).not.toHaveBeenCalled();
+  });
+
+  it('returns 404 for a backfilled share row without the native marker on both endpoints', async () => {
+    const { db, selectResult } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    // The legacy query finds nothing; a share row would exist for this public id.
+    selectResult.mockResolvedValue([]);
+    const token = await signSessionShareToken(defaultEnv, {
+      sessionId: 'ses_12345678901234567890123456',
+      publicId: '11111111-1111-4111-8111-111111111111',
+      include_new_messages: false,
+    });
+    const path = `/session/${encodeURIComponent(token)}`;
+
+    expect((await app.request(path, {}, defaultEnv)).status).toBe(404);
+    expect((await app.request(`${path}/metadata`, {}, defaultEnv)).status).toBe(404);
+  });
+
+  it('answers a share-table database failure as an unavailable lookup without logging it', async () => {
+    const { db, selectResult } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const leaked = new Error('password=share-secret user=usr_123 session=ses_123');
+    selectResult.mockResolvedValueOnce([]).mockRejectedValueOnce(leaked);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const token = await signSessionShareToken(defaultEnv, {
+        sessionId: 'ses_12345678901234567890123456',
+        publicId: '11111111-1111-4111-8111-111111111111',
+        include_new_messages: false,
+        nativePublication: true,
+      });
+
+      const response = await app.request(`/session/${encodeURIComponent(token)}`, {}, defaultEnv);
+
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({
+        success: false,
+        error: 'share_lookup_unavailable',
+      });
+      const logged = warn.mock.calls.map(call => String(call[0])).join('\n');
+      expect(logged).toContain('share_lookup_unavailable');
+      expect(logged).not.toContain('password=');
+      expect(logged).not.toContain('usr_123');
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('fails closed when Session Sync cannot serve a native hosted share', async () => {

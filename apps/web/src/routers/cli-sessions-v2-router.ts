@@ -1938,7 +1938,13 @@ export const cliSessionsV2Router = createTRPCRouter({
         sql`${cli_sessions_v2.created_on_platform} != 'app-builder'`,
       ];
 
-      await addOrganizationCondition(whereConditions, ctx, input.organizationId);
+      // The same effective tenant as list and search: a UTS bearer that omits the organization
+      // reads personal only in both the legacy and workspace queries.
+      const scopedOrganizationId =
+        ctx.userBearerFamily === 'uts' && input.organizationId === undefined
+          ? null
+          : input.organizationId;
+      await addOrganizationCondition(whereConditions, ctx, scopedOrganizationId);
 
       const { rows } = await db.execute<{
         git_url: string;
@@ -1961,15 +1967,15 @@ export const cliSessionsV2Router = createTRPCRouter({
         isNull(cloud_agent_worktrees.deletion_completed_at),
         sql`jsonb_array_length(${cloud_agent_worktrees.session_manifest}) > 0`,
       ];
-      if (input.organizationId === undefined) {
+      if (scopedOrganizationId === undefined) {
         workspaceConditions.push(
           activeOrganizationAccessSql(cloud_agent_worktrees.organization_id, ctx.user.id) as SQL
         );
-      } else if (input.organizationId === null) {
+      } else if (scopedOrganizationId === null) {
         workspaceConditions.push(isNull(cloud_agent_worktrees.organization_id));
       } else {
-        await ensureOrganizationAccess(ctx, input.organizationId);
-        workspaceConditions.push(eq(cloud_agent_worktrees.organization_id, input.organizationId));
+        await ensureOrganizationAccess(ctx, scopedOrganizationId);
+        workspaceConditions.push(eq(cloud_agent_worktrees.organization_id, scopedOrganizationId));
       }
       const workspaceRepositories = await db
         .select({

@@ -1,4 +1,4 @@
-import { cli_session_retirements } from '@kilocode/db/schema';
+import { cli_session_retirements, shared_cloud_agent_sessions } from '@kilocode/db/schema';
 import { createHash } from 'node:crypto';
 import { SESSION_DELETE_ATTEMPT_ID_HEADER } from '@kilocode/worker-utils/session-delete-attempt';
 import { testSts } from '../sts-test-fixture';
@@ -3612,6 +3612,30 @@ describe('api routes', () => {
       log.mockRestore();
       errorLog.mockRestore();
     }
+  });
+
+  it('DELETE /session/:sessionId revokes the share generations inside the delete transaction', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    const { fns } = prepareLegacyTreeDelete(sessionId);
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      remove: vi.fn(async () => undefined),
+    } as never);
+    const ingestStub = {
+      markDeleted: vi.fn(async () => undefined),
+      clear: vi.fn(async () => undefined),
+    };
+    vi.mocked(getSessionIngestDO).mockReturnValue(ingestStub as never);
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    const response = await makeApiApp().fetch(legacyDeleteRequest(sessionId), makeTestEnv(), {
+      waitUntil: vi.fn(),
+    } as unknown as ExecutionContext);
+
+    expect(response.status).toBe(200);
+    expect(fns.update).toHaveBeenCalledWith(shared_cloud_agent_sessions);
+    expect(fns.updateSet).toHaveBeenCalledWith(
+      expect.objectContaining({ revoked_at: expect.anything() })
+    );
   });
 
   it('DELETE /session/:sessionId keeps the cleanup handoff running after an early clear failure', async () => {

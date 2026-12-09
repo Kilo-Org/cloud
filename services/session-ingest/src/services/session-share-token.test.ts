@@ -7,6 +7,7 @@ import { sessionShareDurationSchema } from '@kilocode/session-ingest-contracts';
 
 import { getWorkerDb } from '@kilocode/db/client';
 import {
+  ShareLookupUnavailableError,
   SESSION_SHARE_TOKEN_AUDIENCE,
   SESSION_SHARE_TOKEN_ISSUER,
   SESSION_SHARE_TOKEN_VERSION,
@@ -450,7 +451,7 @@ describe('session share tokens', () => {
 
     const token = await signSessionShareToken(
       makeEnv(),
-      { sessionId: SESSION_ID, publicId: PUBLIC_ID },
+      { sessionId: SESSION_ID, publicId: PUBLIC_ID, nativePublication: true },
       FIXED_CLOCK
     );
 
@@ -470,7 +471,7 @@ describe('session share tokens', () => {
       cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
       includeNewMessages: false,
       syncRevision: null,
-      nativePublication: false,
+      nativePublication: true,
     });
   });
 
@@ -715,7 +716,7 @@ describe('session share tokens', () => {
 
     const token = await signSessionShareToken(
       makeEnv(),
-      { sessionId: SESSION_ID, publicId: PUBLIC_ID },
+      { sessionId: SESSION_ID, publicId: PUBLIC_ID, nativePublication: true },
       FIXED_CLOCK
     );
     await expect(resolveSessionShareToken(makeEnv(), token, FIXED_CLOCK)).resolves.toBeNull();
@@ -749,8 +750,8 @@ describe('session share tokens', () => {
       FIXED_CLOCK
     );
 
-    await expect(resolveSessionShareToken(makeEnv(), token, FIXED_CLOCK)).rejects.toThrow(
-      'database unavailable'
+    await expect(resolveSessionShareToken(makeEnv(), token, FIXED_CLOCK)).rejects.toBeInstanceOf(
+      ShareLookupUnavailableError
     );
   });
 });

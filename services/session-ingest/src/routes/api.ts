@@ -81,7 +81,10 @@ import {
   reportSessionTitleSchema,
   sessionTitleSchema,
 } from '../services/session-title';
-import { signSessionShareToken } from '../services/session-share-token';
+import {
+  revokeSessionShareGenerations,
+  signSessionShareToken,
+} from '../services/session-share-token';
 import { requestContext } from '../request-context';
 import { canCreateCliSessionForUser } from '../services/user-session-admission';
 import { sessionRetirementForCreation } from '../services/session-creation-fence';
@@ -1264,6 +1267,12 @@ api.delete('/session/:sessionId', async c => {
           );
       }
       await removeDeletedSessionsFromManifests(tx, deletedRows);
+      // A deleted session's public links stop resolving in the same transaction, so no share row
+      // outlives the rows that authorized it.
+      await revokeSessionShareGenerations(tx, {
+        kiloUserId,
+        sessionIds: orderedSessionIds,
+      });
       // Only a tree root can carry its own hosted binding; a child's scope id names the root and
       // is never a binding of its own.
       const hostedBindings = deletedRows.flatMap(row =>

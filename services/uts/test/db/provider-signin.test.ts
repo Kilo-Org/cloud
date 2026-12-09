@@ -786,6 +786,31 @@ describe('WorkOS SSO', () => {
     expect(await store.ssoDispatchOf(pendingDomain)).toBe('none');
   });
 
+  it('offers a domain SSO start only where exactly one connection serves it', async () => {
+    const ssoStartAvailable = store.ssoStartAvailable;
+    if (ssoStartAvailable === undefined) throw new Error('the store answers no SSO start');
+    // A required organization with one connection starts a domain SSO sign-in: the recovery the
+    // device page offers for an address its session cannot approve again.
+    expect(await ssoStartAvailable(domain)).toBe(true);
+    // An optional or off policy, an unverified domain and an older session's absent domain all
+    // answer nothing, so the page offers a new sign-in instead.
+    expect(await ssoStartAvailable(optionalDomain)).toBe(false);
+    expect(await ssoStartAvailable(offDomain)).toBe(false);
+    expect(await ssoStartAvailable('unverified.example.org')).toBe(false);
+    // Two active connections leave the domain ambiguous, which a start refuses.
+    const multiOrg = randomUUID();
+    const multiDomain = `${randomBytes(4).toString('hex')}.example.org`;
+    authorityFixture.policy(multiOrg, 'required');
+    authorityFixture.domain(multiOrg, multiDomain);
+    for (let index = 0; index < 2; index++) {
+      authorityFixture.connection(multiOrg, {
+        workosConnectionId: `conn_${randomBytes(6).toString('hex')}`,
+        workosOrganizationId: `org_${randomUUID()}`,
+      });
+    }
+    expect(await ssoStartAvailable(multiDomain)).toBe(false);
+  });
+
   it('does not attach a new WorkOS subject even to an existing required-SSO mailbox', async () => {
     const email = `unknown-${randomUUID()}@${domain}`;
     const accountId = await accountWithEmail(email);

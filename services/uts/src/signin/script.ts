@@ -304,7 +304,13 @@ const SCRIPT = `'use strict';
     let result = await post(DECISION, decision);
     if (!result.ok && result.data.error === 'gate_required') {
       status('Confirm with your passkey.');
-      await assertion('step_up');
+      // The step-up belongs to the session this page showed: another tab's cookie never
+      // completes it for the account named here.
+      const expectedSessionId = element.dataset.sessionId;
+      await assertion(
+        'step_up',
+        typeof expectedSessionId === 'string' ? { expectedSessionId } : {}
+      );
       result = await post(DECISION, decision);
     }
     if (!result.ok) throw decisionFailure(result.data);
@@ -541,7 +547,19 @@ const SCRIPT = `'use strict';
   const deviceLinkNotice = document.getElementById('device-link-notice');
   const deviceApprove = document.getElementById('device-approve');
   const deviceActions = document.getElementById('device-actions');
+  const deviceConsent = document.getElementById('device-consent');
   const signOutForm = document.getElementById('device-sign-out-form');
+  // The approval controls of a third-party page: nothing there can be ticked or chosen once the
+  // session cannot approve, while Deny stays usable.
+  const deviceConsentControls = () => {
+    const controls = [];
+    if (deviceConsent) {
+      for (const box of deviceConsent.querySelectorAll('input[name="consent"]')) controls.push(box);
+    }
+    const organization = document.getElementById('consent-organization');
+    if (organization) controls.push(organization);
+    return controls;
+  };
   let deviceDecided = false;
   let deviceInFlight = false;
   // A session without a passkey cannot approve: Approve is gone for good, while Deny, sign out
@@ -554,8 +572,12 @@ const SCRIPT = `'use strict';
   const deviceRelease = () => {
     deviceInFlight = false;
     if (!deviceDecided) deviceSet(false);
-    // Approve never comes back for a session without a passkey; every other control does.
-    if (deviceNoPasskey && deviceApprove) deviceApprove.disabled = true;
+    // Approve never comes back for a session without a passkey; every other control does, while
+    // the consent the approval would have sent stays uneditable.
+    if (deviceNoPasskey) {
+      if (deviceApprove) deviceApprove.disabled = true;
+      for (const element of deviceConsentControls()) element.disabled = true;
+    }
     if (deviceActions) deviceActions.setAttribute('aria-busy', 'false');
   };
   const deviceSettle = () => {
@@ -566,11 +588,12 @@ const SCRIPT = `'use strict';
 
   // The refusal that says the session cannot approve. The server's answer names whether it
   // signed in within 10 minutes and through SSO; a page from an older deployment carries
-  // neither, so a link page assumes its own, and the notice's presence decides the rest.
+  // neither, so a link page assumes its own, and the notice's presence decides the rest. Returns
+  // the control to focus once the caller released the page, never before: a disabled button
+  // takes no focus.
   const showNoPasskey = error => {
     deviceNoPasskey = true;
     status('');
-    if (deviceLinkNotice) deviceLinkNotice.hidden = true;
     const code = document.getElementById('device-user-code');
     const source = code === null ? null : code.dataset.codeSource;
     const recent = typeof error.recent === 'boolean' ? error.recent : source === 'link';
@@ -592,20 +615,20 @@ const SCRIPT = `'use strict';
     if (deviceNoPasskeyTypeCode) deviceNoPasskeyTypeCode.hidden = mode !== 'type_code';
     if (deviceNoPasskeySsoForm) deviceNoPasskeySsoForm.hidden = mode !== 'sso';
     if (deviceNoPasskeySignInForm) deviceNoPasskeySignInForm.hidden = mode !== 'sign_in';
-    // A page from an older deployment may have no notice: it still says why, in plain words.
+    // A page from an older deployment may have no notice: it keeps the link it already shows and
+    // says the same in plain words.
     if (deviceNoPasskeyNotice === null) {
       status(copy);
-      return;
+      return null;
     }
+    if (deviceLinkNotice) deviceLinkNotice.hidden = true;
     if (deviceNoPasskeyBody) deviceNoPasskeyBody.textContent = copy;
     deviceNoPasskeyNotice.hidden = false;
-    const target =
-      mode === 'type_code'
-        ? deviceNoPasskeyTypeCode
-        : document.getElementById(
-            mode === 'sso' ? 'device-no-passkey-sso' : 'device-no-passkey-sign-in'
-          );
-    if (target && typeof target.focus === 'function') target.focus();
+    return mode === 'type_code'
+      ? deviceNoPasskeyTypeCode
+      : document.getElementById(
+          mode === 'sso' ? 'device-no-passkey-sso' : 'device-no-passkey-sign-in'
+        );
   };
 
   const deviceDecision = async (approve, source) => {
@@ -623,10 +646,25 @@ const SCRIPT = `'use strict';
       );
     } catch (error) {
       // The passkey check found no passkey this session can approve with: the notice names the
-      // recovery, which does not need a retry of Approve.
+      // recovery, which does not need a retry of Approve. Release first, then focus: a disabled
+      // control takes no focus.
       if (error instanceof Error && error.message === 'no_passkey') {
-        showNoPasskey(error);
+        const target = showNoPasskey(error);
         deviceRelease();
+        if (target && typeof target.focus === 'function') target.focus();
+        return;
+      }
+      // The step-up found another session, or none: nothing here can decide for the account the
+      // page showed, so the decision settles with the words a changed session gets.
+      if (
+        error instanceof Error &&
+        (error.message === 'session_mismatch' || error.message === 'no_session')
+      ) {
+        const changed = decisionFailure({
+          error: error.message === 'session_mismatch' ? 'session_changed' : 'no_session',
+        });
+        status(changed.message);
+        deviceSettle();
         return;
       }
       const settled = error instanceof Error && error.settled === true;

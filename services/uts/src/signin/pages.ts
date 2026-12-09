@@ -833,6 +833,9 @@ export function deviceApprovalPage(
     (source === 'link' || !device.recent) &&
     !device.hasFreshStepUp &&
     !device.hasPasskey;
+  // A request with no Approve to press shows its access read-only: no scope boxes and no
+  // organization picker, which only the approval would send.
+  const cannotApprove = noEligibleOrganization || noPasskeyBlocked;
   const noPasskeyMode =
     source === 'link' && device.recent
       ? 'type_code'
@@ -850,17 +853,16 @@ export function deviceApprovalPage(
         : `Approving requires a passkey or a recent sign-in. Sign in again as ${device.accountEmail}, then type the code from your device.`;
   const escapedApprovalSession = escapeHtml(approvalSession);
   const scopes =
-    thirdParty === undefined || noEligibleOrganization
+    thirdParty === undefined || cannotApprove
       ? device.scopes.map(scope => `<li><code>${escapeHtml(scope)}</code></li>`).join('')
       : '';
   const linkNotice =
     source === 'link' && !noPasskeyBlocked
       ? `\n<p id="device-link-notice">This code came in a link, so approving asks for your passkey. No passkey? <a id="type-code" href="${UTS_DEVICE_VERIFICATION_PATH}">Type the code from your device</a> instead.</p>`
       : '';
-  const approve =
-    noEligibleOrganization || noPasskeyBlocked
-      ? ''
-      : `<button type="button" id="device-approve"${source === 'link' ? ' data-passkey' : ''}>Approve</button>`;
+  const approve = cannotApprove
+    ? ''
+    : `<button type="button" id="device-approve"${source === 'link' ? ' data-passkey' : ''}>Approve</button>`;
   const noOrganization = noEligibleOrganization
     ? `<p class="notice notice-warning" id="device-no-organization">Your account has no organization this app can use. Deny this request, or sign in with another account.</p>`
     : '';
@@ -901,7 +903,7 @@ ${
 </form>
 </div>
 <dl class="details">
-<dt>Code</dt><dd id="device-user-code" data-user-code="${escapeHtml(userCode)}" data-code-source="${source}" data-approval-session="${escapedApprovalSession}" data-device-code-id="${escapeHtml(device.deviceCodeId)}"${
+<dt>Code</dt><dd id="device-user-code" data-user-code="${escapeHtml(userCode)}" data-code-source="${source}" data-approval-session="${escapedApprovalSession}" data-device-code-id="${escapeHtml(device.deviceCodeId)}" data-session-id="${escapeHtml(device.sessionId)}"${
       approvalBinding === undefined ? '' : ` data-approval-binding="${escapeHtml(approvalBinding)}"`
     }>${escapeHtml(userCode)}</dd>
 <dt>Application</dt><dd>${escapeHtml(clientName)}</dd>
@@ -909,13 +911,13 @@ ${thirdParty === undefined ? '' : `<dt>Registered at</dt><dd><code>${escapeHtml(
 <dt>Requested</dt><dd>${escapeHtml(device.createdAt.toISOString())}</dd>
 <dt>From</dt><dd>${escapeHtml(place === '' ? 'unknown location' : place)}</dd>
 <dt>Device</dt><dd>${escapeHtml(device.userAgent ?? 'unknown')}</dd>
-${thirdParty === undefined || noEligibleOrganization ? `<dt>Access</dt><dd><ul>${scopes}</ul></dd>` : ''}
+${thirdParty === undefined || cannotApprove ? `<dt>Access</dt><dd><ul>${scopes}</ul></dd>` : ''}
 </dl>
 ${noOrganization}
 ${
   thirdParty === undefined
     ? ''
-    : noEligibleOrganization
+    : cannotApprove
       ? `<div id="device-consent" data-device-code-id="${escapeHtml(thirdParty.deviceCodeId)}" data-page-binding="${escapeHtml(thirdParty.page)}" data-denial-binding="${escapeHtml(thirdParty.deny)}"></div>`
       : `<div id="device-consent" data-device-code-id="${escapeHtml(thirdParty.deviceCodeId)}" data-page-binding="${escapeHtml(thirdParty.page)}" data-denial-binding="${escapeHtml(thirdParty.deny)}"${thirdParty.personal === undefined ? '' : ` data-personal-binding="${escapeHtml(thirdParty.personal)}"`}>
 ${organizationPicker(thirdParty.picker, thirdParty.organizations)}

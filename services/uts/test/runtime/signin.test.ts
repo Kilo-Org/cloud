@@ -20,6 +20,7 @@ import { signInHandoff } from '../../src/signin/handoff';
 import { handlePasskeyOptions, handlePasskeyVerify } from '../../src/signin/passkey/ceremonies';
 import { type SignInMethods } from '../../src/signin/flows';
 import { readSignInConfig } from '../../src/signin/providers/config';
+import type { ProviderSignInStore } from '../../src/signin/providers/store';
 import type { BrowserSession, DeviceCodeRead, DeviceExchangeResult } from '../../src/signin/store';
 import type { ConsentStep } from '../../src/third-party/consent';
 import { TICKET_REDEEMERS, handleTicketIssue, redeemTicket } from '../../src/tickets/routes';
@@ -748,7 +749,69 @@ describe('device verification page', () => {
     sso: false,
     hasPasskey: true,
     hasFreshStepUp: false,
+    sessionId: '9f0a1f5e-6f5e-4f5e-8f5e-000000000001',
   } satisfies DeviceCodeRead;
+
+  /**
+   * A provider store whose only answered method is `ssoStartAvailable`: the device page asks
+   * nothing else of it, so any other call fails the request.
+   */
+  const deviceProviderStore = (
+    ssoStartAvailable?: (domain: string) => Promise<boolean>
+  ): ProviderSignInStore => {
+    const unexpected = async (): Promise<never> => {
+      throw new Error('unexpected provider store call');
+    };
+    return {
+      startFlow: unexpected,
+      ssoDispatchOf: unexpected,
+      ssoConnectionCard: unexpected,
+      readFlow: unexpected,
+      completeFlow: unexpected,
+      localSignInOwner: unexpected,
+      startEmail: unexpected,
+      verifyEmailCode: unexpected,
+      finishResolvedEmail: unexpected,
+      completeEmailLink: unexpected,
+      readEmailLink: unexpected,
+      beginSignUp: unexpected,
+      readSignUp: unexpected,
+      completeSignUp: unexpected,
+      ...(ssoStartAvailable === undefined ? {} : { ssoStartAvailable }),
+    };
+  };
+
+  /** Sign-in methods whose SSO is configured and whose store answers the domain start. */
+  const ssoMethods = (ssoStartAvailable: (domain: string) => Promise<boolean>): SignInMethods => ({
+    config,
+    settings: readSignInConfig(
+      signInInput({ SIGNIN_WORKOS_CLIENT_ID: 'client_workos', SIGNIN_WORKOS_API_KEY: 'sk_test' }),
+      config
+    ),
+    store: work => work(deviceProviderStore(ssoStartAvailable)),
+    email: { status: 'off' },
+  });
+
+  /** A stale SSO session that cannot approve, rendered with `methods`. */
+  const ssoApproval = async (methods: SignInMethods): Promise<string> => {
+    const response = await handleDevicePage(
+      pageForm('/device', { user_code: 'BCDF-GHJK' }, { cookie: COOKIE }),
+      {
+        ...deviceDeps(
+          fakeSignIn({
+            readDeviceCode: async () => ({
+              ...pendingDevice,
+              recent: false,
+              sso: true,
+              hasPasskey: false,
+            }),
+          }).deps
+        ),
+        methods,
+      }
+    );
+    return await response.text();
+  };
   const approvalPage = async (cookie: string, source: 'typed' | 'link' = 'typed') => {
     const store = fakeSignIn({ readDeviceCode: async () => pendingDevice });
     const page = await handleDevicePage(
@@ -1012,6 +1075,40 @@ describe('device verification page', () => {
     expect(html).not.toContain('id="device-approve"');
     expect(html).not.toContain('id="device-link-notice"');
     expect(html).toContain('Denying a device needs JavaScript.');
+  });
+
+  it('offers SSO on a stale SSO session whose domain can start it', async () => {
+    const asked: string[] = [];
+    const html = await ssoApproval(
+      ssoMethods(async domain => {
+        asked.push(domain);
+        return true;
+      })
+    );
+    // The page asks for the address's domain, not for the deployment's SSO setting alone.
+    expect(asked).toEqual(['example.test']);
+    expect(html).toContain('id="device-no-passkey-sso-form"');
+    expect(html).toContain(
+      '<button type="submit" id="device-no-passkey-sso">Continue with SSO</button>'
+    );
+    expect(html).toContain('Continue with SSO for issuer-account@example.test');
+    expect(html).toContain('id="device-no-passkey-sign-in-form" hidden');
+  });
+
+  it('offers a new sign-in when the domain cannot start SSO, or the read fails', async () => {
+    for (const ssoStartAvailable of [
+      async () => false,
+      async (): Promise<boolean> => {
+        throw new Error('unavailable');
+      },
+    ]) {
+      const html = await ssoApproval(ssoMethods(ssoStartAvailable));
+      expect(html).toContain('Sign in again as issuer-account@example.test');
+      expect(html).not.toContain('device-no-passkey-sso-form');
+      expect(html).toContain(
+        '<form method="post" action="/device/sign-out" id="device-no-passkey-sign-in-form">'
+      );
+    }
   });
 
   it('treats a code that differs from the linked one, or with no link, as typed', async () => {

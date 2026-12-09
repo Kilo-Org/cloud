@@ -137,6 +137,7 @@ export async function readDeviceCode(tx: UtsDb, entry: UserCodeEntry): Promise<D
     sso: live.ssoConnectionId !== null,
     hasPasskey: context.has_passkey,
     hasFreshStepUp: context.has_fresh_step_up,
+    sessionId: live.id,
   };
   return identifyClient(code.clientId).kind === 'third_party'
     ? { ...view, outcome: 'pending_third_party', accountId: live.accountId }

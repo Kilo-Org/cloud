@@ -219,6 +219,8 @@ export type PendingDevice = {
   hasPasskey: boolean;
   /** Whether the session holds the fresh gate step-up the decision itself requires. */
   hasFreshStepUp: boolean;
+  /** The issuer session this page was rendered for; its decision and step-up are bound to it. */
+  sessionId: string;
 };
 
 export type DeviceCodeRead =

@@ -11,6 +11,7 @@ import { base64url, sha256 } from '../../token/credentials';
 import type { SignInDeps } from '../deps';
 import { signInChoices } from '../flows';
 import { requestSession } from '../handoff';
+import { ssoDomain } from '../identity-settlement';
 import { requestNetwork } from '../network';
 import {
   deviceApprovalPage,
@@ -213,6 +214,24 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
       rpId: deps.config.relyingParty.rpId,
     };
     const read = await deps.signIn(store => store.readDeviceCode(entry));
+    // A domain SSO start succeeds only where the address's domain has exactly one live
+    // connection; anything else would come back here with the same stale session, so the page
+    // offers a new sign-in instead.
+    let ssoStartable = false;
+    if (
+      (read.outcome === 'pending' || read.outcome === 'pending_third_party') &&
+      deps.methods.settings.sso.status === 'on' &&
+      read.sso
+    ) {
+      try {
+        ssoStartable = await deps.methods.store(async store => {
+          if (store.ssoStartAvailable === undefined) return false;
+          return await store.ssoStartAvailable(ssoDomain(read.accountEmail));
+        });
+      } catch {
+        ssoStartable = false;
+      }
+    }
     switch (read.outcome) {
       case 'pending': {
         const client = identifyClient(read.clientId);
@@ -224,7 +243,7 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
           read,
           deps.config.relyingParty.rpId,
           await approvalSession(cookie),
-          deps.methods.settings.sso.status === 'on',
+          ssoStartable,
           undefined,
           await firstPartyApprovalBinding(key, {
             cookie,
@@ -278,7 +297,7 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
           read,
           deps.config.relyingParty.rpId,
           await approvalSession(cookie),
-          deps.methods.settings.sso.status === 'on',
+          ssoStartable,
           {
             deviceCodeId: read.deviceCodeId,
             page,

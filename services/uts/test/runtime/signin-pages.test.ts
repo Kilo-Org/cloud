@@ -40,6 +40,7 @@ const device: PendingDevice = {
   sso: false,
   hasPasskey: true,
   hasFreshStepUp: false,
+  sessionId: '9f0a1f5e-6f5e-4f5e-8f5e-000000000001',
 };
 
 const RECORDING_EMAIL = { turnstileSiteKey: null };
@@ -290,6 +291,7 @@ describe('device sign-in markup', () => {
       '<div class="notice notice-error stack" id="device-no-passkey-notice" role="alert" data-account-email="user@example.test" hidden>'
     );
     expect(html).toContain('<p><strong>This account has no passkey.</strong></p>');
+    expect(html).toContain('data-session-id="9f0a1f5e-6f5e-4f5e-8f5e-000000000001"');
     expect(html).toContain(
       '<p id="device-no-passkey-body">Approving a link for user@example.test requires a passkey. Type the code from your device instead.</p>'
     );
@@ -367,7 +369,10 @@ describe('device sign-in markup', () => {
   });
 
   it('offers a new sign-in when SSO is off or the session never used it', async () => {
-    for (const [sso, ssoAvailable] of [[true, false], [false, true]] as const) {
+    for (const [sso, ssoAvailable] of [
+      [true, false],
+      [false, true],
+    ] as const) {
       const html = await deviceApprovalPage(
         'ABCD-EFGH',
         'typed',
@@ -403,6 +408,48 @@ describe('device sign-in markup', () => {
       'id="device-no-passkey-notice" role="alert" data-account-email="user@example.test" hidden'
     );
     expect(html).not.toContain('Denying a device needs JavaScript.');
+  });
+
+  it('shows a third-party access read-only when the session cannot approve', async () => {
+    const request = {
+      ...device,
+      recent: false,
+      hasPasskey: false,
+      scopes: ['kilo-mcp:catalog.read'],
+    };
+    const thirdParty = {
+      deviceCodeId: 'device-code',
+      page: 'p'.repeat(43),
+      deny: 'd'.repeat(43),
+      personal: 'e'.repeat(43),
+      organizations: new Map<string, string>(),
+      lines: [{ scope: 'kilo-mcp:catalog.read', text: 'Read the catalog' }],
+      picker: { organizations: [], selected: null, allowPersonal: true },
+    };
+    const html = await deviceApprovalPage(
+      'ABCD-EFGH',
+      'typed',
+      'Example',
+      request,
+      RP_ID,
+      APPROVAL_SESSION,
+      false,
+      thirdParty
+    ).text();
+    // No Approve, so no scope boxes and no organization picker: only what Deny needs.
+    expect(html).toContain(
+      '<dt>Access</dt><dd><ul><li><code>kilo-mcp:catalog.read</code></li></ul></dd>'
+    );
+    expect(html).not.toContain('name="consent"');
+    expect(html).not.toContain('id="consent-organization"');
+    expect(html).toContain(
+      '<div id="device-consent" data-device-code-id="device-code" data-page-binding="ppp'
+    );
+    expect(html).toContain('data-denial-binding="dddd');
+    expect(html).not.toContain('data-personal-binding');
+    expect(html).not.toContain('id="device-approve"');
+    expect(html).toContain('id="device-deny"');
+    expect(html).toContain('id="device-no-passkey-notice"');
   });
 
   it('never shows the no-passkey notice for an organization-only request it refuses', async () => {

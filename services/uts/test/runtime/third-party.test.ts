@@ -428,6 +428,7 @@ it('allows device authorization only for declared clients when enabled and discl
       sso: false,
       hasPasskey: true,
       hasFreshStepUp: false,
+      sessionId: '9f0a1f5e-6f5e-4f5e-8f5e-000000000001',
     }),
     decideDeviceCode: async ({ deviceCodeId: submittedDeviceCodeId, thirdParty }) =>
       submittedDeviceCodeId === deviceCodeId &&

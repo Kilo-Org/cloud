@@ -18,6 +18,17 @@ import type { Env } from '../types.js';
 type ProxyRequest = Extract<AwsStackProxyMessage, { type: 'audit' | 'scm' | 'secret' }>;
 type ScmDecision = Extract<AwsStackProxyWorkerMessage, { type: 'scm_result' }>['result'];
 
+/**
+ * An exception-admitted download has no repository grant, so the proxy must not forward
+ * caller credentials that `cleanEgressHeaders` preserves. The proxy deletes Authorization
+ * and Private-Token for every forwarded request; these replacements clear the rest.
+ */
+const PUBLIC_SCM_DOWNLOAD_HEADERS: [string, string][] = [
+  ['cookie', ''],
+  ['job-token', ''],
+  ['deploy-token', ''],
+];
+
 /** The grant's owner decides; the stack proxy DO only routes. Builds own their builder's grant. */
 function owner(env: Env, grant: AwsStackProxyGrant) {
   const proof: AwsEgressProof = { instanceId: grant.instanceId, allocationId: grant.allocationId };
@@ -70,9 +81,16 @@ async function decideScm(
     },
   });
   if (!admission.ok) return { kind: 'deny', status: admission.status };
-  // An unmanaged request keeps the credentials the sandbox sent.
+  // An unmanaged request keeps the credentials the sandbox sent, unless only the public
+  // download exception admitted it; then no grant backs the target and credentials are cleared.
   if (admission.authority.type === 'unmanaged')
-    return { kind: 'forward', headers: message.headers };
+    return {
+      kind: 'forward',
+      headers:
+        admission.authority.exception === 'public-scm-download'
+          ? PUBLIC_SCM_DOWNLOAD_HEADERS
+          : message.headers,
+    };
   const redeemed = await redeemScmCapabilityHeaders(
     {
       method: message.method,

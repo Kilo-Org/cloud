@@ -178,22 +178,32 @@ export async function admitScopedScmRequest<
   if (!identity.ok) return identity;
   const isIdentityCurrent = identity.isCurrent;
   return deps.serial(async () => {
-    async function currentGrants() {
+    async function currentGrants(): Promise<{
+      grants: readonly G[];
+      exception: boolean;
+    } | null> {
       const current = await deps.readContext();
       if (!sameAllocation(current, context) || !isIdentityCurrent()) return null;
       const grants = activeScopedScmGrants(current, now(), deps.memberIds);
-      const admitted =
-        admittedTarget(url, grants) ||
+      if (admittedTarget(url, grants)) return { grants, exception: false };
+      const exception =
         deps.allowUnmanagedTarget?.({
           url,
           method: input.target.method,
           authorizationClass: authorization.authorizationClass,
         }) === true;
-      return admitted ? grants : null;
+      return exception ? { grants, exception: true } : null;
     }
-    const grants = await currentGrants();
-    if (!grants) return deny('target_denied');
-    if (authorization.type === 'unmanaged') return { ok: true, authority: { type: 'unmanaged' } };
+    const admission = await currentGrants();
+    if (!admission) return deny('target_denied');
+    if (authorization.type === 'unmanaged')
+      return {
+        ok: true,
+        authority: admission.exception
+          ? { type: 'unmanaged', exception: 'public-scm-download' }
+          : { type: 'unmanaged' },
+      };
+    const grants = admission.grants;
     const alias = authorization.value.capability;
     const parsedAlias = parseControlPlaneCredential(alias);
     if (parsedAlias?.sandboxId !== context.sandboxId) return deny('credential_denied');
@@ -221,7 +231,7 @@ export async function admitScopedScmRequest<
     )
       return deny('credential_denied');
     const latest = await currentGrants();
-    if (!latest?.some(candidate => JSON.stringify(candidate) === original))
+    if (!latest?.grants.some(candidate => JSON.stringify(candidate) === original))
       return deny('credential_denied');
     deps.persist(resolved.grant);
     return {

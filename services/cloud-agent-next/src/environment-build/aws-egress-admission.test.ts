@@ -14,6 +14,11 @@ import { issueBuildScmGrant, type BuildScmGrant } from './scm-credentials.js';
 
 const time = 1_800_000_000_000;
 const release = 'https://gitlab.com/gitlab-org/cli/-/releases/v1.124.0/downloads/glab.deb';
+const publicDownloadHeaders: [string, string][] = [
+  ['cookie', ''],
+  ['job-token', ''],
+  ['deploy-token', ''],
+];
 
 function buildContext(grant: BuildScmGrant, allowlist?: readonly string[]): AwsBuildEgressContext {
   const workspace: AwsEc2Workspace = {
@@ -52,7 +57,7 @@ function buildContext(grant: BuildScmGrant, allowlist?: readonly string[]): AwsB
   };
 }
 
-async function fixture(allowlist?: readonly string[]) {
+async function fixture(options: { allowlist?: readonly string[]; url?: string } = {}) {
   const env = {
     GIT_TOKEN_SERVICE: {
       issueGitHubSessionCapability: vi.fn(async () => ({
@@ -85,7 +90,7 @@ async function fixture(allowlist?: readonly string[]) {
     now: time,
     deadlineAt: time + 3_600_000,
   });
-  const context = buildContext(grant, allowlist);
+  const context = buildContext(grant, options.allowlist);
   const proof: AwsEgressProof = {
     instanceId: 'i-0123456789abcdef0',
     allocationId: grant.allocationId,
@@ -124,7 +129,7 @@ async function fixture(allowlist?: readonly string[]) {
     allocationId: grant.allocationId,
     allocationRef: 'aws-ec2/reference',
     audit: false,
-    interceptedHosts: ['gitlab.com'],
+    interceptedHosts: ['gitlab.com', 'github.com'],
     build: { environmentId: grant.environmentId, buildId: grant.buildId },
   };
   const message = {
@@ -133,28 +138,60 @@ async function fixture(allowlist?: readonly string[]) {
     sandboxId: grant.sandboxId,
     allocationId: grant.allocationId,
     method: 'GET' as const,
-    url: release,
+    url: options.url ?? release,
     headers: [] as [],
   };
-  return { proxyEnv, proxyGrant, message, proof, admitScm };
+  return { proxyEnv, proxyGrant, message, proof, admit: admission.admitScm, admitScm };
 }
 
 describe('AWS build egress admission for public SCM downloads', () => {
+  const request = (url: string) => ({
+    target: { url, method: 'GET' },
+    authorization: {},
+  });
+
   it('forwards a header-free GET to a standard SCM host outside the repository grant', async () => {
     const h = await fixture();
     expect(await answerStackProxyRequest(h.proxyEnv, h.proxyGrant, h.message)).toEqual({
       type: 'scm_result',
       id: h.message.id,
-      result: { kind: 'forward', headers: [] },
+      result: { kind: 'forward', headers: publicDownloadHeaders },
     });
-    expect(h.admitScm).toHaveBeenCalledExactlyOnceWith(h.proof, {
-      target: { url: release, method: 'GET' },
-      authorization: {},
+    expect(h.admitScm).toHaveBeenCalledExactlyOnceWith(h.proof, request(release));
+    expect(await h.admit(h.proof, request(release))).toEqual({
+      ok: true,
+      authority: { type: 'unmanaged', exception: 'public-scm-download' },
     });
   });
 
+  it.each([
+    'https://github.com/cli/cli/releases/download/v2.103.3/gh_2.103.3_linux_amd64.tar.gz',
+    'https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-linux-x64.zip',
+  ])('forwards the grant-backed download %s with its original headers', async url => {
+    const h = await fixture({ url });
+    expect(await answerStackProxyRequest(h.proxyEnv, h.proxyGrant, h.message)).toEqual({
+      type: 'scm_result',
+      id: h.message.id,
+      result: { kind: 'forward', headers: [] },
+    });
+    expect(await h.admit(h.proof, request(url))).toEqual({
+      ok: true,
+      authority: { type: 'unmanaged' },
+    });
+  });
+
+  it('denies a request with a credential query parameter', async () => {
+    const h = await fixture({ url: `${release}?private_token=synthetic` });
+    expect(await answerStackProxyRequest(h.proxyEnv, h.proxyGrant, h.message)).toEqual({
+      type: 'scm_result',
+      id: h.message.id,
+      result: { kind: 'deny', status: 403 },
+    });
+    expect(h.admitScm).toHaveBeenCalledOnce();
+  });
+
   it('denies the same request when the egress allowlist excludes the host', async () => {
-    const h = await fixture(['nodejs.org']);
+    const h = await fixture({ allowlist: ['nodejs.org'] });
     expect(await answerStackProxyRequest(h.proxyEnv, h.proxyGrant, h.message)).toEqual({
       type: 'scm_result',
       id: h.message.id,

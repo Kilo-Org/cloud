@@ -910,7 +910,11 @@ export type ControlPlaneScmForwardAdmissionResult =
   | {
       ok: true;
       authority:
-        | { type: 'unmanaged' }
+        | {
+            type: 'unmanaged';
+            /** Set when the AWS public-download exception admitted the request, not a grant. */
+            exception?: 'public-scm-download';
+          }
         | {
             type: 'managed';
             provider: ControlPlaneGitPlatform;

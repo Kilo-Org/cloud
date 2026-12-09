@@ -641,6 +641,52 @@ describe('stack proxy link', () => {
     await f.stop();
   });
 
+  it('clears caller credentials on an exception-admitted public download', async () => {
+    const f = link();
+    const [socket] = f.sockets;
+    await handshake(socket);
+    authorizeScm(socket, {
+      kind: 'forward',
+      headers: [
+        ['cookie', ''],
+        ['job-token', ''],
+        ['deploy-token', ''],
+      ],
+    });
+    const lease = await f.stack.grants.acquire(
+      '10.0.1.20',
+      'gitlab.com',
+      () => {},
+      new AbortController().signal
+    );
+    const url =
+      'https://gitlab.com/gitlab-org/cli/-/releases/v1.124.0/downloads/glab_1.124.0_linux_amd64.deb';
+    const response = await lease.forwardScm(
+      new Request(url, {
+        headers: {
+          cookie: 'session=placeholder',
+          'job-token': 'job-placeholder',
+          'deploy-token': 'deploy-placeholder',
+          'user-agent': 'curl/8.14.1',
+        },
+      }),
+      new AbortController().signal
+    );
+    expect(await response.text()).toBe('git-response');
+    // Cookie and provider credential headers never reach the Worker.
+    expect(socket.sent.find(message => message.type === 'scm')).toMatchObject({
+      url,
+      headers: [],
+    });
+    const [request] = f.upstream.mock.calls[0];
+    expect(request.headers.get('cookie')).toBe('');
+    expect(request.headers.get('job-token')).toBe('');
+    expect(request.headers.get('deploy-token')).toBe('');
+    expect(request.headers.get('user-agent')).toBe('curl/8.14.1');
+    lease.release();
+    await f.stop();
+  });
+
   it('returns the Worker denial without sending the SCM request upstream', async () => {
     const f = link();
     const [socket] = f.sockets;

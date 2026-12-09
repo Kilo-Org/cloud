@@ -1147,6 +1147,34 @@ it('moves a proven GitHub sign-in onto its own unproved method as the primary ma
   ).toEqual([{ provider: 'github' }]);
 });
 
+it('does not record live proof for a matching handoff started after the snapshot', async () => {
+  const fixture = await seed('github');
+  const actual = jest.requireActual<typeof AccountSnapshotModule>(
+    '@kilocode/web-shared/lib/uts-bff/account-snapshot'
+  );
+  mockMirror.mockImplementationOnce(async id => {
+    const snapshot = await actual.loadWebAccountMirror(id);
+    const expires = new Date(Date.now() + 60_000).toISOString();
+    await db.insert(uts_auth_import_handoffs).values({
+      id: randomUUID(),
+      user_id: fixture.id,
+      expires_at: expires,
+      receipt_provider: 'github',
+      receipt_method: fixture.subject,
+      receipt_at: new Date().toISOString(),
+      hold_until: expires,
+    });
+    return snapshot;
+  });
+  expect(
+    await (
+      await call({ provider: 'github', subject: fixture.subject, emailHint: fixture.email })
+    ).json()
+  ).toEqual({ outcome: 'mailbox_unverified' });
+  expect(await proofOf(fixture.id)).toBeNull();
+  expect(mockSend).not.toHaveBeenCalled();
+});
+
 it("refreshes another environment's positive proof with this deployment's observation", async () => {
   const fixture = await seed('github');
   // A production copy refuses that proof first; the live sign-in is the fresh observation.
@@ -1181,28 +1209,47 @@ it("refreshes another environment's positive proof with this deployment's observ
   });
 });
 
-it('keeps a production observation that refused this method, and asks for the mailbox step', async () => {
+it.each(['negative proof', 'receipt only'])('keeps a production withdrawal (%s)', async shape => {
   const fixture = await seed('github');
-  const observed = {
-    provider: 'github',
-    providerAccountId: fixture.subject,
-    subject: fixture.subject,
-    issuer: 'https://github.com/login/oauth',
-    clientId: 'fixture-app',
-    verifiedEmail: null,
-    observedAt: new Date().toISOString(),
+  const receipt = {
+    observedAt: new Date(Date.now() - 60_000).toISOString(),
     sourceEnvironment: 'production',
   };
+  const observed =
+    shape === 'receipt only'
+      ? { ...receipt, receiptOrder: '17' }
+      : {
+          ...receipt,
+          provider: 'github',
+          providerAccountId: fixture.subject,
+          subject: fixture.subject,
+          issuer: 'https://github.com/login/oauth',
+          clientId: 'fixture-app',
+          verifiedEmail: null,
+        };
+  await db
+    .insert(uts_web_authority_versions)
+    .values({ stream: 'user', subject: fixture.id, source_version: 3 });
   await db
     .update(user_auth_provider)
     .set({ uts_import_proof: observed })
     .where(eq(user_auth_provider.kilo_user_id, fixture.id));
-  expect(
-    await (
-      await call({ provider: 'github', subject: fixture.subject, emailHint: fixture.email })
-    ).json()
-  ).toEqual({ outcome: 'mailbox_unverified' });
+  const response = await call({
+    provider: 'github',
+    subject: fixture.subject,
+    emailHint: fixture.email,
+  });
   expect(await proofOf(fixture.id)).toEqual(observed);
+  expect(
+    await db.query.uts_web_authority_versions.findFirst({
+      where: and(
+        eq(uts_web_authority_versions.stream, 'user'),
+        eq(uts_web_authority_versions.subject, fixture.id)
+      ),
+      columns: { source_version: true },
+    })
+  ).toEqual({ source_version: 3 });
+  expect(await response.json()).toEqual({ outcome: 'mailbox_unverified' });
   expect(mockSend).not.toHaveBeenCalled();
 });
 
@@ -1269,23 +1316,17 @@ it.each([
   expect(await proofOf(fixture.id)).toBeNull();
 });
 
-it('never rewrites a receipt-only production withdrawal', async () => {
+it('refuses email recovery for a held account without a verified primary mailbox', async () => {
   const fixture = await seed('github');
-  const receipt = {
-    observedAt: new Date().toISOString(),
-    receiptOrder: '17',
-    sourceEnvironment: 'production',
-  };
-  await db
-    .update(user_auth_provider)
-    .set({ uts_import_proof: receipt })
-    .where(eq(user_auth_provider.kilo_user_id, fixture.id));
-  expect(
-    await (
-      await call({ provider: 'github', subject: fixture.subject, emailHint: fixture.email })
-    ).json()
-  ).toEqual({ outcome: 'mailbox_unverified' });
-  expect(await proofOf(fixture.id)).toEqual(receipt);
+  await db.insert(uts_web_authority_versions).values({
+    stream: 'user',
+    subject: fixture.id,
+    source_version: 3,
+    hold_required: true,
+  });
+  expect(await (await call({ provider: 'github', subject: fixture.subject })).json()).toEqual({
+    outcome: 'refused',
+  });
 });
 
 it('leaves a hold-enrolled account alone when the copy already accepts it', async () => {

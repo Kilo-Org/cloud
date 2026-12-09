@@ -2976,8 +2976,8 @@ describe('email routes', () => {
     );
   });
 
-  it('recovers the device flow after an unverified OAuth callback in a cookie-free browser', async () => {
-    const deviceFlow = newContinuation('BCDFGHJK');
+  it.each(['', 'GHJK-BCDF'])('keeps device flow across tabs (%j)', async code => {
+    const deviceFlow = newContinuation('CCCCDDDD');
     const otherFlow = newContinuation('GHJKBCDF');
     const deviceCookies = `${cookiePair(otherFlow.cookie)}; ${cookiePair(deviceFlow.cookie)}`;
     const email = 'person@example.test';
@@ -3030,7 +3030,8 @@ describe('email routes', () => {
     expect(callback.headers.get('Location')).toBeNull();
     const recovery = await callback.text();
     expect(recovery).toContain('action="/signin/email/start"');
-    expect(recovery).not.toMatch(/BCDF-?GHJK|continuation=/i);
+    expect(recovery).not.toContain('id="email-device-code"');
+    expect(recovery).not.toMatch(/CCCC-?DDDD|continuation=/i);
     const returnTo = /name="return_to" value="([^"]+)"/.exec(recovery)?.[1] ?? '';
     expect(returnTo).toBe(deviceFlow.location);
 
@@ -3041,7 +3042,7 @@ describe('email routes', () => {
         email,
         route: 'email',
         return_to: returnTo,
-        device_code: '',
+        device_code: code,
       }).toString(),
       ISSUER,
       '192.0.2.12'
@@ -3049,7 +3050,7 @@ describe('email routes', () => {
     start.headers.set('Cookie', deviceCookies);
     expect((await handleEmailRequest(start, startPath, methods))?.status).toBe(200);
     expect(stored).toMatch(/^\/device\?continuation=[A-Za-z0-9_-]{48}$/);
-    expect(stored).not.toMatch(/BCDF-?GHJK/i);
+    expect(stored).not.toMatch(/CCCC-?DDDD/i);
     const linkPath = '/signin/email/link';
     const link = new URL(mail[0].link);
     const token = new URLSearchParams(link.hash.slice(1)).get('t') ?? '';
@@ -3084,7 +3085,7 @@ describe('email routes', () => {
     );
     expect(page.status).toBe(200);
     expect(await page.text()).toContain(
-      '<div id="device-code-handoff" data-code="BCDF-GHJK" hidden></div>'
+      '<div id="device-code-handoff" data-code="CCCC-DDDD" hidden></div>'
     );
   });
 

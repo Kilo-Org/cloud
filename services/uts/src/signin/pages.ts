@@ -14,7 +14,6 @@ import {
   TURNSTILE_RESPONSE_FIELD,
 } from './email/turnstile';
 import { maskedAddress } from './email/address';
-import { plainReturnPath } from './device/continuation';
 import { CHEVRON_MARK, EMAIL_MARK, PASSKEY_MARK, PROVIDER_MARKS, SSO_MARK } from './icons';
 import type { LastMethod } from './last-method';
 import { SIGNIN_SCRIPT_URL } from './script';
@@ -732,11 +731,9 @@ export function ssoContinuationPage(view: { email: string; returnTo: string }): 
  */
 export function emailRecoveryPage(message: string, returnTo: string): Response {
   const back = escapeHtml(returnTo);
-  // A device-page sign-in keeps the tab's code through the email: the page script fills this
-  // field from the tab's storage, and the email start seals it, so a link opened in another
-  // browser still lands on a filled device page (src/signin/device/continuation.ts).
+  // Only a bare device return takes the tab's code; a named flow uses its own cookie.
   const deviceCode =
-    plainReturnPath(returnTo) === UTS_DEVICE_VERIFICATION_PATH
+    returnTo === UTS_DEVICE_VERIFICATION_PATH
       ? '<input type="hidden" id="email-device-code" name="device_code" value="">\n'
       : '';
   return page(

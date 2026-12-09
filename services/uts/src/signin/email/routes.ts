@@ -39,7 +39,8 @@ import { isSameOriginPost } from '../requests';
 import { anonymousWriteRetryAfter } from '../limits';
 import { clientReturnOrigin } from '../form-action';
 import {
-  deviceReturnCookieCode,
+  deviceFlowCookieCode,
+  deviceFlowOf,
   emailReturnPath,
   openReturnPath,
   plainReturnPath,
@@ -297,7 +298,9 @@ export async function handleEmailRequest(
     // Only the device page's sign-in returns with the tab's code. The stored target keeps the
     // sign-in hint: a failure page's way back shows the hinted form again, and only a completed
     // sign-in drops it (`completedReturnPath` on the `signed_in` redirect).
-    const deviceCode = form.get('device_code') || deviceReturnCookieCode(request, returnTo);
+    const flow = deviceFlowOf(returnTo);
+    const deviceCode =
+      flow === null ? form.get('device_code') : deviceFlowCookieCode(request, flow);
     const storedReturnTo = await emailReturnPath(hashKey, returnTo, deviceCode);
     try {
       stored = await methods.store(async store =>

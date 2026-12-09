@@ -56,13 +56,14 @@ export function newContinuation(normalized: string): { location: string; cookie:
   return { location: `${UTS_DEVICE_VERIFICATION_PATH}?${query}`, cookie: cookie(flow, normalized) };
 }
 
-function returnFlow(path: string): string | null {
+export function deviceFlowOf(path: string): string | null {
   if (!path.startsWith(FLOW_RETURN_PREFIX)) return null;
   const flow = path.slice(FLOW_RETURN_PREFIX.length);
   return isDeviceFlow(flow) ? flow : null;
 }
 
-function cookieCodeOf(request: Request, flow: string): string | null {
+/** The code from the one valid cookie for a validated flow id. */
+export function deviceFlowCookieCode(request: Request, flow: string): string | null {
   const name = `${COOKIE_PREFIX}${flow}=`;
   const values = (request.headers.get('Cookie') ?? '')
     .split(';')
@@ -70,12 +71,6 @@ function cookieCodeOf(request: Request, flow: string): string | null {
     .filter(part => part.startsWith(name))
     .map(part => part.slice(name.length));
   return values.length === 1 ? normalizeUserCode(values[0]) : null;
-}
-
-/** The code from the one valid cookie named by a device return path. */
-export function deviceReturnCookieCode(request: Request, returnTo: string): string | null {
-  const flow = returnFlow(returnTo);
-  return flow === null ? null : cookieCodeOf(request, flow);
 }
 
 /**
@@ -89,7 +84,7 @@ export function continuationOf(
 ): { code: string | null; endCookie: string; location: string } | null {
   const flow = new URL(request.url).searchParams.get(FLOW_PARAM);
   if (flow === null || !FLOW_FORMAT.test(flow)) return null;
-  const normalized = cookieCodeOf(request, flow);
+  const normalized = deviceFlowCookieCode(request, flow);
   return {
     code: normalized === null ? null : formatUserCode(normalized),
     endCookie: cookie(flow, null),
@@ -171,7 +166,7 @@ export async function emailReturnPath(
 ): Promise<string> {
   if (
     deviceCode === null ||
-    (returnTo !== UTS_DEVICE_VERIFICATION_PATH && returnFlow(returnTo) === null)
+    (returnTo !== UTS_DEVICE_VERIFICATION_PATH && deviceFlowOf(returnTo) === null)
   ) {
     return returnTo;
   }

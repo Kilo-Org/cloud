@@ -28,7 +28,7 @@ import {
   type UtsSignInResolveResponse,
 } from '@kilocode/uts-contracts';
 import { isEmailBlacklisted } from '@kilocode/web-shared/lib/blacklist-domains-config';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import {
   getDeliveredEmailAddress,
   getLowerDomainFromEmail,
@@ -114,6 +114,22 @@ async function collisionOutcome(email: string) {
   });
   if (!existing) return missing;
   return (await ssoRequiredFor(existing.id)) ? ssoRequired : emailInUse;
+}
+
+async function mailboxWriteBlocked(executor: DrizzleConnection, accountId: string) {
+  const version = await executor.query.uts_web_authority_versions.findFirst({
+    where: and(
+      eq(uts_web_authority_versions.stream, 'user'),
+      eq(uts_web_authority_versions.subject, accountId)
+    ),
+    columns: { deleted: true, mailbox_unconfirmed: true, hold_required: true },
+  });
+  if (version?.deleted || version?.mailbox_unconfirmed || version?.hold_required) return true;
+  const correction = await executor.query.uts_mailbox_proof_corrections.findFirst({
+    where: eq(uts_mailbox_proof_corrections.user_id, accountId),
+    columns: { id: true },
+  });
+  return correction !== undefined;
 }
 
 async function enrollMailbox(
@@ -566,26 +582,19 @@ async function persistLiveMailboxProof(
     if (!account) return false;
     if (isBlockedAccount(account) || hasPendingDeletionRequest(account)) return false;
     if (getDeliveredEmailAddress(account.email) !== mailbox) return false;
-    const version = await readUserAuthorityVersion(tx, accountId);
-    if (version?.deleted || version?.mailboxUnconfirmed) return false;
-    // A held account is enrolled on purpose; a proof would only churn its authority version.
-    const [hold] = await tx
-      .select({ held: uts_web_authority_versions.hold_required })
-      .from(uts_web_authority_versions)
-      .where(
-        and(
-          eq(uts_web_authority_versions.stream, 'user'),
-          eq(uts_web_authority_versions.subject, accountId)
-        )
-      )
-      .limit(1);
-    if (hold?.held === true) return false;
+    if (await mailboxWriteBlocked(tx, accountId)) return false;
     if (await pendingAuthority(tx, accountId)) return false;
-    const correction = await tx.query.uts_mailbox_proof_corrections.findFirst({
-      where: eq(uts_mailbox_proof_corrections.user_id, accountId),
+    const handoff = await tx.query.uts_auth_import_handoffs.findFirst({
+      where: and(
+        eq(uts_auth_import_handoffs.user_id, accountId),
+        eq(uts_auth_import_handoffs.receipt_provider, provider),
+        eq(uts_auth_import_handoffs.receipt_method, subject),
+        eq(uts_auth_import_handoffs.cancelled, false),
+        gt(uts_auth_import_handoffs.hold_until, sql`now()`)
+      ),
       columns: { id: true },
     });
-    if (correction) return false;
+    if (handoff) return false;
     const [method] = await tx
       .select({
         providerAccountId: methods.provider_account_id,
@@ -741,7 +750,8 @@ async function resolve(
       capabilities.has(MAILBOX_UNVERIFIED_CAPABILITY) &&
       input.provider !== 'email' &&
       input.provider !== 'passkey' &&
-      input.provider !== 'workos'
+      input.provider !== 'workos' &&
+      !(await mailboxWriteBlocked(db, subject))
     )
       return refuse(source.reason, mailboxUnverified);
     return refuse(source.reason);

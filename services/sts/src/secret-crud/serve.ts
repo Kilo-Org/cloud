@@ -1,4 +1,5 @@
 import {
+  STS_SECRET_CRUD,
   STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
   STS_SECRET_CRUD_APPROVE,
   STS_SECRET_CRUD_APPROVE_PATH,
@@ -431,8 +432,7 @@ async function serveSecretCrudRoutes(
   // decision routes accept the step-up approve scope, and it must carry its decision
   // binding; every other route accepts the base staff scope without one. A spent or
   // unspent approve token can never reach a plain CRUD route.
-  const deciding =
-    path === STS_SECRET_CRUD_APPROVE_PATH || path === STS_SECRET_CRUD_REJECT_PATH;
+  const deciding = path === STS_SECRET_CRUD_APPROVE_PATH || path === STS_SECRET_CRUD_REJECT_PATH;
   if (
     deciding
       ? staff.scope !== STS_SECRET_CRUD_APPROVE.scope

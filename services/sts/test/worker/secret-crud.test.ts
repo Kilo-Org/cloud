@@ -1,6 +1,7 @@
 import { SELF, runInDurableObject } from 'cloudflare:test';
 import {
   SECRET_CRUD_PATHS,
+  STS_SECRET_CRUD,
   STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
   STS_SECRET_CRUD_APPROVE_PATH,
   STS_SECRET_CRUD_DEV_DELETE_PATH,
@@ -268,10 +269,7 @@ describe('secret-crud production gates', () => {
     } as const;
     // `${production..shared.TEST_KEY}` and `${production.shared..TEST_KEY}` normalize the way
     // Infisical's `path.posix.join` normalizes empty dot segments.
-    for (const value of [
-      '${production..shared.TEST_KEY}',
-      '${production.shared...TEST_KEY}',
-    ]) {
+    for (const value of ['${production..shared.TEST_KEY}', '${production.shared...TEST_KEY}']) {
       expect(
         valueReferencesSecret({
           entryEnvironmentSlug: 'dev',
@@ -849,11 +847,7 @@ describe('UTS staff token verification', () => {
     };
   }
 
-  async function verify(
-    token: string,
-    sources: Sources,
-    scope: string = STS_SECRET_CRUD.scope
-  ) {
+  async function verify(token: string, sources: Sources, scope: string = STS_SECRET_CRUD.scope) {
     return verifyStaffTokenWith(token, {
       environment: 'production',
       issuer: ISSUER,
@@ -891,7 +885,10 @@ describe('UTS staff token verification', () => {
       'a subject revoked at the token issue time',
       sources => sources.feed.list.revokedBefore.set('admin-1', Math.floor(Date.now() / 1000)),
     ],
-    ['a revoked signing key', sources => sources.feed.list.revokedKids.add(sources.tokenSigner.kid)],
+    [
+      'a revoked signing key',
+      sources => sources.feed.list.revokedKids.add(sources.tokenSigner.kid),
+    ],
     ['a blocked account', sources => sources.feed.list.blockedAccounts.add('admin-1')],
   ])('refuses %s from the signed revocation feed', async (_name, mutate) => {
     const sources = await staffSources();
@@ -1186,18 +1183,26 @@ describe('secret-crud serve flow', () => {
     const d = deps(entries);
     const real = getSecretCrudStub(env, config);
     // The object commits `executed`, then its reply is lost in transit.
-    d.ledger = new Proxy(real, {
-      get(target, property, receiver) {
-        if (property === 'markExecuted') {
-          return async (params: Parameters<typeof real.markExecuted>[0]) => {
-            await target.markExecuted(params);
-            throw new Error('lost RPC reply');
-          };
-        }
-        const value: unknown = Reflect.get(target, property, receiver);
-        return typeof value === 'function' ? value.bind(target) : value;
+    d.ledger = {
+      submit: params => real.submit(params),
+      list: params => real.list(params),
+      issueChallenge: params => real.issueChallenge(params),
+      approve: params => real.approve(params),
+      reject: params => real.reject(params),
+      openSlot: params => real.openSlot(params),
+      consumeSlot: params => real.consumeSlot(params),
+      claimDelete: params => real.claimDelete(params),
+      releaseDeleteClaim: params => real.releaseDeleteClaim(params),
+      releaseExecution: params => real.releaseExecution(params),
+      target: params => real.target(params),
+      view: params => real.view(params),
+      markExecuted: async params => {
+        await real.markExecuted(params);
+        throw new Error('lost RPC reply');
       },
-    }) as SecretCrudDeps['ledger'];
+      markFailed: params => real.markFailed(params),
+      recordAudit: params => real.recordAudit(params),
+    } as SecretCrudDeps['ledger'];
     const submitted = await serveSecretCrud(
       STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
       {
@@ -2018,10 +2023,9 @@ describe('secret-crud serve flow', () => {
       STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
       {
         environment: 'production',
-        operation: 'create',
+        operation: 'update',
         folder: '/workloads/fly-app',
-        key: 'SCOPE_KEY',
-        reasonCode: 'config_fix',
+        key: 'APP_SECRET',
         ticketRef: 'PR#41',
       },
       staff('requester-serve'),
@@ -2082,10 +2086,9 @@ describe('secret-crud serve flow', () => {
       STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
       {
         environment: 'production',
-        operation: 'create',
+        operation: 'update',
         folder: '/workloads/fly-app',
-        key: 'SCOPE_KEY',
-        reasonCode: 'config_fix',
+        key: 'APP_SECRET',
         ticketRef: 'PR#42',
       },
       staff('requester-serve'),

@@ -106,8 +106,8 @@ export type StaffVerification = {
   waitUntil?: WaitUntil;
 };
 
-/** One verifier for one deployment's sources; its key set and feed copy serve every call. */
-const deploymentVerifiers = new Map<string, Verifier<false>>();
+/** One verifier per binding + deployment; its key set and feed copy serve every call. */
+const deploymentVerifiers = new WeakMap<FeedReaderBinding, Map<string, Verifier<false>>>();
 
 function verifierFor(params: {
   environment: VerifierConfig['environment'];
@@ -121,9 +121,7 @@ function verifierFor(params: {
       issuer: params.issuer,
       jwks: params.sources.jwks,
       revocation: params.sources.revocation,
-      ...(params.sources.bootstrap === undefined
-        ? {}
-        : { bootstrap: params.sources.bootstrap }),
+      ...(params.sources.bootstrap === undefined ? {} : { bootstrap: params.sources.bootstrap }),
       scopeRegistry: STAFF_SCOPE_REGISTRY,
     },
   });
@@ -205,7 +203,12 @@ export async function verifyUtsStaffToken(
   if (feed === undefined) return { ok: false, kind: 'unavailable' };
   const issuer = UTS_ENDPOINTS[config.environment].issuer;
   const key = `${config.environment}:${issuer}`;
-  let verifier = deploymentVerifiers.get(key);
+  let byKey = deploymentVerifiers.get(feed);
+  if (byKey === undefined) {
+    byKey = new Map();
+    deploymentVerifiers.set(feed, byKey);
+  }
+  let verifier = byKey.get(key);
   if (verifier === undefined) {
     const sources = feedReaderSources(feed);
     verifier = verifierFor({
@@ -217,7 +220,7 @@ export async function verifyUtsStaffToken(
         bootstrap: sources.bootstrap,
       },
     });
-    deploymentVerifiers.set(key, verifier);
+    byKey.set(key, verifier);
   }
   return verifyWith(verifier, token, scope, waitUntil);
 }

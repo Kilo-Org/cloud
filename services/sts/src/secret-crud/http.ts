@@ -37,11 +37,9 @@ function clientFor(env: Env, config: StsConfig): InfisicalClient | null {
     crudClient = {
       identityId: config.crud.identityId,
       // A Worker-scope client serves unrelated requests: never share one caller's login.
-      client: new InfisicalClient(
-        config.crud,
-        () => signManagerAssertion(env, config, 'crud'),
-        { sharePendingLogin: false }
-      ),
+      client: new InfisicalClient(config.crud, () => signManagerAssertion(env, config, 'crud'), {
+        sharePendingLogin: false,
+      }),
     };
   }
   return crudClient.client;

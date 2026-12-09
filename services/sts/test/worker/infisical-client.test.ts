@@ -157,11 +157,9 @@ describe('InfisicalClient write outcomes and login deadlines', () => {
       () => Response.json({ secrets: [] }),
       () => {
         logins += 1;
-        return (
-          logins === 1
-            ? held.promise
-            : Response.json({ accessToken: ACCESS_TOKEN, expiresIn: 600 })
-        ) as unknown as Response;
+        return (logins === 1
+          ? held.promise
+          : Response.json({ accessToken: ACCESS_TOKEN, expiresIn: 600 })) as unknown as Response;
       }
     );
     const client = new InfisicalClient(CONFIG, async () => 'login-jwt', {
@@ -373,10 +371,23 @@ describe('InfisicalClient delete scan', () => {
         '/workloads': [{ importPath: '/shared', slug: 'production', projectId: 'project-1' }],
       },
     });
+    chained.folders.production['/'] = [...(chained.folders.production['/'] ?? []), 'workloads'];
     chained.folders.production['/workloads'] = [];
     await expect(scanWith(chained, HOST).scan).resolves.toMatchObject({
       status: 'fresh',
       referenced: true,
+    });
+    // Production target folder imports the dev template folder: Infisical resolves the
+    // imported template's bare `${HOST}` against production `/shared` first (Astra F7).
+    const targetImportsDev = shape({
+      production: {
+        '/shared': [{ importPath: '/workloads/web', slug: 'dev', projectId: 'project-1' }],
+      },
+    });
+    await expect(scanWith(targetImportsDev, HOST).scan).resolves.toMatchObject({
+      status: 'fresh',
+      referenced: true,
+      imported: false,
     });
   });
 

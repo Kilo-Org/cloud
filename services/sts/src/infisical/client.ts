@@ -529,22 +529,37 @@ export class InfisicalClient {
         // `results` (the only batch whose plaintext is in memory) goes out of scope here.
       }
     }
-    // The target folder plus every folder that imports one already in the set: a value in any
-    // of them resolves the bare grammar against the target's secrets.
+    // 1) Every folder that holds or transitively imports the target folder (`consumers`).
+    // 2) Every folder transitively imported BY any consumer (`templates`): Infisical v4 resolves
+    //    an imported template's relative `${KEY}` against the destination folder first, so a
+    //    bare `${KEY}` in either a consumer or any template imported into a consumer resolves to
+    //    the delete target.
     const targetKey = folderKey(params.targetEnvironmentSlug, params.targetFolder);
-    const closure = new Set([targetKey]);
-    const queue = [targetKey];
-    while (queue.length > 0) {
-      const current = queue.pop();
-      for (const [source, destinations] of importEdges) {
-        if (closure.has(source) || !destinations.includes(current ?? '')) continue;
-        closure.add(source);
-        queue.push(source);
+    const consumers = new Set([targetKey]);
+    const consumerQueue = [targetKey];
+    while (consumerQueue.length > 0) {
+      const current = consumerQueue.pop();
+      if (current === undefined) continue;
+      for (const [importer, importedSources] of importEdges) {
+        if (consumers.has(importer) || !importedSources.includes(current)) continue;
+        consumers.add(importer);
+        consumerQueue.push(importer);
+      }
+    }
+    const templates = new Set(consumers);
+    const templateQueue = [...consumers];
+    while (templateQueue.length > 0) {
+      const current = templateQueue.pop();
+      if (current === undefined) continue;
+      for (const source of importEdges.get(current) ?? []) {
+        if (templates.has(source)) continue;
+        templates.add(source);
+        templateQueue.push(source);
       }
     }
     if (!referenced) {
       for (const source of relativeSources) {
-        if (!closure.has(source)) continue;
+        if (!templates.has(source)) continue;
         referenced = true;
         break;
       }

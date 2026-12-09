@@ -53,9 +53,7 @@ function dynamicKey(entry: DynamicGrant): string {
         ? ''
         : `:defaultTimeout${entry.defaultStatementTimeoutMs}`;
     const maxTimeout =
-      entry.maxStatementTimeoutMs === undefined
-        ? ''
-        : `:maxTimeout${entry.maxStatementTimeoutMs}`;
+      entry.maxStatementTimeoutMs === undefined ? '' : `:maxTimeout${entry.maxStatementTimeoutMs}`;
     return `${entry.grant}:${entry.target}:${entry.ttlSeconds}:run${entry.maxPerRun}:hour${entry.maxPerHour}${defaultTimeout}${maxTimeout}`;
   }
   if (entry.grant === GITHUB_APP_TOKEN_GRANT) {

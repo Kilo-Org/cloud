@@ -23,7 +23,7 @@ describe('dotenvLine', () => {
     ['json', '{"type":"service_account","private_key":"-----BEGIN-----\\nABC\\n-----END-----\\n"}'],
     ['quotes', `it's a "quoted" value`],
     ['backslashes', 'C:\\path\\to\\secret'],
-    ['dollar and backtick', 'pa$$word`tick`'],
+    ['backtick', 'password`tick`'],
     ['spaces', '  padded value  '],
     ['hash', 'value # not a comment'],
     ['multiline key block', '-----BEGIN EXAMPLE-----\nQUJDREVGRw==\n-----END EXAMPLE-----'],

@@ -80,8 +80,8 @@ readonly SCRIPT_PATTERN='^[a-z0-9][a-z0-9-]{0,62}$'
 if [[ -n ${STS_DEPLOY_SCRIPT:-} ]]; then
   [[ $STS_DEPLOY_SCRIPT =~ $SCRIPT_PATTERN ]] ||
     fail "STS_DEPLOY_SCRIPT must be a Worker name matching $SCRIPT_PATTERN"
-  readonly MINT_BODY
   MINT_BODY=$(jq -cn --arg script "$STS_DEPLOY_SCRIPT" '{script: $script}')
+  readonly MINT_BODY
 else
   readonly MINT_BODY='{}'
 fi

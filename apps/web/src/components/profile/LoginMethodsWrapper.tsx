@@ -7,6 +7,7 @@ import { useSearchParams } from 'next/navigation';
 import { LoginMethodsCard } from './LoginMethodsCard';
 import { ConnectedAccountsCard } from './ConnectedAccountsCard';
 import { PasskeysCard } from './PasskeysCard';
+import { ConnectedAppsCard } from './ConnectedAppsCard';
 import { AuthErrorNotification } from '@/components/auth/AuthErrorNotification';
 import { X } from 'lucide-react';
 import { Card, CardContent } from '@/components/ui/card';
@@ -25,12 +26,15 @@ type LoginMethodsWrapperProps = {
    */
   callbackPath?: string;
   shell?: boolean;
+  /** The UTS connected-apps page; `null` where no UTS environment serves. */
+  connectedAppsUrl?: string | null;
 };
 
 export function LoginMethodsWrapper({
   primaryEmail,
   callbackPath,
   shell = false,
+  connectedAppsUrl,
 }: LoginMethodsWrapperProps) {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -217,6 +221,7 @@ export function LoginMethodsWrapper({
             needs the web session's step-up route, which the shell cookie cannot
             present, and the app already lists, adds, renames and deletes them. */}
         {shell ? null : <PasskeysCard />}
+        {!shell && connectedAppsUrl ? <ConnectedAppsCard appsUrl={connectedAppsUrl} /> : null}
       </div>
 
       <DiscordGuildStatus hasDiscordLinked={hasDiscordLinked} shell={shell} />

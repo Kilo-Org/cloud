@@ -8211,6 +8211,9 @@ describe('createSessionWithLedger clone allocation outcomes', () => {
     expect(sandboxSessionGet).toHaveBeenCalledTimes(1);
     expect(doStub.registerSessionFromMetadata.mock.calls.length).toBe(1);
     expect(doStub.createSessionWithInitialAdmission).not.toHaveBeenCalled();
+    // A browser continuation clones a read-only session, so the wrapper must
+    // restore the cloned files; only a hosted continuation skips restoration.
+    expect(createdMetadata(doStub)?.continuation).toBeUndefined();
     expect(createdMetadata(doStub)?.clone).toEqual({
       cloneFromKiloSessionId: SOURCE_KILO_SESSION_ID,
     });

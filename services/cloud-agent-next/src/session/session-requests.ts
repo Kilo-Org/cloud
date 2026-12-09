@@ -168,7 +168,9 @@ export type SessionCreateRequest = {
     operationKey?: string;
     /**
      * Set by the hosted continuation handler or a validated browser prepare.
-     * The wrapper uses this marker to skip transcript file restoration.
+     * The browser form clones a read-only session and still restores files;
+     * the hosted form skips restoration because its pushed branch is the
+     * source of truth.
      */
     workspaceContinuation?: boolean;
     /** Client-proposed Kilo session ID; the Worker generates one when absent. */

@@ -207,10 +207,16 @@ function deriveReadOnlyRepository(
     if (!ssh || !instance || ssh.hostname.toLowerCase() !== new URL(instance.origin).hostname) {
       return { ok: false, reason: 'unparseable-repository' };
     }
-    // GitLab can use different HTTPS and SSH ports for the same instance.
-    cloneUrl = `${instance.origin}${ssh.pathname}`;
+    // GitLab can use different HTTPS and SSH ports for the same instance, and a
+    // self-hosted instance may serve under a relative URL root that its SSH
+    // remote does not repeat. Rebuild the HTTPS clone URL on the instance path.
+    const path = ssh.pathname.startsWith(`${instance.basePath}/`)
+      ? ssh.pathname
+      : `${instance.basePath}${ssh.pathname}`;
+    cloneUrl = `${instance.origin}${path}`;
   }
-  const repository = parseGitLabCloneUrl(cloneUrl, gitLabInstanceUrl);
+  // A CLI remote may keep a trailing slash; the clone parser rejects it.
+  const repository = parseGitLabCloneUrl(cloneUrl.replace(/\/+$/, ''), gitLabInstanceUrl);
   if (!repository.success) return { ok: false, reason: 'unparseable-repository' };
   return {
     ok: true,
@@ -414,7 +420,13 @@ export function parsePendingCloudClone(
   stored: string,
   sessionId: string
 ): CloudSessionForkCreateInput | undefined {
-  const parsed = basePrepareSessionNextSchema.safeParse(JSON.parse(stored));
+  let raw: unknown;
+  try {
+    raw = JSON.parse(stored);
+  } catch {
+    return undefined;
+  }
+  const parsed = basePrepareSessionNextSchema.safeParse(raw);
   if (
     !parsed.success ||
     !parsed.data.workspaceContinuation ||
@@ -444,6 +456,107 @@ export function parsePendingCloudClone(
     workspaceContinuation: true,
     cloneFromKiloSessionId: sessionId,
   };
+}
+
+/** The session storage API the pending-clone helpers need. */
+export type PendingCloneStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+
+/** Browser storage refused the request, so the retry guarantee cannot be offered. */
+export class PendingCloneStorageError extends Error {
+  constructor() {
+    super('Allow browser storage to continue this session in Cloud Agent, then try again.');
+  }
+}
+
+/**
+ * Read the create request stored for this session. An entry that no longer
+ * matches the current schema is dropped: a stored request is only useful while
+ * it can replay the same intent, and keeping it would block every later
+ * attempt. A storage failure is different, because the action cannot promise a
+ * safe retry without it, so it propagates.
+ */
+export function readPendingCloudClone(
+  storage: PendingCloneStorage,
+  storageKey: string,
+  sessionId: string
+): CloudSessionForkCreateInput | undefined {
+  let stored: string | null;
+  try {
+    stored = storage.getItem(storageKey);
+  } catch {
+    throw new PendingCloneStorageError();
+  }
+  if (stored === null) return undefined;
+  const input = parsePendingCloudClone(stored, sessionId);
+  if (input !== undefined) return input;
+  clearPendingCloudClone(storage, storageKey);
+  return undefined;
+}
+
+export function writePendingCloudClone(
+  storage: PendingCloneStorage,
+  storageKey: string,
+  input: CloudSessionForkCreateInput
+): void {
+  try {
+    storage.setItem(storageKey, JSON.stringify(input));
+  } catch {
+    throw new PendingCloneStorageError();
+  }
+}
+
+/** Best-effort cleanup; replaying a completed request stays safe if it fails. */
+export function clearPendingCloudClone(storage: PendingCloneStorage, storageKey: string): void {
+  try {
+    storage.removeItem(storageKey);
+  } catch {
+    // A stored request that cannot be removed only matters until the tab closes.
+  }
+}
+
+/** tRPC codes that mean the Worker made a final decision about this create. */
+export const CLONE_REFUSAL_CODES: ReadonlySet<string> = new Set([
+  'BAD_REQUEST',
+  'UNAUTHORIZED',
+  'PAYMENT_REQUIRED',
+  'FORBIDDEN',
+  'NOT_FOUND',
+  'PRECONDITION_FAILED',
+  'UNPROCESSABLE_CONTENT',
+]);
+
+/**
+ * Whether a stored continuation request is finished. A definite refusal of a
+ * dispatched create is final for this intent, so replaying it would fail the
+ * same way; an ambiguous failure (transport, timeout) keeps the request so a
+ * retry replays the same intent instead of creating a duplicate.
+ */
+export function pendingCloneDisposition(input: {
+  tracked: boolean;
+  attemptedCreate: boolean;
+  settledFailure: boolean;
+  code: string | undefined;
+}): 'clear' | 'keep' {
+  if (!input.tracked) return 'keep';
+  if (input.settledFailure) return 'clear';
+  return input.attemptedCreate && input.code !== undefined && CLONE_REFUSAL_CODES.has(input.code)
+    ? 'clear'
+    : 'keep';
+}
+
+/**
+ * The catalog option for a saved model id. The catalog and a saved session may
+ * name the same model with or without the `kilo/` gateway prefix. A model the
+ * catalog no longer offers returns undefined, so the fork reports the missing
+ * model instead of starting on an unrelated one.
+ */
+export function findModelOption<T extends { id: string }>(
+  options: readonly T[],
+  model: string | undefined
+): T | undefined {
+  if (!model) return undefined;
+  const wanted = model.replace(/^kilo\//, '');
+  return options.find(option => option.id === model || option.id.replace(/^kilo\//, '') === wanted);
 }
 
 export type CloudSessionForkDeps = {

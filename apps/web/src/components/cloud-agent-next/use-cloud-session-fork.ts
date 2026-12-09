@@ -11,7 +11,13 @@ import {
   runCloudForkFlow,
   buildCloudChatSessionPath,
   isGitHubForkUrl,
-  parsePendingCloudClone,
+  readPendingCloudClone,
+  writePendingCloudClone,
+  clearPendingCloudClone,
+  pendingCloneDisposition,
+  findModelOption,
+  CLONE_REFUSAL_CODES,
+  PendingCloneStorageError,
   type CloudSessionForkCreateInput,
   type ReadOnlyForkSettings,
 } from './cloud-session-fork';
@@ -26,43 +32,6 @@ function readForkErrorCode(error: unknown): string | undefined {
     return error.data?.code ?? error.shape?.data?.code;
   }
   return undefined;
-}
-
-const CLONE_REFUSAL_CODES = new Set([
-  'BAD_REQUEST',
-  'UNAUTHORIZED',
-  'PAYMENT_REQUIRED',
-  'FORBIDDEN',
-  'NOT_FOUND',
-  'PRECONDITION_FAILED',
-  'UNPROCESSABLE_CONTENT',
-]);
-
-const CONTINUATION_STORAGE_ERROR = new Error(
-  'Could not save this request. Allow browser storage and try again.'
-);
-
-function readPendingClone(
-  storageKey: string,
-  sessionId: string
-): CloudSessionForkCreateInput | undefined {
-  try {
-    const stored = sessionStorage.getItem(storageKey);
-    if (!stored) return undefined;
-    const input = parsePendingCloudClone(stored, sessionId);
-    if (!input) throw CONTINUATION_STORAGE_ERROR;
-    return input;
-  } catch {
-    throw CONTINUATION_STORAGE_ERROR;
-  }
-}
-
-function clearPendingClone(storageKey: string) {
-  try {
-    sessionStorage.removeItem(storageKey);
-  } catch {
-    // Replaying a completed request remains safe if cleanup fails.
-  }
 }
 
 /**
@@ -99,14 +68,16 @@ export function useCloudSessionFork(organizationId?: string, currentUserId?: str
         readOnlySettings && currentUserId
           ? `cloud-session-continuation:${currentUserId}:${fingerprint}`
           : undefined;
-      let sentNewClone = false;
+      let attemptedCreate = false;
 
       try {
         const pending =
           !readOnlySettings && pendingOperationRef.current?.fingerprint === fingerprint
             ? pendingOperationRef.current
             : undefined;
-        const pendingInput = storageKey ? readPendingClone(storageKey, sessionId) : undefined;
+        const pendingInput = storageKey
+          ? readPendingCloudClone(sessionStorage, storageKey, sessionId)
+          : undefined;
         const operationKey =
           pendingInput?.operationKey ?? pending?.operationKey ?? crypto.randomUUID();
         if (!readOnlySettings) pendingOperationRef.current = { fingerprint, operationKey };
@@ -142,16 +113,14 @@ export function useCloudSessionFork(organizationId?: string, currentUserId?: str
                           result.installed ? result.installation?.instanceUrl : undefined
                         ),
                 ]);
-                const model = data.find(option => option.id === readOnlySettings.model) ?? data[0];
+                const model = findModelOption(data, readOnlySettings.model);
                 const variant = readOnlySettings.variant;
                 return {
                   mode: readOnlySettings.mode,
                   model: model?.id,
                   gitLabInstanceUrl,
                   variant:
-                    variant &&
-                    model?.id === readOnlySettings.model &&
-                    Object.hasOwn(model?.opencode?.variants ?? {}, variant)
+                    variant && model && Object.hasOwn(model.opencode?.variants ?? {}, variant)
                       ? variant
                       : undefined,
                 };
@@ -174,14 +143,10 @@ export function useCloudSessionFork(organizationId?: string, currentUserId?: str
             },
             createSession: async input => {
               if (readOnlySettings) {
-                try {
-                  if (!storageKey) throw CONTINUATION_STORAGE_ERROR;
-                  sessionStorage.setItem(storageKey, JSON.stringify(input));
-                } catch {
-                  throw CONTINUATION_STORAGE_ERROR;
-                }
-                sentNewClone = pendingInput === undefined;
+                if (!storageKey) throw new PendingCloneStorageError();
+                writePendingCloudClone(sessionStorage, storageKey, input);
               }
+              attemptedCreate = true;
               const result = await createSession(input);
               if (input.workspaceContinuation && !result.worktreeId) {
                 throw new Error('Workspace continuation returned no worktree');
@@ -196,28 +161,32 @@ export function useCloudSessionFork(organizationId?: string, currentUserId?: str
         });
         if (settled) {
           if (!readOnlySettings) pendingOperationRef.current = null;
-          if (storageKey) clearPendingClone(storageKey);
+          if (storageKey) clearPendingCloudClone(sessionStorage, storageKey);
         }
         return settled;
       } catch (error) {
-        // The error is ambiguous: the server may have committed the create but
-        // the response was lost. Keep the operation key so a user retry replays
-        // the same intent instead of duplicating the session. A missing or
-        // unreadable source session cannot have committed anything, but
-        // reusing the key there is harmless.
+        // A definite refusal of a dispatched create is final for this intent, so
+        // its stored request is dropped. An ambiguous failure keeps both the
+        // request and the operation key, so a retry replays the same intent
+        // instead of duplicating the session.
         const code = readForkErrorCode(error);
         const settledFailure =
           code === 'BAD_REQUEST' &&
           error instanceof TRPCClientError &&
           error.message === 'session_creation_failed';
         if (
-          readOnlySettings &&
-          (settledFailure || (sentNewClone && code && CLONE_REFUSAL_CODES.has(code)))
+          storageKey &&
+          pendingCloneDisposition({
+            tracked: true,
+            attemptedCreate,
+            settledFailure,
+            code,
+          }) === 'clear'
         ) {
-          if (storageKey) clearPendingClone(storageKey);
+          clearPendingCloudClone(sessionStorage, storageKey);
         }
-        if (error === CONTINUATION_STORAGE_ERROR) {
-          toast.error(CONTINUATION_STORAGE_ERROR.message);
+        if (error instanceof PendingCloneStorageError) {
+          toast.error(error.message);
         } else if (settledFailure) {
           toast.error('Cloud Agent could not create the workspace. Please try again.');
         } else if (code === 'NOT_FOUND') {

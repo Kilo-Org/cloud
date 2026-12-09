@@ -6,6 +6,10 @@ import {
   runCloudForkFlow,
   buildCloudChatSessionPath,
   parsePendingCloudClone,
+  readPendingCloudClone,
+  pendingCloneDisposition,
+  findModelOption,
+  PendingCloneStorageError,
   type CloudSessionForkCreateInput,
   type CloudRuntimeConfig,
   type CloudForkRejectionReason,
@@ -538,6 +542,55 @@ describe('continueInNewCloudSession', () => {
     );
   });
 
+  it('rebuilds an SSH remote on a path-prefixed GitLab instance', async () => {
+    const deps = createDeps({
+      session: { ...readOnlySource, git_url: 'git@gitlab.example.com:group/Project.git' },
+      runtimeState: null,
+    });
+
+    await expect(
+      continueInNewCloudSession({
+        sessionId: readOnlySource.session_id,
+        operationKey,
+        getReadOnlySettings: async () => ({
+          mode: 'code',
+          model: 'kilo/test-model',
+          gitLabInstanceUrl: 'https://gitlab.example.com/scm',
+        }),
+        deps,
+      })
+    ).resolves.toMatchObject({ ok: true });
+    expect(deps.createSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        gitlabProject: 'group/Project',
+        expectedGitLabInstanceUrl: 'https://gitlab.example.com/scm',
+      })
+    );
+  });
+
+  it('accepts a read-only HTTPS remote with a trailing slash', async () => {
+    const deps = createDeps({
+      session: { ...readOnlySource, git_url: 'https://gitlab.example.com/scm/group/Project/' },
+      runtimeState: null,
+    });
+
+    await expect(
+      continueInNewCloudSession({
+        sessionId: readOnlySource.session_id,
+        operationKey,
+        getReadOnlySettings: async () => ({
+          mode: 'code',
+          model: 'kilo/test-model',
+          gitLabInstanceUrl: 'https://gitlab.example.com/scm',
+        }),
+        deps,
+      })
+    ).resolves.toMatchObject({ ok: true });
+    expect(deps.createSession).toHaveBeenCalledWith(
+      expect.objectContaining({ gitlabProject: 'group/Project' })
+    );
+  });
+
   it('forks a personal GitHub cloud session through the caller-provided create mutation', async () => {
     const { getRuntimeState, createSession } = createDeps();
 
@@ -823,5 +876,116 @@ describe('continueInNewCloudSession configuration forwarding', () => {
 
     expect(result).toEqual({ ok: true, kiloSessionId: 'ses_cccccccccccccccccccccccc' });
     expect(createSession).toHaveBeenCalledWith(expect.objectContaining({ variant: 'thinking-v2' }));
+  });
+});
+
+describe('readOnly continuation storage', () => {
+  const sessionId = 'ses_12345678901234567890123456';
+  const operationKey = '00000000-0000-4000-8000-000000000000';
+  const stored = JSON.stringify({
+    mode: 'code',
+    model: 'kilo/test-model',
+    autoCommit: false,
+    autoInitiate: true,
+    workspaceContinuation: true,
+    operationKey,
+    cloneFromKiloSessionId: sessionId,
+    githubRepo: 'example/project',
+  });
+
+  function storage(initial: Record<string, string> = {}) {
+    const entries = new Map(Object.entries(initial));
+    return {
+      getItem: (key: string) => entries.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        entries.set(key, value);
+      },
+      removeItem: (key: string) => {
+        entries.delete(key);
+      },
+    };
+  }
+
+  it('returns a stored request that still matches the schema', () => {
+    expect(readPendingCloudClone(storage({ key: stored }), 'key', sessionId)).toMatchObject({
+      operationKey,
+      workspaceContinuation: true,
+    });
+  });
+
+  it.each([
+    ['no longer matches the schema', JSON.stringify({ mode: 'code' })],
+    ['is unreadable JSON', '{'],
+  ])('drops a stored request that %s', (_label, value) => {
+    const memory = storage({ key: value });
+    expect(readPendingCloudClone(memory, 'key', sessionId)).toBeUndefined();
+    expect(memory.getItem('key')).toBeNull();
+  });
+
+  it('reports a storage failure instead of starting a create', () => {
+    const unavailable = {
+      getItem: () => {
+        throw new Error('denied');
+      },
+      setItem: () => undefined,
+      removeItem: () => undefined,
+    };
+    expect(() => readPendingCloudClone(unavailable, 'key', sessionId)).toThrow(
+      PendingCloneStorageError
+    );
+  });
+});
+
+describe('readOnly destination model', () => {
+  it('matches the saved model across the gateway prefix', () => {
+    const options = [{ id: 'kilo/test-model' }, { id: 'other-model' }];
+    expect(findModelOption(options, 'test-model')).toEqual({ id: 'kilo/test-model' });
+    expect(findModelOption(options, 'kilo/test-model')).toEqual({ id: 'kilo/test-model' });
+  });
+
+  it('does not substitute another model when the saved one is gone', () => {
+    expect(findModelOption([{ id: 'other-model' }], 'retired-model')).toBeUndefined();
+  });
+});
+
+describe('pendingCloneDisposition', () => {
+  it.each([
+    {
+      label: 'an untracked attempt',
+      input: {
+        tracked: false,
+        attemptedCreate: false,
+        settledFailure: false,
+        code: undefined,
+      },
+      expected: 'keep',
+    },
+    {
+      label: 'a refusal before any create was dispatched',
+      input: { tracked: true, attemptedCreate: false, settledFailure: false, code: 'NOT_FOUND' },
+      expected: 'keep',
+    },
+    {
+      label: 'an ambiguous transport failure',
+      input: { tracked: true, attemptedCreate: true, settledFailure: false, code: undefined },
+      expected: 'keep',
+    },
+    {
+      label: 'a definite refusal of the dispatched create',
+      input: {
+        tracked: true,
+        attemptedCreate: true,
+        settledFailure: false,
+        code: 'PRECONDITION_FAILED',
+      },
+      expected: 'clear',
+    },
+    {
+      label: 'a settled creation failure',
+      input: { tracked: true, attemptedCreate: true, settledFailure: true, code: 'BAD_REQUEST' },
+      expected: 'clear',
+    },
+  ])('keeps or clears on %s', ({ input, expected }) => {
+    expect(pendingCloneDisposition(input)).toBe(expected);
   });
 });

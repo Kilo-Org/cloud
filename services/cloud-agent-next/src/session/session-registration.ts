@@ -1870,7 +1870,15 @@ function buildSessionRegistrationCommand(
             : {}),
         }
       : undefined,
-    continuation: input.options?.workspaceContinuation === true ? true : undefined,
+    // A hosted continuation's pushed branch is the source of truth, so the
+    // wrapper skips ingest file restoration. A browser continuation clones a
+    // read-only session, whose file state exists only in the cloned snapshot,
+    // so it must restore.
+    continuation:
+      input.options?.workspaceContinuation === true &&
+      input.options.clientProvenance === 'agent-manager'
+        ? true
+        : undefined,
     ...(allocation.initialTurn
       ? {
           message: {

@@ -88,6 +88,7 @@ export type ScopeHandleResolution =
       type: 'served';
       scopeView: ScopeGrantView;
       verifiedAllocationId?: string;
+      verifiedWrapperInstanceId?: string;
     } & ScopeBackingToken)
   | { type: 'denied' }
   | { type: 'unavailable' };

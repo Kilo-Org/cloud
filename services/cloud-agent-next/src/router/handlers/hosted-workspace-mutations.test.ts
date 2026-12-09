@@ -863,7 +863,7 @@ describe('deleteHostedWorkspaceSession partial-failure recovery', () => {
   });
 
   it.each([
-    ['session_delete_retry', 'SERVICE_UNAVAILABLE'],
+    ['session_delete_retry', 'CONFLICT'],
     ['workspace_requires_root_session', 'CONFLICT'],
   ])(
     'can retry the hosted intent after %s and fence the absent runtime',
@@ -924,6 +924,54 @@ describe('deleteHostedWorkspaceSession partial-failure recovery', () => {
       rowId: 'ledger-live',
     });
     expect(deleteSession).not.toHaveBeenCalled();
+    expect(mocks.settleOperation).not.toHaveBeenCalled();
+  });
+
+  it('runs runtime teardown when the committed hosted tombstone is still pending', async () => {
+    mocks.getPgDb.mockReturnValue(
+      sequenceDb([{ organizationId: null, deletionStartedAt: null }], [LIVE_SESSION_ROW])
+    );
+    const ingest = vi.fn().mockResolvedValue({
+      success: true,
+      sessionId: cloudAgentSessionId,
+      deletedSessionIds: [],
+      hostedCleanupPending: true,
+    });
+    const deleteSession = vi.fn().mockResolvedValue({ success: true });
+    const caller = appRouter.createCaller(liveDeleteContext(ingest, deleteSession));
+
+    await expect(caller.deleteHostedWorkspaceSession(liveDeleteInput)).resolves.toEqual({
+      success: true,
+      workspaceId,
+      sessionId: cloudAgentSessionId,
+      cleanup: 'pending',
+    });
+    expect(deleteSession).toHaveBeenCalledOnce();
+    expect(mocks.markReconcilePending).not.toHaveBeenCalled();
+    // Runtime teardown succeeded, so the Cloud Agent operation still settles; only Session
+    // Ingest's hosted tombstone remains pending.
+    expect(mocks.settleOperation).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ rowId: 'ledger-live', status: 'completed' })
+    );
+  });
+
+  it('does not reach runtime teardown when the ingest delete rolled back', async () => {
+    mocks.getPgDb.mockReturnValue(
+      sequenceDb([{ organizationId: null, deletionStartedAt: null }], [LIVE_SESSION_ROW])
+    );
+    const ingest = vi.fn().mockRejectedValue(new Error('session_delete_retry'));
+    const deleteSession = vi.fn();
+    const caller = appRouter.createCaller(liveDeleteContext(ingest, deleteSession));
+
+    await expect(caller.deleteHostedWorkspaceSession(liveDeleteInput)).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'session_delete_retry',
+    });
+    expect(deleteSession).not.toHaveBeenCalled();
+    expect(mocks.markReconcilePending).toHaveBeenCalledWith(expect.anything(), {
+      rowId: 'ledger-live',
+    });
     expect(mocks.settleOperation).not.toHaveBeenCalled();
   });
 

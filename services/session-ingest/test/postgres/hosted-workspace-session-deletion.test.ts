@@ -61,7 +61,8 @@ beforeAll(async () => {
       tab_order text[] NOT NULL DEFAULT '{}',
       updated_at timestamptz NOT NULL DEFAULT now(),
       deletion_started_at timestamptz,
-      deletion_sole_root_session_id text
+      deletion_sole_root_session_id text,
+      session_manifest jsonb NOT NULL DEFAULT '[]'::jsonb
     );
     CREATE TEMP TABLE cli_sessions_v2 (
       session_id text NOT NULL,
@@ -82,6 +83,26 @@ beforeAll(async () => {
       erase_root_session_id text NOT NULL,
       erase_after timestamptz,
       PRIMARY KEY (kilo_user_id, session_id)
+    );
+    CREATE TEMP TABLE operation_ledgers (
+      id uuid PRIMARY KEY DEFAULT pg_catalog.gen_random_uuid(),
+      kilo_user_id text NOT NULL,
+      domain text NOT NULL,
+      intent text NOT NULL,
+      operation_key text NOT NULL,
+      resource_key text,
+      provider_ref text,
+      organization_id uuid,
+      taxonomy text NOT NULL DEFAULT 'safe-retry',
+      canonical_result jsonb,
+      status text NOT NULL DEFAULT 'admitted',
+      outcome_code text,
+      admitted_at timestamptz NOT NULL DEFAULT now(),
+      settled_at timestamptz,
+      lease_expires_at timestamptz NOT NULL DEFAULT now() + interval '2 minutes',
+      expires_at timestamptz NOT NULL DEFAULT now() + interval '30 days',
+      created_at timestamptz NOT NULL DEFAULT now(),
+      UNIQUE (kilo_user_id, domain, operation_key)
     )
   `);
 });
@@ -92,7 +113,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await client.db.execute(sql`
-    TRUNCATE pg_temp.cli_sessions_v2, pg_temp.cloud_agent_worktrees, pg_temp.cli_session_retirements
+    TRUNCATE pg_temp.cli_sessions_v2, pg_temp.cloud_agent_worktrees, pg_temp.cli_session_retirements, pg_temp.operation_ledgers
   `);
   await client.db.execute(sql`
     INSERT INTO pg_temp.cloud_agent_worktrees (worktree_id, kilo_user_id, organization_id)
@@ -217,6 +238,43 @@ describe('deleteHostedWorkspaceSessionRows', () => {
       { closed_session_ids: [rootKiloSessionId], tab_order: [rootKiloSessionId] },
     ]);
     expect(outcome.rows.every(row => row.cloud_agent_worktree_id === workspaceId)).toBe(true);
+  });
+
+  it('removes only the deleted chats from the workspace membership manifest', async () => {
+    await client.db.execute(sql`
+      UPDATE pg_temp.cloud_agent_worktrees
+      SET session_manifest = ${JSON.stringify([
+        {
+          sessionId: rootKiloSessionId,
+          cloudAgentSessionId: rootCloudSessionId,
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+        {
+          sessionId: siblingKiloSessionId,
+          cloudAgentSessionId: siblingCloudSessionId,
+          createdAt: '2026-01-02T00:00:00.000Z',
+        },
+      ])}::jsonb
+      WHERE worktree_id = ${workspaceId}
+    `);
+    await deleteHostedWorkspaceSessionRows(client.db as unknown as WorkerDb, {
+      kiloUserId: userId,
+      workspaceId,
+      sessionId: siblingKiloSessionId,
+      cloudAgentSessionId: siblingCloudSessionId,
+    });
+    const [row] = (
+      await client.db.execute<{ session_manifest: unknown }>(sql`
+        SELECT session_manifest FROM pg_temp.cloud_agent_worktrees WHERE worktree_id = ${workspaceId}
+      `)
+    ).rows;
+    expect(row?.session_manifest).toEqual([
+      {
+        sessionId: rootKiloSessionId,
+        cloudAgentSessionId: rootCloudSessionId,
+        createdAt: '2026-01-01T00:00:00.000Z',
+      },
+    ]);
   });
 
   it('rejects deleting the final hosted root and leaves the session intact', async () => {

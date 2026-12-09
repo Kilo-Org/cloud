@@ -25,6 +25,7 @@ export type SandboxAlarmObligation =
 /** Every obligation the session alarm can run or wake for. */
 export const SESSION_ALARM_OBLIGATIONS = {
   loadMessages: 'load-messages',
+  hostedPrecreate: 'hosted-precreate',
   repairOutboxes: 'repair-outboxes',
   retireSandboxGrants: 'retire-sandbox-grants',
   messageBackstops: 'message-backstops',

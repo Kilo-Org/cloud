@@ -134,6 +134,7 @@ import {
   completeWorktreeDeletion,
   deleteWorktreeContent,
   canDestroyWorktreeSandbox,
+  appendCloudAgentWorktreeSession,
   registerCloudAgentWorktree,
   retireWorktreeIfSoleMember,
   isWorktreeSessionDeleting,
@@ -145,10 +146,18 @@ import {
   deleteHostedWorkspaceSessionRows,
   HostedWorkspaceSessionDeleteError,
   removeWorkspaceSessionTabs,
-  lockSessionWorkspaces,
 } from './services/hosted-workspace-session';
 import { clearSessionLocalState } from './services/session-local-state';
 import { drainSessionErases } from './services/session-erasure';
+import {
+  logHostedDeleteFailed,
+  logHostedDeletePending,
+  tombstoneHostedDeleteRecord,
+} from './services/hosted-delete-ledger';
+import {
+  lockWorktreeManifests,
+  removeDeletedSessionsFromManifests,
+} from './services/worktree-session-manifest';
 import {
   isRetryableDeleteConflict,
   SessionDeleteRaceError,
@@ -157,17 +166,30 @@ import {
   commitPersonalSessionErase,
   confirmManagedPersonalSessionTeardown,
   prepareManagedPersonalSessionDelete,
+  settleManagedPersonalSessionErase,
 } from './services/personal-session-tree';
 import { setCloudAgentSessionVersion } from './services/cloud-agent-session-version';
 import { applyReportedSessionTitle, reportSessionTitleSchema } from './services/session-title';
 import { applyMetadataChanges } from './ingest/metadata';
 import { laterLastActivityAt } from './ingest/last-activity';
 import { higherTotalCostMicrodollars } from './ingest/total-cost';
+import {
+  assertTombstoneSettled,
+  tombstoneSessionSyncSession,
+} from './services/session-sync-hosted-lifecycle';
 import { errorClass } from './util/error-class';
 
 const MAX_CLOUD_AGENT_ROOT_SESSION_TITLE_CHARACTERS = 512;
 const CLOUD_AGENT_ROOT_SESSION_IDENTITY_CONFLICT_ERROR =
   'Cloud Agent root session identity conflict';
+
+/**
+ * A deliberate, already-sanitized delete refusal that keeps its outward code. Only a fixed
+ * identity conflict qualifies; anything else may be a query error that quotes bound values.
+ */
+function isFixedDeleteRefusal(error: unknown): boolean {
+  return error instanceof Error && error.message === WORKSPACE_IDENTITY_CONFLICT;
+}
 
 type CliSessionsV2Row = typeof cli_sessions_v2.$inferSelect;
 
@@ -676,6 +698,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
               )
             );
         }
+        await appendCloudAgentWorktreeSession(tx, parsed);
         return { existingRow: undefined, persistedRow: created };
       }
 
@@ -717,6 +740,8 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
           )
         )
         .returning();
+      // The replay names the same immutable session, so the membership entry stays as created.
+      await appendCloudAgentWorktreeSession(tx, parsed);
       return { existingRow: existing, persistedRow: updated };
     });
   }
@@ -1900,7 +1925,9 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
       ) {
         throw new Error(SESSION_DELETE_RETRY);
       }
-      throw error;
+      // The transaction rolled back. The caller retries; no query text or bound value escapes.
+      logHostedDeleteFailed('rpc_delete_hosted_workspace', error);
+      throw new Error(SESSION_DELETE_RETRY);
     }
 
     if (outcome.deleted) {
@@ -1945,10 +1972,27 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
       }
     }
 
+    // The rows, notifications and local cleanup are complete. The committed delete recorded the
+    // exact binding and tenant, so the hosted tombstone replays from that record even after a
+    // retry with no rows. A pending tombstone is a post-commit result: the scheduled sweep retries
+    // it, and the caller must still run its own runtime teardown.
+    let hostedCleanupPending = false;
+    try {
+      hostedCleanupPending =
+        (await tombstoneHostedDeleteRecord(db, this.env, this.ctx, {
+          kiloUserId: parsed.kiloUserId,
+          sessionId: parsed.sessionId,
+        })) === 'pending';
+    } catch (error) {
+      logHostedDeletePending('rpc_delete_hosted_workspace', error);
+      hostedCleanupPending = true;
+    }
+
     return {
       success: true,
       sessionId: parsed.sessionId,
       deletedSessionIds: outcome.deletedSessionIds,
+      hostedCleanupPending,
     };
   }
 
@@ -1964,7 +2008,10 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
       if (error instanceof SessionDeleteRaceError || isRetryableDeleteConflict(error)) {
         throw new Error(SESSION_DELETE_RETRY);
       }
-      throw error;
+      if (isFixedDeleteRefusal(error)) throw error;
+      // The reservation transaction rolled back, so no retirement or ledger row remains.
+      logHostedDeleteFailed('rpc_prepare_managed_personal_delete', error);
+      throw new Error(SESSION_DELETE_RETRY);
     }
   }
 
@@ -1973,10 +2020,16 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
   ): Promise<void> {
     this.#authorize();
     const parsed = managedPersonalSessionDeleteSchema.parse(params);
-    await confirmManagedPersonalSessionTeardown(
-      getWorkerDb(this.env.HYPERDRIVE.connectionString),
-      parsed
-    );
+    try {
+      await confirmManagedPersonalSessionTeardown(
+        getWorkerDb(this.env.HYPERDRIVE.connectionString),
+        parsed
+      );
+    } catch (error) {
+      if (isFixedDeleteRefusal(error)) throw error;
+      logHostedDeleteFailed('rpc_confirm_managed_personal_teardown', error);
+      throw new Error(SESSION_DELETE_RETRY);
+    }
   }
 
   async eraseManagedPersonalSession(
@@ -1986,8 +2039,21 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
     const { kiloUserId, sessionId, cloudAgentSessionId } =
       assertHostedWorkspaceSessionDeletableSchema.parse(params);
     const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
-    const erased = await commitPersonalSessionErase(db, kiloUserId, sessionId, cloudAgentSessionId);
+    let erased: Awaited<ReturnType<typeof commitPersonalSessionErase>>;
+    try {
+      erased = await commitPersonalSessionErase(db, kiloUserId, sessionId, cloudAgentSessionId);
+    } catch (error) {
+      if (error instanceof SessionDeleteRaceError || isRetryableDeleteConflict(error)) {
+        throw new Error(SESSION_DELETE_RETRY);
+      }
+      // The erase transaction rolled back: rows, retirements and the ledger are unchanged.
+      logHostedDeleteFailed('rpc_erase_managed_personal_session', error);
+      throw new Error(SESSION_DELETE_RETRY);
+    }
     if (erased.kind === 'workspace_conflict') throw new Error(WORKSPACE_IDENTITY_CONFLICT);
+    // Notifications describe the PostgreSQL deletion that already committed, so they are sent
+    // before the hosted tombstone: a Session Sync failure must not lose them, and a retry with no
+    // rows does not repeat them.
     if (erased.kind === 'deleted') {
       const deletedAt = new Date().toISOString();
       for (const row of erased.rows) {
@@ -2011,6 +2077,27 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
           true
         );
       }
+    }
+    // The committed delete records its exact bindings, so the tombstone runs even after the rows
+    // and their local cleanup are gone. The ledger settles only after every tombstone succeeds.
+    for (const binding of erased.kind === 'deleted' ? erased.bindings : []) {
+      assertTombstoneSettled(
+        await tombstoneSessionSyncSession({
+          env: this.env,
+          ctx: this.ctx,
+          kiloUserId,
+          organizationId: binding.organizationId,
+          kiloSessionId: binding.kiloSessionId,
+          cloudAgentSessionId: binding.cloudAgentSessionId,
+        })
+      );
+    }
+    try {
+      await settleManagedPersonalSessionErase(db, { kiloUserId, sessionId, cloudAgentSessionId });
+    } catch (error) {
+      if (error instanceof SessionDeleteRaceError) throw new Error(SESSION_DELETE_RETRY);
+      logHostedDeleteFailed('rpc_erase_managed_personal_session', error);
+      throw new Error(SESSION_DELETE_RETRY);
     }
     await drainSessionErases(this.env, 'rpc_session_delete', Date.now() + 3_000, {
       kiloUserId,
@@ -2044,28 +2131,25 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
   async #deleteRootSessionRow(parsed: DeleteSessionForCloudAgentParams): Promise<void> {
     const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
 
+    // A create or clone rollback removes the ownership row, so the workspace manifest must lose
+    // the same chat in one transaction. The workspace lock comes first, as every create path takes
+    // it, so a same-id create and this rollback cannot deadlock.
     const deletedRow = await db.transaction(async tx => {
-      const [row] = await tx
-        .select()
+      const owned = and(
+        eq(cli_sessions_v2.session_id, parsed.sessionId),
+        eq(cli_sessions_v2.kilo_user_id, parsed.kiloUserId)
+      );
+      const [candidate] = await tx
+        .select({ worktreeId: cli_sessions_v2.cloud_agent_worktree_id })
         .from(cli_sessions_v2)
-        .where(
-          and(
-            eq(cli_sessions_v2.session_id, parsed.sessionId),
-            eq(cli_sessions_v2.kilo_user_id, parsed.kiloUserId)
-          )
-        )
+        .where(owned)
         .limit(1);
+      await lockWorktreeManifests(tx, candidate?.worktreeId == null ? [] : [candidate.worktreeId]);
+      const [row] = await tx.select().from(cli_sessions_v2).where(owned).limit(1).for('update');
       if (!row) return undefined;
-      await lockSessionWorkspaces(tx, parsed.kiloUserId, [row]);
       await removeWorkspaceSessionTabs(tx, parsed.kiloUserId, row);
-      await tx
-        .delete(cli_sessions_v2)
-        .where(
-          and(
-            eq(cli_sessions_v2.session_id, parsed.sessionId),
-            eq(cli_sessions_v2.kilo_user_id, parsed.kiloUserId)
-          )
-        );
+      await tx.delete(cli_sessions_v2).where(owned);
+      await removeDeletedSessionsFromManifests(tx, [row]);
       return row;
     });
 

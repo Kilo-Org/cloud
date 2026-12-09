@@ -2,6 +2,7 @@ import { readSessionDeleteAttemptKey } from '@kilocode/worker-utils/session-dele
 
 export type SessionDeleteStage =
   | 'access_checks'
+  | 'session_sync_tombstone'
   | 'delete_transaction'
   | 'retirement_lookup'
   | 'durable_object_cleanup'

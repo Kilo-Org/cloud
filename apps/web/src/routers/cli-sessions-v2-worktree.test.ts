@@ -535,6 +535,29 @@ describe('cliSessionsV2 worktree projections and session deletion', () => {
     expect(mockCaptureException).not.toHaveBeenCalled();
   });
 
+  it('forwards a retryable ingest delete without a diagnostic capture', async () => {
+    mockHostedRuntimeDelete.mockRejectedValueOnce(
+      new TRPCClientError('session_delete_retry', {
+        result: {
+          error: {
+            code: -32603,
+            message: 'session_delete_retry',
+            data: { code: 'CONFLICT' },
+          },
+        },
+      })
+    );
+
+    await expect(createCaller({ user }).delete({ session_id: SESSION_ID })).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'session_delete_retry',
+    });
+
+    expect(await readSessions()).toHaveLength(1);
+    expect(mockDeleteSessionIngest).not.toHaveBeenCalled();
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
   it('rejects an authorization failure before falling back to ingest cleanup', async () => {
     mockHostedRuntimeDelete.mockRejectedValueOnce(
       new TRPCClientError('Session access denied', {

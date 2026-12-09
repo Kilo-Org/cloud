@@ -107,6 +107,43 @@ describe('session-list status outbox', () => {
     }
   );
 
+  it('mirrors the same committed snapshot into the hosted summary after the ingest publish', async () => {
+    const { storage, publish } = fixture();
+    const calls: string[] = [];
+    const publishMetadata = vi.fn(async () => {
+      calls.push('metadata');
+    });
+    const outbox = createSessionListStatusOutbox({
+      storage,
+      publish: async update => {
+        calls.push('ingest');
+        await publish(update);
+      },
+      publishMetadata,
+    });
+    outbox.record(identity, 'busy', 1000, { activityAt: 900 });
+    await outbox.repair(1000);
+    expect(calls).toEqual(['ingest', 'metadata']);
+    expect(publishMetadata).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ status: 'busy', lastActivityAt: new Date(900).toISOString() })
+    );
+  });
+
+  it('keeps the ingest publication delivered when the hosted mirror fails', async () => {
+    const { storage, publish, values } = fixture();
+    const outbox = createSessionListStatusOutbox({
+      storage,
+      publish,
+      publishMetadata: async () => {
+        throw new Error('mirror unavailable');
+      },
+    });
+    outbox.record(identity, 'busy', 1000);
+    await outbox.repair(1000);
+    expect(publish).toHaveBeenCalledOnce();
+    expect(values.get('session_list_status')).toMatchObject({ dueAt: null });
+  });
+
   it('does not persist or publish an invalid session identity', async () => {
     const { outbox, values, publish } = fixture();
     outbox.record({ ...identity, sessionId: 'legacy-session-id' }, 'busy', 1000);

@@ -13,6 +13,8 @@ import {
   type CloudAgentWorktreeId,
   type DeleteHostedWorkspaceSessionParams,
 } from '@kilocode/session-ingest-contracts';
+import { removeDeletedSessionsFromManifests } from './worktree-session-manifest';
+import { recordHostedDeleteBindings } from './hosted-delete-ledger';
 import { lockSessionRetirement } from './session-row';
 import { SessionDeleteRaceError } from './session-delete-serialization';
 
@@ -23,6 +25,7 @@ type SessionDeleteRow = {
   cloud_agent_worktree_id: string | null;
   parent_session_id: string | null;
   organization_id: string | null;
+  cloud_agent_session_id: string | null;
   git_url: string | null;
   git_branch: string | null;
   created_on_platform: string;
@@ -226,6 +229,7 @@ export async function deleteHostedWorkspaceSessionRows(
         cloud_agent_session_id: cli_sessions_v2.cloud_agent_session_id,
         cloud_agent_worktree_id: cli_sessions_v2.cloud_agent_worktree_id,
         parent_session_id: cli_sessions_v2.parent_session_id,
+        organization_id: cli_sessions_v2.organization_id,
       })
       .from(cli_sessions_v2)
       .where(
@@ -294,6 +298,7 @@ export async function deleteHostedWorkspaceSessionRows(
         parent_session_id: cli_sessions_v2.parent_session_id,
         cloud_agent_worktree_id: cli_sessions_v2.cloud_agent_worktree_id,
         organization_id: cli_sessions_v2.organization_id,
+        cloud_agent_session_id: cli_sessions_v2.cloud_agent_session_id,
         git_url: cli_sessions_v2.git_url,
         git_branch: cli_sessions_v2.git_branch,
         created_on_platform: cli_sessions_v2.created_on_platform,
@@ -343,6 +348,26 @@ export async function deleteHostedWorkspaceSessionRows(
         FROM unnest(${sql.param(orderedSessionIds)}::text[]) AS sessions(id)
       `);
     }
+    await removeDeletedSessionsFromManifests(
+      tx,
+      orderedSessionIds.map(sessionId => ({
+        session_id: sessionId,
+        cloud_agent_worktree_id: params.workspaceId,
+      }))
+    );
+    const organizationId = params.organizationId ?? row.organization_id;
+    await recordHostedDeleteBindings(tx, {
+      kiloUserId: params.kiloUserId,
+      sessionId: params.sessionId,
+      organizationId,
+      bindings: [
+        {
+          kiloSessionId: params.sessionId,
+          organizationId,
+          cloudAgentSessionId: params.cloudAgentSessionId,
+        },
+      ],
+    });
 
     return { deleted: true, deletedSessionIds: orderedSessionIds, rows };
   });

@@ -272,7 +272,16 @@ export async function readWorkspacePullRequestSummaries(
         ),
         eq(cloud_agent_worktrees.kilo_user_id, params.userId),
         isNull(cloud_agent_worktrees.deletion_completed_at),
-        sql`jsonb_array_length(${cloud_agent_worktrees.session_manifest}) > 0`
+        // A workspace's PR is known from its manifest or from a live legacy root row. A workspace
+        // whose manifest has not been backfilled yet (for example one created before the manifest
+        // migration) keeps its badge while the retired row still names a chat.
+        or(
+          sql`jsonb_array_length(${cloud_agent_worktrees.session_manifest}) > 0`,
+          and(
+            isNotNull(cli_sessions_v2.session_id),
+            isNotNull(cli_sessions_v2.cloud_agent_session_id)
+          )
+        )
       )
     )
     .orderBy(

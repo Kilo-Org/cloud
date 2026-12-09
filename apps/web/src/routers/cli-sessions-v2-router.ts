@@ -1291,6 +1291,13 @@ export const cliSessionsV2Router = createTRPCRouter({
           const firstSummary = row.manifest
             .map(entry => summaryById.get(entry.sessionId))
             .find(summary => summary !== undefined);
+          // A partially backfilled workspace keeps its pre-manifest chats: one new manifest entry
+          // must not hide the older chats that still exist only in the retired root rows. The
+          // manifest (and Session Sync) entry wins for a chat present in both sources.
+          const manifestSessionIds = new Set(row.manifest.map(entry => entry.sessionId));
+          const legacySessions = (activityByWorktree.get(row.worktreeId) ?? []).filter(
+            session => !manifestSessionIds.has(session.sessionId)
+          );
           worktrees[row.worktreeId] = {
             name: row.name,
             defaultTitle:
@@ -1304,7 +1311,9 @@ export const cliSessionsV2Router = createTRPCRouter({
             baseBranch: row.baseBranch,
             baseSha: row.baseSha,
             createdAt: row.createdAt,
-            sessions: chats.sort((left, right) => left.sessionId.localeCompare(right.sessionId)),
+            sessions: [...chats, ...legacySessions].sort((left, right) =>
+              left.sessionId.localeCompare(right.sessionId)
+            ),
             prSession: prSessions.get(row.worktreeId) ?? null,
           };
         }

@@ -20,7 +20,7 @@ vi.mock('./db/pg.js', () => ({
         leftJoin: () => chain,
         where: () => chain,
         limit: async () => [],
-        orderBy: async () => [],
+        orderBy: () => chain,
         then: (resolve: (value: unknown) => unknown) => resolve([]),
       };
       return chain;

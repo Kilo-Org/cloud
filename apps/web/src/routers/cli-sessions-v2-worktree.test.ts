@@ -1014,6 +1014,58 @@ describe('cliSessionsV2 latest run outcomes', () => {
     });
   });
 
+  it('keeps an older legacy root beside a newer manifest chat on a partially backfilled workspace', async () => {
+    const manifestWorktreeId = newWorktreeId();
+    const manifestSessionId = 'ses_cccccccccccccccccccccccccc';
+    const manifestCloudId = 'workspace_cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const olderSessionId = 'ses_eeeeeeeeeeeeeeeeeeeeeeeeee';
+    const olderCloudId = 'workspace_eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+    await db.insert(cloud_agent_worktrees).values({
+      worktree_id: manifestWorktreeId,
+      kilo_user_id: user.id,
+      git_url: 'https://github.com/o/r',
+      git_branch: 'feature/partial',
+      session_manifest: [
+        {
+          sessionId: manifestSessionId,
+          cloudAgentSessionId: manifestCloudId,
+          createdAt: '2026-01-02T00:00:00.000Z',
+        },
+      ],
+    });
+    // The manifest chat also has a stale legacy row; the manifest/Session Sync answer wins.
+    await insertSession({
+      session_id: manifestSessionId,
+      cloud_agent_session_id: manifestCloudId,
+      cloud_agent_worktree_id: manifestWorktreeId,
+      status: 'busy',
+      title: 'Stale legacy title',
+    });
+    await insertSession({
+      session_id: olderSessionId,
+      cloud_agent_session_id: olderCloudId,
+      cloud_agent_worktree_id: manifestWorktreeId,
+      status: 'question',
+      title: 'Older pre-manifest chat',
+      created_at: '2026-01-01T00:00:00.000Z',
+      updated_at: '2026-01-01T00:00:00.000Z',
+    });
+
+    const details = await createCaller({ user }).worktreeDetails({
+      worktreeIds: [manifestWorktreeId],
+      organizationId: null,
+    });
+
+    const sessions = details.worktrees[manifestWorktreeId].sessions;
+    expect(sessions.find(session => session.sessionId === manifestSessionId)).toMatchObject({
+      sessionStatus: 'idle',
+    });
+    expect(sessions.find(session => session.sessionId === olderSessionId)).toMatchObject({
+      sessionStatus: 'question',
+    });
+    expect(sessions).toHaveLength(2);
+  });
+
   it('returns nulls without run telemetry or a cloud session and isolates sibling outcomes', async () => {
     const sibling = await insertSession({ cloud_agent_session_id: null });
     await insertRuns([{ message_id: 'msg_failed', status: 'failed', queued_at: INITIAL_TIME }]);

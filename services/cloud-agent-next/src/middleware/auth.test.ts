@@ -47,6 +47,12 @@ vi.mock('../internal-service-auth.js', async importOriginal => ({
   verifyServiceToken,
 }));
 
+// The facade lists root sessions from Session Sync; this suite only checks the credential the
+// routes exchange, so an empty page keeps the read deterministic.
+vi.mock('../session-sync-root-sessions.js', () => ({
+  listHostedRootSessions: async () => ({ items: [], nextCursor: null }),
+}));
+
 vi.mock('../logger.js', () => {
   const logger = {
     setTags: vi.fn(),

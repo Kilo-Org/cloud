@@ -263,6 +263,35 @@ describe('manifest workspace directory', () => {
     expect(manifest?.latest.title).toBeNull();
     expect(manifest?.active).toHaveLength(0);
   });
+
+  it('keeps an older pre-manifest chat beside a newer manifest chat', async () => {
+    const oldSession = 'ses_eeeeeeeeeeeeeeeeeeeeeeeeee';
+    const oldCloud = 'workspace_44444444-4444-4444-8444-444444444444';
+    // A workspace created before the manifest migration: the new chat is in the manifest, the
+    // older chat still exists only in cli_sessions_v2 and has no Session Sync summary yet.
+    await db.insert(cli_sessions_v2).values({
+      session_id: oldSession,
+      kilo_user_id: USER_ID,
+      version: 2,
+      title: 'Older pre-manifest chat',
+      cloud_agent_session_id: oldCloud,
+      cloud_agent_worktree_id: WORKTREE,
+      created_on_platform: 'cloud-agent-web',
+      created_at: at(5 * DAY),
+      updated_at: at(4 * DAY),
+    });
+
+    const [hydrated] = await hydrateWorkspaceSummaries(scope, [WORKTREE]);
+    expect(hydrated?.chatCount).toBe(4);
+
+    const page = await readWorkspaceChatPage(scope, { worktreeId: WORKTREE, limit: 10 });
+    expect(page.chats.map(chat => chat.sessionId)).toContain(oldSession);
+    expect(page.chats.find(chat => chat.sessionId === oldSession)).toMatchObject({
+      title: 'Older pre-manifest chat',
+      cloudAgentSessionId: oldCloud,
+      sessionStatus: null,
+    });
+  });
 });
 
 describe('manifest workspace hydration', () => {

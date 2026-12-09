@@ -15,8 +15,13 @@ import type { RouteRecord } from './routes.js';
  * be a member, which proves the route's own session belongs to this workspace, and every sibling
  * the reader preloads is another member of the same manifest.
  *
- * Ordering is the manifest's immutable creation time, newest first. The retired session row ordered
- * by mutable activity; a preload of the five most recent chats only needs a stable, recent set.
+ * A workspace created before the manifest migration can still have pre-manifest chats that exist
+ * only in `cli_sessions_v2`; one new manifest entry must not hide them. The ledger therefore reads
+ * the manifest and the live legacy root rows of the same workspace, deduplicated by Kilo session id
+ * with the manifest entry taking precedence.
+ *
+ * Ordering is newest activity first. The manifest keeps its immutable creation time; a legacy row
+ * uses its last recorded activity so an older chat sorts by when it actually ran.
  */
 export function workspaceHistorySessionsStatement(
   db: WorkerDb,
@@ -28,27 +33,69 @@ export function workspaceHistorySessionsStatement(
   if (!source || !worktree.success || route.state === 'failed') return null;
   const organization = source.orgId;
   return sql`
-    SELECT entry->>'cloudAgentSessionId' AS session_id, entry->>'sessionId' AS kilo_session_id
-    FROM ${cloud_agent_worktrees},
-         jsonb_array_elements(${cloud_agent_worktrees.session_manifest}) AS entry
-    WHERE ${and(
-      eq(cloud_agent_worktrees.worktree_id, worktree.data),
-      eq(cloud_agent_worktrees.kilo_user_id, source.userId),
-      organization
-        ? eq(cloud_agent_worktrees.organization_id, organization)
-        : isNull(cloud_agent_worktrees.organization_id),
-      isNull(cloud_agent_worktrees.deletion_started_at),
-      sql`EXISTS (
-        SELECT 1 FROM jsonb_array_elements(${cloud_agent_worktrees.session_manifest}) AS anchor
+    WITH workspace AS (
+      SELECT * FROM ${cloud_agent_worktrees}
+      WHERE ${and(
+        eq(cloud_agent_worktrees.worktree_id, worktree.data),
+        eq(cloud_agent_worktrees.kilo_user_id, source.userId),
+        organization
+          ? eq(cloud_agent_worktrees.organization_id, organization)
+          : isNull(cloud_agent_worktrees.organization_id),
+        isNull(cloud_agent_worktrees.deletion_started_at)
+      )}
+    )
+    SELECT deduped.session_id, deduped.kilo_session_id
+    FROM workspace AS w
+    CROSS JOIN LATERAL (
+      SELECT DISTINCT ON (kilo_session_id) session_id, kilo_session_id, sort_at
+      FROM (
+        SELECT entry->>'cloudAgentSessionId' AS session_id,
+               entry->>'sessionId' AS kilo_session_id,
+               entry->>'createdAt' AS sort_at,
+               0 AS source_rank
+        FROM jsonb_array_elements(w.session_manifest) AS entry
+        WHERE entry->>'cloudAgentSessionId' IS NOT NULL
+        UNION ALL
+        SELECT legacy.cloud_agent_session_id AS session_id,
+               legacy.session_id AS kilo_session_id,
+               to_char(
+                 coalesce(legacy.last_activity_at, legacy.updated_at, legacy.created_at)
+                   AT TIME ZONE 'UTC',
+                 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'
+               ) AS sort_at,
+               1 AS source_rank
+        FROM cli_sessions_v2 AS legacy
+        WHERE legacy.kilo_user_id = w.kilo_user_id
+          AND legacy.cloud_agent_worktree_id = w.worktree_id
+          AND legacy.organization_id IS NOT DISTINCT FROM w.organization_id
+          AND legacy.parent_session_id IS NULL
+          AND legacy.cloud_agent_session_id IS NOT NULL
+      ) AS members
+      ORDER BY kilo_session_id, source_rank, sort_at DESC
+    ) AS deduped
+    WHERE (
+      EXISTS (
+        SELECT 1 FROM jsonb_array_elements(w.session_manifest) AS anchor
         WHERE anchor->>'sessionId' = ${route.spec.kiloSessionId}
           AND anchor->>'cloudAgentSessionId' = ${route.sessionId}
-      )`,
-      sql`entry->>'cloudAgentSessionId' IS NOT NULL`,
+      )
+      OR EXISTS (
+        SELECT 1 FROM cli_sessions_v2 AS anchor
+        WHERE anchor.kilo_user_id = w.kilo_user_id
+          AND anchor.cloud_agent_worktree_id = w.worktree_id
+          AND anchor.organization_id IS NOT DISTINCT FROM w.organization_id
+          AND anchor.parent_session_id IS NULL
+          AND anchor.session_id = ${route.spec.kiloSessionId}
+          AND anchor.cloud_agent_session_id = ${route.sessionId}
+      )
+    )
+    ${
       target === undefined
-        ? undefined
-        : sql`entry->>'cloudAgentSessionId' = ${target.sessionId} AND entry->>'sessionId' = ${target.kiloSessionId}`
-    )}
-    ORDER BY entry->>'createdAt' DESC, entry->>'sessionId' DESC
+        ? sql``
+        : sql`AND deduped.session_id = ${target.sessionId}
+               AND deduped.kilo_session_id = ${target.kiloSessionId}`
+    }
+    ORDER BY deduped.sort_at::timestamptz DESC, deduped.kilo_session_id DESC
     LIMIT ${target === undefined ? WORKSPACE_HISTORY_PRELOAD_LIMIT : 1}
   `;
 }

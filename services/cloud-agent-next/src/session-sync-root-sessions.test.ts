@@ -13,6 +13,8 @@ vi.mock('./db/pg.js', () => ({
         from: () => chain,
         leftJoin: () => chain,
         where: () => chain,
+        orderBy: () => chain,
+        limit: async () => rows,
         then: (resolve: (value: unknown) => unknown) => resolve(rows),
       };
       return chain;
@@ -120,5 +122,79 @@ describe('listHostedRootSessions discovery', () => {
     expect(logged).toContain('discovery_failed');
     expect(logged).not.toContain(USER_ID);
     expect(logged).not.toContain('password');
+  });
+
+  it('lists a pre-manifest legacy root that Session Sync has not adopted', async () => {
+    const legacySession = 'ses_bbbbbbbbbbbbbbbbbbbbbbbbbb';
+    const legacyCloud = 'workspace_bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    pgResults.rows = [
+      [],
+      [
+        {
+          sessionId: legacySession,
+          cloudAgentSessionId: legacyCloud,
+          worktreeId: null,
+          organizationId: null,
+          title: 'Pre-manifest chat',
+          profileId: 'profile-2',
+          gitUrl: 'https://github.com/o/r',
+          gitBranch: 'feature/legacy',
+          createdOnPlatform: 'cloud-agent-web',
+          createdAt: new Date(1_000).toISOString(),
+          updatedAt: new Date(3_000).toISOString(),
+        },
+      ],
+    ];
+
+    const page = await listHostedRootSessions(env, undefined, {
+      userId: USER_ID,
+      organizationId: null,
+      limit: 100,
+    });
+
+    expect(page?.items).toHaveLength(2);
+    expect(page?.items.map(item => item.kiloSessionId)).toEqual([legacySession, SESSION_ID]);
+    expect(page?.items[0]).toMatchObject({
+      cloudAgentSessionId: legacyCloud,
+      title: 'Pre-manifest chat',
+      gitBranch: 'feature/legacy',
+      profileId: 'profile-2',
+      updated: 3_000,
+    });
+  });
+
+  it('keeps the Session Sync identity for a legacy root both sources know', async () => {
+    pgResults.rows = [
+      [],
+      [
+        {
+          sessionId: SESSION_ID,
+          cloudAgentSessionId: CLOUD_ID,
+          worktreeId: null,
+          organizationId: null,
+          title: 'Retired title',
+          profileId: 'profile-1',
+          gitUrl: null,
+          gitBranch: null,
+          createdOnPlatform: 'cli',
+          createdAt: new Date(1).toISOString(),
+          updatedAt: new Date(2).toISOString(),
+        },
+      ],
+    ];
+
+    const page = await listHostedRootSessions(env, undefined, {
+      userId: USER_ID,
+      organizationId: null,
+      limit: 100,
+    });
+
+    expect(page?.items).toHaveLength(1);
+    expect(page?.items[0]).toMatchObject({
+      kiloSessionId: SESSION_ID,
+      title: 'Hosted chat',
+      profileId: 'profile-1',
+      updated: 2,
+    });
   });
 });

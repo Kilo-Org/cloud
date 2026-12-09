@@ -617,47 +617,145 @@ function manifestActivityTime(chat: Pick<ManifestChat, 'lastActivityAt' | 'creat
   return new Date(chat.lastActivityAt ?? chat.createdAt).getTime();
 }
 
+const legacyChatRowSchema = workspaceChatSummarySchema.extend({
+  createdOnPlatform: z.string().nullable(),
+});
+type LegacyChatRow = z.infer<typeof legacyChatRowSchema>;
+
+/**
+ * The live legacy root rows of these workspaces. A workspace created before the manifest
+ * migration can still have chats that exist only in `cli_sessions_v2`; one new manifest entry
+ * must not hide them, so the manifest-first readers union both sources.
+ */
+async function readLegacyWorkspaceChats(
+  scope: WorkspaceReadScope,
+  worktreeIds: readonly string[]
+): Promise<Map<string, LegacyChatRow[]>> {
+  if (worktreeIds.length === 0) return new Map();
+  const { rows } = await db.execute<{ worktreeId: string; chat: unknown }>(sql`
+    SELECT w.worktree_id AS "worktreeId",
+      ${chatJson} || jsonb_build_object('createdOnPlatform', s.created_on_platform) AS chat
+    FROM ${cloud_agent_worktrees} w
+    JOIN cli_sessions_v2 s ON ${visibleWorkspaceChat}
+    WHERE w.kilo_user_id = ${scope.userId}
+      AND ${
+        scope.organizationId === null
+          ? sql`w.organization_id IS NULL`
+          : sql`w.organization_id = ${scope.organizationId}::uuid`
+      }
+      AND w.worktree_id = ANY(${sql.param([...worktreeIds])}::text[])
+    ORDER BY w.worktree_id, ${chatActivityOrder}
+  `);
+  const byWorktree = new Map<string, LegacyChatRow[]>();
+  for (const row of rows) {
+    const chat = legacyChatRowSchema.parse(row.chat);
+    const chats = byWorktree.get(row.worktreeId) ?? [];
+    chats.push(chat);
+    byWorktree.set(row.worktreeId, chats);
+  }
+  return byWorktree;
+}
+
+/** A legacy root row as a chat, used when Session Sync has no summary for it yet. */
+function legacyChatOf(row: LegacyChatRow, run: SessionRunOutcome | undefined): ManifestChat {
+  return {
+    sessionId: row.sessionId,
+    title: row.title,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+    lastActivityAt: row.lastActivityAt,
+    cloudAgentSessionId: row.cloudAgentSessionId,
+    sessionStatus: row.sessionStatus,
+    sessionStatusUpdatedAt: row.sessionStatusUpdatedAt,
+    createdOnPlatform: row.createdOnPlatform,
+    rawCreatedAt: row.createdAt,
+    latestRunFailureKind: run?.latestRunFailureKind ?? null,
+    latestRunTerminalAt: run?.latestRunTerminalAt ?? null,
+    hasOpenRun: hasRecentOpenRun(run),
+  };
+}
+
+function legacyChatsOutsideManifest(
+  row: WorkspaceRegistryRow,
+  legacyByWorktree: ReadonlyMap<string, LegacyChatRow[]>
+): LegacyChatRow[] {
+  const manifestIds = new Set(row.manifest.map(entry => entry.sessionId));
+  return (legacyByWorktree.get(row.worktreeId) ?? []).filter(
+    chat => !manifestIds.has(chat.sessionId)
+  );
+}
+
 async function loadManifestWorkspaces(
   scope: WorkspaceReadScope,
   scopeRows: readonly WorkspaceRegistryRow[],
   rows: readonly WorkspaceRegistryRow[]
 ): Promise<ManifestWorkspace[]> {
-  const sessionIds = [...new Set(rows.flatMap(row => row.manifest.map(entry => entry.sessionId)))];
+  const legacyByWorktree = await readLegacyWorkspaceChats(
+    scope,
+    rows.map(row => row.worktreeId)
+  );
+  const legacyChatsByRow = new Map(
+    rows.map(row => [row.worktreeId, legacyChatsOutsideManifest(row, legacyByWorktree)] as const)
+  );
+  const extraLegacy = [...legacyChatsByRow.values()].flat();
+  const sessionIds = [
+    ...new Set([
+      ...rows.flatMap(row => row.manifest.map(entry => entry.sessionId)),
+      ...extraLegacy.map(chat => chat.sessionId),
+    ]),
+  ];
   const read = await getHostedSessionSummaries(scope, sessionIds);
   if (!read.ok) logHostedSummaryFallback('workspaces', scope);
   const summaries = new Map(
     read.ok ? read.value.map(summary => [summary.sessionID, summary] as const) : []
   );
-  const runs = await readLatestSessionRuns(
-    scopeDb(),
-    rows.flatMap(row => row.manifest.map(entry => entry.cloudAgentSessionId))
-  );
+  const runs = await readLatestSessionRuns(scopeDb(), [
+    ...new Set([
+      ...rows.flatMap(row => row.manifest.map(entry => entry.cloudAgentSessionId)),
+      ...extraLegacy.flatMap(chat =>
+        chat.cloudAgentSessionId === null ? [] : [chat.cloudAgentSessionId]
+      ),
+    ]),
+  ]);
   const prs = await readWorkspacePullRequests(
     scopeDb(),
     scope,
     scopeRows.map(row => ({ gitUrl: row.gitUrl, gitBranch: row.gitBranch }))
   );
 
-  return rows.map(row => ({
-    row,
-    chats: row.manifest
-      .flatMap(entry => {
-        const chat = manifestChatOf(
-          entry.sessionId,
-          entry.createdAt,
-          summaries.get(entry.sessionId),
-          runs.get(entry.cloudAgentSessionId)
-        );
-        return chat === null ? [] : [chat];
-      })
-      .sort(
+  return rows.map(row => {
+    const legacyChats = legacyChatsByRow.get(row.worktreeId) ?? [];
+    return {
+      row,
+      chats: [
+        ...row.manifest.flatMap(entry => {
+          const chat = manifestChatOf(
+            entry.sessionId,
+            entry.createdAt,
+            summaries.get(entry.sessionId),
+            runs.get(entry.cloudAgentSessionId)
+          );
+          return chat === null ? [] : [chat];
+        }),
+        ...legacyChats.map(chat => {
+          const run =
+            chat.cloudAgentSessionId === null ? undefined : runs.get(chat.cloudAgentSessionId);
+          // Session Sync is authoritative when it knows the chat; the legacy row is the fallback
+          // for a pre-migration chat it has not adopted yet.
+          const summary = summaries.get(chat.sessionId);
+          return summary === undefined
+            ? legacyChatOf(chat, run)
+            : manifestChatOf(chat.sessionId, chat.createdAt, summary, run);
+        }),
+      ].sort(
         (left, right) =>
           manifestActivityTime(right) - manifestActivityTime(left) ||
           right.sessionId.localeCompare(left.sessionId)
       ),
-    summariesOk: read.ok,
-    pr: prs.get(workspacePullRequestKey(row.gitUrl, row.gitBranch)) ?? null,
-  }));
+      summariesOk: read.ok,
+      pr: prs.get(workspacePullRequestKey(row.gitUrl, row.gitBranch)) ?? null,
+    };
+  });
 }
 
 function scopeDb(): Parameters<typeof readWorkspaceRegistryRows>[0] {
@@ -1040,6 +1138,23 @@ async function manifestChatPage(
 ) {
   const closedSessionIds = row.closedSessionIds;
   const tabOrder = row.tabOrder;
+  // A partially backfilled workspace keeps its pre-manifest chats, which exist only in the legacy
+  // rows, in the same page order as its manifest chats.
+  const legacyByWorktree = await readLegacyWorkspaceChats(scope, [row.worktreeId]);
+  const legacyChats = legacyChatsOutsideManifest(row, legacyByWorktree);
+  const legacyById = new Map(legacyChats.map(chat => [chat.sessionId, chat]));
+  const entries: {
+    sessionId: string;
+    cloudAgentSessionId: string | null;
+    createdAt: string;
+  }[] = [
+    ...row.manifest,
+    ...legacyChats.map(chat => ({
+      sessionId: chat.sessionId,
+      cloudAgentSessionId: chat.cloudAgentSessionId,
+      createdAt: chat.createdAt,
+    })),
+  ];
   const positionOf = (sessionId: string): number => {
     if (input.tabState === 'open') {
       const index = tabOrder.indexOf(sessionId);
@@ -1077,7 +1192,7 @@ async function manifestChatPage(
         input.cursor.sessionId,
       ]
     : null;
-  const filtered = row.manifest
+  const filtered = entries
     .filter(entry => {
       const closed = closedSessionIds.includes(entry.sessionId);
       if (input.tabState === 'closed' && !closed) return false;
@@ -1121,15 +1236,19 @@ async function manifestChatPage(
   const summaries = new Map(read.ok ? read.value.map(summary => [summary.sessionID, summary]) : []);
   const runs = await readLatestSessionRuns(
     scopeDb(),
-    page.map(entry => entry.cloudAgentSessionId)
+    page.flatMap(entry => (entry.cloudAgentSessionId === null ? [] : [entry.cloudAgentSessionId]))
   );
   const chats = page.flatMap(entry => {
-    const chat = manifestChatOf(
-      entry.sessionId,
-      entry.createdAt,
-      summaries.get(entry.sessionId),
-      runs.get(entry.cloudAgentSessionId)
-    );
+    const summary = summaries.get(entry.sessionId);
+    const legacy = legacyById.get(entry.sessionId);
+    const run =
+      entry.cloudAgentSessionId === null ? undefined : runs.get(entry.cloudAgentSessionId);
+    // Session Sync is authoritative when it knows the chat; a pre-manifest chat it has not
+    // adopted yet keeps the legacy row's title and status.
+    const chat =
+      summary === undefined && legacy !== undefined
+        ? legacyChatOf(legacy, run)
+        : manifestChatOf(entry.sessionId, entry.createdAt, summary, run);
     return chat === null ? [] : [chat];
   });
 

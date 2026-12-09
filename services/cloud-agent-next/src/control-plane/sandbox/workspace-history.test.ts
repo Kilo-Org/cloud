@@ -48,14 +48,27 @@ describe('workspace history ownership statement', () => {
     expect(workspaceHistorySessionsStatement(db, route)).not.toBeNull();
   });
 
-  it('expands the manifest newest first and bounds the preload', () => {
+  it('expands the manifest and the live legacy roots newest first and bounds the preload', () => {
     const statement = workspaceHistorySessionsStatement(db, route);
     const query = new PgDialect().sqlToQuery(statement!);
     expect(query.sql).toContain("entry->>'cloudAgentSessionId'");
     expect(query.sql).toContain("entry->>'sessionId'");
-    expect(query.sql).toContain("ORDER BY entry->>'createdAt' DESC");
+    // The manifest entry wins a duplicate; the legacy root is the pre-manifest fallback.
+    expect(query.sql).toContain('DISTINCT ON (kilo_session_id)');
+    expect(query.sql).toContain('0 AS source_rank');
+    expect(query.sql).toContain('1 AS source_rank');
+    expect(query.sql).toContain('FROM cli_sessions_v2 AS legacy');
+    expect(query.sql).toContain('ORDER BY deduped.sort_at::timestamptz DESC');
     expect(query.params).toContain(5);
     expect(query.sql).toContain('"cloud_agent_worktrees"."deletion_started_at" is null');
+  });
+
+  it('authorizes a pre-manifest anchor through its live legacy root row', () => {
+    const query = new PgDialect().sqlToQuery(workspaceHistorySessionsStatement(db, route)!);
+    expect(query.sql).toContain('FROM cli_sessions_v2 AS anchor');
+    expect(query.sql).toContain('anchor.session_id =');
+    expect(query.sql).toContain('anchor.cloud_agent_session_id =');
+    expect(query.sql).toContain('OR EXISTS');
   });
 
   it('checks workspace, owner and personal scope for the workspace ledger', () => {

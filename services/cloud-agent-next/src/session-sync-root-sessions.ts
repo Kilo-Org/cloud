@@ -28,7 +28,7 @@ import {
   parentOrganizationsTable,
   parentOrganizationMembershipsTable,
 } from '@kilocode/worker-utils/organization-membership';
-import { and, eq, inArray, isNotNull, isNull, or } from 'drizzle-orm';
+import { and, desc, eq, isNotNull, isNull, or } from 'drizzle-orm';
 import { z } from 'zod';
 import { isValidGitUrl, sanitizeGitUrl } from '@kilocode/worker-utils/git-url';
 import { getPgDb } from './db/pg.js';
@@ -237,46 +237,81 @@ async function readWorkspacePlacements(
   return placements;
 }
 
-type LegacyDiscoveryFields = {
+type LegacyRootSession = {
+  sessionId: string;
+  cloudAgentSessionId: string;
+  worktreeId: string | null;
+  organizationId: string | null;
+  title: string | null;
   profileId: string | null;
   gitUrl: string | null;
   gitBranch: string | null;
+  createdOnPlatform: string;
+  createdAt: string;
+  updatedAt: string;
 };
 
 /**
- * The fields only the retired session row still carries for a chat no workspace places: the
- * environment profile and the repository a standalone chat reported. A manifest placement wins.
+ * The live legacy root rows of the caller's tenant. Session Sync is the authority for an adopted
+ * chat, but a chat created before the manifest migration may have no summary yet; merging its row
+ * keeps it discoverable. One bounded read replaces the separate per-summary field lookup.
  */
-async function readLegacyDiscoveryFields(
+async function readLegacyRootSessions(
   env: Pick<Env, 'HYPERDRIVE'>,
-  params: RootSessionsParams,
-  sessionIds: readonly string[]
-): Promise<Map<string, LegacyDiscoveryFields>> {
-  if (sessionIds.length === 0) return new Map();
+  params: RootSessionsParams
+): Promise<Map<string, LegacyRootSession>> {
   const rows = await getPgDb(env)
     .select({
       sessionId: cli_sessions_v2.session_id,
+      cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
+      worktreeId: cli_sessions_v2.cloud_agent_worktree_id,
+      organizationId: cli_sessions_v2.organization_id,
+      title: cli_sessions_v2.title,
       profileId: cli_sessions_v2.profile_id,
       gitUrl: cli_sessions_v2.git_url,
       gitBranch: cli_sessions_v2.git_branch,
+      createdOnPlatform: cli_sessions_v2.created_on_platform,
+      createdAt: cli_sessions_v2.created_at,
+      updatedAt: cli_sessions_v2.updated_at,
     })
     .from(cli_sessions_v2)
     .where(
       and(
         eq(cli_sessions_v2.kilo_user_id, params.userId),
-        inArray(cli_sessions_v2.session_id, [...sessionIds]),
+        isNotNull(cli_sessions_v2.cloud_agent_session_id),
+        isNull(cli_sessions_v2.parent_session_id),
         params.organizationId === undefined
           ? activeOrganizationAccessSql(cli_sessions_v2.organization_id, params.userId)
           : params.organizationId === null
             ? isNull(cli_sessions_v2.organization_id)
             : eq(cli_sessions_v2.organization_id, params.organizationId)
       )
-    );
+    )
+    .orderBy(desc(cli_sessions_v2.updated_at))
+    .limit(ROOT_SESSION_ROW_CAP);
   return new Map(
-    rows.map(row => [
-      row.sessionId,
-      { profileId: row.profileId, gitUrl: row.gitUrl, gitBranch: row.gitBranch },
-    ])
+    rows.flatMap(row =>
+      row.cloudAgentSessionId === null
+        ? []
+        : [
+            [
+              row.sessionId,
+              {
+                sessionId: row.sessionId,
+                cloudAgentSessionId: row.cloudAgentSessionId,
+                worktreeId: row.worktreeId,
+                organizationId: row.organizationId,
+                title: row.title,
+                profileId: row.profileId,
+                gitUrl: row.gitUrl,
+                gitBranch: row.gitBranch,
+                createdOnPlatform: row.createdOnPlatform,
+                createdAt: row.createdAt,
+                updatedAt: row.updatedAt,
+              },
+            ] as const,
+          ]
+    )
   );
 }
 
@@ -293,15 +328,11 @@ export async function listHostedRootSessions(
   const summaries = await readSummaries(env, ctx, params);
   if (summaries === null) return null;
   let placements: Map<string, WorkspacePlacement>;
-  let legacyFields: Map<string, LegacyDiscoveryFields>;
+  let legacyRoots: Map<string, LegacyRootSession>;
   try {
-    [placements, legacyFields] = await Promise.all([
+    [placements, legacyRoots] = await Promise.all([
       readWorkspacePlacements(env, params),
-      readLegacyDiscoveryFields(
-        env,
-        params,
-        summaries.map(summary => summary.sessionID)
-      ),
+      readLegacyRootSessions(env, params),
     ]);
   } catch {
     // A database failure here must not reach the global tail's raw-error logger: the query
@@ -313,31 +344,53 @@ export async function listHostedRootSessions(
   const cursor =
     params.cursor === undefined ? undefined : decodeCloudAgentRootSessionsCursor(params.cursor);
 
-  const items: CloudAgentRootSessionSummary[] = summaries
-    .flatMap(summary => {
-      if (summary.cloudAgentSessionId === null) return [];
-      const placement = placements.get(summary.cloudAgentSessionId);
-      const legacy = legacyFields.get(summary.sessionID);
-      const workspaceId = placement
-        ? cloudAgentWorktreeIdSchema.safeParse(placement.worktreeId)
-        : null;
-      return [
-        {
-          kiloSessionId: summary.sessionID,
-          cloudAgentSessionId: summary.cloudAgentSessionId,
-          workspaceId: workspaceId?.success ? workspaceId.data : null,
-          userId: params.userId,
-          organizationId: summary.tenant.type === 'organization' ? summary.tenant.id : null,
-          title: summary.title?.slice(0, MAX_TITLE_CHARACTERS) ?? null,
-          gitUrl: safeGitUrl(placement?.gitUrl ?? legacy?.gitUrl ?? null),
-          gitBranch: safeGitBranch(placement?.gitBranch ?? legacy?.gitBranch ?? null),
-          profileId: legacy?.profileId ?? null,
-          createdOnPlatform: summary.createdOnPlatform ?? 'unknown',
-          created: summary.createdAt,
-          updated: summary.updatedAt,
-        },
-      ];
-    })
+  const items: CloudAgentRootSessionSummary[] = [];
+  const listed = new Set<string>();
+  for (const summary of summaries) {
+    if (summary.cloudAgentSessionId === null) continue;
+    const placement = placements.get(summary.cloudAgentSessionId);
+    const legacy = legacyRoots.get(summary.sessionID);
+    const workspaceId = placement
+      ? cloudAgentWorktreeIdSchema.safeParse(placement.worktreeId)
+      : null;
+    listed.add(summary.sessionID);
+    items.push({
+      kiloSessionId: summary.sessionID,
+      cloudAgentSessionId: summary.cloudAgentSessionId,
+      workspaceId: workspaceId?.success ? workspaceId.data : null,
+      userId: params.userId,
+      organizationId: summary.tenant.type === 'organization' ? summary.tenant.id : null,
+      title: summary.title?.slice(0, MAX_TITLE_CHARACTERS) ?? null,
+      gitUrl: safeGitUrl(placement?.gitUrl ?? legacy?.gitUrl ?? null),
+      gitBranch: safeGitBranch(placement?.gitBranch ?? legacy?.gitBranch ?? null),
+      profileId: legacy?.profileId ?? null,
+      createdOnPlatform: summary.createdOnPlatform ?? 'unknown',
+      created: summary.createdAt,
+      updated: summary.updatedAt,
+    });
+  }
+  // A chat Session Sync has not adopted yet keeps its legacy row's identity, so a pre-migration
+  // root stays discoverable. The summary wins for a chat both sources know.
+  for (const legacy of legacyRoots.values()) {
+    if (listed.has(legacy.sessionId)) continue;
+    const workspaceId =
+      legacy.worktreeId === null ? null : cloudAgentWorktreeIdSchema.safeParse(legacy.worktreeId);
+    items.push({
+      kiloSessionId: legacy.sessionId,
+      cloudAgentSessionId: legacy.cloudAgentSessionId,
+      workspaceId: workspaceId?.success ? workspaceId.data : null,
+      userId: params.userId,
+      organizationId: legacy.organizationId,
+      title: legacy.title?.slice(0, MAX_TITLE_CHARACTERS) ?? null,
+      gitUrl: safeGitUrl(legacy.gitUrl),
+      gitBranch: safeGitBranch(legacy.gitBranch),
+      profileId: legacy.profileId,
+      createdOnPlatform: legacy.createdOnPlatform,
+      created: Date.parse(legacy.createdAt),
+      updated: Date.parse(legacy.updatedAt),
+    });
+  }
+  const filtered = items
     .filter(item => {
       if (params.workspaceId !== undefined && item.workspaceId !== params.workspaceId) {
         return false;
@@ -358,8 +411,8 @@ export async function listHostedRootSessions(
     );
 
   const limit = params.limit ?? 100;
-  const page = items.slice(0, limit);
-  const hasMore = items.length > limit;
+  const page = filtered.slice(0, limit);
+  const hasMore = filtered.length > limit;
   const last = page.at(-1);
   return {
     items: page,

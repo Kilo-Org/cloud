@@ -14,6 +14,15 @@ vi.mock('../../src/session/model-preflight.js', () => ({
   preflightSessionRuntime: vi.fn().mockResolvedValue(undefined),
   preflightExistingPromptModel: vi.fn().mockResolvedValue(undefined),
 }));
+// The facade lists root sessions from Session Sync. This fixture pins the public contract, so the
+// list source is fixed and the response shape stays the subject.
+const hostedRootList = vi.hoisted(() => ({ items: [] as unknown[], calls: [] as unknown[] }));
+vi.mock('../../src/session-sync-root-sessions.js', () => ({
+  listHostedRootSessions: async (_env: unknown, _ctx: unknown, params: unknown) => {
+    hostedRootList.calls.push(params);
+    return { items: hostedRootList.items, nextCursor: null };
+  },
+}));
 vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
 
 import type { Env } from '../../src/types.js';
@@ -110,6 +119,8 @@ const messages: KiloSdkStoredMessage[] = [
 const nextCursor = encodeKiloSdkMessagesCursor({ id: 'msg_user_1', time: 110 });
 
 function facadeFixture(options: { workspaceStopRetry?: true } = {}) {
+  hostedRootList.items = [listedSession];
+  hostedRootList.calls = [];
   const answer = vi.fn(async () => 'sent' as const);
   const listCloudAgentRootSessions = vi.fn(async () => ({
     items: [listedSession],
@@ -362,11 +373,7 @@ describe('kilo native contract fixture', () => {
     const response = await fixture.handle(pageRequest(page));
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual(page.response);
-    expect(fixture.listCloudAgentRootSessions).toHaveBeenCalledWith({
-      kiloUserId: userId,
-      limit: 2,
-      start: 200,
-    });
+    expect(hostedRootList.calls).toEqual([{ userId, organizationId: null, limit: 2, start: 200 }]);
     expect(paginationHeaders(contract, response)).toEqual(page.headers);
     expect(page.headers).toEqual({});
     const invalid = await fixture.handle(
@@ -376,7 +383,7 @@ describe('kilo native contract fixture', () => {
     await expect(invalid.json()).resolves.toMatchObject({
       error: 'KILO_SESSION_LIST_SELECTOR_UNSUPPORTED',
     });
-    expect(fixture.listCloudAgentRootSessions).toHaveBeenCalledOnce();
+    expect(hostedRootList.calls).toHaveLength(1);
   });
 
   it('records message pagination headers and follows the before cursor on the message route', async () => {

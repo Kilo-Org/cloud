@@ -2352,6 +2352,19 @@ previous bundle cannot mint the account-wide set for a mapped Worker. A grant th
 mints the declared account-wide set. If Cloudflare refuses a scoped create with 403, the mint
 answers `unavailable`; the minting token then needs a group that covers the per-Worker scope.
 
+**One account-wide exception: o11y.** `o11y`'s version upload carries two Basin Pipelines bindings
+(`services/o11y/wrangler.jsonc`), and Cloudflare refuses that upload under `Individual Workers
+Editor` with `You do not have permission to perform this Pipelines operation. [code: 10164]`
+(production runs `48223046301` and `48227509027`, the second already holding `Pipelines Write`,
+which did not help). It therefore deploys from its own workflow, `deploy-o11y.yml`, under its own
+policy, `ci-deploy-o11y.yaml`: that policy maps no `scriptTags`, so its token keeps the account-wide
+`Workers Scripts Write` group, and no other Worker's deploy job shares its GitHub OIDC identity
+(`job_workflow_ref` is `deploy-o11y.yml` alone). `deploy-workers.yml` keeps `services/o11y` out of
+the parallel matrix and its manual path, calls `deploy-o11y.yml` after STS, and
+`worker-version-deploy.yml` sends an `o11y` pin there instead of `deploy-workers.yml`. Return o11y
+to `ci-deploy-cloud.yaml` and delete this policy once Cloudflare scopes a Pipelines binding to a
+per-Worker role.
+
 **Per-run limits (`maxPerRun`).** A grant that sets `maxPerRun` counts `maxActive` and
 `maxPerHour` in GitHub run attempts (run id and attempt) instead of tokens, and allows each run
 attempt `maxPerRun` mint requests per hour, whatever their outcome (`run_limit` beyond). It is for
@@ -2377,16 +2390,18 @@ workflow; changing a credential selector does not affect them.
 
 | Workload | STS environment | GitHub environment | Workflow file | Events | Permission groups | Limits |
 |---|---|---|---|---|---|---|
-| `ci-deploy-cloud` | production | `production` | `deploy-workers.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Workers Scripts, Containers, Queues, D1, R2 Storage, Pipelines Write; Workers Routes Write and Zone Read on `kiloapps.io`, `kiloapps.ai`, `kilosessions.ai`, `kilousercontent.com` | 1 h, 2 runs, 12 runs/h, 40 per run |
+| `ci-deploy-cloud` | production | `production` | `deploy-workers.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Workers Scripts, Containers, Queues, D1, R2 Storage Write; Workers Routes Write and Zone Read on `kiloapps.io`, `kiloapps.ai`, `kilosessions.ai`, `kilousercontent.com` | 1 h, 2 runs, 12 runs/h, 40 per run |
+| `ci-deploy-o11y` | production | `production` | `deploy-o11y.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Workers Scripts Write; Workers Routes Write and Zone Read on `kiloapps.io` | 1 h, 1 active, 6/h, 2 per run |
 | `ci-deploy-cloud-runtime` | production | `cloud-agent-runtime-publication` | `cloud-agent-runtime-publish.yml` | `workflow_run`, `workflow_dispatch` | Containers, R2 Storage Write | 1 h, 1 active, 12/h |
 | `ci-deploy-cloud-mcp-catalog` | production | `production` | `kilo-mcp-catalog.yml` | `push` | Vectorize Read and Write, Workers AI Read and Write | 15 min, 1 active, 12/h |
 
 - **`workflow_run` (Q71 carve-out, Q71b, decided by Igor 2026-11-27).** Q71 keeps `workflow_run`
   out of production and alone in its list, because STS cannot see the upstream run.
   `Q71_CLOUDFLARE_DEPLOY_CARVE_OUT`
-  (`src/policy/schema.ts`) lets the deploy-only policies of `deploy-workers.yml` and
-  `cloud-agent-runtime-publish.yml` list it with `schedule` and `workflow_dispatch` and grant
-  production: their jobs receive the stored `CLOUDFLARE_API_TOKEN` on the same trigger today, run
+  (`src/policy/schema.ts`) lets the deploy-only policies of `deploy-workers.yml`,
+  `deploy-o11y.yml` and `cloud-agent-runtime-publish.yml` list it with `schedule` and
+  `workflow_dispatch` and grant production: their jobs receive the stored `CLOUDFLARE_API_TOKEN`
+  on the same trigger today, run
   main's workflow code, and deploy a commit that `check-deployment-changes.yml` (or the publisher's
   admission) picked from main, so a 1-hour token is no stronger than the stored token (Q65). It
   holds only for a Kilo-Org/cloud policy, by ids, bound to a GitHub environment, naming only those
@@ -2441,7 +2456,8 @@ full version UUID and an incident or change reason (not a secret). Only `iscekic
 `intentionally-left-nil`, and `chrarnoldus` may start or rerun it. The `production` environment
 restricts deployments to `main`; there is no reviewer step. The job uses the normal Worker deploy
 policy, records the reason and Actions run URL in Cloudflare, and verifies the specified version
-is serving 100% of traffic. It does not build or upload a new version.
+is serving 100% of traffic. An `o11y` pin runs in `deploy-o11y.yml` under its account-wide policy
+instead. It does not build or upload a new version.
 
 A later normal deploy of that Worker redeploys the code and configuration from `main` and can
 replace the pin. For a lasting rollback, also revert the responsible code or configuration on

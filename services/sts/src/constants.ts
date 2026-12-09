@@ -291,8 +291,8 @@ export type CloudflareDeployGroupPin = { id: string; scope: 'account' | 'zone' }
  *   account settings, whose holder could make a credential that outlives the 1-hour bound.
  * - `allowedGroups`: the only groups a grant may list, each with its scope (the deploy groups:
  *   Workers Scripts Write and Containers Write on the account, Workers Routes Write and Zone Read
- *   on a zone; for Kilo-Org/cloud's deploys also Queues, D1, R2 Storage, Pipelines, Vectorize
- *   Write and Workers AI Read and Write on the account).
+ *   on a zone; for Kilo-Org/cloud's deploys also Queues, D1, R2 Storage, Vectorize Write and
+ *   Workers AI Read and Write on the account).
  * - `allowedZones`: per STS environment, the only zones a grant of that environment may list.
  *   `kiloapps.io` is shared; the remaining zones are in production only.
  * - `scriptsWriteGroupId`: the account-wide `Workers Scripts Write` group. A mint that names one
@@ -339,7 +339,6 @@ export const CLOUDFLARE_DEPLOY_PINS: CloudflareDeployPins = {
     { id: '366f57075ffc42689627bcf8242a1b6d', scope: 'account' }, // Queues Write
     { id: '09b2857d1c31407795e75e3fed8617a1', scope: 'account' }, // D1 Write
     { id: 'bf7481a1826f439697cb59a20b22293e', scope: 'account' }, // Workers R2 Storage Write
-    { id: 'e34111af393449539859485aa5ddd5bd', scope: 'account' }, // Pipelines Write
     { id: '64156ba5be47441096c83c7fc17c488b', scope: 'account' }, // Vectorize Write
     { id: '1799edaae5db489294430e20d9b519e0', scope: 'account' }, // Vectorize Read
     { id: 'a92d2450e05d4e7bb7d0a64968f83d11', scope: 'account' }, // Workers AI Read

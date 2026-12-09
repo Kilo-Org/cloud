@@ -12,6 +12,7 @@ export const CLOUD_WORKFLOW_FILES = [
   'decide-vercel-apps.yml',
   'codeql.yml',
   'deploy-ai-gateway-secure-proxy.yml',
+  'deploy-o11y.yml',
   'deploy-production.yml',
   'deploy-workers.yml',
   'explorer-ios-release.yml',

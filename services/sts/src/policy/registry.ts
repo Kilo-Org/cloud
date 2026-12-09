@@ -14,6 +14,7 @@ export const POLICY_FILES = [
   'web.yaml',
   'ci-deploy-bouncer.yaml',
   'ci-deploy-cloud.yaml',
+  'ci-deploy-o11y.yaml',
   'ci-deploy-cloud-runtime.yaml',
   'ci-deploy-cloud-mcp-catalog.yaml',
   'ci-deploy-kilo-bench.yaml',

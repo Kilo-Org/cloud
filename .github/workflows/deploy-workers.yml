@@ -60,6 +60,11 @@ on:
         required: false
         default: ''
         type: string
+      deploy_o11y:
+        description: 'Deploy o11y through its own workflow and STS policy'
+        required: false
+        default: ''
+        type: string
       source_sha:
         description: 'Exact tested commit to deploy (defaults to the caller SHA)'
         required: false
@@ -90,6 +95,8 @@ on:
         value: ${{ jobs.detect-changes.outputs.deploy-uts-feed-after-uts }}
       deploy-sts-first:
         value: ${{ jobs.detect-changes.outputs.deploy-sts-first }}
+      deploy-o11y:
+        value: ${{ jobs.detect-changes.outputs.deploy-o11y }}
 
 permissions:
   contents: read
@@ -258,6 +265,7 @@ jobs:
       deploy-cloud-agent-after-session-sync: ${{ steps.set-matrix.outputs.deploy-cloud-agent-after-session-sync }}
       deploy-uts-feed-after-uts: ${{ steps.set-matrix.outputs.deploy-uts-feed-after-uts }}
       deploy-sts-first: ${{ steps.set-matrix.outputs.deploy-sts-first }}
+      deploy-o11y: ${{ steps.set-matrix.outputs.deploy-o11y }}
     steps:
       # Full history so the diff from the last complete deployment resolves, and
       # no blobs up front: the diffs are tree-only, while the base commit's
@@ -400,11 +408,23 @@ jobs:
           fi
           echo "deploy-sts-first=$DEPLOY_STS_FIRST" >> "$GITHUB_OUTPUT"
 
+          # o11y deploys through its own reusable workflow and STS policy (ci-deploy-o11y), the one
+          # token with account-wide Workers Scripts Write for its Pipelines bindings. Decide from
+          # the unfiltered set, then keep it out of the parallel matrix below.
+          DEPLOY_O11Y=false
+          if [[ " ${CHANGED[*]} " == *" services/o11y "* ]]; then
+            DEPLOY_O11Y=true
+          fi
+          echo "deploy-o11y=$DEPLOY_O11Y" >> "$GITHUB_OUTPUT"
+
           # Each ordered deployment path owns all of its workers: each prerequisite runs as its
           # own job and the dependent Worker needs those jobs, so none may also sit in the
           # parallel matrix. Cloud Agent waits for every selected prerequisite in one job.
           FILTERED=()
           for dir in "${CHANGED[@]}"; do
+            if [ "$dir" = services/o11y ]; then
+              continue
+            fi
             if [ "$DEPLOY_STS_FIRST" = true ] && [ "$dir" = services/sts ]; then
               continue
             fi
@@ -468,7 +488,7 @@ jobs:
       source_sha: ${{ inputs.source_sha || github.sha }}
 
   # Every deploy job below mints its own deploy token from STS over GitHub OIDC (policy
-  # ci-deploy-cloud, which counts limits per run), deploys Secrets
+  # ci-deploy-cloud, which counts limits per run, and ci-deploy-o11y for o11y), deploys Secrets
   # Store bindings as inherited ones, takes temporary R2 credentials from the token for the Cloud
   # Agent runtime, and revokes the token at the end. No job reads a stored Cloudflare deploy token.
   deploy-manual-sts:
@@ -476,7 +496,7 @@ jobs:
     # Cloudflare Workers with an STS deploy token. Only the canonical repo may run
     # it. (Also called as a reusable workflow from deploy-production.yml, whose
     # caller job is itself guarded.)
-    if: inputs.worker != '' && github.repository == 'Kilo-Org/cloud'
+    if: inputs.worker != '' && inputs.worker != 'services/o11y' && github.repository == 'Kilo-Org/cloud'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ inputs.worker == 'services/cloud-agent-next' && 90 || inputs.worker == 'services/auto-routing-benchmark' && 60 || 25 }}
     name: Deploy ${{ inputs.worker }}
@@ -1718,6 +1738,26 @@ jobs:
           STS_ENVIRONMENT: ${{ inputs.target_environment }}
           TOKEN_ID: ${{ steps.sts.outputs.token_id }}
         run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"
+
+  # o11y needs the account-wide Workers Scripts Write group for its Basin Pipelines bindings, so
+  # it deploys from its own workflow and STS policy: no other Worker's deploy job can mint it.
+  # The matrix excludes services/o11y, and a manual o11y selection skips deploy-manual-sts.
+  deploy-o11y-sts:
+    needs: deploy-sts-first-sts
+    if: >-
+      !cancelled() &&
+      (inputs.deploy_sts_first != 'true' || needs.deploy-sts-first-sts.result == 'success') &&
+      (inputs.deploy_o11y == 'true' || inputs.worker == 'services/o11y') &&
+      github.repository == 'Kilo-Org/cloud'
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    uses: ./.github/workflows/deploy-o11y.yml
+    with:
+      target_environment: ${{ inputs.target_environment }}
+      source_sha: ${{ inputs.source_sha || github.sha }}
+      manual: ${{ inputs.worker == 'services/o11y' }}
 
   deploy-uts-sts:
     needs: deploy-sts-first-sts

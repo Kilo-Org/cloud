@@ -10,6 +10,7 @@ import { createProvider, providerFetch, signToken } from './support';
 const DEPLOY_WORKERS = 'Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main';
 const RUNTIME_PUBLISH =
   'Kilo-Org/cloud/.github/workflows/cloud-agent-runtime-publish.yml@refs/heads/main';
+const DEPLOY_O11Y = 'Kilo-Org/cloud/.github/workflows/deploy-o11y.yml@refs/heads/main';
 const SCRIPTS = 'e086da7e2179491d91ee5f35b3ca210a';
 
 /** A Kilo-Org/cloud deploy policy; each part can be replaced to break one rule. */
@@ -115,7 +116,6 @@ describe('Kilo-Org/cloud deploy policies', () => {
           ['Queues Write', 'account'],
           ['D1 Write', 'account'],
           ['Workers R2 Storage Write', 'account'],
-          ['Pipelines Write', 'account'],
         ],
       ],
       [
@@ -173,43 +173,73 @@ describe('Kilo-Org/cloud deploy policies', () => {
     ).toBe(true);
   });
 
-  it('grants o11y Pipelines Write in its per-Worker deploy token', () => {
-    const grant = policyIndex.get('production', 'ci-deploy-cloud')?.dynamic[0];
-    if (grant?.grant !== 'cloudflare-deploy') throw new Error('no deploy grant');
-    const tag = grant.scriptTags?.o11y;
-    if (tag === undefined) throw new Error('o11y has no script tag');
-    const account = 'e115e769bcdd4c3d66af59d3332cb394';
-    const policies = deployTokenPolicies(account, grant, {
-      scriptTag: tag,
-      pins: CLOUDFLARE_DEPLOY_PINS,
+  it('deploys o11y from its own verified identity, not from the shared deploy policy', () => {
+    // The shared policy lists only per-Worker-scoped Workers: a compromised job of it must never
+    // be able to ask for o11y's account-wide token.
+    const shared = policyIndex.get('production', 'ci-deploy-cloud')?.dynamic[0];
+    if (shared?.grant !== 'cloudflare-deploy') throw new Error('no deploy grant');
+    expect(shared.intendedScripts).not.toContain('o11y');
+    expect(shared.scriptTags?.o11y).toBeUndefined();
+    const policy = policyIndex.get('production', 'ci-deploy-o11y');
+    const identity = policy?.identity;
+    if (identity?.kind !== 'github-oidc') throw new Error('o11y deploy policy is github-oidc');
+    expect(identity).toMatchObject({
+      kind: 'github-oidc',
+      repository: 'Kilo-Org/cloud',
+      repositoryId: '1145038391',
+      repositoryOwnerId: '201822503',
+      environment: 'production',
+      refs: ['refs/heads/main'],
+      jobWorkflowRefs: [DEPLOY_O11Y],
+      events: ['workflow_run', 'schedule', 'workflow_dispatch'],
     });
-    const accountPolicy = policies.find(
-      policy => policy.resources[`com.cloudflare.api.account.${account}`] === '*'
-    );
-    // o11y's version upload carries the Worker's Pipelines bindings, so its token needs
-    // Pipelines Write; the per-Worker mint keeps every declared account group and replaces only
-    // Workers Scripts Write.
-    expect(accountPolicy?.permission_groups.map(group => group.id)).toContain(
-      'e34111af393449539859485aa5ddd5bd'
-    );
-    expect(accountPolicy?.permission_groups.map(group => group.id)).not.toContain(
-      CLOUDFLARE_DEPLOY_PINS.scriptsWriteGroupId
-    );
-    const scoped = policies.find(policy =>
-      Object.values(policy.resources).some(
-        value =>
-          typeof value === 'object' &&
-          Object.hasOwn(value, `com.cloudflare.edge.worker.script.${tag}`)
-      )
-    );
-    expect(scoped?.permission_groups.map(group => group.id)).toEqual([
-      CLOUDFLARE_DEPLOY_PINS.perWorkerScriptsGroup.id,
+    // Only the workflows that call deploy-o11y.yml may present this identity.
+    expect(identity.callerWorkflowRefs).toEqual([
+      'Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main',
+      'Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main',
+      'Kilo-Org/cloud/.github/workflows/worker-version-deploy.yml@refs/heads/main',
     ]);
-    expect(
-      CLOUDFLARE_DEPLOY_PINS.allowedGroups.some(
-        group => group.id === 'e34111af393449539859485aa5ddd5bd' && group.scope === 'account'
-      )
-    ).toBe(true);
+    const grant = policy?.dynamic[0];
+    expect(grant).toMatchObject({
+      grant: 'cloudflare-deploy',
+      permissionSet: 'cloud-o11y-deploy',
+      zones: ['9f7103cbcadbe93a052c120f231e8507'],
+      intendedScripts: ['o11y'],
+      intendedRoutes: [],
+      ttlSeconds: 3600,
+      maxActive: 1,
+      maxPerHour: 6,
+      maxPerRun: 2,
+    });
+    if (grant?.grant !== 'cloudflare-deploy') throw new Error('no o11y grant');
+    // The minimal groups o11y needs: Workers Scripts Write and its zone's route controls.
+    expect(grant.permissionGroups.map(group => [group.name, group.scope])).toEqual([
+      ['Workers Scripts Write', 'account'],
+      ['Workers Routes Write', 'zone'],
+      ['Zone Read', 'zone'],
+    ]);
+    // No `scriptTags`: the token is account-wide, which only this identity may mint.
+    expect(grant.scriptTags).toBeUndefined();
+    const account = 'e115e769bcdd4c3d66af59d3332cb394';
+    const policies = deployTokenPolicies(account, grant, { pins: CLOUDFLARE_DEPLOY_PINS });
+    expect(policies).toEqual([
+      {
+        effect: 'allow',
+        permission_groups: [{ id: CLOUDFLARE_DEPLOY_PINS.scriptsWriteGroupId }],
+        resources: { [`com.cloudflare.api.account.${account}`]: '*' },
+      },
+      {
+        effect: 'allow',
+        permission_groups: [
+          { id: '28f4b596e7d643029c524985477ae49a' },
+          { id: 'c8fed203ed3043cba015a93ad1616f1f' },
+        ],
+        resources: {
+          [`com.cloudflare.api.account.zone.9f7103cbcadbe93a052c120f231e8507`]: '*',
+        },
+      },
+    ]);
+    expect(JSON.stringify(policies)).not.toContain(CLOUDFLARE_DEPLOY_PINS.perWorkerScriptsGroup.id);
   });
 
   it('accept workflow_run with the other events and production for the carved-out deploy files (Q71b)', () => {
@@ -221,6 +251,7 @@ describe('Kilo-Org/cloud deploy policies', () => {
     ).toBe(true);
     expect(Q71_CLOUDFLARE_DEPLOY_CARVE_OUT.jobWorkflowRefs).toEqual([
       DEPLOY_WORKERS,
+      DEPLOY_O11Y,
       RUNTIME_PUBLISH,
     ]);
   });

@@ -105,6 +105,44 @@ const EXPECTED: Expected[] = [
     carveOut: false,
   },
   {
+    // o11y's account-wide Workers Scripts Write group is bound to this one job file, so no other
+    // Worker's deploy job can present its identity.
+    workload: 'ci-deploy-o11y',
+    stsEnvironment: 'production',
+    environment: 'production',
+    workflow: 'deploy-o11y.yml',
+    events: CARVE_OUT_EVENTS,
+    secrets: [],
+    callers: ['deploy-production.yml', 'deploy-workers.yml', 'worker-version-deploy.yml'],
+    dynamic: [
+      {
+        grant: 'cloudflare-deploy',
+        permissionSet: 'cloud-o11y-deploy',
+        permissionGroups: [
+          {
+            id: 'e086da7e2179491d91ee5f35b3ca210a',
+            name: 'Workers Scripts Write',
+            scope: 'account',
+          },
+          {
+            id: '28f4b596e7d643029c524985477ae49a',
+            name: 'Workers Routes Write',
+            scope: 'zone',
+          },
+          { id: 'c8fed203ed3043cba015a93ad1616f1f', name: 'Zone Read', scope: 'zone' },
+        ],
+        zones: ['9f7103cbcadbe93a052c120f231e8507'],
+        intendedScripts: ['o11y'],
+        intendedRoutes: [],
+        ttlSeconds: 3600,
+        maxActive: 1,
+        maxPerHour: 6,
+        maxPerRun: 2,
+      },
+    ],
+    carveOut: false,
+  },
+  {
     workload: 'ci-kilo-app-release',
     stsEnvironment: 'production',
     environment: 'release',
@@ -567,14 +605,17 @@ describe('shipped Kilo-Org/cloud CI bundle policies', () => {
           for (const event of CARVE_OUT_EVENTS) {
             const outcome = await verify(claims(policy.environment, file, event));
             expect(outcome, `${file} ${event}`).not.toMatchObject({ workload: policy.workload });
-            // A token of another file may match only that file's own policy, which then is not a
-            // secret bundle of another workflow.
+            // A token of another file may match only a policy that holds no secret bundle, or its
+            // own file's policy: it must never open another workflow's bundle.
             if (outcome.status === 'verified') {
-              expect(holders.has(outcome.workload), `${file} ${event}`).toBe(
-                EXPECTED.some(
-                  other => other.workload === outcome.workload && other.workflow === file
-                )
-              );
+              if (holders.has(outcome.workload)) {
+                expect(
+                  EXPECTED.some(
+                    other => other.workload === outcome.workload && other.workflow === file
+                  ),
+                  `${file} ${event}`
+                ).toBe(true);
+              }
             }
           }
         }

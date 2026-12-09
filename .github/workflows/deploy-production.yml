@@ -327,6 +327,7 @@ jobs:
       deploy_cloud_agent_after_session_sync: ${{ needs.detect-workers.outputs.deploy-cloud-agent-after-session-sync }}
       deploy_uts_feed_after_uts: ${{ needs.detect-workers.outputs.deploy-uts-feed-after-uts }}
       deploy_sts_first: ${{ needs.detect-workers.outputs.deploy-sts-first }}
+      deploy_o11y: ${{ needs.detect-workers.outputs.deploy-o11y }}
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
 
   # The kilo-mcp changelog, GitHub Release and SBOM. It runs after every
